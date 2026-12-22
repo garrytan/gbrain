@@ -13,5 +13,6 @@ if (words[0] === 'named') { words.shift(); __setUnnamedForTest(false); }
 const [at, ...args] = words;
 const steps: string[] = [];
 __setChangeStepForTest(step => { steps.push(step); if (/^\d+$/.test(at!) ? steps.length === Number(at) : step.includes(at!)) process.kill(process.pid, 'SIGKILL'); });
-const exit = await runCustody(args, { person: args[0] === 'accept', ask: async () => 'yes', target: process.env.CUSTODY_TEST_STORAGE ? folderStorage(process.env.CUSTODY_TEST_STORAGE) : null, openEngine: null, stdout: () => {}, stderr: () => {} });
-console.log(JSON.stringify({ seen: steps.length, exit, steps }));
+const said: string[] = [];
+const exit = await runCustody(args, { person: args[0] === 'accept', ask: async () => 'yes', target: process.env.CUSTODY_TEST_STORAGE ? folderStorage(process.env.CUSTODY_TEST_STORAGE) : null, openEngine: null, stdout: text => { said.push(text); }, stderr: text => { said.push(text); } });
+console.log(JSON.stringify({ seen: steps.length, exit, steps, said: said.join('\n') }));

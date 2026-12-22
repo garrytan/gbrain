@@ -9,7 +9,7 @@ import { flushDirectory } from '../fs-durable.ts';
 import { reachedStep } from './change.ts';
 import { isIdentity, machineKeyIdOf, newIdentity, recipientOf, recoveryIdOf } from './envelope.ts';
 import { custodyError, invalid } from './errors.ts';
-import { noteFolder, noteMade } from './made.ts';
+import { holdFile, holdFolder, newFile } from './made.ts';
 import { assertOwnerOnly } from './owner-only.ts';
 import { writeUnnamed } from './unnamed.ts';
 
@@ -113,23 +113,24 @@ export async function keyLeftAt(key: { id: string; path: string }): Promise<'who
 export function writeKeyFile(path: string, identity: string): void {
   const folder = dirname(path);
   const created = existsSync(folder) ? undefined : mkdirSync(folder, { recursive: true, mode: 0o700 });
-  if (created) noteFolder(folder);
+  if (created) holdFolder(folder);
   const line = Buffer.from(`${identity}\n`), ready = writeUnnamed(path, line, 0o600);
   let fd: number | null = null;
   reachedStep(`name ${path}`);
-  try { if (!ready?.name(path)) fd = openSync(path, 'wx', 0o600); }
-  catch (error) {
+  try {
+    if (!ready?.name(path)) fd = openSync(path, 'wx+', 0o600);
+    else { const named = ready.take(); if (named !== null) holdFile(named, line); }
+  } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw custodyError('custody_destination_exists', 'A file already exists where the key would go.');
     throw error;
   } finally { ready?.close(); }
+  const file = fd === null ? null : newFile(fd, line);
   if (fd !== null) try {
-    noteMade(fstatSync(fd, { bigint: true }));
     assertOwnerOnly(fd, folder);
-    for (let at = 0; at < line.length;) { reachedStep(`write ${path}`); at += writeSync(fd, line, at, line.length - at); }
+    for (let at = 0; at < line.length;) { reachedStep(`write ${path}`); at += writeSync(fd, line, at, line.length - at); file!.wrote(at); }
     reachedStep(`sync ${path}`);
     fsyncSync(fd);
-    noteMade(fstatSync(fd, { bigint: true }), true);
-  } finally { closeSync(fd); }
+  } finally { file!.end(); }
   reachedStep(`check ${path}`);
   if (readFileSync(path, 'latin1') !== `${identity}\n`) throw custodyError('custody_storage_error', 'The key file did not read back as written.');
   flushDirectory(folder);

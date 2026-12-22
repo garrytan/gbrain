@@ -6,9 +6,14 @@ python3 -I open-custody-backup.py <backup> <recovery key file> <new folder> [<sa
 recovery key, opens everything in memory, and only then writes the credentials. They go to <new folder>.unfinished,
 which gets its real name when every file is complete.
 
+When it is stopped or fails, it deletes only files that it wrote itself and still holds open, and nothing at all after the
+first thing that looks different. After a kill, <new folder>.unfinished stays and can hold readable secrets: delete it.
+It can't see another program that runs as you. Such a program can read these files, and could swap one in the instant
+between the script's last look at it and the delete.
+
 Exit 0: everything in the backup was opened. Exit 1: nothing was written, or the output says what is missing.
 """
-import base64, hashlib, hmac, json, os, re, signal, stat, struct, subprocess, sys
+import base64, hashlib, hmac, json, os, re, resource, signal, stat, struct, subprocess, sys
 
 ARCHIVE = b"GBRAIN-BACKUP-1\n"
 AGE = b"age-encryption.org/v1\n"
@@ -186,42 +191,65 @@ def interrupted(number=None, frame=None):
     stop("it was interrupted.")
 
 
+def private(place):
+    now = os.fstat(place)
+    return stat.S_ISDIR(now.st_mode) and stat.S_IMODE(now.st_mode) == 0o700 and now.st_uid == os.geteuid()
+
+
+def is_mine(name, place, made, files):
+    """Whether the file at a name is the one that is open here, with nothing else in it. While it is open, no other file can have its number."""
+    mine, there = os.fstat(made[name]), os.stat(name, dir_fd=place, follow_symlinks=False)
+    now = os.pread(made[name], len(files[name]) + 1, 0)
+    return stat.S_ISREG(there.st_mode) and there.st_nlink == 1 and os.path.samestat(mine, there) and files[name].startswith(now)
+
+
+def clean(parent, work, place, made, files):
+    """Everything is looked at first, and each thing again right before it goes. The first difference ends it."""
+    def here():
+        return os.path.samestat(os.fstat(place), os.stat(work, dir_fd=parent, follow_symlinks=False))
+
+    left = here() and sorted(os.listdir(place)) == sorted(made) and all(is_mine(name, place, made, files) for name in made)
+    for name in made if left else ():
+        left = here() and private(place) and is_mine(name, place, made, files)
+        if not left:
+            break
+        os.unlink(name, dir_fd=place)
+    if not left or not here():
+        raise OSError
+    os.rmdir(work, dir_fd=parent)
+
+
 def write(folder, files):
     """Signals are held back here and looked at between two files, so no file is ever made without being known."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    wanted = len(files) + 64
+    if soft != resource.RLIM_INFINITY and soft < wanted:
+        need(hard == resource.RLIM_INFINITY or hard >= wanted, f"this needs {wanted} open files at once, and the system allows fewer.")
+        resource.setrlimit(resource.RLIMIT_NOFILE, (wanted, hard))
     signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
-    work, made = folder + ".unfinished", {}
+    path, made = folder + ".unfinished", {}
+    work, parent = os.path.basename(path), os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY)
     try:
-        os.mkdir(work, 0o700)
+        os.mkdir(work, 0o700, dir_fd=parent)
     except FileExistsError:
-        stop(f"an earlier run was cut off. {shown(work)} can hold readable secrets. Delete it, then run this again.")
-    ours = os.lstat(work)
+        stop(f"an earlier run was cut off. {shown(path)} can hold readable secrets. Delete it, then run this again.")
+    place = os.open(work, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
     try:
+        need(private(place), "that disk doesn't keep a folder to your account. Name a new folder on this computer's own disk.")
         for name, content in files.items():
-            path = os.path.join(work, name)
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            try:
-                with open(fd, "wb", closefd=False) as out:
-                    out.write(content)
-                os.fsync(fd)
-            finally:
-                made[path] = os.fstat(fd)
-                os.close(fd)
+            made[name] = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=place)
+            with open(made[name], "wb", closefd=False) as out:
+                out.write(content)
+            os.fsync(made[name])
             if signal.sigpending() & set(SIGNALS):
                 interrupted()
         need(not os.path.lexists(folder), "something else made the new folder in the meantime.")
-        os.rename(work, folder)
+        os.rename(work, os.path.basename(folder), src_dir_fd=parent, dst_dir_fd=parent)
     except BaseException:
         try:
-            place = os.lstat(work)
-            if (place.st_ino, place.st_uid, place.st_mode) != (ours.st_ino, ours.st_uid, ours.st_mode):
-                raise OSError
-            for path, mine in made.items():  # A file that something else put there or changed since stays.
-                now = os.lstat(path) if os.path.lexists(path) else None
-                if now and (now.st_ino, now.st_mtime_ns) == (mine.st_ino, mine.st_mtime_ns):
-                    os.unlink(path)
-            os.rmdir(work)
+            clean(parent, work, place, made, files)
         except OSError:
-            sys.exit(f"Stopped: {shown(work)} holds something that this script did not write or could not delete. Look at it, then delete it.")
+            sys.exit(f"Stopped: {shown(path)} is still there and can hold readable secrets. Something in it is not what this script wrote, or could not be checked or deleted. Look at it, then delete it.")
         raise
 
 

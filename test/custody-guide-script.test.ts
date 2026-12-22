@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { openBundle } from '../src/core/custody/bundle.ts';
 import { authKeyOf, newIdentity, openEnvelope, openRaw, recipientOf, sealEnvelope, sealRaw } from '../src/core/custody/envelope.ts';
@@ -255,19 +255,37 @@ describe.skipIf(!AGE && !REQUIRED)('the script in the guide and gbrain give the 
       expect(script(m, file, key, { folder: `${folder}/` }).ok).toBe(true);
       expect(readdirSync(folder)).toHaveLength(60);
     }
-    // Another program replaces one file by one with the same bytes, and changes another one, before the script is stopped. Then the same, but it opens the folder to others.
-    for (const opened of [false, true]) {
-      const folder = join(m.root, `shared-${opened}`), work = `${folder}.unfinished`, child = spawn('python3', ['-I', SCRIPT, file, saved, folder], { env, stdio: ['ignore', 'pipe', 'pipe'] });
-      const ended = new Promise<string>(done => { let out = ''; child.stderr.on('data', part => { out += part; }); child.on('close', () => done(out)); });
+    // Another program does something in the folder before the script is stopped. Then nothing at all goes, because nothing shows any more whose the rest is.
+    const away = join(m.root, 'away'), other = join(m.root, 'other');
+    const swaps: Record<string, (work: string) => void> = {
+      // As `cp -p` would, and ext4 can give it the number of the deleted file.
+      'a file with the same bytes and times': work => { const at = join(work, 'file-0'), same = readFileSync(at), { atimeMs, mtimeMs } = statSync(at); rmSync(at); writeFileSync(at, same); utimesSync(at, atimeMs / 1000, mtimeMs / 1000); },
+      'a changed file': work => { writeFileSync(join(work, 'file-1'), 'not from the script'); },
+      'a missing file': work => { rmSync(join(work, 'file-1')); },
+      'one more file': work => { writeFileSync(join(work, 'notes.txt'), 'mine'); },
+      'a link': work => { const at = join(work, 'file-0'); renameSync(at, join(m.root, 'moved')); symlinkSync(join(m.root, 'moved'), at); },
+      'a second name for a file': work => { linkSync(join(work, 'file-0'), join(m.root, 'second')); },
+      'an open folder': work => { chmodSync(work, 0o755); },
+      'another folder at its name': work => { renameSync(work, away); mkdirSync(other); writeFileSync(join(other, 'file-0'), values[0]!.value); symlinkSync(other, work); },
+    };
+    for (const [what, swap] of Object.entries(swaps)) {
+      const folder = join(m.root, `shared-${what.replaceAll(' ', '-')}`), work = `${folder}.unfinished`, child = spawn('python3', ['-I', SCRIPT, file, saved, folder], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+      const ended = new Promise<[string, number | null]>(done => { let out = ''; child.stderr.on('data', part => { out += part; }); child.on('close', code => done([out, code])); });
       while (!(existsSync(work) && readdirSync(work).length > 3)) await Bun.sleep(1);
       child.kill('SIGSTOP');
-      const [first, second] = ['file-0', 'file-1'].map(name => join(work, name)) as [string, string];
-      writeFileSync(join(m.root, 'same'), readFileSync(first)); renameSync(join(m.root, 'same'), first); writeFileSync(second, 'not from the script');
-      if (opened) chmodSync(work, 0o755);
-      const before = readdirSync(work).sort();
+      while (!/^State:\s+T/m.test(readFileSync(`/proc/${child.pid}/status`, 'utf8'))) await Bun.sleep(1);
+      swap(work);
+      const before = readdirSync(work).map(name => [name, sha(readFileSync(join(work, name)))]);
       child.kill('SIGINT'); child.kill('SIGCONT');
-      expect([await ended, readdirSync(work).sort(), readFileSync(first).equals(values[0]!.value), readFileSync(second, 'utf8'), existsSync(folder)]).toEqual([expect.stringContaining('holds something that this script did not write'), opened ? expect.arrayContaining(before) : ['file-0', 'file-1'], true, 'not from the script', false]);
+      const [out, code] = await ended;
+      expect([what, out, code]).toEqual([what, expect.stringContaining(`${work} is still there and can hold readable secrets`), 1]);
+      // The file that was being written when the script was halted can be longer now.
+      const after = new Map(readdirSync(work).map(name => [name, sha(readFileSync(join(work, name)))])), changed = before.filter(([name, hash]) => after.get(name!) !== hash).map(([name]) => name!);
+      expect([what, changed.length <= 1, changed.every(name => after.has(name)), existsSync(folder)]).toEqual([what, true, true, false]);
+      rmSync(away, { recursive: true, force: true });
     }
+    const open = spawnSync('bash', ['-c', `umask 0177; exec python3 -I "$@"`, 'x', SCRIPT, file, saved, join(m.root, 'not-private')], { env, encoding: 'utf8' });
+    expect([open.status, open.stderr, existsSync(join(m.root, 'not-private.unfinished'))]).toEqual([1, expect.stringContaining('doesn\'t keep a folder to your account'), false]);
     const small = join(m.root, 'limited');
     const full = spawnSync('bash', ['-c', `ulimit -f 200; trap '' XFSZ; exec python3 -I "$@"`, 'x', SCRIPT, file, saved, small], { env, encoding: 'utf8' });
     expect([full.stderr, existsSync(small), existsSync(`${small}.unfinished`)]).toEqual([expect.stringContaining('could not be filled'), false, false]);

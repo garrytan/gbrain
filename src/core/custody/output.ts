@@ -1,48 +1,57 @@
 /**
  * Output files the owner asked for. They appear whole or not at all, and until then have no name, so a killed command
  * leaves no part of one. Whatever else a killed command can leave has a record, written first and under a lock held until
- * the work ends, so later commands name it and delete it.
+ * the work ends, so later commands name it. They never delete it.
  */
 import { randomBytes } from 'node:crypto';
-import { closeSync, constants, existsSync, fchmodSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { closeSync, constants, existsSync, fchmodSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { mkdirPrivate } from '../atomic-write.ts';
 import { flushDirectory, flushFile } from '../fs-durable.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { reachedStep, writeNewPrivateFile, type CustodyDirs } from './change.ts';
-import { custodyError } from './errors.ts';
-import { dropTemporary, isMade, isNoting, isTemporary, noteFolder, noteMade, readNotes, withNotes, type Notes } from './made.ts';
+import { custodyError, isCustodyError } from './errors.ts';
+import { holding, isHolding, Made } from './made.ts';
 import { shellPath } from './shown.ts';
 import { keyLeftAt } from './keys.ts';
-import { hasBirth, keysInUse, keyWithHome, nameAway, stampedName, unfinishedFolder, unpublishedKeys } from './state.ts';
+import { keysInUse, keyWithHome, nameAway, stampedName, unfinishedFolder, unpublishedKeys } from './state.ts';
 import { holdStops, noticeStops, throwIfStopped } from './stop.ts';
-import { noUnnamedFiles, writeUnnamed, type UnnamedFile } from './unnamed.ts';
+import { moveNew, noUnnamedFiles, writeUnnamed, type UnnamedFile } from './unnamed.ts';
 
 /** Random names of the private folders that gbrain makes: beside an output, and for a trial restore. */
 const TEMPORARY = /^(?:\.gbrain-custody-[0-9a-f]{16}|gbrain-custody-proof-[0-9a-f]{16})$/;
 interface NewKey { id: string; path: string }
 interface Unfinished { /** What a restore was reading. */ restore?: string; /** The names given to --only. */ only?: readonly string[] | null; temporary?: unknown; machine_key?: NewKey; recovery_key?: NewKey }
 
-/** Runs work that needs a temporary folder which can hold secrets. The folder is recorded first, and everything that is made in it is noted, so what a killed command leaves is named by later ones, and deleted when it is all as noted. */
-export const withTemporary = <T>(dirs: CustodyDirs, temporary: string, work: () => Promise<T>): Promise<T> => withRecord(dirs, { temporary }, work);
+/** Runs work that needs a private folder which can hold secrets, and deletes that folder at the end. It is recorded first, so what a killed command leaves is named by later ones. When it stays, the work didn't end well: `left` says what to tell. */
+export async function withTemporary<T>(dirs: CustodyDirs, temporary: string, work: (made: Made) => Promise<T>, left: () => Error): Promise<T> {
+  const done = await withRecord(dirs, { temporary }, async () => {
+    reachedStep(`folder ${temporary}`);
+    const made = new Made(temporary);
+    try { return await holding(made, () => work(made)); }
+    finally { reachedStep(`delete ${temporary}`); made.drop(); made.close(); }
+  });
+  if (isThere(temporary)) throw left();
+  return done;
+}
+/** What can't be looked at counts as there. */
+export const isThere = (path: string): boolean => { try { return lstatSync(path, { throwIfNoEntry: false }) !== undefined; } catch { return true; } }; // silent-read-ok: it is named then
 /** The same for a new key, which nothing uses until its change is committed. gbrain never deletes it again. When the command ends before that, every later one names it. */
 export const withNewKey = <T>(dirs: CustodyDirs, key: { machine_key: NewKey } | { recovery_key: NewKey }, work: () => Promise<T>): Promise<T> => withRecord(dirs, key, work);
 
 /** A restore that a kill cut short stays named until the same restore, or one that includes it, is finished, or the owner ends the notice. A failure that is reported undoes or names its own part. */
 export async function withRestoreRecord<T>(dirs: CustodyDirs, source: string, only: readonly string[] | null, work: () => Promise<T>): Promise<T> {
-  if (isNoting()) return work(); // A trial restore is on the record of its folder.
+  if (isHolding()) return work(); // A trial restore is on the record of its folder.
   const done = await withRecord(dirs, { restore: source, only }, work, false);
   await visitRecords(dirs, async (record, base) => { if (record.restore === source && (!only || record.only?.every(id => only.includes(id)))) dropRecord(base); });
   return done;
 }
-const dropRecord = (base: string): void => { for (const path of [`${base}.json`, `${base}.made`, `${base}.lock`]) rmSync(path, { force: true }); };
+const dropRecord = (base: string): void => { for (const path of [`${base}.json`, `${base}.lock`]) rmSync(path, { force: true }); };
 
 async function withRecord<T>(dirs: CustodyDirs, record: Unfinished, work: () => Promise<T>, hold = true): Promise<T> {
-  const { temporary } = record;
   const tracked = existsSync(dirs.home);
   const base = tracked ? join(unfinishedFolder(dirs), stampedName(dirs)) : '';
   let lock: ReturnType<typeof acquireNativeLockSync> = null;
-  const notes: Notes = new Map();
   const run = async (): Promise<T> => {
     try {
       if (tracked) {
@@ -51,17 +60,9 @@ async function withRecord<T>(dirs: CustodyDirs, record: Unfinished, work: () => 
         writeNewPrivateFile(`${base}.json`, Buffer.from(JSON.stringify(record), 'utf8'));
         flushDirectory(unfinishedFolder(dirs));
       }
-      if (typeof temporary !== 'string') return await work();
-      return await withNotes(notes, tracked ? `${base}.made` : null, async () => {
-        reachedStep(`folder ${temporary}`);
-        mkdirSync(temporary, { mode: 0o700 });
-        reachedStep(`note ${temporary}`);
-        noteFolder(temporary);
-        return work();
-      });
+      return await work();
     } finally {
-      if (typeof temporary === 'string') { reachedStep(`delete ${temporary}`); dropTemporary(temporary, notes); }
-      if (tracked && (record.restore !== undefined || !await leftoverOf(dirs, record, base))) { reachedStep(`delete ${base}.json`); for (const path of [`${base}.json`, `${base}.made`]) rmSync(path, { force: true }); }
+      if (tracked && (record.restore !== undefined || !await leftoverOf(dirs, record, base))) { reachedStep(`delete ${base}.json`); rmSync(`${base}.json`, { force: true }); }
       lock?.release();
       if (tracked) rmSync(`${base}.lock`, { force: true });
     }
@@ -74,20 +75,15 @@ async function withRecord<T>(dirs: CustodyDirs, record: Unfinished, work: () => 
  * it can't tell whether a store uses that key, the file isn't whole, so nothing shows whose it is, or the record came with a
  * copy of the home that was making it, and that home may use it by now. A key on another disk can belong to a clone of this home. A restore that was cut short is `unfinished`.
  */
-export interface Leftover { kind: 'restore' | 'temporary_file' | 'trial_restore' | 'machine_key' | 'recovery_key'; path: string; keep: 'unfinished' | 'unknown_use' | 'cut_off' | 'other_home' | 'unknown_home' | 'other_disk' | 'replaced' | null; /** The backup or copied folder that a restore was reading. */ source?: string }
+export interface Leftover { kind: 'restore' | 'temporary_file' | 'trial_restore' | 'machine_key' | 'recovery_key'; path: string; keep: 'unfinished' | 'unknown_use' | 'cut_off' | 'other_home' | 'unknown_home' | 'other_disk' | null; /** The backup or copied folder that a restore was reading. */ source?: string }
 
 /** The reasons whose notice the owner can end, although what they are about stays. */
-export const ENDS: ReadonlySet<string> = new Set(['other_home', 'unknown_home', 'other_disk', 'replaced', 'unfinished']);
+export const ENDS: ReadonlySet<string> = new Set(['other_home', 'unknown_home', 'other_disk', 'unfinished']);
 
 async function leftoverOf(dirs: CustodyDirs, { restore, temporary, machine_key: machine, recovery_key: recovery }: Unfinished, base: string): Promise<Leftover | null> {
   if (typeof restore === 'string') return { kind: 'restore', path: dirs.home, keep: 'unfinished', source: restore };
   const away = nameAway(dirs, base);
-  if (typeof temporary === 'string') {
-    const found = TEMPORARY.test(basename(temporary)) && lstatSync(dirname(temporary), { throwIfNoEntry: false })?.isDirectory() ? lstatSync(temporary, { throwIfNoEntry: false }) : undefined;
-    if (!found) return null;
-    const keep = away ?? (!hasBirth(dirname(temporary)) ? 'unknown_home' : isTemporary(temporary, readNotes(`${base}.made`)) ? null : 'replaced');
-    return { kind: basename(temporary).startsWith('.') ? 'temporary_file' : 'trial_restore', path: temporary, keep };
-  }
+  if (typeof temporary === 'string') return !TEMPORARY.test(basename(temporary)) || !isThere(temporary) ? null : { kind: basename(temporary).startsWith('.') ? 'temporary_file' : 'trial_restore', path: temporary, keep: away };
   const key = machine ?? recovery;
   if (!key) return null;
   // The command can be killed after its change was committed and before its record is gone. Then the key is in use.
@@ -123,16 +119,11 @@ export async function leftovers(dirs: CustodyDirs): Promise<Leftover[]> {
   return found;
 }
 
-/** Deletes the temporary folders among it. A key file always stays, and so does anything that isn't proven to be ours. Their records stay too, except that `forget` drops those whose notice the owner can end. */
-export async function sweepOutputs(dirs: CustodyDirs, forget = false): Promise<void> {
+/** Drops the record of everything that is gone by now. With `forget` also of what the owner can end the notice for. Never touches the thing itself. */
+export async function settleOutputs(dirs: CustodyDirs, forget = false): Promise<void> {
   await visitRecords(dirs, async (record, base) => {
-    const left = await leftoverOf(dirs, record, base), drop = forget && ENDS.has(left?.keep ?? '');
-    if (left && !drop) {
-      if (left.kind.endsWith('_key') || left.keep) return;
-      dropTemporary(left.path, readNotes(`${base}.made`));
-      if (existsSync(left.path)) return;
-    }
-    dropRecord(base);
+    const left = await leftoverOf(dirs, record, base);
+    if (!left || forget && ENDS.has(left.keep ?? '')) dropRecord(base);
   });
 }
 
@@ -151,16 +142,19 @@ function setMode(path: string, mode: number): void {
   flushFile(path);
 }
 
+const folderLeft = (folder: string) => (): Error => custodyError('custody_storage_error', `The file is in place, but gbrain could not delete its own temporary folder ${shellPath(folder)}, because something in it is not what gbrain put there, or could not be checked.`, { changed: 'partial', next: `Look at that folder. To delete it: rm -r -- ${shellPath(folder)}` });
 /** A swap needs a second name for the finished file for a moment. Under that one it is always 0600. */
-async function swap(dirs: CustodyDirs, path: string, file: UnnamedFile, mode: number): Promise<void> {
+async function swap(dirs: CustodyDirs, path: string, bytes: Uint8Array, file: UnnamedFile, mode: number, named: Set<string>): Promise<void> {
   const folder = join(dirname(path), `.gbrain-custody-${randomBytes(8).toString('hex')}`), temporary = join(folder, 'file');
-  await withTemporary(dirs, folder, async () => {
-    noteMade(file.stat, true);
+  await withTemporary(dirs, folder, async made => {
     nameNew(file, temporary);
+    const fd = file.take();
+    if (fd !== null) made.addFile(fd, bytes);
     reachedStep(`place ${path}`);
-    if (!isMade(temporary, file.mark)) throw custodyError('custody_storage_error', 'Another program changed the temporary file, so nothing was replaced.');
+    if (!made.isHeld(temporary)) throw custodyError('custody_storage_error', 'Another program changed the temporary file, so nothing was replaced.');
     renameSync(temporary, path);
-  });
+    named.add(path);
+  }, folderLeft(folder));
   if (mode !== 0o600) setMode(path, mode);
 }
 
@@ -168,8 +162,8 @@ async function swap(dirs: CustodyDirs, path: string, file: UnnamedFile, mode: nu
  * Writes new private files. All of them are written and checked first, without a name, and then named one right after
  * another. `replace` swaps an existing file in one rename; without it no file is ever touched. A file that has its name stays when something fails later.
  */
-export async function writeOutputs(dirs: CustodyDirs, files: ReadonlyArray<{ path: string; bytes: Uint8Array }>, options: { replace?: boolean; mode?: number; /** Gets the marks when every file is complete and none has a name yet. */ ready?: (marks: string[]) => void; /** Files that got their name. */ named?: Set<string> } = {}): Promise<void> {
-  const { replace = false, mode = 0o600, named = new Set<string>() } = options;
+export async function writeOutputs(dirs: CustodyDirs, files: ReadonlyArray<{ path: string; bytes: Uint8Array }>, options: { replace?: boolean; mode?: number; /** The private folder that they go into. It holds each one from its name on. */ made?: Made; /** Files that got their name. */ named?: Set<string> } = {}): Promise<void> {
+  const { replace = false, mode = 0o600, made, named = new Set<string>() } = options;
   const ready: UnnamedFile[] = [];
   const folders = new Set(files.map(file => dirname(file.path)));
   await holdStops('files', async () => {
@@ -181,8 +175,14 @@ export async function writeOutputs(dirs: CustodyDirs, files: ReadonlyArray<{ pat
         ready.push(file);
         await throwIfStopped();
       }
-      options.ready?.(ready.map(file => file.mark));
-      for (const [index, { path }] of files.entries()) { if (replace) await swap(dirs, path, ready[index]!, mode); else { nameNew(ready[index]!, path); named.add(path); } }
+      for (const [index, { path, bytes }] of files.entries()) {
+        const file = ready[index]!;
+        if (replace) { await swap(dirs, path, bytes, file, mode, named); continue; }
+        nameNew(file, path);
+        named.add(path);
+        const fd = made ? file.take() : null;
+        if (fd !== null) made!.addFile(fd, bytes);
+      }
       for (const folder of folders) { reachedStep(`sync ${folder}`); flushDirectory(folder); }
       await noticeStops();
     } finally { for (const file of ready) file.close(); }
@@ -197,26 +197,18 @@ export async function writeSealed(dirs: CustodyDirs, path: string, bytes: Uint8A
     await throwIfStopped();
     reachedStep(`place ${path}`);
     const exists = (): never => { throw custodyError('custody_destination_exists', 'A file already exists at the output path.'); };
-    try { linkSync(temporary, path); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST' || existsSync(path)) exists();
-      renameSync(temporary, path); // A disk without links, such as FAT.
-    }
-  });
+    // It has to leave its folder in one step: on a disk that isn't private, nothing in that folder may be deleted.
+    const moved = moveNew(temporary, path);
+    if (moved === 'exists' || moved === 'refused' && existsSync(path)) exists();
+    if (moved === 'refused') renameSync(temporary, path);
+  }, folderLeft(folder));
   flushDirectory(dirname(path));
 }
 export async function writeOutput(dirs: CustodyDirs, path: string, bytes: Uint8Array, options: { replace?: boolean; mode?: number } = {}): Promise<void> {
   const named = new Set<string>();
   try { await writeOutputs(dirs, [{ path, bytes }], { ...options, named }); }
   catch (error) {
-    if (named.size === 0) throw error;
+    if (named.size === 0 || isCustodyError(error)) throw error;
     throw custodyError('custody_storage_error', `The file is complete at ${shellPath(path)}, but the disk failed right after that, so it may not survive a power cut. It can be read by any program that runs as you. gbrain never deletes a file in your own folder.`, { changed: 'partial', next: `Check the disk, and look at the file. To delete it: rm -- ${shellPath(path)}` });
   }
-}
-
-/** Refuses where gbrain could not tell its own file from another one afterwards, so it could not clean up. */
-export function requireCreationTimes(path: string): void {
-  let folder = dirname(path);
-  while (!existsSync(folder) && dirname(folder) !== folder) folder = dirname(folder);
-  if (!hasBirth(folder)) throw custodyError('custody_destination_unsafe', 'The disk of that folder keeps no creation times. After a stop, gbrain could not tell its own readable file from another one there. Nothing was written.', { reason: 'no_creation_time', next: 'Choose a folder on another disk of this computer. The usual disks of Linux and macOS keep creation times.', detail: { field: 'out' } });
 }

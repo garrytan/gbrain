@@ -84,7 +84,7 @@ export async function storeSummary(dirs: CustodyDirs, storage: string | null, st
     credentials: state.credentials.length, invalid: rows.filter(row => row.state === 'invalid').length, unprotected: notProtected(dirs, state, storage).length, unverified: new Set(state.unverified.map(record => record.id)).size, blocked: [],
     last_backup: last ? { at: last.at, destination: last.destination, state: last.state } : null, auto_backup: state.auto_backup, storage_configured: storageConfigured, store_usage: usageOf(state), known_key_files: files,
     machine_key: { id: state.machine_key.id, path: state.machine_key.path, state: await keyFileStatus(state) }, drafts: state.drafts.map(draft => draft.draft_id), pending_bundles: pending, old_stores: oldStores(dirs),
-    live_pending: state.live_pending.map(item => ({ id: item.id, version_id: item.version_id, native_file: null, peer_paths: item.peer_paths })), keys_still_needed: state.keys_still_needed, managed_inventory: state.managed_inventory, readable_pending: state.readable_pending?.folder ?? null, leftovers: await leftovers(dirs),
+    live_pending: state.live_pending.map(item => ({ id: item.id, version_id: item.version_id, native_file: null, peer_paths: item.peer_paths })), keys_still_needed: state.keys_still_needed, managed_inventory: state.managed_inventory, readable_pending: readableLeft(dirs)?.folder ?? null, leftovers: await leftovers(dirs),
     notices: [
       ...(left ? [readableNotice(left)] : []),
       ...notices,

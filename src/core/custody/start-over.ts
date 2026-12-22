@@ -16,9 +16,9 @@ import { custodyError, isCustodyError } from './errors.ts';
 import { newRecoveryKey, openMachineKey, writeKeyFile } from './keys.ts';
 import { withNewKey } from './output.ts';
 import { requireOwnerOnly } from './owner-only.ts';
-import { clearReadable } from './readable.ts';
+import { settleReadable } from './readable.ts';
 import { turnMatchKeys, type MatchList } from './recognition.ts';
-import { finishOrExplain, finishSwitch, movedCredentials, openStore, readState, recordAt, sealedFilesIn, stagedFoldersIn, stampedName, storeStatus, sweepUnpublished, switchPath, withStoreLock, type SwitchRecord } from './state.ts';
+import { finishOrExplain, finishSwitch, movedCredentials, readState, recordAt, sealedFilesIn, stagedFoldersIn, stampedName, storeStatus, sweepUnpublished, switchPath, withStoreLock, type SwitchRecord } from './state.ts';
 import type { CustodyState } from './types.ts';
 
 /** A copied folder can lack a file that its unfinished change had staged. Then the change stays as it is and moves aside with the rest. */
@@ -37,7 +37,7 @@ export async function startOver(dirs: CustodyDirs, input: { recoveryOut: string;
     // Its list of readable files counts even when nothing else in the record can be trusted.
     const listed = old ? null : recordAt(statePath(dirs))?.readable_pending ?? null;
     if (old) old = finishOrLeave(dirs, old);
-    if (old?.readable_pending) try { old = await clearReadable(await openStore(dirs)); } catch { /* silent-read-ok: without the old key nothing can be compared, so the new record names what is left */ }
+    if (old) old = settleReadable(dirs, old);
     const out = input.given ? null : checkDestination(input.recoveryOut, 'key', input.rules);
     if (out?.existing) throw custodyError('custody_destination_exists', 'A file already exists where the recovery key would go.');
     if (out) requireOwnerOnly(out.path, 'recovery-out');

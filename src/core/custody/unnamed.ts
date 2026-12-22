@@ -6,12 +6,14 @@
  * Where the disk or the system can do neither, a new key is written under its own name, and a readable secret is refused.
  */
 import { randomBytes } from 'node:crypto';
-import { closeSync, constants, existsSync, fchmodSync, fstatSync, fsyncSync, openSync, readSync, unlinkSync, writeSync, type BigIntStats } from 'node:fs';
+import { closeSync, constants, existsSync, fchmodSync, fstatSync, fsyncSync, openSync, readSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { dropMade, markFrom, noteMade } from './made.ts';
 import { reachedStep, WRITE_BYTES } from './change.ts';
-import { custodyError, invalid } from './errors.ts';
+import { custodyError, invalid, isCustodyError } from './errors.ts';
+import { systemCall } from './libc.ts';
+import { dropEmpty } from './made.ts';
 import { assertOwnerOnly } from './owner-only.ts';
+import { shellPath } from './shown.ts';
 
 const LINUX_TMPFILE = 0o20000000;
 const HERE = { linux: -100, darwin: -2 };
@@ -20,11 +22,10 @@ const EEXIST = 17;
 
 type Name = (fd: number, path: string) => 'named' | 'exists' | 'refused';
 export interface UnnamedFile {
-  /** Shows later that a file with a name is this one. */
-  mark: string;
-  stat: BigIntStats;
   /** False when the disk refuses after all. Then nothing was named. */
   name(path: string): boolean;
+  /** Hands over the open file that has the name now. Null when nothing shows that the file at that name is this one. */
+  take(): number | null;
   close(): void;
 }
 
@@ -33,39 +34,53 @@ let off = false;
 export function __setUnnamedForTest(enabled: boolean): void { off = !enabled; }
 
 function loadNaming(): Name | null {
-  const { dlopen, FFIType, ptr, read } = require('bun:ffi') as typeof import('bun:ffi');
-  const text = (value: string) => ptr(Buffer.from(`${value}\0`));
-  const { i32, ptr: pointer } = FFIType;
-  const verdict = (done: number, errno: number) => done === 0 ? 'named' as const : errno === EEXIST ? 'exists' as const : 'refused' as const;
+  const verdict = ({ result, errno }: { result: number; errno: number }) => result === 0 ? 'named' as const : errno === EEXIST ? 'exists' as const : 'refused' as const;
   if (process.platform === 'darwin') {
-    const { symbols } = dlopen('libSystem.B.dylib', { fclonefileat: { args: [i32, i32, pointer, i32], returns: i32 }, __error: { args: [], returns: pointer } });
-    return (fd, path) => verdict(symbols.fclonefileat(fd, HERE.darwin, text(path), 0), read.i32(symbols.__error()!, 0));
+    const clone = systemCall('fclonefileat', ['i32', 'i32', 'ptr', 'i32']);
+    return clone && ((fd, path) => verdict(clone(fd, HERE.darwin, path, 0)));
   }
-  for (const lib of ['libc.so.6', 'libc.so', `libc.musl-${process.arch === 'x64' ? 'x86_64' : 'aarch64'}.so.1`]) {
-    try {
-      const { symbols } = dlopen(lib, { linkat: { args: [i32, pointer, i32, pointer, i32], returns: i32 }, __errno_location: { args: [], returns: pointer } });
-      return (fd, path) => verdict(symbols.linkat(HERE.linux, text(`/proc/self/fd/${fd}`), HERE.linux, text(path), FOLLOW), read.i32(symbols.__errno_location()!, 0));
-    } catch { /* silent-read-ok: the next spelling of the C library */ }
-  }
-  return null;
+  const link = systemCall('linkat', ['i32', 'ptr', 'i32', 'ptr', 'i32']);
+  return link && ((fd, path) => verdict(link(HERE.linux, `/proc/self/fd/${fd}`, HERE.linux, path, FOLLOW)));
 }
 
+/** Moves a file to a name that must be free, in one step. `refused` when the disk or the system can't. */
+export function moveNew(from: string, to: string): 'moved' | 'exists' | 'refused' {
+  const done = off ? null : process.platform === 'darwin' ? systemCall('renamex_np', ['ptr', 'ptr', 'i32'])?.(from, to, 4)
+    : systemCall('syscall', ['i64', 'i32', 'ptr', 'i32', 'ptr', 'i32'], 'i64')?.(process.arch === 'x64' ? 316 : 276, HERE.linux, from, HERE.linux, to, 1);
+  return !done ? 'refused' : done.result === 0 ? 'moved' : done.errno === EEXIST ? 'exists' : 'refused';
+}
+
+const openNameless = (folder: string): number => openSync(folder, LINUX_TMPFILE | constants.O_DIRECTORY | constants.O_RDWR, 0o600);
+/** An open empty file in a folder, to see what the disk does with one. It has no name, or on a disk or system without such files it had one for a moment. */
+export function emptyFile(folder: string): number {
+  if (process.platform === 'linux' && !off) try { return openNameless(folder); } catch { /* silent-read-ok: then one with a name */ }
+  const at = join(folder, `.gbrain-custody-${randomBytes(8).toString('hex')}.tmp`), fd = openSync(at, 'wx+', 0o600);
+  reachedStep(`empty ${at}`);
+  if (!dropEmpty(at, fd)) { closeSync(fd); throw emptyLeft(at); }
+  return fd;
+}
+const emptyLeft = (at: string): Error => custodyError('custody_storage_error', `gbrain made an empty file to try that disk and could not delete it: ${shellPath(at)}. It holds nothing. Nothing else was written.`, { next: `Look at it, and delete it with: rm -- ${shellPath(at)}` });
 function openEmpty(folder: string, name: Name): number | null {
   if (process.platform === 'linux') {
-    const fd = openSync(folder, LINUX_TMPFILE | constants.O_DIRECTORY | constants.O_RDWR, 0o600);
+    const fd = openNameless(folder);
     if (existsSync(`/proc/self/fd/${fd}`)) return fd;
     closeSync(fd);
     return null;
   }
-  const at = join(folder, `.gbrain-custody-${randomBytes(8).toString('hex')}.tmp`);
-  const fd = openSync(at, 'wx+', 0o600);
-  const mark = markFrom(fstatSync(fd, { bigint: true }));
-  try {
-    unlinkSync(at);
-    // An empty file shows whether this disk can clone, before anything secret is written.
-    const cloned = name(fd, at) === 'named';
-    if (cloned) { dropMade(at, mark); return fd; }
-  } catch (error) { dropMade(at, mark); closeSync(fd); throw error; }
+  // An empty file shows whether this disk can clone, before anything secret is written.
+  const fd = emptyFile(folder), at = join(folder, `.gbrain-custody-${randomBytes(8).toString('hex')}.tmp`);
+  const clone = name(fd, at) === 'named' ? openClone(at, fd) : null;
+  if (clone === null) { closeSync(fd); return null; }
+  const gone = dropEmpty(at, clone);
+  closeSync(clone);
+  if (!gone) { closeSync(fd); throw emptyLeft(at); }
+  return fd;
+}
+/** Opens the file that a clone just made. It has the creation time of the first one, to the nanosecond. */
+function openClone(path: string, from: number): number | null {
+  let fd: number;
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return null; } // silent-read-ok: then it isn't known, and stays
+  if (fstatSync(fd, { bigint: true }).birthtimeNs === fstatSync(from, { bigint: true }).birthtimeNs) return fd;
   closeSync(fd);
   return null;
 }
@@ -77,6 +92,13 @@ const SPARE = 32;
 export const noUnnamedFiles = (): Error => custodyError('custody_destination_unsafe', 'The disk of that folder cannot hold a file without a name while it is written. A command that is stopped there could leave a hidden part of a secret, so nothing was written.', {
   reason: 'no_unnamed_files', next: 'Choose a folder on another disk of this computer. Its own disk usually works. Network folders, most USB drives and the own disk of a container often do not. Inside a container, use a mounted volume. On Linux, a new folder in /dev/shm works too, and is gone after a restart.', detail: { field: 'out' },
 });
+/** How many files this command may hold open, counted up to the number that it wants. */
+export function mostOpen(count: number): number {
+  const open: number[] = [];
+  try { while (open.length < count + SPARE) open.push(openSync('/dev/null', 'r')); } catch { /* silent-read-ok: the count is the answer */ }
+  for (const each of open) closeSync(each);
+  return Math.max(0, open.length - SPARE);
+}
 /** Refuses before anything is written when `count` readable files can't all be complete before the first one gets a name. */
 export function requireUnnamed(folder: string, count: number): void {
   let at = folder;
@@ -85,13 +107,17 @@ export function requireUnnamed(folder: string, count: number): void {
   try {
     if (naming === undefined && available()) naming = loadNaming();
     fd = available() && naming ? openEmpty(at, naming) : null;
-  } catch { /* silent-read-ok: the refusal below says it */ }
+  } catch (error) { if (isCustodyError(error)) throw error; } // silent-read-ok: the refusal below says it
   if (fd === null) throw noUnnamedFiles();
-  const open = [fd];
-  try { while (open.length < count + SPARE) open.push(openSync('/dev/null', 'r')); } catch { /* silent-read-ok: the count below is the answer */ }
-  for (const each of open) closeSync(each);
-  const most = Math.max(0, open.length - SPARE);
+  closeSync(fd);
+  const most = mostOpen(count);
   if (most < count) throw invalid(`This would write ${count} readable files, and the system lets this command have at most ${most} open at once. Nothing was written.`, { reason: 'too_many_files', next: `Restore them in parts: name at most ${most} of them with --only, and give each part a new folder.`, detail: { field: 'write-files', count, most } });
+}
+
+/** A trial restore holds each stored version and about a dozen files and folders of its own, to be able to delete them. */
+export function requireTrialFiles(versions: number): void {
+  const count = versions + 16, most = mostOpen(count);
+  if (most < count) throw invalid(`The trial restore needs ${count} files open at once, and the system lets this command have at most ${most}. Nothing was changed.`, { reason: 'too_many_files', next: `Allow more in this terminal with: ulimit -n ${Math.max(4096, 2 * count)}. Then run the same command again.`, detail: { field: 'recovery-key', count, most } });
 }
 
 /** Writes and checks the bytes that will be at `target`. Throws when the disk is full or fails, and then nothing is left. */
@@ -102,7 +128,7 @@ export function writeUnnamed(target: string, bytes: Uint8Array, mode: number): U
   try {
     if (naming === undefined) naming = loadNaming();
     fd = naming && openEmpty(folder, naming);
-  } catch { return null; } // silent-read-ok: this disk or system can't, and the caller deals with null
+  } catch (error) { if (isCustodyError(error)) throw error; return null; } // silent-read-ok: this disk or system can't, and the caller deals with null
   if (fd === null) return null;
   const open = fd;
   try {
@@ -116,15 +142,15 @@ export function writeUnnamed(target: string, bytes: Uint8Array, mode: number): U
     for (let got = 1; got > 0 && size < back.length; size += got) got = readSync(open, back, size, back.length - size, size);
     if (!back.subarray(0, size).equals(bytes)) throw new Error('A new file did not read back as written.');
   } catch (error) { closeSync(open); throw error; }
-  const stat = fstatSync(open, { bigint: true });
-  noteMade(stat, true);
+  let named: number | null = null, taken = false;
   return {
-    mark: markFrom(stat), stat,
     name(path) {
       const done = naming!(open, path);
       if (done === 'exists') throw Object.assign(new Error('A file is already there.'), { code: 'EEXIST' });
+      if (done === 'named') named = process.platform === 'darwin' ? openClone(path, open) : open;
       return done === 'named';
     },
-    close: () => closeSync(open),
+    take: () => { const fd = named; if (fd !== null) { named = null; taken = true; if (fd !== open) closeSync(open); } return fd; },
+    close: () => { if (named !== null && named !== open) closeSync(named); if (!taken) closeSync(open); named = null; taken = true; },
   };
 }

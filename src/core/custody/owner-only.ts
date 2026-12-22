@@ -1,12 +1,12 @@
 /**
  * Whether a disk really keeps a file to its owner. A mode of 0600 means nothing on a disk that has no permissions, so this
- * is tried with an empty file before any key or readable secret is written there. The file has a name for a moment only.
+ * is tried with an empty file before any key or readable secret is written there. On Linux that file has no name.
  */
-import { randomBytes } from 'node:crypto';
-import { closeSync, constants, existsSync, fchmodSync, fstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { custodyError } from './errors.ts';
-import { dropMade, markFrom } from './made.ts';
+import { closeSync, existsSync, fchmodSync, fstatSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { custodyError, isCustodyError } from './errors.ts';
+import { systemCall } from './libc.ts';
+import { emptyFile } from './unnamed.ts';
 
 type Problem = 'other_owner' | 'modes_ignored' | 'owners_ignored' | 'shared_by_list' | 'decided_elsewhere' | 'windows' | 'unknown';
 let forced: Problem | null = null;
@@ -46,18 +46,14 @@ export function listSharesRead(bytes: Buffer): boolean {
 const NO_LIST = new Set([61, 95]);
 function sharedByNfsList(fd: number): Problem | null {
   try {
-    const { dlopen, FFIType, ptr, read } = require('bun:ffi') as typeof import('bun:ffi');
-    for (const lib of ['libc.so.6', `libc.musl-${process.arch === 'x64' ? 'x86_64' : 'aarch64'}.so.1`]) {
-      let symbols;
-      try { ({ symbols } = dlopen(lib, { fgetxattr: { args: [FFIType.i32, FFIType.ptr, FFIType.ptr, FFIType.u64], returns: FFIType.i64 }, __errno_location: { args: [], returns: FFIType.ptr } })); } catch { continue; } // silent-read-ok: the next spelling of the C library
-      for (const name of ['system.nfs4_acl', 'system.nfs4_acl_xdr']) {
-        const value = Buffer.alloc(65_536), size = Number(symbols.fgetxattr(fd, ptr(Buffer.from(`${name}\0`)), ptr(value), value.length));
-        if (size < 0) { if (NO_LIST.has(read.i32(symbols.__errno_location()!, 0))) continue; return 'unknown'; }
-        if (listSharesRead(value.subarray(0, size))) return 'shared_by_list';
-      }
-      return null;
+    const get = systemCall('fgetxattr', ['i32', 'ptr', 'ptr', 'u64'], 'i64');
+    if (!get) return 'unknown';
+    for (const name of ['system.nfs4_acl', 'system.nfs4_acl_xdr']) {
+      const value = Buffer.alloc(65_536), { result, errno } = get(fd, name, value, value.length);
+      if (result < 0) { if (NO_LIST.has(errno)) continue; return 'unknown'; }
+      if (listSharesRead(value.subarray(0, result))) return 'shared_by_list';
     }
-    return 'unknown';
+    return null;
   } catch { return 'unknown'; } // silent-read-ok: what can't be checked is refused
 }
 function linuxProblem(folder: string, fd: number): Problem | null {
@@ -121,21 +117,15 @@ export function requireOwnerOnly(path: string, use: keyof typeof WHERE): void {
   const refuse = (reason: string, message: string, next: string = WHERE[use]): never => { throw custodyError('custody_destination_unsafe', `${message} Nothing was written.`, { reason, next, detail: { field: use } }); };
   let folder = dirname(path);
   while (!existsSync(folder) && dirname(folder) !== folder) folder = dirname(folder);
-  const at = join(folder, `.gbrain-custody-${randomBytes(8).toString('hex')}.tmp`);
   let fd: number;
-  try { fd = openSync(at, constants.O_CREAT | constants.O_EXCL | constants.O_RDWR | constants.O_NOFOLLOW, 0o600); }
-  catch { return refuse('not_writable', 'gbrain cannot make a file in that folder.'); }
+  try { fd = emptyFile(folder); } catch (error) { if (isCustodyError(error)) throw error; return refuse('not_writable', 'gbrain cannot make a file in that folder.'); }
   let problem: Problem | null;
-  try { dropMade(at, markFrom(fstatSync(fd, { bigint: true })), Buffer.alloc(0)); problem = forced ?? problemOf(fd, folder, true); } finally { closeSync(fd); }
+  try { problem = forced ?? problemOf(fd, folder, true); } finally { closeSync(fd); }
   if (problem) refuse('not_owner_only', `Other users could read a file there, whatever its permissions say. ${WHY[problem]}`, problem === 'windows' ? 'Use gbrain custody on Linux or macOS, or inside WSL on the disk of WSL itself. Backups of it can go anywhere.' : undefined);
 }
 
-/** Whether a folder is this user's and lets nobody else in. What can't be checked counts as no. */
-export function isPrivateFolder(path: string): boolean {
-  let fd: number;
-  try { fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW); } catch { return false; } // silent-read-ok: not a folder of this user
-  try { return (forced ?? problemOf(fd, path, false, 0o700)) === null; } finally { closeSync(fd); }
-}
+/** Whether an open folder is this user's and lets nobody else in. What can't be checked counts as no. */
+export const isPrivateFolder = (path: string, fd: number): boolean => (forced ?? problemOf(fd, path, false, 0o700)) === null;
 
 /** The last look, at the real file while it is still empty, before its first byte. */
 export function assertOwnerOnly(fd: number, folder: string): void {

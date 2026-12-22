@@ -14,7 +14,7 @@ import { acquireNativeLock } from '../persistence/native-lock.ts';
 import { ChangeConflictError, digestAt, finishChange, fromRecord, locateSealed, STORED_PATH, reachedStep, statePath, sweepStaging, writeNewPrivateFile, writeState, type CustodyDirs } from './change.ts';
 import { EnvelopeError, isRecipient, machineKeyIdOf, openRaw, recoveryCheck, recoveryIdOf, sameHex } from './envelope.ts';
 import { custodyError } from './errors.ts';
-import { isNoting, noteFolder } from './made.ts';
+import { holdFolder, isHolding } from './made.ts';
 import { keyLeftAt, openMachineKey, writeKeyFile, type OpenKey } from './keys.ts';
 import { shellPath } from './shown.ts';
 import { holdStops } from './stop.ts';
@@ -210,7 +210,7 @@ export function isState(value: unknown): value is CustodyState {
   if (typeof state !== 'object' || state === null || state.version !== 1) return false;
   const lists = [state.credentials, state.unverified, state.drafts, state.accepting, state.pending_bundles, state.live_pending, state.keys_still_needed, state.receipts, state.never_readable, state.managed_ok, state.match_keys, state.settled_sets, state.recovery?.restore_proofs, state.recovery?.known_key_files];
   if (state.creds_dir !== null && typeof state.creds_dir !== 'string') return false;
-  if (state.readable_pending !== null && !(typeof state.readable_pending === 'object' && typeof state.readable_pending.folder === 'string' && Array.isArray(state.readable_pending.files) && state.readable_pending.files.every(file => isText(CREDENTIAL_ID, file.id) && isText(VERSION_ID, file.version_id) && (file.made === null || typeof file.made === 'string')))) return false;
+  if (state.readable_pending !== null && !(typeof state.readable_pending === 'object' && typeof state.readable_pending.folder === 'string' && Array.isArray(state.readable_pending.files) && state.readable_pending.files.every(file => isText(CREDENTIAL_ID, file.id) && isText(VERSION_ID, file.version_id)))) return false;
   const { applying } = state;
   if (applying !== null && !(typeof applying === 'object' && isText(/^[0-9a-f]{16}$/, applying.op) && Array.isArray(applying.files) && applying.files.every(file => isText(STORED_PATH, file.target) && (file.staged === null || isText(STORED_PATH, file.staged))))) return false;
   if (!lists.every(Array.isArray) || typeof state.machine_key?.path !== 'string' || typeof state.auto_backup !== 'boolean') return false;
@@ -260,7 +260,7 @@ function keepPrivate(folder: string): void {
 
 export async function withStoreLock<T>(dirs: CustodyDirs, work: () => Promise<T>): Promise<T> {
   mkdirSync(dirs.home, { recursive: true, mode: 0o700 });
-  if (isNoting()) { noteFolder(dirs.home); writeNewPrivateFile(join(dirs.home, 'custody.lock'), Buffer.alloc(0)); }
+  if (isHolding()) { holdFolder(dirs.home); writeNewPrivateFile(join(dirs.home, 'custody.lock'), Buffer.alloc(0)); }
   const lock = await acquireNativeLock(join(dirs.home, 'custody.lock'), { timeoutMs: LOCK_WAIT_MS });
   if (!lock) throw custodyError('custody_lock_busy', 'Another custody command is still running after 10 seconds.');
   try { return await holdStops('change', async () => { finishSwitch(dirs); await sweepUnpublished(dirs); keepPrivate(dirs.creds); return work(); }); } finally { await lock.release(); }
@@ -321,7 +321,7 @@ export async function withStore<T>(dirs: CustodyDirs, work: (session: Session) =
   return withStoreLock(dirs, async () => {
     finishInterrupted(dirs);
     const session = await openStore(dirs);
-    if (session.state.readable_pending) session.state = await (await import('./readable.ts')).clearReadable(session);
+    if (session.state.readable_pending) session.state = (await import('./readable.ts')).settleReadable(dirs, session.state);
     if (session.state.accepting.length > 0) await (await import('./accept.ts')).finishAccepting(session);
     return work(session);
   });
@@ -337,7 +337,7 @@ export function publishNewStore(dirs: CustodyDirs, state: CustodyState, machineI
   const op = randomBytes(8).toString('hex');
   const staging = join(dirs.creds, `.staged-${op}`);
   try {
-    for (const folder of [building, join(building, 'versions')]) { mkdirSync(folder, { recursive: true, mode: 0o700 }); noteFolder(folder); }
+    for (const folder of [building, join(building, 'versions')]) { mkdirSync(folder, { recursive: true, mode: 0o700 }); holdFolder(folder); }
     for (const file of files.versions) writeNewPrivateFile(join(building, 'versions', `${file.versionId}.age`), file.bytes);
     flushDirectory(join(building, 'versions'));
     reachedStep('new_versions');
@@ -364,7 +364,8 @@ export function publishNewStore(dirs: CustodyDirs, state: CustodyState, machineI
     reachedStep('new_published');
     return finishChange(dirs, next);
   } catch (error) {
-    if (existsSync(building)) {
+    // What a trial restore made is looked at and deleted with its folder.
+    if (existsSync(building) && !isHolding()) {
       if (existsSync(state.machine_key.path)) noteKey(dirs, { id: state.machine_key.id, path: state.machine_key.path }, homeStamp(dirs));
       for (const path of [building, staging]) rmSync(path, { recursive: true, force: true });
     }

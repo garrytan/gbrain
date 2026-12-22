@@ -6,7 +6,7 @@
  * credentials stay apart and inactive until the owner accepts them at a terminal: anyone who copied a machine's record and key could
  * have forged the bundle around them.
  */
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, rmdirSync, statSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { hostname, networkInterfaces } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { StorageBackend } from '../storage.ts';
@@ -23,14 +23,15 @@ import { authKeyOf, EnvelopeError, MAX_BUNDLE_BYTES, newId, openEnvelope, sealEn
 import { custodyError, invalid, isCustodyError } from './errors.ts';
 import type { Missing, Unreadable } from './folder.ts';
 import { machineKeyFolder, type OpenKey } from './keys.ts';
-import { isMade, markAt } from './made.ts';
-import { requireCreationTimes, withRestoreRecord, writeOutputs, writeSealed } from './output.ts';
+import { Made } from './made.ts';
+import { isThere, withRestoreRecord, writeOutputs, writeSealed } from './output.ts';
 import { requireOwnerOnly } from './owner-only.ts';
-import { dropReadable, requireNoReadable } from './readable.ts';
+import { requireNoReadable } from './readable.ts';
+import { shellPath } from './shown.ts';
 import { holdStops, throwIfStopped } from './stop.ts';
 import { neverReadable, openMatchKeys } from './recognition.ts';
 import {
-  currentPath, damagedVersions, folderStamp, homeStamp, openStore, publishNewStore, readState, requireRoom, storeStatus, storedFiles, versionPath, whyUnprotected,
+  currentPath, damagedVersions, homeStamp, openStore, publishNewStore, readState, requireRoom, storeStatus, storedFiles, versionPath, whyUnprotected,
   oldStores, withStore, withStoreLock, type OldStore, type Session, type UnprotectedReason,
 } from './state.ts';
 import { BUNDLE_ID, CREDENTIAL_ID, FILE_TYPES, isText, VERSION_ID, type CredentialType, type CustodyState, type Origin, type Receipt, type VersionRecord } from './types.ts';
@@ -451,11 +452,11 @@ export async function previewRestore(dirs: CustodyDirs, input: RestoreInput): Pr
   if (session?.state.recovery.recovery_id === input.given.key.id) requireRecoveryKey(session.state, input.given.key);
   const { groups, proof } = await planGroups(input, session);
   requireRoomToWrite(dirs, input, groups);
-  if (session && input.writeFiles !== null) await requireNoReadable(session);
+  if (session && input.writeFiles !== null) requireNoReadable(session.state);
   return planOf(input, groups, proof, session?.state ?? null);
 }
 /** Refused in the preview already, and again before anything is written. */
-const requireRoomToWrite = (dirs: CustodyDirs, input: RestoreInput, groups: Group[]): void => { const folder = exportFolder(dirs, input); if (folder) { requireUnnamed(folder.path, readableOf(groups).length); requireOwnerOnly(folder.path, 'out'); requireCreationTimes(folder.path); } };
+const requireRoomToWrite = (dirs: CustodyDirs, input: RestoreInput, groups: Group[]): void => { const folder = exportFolder(dirs, input); if (folder) { requireUnnamed(folder.path, readableOf(groups).length); requireOwnerOnly(folder.path, 'out'); } };
 function exportFolder(dirs: CustodyDirs, input: RestoreInput): ReturnType<typeof checkDestination> | null {
   const folder = input.writeFiles === null ? null : checkDestination(input.writeFiles, 'folder', input.rules);
   if (folder?.existing) throw custodyError('custody_destination_exists', 'The folder for --write-files already exists.');
@@ -485,14 +486,13 @@ export interface RestoreResult {
  */
 export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expect: string): Promise<RestoreResult> {
   const folder = exportFolder(dirs, input);
-  let made: string | null = null;
-  const named = new Set<string>();
+  let made: Made | null = null;
   const kind = requireRestorableHome(dirs);
   // A refusal must not leave a new gbrain folder behind, so a new home is checked before its lock is made.
   if (kind === 'fresh') requireRoomToWrite(dirs, input, (await planGroups(input, null)).groups);
   const source = input.bundle.body.bundle_id ?? `folder-${input.bundle.sha256.slice(0, 16)}`;
   const work = async (session: Session | null): Promise<RestoreResult> => {
-    if (session && folder) await requireNoReadable(session);
+    if (session && folder) requireNoReadable(session.state);
     if (session?.state.recovery.recovery_id === input.given.key.id) requireRecoveryKey(session.state, input.given.key);
     const { groups, proof } = await planGroups(input, session);
     const plan = planOf(input, groups, proof, session?.state ?? null);
@@ -542,23 +542,22 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
     requireRoom(next);
     // Everything was checked. From here on something is written.
     const readable = folder ? readableOf(groups) : [], written: RestoreResult['written'] = [];
-    const drop = async (): Promise<void> => {
+    /** All of it goes, or what stays keeps its record, and every command names it. */
+    const drop = (): void => {
       written.length = 0;
-      const values = new Map(readable.map(item => [item.version_id, item.value]));
-      try { await dropReadable(dirs, next, async id => values.get(id) ?? null, named); } catch { /* silent-read-ok: what is left stays on the record, and every command names it */ }
+      if (made?.drop()) try { writeState(dirs, next = { ...next, readable_pending: null }); } catch { /* silent-read-ok: the next command sees that the folder is gone, and ends the record */ }
     };
     let committed = false;
     const restoreAll = (): Promise<void> => withRestoreRecord(dirs, source, input.only, async () => {
       if (folder) {
         reachedStep(`folder ${folder.path}`);
         mkdirSync(dirname(folder.path), { recursive: true });
-        try { mkdirSync(folder.path, { mode: 0o700 }); }
+        try { made = new Made(folder.path); }
         catch (error) { throw (error as NodeJS.ErrnoException).code === 'EEXIST' ? custodyError('custody_destination_exists', 'The folder for --write-files already exists.') : error; }
-        made = markAt(folder.path);
-        mkdirPrivate(join(folder.path, 'files'), folder.path);
+        made.addFolder(join(folder.path, 'files'));
         // Again, now that the folder is there: on a disk that ignores case its name alone can hide it.
         requireOnlyReadable(folder.path, base.machine_key.path, dirs);
-        next = { ...next, readable_pending: { home: homeStamp(dirs), folder: folder.path, made: folderStamp(folder.path), files: readable.map(item => ({ id: item.id, version_id: item.version_id, made: null })), changed: false } };
+        next = { ...next, readable_pending: { home: homeStamp(dirs), folder: folder.path, files: readable.map(item => ({ id: item.id, version_id: item.version_id })) } };
       }
       if (session) next = applyChange(dirs, 'restore', next, files);
       else {
@@ -570,12 +569,9 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
       if (folder) {
         const path = (id: string): string => join(folder.path, 'files', id);
         try {
-          await writeOutputs(dirs, readable.map(item => ({ path: path(item.id), bytes: item.value })), { named, ready: marks => {
-            next = { ...next, readable_pending: { ...next.readable_pending!, files: next.readable_pending!.files.map((file, index) => ({ ...file, made: marks[index]! })) } };
-            writeState(dirs, next);
-          } });
+          await writeOutputs(dirs, readable.map(item => ({ path: path(item.id), bytes: item.value })), { made: made! });
           for (const { id, document } of readable) written.push({ id, path: path(id), described_path: document.descriptor.path, mode: `0${(document.descriptor.mode ?? 0o600).toString(8)}` });
-        } catch { await drop(); }
+        } catch { drop(); }
       }
     });
     if (!folder) await restoreAll();
@@ -588,7 +584,7 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
         // Last of all, so a kill at any moment before this leaves the files on the record.
         writeState(dirs, { ...next, readable_pending: null });
         await throwIfStopped();
-      } catch (error) { if (!committed) throw error; await drop(); }
+      } catch (error) { if (!committed) throw error; drop(); }
     });
     return {
       source: plan.source, unreadable: plan.unreadable, unreadable_total: plan.unreadable_total, missing: plan.missing, record_read: plan.record_read, omitted: plan.omitted, excluded: plan.excluded,
@@ -600,9 +596,10 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
   let result: RestoreResult;
   try { result = kind === 'existing' ? await withStore(dirs, work) : await withStoreLock(dirs, () => { if (requireRestorableHome(dirs) !== 'fresh') throw custodyError('custody_preview_changed', 'Another command created a store here after the preview.'); return work(null); }); }
   catch (error) {
-    if (folder && made && isMade(folder.path, made)) for (const path of [join(folder.path, 'files'), folder.path]) try { rmdirSync(path); } catch { /* never created, or not empty */ }
+    const folderPath = (made as Made | null)?.path;
+    if (folderPath && !(made as unknown as Made).drop() && isThere(folderPath)) throw custodyError('custody_storage_error', `${isCustodyError(error) ? error.message : 'The restore failed.'} gbrain also could not delete the new folder that it had made, ${shellPath(folderPath)}, because something in it is not what gbrain put there, or could not be checked.`, { changed: 'partial', next: `Look at that folder. To delete it: rm -r -- ${shellPath(folderPath)}` });
     throw error;
-  }
+  } finally { (made as Made | null)?.close(); }
   const kept = join(dirs.home, 'custody-pending', `${input.bundle.body.bundle_id}.age`);
   if (!input.bundle.folder && existsSync(kept) && sealedDigest(readFileSync(kept)) === input.bundle.sha256) {
     const cover = await allStoredHere(await openStore(dirs), input.bundle.entries, input.bundle.sha256);
@@ -612,9 +609,8 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
 }
 
 /** Restores a downloaded bundle into an empty temporary home, from the bundle and the key alone. Opened bytes stay in memory. */
-export async function proveRestore(bytes: Buffer, given: GivenKey, temporary: string, sourceRules: DestinationRules): Promise<{ complete: boolean; entries: number }> {
+export async function proveRestore(bundle: Awaited<ReturnType<typeof openBundle>>, given: GivenKey, temporary: string, sourceRules: DestinationRules): Promise<{ complete: boolean; entries: number }> {
   const dirs: CustodyDirs = { home: join(temporary, '.gbrain'), custody: join(temporary, '.gbrain', 'custody'), creds: join(temporary, '.gbrain', 'creds') };
-  const bundle = await openBundle(bytes, given.key);
   const input: RestoreInput = { bundle, given: { ...given, path: null }, only: null, bundleSha256: bundle.sha256, writeFiles: null, machineKeyPath: join(temporary, 'key', 'machine.key'), rules: { ...sourceRules, gbrainHome: dirs.home, reserved: [], sourcesKnown: true } };
   const plan = await previewRestore(dirs, input);
   await applyRestore(dirs, input, plan.hash);

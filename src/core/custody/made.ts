@@ -1,78 +1,131 @@
 /**
- * Cleaning up after a command that failed, was stopped or was killed. Files are deleted only inside a folder that the same
- * command made, that belongs to this user and that lets nobody else in. Anywhere else a leftover stays, private to its
- * owner, and is named. gbrain can't see another program that runs as the same user in the moment between its last look and
- * the delete.
+ * Cleaning up. gbrain deletes only what the running command made itself and still holds open, and only inside a folder that
+ * the same command made, that belongs to this user and that lets nobody else in. While a file is held open the disk can't
+ * give its number to another one, so a file that something else put at its name always shows, also one with the same bytes.
+ * Everything is looked at once before the first delete, and each thing again right before its own, through the handle of the
+ * folder it is in. The first difference or doubt ends the cleaning, and what is left stays and is named.
  *
- * A name proves nothing, and equal bytes don't either: the owner or another program can have put the same thing there. The
- * proof is a mark, the number on the disk and the time it was made, noted before it gets its name or its first byte. On
- * macOS a file without a name gets another number when it gets its name, and keeps the time, to the nanosecond.
+ * After a kill nothing is held any more, so no later command deletes any of it. It is private to its owner, and is named.
+ *
+ * Not covered: another program of the same user in the moment between the last look and the delete, or between the moment
+ * when something gets its name and the moment when gbrain opens it there.
  */
-import { closeSync, lstatSync, openSync, readdirSync, readFileSync, rmdirSync, unlinkSync, writeSync, type BigIntStats } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, type BigIntStats } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { reachedStep } from './change.ts';
+import { systemCall } from './libc.ts';
 import { isPrivateFolder } from './owner-only.ts';
-import { hasBirth } from './state.ts';
 
-export function markFrom({ ino, birthtimeNs }: BigIntStats): string { return process.platform === 'darwin' ? String(birthtimeNs) : `${ino}:${birthtimeNs}`; }
-const look = (path: string): BigIntStats | undefined => lstatSync(path, { bigint: true, throwIfNoEntry: false });
-export const markAt = (path: string): string => markFrom(lstatSync(path, { bigint: true }));
-export const isMade = (path: string, mark: unknown): boolean => { const stat = look(path); return stat !== undefined && markFrom(stat) === mark; };
-/** Whether files may be deleted in this folder at all. */
-export const isOwnFolder = (path: string): boolean => look(path)?.isDirectory() === true && hasBirth(path) && isPrivateFolder(path);
+const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK } = constants;
+const REMOVE_FOLDER = process.platform === 'darwin' ? 0x80 : 0x200;
+const keyOf = ({ dev, ino }: BigIntStats): string => `${dev}:${ino}`;
+const statOf = (fd: number): BigIntStats => fstatSync(fd, { bigint: true });
 
-/** Deletes a file only when it is the one with this mark and still holds these bytes. It is looked at again right before, with nothing in between. */
-export function dropMade(path: string, mark: unknown, bytes?: Uint8Array): 'gone' | 'other' {
-  const first = look(path);
-  if (!first) return 'gone';
-  if (!first.isFile() || markFrom(first) !== mark || bytes && !readFileSync(path).equals(bytes)) return 'other';
-  const last = look(path);
-  if (last && (markFrom(last) !== mark || last.ctimeNs !== first.ctimeNs)) return 'other';
-  if (last) unlinkSync(path);
-  return 'gone';
+export const openFolder = (path: string): number => openSync(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+/** Opens a name inside an open folder, and gives null when it can't be opened. Never follows a link and never waits. */
+function openIn(folder: number, name: string): number | null {
+  const done = systemCall('openat', ['i32', 'ptr', 'i32'])?.(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  return done && done.result >= 0 ? done.result : null;
 }
-
-/** Everything that a command made in its temporary folder: each mark, and the time of the last write once a file is complete. */
-export type Notes = Map<string, string | null>;
-let notes: { all: Notes; fd: number | null } | null = null;
-export const isNoting = (): boolean => notes !== null;
-export function noteMade(stat: BigIntStats, complete = false): void {
-  if (!notes) return;
-  const mark = markFrom(stat), written = complete ? String(stat.mtimeNs) : null;
-  notes.all.set(mark, written);
-  if (notes.fd !== null) writeSync(notes.fd, `${mark} ${written ?? '-'}\n`);
+function deleteIn(folder: number, name: string, isFolder: boolean): void {
+  const done = systemCall('unlinkat', ['i32', 'ptr', 'i32'])?.(folder, name, isFolder ? REMOVE_FOLDER : 0);
+  if (done?.result !== 0) throw new Error('It could not be deleted.');
 }
-export const noteFolder = (path: string): void => { if (notes) noteMade(lstatSync(path, { bigint: true })); };
-/** Notes what `work` makes, also in a file when a later command may have to clean up. */
-export async function withNotes<T>(all: Notes, file: string | null, work: () => Promise<T>): Promise<T> {
-  const before = notes, fd = file === null ? null : openSync(file, 'wx', 0o600);
-  notes = { all, fd };
-  try { return await work(); } finally { notes = before; if (fd !== null) closeSync(fd); }
+/** Whether the thing at a name in an open folder is the one that is open as `held`. */
+function isAt(folder: number, name: string, held: number): boolean {
+  const fd = openIn(folder, name);
+  if (fd === null) return false;
+  try { return keyOf(statOf(fd)) === keyOf(statOf(held)); } finally { closeSync(fd); }
 }
-export function readNotes(file: string): Notes {
-  let text: string;
-  try { text = readFileSync(file, 'utf8'); } catch { return new Map(); } // silent-read-ok: without notes nothing is proven, so nothing is deleted
-  return new Map([...text.matchAll(/^(\S+) (\d+|-)$/gm)].map(([, mark, written]) => [mark!, written === '-' ? null : written!]));
+/** Deletes an empty file that is open as `held`. False when it stays, because it isn't that one or isn't empty. */
+export function dropEmpty(path: string, held: number): boolean {
+  const folder = openFolder(dirname(path));
+  try {
+    if (statOf(held).size !== 0n || !isAt(folder, basename(path), held)) return false;
+    deleteIn(folder, basename(path), false);
+    return true;
+  } catch { return false; } finally { closeSync(folder); } // silent-read-ok: the caller names it
 }
 
-/** What is in a folder, each thing before the folder that holds it. */
-const inside = (folder: string): string[] => readdirSync(folder, { withFileTypes: true }).flatMap(item => { const path = join(folder, item.name); return item.isDirectory() ? [...inside(path), path] : [path]; });
-function isNoted(path: string, all: Notes): boolean {
-  const stat = look(path), written = stat && all.get(markFrom(stat));
-  return stat !== undefined && written !== undefined && (stat.isDirectory() || stat.isFile() && (written === null || written === String(stat.mtimeNs)));
-}
-/** Whether a temporary folder and everything in it is what its command made. An empty folder needs no privacy to go. */
-export function isTemporary(folder: string, all: Notes): boolean {
-  if (!isNoted(folder, all) || !look(folder)!.isDirectory()) return false;
-  const paths = inside(folder);
-  return paths.length === 0 || isOwnFolder(folder) && paths.every(path => isNoted(path, all));
-}
-/** Deletes it. Each thing is looked at again right before it goes, and the first one that is not as noted ends the work. */
-export function dropTemporary(folder: string, all: Notes): void {
-  if (!look(folder) || !isTemporary(folder, all)) return;
-  for (const path of [...inside(folder), folder]) {
-    reachedStep(`delete ${path}`);
-    if (path !== folder && !isOwnFolder(folder) || !isNoted(path, all)) return;
-    if (look(path)!.isDirectory()) rmdirSync(path); else unlinkSync(path);
+/** A folder, or a file with the bytes that it has when gbrain is done with it up to now. */
+interface Held { fd: number; bytes: Uint8Array | null; length: number }
+interface Item { folder: number; name: string; path: string; held: Held }
+
+/** A private folder that this command makes, with everything that it makes in there. */
+export class Made {
+  #all = new Map<string, Held>();
+  #parent: number;
+  #root: number | null = null;
+  constructor(readonly path: string) {
+    this.#parent = openFolder(dirname(path));
+    try { mkdirSync(path, { mode: 0o700 }); } catch (error) { closeSync(this.#parent); throw error; }
+    const fd = openIn(this.#parent, basename(path));
+    if (fd !== null) this.#root = this.#add({ fd, bytes: null, length: 0 }).fd;
   }
+  #add(held: Held): Held { this.#all.set(keyOf(statOf(held.fd)), held); return held; }
+  /** Makes a folder inside and holds it. */
+  addFolder(path: string): void { mkdirSync(path, { mode: 0o700 }); this.holdFolder(path); }
+  holdFolder(path: string): void { this.#add({ fd: openFolder(path), bytes: null, length: 0 }); }
+  /** Takes over the handle of a file that has the first `length` of these bytes. */
+  addFile(fd: number, bytes: Uint8Array, length = bytes.length): Held { return this.#add({ fd, bytes, length }); }
+  /** Whether the file at this path is one that is held here, unchanged. */
+  isHeld(path: string): boolean {
+    const folder = openFolder(dirname(path));
+    try { this.#look({ folder, name: basename(path), path }); return true; } catch { return false; } finally { closeSync(folder); } // silent-read-ok: a doubt counts as no
+  }
+
+  #look({ folder, name, path }: Omit<Item, 'held'>): Item {
+    const fd = openIn(folder, name);
+    if (fd === null) throw new Error('It can\'t be opened.');
+    let stat: BigIntStats;
+    try { stat = statOf(fd); } finally { closeSync(fd); }
+    const held = this.#all.get(keyOf(stat));
+    if (!held || (held.bytes === null ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1n || !hasBytes(held))) throw new Error('This command did not make it like that.');
+    return { folder, name, path, held };
+  }
+  /** Everything in an open folder, each thing before the folder that holds it. */
+  #inside(path: string, folder: number): Item[] {
+    const isHere = (): boolean => keyOf(lstatSync(path, { bigint: true })) === keyOf(statOf(folder));
+    const names = isHere() ? readdirSync(path) : null;
+    if (!names || !isHere()) throw new Error('The folder is not where it was.');
+    return names.flatMap(name => { const item = this.#look({ folder, name, path: join(path, name) }); return item.held.bytes === null ? [...this.#inside(item.path, item.held.fd), item] : [item]; });
+  }
+  /** Deletes the folder with all of it. False when anything stays. */
+  drop(): boolean {
+    try {
+      const root = this.#look({ folder: this.#parent, name: basename(this.path), path: this.path });
+      for (const item of [...this.#inside(this.path, root.held.fd), root]) {
+        reachedStep(`delete ${item.path}`);
+        // An empty folder goes from any disk. It holds nothing.
+        if (item !== root && !isPrivateFolder(this.path, root.held.fd)) return false;
+        this.#look(item);
+        deleteIn(item.folder, item.name, item.held.bytes === null);
+      }
+      return true;
+    } catch { return false; } // silent-read-ok: what stays is named by its record
+  }
+  close(): void { for (const { fd } of this.#all.values()) closeSync(fd); closeSync(this.#parent); this.#all.clear(); }
 }
+function hasBytes({ fd, bytes, length }: Held): boolean {
+  const back = Buffer.alloc(length + 1);
+  let size = 0;
+  for (let got = 1; got > 0 && size < back.length; size += got) got = readSync(fd, back, size, back.length - size, size);
+  return size === length && back.subarray(0, size).equals(bytes!.subarray(0, length));
+}
+
+let current: Made | null = null;
+/** Whether everything that is made now belongs to a private folder that goes at the end. */
+export const isHolding = (): boolean => current !== null;
+export async function holding<T>(made: Made, work: () => Promise<T>): Promise<T> {
+  const before = current;
+  current = made;
+  try { return await work(); } finally { current = before; }
+}
+export const holdFolder = (path: string): void => { current?.holdFolder(path); };
+/** A new file that is open and still empty. `wrote` says how much of it is written, and `end` closes it, unless it is held to the end. */
+export function newFile(fd: number, bytes: Uint8Array): { wrote(length: number): void; end(): void } {
+  const held = current?.addFile(fd, bytes, 0);
+  return { wrote: length => { if (held) held.length = length; }, end: () => { if (!held) closeSync(fd); } };
+}
+/** The same for a file that was whole before it had a name. */
+export const holdFile = (fd: number, bytes: Uint8Array): void => { if (current) current.addFile(fd, bytes); else closeSync(fd); };

@@ -1,21 +1,22 @@
 /** `recovery confirm`: whether the saved key is right, and whether a stored backup really restores with it. */
 import { randomBytes } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeState, type CustodyDirs } from './change.ts';
-import { listStoredBundles, proveRestore, readStoredBundle, notProtected, keptBundles, type StoreTarget } from './bundle.ts';
+import { listStoredBundles, openBundle, proveRestore, readStoredBundle, notProtected, keptBundles, type StoreTarget } from './bundle.ts';
 import { resolveReal, type DestinationRules } from './destination.ts';
 import { heldInStorage } from './cover.ts';
 import { confirmation, keyFileNotices, openAllWithRecoveryKey, recordKeyFile, requireRecoveryKey, type GivenKey, type Notice } from './entries.ts';
 import { sealedDigest } from './envelope.ts';
-import { custodyError } from './errors.ts';
+import { custodyError, isCustodyError } from './errors.ts';
 import { filesHolding } from './keys.ts';
 import { leftovers, withTemporary, type Leftover } from './output.ts';
 import { requireOwnerOnly } from './owner-only.ts';
-import { damagedVersions, hasBirth, keyFilesPresent, oldStores, readState, whyUnprotected, withStore, type OldStore } from './state.ts';
+import { readableLeft } from './readable.ts';
+import { damagedVersions, keyFilesPresent, oldStores, readState, whyUnprotected, withStore, type OldStore } from './state.ts';
 import { shellPath } from './shown.ts';
 import type { CustodyState } from './types.ts';
+import { requireTrialFiles } from './unnamed.ts';
 
 export interface ConfirmResult {
   recovery_id: string; matches: true; confirmed: boolean; unconfirmed_reason: string | null; restore_proven: boolean; restore_failed: boolean; entries_opened: number;
@@ -26,7 +27,6 @@ export async function confirmRecovery(dirs: CustodyDirs, given: GivenKey, target
   const before = readState(dirs);
   requireRecoveryKey(before, given.key);
   if (target) {
-    if (!hasBirth(dirs.home)) throw custodyError('custody_destination_unsafe', 'The disk of this gbrain folder keeps no creation times. After a kill, gbrain could not tell whether the folder of a trial restore is its own, so it makes none. Without that trial no credential here can count as protected. Nothing was written.', { reason: 'no_creation_time', next: `Move ${shellPath(dirs.home)} to another disk of this computer, and run this again. The usual disks of Linux and macOS keep creation times, and so does a Docker volume on them. Network disks and disks that were made long ago often do not.` });
     requireOwnerOnly(join(tmpdir(), 'proof'), 'temporary');
   }
   const { opened, damaged } = await openAllWithRecoveryKey(dirs, before, given.key);
@@ -43,11 +43,13 @@ export async function confirmRecovery(dirs: CustodyDirs, given: GivenKey, target
       try {
         const { bytes } = await readStoredBundle(target, newest.object);
         bundleId = /cb_[0-9a-f]{16}/.exec(newest.object)![0];
+        const bundle = await openBundle(bytes, given.key);
+        requireTrialFiles(bundle.entries.length);
         const temporary = join(resolveReal(tmpdir()), `gbrain-custody-proof-${randomBytes(8).toString('hex')}`);
-        const done = await withTemporary(dirs, temporary, () => proveRestore(bytes, given, temporary, rules));
+        const done = await withTemporary(dirs, temporary, () => proveRestore(bundle, given, temporary, rules), () => new Error('The trial folder is still there. Every answer names it.'));
         if (done.complete && done.entries === 0) object = null;
         else proven = done.complete && (!latest || sealedDigest(bytes) === latest.bundle_sha256);
-      } catch { proven = false; } // silent-read-ok: a failed trial restore is reported as failed below
+      } catch (error) { if (isCustodyError(error, 'custody_input_invalid') && error.reason === 'too_many_files') throw error; } // silent-read-ok: a failed trial restore is reported as failed below
       failed = object !== null && !proven;
     }
   }
@@ -102,7 +104,7 @@ export async function checkProtected(dirs: CustodyDirs, target: StoreTarget | nu
   const old = oldStores(dirs);
   const pending = keptBundles(dirs).map(item => item.bundle_id);
   const drafts = state.drafts.map(draft => draft.draft_id);
-  const left = await leftovers(dirs);
-  return { ok: after.applying === null && after.readable_pending === null && left.length === 0 && old.length === 0 && unprotected.length === 0 && pending.length === 0 && drafts.length === 0 && state.live_pending.length === 0, unprotected, pending_bundles: pending, drafts, unfinished_change: after.applying !== null, readable_pending: after.readable_pending?.folder ?? null, leftovers: left, old_stores: old, excluded: state.credentials.filter(entry => entry.current.excluded).map(entry => ({ id: entry.id, reason: 'backup_false' })) };
+  const left = await leftovers(dirs), readable = readableLeft(dirs)?.folder ?? null;
+  return { ok: after.applying === null && readable === null && left.length === 0 && old.length === 0 && unprotected.length === 0 && pending.length === 0 && drafts.length === 0 && state.live_pending.length === 0, unprotected, pending_bundles: pending, drafts, unfinished_change: after.applying !== null, readable_pending: readable, leftovers: left, old_stores: old, excluded: state.credentials.filter(entry => entry.current.excluded).map(entry => ({ id: entry.id, reason: 'backup_false' })) };
 }
 const essentials = (dirs: CustodyDirs, state: CustodyState): string => JSON.stringify([state.recovery.recovery_id, state.recovery.confirmed_at, keyFilesPresent(state), [...damagedVersions(dirs, state)], state.credentials, state.unverified, state.drafts, state.live_pending]);
