@@ -5672,6 +5672,71 @@
         ]
       }
     ],
+    "./credentials": [
+      {
+        "kind": "class",
+        "members": [
+          "cause?: unknown",
+          "message: string",
+          "name: string",
+          "readonly code: SdkCode",
+          "readonly fix: string",
+          "readonly state?: CredentialState | undefined",
+          "readonly why: string",
+          "stack?: string | undefined"
+        ],
+        "name": "CredentialError",
+        "signature": [
+          "new (code: SdkCode, message: string, fix: string, state?: CredentialState) => CredentialError"
+        ],
+        "statics": [
+          "captureStackTrace: { (targetObject: object, constructorOpt?: Function): void; (targetObject: object, constructorOpt?: Function): void; (targetObject: object, constructorOpt?: Function): void; }",
+          "isError: { (error: unknown): error is Error; (value: unknown): value is Error; (value: unknown): value is Error; }",
+          "prepareStackTrace: (err: Error, stackTraces: NodeJS.CallSite[]) => any",
+          "stackTraceLimit: number"
+        ]
+      },
+      {
+        "kind": "type",
+        "name": "CredentialState",
+        "signature": [
+          "\"expired\" | \"external\" | \"invalid\" | \"missing\" | \"ready\""
+        ]
+      },
+      {
+        "kind": "interface",
+        "members": [
+          "list: () => Promise<SdkMeta[]>",
+          "reference: (id: string) => Promise<Reference>",
+          "reload: () => Promise<void>",
+          "status: (id: string) => Promise<SdkMeta>"
+        ],
+        "name": "Credentials"
+      },
+      {
+        "kind": "type",
+        "name": "Reference",
+        "signature": [
+          "{ kind: \"file\"; type: CredentialType; path: string; remote?: string; } | { kind: \"vault\"; credential_id: string; } | { kind: \"harness\"; harness: string; grant: string; state: \"external\"; }"
+        ]
+      },
+      {
+        "kind": "interface",
+        "members": [
+          "id: string",
+          "state: CredentialState",
+          "type: \"harness_grant\" | \"rclone_config\" | \"secret_file\" | \"ssh_private_key\" | \"vault_ref\""
+        ],
+        "name": "SdkMeta"
+      },
+      {
+        "kind": "function",
+        "name": "openCredentials",
+        "signature": [
+          "({ principal }: { principal: `sdk:${string}`; }) => Credentials"
+        ]
+      }
+    ],
     "./embedding": [
       {
         "kind": "variable",
@@ -10391,7 +10456,7 @@
           "outputRedaction: OutputRedactionPolicy",
           "params: Record<string, ParamDef>",
           "policyVerb?: \"other\" | \"send\" | \"publish\" | \"spend\" | \"delete\" | \"sign_up\" | \"call\" | \"book\" | \"cancel\" | \"dispute\" | \"submit\" | \"return\" | \"use\" | \"renew\" | \"remind\" | undefined",
-          "publishGateKey?: \"mcp.publish_advisor\" | \"mcp.publish_episodes\" | \"mcp.publish_memory_settings\" | \"mcp.publish_skills\" | \"mcp.publish_wakeshift\" | undefined",
+          "publishGateKey?: \"custody.policy\" | \"mcp.publish_advisor\" | \"mcp.publish_episodes\" | \"mcp.publish_memory_settings\" | \"mcp.publish_skills\" | \"mcp.publish_wakeshift\" | undefined",
           "requiredScopes?: readonly string[] | undefined",
           "scope?: \"agent\" | \"read\" | \"write\" | \"admin\" | \"sources_admin\" | \"users_admin\" | undefined",
           "verb?: boolean | undefined",

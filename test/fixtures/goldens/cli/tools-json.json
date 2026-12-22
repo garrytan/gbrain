@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 362647,
-    "stdoutSha256": "fd71d8053aa844cdda41affee4ca27dc8124176431386bc8f70a935e96044d6f",
+    "stdoutBytes": 363738,
+    "stdoutSha256": "f131c42daee37c4baf377368f789ac80423fb7a4b51a2de644f0d152b040c6ba",
     "toolNames": [
       "remember",
       "entity",
@@ -103,6 +103,8 @@
       "storage_register",
       "storage_update",
       "reveal_secret",
+      "credentials_list",
+      "credentials_status",
       "check_claims",
       "correct",
       "correct_explain",
@@ -5035,6 +5037,45 @@
           "properties": {
             "id": {
               "description": "Entry id from the marker (ss_ followed by 12 hex).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        },
+        "scope": "read"
+      },
+      {
+        "description": "List the owner's stored credentials (SSH keys, secret files) that this connection was granted, each with its id, type and whether it is ready. Never returns a value or where one is kept.",
+        "idempotent": false,
+        "local_only": false,
+        "mutating": false,
+        "name": "credentials_list",
+        "parameters": {},
+        "required_scopes": [],
+        "schema": {
+          "properties": {},
+          "required": [],
+          "type": "object"
+        },
+        "scope": "read"
+      },
+      {
+        "description": "Say whether one stored credential that this connection was granted is ready to use. Never returns its value or where it is kept.",
+        "idempotent": false,
+        "local_only": false,
+        "mutating": false,
+        "name": "credentials_status",
+        "parameters": {
+          "id": "string"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "id": {
+              "description": "Credential id, as credentials_list shows it.",
               "type": "string"
             }
           },

@@ -39,6 +39,7 @@ import { assembleEvidenceForHits as e27 } from 'gbrain/search/evidence-delivery'
 import { VERSION as e28 } from 'gbrain/version';
 import { openEngine as e29 } from 'gbrain/engine-open';
 import { resolveSkills as e30 } from 'gbrain/skill-resolver';
+import { openCredentials as e31 } from 'gbrain/credentials';
 import type { BrainEngine } from 'gbrain/engine';
 import type { PageInput, SearchResult } from 'gbrain/types';
 import { PGLiteEngine } from 'gbrain/pglite-engine';
@@ -75,6 +76,7 @@ export const RUNTIME_IMPORTS: readonly unknown[] = [
   e28,
   e29,
   e30,
+  e31,
 ];
 
 export function makeEngine(): BrainEngine {
