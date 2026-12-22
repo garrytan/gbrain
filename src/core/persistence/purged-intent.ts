@@ -19,7 +19,7 @@ import { parseFactsFenceFor } from '../facts-fence.ts';
 import { contentHash } from '../utils.ts';
 import type { WriteRequest } from './model.ts';
 
-interface GroupFact { fact: string; entity_slug?: string | null; original_entity_slug?: string | null }
+interface GroupFact { fact: string; visibility?: string; entity_slug?: string | null; original_entity_slug?: string | null }
 /** #13259: the facts an automatic extraction's request saves together; none for any other request. */
 function groupFacts(intent: Record<string, unknown> | null): GroupFact[] {
   return intent?.kind === 'managed_facts_entity' && intent.replaced === 'skip' && Array.isArray(intent.facts) ? intent.facts as GroupFact[] : [];
@@ -33,17 +33,18 @@ export function intentCarriesContent(intent: unknown): boolean {
 }
 
 /**
- * #13259: a group of extracted facts that ended unpublished, for a reason other than the purge, when the automatic purge
- * took some of its claims: those leave the stored request and the others stay, so a follow-up can still save them. Null
- * when no claim was purged, none is left, or a person purged one; then intentCarriesPurgedContent decides as for any write.
+ * #13259: a group of extracted facts that ended (`done`) unpublished, for a reason other than the purge, when some of its
+ * claims were purged: those leave the stored request and the others stay, so a follow-up can still save them. Null when no
+ * claim was purged, none is left, or a person purged one at the visibility it was to be saved at, which refuses the whole
+ * group; then intentCarriesPurgedContent decides as for any write.
  */
-export async function keepUnpurgedFacts(tx: BrainEngine, row: Pick<WriteRequest, 'id' | 'source_id' | 'intent'>): Promise<WriteRequest | null> {
-  const facts = groupFacts(row.intent as Record<string, unknown> | null);
+export async function keepUnpurgedFacts(tx: BrainEngine, row: Pick<WriteRequest, 'id' | 'source_id' | 'intent'>, done: Pick<WriteRequest, 'state' | 'error_code'>): Promise<WriteRequest | null> {
+  const facts = done.state === 'committed' || done.error_code === 'purged_content' ? [] : groupFacts(row.intent as Record<string, unknown> | null);
   if (!facts.length || tx.capabilities?.has('raw_sql') === false) return null;
-  const purged = await tx.executeRaw<{ index: number; owner: boolean }>(`SELECT c.index, bool_or(p.request_id IS NOT NULL OR p.reason IS DISTINCT FROM 'retention purge') AS owner
-    FROM jsonb_to_recordset($2::text::jsonb) AS c(index int, claim text, subject text) JOIN fact_purges p
+  const purged = await tx.executeRaw<{ index: number; owner: boolean }>(`SELECT c.index, bool_or(p.visibility=c.visibility AND (p.request_id IS NOT NULL OR p.reason IS DISTINCT FROM 'retention purge')) AS owner
+    FROM jsonb_to_recordset($2::text::jsonb) AS c(index int, claim text, subject text, visibility text) JOIN fact_purges p
       ON p.source_id=$1 AND p.fact_hash=gbrain_fact_fingerprint(c.claim) AND (p.subject='*' OR p.subject=c.subject) GROUP BY c.index`,
-  [row.source_id, JSON.stringify(facts.flatMap((fact, index) => factSubjects(fact).map(subject => ({ index, claim: fact.fact, subject }))))]);
+  [row.source_id, JSON.stringify(facts.flatMap((fact, index) => factSubjects(fact).map(subject => ({ index, claim: fact.fact, subject, visibility: fact.visibility ?? 'private' }))))]);
   const gone = new Set(purged.map(hit => Number(hit.index)));
   const kept = facts.filter((_, index) => !gone.has(index));
   if (!gone.size || !kept.length || purged.some(hit => hit.owner)) return null;

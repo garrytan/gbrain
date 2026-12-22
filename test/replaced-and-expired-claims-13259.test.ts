@@ -383,14 +383,14 @@ for (const backend of testBackends()) for (const shape of ['managed', 'classic']
     expect(await holding(b, JUNE, bikes)).toEqual([]);
   });
 
-  if (shape === 'managed') for (const at of ['before the group is stored', 'while it is prepared']) brain(`a purge and an edit of the entity file that land ${at} leave no purged text and lose nothing`, async b => {
+  if (shape === 'managed') for (const by of ['the automatic purge', 'a person']) for (const at of ['before the group is stored', 'while it is prepared']) brain(`a purge by ${by} at the other visibility and an edit of the entity file that land ${at} leave no purged text and lose nothing`, async b => {
     const { readPageSnapshot } = b.engine;
     const file = join((await b.engine.executeRaw<{ local_path: string }>("SELECT local_path FROM sources WHERE id='default'"))[0]!.local_path, `${ALICE}.md`);
     const before = readFileSync(file, 'utf8');
     let reads = 0;
     b.engine.readPageSnapshot = async function (this: typeof b.engine, slug, opts) {
       if (slug === ALICE && opts?.includeDeleted && ++reads === (at === 'while it is prepared' ? 2 : 1)) {
-        await b.tombstone(OLD, null, 'retention purge', 'world');
+        await b.tombstone(OLD, by === 'a person' ? randomUUID() : null, by === 'a person' ? 'purge' : 'retention purge', 'world');
         appendFileSync(file, '\nA line by hand.\n');
       }
       return readPageSnapshot.call(this, slug, opts);
