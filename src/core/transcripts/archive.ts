@@ -56,6 +56,7 @@ import { CLI_WRITE_WAIT_MS } from '../persistence/write-wait.ts';
 import { classifyItemFailure } from '../item-failure.ts';
 import { classifyBrainAudience } from '../facts/writeback-audience.ts';
 import { ARCHIVE_ENABLED_KEY, resolveArchiveEnabled } from './archive-default.ts';
+import { archiveCatchUpFrom } from './archive-maintenance.ts';
 import { listGroups, listMembers } from '../access/members.ts';
 import { ownerView } from '../access/owner.ts';
 import { SPEAKER_OWNER_KEY, sourceSpeakerOwnerStamp } from '../identity/speaker-owner.ts';
@@ -893,7 +894,8 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     batchBytes = 0;
   };
   try {
-  const entries = await readReaders(engine, readers, { sinceMs, minMtimeMs, dayOf, ...(maxBytes !== undefined ? { maxBytes } : {}), ...(includeGuardian ? { includeGuardian: true } : {}), snapshotPool, pinDays: s => pinLedgerDays(engine, ledger, sourceId, s, async row => { if (!dryRun) await writeLedger(engine, row); }, time => (opts.mode === 'run' || opts.catchUp === true) && dayOf(time) < from) }, { sourceId, mode: opts.mode, dryRun, at: now.toISOString(), result, pastDeadline });
+  const settled = opts.mode === 'run' || opts.catchUp ? await archiveCatchUpFrom(engine, today, now.toISOString()) : '';
+  const entries = await readReaders(engine, readers, { sinceMs, minMtimeMs, dayOf, ...(maxBytes !== undefined ? { maxBytes } : {}), ...(includeGuardian ? { includeGuardian: true } : {}), snapshotPool, pinDays: s => pinLedgerDays(engine, ledger, sourceId, s, async row => { if (!dryRun) await writeLedger(engine, row); }, time => dayOf(time) < from && dayOf(time) < settled) }, { sourceId, mode: opts.mode, dryRun, at: now.toISOString(), result, pastDeadline });
   // A Gateway conversation and the session files of the same session id are one conversation: a reset in place leaves
   // the earlier messages only in the .jsonl.reset.* file, so the file messages merge in, each message once.
   const filesBySession = new Map<string, ArchiveScanEntry[]>();
@@ -1013,8 +1015,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       // stored Google and iMessage connector pages, not archived transcript days).
       ({ rendered, contentHash } = maybeKeepPlainArchiveDay(before?.hash, dayInput, rendered, contentHash));
       const parsed = conv.harness === 'gemini-cli' ? conv.session.meta.raw as { partial_copy?: unknown } | undefined : undefined;
-      const filteredIds = conv.session.filteredMessageIds?.length ? new Set(conv.session.filteredMessageIds) : null;
-      const lost = before?.ids ? before.ids.some(id => !ids.includes(id) && !filteredIds?.has(id)) : (before?.messages ?? 0) > rendered.messages;
+      const lost = before?.ids ? before.ids.some(id => !ids.includes(id) && !conv.session.filteredMessageIds?.includes(id)) : (before?.messages ?? 0) > rendered.messages;
       if ((before?.hash && lost) || (parsed?.partial_copy === true && ((before?.pending && before.pending.hash !== contentHash) || (before?.hash && before.hash !== contentHash)))) {
         outcome.status = 'kept';
         outcome.message = 'the source no longer holds every message the archive wrote for this day (a reset or compaction); the archived page is kept';

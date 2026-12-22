@@ -586,15 +586,13 @@ export const geminiCliAdapter: TranscriptAdapter = {
 
     const meta: GeminiMetadata = {};
     const messagesMap = new Map<string, GeminiMessage>();
-    // Every message version the log itself replaced or removed.
+    // The messages a rewind, a patch or a newer copy of the same message replaced or removed.
     const takenOut: GeminiMessage[] = [];
-    let hasMutationOp = false;
     const withoutId = new Map<string, number>();
-    let resumed = !pair;
     let skippedLines = 0;
     let malformedTurns = 0;
 
-    const putMessage = (msg: GeminiMessage) => {
+    const putMessage = (msg: GeminiMessage, listed = false) => {
       let id = msg.id;
       if (typeof id !== 'string' || !id) {
         // Told apart by what they say and how often it was said, so a copy in the resumed file is the same message.
@@ -604,20 +602,17 @@ export const geminiCliAdapter: TranscriptAdapter = {
         id = `__msg_${nth}_${key}`;
       }
       const earlier = messagesMap.get(id);
+      if (earlier && (listed || (extractMessageText(earlier) && !extractMessageText(msg)))) return;
       if (earlier) takenOut.push(earlier);
       messagesMap.set(id, earlier && !utcTimestamp(msg.timestamp) ? { ...msg, timestamp: earlier.timestamp } : msg);
-      resumed = true;
     };
 
-    // A list that comes before any copied message starts the copy, so it adds to the `.json`; a later one replaces what is there.
-    const setMessages = (arr: unknown[]) => {
-      if (resumed) {
-        for (const msg of messagesMap.values()) takenOut.push(msg);
-        messagesMap.clear();
-      }
+    // A list is what the model is sent from here on: Gemini writes one when it compresses the history or a request fails.
+    // The turns it leaves out were still said, so it only adds the messages that are new in it.
+    const addListed = (arr: unknown[]) => {
       withoutId.clear();
       for (const item of arr) {
-        if (isGeminiMessageRecord(item)) putMessage(item);
+        if (isGeminiMessageRecord(item)) putMessage(item, true);
       }
     };
 
@@ -644,9 +639,8 @@ export const geminiCliAdapter: TranscriptAdapter = {
         };
       }
       mergeMetadata(meta, parsed);
-      if (Array.isArray(parsed.messages)) setMessages(parsed.messages);
+      if (Array.isArray(parsed.messages)) addListed(parsed.messages);
       withoutId.clear();
-      resumed = false;
       // A message without a time keeps the one the `.json` gives it, not one from metadata the resume adds.
       const timestamp = meta.startTime || meta.lastUpdated || '';
       for (const [id, msg] of messagesMap) if (!utcTimestamp(msg.timestamp)) messagesMap.set(id, { ...msg, timestamp });
@@ -670,7 +664,7 @@ export const geminiCliAdapter: TranscriptAdapter = {
         if (isGeminiMetadataRecord(rec)) {
           recognized = true;
           mergeMetadata(meta, rec);
-          if (Array.isArray(rec.messages)) setMessages(rec.messages);
+          if (Array.isArray(rec.messages)) addListed(rec.messages);
           continue;
         }
         const obj = rec as Record<string, unknown>;
@@ -678,19 +672,17 @@ export const geminiCliAdapter: TranscriptAdapter = {
           recognized = true;
           const setObj = obj.$set as Record<string, unknown>;
           mergeMetadata(meta, setObj);
-          if (Array.isArray(setObj.messages)) setMessages(setObj.messages);
+          if (Array.isArray(setObj.messages)) addListed(setObj.messages);
           continue;
         }
         if (typeof obj.$rewindTo === 'string') {
           recognized = true;
           applyRewind(messagesMap, obj.$rewindTo, takenOut);
-          hasMutationOp = true;
           continue;
         }
         if (obj.$patch && typeof obj.$patch === 'object' && !Array.isArray(obj.$patch)) {
           recognized = true;
           applyPatch(messagesMap, obj.$patch as Record<string, unknown>, takenOut);
-          hasMutationOp = true;
           continue;
         }
         if (isGeminiMessageRecord(obj)) {
@@ -722,10 +714,9 @@ export const geminiCliAdapter: TranscriptAdapter = {
       if (turn) turns.push(turn);
       else if ((msg.type === 'user' || msg.type === 'gemini') && !isRecognizedNonTextTurn(msg)) malformedTurns++;
     }
-    // An archived day may lose only what the log took out, and only when every line was read. In a log without a rewind
-    // or patch, a list or a repeated record is no proof that it did (a compressed history is a list too).
+    // An archived day may lose only what the log took out, and only when every line of it was read.
     const kept = new Set(turns.map(archiveMessageId));
-    const removed = partial || !hasMutationOp || skippedLines || malformedTurns ? [] : takenOut
+    const removed = partial || skippedLines || malformedTurns ? [] : takenOut
       .flatMap((msg) => toTurn(msg) ?? []).map(archiveMessageId).filter((id) => !kept.has(id));
 
     const ancestry = resolveChatAncestry(path);

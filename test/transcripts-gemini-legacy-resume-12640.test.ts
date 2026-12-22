@@ -234,7 +234,7 @@ for (const backend of testBackends()) describe(`[${backend}] a Gemini CLI sessio
     writeFileSync(jsonl, rewound);
     await archiveRun();
     writeFileSync(jsonl, rewound + line({ $set: { messages: before } }) + line(next));
-    expect(timesHeld(await archiveRun(), ['Summarize the roadmap.', 'Milestone 1 ships next week.', 'A prompt whose', 'What about milestone 2?'])).toEqual([1, 1, 0, 1]);
+    expect(timesHeld(await archiveRun(), ['Summarize the roadmap.', 'Milestone 1 ships next week.', 'A prompt whose', 'What about milestone 2?'])).toEqual([1, 1, 1, 1]);
   }, 120_000);
 
   const starts: Array<[string, string, string[]]> = [
@@ -253,10 +253,26 @@ for (const backend of testBackends()) describe(`[${backend}] a Gemini CLI sessio
     expect(timesHeld(await archiveRun(), texts)).toEqual(texts.map(() => 1));
   }, 120_000);
 
-  test('a list the session sets after the copy replaces the messages', async () => {
+  test('a list the session sets after the copy adds its new messages and takes none away', async () => {
     writeFileSync(jsonl, line(header) + before.map(line).join('') + line({ $set: { messages: after } }));
     await ingest([json]);
-    expect(timesHeld((await bodies()).join('\n'), ['Milestone 1 ships next week.', 'Move milestone 1', 'Moved.'])).toEqual([0, 1, 1]);
+    expect(timesHeld((await bodies()).join('\n'), ['Milestone 1 ships next week.', 'Move milestone 1', 'Moved.'])).toEqual([1, 1, 1]);
+  }, 120_000);
+
+  test('a compressed history keeps the turns before it and does not stop the day from growing', async () => {
+    const summary = message(5, 'user', 'Snapshot of the talk so far.');
+    const next = message(6, 'gemini', 'Milestone 2 is next.');
+    const compressed = [...before, ...after].map(line).join('') + line({ $set: { messages: [summary] } }) + line(next);
+    const texts = ['Summarize the roadmap.', 'Milestone 1 ships next week.', 'Move milestone 1', 'Moved.', 'Snapshot of the talk', 'Milestone 2 is next.'];
+    for (const [legacy, archivedBefore, rewind] of [[true, true, false], [true, false, false], [true, true, true], [false, true, false], [false, true, true]]) {
+      await reset();
+      put(json, legacy ? full : null);
+      const extra = rewind ? line(message(7, 'user', 'other')) + line({ $rewindTo: 'm7' }) : '';
+      writeFileSync(jsonl, line(header) + extra + [...before, ...after].map(line).join(''));
+      if (archivedBefore) await archiveRun();
+      writeFileSync(jsonl, line(header) + extra + compressed);
+      expect(timesHeld(await archiveRun(), texts)).toEqual(texts.map(() => 1));
+    }
   }, 120_000);
 
   test('messages without an id that differ only in their display text are both kept', async () => {

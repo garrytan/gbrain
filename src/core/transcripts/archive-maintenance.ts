@@ -77,6 +77,11 @@ function backfillFrom(state: ArchiveBackfillState | null, today: string, now: st
   return validDay(finished) && state.at <= now ? addDays(finished, -1) : ARCHIVE_BACKFILL_EARLIEST;
 }
 
+/** The day a catch-up starts from: no automatic pass reads the days before it again. */
+export async function archiveCatchUpFrom(engine: BrainEngine, today: string, now: string): Promise<string> {
+  return backfillFrom(parseBackfillState(await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY).catch(() => null)), today, now);
+}
+
 /** How far a forward run reached: its earliest day not settled yet, today when all are, null when a reader or the clock cut it short. */
 function forwardReach(forward: ArchiveRunResult): string | null {
   if (!forward.to || forward.stopped_at_deadline || forward.errors.some(e => e.reader)) return null;

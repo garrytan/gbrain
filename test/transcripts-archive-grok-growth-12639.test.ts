@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { ARCHIVE_TIMEZONE_KEY, readArchiveLedger, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
-import { runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
+import { ARCHIVE_BACKFILL_STATE_KEY, runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
 import { fileArchiveReaders } from '../src/core/transcripts/archive-readers.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { archivedPages, openTranscriptEngine } from './helpers/transcript-archive.ts';
@@ -276,7 +276,8 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     expect(await statuses('2026-11-17T12:00:00Z')).toEqual([['2026-11-17', 'written', 1]]);
   }, 120_000);
 
-  test('a session created before the run window and first used now is archived whole', async () => {
+  test('a session created before the last pass and first used now is archived whole', async () => {
+    await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at: '2026-11-09T09:00:00.000Z', through: '2026-11-09' }));
     writeFileSync(log, SYSTEM + user('first question') + assistant('first answer') + user('second question') + assistant('second answer'));
     summary('2026-11-01T10:00:00Z', '2026-11-10T11:00:00Z');
     expect(await statuses('2026-11-10T12:00:00Z')).toEqual([['2026-11-10', 'written', 4]]);
@@ -297,6 +298,22 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     const caughtUp = await archive();
     await pass('2026-11-20T19:00:00Z');
     expect(await archive()).toBe(caughtUp);
+  }, 120_000);
+
+  test('a session used on two days before any pass reached them keeps its first turns on the day it was created', async () => {
+    writeFileSync(log, SYSTEM + user('first question') + assistant('first answer') + user('second question'));
+    for (const earlier of [false, true]) {
+      await reset();
+      await setArchiveEnabled(engine, true);
+      await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
+      rmSync(join(dir, 'summary.json'), { force: true });
+      if (earlier) await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at: '2026-11-09T09:00:00.000Z', through: '2026-11-09' }));
+      summary('2026-11-10T10:00:00Z', '2026-11-17T11:00:00Z');
+      await pass('2026-11-17T12:00:00Z');
+      expect(await page('2026-11-10')).toContain('first answer');
+      expect(await page('2026-11-17')).toContain('second question');
+      expect(await turns()).toEqual(['first answer', 'first question', 'second question']);
+    }
   }, 120_000);
 
   test('a session partly archived before the gap is caught up with each turn once', async () => {

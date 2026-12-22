@@ -7,8 +7,9 @@ import { transcriptFullId, type ParsedSession } from './types.ts';
  * #12639: a session whose format records no time per message (TranscriptMessage.position) is dated as a whole, by times
  * that move while it grows. A message therefore keeps the day and time it was first archived with (its ledger row), and
  * the messages written after the newest archived one get the session's latest time, so nothing archived ever moves to
- * another day. A run, and a catch-up, passes `isBehind`, whether a time falls before its window: a session it sees for the first time
- * (created days ago, first used now) has those messages dated to its last one, or no run would reach them.
+ * another day. A run, and a catch-up, passes `isBehind`, whether a time falls before every day an automatic pass still
+ * reads: a session it sees for the first time (created days ago, first used now) has those messages dated to its last
+ * one, or no pass would reach them.
  */
 export async function pinLedgerDays(engine: BrainEngine, ledger: Map<string, ArchiveLedgerEntry>, sourceId: string, session: ParsedSession, save: (row: ArchiveLedgerEntry) => Promise<void>, isBehind: (time: string) => boolean): Promise<void> {
   const { messages, meta } = session;
