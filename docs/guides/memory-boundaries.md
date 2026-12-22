@@ -534,8 +534,10 @@ and still saves the other facts it found about the same entity; the entity and
 completion write receipts and the extraction result count the skips as
 `withdrawn_skipped`, and a group of only forgotten claims completes with nothing
 inserted. Explicitly remembering the forgotten claim still refuses with
-`fact_withdrawn`, and a purge tombstone still refuses the whole write with
-`purged_content`. A claim forgotten after an extraction's facts were prepared
+`fact_withdrawn`, and the tombstone of a purge someone asked for still refuses
+the whole write with `purged_content`. A claim that went with its deleted note
+in the automatic 72-hour purge refuses alone: the other facts are saved, and the
+result lists it under `skipped_claims` with `reason: "purged_content"`. A claim forgotten after an extraction's facts were prepared
 refuses that entity's write with `revision_conflict` and a detail naming the
 withdrawal; nothing is published. An extraction keyed by its input alone (sync
 import or the sweep, which have no request id) recovers on its next run from
@@ -544,6 +546,15 @@ claim, by re-admitting the retained facts without another model call (at most
 three follow-ups per batch, each visible as its own write receipt; the refused
 receipts stay as they were). An extraction admitted under a request id replays
 its receipt; give it a new `request_id` to extract again.
+
+A claim you corrected (`remember` with `replaces`) is not saved again when the
+note it came from is read again, for example because another line of that note
+changed; the result lists it under `skipped_claims` with
+`reason: "claim_replaced"`. This holds while your correction is an active fact.
+The claim is saved again when the correction was forgotten or ran out, when a
+different note states it, or when the note now dates it later than the
+correction. Repeating the old words in the same note without a later date does
+not count as a change. To go back to the old claim, `remember` it.
 
 `gbrain forget <id> --purge` **purges**: an owner-only command on the brain
 host that removes the claim from the live stores gbrain controls and returns a

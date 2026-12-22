@@ -17,7 +17,8 @@ import { probeDerivedCoverageSchemaSql, readDerivedCoverageRowSql } from '../eng
 import { computeExtractableContentHash, computeFactsPolicyHash } from '../facts/durable-coverage.ts';
 import { assertFactNotWithdrawn, decideSingleFact, factWithdrawnRefusal, type FactCandidate, type SingleFactIntent } from '../facts/single-prepare.ts';
 import { supersededValidUntil } from '../facts/supersede-interval.ts';
-import { assertFactNotPurged, isFactWithdrawn } from '../facts/withdrawal.ts';
+import { assertFactNotPurged, isFactWithdrawn, purgedClaimRefusal } from '../facts/withdrawal.ts';
+import { isClaimReplaced, originPageKeys, readClaimPurges, type SettledClaimReason } from '../facts/settled-claims.ts';
 import { samePageRewording, warnSamePageShadow } from '../facts/same-page-shadow.ts';
 import { readDedupVetoMode } from '../facts/idf-veto.ts';
 import { extractFactsFromFenceText, pageFactDate } from '../facts/extract-from-fence.ts';
@@ -113,17 +114,37 @@ async function checkManagedOriginalDuplicate(
   });
 }
 
-async function managedWithdrawal(engine: BrainEngine, sourceId: string, fact: SingleFactIntent, originalSubject: string | null,
-  policy: ManagedFactIntent['withdrawn']): Promise<SingleFactIntent | null> {
+/**
+ * Why this claim is left out of the group, with the subject it matched; null when it is saved. A tombstone an owner's
+ * purge left throws and refuses the group. #13259: one the retention purge left only skips its claim, and so does a
+ * claim the user replaced (settled-claims.ts), each under its frozen flag.
+ */
+async function managedSettledClaim(engine: BrainEngine, sourceId: string, fact: SingleFactIntent & { valid_from?: Date | null }, originalSubject: string | null,
+  p: ManagedFactIntent): Promise<{ reason: SettledClaimReason; subject: SingleFactIntent } | null> {
   const subjects = originalSubject && originalSubject !== fact.entity_slug ? [fact, { ...fact, entity_slug: originalSubject }] : [fact];
-  if (policy === 'skip' || subjects.length > 1) {
-    for (const subject of subjects) await assertFactNotPurged(engine, sourceId, subject);
+  if (p.withdrawn !== 'skip') {
+    if (subjects.length > 1) for (const subject of subjects) await assertFactNotPurged(engine, sourceId, subject);
+    for (const subject of subjects) await assertFactNotWithdrawn(engine, sourceId, subject);
+    return null;
   }
+  let purged: SingleFactIntent | null = null;
   for (const subject of subjects) {
-    if (policy !== 'skip') await assertFactNotWithdrawn(engine, sourceId, subject);
-    else if (await isFactWithdrawn(engine, sourceId, null, subject.fact, subject.entity_slug)) return subject;
+    const purges = await readClaimPurges(engine, sourceId, subject.visibility, subject.fact, subject.entity_slug);
+    if (purges.owner) await assertFactNotPurged(engine, sourceId, subject);
+    if (purges.retention) purged ??= subject;
   }
-  return null;
+  if (purged) return { reason: 'purged_content', subject: purged };
+  for (const subject of subjects) if (await isFactWithdrawn(engine, sourceId, null, subject.fact, subject.entity_slug)) return { reason: 'fact_withdrawn', subject };
+  return p.replaced === 'skip' && p.origin && await isClaimReplaced(engine, sourceId, fact, originalSubject, originPageKeys(sourceId, { id: p.origin.pageId, slug: p.origin.slug }))
+    ? { reason: 'claim_replaced', subject: fact } : null;
+}
+
+interface LeftOutClaim { index: number; entity_slug: string | null; reason: SettledClaimReason }
+
+/** The outcome's count of claims left out, and those #13259 names, by their position in the intent: a receipt holds no claim text. */
+function settledOutcome(settled: readonly LeftOutClaim[]): Record<string, unknown> {
+  const named = settled.flatMap(({ index, entity_slug, reason }) => reason === 'fact_withdrawn' ? [] : [{ index, entity_slug, reason }]);
+  return { ...(settled.length ? { withdrawn_skipped: settled.length } : {}), ...(named.length ? { skipped_claims: named } : {}) };
 }
 
 /**
@@ -311,7 +332,8 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   const blocked: GatedRowDecision[] = [];
   // #6506: automatic extraction skips a claim forgotten at any visibility and keeps the rest of the group; a purge
   // tombstone still refuses the group, as it does for every writer; explicit writers (no flag) refuse the forgotten claim.
-  let withdrawnSkipped = 0;
+  // #13259: so are a claim the retention purge took and one the user replaced, both named in the outcome by position.
+  const settled: Array<LeftOutClaim & { fact: typeof facts[number]['fact']; originalSubject: string | null }> = [];
   // #6333 shadow (managed mirror of the backstop's counter): a same-page rewording is counted on the entity outcome
   // and named on stderr; nothing is dropped. The count is frozen in the receipt, so a replay reports it, not recounts it.
   let wouldDedupSamePage = 0;
@@ -324,8 +346,9 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   const restrictedCache = new Map<string, boolean>();
   // #10288: a filed fact with no event date keeps an empty cell and is indexed at the page's fact date, as its projection is.
   const pageDate = pageFactDate({ slug: row.slug, frontmatter: page0?.frontmatter, timeZone: await engine.getConfig('brain.timezone') });
-  for (const { fact, originalSubject } of facts) {
-    if (await managedWithdrawal(engine, row.source_id, fact, originalSubject, p.withdrawn)) { withdrawnSkipped++; continue; }
+  for (const [index, { fact, originalSubject }] of facts.entries()) {
+    const left = await managedSettledClaim(engine, row.source_id, fact, originalSubject, p);
+    if (left) { settled.push({ index, entity_slug: fact.entity_slug, fact, originalSubject, reason: left.reason }); continue; }
     const key = JSON.stringify([fact.fact, fact.visibility, fact.entity_slug]);
     const earlier = (seen.get(key) ?? []).find(i => attributionCompatible(entries[i].fact.attributed_to, fact.attributed_to)
       && (!entries[i].originalDuplicate || entries[i].originalSubject === originalSubject));
@@ -393,24 +416,30 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       await validate(tx, true);
       const validateVetoMode = await readDedupVetoMode(tx);
       const canReadPrivateValidate = hasOriginalSubjects ? await canReadManagedOriginalPrivate(tx, row.authority) : false;
+      const stale = () => factsRefusal('revision_conflict', FACTS_DEDUP_CHANGED_MESSAGE, row,
+        `A matching fact in source ${row.source_id} was added or retired before publication, so the deduplication decision for ${row.slug} is stale and none of these facts were published.`);
+      for (const { fact, originalSubject, reason } of settled) {
+        if (reason === 'claim_replaced' && !await managedSettledClaim(tx, row.source_id, fact, originalSubject, p)) throw stale();
+      }
       for (const entry of entries) {
         // #6506 (R15): under `withdrawn: 'skip'` a claim forgotten between preparation and this locked validation is a
         // terminal revision_conflict whose detail names the withdrawal (the fence body is already rendered, and an
         // extract_facts request is never re-prepared); an input-keyed batch recovers through its follow-up batch.
-        const withdrawn = await managedWithdrawal(tx, row.source_id, entry.fact, entry.originalSubject, p.withdrawn);
-        if (withdrawn) {
+        const left = await managedSettledClaim(tx, row.source_id, entry.fact, entry.originalSubject, { ...p, replaced: undefined });
+        // #13259: one the retention purge took since is refused, and the follow-up batch saves the rest; one replaced since was a duplicate of its old fact (checked below).
+        if (left?.reason === 'purged_content') throw purgedClaimRefusal();
+        if (left) {
           const refusal = factsRefusal('revision_conflict', 'A claim was forgotten after these facts were prepared.', row,
             `A claim in this group was forgotten in source ${row.source_id} after the facts were prepared, so none of these facts were published; the forgotten claim stays withdrawn.`);
-          refusal.withdrawn = (await factWithdrawnRefusal(tx, row.source_id, withdrawn)).withdrawn
-            ?? (await factWithdrawnRefusal(tx, row.source_id, { ...withdrawn, visibility: withdrawn.visibility === 'world' ? 'private' : 'world' })).withdrawn;
+          refusal.withdrawn = (await factWithdrawnRefusal(tx, row.source_id, left.subject)).withdrawn
+            ?? (await factWithdrawnRefusal(tx, row.source_id, { ...left.subject, visibility: left.subject.visibility === 'world' ? 'private' : 'world' })).withdrawn;
           throw refusal;
         }
         if (entry.duplicateOf !== undefined) continue;
         const current = await decideSingleFact(tx, row.source_id, entry.fact, dedupEmbedding(entry.fact), entry.fact.embedding_model, entry.fact.source, { dropOnly, dedupVetoMode: validateVetoMode });
         const currentMatchId = current.candidate?.id
           ?? await checkManagedOriginalDuplicate(tx, row, entry.fact, entry.originalSubject, { canReadPrivate: canReadPrivateValidate, dedupVetoMode: validateVetoMode });
-        if (currentMatchId !== (entry.duplicateId ?? entry.supersedes?.id ?? null)) throw factsRefusal('revision_conflict', FACTS_DEDUP_CHANGED_MESSAGE, row,
-          `A matching fact in source ${row.source_id} was added or retired before publication, so the deduplication decision for ${row.slug} is stale and none of these facts were published.`);
+        if (currentMatchId !== (entry.duplicateId ?? entry.supersedes?.id ?? null)) throw stale();
       }
       await page?.validate?.(tx);
     }, apply: async tx => {
@@ -442,7 +471,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       const write_gate = emptyGateTally();
       for (const gate of blocked) await applyGateDecision(tx, gate, { table: 'facts', sourceId: row.source_id }, async () => null, write_gate);
       return { status: 'completed', inserted, duplicate: entries.length - inserted, superseded, fact_ids: ids, ...(blocked.length ? { write_gate } : {}),
-        ...(withdrawnSkipped ? { withdrawn_skipped: withdrawnSkipped } : {}),
+        ...settledOutcome(settled),
         ...(wouldDedupSamePage ? { would_dedup_same_page: wouldDedupSamePage } : {}),
         ...(dedupVetoed ? { dedup_vetoed: dedupVetoed } : {}),
         fenced: page !== undefined, kind: p.kind, batch_key: p.batchKey, input_digest: p.inputDigest,

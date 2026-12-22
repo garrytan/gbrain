@@ -37,12 +37,15 @@ import { assertAmbientCaptureAdmissible, captureGateLaneForSource } from '../fac
 import { declareDerivation, type DerivationDeclaration } from '../trust/taint.ts';
 import type { TaintInput, WriteTrust } from '../trust/tier.ts';
 import { withSpeakerNote } from '../facts/speaker-context.ts';
+import { readClaimPurges, type SkippedClaim } from '../facts/settled-claims.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 
 export interface ManagedFactsResult {
   inserted: number; duplicate: number; superseded: number; fact_ids: number[]; entity_slugs: string[]; write_requests: WriteReceipt[];
   /** #6506: candidates the automatic extraction skipped because the exact claim was forgotten in this source and visibility. */
   withdrawn_skipped?: number;
+  /** #13259: the skipped candidates the retention purge took or the user replaced, by name (they count in `withdrawn_skipped`). */
+  skipped_claims?: SkippedClaim[];
   /** #6333 shadow: same-page rewordings the managed preparer counted; nothing was dropped. */
   would_dedup_same_page?: number;
   /** sb2-02 (GST-5459): near-duplicate cosine drops vetoed (under 'on') or observed (under 'shadow') by the dedup safety guard. */
@@ -96,11 +99,13 @@ export interface ManagedFactIntent extends Record<string, unknown> {
   supersede?: true;
   /**
    * #6506: automatic extraction only. A candidate whose exact claim was forgotten in this source and visibility is
-   * skipped and counted (`withdrawn_skipped`) instead of refusing the entity's whole group; a purge tombstone still
-   * refuses. Explicit writers (remember, the fence writers) never set it and keep the refusal. Frozen in the stored
+   * skipped and counted (`withdrawn_skipped`) instead of refusing the entity's whole group; a tombstone an owner's purge
+   * left still refuses, one the retention purge left is skipped and named (#13259). Explicit writers (remember, the fence writers) never set it and keep the refusal. Frozen in the stored
    * intent, so a replay and a resumed batch decide exactly as the admission did.
    */
   withdrawn?: 'skip';
+  /** #13259: automatic extraction that read `origin` again. A claim the user replaced since that page was saved is skipped and named. */
+  replaced?: 'skip';
   /**
    * writeSingleFact only: a `memory/unattributed` row keeps the resolver's
    * fallback slug as its entity (no row number), so dedup stays per entity.
@@ -521,6 +526,10 @@ async function collectManagedFacts(engine: BrainEngine, session: ManagedFactsSes
       result.superseded += Number(out.superseded ?? 0);
       result.fact_ids.push(...(out.fact_ids as number[] ?? []));
       if (out.withdrawn_skipped) result.withdrawn_skipped = (result.withdrawn_skipped ?? 0) + Number(out.withdrawn_skipped);
+      for (const { index, ...skipped } of out.skipped_claims as Array<SkippedClaim & { index: number }> ?? []) {
+        const claim = (row.intent as ManagedFactIntent | null)?.facts?.[index]?.fact;
+        (result.skipped_claims ??= []).push({ ...skipped, ...(claim ? { claim } : {}) });
+      }
       if (out.would_dedup_same_page) result.would_dedup_same_page = (result.would_dedup_same_page ?? 0) + Number(out.would_dedup_same_page);
       if (out.dedup_vetoed) result.dedup_vetoed = (result.dedup_vetoed ?? 0) + Number(out.dedup_vetoed);
       if (out.inserted && out.fenced && !result.entity_slugs.includes(row.slug)) result.entity_slugs.push(row.slug);
@@ -892,11 +901,23 @@ async function followWithdrawalRefusals(engine: BrainEngine, session: ManagedFac
 async function followEntityMoves(engine: BrainEngine, session: ManagedFactsSession, rows: WriteRequest[]): Promise<WriteRequest[]> {
   const settle = async (batch: WriteRequest[]) => {
     const settled: WriteRequest[] = [];
-    for (const row of batch) settled.push(isTerminal(row) ? row
-      : session.wait.observe((await awaitWrite(engine, row, session.config, { waitMs: session.wait.ms(), signal: session.signal })).row));
+    for (const row of batch) {
+      const done = isTerminal(row) ? row : session.wait.observe((await awaitWrite(engine, row, session.config, { waitMs: session.wait.ms(), signal: session.signal })).row);
+      // #13259: the journal drops a finished intent that repeats a purged claim; the facts admitted here still name and re-admit the rest.
+      settled.push(done.intent ? done : { ...done, intent: row.intent });
+    }
     return settled;
   };
-  return followRefusals(engine, session, await settle(rows), 'entity-moved-retry', isEntityMovedRefusal, readmitMovedFacts, settle);
+  return followRefusals(engine, session, await settle(rows), 'entity-moved-retry', row => isEntityMovedRefusal(row) || row.error_code === 'purged_content', readmitMovedFacts, settle);
+}
+
+/** #13259: a group refused because the retention purge took a claim while it was being saved; one an owner purged keeps its refusal. */
+async function ownerPurgedClaim(engine: BrainEngine, row: WriteRequest): Promise<boolean> {
+  if (row.error_code !== 'purged_content') return false;
+  for (const fact of (row.intent as ManagedFactIntent).facts!) for (const subject of new Set([fact.entity_slug ?? null, fact.original_entity_slug ?? null])) {
+    if ((await readClaimPurges(engine, row.source_id, fact.visibility ?? 'private', fact.fact, subject)).owner) return true;
+  }
+  return false;
 }
 
 function withdrawalRefusal(row: WriteRequest): boolean {
@@ -1021,7 +1042,7 @@ async function readmitMovedFacts(engine: BrainEngine, followUp: ManagedFactsSess
     await authorizeStoredRequest(engine, row);
     await authorizeWrite(engine, followUp.authority, 'extract_facts', row.slug);
     const page = await engine.readPageSnapshot(row.slug, { sourceId });
-    if ((page?.page.id ?? null) !== row.page_id) continue;
+    if ((page?.page.id ?? null) !== row.page_id || await ownerPurgedClaim(engine, row)) continue;
     const { expected_revision: _movedRevision, facts, ...kept } = row.intent as ManagedFactIntent;
     entities.push({ slug: row.slug, pageId: row.page_id, intent: { ...kept, batchKey: followUp.batchKey, withdrawn: 'skip',
       ...(page ? { expected_revision: page.revision } : {}), facts: facts!.map(narrowed) } });
@@ -1032,7 +1053,7 @@ async function readmitMovedFacts(engine: BrainEngine, followUp: ManagedFactsSess
 
 export async function publishManagedFacts(engine: BrainEngine, session: ManagedFactsSession, ctx: FactsBackstopCtx,
   facts: ExtractedFact[], visibility: 'private' | 'world', pageSlug?: string,
-  options: { supersede?: boolean; explicitContext?: boolean; attributeFallback?: boolean; withdrawn?: 'skip'; originalSubjects?: ReadonlyMap<ExtractedFact, string> } = {}): Promise<ManagedFactsResult> {
+  options: { supersede?: boolean; explicitContext?: boolean; attributeFallback?: boolean; withdrawn?: 'skip'; replaced?: 'skip'; originalSubjects?: ReadonlyMap<ExtractedFact, string> } = {}): Promise<ManagedFactsResult> {
   const embedded = facts.some(fact => fact.embedding !== null && fact.embedding !== undefined);
   if (embedded) await assertManagedFactsEmbedding(engine, session.config, session.embedding);
   const sourceId = session.authority.sourceId;
@@ -1071,7 +1092,7 @@ export async function publishManagedFacts(engine: BrainEngine, session: ManagedF
       inputDigest: session.inputDigest, origin: session.origin, originalRequestId: session.originalRequestId,
       embedding: session.embedding ?? null, ...(options.supersede ? { supersede: true as const } : {}),
       ...(options.attributeFallback ? { attribute_fallback: true as const } : {}),
-      ...(options.withdrawn === 'skip' ? { withdrawn: 'skip' as const } : {}),
+      ...(options.withdrawn === 'skip' ? { withdrawn: 'skip' as const } : {}), ...(options.replaced === 'skip' ? { replaced: 'skip' as const } : {}),
       ...(session.captureSource ? { capture_source: session.captureSource } : {}),
       ...(session.derivation ? { derivation: session.derivation } : {}),
       ...(snapshot ? { expected_revision: snapshot.revision } : {}), facts: group };

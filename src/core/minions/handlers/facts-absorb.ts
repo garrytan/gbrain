@@ -6,6 +6,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MinionHandler } from '../types.ts';
 import { loadConfig, loadConfigWithEngine } from '../../config.ts';
 import type { FactsBackstopResult } from '../../facts/backstop.ts';
+import { withoutPurgedText } from '../../facts/settled-claims.ts';
 import { JobDeferredError, JobRefusedError, UnrecoverableError } from '../errors.ts';
 import { attemptsStartedForJob } from '../job-context.ts';
 import { jobRefusal } from '../refusal.ts';
@@ -513,7 +514,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           });
         }
       }
-      return result;
+      return withoutPurgedText(result);
     } catch (err) {
       rethrowCapabilityRefusal(err);
       if (!coverageRecorded) {

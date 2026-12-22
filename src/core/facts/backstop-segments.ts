@@ -56,6 +56,8 @@ export interface SegmentedWindowMeta {
   occurrenceId: number;
   ordinal: number;
   windowSha256: string;
+  /** The page kept every occurrence it had and this one is new: text added, not read again. */
+  appended: boolean;
 }
 
 export interface SegmentedBackstopRun<R extends { inserted: number; skipped_reason?: unknown }> {
@@ -122,6 +124,7 @@ export async function runSegmentedBackstop<R extends { inserted: number; skipped
           occurrenceId: segment.occurrenceId,
           ordinal,
           windowSha256: key,
+          appended: prior.length > 0 && plan.retired.length === 0 && !old,
         };
         const metered = await meterPaidCall(engine, page, `facts:${run.model}`, estimateFactsExtractionUsd(run.model, text.length, maxTokens, pricingOverrides),
           () => run.extract(text, windowMeta), { pricingOverrides });
