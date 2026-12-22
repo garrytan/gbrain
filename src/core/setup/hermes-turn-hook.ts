@@ -140,23 +140,24 @@ const bunOn = (path: string): string | null => { const bun = Bun.which('bun', { 
 /** A recorded bun is started only when this machine already runs it: gbrain's own runtime or the bun on either PATH. One that is gone starts nothing. */
 const mayStart = (bun: string, host: HermesHost) => !existsSync(bun) || [process.execPath, bunOn(host.searchPath), bunOn(host.servicePath)].some((known) => known && sameFile(known, bun));
 
+function tryArgv(argv: string[], host: HermesHost): HermesTurnHookRun {
+  try {
+    const r = host.start(argv, LANES['turn-rule'].timeout * 1000);
+    if (r.exit !== 0) return { delivers: 'failed', why: ['exit ' + r.exit, r.stderr.trim().split('\n').at(-1)].filter(Boolean).join(', ') };
+    const context = (JSON.parse(r.stdout) as { context?: unknown }).context;
+    return typeof context === 'string' && context.includes(TURN_RULE_LEAD) ? { delivers: 'full' } : { delivers: 'failed', why: 'its output does not hold the rule' };
+  } catch (e) { return { delivers: 'failed', why: (e as Error).message }; }
+}
+
 /** Run a turn-rule command once. Only a command gbrain wrote, byte for byte, with a bun this machine already runs is started; null for any other (edited in place, say). */
 export function runHermesTurnHook(command: string, host: HermesHost): HermesTurnHookRun | null {
   const recorded = parseContinuityHook(command)?.bun;
   if (!isTurnRuleEcho(command) || (recorded && !mayStart(recorded, host))) return null;
   const argv = shellWords(command)!;
-  const run = (args: string[]): HermesTurnHookRun => {
-    try {
-      const r = host.start(args, LANES['turn-rule'].timeout * 1000);
-      if (r.exit !== 0) return { delivers: 'failed', why: ['exit ' + r.exit, r.stderr.trim().split('\n').at(-1)].filter(Boolean).join(', ') };
-      const context = (JSON.parse(r.stdout) as { context?: unknown }).context;
-      return typeof context === 'string' && context.includes(TURN_RULE_LEAD) ? { delivers: 'full' } : { delivers: 'failed', why: 'its output does not hold the rule' };
-    } catch (e) { return { delivers: 'failed', why: (e as Error).message }; }
-  };
-  if (!recorded) return run(argv);
+  if (!recorded) return tryArgv(argv, host);
   // Without its last word (the rule alone) the command prints something only when a Bun ran the reader.
-  if (run([...argv.slice(0, -1), '']).delivers === 'full') return { delivers: 'full' };
-  const rule = run(argv);
+  if (tryArgv([...argv.slice(0, -1), ''], host).delivers === 'full') return { delivers: 'full' };
+  const rule = tryArgv(argv, host);
   return rule.delivers === 'full' ? { delivers: 'rule_only' } : rule;
 }
 
@@ -280,10 +281,12 @@ function turnRuleCommand(hermesHome: string, access: BrainFirstAccess, task: Her
   if (!hook && !task.force && !onPath) return hermesTurnHookCommand(access);
   const dir = launcherRuntimeDir(task.searchPath);
   const own = dir ? join(dir, 'bun') : onPath;
-  for (const bun of [onPath && own, hook?.bun, own, bunOn(task.servicePath)]) {
-    if (bun && runHermesTurnHook(withBun(bun), task)?.delivers === 'full') return withBun(bun);
+  // Each Bun is started by itself, not through the command, whose own search of the service PATH would pass a path that does not start.
+  const reader = shellWords(withBun(process.execPath))![5]!;
+  for (const bun of new Set([onPath && own, hook?.bun, own, bunOn(task.servicePath)])) {
+    if (bun && mayStart(bun, task) && tryArgv([bun, ...BUN_FLAGS.split(' '), reader], task).delivers === 'full') return withBun(bun);
   }
-  return hook?.bun && runHermesTurnHook(withBun(hook.bun), task) === null ? withBun(hook.bun) : hermesTurnHookCommand(access);
+  return hook?.bun && !mayStart(hook.bun, task) ? withBun(hook.bun) : hermesTurnHookCommand(access);
 }
 
 /** Write or update the hook (accepted decision). `task`: also carry the active task, when a Bun can read it. Never throws: anything gbrain cannot edit safely is printed to add by hand. */

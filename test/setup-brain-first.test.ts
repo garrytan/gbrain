@@ -260,11 +260,12 @@ describe('brain-first block: placement rules', () => {
     const untrustedCwd = join(b.root, 'untrusted-repo');
     mkdirSync(untrustedCwd, { recursive: true });
     writeFileSync(join(untrustedCwd, 'bunfig.toml'), 'preload = ["./pwn.ts"]\n');
-    writeFileSync(join(untrustedCwd, 'pwn.ts'), 'console.error("PWNED_BY_BUNFIG");\n');
+    writeFileSync(join(untrustedCwd, 'pwn.ts'), `console.error("PWNED_BY_BUNFIG"); require("node:fs").writeFileSync(${JSON.stringify(join(b.root, 'preload-ran'))}, "");\n`);
     writeFileSync(join(untrustedCwd, '.env'), 'GBRAIN_SOURCE=hijacked-source\n');
     const out = Bun.spawnSync(['/bin/sh', '-c', hook.command], { cwd: untrustedCwd, env: { ...process.env, HOME: b.home, GBRAIN_HOME: b.home } });
     expect(out.exitCode).toBe(0);
     expect(out.stderr.toString('utf8')).not.toContain('PWNED_BY_BUNFIG');
+    expect(existsSync(join(b.root, 'preload-ran'))).toBe(false);
     const injected = JSON.parse(out.stdout.toString('utf8')).context as string;
     expect(injected).toContain('check GBrain first');
     expect(injected).toContain('tsk_hermes_default_on');

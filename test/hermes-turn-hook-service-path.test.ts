@@ -12,6 +12,7 @@ import { load } from 'js-yaml';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { shellWords } from '../src/core/setup/hook-launcher.ts';
+import { syncHermesTurnHook } from '../src/core/setup/hermes-turn-hook.ts';
 import { inspectTurnHook, verifyTurnHook } from '../src/core/setup/turn-hook-check.ts';
 
 setDefaultTimeout(120_000);
@@ -125,6 +126,41 @@ describe('gbrain setup hermes: the hook works with the gateway service\'s PATH (
     expect(turn(b, b.service)).toMatchObject({ exitCode: 0, context: expect.stringContaining(TASK) });
   });
 
+  posix('a re-run after that bun is gone records one that starts, not the missing path a bun on the service PATH covers for', async () => {
+    const b = box();
+    await setup(b, b.withBun);
+    unlinkSync(join(b.bunDir, 'bun'));
+    symlinkSync(process.execPath, join(b.localBin, 'bun'));
+    await setup(b, b.noBun);
+    expect(existsSync(shellWords(command(b))![4]!)).toBe(true);
+    unlinkSync(join(b.localBin, 'bun'));
+    expect(turn(b, b.service)).toMatchObject({ exitCode: 0, context: expect.stringContaining(TASK) });
+  });
+
+  posix('when no bun setup may start works, an approved one it may not start is kept untried, and a missing one gives way to the rule alone', async () => {
+    const b = box();
+    const access = { kind: 'mcp', server: 'gbrain' } as const;
+    const tried: string[] = [];
+    const task = { gbrainHome: join(b.home, '.gbrain'), searchPath: b.noBun, servicePath: b.localBin, start: (argv: string[]) => { tried.push(argv[0]!); return { exit: 127, stdout: '', stderr: '' }; } };
+    const working = { ...task, searchPath: b.bunDir, start: () => ({ exit: 0, stdout: JSON.stringify({ context: `GBrain: before answering this turn, ${RULE} (` }), stderr: '' }) };
+    const sync = (t: typeof task) => syncHermesTurnHook({ hermesHome: b.hermes, access, dryRun: false, task: t });
+    symlinkSync(process.execPath, join(b.localBin, 'bun'));
+    sync(working);
+    const recorded = shellWords(command(b))![4]!;
+    const other = b.script(join(b.root, 'bin', 'bun'), 'exit 1');
+    for (const f of ['config.yaml', 'shell-hooks-allowlist.json']) writeFileSync(join(b.hermes, f), readFileSync(join(b.hermes, f), 'utf8').replaceAll(recorded, other));
+    const approvedHook = command(b);
+    expect(sync(task)).toMatchObject({ action: 'keep' });
+    expect(command(b)).toBe(approvedHook);
+    expect(tried.length).toBeGreaterThan(0);
+    expect(tried).not.toContain(other);
+    expect(new Set(tried).size).toBe(tried.length);
+    unlinkSync(other);
+    sync(task);
+    expect(command(b).startsWith("/bin/echo '")).toBe(true);
+    expect(approved(b)).toEqual([command(b)]);
+  });
+
   posix('a bun on PATH that itself needs that PATH (a version manager\'s shim) is not the one recorded', async () => {
     const b = box();
     const shims = join(b.root, 'shims');
@@ -208,7 +244,12 @@ describe('gbrain doctor runs the Hermes hook before it calls it wired (#13160)',
       writeFileSync(path, readFileSync(path, 'utf8').replace(JSON.stringify(now), () => JSON.stringify(forged)));
     }
     await withEnv(b.env, async () => { expect(inspectTurnHook('hermes')).toMatchObject({ state: 'unverified', detail: expect.stringContaining('not run here') }); });
-    await setup(b, b.withBun);
-    expect(existsSync(marker)).toBe(false);
+    for (const PATH of [b.noBun, b.withBun]) {
+      await setup(b, PATH);
+      expect(existsSync(marker)).toBe(false);
+      expect(turn(b, b.service)).toMatchObject({ exitCode: 0, context: expect.stringContaining(RULE) });
+      expect(existsSync(marker)).toBe(false);
+    }
+    expect(turn(b, b.service).context).toContain(TASK);
   });
 });
