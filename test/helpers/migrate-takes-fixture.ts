@@ -52,6 +52,8 @@ export async function seedTakes(engine: BrainEngine): Promise<SeededTakes> {
   await engine.executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
     SELECT 'takes', $1, 'timeline_entries', id::text, 'default' FROM timeline_entries WHERE summary = 'acme-example demo'
     UNION ALL VALUES ('takes', $1, 'pages', $2, 'default'), ('facts', $3, 'takes', $1, 'default')`, [String(graded), String(synth.id), String(fact.id)]);
+  // A weight `addTakesBatch` would round, so saving the held take a second time shows.
+  await engine.executeRaw('UPDATE takes SET weight = 0.43 WHERE id = $1', [held]);
   await engine.markNeedsRederive('takes', [String(held)], 'default', null, 'input_purged', []);
   return { graded, held, high, factId: fact.id };
 }
