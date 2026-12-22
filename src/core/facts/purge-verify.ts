@@ -16,8 +16,9 @@
  */
 
 import { spawn } from '../spawn.ts';
-import { existsSync, lstatSync, readFileSync, statSync, unlinkSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs';
+import { basename, dirname, join, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { BrainEngine } from '../engine.ts';
 import { getCode } from '../retry-matcher.ts';
 import { CLAIM_FORMS_BATCH, claimTextForms, escapeFenceCell } from '../fence-shared.ts';
@@ -635,41 +636,152 @@ export async function resolvePurgeCheckoutRoot(engine: BrainEngine, sourceId: st
     : null;
 }
 
+function isExistingDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function pathExistsOrUnverifiable(targetPath: string, root: string): boolean {
+  const resolvedRoot = resolve(root);
+  const resolvedTarget = resolve(targetPath);
+  if (resolvedTarget !== resolvedRoot && !resolvedTarget.startsWith(resolvedRoot + sep)) return true;
+  try {
+    lstatSync(resolvedTarget);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code !== 'ENOENT';
+  }
+}
+
+function parseLocalFileUri(sourceUri: string, isRelative: (uri: string) => boolean): string | null {
+  if (isRelative(sourceUri)) return null;
+  try {
+    const url = new URL(sourceUri);
+    if (url.protocol !== 'file:') return null;
+    return fileURLToPath(url);
+  } catch {
+    return null;
+  }
+}
+
+function canonicalizeForContainment(target: string): string {
+  try {
+    return realpathSync(target);
+  } catch {
+    const resolved = resolve(target);
+    const tail: string[] = [];
+    let cur = resolved;
+    while (true) {
+      try {
+        const realCur = realpathSync(cur);
+        return tail.length ? join(realCur, ...tail.reverse()) : realCur;
+      } catch {
+        const parent = dirname(cur);
+        if (parent === cur) return resolved;
+        tail.push(basename(cur));
+        cur = parent;
+      }
+    }
+  }
+}
+
+function pathIsInsideRoot(candidate: string, root: string): boolean {
+  const canonRoot = canonicalizeForContainment(root);
+  const canonCandidate = canonicalizeForContainment(candidate);
+  return canonCandidate === canonRoot || canonCandidate.startsWith(canonRoot + sep);
+}
+
 /**
- * Checks repo-only file paths (git-lane `.raw` attachments and synced image
- * assets) under the source checkout root and returns any path that still exists
- * on disk or cannot be verified absent (fail-closed on missing or non-directory
- * checkout root, unsafe/escaping path, or non-ENOENT stat error).
+ * Checks git-lane attachment paths (`metadata.storage === 'git'`) under the
+ * source checkout root and returns any path that still exists on disk or cannot
+ * be verified absent (fail-closed on missing or non-directory checkout root,
+ * unsafe/escaping path, or non-ENOENT stat error).
  */
 export function findRemainingRepoBlobs(localPath: string | null, repoBlobs: readonly string[]): string[] {
   if (!repoBlobs.length) return [];
   const localRoot = localPath ? resolve(localPath) : null;
-  let rootIsDir = false;
-  if (localRoot) {
-    try {
-      rootIsDir = statSync(localRoot).isDirectory();
-    } catch {
-      rootIsDir = false;
-    }
-  }
-  if (!localRoot || !rootIsDir) return [...repoBlobs];
+  if (!localRoot || !isExistingDirectory(localRoot)) return [...repoBlobs];
   const remaining: string[] = [];
   for (const path of repoBlobs) {
     if (!path || path.startsWith('/') || path.includes('\\') || path.includes('\0')) {
       remaining.push(path);
       continue;
     }
-    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- confined immediately below to localRoot + sep before lstatSync
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- confined immediately below inside pathExistsOrUnverifiable before lstatSync
     const resolved = resolve(localRoot, path);
-    if (resolved !== localRoot && !resolved.startsWith(localRoot + sep)) {
+    if (pathExistsOrUnverifiable(resolved, localRoot)) remaining.push(path);
+  }
+  return remaining;
+}
+
+/**
+ * Checks synced/imported image paths under this host's checkout root using the
+ * source's `slug_root_mode` (covering both `source-root` and `git-root`
+ * subdirectory sources) and any recorded `source_uri`. Fails closed whenever the
+ * checkout root is missing, `slug_root_mode` cannot be read, a `git-root`
+ * source lacks a `.git` ancestor, or the image's `source_uri` is non-local,
+ * still present on disk, or outside the source checkout.
+ */
+export async function findRemainingImageBlobs(
+  engine: BrainEngine,
+  input: {
+    sourceId: string;
+    slug: string;
+    localPath: string | null;
+    imageBlobs: readonly string[];
+    sourceUri?: string | null;
+  },
+): Promise<string[]> {
+  const { sourceId, slug, localPath, imageBlobs, sourceUri } = input;
+  if (!imageBlobs.length) return [];
+  const localRoot = localPath ? resolve(localPath) : null;
+  if (!localRoot || !isExistingDirectory(localRoot)) return [...imageBlobs];
+
+  const { isRelativeFileUri, resolveRecordedSourceFilePath, sourceGitScope } = await import('../markdown.ts');
+  if (sourceUri) {
+    const uriPath = parseLocalFileUri(sourceUri, isRelativeFileUri);
+    if (!uriPath) return [...imageBlobs];
+    try {
+      lstatSync(uriPath);
+      return [...imageBlobs];
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') return [...imageBlobs];
+    }
+    if (!pathIsInsideRoot(uriPath, localRoot)) return [...imageBlobs];
+  }
+
+  let slugRootMode: 'git-root' | 'source-root';
+  try {
+    const { scannerSlugRootMode } = await import('../write-through.ts');
+    slugRootMode = await scannerSlugRootMode(engine, sourceId, localRoot);
+  } catch {
+    return [...imageBlobs];
+  }
+
+  const gitScope = sourceGitScope(localRoot);
+  if (slugRootMode === 'git-root' && gitScope === null) return [...imageBlobs];
+
+  const remaining: string[] = [];
+  for (const path of imageBlobs) {
+    if (!path || path.startsWith('/') || path.includes('\\') || path.includes('\0')) {
       remaining.push(path);
       continue;
     }
-    try {
-      lstatSync(resolved);
+    const modeResolved = resolveRecordedSourceFilePath(localRoot, path, slug, slugRootMode, gitScope);
+    if (!modeResolved) {
       remaining.push(path);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') remaining.push(path);
+      continue;
+    }
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- confined inside pathExistsOrUnverifiable before lstatSync
+    const directResolved = resolve(localRoot, path);
+    if (
+      pathExistsOrUnverifiable(modeResolved, localRoot) ||
+      (directResolved !== modeResolved && pathExistsOrUnverifiable(directResolved, localRoot))
+    ) {
+      remaining.push(path);
     }
   }
   return remaining;
