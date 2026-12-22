@@ -373,20 +373,27 @@ export function syncAtomOriginLineage(
 ): boolean {
   const assetSlugs = [...new Set(
     (atom.sources ?? [])
-      .map(s => (typeof s.asset_page_slug === 'string' ? normalizeSlug(s.asset_page_slug.trim()) : ''))
+      .map(s => (typeof s.asset_page_slug === 'string' ? normalizeSlug(s.asset_page_slug.trim()).replace(/\.md$/i, '') : ''))
       .filter(s => s !== ''),
   )];
   if (assetSlugs.length === 0) return false;
 
   let changed = false;
   const existingDerived = frontmatter.derived_from;
-  const rawList: string[] = typeof existingDerived === 'string'
+  const rawList: unknown[] = typeof existingDerived === 'string'
     ? (existingDerived.trim() !== '' ? [existingDerived.trim()] : [])
     : Array.isArray(existingDerived)
-      ? existingDerived.filter((item): item is string => typeof item === 'string' && item.trim() !== '').map(item => item.trim())
-      : [];
-  const exactPresent = new Set(rawList.map(item => item.replace(/\.md$/, '')));
-  const merged = [...rawList];
+      ? existingDerived.flatMap(item => {
+          if (typeof item === 'string') return item.trim() !== '' ? [item.trim()] : [];
+          return item === null || item === undefined ? [] : [item];
+        })
+      : (typeof existingDerived === 'number' && Number.isFinite(existingDerived) ? [existingDerived] : []);
+  const exactPresent = new Set<string>();
+  for (const item of rawList) {
+    if (typeof item === 'string') exactPresent.add(item.replace(/\.md$/i, ''));
+    else if (typeof item === 'number' && Number.isFinite(item)) exactPresent.add(String(item));
+  }
+  const merged: unknown[] = [...rawList];
   for (const slug of assetSlugs) {
     if (!exactPresent.has(slug)) {
       exactPresent.add(slug);
@@ -425,15 +432,23 @@ export function serializeAtomFrontmatter(
   if (atom.medium !== undefined) out.medium = atom.medium;
   if (atom.uses !== undefined) out.uses = structuredClone(atom.uses);
   if (atom.observation !== undefined) out.observation = atom.observation;
-  if (atom.sources !== undefined) out.sources = structuredClone(atom.sources);
-  if (atom.interpretations !== undefined) out.interpretations = structuredClone(atom.interpretations);
-  if (atom.corrections !== undefined) out.corrections = structuredClone(atom.corrections);
+  const mergeArray = <T extends object>(items: readonly T[], prev: unknown): Record<string, unknown>[] =>
+    items.map((item, idx) => {
+      const prevEntry = Array.isArray(prev) && isPlainObject(prev[idx]) ? structuredClone(prev[idx]) : {};
+      return { ...prevEntry, ...structuredClone(item) };
+    });
+  if (atom.sources !== undefined) out.sources = mergeArray(atom.sources, existingRaw.sources);
+  if (atom.interpretations !== undefined) out.interpretations = mergeArray(atom.interpretations, existingRaw.interpretations);
+  if (atom.corrections !== undefined) out.corrections = mergeArray(atom.corrections, existingRaw.corrections);
   if (atom.rights !== undefined) {
     validateAtomRights(atom.rights);
-    out.rights = { publication: atom.rights.publication };
+    const prevRights = isPlainObject(existingRaw.rights) ? structuredClone(existingRaw.rights) : {};
+    delete prevRights.visibility;
+    delete prevRights.readable_by;
+    out.rights = { ...prevRights, publication: atom.rights.publication };
   }
-  if (atom.relations !== undefined) out.relations = structuredClone(atom.relations);
-  if (atom.proposed_links !== undefined) out.proposed_links = structuredClone(atom.proposed_links);
+  if (atom.relations !== undefined) out.relations = mergeArray(atom.relations, existingRaw.relations);
+  if (atom.proposed_links !== undefined) out.proposed_links = mergeArray(atom.proposed_links, existingRaw.proposed_links);
   if (atom.verification !== undefined) out.verification = atom.verification;
   if (atom.superseded_by !== undefined) out.superseded_by = atom.superseded_by;
 
@@ -549,14 +564,42 @@ export function admitAtomFrontmatter(
 
 /** Read-only screen check for import-screen.ts (never mutates parsed.frontmatter). */
 export function validateAtomFrontmatterForScreen(
-  parsed: { type?: unknown; frontmatter: Record<string, unknown> },
+  parsed: { type?: unknown; typeExplicit?: boolean; frontmatter: Record<string, unknown> },
+  opts?: { allowImplicitTypeUpdate?: boolean },
 ): AtomV2Document | null {
   const isAtom = parsed.type === 'atom' || parsed.frontmatter.schema === ATOM_SCHEMA_V2;
   if (!isAtom) return null;
-  if (parsed.frontmatter.schema === ATOM_SCHEMA_V2 && parsed.type !== 'atom') {
+  const deferImplicitType = opts?.allowImplicitTypeUpdate === true && parsed.typeExplicit !== true;
+  if (parsed.frontmatter.schema === ATOM_SCHEMA_V2 && parsed.type !== 'atom' && !deferImplicitType) {
     invalidAtomFrontmatter('invalid_schema', `Pages declaring schema "atom/v2" must have type "atom" (resolved type was "${String(parsed.type ?? 'unknown')}"); set type: atom or place under atoms/.`);
   }
   return parseAtomFrontmatter(parsed.frontmatter);
+}
+
+/**
+ * Returns a copy of `parsed.frontmatter` with deterministic atom lineage mirroring applied
+ * when `effectiveType` is `atom` (or `schema: atom/v2`), for file-vs-DB snapshot comparisons
+ * and purge-tombstone hash lookups. Returns the original frontmatter if validation fails.
+ */
+export function normalizeAtomFrontmatterForComparison(
+  parsed: { type?: unknown; frontmatter: Record<string, unknown> },
+  effectiveType?: string,
+): Record<string, unknown> {
+  const type = effectiveType ?? parsed.type;
+  if (type !== 'atom' && parsed.frontmatter.schema !== ATOM_SCHEMA_V2) return parsed.frontmatter;
+  try {
+    const copy = structuredClone(parsed.frontmatter);
+    const atom = parseAtomFrontmatter(copy);
+    if (atom.atom_id && typeof copy.atom_id === 'string' && copy.atom_id !== atom.atom_id) {
+      copy.atom_id = atom.atom_id;
+    }
+    if (atom.sources && atom.sources.length > 0) {
+      syncAtomOriginLineage(copy, atom);
+    }
+    return copy;
+  } catch {
+    return parsed.frontmatter;
+  }
 }
 
 /**

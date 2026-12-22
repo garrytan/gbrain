@@ -34,6 +34,7 @@ import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, sa
 import { declareDerivation, deriveTrust, lowerToDerivedTier, recordTaintEdges } from '../trust/taint.ts';
 import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairScope } from './core.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
+import { assertAtomFrontmatterIdAvailable, assertStoredAtomRestorable } from '../atoms/index.ts';
 
 export const ATOMS_RESTORE_INTENT = 'managed_maintenance_restore_reextract_atom';
 
@@ -165,6 +166,11 @@ async function restoreAtom(ctx: OperationContext, atom: RestorableAtom): Promise
   const restored = await maintenanceTransaction(engine, async tx => {
     await tx.lockPageKeys([{ sourceId: atom.source_id, slug: atom.slug }, ...(atom.origin_kind === 'page' ? [{ sourceId: atom.source_id, slug: atom.origin }] : [])]);
     if (!sameAtom((await restorableAtoms(tx, [atom.source_id], atom.id))[0], atom)) return false;
+    const stored = await tx.getPage(atom.slug, { sourceId: atom.source_id, includeDeleted: true });
+    if (stored && Number(stored.id) === atom.id) {
+      assertStoredAtomRestorable(stored.type, stored.frontmatter);
+      await assertAtomFrontmatterIdAvailable(tx, atom.source_id, atom.slug, stored.type, stored.frontmatter, { remote: false });
+    }
     await tx.createVersion(atom.slug, { sourceId: atom.source_id });
     await tx.restorePage(atom.slug, { sourceId: atom.source_id });
     await tx.executeRaw(`UPDATE pages SET frontmatter=frontmatter-'retired_by'-'retired_at' WHERE id=$1 AND source_id=$2 AND deleted_at IS NULL`,

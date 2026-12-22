@@ -352,7 +352,7 @@ export interface ManagedAtomGeneration {
   /** A transcript key's current file. */
   locator?: string | null;
   /** A previewed operator retirement (gbrain repair stale-atoms): retires exactly these atoms; no extraction is completed. */
-  approved?: { retire: string[]; retiredBy: DerivedRetiredBy; expect?: Record<string, string> };
+  approved?: { retire: string[]; retiredBy: DerivedRetiredBy; expect?: Record<string, string>; allowProtected?: boolean };
   /** An operator release of the held row this result matches (gbrain repair generations --mode release-held). */
   release?: { holdId: string; reason: HeldReason };
   /** #13086: preserves partial-generation semantics when releasing a held partial atom generation. */

@@ -43,7 +43,13 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { publishGeneration } from '../src/core/generations/publish.ts';
 import { planManagedGeneration } from '../src/core/generations/managed.ts';
 import { atomGenerationAdapter, atomOwnerKey } from '../src/core/generations/adapters/atoms.ts';
-import { retireApprovedAtoms } from '../src/core/cycle/extract-atoms-generation.ts';
+import { retireApprovedAtoms, retireOnEmptyRescan } from '../src/core/cycle/extract-atoms-generation.ts';
+import { screenImportContent } from '../src/core/import-screen.ts';
+import { intentCarriesPurgedContent } from '../src/core/persistence/purged-intent.ts';
+import { parseMarkdown } from '../src/core/markdown.ts';
+import { contentHash } from '../src/core/utils.ts';
+import { assertStoredAtomRestorable } from '../src/core/atoms/codec.ts';
+import { atomsRestoreRepair } from '../src/core/repair/atoms-restore.ts';
 import { markdownItem } from '../src/core/generations/adapters/page.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
@@ -1466,6 +1472,368 @@ ${pad}
         expect(await engine.getPage('atoms/dup-a', { sourceId: SRC })).not.toBeNull();
         expect(await engine.getPage('atoms/bad-atom', { sourceId: SRC })).toBeNull();
         expect(await engine.getPage('atoms/dup-b', { sourceId: SRC })).toBeNull();
+      } finally {
+        await disposePersistenceConsumer(engine);
+        rmSync(home, { recursive: true, force: true });
+      }
+    }), 120_000);
+
+    test('Pass 3 unit regressions: numeric derived_from preserved, .md asset_page_slug dedup, byte_range citation refusal, lossless nested serializer, linear citation punctuation trim', async () => {
+      // 1. Numeric derived_from entry preserved alongside structured sources
+      const fmNum: Record<string, unknown> = {
+        type: 'atom',
+        schema: 'atom/v2',
+        atom_id: 'atom:num-derived',
+        derived_from: [2024],
+        sources: [{ medium: 'text_passage', asset_page_slug: 'notes/pub' }],
+      };
+      syncAtomOriginLineage(fmNum, parseAtomFrontmatter(fmNum));
+      expect(fmNum.derived_from).toEqual([2024, 'notes/pub']);
+
+      // 2. asset_page_slug ending in .md deduplicates cleanly without growth and passes assertStoredAtomRestorable
+      const fmMd: Record<string, unknown> = {
+        type: 'atom',
+        schema: 'atom/v2',
+        atom_id: 'atom:md-dedup',
+        sources: [{ medium: 'text_passage', asset_page_slug: 'notes/clip.md' }],
+      };
+      expect(syncAtomOriginLineage(fmMd, parseAtomFrontmatter(fmMd))).toBe(true);
+      expect(fmMd.derived_from).toEqual(['notes/clip']);
+      expect(syncAtomOriginLineage(fmMd, parseAtomFrontmatter(fmMd))).toBe(false);
+      expect(fmMd.derived_from).toEqual(['notes/clip']);
+      expect(() => assertStoredAtomRestorable('atom', fmMd)).not.toThrow();
+
+      // 3. byte_range without slice_sha256_16 refuses instead of falling through to image-v1
+      expect(() => locatorToCitationId({
+        medium: 'text_passage',
+        asset_page_slug: 'notes/doc',
+        fingerprint: FP64_A,
+        byte_range: [0, 42],
+      }, { scopeSlug: 'default' })).toThrow(OperationError);
+
+      // 4. serializeAtomFrontmatter preserves unknown nested fields (e.g. citation_id, x_note) on sources/interpretations/relations
+      const rawNested: Record<string, unknown> = {
+        type: 'atom',
+        schema: 'atom/v2',
+        atom_id: 'atom:nested-rt',
+        sources: [{
+          medium: 'video_shot',
+          asset_page_slug: 'media/demo',
+          range_ms: [1000, 2000],
+          citation_id: `cit:v1:default:${FP16_A}:media-v1:media/demo#t=1000-2000`,
+          x_custom_loc: 'keep-me',
+        }],
+        interpretations: [{
+          id: 'interp-1',
+          at: '2026-06-21T00:00:00Z',
+          by: 'alice',
+          text: 'Initial note',
+          x_custom_interp: 7,
+        }],
+        relations: [{
+          target: 'atom:other',
+          predicate: 'supports',
+          x_custom_rel: true,
+        }],
+      };
+      const parsedNested = parseAtomFrontmatter(rawNested);
+      const serializedNested = serializeAtomFrontmatter(parsedNested, rawNested);
+      const serSources = serializedNested.sources as Array<Record<string, unknown>>;
+      expect(serSources[0]?.citation_id).toBe(`cit:v1:default:${FP16_A}:media-v1:media/demo#t=1000-2000`);
+      expect(serSources[0]?.x_custom_loc).toBe('keep-me');
+      expect((serializedNested.interpretations as Array<Record<string, unknown>>)[0]?.x_custom_interp).toBe(7);
+      expect((serializedNested.relations as Array<Record<string, unknown>>)[0]?.x_custom_rel).toBe(true);
+
+      // 5. citationValidator handles pathological dot run without catastrophic backtracking
+      const evilDots = 'cit:v1:' + '.'.repeat(50_000) + 'a';
+      const findings = await citationValidator.validate({
+        slug: 'compositions/redos',
+        type: 'composition',
+        compiledTruth: `This claim references ${evilDots} with enough words to validate paragraph citations.`,
+        timeline: '',
+        frontmatter: {},
+        engine: {} as never,
+      });
+      expect(findings.length).toBeGreaterThan(0);
+    });
+
+    test('Pass 3 runtime regressions: numeric derived_from privacy, synced atom edit/delete/purge, purge tombstone, curated withdrawal cleanup, implicit type update, deleted-version revert, unmanaged atoms-restore', () => withBrain(backend, async (engine) => {
+      const logger = { info() {}, warn() {}, error() {} };
+      const localCtx = { engine, config: { engine: engine.kind } as never, remote: false, dryRun: false, sourceId: SRC, logger };
+      const remoteCtx = { engine, config: { engine: engine.kind } as never, remote: true, dryRun: false, sourceId: SRC, logger };
+
+      // A. Numeric derived_from: [2024] stays hidden from remote=true when page '2024' is private
+      await operationsByName.put_page!.handler(localCtx, {
+        slug: '2024',
+        source_id: SRC,
+        content: ['---', 'type: note', 'title: Private 2024', 'visibility: private', '---', 'Secret 2024 note.', ''].join('\n'),
+        request_id: randomUUID(),
+      });
+      await operationsByName.put_page!.handler(localCtx, {
+        slug: 'notes/pub-source',
+        source_id: SRC,
+        content: ['---', 'type: note', 'title: Public Source', 'visibility: world', '---', 'Public body.', ''].join('\n'),
+        request_id: randomUUID(),
+      });
+      await operationsByName.put_page!.handler(localCtx, {
+        slug: 'atoms/2026-06-21/num-derived-priv',
+        source_id: SRC,
+        content: [
+          '---',
+          'type: atom',
+          'schema: atom/v2',
+          'atom_id: atom:num-derived-priv',
+          'visibility: world',
+          'derived_from:',
+          '  - 2024',
+          'sources:',
+          '  - medium: text_passage',
+          '    asset_page_slug: notes/pub-source',
+          '---',
+          'Derived from private 2024.',
+          '',
+        ].join('\n'),
+        request_id: randomUUID(),
+      });
+      let remoteReadErr: unknown;
+      try {
+        await operationsByName.get_page!.handler(remoteCtx, { slug: 'atoms/2026-06-21/num-derived-priv', source_id: SRC });
+      } catch (err) {
+        remoteReadErr = err;
+      }
+      expect(remoteReadErr).toBeInstanceOf(OperationError);
+
+      // B. Purge screen & intentCarriesPurgedContent match a purged atom whose stored content_hash includes mirrored derived_from
+      const rawAtomMd = [
+        '---',
+        'type: atom',
+        'schema: atom/v2',
+        'atom_id: atom:purge-screen-1',
+        'kind: claim',
+        'sources:',
+        '  - medium: text_passage',
+        '    asset_page_slug: notes/pub-source',
+        '---',
+        'Purged claim content.',
+        '',
+      ].join('\n');
+      const parsedWithMirror = parseMarkdown(rawAtomMd, 'atoms/2026-06-21/purge-screen-1.md');
+      syncAtomOriginLineage(parsedWithMirror.frontmatter, parseAtomFrontmatter(parsedWithMirror.frontmatter));
+      const mirroredHash = contentHash(parsedWithMirror);
+      const screenRes = screenImportContent({
+        content: rawAtomMd,
+        path: 'atoms/2026-06-21/purge-screen-1.md',
+        purgedPages: new Map([[mirroredHash, 'atoms/2026-06-21/purge-screen-1']]),
+      });
+      expect(screenRes.status).toBe('refused');
+      if (screenRes.status === 'refused') expect(screenRes.refusal.code).toBe('purged_content');
+      await engine.executeRaw(
+        'INSERT INTO page_purges (source_id, slug, content_hash) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
+        [SRC, 'atoms/2026-06-21/purge-screen-1', mirroredHash],
+      );
+      expect(await intentCarriesPurgedContent(engine, { source_id: SRC, slug: 'atoms/2026-06-21/purge-screen-1', intent: { content: rawAtomMd } }, { facts: false, pages: true })).toBe(true);
+
+      // C. Existing atom outside atoms/ updated with schema: atom/v2 and omitted type preserves stored atom type
+      await operationsByName.put_page!.handler(localCtx, {
+        slug: 'notes/custom-atom-outside',
+        source_id: SRC,
+        content: ['---', 'type: atom', 'title: Custom Atom', '---', 'Initial body.', ''].join('\n'),
+        request_id: randomUUID(),
+      });
+      const outsideSnap = await engine.readPageSnapshot('notes/custom-atom-outside', { sourceId: SRC });
+      const updRes = await operationsByName.put_page!.handler(localCtx, {
+        slug: 'notes/custom-atom-outside',
+        source_id: SRC,
+        expected_revision: outsideSnap!.revision,
+        content: ['---', 'schema: atom/v2', 'atom_id: atom:custom-outside-1', 'kind: claim', 'title: Custom Atom', '---', 'Updated body.', ''].join('\n'),
+        request_id: randomUUID(),
+      });
+      expect(updRes).toBeDefined();
+      const updatedOutside = await engine.getPage('notes/custom-atom-outside', { sourceId: SRC });
+      expect(updatedOutside?.type).toBe('atom');
+
+      // D. Reverting an atom to a deleted tombstone version succeeds even after another live page claims its old atom_id
+      await operationsByName.put_page!.handler(localCtx, {
+        slug: 'atoms/2026-06-21/rev-tomb-a',
+        source_id: SRC,
+        content: ['---', 'type: atom', 'schema: atom/v2', 'atom_id: atom:rev-tomb-shared', 'kind: claim', '---', 'Version 1 live.', ''].join('\n'),
+        request_id: randomUUID(),
+      });
+      const snapLiveA = await engine.readPageSnapshot('atoms/2026-06-21/rev-tomb-a', { sourceId: SRC });
+      await operationsByName.delete_page!.handler(localCtx, {
+        slug: 'atoms/2026-06-21/rev-tomb-a',
+        source_id: SRC,
+        expected_revision: snapLiveA!.revision,
+        request_id: randomUUID(),
+      });
+      const snapDelA = await engine.readPageSnapshot('atoms/2026-06-21/rev-tomb-a', { sourceId: SRC, includeDeleted: true });
+      await operationsByName.restore_page!.handler(localCtx, {
+        slug: 'atoms/2026-06-21/rev-tomb-a',
+        source_id: SRC,
+        expected_revision: snapDelA!.revision,
+        request_id: randomUUID(),
+      });
+      const snapRestoredA = await engine.readPageSnapshot('atoms/2026-06-21/rev-tomb-a', { sourceId: SRC });
+      await operationsByName.put_page!.handler(localCtx, {
+        slug: 'atoms/2026-06-21/rev-tomb-a',
+        source_id: SRC,
+        expected_revision: snapRestoredA!.revision,
+        content: ['---', 'type: atom', 'schema: atom/v2', 'atom_id: atom:rev-tomb-a-new', 'kind: claim', '---', 'Version 2 live with new ID.', ''].join('\n'),
+        request_id: randomUUID(),
+      });
+      await operationsByName.put_page!.handler(localCtx, {
+        slug: 'atoms/2026-06-21/rev-tomb-b',
+        source_id: SRC,
+        content: ['---', 'type: atom', 'schema: atom/v2', 'atom_id: atom:rev-tomb-shared', 'kind: claim', '---', 'B owns shared ID now.', ''].join('\n'),
+        request_id: randomUUID(),
+      });
+      const delVerRows = await engine.executeRaw<{ id: number }>(
+        'SELECT id FROM page_versions WHERE page_id=$1 AND is_deleted = true ORDER BY id DESC LIMIT 1',
+        [snapLiveA!.page.id],
+      );
+      expect(delVerRows.length).toBeGreaterThan(0);
+      const curA = await engine.readPageSnapshot('atoms/2026-06-21/rev-tomb-a', { sourceId: SRC });
+      await operationsByName.revert_version!.handler(localCtx, {
+        slug: 'atoms/2026-06-21/rev-tomb-a',
+        source_id: SRC,
+        version_id: Number(delVerRows[0]!.id),
+        expected_revision: curA!.revision,
+        request_id: randomUUID(),
+      });
+      const afterRevA = await engine.getPage('atoms/2026-06-21/rev-tomb-a', { sourceId: SRC, includeDeleted: true });
+      expect(afterRevA?.deleted_at).not.toBeNull();
+
+      // E. Unmanaged repair atoms-restore refuses reviving a retired atom whose atom_id is now owned by another live atom
+      await disposePersistenceConsumer(engine);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await engine.putPage('notes/restore-origin', {
+        type: 'note',
+        title: 'Restore Origin',
+        compiled_truth: 'Origin body.',
+        frontmatter: { type: 'note' },
+      }, { sourceId: SRC });
+      const origPage = await engine.getPage('notes/restore-origin', { sourceId: SRC });
+      const origHash16 = origPage!.content_hash!.slice(0, 16);
+      await engine.putPage('atoms/2026-06-21/retired-dup-a', {
+        type: 'atom',
+        title: 'Retired Dup A',
+        compiled_truth: 'Claim A.',
+        frontmatter: { type: 'atom', schema: 'atom/v2', atom_id: 'atom:unmanaged-restore-dup', source_slug: 'notes/restore-origin', source_hash: origHash16, retired_by: 'managed-reextract' },
+      }, { sourceId: SRC });
+      await engine.softDeletePage('atoms/2026-06-21/retired-dup-a', { sourceId: SRC });
+      await engine.putPage('atoms/2026-06-21/live-dup-b', {
+        type: 'atom',
+        title: 'Live Dup B',
+        compiled_truth: 'Claim B.',
+        frontmatter: { type: 'atom', schema: 'atom/v2', atom_id: 'atom:unmanaged-restore-dup' },
+      }, { sourceId: SRC });
+      const plan = await atomsRestoreRepair.plan(engine, { brain_id: 'test-brain', source_ids: [SRC] }, null);
+      const targetItem = plan.items.find(i => i.slug === 'atoms/2026-06-21/retired-dup-a');
+      expect(targetItem).toBeDefined();
+      let restoreDupErr: unknown;
+      try {
+        await atomsRestoreRepair.apply(localCtx, targetItem!);
+      } catch (err) {
+        restoreDupErr = err;
+      }
+      expect(restoreDupErr).toBeInstanceOf(OperationError);
+      expect((restoreDupErr as OperationError).code).toBe('atom_id_conflict');
+
+      // F. retireOnEmptyRescan retires a curated atom whose verified source_quote was explicitly withdrawn
+      await engine.putPage('notes/withdraw-src', {
+        type: 'note',
+        title: 'Withdraw Source',
+        compiled_truth: 'Remaining text only.',
+        frontmatter: { type: 'note' },
+      }, { sourceId: SRC });
+      const wSrc = await engine.getPage('notes/withdraw-src', { sourceId: SRC });
+      const wSrcInc = (await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [SRC]))[0]!.incarnation;
+      await engine.putPage('atoms/2026-06-21/curated-withdrawn', {
+        type: 'atom',
+        title: 'Curated Withdrawn',
+        compiled_truth: 'Withdrawn claim.',
+        frontmatter: {
+          type: 'atom',
+          schema: 'atom/v2',
+          atom_owner: 'curated',
+          source_slug: 'notes/withdraw-src',
+          source_quote: 'Withdrawn exact quote.',
+          source_quote_verified: 'true',
+          source_hash: wSrc!.content_hash!.slice(0, 16),
+        },
+      }, { sourceId: SRC });
+      await engine.executeRaw(
+        "INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash, withdrawn_at) VALUES ($1, 'world', $2, gbrain_fact_fingerprint($3), now() + interval '5 seconds')",
+        [SRC, 'notes/withdraw-src', 'Withdrawn exact quote.'],
+      );
+      const retiredWithdrawn = await retireOnEmptyRescan(
+        engine,
+        SRC,
+        {
+          kind: 'page',
+          slug: 'notes/withdraw-src',
+          content: 'Withdrawn exact quote.\n\nRemaining text only.',
+          contentHash: wSrc!.content_hash!,
+          identity: { pageId: Number(wSrc!.id), revision: String(wSrc!.knowledge_revision), sourceIncarnation: wSrcInc },
+        },
+        'Remaining text only.',
+        'world',
+        { runId: 'run-withdraw-curated', originLabel: 'notes/withdraw-src' },
+      );
+      expect(retiredWithdrawn).toEqual(['atoms/2026-06-21/curated-withdrawn']);
+      const afterWithdrawn = await engine.getPage('atoms/2026-06-21/curated-withdrawn', { sourceId: SRC, includeDeleted: true });
+      expect(afterWithdrawn?.deleted_at).not.toBeNull();
+
+      // G. Managed sync of atom with sources[].asset_page_slug and no derived_from stays editable, puttable, and deletable/purgeable
+      const home = mkdtempSync(join(tmpdir(), 'gbrain-atom-sync-edit-'));
+      const root = join(home, 'repo');
+      mkdirSync(join(root, 'atoms'), { recursive: true });
+      mkdirSync(join(root, 'media'), { recursive: true });
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'pipe' });
+      const env = { GBRAIN_HOME: home };
+      try {
+        git('init', '-q');
+        writeFileSync(join(root, 'media', 'demo-clip.md'), ['---', 'type: note', 'title: Demo Clip', '---', 'Demo clip page.', ''].join('\n'));
+        writeFileSync(join(root, 'atoms', 'synced-editable.md'), [
+          '---',
+          'type: atom',
+          'schema: atom/v2',
+          'atom_id: atom:synced-edit-1',
+          'kind: claim',
+          'sources:',
+          '  - medium: video_shot',
+          '    asset_page_slug: media/demo-clip',
+          '    range_ms: [1000, 2000]',
+          '---',
+          'Original synced atom.',
+          '',
+        ].join('\n'));
+        git('add', '-A');
+        git('-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'seed');
+        await engine.executeRaw('UPDATE sources SET local_path=$1 WHERE id=$2', [root, SRC]);
+        await withEnv(env, () => claimWorktree(engine, SRC, root));
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        const syncRes = await withEnv(env, () => performManagedSync(engine, { sourceId: SRC, noPull: true, noEmbed: true, noExtract: true }));
+        expect(syncRes.status).toBe('first_sync');
+        const syncedSnap = await engine.readPageSnapshot('atoms/synced-editable', { sourceId: SRC });
+        expect(syncedSnap?.page.frontmatter?.derived_from).toEqual(['media/demo-clip']);
+        await withEnv(env, () => operationsByName.edit_page!.handler(localCtx, {
+          slug: 'atoms/synced-editable',
+          source_id: SRC,
+          edits: [{ old_text: 'Original synced atom.', new_text: 'Edited synced atom.' }],
+          expected_revision: syncedSnap!.revision,
+          request_id: randomUUID(),
+        }));
+        const afterEditSnap = await engine.readPageSnapshot('atoms/synced-editable', { sourceId: SRC });
+        expect(afterEditSnap?.page.compiled_truth).toContain('Edited synced atom.');
+        await withEnv(env, () => operationsByName.delete_page!.handler(localCtx, {
+          slug: 'atoms/synced-editable',
+          source_id: SRC,
+          expected_revision: afterEditSnap!.revision,
+          request_id: randomUUID(),
+        }));
+        const afterDelete = await engine.getPage('atoms/synced-editable', { sourceId: SRC, includeDeleted: true });
+        expect(afterDelete?.deleted_at).not.toBeNull();
       } finally {
         await disposePersistenceConsumer(engine);
         rmSync(home, { recursive: true, force: true });

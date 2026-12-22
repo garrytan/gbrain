@@ -32,9 +32,19 @@ import type { PageValidator, PageValidationContext, ValidationFinding } from '..
 const CITATION_RE = /\[Source:\s*\S[^\]]*\]|\]\(\s*https?:\/\/[^)]+\)/i;
 const CIT_V1_SCAN_RE = new RegExp(CIT_V1_CANDIDATE_RE.source, 'g');
 
+function trimTrailingCitPunct(raw: string): string {
+  let end = raw.length;
+  while (end > 0) {
+    const ch = raw.charCodeAt(end - 1);
+    if (ch === 46 || ch === 44 || ch === 59 || ch === 58 || ch === 33 || ch === 63) end--;
+    else break;
+  }
+  return end === raw.length ? raw : raw.slice(0, end);
+}
+
 function hasValidCitV1Marker(text: string): boolean {
   for (const m of text.matchAll(CIT_V1_SCAN_RE)) {
-    const token = (m[1] ?? '').replace(/[.,;:!?]+$/, '');
+    const token = trimTrailingCitPunct(m[1] ?? '');
     if (token && isValidCitationId(token)) return true;
   }
   return false;

@@ -41,6 +41,8 @@ export interface PlanInput {
   approvedRetire?: readonly string[];
   /** The identity each approved key had when the operator previewed it; a key edited since is not retired. */
   approvedExpect?: Readonly<Record<string, string>>;
+  /** Explicit withdrawal/purge cleanup may retire protected rows matching the withdrawn quote. */
+  approvedAllowProtected?: boolean;
 }
 
 export type Plan =
@@ -98,8 +100,10 @@ export function planGeneration(input: PlanInput): Plan {
 function planApprovedRetirement(input: PlanInput, approved: readonly string[], expect?: Readonly<Record<string, string>>): Plan {
   const recorded = [...(input.live?.items.keys() ?? [])].filter(key => { const row = input.rows.get(key); return row?.live && !row.protected; });
   const retires = [...new Set(approved)].filter(key => { const row = input.rows.get(key);
-    return row?.live && !row.protected && (row.owned || recorded.includes(key)) && (!expect || expect[key] === row.identityHash); }).sort();
-  const protectedKeys = [...new Set([...input.rows.values()].filter(row => row.live && ((row.owned && !recorded.includes(row.key) && !retires.includes(row.key)) || row.protected)).map(row => row.key))].sort();
+    const eligible = input.approvedAllowProtected ? row?.live : (row?.live && !row.protected && (row.owned || recorded.includes(key)));
+    return Boolean(eligible) && (!expect || expect[key] === row!.identityHash); }).sort();
+  const retiredSet = new Set(retires);
+  const protectedKeys = [...new Set([...input.rows.values()].filter(row => row.live && !retiredSet.has(row.key) && ((row.owned && !recorded.includes(row.key)) || row.protected)).map(row => row.key))].sort();
   if (retires.some(key => input.rows.get(key)?.segmented)) return { kind: 'held', reason: 'segmented_unsupported', context: { retires: retires.length } };
   if (!retires.length) return { kind: 'unchanged', protectedKeys };
   return { kind: 'publish', puts: [], kept: recorded.filter(key => !retires.includes(key)).sort(), adopted: [], retires, carried: [], protectedKeys };

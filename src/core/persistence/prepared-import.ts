@@ -25,7 +25,7 @@ export interface PreparedContentImport {
   /** The imported content hash, when apply writes the page (`coordinated` callers verify their read-back against it). */
   contentHash?: string;
   result: ImportResult;
-  validate(tx: BrainEngine): Promise<void>;
+  validate(tx: BrainEngine, opts?: { skipLiveAtomIdCheck?: boolean }): Promise<void>;
   /** `preimage` (#5984): the publisher's guarded read of this page at the observed revision (see PreparedMutation.apply). */
   apply(tx: BrainEngine, preimage?: PageSnapshot | null): Promise<PreparedImportApplied | void>;
   /** Wave B: runs after the publication committed (a segmented page left unsealed is chunked and sealed). */

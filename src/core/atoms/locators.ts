@@ -184,6 +184,12 @@ export function validateSourceLocator(raw: unknown): SourceLocatorV2 {
   if (raw.region !== undefined && raw.region !== null) {
     out.region = validateImageRegion(raw.region);
   }
+  if (raw.citation_id !== undefined && raw.citation_id !== null) {
+    if (typeof raw.citation_id !== 'string' || !isValidCitationId(raw.citation_id.trim())) {
+      invalidAtomFrontmatter('invalid_locator', 'Locator "citation_id" must be a valid canonical cit:v1: URI.');
+    }
+    out.citation_id = raw.citation_id.trim();
+  }
 
   if (raw.channel !== undefined && raw.channel !== null) {
     if (typeof raw.channel !== 'string' || !EVIDENCE_CHANNEL_SET.has(raw.channel)) {
@@ -590,7 +596,10 @@ export function locatorToCitationId(
     });
   }
 
-  if (valid.byte_range && valid.slice_sha256_16) {
+  if (valid.byte_range) {
+    if (!valid.slice_sha256_16) {
+      invalidAtomFrontmatter('invalid_locator', 'locatorToCitationId requires "slice_sha256_16" when "byte_range" is set.');
+    }
     return formatCitationId({
       scopeSlug: opts.scopeSlug,
       fp16,

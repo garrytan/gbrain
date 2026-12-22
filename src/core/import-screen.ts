@@ -30,7 +30,7 @@ import { classifyImportHold, contentSizeHold, parseMarkdown, type ContentHold, t
 import { isCodeFilePath } from './sync.ts';
 import { contentHash } from './utils.ts';
 import { opError, OperationError } from './ops/contract.ts';
-import { validateAtomFrontmatterForScreen } from './atoms/codec.ts';
+import { normalizeAtomFrontmatterForComparison, validateAtomFrontmatterForScreen } from './atoms/codec.ts';
 import type { Action } from './agent-output.ts';
 import { fenceFixText, fenceLocationFromMessage, fenceRefusal } from './fence-repair/refusal.ts';
 import type { FenceMessageLocation } from './fence-repair/reasons.ts';
@@ -427,6 +427,8 @@ export interface ImportScreenInput {
    * `readers_noncanonical`), and derived writes of a stored page never refuse, so they leave it unset.
    */
   holdNoncanonicalPrivate?: boolean;
+  /** Allow omitted `type` on `schema: atom/v2` updates until stored-type alignment runs. */
+  allowImplicitAtomType?: boolean;
 }
 
 export type ImportScreenResult =
@@ -451,7 +453,7 @@ export function screenImportContent(input: ImportScreenInput): ImportScreenResul
   if (hold) return { status: 'refused', refusal: hold };
   if (parsed.type === 'atom' || parsed.frontmatter.schema === 'atom/v2') {
     try {
-      validateAtomFrontmatterForScreen(parsed);
+      validateAtomFrontmatterForScreen(parsed, { allowImplicitTypeUpdate: input.allowImplicitAtomType === true || input.createsPage === false });
     } catch (error) {
       if (error instanceof OperationError && (error.canonical ?? error.code) === 'invalid_atom_frontmatter') {
         return { status: 'refused', refusal: { code: 'invalid_atom_frontmatter', message: error.message } };
@@ -459,7 +461,13 @@ export function screenImportContent(input: ImportScreenInput): ImportScreenResul
       throw error;
     }
   }
-  const purgedAs = input.purgedPages?.size ? input.purgedPages.get(contentHash(parsed)) : undefined;
+  let purgedAs = input.purgedPages?.size ? input.purgedPages.get(contentHash(parsed)) : undefined;
+  if (purgedAs === undefined && input.purgedPages?.size && (parsed.type === 'atom' || parsed.frontmatter.schema === 'atom/v2')) {
+    const mirroredFm = normalizeAtomFrontmatterForComparison(parsed, parsed.type);
+    if (mirroredFm !== parsed.frontmatter) {
+      purgedAs = input.purgedPages.get(contentHash({ ...parsed, frontmatter: mirroredFm }));
+    }
+  }
   if (purgedAs !== undefined) return { status: 'refused', refusal: { code: 'purged_content',
     message: `${input.path} carries the content of page ${purgedAs}, which the owner purged; it was not imported.` } };
   let fences: FenceScreen | undefined;

@@ -167,6 +167,8 @@ export interface SourceLocatorV2 {
   medium: AtomMedium;
   /** Anchor slug of the ACL-bearing `pages` row (`media_asset`, note, etc.). */
   asset_page_slug?: string;
+  /** Optional pre-rendered canonical `cit:v1:` URI for this locator. */
+  citation_id?: string;
   /** Durable external or internal asset identifier (never an OS path or signed URL). */
   source_id?: string;
   edition_id?: string;
