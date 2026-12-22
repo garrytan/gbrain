@@ -317,11 +317,14 @@ export async function migrationReadPolicy(source: BrainEngine, target: BrainEngi
     const [row] = await engine.executeRaw<{ present: boolean }>(`SELECT ${enabledAccessMembersExistsSql(await tableColumns(engine, 'access_members'))} AS present`);
     return row?.present === true;
   };
+  const honorAliases = sourceCfg.ok ? parseHonorAliasesConfig(sourceCfg.map.get(HONOR_ALIASES_KEY)) : true;
+  // The source's setting replaces the target's only when the source has one stored.
+  const targetHonors = parseHonorAliasesConfig(sourceCfg.map.get(HONOR_ALIASES_KEY) ?? targetCfg.map.get(HONOR_ALIASES_KEY));
   return {
     sourceVersion: await resolveSchemaVersion(source, sourceCfg),
     targetVersion: await resolveSchemaVersion(target, targetCfg),
-    honorAliases: sourceCfg.ok ? parseHonorAliasesConfig(sourceCfg.map.get(HONOR_ALIASES_KEY)) : true,
-    differs: hasTargetPolicyMismatch(sourceCfg, targetCfg) || await hasMembers(source) || await hasMembers(target),
+    honorAliases,
+    differs: hasTargetPolicyMismatch(sourceCfg, targetCfg) || (honorAliases && !targetHonors) || await hasMembers(source) || await hasMembers(target),
   };
 }
 

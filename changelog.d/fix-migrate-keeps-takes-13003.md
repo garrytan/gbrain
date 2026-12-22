@@ -8,11 +8,12 @@ important: data-loss
 - Moving a brain to PGLite now copies takes with their grades, trust levels and vectors, along with the evidence, horizons, domains, drift decisions, proposals and nudges recorded against them. Before, none of it was copied. Takes written in a page came back later without their grades, and takes that existed only in the database were gone from the new brain. The same applies to `--to postgres` on Windows or with `migrate.graduation` turned off. (#13003)
 - A take that a purge had hidden, or that only the owner may see, stays hidden on the new brain. If the move is interrupted, no take is left there without that protection.
 - If the new database refuses a take, the move names it, copies no takes, and keeps you on the old brain.
-- Running the move again after a failed one now copies pages that changed in between. Before, the new brain kept the older version, even if you had made the page private since.
-- `--force` now clears everything the old contents of the new database left behind, including privacy marks that could hide or expose copied rows.
+- Running the move again after a failed one now copies pages that changed in between. Before, the new brain kept the older version, even if you had made the page private since. It also copies pages the new database lost.
+- A failed move that you run again no longer continues into a different database that is at the same path now, and it stops before deleting takes, grades or proposals added to the new database in the meantime.
+- `--force` now clears everything the old contents of the new database left behind, including privacy marks that could hide or expose copied rows. If it stops halfway, the next run copies every page again.
 
 ### Changed
 
-- A brain with takes is refused, before anything is copied, when moving it could show a take to more people. That is the case when the brain has other members, when a page with takes is private because of a folder rule, or when its database isn't up to date. The message says which one and what to do.
+- A brain with takes is refused, before anything is copied, when moving it could show a take to more people. That is the case when the brain has other members, when the new database ignores older spellings of the privacy label, when a page with takes is private because of a folder rule, or when its database isn't up to date. The message says which one and what to do.
 - A target database that already holds facts, attachments, takes, proposals, open loops or review history is refused unless you pass `--force`. If gbrain can't check the target, it stops instead of assuming it is empty.
 - Takes on a deleted page stay behind with the page, and the summary says how many.

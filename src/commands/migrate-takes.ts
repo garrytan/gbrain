@@ -4,6 +4,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { classifyItemFailure } from '../core/item-failure.ts';
 import { opError } from '../core/ops/contract.ts';
+import { normalizeSlug } from '../core/utils.ts';
 import { withTrustBackfill, withTrustPromotion } from '../core/persistence/context.ts';
 import { migrationReadPolicy, pageReadGuardSql, tableColumns, tableHasRows } from './migrate-files.ts';
 import { copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
@@ -30,29 +31,77 @@ export async function occupiedTargetTable(target: BrainEngine): Promise<string |
   return null;
 }
 
+/** Target config rows that say which move filled a database, and how many rows of each take table it copied. Never copied. */
+export const COPY_RUN_KEY = 'migrate.copy_run';
+export const COPIED_TAKES_KEY = 'migrate.copied_takes';
+
+const setTargetConfig = (target: BrainEngine, key: string, value: string) => target.executeRaw(
+  'INSERT INTO config (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', [key, value]);
+const targetConfig = async (target: BrainEngine, key: string) =>
+  (await target.executeRaw<{ value: string }>('SELECT value FROM config WHERE key = $1', [key]))[0]?.value;
+
+/** Marks the target as filled by this move, so a retry can tell it from another database at the same path or address. */
+export async function markCopyRun(target: BrainEngine, run: string): Promise<void> {
+  await setTargetConfig(target, COPY_RUN_KEY, run);
+}
+
+export async function clearCopyRun(target: BrainEngine): Promise<void> {
+  await target.executeRaw('DELETE FROM config WHERE key = ANY($1::text[])', [[COPY_RUN_KEY, COPIED_TAKES_KEY]]);
+}
+
+async function takeRowCounts(target: BrainEngine): Promise<Record<string, number>> {
+  const counts: Record<string, number> = {};
+  for (const { table, clear = 'TRUE' } of [{ table: 'takes' } as LinkedTable, ...LINKED_TABLES]) {
+    const [row] = await target.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM ${table} WHERE ${clear}`);
+    counts[table] = Number(row?.n ?? 0);
+  }
+  return counts;
+}
+
 /**
- * After `--force` has deleted the target's pages, clears what doesn't go with a page. Holds, owner-only marks and lineage
- * name rows by id only, and the copy reuses fact and take ids. Marks go last, because deleting a row can add one.
+ * Whether a retry may go on filling this target. `other`: another database is at that path or address now. Otherwise the
+ * name of a table whose rows about takes aren't the ones the earlier run copied, which the retry would delete. A manifest
+ * without `run` was written by a release that copied no takes and could only add held ones.
  */
-export async function clearForcedTarget(target: BrainEngine): Promise<void> {
-  await target.transaction(async tx => {
-    for (const table of [...TARGET_TABLES, 'needs_rederive', 'derivation_inputs']) await tx.executeRaw(`DELETE FROM ${table}`);
-    await tx.executeRaw("DELETE FROM owner_only_marks WHERE row_table <> '*'");
-  });
+export async function resumeConflict(target: BrainEngine, run: string | undefined): Promise<'other' | { table: string } | null> {
+  if (run !== undefined && await targetConfig(target, COPY_RUN_KEY) !== run) return 'other';
+  const copied = parsed<Record<string, number>>((await targetConfig(target, COPIED_TAKES_KEY)) ?? '{}');
+  const counts = await takeRowCounts(target);
+  if (run === undefined) {
+    const [own] = await target.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM takes t WHERE NOT EXISTS (SELECT 1 FROM needs_rederive n WHERE n.derived_table = 'takes' AND n.derived_id = t.id::text)");
+    counts.takes = Number(own?.n ?? 0);
+  }
+  const table = Object.entries(counts).find(([name, n]) => n !== (copied[name] ?? 0))?.[0];
+  return table ? { table } : null;
+}
+
+/**
+ * After `--force` has deleted the target's pages, clears what doesn't go with a page, in the same transaction. Holds,
+ * owner-only marks and lineage name rows by id only, and the copy reuses fact and take ids. Marks go last, because
+ * deleting a row can add one.
+ */
+export async function clearForcedTarget(tx: BrainEngine): Promise<void> {
+  await clearCopyRun(tx);
+  for (const table of [...TARGET_TABLES, 'needs_rederive', 'derivation_inputs']) await tx.executeRaw(`DELETE FROM ${table}`);
+  await tx.executeRaw("DELETE FROM owner_only_marks WHERE row_table <> '*'");
 }
 
 /** Each live page's source, name and a digest of what decides its text and who reads it. */
 const PAGE_DIGEST_SQL = `SELECT source_id, slug, md5(jsonb_build_array(title, type, content_hash, frontmatter, extract(epoch FROM date_trunc('milliseconds', updated_at)))::text) AS digest
   FROM pages WHERE deleted_at IS NULL`;
 
-/** The pages in `completed` that changed on the source since an earlier run copied them, as `key(source_id, slug)`. */
+/**
+ * The pages in `completed` that must be copied again, as `key(source_id, slug)`: they changed on the source since an
+ * earlier run copied them, or the target doesn't have them. A page stored under a spelling the current slug rules change
+ * is left to `filterRemainingMigrationPages`, which knows what an older copier did with it.
+ */
 export async function changedSinceCopied(source: BrainEngine, target: BrainEngine, completed: ReadonlySet<string>, key: (sourceId: string, slug: string) => string): Promise<Set<string>> {
   type Row = { source_id: string; slug: string; digest: string };
   if (completed.size === 0) return new Set();
   const copied = new Map((await target.executeRaw<Row>(PAGE_DIGEST_SQL)).map(r => [key(r.source_id, r.slug), r.digest]));
   return new Set((await source.executeRaw<Row>(PAGE_DIGEST_SQL))
-    .map(r => ({ page: key(r.source_id, r.slug), digest: r.digest }))
-    .filter(r => completed.has(r.page) && copied.has(r.page) && copied.get(r.page) !== r.digest)
+    .map(r => ({ page: key(r.source_id, r.slug), digest: r.digest, respelled: r.slug !== normalizeSlug(r.slug) }))
+    .filter(r => completed.has(r.page) && copied.get(r.page) !== r.digest && (copied.has(r.page) || !r.respelled))
     .map(r => r.page));
 }
 
@@ -187,6 +236,7 @@ export async function copyMigrationTakes(source: BrainEngine, target: BrainEngin
         await assertNoWiderAccess(stx, tx, policy);
       }, { readOnly: true });
       await copyMigrationNeedsRederive(source, tx, 'takes');
+      await setTargetConfig(tx, COPIED_TAKES_KEY, JSON.stringify(await takeRowCounts(tx)));
     });
   } catch (error) {
     rethrowCapabilityRefusal(error);
@@ -202,6 +252,7 @@ export async function copyMigrationTakes(source: BrainEngine, target: BrainEngin
 async function assertNoWiderAccess(stx: BrainEngine, tx: BrainEngine, policy: Awaited<ReturnType<typeof migrationReadPolicy>>): Promise<void> {
   const copied = await pageAccess(tx, policy.targetVersion ?? 0, policy.honorAliases, 'open');
   if (copied.length === 0) return;
+  if ((await migrationReadPolicy(stx, tx)).differs) throw new RowRefused('every take', new Error('other people can read one of the two databases now, or their read settings differ'));
   const key = (p: PageAccess) => JSON.stringify([p.source_id, p.slug]);
   const before = new Map((await pageAccess(stx, policy.sourceVersion ?? 0, policy.honorAliases, 'private')).map(p => [key(p), p]));
   const wider = copied.find(p => {
@@ -297,7 +348,9 @@ async function copyTakes(stx: BrainEngine, tx: BrainEngine, result: MigrateTakes
 
 /**
  * What each page, fact, take and timeline row was derived from. A later purge or trust change walks these edges across
- * all four, so copying only the ones that touch a take would end the walk before it reaches the take.
+ * all four, so copying only the ones that touch a take would end the walk before it reaches the take. An input page is
+ * recorded by id or as `source:slug`; one that isn't on the target keeps its name, because its id could come to mean
+ * another page there.
  */
 async function copyLineage(stx: BrainEngine, tx: BrainEngine): Promise<void> {
   const from = (side: 'derived' | 'input') => `CASE d.${side}_table WHEN 'pages' THEN ${PAGE_COORDS(NUMERIC_ID(`d.${side}_id`))}
@@ -308,14 +361,16 @@ async function copyLineage(stx: BrainEngine, tx: BrainEngine): Promise<void> {
         AND te.date = (e.${side}->>2)::date AND md5(te.summary) = md5(e.${side}->>3) AND te.source = e.${side}->>4 LIMIT 1)
       UNION ALL SELECT f.id::text FROM facts f WHERE e.${side}_table = 'facts' AND f.id = ${NUMERIC_ID(`e.${side}_id`)}
       UNION ALL SELECT t.id::text FROM takes t WHERE e.${side}_table = 'takes' AND t.id = ${NUMERIC_ID(`e.${side}_id`)}`;
+  const inputName = `CASE WHEN d.input_table = 'pages' THEN COALESCE((SELECT p.source_id || ':' || p.slug FROM pages p WHERE p.id = ${NUMERIC_ID('d.input_id')}), CASE WHEN d.input_id !~ '^[0-9]+$' THEN d.input_id END) END`;
   await tx.executeRaw('DELETE FROM derivation_inputs');
   await inBatches<{ row: string }>(stx, 'lineage',
-    `SELECT (to_jsonb(d) || jsonb_build_object('derived', ${from('derived')}, 'input', ${from('input')}))::text AS row FROM derivation_inputs d`, async rows => {
+    `SELECT (to_jsonb(d) || jsonb_build_object('derived', ${from('derived')}, 'input', ${from('input')}, 'input_name', ${inputName}))::text AS row FROM derivation_inputs d`, async rows => {
     await tx.executeRaw(
       `INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id, created_at)
        SELECT e.derived_table, d.id, e.input_table, i.id, e.source_id, e.created_at
-         FROM jsonb_to_recordset($1::text::jsonb) AS e(derived_table text, derived_id text, input_table text, input_id text, source_id text, created_at timestamptz, derived jsonb, input jsonb)
-        CROSS JOIN LATERAL (${to('derived')}) d CROSS JOIN LATERAL (${to('input')}) i
+         FROM jsonb_to_recordset($1::text::jsonb) AS e(derived_table text, derived_id text, input_table text, input_id text, source_id text, created_at timestamptz, derived jsonb, input jsonb, input_name text)
+        CROSS JOIN LATERAL (${to('derived')}) d LEFT JOIN LATERAL (${to('input')}) f ON TRUE CROSS JOIN LATERAL (SELECT COALESCE(f.id, e.input_name) AS id) i
+        WHERE i.id IS NOT NULL
        ON CONFLICT DO NOTHING`, [`[${rows.map(r => r.row).join(',')}]`]);
   });
 }
@@ -324,7 +379,7 @@ async function copyLineage(stx: BrainEngine, tx: BrainEngine): Promise<void> {
 export function reportTakesFailure(result: MigrateTakesResult): number {
   for (const f of result.failed) {
     console.error(`\nNo takes were copied: the target refused ${f.row} (${f.code}): ${f.reason}`);
-    console.error('The active engine was NOT switched. Fix that row on the current brain, then re-run `gbrain migrate`; takes are copied again from the start.');
+    console.error('The active engine was NOT switched. Fix the cause, then re-run `gbrain migrate`; takes are copied again from the start.');
     setCliExitVerdict(1);
   }
   return result.failed.length;

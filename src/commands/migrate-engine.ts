@@ -17,7 +17,7 @@ import { clearLegacyMigrationReceipt, stampLegacyMigrationReceiptAfterClose } fr
 import type { BrainEngine } from '../core/engine.ts';
 import type { EffectiveDateSource, EngineConfig, Page, PageKind } from '../core/types.ts';
 import { writeFileSync, readFileSync, existsSync, unlinkSync, statSync, mkdirSync, renameSync } from 'fs';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { resolve, dirname } from 'path';
 import { createProgress, type ProgressReporter } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
@@ -35,7 +35,7 @@ import { normalizeAliasList } from '../core/search/alias-normalize.ts';
 import { normalizeSlug, withStoredSlug } from '../core/utils.ts';
 import { withReservedConfigWrite } from '../core/config-snapshot.ts';
 import { copyMigrationEventTimeline, copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
-import { assertTakesCanMove, changedSinceCopied, clearForcedTarget, copyMigrationTakes, occupiedTargetTable, reportTakesFailure, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
+import { assertTakesCanMove, changedSinceCopied, clearCopyRun, clearForcedTarget, COPIED_TAKES_KEY, COPY_RUN_KEY, copyMigrationTakes, markCopyRun, occupiedTargetTable, reportTakesFailure, resumeConflict, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
 import {
   copyMigrationFiles,
   countMigrationFiles,
@@ -100,6 +100,8 @@ export interface MigrateManifest {
   target_engine: string;
   target_id?: string;
   schema_version?: number;
+  /** Also stored on the target (`markCopyRun`), so a retry knows it is the database this move was filling. */
+  run?: string;
   started_at: string;
 }
 
@@ -369,6 +371,8 @@ export const MIGRATE_CONFIG_ENGINE_LOCAL_KEYS: ReadonlySet<string> = new Set([
   'schema.replay_fingerprint',
   'embedding_columns',
   'search_embedding_column',
+  COPY_RUN_KEY,
+  COPIED_TAKES_KEY,
 ]);
 
 /**
@@ -1038,14 +1042,24 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       console.log('Previous migration was to a different target. Starting fresh.');
       manifest = null;
     }
+    const conflict = manifest && !opts.force ? await resumeConflict(targetEngine, manifest.run) : null;
+    if (conflict === 'other') {
+      console.log('The database at the target is not the one the earlier migration was copying into. Starting fresh.');
+      manifest = null;
+    }
     const resumingMatchingManifest = manifest !== null;
 
     const targetStats = await targetEngine.getStats();
     if (opts.force) {
       console.log('--force: wiping target brain...');
-      await targetEngine.executeRaw('DELETE FROM pages');
-      await clearForcedTarget(targetEngine);
+      clearManifest(); // A wipe that fails must not leave a manifest calling the wiped pages copied.
+      await targetEngine.transaction(async tx => {
+        await tx.executeRaw('DELETE FROM pages');
+        await clearForcedTarget(tx);
+      });
       manifest = null;
+    } else if (conflict && conflict !== 'other') {
+      nonEmptyMessage = `Target brain has ${conflict.table} rows that the earlier migration didn't copy, and going on would delete them.`;
     } else if (targetStats.page_count > 0 && !resumingMatchingManifest) {
       nonEmptyMessage = `Target brain is not empty (${targetStats.page_count} pages).`;
     } else if (targetStats.page_count > 0 && resumingMatchingManifest) {
@@ -1077,6 +1091,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       target_engine: opts.targetEngine,
       target_id: targetId,
       schema_version: 3,
+      run: randomUUID(),
       started_at: new Date().toISOString(),
     };
   }
@@ -1132,6 +1147,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   let loopRowsFailed = 0, takesFailed = 0, filesRowsFailed = 0, configSwitched = false, copyFinished = false;
   let configResult: { copied: number; skipped: string[] } = { copied: 0, skipped: [] };
   try {
+    if (manifest.run !== undefined) await markCopyRun(targetEngine, manifest.run);
     sourcesCopied = await copyMigrationSources(sourceEngine, targetEngine);
 
     // Every live page's (source_id, slug) from one uncapped query; each body
@@ -1139,6 +1155,13 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     sourceStats = await sourceEngine.getStats();
     const allPages = await sourceEngine.listAllPageRefs();
     pagesToMigrate = await filterRemainingMigrationPages(targetEngine, allPages, completedSet, await changedSinceCopied(sourceEngine, targetEngine, completedSet, makeManifestKey));
+
+    // A page copied again counts as done only once all of it has landed again.
+    const again = new Set(pagesToMigrate.map(p => makeManifestKey(p.source_id, p.slug)));
+    if (manifest.completed_slugs.some(key => again.has(key))) {
+      manifest.completed_slugs = manifest.completed_slugs.filter(key => !again.has(key));
+      saveManifest(manifest);
+    }
 
     console.log(`Migrating ${pagesToMigrate.length} pages (${allPages.length} total, ${completedSet.size} already done)...`);
 
@@ -1275,6 +1298,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
         console.warn('It overrides config.json for every gbrain process — unset it (shell profile, launchd plist, systemd unit) or the brain stays on the old engine.');
       }
       clearManifest(); configSwitched = true;
+      await clearCopyRun(targetEngine).catch(() => undefined);
     }
     copyFinished = true;
   } finally {
