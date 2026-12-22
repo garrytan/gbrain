@@ -32,6 +32,7 @@ pub const TITLE: u32 = u32::MAX;
 /// Each list gives at least this many pages to combine, so a small limit doesn't change the order.
 const POOL_LEAST: usize = 50;
 pub const LIMIT_MOST: usize = 100;
+const OFFSET_MOST: usize = 10 * LIMIT_MOST;
 /// How often a question starts over because a page it shows was purged, closed or edited meanwhile.
 const TRIES: usize = 4;
 
@@ -221,7 +222,7 @@ impl<'a> Search<'a> {
     }
 
     pub fn query(&self, caller: &Caller, ask: &Ask) -> Result<Answer> {
-        if ask.limit == 0 || ask.limit > LIMIT_MOST || ask.offset > 10 * LIMIT_MOST {
+        if ask.limit == 0 || ask.limit > LIMIT_MOST || ask.offset > OFFSET_MOST {
             return Err(Error::Refused("limit_out_of_range".into()));
         }
         let started = Instant::now();
@@ -262,31 +263,10 @@ impl<'a> Search<'a> {
         if !ask.kinds.is_empty() {
             within &= gate.of_kinds(&ask.kinds.iter().map(String::as_str).collect::<Vec<_>>());
         }
-        let pool = POOL_LEAST.max(2 * ask.limit).max(ask.offset + ask.limit);
+        let pool = POOL_LEAST.max(2 * ask.limit);
         let mut pages = HashMap::new();
-        let mut lists = Vec::new();
         let mut titles = Pages::new();
-        let vector_at = Instant::now();
-        if matches!(ask.mode, Mode::Hybrid | Mode::Vector)
-            && let Some(list) = self.vectors(gate, ask, &within, pool, &mut pages, &mut answer)?
-        {
-            lists.push((Arm::Vector, list.ranked));
-        }
-        answer.took.vector = micros(vector_at);
-        let keyword_at = Instant::now();
-        if matches!(ask.mode, Mode::Hybrid | Mode::Keyword) {
-            match list(gate, &within, pool, &mut pages, |w, n| {
-                self.indexes.search_text(&ask.text, Some(w), n)
-            })? {
-                Ok(l) => {
-                    answer.incomplete("keyword_candidates_incomplete", &l);
-                    titles = l.titles;
-                    lists.push((Arm::Keyword, l.ranked));
-                }
-                Err(_) => answer.failed("keyword_arm_failed", "provider_error"),
-            }
-        }
-        answer.took.keyword = micros(keyword_at);
+        let lists = self.lists(gate, ask, &within, pool, &mut pages, &mut titles, &mut answer)?;
         answer.mode = match lists.iter().map(|(arm, _)| *arm).collect::<Vec<_>>()[..] {
             [] => Mode::None,
             [Arm::Keyword] => Mode::Keyword,
@@ -309,6 +289,15 @@ impl<'a> Search<'a> {
                     answer.failed("steps_incomplete", "limit_reached");
                 }
             }
+        }
+        // What comes after the best results has the same order at every offset. With a pool that grew with the offset, a page could gain its
+        // second vote between two pages of results and never be shown.
+        if ask.offset + ask.limit >= ranked.len() && lists.iter().any(|(_, l)| l.len() == pool) {
+            let deep = OFFSET_MOST + LIMIT_MOST;
+            let shown: Pages = ranked.iter().map(|e| e.page).collect();
+            let lists = self.lists(gate, ask, &within, deep, &mut pages, &mut titles, &mut answer)?;
+            let least = ranked.last().map_or(1.0, |e| e.score);
+            ranked.extend(fuse(&lists).into_iter().filter(|e| !shown.contains(e.page)).map(|e| Entry { score: e.score.min(least), ..e }));
         }
         let list = gbrain_steps::list::read(&ask.text, ask.today);
         let mut checked = None;
@@ -363,6 +352,41 @@ impl<'a> Search<'a> {
             answer.settle(checked, &missing, ask);
         }
         Ok((answer, out.dropped > 0))
+    }
+
+    /// The lists of the searches that were asked for, each with `pool` pages if there are that many.
+    #[allow(clippy::too_many_arguments)]
+    fn lists(
+        &self,
+        gate: &Gate,
+        ask: &Ask,
+        within: &Pages,
+        pool: usize,
+        pages: &mut HashMap<u32, Option<Page>>,
+        titles: &mut Pages,
+        answer: &mut Answer,
+    ) -> Result<Vec<(Arm, Vec<Ranked>)>> {
+        let mut lists = Vec::new();
+        let vector_at = Instant::now();
+        if matches!(ask.mode, Mode::Hybrid | Mode::Vector)
+            && let Some(list) = self.vectors(gate, ask, within, pool, pages, answer)?
+        {
+            lists.push((Arm::Vector, list.ranked));
+        }
+        answer.took.vector += micros(vector_at);
+        let keyword_at = Instant::now();
+        if matches!(ask.mode, Mode::Hybrid | Mode::Keyword) {
+            match list(gate, within, pool, pages, |w, n| self.indexes.search_text(&ask.text, Some(w), n))? {
+                Ok(l) => {
+                    answer.incomplete("keyword_candidates_incomplete", &l);
+                    *titles |= l.titles;
+                    lists.push((Arm::Keyword, l.ranked));
+                }
+                Err(_) => answer.failed("keyword_arm_failed", "provider_error"),
+            }
+        }
+        answer.took.keyword += micros(keyword_at);
+        Ok(lists)
     }
 
     fn vectors(

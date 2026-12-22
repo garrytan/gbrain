@@ -11,7 +11,9 @@ pub struct Temp(pub PathBuf);
 impl Temp {
     pub fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!("gbrain-search-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        // In memory where there is such a place: no test here depends on a real sync, and they make many thousands.
+        let shared = PathBuf::from("/dev/shm");
+        let path = if shared.is_dir() { shared } else { std::env::temp_dir() }.join(format!("gbrain-search-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         Self(path)

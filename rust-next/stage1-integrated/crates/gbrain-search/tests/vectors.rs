@@ -3,7 +3,7 @@ mod common;
 use common::{Random, Temp, all_bytes, holds};
 use gbrain_search::files::Dir;
 use gbrain_search::quantize::{Rotation, dot, to_f16};
-use gbrain_search::vectors::{Effort, Vectors};
+use gbrain_search::vectors::Vectors;
 use gbrain_search::{Hit, Pages};
 use std::collections::BTreeMap;
 
@@ -50,7 +50,7 @@ fn near(r: &mut Random, topics: &[Vec<f32>]) -> Vec<f32> {
 }
 
 #[test]
-fn matches_a_full_scan_through_edits_purges_splits_and_restarts() {
+fn matches_a_full_scan_through_edits_purges_and_restarts() {
     let (temp, mut r) = (Temp::new(), Random(3));
     let dir = Dir::open(&temp.0, None).unwrap();
     let topics: Vec<_> = (0..200).map(|_| r.vector(DIMS)).collect();
@@ -89,47 +89,44 @@ fn matches_a_full_scan_through_edits_purges_splits_and_restarts() {
     assert_eq!(index.pages(), model.keys().copied().collect());
     assert!(model.iter().all(|(p, (lsn, items))| index.version(*p) == Some((*lsn, items.len()))));
     assert_eq!(index.len(), model.values().map(|m| m.1.len()).sum::<usize>());
-    let (groups, largest) = index.groups();
-    assert!(groups > 4 && largest <= 1024, "{groups} groups, largest {largest}");
     assert!(found * 100 >= truth * 99, "found {found} of {truth}");
 }
 
+/// More vectors than the first step passes on, and more dimensions than it looks at.
 #[test]
-fn a_low_effort_still_finds_nine_in_ten_among_many_groups() {
+fn finds_the_nearest_of_many() {
     let (temp, mut r) = (Temp::new(), Random(8));
-    let index = Vectors::open(&Dir::open(&temp.0, None).unwrap(), 1, DIMS).unwrap();
-    let topics: Vec<_> = (0..400).map(|_| r.vector(DIMS)).collect();
-    let mut model = Model::new();
-    for page in 0..30_000 {
-        let v = near(&mut r, &topics);
-        index.put(page, 1, &[(0, &v)]).unwrap();
-        model.insert(page, (1, vec![(0, v)]));
-        if page % 5000 == 4999 {
-            index.flush().unwrap();
-        }
+    let index = Vectors::open(&Dir::open(&temp.0, None).unwrap(), 1, 512).unwrap();
+    let topics: Vec<_> = (0..400).map(|_| r.vector(512)).collect();
+    let mut near = || {
+        let (topic, noise) = (r.below(topics.len()), r.vector(512));
+        unit(&topics[topic].iter().zip(noise).map(|(t, n)| t + 1.5 * n).collect::<Vec<_>>())
+    };
+    let all: Vec<_> = (0..40_000).map(|_| near()).collect();
+    for (page, v) in all.iter().enumerate() {
+        index.put(page as u32, 1, &[(0, v)]).unwrap();
     }
-    let (mut hit, tenth) = (0, 0..100);
-    for _ in tenth {
-        let q = near(&mut r, &topics);
-        let truth: Vec<u32> = scan(&model, &q, None, 10).iter().map(|h| h.page).collect();
-        hit += index.search_with(&q, None, 10, Effort { groups: 8, vectors: 80 }).unwrap().iter().filter(|h| truth.contains(&h.page)).count();
+    let mut found = 0;
+    for _ in 0..50 {
+        let q = near();
+        let mut truth: Vec<(f32, u32)> = all.iter().zip(0..).map(|(v, page)| (dot(&q, v), page)).collect();
+        truth.sort_by(|a, b| b.0.total_cmp(&a.0));
+        found += index.search(&q, None, 10).unwrap().iter().filter(|h| truth[..10].iter().any(|t| t.1 == h.page)).count();
     }
-    assert!(index.groups().0 > 30 && hit >= 900, "{} groups, {hit} of 1000", index.groups().0);
+    assert!(found >= 490, "found {found} of 500");
 }
 
 #[test]
-fn identical_vectors_split_and_stay_findable() {
+fn equal_vectors_come_in_page_order() {
     let temp = Temp::new();
     let index = Vectors::open(&Dir::open(&temp.0, None).unwrap(), 1, DIMS).unwrap();
     let v = Random(1).vector(DIMS);
-    for page in 0..3000 {
-        index.put(page, 1, &[(0, &v)]).unwrap();
+    for page in (0..3000).rev() {
+        index.put(page, 1, &[(1, &v), (0, &v)]).unwrap();
     }
-    index.flush().unwrap();
-    assert!(index.groups().1 <= 1024);
-    let only: Pages = [2999].into_iter().collect();
-    assert_eq!(index.search(&v, Some(&only), 5).unwrap().len(), 1);
-    assert_eq!(index.search(&v, None, 50).unwrap().len(), 50);
+    let found = |within: Option<&Pages>, count| index.search(&v, within, count).unwrap().iter().map(|h| (h.page, h.number)).collect::<Vec<_>>();
+    assert_eq!(found(None, 500), (0..250).flat_map(|p| [(p, 0), (p, 1)]).collect::<Vec<_>>());
+    assert_eq!(found(Some(&[2999, 2000].into_iter().collect()), 3), [(2000, 0), (2000, 1), (2999, 0)]);
 }
 
 /// One page's vector at another page's old place, an edit that fits where the old one was, and a chunk that came back.
@@ -192,10 +189,10 @@ fn every_damaged_byte_is_noticed_and_never_changes_an_answer() {
     }
     index.flush().unwrap();
     drop(index);
-    let entry = 32 + 8 + 4;
-    for (name, bytes) in [("centres", 40), ("slots", 8 * entry), ("vectors", 8 * 128)] {
+    let entry = 24 + 8 + 4;
+    for (name, bytes) in [("head", 32), ("slots", 8 * entry), ("vectors", 8 * 128)] {
         let path = temp.0.join(name);
-        let good: Vec<(std::path::PathBuf, Vec<u8>)> = ["centres", "slots", "vectors"].map(|n| (temp.0.join(n), std::fs::read(temp.0.join(n)).unwrap())).into();
+        let good: Vec<(std::path::PathBuf, Vec<u8>)> = ["head", "slots", "vectors"].map(|n| (temp.0.join(n), std::fs::read(temp.0.join(n)).unwrap())).into();
         for at in 0..bytes {
             let mut bad = std::fs::read(&path).unwrap();
             if at >= bad.len() {

@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import type { GBrainConfig } from '../config.ts';
 import { dayInZone, isValidTimeZone } from '../effective-date.ts';
 import { opError } from '../ops/contract.ts';
+import { noticeBlock } from '../agent-output.ts';
+import { degradedStampFor, degradedStampLine } from '../degraded-stamp.ts';
 import type { SearchTimingsMeta } from '../search/stage-timings.ts';
 import type { SearchResult } from '../types.ts';
 import { ask, rustNextConfig } from './client.ts';
@@ -22,8 +24,16 @@ interface Vote { arm: 'vector' | 'keyword'; [k: string]: unknown }
 interface Row {
   citation: { source: string; slug: string; revision: string; content_hash: string; chunk: number; part: string | null; bytes: { start: number; end: number } | null };
   title: string; type: string; text: string; score: number; votes: Vote[]; title_matched: boolean;
+  /** The row belongs to the set the question asks for. */
+  listed?: boolean;
 }
-interface Answer { mode: Arms | 'none'; asked: Arms; finished: boolean; complete?: boolean; list?: object; degraded: Array<{ stage: string; reason: string }>; results: Row[]; steps?: object; rerank: object }
+/** For a question that asks for a list. Without a `set` that was checked to the end, nothing can say that these are all. */
+interface List { set?: string; total?: number; shown?: number; why?: string[] }
+interface Answer {
+  mode: Arms | 'none'; asked: Arms; degraded: Array<{ stage: string; reason: string }>; results: Row[]; steps?: object; rerank: object;
+  /** The search ran to its end. It doesn't say that everything asked for is here: `complete` does, and only a question for a list has it. */
+  finished: boolean; complete?: boolean; list?: List;
+}
 
 const invalid = (message: string, suggestion: string) => opError('invalid_params', message, suggestion);
 
@@ -145,7 +155,48 @@ export interface QueryAnswer {
   rows: QueryRow[]; meta: Record<string, unknown>;
   /** False if the caller names a member the brain doesn't have, or a disabled one. It got nothing. */
   callerKnown: boolean;
+  limit: number;
   timings: SearchTimingsMeta;
+}
+
+/** `complete` and `list` for what is left of the answer once the token budget and the snippet length have cut it. */
+function afterCuts(answer: Answer, found: QueryRow[], rows: QueryRow[], listed: (r: QueryRow) => boolean, shortened: boolean): { complete?: boolean; list?: List } {
+  if (answer.complete === undefined) return {};
+  const wanted = found.filter(listed);
+  const left = new Map(rows.map(r => [r.citation, r.chunk_text]));
+  const why = [...(answer.list?.why ?? [])];
+  if (shortened || wanted.some(r => !left.has(r.citation))) why.push('token_budget');
+  // Where the items are the pages themselves, a shortened passage hides none of them.
+  if (!shortened && !answer.list?.set && wanted.some(r => left.has(r.citation) && left.get(r.citation) !== r.chunk_text)) why.push('snippet_chars');
+  const shown = answer.list?.shown === undefined ? {} : { shown: new Set(rows.filter(listed).map(r => `${r.source_id}\n${r.slug}`)).size };
+  return { complete: answer.complete && why.length === 0, list: { ...answer.list, ...shown, ...(why.length > 0 ? { why } : {}) } };
+}
+
+const LEFT_OUT: Record<string, (p: { limit: number }) => string> = {
+  limit: p => `the limit of ${p.limit} left out pages that fit (ask again with a higher limit, up to ${LIMIT_MOST}, or with an offset)`,
+  offset: () => 'the results before the offset are not here',
+  token_budget: () => 'the token budget left some out (ask again with a higher token_budget)',
+  snippet_chars: () => 'passages were cut short (ask again with snippet_chars 0)',
+  other_passages: () => 'a page shown here has another passage that fits',
+  quarantined_pages: () => 'some pages are quarantined and never shown',
+  meetings_in_other_pages: () => 'notes of another type record meetings too',
+  not_finished: () => 'the search did not finish',
+  undated_pages: () => 'some pages have no date, so they could belong here',
+  no_checked_set: () => 'these are the best matches, and a search cannot show that there are no others',
+};
+
+/** What an agent must read next to the results. Most of them never show `_meta` to the model. */
+export function noticesOf(answer: QueryAnswer): string[] {
+  const { complete, list } = answer.meta as { complete?: boolean; list?: List };
+  const out: string[] = [];
+  if (complete !== undefined) {
+    const why = complete ? `This is the whole list: all ${list?.total} of the ${list?.set}.`
+      : `This may not be the whole list: ${(list?.why ?? []).map(w => LEFT_OUT[w]?.(answer) ?? w).join('; ')}. Say so if you answer from it.`;
+    out.push(noticeBlock({ code: 'list_coverage', kind: 'info', why, contract_version: 1 }));
+  }
+  const stamp = degradedStampFor('query', answer.rows, { retrieval: answer.meta });
+  if (stamp) out.push(degradedStampLine(stamp));
+  return out;
 }
 
 export async function runRustNextQuery(config: GBrainConfig, caller: Caller, params: Record<string, unknown>): Promise<QueryAnswer> {
@@ -168,12 +219,18 @@ export async function runRustNextQuery(config: GBrainConfig, caller: Caller, par
   const from = reply.engine as { name?: string; commit?: string } | undefined;
   if (!from?.name || !from.commit || !answer) throw opError('internal_error', 'The rust-next engine sent an answer without its name and commit.', 'Check that gbrain and gbrain-engine are of the same release.');
   const degraded = answer.degraded.map(d => (d.stage === 'embed_unavailable' && d.reason === 'timeout' ? { ...d, stage: 'embed_timeout' } : d));
-  let rows: QueryRow[] = answer.results.map(r => ({
-    slug: r.citation.slug, title: r.title, type: r.type, chunk_text: r.text, score: r.score, source_id: r.citation.source,
-    citation: { source: r.citation.source, slug: r.citation.slug, revision: r.citation.revision, chunk: r.citation.chunk, part: r.citation.part, bytes: r.citation.bytes ? [r.citation.bytes.start, r.citation.bytes.end] : null },
-    ...(p.full ? { chunk_index: r.citation.chunk, content_hash: r.citation.content_hash, title_matched: r.title_matched } : {}),
-    votes: r.votes,
-  }));
+  const listed = new Set<unknown>();
+  let rows: QueryRow[] = answer.results.map(r => {
+    const row = {
+      slug: r.citation.slug, title: r.title, type: r.type, chunk_text: r.text, score: r.score, source_id: r.citation.source,
+      citation: { source: r.citation.source, slug: r.citation.slug, revision: r.citation.revision, chunk: r.citation.chunk, part: r.citation.part, bytes: r.citation.bytes ? [r.citation.bytes.start, r.citation.bytes.end] : null },
+      ...(p.full ? { chunk_index: r.citation.chunk, content_hash: r.citation.content_hash, title_matched: r.title_matched } : {}),
+      votes: r.votes,
+    };
+    if (r.listed || !answer.list?.set) listed.add(row.citation);
+    return row;
+  });
+  const found = rows;
   let budget: object | undefined;
   if (p.budget > 0) {
     const { enforceTokenBudget } = await import('../search/token-budget.ts');
@@ -182,6 +239,7 @@ export async function runRustNextQuery(config: GBrainConfig, caller: Caller, par
     rows = packed.results as unknown as QueryRow[];
   }
   if (p.snippet > 0) rows = (await import('../search/snippet-cap.ts')).applySnippetCap(rows, p.snippet);
+  const list = afterCuts(answer, found, rows, r => listed.has(r.citation), (budget as { truncated?: boolean } | undefined)?.truncated === true);
   const status = (arm: 'vector' | 'keyword') => (answer.asked !== 'hybrid' && answer.asked !== arm ? 'off' : answer.mode === 'hybrid' || answer.mode === arm ? 'ok' : 'failed');
   const gave = (arm: Vote['arm']) => rows.filter(r => (r.votes as Vote[]).some(v => v.arm === arm)).length;
   const counts = { vector: gave('vector'), keyword: gave('keyword') };
@@ -190,8 +248,8 @@ export async function runRustNextQuery(config: GBrainConfig, caller: Caller, par
   const took_ms = { embed: Math.round(embeddedAt - started), vector: ms(took.vector), lexical: ms(took.keyword), response: ms(took.total - took.vector - took.keyword) };
   const total = Math.round(performance.now() - started);
   const timings: SearchTimingsMeta = { total_ms: total, stages_ms: took_ms, other_ms: Math.max(0, total - Object.values(took_ms).reduce((a, b) => a + b, 0)) };
-  return { rows, callerKnown: reply.caller_known === true, timings, meta: {
-    engine: from, asked: answer.asked, mode: answer.mode, finished: answer.finished, ...(answer.list ? { complete: answer.complete, list: answer.list } : {}), degraded, vector_enabled: status('vector') === 'ok',
+  return { rows, limit: p.limit, callerKnown: reply.caller_known === true, timings, meta: {
+    engine: from, asked: answer.asked, mode: answer.mode, finished: answer.finished, ...list, degraded, vector_enabled: status('vector') === 'ok',
     ...(answer.steps ? { steps: answer.steps } : {}), rerank: answer.rerank,
     ...(p.meta ? { arm_statuses: { vector: status('vector'), keyword: status('keyword') }, rrf: { arms: counts }, returned_count: rows.length,
       ...(question.receipt ? { query_vector: question.receipt } : {}), ...(budget ? { token_budget: budget } : {}) } : {}),

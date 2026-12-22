@@ -103,6 +103,8 @@ fn readers_never_see_a_mix_while_pages_are_saved_flushed_and_purged() {
                     assert!(hit.page == page && hit.score > 0.999);
                     assert_eq!(index.search_text(&format!("page{page}"), None, 9).unwrap().hits.len(), 1);
                     assert_eq!(index.search_text("everywhere", Some(still), 9999).unwrap().hits.len(), 1000);
+                    let hits = index.search_vectors("chunks", &vector(r.below(1000) as u32, 1), Some(still), 400).unwrap().hits;
+                    assert!(hits.len() == 400 && hits.iter().all(|h| still.contains(h.page)));
                     let page = 500 + r.below(500) as u32;
                     assert_eq!(index.search_text(&format!("page{page}"), None, 9).unwrap().hits.len(), 1);
                     let only = [page].into_iter().collect();

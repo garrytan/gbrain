@@ -2110,6 +2110,52 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
 
 [Shadow capture](../guides/shadow-capture.md) records engine calls for a later replay.
 
+## The rust-next engine: a query preview
+
+`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query` and `gbrain serve` from GBrain v2's native Rust engine
+(`rust-next/stage1-integrated/`). It is a hand edit, and nothing else about GBrain changes: PostgreSQL and PGLite stay the engines, and every
+other command refuses a `rust-next` brain with `engine_capability_missing`.
+
+```json
+{
+  "engine": "rust-next",
+  "database_path": "/abs/brain",
+  "rust_next_bin": "/abs/gbrain-engine",
+  "embedding_model": "llama-server:bge-large-en-v1.5",
+  "embedding_dimensions": 1024
+}
+```
+
+- **The program.** `gbrain-engine` (crate `gbrain-query`) has the brain open and answers on `<database_path>/engine.sock`, which only the owner of
+  the folder can open. GBrain starts it when a question needs it, and it stops after a minute without use. `gbrain-engine create`, `load`, `serve`
+  and `stop` do the same by hand. `load` also works while the brain is being served.
+- **The caller.** `gbrain query` reads as the owner of the machine, `--as <member>` as one member. `gbrain serve --stdio-member <member>` binds a stdio
+  server. `gbrain serve --http` listens on 127.0.0.1 and takes the member from the bearer token: `http_tokens` in the config lists the SHA-256
+  of each token with its `member`. A request can't name its caller. A server that was given no member reads only what no rule or label restricts, and an
+  unknown or disabled member reads nothing.
+- **What comes back.** Each result has a `citation`: source, slug, revision, chunk, and the bytes of the passage in the page's text. `_meta.retrieval` says
+  which searches ran (`mode`, `arm_statuses`), whether they ran to their end (`finished`, `degraded`) and which engine and commit answered.
+- **Lists.** Only a question that asks for a list ("List every …", "Which companies …") gets `complete`. It is true only if a set that was checked to
+  its end is all in the reply, and `list` then names the set and its size. Otherwise `list.why` says what is in the way: `limit`, `offset`,
+  `token_budget`, `snippet_chars`, `other_passages`, `undated_pages`, `quarantined_pages`, `meetings_in_other_pages`, `not_finished`, or `no_checked_set`, because a ranked search can't show that there is nothing else. The
+  `list_coverage` notice says the same in words, as a text block over MCP and on stderr in the command line. Paging with `offset` reaches every
+  match, up to 1,100.
+- **Links, names and dates.** After the search, the engine takes a question apart, follows links between notes and shows the notes behind the answer
+  first; `_meta.retrieval.steps` has the evidence. `GBRAIN_SEARCH_STAGES` or `search_stages` lists the stages that may run (`links`, `names`,
+  `time`, `beliefs`, or `none`).
+- **Switching a search off.** `GBRAIN_SEARCH_ARMS` or `search_arms` in the config: `hybrid`, `keyword` or `vector`.
+
+What it does differently from the PostgreSQL engine today:
+
+| PostgreSQL and PGLite | rust-next |
+|---|---|
+| Keyword search asks for all words first, then for any | Any word counts, weighed by BM25+ over the pages the caller may read |
+| Titles are searched on their own, as a list beside keywords and vectors | A title is one more entry in the keyword list, and a result says when it matched |
+| Combined ranks are mixed with the cosine (0.7 and 0.3) | Ranks alone |
+| Title, backlink, salience, recency and intent boosts | None yet |
+| At most 60% of the results from one page type | No such limit, for lists or anything else |
+| Rows carry `page_id` and `chunk_id` | They don't: gaps in the numbers would tell a caller about pages it can't see |
+
 ## Adding a new engine
 
 > **Transitional status and complexity-deletion gate:** Permanent three-engine parity is **not** the destination. PostgreSQL and PGLite remain supported during transition strictly for comparison, migration, and rollback with explicit exit conditions, and GBrain v2 aims to converge on one native Rust engine everywhere rather than adding new permanent storage backends. Every migration review must explicitly answer **"What existing complexity does this allow us to permanently delete?"**, counting complexity removed only when old operational burden is demonstrably eliminated without being recreated elsewhere (`0` deletion credit for database responsibilities transferred into Rust: WAL/crash recovery, transactional locking/concurrency, backup/restore `fsync` hygiene, and hosted replication/HA). See the [reconciled transitional retirement inventory](../architecture/rust-roadmap.md#reconciled-transitional-retirement-inventory) (`0` components authorized for deletion today).
