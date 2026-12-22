@@ -45,6 +45,8 @@
  *    status, or a pending one) is skipped after its matrix passes. When no release qualifies because of the
  *    canary, the run waits for it (not tested yet) or holds for a maintainer (failed); it dispatches nothing,
  *    since the release already soaked. A status list that cannot be read stops the run.
+ * 3d. Stable moved forward under MIN_HOURS_BETWEEN_PROMOTIONS ago (promote-stable.ts promotionLimit): a candidate that
+ *    qualifies is held, whatever the fix, and the checks after the limit choose again, newest first.
  * 4. Nothing promotable yet: the newest release is soaked (one dispatch of the
  *    soak on its tag, with an upgrade matrix dispatch on the same tag when it has
  *    no run) unless a soak is already running, or a soak on any newer
@@ -274,7 +276,7 @@ export async function daily(deps: DailyDeps): Promise<DailyResult> {
   let failedSoak: { version: string; run: SoakRunRow } | null = null;
   let canaryBlock = null as { version: string; state: 'failure' | 'untested'; why: string } | null;
   let newestSoaked = false;
-  const limit = await promotionLimit(deps);
+  const limit = await promotionLimit(deps, published.commit, deps.now());
   let held = null as { version: string; why: string } | null;
   for (const rel of releases) {
     if (!weekly && oldestImportant && compareVersions(rel.version, oldestImportant) < 0) break;
@@ -318,7 +320,7 @@ export async function daily(deps: DailyDeps): Promise<DailyResult> {
     if (canary.state === 'untested') { skipCanary(); continue; }
     deps.log(`[stable-daily] ${canary.why}.`);
     if (limit) {
-      held = { version: rel.version, why: `${reason}; v${rel.version} qualifies, but stable moved to v${limit.version} at ${limit.at} and moves forward at most once in ${MIN_HOURS_BETWEEN_PROMOTIONS} hours; the first check at or after ${limit.opens} promotes` };
+      held = { version: rel.version, why: `${reason}; v${rel.version} qualifies, but stable moved to v${limit.version} at ${limit.at} and moves forward at most once in ${MIN_HOURS_BETWEEN_PROMOTIONS} hours, so it waits until ${limit.opens}` };
       break;
     }
     if (deps.dryRun) return { action: 'dry_run', why: reason, would: `promote v${rel.version} on soak ${chosen.html_url} and upgrade matrix ${matrix.run.html_url}` };

@@ -1123,8 +1123,8 @@ and keeps stable between one day and one week behind what matters:
   release is not limited and does not count. Restoring a release that was stable
   before is not limited either, but it starts the 23 hours again. `rollback=true` on a
   newer release that was never stable is held to the limit. A release that qualifies
-  too soon waits for the first check after the limit; until then the check still starts
-  a missing soak on the newest release. A `stable.json` in that history without a
+  too soon waits, and the first check after the limit chooses again, newest first; until
+  then the check still starts a missing soak on the newest release. A `stable.json` in that history without a
   readable `version` and `promoted_at` refuses the promotion.
 - **Who.** A schedule event runs only the workflow file as merged on the
   default branch, so a scheduled run promotes by rule without a maintainer. A

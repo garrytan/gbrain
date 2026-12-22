@@ -431,9 +431,21 @@ describe('promote', () => {
     }
     expect(await promote(movedTo(harness(), '0.60.360.0', 23).deps, inputs())).toMatchObject({ version: '0.60.361.0' });
     expect(await promote(movedTo(harness(), '0.60.360.0', 1, { rollback: true, previous: '0.60.362.0' }).deps, inputs())).toMatchObject({ version: '0.60.361.0' });
-    for (const unreadable of [{ promoted_at: undefined }, { promoted_at: 'yesterday' }, { version: undefined }]) {
+    for (const unreadable of [{ promoted_at: undefined }, { promoted_at: 'yesterday' }, { promoted_at: 0 }, { promoted_at: [2026, 1, 1] }, { promoted_at: '1' }, { version: undefined }]) {
       await refusedAsync(promote(movedTo(harness(), '0.60.360.0', 48, unreadable).deps, inputs()), /has no readable version and promoted_at/);
     }
+  });
+
+  test('a failed history read refuses, and the time checked is the time recorded', async () => {
+    const unreadable = movedTo(harness(), '0.60.360.0', 1);
+    const git = unreadable.deps.git;
+    unreadable.deps.git = async (args, input) => (args[0] === 'rev-list' ? { code: 128, stdout: '', stderr: 'fatal: bad object' } : git(args, input));
+    await refusedAsync(promote(unreadable.deps, inputs()), /Could not list the stable record history/);
+    const crossing = movedTo(harness(), '0.60.360.0', 23 - 1 / 3600);
+    let reads = 0;
+    crossing.deps.now = () => new Date(NOW.getTime() + reads++ * 5_000);
+    await refusedAsync(promote(crossing.deps, inputs()), /at most once in 23 hours/);
+    expect([...unreadable.calls, ...crossing.calls].filter(c => c.startsWith('push'))).toEqual([]);
   });
 
   test('rollback=true on a newer release that was never stable is a forward move, so it waits; restoring one that was stable before does not', async () => {
@@ -725,8 +737,9 @@ describe('promote against real git', () => {
       const record = git(work, 'rev-parse', 'refs/tags/stable-v1.0.0');
       const later = (hours: number) => () => new Date(NOW.getTime() + hours * 3_600_000);
       await promote({ ...deps('1.0.0'), now: later(24) }, inputs({ version: '1.0.0', rollback: true, reason: 'regression', withdraw: ['1.0.1'] }));
-      expect(await promotionLimit({ ...deps('1.0.0'), now: later(46 - 1 / 3600) })).toMatchObject({ version: '1.0.1' });
-      expect(await promotionLimit({ ...deps('1.0.0'), now: later(47) })).toBeNull();
+      const recordHead = git(dir, '--git-dir', origin, 'rev-parse', 'refs/heads/stable-record');
+      expect(await promotionLimit(deps('1.0.0'), recordHead, later(46 - 1 / 3600)())).toMatchObject({ version: '1.0.1' });
+      expect(await promotionLimit(deps('1.0.0'), recordHead, later(47)())).toBeNull();
       expect(git(work, 'ls-remote', origin, 'refs/tags/stable^{}').split('\t')[0]).toBe(git(work, 'rev-parse', 'v1.0.0^{commit}'));
       expect(git(work, 'ls-remote', origin, 'refs/tags/stable-v1.0.0').split('\t')[0]).toBe(record);
       // The evidence record moved with the tag, in the same push, and carries the withdrawal; its history is the audit log.
