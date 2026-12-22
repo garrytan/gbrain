@@ -379,6 +379,46 @@ export class BudgetMeter {
     return overage;
   }
 
+  /**
+   * Settle a conservative pre-call reservation to verified provider token usage.
+   * Releases unused headroom when actual < reserved, and adds overage when
+   * actual > reserved. Never call when usage is missing/unknown.
+   */
+  settleActual(
+    reserved: BudgetCheckResult,
+    actual: { modelId: string; inputTokens: number; outputTokens: number },
+  ): number {
+    if (!Number.isFinite(actual.inputTokens) || actual.inputTokens < 0) return 0;
+    if (!Number.isFinite(actual.outputTokens) || actual.outputTokens < 0) return 0;
+    const actualCost = this.estimateCostUsd({
+      modelId: actual.modelId,
+      estimatedInputTokens: actual.inputTokens,
+      maxOutputTokens: actual.outputTokens,
+    });
+    const delta = actualCost - reserved.estimatedCostUsd;
+    if (!Number.isFinite(delta)) return 0;
+    this.cumulativeUsd = Math.max(0, this.cumulativeUsd + delta);
+    return delta;
+  }
+
+  /** Charge an additional sent call (e.g. a refused fallback hop) directly to cumulative spend. */
+  recordExtraSpend(
+    actual: { modelId: string; inputTokens: number; outputTokens: number },
+    minCostUsd = 0,
+  ): number {
+    if (!Number.isFinite(actual.inputTokens) || actual.inputTokens < 0) return 0;
+    if (!Number.isFinite(actual.outputTokens) || actual.outputTokens < 0) return 0;
+    const actualCost = this.estimateCostUsd({
+      modelId: actual.modelId,
+      estimatedInputTokens: actual.inputTokens,
+      maxOutputTokens: actual.outputTokens,
+    });
+    const charge = Math.max(Number.isFinite(minCostUsd) && minCostUsd > 0 ? minCostUsd : 0, actualCost);
+    if (!Number.isFinite(charge) || charge <= 0) return 0;
+    this.cumulativeUsd += charge;
+    return charge;
+  }
+
   /** Cumulative cost spent so far this cycle. */
   get totalSpent(): number { return this.cumulativeUsd; }
 

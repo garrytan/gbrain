@@ -36,7 +36,7 @@
  * model rather than whichever fallback failed last.
  */
 
-import type { ChatOpts, ChatResult } from './gateway.ts';
+import type { ChatFallbackAttemptRecord, ChatOpts, ChatResult } from './gateway.ts';
 import type { Notice } from '../agent-output.ts';
 import { isAIInvocationPolicyError } from './invocation-guard.ts';
 import { providerContentBlockReason } from './errors.ts';
@@ -112,36 +112,62 @@ export async function chatWithFallback(
   const onRefusal = options.onRefusal === true;
   const models = chatFallbackAttempts(primary, chain);
   let primaryCause: string | undefined;
+  const attemptsSent: ChatFallbackAttemptRecord[] = [];
+  const withPriors = (result: ChatResult, excludeIndex?: number): ChatResult => {
+    const priors = excludeIndex === undefined ? attemptsSent : attemptsSent.filter((_, idx) => idx !== excludeIndex);
+    return priors.length > 0 ? { ...result, priorAttempts: priors } : result;
+  };
+  const emitExtrasOnThrow = (): void => {
+    for (let idx = 1; idx < attemptsSent.length; idx++) {
+      opts.onFallbackAttempt?.(attemptsSent[idx]!);
+    }
+  };
   const answered = (result: ChatResult, model: string): ChatResult =>
     model === models[0] ? result : { ...result, fallbackFrom: models[0], ...(primaryCause ? { fallbackReason: primaryCause } : {}) };
   let refused: ChatResult | null = null;
+  let refusedIndex: number | undefined;
   let primaryError: unknown;
   for (let i = 0; ; i++) {
     const model = models[i]!;
     const next = models[i + 1];
     try {
       const result = await attempt({ ...opts, model, allowFallback: false });
-      if (next === undefined || !isStructuralRefusal(result) || !onRefusal || opts.abortSignal?.aborted) return answered(result, model);
-      refused ??= answered(result, model);
+      if (next === undefined || !isStructuralRefusal(result) || !onRefusal || opts.abortSignal?.aborted) {
+        return withPriors(answered(result, model));
+      }
+      const hasReplyText = (result.text?.length ?? 0) > 0 ||
+        (result.blocks?.some((b) => (b.type === 'text' || b.type === 'reasoning') && b.text.length > 0) ?? false);
+      const sentIdx = attemptsSent.length;
+      attemptsSent.push({ model: result.model || model, usage: result.usage, stopReason: result.stopReason, hasReplyText });
+      if (refused === null) {
+        refused = answered(result, model);
+        refusedIndex = sentIdx;
+      }
       if (i === 0) primaryCause = `refused (stopReason ${result.stopReason})`;
       console.warn(`[ai.gateway] chat ${result.model} stopped with ${result.stopReason}; trying ${next} from chat_fallback_chain`);
       queueFirstHop(result.model, next, `stopReason ${result.stopReason}`, true);
     } catch (err) {
-      if (isAIInvocationPolicyError(err) || err instanceof BudgetExhausted || opts.abortSignal?.aborted) throw err;
+      if (isAIInvocationPolicyError(err) || err instanceof BudgetExhausted || opts.abortSignal?.aborted) {
+        emitExtrasOnThrow();
+        throw err;
+      }
+      attemptsSent.push({ model, usage: undefined });
       if (model === models[0]) primaryError = err;
       const blocked = providerContentBlockReason(err);
       if (blocked !== undefined && !onRefusal) {
         console.warn(`[ai.gateway] chat ${model} refused the request (${blocked}); chat_fallback_on_refusal is false, so it is not sent to another model`);
+        emitExtrasOnThrow();
         throw primaryError ?? err;
       }
       if (next === undefined) {
         if (refused) {
           console.warn(`[ai.gateway] chat ${model} failed (${hopReason(err)}); returning the earlier refusal from ${refused.model}`);
-          return refused;
+          return withPriors(refused, refusedIndex);
         }
         if (model !== models[0]) {
           console.warn(`[ai.gateway] chat ${model} failed (${hopReason(err)}); chat_fallback_chain exhausted, surfacing the ${models[0]} error`);
         }
+        emitExtrasOnThrow();
         throw primaryError ?? err;
       }
       const cause = blocked !== undefined ? `content block ${blocked}` : hopReason(err);

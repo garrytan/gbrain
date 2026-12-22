@@ -289,7 +289,7 @@ for (const { backend, databaseUrl } of arms) {
             ? { text: '[{"claim_text":"Acme Ex', stopReason: 'length' }
             : { text: VALID_TAKE_JSON },
         );
-        await engine.setConfig('cycle.propose_takes.budget_usd', '0.05');
+        await engine.setConfig('cycle.propose_takes.budget_usd', '0.055');
         await seedPage(engine, 'notes/healthy', fillerText(400), 1);
         await seedPage(engine, 'notes/retry-over-cap', fillerText(6_000), 0);
 
@@ -305,7 +305,10 @@ for (const { backend, databaseUrl } of arms) {
       withBrain(async (engine, home) => {
         let mode: 'seed_prior' | 'defer_midrun' | 'recover' = 'seed_prior';
         const stub = attachMeteredStub((slug, opts) => {
-          if (slug === 'notes/always-ok' || slug === 'notes/first-big' || slug === 'notes/tiny-trailing') {
+          if (slug === 'notes/first-big') {
+            return { text: VALID_TAKE_JSON, inputTokens: 30_000, outputTokens: 20 };
+          }
+          if (slug === 'notes/always-ok' || slug === 'notes/tiny-trailing') {
             return { text: VALID_TAKE_JSON };
           }
           if (mode !== 'recover') return { text: '[{"claim_text":"Acme', stopReason: 'length' };
@@ -326,7 +329,7 @@ for (const { backend, databaseUrl } of arms) {
         // failure ledger, without billing tiny-trailing behind it, and without resetting prior-cut's attempts.
         mode = 'defer_midrun';
         await engine.setConfig('cycle.propose_takes.budget_usd', '0.10');
-        await seedPage(engine, 'notes/first-big', fillerText(88_000), 0); // newest -> runs first
+        await seedPage(engine, 'notes/first-big', fillerText(30_000), 0); // newest -> runs first (~$0.060 actual, worst-case <= $0.10)
         await seedPage(engine, 'notes/second-retryable', fillerText(6_000), 1);
         await seedPage(engine, 'notes/tiny-trailing', fillerText(400), 4);
 
@@ -701,6 +704,55 @@ for (const { backend, databaseUrl } of arms) {
         expect(seenUsage[0]!.outputTokens).toBe(0);
         expect(seenUsage[0]!.unknownInput).toBeUndefined();
         expect(seenUsage[0]!.unknownOutput).toBeUndefined();
+      }), 120_000);
+
+    test('dense text last call cannot overshoot cycle.propose_takes.budget_usd (#13157)', () =>
+      withBrain(async (engine, home) => {
+        // Dense punctuation/symbol text tokenizing at ~1 token/byte (4x denser than char/4).
+        // Under a $0.50 cap with 50KB dense pages (~$0.16 each), char/4 reserves ~$0.07 and
+        // allows a 4th call at $0.48 remaining that pushes actual spend to ~$0.64 (> $0.50).
+        const denseBody = '{[("a":1,"b":2,"c":3)]}!@#%^&*'.repeat(1_600);
+        const stub = attachMeteredStub((_slug, opts) => {
+          const prompt = opts.messages.map((m) => String(m.content)).join('');
+          return { text: '[]', inputTokens: Buffer.byteLength(prompt, 'utf8'), outputTokens: 20 };
+        });
+        await engine.setConfig('cycle.propose_takes.budget_usd', '0.50');
+        for (let i = 0; i < 6; i++) {
+          await seedPage(engine, `notes/dense-last-${String(i).padStart(2, '0')}`, denseBody, i);
+        }
+
+        const phase = await runProposeTakesDream(engine, home);
+        expect(stub.countFor()).toBeGreaterThan(0);
+        expect(stub.totalUsd()).toBeLessThanOrEqual(0.5);
+        expect(phase.details.budget_exhausted).toBe(true);
+      }), 120_000);
+
+    test('refused fallback call usage (reported or missing) is charged against cycle.propose_takes.budget_usd (#13157)', () =>
+      withBrain(async (engine, home) => {
+        configureGateway({
+          chat_model: MODEL,
+          chat_fallback_chain: ['anthropic:claude-sonnet-4-5'],
+          chat_fallback_on_refusal: true,
+          env: { ANTHROPIC_API_KEY: 'sk-ant-test' },
+        });
+        const stub = attachMeteredStub((_slug, opts, callIndex) => {
+          const isPrimary = opts.model === MODEL;
+          if (isPrimary) {
+            return callIndex === 0
+              ? { text: '', stopReason: 'refusal', model: MODEL, inputTokens: 40_000, outputTokens: 500 }
+              : { text: '', stopReason: 'refusal', model: MODEL, unknownUsage: true, inputTokens: 40_000, outputTokens: 500 };
+          }
+          return { text: '[]', model: 'anthropic:claude-sonnet-4-5', inputTokens: 40_000, outputTokens: 20 };
+        });
+        await engine.setConfig('cycle.propose_takes.budget_usd', '0.65');
+        for (let i = 0; i < 6; i++) {
+          await seedPage(engine, `notes/refusal-fb-${String(i).padStart(2, '0')}`, fillerText(40_000), i);
+        }
+
+        const phase = await runProposeTakesDream(engine, home);
+        expect(stub.countFor()).toBeGreaterThanOrEqual(2);
+        expect(stub.totalUsd()).toBeLessThanOrEqual(0.65);
+        expect(phase.details.budget_exhausted).toBe(true);
       }), 120_000);
   });
 }

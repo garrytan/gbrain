@@ -934,6 +934,10 @@ export function getChatFallbackChain(): string[] {
   return requireConfig().chat_fallback_chain ?? [];
 }
 
+export function isChatFallbackOnRefusal(): boolean {
+  return requireConfig().chat_fallback_on_refusal === true;
+}
+
 /**
  * v0.35.0.0+: EXPLICITLY configured reranker model (`search.reranker.model` /
  * gateway `reranker_model`). Returns undefined when none is configured; the
@@ -3059,6 +3063,15 @@ export interface ChatResult {
   fallbackFrom?: string;
   /** With `fallbackFrom`: why that model did not answer ("failed (<first error line>)" / "refused (...)"). */
   fallbackReason?: string;
+  /** Earlier attempts that ran before the returned result in `chat_fallback_chain` (e.g. refused calls under `chat_fallback_on_refusal`). */
+  priorAttempts?: ChatFallbackAttemptRecord[];
+}
+
+export interface ChatFallbackAttemptRecord {
+  model: string;
+  usage?: ChatResult['usage'];
+  stopReason?: ChatResult['stopReason'];
+  hasReplyText?: boolean;
 }
 
 export interface ChatOpts {
@@ -3079,6 +3092,8 @@ export interface ChatOpts {
   /** Deterministic sampling seed, threaded verbatim to the AI SDK call (e.g. fixed-card evals). */
   seed?: number;
   abortSignal?: AbortSignal;
+  /** Invoked by chatWithFallback for extra sent attempts when all fallback attempts throw. */
+  onFallbackAttempt?: (attempt: ChatFallbackAttemptRecord) => void;
   /**
    * Replaces the default chat backstop (`GBRAIN_AI_CHAT_TIMEOUT_MS`, 300 s)
    * for this call; `abortSignal` still composes (shorter wins). Set by

@@ -48,7 +48,14 @@ import { supersedeStalePendingProposals } from '../take-proposals.ts';
 import {
   PROPOSE_TAKES_CALL_TIMEOUT_KEY, PROPOSE_TAKES_CALL_TIMEOUT_MAX_MS, PROPOSE_TAKES_CALL_TIMEOUT_MIN_MS, readPhaseConfigNumber,
 } from './phase-config-values.ts';
-import { chat as gatewayChat, getChatModel } from '../ai/gateway.ts';
+import {
+  chat as gatewayChat,
+  getChatFallbackChain,
+  getChatModel,
+  isChatFallbackOnRefusal,
+  type ChatFallbackAttemptRecord,
+} from '../ai/gateway.ts';
+import { chatFallbackAttempts } from '../ai/chat-fallback.ts';
 import { probeChatModelWithKey } from '../ai/chat-key-probe.ts';
 import { createGlobalLlmHaltTracker, haltedClassOf, type GlobalLlmErrorClass } from '../ai/errors.ts';
 import { normalizeModelId } from '../model-id.ts';
@@ -220,8 +227,8 @@ export type ProposeTakesExtractor = (input: {
    * 'exceeds_cap' when base + retry alone exceed cycle.propose_takes.budget_usd.
    */
   authorizeRetry?: (retryMaxTokens: number, observedInputTokens?: number) => 'allow' | 'deferred' | 'exceeds_cap';
-  /** Reports provider token usage after each completed call for upward budget reconciliation. */
-  onUsage?: (usage: { modelId?: string; inputTokens: number; outputTokens: number; unknownUsage?: boolean; unknownInput?: boolean; unknownOutput?: boolean; isRetry: boolean }) => void;
+  /** Reports provider token usage after each completed call (and any prior fallback attempts) for budget reconciliation. */
+  onUsage?: (usage: { modelId?: string; inputTokens: number; outputTokens: number; unknownUsage?: boolean; unknownInput?: boolean; unknownOutput?: boolean; isRetry: boolean; isExtraAttempt?: boolean }) => void;
   /** #5425: include EXTRACT_TAKES_ATTRIBUTION_RULES (opt-in). */
   attributionRules?: boolean;
   /**
@@ -561,55 +568,139 @@ function parseCapNumber(raw: string | null | undefined): number | null {
   return Number.isFinite(n) ? Math.floor(n) : null;
 }
 
+/**
+ * Conservative worst-case input token upper bound for pre-call budget checks (#13157):
+ * byte-level BPE tokenizers emit at most 1 token per UTF-8 byte even on
+ * symbol/code/CJK-dense text, so checking against byte length prevents a dense
+ * final call from pushing spend over cycle.propose_takes.budget_usd.
+ */
+export function conservativePromptTokens(prompt: string): number {
+  if (!prompt) return 0;
+  return Math.max(estimateTokens(prompt), Buffer.byteLength(prompt, 'utf8'));
+}
+
+/** Resolve the worst-case model and attempt count for one pre-call budget check. */
+function buildConservativeBudgetEstimate(args: {
+  modelId: string;
+  inputTokens: number;
+  maxOutputTokens: number;
+  label: string;
+  estimateCostUsd: (input: { modelId: string; estimatedInputTokens: number; maxOutputTokens: number }) => number;
+  extraModels?: readonly string[];
+}): {
+  modelId: string;
+  estimatedInputTokens: number;
+  maxOutputTokens: number;
+  perRequestEstimates?: Array<{ estimatedInputTokens: number; maxOutputTokens: number; calls: number }>;
+  label: string;
+  attemptCount: number;
+} {
+  let chain: string[] = [];
+  let onRefusal = false;
+  try {
+    chain = getChatFallbackChain();
+    onRefusal = isChatFallbackOnRefusal();
+  } catch {
+    // Gateway not configured (injected test extractor).
+  }
+  const candidates = new Set<string>([args.modelId, ...chain, ...(args.extraModels ?? [])]);
+  let worstModel = args.modelId;
+  let worstCost = args.estimateCostUsd({
+    modelId: args.modelId, estimatedInputTokens: args.inputTokens, maxOutputTokens: args.maxOutputTokens,
+  });
+  for (const candidate of candidates) {
+    const cost = args.estimateCostUsd({
+      modelId: candidate, estimatedInputTokens: args.inputTokens, maxOutputTokens: args.maxOutputTokens,
+    });
+    if (cost > worstCost) {
+      worstCost = cost;
+      worstModel = candidate;
+    }
+  }
+  const attemptCount = onRefusal && chain.length > 0 ? chatFallbackAttempts(args.modelId, chain).length : 1;
+  return {
+    modelId: worstModel,
+    estimatedInputTokens: args.inputTokens,
+    maxOutputTokens: args.maxOutputTokens,
+    ...(attemptCount > 1
+      ? { perRequestEstimates: [{ estimatedInputTokens: args.inputTokens, maxOutputTokens: args.maxOutputTokens, calls: attemptCount }] }
+      : {}),
+    label: args.label,
+    attemptCount,
+  };
+}
+
 /** Build per-page onUsage + authorizeRetry hooks bound to one page reservation. */
 function makePageBudgetHooks(args: {
   slug: string; modelId: string; estimatedInputTokens: number; baseMaxTokens: number; baseBudget: BudgetCheckResult;
-  checkBudget: (input: { modelId: string; estimatedInputTokens: number; maxOutputTokens: number; label: string }) => BudgetCheckResult;
+  baseAttemptCount: number;
+  checkBudget: (input: {
+    modelId: string; estimatedInputTokens: number; maxOutputTokens: number;
+    perRequestEstimates?: Array<{ estimatedInputTokens: number; maxOutputTokens: number; calls: number }>;
+    label: string;
+  }) => BudgetCheckResult;
   reconcileActual: (reserved: BudgetCheckResult, actual: { modelId: string; inputTokens: number; outputTokens: number }) => number;
+  settleActual: (reserved: BudgetCheckResult, actual: { modelId: string; inputTokens: number; outputTokens: number }) => number;
+  recordExtraSpend: (actual: { modelId: string; inputTokens: number; outputTokens: number }, minCostUsd?: number) => number;
   estimateCostUsd: (input: { modelId: string; estimatedInputTokens: number; maxOutputTokens: number }) => number;
   onBudgetExhausted: () => void;
 }): Pick<Parameters<ProposeTakesExtractor>[0], 'onUsage' | 'authorizeRetry'> {
-  let baseOverageUsd = 0;
+  let baseCostUsd = args.baseBudget.estimatedCostUsd;
   let servedBaseModel: string | undefined;
   let retryReservation: BudgetCheckResult | null = null;
+  let retryAttemptCount = 1;
   let retryInputTokens = args.estimatedInputTokens;
   let retryMaxTokens = 0;
   return {
     onUsage: (u) => {
       const target = u.isRetry ? retryReservation : args.baseBudget;
       if (!target) return;
+      const attempts = u.isRetry ? retryAttemptCount : args.baseAttemptCount;
       const estIn = u.isRetry ? retryInputTokens : args.estimatedInputTokens;
       const estOut = u.isRetry ? retryMaxTokens : args.baseMaxTokens;
       const rawIn = Number.isFinite(u.inputTokens) && u.inputTokens >= 0 ? u.inputTokens : 0;
       const rawOut = Number.isFinite(u.outputTokens) && u.outputTokens >= 0 ? u.outputTokens : 0;
+      const hasUnknown = Boolean(u.unknownUsage || u.unknownInput || u.unknownOutput);
       const inTok = u.unknownUsage || u.unknownInput ? Math.max(estIn, rawIn) : u.inputTokens;
       const outTok = u.unknownUsage || u.unknownOutput ? Math.max(estOut, rawOut) : u.outputTokens;
-      const added = args.reconcileActual(target, { modelId: u.modelId ?? args.modelId, inputTokens: inTok, outputTokens: outTok });
+      const billedModel = u.modelId ?? args.modelId;
+      if (u.isExtraAttempt) {
+        const perAttemptReserved = target.estimatedCostUsd / Math.max(1, attempts);
+        const added = args.recordExtraSpend(
+          { modelId: billedModel, inputTokens: inTok, outputTokens: outTok },
+          hasUnknown ? perAttemptReserved : 0,
+        );
+        if (!u.isRetry) baseCostUsd += added;
+        return;
+      }
+      const delta = hasUnknown
+        ? args.reconcileActual(target, { modelId: billedModel, inputTokens: inTok, outputTokens: outTok })
+        : args.settleActual(target, { modelId: billedModel, inputTokens: inTok, outputTokens: outTok });
       if (!u.isRetry) {
-        baseOverageUsd += added;
+        baseCostUsd = Math.max(0, baseCostUsd + delta);
         if (u.modelId) servedBaseModel = u.modelId;
       }
     },
     authorizeRetry: (retryMax, observedIn) => {
-      const inTok = Math.max(args.estimatedInputTokens, observedIn ?? 0);
-      let retryModelId = args.modelId;
-      if (servedBaseModel && servedBaseModel !== args.modelId) {
-        const baseEst = args.estimateCostUsd({ modelId: args.modelId, estimatedInputTokens: inTok, maxOutputTokens: retryMax });
-        const servedEst = args.estimateCostUsd({ modelId: servedBaseModel, estimatedInputTokens: inTok, maxOutputTokens: retryMax });
-        if (servedEst > baseEst) retryModelId = servedBaseModel;
-      }
-      const retryCheck = args.checkBudget({
-        modelId: retryModelId, estimatedInputTokens: inTok,
-        maxOutputTokens: retryMax, label: `propose_takes:${args.slug}:retry`,
+      const inTok = observedIn !== undefined && observedIn > 0 ? observedIn : args.estimatedInputTokens;
+      const est = buildConservativeBudgetEstimate({
+        modelId: args.modelId,
+        inputTokens: inTok,
+        maxOutputTokens: retryMax,
+        label: `propose_takes:${args.slug}:retry`,
+        estimateCostUsd: args.estimateCostUsd,
+        extraModels: servedBaseModel ? [servedBaseModel] : undefined,
       });
+      const retryCheck = args.checkBudget(est);
       if (retryCheck.allowed) {
         retryReservation = retryCheck;
+        retryAttemptCount = est.attemptCount;
         retryInputTokens = inTok;
         retryMaxTokens = retryMax;
         return 'allow';
       }
       args.onBudgetExhausted();
-      return args.baseBudget.estimatedCostUsd + baseOverageUsd + retryCheck.estimatedCostUsd > retryCheck.budgetUsd ? 'exceeds_cap' : 'deferred';
+      return baseCostUsd + retryCheck.estimatedCostUsd > retryCheck.budgetUsd ? 'exceeds_cap' : 'deferred';
     },
   };
 }
@@ -642,7 +733,34 @@ export async function defaultExtractor(
   // gets time to generate what it allows. An operator bound (callBoundMs)
   // takes its place for every call: claude-cli never reports a truncation,
   // so on that route the retry and its longer scaled bound never happen.
-  const call = (maxTokens: number) => {
+  const emitAttemptUsage = (
+    rec: ChatFallbackAttemptRecord,
+    isRetry: boolean,
+    isExtraAttempt: boolean,
+  ): number | undefined => {
+    const served = typeof rec.model === 'string' && rec.model.trim() !== '' ? rec.model.trim() : undefined;
+    const usage = rec.usage;
+    const validIn = typeof usage?.input_tokens === 'number' && Number.isFinite(usage.input_tokens) && usage.input_tokens >= 0
+      ? usage.input_tokens : undefined;
+    const validOut = typeof usage?.output_tokens === 'number' && Number.isFinite(usage.output_tokens) && usage.output_tokens >= 0
+      ? usage.output_tokens : undefined;
+    const hasReplyText = rec.hasReplyText === true;
+    const unknownAll = !usage || usage.unknown_usage === true;
+    const unknownInput = unknownAll || validIn === undefined || (validIn === 0 && prompt.length > 0);
+    const unknownOutput = unknownAll || validOut === undefined || (validOut === 0 && (hasReplyText || rec.stopReason === 'length'));
+    input.onUsage?.({
+      modelId: served,
+      inputTokens: validIn ?? 0,
+      outputTokens: validOut ?? 0,
+      ...(unknownInput && unknownOutput ? { unknownUsage: true } : {}),
+      ...(unknownInput ? { unknownInput: true } : {}),
+      ...(unknownOutput ? { unknownOutput: true } : {}),
+      isRetry,
+      ...(isExtraAttempt ? { isExtraAttempt: true } : {}),
+    });
+    return validIn !== undefined && validIn > 0 ? validIn : undefined;
+  };
+  const call = (maxTokens: number, isRetry: boolean) => {
     const boundMs = input.callBoundMs ?? extractorCallTimeoutMs(maxTokens);
     const ownBound = AbortSignal.timeout(boundMs);
     return gatewayChat({
@@ -650,6 +768,7 @@ export async function defaultExtractor(
       ...(input.modelHint ? { model: input.modelHint } : {}),
       maxTokens,
       abortSignal: ownBound,
+      onFallbackAttempt: (attempt) => { emitAttemptUsage(attempt, isRetry, true); },
     }).catch((err: unknown) => {
       // Reword only what our own bound stopped; any other failure, including
       // the gateway's shorter chat timeout, keeps its error untouched. The
@@ -666,30 +785,19 @@ export async function defaultExtractor(
     });
   };
   const reportUsage = (res: Awaited<ReturnType<typeof gatewayChat>>, isRetry: boolean): number | undefined => {
-    const served = typeof res.model === 'string' && res.model.trim() !== '' ? res.model.trim() : undefined;
-    const usage = res.usage;
-    const validIn = typeof usage?.input_tokens === 'number' && Number.isFinite(usage.input_tokens) && usage.input_tokens >= 0
-      ? usage.input_tokens : undefined;
-    const validOut = typeof usage?.output_tokens === 'number' && Number.isFinite(usage.output_tokens) && usage.output_tokens >= 0
-      ? usage.output_tokens : undefined;
+    for (const prior of res.priorAttempts ?? []) {
+      emitAttemptUsage(prior, isRetry, true);
+    }
     const hasReplyText = (res.text?.length ?? 0) > 0 ||
       (res.blocks?.some((b) => (b.type === 'text' || b.type === 'reasoning') && b.text.length > 0) ?? false);
-    const unknownAll = !usage || usage.unknown_usage === true;
-    const unknownInput = unknownAll || validIn === undefined || (validIn === 0 && prompt.length > 0);
-    const unknownOutput = unknownAll || validOut === undefined || (validOut === 0 && (hasReplyText || res.stopReason === 'length'));
-    input.onUsage?.({
-      modelId: served,
-      inputTokens: validIn ?? 0,
-      outputTokens: validOut ?? 0,
-      ...(unknownInput && unknownOutput ? { unknownUsage: true } : {}),
-      ...(unknownInput ? { unknownInput: true } : {}),
-      ...(unknownOutput ? { unknownOutput: true } : {}),
+    return emitAttemptUsage(
+      { model: res.model, usage: res.usage, stopReason: res.stopReason, hasReplyText },
       isRetry,
-    });
-    return validIn !== undefined && validIn > 0 ? validIn : undefined;
+      false,
+    );
   };
 
-  let result = await call(baseMaxTokens);
+  let result = await call(baseMaxTokens, false);
   const observedInputTokens = reportUsage(result, false);
 
   // #3763 / #13157: a truncated reply (stopReason 'length') retries at most
@@ -719,7 +827,7 @@ export async function defaultExtractor(
       `[propose_takes] WARN: extractor output truncated at maxTokens=${baseMaxTokens} ` +
       `(${input.pagePath}); retrying once at ${retryMaxTokens}\n`,
     );
-    result = await call(retryMaxTokens);
+    result = await call(retryMaxTokens, true);
     reportUsage(result, true);
     if (result.stopReason === 'length') {
       throw new ExtractorTruncatedError(
@@ -1148,27 +1256,21 @@ class ProposeTakesPhase extends BaseCyclePhase {
       result.cache_misses += 1;
 
       const prose = publicBody(body);
-      const estimatedInputTokens = estimateTokens(buildProposeTakesPrompt({
-        pagePath: page.slug, pageBody: prose, existingTakes, attributionRules, dateGrounding,
-      }));
-      const budget = this.checkBudget({
-        modelId, estimatedInputTokens, maxOutputTokens: extractorMaxTokens, label: `propose_takes:${page.slug}`,
-      });
+      const estimatedInputTokens = conservativePromptTokens(buildProposeTakesPrompt({ pagePath: page.slug, pageBody: prose, existingTakes, attributionRules, dateGrounding }));
+      const estimateCostUsd = (est: { modelId: string; estimatedInputTokens: number; maxOutputTokens: number }) => (typeof this.meter?.estimateCostUsd === 'function' ? this.meter.estimateCostUsd(est) : 0);
+      const baseEstimate = buildConservativeBudgetEstimate({ modelId, inputTokens: estimatedInputTokens, maxOutputTokens: extractorMaxTokens, label: `propose_takes:${page.slug}`, estimateCostUsd });
+      const budget = this.checkBudget(baseEstimate);
       if (!budget.allowed) {
         result.budget_exhausted = true;
         if (budget.budgetUsd > 0 && budget.estimatedCostUsd > budget.budgetUsd) { overCapSlugs.push(page.slug); continue; }
-        result.warnings.push(
-          `budget exhausted at page ${result.pages_scanned}/${pages.length} (cumulative $${budget.cumulativeCostUsd.toFixed(4)} / cap $${budget.budgetUsd.toFixed(2)})`,
-        );
+        result.warnings.push(`budget exhausted at page ${result.pages_scanned}/${pages.length} (cumulative $${budget.cumulativeCostUsd.toFixed(4)} / cap $${budget.budgetUsd.toFixed(2)})`);
         break;
       }
-
       const budgetHooks = makePageBudgetHooks({
-        slug: page.slug, modelId, estimatedInputTokens, baseMaxTokens: extractorMaxTokens, baseBudget: budget,
-        checkBudget: (est) => this.checkBudget(est),
-        reconcileActual: (res, actual) => this.reconcileBudgetActual(res, actual),
-        estimateCostUsd: (est) => (typeof this.meter?.estimateCostUsd === 'function' ? this.meter.estimateCostUsd(est) : 0),
-        onBudgetExhausted: () => { result.budget_exhausted = true; },
+        slug: page.slug, modelId, estimatedInputTokens, baseMaxTokens: extractorMaxTokens, baseBudget: budget, baseAttemptCount: baseEstimate.attemptCount,
+        checkBudget: (est) => this.checkBudget(est), reconcileActual: (res, actual) => this.reconcileBudgetActual(res, actual),
+        settleActual: (res, actual) => this.settleBudgetActual(res, actual), recordExtraSpend: (actual, minCostUsd) => this.recordBudgetExtraSpend(actual, minCostUsd),
+        estimateCostUsd, onBudgetExhausted: () => { result.budget_exhausted = true; },
       });
       let proposals: ProposedTake[];
       try {
