@@ -436,7 +436,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           engine, config: await loadConfigWithEngine(engine, loadConfig() ?? { engine: engine.kind }) ?? { engine: engine.kind },
           sourceId,
           sessionId: typeof job.data.sessionId === 'string' ? job.data.sessionId : null,
-          ...(job.data.sessionId === connectorFactsSession(sourceId, page.slug) ? { sourceSlug: page.slug } : {}),
+          ...(job.data.sessionId === connectorFactsSession(sourceId, page.slug) && typeof job.data.persistence_request_id !== 'string' ? { sourceSlug: page.slug } : {}),
           persistenceRequestId: typeof job.data.persistence_request_id === 'string' ? job.data.persistence_request_id : undefined,
           source,
           mode: 'inline',
