@@ -106,6 +106,25 @@ function suite(name: string, databaseUrl?: string): void {
       expect(listed()).toEqual(['a.png']);
     });
 
+    test('two pointers to one pointer restore it once and leave no other file behind', async () => {
+      for (const f of ['a', 'b']) {
+        writeFileSync(join(store, `${f}.png`), `${f} bytes`);
+        writeFileSync(join(store, `${f}.png.redirect.yaml`), pointerTo(`${f}.png`, `${f} bytes`));
+        writeFileSync(join(dir, `${f}.png.redirect.yaml.redirect.yaml`), `storage_path: ${f}.png.redirect.yaml\n`);
+      }
+      writeFileSync(join(dir, 'a.png.redirect.yaml.redirect'), 'storage_path: a.png.redirect.yaml\n');
+      expect(await files('restore', dir)).toEqual({ out: 'Restored 2 files.', code: 0 });
+      expect(listed()).toEqual(['a.png', 'b.png']);
+    });
+
+    test('a restored pointer that names no file is a failure, not a restored file', async () => {
+      writeFileSync(join(store, 'a.png.redirect.yaml'), 'bucket: brain-files\n');
+      writeFileSync(join(dir, 'a.png.redirect.yaml.redirect.yaml'), 'storage_path: a.png.redirect.yaml\n');
+      const { out, code } = await files('restore', dir);
+      expect(code).toBe(1);
+      expect(out).toContain('Restored 0 files. 1 failed.');
+    });
+
     test('restore fails, and keeps the pointer, when the end of the chain is not in storage', async () => {
       const inner = pointerTo('gone.png', 'gone');
       writeFileSync(join(store, 'gone.png.redirect.yaml'), inner);

@@ -11,10 +11,13 @@ interface CommandResult { status: number | null; stdout: string; stderr: string 
 
 const failure = (r: CommandResult) => (r.stderr || r.stdout).trim() || (r.status === null ? 'no exit status' : `exit ${r.status}`);
 
+/** What `crontab -l` prints, alone, for a user without a crontab: Vixie, cronie, macOS and BSD; then BusyBox. */
+const NO_CRONTAB = /^(?:crontab: )?no crontab for [^\n]+$|^crontab: can't open '[^'/\n]+': No such file or directory$/i;
+
 /** The table a finished `crontab -l` reports, or why it could not be read. */
 export function crontabFromListing(r: CommandResult): { table: string } | { error: string } {
   if (r.status === 0) return { table: r.stdout };
-  if (r.status === 1 && /no crontab|no such file/i.test(`${r.stderr}${r.stdout}`)) return { table: '' };
+  if (r.status === 1 && !r.stdout.trim() && NO_CRONTAB.test(r.stderr.trim())) return { table: '' };
   return { error: `crontab -l failed (${failure(r)}), so the crontab was left unchanged` };
 }
 

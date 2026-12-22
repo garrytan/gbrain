@@ -33,7 +33,7 @@
  */
 import { basename, dirname, isAbsolute, resolve } from 'node:path';
 import { parseGlobalFlags } from './cli-options.ts';
-import { autopilotArgsRunDaemon } from './autopilot-args.ts';
+import { autopilotArgsRole } from './autopilot-args.ts';
 
 export type ProcessRole = 'serve' | 'autopilot' | 'supervisor' | 'worker' | 'mcp' | 'sync';
 
@@ -179,7 +179,8 @@ export function classifyGbrainCommand(command: string, lookup: EntryLookup = {})
   }
   if (sub === 'jobs' && second === 'work') return 'worker';
   if (sub === 'jobs' && second === 'supervisor') return args.some(arg => arg === 'stop' || arg === 'status') ? null : 'supervisor';
-  if (sub === 'autopilot') return autopilotArgsRunDaemon(args.slice(args.indexOf('autopilot') + 1)) ? 'autopilot' : null;
+  // A process table splits a repo path at its spaces, so an unknown word is still a daemon here.
+  if (sub === 'autopilot') return autopilotArgsRole(args.slice(args.indexOf('autopilot') + 1)) === 'mode' ? null : 'autopilot';
   if (sub === 'sync') return 'sync';
   return null;
 }

@@ -20,12 +20,21 @@ export const AUTOPILOT_POSITIONAL_ALIASES = new Map<string, string>([
 
 const NON_DAEMON_FLAGS = new Set([...AUTOPILOT_POSITIONAL_ALIASES.values(), '--retry-global', '-h']);
 
-/** True when `gbrain autopilot <args>` runs the daemon rather than one of the modes that report or change it and exit. */
-export function autopilotArgsRunDaemon(args: string[]): boolean {
+/**
+ * How the CLI takes `gbrain autopilot <args>`: the `daemon`, a `mode` that
+ * reports or changes it and exits (a mode flag counts even where it stands as
+ * another flag's value), or `refused` (an unknown word).
+ */
+export function autopilotArgsRole(args: string[]): 'daemon' | 'mode' | 'refused' {
+  let role: 'daemon' | 'refused' = 'daemon';
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
-    if (AUTOPILOT_VALUE_FLAGS.has(arg)) i++;
-    else if (NON_DAEMON_FLAGS.has(AUTOPILOT_POSITIONAL_ALIASES.get(arg) ?? arg)) return false;
+    if (NON_DAEMON_FLAGS.has(arg) || AUTOPILOT_POSITIONAL_ALIASES.has(arg)) return 'mode';
+    if (AUTOPILOT_VALUE_FLAGS.has(arg)) {
+      if (NON_DAEMON_FLAGS.has(args[++i] ?? '')) return 'mode';
+    } else if (!arg.startsWith('-') && arg !== 'start') {
+      role = 'refused';
+    }
   }
-  return true;
+  return role;
 }

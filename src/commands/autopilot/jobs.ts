@@ -9,7 +9,7 @@ import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs';
 import { basename, dirname, join, resolve as resolvePath } from 'path';
 import { execSync } from '../../core/spawn.ts';
 import { readUserCrontab } from '../crontab.ts';
-import { autopilotArgsRunDaemon } from '../../core/autopilot-args.ts';
+import { autopilotArgsRole } from '../../core/autopilot-args.ts';
 import {
   autopilotLaunchdLabel,
   autopilotWrapperOwner,
@@ -290,23 +290,46 @@ function shellCommands(text: string): string[][] {
   return commands.filter(command => command.length > 0);
 }
 
-/** Programs that run the command given in their arguments. */
-const COMMAND_LAUNCHERS = new Set(['env', 'command', 'exec', 'nohup', 'setsid', 'nice', 'ionice', 'time', 'timeout', 'flock', 'sudo', 'su', 'chronic', 'cronic',
-  'sh', 'bash', 'zsh', 'dash', 'ksh', '.', 'source', '{', '!', 'if', 'then', 'else', 'do', 'while', 'until']);
+/**
+ * Programs and shell words that run the command after their own options:
+ * `values` are the options that take the next word, `operands` the words before
+ * the command, and `script` marks a `-c` whose value is shell text.
+ */
+const COMMAND_LAUNCHERS = new Map<string, { values?: string[]; operands?: number; script?: boolean }>([
+  ...['command', 'nohup', 'setsid', 'chronic', 'cronic', '.', 'source', '{', '!', 'if', 'then', 'else', 'elif', 'do', 'while', 'until'].map(name => [name, {}] as const),
+  ...['sh', 'bash', 'zsh', 'dash', 'ksh'].map(name => [name, { values: ['-o', '+o'], script: true }] as const),
+  ['env', { values: ['-u', '--unset', '-C', '--chdir'] }],
+  ['exec', { values: ['-a'] }],
+  ['nice', { values: ['-n', '--adjustment'] }],
+  ['ionice', { values: ['-c', '--class', '-n', '--classdata'] }],
+  ['time', { values: ['-f', '--format', '-o', '--output'] }],
+  ['timeout', { values: ['-k', '--kill-after', '-s', '--signal'], operands: 1 }],
+  ['flock', { values: ['-w', '--timeout', '-E', '--conflict-exit-code'], operands: 1, script: true }],
+  ['sudo', { values: ['-u', '--user', '-g', '--group', '-D', '--chdir'] }],
+  ['su', { values: ['-s', '--shell', '-g', '--group'], operands: Infinity, script: true }],
+]);
+
+function commandRunsDaemon(command: string[]): boolean {
+  const start = command.findIndex(word => !/^\w+=/.test(word));
+  if (start < 0) return false;
+  const words = command.slice(start);
+  const program = basename(words[0]!);
+  if (program === 'autopilot-run.sh') return true;
+  if (program === 'gbrain') return words[1] === 'autopilot' && autopilotArgsRole(words.slice(2)) === 'daemon';
+  const launcher = COMMAND_LAUNCHERS.get(program);
+  if (!launcher) return false;
+  let operands = launcher.operands ?? 0;
+  for (let i = 1; i < words.length; i++) {
+    const word = words[i]!;
+    if (launcher.script && /^-[a-z]*c[a-z]*$/.test(word)) return runsAutopilotDaemon(words[i + 1] ?? '');
+    if (launcher.values?.includes(word)) i++;
+    else if (!word.startsWith('-') && operands-- <= 0) return commandRunsDaemon(words.slice(i));
+  }
+  return false;
+}
 
 function runsAutopilotDaemon(shellText: string): boolean {
-  return shellCommands(shellText).some((words) => {
-    const start = words.findIndex(word => !/^\w+=/.test(word));
-    if (start < 0) return false;
-    const launched = COMMAND_LAUNCHERS.has(basename(words[start]!));
-    return words.slice(start, launched ? undefined : start + 1).some((word, offset) => {
-      const program = basename(word);
-      if (program === 'autopilot-run.sh') return true;
-      const next = start + offset + 1;
-      if (program === 'gbrain' && words[next] === 'autopilot') return autopilotArgsRunDaemon(words.slice(next + 1));
-      return offset > 0 && /\s/.test(word) && runsAutopilotDaemon(word);
-    });
-  });
+  return shellCommands(shellText).some(commandRunsDaemon);
 }
 
 /**

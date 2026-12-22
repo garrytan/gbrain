@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { crontabIndicatesAutopilotInstall } from '../src/commands/autopilot/jobs.ts';
-import { autopilotArgsRunDaemon } from '../src/core/autopilot-args.ts';
+import { autopilotArgsRole } from '../src/core/autopilot-args.ts';
 import { crontabFromListing } from '../src/commands/crontab.ts';
 import { classifyGbrainCommand } from '../src/core/upgrade-restart.ts';
 
@@ -29,6 +29,11 @@ const USER_LINES = [
   '0 4 * * 0 cp /home/alice-example/.gbrain/autopilot-run.sh /backup/',
   'AUTOPILOT_SCRIPT=/home/alice-example/.gbrain/autopilot-run.sh',
   '@daily echo gbrain autopilot is scheduled',
+  "*/5 * * * * timeout 30 gbrain autopilot --status || nice logger 'gbrain autopilot'",
+  "0 4 * * 0 nice -n 10 cp '/home/alice-example/.gbrain/autopilot-run.sh' /backup/",
+  '0 4 * * 0 bash /usr/local/bin/backup.sh /home/alice-example/.gbrain/autopilot-run.sh',
+  '0 7 * * * gbrain autopilot --repo --status',
+  '0 7 * * * gbrain autopilot retry-global',
 ];
 
 const DAEMON_LINES = [
@@ -41,6 +46,10 @@ const DAEMON_LINES = [
   '@reboot GBRAIN_HOME=/srv/a /usr/local/bin/gbrain autopilot 2>/dev/null &',
   '*/5 * * * * cd /data && flock -n /tmp/ap.lock gbrain autopilot --repo /data/brain',
   "*/5 * * * * bash -lc 'source ~/.env && gbrain autopilot --repo /data/brain'",
+  '*/5 * * * * env -u FOO BAR=1 nice -n 10 timeout -k 5 1h gbrain autopilot --repo /data/brain',
+  '*/5 * * * * bash -l /home/alice-example/.gbrain/autopilot-run.sh',
+  "@reboot su - alice-example -c 'gbrain autopilot --repo /data/brain'",
+  "*/5 * * * * flock -n /tmp/ap.lock -c 'gbrain autopilot --repo /data/brain'",
   '*/5 * * * * [ -x "$HOME/.gbrain/autopilot-run.sh" ] && "$HOME/.gbrain/autopilot-run.sh"',
 ];
 
@@ -49,10 +58,13 @@ describe('which crontab lines run the autopilot daemon', () => {
   for (const line of DAEMON_LINES) test(`daemon: ${line}`, () => expect(crontabIndicatesAutopilotInstall(line)).toBe(true));
 
   test('the upgrade census reads the same modes', () => {
-    expect(autopilotArgsRunDaemon(['--repo', '/data/brain', '--no-worker'])).toBe(true);
-    expect(classifyGbrainCommand('/usr/local/bin/gbrain autopilot --repo status')).toBe('autopilot');
-    for (const mode of ['status', '--pause', 'resume', '--retry-global', '-h']) {
-      expect(autopilotArgsRunDaemon([mode])).toBe(false);
+    expect(autopilotArgsRole(['--repo', '/data/brain', '--no-worker'])).toBe('daemon');
+    expect(autopilotArgsRole(['retry-global'])).toBe('refused');
+    for (const daemon of ['--repo status', '--repo /data/my brain', 'start']) {
+      expect(classifyGbrainCommand(`/usr/local/bin/gbrain autopilot ${daemon}`)).toBe('autopilot');
+    }
+    for (const mode of ['status', '--pause', 'resume', '--retry-global', '-h', '--repo --status']) {
+      expect(autopilotArgsRole(mode.split(' '))).toBe('mode');
       expect(classifyGbrainCommand(`/usr/local/bin/gbrain autopilot ${mode}`)).toBeNull();
     }
   });
@@ -63,7 +75,9 @@ test('only a crontab -l that says there is none counts as an empty crontab', () 
   expect(listing(0, '', '0 2 * * * backup\n')).toEqual({ table: '0 2 * * * backup\n' });
   expect(listing(1, 'no crontab for alice-example\n')).toEqual({ table: '' });
   expect(listing(1, "crontab: can't open 'alice-example': No such file or directory\n")).toEqual({ table: '' });
-  for (const failed of [listing(1, 'crontab: Permission denied'), listing(1, ''), listing(127, 'libselinux.so.1: No such file or directory'), listing(null, 'ETIMEDOUT')]) {
+  expect(listing(1, 'crontab: no crontab for alice-example')).toEqual({ table: '' });
+  for (const failed of [listing(1, 'crontab: /etc/cron.deny: No such file or directory'), listing(1, 'crontab: read error', '# no crontab until next month\n'),
+    listing(1, 'no crontab for alice-example', '0 2 * * * backup\n'), listing(1, 'crontab: Permission denied'), listing(1, ''), listing(127, 'libselinux.so.1: No such file or directory'), listing(null, 'ETIMEDOUT')]) {
     expect(failed).toHaveProperty('error');
   }
 });

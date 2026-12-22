@@ -1212,17 +1212,14 @@ async function restoreFiles(args: string[]) {
   let failed = 0;
   // #12648: older versions mirrored pointers as files, so a pointer can stand for another pointer. Restoring one
   // queues the pointer it brought back, and only the original at the end of the chain counts as restored.
-  const markRestored = (path: string, content: string) => {
-    if (isRedirectBreadcrumb(path)) {
-      const next = parseYaml(content);
-      if (next.storage_path || next.path) {
-        redirectFiles.push(path);
-        return;
-      }
-    }
-    restoredPaths.add(path);
+  const queued = new Set(redirectFiles);
+  const markRestored = (path: string) => {
+    if (!isRedirectBreadcrumb(path)) { restoredPaths.add(path); return; }
+    if (!queued.has(path)) redirectFiles.push(path);
+    queued.add(path);
   };
   for (const redirectPath of redirectFiles) {
+    queued.delete(redirectPath);
     const info = parseYaml(readFileSync(redirectPath, 'utf-8'));
     const originalPath = redirectPath.replace(/\.redirect(\.yaml)?$/, '');
     const rawStoragePath = info.storage_path || info.path; // v0.9 or legacy format
@@ -1282,13 +1279,13 @@ async function restoreFiles(args: string[]) {
         }
         assertManagedFilesystemWrite(redirectPath);
         unlinkSync(redirectPath);
-        markRestored(originalPath, data.toString('utf-8'));
+        markRestored(originalPath);
         continue;
       }
       atomicWriteFileSync(originalPath, data);
       assertManagedFilesystemWrite(redirectPath);
       unlinkSync(redirectPath);
-      markRestored(originalPath, data.toString('utf-8'));
+      markRestored(originalPath);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       console.error(`  Failed to restore ${storagePath || originalPath}: ${msg}`);
