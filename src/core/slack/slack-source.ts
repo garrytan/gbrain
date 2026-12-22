@@ -310,7 +310,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       if (!opts.full && ch.days[day]?.fp === fp && !retryDays.has(day) && !dueHeld.has(day)) continue;
       track(day, await handle(key, () => publishDay(info, day, messages, fp), slugifyPath(slackPagePath(channelId, day))));
     }
-    const deleteFloor = Math.max(from, runStart - cfg.lookbackDays * 86_400_000);
+    const deleteFloor = Math.max(from, slackAlignToDay(runStart - cfg.lookbackDays * 86_400_000, cfg.timezone));
     for (const day of Object.keys(ch.days)) {
       const start = slackDayStartMs(day, cfg.timezone);
       if (byDay.has(day) || start < deleteFloor || start >= to) continue;

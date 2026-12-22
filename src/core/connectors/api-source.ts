@@ -155,14 +155,30 @@ function markdownContentHash(text: string, relPath: string): string {
 
 type GitRunner = typeof import('../git/git-run.ts').git;
 
+type BlobCheck = 'match' | 'mismatch' | 'git_error';
+
+/**
+ * Compares the working-tree file's Git blob hash against HEAD at `path`:
+ * - 'match': working-tree bytes match HEAD (safe to replace; prior bytes remain in Git history)
+ * - 'mismatch': confirmed uncommitted local edit or path absent from a valid HEAD
+ * - 'git_error': Git could not hash the file or inspect HEAD (broken checkout/storage error; keep in outage breaker)
+ */
+function checkCommittedBlob(git: GitRunner, root: string, path: string): BlobCheck {
+  const disk = git(root, ['hash-object', '--', path]);
+  if (disk.code !== 0 || disk.stdout.trim() === '') return 'git_error';
+  const head = git(root, ['rev-parse', '--verify', '--quiet', `HEAD:${path}`]);
+  if (head.code !== 0) {
+    return git(root, ['rev-parse', '--verify', '--quiet', 'HEAD']).code === 0 ? 'mismatch' : 'git_error';
+  }
+  return head.stdout.trim() === disk.stdout.trim() ? 'match' : 'mismatch';
+}
+
 /**
  * True when the working-tree file holds exactly the blob HEAD has at its path (hashed as `git add` would), so its
  * bytes stay in Git history whatever replaces them. An untracked file, or one with any uncommitted change, is not.
  */
 function isCommittedBlob(git: GitRunner, root: string, path: string): boolean {
-  const head = git(root, ['rev-parse', '--verify', '--quiet', `HEAD:${path}`]);
-  const disk = git(root, ['hash-object', '--', path]);
-  return head.code === 0 && disk.code === 0 && head.stdout.trim() !== '' && head.stdout.trim() === disk.stdout.trim();
+  return checkCommittedBlob(git, root, path) === 'match';
 }
 
 /** The message of the newest commit that touched the path ('' when there is none). */
@@ -190,20 +206,21 @@ async function assertReplaceableWorkingFile(
   indexed: boolean,
 ): Promise<void> {
   if (incoming !== null && disk.text === incoming) return;
+  let blobCheck: BlobCheck = 'mismatch';
   if (ctx.dir) {
     const { git } = await import('../git/git-run.ts');
     const path = checkoutPath(root, ctx.dir, relPath);
-    if (isCommittedBlob(git, root, path)) {
+    blobCheck = checkCommittedBlob(git, root, path);
+    if (blobCheck === 'match') {
       if (indexedHash && markdownContentHash(disk.text, relPath) === indexedHash) return;
       if (lastCommitMessage(git, root, path).startsWith(`${ctx.tag}(${ctx.sourceId}):`)) return;
     }
   }
-  throw localUncommittedEditError(
-    indexed ? `Working-tree file ${relPath} has unindexed local edits.` : `Unindexed file ${relPath} already exists in the working tree.`,
-    indexed
-      ? `Import or discard local edits to ${relPath} before re-running gbrain sync --source ${ctx.sourceId}.`
-      : `Move or remove ${relPath} (commit it first to keep its bytes in history) before re-running gbrain sync --source ${ctx.sourceId}.`,
-  );
+  const message = indexed ? `Working-tree file ${relPath} has unindexed local edits.` : `Unindexed file ${relPath} already exists in the working tree.`;
+  const suggestion = indexed
+    ? `Import or discard local edits to ${relPath} before re-running gbrain sync --source ${ctx.sourceId}.`
+    : `Move or remove ${relPath} (commit it first to keep its bytes in history) before re-running gbrain sync --source ${ctx.sourceId}.`;
+  throw blobCheck === 'git_error' ? new OperationError('revision_conflict', message, suggestion) : localUncommittedEditError(message, suggestion);
 }
 
 function localUncommittedEditError(message: string, suggestion: string): OperationError {
@@ -225,14 +242,15 @@ async function assertNoUncommittedLocalEdit(
 ): Promise<void> {
   if (incoming !== null && disk.text === incoming) return;
   if (indexed) {
+    let blobCheck: BlobCheck = 'mismatch';
     if (ctx.dir) {
       const { git } = await import('../git/git-run.ts');
-      if (isCommittedBlob(git, root, checkoutPath(root, ctx.dir, relPath))) return;
+      blobCheck = checkCommittedBlob(git, root, checkoutPath(root, ctx.dir, relPath));
+      if (blobCheck === 'match') return;
     }
-    throw localUncommittedEditError(
-      `Working-tree file ${relPath} has uncommitted local edits.`,
-      `Commit or discard local edits to ${relPath}, then re-run gbrain sync --source ${ctx.sourceId} (or gbrain sources retry-held ${ctx.sourceId} if the item is held).`,
-    );
+    const message = `Working-tree file ${relPath} has uncommitted local edits.`;
+    const suggestion = `Commit or discard local edits to ${relPath}, then re-run gbrain sync --source ${ctx.sourceId} (or gbrain sources retry-held ${ctx.sourceId} if the item is held).`;
+    throw blobCheck === 'git_error' ? new OperationError('revision_conflict', message, suggestion) : localUncommittedEditError(message, suggestion);
   }
   await assertReplaceableWorkingFile(ctx, root, relPath, disk, incoming, null, false);
 }

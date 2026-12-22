@@ -495,13 +495,14 @@ function registerSuite(backend: TestBackend) {
           expect((await readAllSourceHolds(engine, { sourceIds: [id] }))[0]?.held ?? []).toHaveLength(0);
         }
 
-        // Control: a recent day emptied upstream WITHIN lookbackDays (2026-06-20 at runStart 2026-06-21) is still deleted cleanly.
-        ch.messages.push({ ts: slackTs(Date.parse('2026-06-20T10:00:00Z')), user: 'U1', text: 'Recent day to delete.' });
+        // Control: the OLDEST day inside lookbackDays (2026-06-18 with lookbackDays=3 at runStart 2026-06-21T14:00Z)
+        // is still deleted cleanly when emptied upstream (deleteFloor aligns to day start via slackAlignToDay).
+        ch.messages.push({ ts: slackTs(Date.parse('2026-06-18T18:00:00Z')), user: 'U1', text: 'Oldest lookback day to delete.' });
         expect((await sync(Date.parse('2026-06-21T13:00:00Z'))).value.added).toBe(1);
-        ch.messages = ch.messages.filter((m) => Number(m.ts) < Date.parse('2026-06-20T00:00:00Z') / 1000);
+        ch.messages = ch.messages.filter((m) => Number(m.ts) < Date.parse('2026-06-18T00:00:00Z') / 1000);
         const delRes = await sync(Date.parse('2026-06-21T14:00:00Z'));
         expect(delRes.value.deleted).toBe(1);
-        expect(existsSync(join(dir, slackPagePath('C01GENERAL', '2026-06-20')))).toBe(false);
+        expect(existsSync(join(dir, slackPagePath('C01GENERAL', '2026-06-18')))).toBe(false);
         // Restored old day (2026-06-10) is STILL preserved!
         expect(existsSync(dayFile)).toBe(true);
       }
