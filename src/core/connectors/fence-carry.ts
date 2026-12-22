@@ -5,7 +5,7 @@ import { locateLinksFence, replaceOrInsertLinksFence } from '../links-fence.ts';
 import { conceptPreservationHold, preserveCanonicalFences } from '../cycle/concept-publication.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
-import { bodyHasTimelineEntries, materializedHistoryRanges, materializeTimeline, type CanonicalBody, type TimelineWritePolicy } from '../persistence/canonical-projections.ts';
+import { bodyHasTimelineEntries, materializedHistoryRanges, materializeTimeline, type TimelineWritePolicy } from '../persistence/canonical-projections.ts';
 import type { BrainEngine } from '../engine.ts';
 import { carryOwnerTranscriptFence, hasOwnerTranscriptFence } from '../published-works/transcript-fence.ts';
 import type { Page } from '../types.ts';
@@ -68,7 +68,7 @@ export async function carryStoredFences(sourceId: string, slug: string, relPath:
  * #13087: how a moved page's timeline is written into its replacement. A render with no dated entries says nothing about
  * the entries the old page held, so those are kept; one that renders its own owns them, as in a re-render in place.
  */
-export function movedTimelinePolicy(render: CanonicalBody, slug: string): TimelineWritePolicy | undefined {
+export function movedTimelinePolicy(render: Parameters<typeof bodyHasTimelineEntries>[0], slug: string): TimelineWritePolicy | undefined {
   return bodyHasTimelineEntries(render, slug) ? undefined : { section: 'omitted', drop: false, preserveOmitted: true };
 }
 
