@@ -1,9 +1,13 @@
 import type { BrainEngine } from '../engine.ts';
 import { isMissingSchemaObject } from '../utils.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
 import { carryHoldsToPage } from '../write-gate-binding.ts';
 import { withTrustKeep } from '../persistence/context.ts';
+import { trustRankSql } from '../trust/tier.ts';
+
+export { PAGE_ID_FK_INVENTORY, PAGE_ID_FK_BY_KEY, type PageIdFkDisposition, type PageIdFkEntry } from './page-id-fk-inventory.ts';
 
 /**
  * Record `old -> new` in slug_aliases when a page is renamed, inside the
@@ -132,43 +136,375 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
   }
 }
 
+export type PageIdRelocationTx = Pick<
+  BrainEngine,
+  'transaction' | 'executeRaw' | 'readTransactionSettings' | 'applyTransactionSettings'
+>;
+
+type RawExecutor = Pick<BrainEngine, 'executeRaw'>;
+
+interface PageIdSqlStep {
+  readonly tables: readonly string[];
+  readonly statements: readonly string[];
+}
+
+function buildPageIdRelocationSteps(): readonly PageIdSqlStep[] {
+  const excludedRank = trustRankSql('EXCLUDED.tier');
+  const existingRank = trustRankSql('page_label_guards.tier');
+  return [
+    {
+      tables: ['links'],
+      statements: [
+        `DELETE FROM links s WHERE s.from_page_id = $1 AND EXISTS (SELECT 1 FROM links o WHERE o.from_page_id = $2 AND o.to_page_id = s.to_page_id
+          AND o.link_type = s.link_type AND o.link_source IS NOT DISTINCT FROM s.link_source AND o.origin_page_id IS NOT DISTINCT FROM s.origin_page_id)`,
+        'UPDATE links SET from_page_id = $2 WHERE from_page_id = $1',
+        `DELETE FROM links s WHERE s.to_page_id = $1 AND EXISTS (SELECT 1 FROM links o WHERE o.to_page_id = $2 AND o.from_page_id = s.from_page_id
+          AND o.link_type = s.link_type AND o.link_source IS NOT DISTINCT FROM s.link_source AND o.origin_page_id IS NOT DISTINCT FROM s.origin_page_id)`,
+        'UPDATE links SET to_page_id = $2 WHERE to_page_id = $1',
+        `DELETE FROM links s WHERE s.origin_page_id = $1 AND EXISTS (SELECT 1 FROM links o WHERE o.origin_page_id = $2 AND o.from_page_id = s.from_page_id
+          AND o.to_page_id = s.to_page_id AND o.link_type = s.link_type AND o.link_source IS NOT DISTINCT FROM s.link_source)`,
+        'UPDATE links SET origin_page_id = $2 WHERE origin_page_id = $1',
+      ],
+    },
+    {
+      tables: ['link_relationships'],
+      statements: [
+        `DELETE FROM link_relationships s WHERE s.from_page_id = $1 AND EXISTS (SELECT 1 FROM link_relationships o
+          WHERE o.from_page_id = $2 AND o.to_page_id = s.to_page_id AND o.link_type = s.link_type AND o.scope = s.scope)`,
+        'UPDATE link_relationships SET from_page_id = $2 WHERE from_page_id = $1',
+        `DELETE FROM link_relationships s WHERE s.to_page_id = $1 AND EXISTS (SELECT 1 FROM link_relationships o
+          WHERE o.to_page_id = $2 AND o.from_page_id = s.from_page_id AND o.link_type = s.link_type AND o.scope = s.scope)`,
+        'UPDATE link_relationships SET to_page_id = $2 WHERE to_page_id = $1',
+      ],
+    },
+    {
+      tables: ['link_transitions'],
+      statements: [
+        `DELETE FROM link_transitions s WHERE s.from_page_id = $1 AND EXISTS (SELECT 1 FROM link_transitions o
+          WHERE o.from_page_id = $2 AND o.to_page_id = s.to_page_id AND o.origin_page_id IS NOT DISTINCT FROM s.origin_page_id
+            AND o.link_type = s.link_type AND o.link_source IS NOT DISTINCT FROM s.link_source
+            AND o.kind = s.kind AND o.occurred_on = s.occurred_on AND o.producer = s.producer)`,
+        'UPDATE link_transitions SET from_page_id = $2 WHERE from_page_id = $1',
+        `DELETE FROM link_transitions s WHERE s.to_page_id = $1 AND EXISTS (SELECT 1 FROM link_transitions o
+          WHERE o.to_page_id = $2 AND o.from_page_id = s.from_page_id AND o.origin_page_id IS NOT DISTINCT FROM s.origin_page_id
+            AND o.link_type = s.link_type AND o.link_source IS NOT DISTINCT FROM s.link_source
+            AND o.kind = s.kind AND o.occurred_on = s.occurred_on AND o.producer = s.producer)`,
+        'UPDATE link_transitions SET to_page_id = $2 WHERE to_page_id = $1',
+        `DELETE FROM link_transitions s WHERE s.origin_page_id = $1 AND EXISTS (SELECT 1 FROM link_transitions o
+          WHERE o.origin_page_id = $2 AND o.from_page_id = s.from_page_id AND o.to_page_id = s.to_page_id
+            AND o.link_type = s.link_type AND o.link_source IS NOT DISTINCT FROM s.link_source
+            AND o.kind = s.kind AND o.occurred_on = s.occurred_on AND o.producer = s.producer)`,
+        'UPDATE link_transitions SET origin_page_id = $2 WHERE origin_page_id = $1',
+      ],
+    },
+    {
+      tables: ['link_edge_proposals'],
+      statements: [
+        `DELETE FROM link_edge_proposals s WHERE s.from_page_id = $1 AND EXISTS (SELECT 1 FROM link_edge_proposals o
+          WHERE o.from_page_id = $2 AND o.a_to_page_id = s.a_to_page_id AND o.b_to_page_id = s.b_to_page_id
+            AND o.link_type = s.link_type AND o.evidence_hash = s.evidence_hash)`,
+        'UPDATE link_edge_proposals SET from_page_id = $2 WHERE from_page_id = $1',
+        `DELETE FROM link_edge_proposals s WHERE s.a_to_page_id = $1 AND EXISTS (SELECT 1 FROM link_edge_proposals o
+          WHERE o.a_to_page_id = $2 AND o.from_page_id = s.from_page_id AND o.b_to_page_id = s.b_to_page_id
+            AND o.link_type = s.link_type AND o.evidence_hash = s.evidence_hash)`,
+        'UPDATE link_edge_proposals SET a_to_page_id = $2 WHERE a_to_page_id = $1',
+        `DELETE FROM link_edge_proposals s WHERE s.b_to_page_id = $1 AND EXISTS (SELECT 1 FROM link_edge_proposals o
+          WHERE o.b_to_page_id = $2 AND o.from_page_id = s.from_page_id AND o.a_to_page_id = s.a_to_page_id
+            AND o.link_type = s.link_type AND o.evidence_hash = s.evidence_hash)`,
+        'UPDATE link_edge_proposals SET b_to_page_id = $2 WHERE b_to_page_id = $1',
+        'UPDATE link_edge_proposals SET ending_to_page_id = $2 WHERE ending_to_page_id = $1',
+      ],
+    },
+    {
+      tables: ['wanted_links'],
+      statements: [
+        `DELETE FROM wanted_links s WHERE s.origin_page_id = $1 AND EXISTS (SELECT 1 FROM wanted_links o
+          WHERE o.origin_page_id = $2 AND o.producer = s.producer AND o.ref_kind = s.ref_kind
+            AND o.target_source_id = s.target_source_id AND o.target_ref = s.target_ref)`,
+        'UPDATE wanted_links SET origin_page_id = $2 WHERE origin_page_id = $1',
+      ],
+    },
+    {
+      tables: ['timeline_entries'],
+      statements: [
+        `DELETE FROM timeline_entries s WHERE s.page_id = $1 AND EXISTS (SELECT 1 FROM timeline_entries o
+          WHERE o.page_id = $2 AND o.date = s.date AND md5(o.summary) = md5(s.summary) AND o.source = s.source)`,
+        'UPDATE timeline_entries SET page_id = $2 WHERE page_id = $1',
+        'DELETE FROM timeline_entries s WHERE s.event_page_id = $1 AND EXISTS (SELECT 1 FROM timeline_entries o WHERE o.event_page_id = $2 AND o.date = s.date)',
+        'UPDATE timeline_entries SET event_page_id = $2 WHERE event_page_id = $1',
+      ],
+    },
+    {
+      tables: ['page_versions'],
+      statements: ['UPDATE page_versions SET page_id = $2 WHERE page_id = $1'],
+    },
+    {
+      tables: ['secret_store_occurrence'],
+      statements: ['UPDATE secret_store_occurrence SET page_id = $2 WHERE page_id = $1'],
+    },
+    {
+      tables: ['files'],
+      statements: ['UPDATE files SET page_id = $2, page_slug = (SELECT slug FROM pages WHERE id = $2) WHERE page_id = $1'],
+    },
+    {
+      tables: ['tags'],
+      statements: [
+        `UPDATE tags o SET tag_source = 'added' WHERE o.page_id = $2 AND o.tag_source = 'frontmatter'
+          AND EXISTS (SELECT 1 FROM tags s WHERE s.page_id = $1 AND s.tag = o.tag AND s.tag_source = 'added')`,
+        'DELETE FROM tags s WHERE s.page_id = $1 AND EXISTS (SELECT 1 FROM tags o WHERE o.page_id = $2 AND o.tag = s.tag)',
+        'UPDATE tags SET page_id = $2 WHERE page_id = $1',
+      ],
+    },
+    {
+      tables: ['raw_data'],
+      statements: [
+        'DELETE FROM raw_data s WHERE s.page_id = $1 AND EXISTS (SELECT 1 FROM raw_data o WHERE o.page_id = $2 AND o.source = s.source)',
+        'UPDATE raw_data SET page_id = $2 WHERE page_id = $1',
+      ],
+    },
+    {
+      tables: ['page_label_guards'],
+      statements: [
+        `INSERT INTO page_label_guards (page_id, tier, set_at)
+         SELECT $2, tier, set_at FROM page_label_guards WHERE page_id = $1
+         ON CONFLICT (page_id) DO UPDATE SET
+           tier = CASE WHEN ${excludedRank} > ${existingRank} THEN EXCLUDED.tier ELSE page_label_guards.tier END,
+           set_at = CASE WHEN ${excludedRank} > ${existingRank} THEN EXCLUDED.set_at ELSE page_label_guards.set_at END`,
+        'DELETE FROM page_label_guards WHERE page_id = $1',
+      ],
+    },
+    {
+      tables: ['guest_promotions'],
+      statements: [
+        `DELETE FROM guest_promotions s WHERE s.guest_page_id = $1 AND EXISTS (SELECT 1 FROM guest_promotions o
+          WHERE o.guest_page_id = $2 AND o.target_source_id = s.target_source_id AND o.target_slug = s.target_slug)`,
+        'UPDATE guest_promotions SET guest_page_id = $2 WHERE guest_page_id = $1',
+      ],
+    },
+    {
+      tables: ['page_derivation_spend'],
+      statements: [
+        `INSERT INTO page_derivation_spend (page_id, family, spent_usd, reserved_usd, reserved_at, updated_at)
+         SELECT $2, family, spent_usd, reserved_usd, reserved_at, updated_at
+         FROM page_derivation_spend WHERE page_id = $1
+         ON CONFLICT (page_id, family) DO UPDATE SET
+           spent_usd = page_derivation_spend.spent_usd + EXCLUDED.spent_usd,
+           reserved_usd = page_derivation_spend.reserved_usd + EXCLUDED.reserved_usd,
+           reserved_at = COALESCE(GREATEST(page_derivation_spend.reserved_at, EXCLUDED.reserved_at), page_derivation_spend.reserved_at, EXCLUDED.reserved_at),
+           updated_at = GREATEST(page_derivation_spend.updated_at, EXCLUDED.updated_at)`,
+        'DELETE FROM page_derivation_spend WHERE page_id = $1',
+      ],
+    },
+    {
+      tables: ['page_embedding_budget'],
+      statements: [
+        `INSERT INTO page_embedding_budget (
+           page_id, state, reason, embedding_signature, spent_usd, reserved_usd, reserved_at, unpriced_calls, cap_usd, updated_at
+         )
+         SELECT $2, state, reason, embedding_signature, spent_usd, reserved_usd, reserved_at, unpriced_calls, cap_usd, updated_at
+         FROM page_embedding_budget WHERE page_id = $1
+         ON CONFLICT (page_id) DO UPDATE SET
+           state = CASE
+             WHEN page_embedding_budget.state = 'capped' OR EXCLUDED.state = 'capped' THEN 'capped'
+             WHEN page_embedding_budget.state = 'held' OR EXCLUDED.state = 'held' THEN 'held'
+             ELSE 'open'
+           END,
+           reason = CASE
+             WHEN page_embedding_budget.state = 'capped' THEN page_embedding_budget.reason
+             WHEN EXCLUDED.state = 'capped' THEN EXCLUDED.reason
+             WHEN page_embedding_budget.state = 'held' THEN page_embedding_budget.reason
+             WHEN EXCLUDED.state = 'held' THEN EXCLUDED.reason
+             ELSE COALESCE(page_embedding_budget.reason, EXCLUDED.reason)
+           END,
+           embedding_signature = COALESCE(page_embedding_budget.embedding_signature, EXCLUDED.embedding_signature),
+           spent_usd = page_embedding_budget.spent_usd + EXCLUDED.spent_usd,
+           reserved_usd = page_embedding_budget.reserved_usd + EXCLUDED.reserved_usd,
+           reserved_at = COALESCE(GREATEST(page_embedding_budget.reserved_at, EXCLUDED.reserved_at), page_embedding_budget.reserved_at, EXCLUDED.reserved_at),
+           unpriced_calls = page_embedding_budget.unpriced_calls + EXCLUDED.unpriced_calls,
+           cap_usd = CASE
+             WHEN page_embedding_budget.cap_usd IS NULL THEN EXCLUDED.cap_usd
+             WHEN EXCLUDED.cap_usd IS NULL THEN page_embedding_budget.cap_usd
+             ELSE LEAST(page_embedding_budget.cap_usd, EXCLUDED.cap_usd)
+           END,
+           updated_at = GREATEST(page_embedding_budget.updated_at, EXCLUDED.updated_at)`,
+        'DELETE FROM page_embedding_budget WHERE page_id = $1',
+      ],
+    },
+    {
+      tables: ['conversation_publication_clock'],
+      statements: [
+        `INSERT INTO conversation_publication_clock (page_id, seq)
+         SELECT $2, seq FROM conversation_publication_clock WHERE page_id = $1
+         ON CONFLICT (page_id) DO UPDATE SET seq = GREATEST(conversation_publication_clock.seq, EXCLUDED.seq)`,
+        'DELETE FROM conversation_publication_clock WHERE page_id = $1',
+      ],
+    },
+    {
+      tables: ['chronicle_page_state'],
+      statements: [
+        `DELETE FROM chronicle_page_state s WHERE s.page_id = $1 AND EXISTS (SELECT 1 FROM chronicle_page_state o
+          WHERE o.page_id = $2 AND o.source_id = s.source_id AND o.content_hash = s.content_hash AND o.extractor_version = s.extractor_version)`,
+        'UPDATE chronicle_page_state SET page_id = $2, slug = (SELECT slug FROM pages WHERE id = $2) WHERE page_id = $1',
+      ],
+    },
+    {
+      tables: ['extract_atoms_page_state'],
+      statements: [
+        `DELETE FROM extract_atoms_page_state s WHERE s.page_id = $1 AND EXISTS (SELECT 1 FROM extract_atoms_page_state o
+          WHERE o.page_id = $2 AND o.source_incarnation = s.source_incarnation AND o.content_hash = s.content_hash)`,
+        'UPDATE extract_atoms_page_state SET page_id = $2 WHERE page_id = $1',
+      ],
+    },
+    {
+      tables: ['page_retrievals'],
+      statements: [
+        `INSERT INTO page_retrievals (page_id, last_retrieved_at)
+         SELECT $2, last_retrieved_at FROM page_retrievals WHERE page_id = $1
+         ON CONFLICT (page_id) DO UPDATE SET last_retrieved_at = GREATEST(page_retrievals.last_retrieved_at, EXCLUDED.last_retrieved_at)`,
+        'DELETE FROM page_retrievals WHERE page_id = $1',
+      ],
+    },
+  ];
+}
+
+function runRaw<R = Record<string, unknown>>(exec: RawExecutor, sql: string, params: unknown[]): Promise<R[]> {
+  return exec.executeRaw<R>(sql, params);
+}
+
+function isMissingFunction(error: unknown, name: string): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const err = error as Record<string, unknown>;
+  const code = err.code === undefined || err.code === null ? '' : String(err.code);
+  const message = typeof err.message === 'string' ? err.message : '';
+  return code === '42883' && new RegExp(`\\bfunction\\s+(?:public\\.)?${name}\\b`, 'i').test(message);
+}
+
+async function runOptionalPageIdStep<T>(
+  tx: Pick<BrainEngine, 'transaction'>,
+  optionalTables: readonly string[],
+  fn: (savepoint: BrainEngine) => Promise<T>,
+  opts?: { optionalFunction?: string },
+): Promise<T | undefined> {
+  try {
+    return await tx.transaction(savepoint => fn(savepoint));
+  } catch (error) {
+    rethrowCapabilityRefusal(error);
+    if (isMissingSchemaObject(error, 'table', optionalTables)) return undefined;
+    if (opts?.optionalFunction && isMissingFunction(error, opts.optionalFunction)) return undefined;
+    throw error;
+  }
+}
+
+async function relocateTakesAndEvidence(tx: Pick<BrainEngine, 'transaction'>, fromPageId: number, toPageId: number): Promise<void> {
+  const params = [fromPageId, toPageId];
+  await runOptionalPageIdStep(tx, ['synthesis_evidence'], async sp => {
+    await runRaw(sp, `DELETE FROM synthesis_evidence s WHERE s.synthesis_page_id = $1 AND EXISTS (SELECT 1 FROM synthesis_evidence o
+      WHERE o.synthesis_page_id = $2 AND o.take_page_id = s.take_page_id AND o.take_row_num = s.take_row_num)`, params);
+    await runRaw(sp, 'UPDATE synthesis_evidence SET synthesis_page_id = $2 WHERE synthesis_page_id = $1', params);
+  });
+
+  const savedEvidence = await runOptionalPageIdStep(tx, ['synthesis_evidence'], sp =>
+    runRaw<{ synthesis_page_id: number; take_row_num: number; citation_index: number; created_at: unknown }>(
+      sp,
+      'DELETE FROM synthesis_evidence WHERE take_page_id = $1 RETURNING synthesis_page_id, take_row_num, citation_index, created_at',
+      [fromPageId],
+    ),
+  ) ?? [];
+
+  // Drop takes whose claim is already in take_purges for the destination page so takes_refuse_purged never aborts the rename.
+  await runOptionalPageIdStep(
+    tx,
+    ['takes', 'take_purges'],
+    sp => runRaw(
+      sp,
+      `DELETE FROM takes s WHERE s.page_id = $1 AND EXISTS (
+        SELECT 1 FROM pages p
+        JOIN take_purges tp
+          ON tp.source_id = p.source_id
+         AND (tp.subject = '*' OR tp.subject = p.slug)
+         AND tp.claim_hash = gbrain_fact_fingerprint(s.claim)
+        WHERE p.id = $2)`,
+      params,
+    ),
+    { optionalFunction: 'gbrain_fact_fingerprint' },
+  );
+
+  await runOptionalPageIdStep(tx, ['takes'], async sp => {
+    await runRaw(sp, 'DELETE FROM takes s WHERE s.page_id = $1 AND EXISTS (SELECT 1 FROM takes o WHERE o.page_id = $2 AND o.row_num = s.row_num)', params);
+    await runRaw(sp, 'UPDATE takes SET page_id = $2 WHERE page_id = $1', params);
+  });
+
+  await runOptionalPageIdStep(tx, ['drift_decisions'], sp =>
+    runRaw(sp, 'UPDATE drift_decisions SET page_id = $2 WHERE page_id = $1', params),
+  );
+
+  if (savedEvidence.length > 0) {
+    await runOptionalPageIdStep(tx, ['synthesis_evidence', 'takes'], async sp => {
+      for (const row of savedEvidence) {
+        await runRaw(
+          sp,
+          `INSERT INTO synthesis_evidence (synthesis_page_id, take_page_id, take_row_num, citation_index, created_at)
+           SELECT $1, $2, $3, $4, $5 WHERE EXISTS (SELECT 1 FROM takes t WHERE t.page_id = $2 AND t.row_num = $3)
+           ON CONFLICT (synthesis_page_id, take_page_id, take_row_num) DO NOTHING`,
+          [row.synthesis_page_id, toPageId, row.take_row_num, row.citation_index, row.created_at],
+        );
+      }
+    });
+  }
+}
+
+async function relocateEntityIdentities(tx: Pick<BrainEngine, 'transaction'>, fromPageId: number, toPageId: number): Promise<void> {
+  await runOptionalPageIdStep(tx, ['entity_identities'], async sp => {
+    const dropped = await runRaw<{ entity_id: string; source_id: string; canonical: boolean }>(
+      sp,
+      `DELETE FROM entity_identities s WHERE s.page_id = $1
+       AND EXISTS (SELECT 1 FROM entity_identities o WHERE o.page_id = $2 AND o.source_id = s.source_id)
+       RETURNING entity_id, source_id, canonical`,
+      [fromPageId, toPageId],
+    );
+    for (const row of dropped) {
+      if (!row.canonical) continue;
+      await runRaw(
+        sp,
+        `UPDATE entity_identities o SET canonical = true
+         WHERE o.page_id = $1 AND o.source_id = $2 AND o.entity_id = $3 AND NOT o.canonical
+           AND NOT EXISTS (SELECT 1 FROM entity_identities c WHERE c.entity_id = $3 AND c.canonical)`,
+        [toPageId, row.source_id, row.entity_id],
+      );
+    }
+    await runRaw(sp, 'UPDATE entity_identities SET page_id = $2 WHERE page_id = $1', [fromPageId, toPageId]);
+  });
+}
+
 /**
- * Move the page-id-keyed rows of a page whose rename fell back to add
+ * Move every durable page-id-keyed row of a page whose rename fell back to add
  * semantics (#5431) onto the row that materialized at the destination, before
- * the stale row is soft-deleted: edges where it is the source, target or
- * origin, its timeline entries, its version history and its secret store
- * occurrences (the purge cascade finds a page's originals by page id), its attachments (page id and slug) and its quarantine holds
- * (`carryHoldsToPage`: a hold that differs from one the surviving page already has is kept and marked, never dropped).
- * Rows the surviving page already holds under the same unique key (`links` composite key,
- * timeline dedup indexes) are dropped from the stale side, never duplicated.
+ * the stale row is soft-deleted (see `PAGE_ID_FK_INVENTORY` for the full
+ * classification of all `pages(id)` foreign keys).
+ *
+ * Rows the surviving page already holds under the same unique key are dropped
+ * from the stale side (or merged monotonically for label guards, spend/budget
+ * ledgers, publication clocks, and retrieval timestamps). Moved `takes` and
+ * `timeline_entries` preserve their stored trust tiers via `withTrustKeep`,
+ * purged take claims are dropped rather than re-inserted, and quarantine holds
+ * follow via `carryHoldsToPage`.
  * Runs inside the caller's transaction and is idempotent.
  */
 export async function movePageIdReferences(
-  tx: Pick<BrainEngine, 'executeRaw'>,
+  tx: PageIdRelocationTx,
   fromPageId: number,
   toPageId: number,
 ): Promise<void> {
   if (fromPageId === toPageId) return;
-  const statements: Array<[string, unknown[]]> = [
-    [`DELETE FROM links s WHERE s.from_page_id = $1 AND EXISTS (SELECT 1 FROM links o WHERE o.from_page_id = $2 AND o.to_page_id = s.to_page_id
-        AND o.link_type = s.link_type AND o.link_source IS NOT DISTINCT FROM s.link_source AND o.origin_page_id IS NOT DISTINCT FROM s.origin_page_id)`, [fromPageId, toPageId]],
-    [`UPDATE links SET from_page_id = $2 WHERE from_page_id = $1`, [fromPageId, toPageId]],
-    [`DELETE FROM links s WHERE s.to_page_id = $1 AND EXISTS (SELECT 1 FROM links o WHERE o.to_page_id = $2 AND o.from_page_id = s.from_page_id
-        AND o.link_type = s.link_type AND o.link_source IS NOT DISTINCT FROM s.link_source AND o.origin_page_id IS NOT DISTINCT FROM s.origin_page_id)`, [fromPageId, toPageId]],
-    [`UPDATE links SET to_page_id = $2 WHERE to_page_id = $1`, [fromPageId, toPageId]],
-    [`DELETE FROM links s WHERE s.origin_page_id = $1 AND EXISTS (SELECT 1 FROM links o WHERE o.origin_page_id = $2 AND o.from_page_id = s.from_page_id
-        AND o.to_page_id = s.to_page_id AND o.link_type = s.link_type AND o.link_source IS NOT DISTINCT FROM s.link_source)`, [fromPageId, toPageId]],
-    [`UPDATE links SET origin_page_id = $2 WHERE origin_page_id = $1`, [fromPageId, toPageId]],
-    [`DELETE FROM timeline_entries s WHERE s.page_id = $1 AND EXISTS (SELECT 1 FROM timeline_entries o WHERE o.page_id = $2 AND o.date = s.date
-        AND md5(o.summary) = md5(s.summary) AND o.source = s.source)`, [fromPageId, toPageId]],
-    [`UPDATE timeline_entries SET page_id = $2 WHERE page_id = $1`, [fromPageId, toPageId]],
-    [`DELETE FROM timeline_entries s WHERE s.event_page_id = $1 AND EXISTS (SELECT 1 FROM timeline_entries o WHERE o.event_page_id = $2 AND o.date = s.date)`, [fromPageId, toPageId]],
-    [`UPDATE timeline_entries SET event_page_id = $2 WHERE event_page_id = $1`, [fromPageId, toPageId]],
-    [`UPDATE page_versions SET page_id = $2 WHERE page_id = $1`, [fromPageId, toPageId]],
-    [`UPDATE secret_store_occurrence SET page_id = $2 WHERE page_id = $1`, [fromPageId, toPageId]],
-    // Attachments: the surviving page owns them now (a purge of the retired row must not take them), under its slug.
-    [`UPDATE files SET page_id = $2, page_slug = (SELECT slug FROM pages WHERE id = $2) WHERE page_id = $1`, [fromPageId, toPageId]],
-  ];
-  for (const [sql, params] of statements) await tx.executeRaw(sql, params);
+  const params = [fromPageId, toPageId];
+  await withTrustKeep(tx, ['takes', 'timeline_entries'], async () => {
+    for (const step of buildPageIdRelocationSteps()) {
+      await runOptionalPageIdStep(tx, step.tables, async sp => {
+        for (const sql of step.statements) await runRaw(sp, sql, sql.includes('$2') ? params : [fromPageId]);
+      });
+    }
+    await relocateTakesAndEvidence(tx, fromPageId, toPageId);
+    await relocateEntityIdentities(tx, fromPageId, toPageId);
+  });
   await carryHoldsToPage(tx, fromPageId, toPageId);
 }
