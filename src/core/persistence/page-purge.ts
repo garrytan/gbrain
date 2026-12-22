@@ -32,8 +32,6 @@
  * scans only the tail past that sweep's ceiling (the source's watermark).
  */
 
-import { lstatSync } from 'node:fs';
-import { resolve, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
@@ -733,33 +731,12 @@ export async function finishPagePurge(ctx: Pick<OperationContext, 'engine' | 'co
       }
     } catch { backendRemaining.push(...backendBlobs); }
   }
-  const repoRemaining: string[] = [];
-  if (repoBlobs.length) {
-    const localPath = typeof ctx.engine.readPurgeReceiptSourcePath === 'function'
-      ? await ctx.engine.readPurgeReceiptSourcePath(sourceId)
-      : null;
-    const localRoot = localPath ? resolve(localPath) : null;
-    for (const path of repoBlobs) {
-      if (!localRoot || !path || path.startsWith('/') || path.includes('\\') || path.includes('\0')) {
-        repoRemaining.push(path);
-        continue;
-      }
-      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- confined immediately below to localRoot + sep before lstatSync
-      const resolved = resolve(localRoot, path);
-      if (resolved !== localRoot && !resolved.startsWith(localRoot + sep)) {
-        repoRemaining.push(path);
-        continue;
-      }
-      try {
-        lstatSync(resolved);
-        repoRemaining.push(path);
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') repoRemaining.push(path);
-      }
-    }
-  }
+  const { findRemainingRepoBlobs, verifyPagePurge } = await import('../facts/purge-verify.ts');
+  const localPath = repoBlobs.length && typeof ctx.engine.readPurgeReceiptSourcePath === 'function'
+    ? await ctx.engine.readPurgeReceiptSourcePath(sourceId)
+    : null;
+  const repoRemaining = findRemainingRepoBlobs(localPath, repoBlobs);
   const remaining = [...backendRemaining, ...repoRemaining];
-  const { verifyPagePurge } = await import('../facts/purge-verify.ts');
   const receipt = await verifyPagePurge(ctx.engine, { sourceId, slug, requestId: String(result.request_id), removed: purge.removed ?? {},
     blobsTotal: backendBlobs.length + repoRemaining.length, blobsRemaining: remaining, context: purgeContext.get(key) ?? null });
   purgeContext.delete(key);

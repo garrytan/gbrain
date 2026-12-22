@@ -16,8 +16,8 @@
  */
 
 import { spawn } from '../spawn.ts';
-import { existsSync, readFileSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, lstatSync, readFileSync, unlinkSync } from 'node:fs';
+import { join, resolve, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { getCode } from '../retry-matcher.ts';
 import { CLAIM_FORMS_BATCH, claimTextForms, escapeFenceCell } from '../fence-shared.ts';
@@ -600,6 +600,37 @@ const outOfReach = (engine: BrainEngine): StoreReport[] => OUT_OF_REACH_RESIDUAL
  * slug and page id; every other swept inventory store and every probed store is searched for the page's claims;
  * other pages whose prose still carries one are listed as `source_prose`; residuals come first.
  */
+/**
+ * Checks git-lane attachment paths (`metadata.storage === 'git'`) under the source
+ * checkout root and returns any path that still exists on disk or cannot be
+ * verified absent (fail-closed on missing checkout, unsafe/escaping path, or
+ * non-ENOENT stat error).
+ */
+export function findRemainingRepoBlobs(localPath: string | null, repoBlobs: readonly string[]): string[] {
+  if (!repoBlobs.length) return [];
+  const localRoot = localPath ? resolve(localPath) : null;
+  const remaining: string[] = [];
+  for (const path of repoBlobs) {
+    if (!localRoot || !path || path.startsWith('/') || path.includes('\\') || path.includes('\0')) {
+      remaining.push(path);
+      continue;
+    }
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- confined immediately below to localRoot + sep before lstatSync
+    const resolved = resolve(localRoot, path);
+    if (resolved !== localRoot && !resolved.startsWith(localRoot + sep)) {
+      remaining.push(path);
+      continue;
+    }
+    try {
+      lstatSync(resolved);
+      remaining.push(path);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') remaining.push(path);
+    }
+  }
+  return remaining;
+}
+
 export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: string; slug: string; requestId: string; removed: StoreCount;
   blobsTotal?: number; blobsRemaining: string[]; context: PagePurgeContext | null }): Promise<Record<string, unknown>> {
   const { sourceId: src, slug, removed, context } = input;
