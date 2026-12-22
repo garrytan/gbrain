@@ -221,7 +221,7 @@ export function dryRunRefusal(command: string, typedArgs: readonly string[]): Op
   if (!dashboard && !legal!.includes('--dry-run')) return null;
   if (previewsDryRun(command, args)) {
     if (!args.some(a => a !== '--dry-run' && a.split('=')[0] === '--dry-run')) return null;
-    return opError('invalid_params', `${asked} reads --dry-run as a switch, which takes no value, so nothing was run or changed.`, 'Write --dry-run on its own.');
+    return opError('invalid_params', `${asked} reads --dry-run as a switch, which takes no value (--dry-run=…), so nothing was run or changed.`, 'Write --dry-run on its own.');
   }
   if (previewsDryRun(command, args.filter(a => a !== '--dry-run'))) {
     return opError('invalid_params', `gbrain ${command} reads its subcommand first, so nothing was run or changed.`, 'Move --dry-run after the subcommand.');
@@ -259,13 +259,14 @@ export function previewArgs(command: string, args: readonly string[]): string[] 
 /**
  * main()'s call, with the whole argv after the global flags: exits 2 on a
  * refusal, else leaves `argv` with a `--dry-run` no other flag or comment can
- * take away. A line that asks for help is not refused, but it is rewritten too:
- * git takes the `--help` of `-m --dry-run -m --help` as a message and commits.
+ * take away. It asks before help is decided: a `--help` can be another flag's
+ * value (`git commit-push -m --dry-run -m --help` commits) or stand where the
+ * handler does not look for it (`connectors logout x --dry-run --help` deletes).
  */
-export function refuseIgnoredDryRun(argv: string[], helpRequested = false): void {
+export function refuseIgnoredDryRun(argv: string[]): void {
   const [command, ...args] = argv as [string, ...string[]];
   const asked = routeCommand(command === 'ask' ? 'query' : command, args);
   const refusal = dryRunRefusal(asked.command, asked.subArgs);
-  if (refusal && !helpRequested) exitCliError(refusal, asked.command);
+  if (refusal) exitCliError(refusal, asked.command);
   if (previewsDryRun(asked.command, asked.subArgs)) argv.splice(1, args.length, ...previewArgs(command, args));
 }

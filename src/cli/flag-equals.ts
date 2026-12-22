@@ -248,7 +248,7 @@ export async function directEntryArgs(command: string, raw: string[]): Promise<{
   const { cliOpts, rest: typed } = parseGlobalFlags(raw);
   setCliOptions(cliOpts);
   const rest = previewArgs(command, typed);
-  const ignoredDryRun = rest.some(a => a === '--help' || a === '-h') ? null : dryRunRefusal(command, rest);
+  const ignoredDryRun = dryRunRefusal(command, rest);
   if (ignoredDryRun) return { refusal: ignoredDryRun };
   const split = OWN_EQUALS_PARSERS.has(`${command} ${rest[0]}`) ? { args: rest } : await splitFlagEquals(command, rest);
   if ('refusal' in split) return split;

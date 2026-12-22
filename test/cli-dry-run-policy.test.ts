@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DRY_RUN_PREVIEWS, SCANNED_VALUE_FLAGS, dryRunRefusal, previewArgs, previewsDryRun, refuseIgnoredDryRun, repeatDryRun } from '../src/cli/dry-run-policy.ts';
 import { routeCommand } from '../src/cli/command-route.ts';
 import { validateCommandFlags } from '../src/cli/flag-validation.ts';
@@ -20,6 +20,7 @@ import { resolveAutopilotPositionals } from '../src/commands/autopilot.ts';
 import { runSources } from '../src/commands/sources.ts';
 import { parseSourceLifecycleArgs } from '../src/commands/sources-lifecycle-args.ts';
 import { CLI_FLAG_REGISTRY } from '../src/core/cli-flag-registry.generated.ts';
+import { credentialPath } from '../src/core/connectors/credentials.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -289,10 +290,23 @@ describe('the reported commands change nothing', () => {
     rmSync(pointer);
   }, 180_000);
 
+  test('a --help in the line lets no command without a preview run', async () => {
+    const vault = credentialPath('chatgpt', home);
+    mkdirSync(dirname(vault), { recursive: true });
+    writeFileSync(vault, '{}');
+    for (const tail of [['--dry-run', '--help'], ['--dry-run', '#', '--help'], ['--help', '--dry-run']]) await refuses('connectors', 'logout', 'chatgpt', ...tail);
+    await refuses('connectors', 'auth', 'chatgpt', '--token', '--help', '--force', '--dry-run');
+    await refuses('auth', 'revoke', 'ci-example', '--dry-run', '--help');
+    expect(await tokens()).not.toContain('REVOKED');
+    expect((await cli('embed', '--stale', '--dry-run', '--help')).stdout).toMatch(/usage/i);
+    expect(readFileSync(vault, 'utf8')).toBe('{}');
+    rmSync(vault);
+  }, 180_000);
+
   test('a comment after # stops no real command and turns no preview into one', async () => {
     const created = await cli('auth', 'create', 'comment-example', '#', 'this', 'has', 'no', '--dry-run');
     expect({ exit: created.exitCode, listed: (await tokens()).includes('comment-example') }).toEqual({ exit: 0, listed: true });
-    await refuses('auth', 'revoke', 'comment-example', '--dry-run', '#', 'look', 'first');
+    await refuses('auth', 'revoke', 'comment-example', '--dry-run', '#', 'see', '--help', 'first');
     const pointer = join(repo, 'comment.redirect');
     writeFileSync(pointer, 'moved_to: example\n');
     expect((await cli('files', 'clean', repo, '--dry-run', '#', 'then', '--yes')).exitCode).toBe(0);

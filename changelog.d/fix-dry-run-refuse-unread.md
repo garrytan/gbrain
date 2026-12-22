@@ -10,6 +10,7 @@ important: data-loss
 - A `--dry-run` after a bare `--` is refused with advice to move it (`gbrain files clean <dir> --yes -- --dry-run` deleted files), and one that follows another flag is no longer taken as that flag's value (`gbrain git commit-push -m --dry-run -- notes.md` committed), with or without a `--help` later in the line. `gbrain git commit-push -m --dry-run=true` committed as well, and is now refused.
 - `gbrain reindex --synopsis --yes`, `gbrain reindex --segmented --apply` and `gbrain calibration --undo-wave … --regenerate` refuse `--dry-run`, which they never read. `gbrain autopilot install --dry-run` previews like `--install`.
 - A command pasted with its `# comment` on macOS, where zsh passes the comment on, is judged without it. A `--dry-run` in the comment stops nothing, and a preview such as `gbrain db-repair --dry-run # add --yes to repair` stays a preview.
+- A `--help` in the line no longer lets such a command through (`gbrain connectors logout chatgpt --dry-run --help` removed the saved sign-in). It is refused too, so ask for help without `--dry-run`.
 - `gbrain sources restore <id> --dry-run` refuses on a brain without managed writes, where it has no preview.
 
 ### What to do
