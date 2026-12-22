@@ -26,6 +26,7 @@ import {
 } from './link-validity.ts';
 import { KNOWN_LINK_TYPES } from './search/relational-intent.ts';
 import { U4_NOT_EMPLOYMENT_ROLE, typingUnitEnabled } from './link-typing-units.ts';
+import { slugifySegment } from './sync.ts';
 
 export interface OwnedRow {
   from_slug: string;
@@ -304,14 +305,19 @@ export function temporalEvidenceFrom(page: Pick<PageForEvidence, 'slug' | 'front
   //    acme-example); when several objects in the field match one target, only
   //    the exact matches date it, so "MSA" never dates msa-renewal beside "MSA Renewal".
   const fm = page.frontmatter ?? {};
+  // Only targets from this field and link type compete with its display names.
+  const targetKey = (r: OwnedRow, slug: string) => `${r.origin_field}\0${r.link_type}\0${slug.toLowerCase()}`;
+  const qualifiedTargets = new Set(temporalRows.filter(r => r.link_source === 'frontmatter')
+    .map(r => targetKey(r, other(r))));
   for (const r of temporalRows) {
     if (r.link_source !== 'frontmatter' || !r.origin_field) continue;
     const field = fm[r.origin_field];
+    const hasQualifiedTarget = (target: string) => qualifiedTargets.has(targetKey(r, target));
     const named = (Array.isArray(field) ? field : [field]).flatMap(item => {
       if (!item || typeof item !== 'object') return [];
       const obj = item as Record<string, unknown>;
       const name = typeof obj.name === 'string' ? obj.name : typeof obj.slug === 'string' ? obj.slug : null;
-      const match = name ? nameMatch(name, other(r)) : null;
+      const match = name ? nameMatch(name, other(r), typeof obj.name === 'string', hasQualifiedTarget) : null;
       return name && match ? [{ obj, name, exact: match === 'exact' }] : [];
     });
     for (const { obj, name } of named.length > 1 ? named.filter(n => n.exact) : named) {
@@ -350,9 +356,13 @@ function stringish(v: unknown): string | null {
   return /^\d{4}-\d{2}-\d{2}T00:00:00(?:\.0+)?Z$/.test(v) ? v.slice(0, 10) : v;
 }
 
-function nameMatch(name: string, slug: string): 'exact' | 'prefix' | null {
+function nameMatch(name: string, slug: string, displayName: boolean, hasQualifiedTarget: (target: string) => boolean): 'exact' | 'prefix' | null {
+  const target = normalizeLinkTarget(name).toLowerCase();
+  if (target === slug.toLowerCase()) return 'exact';
+  // A qualified target dates only its own row. A slash in a display name can separate words.
+  if (name.includes('/') && (!displayName || hasQualifiedTarget(target))) return null;
   const base = slug.split('/').pop()!.toLowerCase();
-  const norm = name.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-  if (norm === base || normalizeLinkTarget(name).toLowerCase() === slug.toLowerCase()) return 'exact';
-  return base.startsWith(`${norm}-`) ? 'prefix' : null;
+  const norm = slugifySegment(name.replaceAll('/', '-'));
+  if (norm === base) return 'exact';
+  return norm && base.startsWith(`${norm}-`) ? 'prefix' : null;
 }

@@ -121,7 +121,7 @@ export { parseInlineCitationTimelineEntries, type InlineCitationTimelineCandidat
 // belongs to another link in the window no longer types this one; "joined [X] as <role>" reads as works_at.
 // 2026-12-18: #12830 — exclude transcript pages from wanted_links and filter shell/non-note-asset wanted targets.
 // A bump needs its entry in EXTRACTOR_BUMP_NOTES (link-extraction-watermark.ts), copied into the CHANGELOG at ship.
-export const LINK_EXTRACTOR_VERSION_TS = '2026-12-18T00:00:00Z';
+export const LINK_EXTRACTOR_VERSION_TS = '2026-12-22T00:00:00Z';
 
 // ─── Entity references ──────────────────────────────────────────
 
