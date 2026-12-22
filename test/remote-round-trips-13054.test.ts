@@ -16,6 +16,7 @@ import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../src/core/facts-fence.ts';
 import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { prepareAppendMutation } from '../src/core/persistence/page-append.ts';
+import { assertToolCallsKept } from '../src/core/persistence/read-quote-guard.ts';
 import { prepareStreamedUpload } from '../src/core/persistence/upload-streamed.ts';
 import { registerLocalWriter, withVerifiedLocalRegistration, type LocalRegistration } from '../src/core/persistence/identity.ts';
 import { fenceTranscriptText, holdsQuoteHeader, holdsReadQuote, neutralizeToolCalls, readToolCalls, summarizedToolCall, unquoteTranscriptText } from '../src/core/search/transcript-quote.ts';
@@ -84,7 +85,7 @@ describe('a body of any size, read in chunks', () => {
     expect(await refuses(spaced, named(block(SUMMARY)))).toBe(true);
     expect(await refuses(spaced, named('nothing'))).toBe(false);
     expect(summarizedToolCall(await readToolCalls(chunks(spaced, 11), 1 << 20), await readToolCalls(chunks(neutralizeToolCalls(spaced), 7), 1 << 20))).toEqual({ tools: ['bash'], insideCall: true });
-    const long = paragraphs('word '.repeat(2000), tool('bash', 'ls'), 'word '.repeat(2000));
+    const long = paragraphs('word word\n'.repeat(1000), tool('bash', 'ls'), 'word word\n'.repeat(1000));
     expect(lostCall(await readToolCalls(chunks(long, 1000), 4096), await readToolCalls(chunks(neutralizeToolCalls(long), 900), 4096))).toBe(true);
   });
 
@@ -100,14 +101,50 @@ describe('a body of any size, read in chunks', () => {
     }
   });
 
-  test('the known limits of the tool-call check', async () => {
-    const lost = async (stored: string, sent: string, cap = 1 << 20) => lostCall(await readToolCalls(chunks(stored, 64), cap), await readToolCalls(chunks(sent, 64), cap));
+  test('a call or summary where a large text is divided is never lost', async () => {
+    const compared = async (stored: string, sent: string, cap: number) => {
+      const [before, after] = [await readToolCalls(chunks(stored, 64), cap), await readToolCalls(chunks(sent, 64), cap)];
+      return { over: before.over || after.over, refused: after.summaries.size > 0 && (before.over || after.over || lostCall(before, after)) };
+    };
     const straddling = (text: string) => `{\n  "type": "tool_use",\n  "name": "bash",\n\n  "input": {"text": "${text}"}\n}`;
-    const before = 'word '.repeat(200);
-    for (const [stored, cap] of [[`${before}\n\n${straddling(SUMMARY)}`, before.length + 44], [`${before}${straddling('ls')}`, before.length + 12]] as const) {
-      expect(await lost(stored, neutralizeToolCalls(stored))).toBe(true);
-      expect(await lost(stored, neutralizeToolCalls(stored), cap)).toBe(false);
+    const lines = 'word '.repeat(10).concat('\n').repeat(20);
+    const late = `{"id": "toolu_1",\n"input": {"text": "a\nb ${SUMMARY}"},\n"type": "tool_use", "name": "bash"}`;
+    let divided = 0;
+    for (const call of [straddling(SUMMARY), straddling('ls'), late, xml]) for (const before of [lines, lines.replaceAll('\n', '')]) {
+      const stored = `${before}\n\n${call}\n\n${lines}`;
+      for (let cap = 40; cap < stored.length + 40; cap++) {
+        const { over, refused } = await compared(stored, neutralizeToolCalls(stored), cap);
+        if (!over && cap < stored.length) divided++;
+        expect({ call, cap, refused }).toEqual({ call, cap, refused: true });
+      }
     }
+    expect(divided).toBeGreaterThan(1000);
+    const turns = Array.from({ length: 40 }, (_, i) => `**Assistant:** turn ${i} with { x } and ${SUMMARY}\n\n${straddling(`run ${i}`)}`).join('\n\n');
+    for (let cap = 1000; cap < turns.length; cap += 97) expect({ cap, ...await compared(turns, `${turns}\n\nMore.`, cap) }).toEqual({ cap, over: false, refused: false });
+  });
+
+  test('a text read in parts holds the calls the whole text does, or says it cannot be compared', async () => {
+    let seed = 5;
+    const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const pick = (from: readonly string[]) => from[next(from.length)]!;
+    const pieces = ['word word word', '**Assistant:** hello', '**bob-example** (2026-01-02 9:00 AM): hi', SUMMARY, `see ${SUMMARY} ok`, CALL, xml, `{\n  "type": "tool_use",\n  "name": "bash",\n\n  "input": {"text": "a { b ${SUMMARY}"}\n}`,
+      `{"input": {"text": "a\nline ${SUMMARY}"},\n"type": "tool_use", "name": "write"}`, '<invoke\nname="fetch">\n<parameter name="q">1</parameter>\n</invoke>', '<invoke name="fetch">\nopen', '</invoke>', '{ open', 'a } b', 'say "quote',
+      '"type": "tool_use", loose', '"type"\n:\n"tool_use"', '\n\n[…]\n\n', '{"tool_calls": [\n{"function": {"name": "f"}}', '\\ back', 'a < b'];
+    let same = 0;
+    for (let i = 0; i < 20_000; i++) {
+      const text = Array.from({ length: 3 + next(12) }, () => pick(pieces)).join(pick(['\n', '\n\n']));
+      const cap = 60 + next(500);
+      const parts = await readToolCalls(chunks(text, 1 + next(90)), cap);
+      const whole = await readToolCalls(chunks(text, text.length), 1 << 20);
+      if (parts.over) expect({ text, cap, summaries: parts.summaries.size > 0 }).toEqual({ text, cap, summaries: whole.summaries.size > 0 });
+      else expect({ text, cap, ...parts }).toEqual({ text, cap, ...whole });
+      if (!parts.over && text.length > cap) same++;
+    }
+    expect(same).toBeGreaterThan(1000);
+  }, 60_000);
+
+  test('the known limit of the tool-call check', async () => {
+    const lost = async (stored: string, sent: string) => lostCall(await readToolCalls(chunks(stored, 64), 1 << 20), await readToolCalls(chunks(sent, 64), 1 << 20));
     const invoke = (name: string) => `<invoke name="${name}">\n<parameter name="q">x</parameter>\n</invoke>`;
     const noted = `Here is what I saw: ${SUMMARY}`;
     const [one, beside, between] = [[invoke('bash'), invoke('fetch')], [invoke('bash'), invoke('fetch'), noted], [invoke('bash'), noted, invoke('fetch')]].map(parts => parts.join('\n')) as [string, string, string];
@@ -614,6 +651,28 @@ for (const backend of testBackends()) {
         expect(queued).toEqual(['page_not_found Page not found.', 'page_not_found Page not found.']);
       } finally { rmSync(join(home, '.gbrain', 'config.json'), { force: true }); }
     }, 90_000);
+
+    test('a stored tool call at 24 MiB is not lost, whatever surrounds it', async () => {
+      const slug = 'conversations/large-call-example';
+      await seed(slug, doc('**Assistant:** hello', 'conversation'));
+      const { page } = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      const row = { operation: 'put_page', source_id: 'default', slug, page_id: page.id, authority: { ...auth, remote: true }, intent: { slug } };
+      const call = (text: string) => `{\n  "type": "tool_use",\n  "name": "bash",\n\n  "input": {"text": "${text}"}\n}`;
+      const body = async function* (line: string, middle: string) {
+        const block = line.repeat(Math.floor((1 << 20) / line.length));
+        const before = 24 * (1 << 20) - 30;
+        for (let at = 0; at < before; at += block.length) yield block.slice(0, before - at);
+        yield `\n${middle}\n`;
+        yield block;
+      };
+      const check = (line: string, sent: string, stored: string) => assertToolCallsKept(engine, row as never, page, 'commit_page_upload', () => body(line, sent), () => body(line, stored))
+        .then(() => 'stores', (error: { code?: string }) => error.code);
+      for (const [name, line] of [['lines', '**Assistant:** a line of a long chat\n'], ['one line', 'word ']] as const) for (const text of ['ls', SUMMARY]) {
+        expect({ name, text, answer: await check(line, SUMMARY, call(text)) }).toEqual({ name, text, answer: 'invalid_params' });
+      }
+      expect(await check('**Assistant:** a line of a long chat\n', `Noted ${SUMMARY}\n${call('ls')}`, call('ls'))).toBe('stores');
+      expect(await check('word ', call('ls'), call('ls'))).toBe('stores');
+    }, 120_000);
 
     test('an upload whose frontmatter cannot be read ends without keeping its parts', async () => {
       const slug = 'notes/bad-frontmatter-example';

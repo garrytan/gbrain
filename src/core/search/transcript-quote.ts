@@ -73,6 +73,7 @@ const NAME_RE = /^[A-Za-z0-9_.:/-]{1,64}$/;
 /** The optional namespace prefix of XML-style call tags. */
 const XML_PREFIX = '(?:' + ['ant', 'ml:'].join('') + ')?';
 const XML_TAG_RE = new RegExp(`<(/?)${XML_PREFIX}(function_calls|invoke|tool_use|tool_call|parameter)\\b([^<>]*)>`, 'g');
+const OPEN_TAG_RE = new RegExp(`^</?${XML_PREFIX}(?:function_calls|invoke|tool_use|tool_call|parameter)\\b[^<>]*$`);
 const XML_TOOL_CALL_JSON_RE = new RegExp(`<${XML_PREFIX}tool_call\\b[^<>]*>\\s*\\{`, 'g');
 const XML_INVOKE_NAME_RE = new RegExp(`<${XML_PREFIX}invoke\\b[^<>]*?\\bname\\s*=\\s*"([^"]*)"`, 'g');
 /** A call tag that is markup, not a mention in a sentence: it ends its line, the text, or runs into the next tag. */
@@ -455,6 +456,8 @@ function neutralizeWithMap(text: string, header: boolean, untrusted = false): { 
 
 /** The longest quote fence line looked for across chunks (holdsReadQuote): a host's is one longer than the longest backtick run it quotes. */
 const MAX_FENCE_CHARS = 1024 * 1024;
+/** More than the longest summary a read writes: five tool names of 64 characters. */
+const MAX_SUMMARY_CHARS = 1000;
 const SUMMARY_RE = /\[tool calls?(?:: [^\]\n]*)?, arguments omitted\]/g;
 
 /**
@@ -494,14 +497,72 @@ export function holdsSummarizedToolCalls(stored: string, text: string): boolean 
 export interface ToolCalls {
   calls: Map<string, { n: number; summary: string; inside: ReadonlyMap<string, number> | null }>;
   summaries: Map<string, number>;
-  /** The body has more of them than are held, so it cannot be compared. */
+  /** The body has more of them than are held, or no place to cut it between calls, so it cannot be compared. */
   over: boolean;
 }
 
 /** How much of one body's different calls and summaries is held to compare it: each counts its summaries' characters and 100 more. */
 const MAX_HELD_CHARS = 24_000_000;
 
-/** #13054: the tool calls and summaries of a body of any size, read in `chunks`, at most `most` of them held. One over `cap` characters is read in parts, cut at a blank line. */
+/** The start of the last line of `text`, at `limit` or before it, that no trigger, tag, object or summary can run into; 0 when there is none. */
+function plainLineStart(text: string, limit: number): number {
+  for (let at = limit; at > 0 && (at = text.lastIndexOf('\n', at - 1)) >= 0;) if (/[^\s{}[\]<>":,]/.test(text[at + 1] ?? '')) return at + 1;
+  return 0;
+}
+
+/** Whether an object that starts in `rest` may still be open at its end, so that a trigger after it could belong to it. */
+function leavesObjectOpen(rest: string): boolean {
+  const a = anchorsOf(rest);
+  let work = 4 * rest.length;
+  for (let at = rest.lastIndexOf('{'), n = 0; at >= 0 && n < MAX_CANDIDATES; at = at === 0 ? -1 : rest.lastIndexOf('{', at - 1), n++) {
+    if (bound(rest, a, at) < rest.length) return false;
+    const scan = scanJson(rest, at, { watch: rest.length, limit: rest.length });
+    work -= scan.stop - at;
+    if (work < 0 || (!scan.closed && scan.end === rest.length)) return true;
+  }
+  return false;
+}
+
+/**
+ * Where the first `cap` characters of a longer body can be cut so that no tool-call block runs across: a line start after
+ * which nothing before it can go on. 0 when their second half has none.
+ */
+function cutBetweenCalls(text: string, cap: number): number {
+  let limit = cap;
+  for (let tries = 0; tries < 8; tries++) {
+    const end = plainLineStart(text, limit);
+    if (end < cap / 2) return 0;
+    const omitted = text.lastIndexOf(OMISSION, end - OMISSION.length);
+    const from = omitted < 0 ? 0 : omitted + OMISSION.length;
+    const segment = text.slice(from, end);
+    const xml = xmlEdits(segment);
+    const rest = applyEdits(segment, xml.map(edit => ({ ...edit, text: ' ' })));
+    const inSegment = (at: number) => xml.reduce((to, edit) => (edit.start < to ? to + edit.end - edit.start - 1 : to), at);
+    // The part ends with a line break, so only a block that is still open reaches its end.
+    const open: number[] = [];
+    const block = xml.at(-1);
+    if (block?.end === segment.length) open.push(block.start);
+    const tag = segment.lastIndexOf('<');
+    if (tag >= 0 && OPEN_TAG_RE.test(segment.slice(tag))) open.push(tag);
+    const json = jsonEdits(rest).at(-1);
+    if (json?.end === rest.length) open.push(inSegment(json.start));
+    const last = anchorsOf(rest).lines.at(-1) ?? 0;
+    let work = 4 * cap;
+    for (const m of rest.slice(last).matchAll(TRIGGER_RE)) {
+      const scan = scanJson(rest, last + m.index, { open: true, limit: rest.length });
+      work -= scan.stop - last - m.index;
+      if (!scan.closed || work < 0) { open.push(inSegment(last + m.index)); break; }
+    }
+    if (open.length === 0) return end;
+    limit = from + Math.min(...open);
+  }
+  return 0;
+}
+
+/**
+ * #13054: the tool calls and summaries of a body of any size, read in `chunks`, at most `most` of them held. One over `cap`
+ * characters is read in parts, cut between calls. One that is `over` is only searched for a summary, the first one found.
+ */
 export async function readToolCalls(chunks: AsyncIterable<string>, cap: number, most = MAX_HELD_CHARS): Promise<ToolCalls> {
   const found: ToolCalls = { calls: new Map(), summaries: new Map(), over: false };
   let held = 0;
@@ -518,26 +579,40 @@ export async function readToolCalls(chunks: AsyncIterable<string>, cap: number, 
       if (holds(summary.length)) found.calls.set(key, { n: 1, summary, inside: inside.size ? inside : null });
     }
   };
-  const read = (part: string) => {
+  let openObject = false;
+  let parts = 0;
+  const read = (part: string, more: boolean) => {
     count(part, found.summaries);
-    for (const segment of part.split(OMISSION)) {
+    for (const [i, segment] of part.split(OMISSION).entries()) {
       const xml = xmlEdits(segment);
       add(segment, xml);
       const rest = applyEdits(segment, xml.map(edit => ({ ...edit, text: ' ' })));
-      add(rest, jsonEdits(rest));
+      const json = jsonEdits(rest);
+      add(rest, json);
+      if (parts === 0 && !more) continue;
+      const anchor = i > 0 ? 0 : anchorsOf(rest).lines[0] ?? rest.length;
+      // A part after a cut starts on a line that opens no block, so a block there opened before the cut. So may one whose trigger has no object in this part.
+      if (parts > 0 && i === 0) found.over ||= xml[0]?.start === 0 || json[0]?.start === 0
+        || (openObject && [...rest.slice(0, anchor).matchAll(TRIGGER_RE)].some(m => !json.some(edit => edit.start <= m.index && m.index < edit.end)));
+      openObject = (openObject && i === 0 && anchor === rest.length) || (more && leavesObjectOpen(rest));
     }
+    parts++;
   };
   let rest = '';
   for await (const chunk of chunks) {
     rest += chunk;
-    while (rest.length > cap) {
-      const blank = rest.lastIndexOf('\n\n', cap);
-      const end = blank > 0 ? blank : cap;
-      read(rest.slice(0, end));
+    while (!found.over && rest.length > cap) {
+      const end = cutBetweenCalls(rest, cap);
+      if (end === 0) { found.over = true; break; }
+      read(rest.slice(0, end), true);
       rest = rest.slice(end);
     }
+    if (!found.over) continue;
+    if (found.summaries.size > 0) return found;
+    if (rest.search(SUMMARY_RE) >= 0) { found.summaries.set(summary([]), 1); return found; }
+    rest = rest.slice(-MAX_SUMMARY_CHARS);
   }
-  read(rest);
+  if (!found.over) read(rest, false);
   return found;
 }
 

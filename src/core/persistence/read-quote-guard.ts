@@ -62,7 +62,7 @@ export async function assertToolCallsKept(engine: BrainEngine, row: WriteRequest
   if (!over && !lost) return;
   await authorizePageVisibility(engine, row.authority, row.slug);
   if (!lost) {
-    throw opError('invalid_params', `${tool}: this content has a tool-call summary, and it or ${row.slug} has too many different tool calls to check that no call is replaced by one, so nothing was written. Take the summaries out of the text, or split the page into smaller pages.`,
+    throw opError('invalid_params', `${tool}: this content has a tool-call summary, and it or ${row.slug} is too large to check that no stored call is replaced by one: it has too many different tool calls, or more than 12 MiB in one call or with no line to divide it at. Nothing was written. Take the summaries out of the text, or split the page into smaller pages.`,
       'Take the summaries out of the text, or split the page into smaller pages.');
   }
   const call = lost.tools.length ? `the stored tool call ${lost.tools.map(name => `"${name}"`).join(', ')}` : 'a stored tool call that names no tool';
