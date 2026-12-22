@@ -49,6 +49,7 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
           brain: cli.brain,
           source: sourceId,
           timeoutMs: cli.timeoutMs ?? DEFAULT_READ_WALLCLOCK_MS,
+          refuseEnvMismatch: true,
         });
         if (delegated.handled) return delegated.result;
         engine = await ctx.connectEngine();

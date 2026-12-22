@@ -61,8 +61,8 @@ export async function runDelegatedCliOperation(
   render: (operation: string, result: unknown, params: Record<string, unknown>) => string,
 ): Promise<boolean> {
   try {
-    const delegated = await maybeDelegateLocalOperation(operation, params, config,
-      options.timeoutMs === undefined && !isPersistenceIpcMutation(operation) ? { ...options, timeoutMs: DEFAULT_READ_WALLCLOCK_MS } : options);
+    const delegated = await maybeDelegateLocalOperation(operation, params, config, { ...options, refuseEnvMismatch: true,
+      ...(options.timeoutMs === undefined && !isPersistenceIpcMutation(operation) ? { timeoutMs: DEFAULT_READ_WALLCLOCK_MS } : {}) });
     if (!delegated.handled) return false;
     if (options.room !== undefined) return await printDelegatedRoom(operation, delegated, options.room, params, render);
     if (delegated.meta?.retrieval) options.emitResponseMeta?.('retrieval', delegated.meta.retrieval);

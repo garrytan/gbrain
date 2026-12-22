@@ -88,7 +88,7 @@ export async function runCall(
   try {
     const cli = getCliOptions();
     const delegated = await maybeDelegateLocalOperation(tool, wireParams, tryLoadConfig(), {
-      brain: cli.brain, source: explicitSource, timeoutMs: cli.timeoutMs ?? undefined,
+      brain: cli.brain, source: explicitSource, timeoutMs: cli.timeoutMs ?? undefined, refuseEnvMismatch: true,
     });
     if (wireParams.request_id !== undefined) params.request_id = wireParams.request_id;
     if (delegated.handled) {

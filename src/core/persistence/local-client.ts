@@ -196,7 +196,9 @@ export async function maybeDelegateLocalOperation(
   operation: string,
   params: Record<string, unknown>,
   hostConfig: GBrainConfig | null,
-  options: { brain?: string | null; source?: string | null; cwd?: string; timeoutMs?: number; writeWaitMs?: number; startupWaitMs?: number; room?: string } = {},
+  options: { brain?: string | null; source?: string | null; cwd?: string; timeoutMs?: number; writeWaitMs?: number; startupWaitMs?: number; room?: string;
+    /** Throw the named refusal when a serve's settings differ from this shell's, instead of falling through to an engine open that must fail. */
+    refuseEnvMismatch?: boolean } = {},
 ): Promise<LocalDelegationResult> {
   if (!isPersistenceIpcOperation(operation)) return { handled: false };
   if (isPersistenceIpcMutation(operation)) {
@@ -252,6 +254,7 @@ export async function maybeDelegateLocalOperation(
   if (capability.read_env && PERSISTENCE_IPC_READ_EXTENSIONS.includes(operation)) {
     const { behaviorEnv, behaviorEnvDifferences } = await import('../cli-socket/identity.ts');
     const env = behaviorEnv(process.env);
+    const refuseMismatch = options.refuseEnvMismatch === true && holder.serve === true;
     // known_names reads no model or embedding setting; only which pages are people (the schema pack) must agree.
     if (operation === 'known_names') {
       if (capability.read_env.values.GBRAIN_SCHEMA_PACK !== env.values.GBRAIN_SCHEMA_PACK) {
@@ -267,11 +270,15 @@ export async function maybeDelegateLocalOperation(
         wireParams.collapse_aliases === true &&
         capability.read_env.values.GBRAIN_SCHEMA_PACK !== env.values.GBRAIN_SCHEMA_PACK
       ) {
+        if (!refuseMismatch) return { handled: false };
         throw readEnvRefusal(operation, holder, behaviorEnvDifferences(capability.read_env, env).filter(d => d.name === 'GBRAIN_SCHEMA_PACK'));
       }
     } else {
       const differences = behaviorEnvDifferences(capability.read_env, env, { providers: readUsesProvider(operation, wireParams) });
-      if (differences.length > 0) throw readEnvRefusal(operation, holder, differences);
+      if (differences.length > 0) {
+        if (!refuseMismatch) return { handled: false };
+        throw readEnvRefusal(operation, holder, differences);
+      }
     }
   }
   const registration = readPersistenceCliRegistration(capability.brain_id);
