@@ -2395,6 +2395,7 @@
     "backup.check_interval_days",
     "backup.remote_timeout_ms",
     "brain.audience",
+    "brain.date_order",
     "brain.timezone",
     "chat_fallback_chain",
     "chat_fallback_on_refusal",

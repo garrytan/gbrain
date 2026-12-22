@@ -1655,6 +1655,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // A11: IANA timezone for offset-less frontmatter datetimes in effective_date.
   // Unset → UTC (date-only values are always UTC calendar dates). Validated at set time.
   'brain.timezone',
+  'brain.date_order', // #13158: day_first | month_first for 05.06.2024 and 05/06/2024 (core/written-date.ts); validated at set time
   'rules.session_start', // C2 (opt-in, off until the cross-harness eval passes): the session-start standing-rules section
   'context.at_risk', // three-features PR 1: the at_risk session-start block, on unless off (household/at-risk.ts)
   // A12 (opt-in, default off): undated new pages in git-backed sources take the

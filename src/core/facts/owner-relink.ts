@@ -27,6 +27,7 @@ import { inferConversationSubject } from './conversation-subject-infer.ts';
 import { outcomeSession, regularPageVersionToken } from './conversation-window-extract.ts';
 import { MAX_PAGE_SEGMENT_GAP_MINUTES, ownerHasSurvivingTextInSegment, splitIntoSegments } from './conversation-windows.ts';
 import { resolveNoiseScrubberConfig } from './noise-scrubber-config.ts';
+import { loadDateReading } from '../date-reading.ts';
 import { dropRekeyDuplicates } from './ontology-rekey.ts';
 import { appendContextNote, CONTEXT_NOTE_SEPARATOR } from './subject-infer.ts';
 import { isFactWithdrawn } from './withdrawal.ts';
@@ -100,7 +101,7 @@ async function pageProof(db: BrainEngine, sourceId: string, page: Page) {
   const token = regularPageVersionToken(page);
   if (!audits.length || audits.some(a => a.source_session !== outcomeSession(a.source, page.slug, token)) ||
     !(await findFreshExtractionOutcomes(db, sourceId, [page], { allowSidecar: false })).has(page.slug)) return { skip: 'stale_outcome' } as const;
-  const parsed = parseConversation(readSummaryBody(page), { page });
+  const parsed = parseConversation(readSummaryBody(page), { page, dateOrder: (await loadDateReading(db)).dateOrder });
   if (parsed.phase !== 'regex_match' || parsed.unrecognized_headings?.length || parsed.date_fallback_count) return { skip: 'window_unprovable' } as const;
   const segments = splitIntoSegments(parsed.messages, { pageTitle: page.title || page.slug, gapMinutes: pageSegmentGapMinutes(page) ??
     (parsed.matched_pattern_id === 'email-thread-heading' ? MAX_PAGE_SEGMENT_GAP_MINUTES : undefined) });

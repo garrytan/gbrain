@@ -51,6 +51,23 @@ then the page effective date. If none is available, the parser uses
 `1970-01-01` so the missing date remains visible instead of inventing a current
 date.
 
+An export that writes its date in numbers (`3/5/24`, `05.03.24`) follows the
+region of the phone that made it, so its pattern sets `date_order` and captures
+the whole date in `date_group`. `date-order.ts` picks one order for the page:
+
+1. The order more of the page's dates fit. `3/15/24` can only be 15 March.
+2. Otherwise the order in which the chat never goes back in time.
+3. Otherwise `brain.date_order`.
+4. Otherwise a default: day first for dots, month first for `6:10 PM`, day
+   first for the rest. `ParseResult.date_order_unclear` then holds one date with
+   both readings, and `extract-conversation-facts` prints it and lists the page
+   in `unclear_date_pages`.
+
+A page read in the order its pattern isn't listed under has the order in its id
+(`whatsapp-iso:month_first`), so a page read in pieces keeps one order.
+`--grammar` accepts such an id. The order of a page stored in segments is chosen
+again whenever the page changes or `--force` reads it.
+
 Time-only formats normally use `utc_assumed_with_warn`. The parser constructs a
 UTC timestamp and returns a timezone warning when the page does not provide a
 timezone. A new pattern should not imply local-time precision that the source

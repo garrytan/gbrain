@@ -64,7 +64,7 @@
  *   `--override-disabled` to force-run.
  */
 
-import { extractExitCode, extractRunStatus, listRunPage, recordFailedPage, unparsedCause, type UnparsedReason } from '../core/facts/conversation-run-status.ts';
+import { extractExitCode, extractRunStatus, listRunPage, noteUnclearDates, recordFailedPage, unparsedCause, type UnclearDatePage, type UnparsedReason } from '../core/facts/conversation-run-status.ts';
 import type { BrainEngine, NewFact } from '../core/engine.ts';
 import type { Page } from '../core/types.ts';
 import {
@@ -113,6 +113,9 @@ export { segmentObservationDate } from '../core/facts/conversation-window-extrac
 import { processSegmentedConversationPage, type GrammarPreview } from '../core/facts/conversation-incremental.ts';
 import { countDryRunWholePageWindows, filterCronExcludedPages, mergeNoiseResultCounts, parseIncludeCronFlag, printNoiseSummaryLines, resolveConversationNoisePolicy, shouldReopenNoiseOutcome, skipCronPageByPolicy, type ConversationNoisePolicy } from '../core/facts/conversation-noise-policy.ts';
 import { AGENT_NOISE_SCRUBBER_RULES_VERSION } from '../core/transcripts/agent-noise-scrubber.ts';
+import { builtinPattern } from '../core/conversation-parser/date-order.ts';
+import { loadDateReading } from '../core/date-reading.ts';
+import type { DateOrder } from '../core/written-date.ts';
 import { BUILTIN_PATTERNS } from '../core/conversation-parser/builtins.ts';
 import { isSegmentedPage } from '../core/page-body/page-shape.ts';
 
@@ -337,6 +340,8 @@ export interface ExtractConversationFactsResult {
   /** GST-3347: windows still declined after the halves retry (first 50), dropped while their page completes; a page where nothing read fails. */
   declined_windows: Array<{ slug: string } & DeclinedWindow>;
   windows_declined: number;
+  /** #13249: pages whose chat dates fit two orders (first 50), read in the default one. */
+  unclear_date_pages?: UnclearDatePage[];
   /**
    * Pages whose built-in parse returned `no_match` and whose messages were
    * recovered by the explicitly enabled LLM fallback.
@@ -704,6 +709,7 @@ interface ExtractCoreState {
   llmFallbackModel: string | null;
   scrubberMode: ConversationNoisePolicy['scrubberMode'];
   noisePolicy: ConversationNoisePolicy;
+  dateOrder?: DateOrder;
 }
 
 function cpMapKey(sourceId: string, slug: string): string {
@@ -892,7 +898,8 @@ async function processPage(
   // meant Telegram-bracket pages with frontmatter dates landed at
   // 1970-01-01. Now they pick up the correct date.
   const fallbackDate = snapshot.window?.fallbackDate ?? undefined;
-  const parseResult = parseConversation(body, { page, ...(fallbackDate ? { fallbackDate } : {}) });
+  const parseResult = parseConversation(body, { page, dateOrder: state.dateOrder, ...(fallbackDate ? { fallbackDate } : {}) });
+  noteUnclearDates(state.result, state.sourceId, page.slug, parseResult.date_order_unclear);
   let messages = parseResult.messages;
   if (parseResult.timezone_warning) {
     process.stderr.write(parseResult.timezone_warning + '\n');
@@ -1203,7 +1210,7 @@ export async function runExtractConversationFactsCore(
   const state: ExtractCoreState = {
     result, engine, sourceId, managed, dryRun, force: opts.force ?? false, sleepMs, segmentLimit, types, factVisibility, signal,
     extractor: opts.extractor, noEmbed: opts.noEmbed, disableSidecarRead: opts.disableSidecarRead,
-    cpMap: new Map(), llmFallbackModel, scrubberMode: noisePolicy.scrubberMode, noisePolicy,
+    cpMap: new Map(), llmFallbackModel, scrubberMode: noisePolicy.scrubberMode, noisePolicy, dateOrder: (await loadDateReading(engine)).dateOrder,
   };
 
   // Run body. Either inside the externally-provided tracker scope (no
@@ -1578,7 +1585,7 @@ export function parseArgs(args: string[]): ParsedArgs {
     if (a === '--slugs') { out.slugs = (args[++i] ?? '').split(',').map(s => s.trim()).filter(Boolean); continue; }
     if (a === '--grammar') {
       const v = args[++i] ?? '';
-      if (v !== 'none' && !BUILTIN_PATTERNS.some(p => p.id === v)) {
+      if (v !== 'none' && !builtinPattern(v)) {
         out.error = `--grammar takes none or a conversation format: ${BUILTIN_PATTERNS.map(p => p.id).join(', ')}`;
         return out;
       }
@@ -1829,6 +1836,7 @@ export async function runExtractConversationFacts(
       for (const failed of perSource.failed_pages) recordFailedPage(aggregate, failed.slug, failed.error);
       for (const unparsed of perSource.unparsed_pages) listRunPage(aggregate.unparsed_pages, unparsed);
       for (const declined of perSource.declined_windows) listRunPage(aggregate.declined_windows, declined);
+      for (const unclear of perSource.unclear_date_pages ?? []) listRunPage(aggregate.unclear_date_pages ??= [], unclear);
       aggregate.windows_declined += perSource.windows_declined;
       aggregate.pages_llm_fallback += perSource.pages_llm_fallback;
       aggregate.pages_lock_skipped += perSource.pages_lock_skipped;

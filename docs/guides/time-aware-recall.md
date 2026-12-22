@@ -30,6 +30,22 @@ against today, "yesterday" inside a meeting note against that note's date.
   `effective_date_source`, so an agent reading `search` or `query` output
   directly can apply the same rule.
 
+## Dates in exported chats
+
+An exported WhatsApp, Discord or Teams chat is read in one order of day and
+month throughout, chosen from its own dates: one message from the 15th settles
+it. For a chat that fits both orders, tell gbrain which one you use:
+
+```bash
+gbrain config set brain.date_order day_first    # 05/06/2024 is 5 June
+gbrain config set brain.date_order month_first  # it is 6 May
+```
+
+`gbrain extract-conversation-facts` names such a chat with both days. After you
+set it, or for a chat an earlier version read with the wrong month, run
+`gbrain extract-conversation-facts --source-id <source> --slug <slug> --force`.
+It replaces that chat's facts and calls the extraction model again.
+
 ## Measured effect
 
 On held-out LoCoMo conversations, `think` answered 88.2% of questions

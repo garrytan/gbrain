@@ -20,7 +20,9 @@
  * is read without the rest.
  */
 import type { Page } from '../types.ts';
-import { BUILTIN_PATTERNS } from '../conversation-parser/builtins.ts';
+import { builtinPattern } from '../conversation-parser/date-order.ts';
+import type { UnclearDateOrder } from '../conversation-parser/types.ts';
+import type { DateOrder } from '../written-date.ts';
 import { normalizeBlockConversation } from '../conversation-parser/normalize-block.ts';
 import { DAY_HEADER_RE, applyPattern, createPatternDetector, deriveDateContext, isAnchorLine, parseConversation } from '../conversation-parser/parse.ts';
 import type { ConversationOccurrence } from '../page-body/segment-conversation.ts';
@@ -40,6 +42,8 @@ export interface ConversationStreamOpts {
   sinceIso?: string;
   /** The page's grammar, when the caller knows it. */
   pattern?: string | null;
+  /** `brain.date_order`, for a chat export whose dates fit both orders. */
+  dateOrder?: DateOrder;
 }
 
 /** The last message of an occurrence, held back to be parsed with the next occurrence's text. */
@@ -53,8 +57,9 @@ const gapMinutesFor = (opts: ConversationStreamOpts, patternId: string | null) =
  * occurrences in order, truth then timeline joined as readSummaryBody joins them), read one occurrence at a time; null
  * when the page is not a conversation the parser reads.
  */
-export async function detectPagePattern(occurrences: readonly ConversationOccurrence[], readText: (index: number) => Promise<string>): Promise<string | null> {
-  const detector = createPatternDetector();
+export async function detectPagePattern(occurrences: readonly ConversationOccurrence[], readText: (index: number) => Promise<string>,
+  opts: { dateOrder?: DateOrder; onUnclearDate?: (date: UnclearDateOrder) => void } = {}): Promise<string | null> {
+  const detector = createPatternDetector(opts);
   for (let i = 0; i < occurrences.length; i++) {
     if (i > 0 && occurrences[i]!.row.region !== occurrences[i - 1]!.row.region) detector.push('\n\n');
     detector.push(await readText(i));
@@ -64,8 +69,8 @@ export async function detectPagePattern(occurrences: readonly ConversationOccurr
 
 /** Parse `text` under built-in `patternId` without detection, or detect the pattern when there is none yet. */
 function parseUnder(text: string, patternId: string | null, opts: ConversationStreamOpts, fallbackDate: string | undefined): { messages: ConversationMessage[]; patternId: string | null } {
-  const dated = { page: opts.page, ...(fallbackDate ? { fallbackDate } : {}) };
-  const entry = patternId ? BUILTIN_PATTERNS.find(p => p.id === patternId) : undefined;
+  const dated = { page: opts.page, dateOrder: opts.dateOrder, ...(fallbackDate ? { fallbackDate } : {}) };
+  const entry = patternId ? builtinPattern(patternId) : undefined;
   if (entry) return { messages: applyPattern(normalizeBlockConversation(text), entry, deriveDateContext(dated)), patternId };
   const parsed = parseConversation(text, dated);
   return { messages: parsed.messages, patternId: patternId ?? parsed.matched_pattern_id ?? null };

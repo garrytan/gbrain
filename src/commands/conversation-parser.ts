@@ -18,6 +18,7 @@ import { normalizeSlug } from '../core/utils.ts';
 import { readFileSync, existsSync } from 'node:fs';
 import { BUILTIN_PATTERNS } from '../core/conversation-parser/builtins.ts';
 import { readConversationBodyForParsing } from '../core/conversation-parser/body.ts';
+import { loadDateReading } from '../core/date-reading.ts';
 import { parseConversation } from '../core/conversation-parser/parse.ts';
 import type { BrainEngine } from '../core/engine.ts';
 
@@ -175,7 +176,10 @@ async function runScan(
 
   const body = await readConversationBodyForParsing(engine, page);
 
-  const result = parseConversation(body, { page, diagnostic: true });
+  const own = parseConversation(body, { page, diagnostic: true });
+  const result = own.date_order_unclear
+    ? parseConversation(body, { page, diagnostic: true, dateOrder: (await loadDateReading(engine)).dateOrder })
+    : own;
 
   if (json) {
     process.stdout.write(
@@ -189,6 +193,7 @@ async function runScan(
           message_count: result.messages.length,
           unmatched_line_count: result.unmatched_line_count,
           timezone_warning: result.timezone_warning,
+          date_order_unclear: result.date_order_unclear,
           // undefined on healthy pages → JSON.stringify drops the key (byte-identical).
           date_fallback_count: result.date_fallback_count,
           unrecognized_headings: result.unrecognized_headings,
@@ -213,6 +218,9 @@ async function runScan(
       `  messages: ${result.messages.length}\n` +
       (result.unmatched_line_count !== undefined
         ? `  unmatched_lines: ${result.unmatched_line_count}\n`
+        : '') +
+      (result.date_order_unclear
+        ? `  date_order_unclear: ${result.date_order_unclear.text} read as ${result.date_order_unclear.read}, could be ${result.date_order_unclear.other}\n`
         : '') +
       (result.timezone_warning
         ? `  timezone_warning: ${result.timezone_warning}\n`

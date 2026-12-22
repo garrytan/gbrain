@@ -4,7 +4,7 @@
  * its failed pages; only a run where every attempted page failed, or a model
  * without pricing, exits nonzero.
  */
-import type { ParseResult } from '../conversation-parser/types.ts';
+import type { ParseResult, UnclearDateOrder } from '../conversation-parser/types.ts';
 
 interface RunCounts { pages_failed: number; pages_processed: number }
 interface FailedPages { failed_pages: Array<{ slug: string; error: string }> }
@@ -29,6 +29,18 @@ export function recordFailedPage(result: FailedPages, slug: string, error: strin
 /** Keep the first 50 entries of a per-page list in the summary and the JSON envelope. */
 export function listRunPage<T>(list: T[], entry: T): void {
   if (list.length < FAILED_PAGES_LISTED) list.push(entry);
+}
+
+/** #13249: a page whose dates fit two orders, with one of them as written and both readings. */
+export interface UnclearDatePage extends UnclearDateOrder { slug: string }
+
+/** Lists such a page in the run's result and says how to choose, once, when the page is read. */
+export function noteUnclearDates(result: { unclear_date_pages?: UnclearDatePage[] }, sourceId: string, slug: string, date: UnclearDateOrder | undefined): void {
+  if (!date) return;
+  listRunPage(result.unclear_date_pages ??= [], { slug, ...date });
+  const order = date.other.slice(8) === date.text.split(/[/.-]/)[0]!.padStart(2, '0') ? 'day_first' : 'month_first';
+  process.stderr.write(`[extract-conversation-facts] ${slug}: the dates of this chat fit two orders; ${date.text} was read as ${date.read} and could be ${date.other}. `
+    + `If that is wrong: gbrain config set brain.date_order ${order}, then gbrain extract-conversation-facts --source-id ${sourceId} --slug ${slug} --force\n`);
 }
 
 /** GST-3347: the code of an unparsed page's cause, so a caller can count causes without reading the prose. */

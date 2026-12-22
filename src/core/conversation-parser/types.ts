@@ -28,6 +28,7 @@
  */
 
 import type { Page } from '../types.ts';
+import type { DateOrder } from '../written-date.ts';
 
 /**
  * Parsed message after orchestrator runs. Matches the existing
@@ -93,11 +94,16 @@ export interface ParseResult {
    *  previous speaker. Undefined when zero so healthy-page JSON output is
    *  byte-identical. */
   date_fallback_count?: number;
+  /** #13249: the page's numeric dates fit both orders and nothing decided, so its messages carry the default reading. */
+  date_order_unclear?: UnclearDateOrder;
   /** GST-3251: why a body no built-in pattern took ended no_match: every candidate was under the 5% floor
    *  (`below_floor`) or the best one read as a list of labels with no repeated speaker (`label_list`), naming that
    *  best pattern and its score. Undefined for an empty body or a match. */
   no_match?: { reason: 'below_floor' | 'label_list'; pattern_id: string; score: number };
 }
+
+/** One date of a page that fits both orders: as written, the day it was read as, and the other one (YYYY-MM-DD). */
+export interface UnclearDateOrder { text: string; read: string; other: string }
 
 /**
  * Source of date for time-only formats. Per D8: orchestrator owns
@@ -166,6 +172,8 @@ export interface PatternEntry {
   captures: CaptureMap;
   /** Inline-date vs frontmatter-date vs combined. */
   date_source: DateSource;
+  /** #13249: `date_group` holds two numbers and a year (`3/5/24`), read in this order; date-order.ts picks the page's. */
+  date_order?: DateOrder;
   /** 12h vs 24h vs unix vs rfc2822. */
   time_format: TimeFormat;
   /** D19: timezone handling for time-only formats. */
@@ -276,6 +284,8 @@ export interface ParseConversationOpts {
    * with PR #1461's shape.
    */
   fallbackDate?: string;
+  /** `brain.date_order`, for a chat export whose numeric dates fit both orders. */
+  dateOrder?: DateOrder;
   /** When true, populate `ParseResult.unmatched_line_count`. Debug only. */
   diagnostic?: boolean;
   /** When true, skip LLM polish even if config enables it. */

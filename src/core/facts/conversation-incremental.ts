@@ -64,7 +64,9 @@ import { emptySaveTimeResolutionCounts, mergeSaveTimeResolutionCounts } from '..
 import { conversationEntityHints } from './conversation-entity-hints.ts';
 import { countConversationFactsOutside, countWindowFacts, publishConversationFacts, type ConversationFactRow } from './conversation-publication.ts';
 import { BUILTIN_PATTERNS } from '../conversation-parser/builtins.ts';
-import { recordFailedPage } from './conversation-run-status.ts';
+import { builtinPattern } from '../conversation-parser/date-order.ts';
+import type { DateOrder } from '../written-date.ts';
+import { noteUnclearDates, recordFailedPage, type UnclearDatePage } from './conversation-run-status.ts';
 import { detectPagePattern, startsConversationRun, streamConversationWindows } from './conversation-stream.ts';
 import type { ConversationSegment } from './conversation-types.ts';
 import { hasSurvivingSplitTurnText, projectSegmentForExtraction, renderSegmentForExtraction, splitTurnQuietSha } from './conversation-windows.ts';
@@ -102,6 +104,8 @@ export interface SegmentedConversationCounters {
   pages_detection_ambiguous?: number;
   /** --grammar --dry-run: what a run under the chosen format would extract and collect, per page. */
   grammar_previews?: GrammarPreview[];
+  /** #13249: pages whose chat dates fit two orders (first 50). */
+  unclear_date_pages?: UnclearDatePage[];
   /** GST-5464: windows skipped before LLM extraction because every turn projected to agent noise. */
   windows_noise_skipped?: number;
   windows_would_noise_skip?: number;
@@ -119,6 +123,8 @@ export interface SegmentedConversationRun extends ConversationWindowRun {
   sleepMs: number;
   /** At most this many windows per page per run (0: no limit). */
   segmentLimit: number;
+  /** `brain.date_order`. */
+  dateOrder?: DateOrder;
 }
 
 /** A window an occurrence row holds the facts of: ordinal, rendered-text sha, facts its key holds, and why it failed when it did. */
@@ -279,8 +285,11 @@ function windowFailure(error: unknown, signal: AbortSignal | undefined): boolean
   return reason === 'provider_error' && providerItemRefusal((error as { cause?: unknown }).cause) !== null;
 }
 
+/** A format with numeric dates. New messages can decide their order, so its grammar is never pinned: each run detects it over the whole page. */
+const numericDates = (id: string | null | undefined): boolean => !!id && builtinPattern(id)?.date_order !== undefined;
+
 /** The messages each built-in format parses over the whole page, for the formats that parse any (unpaid reads). */
-async function messagesByGrammar(occurrences: Parameters<typeof streamConversationWindows>[0], opts: { page: Page; gapMinutes: number | null },
+async function messagesByGrammar(occurrences: Parameters<typeof streamConversationWindows>[0], opts: { page: Page; gapMinutes: number | null; dateOrder?: DateOrder },
   readText: (index: number) => Promise<string>): Promise<Record<string, number>> {
   const counts: Record<string, number> = {};
   for (const { id } of BUILTIN_PATTERNS) {
@@ -336,6 +345,8 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
   for (let i = Math.min(first, liveIds.length) - 1; i > 0; i--) {
     if (intact(i) && rowOutput(priorRow.get(liveIds[i]!)).starts_group === true) { from = i; break; }
   }
+  // --force reads a chat with numeric dates again: `brain.date_order` or this version may give it the other order.
+  if (opts.retryFailed && prior.some(row => numericDates(rowOutput(row).pattern))) from = 0;
   const position = new Map(liveIds.map((id, i) => [id, i]));
   // The grammar: pinned while the occurrences whose rows recorded it under this context are, by bytes, mostly unchanged
   // (an append or an edit keeps it; a re-import does not), else detected over the whole page.
@@ -352,7 +363,7 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
   if (opts.grammar !== undefined && !run.dryRun) await setExtractionReceipt(engine, page.id, KIND, choiceReceipt);
   if (choice !== undefined || grammarRestart(liveIds.slice(0, from).map(id => priorRow.get(id)), undefined, choice)) from = 0;
   let pattern = choice !== undefined ? choice
-    : !opts.redetect && kept.length && 2 * bytesOf(kept) > bytesOf(recorded) && !recorded.some(row => rowOutput(row).chosen) ? rowOutput(kept[0]).pattern ?? null : null;
+    : !opts.redetect && kept.length && 2 * bytesOf(kept) > bytesOf(recorded) && !recorded.some(row => rowOutput(row).chosen || numericDates(rowOutput(row).pattern)) ? rowOutput(kept[0]).pattern ?? null : null;
   const pinned = choice === undefined && pattern !== null;
   const detectedBytes = conversationDetectionWork.bytes;
   const hold = async (grammars: Record<string, number>, checked: boolean) => {
@@ -364,14 +375,14 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
   // A page held at this version stays held without reading it (a --force run checks it again).
   const heldAt = choice === undefined && !opts.retryFailed && !opts.sinceIso && stored?.kind === 'detection_ambiguous' && stored.version_token === versionToken ? stored.grammars : undefined;
   if (heldAt && !pattern && from < liveIds.length) return hold(heldAt, false);
-  if (choice === undefined && !pattern && from < liveIds.length) pattern = await detectPagePattern(occurrences, i => readOccurrenceText(engine, body, occurrences[i]!.row, { detection: true }));
+  if (choice === undefined && !pattern && from < liveIds.length) pattern = await detectPagePattern(occurrences, i => readOccurrenceText(engine, body, occurrences[i]!.row, { detection: true }), { dateOrder: run.dateOrder, onUnclearDate: date => noteUnclearDates(result, sourceId, page.slug, date) });
   if (choice === undefined && !pattern && from < liveIds.length) {
     if (opts.sinceIso) { result.pages_skipped++; return { newestEnd: null }; }
     // No format is detected over the whole page. One that still parses a message may be the page's (text around a
     // transcript can tip the density test) or a quoted part of it: the page is held (no call, nothing published or
     // collected, a detection_ambiguous receipt with each format's count for this version) until it changes or the operator
     // chooses. A page no format parses a message in is not a transcript: it settles as non-extractable below, collected.
-    const grammars = await messagesByGrammar(occurrences, { page, gapMinutes: opts.gapMinutes }, i => readOccurrenceText(engine, body, occurrences[i]!.row, { detection: true }));
+    const grammars = await messagesByGrammar(occurrences, { page, gapMinutes: opts.gapMinutes, dateOrder: run.dateOrder }, i => readOccurrenceText(engine, body, occurrences[i]!.row, { detection: true }));
     if (Object.keys(grammars).length) return hold(grammars, true);
     from = 0;
   }
@@ -396,7 +407,7 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
   const ordinals = new Map<number, number>();
   const pageTitle = page.title || page.slug;
   const preserveGroupSender = ['group', 'room'].includes(String((page.frontmatter?.transcript_archive as { chat_type?: unknown } | undefined)?.chat_type ?? ''));
-  const streamOpts = { page, gapMinutes: opts.gapMinutes, sinceIso: opts.sinceIso, pattern };
+  const streamOpts = { page, gapMinutes: opts.gapMinutes, dateOrder: run.dateOrder, sinceIso: opts.sinceIso, pattern };
   let parsedMessages = 0;
   const texts = new Map<number, string>();
   const readText = async (i: number) => {

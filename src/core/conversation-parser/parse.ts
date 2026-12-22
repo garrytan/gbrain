@@ -28,14 +28,17 @@ import {
   BUILTIN_PATTERNS,
   cleanSpeaker,
 } from './builtins.ts';
+import { builtinPattern, dateOrderScan, numericDay } from './date-order.ts';
 import { blockNormalizer, normalizeBlockConversation } from './normalize-block.ts';
 import { SCAN_LINE_BUFFER_BYTES } from '../page-body/limits.ts';
+import type { DateOrder } from '../written-date.ts';
 import type {
   DateContext,
   MatchedMessage,
   ParseConversationOpts,
   ParseResult,
   PatternEntry,
+  UnclearDateOrder,
 } from './types.ts';
 
 export type { ParseConversationOpts, ParseResult, MatchedMessage } from './types.ts';
@@ -206,9 +209,9 @@ function stampIso(date: string, hour: number, minute: number, dateCtx: DateConte
  */
 function to24h(hour: number, ampm: string | undefined): number {
   if (!ampm) return hour;
-  const am = ampm.toUpperCase();
-  if (am === 'PM' && hour < 12) return hour + 12;
-  if (am === 'AM' && hour === 12) return 0;
+  const half = ampm[0]!.toUpperCase();
+  if (half === 'P' && hour < 12) return hour + 12;
+  if (half === 'A' && hour === 12) return 0;
   return hour;
 }
 
@@ -220,8 +223,8 @@ function to24h(hour: number, ampm: string | undefined): number {
  * Special-cases:
  *   - telegram-text-export: month-name + day + year + 12h_ampm
  *     reconstruction.
- *   - whatsapp-iso: dd/mm/yy reconstruction.
- *   - whatsapp-us / discord-export / teams-export: mm/dd/yy + 12h_ampm.
+ *   - a pattern with `date_order` (whatsapp-iso, whatsapp-us, discord-export,
+ *     teams-export): the numeric date read in the page's order (date-order.ts).
  *
  * Returns null if reconstruction fails (caller treats as orphan line).
  */
@@ -248,58 +251,6 @@ function buildIso(
       const date = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
       return stampIso(date, hour, minute, dateCtx);
     }
-    case 'whatsapp-iso': {
-      // groups: 1=dd, 2=mm, 3=yy, 4=hh, 5=mm, 6=ss, 7=speaker, 8=text
-      const day = Number(match[1]);
-      const month = Number(match[2]);
-      const yearRaw = Number(match[3]);
-      const year = yearRaw < 100 ? 2000 + yearRaw : yearRaw;
-      const hour = Number(match[4]);
-      const minute = Number(match[5]);
-      if (![day, month, year, hour, minute].every(Number.isFinite)) return null;
-      const date = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-      return stampIso(date, hour, minute, dateCtx);
-    }
-    case 'whatsapp-us': {
-      // groups: 1=mm, 2=dd, 3=yy, 4=hh, 5=mm, 6=ampm, 7=speaker, 8=text
-      const month = Number(match[1]);
-      const day = Number(match[2]);
-      const yearRaw = Number(match[3]);
-      const year = yearRaw < 100 ? 2000 + yearRaw : yearRaw;
-      const hourRaw = Number(match[4]);
-      const minute = Number(match[5]);
-      const ampm = match[6];
-      if (![month, day, year, hourRaw, minute].every(Number.isFinite)) return null;
-      const hour = to24h(hourRaw, ampm);
-      const date = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-      return stampIso(date, hour, minute, dateCtx);
-    }
-    case 'discord-export': {
-      // groups: 1=mm, 2=dd, 3=yyyy, 4=hh, 5=mm, 6=ampm, 7=speaker
-      const month = Number(match[1]);
-      const day = Number(match[2]);
-      const year = Number(match[3]);
-      const hourRaw = Number(match[4]);
-      const minute = Number(match[5]);
-      const ampm = match[6];
-      if (![month, day, year, hourRaw, minute].every(Number.isFinite)) return null;
-      const hour = to24h(hourRaw, ampm);
-      const date = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-      return stampIso(date, hour, minute, dateCtx);
-    }
-    case 'teams-export': {
-      // groups: 1=speaker, 2=mm, 3=dd, 4=yyyy, 5=hh, 6=mm, 7=ampm, 8=text
-      const month = Number(match[2]);
-      const day = Number(match[3]);
-      const year = Number(match[4]);
-      const hourRaw = Number(match[5]);
-      const minute = Number(match[6]);
-      const ampm = match[7];
-      if (![month, day, year, hourRaw, minute].every(Number.isFinite)) return null;
-      const hour = to24h(hourRaw, ampm);
-      const date = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-      return stampIso(date, hour, minute, dateCtx);
-    }
   }
 
   // Generic path for patterns whose captures map directly to
@@ -310,7 +261,8 @@ function buildIso(
     captures.hour_group !== undefined &&
     captures.minute_group !== undefined
   ) {
-    const date = match[captures.date_group];
+    const written = match[captures.date_group];
+    const date = entry.date_order && written ? numericDay(written, entry.date_order) : written;
     if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
       return null;
     }
@@ -725,6 +677,14 @@ export function scorePatternFull(body: string, entry: PatternEntry): number {
   return scoreFromLines(getNonBlankLines(body), entry);
 }
 
+/** `entry` in the order its dates have on this page (date-order.ts); itself for every other pattern. */
+function pageDateOrder(body: string, entry: PatternEntry, dateOrder: DateOrder | undefined): { entry: PatternEntry; unclear?: UnclearDateOrder } {
+  if (!entry.date_order) return { entry };
+  const scan = dateOrderScan(entry, dateOrder);
+  for (const line of getNonBlankLines(body)) scan.line(line);
+  return scan.choose();
+}
+
 type Scored = { entry: PatternEntry; score: number; priority: number };
 
 function sortScored(arr: Scored[]): Scored[] {
@@ -761,6 +721,9 @@ export function pickHeadPattern(head: string): string | null {
   return top.entry.id;
 }
 
+/** `onUnclearDate` gets a date of the page that fits both orders when nothing decided between them, once, from finish(). */
+interface DetectorOpts { dateOrder?: DateOrder; onUnclearDate?: (date: UnclearDateOrder) => void }
+
 /**
  * parseConversation's pattern choice over a body fed in pieces (a segmented page's occurrences, in order), holding
  * counters instead of the body: the same block-format collapse (when any block header appears), head pass over the first
@@ -770,9 +733,9 @@ export function pickHeadPattern(head: string): string | null {
  * start) and the rest is never held (a block message's body is held up to that many characters), so the detector retains
  * at most that much text between pieces.
  */
-export function createPatternDetector(): { push(text: string): void; finish(): string | null } {
-  const raw = scoringTrack();
-  const block = scoringTrack();
+export function createPatternDetector(opts: DetectorOpts = {}): { push(text: string): void; finish(): string | null } {
+  const raw = scoringTrack(opts);
+  const block = scoringTrack(opts);
   const normalizer = blockNormalizer(line => block.line(line), { maxBodyChars: SCAN_LINE_BUFFER_BYTES });
   let partial = '';
   let oversized: string | null = null;
@@ -807,13 +770,14 @@ export function createPatternDetector(): { push(text: string): void; finish(): s
 }
 
 /** One normalized body's scores, fed line by line (createPatternDetector). */
-function scoringTrack(): { line(raw: string): void; finish(): string | null } {
+function scoringTrack({ dateOrder, onUnclearDate }: DetectorOpts): { line(raw: string): void; finish(): string | null } {
   const speakerObject = BUILTIN_PATTERNS.find((p) => p.id === 'python-dict-utterance');
   const scanner = speakerObject ? speakerObjectScanner(speakerObject) : null;
   const head = BUILTIN_PATTERNS.map((entry) => lineScore(entry));
   const full = BUILTIN_PATTERNS.map((entry) => lineScore(entry));
   // The structure gate's input: each anchored message's speaker, until one repeats.
   const gates = BUILTIN_PATTERNS.map((entry) => (entry.repeat_speaker_min_turns === undefined ? null : { turns: 0, speakers: new Set<string>(), repeated: false }));
+  const orders = BUILTIN_PATTERNS.map((entry) => (entry.date_order ? dateOrderScan(entry, dateOrder) : null));
   let nonBlank = 0;
   return {
     line(raw: string) {
@@ -825,6 +789,7 @@ function scoringTrack(): { line(raw: string): void; finish(): string | null } {
         const scored = entry === speakerObject && !allowed ? '' : line;
         if (nonBlank <= SCORING_HEAD_LINES) scoreLine(head[i]!, entry, scored);
         scoreLine(full[i]!, entry, scored);
+        orders[i]?.line(line);
         const gate = gates[i];
         if (!gate || gate.repeated || DAY_HEADER_RE.test(line) || (entry.quick_reject && !entry.quick_reject.test(line))) return;
         const m = entry.regex.exec(line);
@@ -849,9 +814,13 @@ function scoringTrack(): { line(raw: string): void; finish(): string | null } {
         return score >= SCORING_MIN_ACCEPTANCE && !(gate && !gate.repeated && gate.turns >= entry.repeat_speaker_min_turns!);
       };
       const topScore = top.entry.score_full_body && !fullBodyScored ? value(full, BUILTIN_PATTERNS.indexOf(top.entry)) : top.score;
-      if (accepted(top.entry, topScore)) return top.entry.id;
       // GST-3251: parseConversation's hand-over to the next pattern by full-body score.
-      return ranked(full).find(next => next.entry !== top.entry && accepted(next.entry, next.score))?.entry.id ?? null;
+      const chosen = accepted(top.entry, topScore) ? top.entry
+        : ranked(full).find(next => next.entry !== top.entry && accepted(next.entry, next.score))?.entry;
+      if (!chosen) return null;
+      const ordered = orders[BUILTIN_PATTERNS.indexOf(chosen)]?.choose();
+      if (ordered?.unclear) onUnclearDate?.(ordered.unclear);
+      return ordered?.entry.id ?? chosen.id;
     },
   };
 }
@@ -863,14 +832,14 @@ function scoringTrack(): { line(raw: string): void; finish(): string | null } {
  * open one (day headers never do) or the id is unknown.
  */
 export function matchAnchorLine(patternId: string, line: string): { date: string | null } | null {
-  const entry = BUILTIN_PATTERNS.find((p) => p.id === patternId);
+  const entry = builtinPattern(patternId);
   const text = line.trim();
   if (!entry || !text) return null;
   if (entry.quick_reject && !entry.quick_reject.test(text)) return null;
   const m = entry.regex.exec(text);
   if (!m) return null;
   const group = entry.captures.date_group;
-  return { date: group === undefined ? null : m[group] ?? null };
+  return { date: group === undefined || entry.date_order ? null : m[group] ?? null };
 }
 
 export function isAnchorLine(patternId: string, line: string): boolean {
@@ -964,16 +933,17 @@ export function parseConversation(
   // 0.5+ and sail through.
   // Structure gate (N12-1): enough turns with every speaker distinct is a
   // list of labels, not a conversation.
-  type Attempt = { rejected: 'below_floor' | 'label_list' } | { entry: PatternEntry; messages: MatchedMessage[]; diag: { unrecognized_headings: string[]; date_fallback_count: number } };
-  const attempt = (entry: PatternEntry, score: number): Attempt => {
+  type Attempt = { rejected: 'below_floor' | 'label_list' } | { entry: PatternEntry; unclear?: UnclearDateOrder; messages: MatchedMessage[]; diag: { unrecognized_headings: string[]; date_fallback_count: number } };
+  const attempt = (listed: PatternEntry, score: number): Attempt => {
     if (score < SCORING_MIN_ACCEPTANCE) return { rejected: 'below_floor' as const };
+    const { entry, unclear } = pageDateOrder(body, listed, opts.dateOrder);
     const diag = { unrecognized_headings: [] as string[], date_fallback_count: 0 };
     const messages = applyPattern(body, entry, dateCtx, diag);
     const minTurns = entry.repeat_speaker_min_turns;
     if (minTurns !== undefined && messages.length >= minTurns && new Set(messages.map((m) => m.speaker)).size === messages.length) {
       return { rejected: 'label_list' as const };
     }
-    return { entry, messages, diag };
+    return { entry, unclear, messages, diag };
   };
   const first = attempt(top.entry, top.score);
   let chosen = first;
@@ -1026,6 +996,7 @@ export function parseConversation(
     matched_pattern_id: winner.id,
     patterns_scored: patternsScored,
     timezone_warning,
+    date_order_unclear: chosen.unclear,
     // Anchors rescued onto a fallback timestamp; undefined when zero.
     date_fallback_count: diag.date_fallback_count || undefined,
     // #4136 — populated unconditionally (NOT behind opts.diagnostic): the

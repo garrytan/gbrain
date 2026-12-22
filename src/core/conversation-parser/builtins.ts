@@ -650,62 +650,70 @@ export const BUILTIN_PATTERNS: readonly PatternEntry[] = [
   {
     id: 'whatsapp-iso',
     origin: 'builtin',
-    // WhatsApp ISO export: `[15/03/24, 18:37:00] Alice: hello`
+    // WhatsApp on an iPhone: `[15/03/24, 18:37:00] Alice: hello`. The phone's region sets the separator, the order of day
+    // and month (date_order) and the clock: `[3/15/24, 6:37:00 PM]`, `[15.03.24, 18:37:00]`, `[2024-03-15, 6:37:00 p.m.]`.
+    // A line that holds an attachment opens with U+200E.
     regex:
-      /^\[(\d{1,2})\/(\d{1,2})\/(\d{2,4}),\s*(\d{1,2}):(\d{2}):(\d{2})\]\s+(.+?):\s+(.*)$/,
+      /^[\u200e\u200f]*\[(\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{4}-\d{2}-\d{2}),\s*(\d{1,2})[:.](\d{2})(?:[:.]\d{2})?(?:\s*([ap]\.?\s?m\.?))?\]\s+(.+?):\s+(.*)$/i,
     captures: {
-      // dd/mm/yy + hh:mm:ss + speaker + text. Orchestrator reconstructs
-      // ISO date from groups 3 (yy), 2 (mm), 1 (dd).
-      speaker_group: 7,
-      hour_group: 4,
-      minute_group: 5,
-      text_group: 8,
+      date_group: 1,
+      hour_group: 2,
+      minute_group: 3,
+      ampm_group: 4,
+      speaker_group: 5,
+      text_group: 6,
     },
+    date_order: 'day_first',
     date_source: 'inline',
     time_format: '24h',
     timezone_policy: 'inline_utc',
     multi_line: true,
-    quick_reject: /^\[\d/,
+    quick_reject: /^[\u200e\u200f]*\[\d/,
     test_positive: [
       '[15/03/24, 18:37:00] Alice Example: hello',
       '[01/01/24, 00:00:00] Bob Example: midnight',
+      '[3/15/24, 6:37:00\u202fPM] Alice Example: hello',
+      '\u200e[15.03.24, 18:37:00] Bob Example: \u200eimage omitted',
     ],
     test_negative: [
       '[18:37] Alice: no date prefix',
       '3/15/24, 6:37 PM - Alice: US locale',
     ],
-    source_doc: 'WhatsApp "Export chat" feature, EU/ISO locale variant',
+    source_doc: 'WhatsApp "Export chat" feature, iPhone',
   },
 
   {
     id: 'whatsapp-us',
     origin: 'builtin',
-    // WhatsApp US locale export: `3/15/24, 6:37 PM - Alice: hello`
+    // WhatsApp on Android: `3/15/24, 6:37 PM - Alice: hello`, by region also `15/03/2024, 18:37 - Alice: hello`,
+    // `15.03.24, 18:37 - Alice: hello` or `15/03/2024 18:37 - Alice: hello`.
     regex:
-      /^(\d{1,2})\/(\d{1,2})\/(\d{2,4}),\s+(\d{1,2}):(\d{2})\s*(AM|PM)\s+-\s+(.+?):\s+(.*)$/,
+      /^[\u200e\u200f]*(\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{4}-\d{2}-\d{2}(?=,)),?\s+(\d{1,2})[:.](\d{2})(?:\s*([ap]\.?\s?m\.?))?\s+-\s+(.+?):\s+(.*)$/i,
     captures: {
-      // mm/dd/yy + hh:mm + AM/PM + speaker + text. Orchestrator
-      // reconstructs ISO date from groups 3 (yy), 1 (mm), 2 (dd).
-      speaker_group: 7,
-      hour_group: 4,
-      minute_group: 5,
-      ampm_group: 6,
-      text_group: 8,
+      date_group: 1,
+      hour_group: 2,
+      minute_group: 3,
+      ampm_group: 4,
+      speaker_group: 5,
+      text_group: 6,
     },
+    date_order: 'month_first',
     date_source: 'inline',
     time_format: '12h_ampm',
     timezone_policy: 'inline_utc',
     multi_line: true,
-    quick_reject: /^\d{1,2}\/\d{1,2}\/\d{2,4}/,
+    quick_reject: /^[\u200e\u200f]*\d{1,4}[/.-]\d{1,2}[/.-]\d{2,4}/,
     test_positive: [
       '3/15/24, 6:37 PM - Alice Example: hello',
       '12/31/23, 11:59 PM - Bob Example: nye',
+      '15.03.24, 18:37 - Alice Example: hello',
+      '15/03/2024 18:37 - Bob Example: hello',
     ],
     test_negative: [
       '[15/03/24, 18:37:00] Alice: ISO variant',
       'Alice (2024-03-15 9:00 AM): iMessage',
     ],
-    source_doc: 'WhatsApp "Export chat" feature, US locale variant',
+    source_doc: 'WhatsApp "Export chat" feature, Android',
   },
 
   {
@@ -714,15 +722,16 @@ export const BUILTIN_PATTERNS: readonly PatternEntry[] = [
     // DiscordChatExporter TXT shape: `[03/15/2024 6:37 PM] Alice Example`
     // The body lands on the next line(s) (multi_line).
     regex:
-      /^\[(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2})\s*(AM|PM)\]\s+(.+)$/,
+      /^\[(\d{1,2}\/\d{1,2}\/\d{4})\s+(\d{1,2}):(\d{2})\s*(AM|PM)\]\s+(.+)$/,
     captures: {
-      // mm/dd/yyyy + hh:mm + AM/PM + speaker. Body on next line.
-      speaker_group: 7,
-      hour_group: 4,
-      minute_group: 5,
-      ampm_group: 6,
+      date_group: 1,
+      hour_group: 2,
+      minute_group: 3,
+      ampm_group: 4,
+      speaker_group: 5,
       text_group: 0, // body comes from next line (multi_line)
     },
+    date_order: 'month_first',
     date_source: 'inline',
     time_format: '12h_ampm',
     timezone_policy: 'inline_utc',
@@ -745,14 +754,16 @@ export const BUILTIN_PATTERNS: readonly PatternEntry[] = [
     origin: 'builtin',
     // Teams export: `Alice Smith, 3/15/2024 6:37 PM: hello`
     regex:
-      /^([\p{L}\p{N}][\p{L}\p{N}\s.'-]*?),\s+(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2})\s*(AM|PM):\s+(.*)$/u,
+      /^([\p{L}\p{N}][\p{L}\p{N}\s.'-]*?),\s+(\d{1,2}\/\d{1,2}\/\d{4})\s+(\d{1,2}):(\d{2})\s*(AM|PM):\s+(.*)$/u,
     captures: {
       speaker_group: 1,
-      hour_group: 5,
-      minute_group: 6,
-      ampm_group: 7,
-      text_group: 8,
+      date_group: 2,
+      hour_group: 3,
+      minute_group: 4,
+      ampm_group: 5,
+      text_group: 6,
     },
+    date_order: 'month_first',
     date_source: 'inline',
     time_format: '12h_ampm',
     timezone_policy: 'inline_utc',
