@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 gbrain-records = { workspace = true }
 gbrain-search = { workspace = true }
+gbrain-steps = { workspace = true }
 roaring = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

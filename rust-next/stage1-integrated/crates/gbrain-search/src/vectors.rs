@@ -717,7 +717,39 @@ impl Vectors {
     /// The vectors with the highest cosine to `query`, best first, among the pages in `within`.
     pub fn search_with(&self, query: &[f32], within: Option<&Pages>, count: usize, effort: Effort) -> io::Result<Vec<Hit>> {
         let query = self.rotation.unit(query).ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "not a query for this column"))?;
-        let mut look = self.few(within).unwrap_or_else(|| self.promising(&query, within, count, effort));
+        self.nearest_to(&query, within, count, effort)
+    }
+
+    /// The vectors nearest to any of a page's own, best first. Empty if the page has none.
+    pub fn like(&self, page: u32, within: &Pages, count: usize) -> io::Result<Vec<Hit>> {
+        let mut own = Vec::new();
+        {
+            // Nothing can take the slots while `pages` is held.
+            let pages = self.pages.read().unwrap();
+            let (mut bytes, mut v) = (vec![0; self.vector_bytes()], vec![0.0; self.rotation.width]);
+            for item in pages.get(&page).map_or(&[][..], |h| &h.items) {
+                self.read_vector(item.slot, &mut bytes, &mut v)?;
+                if crc32c(&bytes) == item.sum {
+                    own.push(v.clone());
+                } else {
+                    self.damage.store(true, SeqCst);
+                }
+            }
+        }
+        let mut hits = Vec::new();
+        for v in &own {
+            hits.extend(self.nearest_to(v, Some(within), count, Effort::default())?);
+        }
+        hits.sort_unstable_by(best_first);
+        let mut seen = HashSet::new();
+        hits.retain(|h| seen.insert((h.page, h.number)));
+        hits.truncate(count);
+        Ok(hits)
+    }
+
+    /// `query` is a unit vector in the index's own rotation.
+    fn nearest_to(&self, query: &[f32], within: Option<&Pages>, count: usize, effort: Effort) -> io::Result<Vec<Hit>> {
+        let mut look = self.few(within).unwrap_or_else(|| self.promising(query, within, count, effort));
         let (mut bytes, mut v) = (vec![0; self.vector_bytes()], vec![0.0; self.rotation.width]);
         let mut hits: Vec<Hit> = Vec::new();
         while !look.is_empty() {
@@ -726,7 +758,7 @@ impl Vectors {
             let mut scored = Vec::with_capacity(look.len());
             for (slot, page) in look.drain(..) {
                 self.read_vector(slot, &mut bytes, &mut v)?;
-                scored.push((f64::from(dot(&query, &v)), page, slot));
+                scored.push((f64::from(dot(query, &v)), page, slot));
             }
             scored.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
 
@@ -746,7 +778,7 @@ impl Vectors {
                 // Read again: nothing can take the slot while `pages` is held.
                 self.read_vector(slot, &mut bytes, &mut v)?;
                 if crc32c(&bytes) == item.sum {
-                    good.push(Hit { page, text_lsn: held.text_lsn, number: item.number, score: f64::from(dot(&query, &v)) });
+                    good.push(Hit { page, text_lsn: held.text_lsn, number: item.number, score: f64::from(dot(query, &v)) });
                 } else {
                     self.damage.store(true, SeqCst);
                 }

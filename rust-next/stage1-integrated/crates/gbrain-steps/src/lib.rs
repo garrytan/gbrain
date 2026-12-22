@@ -267,8 +267,7 @@ impl Outcome {
     /// results from the time the question names move up.
     pub fn order(&self, found: &[u32], count: usize, day: impl Fn(u32) -> Option<Day>) -> Vec<u32> {
         let mut out: Vec<u32> = self.answers.iter().map(|a| a.page).collect();
-        let shown = self.steps().filter(|s| s.stage != "links" || !self.answers.is_empty());
-        out.extend(shown.flat_map(|s| &s.used).map(|c| c.number));
+        out.extend(self.shown().map(|c| c.number));
         let mut rest: Vec<u32> = Vec::new();
         for page in found {
             rest.push(*page);
@@ -284,6 +283,22 @@ impl Outcome {
         out.extend(rest);
         let mut seen = Pages::new();
         out.retain(|n| seen.insert(*n));
+        out
+    }
+
+    /// What is shown ahead of ordinary results: the words behind the answers, and what a name or a belief led to.
+    fn shown(&self) -> impl Iterator<Item = &Cite> {
+        self.steps().filter(|s| s.stage != "links" || !self.answers.is_empty()).flat_map(|s| &s.used)
+    }
+
+    /// The passages of a page that are shown ahead of ordinary results.
+    pub fn passages(&self, page: u32) -> Vec<u32> {
+        let mut out = Vec::new();
+        for passage in self.shown().filter(|c| c.number == page).filter_map(|c| c.passage) {
+            if !out.contains(&passage) {
+                out.push(passage);
+            }
+        }
         out
     }
 

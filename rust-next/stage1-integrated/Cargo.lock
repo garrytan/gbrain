@@ -173,6 +173,7 @@ version = "0.1.0"
 dependencies = [
  "gbrain-records",
  "gbrain-search",
+ "gbrain-steps",
  "roaring",
  "serde",
  "serde_json",
