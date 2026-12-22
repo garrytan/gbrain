@@ -690,25 +690,36 @@ writes the note's file.
 
 ### Get back text an older version changed
 
-Older versions rewrote each note on import (#13398). The brain's database
-keeps the text each import read for 30 days, or for 7 days when its write
-journal is over 8 GiB (`persistence.receipt_retention_days`,
-`persistence.housekeeping.receipt_target_bytes`). After that it is gone.
+Older versions rewrote each note on import (#13398). The brain's database keeps
+the text each import read for 30 days, or for 7 days when its write journal is
+over 8 GiB. After that it is gone.
 
-1. Update gbrain first. An older version changes a restored note again.
-2. On the machine that holds the brain, stop `gbrain serve` if the brain is
-   PGLite.
-3. Write the earlier texts to a new folder outside your notes:
+1. Keep it from expiring. This works on older versions too:
 
    ```bash
-   bun ~/.bun/install/global/node_modules/gbrain/scripts/recover-import-originals.ts <source-id> ~/recovered-notes
+   gbrain config set persistence.receipt_retention_days 365
    ```
 
-   Each file is named after its note and the time of the import. `exact`
-   means its bytes match the file as it was before that import. The script
-   changes nothing in the source.
-4. Compare each one with the note as it is now, and copy back what you want.
+2. Update gbrain before you restore anything. An older version changes a
+   restored note again.
+3. List the notes that differ from what an import read, then write those
+   texts to a new folder outside your notes:
+
+   ```bash
+   gbrain repair import-originals --source <source-id>
+   gbrain repair import-originals --source <source-id> --out <new-folder>
+   ```
+
+   `exact bytes` means the file is byte for byte what the note was before that
+   import. The command never changes a note and never overwrites a file. It
+   can't tell gbrain's rewrite from your own later edit.
+4. Compare each text with its note, and copy back what you want.
 5. Run `gbrain sync --source <source-id>`. The restored notes stay as they are.
+6. Run `gbrain config unset persistence.receipt_retention_days`, or keep the
+   longer time. Keeping it makes the database grow more.
+
+Until you are done, don't purge these pages, and don't run
+`gbrain repair receipt-compaction --force`. Both delete the stored text.
 
 Two details that are easy to miss:
 

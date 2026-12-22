@@ -5,20 +5,22 @@
  * Fails when: an import changes a byte the page did not add (a YAML comment, key order, `02134`, `1.10`, a date, a byte
  * order mark, line endings, indentation, trailing spaces, a `## Timeline` heading), replaces a file it changes nothing in,
  * drops what only the database holds, re-renders a note it cannot add that to, or hands gbrain's own commit a secret that
- * only the raw file shows. PGLite always; Postgres too when DATABASE_URL is set.
+ * only the raw file shows; or when `gbrain repair import-originals` misses an earlier text, alters its bytes or writes anywhere
+ * but the new folder. PGLite always; Postgres too when DATABASE_URL is set.
  */
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { runImport } from '../src/commands/import.ts';
+import { parseRepairArgs } from '../src/commands/repair.ts';
+import { runRepairImportOriginals } from '../src/commands/repair-import-originals.ts';
 import { performSync } from '../src/commands/sync.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { makeImportHandler } from '../src/core/minions/handlers/import.ts';
 import { operations } from '../src/core/operations.ts';
 import { runManagedSourceLifecycle } from '../src/core/persistence/source-lifecycle.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
-import { recoverImportOriginals } from '../scripts/recover-import-originals.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { managedBrain, settleManagedGitEffects, type ManagedBrain } from './helpers/managed-brain.ts';
 
@@ -139,20 +141,33 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     expect(inGit(v.dir, 'show', 'HEAD:a.md')).toBe(note('by hand'));
   }, true), 180_000);
 
-  test('scripts/recover-import-originals.ts gives back the bytes a re-rendering import replaced, and a sync keeps them', () => vault(url, NOTES, async v => {
+  test('gbrain repair import-originals gives back the bytes a re-rendering import replaced, and a sync keeps them', () => vault(url, NOTES, async v => {
     await v.sync();
-    const lost = ['people/alice-example.md', 'notes/plain.md', 'notes/bom.md', 'notes/windows.md', 'notes/spaces.md'];
+    const lost = ['people/alice-example.md', 'notes/plain.md', 'notes/bom.md', 'notes/windows.md', 'notes/spaces.md'].sort();
     for (const path of lost) v.write(path, `---\ntitle: Rewritten\ntype: note\n${path.startsWith('people') ? 'tags: [advisor, team]\n' : ''}---\n\nRewritten ${path}\n`);
     await v.sync();
-    const out = join(v.root, '..', 'recovered');
-    const notes = await recoverImportOriginals(v.engine, S, out);
-    expect(notes.map(({ path, exact }) => ({ path, exact }))).toEqual([...lost].sort().map(path => ({ path, exact: true })));
-    for (const { path, written } of notes) {
-      expect(readFileSync(written, 'utf8')).toBe(NOTES[path]!);
-      v.write(path, readFileSync(written, 'utf8'));
+    const rewritten = lost.map(path => v.read(path)), out = join(v.root, '..', 'recovered');
+    const listed = await runRepairImportOriginals(v.engine, { source: S });
+    expect(listed).toMatchObject({ out: null, originals: lost.map(path => ({ path, note: 'differs' })) });
+    expect(existsSync(out)).toBe(false);
+    const { originals } = await runRepairImportOriginals(v.engine, { source: S, out });
+    expect(originals.map(({ path, exact }) => ({ path, exact }))).toEqual(lost.map(path => ({ path, exact: true })));
+    expect(lost.map(path => v.read(path))).toEqual(rewritten);
+    for (const { path, written } of originals) {
+      expect(readFileSync(written!, 'utf8')).toBe(NOTES[path]!);
+      expect(statSync(written!).mode & 0o777).toBe(0o600);
+      v.write(path, readFileSync(written!, 'utf8'));
     }
     await v.sync();
     for (const path of lost) expect(v.read(path)).toBe(NOTES[path]!);
-    await expect(recoverImportOriginals(v.engine, S, out)).rejects.toThrow('EEXIST');
+    await expect(runRepairImportOriginals(v.engine, { source: S, out })).rejects.toThrow('already exists');
+    await expect(runRepairImportOriginals(v.engine, { source: S, out: join(v.dir, 'recovered') })).rejects.toThrow('inside the source folder');
+    expect(existsSync(join(v.dir, 'recovered'))).toBe(false);
   }), 180_000);
+});
+
+test('gbrain repair import-originals takes a source and never --apply', () => {
+  expect(parseRepairArgs(['import-originals', '--source', S, '--out', '/tmp/new'])).toMatchObject({ kind: 'import-originals', source: S, out: '/tmp/new' });
+  expect(() => parseRepairArgs(['import-originals'])).toThrow('--source');
+  expect(() => parseRepairArgs(['import-originals', '--source', S, '--apply'])).toThrow('--apply');
 });

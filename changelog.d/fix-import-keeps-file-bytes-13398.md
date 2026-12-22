@@ -12,7 +12,7 @@ important: data-loss
 - A file whose bytes don't change is not replaced, so its modification time stays too.
 
 ### Added
-- `scripts/recover-import-originals.ts` writes the text an older version changed to a new folder, byte for byte. The brain keeps that text for 30 days after the import, or 7 days on a very large brain. The steps are in [Get back text an older version changed](docs/guides/multi-source-brains.md#get-back-text-an-older-version-changed).
+- `gbrain repair import-originals --source <id>` lists the notes whose earlier text an import had read and that differ now. With `--out <new-folder>` it also writes those texts there, byte for byte. It never changes a note or overwrites a file. The brain keeps the texts for 30 days after the import, or 7 days when its write journal is large. The steps are in [Get back text an older version changed](docs/guides/multi-source-brains.md#get-back-text-an-older-version-changed).
 
 <!-- behavior-change: import_keeps_file_bytes_13398 -->
 
