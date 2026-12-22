@@ -95,16 +95,20 @@ hooks:
       timeout: 10
 ```
 
-The command is self-contained: it echoes the rule as Hermes's `{"context": ...}`
-wire shape, starts no gbrain process and needs no path on the Hermes host but
-`/bin/echo`. Hermes appends that context to each user message, so the rule
+That is the command when setup finds no `bun`. With one, the command also adds the
+active task: `/bin/sh` starts that `bun` by its absolute path, which setup first
+tries with the PATH of the service `hermes gateway install` writes (it has no
+`~/.bun/bin`), and prints the rule alone if no `bun` starts. Either way it prints
+Hermes's `{"context": ...}` wire shape and starts no gbrain process. Hermes appends that context to each user message, so the rule
 reaches the model next to the turn instead of only in the system prompt. Text
 outside the markers is never touched, and a re-run after an upgrade rewrites the
 command and moves its approval. When config.yaml already has a `hooks:` section,
 setup prints the entry to add yourself instead; approve it when Hermes asks (or
-set `HERMES_ACCEPT_HOOKS=1`). `hermes hooks doctor` checks it: setup runs it
-when `hermes` is on PATH and exits non-zero with `turn_hook_not_loaded` when the
-hook is not healthy ([repair](../guides/repair.md#turn-hook-not-loaded)).
+set `HERMES_ACCEPT_HOOKS=1`). Setup and `gbrain doctor` run the command once with that service's PATH, and
+setup also runs `hermes hooks doctor` when `hermes` is on PATH; setup exits
+non-zero with `turn_hook_not_loaded` when the hook is not healthy
+([repair](../guides/repair.md#turn-hook-not-loaded)). `hermes hooks doctor` alone
+is not enough: it uses your shell's PATH and passes a hook that exits 127.
 `--no-instructions` and `--remove` take the hook and its approval out.
 
 Hermes lists gbrain's tools only inside `tool_search`'s description, so with an

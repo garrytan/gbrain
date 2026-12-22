@@ -244,7 +244,7 @@ describe('brain-first block: placement rules', () => {
     const first = await setup(b, ['hermes', '--gbrain-bin', b.bin]);
     expect(first.doc.turn_hook).toMatchObject({ action: 'write', path: join(b.home, '.hermes', 'config.yaml') });
     const hook = (load(config()) as any).hooks.pre_llm_call[0];
-    expect(hook.command.startsWith('/usr/bin/env bun --no-env-file --config=/dev/null -e ')).toBe(true);
+    expect(hook.command.startsWith('/bin/sh -c \'for b in "$1" bun; do o=$("$b" --no-env-file --config=/dev/null -e ')).toBe(true);
     mkdirSync(join(b.home, '.gbrain', 'integrations', 'continuity'), { recursive: true });
     writeFileSync(
       join(b.home, '.gbrain', 'integrations', 'continuity', 'turn1-envelope.json'),
@@ -285,7 +285,7 @@ describe('brain-first block: placement rules', () => {
     const legacyCmd = fallbackHook.command;
     await setup(noBun, ['hermes', '--gbrain-bin', noBun.bin]);
     const upgradedHook = (load(read(join(noBun.home, '.hermes', 'config.yaml'))) as any).hooks.pre_llm_call[0];
-    expect(upgradedHook.command.startsWith('/usr/bin/env bun --no-env-file --config=/dev/null -e ')).toBe(true);
+    expect(upgradedHook.command.startsWith('/bin/sh -c \'for b in "$1" bun; do o=$("$b" --no-env-file --config=/dev/null -e ')).toBe(true);
     const allowlist = JSON.parse(read(join(noBun.home, '.hermes', 'shell-hooks-allowlist.json'))).approvals as Array<{ command?: string }>;
     const approvedCmds = allowlist.map((e) => e.command);
     expect(approvedCmds).not.toContain(legacyCmd);

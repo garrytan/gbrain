@@ -4,8 +4,14 @@
  * that echoes `{"context": <rule>}`, which Hermes appends to every user
  * message. The block in SOUL.md reaches the system prompt only, and bots read
  * it as identity; this puts the same rule next to each turn. The command is
- * self-contained (no gbrain process per turn, no path that must exist on the
- * Hermes host), so a re-run after an upgrade rewrites it with the new text.
+ * self-contained (no gbrain process per turn), so a re-run after an upgrade
+ * rewrites it with the new text.
+ *
+ * Hermes starts the command with its own PATH, not setup's: the systemd unit
+ * `hermes gateway install` writes has no ~/.bun/bin on it (#13160). So the
+ * command that also carries the active task names a Bun by absolute path that
+ * setup has seen start under that PATH, and prints the rule alone when no Bun
+ * starts; `runHermesTurnHook` runs a hook the same way for setup and doctor.
  *
  * Ownership is by YAML comment markers; text outside them is never touched.
  * gbrain appends its block only when config.yaml has no top-level `hooks:`
@@ -23,21 +29,27 @@
  * and the reverse; the block goes when its last entry does.
  */
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, isAbsolute, join } from 'node:path';
 import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { loadBoundedYaml } from '../data-frontmatter.ts';
 import { probeBlock, removeBlock, spliceBlock, type BlockMarkers } from '../managed-block.ts';
 import { renderBrainFirstTurnRule, writeUnlessChanged, type BrainFirstAccess } from './brain-first.ts';
 import { isSkillResolverCommand } from './skill-resolver-lane.ts';
+import { launcherRuntimeDir, shellWords } from './hook-launcher.ts';
+import { shellQuote } from '../shell-quote.ts';
+import { bunSpawnSync } from '../spawn.ts';
 
 const MARKERS: BlockMarkers = { begin: '# gbrain:turn-rule:begin', end: '# gbrain:turn-rule:end', label: 'turn-rule', rerun: 'gbrain setup hermes --instructions-only' };
 const EVENT = 'pre_llm_call';
 const ALLOWLIST = 'shell-hooks-allowlist.json';
 
+const TURN_RULE_LEAD = 'GBrain: before answering this turn, check GBrain first (';
+
 function isValidTurnRuleText(text: unknown): text is string {
   return typeof text === 'string'
-    && text.startsWith('GBrain: before answering this turn, check GBrain first (')
+    && text.startsWith(TURN_RULE_LEAD)
     && text.includes(') for the people, companies, projects, meetings and decisions it touches.');
 }
 
@@ -60,44 +72,50 @@ function buildContinuityHookScript(base: string, explicitHome: string | null, sr
 }
 
 const BUN_FLAG_PREFIX = '--';
-const HERMES_BUN_PREFIX = `/usr/bin/env bun ${BUN_FLAG_PREFIX}no-env-file ${BUN_FLAG_PREFIX}config=/dev/null -e `;
-const HERMES_BUN_LEGACY_PREFIX = '/usr/bin/env bun -e ';
+const BUN_FLAGS = `${BUN_FLAG_PREFIX}no-env-file ${BUN_FLAG_PREFIX}config=/dev/null -e`;
+/** The forms before #13160, which find bun on Hermes's PATH: recognized so setup replaces them and doctor can say they fail. */
+const HERMES_ENV_BUN_PREFIX = `/usr/bin/env bun ${BUN_FLAGS} `;
+const HERMES_ENV_BUN_LEGACY_PREFIX = '/usr/bin/env bun -e ';
 
-function renderContinuityHookCommand(base: string, explicitHome: string | null, srcFilter: string | null, ownFilter: string | null): string {
-  const script = buildContinuityHookScript(base, explicitHome, srcFilter, ownFilter);
-  return `${HERMES_BUN_PREFIX}'${script.replace(/'/g, '\\u0027')}'`;
+/** $1 the recorded bun, $2 the reader, $3 the rule alone. A bun that moved onto Hermes's PATH still serves; with none, the rule goes out without the active task. */
+const HOOK_SH = `for b in "$1" bun; do o=$("$b" ${BUN_FLAGS} "$2" 2>/dev/null) && [ -n "$o" ] && { printf "%s\\n" "$o"; exit; }; done; printf "%s\\n" "$3"`;
+
+function renderContinuityHookCommand(bun: string, base: string, script: string): string {
+  return ['/bin/sh', '-c', HOOK_SH, 'gbrain-turn-rule', bun, script, JSON.stringify({ context: base })].map(shellQuote).join(' ');
 }
 
-/** Exact byte-for-byte match against renderContinuityHookCommand (or legacy unhardened form for upgrade revocation). */
-function isContinuityHookCommand(command: string, expectedBase?: string): boolean {
-  const lead = '\'const fs=require("node:fs"),os=require("node:os"),path=require("node:path");const base=';
-  let matchedPrefix: string | null = null;
-  if (command.startsWith(HERMES_BUN_PREFIX + lead)) {
-    matchedPrefix = HERMES_BUN_PREFIX;
-  } else if (expectedBase === undefined && command.startsWith(HERMES_BUN_LEGACY_PREFIX + lead)) {
-    matchedPrefix = HERMES_BUN_LEGACY_PREFIX;
-  }
-  if (!matchedPrefix) return false;
-  const fullPrefix = matchedPrefix + lead;
-  const semi = command.indexOf(';const envHome=', fullPrefix.length);
-  if (semi < 0) return false;
-  const assignPart = command.slice(fullPrefix.length, semi);
-  const m = /^("(?:[^"\\]|\\.)*"),explicitHome=(null|"(?:[^"\\]|\\.)*"),srcFilter=(null|"(?:[^"\\]|\\.)*"),ownFilter=(null|"(?:[^"\\]|\\.)*")$/.exec(assignPart);
-  if (!m) return false;
-  let base: unknown, explicitHome: unknown, srcFilter: unknown, ownFilter: unknown;
+/** The rule text of a script buildContinuityHookScript wrote, byte for byte; null for any other script. */
+function continuityScriptBase(script: string): string | null {
+  const m = /;const base=("(?:[^"\\]|\\.)*"),explicitHome=(null|"(?:[^"\\]|\\.)*"),srcFilter=(null|"(?:[^"\\]|\\.)*"),ownFilter=(null|"(?:[^"\\]|\\.)*");const envHome=/.exec(script);
+  if (!m) return null;
   try {
-    base = JSON.parse(m[1]!);
-    explicitHome = JSON.parse(m[2]!);
-    srcFilter = JSON.parse(m[3]!);
-    ownFilter = JSON.parse(m[4]!);
-  } catch { return false; }
-  if (!isValidTurnRuleText(base)) return false;
-  if (expectedBase !== undefined && base !== expectedBase) return false;
-  if ((explicitHome !== null && typeof explicitHome !== 'string')
-    || (srcFilter !== null && typeof srcFilter !== 'string')
-    || (ownFilter !== null && typeof ownFilter !== 'string')) return false;
-  const expectedScript = buildContinuityHookScript(base, explicitHome, srcFilter, ownFilter).replace(/'/g, '\\u0027');
-  return command === `${matchedPrefix}'${expectedScript}'`;
+    const [base, explicitHome, srcFilter, ownFilter] = m.slice(1).map((v) => JSON.parse(v) as string | null);
+    return isValidTurnRuleText(base) && script === buildContinuityHookScript(base, explicitHome!, srcFilter!, ownFilter!) ? base : null;
+  } catch { return null; }
+}
+
+interface ContinuityHook { base: string; bun: string | null }
+
+/** A command exactly as this gbrain (`bun`: the recorded one) or an earlier one (`bun: null`, found on PATH) writes it; null for anything else, so nothing edited or forged passes as gbrain's. */
+function parseContinuityHook(command: string): ContinuityHook | null {
+  const words = shellWords(command);
+  if (!words) return null;
+  if (words[0] === '/bin/sh' && words.length === 7) {
+    const [, , , , bun, script] = words as [string, string, string, string, string, string];
+    const base = isAbsolute(bun) && /^bun(\.exe)?$/i.test(basename(bun)) ? continuityScriptBase(script) : null;
+    return base !== null && command === renderContinuityHookCommand(bun, base, script) ? { base, bun } : null;
+  }
+  const prefix = [HERMES_ENV_BUN_PREFIX, HERMES_ENV_BUN_LEGACY_PREFIX].find((x) => command.startsWith(x));
+  if (!prefix) return null;
+  const script = words.at(-1)!.replace(/\\u0027/g, "'");
+  const base = continuityScriptBase(script);
+  return base !== null && command === `${prefix}'${script.replace(/'/g, '\\u0027')}'` ? { base, bun: null } : null;
+}
+
+/** `expectedBase`: the rule text the recorded access renders; the unhardened form counts only without one. */
+function isContinuityHookCommand(command: string, expectedBase?: string): boolean {
+  const hook = parseContinuityHook(command);
+  return !!hook && (expectedBase === undefined || (hook.base === expectedBase && !command.startsWith(HERMES_ENV_BUN_LEGACY_PREFIX)));
 }
 
 /** Exactly the echo hermesTurnHookCommand writes, or the dynamic continuity Turn-1 reader command (#8846, CF-6). */
@@ -109,6 +127,37 @@ function isTurnRuleEcho(command: string): boolean {
   try { context = (JSON.parse(m[1]!) as { context?: unknown }).context; } catch { return false; }
   return isValidTurnRuleText(context)
     && command === `/bin/echo '${JSON.stringify({ context }).replace(/'/g, '\\u0027')}'`;
+}
+
+/** The PATH of the systemd unit `hermes gateway install` writes: Hermes's own user directories, then the system ones; never ~/.bun/bin. */
+function hermesServicePath(): string {
+  const home = process.env.HOME || homedir();
+  return [...['.local/bin', '.cargo/bin', 'go/bin', '.npm-global/bin'].map((d) => join(home, d)), '/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin'].join(':');
+}
+
+/** full: the rule, and the active task when there is one; rule_only: no Bun starts, so the active task never does; failed: the turn gets nothing. */
+export type HermesTurnHookRun = { delivers: 'full' | 'rule_only' } | { delivers: 'failed'; why: string };
+
+/**
+ * Run a turn-rule command once as Hermes's gateway service does: no shell, that service's PATH. Only a command gbrain
+ * wrote, byte for byte, is run; null for any other (edited in place, say).
+ */
+export function runHermesTurnHook(command: string): HermesTurnHookRun | null {
+  if (!isTurnRuleEcho(command)) return null;
+  const argv = shellWords(command)!;
+  const run = (args: string[]): HermesTurnHookRun => {
+    try {
+      const r = bunSpawnSync(args, { cwd: '/', env: { HOME: process.env.HOME || homedir(), PATH: hermesServicePath() }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: LANES['turn-rule'].timeout * 1000 });
+      if (r.exitCode !== 0) return { delivers: 'failed', why: `exit ${r.exitCode ?? r.signalCode}${r.stderr.length ? `, ${r.stderr.toString().trim().split('\n').at(-1)}` : ''}` };
+      const context = (JSON.parse(r.stdout.toString()) as { context?: unknown }).context;
+      return typeof context === 'string' && context.includes(TURN_RULE_LEAD) ? { delivers: 'full' } : { delivers: 'failed', why: 'its output does not hold the rule' };
+    } catch (e) { return { delivers: 'failed', why: (e as Error).message }; }
+  };
+  if (!parseContinuityHook(command)?.bun) return run(argv);
+  // Without its last word (the rule alone) the command prints something only when a Bun ran the reader.
+  if (run([...argv.slice(0, -1), '']).delivers === 'full') return { delivers: 'full' };
+  const rule = run(argv);
+  return rule.delivers === 'full' ? { delivers: 'rule_only' } : rule;
 }
 
 export interface HermesTurnHookOutcome { action: 'write' | 'keep' | 'print' | 'remove' | 'skip'; path: string; detail: string; snippet?: string }
@@ -125,16 +174,15 @@ export function renderHermesTurn1ContinuityPayload(access: BrainFirstAccess, gbr
 }
 
 /**
- * Dynamic Hermes pre_llm_call command (no shell required — Hermes executes via shlex.split):
+ * Dynamic Hermes pre_llm_call command (Hermes splits it like shlex and starts /bin/sh, no shell parsing):
  * reads the live Turn-1 continuity snapshot on every turn so task_create / task_correct /
  * task_complete updates take effect immediately without re-running gbrain setup hermes (CF-6).
+ * `bun`: the absolute path to record (default: the bun this gbrain runs under).
  */
-export function hermesContinuityHookCommand(access: BrainFirstAccess, gbrainHome?: string | null, opts: { sourceId?: string; ownerId?: string } = {}): string {
+export function hermesContinuityHookCommand(access: BrainFirstAccess, gbrainHome?: string | null, opts: { sourceId?: string; ownerId?: string; bun?: string } = {}): string {
   const base = renderBrainFirstTurnRule(access, 'hermes');
   const explicitHome = gbrainHome && gbrainHome.trim() ? gbrainHome.trim() : null;
-  const srcFilter = opts.sourceId ? opts.sourceId : null;
-  const ownFilter = opts.ownerId ? opts.ownerId : null;
-  return renderContinuityHookCommand(base, explicitHome, srcFilter, ownFilter);
+  return renderContinuityHookCommand(opts.bun ?? process.execPath, base, buildContinuityHookScript(base, explicitHome, opts.sourceId || null, opts.ownerId || null));
 }
 
 export function hermesTurnHookCommand(access: BrainFirstAccess): string {
@@ -214,9 +262,27 @@ function revoke(hermesHome: string, command: string): void {
   });
 }
 
-/** Write or update the hook (accepted decision). Never throws: anything gbrain cannot edit safely is printed to add by hand. */
+/**
+ * The command for this install: the one that carries the active task, naming the first Bun that starts under Hermes's
+ * service PATH, else the plain echo of the rule. The Bun on setup's PATH comes first (as launcherRuntimeDir reads it), then
+ * the one the approved hook already names, so a re-run from a shell without bun keeps a hook that works.
+ */
+function turnRuleCommand(opts: { hermesHome: string; access: BrainFirstAccess; gbrainHome: string }): string {
+  const onPath = Bun.which('bun', { PATH: process.env.PATH ?? '' });
+  const dir = onPath || process.env.GBRAIN_CONTINUITY_HERMES_HOOK === '1' ? launcherRuntimeDir(process.env.PATH ?? '') : null;
+  const installed = inspectHermesTurnHook(opts.hermesHome);
+  for (const bun of [dir ? join(dir, 'bun') : onPath, installed.state === 'approved' ? parseContinuityHook(installed.command!)?.bun : null]) {
+    if (!bun || !isAbsolute(bun)) continue;
+    const command = hermesContinuityHookCommand(opts.access, opts.gbrainHome, { bun });
+    if (runHermesTurnHook(command)?.delivers === 'full') return command;
+  }
+  return hermesTurnHookCommand(opts.access);
+}
+
+/** Write or update the hook (accepted decision). `gbrainHome`: also carry the active task kept there, when a Bun can read it. Never throws: anything gbrain cannot edit safely is printed to add by hand. */
 export function syncHermesTurnHook(opts: { hermesHome: string; access: BrainFirstAccess; dryRun: boolean; gbrainHome?: string | null }): HermesTurnHookOutcome {
-  const command = opts.gbrainHome ? hermesContinuityHookCommand(opts.access, opts.gbrainHome) : hermesTurnHookCommand(opts.access);
+  const { gbrainHome } = opts;
+  const command = gbrainHome ? turnRuleCommand({ ...opts, gbrainHome }) : hermesTurnHookCommand(opts.access);
   return syncHermesHook({ hermesHome: opts.hermesHome, lane: 'turn-rule', command, dryRun: opts.dryRun });
 }
 

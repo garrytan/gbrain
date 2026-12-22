@@ -5595,7 +5595,11 @@ the install check found:
   (Codex: no matching trust entry, trust it in `/hooks`; OpenClaw:
   `hooks.allowConversationAccess` is off; Hermes: the command is not in
   `shell-hooks-allowlist.json`).
-- `hook_failed`: the Claude Code or Codex hook command exited non-zero.
+- `hook_failed`: the Claude Code or Codex hook command exited non-zero, or the
+  Hermes one did with the PATH of Hermes's gateway service. A Hermes hook written
+  by 0.60.877 to 0.60.881 looks for `bun` on that PATH, which has no `~/.bun/bin`.
+- `rule_only` (Hermes, `gbrain doctor` only): the hook adds the rule, but the
+  `bun` it names is gone, so the active task is left out.
 - `no_rule`: the hook ran but added no rule, usually because the
   brain-first block for that harness was opted out.
 - `not_loaded`: the harness's own check does not show the hook loaded.
@@ -5608,7 +5612,7 @@ with the harness's own command:
 | Claude Code | `/hooks` in a session lists the UserPromptSubmit hook |
 | Codex | `/hooks` in a session; trust the hook there if it asks |
 | OpenClaw | `openclaw plugins inspect gbrain-turn-rule --runtime --json` shows it loaded with `before_prompt_build` |
-| Hermes | `hermes hooks doctor` shows the `pre_llm_call` hook healthy |
+| Hermes | `gbrain doctor --only harness_wiring` runs the `pre_llm_call` hook with the gateway service's PATH and reports it `wired`; `hermes hooks doctor` shows it allowlisted, but passes one that exits 127 |
 
 `gbrain doctor --only harness_wiring --json` reports the same state per
 harness. opencode and Cursor have no per-turn hook gbrain can install; the

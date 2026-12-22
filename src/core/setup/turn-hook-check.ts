@@ -1,6 +1,7 @@
 /**
  * turn-hook-check.ts — is the per-turn brain-first hook wired, and does it
- * load? Read by doctor's harness_wiring check (`inspectTurnHook`, files only)
+ * load? Read by doctor's harness_wiring check (`inspectTurnHook`: files, plus
+ * one run of a Hermes hook command gbrain wrote, under the gateway's PATH)
  * and by every install path (`verifyTurnHook`, which also runs the hook or
  * the harness's own inspect command), so an install whose hook cannot load
  * fails loudly with the command that shows why.
@@ -24,7 +25,7 @@ import { gitBashPath, hookLauncherInCommand, hookLauncherState, type HookLaunche
 import type { LauncherLane } from './launcher-lanes.ts';
 import { enabledPluginLanes } from '../bootstrap/plugin-lanes.ts';
 import { brainFirstTarget, openclawConfigPath, parseJson5ish, readBrainFirstLedger } from './brain-first.ts';
-import { inspectHermesTurnHook } from './hermes-turn-hook.ts';
+import { inspectHermesTurnHook, runHermesTurnHook } from './hermes-turn-hook.ts';
 import { OPENCLAW_TURN_PLUGIN_ID, openclawTurnPluginDir } from './openclaw-turn-plugin.ts';
 import { isSkillResolverEntry } from './skill-resolver-lane.ts';
 import { isOtherGbrainEntry, isTurnRuleEntry, isTurnRuleHarness, removeTurnRuleHook, syncTurnRuleHook, type TurnHookOutcome, type TurnHookPaths } from './turn-hook.ts';
@@ -38,8 +39,8 @@ export const TURN_HOOK_NATIVE_INSPECT: Record<string, string> = {
 
 export interface TurnHookState {
   harness: string;
-  /** wired: a per-turn hook is configured; untrusted: configured but the harness will not run it yet; missing: none; not_supported: the harness has no per-turn hook gbrain can install. */
-  state: 'wired' | 'untrusted' | 'missing' | 'not_supported';
+  /** wired: a per-turn hook is configured; untrusted: configured but the harness will not run it yet; hook_failed (Hermes): configured and approved, but it exits with an error on every turn; rule_only (Hermes): it adds the rule but cannot add the active task; missing: none; not_supported: the harness has no per-turn hook gbrain can install. */
+  state: 'wired' | 'untrusted' | 'hook_failed' | 'rule_only' | 'missing' | 'not_supported';
   /** Which lane carries it. */
   via?: 'setup' | 'bootstrap' | 'turn-rule' | 'plugin' | 'native';
   detail: string;
@@ -65,7 +66,7 @@ function claudeEntries(path: string): Array<Record<string, unknown>> {
 const isGbrainPromptEntry = (e: Record<string, unknown>) =>
   !isSkillResolverEntry(e) && (isTurnRuleEntry(e) || typeof e[GBRAIN_HOOK_MARKER_KEY] === 'string' || !!classifyHarnessHook(e, 'UserPromptSubmit', 'any'));
 
-/** Files only, no process run. `projectDir`: a project-scope Claude Code install's directory; `managedDir`: Claude Code's managed-settings directory (default: the system one). */
+/** Files only, except that an approved Hermes command is run once (runHermesTurnHook). `projectDir`: a project-scope Claude Code install's directory; `managedDir`: Claude Code's managed-settings directory (default: the system one). */
 export function inspectTurnHook(harness: string, opts: { projectDir?: string; managedDir?: string } = {}): TurnHookState {
   const native_inspect = TURN_HOOK_NATIVE_INSPECT[harness];
   const plugin = enabledPluginLanes('gbrain').find((l) => l.harness === harness);
@@ -115,7 +116,10 @@ export function inspectTurnHook(harness: string, opts: { projectDir?: string; ma
     const h = inspectHermesTurnHook(soul ? dirname(soul) : '', recorded?.access);
     if (h.state === 'absent') return { harness, state: 'missing', detail: `no gbrain pre_llm_call hook in ${h.path}`, native_inspect };
     if (h.state === 'unapproved') return { harness, state: 'untrusted', via: 'native', detail: `the gbrain pre_llm_call hook in ${h.path} is not in Hermes's shell-hooks-allowlist.json, so Hermes does not run it`, native_inspect };
-    return { harness, state: 'wired', via: 'native', detail: `pre_llm_call hook in ${h.path}, approved`, native_inspect };
+    const ran = runHermesTurnHook(h.command!);
+    if (ran?.delivers === 'failed') return { harness, state: 'hook_failed', via: 'native', detail: `the gbrain pre_llm_call hook in ${h.path} is approved but fails with the PATH Hermes's Linux gateway service has (${ran.why})`, native_inspect };
+    if (ran?.delivers === 'rule_only') return { harness, state: 'rule_only', via: 'native', detail: `the gbrain pre_llm_call hook in ${h.path} names a bun that no longer starts`, native_inspect };
+    return { harness, state: 'wired', via: 'native', detail: `pre_llm_call hook in ${h.path}, approved${ran ? '' : '; not run here, because it is not a command this gbrain writes'}`, native_inspect };
   }
   return { harness, state: 'not_supported', detail: `${harness} has no per-turn hook gbrain can install; the rule reaches it only through its instruction file` };
 }
@@ -240,8 +244,10 @@ export interface TurnHookVerdict { ok: boolean; state: TurnHookState; reason: st
 /**
  * Install-time proof that the hook loads: Claude Code and Codex run the
  * configured command once and look for the rule in its output; OpenClaw runs
- * its runtime inspect; Hermes runs `hermes hooks doctor`. A harness binary
- * that is not on PATH leaves the file-level answer standing.
+ * its runtime inspect; Hermes runs the command itself (`hermes hooks doctor`
+ * passes one that exits 127, and runs it with setup's PATH), then `hermes
+ * hooks doctor`. A harness binary that is not on PATH leaves inspectTurnHook's
+ * answer standing.
  */
 export function verifyTurnHook(harness: string, opts: { projectDir?: string; run?: Run; which?: (bin: string) => string | null; platform?: NodeJS.Platform; bash?: () => string | null } = {}): TurnHookVerdict {
   const run = opts.run ?? defaultRun;
@@ -250,7 +256,7 @@ export function verifyTurnHook(harness: string, opts: { projectDir?: string; run
   const fail = (reason: string, message: string): TurnHookVerdict => ({ ok: false, state, reason, message });
   if (state.state === 'not_supported') return { ok: true, state, reason: 'not_supported', message: state.detail };
   if (state.state === 'missing') return fail('missing', state.detail);
-  if (state.state === 'untrusted') return fail('untrusted', state.detail);
+  if (state.state === 'untrusted' || state.state === 'hook_failed') return fail(state.state, state.detail);
   if (state.via === 'plugin') return { ok: true, state, reason: 'plugin_lane', message: `${state.detail}; check it with ${state.native_inspect}` };
   if ((harness === 'claude-code' || harness === 'codex') && state.command) {
     // A command from a project's settings file is the repo's, not the user's: never run it.
@@ -287,13 +293,12 @@ export function verifyTurnHook(harness: string, opts: { projectDir?: string; run
 /**
  * The operator-protocol fix for a hook that is missing or does not load:
  * re-run the install that writes it, then verify with the harness's own
- * inspect command (OpenClaw, Hermes) or doctor (Claude Code, Codex, whose
- * inspect is the in-session /hooks menu).
+ * inspect command (OpenClaw) or doctor (Claude Code, Codex, whose inspect is
+ * the in-session /hooks menu; Hermes, whose own check passes a hook that exits 127).
  */
 export function turnHookFix(harness: string, rerun: string[]): Action {
   const native = TURN_HOOK_NATIVE_INSPECT[harness];
-  const verify = harness === 'openclaw' ? ['openclaw', 'plugins', 'inspect', OPENCLAW_TURN_PLUGIN_ID, '--runtime', '--json']
-    : harness === 'hermes' ? ['hermes', 'hooks', 'doctor'] : ['gbrain', 'doctor', '--only', 'harness_wiring', '--json'];
+  const verify = harness === 'openclaw' ? ['openclaw', 'plugins', 'inspect', OPENCLAW_TURN_PLUGIN_ID, '--runtime', '--json'] : ['gbrain', 'doctor', '--only', 'harness_wiring', '--json'];
   return { argv: rerun, consent: ['persistent_install'], actor: 'agent', requires_exclusive: false, verify: { argv: verify },
     why: `Writes the per-turn hook that puts "check gbrain first" next to every turn; without it agents rarely use the brain. ${native ? `The harness's own check: ${native}.` : ''}`.trim() };
 }
