@@ -88,6 +88,8 @@ import { invokeAI, sdkInvocationUsage, responseInvocationUsage, hasAIInvocationG
 import { installAICallLogFromEnv } from './call-log.ts';
 import { cachedQueryEmbedding, clearQueryEmbedCache, queryEmbedCacheKey, queryEmbedGeneration, storeQueryEmbedding } from './query-embed-cache.ts';
 import { createGuardedGeneration, chatInvocation } from './guarded-generation.ts';
+import { CHAT_RETRIES, chatRetryWaitMs } from './chat-retry.ts';
+import { abortableSleep } from '../retry.ts';
 installAiSdkWarningWriter();
 const guardedGeneration = createGuardedGeneration(() => DEFAULT_MAX_OUTPUT_TOKENS);
 const guardedExpansion = createGuardedGeneration(() => DEFAULT_MAX_OUTPUT_TOKENS, 'gateway.expand');
@@ -3522,12 +3524,25 @@ export async function chat(opts: ChatOpts): Promise<ChatResult> {
   // settles the reservation by id; the finally frees an attempt that never
   // billed (provider resolution failed, an invocation policy refused it).
   const policy = resolveChatCachePolicy(opts, modelStrEarly, gw().config);
-  const reservation = tracker?.reserve({ modelId: modelStrEarly, estimatedInputTokens, maxOutputTokens, cacheWriteTtl: policy.cacheWriteTtl, kind: 'chat', label: 'gateway.chat' });
-  const chatRecord = { requestedModelId: modelStrEarly, purpose: opts.purpose, label: 'gateway.chat', reservation };
-  try {
-    return await chatAdmitted(opts, { policy, tracker, modelStrEarly, estimatedInputTokens, maxOutputTokens, chatRecord });
-  } finally {
-    tracker?.release(reservation);
+  const estimate = { modelId: modelStrEarly, estimatedInputTokens, maxOutputTokens, cacheWriteTtl: policy.cacheWriteTtl, kind: 'chat' as const, label: 'gateway.chat' };
+  // #13159: under a cap the SDK makes one attempt per reservation, so its retries are made here, each with its own.
+  const retries = tracker?.cap !== undefined && !hasAIInvocationGuard() ? opts.maxRetries ?? tracker.providerRetries ?? CHAT_RETRIES : 0;
+  const timeoutMs = opts.timeoutMs ?? AI_CHAT_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
+  const attemptOpts = retries > 0 ? { ...opts, abortSignal: withDefaultTimeout(opts.abortSignal, timeoutMs) } : opts;
+  for (let retry = 0; ; retry++) {
+    const reservation = tracker?.reserve(estimate);
+    const chatRecord = { requestedModelId: modelStrEarly, purpose: opts.purpose, label: 'gateway.chat', reservation };
+    try {
+      return await chatAdmitted(attemptOpts, { policy, tracker, modelStrEarly, estimatedInputTokens, maxOutputTokens, chatRecord });
+    } catch (err) {
+      const waitMs = retry < retries && !opts.abortSignal?.aborted ? chatRetryWaitMs(err, retry) : null;
+      if (waitMs === null || Date.now() + waitMs >= deadline || !tracker!.hasRoomFor(estimate)) throw err;
+      await abortableSleep(waitMs, opts.abortSignal).catch(() => opts.abortSignal!.throwIfAborted());
+      if (!tracker!.hasRoomFor(estimate)) throw err;
+    } finally {
+      tracker?.release(reservation);
+    }
   }
 }
 
