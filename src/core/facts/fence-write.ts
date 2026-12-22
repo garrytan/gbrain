@@ -286,7 +286,7 @@ export async function commitFactFenceFile(
 
 /** #10288: the date an empty fence cell on this page projects to (the page's fact date), as sync reads it. */
 async function bodyFactDate(engine: BrainEngine, sourceId: string, slug: string, body: string, dates: DateReading): Promise<Date | undefined> {
-  const [stored] = await engine.executeRaw<StoredPageDate>('SELECT frontmatter, effective_date, effective_date_source FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]);
+  const stored = await engine.getPage(slug, { sourceId }) as StoredPageDate | null ?? undefined;
   return pageFactDate({ slug, frontmatter: parseMarkdown(body, `${slug}.md`).frontmatter, stored, ...dates }) ?? undefined;
 }
 

@@ -655,7 +655,6 @@ src/core/backfill-base.ts#getCheckpoint	catch_empty	1
 src/core/backfill-base.ts#runBackfill	capability_refusal_swallowed	2
 src/core/backfill-base.ts#runBackfill>writeBatch<anon@1>	capability_refusal_swallowed	2
 src/core/backfill-base.ts#runBackfill>writeBatch<anon@1>	promise_catch_empty	1
-src/core/backfill-effective-date.ts#backfillEffectiveDate	promise_catch_empty	1
 src/core/backfill-effective-date.ts#clearCheckpoint	capability_refusal_swallowed	1
 src/core/backfill-effective-date.ts#clearCheckpoint	catch_empty	1
 src/core/backfill-effective-date.ts#getCheckpoint	capability_refusal_swallowed	1
@@ -875,7 +874,6 @@ src/core/cycle.ts#acquireFileLock>release	catch_empty	1
 src/core/cycle.ts#resolveSourceForDir	capability_refusal_swallowed	1
 src/core/cycle.ts#resolveSourceForDir	catch_empty	1
 src/core/cycle.ts#runCycleUnscoped	promise_catch_empty	1
-src/core/cycle/atom-source-date.ts#transcriptAtomSourceDate	promise_catch_empty	1
 src/core/cycle/attribution-checks.ts#attributionChecksEnabled	catch_empty	1
 src/core/cycle/base-phase.ts#BaseCyclePhase.resolveBudgetUsd	promise_catch_empty	1	landed on master (#10033) after this guard was written; known debt, fix by a typed degraded marker
 src/core/cycle/bookkeeping-gc.ts#runPhaseBookkeepingGc	catch_empty	1
@@ -1136,7 +1134,6 @@ src/core/import-file.ts#importFromContent>importScreened	promise_catch_empty	1
 src/core/import-file.ts#importFromContent>importScreened<anon@4><anon@2>	catch_empty	1
 src/core/import-file.ts#importFromContent>importScreened>applyPrepared	promise_catch_empty	1
 src/core/import-file.ts#importImageFile>spec.after	catch_empty	1
-src/core/import-file.ts#loadBrainTimeZone	promise_catch_empty	1
 src/core/import-file.ts#maybeOcrGated	catch_empty	1
 src/core/import-file.ts#maybeOcrGated>bump	catch_empty	1
 src/core/import-file.ts#ocrBudgetExceeded	catch_empty	1
@@ -1692,8 +1689,6 @@ src/core/search/entity-anchor.ts#entityAnchoringEnabled	catch_empty	1
 src/core/search/eval.ts#runQuery	promise_catch_empty	1
 src/core/search/evidence-date.ts#evidenceDateHeaderEnabled	catch_empty	1
 src/core/search/evidence-date.ts#evidenceTitlesEnabled	catch_empty	1
-src/core/search/evidence-date.ts#loadPageDateHeaders	promise_catch_empty	1
-src/core/search/evidence-date.ts#withFactDateHeaders	promise_catch_empty	1
 src/core/search/evidence-delivery.ts#configNumber	catch_empty	1
 src/core/search/evidence-delivery.ts#resolveEvidencePlan	catch_empty	1
 src/core/search/evidence-delivery.ts#selectLongPages	capability_refusal_swallowed	1
@@ -1706,7 +1701,6 @@ src/core/search/fact-relevance.ts#wordStems	capability_refusal_swallowed	1
 src/core/search/fact-relevance.ts#wordStems	catch_empty	1
 src/core/search/facts-arm.ts#applyFactSourcePages	capability_refusal_swallowed	1
 src/core/search/facts-arm.ts#factSourcePagesEnabled	catch_empty	1
-src/core/search/facts-arm.ts#observedDates	promise_catch_empty	1
 src/core/search/facts-arm.ts#queryFactsArmEnabled	catch_empty	1
 src/core/search/facts-arm.ts#queryFactsBlockEnabled	catch_empty	1
 src/core/search/facts-arm.ts#temporalFactReserveEnabled	catch_empty	1

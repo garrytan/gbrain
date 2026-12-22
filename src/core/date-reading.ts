@@ -8,15 +8,16 @@ import { DATE_ORDERS, isDateOrder, readWrittenDate, type DateOrder, type DateRea
 
 type ConfigReader = Pick<BrainEngine, 'getConfig'>;
 
-const warned = new Set<string>();
+let warned = '';
 function warnOnce(message: string): void {
-  if (!warned.has(message)) process.stderr.write(`[import] ${message}\n`);
-  warned.add(message);
+  if (warned.includes(message)) return;
+  process.stderr.write(`[import] ${message}\n`);
+  warned += `${message}\n`;
 }
 
 /** `brain.timezone` (IANA) for offset-less frontmatter datetimes; unset or invalid reads them as UTC. */
 export async function loadBrainTimeZone(engine: ConfigReader): Promise<string | undefined> {
-  const configured = (await engine.getConfig('brain.timezone').catch(() => null))?.trim();
+  const configured = (await engine.getConfig('brain.timezone'))?.trim();
   if (!configured || isValidTimeZone(configured)) return configured || undefined;
   warnOnce(`invalid brain.timezone "${configured}"; reading naive datetimes as UTC`);
   return undefined;
@@ -24,7 +25,7 @@ export async function loadBrainTimeZone(engine: ConfigReader): Promise<string | 
 
 /** `brain.date_order`; unset or invalid leaves dots day first and slashes month first. */
 async function loadDateOrder(engine: ConfigReader): Promise<DateOrder | undefined> {
-  const configured = (await engine.getConfig('brain.date_order').catch(() => null))?.trim();
+  const configured = (await engine.getConfig('brain.date_order'))?.trim();
   if (!configured) return undefined;
   if (isDateOrder(configured)) return configured;
   warnOnce(`invalid brain.date_order "${configured}" (expected ${DATE_ORDERS.join(' or ')}); reading dots day first and slashes month first`);
