@@ -495,7 +495,8 @@ async function advance(ctx: OperationContext, r: CorrectReceipt, owner: boolean,
         }
         if (own?.state !== 'committed') {
           const ended = r.fact.action === 'replace' && r.steps.fact?.fact_id ? await replacementEnded(engine, r.steps.fact.fact_id, r.source_id) : null;
-          if (ended) throw new OperationError('invalid_params', `target_superseded: ${ended}, so the rule was left proposed.`);
+          if (ended) throw new OperationError('invalid_params', `target_superseded: ${ended}, so the rule was left proposed.`,
+            `Retire ${ruleIdOf(r.rule.slug)} with gbrain rules retire ${ruleIdOf(r.rule.slug)}, and save a new correction if the rule is still right.`);
           retryEnded(own);
           const activate = async (writer: OperationContext) => {
             const who = await requestPrincipalForContext(writer);
