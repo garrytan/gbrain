@@ -18,6 +18,8 @@ tools:
   - put_page
   - add_timeline_entry
 mutating: true
+hardening_docs:
+  - hardening.md
 when_to_use: "Use when the user asks: \"add task\", \"complete task\", \"what are my tasks\", \"task list\", \"defer task\"."
 ---
 
@@ -80,8 +82,12 @@ Map user intent deterministically before touching state:
 
 ## Hardening notes
 
-Read [hardening.md](hardening.md) for the full `#11257` eval-loop hardened operational workflow, safety gates, and verified CLI/MCP commands for this skill (kept past the 4,096-byte BM25F routing prefix so calibrated `v0.60.781.0` routing stays intact).
+Read [hardening.md](hardening.md) for the full `#11257` eval-loop hardened operational workflow, safety gates, and verified CLI/MCP commands for this skill (kept past the 4,096-byte BM25F routing prefix so calibrated `v0.60.781.0` routing stays intact; auto-inlined via `hardening_docs` by inlining GBrain skill loaders such as `gbrain bundled-skill`, MCP v1 `get_skill`, brain-resident `locate`, and `getLegacySharedSkill`).
 
+- **Authoritative override of locked prefix (read-only `Load` vs authorized initialization):** Because the routing prefix above is byte-locked inside `[0, 4096)` for calibrated `#11257` BM25F routing, this note and the auto-inlined [hardening.md](hardening.md) **supersede** the legacy `## Phases` Step 1 (`Load`) and `## Edge Cases` (`First run`) initialization rules wherever they conflict (preserving `## Phases` Step 4's `Review: Read-only. Never mutates.` guarantee):
+  - **Read-only `Load` and `review` / `list`:** `Load` only calls `get_page("ops/tasks")` — never create `ops/tasks`, never copy `ops/tasks.md`, and never call `put_page` or `add_timeline_entry` during `Load`. On read-only `review` / `list`, whether `ops/tasks` exists, is absent without legacy data, or is absent while legacy `ops/tasks.md` exists, perform **zero writes** (`saved: false`) and **never request page creation or legacy copy**.
+  - **Validate before initialization:** Validate action and required inputs first. An invalid `add` (missing/blank description, invalid priority, or invalid due date) or a lookup on an absent page (`complete` / `defer` / `reprioritize` / `remove` → `not_found`) MUST fail with **zero writes** (`saved: false`) before any legacy lookup or page initialization.
+  - **Read-only legacy check, then authorized single-write initialization (valid `add` only):** Only after a valid `add` passes Step 2 input validation when canonical `ops/tasks` is absent, inspect legacy `ops/tasks.md` read-only (`include_content: true, body: "full", source_id: "__all__"`) if present for near-duplicate checking, monotonic ID minting, and carryover disclosure (`status: needs_confirmation, saved: false`, naming any carryover + exact `source_id` + extraction cost). Only after owner authorization in `hardening.md` Step 4, start from legacy `ops/tasks.md`'s full `content` when present — preserving its frontmatter (`visibility`, `readers`, `tags`, custom keys), non-task sections, and timeline while leaving `ops/tasks.md` in place — or start from the Output Format template when absent, apply the validated new task, and persist in **exactly one** `put_page("ops/tasks", ...)` write — unconditionally passing the legacy page's exact `source_id` (even when `"default"`) so non-writable legacy sources fail closed, and running `add_timeline_entry` only when the saved `source_id` is confirmed to equal the connection's bound write source (`ctx.sourceId ?? 'default'`; treating source-mismatch `permission_denied`, `page_not_found`, or `revision_conflict` as a non-fatal audit skip without creating a second page).
 - **Scope boundary (`#9526`):** `ops/tasks` in the brain is the user's **personal task list** (searchable across agent swaps; see `docs/guides/repo-architecture.md` — never duplicate it in `agent-repo/tasks/current.md`). Project or engineering backlogs belong in the project's own repository or issue tracker, not in `ops/tasks`.
 
 ## Output Format

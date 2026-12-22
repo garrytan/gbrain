@@ -35,5 +35,8 @@ export async function run(args: string[]): Promise<void> {
     return;
   }
   const { runEngineStatus } = await import('../../commands/engine-status.ts');
-  setCliExitVerdict(await runEngineStatus(args));
+  const { getCliOptions } = await import('../../core/cli-options.ts');
+  const cliBrain = getCliOptions().brain;
+  const statusArgs = cliBrain && !args.includes('--brain') ? [...args, '--brain', cliBrain] : args;
+  setCliExitVerdict(await runEngineStatus(statusArgs));
 }

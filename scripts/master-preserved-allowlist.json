@@ -1,1 +1,11 @@
-[]
+[
+  {
+    "path": ".github/workflows/rust-master-preserved.yml",
+    "masterBlob": "445935bb91ee4486197b28eee6a356a83b37096e",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "72efafbb62550039ae0c3ed3317c838767e2cb9a",
+    "reason": "Retire duplicate advisory pull_request workflow covered by required Rust master preserved (base)."
+  }
+]

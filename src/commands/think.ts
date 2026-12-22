@@ -7,7 +7,8 @@
  */
 import type { BrainEngine } from '../core/engine.ts';
 import { runThink, persistSynthesis, stripGapsSection } from '../core/think/index.ts';
-import { loadConfig, isThinClient } from '../core/config.ts';
+import { isThinClient } from '../core/config.ts';
+import { tryLoadConfig } from '../cli/safe-config.ts';
 import { callRemoteTool, unpackToolResult } from '../core/mcp-client.ts';
 import { canonicalLookup } from '../core/model-pricing.ts';
 import { embedQueryWithPrefix } from '../core/search/query-prefix.ts';
@@ -150,7 +151,7 @@ prints what would have been the input (exit 0).
     throw e;
   };
   const reportPending = (receipts: OperationError[]) => { for (const p of receipts) writeCliError(p, 'think', { json: false }); };
-  const cfg = loadConfig();
+  const cfg = tryLoadConfig();
   if (isThinClient(cfg)) {
     if (save || take) {
       console.error(

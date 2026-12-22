@@ -35,20 +35,108 @@ const MARKERS: BlockMarkers = { begin: '# gbrain:turn-rule:begin', end: '# gbrai
 const EVENT = 'pre_llm_call';
 const ALLOWLIST = 'shell-hooks-allowlist.json';
 
-/** Exactly the echo hermesTurnHookCommand writes, for any access: one {context} key holding gbrain's rule text (#8846). */
+function isValidTurnRuleText(text: unknown): text is string {
+  return typeof text === 'string'
+    && text.startsWith('GBrain: before answering this turn, check GBrain first (')
+    && text.includes(') for the people, companies, projects, meetings and decisions it touches.');
+}
+
+function buildContinuityHookScript(base: string, explicitHome: string | null, srcFilter: string | null, ownFilter: string | null): string {
+  return [
+    'const fs=require("node:fs"),os=require("node:os"),path=require("node:path");',
+    `const base=${JSON.stringify(base)},explicitHome=${JSON.stringify(explicitHome)},srcFilter=${JSON.stringify(srcFilter)},ownFilter=${JSON.stringify(ownFilter)};`,
+    'const envHome=process.env.GBRAIN_HOME&&process.env.GBRAIN_HOME.trim();',
+    'const envSrc=(process.env.GBRAIN_SOURCE&&process.env.GBRAIN_SOURCE.trim())||null;',
+    'const effSrc=srcFilter||envSrc;',
+    'const home=explicitHome||(envHome?path.join(envHome,".gbrain"):path.join(os.homedir(),".gbrain"));',
+    'const p=path.join(home,"integrations","continuity","turn1-envelope.json");',
+    'let block="";',
+    'try{if(fs.existsSync(p)){const r=JSON.parse(fs.readFileSync(p,"utf8"));',
+    'if(r&&r.schema==="gbrain.continuity.turn1.v1"&&r.envelope&&r.envelope.status==="active"&&typeof r.rendered_block==="string"){',
+    'if((!effSrc||r.source_id===effSrc)&&(!ownFilter||r.owner_id===ownFilter)){',
+    'const b=r.rendered_block.trim();if(b&&Buffer.byteLength(b,"utf8")<=2048)block=b;}}}}catch{}',
+    'process.stdout.write(JSON.stringify({context:block?block+"\\n\\n"+base:base})+"\\n");',
+  ].join('');
+}
+
+const BUN_FLAG_PREFIX = '--';
+const HERMES_BUN_PREFIX = `/usr/bin/env bun ${BUN_FLAG_PREFIX}no-env-file ${BUN_FLAG_PREFIX}config=/dev/null -e `;
+const HERMES_BUN_LEGACY_PREFIX = '/usr/bin/env bun -e ';
+
+function renderContinuityHookCommand(base: string, explicitHome: string | null, srcFilter: string | null, ownFilter: string | null): string {
+  const script = buildContinuityHookScript(base, explicitHome, srcFilter, ownFilter);
+  return `${HERMES_BUN_PREFIX}'${script.replace(/'/g, '\\u0027')}'`;
+}
+
+/** Exact byte-for-byte match against renderContinuityHookCommand (or legacy unhardened form for upgrade revocation). */
+function isContinuityHookCommand(command: string, expectedBase?: string): boolean {
+  const lead = '\'const fs=require("node:fs"),os=require("node:os"),path=require("node:path");const base=';
+  let matchedPrefix: string | null = null;
+  if (command.startsWith(HERMES_BUN_PREFIX + lead)) {
+    matchedPrefix = HERMES_BUN_PREFIX;
+  } else if (expectedBase === undefined && command.startsWith(HERMES_BUN_LEGACY_PREFIX + lead)) {
+    matchedPrefix = HERMES_BUN_LEGACY_PREFIX;
+  }
+  if (!matchedPrefix) return false;
+  const fullPrefix = matchedPrefix + lead;
+  const semi = command.indexOf(';const envHome=', fullPrefix.length);
+  if (semi < 0) return false;
+  const assignPart = command.slice(fullPrefix.length, semi);
+  const m = /^("(?:[^"\\]|\\.)*"),explicitHome=(null|"(?:[^"\\]|\\.)*"),srcFilter=(null|"(?:[^"\\]|\\.)*"),ownFilter=(null|"(?:[^"\\]|\\.)*")$/.exec(assignPart);
+  if (!m) return false;
+  let base: unknown, explicitHome: unknown, srcFilter: unknown, ownFilter: unknown;
+  try {
+    base = JSON.parse(m[1]!);
+    explicitHome = JSON.parse(m[2]!);
+    srcFilter = JSON.parse(m[3]!);
+    ownFilter = JSON.parse(m[4]!);
+  } catch { return false; }
+  if (!isValidTurnRuleText(base)) return false;
+  if (expectedBase !== undefined && base !== expectedBase) return false;
+  if ((explicitHome !== null && typeof explicitHome !== 'string')
+    || (srcFilter !== null && typeof srcFilter !== 'string')
+    || (ownFilter !== null && typeof ownFilter !== 'string')) return false;
+  const expectedScript = buildContinuityHookScript(base, explicitHome, srcFilter, ownFilter).replace(/'/g, '\\u0027');
+  return command === `${matchedPrefix}'${expectedScript}'`;
+}
+
+/** Exactly the echo hermesTurnHookCommand writes, or the dynamic continuity Turn-1 reader command (#8846, CF-6). */
 function isTurnRuleEcho(command: string): boolean {
+  if (isContinuityHookCommand(command)) return true;
   const m = /^\/bin\/echo '([^']*)'$/.exec(command);
   if (!m) return false;
   let context: unknown;
   try { context = (JSON.parse(m[1]!) as { context?: unknown }).context; } catch { return false; }
-  return typeof context === 'string' && context.startsWith('GBrain: before answering this turn, check GBrain first (')
-    && context.includes(') for the people, companies, projects, meetings and decisions it touches.')
+  return isValidTurnRuleText(context)
     && command === `/bin/echo '${JSON.stringify({ context }).replace(/'/g, '\\u0027')}'`;
 }
 
 export interface HermesTurnHookOutcome { action: 'write' | 'keep' | 'print' | 'remove' | 'skip'; path: string; detail: string; snippet?: string }
 
 /** `/bin/echo '<json>'`: Hermes splits the command without a shell (and checks the first path, /bin/echo, exists), and a quote in the rule is a JSON escape. */
+import { readTurn1ContinuityBlockFromFs } from '../continuity/turn1-reader.ts';
+
+/** Cold Hermes Turn-1 pre_llm_call payload carrying the bounded <= 2 KB continuity envelope (CF-6). */
+export function renderHermesTurn1ContinuityPayload(access: BrainFirstAccess, gbrainHome?: string | null, opts: { sourceId?: string; ownerId?: string } = {}): { context: string; continuityBytes: number } {
+  const base = renderBrainFirstTurnRule(access, 'hermes');
+  const continuity = readTurn1ContinuityBlockFromFs(gbrainHome, { existsSync, readFileSync }, { sourceId: opts.sourceId, ownerId: opts.ownerId });
+  if (!continuity) return { context: base, continuityBytes: 0 };
+  return { context: `${continuity}\n\n${base}`, continuityBytes: Buffer.byteLength(continuity, 'utf8') };
+}
+
+/**
+ * Dynamic Hermes pre_llm_call command (no shell required — Hermes executes via shlex.split):
+ * reads the live Turn-1 continuity snapshot on every turn so task_create / task_correct /
+ * task_complete updates take effect immediately without re-running gbrain setup hermes (CF-6).
+ */
+export function hermesContinuityHookCommand(access: BrainFirstAccess, gbrainHome?: string | null, opts: { sourceId?: string; ownerId?: string } = {}): string {
+  const base = renderBrainFirstTurnRule(access, 'hermes');
+  const explicitHome = gbrainHome && gbrainHome.trim() ? gbrainHome.trim() : null;
+  const srcFilter = opts.sourceId ? opts.sourceId : null;
+  const ownFilter = opts.ownerId ? opts.ownerId : null;
+  return renderContinuityHookCommand(base, explicitHome, srcFilter, ownFilter);
+}
+
 export function hermesTurnHookCommand(access: BrainFirstAccess): string {
   return `/bin/echo '${JSON.stringify({ context: renderBrainFirstTurnRule(access, 'hermes') }).replace(/'/g, '\\u0027')}'`;
 }
@@ -127,8 +215,9 @@ function revoke(hermesHome: string, command: string): void {
 }
 
 /** Write or update the hook (accepted decision). Never throws: anything gbrain cannot edit safely is printed to add by hand. */
-export function syncHermesTurnHook(opts: { hermesHome: string; access: BrainFirstAccess; dryRun: boolean }): HermesTurnHookOutcome {
-  return syncHermesHook({ hermesHome: opts.hermesHome, lane: 'turn-rule', command: hermesTurnHookCommand(opts.access), dryRun: opts.dryRun });
+export function syncHermesTurnHook(opts: { hermesHome: string; access: BrainFirstAccess; dryRun: boolean; gbrainHome?: string | null }): HermesTurnHookOutcome {
+  const command = opts.gbrainHome ? hermesContinuityHookCommand(opts.access, opts.gbrainHome) : hermesTurnHookCommand(opts.access);
+  return syncHermesHook({ hermesHome: opts.hermesHome, lane: 'turn-rule', command, dryRun: opts.dryRun });
 }
 
 /** A `pre_llm_call` entry with exactly this command in config.yaml outside gbrain's block (pasted by hand from a printed snippet). */
@@ -262,9 +351,10 @@ export function inspectHermesTurnHook(hermesHome: string, access?: BrainFirstAcc
     const text = existsSync(path) ? readFileSync(path, 'utf8') : '';
     const probe = probeBlock(MARKERS, text);
     const printed = access && probe.state === 'absent' ? hermesTurnHookCommand(access) : null;
+    const expectedBase = access && probe.state === 'absent' ? renderBrainFirstTurnRule(access, 'hermes') : undefined;
     const pasted = probe.state === 'absent' ? (loadBoundedYaml(text) as { hooks?: Record<string, unknown> } | null)?.hooks?.[EVENT] : undefined;
-    // With no recorded access, a hand-added entry counts when it is exactly gbrain's rule echo.
-    const ours = (c: unknown): c is string => typeof c === 'string' && (printed ? c === printed : isTurnRuleEcho(c));
+    // With no recorded access, a hand-added entry counts when it is exactly gbrain's rule echo or dynamic continuity hook.
+    const ours = (c: unknown): c is string => typeof c === 'string' && (printed ? (c === printed || isContinuityHookCommand(c, expectedBase)) : isTurnRuleEcho(c));
     const command = probe.state === 'present' ? commandIn(probe.interior)
       : Array.isArray(pasted) ? pasted.map((e) => (e as { command?: unknown } | null)?.command).find(ours) ?? null : null;
     if (!command) return { state: 'absent', path };

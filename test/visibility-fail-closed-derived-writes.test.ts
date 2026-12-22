@@ -283,7 +283,9 @@ describe('already-affected rows: listed by doctor, previewed by the repair, chan
       }, TEST_WRITE_ATTRIBUTION));
       const [fact] = await engine.executeRaw<{ id: number }>(`INSERT INTO facts (source_id, fact, kind, entity_slug, visibility, source, context, valid_from)
         VALUES ($1, $2, 'fact', $3, 'world', 'mcp:put_page', $4, now()) RETURNING id`, [s.sourceId, CLAIM, PERSON, meeting]);
-      expect(await remoteReadable(s.remote)).toContain(CLAIM);
+      // Read-time provenance protection hides legacy world facts extracted from aliased-private pages before repair;
+      // derivedVisibilityCheck and visibilityRepair still detect and tighten the stored row.
+      expect(await remoteReadable(s.remote)).not.toContain(CLAIM);
 
       const check = await derivedVisibilityCheck(engine, s.sourceId);
       expect(check.status).toBe('warn');

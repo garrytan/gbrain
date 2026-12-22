@@ -136,7 +136,7 @@ export const CANDIDATE_FACT_SELECT = `SELECT f.id, f.fact, f.entity_slug, f.sour
 /** The live, unwithdrawn rows any discovery path reads (alias f, $1 the source, $2 the audit sources); a deleted conversation's rows are not. */
 export const CANDIDATE_FACT_WHERE = `f.source_id = $1 AND ${LIVE} AND NOT ${outcomeMarkerSql('f')} AND ${NOT_WITHDRAWN}
   AND NOT EXISTS (SELECT 1 FROM pages dp WHERE dp.source_id = f.source_id AND dp.slug = f.source_markdown_slug AND dp.deleted_at IS NOT NULL)
-  AND ((${derivedConversationRow('$2')} AND NOT ${holdingSlugSql('f.source_markdown_slug')} AND (f.entity_slug IS NULL OR ${unbackedEntitySql('f')}))
+  AND ((${derivedConversationRow('$2')} AND f.source_markdown_slug IS NOT NULL AND NOT ${holdingSlugSql('f.source_markdown_slug')} AND (f.entity_slug IS NULL OR ${unbackedEntitySql('f')}))
     OR (${holdingSlugSql('f.source_markdown_slug')} AND f.entity_slug IS NOT NULL AND ${unbackedEntitySql('f')}))`;
 
 interface RawFact { id: number | string; fact: string; entity_slug: string | null; page: string; visibility: 'private' | 'world'; dimension: string | null;

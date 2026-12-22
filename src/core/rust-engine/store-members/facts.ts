@@ -38,6 +38,8 @@ const FACT_DATES = ['valid_from', 'valid_until', 'expired_at', 'consolidated_at'
 const withVector = (row: Row): Row =>
   Array.isArray(row.embedding) ? { ...row, embedding: new Float32Array(row.embedding as number[]) } : row;
 const facts = (rows: Row[]): FactRow[] => rows.map((row) => withDates(withVector(row), FACT_DATES) as unknown as FactRow);
+const factsWithoutEmbedding = (rows: Row[]): FactRow[] =>
+  rows.map((row) => ({ ...withDates(row, FACT_DATES), embedding: null }) as unknown as FactRow);
 
 /** PGLite's inlined vector literal (engine-sql/facts.ts `toPgVectorLiteral`). */
 const vectorLiteral = (v: Float32Array | number[]): string => '[' + Array.from(v).join(',') + ']';
@@ -190,7 +192,7 @@ export const listFactsSince: Member<'listFactsSince'> = async (brain, sourceId, 
   const rows: Row[] = await storeCall({ member: 'listFactsSince' }, () => brain.listFactsSince({
     ...q, since: since.toISOString(), eventTime: opts?.eventTime === true, offset: offsetOf('listFactsSince', opts?.offset),
   }));
-  return facts(rows);
+  return factsWithoutEmbedding(rows);
 };
 
 const KEYSET_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?Z$/;
@@ -202,7 +204,7 @@ export const listFactsKeyset: Member<'listFactsKeyset'> = async (brain, sourceId
     ...q, kinds: undefined, unconsolidatedOnly: false,
     after: after === null ? undefined : { createdAt: after.createdAt, id: after.id },
   }));
-  return facts(rows);
+  return factsWithoutEmbedding(rows);
 };
 
 export const listFactsBySession: Member<'listFactsBySession'> = async (brain, sourceId, sessionId, opts) => {
@@ -210,7 +212,7 @@ export const listFactsBySession: Member<'listFactsBySession'> = async (brain, so
   const rows: Row[] = await storeCall({ member: 'listFactsBySession' }, () => brain.listFactsBySession({
     ...q, sessionId, offset: offsetOf('listFactsBySession', opts?.offset),
   }));
-  return facts(rows);
+  return factsWithoutEmbedding(rows);
 };
 
 export const listSupersessions: Member<'listSupersessions'> = async (brain, sourceId, opts) => {

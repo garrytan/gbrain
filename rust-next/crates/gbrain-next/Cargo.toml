@@ -1,0 +1,23 @@
+[package]
+name = "gbrain-next"
+description = "Public embeddable Rust facade for gbrain-next Direction B persistent ACID memory & lexical retrieval"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+gbrain-next-domain.workspace = true
+gbrain-next-storage.workspace = true
+gbrain-next-index.workspace = true
+redb.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+unicode-normalization.workspace = true
+
+[lints]
+workspace = true
+

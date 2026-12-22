@@ -7,26 +7,70 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from './engine.ts';
+import { engineKey } from './engine-key.ts';
 
-const schemaLockScope = new AsyncLocalStorage<{ engine: BrainEngine; assertHeld: () => Promise<void>; released: boolean }>();
-const inProcessSchemaLocks = new WeakMap<BrainEngine, Promise<void>>();
+const IN_PROCESS_LOCK_TIMEOUT_MS = 10 * 60 * 1000;
+const IN_PROCESS_LOCK_HEARTBEAT_MS = 30_000;
 
-/** Run `fn` holding the schema migration lock; a nested call on the same engine inside `fn` reuses it. */
-export async function withSchemaMigrationLock<T>(engine: BrainEngine, fn: () => Promise<T>): Promise<T> {
+const schemaLockScope = new AsyncLocalStorage<{ key: object; assertHeld: () => Promise<void>; released: boolean }>();
+const inProcessSchemaLocks = new WeakMap<object, Promise<void>>();
+
+function schemaQueueKey(key: object): object {
+  const cm = (key as { connectionManager?: unknown }).connectionManager;
+  return cm && typeof cm === 'object' ? cm : key;
+}
+
+async function awaitQueueTurn(previous: Promise<void>, timeoutMs: number): Promise<void> {
+  const started = Date.now();
+  let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+  let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      previous,
+      new Promise<never>((_, reject) => {
+        heartbeatTimer = setInterval(() => {
+          const waited = Math.round((Date.now() - started) / 1000);
+          process.stderr.write(`Waiting for in-process schema migration lock (${waited}s)...\n`);
+        }, IN_PROCESS_LOCK_HEARTBEAT_MS);
+        heartbeatTimer.unref?.();
+        timeoutTimer = setTimeout(() => {
+          reject(new Error(`Timed out waiting ${Math.round(timeoutMs / 1000)}s for in-process schema migration lock`));
+        }, timeoutMs);
+        timeoutTimer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    if (timeoutTimer) clearTimeout(timeoutTimer);
+  }
+}
+
+/** Run `fn` holding the schema migration lock; a nested call on the same engine (or wrapper) inside `fn` reuses it. */
+export async function withSchemaMigrationLock<T>(engine: BrainEngine, fn: () => Promise<T>, opts?: { queueTimeoutMs?: number }): Promise<T> {
+  const key = engineKey(engine);
   const held = schemaLockScope.getStore();
-  if (held?.engine === engine && !held.released) return fn();
+  if (held?.key === key && !held.released) return fn();
   const run = async (assertHeld: () => Promise<void>): Promise<T> => {
-    const scope = { engine, assertHeld, released: false };
+    const scope = { key, assertHeld, released: false };
     try { return await schemaLockScope.run(scope, fn); } finally { scope.released = true; }
   };
-  if (engine.holdSchemaMigrationLock) return engine.holdSchemaMigrationLock(run);
-  const previous = inProcessSchemaLocks.get(engine) ?? Promise.resolve();
+  // Serialize callers sharing the same engine or physical ConnectionManager
+  // in-process BEFORE reserving a Postgres DDL backend for advisory lock 42
+  // (GST-7031): otherwise >=directPoolSize concurrent initSchema() calls on
+  // one capped pool (e.g. max=2..3) reserve DDL connections to poll lock 42
+  // and starve the holder's own DDL work.
+  const queueKey = schemaQueueKey(key);
+  const previous = inProcessSchemaLocks.get(queueKey) ?? Promise.resolve();
   let release!: () => void;
   const mine = new Promise<void>(resolve => { release = resolve; });
-  inProcessSchemaLocks.set(engine, previous.then(() => mine));
-  await previous;
+  const tail = previous.then(() => mine);
+  inProcessSchemaLocks.set(queueKey, tail);
+  void tail.then(() => {
+    if (inProcessSchemaLocks.get(queueKey) === tail) inProcessSchemaLocks.delete(queueKey);
+  });
   try {
-    return await run(async () => {});
+    await awaitQueueTurn(previous, opts?.queueTimeoutMs ?? IN_PROCESS_LOCK_TIMEOUT_MS);
+    return engine.holdSchemaMigrationLock ? await engine.holdSchemaMigrationLock(run) : await run(async () => {});
   } finally {
     release();
   }

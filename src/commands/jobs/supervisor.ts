@@ -1,5 +1,6 @@
 /** `gbrain jobs supervisor` (dispatched by runJobs in src/commands/jobs.ts). */
-import { hasFlag, parseFlag, parseJobIsolationFlag, parseMaxRssFlag, parseNiceFlag, type JobsCommandContext } from './shared.ts';
+import { hasFlag, parseFlag, parseJobIsolationFlag, parseMaxRssFlag, parseNiceFlag, parseStrictPositiveInt, type JobsCommandContext } from './shared.ts';
+import { parseHealthIntervalFlag } from './health-interval.ts';
 import { applyNiceness, formatNice, getEffectiveNiceness } from '../../core/minions/niceness.ts';
 import { resolveChildCliInvocation } from '../../core/minions/job-isolation.ts';
 import { WORKER_EXIT_CONFIGURATION } from '../../core/minions/worker-exit-codes.ts';
@@ -45,6 +46,48 @@ export async function runJobsSupervisor({ args, engine, engineOrNull }: JobsComm
       'Example: gbrain jobs supervisor start --detach --json'), 'jobs', { json: jsonMode }));
   }
 
+  const queueName = parseFlag(args, '--queue') ?? 'default';
+
+  let concurrency = 2;
+  if (args.includes('--concurrency')) {
+    const raw = parseFlag(args, '--concurrency');
+    const parsed = parseStrictPositiveInt(raw);
+    if (parsed === null) {
+      const msg = `--concurrency must be a positive integer, got "${raw ?? ''}"`;
+      process.exit(writeCliRefusal(usageError(msg, 'Example: gbrain jobs supervisor start --concurrency 2'), 'jobs',
+        { json: jsonMode, human: `Error: ${msg}` }));
+    }
+    concurrency = parsed;
+  }
+
+  let maxCrashes = 10;
+  if (args.includes('--max-crashes')) {
+    const raw = parseFlag(args, '--max-crashes');
+    const parsed = parseStrictPositiveInt(raw);
+    if (parsed === null) {
+      const msg = `--max-crashes must be a positive integer, got "${raw ?? ''}"`;
+      process.exit(writeCliRefusal(usageError(msg, 'Example: gbrain jobs supervisor start --max-crashes 10'), 'jobs',
+        { json: jsonMode, human: `Error: ${msg}` }));
+    }
+    maxCrashes = parsed;
+  }
+
+  // --health-interval (supervisor): strict non-negative integer in ms (0 disables,
+  // 1..999 rejected as unit confusion, trailing suffixes like 0s/60s/60000ms rejected).
+  const supHealth = parseHealthIntervalFlag(args);
+  if (!supHealth.ok) {
+    if (supHealth.kind === 'too_low') {
+      const msg = `--health-interval ${supHealth.parsed} is suspiciously low (likely a unit-confusion typo). ` +
+        `The flag takes milliseconds; for 60-second probes pass 60000. Use 0 to disable.`;
+      process.exit(writeCliRefusal(usageError(msg, 'Example: gbrain jobs supervisor start --health-interval 60000'), 'jobs',
+        { json: jsonMode, human: `Error: ${msg}` }));
+    }
+    const msg = `--health-interval must be a non-negative integer (ms), got "${supHealth.raw}"`;
+    process.exit(writeCliRefusal(usageError(msg, 'Example: gbrain jobs supervisor start --health-interval 60000'), 'jobs',
+      { json: jsonMode, human: `Error: ${msg}` }));
+  }
+  const healthInterval = supHealth.value;
+
   const config = (await import('../../core/config.ts')).loadConfig();
   if (config?.engine === 'pglite') {
     process.exit(writeCliRefusal(opError('config_error', 'Supervisor requires Postgres. PGLite uses an exclusive file lock that blocks other processes.',
@@ -53,29 +96,6 @@ export async function runJobsSupervisor({ args, engine, engineOrNull }: JobsComm
   }
 
   const { resolveGbrainCliPath } = await import('../autopilot.ts');
-
-  const concurrency = parseInt(parseFlag(args, '--concurrency') ?? '2', 10);
-  const queueName = parseFlag(args, '--queue') ?? 'default';
-  const maxCrashes = parseInt(parseFlag(args, '--max-crashes') ?? '10', 10);
-  // --health-interval (supervisor): validate same as `jobs work` so NaN /
-  // negative / sub-1000ms typos fail-fast instead of silently disabling
-  // the supervisor's own health probe.
-  const supHealthRaw = parseFlag(args, '--health-interval');
-  let healthInterval = 60_000;
-  if (supHealthRaw !== undefined) {
-    const parsed = parseInt(supHealthRaw, 10);
-    if (!Number.isFinite(parsed) || parsed < 0) {
-      process.exit(writeCliRefusal(usageError(`--health-interval must be a non-negative integer (ms), got "${supHealthRaw}"`,
-        'Example: gbrain jobs supervisor start --health-interval 60000'), 'jobs',
-      { json: jsonMode, human: `Error: --health-interval must be a non-negative integer (ms), got "${supHealthRaw}"` }));
-    }
-    if (parsed > 0 && parsed < 1000) {
-      const msg = `--health-interval ${parsed} is suspiciously low (likely a unit-confusion typo). ` +
-        `The flag takes milliseconds; for 60-second probes pass 60000. Use 0 to disable.`;
-      process.exit(writeCliRefusal(usageError(msg, 'Example: gbrain jobs supervisor start --health-interval 60000'), 'jobs', { json: jsonMode, human: `Error: ${msg}` }));
-    }
-    healthInterval = parsed;
-  }
   const allowShellJobs = hasFlag(args, '--allow-shell-jobs') ||
                          process.env.GBRAIN_ALLOW_SHELL_JOBS === '1'; // same literal the shell handler checks
   const detach = hasFlag(args, '--detach');

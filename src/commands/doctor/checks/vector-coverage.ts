@@ -8,7 +8,7 @@
  * Keyless brains (embedding_disabled) report "not applicable": nothing can
  * embed there, and keyword search keeps working.
  */
-import { loadConfig } from '../../../core/config.ts';
+import { tryLoadConfig } from '../../../cli/safe-config.ts';
 import { AUDIT_ROW_SOURCES } from '../../../core/facts/audit-sources.ts';
 import { eligibleFactEmbeddingBase, notWithdrawnEmbeddingFactSql, partiallyEmbeddedFact, staleFactEmbedding, readOversizedStaleFacts, oversizedFactLine, OVERSIZED_FACT_FIX } from '../../../core/facts/embedding-identity.ts';
 import { factFingerprintsLateralSql } from '../../../core/facts/withdrawal-join-sql.ts';
@@ -27,7 +27,7 @@ async function runFactTakeVectors(ctx: DoctorContext): Promise<Check[]> {
   const engine = connectedEngine(ctx);
   const checks: Check[] = [];
   ctx.progress.heartbeat('fact_take_vectors');
-  if (loadConfig()?.embedding_disabled === true || await engine.getConfig('embedding_disabled') === 'true') {
+  if (tryLoadConfig()?.embedding_disabled === true || await engine.getConfig('embedding_disabled') === 'true') {
     checks.push({ name: 'fact_take_vectors', status: 'ok', message: 'Not applicable: embeddings are disabled on this brain (keyword search keeps working).',
       details: { applicable: false }, severity: 'info', readiness_state: 'disabled_by_choice' });
     return checks;

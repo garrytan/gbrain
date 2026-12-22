@@ -30,6 +30,7 @@
 import { existsSync, readFileSync } from 'fs';
 import { join, relative, resolve } from 'path';
 import type { BrainEngine } from '../core/engine.ts';
+import { withEngineScope } from '../core/engine-scope.ts';
 import { atomicWriteTextFile } from '../core/bootstrap/atomic-write.ts';
 import { readBrainRef } from '../core/brain-ref.ts';
 import { compileView, type CompileViewMeta } from '../core/context/compile-view.ts';
@@ -362,10 +363,14 @@ export function compileOptionsFromRecord(
  * Shared by `runCompileContext` and `doctor` Stage-2 verification so live
  * recompiles match byte for byte with zero multi-read TOCTOU drift.
  */
-export async function compileContextInSnapshot(
+export function compileContextInSnapshot(
   tx: BrainEngine,
   opts: CompileSnapshotOptions,
 ): Promise<CompileSnapshotResult> {
+  return withEngineScope(tx, () => compileScopedSnapshot(tx, opts));
+}
+
+async function compileScopedSnapshot(tx: BrainEngine, opts: CompileSnapshotOptions): Promise<CompileSnapshotResult> {
   const [brainRef, sourceRow, corePages] = await Promise.all([
     readBrainRef(tx),
     tx.readSourceIncarnation(opts.sourceId),

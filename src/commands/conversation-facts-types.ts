@@ -4,6 +4,7 @@ import type { ExtractInput, ExtractedFact } from '../core/facts/extract.ts';
 import type { AllowedType } from '../core/facts/conversation-types.ts';
 import type { DeclinedWindow } from '../core/facts/conversation-window-extract.ts';
 import type { GrammarPreview } from '../core/facts/conversation-incremental.ts';
+import type { BudgetCutPage } from '../core/facts/conversation-page-progress.ts';
 import type { RetryCounts } from '../core/facts/conversation-retry.ts';
 import type { UnparsedReason } from '../core/facts/conversation-run-status.ts';
 
@@ -160,6 +161,10 @@ export interface ExtractConversationFactsResult extends RetryCounts {
   pages_pending?: number;
   /** Managed brains: pages whose extraction generation is blocked until the page changes (no model call). */
   pages_blocked?: number;
+  /** Pages with durable mid-page segment progress saved (#12034). */
+  pages_partial?: number;
+  /** Pages cut mid-page by a budget or abort cap (first 50; #12034). */
+  budget_cut_pages?: BudgetCutPage[];
   /** Pages the run listed more than once and extracted once (#6500). */
   pages_skipped_duplicate_listing?: number;
   /** PR 4 (Wave B incremental derivation, transcripts): pages held because no format is detected over them yet some format parses a message. */

@@ -18,7 +18,6 @@ import { decodeDeepResearchAnchor, decodeDeepResearchId, deepResearchPageUrl } f
 import { PageSnapshotAmbiguousError, type PageSnapshot } from '../page-state/types.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { pageTrustForRead, projectFetchText, projectGetPage, quotedPageMeta, readQuarantined, resolvePageQuoteFlags, unverifiedOriginNotice } from './get-page-projection.ts';
-import { assertLargePageAdmission } from '../persistence/large-page-guard.ts';
 import { assertFullReadFits, bodyBytes, bodyStripsFor, fetchWindowResult, GET_PAGE_BODY_PARAMS, hasVisibleSoftDeletedPage, inlineBodyBytes, inspectSlugLineAnchor, parseBodyRequest, partialBodyStrips, readHistoricalWithLineAnchor, readPartialBody, resolveSlugLineAnchor, segmentedFullReadError, authorizedReadPin } from './get-page-body.ts';
 import { keepRoomBody } from '../access/page-items.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
@@ -29,13 +28,14 @@ import { AS_OF_PARAM, getPageAsOf } from './valid-time-read.ts';
 import { currentValidTime } from '../valid-time.ts';
 import { stampRowTrust } from '../eligibility/stamp.ts';
 import { quoteTimelineRows } from './timeline-quote.ts';
+import { withScopedEngineRead } from './scoped-raw-read.ts';
 import { isAutoLinkEnabled } from '../link-extraction.ts';
 import { sanitizeRemoteBody } from '../remote-body.ts';
 import { getContentFlag } from '../quarantine.ts';
 import { fileHeldField, readHeldPages } from '../persistence/held-reads.ts';
 import { bumpLastRetrievedAt } from '../last-retrieved.ts';
 import { redactRetrievalOutput } from '../search/output-redaction.ts';
-import { callerIsOwner, ownerFenceView, resolveExcludePrivatePages, isPrivatePage, findPrivateOnlySlugs, isPrivatePageForCaller } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, callerIsOwner, ownerFenceView, resolveExcludePrivatePages, isPrivatePage, findPrivateOnlySlugs, isPrivatePageForCaller } from '../search/private-visibility.ts';
 import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
 import { unquoteAnyTranscriptText } from '../search/transcript-quote.ts';
 import { withIgnoredPrivacyLabelNotice } from '../search/ignored-privacy-labels.ts';
@@ -178,7 +178,7 @@ const get_page: Operation = {
       // (`ctx.remote === false`) — for a remote caller the probe would be a
       // cross-source existence oracle outside its grant. Only when the lookup
       // was actually scoped (an unscoped read already spanned every source). GST-3747: never under --as, which answers as the member.
-      if (ctx.remote === false && !ctx.applyRemoteReadPolicy && (sourceOpts.sourceId !== undefined || sourceOpts.sourceIds !== undefined)) {
+      if (!appliesRemoteReadPolicy(ctx.remote) && (sourceOpts.sourceId !== undefined || sourceOpts.sourceIds !== undefined)) {
         try {
           // gbrain-allow-unscoped-getpage: read-only diagnostic existence probe —
           // deliberately spans all sources to name where the slug lives.
@@ -208,7 +208,7 @@ const get_page: Operation = {
     // Only explicitly trusted local reads and the brain owner's own credential
     // retain protected body sections (GST-3058). Holder grants and
     // page-visibility opt-outs do not bypass this boundary.
-    const isUntrustedReader = ctx.remote !== false;
+    const isUntrustedReader = appliesRemoteReadPolicy(ctx.remote);
     const visibleBody = isUntrustedReader && page.body_storage !== 'segmented' ? await stripPrivacyFencesForRemoteReader(ctx, page) : page;
     // v0.42 (#1699) agent-warning channel: surface the page's content_flag
     // marker as a top-level field (parallel to SearchResult.content_flag) so
@@ -230,8 +230,9 @@ const get_page: Operation = {
     const quarantined = readQuarantined(ctx, page, p.include_quarantined === true); // #6259
     let timelineEntries;
     if (includeTimelineEntries && !quarantined?.body_omitted) {
-      const entries = await ctx.engine.getTimeline(page.slug, { ...await readPolicyOpts(ctx, { sourceId: page.source_id }), eligibility: readable.eligibility });
-      const rows = await quoteTimelineRows(ctx, page.slug, await stampRowTrust(ctx.engine, 'timeline_entries', entries, e => e.id));
+      const tlScope = await readPolicyOpts(ctx, { sourceId: page.source_id });
+      const entries = await ctx.engine.getTimeline(page.slug, { ...tlScope, ...(isUntrustedReader ? { excludeDiary: true } : {}), eligibility: readable.eligibility });
+      const rows = await quoteTimelineRows(ctx, page.slug, await withScopedEngineRead(ctx.engine, tlScope, tx => stampRowTrust(tx, 'timeline_entries', entries, e => e.id)), tlScope);
       timelineEntries = redactRetrievalOutput(rows, {}, { uncapped: true }).results;
     }
     // Read-only, over the same visibility-filtered body the reader gets.
@@ -254,7 +255,7 @@ const get_page: Operation = {
     }
     if (segmented) throw await segmentedFullReadError(ctx, page, req, { ...pin, revision: snapshot!.revision });
     const projected = projectGetPage(visibleBody, {
-      revision: snapshot!.revision, tags, includeContent, contentOnly, resolved_slug, content_flag, quarantined, trust: readable.trust, ...quoteFlags, remote: ctx.remote !== false,
+      revision: snapshot!.revision, tags, includeContent, contentOnly, resolved_slug, content_flag, quarantined, trust: readable.trust, ...quoteFlags, remote: appliesRemoteReadPolicy(ctx.remote),
       ...(timelineEntries ? { timeline_entries: timelineEntries } : {}),
       ...fileHeld,
     });
@@ -292,9 +293,9 @@ const fetch_page: Operation = {
       if (error instanceof OperationError && error.code === 'permission_denied') throw missing();
       throw error;
     }
-    if (ctx.remote !== false && sourceOpts.sourceIds === undefined && sourceOpts.sourceId === undefined) throw missing();
+    if (appliesRemoteReadPolicy(ctx.remote) && sourceOpts.sourceIds === undefined && sourceOpts.sourceId === undefined) throw missing();
     if (identity) {
-      if (ctx.remote !== false && (sourceOpts.sourceIds !== undefined
+      if (appliesRemoteReadPolicy(ctx.remote) && (sourceOpts.sourceIds !== undefined
         ? !sourceOpts.sourceIds.includes(identity.sourceId)
         : sourceOpts.sourceId !== undefined && sourceOpts.sourceId !== identity.sourceId)) throw missing();
       sourceOpts = { sourceId: identity.sourceId };
@@ -319,10 +320,10 @@ const fetch_page: Operation = {
     const tags = snapshot!.tags;
     // Same boundaries as get_page: untrusted readers other than the owner's own credential (GST-3058) never see takes or private facts fences, nor a quarantined body (#6259).
     const segmented = isSegmentedPage(page);
-    const visibleBody = ctx.remote === false || segmented ? page : await stripPrivacyFencesForRemoteReader(ctx, page);
+    const visibleBody = !appliesRemoteReadPolicy(ctx.remote) || segmented ? page : await stripPrivacyFencesForRemoteReader(ctx, page);
     const quarantined = readQuarantined(ctx, page, p.include_quarantined === true);
     unverifiedOriginNotice(ctx, page, readable.trust); const quoteFlags = await resolvePageQuoteFlags(ctx, page, readable.trust); // GST-4961
-    if (!quarantined?.body_omitted && (segmented || (ctx.remote !== false && bodyBytes(visibleBody) > await inlineBodyBytes(ctx)))) {
+    if (!quarantined?.body_omitted && (segmented || (appliesRemoteReadPolicy(ctx.remote) && bodyBytes(visibleBody) > await inlineBodyBytes(ctx)))) {
       const pin = authorizedReadPin(ctx, page, snapshot!.bodyGeneration, p.min_trust, missing);
       return fetchWindowResult(ctx, { page, visibleBody: visibleBody as Page, revision: snapshot!.revision, tags, quarantined, trust: readable.trust, extras: {}, pin, ...quoteFlags }, id, identity ? decodeDeepResearchAnchor(id) : null);
     }
@@ -384,7 +385,6 @@ const put_page: Operation = {
       }
       return { dry_run: true, action: 'put_page', slug: p.slug };
     }
-    if (ctx.remote !== false && typeof p.slug === 'string') await assertLargePageAdmission(ctx.engine, p.slug, sourceId, p);
     (await import('../persistence/page-visibility.ts')).assertSubmittedReaders(ctx.remote, p.slug, p.content);
     const { copyWriteAdvisoryMarkers } = await import('../persistence/page-advisories.ts');
     return submitPageMutation(ctx, { operation: 'put_page', params: p, unsourcedForkGuard: true, includeDanglingLinks: true }).then(async result => (await noteSuppressedSourceFlip(ctx, sourceId, p), result)).then(funnelPassThrough('save')).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error)).then(async result => copyWriteAdvisoryMarkers(ctx, result, await withImplicitPlacement(ctx, sourceId, p, await withIgnoredPrivacyLabelNotice(ctx, sourceId, p, result))));
@@ -443,14 +443,14 @@ const delete_page: Operation = {
   params: {
     ...PAGE_MUTATION_PARAMS, expected_revision: { type: 'string', description: 'Revision read; required unless force.' },
     slug: { type: 'string', required: true, description: "Slug of the page to soft-delete, e.g. 'people/alice-example'." },
-    source_id: { type: 'string', description: "#4329: source holding the row to soft-delete (a multi-source brain can hold the same slug in several sources). Defaults to ctx.sourceId. Remote callers may only target their write source — federated read grants do not confer delete access." },
+    source_id: { type: 'string', strictOptional: true, description: "#4329: source holding the row to soft-delete (a multi-source brain can hold the same slug in several sources). Defaults to ctx.sourceId. Remote callers may only target their write source — federated read grants do not confer delete access." },
     purge: { type: 'boolean', description: 'Hard-delete after coordinated artifact removal (no 72h recovery; status purged). Honored only for the trusted local CLI; remote/MCP callers get permission_denied (a non-boolean value is invalid_params) and keep the soft-delete path.' },
   },
   mutating: true,
   scope: 'write',
   handler: async (ctx, p) => {
     const { pageMutationSource, validateMutationSlug } = await pageMutations();
-    const sourceId = pageMutationSource(ctx, p, 'delete_page');
+    const sourceId = pageMutationSource(ctx, p, 'delete_page', { rejectNull: true });
     assertPurgeParams(p, ctx.remote);
     if (ctx.dryRun) {
       if (typeof p.slug === 'string') {
@@ -730,6 +730,7 @@ const capture: Operation = {
   handler: async (ctx, p) => {
     const { pageMutationSource, submitPageMutation } = await pageMutations();
     const sourceId = pageMutationSource(ctx, p, 'capture');
+    await guardUnsourcedPutEarly(ctx, sourceId, p, 'capture');
     if (ctx.dryRun) {
       if (typeof p.slug === 'string') {
         validatePageSlug(p.slug);
@@ -739,7 +740,8 @@ const capture: Operation = {
       }
       return { dry_run: true, action: 'capture', slug: p.slug };
     }
-    return submitPageMutation(ctx, { operation: 'capture', params: p, includeDanglingLinks: true });
+    (await import('../persistence/page-visibility.ts')).assertSubmittedReaders(ctx.remote, p.slug, p.content);
+    return submitPageMutation(ctx, { operation: 'capture', params: p, unsourcedForkGuard: true, includeDanglingLinks: true });
   },
 };
 

@@ -1,0 +1,1596 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Private cited idea v1",
+  "description": "Root is a worker-verified idea. Use the named definition for each other surface, never a permissive union. See the conformance corpus for semantic checks.",
+  "$ref": "#/$defs/verifiedIdea",
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 96,
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$"
+    },
+    "sha256": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "ideaType": {
+      "enum": [
+        "insight",
+        "anecdote",
+        "quote",
+        "framework",
+        "statistic",
+        "story_angle",
+        "strategy_angle",
+        "strategy",
+        "endorsement",
+        "critique",
+        "collection"
+      ]
+    },
+    "instant": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 24,
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "proposedEdge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "relation",
+        "start_byte",
+        "end_byte",
+        "quote"
+      ],
+      "properties": {
+        "relation": {
+          "enum": [
+            "primary",
+            "support",
+            "contradict"
+          ]
+        },
+        "start_byte": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "end_byte": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "quote": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "verifiedEdge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "relation",
+        "start_byte",
+        "end_byte",
+        "quote",
+        "origin_ref",
+        "revision_sha256",
+        "quote_sha256",
+        "speaker"
+      ],
+      "properties": {
+        "relation": {
+          "enum": [
+            "primary",
+            "support",
+            "contradict"
+          ]
+        },
+        "start_byte": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "end_byte": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "quote": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "\\S"
+        },
+        "origin_ref": {
+          "$ref": "#/$defs/identifier"
+        },
+        "revision_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "quote_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "speaker": {
+          "$ref": "#/$defs/readerFacet"
+        }
+      }
+    },
+    "proposal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "title",
+        "claim",
+        "evidence",
+        "idea_type"
+      ],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/identifier"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "pattern": "\\S"
+        },
+        "claim": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "\\S"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/proposedEdge"
+          },
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "contains": {
+            "type": "object",
+            "properties": {
+              "relation": {
+                "const": "primary"
+              }
+            },
+            "required": [
+              "relation"
+            ]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        "idea_type": {
+          "$ref": "#/$defs/ideaType"
+        }
+      }
+    },
+    "rewrite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "title",
+        "claim",
+        "evidence"
+      ],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/identifier"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "pattern": "\\S"
+        },
+        "claim": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "\\S"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/proposedEdge"
+          },
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "contains": {
+            "type": "object",
+            "properties": {
+              "relation": {
+                "const": "primary"
+              }
+            },
+            "required": [
+              "relation"
+            ]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        }
+      }
+    },
+    "components": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mechanism",
+        "reuse",
+        "example",
+        "support_limits",
+        "originality"
+      ],
+      "properties": {
+        "mechanism": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30
+        },
+        "reuse": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 25
+        },
+        "example": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20
+        },
+        "support_limits": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 15
+        },
+        "originality": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10
+        }
+      }
+    },
+    "reasons": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mechanism",
+        "reuse",
+        "example",
+        "support_limits",
+        "originality"
+      ],
+      "properties": {
+        "mechanism": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 320,
+          "pattern": "\\S"
+        },
+        "reuse": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 320,
+          "pattern": "\\S"
+        },
+        "example": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 320,
+          "pattern": "\\S"
+        },
+        "support_limits": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 320,
+          "pattern": "\\S"
+        },
+        "originality": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 320,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "rating": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "components",
+        "reasons"
+      ],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/identifier"
+        },
+        "components": {
+          "$ref": "#/$defs/components"
+        },
+        "reasons": {
+          "$ref": "#/$defs/reasons"
+        }
+      }
+    },
+    "request": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schema_version",
+            "profile_version",
+            "stage",
+            "input_ref",
+            "input_sha256",
+            "payload"
+          ],
+          "properties": {
+            "schema_version": {
+              "const": "1"
+            },
+            "profile_version": {
+              "$ref": "#/$defs/identifier"
+            },
+            "stage": {
+              "const": "extract"
+            },
+            "input_ref": {
+              "$ref": "#/$defs/identifier"
+            },
+            "input_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "payload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "text",
+                "recipe"
+              ],
+              "properties": {
+                "text": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 262144,
+                  "pattern": "\\S"
+                },
+                "recipe": {
+                  "$ref": "#/$defs/identifier"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schema_version",
+            "profile_version",
+            "stage",
+            "input_ref",
+            "input_sha256",
+            "payload"
+          ],
+          "properties": {
+            "schema_version": {
+              "const": "1"
+            },
+            "profile_version": {
+              "$ref": "#/$defs/identifier"
+            },
+            "stage": {
+              "const": "rewrite"
+            },
+            "input_ref": {
+              "$ref": "#/$defs/identifier"
+            },
+            "input_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "payload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "text",
+                "recipe",
+                "prior"
+              ],
+              "properties": {
+                "text": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 262144,
+                  "pattern": "\\S"
+                },
+                "recipe": {
+                  "$ref": "#/$defs/identifier"
+                },
+                "prior": {
+                  "$ref": "#/$defs/proposal"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schema_version",
+            "profile_version",
+            "stage",
+            "input_ref",
+            "input_sha256",
+            "payload"
+          ],
+          "properties": {
+            "schema_version": {
+              "const": "1"
+            },
+            "profile_version": {
+              "$ref": "#/$defs/identifier"
+            },
+            "stage": {
+              "const": "rate"
+            },
+            "input_ref": {
+              "$ref": "#/$defs/identifier"
+            },
+            "input_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "payload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "text",
+                "recipe",
+                "prior"
+              ],
+              "properties": {
+                "text": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 262144,
+                  "pattern": "\\S"
+                },
+                "recipe": {
+                  "$ref": "#/$defs/identifier"
+                },
+                "prior": {
+                  "$ref": "#/$defs/proposal"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "response": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schema_version",
+            "profile_version",
+            "stage",
+            "input_ref",
+            "input_sha256",
+            "payload"
+          ],
+          "properties": {
+            "schema_version": {
+              "const": "1"
+            },
+            "profile_version": {
+              "$ref": "#/$defs/identifier"
+            },
+            "stage": {
+              "const": "extract"
+            },
+            "input_ref": {
+              "$ref": "#/$defs/identifier"
+            },
+            "input_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "payload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "proposals"
+              ],
+              "properties": {
+                "proposals": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/proposal"
+                  },
+                  "minItems": 0,
+                  "maxItems": 16
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schema_version",
+            "profile_version",
+            "stage",
+            "input_ref",
+            "input_sha256",
+            "payload"
+          ],
+          "properties": {
+            "schema_version": {
+              "const": "1"
+            },
+            "profile_version": {
+              "$ref": "#/$defs/identifier"
+            },
+            "stage": {
+              "const": "rewrite"
+            },
+            "input_ref": {
+              "$ref": "#/$defs/identifier"
+            },
+            "input_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "payload": {
+              "$ref": "#/$defs/rewrite"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schema_version",
+            "profile_version",
+            "stage",
+            "input_ref",
+            "input_sha256",
+            "payload"
+          ],
+          "properties": {
+            "schema_version": {
+              "const": "1"
+            },
+            "profile_version": {
+              "$ref": "#/$defs/identifier"
+            },
+            "stage": {
+              "const": "rate"
+            },
+            "input_ref": {
+              "$ref": "#/$defs/identifier"
+            },
+            "input_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "payload": {
+              "$ref": "#/$defs/rating"
+            }
+          }
+        }
+      ]
+    },
+    "score": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "components",
+            "reasons",
+            "total"
+          ],
+          "properties": {
+            "status": {
+              "const": "completed"
+            },
+            "components": {
+              "$ref": "#/$defs/components"
+            },
+            "reasons": {
+              "$ref": "#/$defs/reasons"
+            },
+            "total": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "components",
+            "reasons",
+            "total"
+          ],
+          "properties": {
+            "status": {
+              "const": "skipped"
+            },
+            "components": {
+              "const": null
+            },
+            "reasons": {
+              "const": null
+            },
+            "total": {
+              "const": null
+            }
+          }
+        }
+      ]
+    },
+    "legacy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "status",
+        "scalar",
+        "original_sha256"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "1"
+        },
+        "status": {
+          "const": "unknown_legacy"
+        },
+        "scalar": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "original_sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "model",
+        "version"
+      ],
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/identifier"
+        },
+        "model": {
+          "$ref": "#/$defs/identifier"
+        },
+        "version": {
+          "$ref": "#/$defs/identifier"
+        }
+      }
+    },
+    "completed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "actual",
+        "recipe_version",
+        "prompt_version",
+        "rubric_version",
+        "schema_version",
+        "profile_version",
+        "requested",
+        "at",
+        "input_sha256",
+        "output_sha256"
+      ],
+      "properties": {
+        "status": {
+          "const": "completed"
+        },
+        "actual": {
+          "$ref": "#/$defs/route"
+        },
+        "recipe_version": {
+          "$ref": "#/$defs/identifier"
+        },
+        "prompt_version": {
+          "$ref": "#/$defs/identifier"
+        },
+        "rubric_version": {
+          "$ref": "#/$defs/identifier"
+        },
+        "schema_version": {
+          "const": "1"
+        },
+        "profile_version": {
+          "$ref": "#/$defs/identifier"
+        },
+        "requested": {
+          "$ref": "#/$defs/route"
+        },
+        "at": {
+          "$ref": "#/$defs/instant"
+        },
+        "input_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "output_sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "skipped": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "const": "skipped"
+        }
+      }
+    },
+    "receipt": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/completed"
+        },
+        {
+          "$ref": "#/$defs/skipped"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "recipe_version",
+            "prompt_version",
+            "rubric_version",
+            "schema_version",
+            "profile_version",
+            "requested",
+            "at",
+            "input_sha256",
+            "status",
+            "actual",
+            "output_sha256"
+          ],
+          "properties": {
+            "recipe_version": {
+              "$ref": "#/$defs/identifier"
+            },
+            "prompt_version": {
+              "$ref": "#/$defs/identifier"
+            },
+            "rubric_version": {
+              "$ref": "#/$defs/identifier"
+            },
+            "schema_version": {
+              "const": "1"
+            },
+            "profile_version": {
+              "$ref": "#/$defs/identifier"
+            },
+            "requested": {
+              "$ref": "#/$defs/route"
+            },
+            "at": {
+              "$ref": "#/$defs/instant"
+            },
+            "input_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "status": {
+              "const": "failed"
+            },
+            "actual": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/route"
+                },
+                {
+                  "const": null
+                }
+              ]
+            },
+            "output_sha256": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/sha256"
+                },
+                {
+                  "const": null
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "const": "unknown_legacy"
+            }
+          }
+        }
+      ]
+    },
+    "attestation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "value"
+          ],
+          "properties": {
+            "status": {
+              "enum": [
+                "unknown",
+                "unavailable",
+                "absent"
+              ]
+            },
+            "value": {
+              "const": null
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "value",
+            "authority",
+            "authority_ref",
+            "revision_sha256",
+            "at",
+            "subject_ref",
+            "start_byte",
+            "end_byte"
+          ],
+          "properties": {
+            "status": {
+              "const": "verified"
+            },
+            "value": {
+              "$ref": "#/$defs/identifier"
+            },
+            "authority": {
+              "enum": [
+                "trusted_turn",
+                "trusted_citation",
+                "reviewer"
+              ]
+            },
+            "authority_ref": {
+              "$ref": "#/$defs/identifier"
+            },
+            "revision_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "at": {
+              "$ref": "#/$defs/instant"
+            },
+            "subject_ref": {
+              "$ref": "#/$defs/identifier"
+            },
+            "start_byte": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "end_byte": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          }
+        }
+      ]
+    },
+    "attribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "author",
+        "speaker",
+        "role_at_event",
+        "channel",
+        "book",
+        "source_type"
+      ],
+      "properties": {
+        "author": {
+          "$ref": "#/$defs/attestation"
+        },
+        "speaker": {
+          "$ref": "#/$defs/attestation"
+        },
+        "role_at_event": {
+          "$ref": "#/$defs/attestation"
+        },
+        "channel": {
+          "$ref": "#/$defs/attestation"
+        },
+        "book": {
+          "$ref": "#/$defs/attestation"
+        },
+        "source_type": {
+          "$ref": "#/$defs/attestation"
+        }
+      }
+    },
+    "readerFacet": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "value"
+          ],
+          "properties": {
+            "status": {
+              "enum": [
+                "unknown",
+                "unavailable",
+                "absent"
+              ]
+            },
+            "value": {
+              "const": null
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "value"
+          ],
+          "properties": {
+            "status": {
+              "const": "verified"
+            },
+            "value": {
+              "$ref": "#/$defs/identifier"
+            }
+          }
+        }
+      ]
+    },
+    "readerAttribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "author",
+        "speaker",
+        "role_at_event",
+        "channel",
+        "book",
+        "source_type"
+      ],
+      "properties": {
+        "author": {
+          "$ref": "#/$defs/readerFacet"
+        },
+        "speaker": {
+          "$ref": "#/$defs/readerFacet"
+        },
+        "role_at_event": {
+          "$ref": "#/$defs/readerFacet"
+        },
+        "channel": {
+          "$ref": "#/$defs/readerFacet"
+        },
+        "book": {
+          "$ref": "#/$defs/readerFacet"
+        },
+        "source_type": {
+          "$ref": "#/$defs/readerFacet"
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "origin_ref",
+        "revision_sha256"
+      ],
+      "properties": {
+        "origin_ref": {
+          "$ref": "#/$defs/identifier"
+        },
+        "revision_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "digest_slug": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        },
+        "origin_section": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        },
+        "origin_chapter": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        },
+        "origin_page_range": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "first",
+            "last"
+          ],
+          "properties": {
+            "first": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000000
+            },
+            "last": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000000
+            }
+          }
+        },
+        "original_source_ref": {
+          "$ref": "#/$defs/identifier"
+        },
+        "probe_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/identifier"
+          },
+          "minItems": 0,
+          "maxItems": 8
+        }
+      }
+    },
+    "stages": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "extract",
+        "rewrite",
+        "rate"
+      ],
+      "properties": {
+        "extract": {
+          "$ref": "#/$defs/completed"
+        },
+        "rewrite": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/completed"
+            },
+            {
+              "$ref": "#/$defs/skipped"
+            }
+          ]
+        },
+        "rate": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/completed"
+            },
+            {
+              "$ref": "#/$defs/skipped"
+            }
+          ]
+        }
+      }
+    },
+    "verifiedIdea": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "profile_version",
+        "idea_id",
+        "generation_id",
+        "title",
+        "claim",
+        "idea_type",
+        "evidence",
+        "evidence_status",
+        "score",
+        "attribution",
+        "stages",
+        "provenance",
+        "sensitivity",
+        "visibility",
+        "source_policy_ref",
+        "idea_policy_ref"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "1"
+        },
+        "profile_version": {
+          "$ref": "#/$defs/identifier"
+        },
+        "idea_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "generation_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "pattern": "\\S"
+        },
+        "claim": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "\\S"
+        },
+        "idea_type": {
+          "$ref": "#/$defs/ideaType"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/verifiedEdge"
+          },
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "contains": {
+            "type": "object",
+            "properties": {
+              "relation": {
+                "const": "primary"
+              }
+            },
+            "required": [
+              "relation"
+            ]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        "evidence_status": {
+          "enum": [
+            "primary_only",
+            "supported",
+            "contested"
+          ]
+        },
+        "score": {
+          "$ref": "#/$defs/score"
+        },
+        "attribution": {
+          "$ref": "#/$defs/attribution"
+        },
+        "stages": {
+          "$ref": "#/$defs/stages"
+        },
+        "provenance": {
+          "$ref": "#/$defs/provenance"
+        },
+        "sensitivity": {
+          "const": "private"
+        },
+        "visibility": {
+          "const": "private"
+        },
+        "source_policy_ref": {
+          "$ref": "#/$defs/identifier"
+        },
+        "idea_policy_ref": {
+          "$ref": "#/$defs/identifier"
+        }
+      }
+    },
+    "readerStage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "actual"
+      ],
+      "properties": {
+        "status": {
+          "const": "completed"
+        },
+        "actual": {
+          "$ref": "#/$defs/route"
+        }
+      }
+    },
+    "readerIdea": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "profile_version",
+        "idea_id",
+        "generation_id",
+        "title",
+        "claim",
+        "idea_type",
+        "evidence",
+        "evidence_status",
+        "score",
+        "attribution",
+        "stages"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "1"
+        },
+        "profile_version": {
+          "$ref": "#/$defs/identifier"
+        },
+        "idea_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "generation_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "pattern": "\\S"
+        },
+        "claim": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "\\S"
+        },
+        "idea_type": {
+          "$ref": "#/$defs/ideaType"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/verifiedEdge"
+          },
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "contains": {
+            "type": "object",
+            "properties": {
+              "relation": {
+                "const": "primary"
+              }
+            },
+            "required": [
+              "relation"
+            ]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        "evidence_status": {
+          "enum": [
+            "primary_only",
+            "supported",
+            "contested"
+          ]
+        },
+        "score": {
+          "$ref": "#/$defs/score"
+        },
+        "attribution": {
+          "$ref": "#/$defs/readerAttribution"
+        },
+        "stages": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "extract",
+            "rewrite",
+            "rate"
+          ],
+          "properties": {
+            "extract": {
+              "$ref": "#/$defs/readerStage"
+            },
+            "rewrite": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/readerStage"
+                },
+                {
+                  "$ref": "#/$defs/skipped"
+                }
+              ]
+            },
+            "rate": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/readerStage"
+                },
+                {
+                  "$ref": "#/$defs/skipped"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "book": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "sensitivity",
+        "visibility",
+        "title",
+        "claim",
+        "idea_type",
+        "score",
+        "primary",
+        "format",
+        "chapter",
+        "page_range"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "1"
+        },
+        "sensitivity": {
+          "const": "private"
+        },
+        "visibility": {
+          "const": "private"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "pattern": "\\S"
+        },
+        "claim": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "\\S"
+        },
+        "idea_type": {
+          "$ref": "#/$defs/ideaType"
+        },
+        "score": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "primary": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "start_byte",
+            "end_byte",
+            "quote",
+            "revision_sha256"
+          ],
+          "properties": {
+            "start_byte": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "end_byte": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "quote": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096,
+              "pattern": "\\S"
+            },
+            "revision_sha256": {
+              "$ref": "#/$defs/sha256"
+            }
+          }
+        },
+        "format": {
+          "const": "book"
+        },
+        "chapter": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "pattern": "\\S"
+        },
+        "page_range": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "first",
+            "last"
+          ],
+          "properties": {
+            "first": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000000
+            },
+            "last": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000000
+            }
+          }
+        }
+      }
+    },
+    "social": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "sensitivity",
+        "visibility",
+        "title",
+        "claim",
+        "idea_type",
+        "score",
+        "primary",
+        "format",
+        "summary",
+        "draft_angles"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "1"
+        },
+        "sensitivity": {
+          "const": "private"
+        },
+        "visibility": {
+          "const": "private"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "pattern": "\\S"
+        },
+        "claim": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "\\S"
+        },
+        "idea_type": {
+          "$ref": "#/$defs/ideaType"
+        },
+        "score": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "primary": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "start_byte",
+            "end_byte",
+            "quote",
+            "revision_sha256"
+          ],
+          "properties": {
+            "start_byte": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "end_byte": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "quote": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096,
+              "pattern": "\\S"
+            },
+            "revision_sha256": {
+              "$ref": "#/$defs/sha256"
+            }
+          }
+        },
+        "format": {
+          "const": "social"
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 320,
+          "pattern": "\\S"
+        },
+        "draft_angles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "\\S"
+          },
+          "minItems": 0,
+          "maxItems": 0
+        }
+      }
+    }
+  }
+}

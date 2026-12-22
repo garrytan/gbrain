@@ -52,7 +52,7 @@ export function ownerWriteAgentMarker(given?: NodeJS.ProcessEnv): string | null 
   return given === undefined ? delegatedAgentMarker.getStore() ?? null : null;
 }
 
-const delegatedAgentMarker = new AsyncLocalStorage<string>();
+const delegatedAgentMarker = new AsyncLocalStorage<string | undefined>();
 
 /**
  * GST-4183: a resident owner (gbrain serve) runs a call its local CLI delegated under that CLI's agent marker, so the
@@ -60,6 +60,11 @@ const delegatedAgentMarker = new AsyncLocalStorage<string>();
  */
 export function withDelegatedAgentMarker<T>(marker: string | undefined, fn: () => T): T {
   return marker ? delegatedAgentMarker.run(marker, fn) : fn();
+}
+
+/** Runs `fn` outside any delegated caller's agent marker (background host work). */
+export function withoutDelegatedAgentMarker<T>(fn: () => T): T {
+  return delegatedAgentMarker.run(undefined, fn);
 }
 
 const truthy = (v: string | undefined) => v !== undefined && v !== '' && v !== '0' && v.toLowerCase() !== 'false';

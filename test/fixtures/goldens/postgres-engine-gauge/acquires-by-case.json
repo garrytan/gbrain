@@ -52,7 +52,9 @@
     "countStalePagesForExtraction#default": {},
     "countStalePagesForExtraction#versionTs+sourceId": {},
     "countStaleTakes#default": {},
-    "countUnconsolidatedFacts#default": {},
+    "countUnconsolidatedFacts#default": {
+      "tx": 1
+    },
     "createVersion#default": {
       "raw": 5,
       "tx": 1
@@ -63,8 +65,12 @@
     "deleteFactsForPage#excludeSourcePrefixes+preserveExpiredLegacy": {},
     "deletePage#default": {},
     "deletePages#default": {},
-    "discoverOntologyDimensions#default": {},
-    "discoverOntologyDimensions#sourceIds": {},
+    "discoverOntologyDimensions#default": {
+      "tx": 1
+    },
+    "discoverOntologyDimensions#sourceIds": {
+      "tx": 1
+    },
     "expireFact#default": {},
     "expireFact#supersededBy": {},
     "findAnomalies#default": {},
@@ -77,8 +83,12 @@
     "findCandidateDuplicates#embedding": {},
     "findDuplicatePage#default": {},
     "findDuplicatePages#default": {},
-    "findOntologyConflicts#default": {},
-    "findOntologyConflicts#sourceIds+excludePrivate": {},
+    "findOntologyConflicts#default": {
+      "tx": 1
+    },
+    "findOntologyConflicts#sourceIds+excludePrivate": {
+      "tx": 1
+    },
     "findOrphanPages#default": {},
     "findOrphanPages#inbound": {},
     "findOrphanPages#sourceId": {},
@@ -145,7 +155,9 @@
     "getEdgesByChunk#out": {},
     "getEmbeddingsByChunkIds#column": {},
     "getEmbeddingsByChunkIds#default": {},
-    "getFactsHealth#default": {},
+    "getFactsHealth#default": {
+      "tx": 1
+    },
     "getFile#default": {},
     "getLastSeen#asof+sourceId": {},
     "getLastSeen#default": {},
@@ -156,7 +168,9 @@
     "getOnThisDay#date+sourceIds": {},
     "getOnThisDay#default": {},
     "getOntology#default": {},
-    "getOntology#sourceIds+excludePrivate": {},
+    "getOntology#sourceIds+excludePrivate": {
+      "tx": 1
+    },
     "getPage#default": {},
     "getPage#includeDeleted": {},
     "getPage#sourceId": {},
@@ -238,14 +252,22 @@
     "listEnrichCandidates#sourceIds+reenrich": {},
     "listEntityKeyRows#after": {},
     "listEntityKeyRows#default": {},
-    "listFactsByEntity#allFilters": {},
+    "listFactsByEntity#allFilters": {
+      "tx": 1
+    },
     "listFactsByEntity#default": {},
-    "listFactsBySession#allFilters": {},
+    "listFactsBySession#allFilters": {
+      "tx": 1
+    },
     "listFactsBySession#default": {},
     "listFactsKeyset#default": {},
-    "listFactsKeyset#keyset": {},
+    "listFactsKeyset#keyset": {
+      "tx": 1
+    },
     "listFactsKeyset#strictTime": {},
-    "listFactsSince#allFilters": {},
+    "listFactsSince#allFilters": {
+      "tx": 1
+    },
     "listFactsSince#default": {},
     "listFiles#default": {},
     "listFiles#page_slug": {},
@@ -302,8 +324,12 @@
     "listStalePagesForExtraction#afterPageId+versionTs+sourceId": {},
     "listStalePagesForExtraction#default": {},
     "listStaleTakes#default": {},
-    "listSupersessions#default": {},
-    "listSupersessions#since+visibility": {},
+    "listSupersessions#default": {
+      "tx": 1
+    },
+    "listSupersessions#since+visibility": {
+      "tx": 1
+    },
     "listTakes#default": {},
     "listTakes#sourceId": {},
     "listTakes#sourceIds+excludePrivate": {},

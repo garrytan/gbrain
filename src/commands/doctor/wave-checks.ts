@@ -304,7 +304,15 @@ export const WAVE_CHECKS: readonly WaveCheckSpec[] = [
   },
   {
     id: 'vector_plan', resolution: 'operator', registration: 'wave',
-    count: d => (d.outcome === 'index_unused' || d.outcome === 'legacy_guard' ? 1 : 0),
+    count: d => (
+      d.outcome === 'index_unused'
+      || d.outcome === 'legacy_guard'
+      || d.outcome === 'halfvec_deferred_disk'
+      || d.outcome === 'halfvec_deferred_dsm'
+      || d.outcome === 'halfvec_retry_exhausted'
+      || d.outcome === 'halfvec_fallback'
+      ? 1 : 0
+    ),
     impact: 'Vector search on the active embedding column does not use its HNSW index, so vector candidates can time out and hybrid search falls back to keyword hits',
     instruction: 'Upgrade gbrain on the brain host and rerun `gbrain doctor`; check the HNSW index state doctor reports; remove `search.vector_legacy_guard` / GBRAIN_VECTOR_LEGACY_GUARD unless it rolled back a regression, then restart the owning service (docs/guides/troubleshooting.md#hybrid-search-returns-only-keyword-hits).',
     run: async engine => (await import('./checks/vector-plan.ts')).vectorPlanCheck(engine),
@@ -519,8 +527,11 @@ export function findingSource(finding: Pick<WaveFinding, 'check'>): string | und
 }
 
 /** The repair kind that clears a wave finding, when its resolution is `repair`. */
-export function waveRepairKind(spec: WaveCheckSpec) {
-  return spec.resolution === 'repair' ? repairForCheck(spec.id)?.kind : undefined;
+export function waveRepairKind(spec: WaveCheckSpec, check?: Pick<WaveFinding['check'], 'details'>) {
+  if (spec.resolution !== 'repair') return undefined;
+  const held = Number(check?.details?.held);
+  if (spec.id === 'git_held_files' && Number.isFinite(held) && held > 0 && check?.details?.fences === held) return 'fences' as const;
+  return repairForCheck(spec.id)?.kind;
 }
 
 export const REMOTE_HOST_ACTION = 'host operator action required: on the brain host run `gbrain doctor --remediation-plan`';

@@ -27,10 +27,14 @@ async function refusal(run: () => Promise<unknown>) { try { await run(); return 
 const USER = (n: number) => n.toString(16).padStart(32, '0');
 const VERSION = 'a1b2c3d4e5f60718';
 
+const FIXTURE_NOW_MS = Math.floor(Date.now() / 1000) * 1000;
+const DEFAULT_EXPIRES_AT = new Date(FIXTURE_NOW_MS + 30 * 86_400_000).toISOString();
+const EXTENDED_EXPIRES_AT_OFFSET = new Date(FIXTURE_NOW_MS + 60 * 86_400_000).toISOString().replace(/\.000Z$/, '+00:00');
+
 type Watch = { kind: WakePrincipalKind; id: string; member: string | null; user: number; sub: string; target?: string; expires?: string };
 const open = (engine: BrainEngine, w: Watch) => engine.openWakeWatch({
   event: 'gbrain.job.finished', target: w.target ?? 'job-1', targetRef: null, principalKind: w.kind, principalId: w.id, memberId: w.member,
-  wakeUser: USER(w.user), wsSubscriptionId: w.sub, expiresAt: w.expires ?? '2027-01-01T00:00:00.000Z',
+  wakeUser: USER(w.user), wsSubscriptionId: w.sub, expiresAt: w.expires ?? DEFAULT_EXPIRES_AT,
 });
 
 async function watches(engine: BrainEngine, kind: WakePrincipalKind, id: string, member: string | null, names: Map<number, string>) {
@@ -51,7 +55,7 @@ describe('engine parity: Wakeshift watch, terms and forget members, called direc
     methods: ['openWakeWatch', 'listWakeWatches'],
   }, async (engine) => {
     const first = await open(engine, { kind: 'oauth_client', id: 'client-a', member: null, user: 1, sub: 'ws-1' });
-    const again = await open(engine, { kind: 'oauth_client', id: 'client-a', member: null, user: 1, sub: 'ws-1', expires: '2027-02-03T04:05:06+00:00' });
+    const again = await open(engine, { kind: 'oauth_client', id: 'client-a', member: null, user: 1, sub: 'ws-1', expires: EXTENDED_EXPIRES_AT_OFFSET });
     const other = await open(engine, { kind: 'oauth_client', id: 'client-a', member: null, user: 1, sub: 'ws-2', target: 'job-2' });
     const names = new Map([[first, 'first'], [other, 'other']]);
     const out = {
@@ -59,7 +63,7 @@ describe('engine parity: Wakeshift watch, terms and forget members, called direc
       otherId: other !== first,
       rows: await watches(engine, 'oauth_client', 'client-a', null, names),
       refusedEvent: await refusal(() => engine.openWakeWatch({ event: 'not-an-event', target: 't', targetRef: null, principalKind: 'oauth_client', principalId: 'client-a',
-        memberId: null, wakeUser: USER(2), wsSubscriptionId: 'ws-3', expiresAt: '2027-01-01T00:00:00.000Z' })),
+        memberId: null, wakeUser: USER(2), wsSubscriptionId: 'ws-3', expiresAt: DEFAULT_EXPIRES_AT })),
     };
     expect(out.sameId).toBe(true);
     expect(out.rows.length).toBe(2);

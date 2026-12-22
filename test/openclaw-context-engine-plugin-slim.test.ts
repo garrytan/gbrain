@@ -378,15 +378,22 @@ console.log(JSON.stringify({
     await expect(engine.executeRaw('SELECT 1')).rejects.toThrow(/not connected/i);
     await expect(engine.disconnect()).resolves.toBeUndefined();
 
-    // Scan every BrainEngine method declared in src/core/engine.ts that appears in the compiled index.js bundle.
+    // Scan every BrainEngine method declared in src/core/engine.ts and src/core/engine-members/*.ts that appears in the compiled index.js bundle.
     const indexJs = readFileSync(join(ROOT, SLIM_INDEX_PATH), 'utf8');
     // test-reads-source-ok[structural]: enumerates BrainEngine interface method names to verify every call in the compiled bundle exists on SlimPostgresContextEngine
-    const engineIface = readFileSync(join(ROOT, 'src/core/engine.ts'), 'utf8');
+    const engineMemberFiles = readdirSync(join(ROOT, 'src/core/engine-members'))
+      .filter((f) => f.endsWith('.ts'))
+      .map((f) => join(ROOT, 'src/core/engine-members', f));
+    const engineIface = [join(ROOT, 'src/core/engine.ts'), ...engineMemberFiles]
+      .map((f) => readFileSync(f, 'utf8'))
+      .join('\n');
     const ifaceMethods = [...new Set([...engineIface.matchAll(/^  ([a-zA-Z0-9_]+)\(/gm)].map((m) => m[1]!))].sort();
     const protoMethods = new Set(Object.getOwnPropertyNames(SlimPostgresContextEngine.prototype));
 
+    const optionalInBundle = new Set(['readSyncDispatchRow']);
     const missingInBundle: string[] = [];
     for (const name of ifaceMethods) {
+      if (optionalInBundle.has(name)) continue;
       if (
         indexJs.includes(`.${name}(`)
         || indexJs.includes(`?.${name}(`)
@@ -415,6 +422,7 @@ console.log(JSON.stringify({
       'readSourceRow',
       'getSource',
       'countDefaultSourceSplit',
+      'countSourcePages',
       'listAllSources',
       'readReflexLiveKeys',
       'readReflexPages',

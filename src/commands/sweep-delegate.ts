@@ -97,7 +97,7 @@ export async function maybeDelegateSweepToServe(dataDir: string, args: string[],
     const { resolveBrainId } = await import('../core/brain-resolver.ts');
     const { getCliOptions } = await import('../core/cli-options.ts');
     if (resolveBrainId(getCliOptions().brain) !== 'host') return false;
-  } catch { /* resolver trouble → normal path */ }
+  } catch { return false; /* resolver trouble → normal connectEngine path fails closed */ }
   // 2. Holder probe (read-only; never reaps). A Rust serve counts once its hook socket exists (resident-owner.ts).
   const holder = await hookServeOwner(engine, dataDir);
   if (!holder || !holder.serve) return false;

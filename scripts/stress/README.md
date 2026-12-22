@@ -106,8 +106,11 @@ shards.
   their Postgres arms join that night's race hunt. Changed test files are
   never sampled or skipped.
 - **Shards.** Work items (a file's iterations, split when ten exceed the
-  budget) pack into the fewest shards whose measured estimates stay under 12
-  minutes, so the gate finishes about when the other cheap-tier lanes do. A
+  budget or capped at 3 iterations per shard for files whose full run estimates
+  at least 3 minutes, never placing two chunks of one file on the same shard)
+  pack into the fewest shards whose measured estimates stay under 12 minutes,
+  so the gate finishes about when the other cheap-tier lanes do and stale
+  pre-PR weights cannot push a single slow file past the 35-minute job cap. A
   file's estimate is its measured stress iteration
   (restored from CI cache into `.context/shard-weights/stress-iteration-weights.json`
   and updated on master by `scripts/ci-shard-weights.ts`), else its lane weight, else the lane's p95 (the race hunt uses p75;
@@ -116,14 +119,16 @@ shards.
   file's lane run, and a new file has no history. At p75, a new Postgres-arm
   file planned at 41 s an iteration ran 145 s and took its shard past the
   35-minute job timeout (Test run 44139096116).
-  GitHub refuses a job matrix over 256 entries, so a plan past 256 shards is
-  re-planned at the old 25-minute budget, and a plan still past 256 fails the
-  plan job with a named error; `max-parallel: 12` keeps a large PR from
-  starving other jobs. Shard jobs record results and exit 0 on test
-  failures; the result job decides, so a planned iteration without a receipt
-  fails the check as incomplete.
-- **Failure.** The result names the file, the failing iteration and the
-  reproduce line, and says a flaky touched file must be root-caused in this PR.
+  GitHub refuses a job matrix over 256 entries, so if the split 12-minute plan
+  passes 256 shards the planner first drops the 3-iteration cap at the
+  12-minute budget, then re-plans at the old 25-minute budget if still past
+  256, and fails the plan job with a named error if even that exceeds 256;
+  `max-parallel: 12` keeps a large PR from starving other jobs. Shard jobs
+  record results and exit 0 on test failures; the result job decides, so a
+  planned iteration without a receipt fails the check as incomplete.
+- **Failure.** The result names the file, the earliest failing iteration
+  (sorted across shards) and the reproduce line, and says a flaky touched file
+  must be root-caused in this PR.
 - **Exemptions.** A failure passes only when its file, test name, backend and
   failure signature match an unexpired record in an open `master-red`, `flake`
   or `nightly-red` issue that predates the PR and was opened or labeled by the

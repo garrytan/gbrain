@@ -5,6 +5,8 @@ import { EXPORT_PAYLOAD_LIMIT } from './export-stage.ts';
 import { isSegmentedPage } from './page-body/page-shape.ts';
 import { openSegmentedBody, readBodyRange, type BodyLedger } from './page-body/read-range.ts';
 import { TIMELINE_SEPARATOR } from './page-window/document.ts';
+import { ledgerApplies } from './page-body/segment-ledger.ts';
+import { EMPTY_TIMELINE_SENTINEL, StreamedTruthSentinelTracker } from './streamed-timeline-sentinel.ts';
 import type { Page } from './types.ts';
 import { serializeMarkdown, slugStampedFrontmatter } from './markdown.ts';
 
@@ -107,8 +109,11 @@ export async function* segmentedExportMarkdown(tx: BrainEngine, page: Pick<Page,
     Bun.gc(true);
     uncollected = 0;
   };
+  const mayNeedEmptySentinel = body.bodyBytes <= body.truthBytes || ledgerApplies(body.ledger);
+  const truthTracker = mayNeedEmptySentinel ? new StreamedTruthSentinelTracker() : null;
   yield head;
   for await (const piece of readBodyRange(tx, { pageId: page.id, space: 'stored', start: 0, end: Infinity, audience: 'trusted', region: 'truth', body })) {
+    if (truthTracker && piece.bytes.length) truthTracker.push(piece.bytes);
     yield piece.bytes;
     collect(piece.bytes.length);
   }
@@ -120,5 +125,6 @@ export async function* segmentedExportMarkdown(tx: BrainEngine, page: Pick<Page,
     yield piece.bytes;
     collect(piece.bytes.length);
   }
+  if (!separated && truthTracker?.finish()) yield EMPTY_TIMELINE_SENTINEL;
   yield '\n';
 }

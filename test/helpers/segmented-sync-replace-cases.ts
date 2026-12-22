@@ -19,10 +19,13 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import { materializeSegmentedBody } from '../../src/core/page-body/ingest.ts';
+import { pageOutline, type PageOutline } from '../../src/core/page-window/window.ts';
 import { claimWorktree } from '../../src/core/persistence/ownership.ts';
 import { performManagedSync } from '../../src/core/persistence/sync-run.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import { installFaultHook } from '../../src/core/persistence/fault-points.ts';
+import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { withEnv } from './with-env.ts';
 import { withManagedFixtureWrite } from './managed-e2e-fixture-write.ts';
 import { conversationBody } from './conversation-page.ts';
@@ -36,7 +39,7 @@ function commit(root: string): void { git(root, 'add', '-A'); git(root, '-c', 'u
 export function defineSegmentedSyncReplaceCases(opts: { getEngine: () => BrainEngine; home: string }): void {
   const env = () => ({ GBRAIN_HOME: opts.home, OPENAI_API_KEY: undefined, VOYAGE_API_KEY: undefined, ANTHROPIC_API_KEY: undefined });
 
-  async function fixture(name: string) {
+  async function fixture(name: string, body = conversationBody(2000 * 1024, { seed: 3 }), sync: { noEmbed?: boolean; noExtract?: boolean } = {}) {
     const engine = opts.getEngine();
     await disposePersistenceConsumer(engine);
     await engine.setConfig('pages.segmented_storage', 'on');
@@ -45,13 +48,13 @@ export function defineSegmentedSyncReplaceCases(opts: { getEngine: () => BrainEn
     const root = join(opts.home, sourceId);
     mkdirSync(join(root, 'conversations'), { recursive: true });
     git(root, 'init', '-q');
-    writeFileSync(join(root, PATH), '---\ntype: conversation\ntitle: Chat Example\n---\n\n' + conversationBody(2000 * 1024, { seed: 3 }));
+    writeFileSync(join(root, PATH), '---\ntype: conversation\ntitle: Chat Example\n---\n\n' + body);
     commit(root);
     await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
     await engine.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,'{}')", [sourceId, root]);
     await claimWorktree(engine, sourceId, root);
     await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-    expect(await performManagedSync(engine, { sourceId, noPull: true })).toMatchObject({ status: 'first_sync', filesImported: 1 });
+    expect(await performManagedSync(engine, { sourceId, noPull: true, ...sync })).toMatchObject({ status: 'first_sync', filesImported: 1 });
     const [page] = await engine.executeRaw<{ id: number; body_storage: string }>('SELECT id, body_storage FROM pages WHERE source_id=$1 AND slug=$2', [sourceId, SLUG]);
     expect(page!.body_storage).toBe('segmented');
     return { engine, sourceId, root, pageId: Number(page!.id) };
@@ -69,6 +72,26 @@ export function defineSegmentedSyncReplaceCases(opts: { getEngine: () => BrainEn
     const [live] = await engine.executeRaw<{ n: string }>("SELECT count(*)::text AS n FROM page_body_stagings WHERE page_id=$1 AND state IN ('open','sealed','prepared')", [pageId]);
     return { generation: Number(page!.gen), bodyBytes: Number(page!.body_bytes), covered: Number(page!.covered), liveStagings: Number(live!.n) };
   }
+
+  test('sync preserves impossible dates in prose without indexing them as days (#11570)', async () => withEnv(env(), async () => {
+    const body = '# Example\nThe parser accepted 2026-02-31.\n\n# Dates\n2024-02-29 and 2024-03-01.\n\n# Log\n'
+      + 'A line of ordinary text.\n'.repeat(45_000) + 'Another typo: 2026-09-31.';
+    const { engine, pageId, sourceId } = await fixture('dates-11570', body, { noEmbed: true, noExtract: true });
+    const stored = await materializeSegmentedBody(engine, pageId, sourceId);
+    expect(stored.compiled_truth === body).toBe(true);
+    const rows = await engine.executeRaw(`SELECT date_min::text, date_max::text FROM page_body_manifest
+      WHERE page_id=$1 AND staging_id IS NULL AND gen_to IS NULL AND (date_min IS NOT NULL OR date_max IS NOT NULL)`, [pageId]);
+    expect(rows).toEqual([{ date_min: '2024-02-29', date_max: '2024-03-01' }]);
+    const remote = { remote: true, transport: 'stdio', sourceId } as const;
+    const result = await dispatchToolCall(engine, 'get_page', { slug: SLUG, body: 'outline' }, remote);
+    const { outline } = JSON.parse(result.content[0]!.text) as { outline: PageOutline };
+    expect(outline.entries).toEqual(pageOutline(Buffer.from(body)).entries);
+    expect(outline.entries.map(e => [e.date_min, e.date_max])).toEqual([
+      [undefined, undefined], ['2024-02-29', '2024-03-01'], [undefined, undefined],
+    ]);
+    const window = await dispatchToolCall(engine, 'get_page', { slug: SLUG, body: 'window', bytes: { offset: 0, length: 128 } }, remote);
+    expect(JSON.parse(window.content[0]!.text).window.text).toContain('The parser accepted 2026-02-31.');
+  }), 120_000);
 
   test('each tail-only replace commits in its own run while every version prunes, and leaves no staging live', async () => withEnv(env(), async () => {
     const f = await fixture('replace-8729');

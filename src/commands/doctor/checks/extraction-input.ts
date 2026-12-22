@@ -60,7 +60,7 @@ const PAUSED = 'extraction_retry_paused';
 const remedy = (g: ReceiptGroup): string | null => g.kind === PURGE_SWEEP ? PURGE_SWEEP_REMEDY : g.kind === UNREAD_WINDOWS ? UNREAD_REMEDY : g.kind === FAILED_WINDOWS ? FAILED_REMEDY
   : g.kind === PAUSED ? 'the same section failed three times; prior facts were kept and retries are paused. Check the input and extraction settings'
     + (g.samples.some(s => s.includes(' truncated_output ')) ? ' (including facts.extraction_max_tokens)' : '')
-    + '; preview with gbrain extract-conversation-facts --source-id <source> --slug <slug> --retry-paused --dry-run'
+    + '; try again with gbrain extract-conversation-facts --source-id <source> --slug <slug> --retry-paused (may cost money; add --dry-run to preview)'
   : g.kind === NO_MESSAGES ? NO_MESSAGES_REMEDY : REMEDY[g.pipeline] ?? null;
 
 const describe = (g: ReceiptGroup): string =>

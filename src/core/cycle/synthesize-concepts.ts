@@ -21,6 +21,7 @@
 //   6. Write concept-typed pages with the synthesis mode made explicit.
 
 import type { BrainEngine, PageSnapshot } from '../engine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { resolveModel } from '../model-config.ts';
 import type { PhaseResult } from '../cycle.ts';
 import type { ProgressReporter } from '../progress.ts';
@@ -179,6 +180,74 @@ async function conceptRebuildFor(engine: BrainEngine, sourceId: string, snapshot
 function resolveConceptCreated(prior: { frontmatter?: Record<string, unknown>; created_at?: Date } | null | undefined, synthesizedAt: string): string {
   if (typeof prior?.frontmatter?.created === 'string' && prior.frontmatter.created.trim()) return prior.frontmatter.created;
   return prior?.created_at instanceof Date ? prior.created_at.toISOString() : synthesizedAt;
+}
+
+interface ConceptPrefetchRow {
+  slug: string;
+  deleted_at: Date | string | null;
+  revision: string | null;
+  synthesized_by: string | null;
+  member_hash: string | null;
+  synthesis_mode: string | null;
+}
+
+async function prefetchConceptPageMeta(
+  engine: BrainEngine,
+  sourceId: string,
+  slugs: readonly string[],
+): Promise<Map<string, ConceptPrefetchRow>> {
+  const prefetched = new Map<string, ConceptPrefetchRow>();
+  if (slugs.length === 0) return prefetched;
+  try {
+    for (let i = 0; i < slugs.length; i += 500) {
+      const rows = await engine.executeRaw<ConceptPrefetchRow>(
+        `SELECT slug, deleted_at, knowledge_revision::text AS revision,
+           frontmatter->>'synthesized_by' AS synthesized_by,
+           frontmatter->>'member_hash' AS member_hash,
+           frontmatter->>'synthesis_mode' AS synthesis_mode
+         FROM pages
+         WHERE source_id = $1 AND slug = ANY($2::text[])`,
+        [sourceId, slugs.slice(i, i + 500)],
+      );
+      for (const r of rows) prefetched.set(r.slug, r);
+    }
+  // silent-read-ok: lightweight metadata prefetch is an optional egress optimization; minimal doubles without a pages table fall back to readPageSnapshot
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+  }
+  return prefetched;
+}
+
+function computeConceptMemberHash(model: string, group: AtomGroup, bodies: string[]): string {
+  return createHash('sha256')
+    .update(JSON.stringify([model, group.visibility, group.atomSlugs.map((s, i) => [s, group.atomTitles[i], bodies[i]])
+      .sort((a, b) => a[0].localeCompare(b[0]))]))
+    .digest('hex').slice(0, 16);
+}
+
+async function checkPrefetchedConceptSkip(
+  engine: BrainEngine,
+  src: string,
+  conceptSlug: string,
+  group: AtomGroup,
+  memberHash: string,
+  prefetched: ConceptPrefetchRow | undefined,
+  dryRun: boolean,
+  restoreProvenance: (args: { concept: string; conceptSlug: string; atomSlugs: string[]; revision: string }) => Promise<void>,
+): Promise<'human_owned' | 'unchanged' | 'unchanged_restored' | null> {
+  if (!prefetched || prefetched.deleted_at) return null;
+  if (!String(prefetched.synthesized_by ?? '').startsWith('synthesize_concepts')) return 'human_owned';
+  const prefetchedReal = prefetched.synthesis_mode === 'llm' || prefetched.synthesis_mode === 'deterministic_tier';
+  if (prefetched.member_hash !== memberHash || !prefetchedReal) return null;
+  // #7548: the cache skips the model, not the member provenance an unchanged concept may have lost.
+  if (!dryRun && !await conceptProvenanceCovers(engine, src, conceptSlug, group.atomSlugs)) {
+    const revision = prefetched.revision ?? (await engine.readPageSnapshot(conceptSlug, { sourceId: src, includeDeleted: true }))?.revision;
+    if (revision) {
+      await restoreProvenance({ concept: group.conceptSlug, conceptSlug, atomSlugs: group.atomSlugs, revision });
+      return 'unchanged_restored';
+    }
+  }
+  return 'unchanged';
 }
 
 export async function runPhaseSynthesizeConcepts(
@@ -385,9 +454,18 @@ export async function runPhaseSynthesizeConcepts(
     }
     throwIfAborted(opts.signal, 'synthesize_concepts');
   };
+  const prefetchedMeta = await prefetchConceptPageMeta(engine, src, atomGroups.map(g => `concepts/${g.conceptSlug}`));
   for (const group of atomGroups) {
     await stopIfAborted();
     const conceptSlug = `concepts/${group.conceptSlug}`;
+    // Hash narrative (sans fences, D-N3), visibility, and model (#7269: omit model for deterministic T3) before snapshot read.
+    const narrativeBodies = group.atomBodies.map(stripFenceSections);
+    const hashFor = (model: string): string => computeConceptMemberHash(model, group, narrativeBodies);
+    const hashModel = group.tier === 'T1' || group.tier === 'T2' ? synthModel : '';
+    const memberHash = hashFor(hashModel);
+    const prefetchSkip = await checkPrefetchedConceptSkip(engine, src, conceptSlug, group, memberHash, prefetchedMeta.get(conceptSlug), !!opts.dryRun, args => writer.restoreProvenance(args));
+    if (prefetchSkip === 'human_owned') { skippedHumanOwned.push(conceptSlug); continue; }
+    if (prefetchSkip) { skippedUnchanged.push(conceptSlug); if (prefetchSkip === 'unchanged_restored') provenanceRestored.push(conceptSlug); continue; }
     // A concept page this phase did not write belongs to a human (or another
     // writer). Check before any spend; never replace its body.
     const existingSnapshot = await engine.readPageSnapshot(conceptSlug, { sourceId: opts.sourceId ?? 'default', includeDeleted: true });
@@ -400,20 +478,6 @@ export async function runPhaseSynthesizeConcepts(
       skippedHumanOwned.push(conceptSlug);
       continue;
     }
-    // The narrative is a function of the member atoms' narrative (their
-    // `## Facts` / `## Takes` sections excluded, D-N3), their strictest
-    // visibility and the model. When none changed and the page holds a real
-    // narrative, there is nothing to spend or rewrite; a fallback page is retried,
-    // and so is one a chat_fallback_chain model wrote (hashed under that model).
-    const hashOf = (model: string, bodies: string[]): string => createHash('sha256')
-      .update(JSON.stringify([model, group.visibility, group.atomSlugs.map((s, i) => [s, group.atomTitles[i], bodies[i]])
-        .sort((a, b) => a[0].localeCompare(b[0]))]))
-      .digest('hex').slice(0, 16);
-    const narrativeBodies = group.atomBodies.map(stripFenceSections);
-    const hashFor = (model: string): string => hashOf(model, narrativeBodies);
-    // #7269: a T3 narrative is the deterministic template, which never calls the model, so its hash leaves the model out.
-    const hashModel = group.tier === 'T1' || group.tier === 'T2' ? synthModel : '';
-    const memberHash = hashFor(hashModel);
     const priorMode = existing?.frontmatter?.synthesis_mode;
     const realNarrative = priorMode === 'llm' || priorMode === 'deterministic_tier';
     // #7269: rewriting a deterministic page to the template it already holds, at a visibility it already has, would
@@ -436,7 +500,7 @@ export async function runPhaseSynthesizeConcepts(
     if (held) { publicationHeld.push({ concept: group.conceptSlug, reason: held }); continue; }
     // A page hashed by the pre-D-N3 formula (full atom bodies) whose inputs are
     // provably unchanged keeps its narrative: only the hash is rewritten, no spend.
-    const grandfathered = realNarrative && existing?.frontmatter?.member_hash === hashOf(hashModel, group.atomBodies);
+    const grandfathered = realNarrative && existing?.frontmatter?.member_hash === computeConceptMemberHash(hashModel, group, group.atomBodies);
     if (!grandfathered) tierCounts[group.tier]++;
     let narrative: string;
     let synthesisMode: ConceptSynthesisMode, unverifiedClaims: UnverifiedClaim[] = [];

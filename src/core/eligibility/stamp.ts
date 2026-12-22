@@ -17,6 +17,7 @@ import { GUEST_ORIGIN, guestView, loadGuestMarks, unattributedGuest, type GuestS
 import type { RowTrustLookup } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isPrecedence } from './precedence.ts';
+import { LEADING_DATE_HEADER_LINE_RE, LEADING_DATE_HEADER_RE } from '../search/evidence-date.ts';
 
 const withFlag = (fields: TrustFields, flagged: unknown): TrustFields => (flagged === true ? { ...fields, unconfirmed: true } : fields);
 
@@ -70,9 +71,9 @@ export async function loadPageTrust(engine: TrustExec, refs: readonly PageRef[],
  * `hideHeld` (worldOnlyFacts for the caller) also drops the fence rows held from the caller (`dropHeldFenceRows`).
  */
 export async function stampPageTrust<T extends PageRef>(engine: TrustExec, rows: T[], floor?: TrustTier,
-  pageTrust?: ReturnType<typeof loadPageTrust>, hideHeld = false): Promise<T[]> {
+  pageTrust?: ReturnType<typeof loadPageTrust>, hideHeld = false, hasDateHeader = false): Promise<T[]> {
   if (rows.length === 0) return rows;
-  if (hideHeld) rows = await dropHeldFenceRows(engine, rows);
+  if (hideHeld) rows = await dropHeldFenceRows(engine, rows, hasDateHeader);
   const factRows = rows.filter(row => typeof row.fact_row?.id === 'number');
   const factTrust = factRows.length ? await stampRowTrust(engine, 'facts', factRows, row => row.fact_row!.id) : [];
   factRows.forEach((row, i) => Object.assign(row, factTrust[i]));
@@ -91,7 +92,7 @@ export async function stampPageTrust<T extends PageRef>(engine: TrustExec, rows:
     if (fields.unconfirmed) row.unconfirmed = true;
     if (fields.precedence) row.precedence = fields.precedence;
   }
-  await applyFenceRowTrust(engine, pageRows);
+  await applyFenceRowTrust(engine, pageRows, hasDateHeader);
   return floor ? rows.filter(row => admitsTrust(row.trust_tier as TrustTier, floor)) : rows;
 }
 
@@ -103,11 +104,13 @@ export async function stampPageTrust<T extends PageRef>(engine: TrustExec, rows:
  * the claim cell; row number unknown) and the last can stop inside one; both are `partial`, so the claim is matched as a
  * fragment.
  */
-function fenceRowLines(text: string): Array<{ line: number; rowNum: number; claim: string; partial: boolean }> {
+function fenceRowLines(text: string, hasDateHeader = false): Array<{ line: number; rowNum: number; claim: string; partial: boolean }> {
   const out: Array<{ line: number; rowNum: number; claim: string; partial: boolean }> = [];
   const lines = text.split('\n');
-  const first = chunkFenceMarker(lines[0]) ? 1 : 0;
+  const base = hasDateHeader && LEADING_DATE_HEADER_LINE_RE.test(lines[0] ?? '') ? 1 : 0;
+  const first = chunkFenceMarker(lines[base]) ? base + 1 : base;
   lines.forEach((line, i) => {
+    if (i < base) return;
     const cells = /^\s*\|\s*\d+\s*\|/.test(line) ? parseRowCells(line) : null;
     const claim = cells?.[1];
     const cut = i === first && /\|\s*world\s*\|/.test(line) ? (line.trim().startsWith('|') ? parseRowCells(line)?.[0] : /^\s*\d+\s*\|/.test(line) ? parseRowCells('| ' + line)?.[1] : null) : null;
@@ -122,9 +125,11 @@ function fenceRowLines(text: string): Array<{ line: number; rowNum: number; clai
 }
 
 /** Whether a text holds anything a reader reads once fence rows are gone: not only a marker, fence markers, a table header or separator. */
-function holdsText(text: string): boolean {
-  return text.split('\n').some((line, i) => {
-    if (!line.trim() || line.includes('gbrain:facts:') || (i === 0 && chunkFenceMarker(line))) return false;
+function holdsText(text: string, hasDateHeader = false): boolean {
+  const lines = text.split('\n');
+  const base = hasDateHeader && LEADING_DATE_HEADER_LINE_RE.test(lines[0] ?? '') ? 1 : 0;
+  return lines.some((line, i) => {
+    if (i < base || !line.trim() || line.includes('gbrain:facts:') || (i === base && chunkFenceMarker(line))) return false;
     const cells = parseRowCells(line);
     return !(cells && (isSeparatorRow(cells) || (cells[0] === '#' && cells[1] === 'claim')));
   });
@@ -136,8 +141,8 @@ function holdsText(text: string): boolean {
  * the text was cut. One batched lookup (BrainEngine listHeldFenceCells); a failed lookup, or a row that names no source,
  * returns every fence row line (fail closed).
  */
-export async function heldFenceLines(engine: HeldExec, rows: readonly PageRef[]): Promise<Array<Set<number>>> {
-  const perRow = rows.map(row => typeof row.chunk_text === 'string' ? fenceRowLines(row.chunk_text) : []);
+export async function heldFenceLines(engine: HeldExec, rows: readonly PageRef[], hasDateHeader = false): Promise<Array<Set<number>>> {
+  const perRow = rows.map(row => typeof row.chunk_text === 'string' ? fenceRowLines(row.chunk_text, hasDateHeader) : []);
   const keys = rows.flatMap((row, i) => { const src = row.source_id; return src == null ? [] : perRow[i]!.map(l => ({ sourceId: src, slug: row.slug, rowNum: l.rowNum, claim: l.claim, partial: l.partial })); });
   let held: Set<string> | null = new Set();
   if (keys.length) try {
@@ -149,13 +154,13 @@ export async function heldFenceLines(engine: HeldExec, rows: readonly PageRef[])
 }
 
 /** GST-2891: removes from each row's text the fence row lines held from the caller (heldFenceLines), and drops a row left with nothing to read. */
-export async function dropHeldFenceRows<T extends PageRef>(engine: HeldExec, rows: T[]): Promise<T[]> {
-  const drops = await heldFenceLines(engine, rows);
+export async function dropHeldFenceRows<T extends PageRef>(engine: HeldExec, rows: T[], hasDateHeader = false): Promise<T[]> {
+  const drops = await heldFenceLines(engine, rows, hasDateHeader);
   return rows.filter((row, i) => {
     const drop = drops[i]!;
     if (!drop.size) return true;
     row.chunk_text = (row.chunk_text as string).split('\n').filter((_l, n) => !drop.has(n)).join('\n');
-    return holdsText(row.chunk_text);
+    return holdsText(row.chunk_text, hasDateHeader);
   });
 }
 
@@ -190,7 +195,7 @@ const FENCE_ROW_SQL = `SELECT DISTINCT ON (f.source_id, f.source_markdown_slug, 
  * its rows wrapped as data. A failed lookup keeps the stored labels; an engine that refuses the read
  * (`engine_capability_missing`) refuses the caller too.
  */
-async function applyFenceRowTrust<T extends PageRef>(engine: Exec, rows: T[]): Promise<void> {
+async function applyFenceRowTrust<T extends PageRef>(engine: Exec, rows: T[], hasDateHeader = false): Promise<void> {
   const perRow = rows.map(row => fenceRowNumbers(row.chunk_text));
   const keys: Array<[string, string, number]> = [];
   rows.forEach((row, i) => { for (const n of perRow[i]!) keys.push([row.source_id ?? 'default', row.slug, n]); });
@@ -208,11 +213,15 @@ async function applyFenceRowTrust<T extends PageRef>(engine: Exec, rows: T[]): P
     if (unconfirmed) row.unconfirmed = true;
     const contested = facts.map(f => parseContested(f.contested)).find(c => c !== undefined);
     if (contested) row.contested = contested;
-    const marker = chunkFenceMarker(row.chunk_text);
-    if (!marker || typeof row.chunk_text !== 'string') return;
-    const body = row.chunk_text.slice(row.chunk_text.indexOf('\n') + 1);
+    if (typeof row.chunk_text !== 'string') return;
+    const headerMatch = hasDateHeader ? LEADING_DATE_HEADER_RE.exec(row.chunk_text) : null;
+    const dateHead = headerMatch ? headerMatch[0] : '';
+    const rest = dateHead ? row.chunk_text.slice(dateHead.length) : row.chunk_text;
+    const marker = chunkFenceMarker(rest);
+    if (!marker) return;
+    const body = rest.slice(rest.indexOf('\n') + 1);
     const shown = storedTrustTier(row.trust_tier);
-    row.chunk_text = `${fenceTrustMarker(shown, unconfirmed || marker.unconfirmed)}\n${needsDataEnvelope(shown) ? renderTrustedText(body, { trust_tier: shown, origin: FENCE_TRUST_ORIGIN }) : body}`;
+    row.chunk_text = `${dateHead}${fenceTrustMarker(shown, unconfirmed || marker.unconfirmed)}\n${needsDataEnvelope(shown) ? renderTrustedText(body, { trust_tier: shown, origin: FENCE_TRUST_ORIGIN }) : body}`;
   });
 }
 

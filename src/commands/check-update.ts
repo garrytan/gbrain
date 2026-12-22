@@ -235,6 +235,8 @@ export async function runCheckUpdate(args: string[]) {
   // Single-flight via the channel's refresh lock so many simultaneous stale-cache
   // invocations don't stampede GitHub. If another refresh holds the lock, exit.
   if (args.includes('--refresh-cache')) {
+    const { diagnoseInvalidGbrainHome } = await import('../core/gbrain-home-guard.ts');
+    if (diagnoseInvalidGbrainHome()) return;
     const channel = currentReleaseChannel();
     if (!channel) return;
     const { tryAcquireRefreshLock, releaseRefreshLock } = await import('../core/self-upgrade.ts');

@@ -62,7 +62,7 @@ Do NOT switch brain when:
 | 3 | `dotfile` | `.gbrain-source` file in CWD or any ancestor directory |
 | 4 | `local_path` | A registered source whose `local_path` contains CWD (longest prefix wins) |
 | 5 | `brain_default` | Brain-level `sources.default` config key (explicit user intent) |
-| 5.5 | `sole_non_default` | When tiers 1–5 missed AND exactly one registered source has a `local_path` AND isn't `'default'` AND the `'default'` source holds no active pages (the emptiness guard: a non-empty `'default'` suppresses the flip — resolution falls through to `seed_default` with a one-line stderr notice naming both sides), auto-route to it. Fires a one-time stderr nudge per CLI invocation. Suppress both notices with `GBRAIN_NO_SOLE_NON_DEFAULT_NUDGE=1`. |
+| 5.5 | `sole_non_default` | When tiers 1–5 missed AND exactly one registered source has a `local_path` AND isn't `'default'` AND the `'default'` source holds no pages, live or soft-deleted (the emptiness guard: any live or recoverable tombstone page in `'default'` suppresses the flip until purged — resolution falls through to `seed_default` with a one-line stderr notice naming both sides), auto-route to it. Fires a one-time stderr nudge per CLI invocation. Suppress both notices with `GBRAIN_NO_SOLE_NON_DEFAULT_NUDGE=1`. |
 | 6 | `seed_default` | Literal `'default'` (always exists post-migration v16) |
 
 **v0.41.13 tier 5.5 (`sole_non_default`):** added for single-source brains
@@ -75,8 +75,15 @@ still fall through to `seed_default` and require explicit `--source`.
 
 Placement AFTER `brain_default` is deliberate: a user who explicitly set
 `sources.default` via `gbrain sources default <id>` has stated intent that
-wins over the auto-route. Archived sources and the storage shelf (the `storage`
-source, which only the storage verbs write) are excluded from the count.
+wins over the auto-route. Archived sources and auxiliary non-knowledge sources
+(the `storage` shelf with `config.role === 'storage_manifest'`, `personal_skills`
+and `shared_skills` stores, connector archive sources such as `google`, `github`,
+`meetings`, `slack`, `imessage`, `apple-contacts`, and `published-works`,
+guest sources, and `qm_scope` sources) are excluded from the count so
+unqualified writes never silently misroute into them; code-strategy
+repositories and read-only mirrors remain eligible so single-repo `code-*`
+and `sync` commands keep auto-routing. Explicit `--source <id>` targeting
+still works for every active source.
 
 **v0.37.7.0 tooling:**
 

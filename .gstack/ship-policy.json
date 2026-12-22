@@ -2,7 +2,7 @@
   "bump": "patch",
   "min_gstack_version": "1.105.3.0",
   "queue_mode": "stamp-at-merge",
-  "history": "merge-only",
+  "history": "no-rewrite",
   "merge": "direct",
   "changelog": "CHANGELOG.md",
   "changelog_fragments": { "dir": "changelog.d" },

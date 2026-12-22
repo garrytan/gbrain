@@ -1,9 +1,9 @@
 name: Doc deletion guard
 
-# Fails a pull request that deletes a large share of CHANGELOG.md or any
-# markdown doc (root *.md, docs/**/*.md) unless the PR carries the explicit
-# `allow-large-doc-deletion` label. Pure renames (`git mv`) are recognized via
-# `git diff --numstat -M` and pass without a label.
+# Fails a pull request that moves/renames CHANGELOG.md away from the repo root
+# or deletes a large share of CHANGELOG.md unless the PR carries the explicit
+# `allow-large-doc-deletion` label. Routine pruning in root *.md and docs/**/*.md
+# passes without a label.
 #
 # Runs on free GitHub-hosted ubuntu-latest with zero package installs
 # (scripts/ci-doc-deletion-guard.ts imports only node:* built-ins) and reports
@@ -33,7 +33,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
-      - name: Check for large CHANGELOG or doc deletions
+      - name: Check for CHANGELOG.md deletion or move
         env:
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}

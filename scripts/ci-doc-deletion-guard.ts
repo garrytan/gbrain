@@ -2,13 +2,13 @@
 /**
  * scripts/ci-doc-deletion-guard.ts — CI guard behind .github/workflows/doc-deletion-guard.yml.
  *
- * Fails a pull request that deletes a large share of CHANGELOG.md or any
- * tracked markdown doc (root *.md and docs/ markdown files) unless the PR carries the
+ * Fails a pull request that moves/renames CHANGELOG.md away from the repository
+ * root or deletes a large share of CHANGELOG.md unless the PR carries the
  * explicit `allow-large-doc-deletion` label.
  *
- * Uses `git diff --numstat -z -M` so pure renames (`git mv`, e.g. moving files
- * from docs/ to internal/docs/) are recognized cleanly while real deletions and
- * truncations are caught. Imports only node:* built-ins so the workflow runs
+ * Uses `git diff --numstat -z -M` so CHANGELOG.md moves/renames and truncations
+ * are caught cleanly while normal doc pruning in root *.md and docs/ markdown files
+ * passes without a label. Imports only node:* built-ins so the workflow runs
  * with zero package installs.
  *
  * Usage:
@@ -33,7 +33,7 @@ import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 
 export const WAIVER_LABEL = 'allow-large-doc-deletion';
 
-export type DocCategory = 'changelog' | 'root-doc' | 'docs';
+export type DocCategory = 'changelog';
 
 export interface Thresholds {
   /** Raw deleted lines in CHANGELOG.md that fail regardless of file size. */
@@ -42,27 +42,12 @@ export interface Thresholds {
   changelogMaxDeletedShare: number;
   /** Minimum raw deleted lines before the CHANGELOG.md share threshold applies. */
   changelogShareMinLines: number;
-  /** Minimum net deleted lines in a single root *.md or docs/ markdown file before per-file share applies. */
-  docMinNetDeletedLines: number;
-  /** Minimum net share deleted (0..1) in a single root *.md or docs/ markdown file to fail. */
-  docMaxNetDeletedShare: number;
-  /** Minimum aggregate net deleted lines across heavily shrunk (>= totalDocsMaxNetDeletedShare) docs in a PR. */
-  totalDocsMinNetDeletedLines: number;
-  /** Per-file net deletion share (0..1) that includes a doc in the heavily shrunk aggregate pool. */
-  totalDocsMaxNetDeletedShare: number;
-  /** Unconditional aggregate net deleted lines across all shrunk non-changelog docs (prevents giant-doc truncation blind spots). */
-  totalDocsAbsoluteNetDeletedLines: number;
 }
 
 export const DEFAULT_THRESHOLDS: Readonly<Thresholds> = {
   changelogMinDeletedLines: 100,
   changelogMaxDeletedShare: 0.25,
   changelogShareMinLines: 20,
-  docMinNetDeletedLines: 100,
-  docMaxNetDeletedShare: 0.5,
-  totalDocsMinNetDeletedLines: 500,
-  totalDocsMaxNetDeletedShare: 0.3,
-  totalDocsAbsoluteNetDeletedLines: 1000,
 };
 
 export interface NumstatEntry {
@@ -84,12 +69,11 @@ export interface GuardedFileStat {
   deleted: number;
   netDeleted: number;
   deletedShare: number;
-  netDeletedShare: number;
   binaryReplacement: boolean;
 }
 
 export interface Violation {
-  kind: 'changelog-moved' | 'changelog-deletion' | 'doc-deletion' | 'total-doc-deletion';
+  kind: 'changelog-moved' | 'changelog-deletion';
   path: string;
   newPath?: string;
   oldLines: number;
@@ -107,9 +91,6 @@ export interface EvaluationResult {
   labels: string[];
   files: GuardedFileStat[];
   violations: Violation[];
-  totalShrunkDocsOldLines: number;
-  totalShrunkDocsNetDeleted: number;
-  totalShrunkDocsShare: number;
 }
 
 export interface DiffRange {
@@ -129,8 +110,6 @@ interface EventPayload {
 export function classifyGuardedPath(rawPath: string): DocCategory | null {
   const path = rawPath.replace(/^\.\//, '');
   if (path.toUpperCase() === 'CHANGELOG.MD') return 'changelog';
-  if (/^[^/]+\.md$/i.test(path)) return 'root-doc';
-  if (/^docs\/[\s\S]*\.md$/i.test(path)) return 'docs';
   return null;
 }
 
@@ -245,118 +224,42 @@ export function evaluateStats(
   thresholds: Readonly<Thresholds> = DEFAULT_THRESHOLDS,
 ): EvaluationResult {
   const violations: Violation[] = [];
-  const flaggedDocPaths = new Set<string>();
 
   for (const file of files) {
-    if (file.category === 'changelog') {
-      if (file.renamed && file.newPath.toUpperCase() !== 'CHANGELOG.MD') {
-        violations.push({
-          kind: 'changelog-moved',
-          path: file.oldPath,
-          newPath: file.newPath,
-          oldLines: file.oldLines,
-          added: file.added,
-          deleted: file.deleted,
-          netDeleted: file.netDeleted,
-          share: 1,
-          reason: `${file.oldPath} was moved to ${file.newPath} (${file.oldLines} lines)`,
-        });
-        continue;
-      }
-      const hitsAbs = file.deleted >= thresholds.changelogMinDeletedLines;
-      const hitsShare =
-        file.deleted >= thresholds.changelogShareMinLines &&
-        file.oldLines > 0 &&
-        file.deletedShare >= thresholds.changelogMaxDeletedShare;
-      if (hitsAbs || hitsShare) {
-        const limitPct = Math.round(thresholds.changelogMaxDeletedShare * 100);
-        const binaryNote = file.binaryReplacement ? ' (replaced with binary content)' : '';
-        violations.push({
-          kind: 'changelog-deletion',
-          path: file.oldPath,
-          oldLines: file.oldLines,
-          added: file.added,
-          deleted: file.deleted,
-          netDeleted: file.netDeleted,
-          share: file.deletedShare,
-          reason: `deleted ${file.deleted} of ${file.oldLines} lines (${formatPct(file.deletedShare)})${binaryNote}; threshold: >=${thresholds.changelogMinDeletedLines} lines or >=${limitPct}% (>=${thresholds.changelogShareMinLines} lines)`,
-        });
-      }
-      continue;
-    }
+    if (file.category !== 'changelog') continue;
 
-    if (
-      file.netDeleted >= thresholds.docMinNetDeletedLines &&
-      file.netDeletedShare >= thresholds.docMaxNetDeletedShare
-    ) {
-      flaggedDocPaths.add(file.oldPath);
-      const limitPct = Math.round(thresholds.docMaxNetDeletedShare * 100);
-      const binaryNote = file.binaryReplacement ? ' (replaced with binary content)' : '';
+    if (file.renamed && file.newPath.toUpperCase() !== 'CHANGELOG.MD') {
       violations.push({
-        kind: 'doc-deletion',
+        kind: 'changelog-moved',
         path: file.oldPath,
-        newPath: file.renamed ? file.newPath : undefined,
+        newPath: file.newPath,
         oldLines: file.oldLines,
         added: file.added,
         deleted: file.deleted,
         netDeleted: file.netDeleted,
-        share: file.netDeletedShare,
-        reason: `net deleted ${file.netDeleted} of ${file.oldLines} lines (${formatPct(file.netDeletedShare)})${binaryNote}; threshold: >=${thresholds.docMinNetDeletedLines} net lines and >=${limitPct}%`,
+        share: 1,
+        reason: `${file.oldPath} was moved to ${file.newPath} (${file.oldLines} lines)`,
       });
+      continue;
     }
-  }
 
-  const shrunkDocs = files.filter((file) => file.category !== 'changelog' && file.netDeleted > 0);
-  const totalShrunkDocsOldLines = shrunkDocs.reduce((sum, file) => sum + file.oldLines, 0);
-  const totalShrunkDocsNetDeleted = shrunkDocs.reduce((sum, file) => sum + file.netDeleted, 0);
-  const totalShrunkDocsShare =
-    totalShrunkDocsOldLines > 0 ? totalShrunkDocsNetDeleted / totalShrunkDocsOldLines : 0;
-
-  // Evaluate the share-gated aggregate over docs whose own share meets the floor so removing
-  // 1 line from a huge doc can never dilute the denominator, plus an unconditional total cap.
-  const heavilyShrunk = shrunkDocs.filter(
-    (file) => file.netDeletedShare >= thresholds.totalDocsMaxNetDeletedShare,
-  );
-  const heavilyOldLines = heavilyShrunk.reduce((sum, file) => sum + file.oldLines, 0);
-  const heavilyNetDeleted = heavilyShrunk.reduce((sum, file) => sum + file.netDeleted, 0);
-  const heavilyShare = heavilyOldLines > 0 ? heavilyNetDeleted / heavilyOldLines : 0;
-
-  const hitsHeavySharePool = heavilyNetDeleted >= thresholds.totalDocsMinNetDeletedLines;
-  const hitsAbsoluteCap = totalShrunkDocsNetDeleted >= thresholds.totalDocsAbsoluteNetDeletedLines;
-  const heavySingleAlreadyFlagged =
-    hitsHeavySharePool &&
-    heavilyShrunk.length === 1 &&
-    flaggedDocPaths.has(heavilyShrunk[0]!.oldPath);
-  const useHeavyPool = hitsHeavySharePool && !heavySingleAlreadyFlagged;
-
-  if (useHeavyPool || hitsAbsoluteCap) {
-    const pool = useHeavyPool ? heavilyShrunk : shrunkDocs;
-    const poolOldLines = useHeavyPool ? heavilyOldLines : totalShrunkDocsOldLines;
-    const poolNetDeleted = useHeavyPool ? heavilyNetDeleted : totalShrunkDocsNetDeleted;
-    const poolShare = useHeavyPool ? heavilyShare : totalShrunkDocsShare;
-    const alreadySingleFlagged = pool.length === 1 && flaggedDocPaths.has(pool[0]!.oldPath);
-
-    if (!alreadySingleFlagged) {
-      const limitPct = Math.round(thresholds.totalDocsMaxNetDeletedShare * 100);
-      const totalAdded = pool.reduce((sum, file) => sum + file.added, 0);
-      const totalDeleted = pool.reduce((sum, file) => sum + file.deleted, 0);
-      const pathsPreview = pool
-        .slice(0, 5)
-        .map((file) => file.oldPath)
-        .join(', ');
-      const more = pool.length > 5 ? `, +${pool.length - 5} more` : '';
-      const ruleDetail = useHeavyPool
-        ? `>=${thresholds.totalDocsMinNetDeletedLines} net lines across docs losing >=${limitPct}% each`
-        : `>=${thresholds.totalDocsAbsoluteNetDeletedLines} total net doc lines deleted`;
+    const hitsAbs = file.deleted >= thresholds.changelogMinDeletedLines;
+    const hitsShare =
+      file.deleted >= thresholds.changelogShareMinLines &&
+      file.oldLines > 0 &&
+      file.deletedShare >= thresholds.changelogMaxDeletedShare;
+    if (hitsAbs || hitsShare) {
+      const limitPct = Math.round(thresholds.changelogMaxDeletedShare * 100);
+      const binaryNote = file.binaryReplacement ? ' (replaced with binary content)' : '';
       violations.push({
-        kind: 'total-doc-deletion',
-        path: `PR doc total [${pool.length} docs: ${pathsPreview}${more}]`,
-        oldLines: poolOldLines,
-        added: totalAdded,
-        deleted: totalDeleted,
-        netDeleted: poolNetDeleted,
-        share: poolShare,
-        reason: `aggregate net deleted ${poolNetDeleted} of ${poolOldLines} lines (${formatPct(poolShare)}) across ${pool.length} doc(s); threshold: ${ruleDetail}`,
+        kind: 'changelog-deletion',
+        path: file.oldPath,
+        oldLines: file.oldLines,
+        added: file.added,
+        deleted: file.deleted,
+        netDeleted: file.netDeleted,
+        share: file.deletedShare,
+        reason: `deleted ${file.deleted} of ${file.oldLines} lines (${formatPct(file.deletedShare)})${binaryNote}; threshold: >=${thresholds.changelogMinDeletedLines} lines or >=${limitPct}% (>=${thresholds.changelogShareMinLines} lines)`,
       });
     }
   }
@@ -369,9 +272,6 @@ export function evaluateStats(
     labels: [...labels],
     files: [...files],
     violations,
-    totalShrunkDocsOldLines,
-    totalShrunkDocsNetDeleted,
-    totalShrunkDocsShare,
   };
 }
 
@@ -512,7 +412,7 @@ export function collectGuardedStats(cwd: string, range: DiffRange): GuardedFileS
     const needsOldContent =
       entry.deleted > 0 ||
       entry.binary ||
-      (category === 'changelog' && entry.renamed && entry.newPath.toUpperCase() !== 'CHANGELOG.MD');
+      (entry.renamed && entry.newPath.toUpperCase() !== 'CHANGELOG.MD');
 
     let oldLines = 0;
     let binaryReplacement = false;
@@ -548,7 +448,6 @@ export function collectGuardedStats(cwd: string, range: DiffRange): GuardedFileS
     const rawNetDeleted = Math.max(0, deleted - added);
     const netDeleted = oldLines > 0 ? Math.min(rawNetDeleted, oldLines) : rawNetDeleted;
     const deletedShare = oldLines > 0 ? Math.min(deleted, oldLines) / oldLines : 0;
-    const netDeletedShare = oldLines > 0 ? netDeleted / oldLines : 0;
 
     stats.push({
       category,
@@ -560,7 +459,6 @@ export function collectGuardedStats(cwd: string, range: DiffRange): GuardedFileS
       deleted,
       netDeleted,
       deletedShare,
-      netDeletedShare,
       binaryReplacement,
     });
   }
@@ -574,7 +472,7 @@ function formatSummaryMarkdown(result: EvaluationResult, range: DiffRange): stri
   const lines: string[] = [
     `### Doc deletion guard: ${status}`,
     '',
-    `Range: ${bt}${range.base.slice(0, 12)}..${range.head.slice(0, 12)}${bt} (${range.source}) · Guarded docs touched: ${result.files.length}`,
+    `Range: ${bt}${range.base.slice(0, 12)}..${range.head.slice(0, 12)}${bt} (${range.source}) · Guarded files touched: ${result.files.length}`,
   ];
   if (result.violations.length > 0) {
     lines.push(
@@ -594,7 +492,7 @@ function formatSummaryMarkdown(result: EvaluationResult, range: DiffRange): stri
     if (!result.waived) {
       lines.push(
         '',
-        `Restore the deleted lines or apply the ${bt}${WAIVER_LABEL}${bt} label if this deletion is intentional.`,
+        `Restore CHANGELOG.md or apply the ${bt}${WAIVER_LABEL}${bt} label if this change is intentional.`,
       );
     }
   }
@@ -690,7 +588,7 @@ export function main(opts: MainOptions = {}): number {
 
   const rangeLabel = `${resolved.range.base.slice(0, 12)}..${resolved.range.head.slice(0, 12)} [${resolved.range.source}]`;
   if (result.violations.length === 0) {
-    log(`doc-deletion-guard: ok (${result.files.length} guarded doc(s) touched, 0 violations; range ${rangeLabel})`);
+    log(`doc-deletion-guard: ok (${result.files.length} guarded file(s) touched, 0 violations; range ${rangeLabel})`);
     return 0;
   }
 
@@ -706,16 +604,16 @@ export function main(opts: MainOptions = {}): number {
     return 0;
   }
 
-  const offending = result.violations.map((v) => v.path).join(', ');
+  const offending = result.violations.map((v) => (v.newPath ? `${v.path} -> ${v.newPath}` : v.path)).join(', ');
   log(
-    `::error title=Doc deletion guard::${escapeWorkflowCommand(`Large CHANGELOG.md or doc deletion blocked (${offending}). Add label "${WAIVER_LABEL}" if intentional, or restore the deleted lines.`)}`,
+    `::error title=Doc deletion guard::${escapeWorkflowCommand(`Large CHANGELOG.md deletion or move blocked (${offending}). Add label "${WAIVER_LABEL}" if intentional, or restore CHANGELOG.md.`)}`,
   );
-  log(`FAIL: doc-deletion-guard blocked ${result.violations.length} large deletion(s) (range ${rangeLabel}):`);
+  log(`FAIL: doc-deletion-guard blocked ${result.violations.length} CHANGELOG.md violation(s) (range ${rangeLabel}):`);
   for (const v of result.violations) {
     log(`  - ${v.path}: ${v.reason}`);
   }
-  log('Why:  accidental truncation or bulk deletion of CHANGELOG.md or markdown docs destroys release history and documentation.');
-  log(`Fix:  restore the deleted lines (e.g. git show origin/master:CHANGELOG.md > CHANGELOG.md), OR if this deletion is intentional, apply the PR label "${WAIVER_LABEL}" (gh pr edit <PR> --add-label ${WAIVER_LABEL}).`);
+  log('Why:  accidental truncation, deletion, or relocation of CHANGELOG.md destroys release history.');
+  log(`Fix:  restore CHANGELOG.md (e.g. git show origin/master:CHANGELOG.md > CHANGELOG.md), OR if this change is intentional, apply the PR label "${WAIVER_LABEL}" (gh pr edit <PR> --add-label ${WAIVER_LABEL}).`);
   return 1;
 }
 

@@ -116,11 +116,14 @@ describe('filter hint', () => {
     expect(hint((await run('search', { query: TERM }, true)).notices)).toBeUndefined();
   });
 
-  test('a date word gets the since/until hint; search points at query', async () => {
+  test('a date word gets the since/until hint on both query and search, and stops once filtered', async () => {
     const q = (await run('query', { query: `${TERM} roadmap in 2024`, expand: false }, true)).notices;
     expect(hint(q)?.why).toContain('since/until');
     expect(hint(q)?.fix?.mcp).toEqual({ tool: 'query', arguments: { query: `${TERM} roadmap in 2024`, since: 'YYYY-MM-DD' } });
-    expect(hint((await run('search', { query: `${TERM} roadmap last week` }, true)).notices)?.why).toContain('search has no date filter');
+    const s = (await run('search', { query: `${TERM} roadmap last week` }, true)).notices;
+    expect(hint(s)?.why).toContain('since/until');
+    expect(hint(s)?.fix?.mcp).toEqual({ tool: 'search', arguments: { query: `${TERM} roadmap last week`, since: 'YYYY-MM-DD' } });
+    expect(hint((await run('search', { query: `${TERM} roadmap last week`, until: '2024-12-31' }, true)).notices)).toBeUndefined();
     expect(hint((await run('query', { query: `${TERM} roadmap in 2024`, since: '2024-01-01', expand: false }, true)).notices)).toBeUndefined();
   });
 

@@ -1,6 +1,8 @@
 import { maintenancePreflight, maintenanceStampFrontmatter, publishMaintenancePages, stampTarget, verifyMaintenanceOutputs, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 import { digest } from '../persistence/digest.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
+import { isConnectorSourceKind } from '../persistence/connector-identity.ts';
+import { parseSourceConfig } from '../sources-load.ts';
 /**
  * Patterns phase (v0.23) — cross-session theme detection.
  *
@@ -24,6 +26,7 @@ import { managedPersistenceEnabled } from '../persistence/ownership.ts';
  */
 
 import { randomUUID } from 'node:crypto';
+import { isAbsolute, resolve } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { boundedBodyPrefixSql } from '../page-window/bounded-lead.ts';
 import type { PhaseResult, PhaseError } from '../cycle.ts';
@@ -61,7 +64,7 @@ import { ItemRun } from '../item-failure.ts';
 import { beginGroundingRun, finishGroundingRun, groundingHeld, withGroundingStatus, type GroundingReport, type GroundingRun } from './pattern-grounding.ts';
 
 export interface PatternsPhaseOpts {
-  brainDir: string;
+  brainDir: string | null;
   dryRun: boolean;
   /** C-15: the cycle's calendar date (runCycle resolves one per cycle). */
   cycleDate?: string;
@@ -173,6 +176,22 @@ export async function runPhasePatterns(
       );
     }
 
+    const sourceId = opts.sourceId ?? 'default';
+    if (opts.brainDir !== null && !opts.brainDir?.trim()) {
+      return failed(makeError('InternalError', 'BRAINDIR_EMPTY',
+        'opts.brainDir is empty; refusing to run patterns. Pass an absolute path.'));
+    }
+    if (opts.brainDir !== null && !isAbsolute(opts.brainDir)) {
+      opts = { ...opts, brainDir: resolve(opts.brainDir) };
+    }
+    if (opts.brainDir === null && !opts.dryRun) {
+      const sourceRow = await engine.getSource(sourceId);
+      const isConnector = isConnectorSourceKind(parseSourceConfig(sourceRow?.config).kind);
+      if ((!isConnector && sourceRow?.local_path?.trim()) || (sourceId === 'default' && (await engine.getConfig('sync.repo_path'))?.trim())) {
+        return skipped('no_brain_dir', 'the configured brain directory is unavailable; pass --dir <path> to run patterns');
+      }
+    }
+
     const [source] = await managedPersistenceEnabled(engine)
       ? await engine.executeRaw<{ incarnation: string }>('SELECT incarnation FROM sources WHERE id=$1', [opts.sourceId ?? 'default']) : [];
     evidenceKey = source ? `${LAST_EVIDENCE_KEY}.${opts.sourceId ?? 'default'}.${source.incarnation}` : LAST_EVIDENCE_KEY;
@@ -259,7 +278,7 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
     // (#6705: probeChatModelWithKey, not the lazy probeChatModel, so a keyless
     // non-Anthropic model never submits a subagent that fails at dispatch).
     // (Takeover of PR #2279's intent by @brettdavies.)
-    const maintenance = await maintenancePreflight(engine, opts.sourceId ?? 'default', opts.brainDir);
+    const maintenance = await maintenancePreflight(engine, opts.sourceId ?? 'default', opts.brainDir ?? undefined);
     const probe = probeChatModelWithKey(normalizeModelId(config.model));
     if (!probe.ok) {
       return skipped('no_provider', `pattern detection skipped: ${probe.detail}`);
@@ -434,7 +453,7 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
     const { quoteVerify, finalized, held, grounding } = await stampPatternOutputs(engine, maintenance, putPageRefs, staged, appends, submitted, derivation, config, cycleSourceId, cycleDate, opts.signal);
     const fileHolds: string[] = [];
     const reverseWriteCount = maintenance ? await verifyMaintenanceOutputs(engine, maintenance, finalized)
-      : await reverseWriteRefs(engine, opts.brainDir, writtenRefs, cycleSourceId, opts.signal, fileHolds);
+      : opts.brainDir === null ? 0 : await reverseWriteRefs(engine, opts.brainDir, writtenRefs, cycleSourceId, opts.signal, fileHolds);
     const details = { reflections_considered: submitted.length, reflections_selected: selected, plan_basis: plan.basis, patterns_written: finalized.length,
       ...(quoteVerify ? { quote_verify: quoteVerify } : {}), reverse_write_count: reverseWriteCount, publish_deferred: held, ...grounding.details, ...(fileHolds.length ? { file_holds: fileHolds } : {}),
       timeline_appends: appends.length, appended_unverified: appendedUnverified, child_outcome: outcome, job_id: job.id };
@@ -877,7 +896,7 @@ async function retryPendingAppends(engine: BrainEngine, opts: PatternsPhaseOpts,
     'SELECT slug, content_hash FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL', [sourceId, slugs]))
     .map(r => [r.slug, r.content_hash ?? null]));
   const due = slugs.filter(slug => !groundingHeld(run, slug, hashes.get(slug) ?? null, run.pending));
-  const maintenance = due.length ? await maintenancePreflight(engine, sourceId, opts.brainDir) : null;
+  const maintenance = due.length ? await maintenancePreflight(engine, sourceId, opts.brainDir ?? undefined) : null;
   const cycleDate = opts.cycleDate ?? await resolveCycleDate(engine);
   const heldSlugs = new Set<string>();
   const stats = { pages: 0, entries: 0, quarantined: 0, repaired: 0 };
@@ -895,7 +914,7 @@ async function retryPendingAppends(engine: BrainEngine, opts: PatternsPhaseOpts,
   const fileHolds: string[] = [];
   if (rewritten.length) {
     if (maintenance) await verifyMaintenanceOutputs(engine, maintenance, rewritten);
-    else await reverseWriteRefs(engine, opts.brainDir, rewritten, sourceId, opts.signal, fileHolds);
+    else if (opts.brainDir !== null) await reverseWriteRefs(engine, opts.brainDir, rewritten, sourceId, opts.signal, fileHolds);
   }
   return { report, stats, fileHolds };
 }

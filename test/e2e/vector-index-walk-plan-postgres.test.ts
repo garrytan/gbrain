@@ -49,6 +49,8 @@ import { hasDatabase } from './helpers.ts';
       for (const index of ['content_chunks_pkey', 'pages_pkey']) {
         expect(nodes.find(node => node['Index Name'] === index && node['Actual Loops']! > 1)).toBeDefined();
       }
+      const chunkProbe = nodes.find(node => node['Index Name'] === 'content_chunks_pkey')!;
+      expect(chunkProbe['Actual Loops']!).toBeLessThanOrEqual(stmt.innerLimit);
       expect(nodes.some(node => node['Index Name'] === 'idx_chunks_page')).toBe(false);
     }
   }, 60_000);

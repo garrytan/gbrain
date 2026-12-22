@@ -7,7 +7,8 @@
 
 import { opError, type Operation, type OperationContext } from './contract.ts';
 import { invalidParam, readFix } from './op-fix.ts';
-import { sourceScopeOpts } from './context.ts';
+import { localFederatedScope, sourceScopeOpts } from './context.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { sqlEngineKind } from '../sql-engine-kind.ts';
 import { learningTablePresent } from '../learning/kinds.ts';
 import { LEARNED_DEFAULT_LIMIT, LEARNED_MAX_LIMIT, readLearned } from '../learning/read.ts';
@@ -21,8 +22,9 @@ async function ledgerScope(ctx: OperationContext, name: string): Promise<string[
     throw opError('migrations_pending', "This brain has no learning ledger yet: its schema is older than the learned view.",
       'Run gbrain apply-migrations --yes on the brain host, then let a dream cycle run.');
   }
-  const scope = sourceScopeOpts(ctx);
-  if (ctx.remote !== false && !scope.sourceId && !scope.sourceIds) {
+  const remoteRead = appliesRemoteReadPolicy(ctx.remote);
+  const scope = !remoteRead ? sourceScopeOpts(ctx) : ctx.remote === false ? localFederatedScope(ctx) : sourceScopeOpts(ctx);
+  if (remoteRead && !scope.sourceId && !scope.sourceIds) {
     throw opError('permission_denied', `${name}: remote callers need a resolved source scope`,
       'Pass a source this connection can read (fix lists them).',
       { fix: readFix('Lists the sources this connection can read.', { argv: ['gbrain', 'sources', 'list', '--json'], mcp: { tool: 'sources_list', arguments: {} } }) });

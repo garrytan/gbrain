@@ -166,6 +166,7 @@ export async function claimWorktree(engine: BrainEngine, sourceId: string, path:
       relativePath: relative(nativeFilesystemPath(root), nativeFilesystemPath(sourceRoot)).split(sep).join('/') });
     await refreshManagedFilesystemRoots(tx, managedFilesystemDatastorePath(engine));
   });
+  await refreshManagedFilesystemRoots(engine, managedFilesystemDatastorePath(engine)).catch(() => {});
   return (await getWorktreeBinding(engine, sourceId, hostId))!;
 }
 /**
@@ -473,7 +474,7 @@ export async function acceptWriterTransfer(engine: BrainEngine, sourceId: string
       } catch { probeFailure = 'git_unavailable'; }
       probed = true;
     }
-    return await writerAdminTransaction(engine, async (store, tx) => {
+    const accepted = await writerAdminTransaction(engine, async (store, tx) => {
       await store.assertAdminState(expectedAdminState);
       await store.assertAdminUnlocked();
       const owner = await store.lockWorktree(binding.worktree_id);
@@ -504,5 +505,7 @@ export async function acceptWriterTransfer(engine: BrainEngine, sourceId: string
       await refreshManagedFilesystemRoots(tx, managedFilesystemDatastorePath(engine));
       return { content_receipts: contentReceipts, ...(from === 'enabled' && probeFailure ? { durability_probe_failure: probeFailure } : {}) };
     });
+    if (!opts.dryRun) await refreshManagedFilesystemRoots(engine, managedFilesystemDatastorePath(engine)).catch(() => {});
+    return accepted;
   } finally { await lock.release(); }
 }

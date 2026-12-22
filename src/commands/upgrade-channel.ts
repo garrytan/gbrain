@@ -14,6 +14,8 @@ import { writeCliError } from '../cli/cli-error.ts';
 import { invalidChannelMessage, resolveReleaseChannel, type ChannelResolution } from '../core/self-upgrade.ts';
 import { rawPackageUrlForSpec } from '../core/bun-floor.ts';
 import { parseChannelArg, resolveStableRelease, stableFailureAction, stableFailureFix, stableFailureMessage, type StableFailure } from '../core/stable-channel.ts';
+import { detectRuntimeInstallMethod } from '../core/macos-removable-volume.ts';
+import { checkUpgradeMacOsRemovableVolumeRisk } from './macos-removable-volume-host.ts';
 
 export type StableTarget = { version: string; commit: string };
 type Resolved = Extract<ChannelResolution, { ok: true }>;
@@ -79,8 +81,12 @@ export async function runUpgradeDryRun(args: readonly string[], json: boolean): 
   if (plan.kind === 'invalid' || plan.kind === 'stable_failure') { refuse(plan, VERSION, json); return true; }
   const target = plan.kind === 'stable_install' ? plan.target.version : plan.kind === 'alpha' ? null : plan.version;
   const action = plan.kind === 'alpha' ? 'install_method_update' : plan.kind === 'stable_install' ? (plan.withdrawn ? 'install_withdrawn_replacement' : 'install') : 'none';
+  const removableVolumeRisk = await checkUpgradeMacOsRemovableVolumeRisk(detectRuntimeInstallMethod()).catch(() => null);
   if (json) {
-    await writeJsonDocument(JSON.stringify({ dry_run: true, channel: plan.resolution.channel, channel_source: plan.resolution.source, current_version: VERSION, target_version: target, action }, null, 2));
+    await writeJsonDocument(JSON.stringify({
+      dry_run: true, channel: plan.resolution.channel, channel_source: plan.resolution.source, current_version: VERSION, target_version: target, action,
+      ...(removableVolumeRisk ? { warnings: [removableVolumeRisk.message] } : {}),
+    }, null, 2));
     return true;
   }
   console.log(`Channel: ${plan.resolution.channel} (from ${sourceLabel(plan.resolution)})`);
@@ -89,6 +95,7 @@ export async function runUpgradeDryRun(args: readonly string[], json: boolean): 
     : plan.kind === 'stable_install' ? `Would install gbrain ${target}${plan.withdrawn ? `, replacing the withdrawn ${VERSION}` : ''}.`
     : plan.kind === 'stable_current' ? `Already on the stable release, gbrain ${VERSION}.`
     : `gbrain ${VERSION} is ahead of stable (${target}); nothing would change.`);
+  if (removableVolumeRisk) console.warn(`Warning: ${removableVolumeRisk.message}`);
   console.log('Dry run: nothing was changed.');
   return true;
 }

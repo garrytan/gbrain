@@ -61,6 +61,7 @@ import {
 // binding extract-conversation-facts.ts re-exports) so this phase is part of
 // the drift-guarded set in test/conversation-facts-type-allowlist-drift.test.ts.
 import { ALLOWED_TYPES, type AllowedType } from '../facts/conversation-types.ts';
+import { mergeBudgetCutResultCounts, type BudgetCutPage } from '../facts/conversation-page-progress.ts';
 import { conversationFactsCostCap } from '../facts/conversation-budget.ts';
 import { noPricingMessage } from '../budget/no-pricing.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -392,10 +393,12 @@ export async function runPhaseConversationFactsBackfill(
     pages_pending: 0,
     pages_retry_paused: 0,
     pages_skipped_retry_paused: 0,
+    pages_partial: 0,
     fallback_slugify_count: 0,
     resolution_errors: 0,
     sources_processed: 0,
   };
+  const budgetCut: { pages_partial?: number; budget_cut_pages?: BudgetCutPage[] } = {};
   for (const [id, r] of Object.entries(perSourceResults)) {
     if (!r.error && !sourcesNotOwned.includes(id)) totals.sources_processed++;
     totals.pages_processed += r.pages_processed;
@@ -414,6 +417,8 @@ export async function runPhaseConversationFactsBackfill(
     totals.pages_pending += r.pages_pending ?? 0;
     totals.pages_retry_paused += r.pages_retry_paused ?? 0;
     totals.pages_skipped_retry_paused += r.pages_skipped_retry_paused ?? 0;
+    totals.pages_partial += r.pages_partial ?? 0;
+    mergeBudgetCutResultCounts(budgetCut, r, id);
     totals.fallback_slugify_count += r.fallback_slugify_count;
     totals.resolution_errors += r.resolution_errors;
   }
@@ -427,6 +432,7 @@ export async function runPhaseConversationFactsBackfill(
   const summary = `${totals.facts_inserted} facts inserted across ${totals.sources_processed}/${sources.length} sources, ~$${totalSpent.toFixed(4)} spent` +
     (totals.pages_retry_paused || totals.pages_skipped_retry_paused ? `. ${totals.pages_retry_paused} newly paused, ${totals.pages_skipped_retry_paused} paused and skipped` : '') +
     (totals.pages_pending ? `. ${totals.pages_pending} page(s) accepted and still publishing; their facts commit after this run and are not counted here` : '') +
+    (totals.pages_partial ? `. ${totals.pages_partial} page(s) saved partial segment progress and will resume on the next run` : '') +
     noPricing.map((g) => `. ${noPricingMessage(g)}`).join('') + notOwnedNote(sourcesNotOwned)
     + (excluded.length ? `. Skipped ${excluded.length} source(s) listed in ${CFG_PREFIX}.exclude_sources (${excluded.join(', ')})` : '');
 
@@ -455,6 +461,8 @@ export async function runPhaseConversationFactsBackfill(
       pages_retry_paused: totals.pages_retry_paused,
       pages_skipped_retry_paused: totals.pages_skipped_retry_paused,
       retry_paused_pages: Object.values(perSourceResults).flatMap(r => r.retry_paused_pages ?? []).slice(0, 50),
+      pages_partial: totals.pages_partial,
+      ...(budgetCut.budget_cut_pages?.length ? { budget_cut_pages: budgetCut.budget_cut_pages } : {}),
       fallback_slugify_count: totals.fallback_slugify_count,
       resolution_errors: totals.resolution_errors,
       spent_usd: totalSpent,

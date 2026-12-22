@@ -4,7 +4,7 @@
  * under its original name (tests and external callers import them from
  * doctor.ts) and buildChecks / doctorReportRemote consume them.
  */
-import { existsSync, readFileSync } from 'fs';
+import { existsSync, readFileSync, statSync } from 'fs';
 import type { BrainEngine } from '../../../core/engine.ts';
 import { gbrainPath } from '../../../core/config.ts';
 import { embedBackfillWorkerSurface } from '../../../core/minions/embed-backfill-admission.ts';
@@ -237,8 +237,8 @@ export async function checkOauthConfidentialHealth(engine: BrainEngine): Promise
  *
  * Two warn conditions, each a single query (no per-client N+1):
  *
- *  (a) DANGLING FEDERATED GRANTS — a federated read grant id with no
- *      sources row. oauth_clients.federated_read is a TEXT[] with no FK
+ *  (a) INACTIVE SOURCE GRANTS — a missing or archived read or write
+ *      source. oauth_clients.federated_read is a TEXT[] with no FK
  *      (only source_id carries ON DELETE RESTRICT), so removing a source
  *      leaves grants pointing at nothing and the client's reads silently
  *      return less than the operator believes was granted.
@@ -262,13 +262,19 @@ export async function checkOauthClientScopeHealth(engine: BrainEngine): Promise<
     // (same pattern as the other checks) so agent-register.ts stays out of
     // doctor's static import graph.
     const { WORKSPACE_SUFFIX } = await import('../../agent-register.ts');
-    const dangling = await engine.executeRaw<{ client_id: string; client_name: string | null; grant_id: string }>(
-      `SELECT c.client_id, c.client_name, g.grant_id
+    const dangling = await engine.executeRaw<{ client_id: string; client_name: string | null; grant_id: string; axis: string; status: string }>(
+      `SELECT c.client_id, c.client_name, g.grant_id, g.axis,
+              CASE WHEN s.id IS NULL THEN 'missing' ELSE 'archived' END AS status
          FROM oauth_clients c
-         CROSS JOIN LATERAL unnest(c.federated_read) AS g(grant_id)
+         CROSS JOIN LATERAL (
+           SELECT 'write' AS axis, c.source_id AS grant_id WHERE c.source_id IS NOT NULL
+           UNION ALL
+           SELECT 'read', unnest(c.federated_read)
+         ) g
          LEFT JOIN sources s ON s.id = g.grant_id
-        WHERE s.id IS NULL AND c.deleted_at IS NULL
-        ORDER BY c.client_id, g.grant_id`,
+        WHERE c.deleted_at IS NULL AND to_jsonb(c)->>'source_grant' IS DISTINCT FROM 'none'
+          AND (s.id IS NULL OR COALESCE(s.archived, false) = true)
+        ORDER BY c.client_id, g.axis DESC, g.grant_id`,
     );
     // A revoked agent's workspace can hold FACTS with zero pages (facts are
     // the primary agent write lane) — such a source is NOT empty and the
@@ -347,15 +353,15 @@ export async function checkOauthClientScopeHealth(engine: BrainEngine): Promise<
       const byClient = new Map<string, { name: string | null; grants: string[] }>();
       for (const d of dangling) {
         const entry = byClient.get(d.client_id) ?? { name: d.client_name, grants: [] };
-        entry.grants.push(d.grant_id);
+        entry.grants.push(`${d.axis} ${d.grant_id} (${d.status})`);
         byClient.set(d.client_id, entry);
       }
       const shown = [...byClient.entries()].slice(0, 5)
         .map(([id, e]) => `"${e.name ?? id}" (${id}) → ${e.grants.join(', ')}`);
       problems.push(
-        `${dangling.length} federated read grant(s) point at missing sources: ${shown.join('; ')}` +
+        `${dangling.length} grant(s) point at inactive sources: ${shown.join('; ')}` +
         (byClient.size > 5 ? ` (+${byClient.size - 5} more clients)` : '') +
-        `. Fix each with \`gbrain auth rescope-client <client_id>\` (set a federated read list naming only existing sources), or recreate the source.`,
+        `. Fix each with \`gbrain auth rescope-client <client_id>\` (set a write source and federated read list naming only active sources), or restore the source.`,
       );
     }
     if (orphaned.length > 0) {
@@ -394,6 +400,17 @@ export async function checkOauthClientScopeHealth(engine: BrainEngine): Promise<
   }
 }
 
+/** One file under two spellings (`~/.gbrain` symlinked into GBRAIN_HOME): same device and inode. */
+function isSameFile(a: string, b: string): boolean {
+  try {
+    const x = statSync(a, { bigint: true });
+    const y = statSync(b, { bigint: true });
+    return x.dev === y.dev && x.ino === y.ino;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * v0.37.7.0 — Tier 5M autopilot_lock_scope (PID-safe hint per codex CF11).
  *
@@ -410,7 +427,7 @@ export function checkAutopilotLockScope(): Check {
     const home = process.env.HOME || '';
     const legacy = home ? `${home}/.gbrain/autopilot.lock` : '';
     // Same path → nothing to surface.
-    if (canonical === legacy || !legacy || !existsSync(legacy)) {
+    if (canonical === legacy || !legacy || !existsSync(legacy) || isSameFile(canonical, legacy)) {
       return { name: 'autopilot_lock_scope', status: 'ok', message: `Lock path: ${canonical}` };
     }
     // legacy lock exists outside GBRAIN_HOME. Read its PID for a safe hint.

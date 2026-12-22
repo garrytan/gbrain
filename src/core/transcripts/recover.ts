@@ -19,7 +19,7 @@
 import { existsSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
 import { codexArchivedSessionsDir } from '../bootstrap/host-specs.ts';
-import { codexAdapter } from './codex.ts';
+import { codexAdapter, isCodexGuardianIncluded } from './codex.ts';
 import { discoverTranscriptFiles } from './discover.ts';
 import { runTranscriptsIngest, type TranscriptsIngestOpts, type TranscriptsIngestResult } from './ingest.ts';
 
@@ -62,18 +62,19 @@ async function userlessCodexSessions(engine: BrainEngine, sourceId: string): Pro
 }
 
 /** Retained codex rollouts: the discovery root plus the archived store. */
-function defaultCodexRollouts(): string[] {
-  const paths = discoverTranscriptFiles().filter((d) => d.format === 'codex').map((d) => d.path);
+function defaultCodexRollouts(includeGuardian: boolean): string[] {
+  const discoverOpts = includeGuardian ? { includeGuardian: true } : {};
+  const paths = discoverTranscriptFiles(undefined, discoverOpts).filter((d) => d.format === 'codex').map((d) => d.path);
   const archived = codexArchivedSessionsDir();
   if (existsSync(archived)) {
-    paths.push(...discoverTranscriptFiles([{ format: 'codex', root: archived, extension: '.jsonl' }]).map((d) => d.path));
+    paths.push(...discoverTranscriptFiles([{ format: 'codex', root: archived, extension: '.jsonl' }], discoverOpts).map((d) => d.path));
   }
   return [...new Set(paths)];
 }
 
 export async function planCodexRecovery(
   engine: BrainEngine,
-  opts: { sourceId: string; rolloutPaths?: string[] },
+  opts: { sourceId: string; rolloutPaths?: string[]; includeGuardian?: boolean },
 ): Promise<CodexRecoveryPlan> {
   const userless = await userlessCodexSessions(engine, opts.sourceId);
   const plan: CodexRecoveryPlan = {
@@ -85,12 +86,13 @@ export async function planCodexRecovery(
     rollouts_scanned: 0,
   };
   if (userless.length === 0) return plan;
+  const includeGuardian = opts.includeGuardian ?? await isCodexGuardianIncluded(engine);
   const wanted = new Set(userless.map((s) => s.session_id));
   const found = new Map<string, { path: string; userTurns: number }>();
-  for (const path of opts.rolloutPaths ?? defaultCodexRollouts()) {
+  for (const path of opts.rolloutPaths ?? defaultCodexRollouts(includeGuardian)) {
     plan.rollouts_scanned++;
     try {
-      for await (const session of codexAdapter.parse(path)) {
+      for await (const session of codexAdapter.parse(path, includeGuardian ? { includeGuardian: true } : undefined)) {
         if (!wanted.has(session.meta.sessionId)) continue;
         const userTurns = session.messages.filter((m) => m.role === 'user').length;
         const prev = found.get(session.meta.sessionId);

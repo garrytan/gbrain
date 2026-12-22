@@ -31,7 +31,7 @@ import { isPersistenceIpcMutation } from '../core/persistence/ipc.ts';
 import { VERSION } from '../version.ts';
 import { hiddenToolHint, paramNotOnSurface } from './hidden-tool-hint.ts';
 import { installInstructionsResolver, MCP_SERVER_DESCRIPTION, resolveMcpInstructions } from './instructions.ts';
-import { BRIDGE_LOG_PREFIX, bridgeCallFailure, bridgeInternalFailure, bridgeListFailure, bridgeRefusal, endpointLabel, writeBridgeTrace, type BridgeErrorContext } from './remote-bridge-errors.ts';
+import { BRIDGE_LOG_PREFIX, bridgeCallFailure, bridgeInternalFailure, bridgeListFailure, bridgeRefusal, endpointLabel, ledgerRecovery, writeBridgeTrace, type BridgeErrorContext } from './remote-bridge-errors.ts';
 import { BRIDGE_STDIO_CLIENT_NAME, COMPACT_CATALOG_CAP } from './result-rows.ts';
 import { exitAfterStdoutDrains, installStdioShutdownTriggers, mcpStdioTransport, probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs, type StdioLifecycleDeps } from './stdio-lifecycle.ts';
 import { allowedOpNames, clampSurface, CORE_OPS, createStdioSurfaceState, filterOpsForSurface, isToolPackName, packOps, readForceSurfaceEnv, resolveStdioSurface, sessionWidenAllowed, stdioToolListing, surfaceWiderThan, SURFACE_SOURCE_LABEL, TOOL_PACK_NAMES, type McpSurface } from './surface.ts';
@@ -645,7 +645,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
       });
     } catch (e) {
       if (!(e instanceof RemoteMcpError)) throw e;
-      return bridgeCallFailure(e, name, op, errCtx) as CallToolResult;
+      return bridgeCallFailure(e, name, op, errCtx, sent.request_id) as CallToolResult;
     } finally {
       writes.delete(id);
     }
@@ -736,7 +736,11 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
     onDrainExpired: () => {
       for (const w of writes.values()) {
         exitCode = 1;
-        log(`${BRIDGE_LOG_PREFIX} code=write_outcome_unknown tool=${w.tool} submission_status=unknown${w.requestId ? ` request_id=${w.requestId} fix="gbrain write-request -- ${w.requestId}"` : ' fix="ask the brain host owner whether it took effect before resending"'}`);
+        const ledger = ledgerRecovery(w.tool, w.requestId);
+        const requestId = ledger ? (ledger.extra.request_id as string | undefined) : w.requestId;
+        const fix = ledger?.recovery
+          ?? (requestId ? `gbrain write-request -- ${requestId}` : 'ask the brain host owner whether it took effect before resending');
+        log(`${BRIDGE_LOG_PREFIX} code=write_outcome_unknown tool=${w.tool} submission_status=unknown${requestId ? ` request_id=${requestId}` : ''} fix="${fix}"`);
       }
     },
   });

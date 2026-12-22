@@ -21,6 +21,7 @@ import { isEngineDegraded } from '../core/degraded-marker.ts';
 import { opError } from '../core/ops/contract.ts';
 import { configPath, gbrainPath, loadConfig, type GBrainConfig } from '../core/config.ts';
 import { inspectLockHolder, peekLock } from '../core/pglite-lock.ts';
+import { inspectPgliteDatabasePath } from '../core/pglite-path-guard.ts';
 import { HANDS_OFF_BRAIN_FILES, readRepairFailedMarker, type RepairFailedMarker } from '../core/pglite-repair.ts';
 import { engineGraduatedFor, graduationStatusReason } from '../core/persistence/graduation-serve-guard.ts';
 import { inspectGraduationPath } from '../core/persistence/graduation-custody.ts';
@@ -58,32 +59,55 @@ export function statusModeOf(engine: unknown): StatusModeState | null {
 }
 
 function brainPathFor(cfg: GBrainConfig | null): string | undefined {
-  if (!cfg || cfg.engine !== 'pglite' || cfg.database_url) return undefined;
-  return cfg.database_path ?? gbrainPath('brain.pglite');
+  if (!cfg || cfg.engine !== 'pglite') return undefined;
+  if (cfg.database_url && cfg.database_path === undefined) return '';
+  return cfg.database_path !== undefined ? (cfg.database_path as string) : gbrainPath('brain.pglite');
 }
 
 /**
  * Classify the startup failure (or re-probe): file reads only — config and
  * the lock holder's metadata. Returns null when nothing blocks a connect.
  */
+function safeLoadConfig(): GBrainConfig | null {
+  try { return loadConfig(); } catch { // silent-read-ok: status-mode fallback already classifies unreadable config separately
+    return null;
+  }
+}
+
 export function probeStatus(): Omit<StatusModeState, 'recovered'> | null {
-  const cfgPath = configPath();
-  const cfg = loadConfig();
   const now = Date.now();
+  let cfgPath: string;
+  let defaultBrainPath: string | undefined;
+  try {
+    cfgPath = configPath();
+    defaultBrainPath = gbrainPath('brain.pglite');
+  } catch {
+    return { reason: 'config_unreadable', config_path: process.env.GBRAIN_HOME ?? '~/.gbrain/config.json', checked_at: now };
+  }
+  let cfg: GBrainConfig | null;
+  try {
+    cfg = loadConfig();
+  } catch {
+    return { reason: 'config_unreadable', config_path: cfgPath, brain_path: defaultBrainPath, checked_at: now };
+  }
   if (!cfg) return { reason: existsSync(cfgPath) ? 'config_unreadable' : 'no_brain', config_path: cfgPath, brain_path: gbrainPath('brain.pglite'), checked_at: now };
   const dataDir = brainPathFor(cfg);
-  if (!dataDir) return null;
+  if (dataDir === undefined) return null;
+  // Never echo a credential-bearing URL or unexpanded ~ from database_path into status payloads (#12625),
+  // and refuse empty/non-string database_path instead of falling through to in-memory PGLite boot.
+  if (typeof dataDir !== 'string' || inspectPgliteDatabasePath(dataDir)) return { reason: 'config_unreadable', config_path: cfgPath, checked_at: now };
+  const trimmedDir = dataDir.trim();
   // A configured brain that is not there (unmounted drive, moved folder) is never recreated empty here.
-  if (!existsSync(dataDir)) return { reason: 'missing_brain', config_path: cfgPath, brain_path: dataDir, checked_at: now };
+  if (!existsSync(trimmedDir)) return { reason: 'missing_brain', config_path: cfgPath, brain_path: trimmedDir, checked_at: now };
   // A graduated brain's old path is a tombstone file: answer engine_graduated, never open or recreate it.
-  if (graduationStatusReason(cfg)) return { reason: 'engine_graduated', config_path: cfgPath, brain_path: dataDir, checked_at: now };
-  const marker = readRepairFailedMarker(dataDir);
-  if (marker) return { reason: 'repair_failed', config_path: cfgPath, brain_path: dataDir, checked_at: now, repair_failed: marker };
-  const holder = inspectLockHolder(dataDir);
+  if (graduationStatusReason(cfg)) return { reason: 'engine_graduated', config_path: cfgPath, brain_path: trimmedDir, checked_at: now };
+  const marker = readRepairFailedMarker(trimmedDir);
+  if (marker) return { reason: 'repair_failed', config_path: cfgPath, brain_path: trimmedDir, checked_at: now, repair_failed: marker };
+  const holder = inspectLockHolder(trimmedDir);
   if (!holder.held || holder.pid === process.pid) return null;
-  const peek = peekLock(dataDir);
+  const peek = peekLock(trimmedDir);
   return {
-    reason: 'lock_held', config_path: cfgPath, brain_path: dataDir, checked_at: now,
+    reason: 'lock_held', config_path: cfgPath, brain_path: trimmedDir, checked_at: now,
     lock_owner: { pid: holder.pid, transport: peek.isServe ? (peek.http ? 'http' : 'stdio') : 'unknown', serve: !!holder.serve,
       ...(peek.acquiredAt !== undefined ? { started_at: new Date(peek.acquiredAt).toISOString() } : {}) },
   };
@@ -97,8 +121,8 @@ export function initialStatusState(fallback: StatusReason): StatusModeState {
   const probed = probeStatus();
   if (probed) return { ...probed, recovered: false };
   return { reason: fallback, config_path: configPath(), recovered: false, checked_at: Date.now(),
-    ...(fallback === 'lock_held' ? { brain_path: brainPathFor(loadConfig()), lock_owner: { transport: 'unknown' as const, serve: false } } : {}),
-    ...(fallback === 'brain_unopenable' ? { brain_path: brainPathFor(loadConfig()) } : {}) };
+    ...(fallback === 'lock_held' ? { brain_path: brainPathFor(safeLoadConfig()), lock_owner: { transport: 'unknown' as const, serve: false } } : {}),
+    ...(fallback === 'brain_unopenable' ? { brain_path: brainPathFor(safeLoadConfig()) } : {}) };
 }
 
 /**

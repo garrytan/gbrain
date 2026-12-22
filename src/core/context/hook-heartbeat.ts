@@ -18,6 +18,7 @@ import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import type { ToolCallRecord } from '../transcripts/claude-code-jsonl.ts';
 import { ensureGbrainHome, resolveGbrainHome } from '../gbrain-home.ts';
+import { assertValidGbrainHomeForWrite } from '../gbrain-home-guard.ts';
 import { seatReasonHint } from './seat.ts';
 
 /** #6316: the OpenClaw context engine's per-compaction checkpoint event. */
@@ -56,6 +57,14 @@ export interface HookHeartbeatEntry {
   pressure_pct?: number;
   /** GST-5464: shadow-mode noise scrubber observation (boolean/count only, never content). */
   shadow_would_skip?: boolean;
+  /** Opaque `sha256:<hex16>` turn correlation ID for correction shadow mode (never prompt/slug/PII). */
+  shadow_turn_id?: string;
+  /** Count of active owner-direct scoped corrections evaluated in shadow mode (count only). */
+  shadow_active_rules?: number;
+  /** Count of active rules that would have injected in shadow mode (count only). */
+  shadow_would_inject?: number;
+  /** Degraded counter (0 or 1) for correction shadow mode (count only). */
+  shadow_degraded?: number;
   /** Cathedral 5 — checkpoint-harvest fact counters (counts only) [S3#7].
    * The ambient-writeback lane (`event: 'writeback'`) reports the same
    * counters plus `superseded` — these are PERSISTED results from the
@@ -90,7 +99,8 @@ export const HEARTBEAT_ALLOWED_KEYS = [
   'ts', 'event', 'outcome', 'reason', 'duration_ms', 'turns', 'bytes', 'redactions',
   'segment', 'inserted', 'duplicate', 'superseded', 'near_duplicate', 'dedup_vetoed', 'links', 'flush',
   'pattern', 'fingerprint', 'hint', 'core_chars', 'core_revision', 'pressure_pct',
-  'shadow_would_skip', 'trimmed', 'shed_blocks', 'shed_items', 'brief_shed', 'core_omitted',
+  'shadow_would_skip', 'shadow_turn_id', 'shadow_active_rules', 'shadow_would_inject', 'shadow_degraded',
+  'trimmed', 'shed_blocks', 'shed_items', 'brief_shed', 'core_omitted',
 ] as const;
 
 /**
@@ -107,6 +117,7 @@ export function relayRefusalHeartbeat(hit: { pattern: string; fingerprint: strin
 
 /** Gbrain home resolver: the S3#10 choke point (create-or-resolve, fail-open). */
 async function resolveHome(): Promise<string> {
+  assertValidGbrainHomeForWrite();
   try {
     return ensureGbrainHome();
   } catch {
@@ -191,6 +202,10 @@ export async function writeHeartbeat(
       ...(entry.core_revision !== undefined ? { core_revision: entry.core_revision } : {}),
       ...(entry.pressure_pct !== undefined ? { pressure_pct: entry.pressure_pct } : {}),
       ...(entry.shadow_would_skip !== undefined ? { shadow_would_skip: entry.shadow_would_skip } : {}),
+      ...(entry.shadow_turn_id !== undefined ? { shadow_turn_id: entry.shadow_turn_id } : {}),
+      ...(entry.shadow_active_rules !== undefined ? { shadow_active_rules: entry.shadow_active_rules } : {}),
+      ...(entry.shadow_would_inject !== undefined ? { shadow_would_inject: entry.shadow_would_inject } : {}),
+      ...(entry.shadow_degraded !== undefined ? { shadow_degraded: entry.shadow_degraded } : {}),
       ...(entry.trimmed !== undefined ? { trimmed: entry.trimmed } : {}),
       ...(entry.shed_blocks !== undefined ? { shed_blocks: entry.shed_blocks } : {}),
       ...(entry.shed_items !== undefined ? { shed_items: entry.shed_items } : {}),
@@ -220,14 +235,32 @@ export async function writeHeartbeat(
   }
 }
 
-/** Last `n` heartbeat entries (oldest → newest). Doctor/status read surface. */
-export async function readHeartbeatTail(n: number): Promise<HookHeartbeatEntry[]> {
+const JSONL_TAIL_MAX_READ_BYTES = 1024 * 1024;
+
+function readJsonlTail(filePath: string, n: number): HookHeartbeatEntry[] {
+  const limit = Math.max(0, Math.floor(n));
+  if (limit === 0) return [];
+  let fd: number | undefined;
   try {
-    const p = await heartbeatPath();
-    const raw = readFileSync(p, 'utf8');
+    const size = statSync(filePath).size;
+    const readBytes = Math.min(size, JSONL_TAIL_MAX_READ_BYTES);
+    const startOffset = Math.max(0, size - readBytes);
+    fd = openSync(filePath, 'r');
+    const buf = Buffer.alloc(readBytes);
+    let totalRead = 0;
+    while (totalRead < readBytes) {
+      const chunk = readSync(fd, buf, totalRead, readBytes - totalRead, startOffset + totalRead);
+      if (chunk <= 0) break;
+      totalRead += chunk;
+    }
+    let raw = buf.subarray(0, totalRead).toString('utf8');
+    if (startOffset > 0) {
+      const firstNl = raw.indexOf('\n');
+      raw = firstNl >= 0 ? raw.slice(firstNl + 1) : '';
+    }
     const lines = raw.split('\n').filter((l) => l.trim().length > 0);
     const out: HookHeartbeatEntry[] = [];
-    for (const line of lines.slice(-Math.max(0, n))) {
+    for (const line of lines.slice(-limit)) {
       try {
         out.push(JSON.parse(line) as HookHeartbeatEntry);
       } catch {
@@ -235,9 +268,74 @@ export async function readHeartbeatTail(n: number): Promise<HookHeartbeatEntry[]
       }
     }
     return out;
-  } catch {
+  } catch { // silent-read-ok: telemetry tail read returns empty when JSONL file is absent or unreadable
     return [];
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* ignore close error */ }
+    }
   }
+}
+
+/** Last `n` heartbeat entries (oldest → newest). Doctor/status read surface. */
+export async function readHeartbeatTail(n: number): Promise<HookHeartbeatEntry[]> {
+  return readJsonlTail(join(resolveGbrainHome(), 'integrations', 'hooks', 'heartbeat.jsonl'), n);
+}
+
+/** Dedicated telemetry JSONL for correction shadow mode (isolated from hook heartbeat.jsonl). */
+export async function correctionShadowPath(): Promise<string> {
+  return join(await hooksTelemetryDir(), 'correction-shadow.jsonl');
+}
+
+/**
+ * Append one strictly allowlisted, zero-PII correction shadow telemetry line to
+ * `<gbrain home>/integrations/hooks/correction-shadow.jsonl`. Kept separate from
+ * `heartbeat.jsonl` so async shadow turns never race `gbrain bootstrap verify` or
+ * dilute user-prompt hook failure windows. Compacts past 2x HEARTBEAT_MAX_LINES
+ * unless `opts.trim === false`. Returns `true` on write, `false` on failure.
+ */
+export async function writeCorrectionShadowTelemetry(
+  entry: HookHeartbeatEntry,
+  opts?: { trim?: boolean; maxLines?: number },
+): Promise<boolean> {
+  try {
+    const p = await correctionShadowPath();
+    const line = JSON.stringify({
+      ts: entry.ts,
+      event: entry.event,
+      outcome: entry.outcome,
+      ...(entry.reason !== undefined ? { reason: entry.reason } : {}),
+      duration_ms: entry.duration_ms,
+      ...(entry.shadow_turn_id !== undefined ? { shadow_turn_id: entry.shadow_turn_id } : {}),
+      ...(entry.shadow_active_rules !== undefined ? { shadow_active_rules: entry.shadow_active_rules } : {}),
+      ...(entry.shadow_would_inject !== undefined ? { shadow_would_inject: entry.shadow_would_inject } : {}),
+      ...(entry.shadow_degraded !== undefined ? { shadow_degraded: entry.shadow_degraded } : {}),
+    });
+    appendFileSync(p, line + '\n', { mode: 0o600 });
+    if (opts?.trim === false) return true;
+    const capLines = typeof opts?.maxLines === 'number' && opts.maxLines > 0 ? Math.floor(opts.maxLines) : HEARTBEAT_MAX_LINES;
+    let size = 0;
+    try {
+      size = statSync(p).size;
+    } catch { // silent-read-ok: best-effort stat after append
+    }
+    if (opts?.maxLines !== undefined || size > HEARTBEAT_COMPACT_CHECK_BYTES) {
+      const lines = readFileSync(p, 'utf8').split('\n').filter((l) => l.trim().length > 0);
+      if (lines.length > 2 * capLines) {
+        const tmp = `${p}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        writeFileSync(tmp, lines.slice(-capLines).join('\n') + '\n', { mode: 0o600 });
+        renameSync(tmp, p);
+      }
+    }
+    return true;
+  } catch { // silent-read-ok: telemetry write is best-effort and never breaks a turn
+    return false;
+  }
+}
+
+/** Last `n` correction shadow telemetry entries (oldest → newest). */
+export async function readCorrectionShadowTail(n: number): Promise<HookHeartbeatEntry[]> {
+  return readJsonlTail(join(resolveGbrainHome(), 'integrations', 'hooks', 'correction-shadow.jsonl'), n);
 }
 
 // ── Session receipts (memorable integration) ────────────────────────────────
@@ -383,14 +481,19 @@ function readJsonlTailLines(path: string, maxBytes = JSONL_TAIL_MAX_BYTES): stri
  * throws: a missing or corrupt file means "nothing to say", never a broken
  * session end. Bounded: only the newest ~1 MB is ever read. */
 export async function lastRelayResult(): Promise<RelayResult | null> {
-  const lines = readJsonlTailLines(await relayResultsPath());
-  for (let i = lines.length - 1; i >= 0; i--) {
-    try {
-      const e = JSON.parse(lines[i]!) as RelayResult;
-      if (typeof e.ok === 'boolean') return e;
-    } catch { /* torn line — keep looking back */ }
+  try {
+    const p = join(resolveGbrainHome(), 'integrations', 'hooks', 'memorable-relay.jsonl');
+    const lines = readJsonlTailLines(p);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      try {
+        const e = JSON.parse(lines[i]!) as RelayResult;
+        if (typeof e.ok === 'boolean') return e;
+      } catch { /* torn line — keep looking back */ }
+    }
+    return null;
+  } catch { // silent-read-ok: read-only relay status probe stays fail-open on invalid GBRAIN_HOME
+    return null;
   }
-  return null;
 }
 
 // ── Relay-results trim (gbrain-owned bound on a foreign-appended file) ──────
@@ -547,16 +650,21 @@ async function lastReceiptMatches(sessionId: string, contentHash: string): Promi
  * is allowed to reach 32 MB (doctor calls this on every run). Callers should
  * take the newest per session_id. */
 export async function readSessionReceiptsTail(n: number): Promise<SessionReceiptEntry[]> {
-  const lines = readJsonlTailLines(await sessionReceiptsPath());
-  const out: SessionReceiptEntry[] = [];
-  for (const line of lines.slice(-Math.max(0, n))) {
-    try {
-      out.push(JSON.parse(line) as SessionReceiptEntry);
-    } catch {
-      /* torn line — skip */
+  try {
+    const p = join(resolveGbrainHome(), 'integrations', 'hooks', 'session-receipts.jsonl');
+    const lines = readJsonlTailLines(p);
+    const out: SessionReceiptEntry[] = [];
+    for (const line of lines.slice(-Math.max(0, n))) {
+      try {
+        out.push(JSON.parse(line) as SessionReceiptEntry);
+      } catch {
+        /* torn line — skip */
+      }
     }
+    return out;
+  } catch { // silent-read-ok: read-only session receipts tail probe stays fail-open on invalid GBRAIN_HOME
+    return [];
   }
-  return out;
 }
 
 // ── Consent stamp (gbrain-authored disclosure evidence) ─────────────────────
@@ -640,13 +748,14 @@ export async function writeMemorableConsent(): Promise<string> {
 /** Revocation — `config set …enabled false` and `config unset` both call this. */
 export async function clearMemorableConsent(): Promise<void> {
   try {
-    rmSync(await memorableConsentPath(), { force: true });
-  } catch { /* best effort — a leftover stamp without the enable flag is inert */ }
+    rmSync(join(resolveGbrainHome(), 'integrations', 'hooks', 'memorable-consent.json'), { force: true });
+  } catch { // silent-read-ok: best effort — a leftover stamp without the enable flag is inert
+  }
 }
 
 export async function readMemorableConsent(): Promise<MemorableConsentStamp | null> {
   try {
-    const raw = JSON.parse(readFileSync(await memorableConsentPath(), 'utf8')) as MemorableConsentStamp;
+    const raw = JSON.parse(readFileSync(join(resolveGbrainHome(), 'integrations', 'hooks', 'memorable-consent.json'), 'utf8')) as MemorableConsentStamp;
     if (typeof raw?.accepted_disclosure === 'string' && typeof raw?.disclosure_sha256 === 'string' && Array.isArray(raw?.harnesses)) return raw;
   } catch { /* missing or unreadable — no consent evidence */ }
   return null;

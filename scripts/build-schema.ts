@@ -27,7 +27,7 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { SOURCE_INGESTION_RECEIPTS_SCHEMA_SQL } from '../src/core/company-brain/receipt-schema.ts';
+import { SOURCE_INGESTION_RECEIPTS_SCHEMA_PG_SQL, SOURCE_INGESTION_RECEIPTS_SCHEMA_SQL } from '../src/core/company-brain/receipt-schema.ts';
 import { FTS_INPUT_FUNCTION_SQL } from '../src/core/fts-language.ts';
 import { PAGE_RETRIEVALS_FORGET_FUNCTION_SQL } from '../src/core/derived-state-maintainers.ts';
 import { FACT_WITHDRAWAL_SCHEMA_STATEMENTS } from '../src/core/facts/withdrawal-schema.ts';
@@ -49,6 +49,8 @@ import { FACT_PURGE_LOOKUP_INDEX_SQL, MEMORY_PURGE_SCHEMA_SQL } from '../src/cor
 import { WRITE_GATE_SCHEMA_SQL } from '../src/core/write-gate-schema.ts';
 import { BELIEF_LEDGER_SCHEMA_SQL } from '../src/core/belief/schema.ts';
 import { LEARNING_ITEMS_SCHEMA_SQL } from '../src/core/learning/schema.ts';
+import { EPISODE_SCHEMA_SQL } from '../src/core/episodes/schema.ts';
+import { CONTINUITY_SCHEMA_SQL } from '../src/core/continuity/schema.ts';
 import { GIT_CANONICAL_SCHEMA_SQL } from '../src/core/persistence/git-canonical-schema.ts';
 import { FUNCTION_SEARCH_PATH_HARDENING_SQL } from '../src/core/function-search-path.ts';
 
@@ -111,7 +113,7 @@ export const FRAGMENTS: readonly Fragment[] = [
   { source: 'src/core/page-state/projection-schema.ts', expr: 'PAGE_PROJECTION_SCHEMA_SQL', postgres: PAGE_PROJECTION_SCHEMA_SQL, pglite: PAGE_PROJECTION_SCHEMA_SQL },
   { source: 'src/core/persistence/topology-schema.ts', expr: 'PERSISTENCE_TOPOLOGY_SCHEMA_SQL', postgres: PERSISTENCE_TOPOLOGY_SCHEMA_SQL, pglite: PERSISTENCE_TOPOLOGY_SCHEMA_SQL },
   { source: 'src/core/persistence/worktree-refresh-schema.ts', expr: 'WORKTREE_REFRESH_SCHEMA_SQL', postgres: WORKTREE_REFRESH_SCHEMA_SQL, pglite: WORKTREE_REFRESH_SCHEMA_SQL },
-  { source: 'src/core/company-brain/receipt-schema.ts', expr: 'SOURCE_INGESTION_RECEIPTS_SCHEMA_SQL', postgres: SOURCE_INGESTION_RECEIPTS_SCHEMA_SQL, pglite: SOURCE_INGESTION_RECEIPTS_SCHEMA_SQL },
+  { source: 'src/core/company-brain/receipt-schema.ts', expr: 'SOURCE_INGESTION_RECEIPTS_SCHEMA_SQL', postgres: SOURCE_INGESTION_RECEIPTS_SCHEMA_PG_SQL, pglite: SOURCE_INGESTION_RECEIPTS_SCHEMA_SQL },
   { source: 'src/core/shared-skills/schema-all.ts', expr: 'SHARED_SKILLS_SCHEMA_SQL', postgres: SHARED_SKILLS_SCHEMA_SQL, pglite: SHARED_SKILLS_SCHEMA_SQL },
   { source: 'src/core/ai/decide/schema.ts', expr: 'DECIDE_SCHEMA_SQL', postgres: DECIDE_SCHEMA_SQL, pglite: DECIDE_SCHEMA_SQL },
   { source: 'src/core/facts/relink-schema.ts', expr: 'FACT_RELINK_SCHEMA_SQL', postgres: FACT_RELINK_SCHEMA_SQL, pglite: FACT_RELINK_SCHEMA_SQL },
@@ -123,6 +125,8 @@ export const FRAGMENTS: readonly Fragment[] = [
   { source: 'src/core/questions/schema.ts', expr: 'PINNED_QUESTIONS_SCHEMA_SQL', postgres: PINNED_QUESTIONS_SCHEMA_SQL, pglite: PINNED_QUESTIONS_SCHEMA_SQL },
   { source: 'src/core/belief/schema.ts', expr: 'BELIEF_LEDGER_SCHEMA_SQL', postgres: BELIEF_LEDGER_SCHEMA_SQL, pglite: BELIEF_LEDGER_SCHEMA_SQL },
   { source: 'src/core/learning/schema.ts', expr: 'LEARNING_ITEMS_SCHEMA_SQL', postgres: LEARNING_ITEMS_SCHEMA_SQL, pglite: LEARNING_ITEMS_SCHEMA_SQL },
+  { source: 'src/core/episodes/schema.ts', expr: 'EPISODE_SCHEMA_SQL', postgres: EPISODE_SCHEMA_SQL, pglite: EPISODE_SCHEMA_SQL },
+  { source: 'src/core/continuity/schema.ts', expr: 'CONTINUITY_SCHEMA_SQL', postgres: CONTINUITY_SCHEMA_SQL, pglite: CONTINUITY_SCHEMA_SQL },
   // Its region must stay the last statement of src/schema.sql (regions render where their markers sit, not in this
   // array's order): a replay's CREATE OR REPLACE resets each function's search_path, so pg_temp is appended after every one (#7632).
   { source: 'src/core/function-search-path.ts', expr: 'FUNCTION_SEARCH_PATH_HARDENING_SQL', postgres: FUNCTION_SEARCH_PATH_HARDENING_SQL, pglite: FUNCTION_SEARCH_PATH_HARDENING_SQL },
@@ -335,7 +339,7 @@ export function identify(s: Stmt): string {
   if ((m = /^CREATE OR REPLACE FUNCTION (\w+)/i.exec(t))) return `function:${m[1]}`;
   if ((m = /^DROP FUNCTION IF EXISTS (\w+)/i.exec(t))) return `drop-function:${m[1]}`;
   if ((m = /^DROP TRIGGER IF EXISTS (\w+) ON (\w+)/i.exec(t))) return `drop-trigger:${m[2]}.${m[1]}`;
-  if ((m = /^CREATE TRIGGER (\w+) .*? ON (\w+) /i.exec(t))) return `trigger:${m[2]}.${m[1]}`;
+  if ((m = /^CREATE (?:OR REPLACE )?TRIGGER (\w+) .*? ON (\w+) /i.exec(t))) return `trigger:${m[2]}.${m[1]}`;
   if ((m = /^ALTER TABLE (\w+) ADD COLUMN IF NOT EXISTS (\w+)/i.exec(t))) return `add-column:${m[1]}.${m[2]}`;
   if ((m = /^ALTER TABLE (\w+) DROP COLUMN IF EXISTS (\w+)/i.exec(t))) return `drop-column:${m[1]}.${m[2]}`;
   if ((m = /^ALTER TABLE (\w+) ALTER COLUMN (\w+) SET STORAGE/i.exec(t))) return `set-storage:${m[1]}.${m[2]}`;
@@ -400,9 +404,7 @@ const MIGRATION_TIMING = 'PGLite gets it later from its migration, so fresh PGLi
 export const PGLITE_RULES: readonly Rule[] = [
   { id: 'extension:pgcrypto', reason: 'PGLite ships no pgcrypto; gen_random_uuid() is core', action: 'drop' },
   { id: 'table:sources', reason: `sources.chunker_version: ${MIGRATION_TIMING}`, action: omitColumns('chunker_version') },
-  { id: 'add-column:sources.upstream_checked_at', reason: MIGRATION_TIMING, action: 'drop' },
-  { id: 'add-column:sources.upstream_commit', reason: MIGRATION_TIMING, action: 'drop' },
-  { id: 'add-column:sources.upstream_behind', reason: MIGRATION_TIMING, action: 'drop' },
+
   { id: 'index:pages_generation_idx', reason: MIGRATION_TIMING, action: 'drop' },
   { id: 'index:idx_pages_updated_at_desc', reason: MIGRATION_TIMING, action: 'drop' },
   {
@@ -417,7 +419,6 @@ export const PGLITE_RULES: readonly Rule[] = [
   { id: 'index:idx_chunks_search_vector', reason: MIGRATION_TIMING, action: 'drop' },
   { id: 'index:idx_chunks_symbol_qualified', reason: MIGRATION_TIMING, action: 'drop' },
   { id: 'function:update_chunk_search_vector', reason: MIGRATION_TIMING, action: 'drop' },
-  { id: 'drop-trigger:content_chunks.chunk_search_vector_trigger', reason: MIGRATION_TIMING, action: 'drop' },
   { id: 'trigger:content_chunks.chunk_search_vector_trigger', reason: MIGRATION_TIMING, action: 'drop' },
   ...['code_edges_chunk', 'code_edges_symbol'].flatMap((t): Rule[] => [{ id: `table:${t}`, reason: MIGRATION_TIMING, action: 'drop' }]),
   ...['idx_code_edges_chunk_from', 'idx_code_edges_chunk_to', 'idx_code_edges_chunk_to_symbol', 'idx_code_edges_chunk_from_symbol',
@@ -432,7 +433,7 @@ export const PGLITE_RULES: readonly Rule[] = [
       replaceOnce("('embedding_dimensions', '1536')", "('embedding_dimensions', '__EMBEDDING_DIMS__')"),
     ),
   },
-  { id: 'drop-column:files.storage_url', reason: `${POSTGRES_ONLY} (legacy Supabase Storage column cleanup)`, action: 'drop' },
+
   { id: 'table:file_migration_ledger', reason: `${POSTGRES_ONLY} (Supabase Storage migration ledger)`, action: 'drop' },
   { id: 'index:idx_file_migration_ledger_status', reason: POSTGRES_ONLY, action: 'drop' },
   {
@@ -441,16 +442,22 @@ export const PGLITE_RULES: readonly Rule[] = [
     action: (text) => text.replace(/\n[ \t]+--[^\n]*(?=\n)/g, ''),
   },
   { id: 'table:minion_jobs', reason: 'master\'s PGLite column order (result/progress/error_text/stacktrace after the private-queue columns)', action: moveColumnsAfter('private_queue_lease_until', 'result', 'progress', 'error_text', 'stacktrace') },
-  { id: 'set-storage:minion_attachments.content', reason: `${POSTGRES_ONLY} (TOAST storage tuning)`, action: 'drop' },
+
   { id: 'table:dream_verdicts', reason: MIGRATION_TIMING, action: 'drop' },
   { id: 'index:dream_verdicts_expires_idx', reason: MIGRATION_TIMING, action: 'drop' },
   { id: 'function:notify_minion_job_change', reason: `${POSTGRES_ONLY} (LISTEN/NOTIFY wakeups need a server)`, action: 'drop' },
-  { id: 'drop-trigger:minion_jobs.minion_job_notify', reason: POSTGRES_ONLY, action: 'drop' },
   { id: 'trigger:minion_jobs.minion_job_notify', reason: POSTGRES_ONLY, action: 'drop' },
 ];
 
 /** DO blocks outside fragment regions are opaque, so each is classified by content hash. */
 export const PGLITE_DO_BLOCKS: Readonly<Record<string, { keep: boolean; reason: string }>> = {
+  '8b70fdfd567f': { keep: false, reason: `${POSTGRES_ONLY} (catalog-guarded legacy Supabase Storage column cleanup on files.storage_url)` },
+  '06fea39b6c13': { keep: true, reason: 'catalog-guarded pages.search_vector column addition (avoids no-op AccessExclusiveLock on replay)' },
+  '0d486ad81a68': { keep: true, reason: 'catalog-guarded legacy trg_timeline_search_vector trigger drop (avoids no-op AccessExclusiveLock on replay)' },
+  '5852a05b903f': { keep: false, reason: `${POSTGRES_ONLY} (catalog-guarded TOAST storage tuning on minion_attachments.content)` },
+  '264d7141e724': { keep: true, reason: 'catalog-guarded page_versions.source_path column addition (avoids no-op AccessExclusiveLock on replay)' },
+  '51c821530662': { keep: false, reason: `sources.upstream_*: ${MIGRATION_TIMING}` },
+  '272573052c79': { keep: false, reason: 'schema.sql conditional RLS enablement for conversation_publication_clock (v351): PGLite has no role system' },
   '146e456b365a': { keep: false, reason: 'schema.sql RLS enablement block (#5227 conditional enables): PGLite has no role system (the shared-skills fragment keeps its own block)' },
 };
 

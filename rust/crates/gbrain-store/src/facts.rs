@@ -137,14 +137,14 @@ pub use fence_overlay::{FenceOverlayIncomingRow, FenceOverlayInput, FenceRowKey}
 pub use held_cells::{HeldFenceCellKey, HeldFenceCellsInput, HeldFenceMember};
 pub(crate) use page_purges::has_page_purges;
 pub use page_purges::{PagePurgeScope, PagePurgeUpsert};
+use privacy::hidden_by_private_provenance_with;
 pub use privacy::{LabelledOnly, PrivacyPolicy};
 pub(crate) use privacy::{
     OwnerOnlyCache, access_id, access_readers, caller_version_hidden, chronicle_depth,
-    concept_inputs, declared_slugs, edition_hidden, hidden_by_provenance_page, live_labelled,
-    names_no_readers_or_rules, owner_reads_page, page_hidden, page_hidden_with, privacy_allows,
-    stamped_rules, successor_withholds_reason,
+    concept_inputs, declared_slugs, edition_hidden, hidden_by_provenance_page,
+    is_readers_sourced_fact, live_labelled, names_no_readers_or_rules, owner_reads_page,
+    page_hidden, page_hidden_with, privacy_allows, stamped_rules, successor_withholds_reason,
 };
-use privacy::{hidden_by_private_provenance, hidden_by_private_provenance_with};
 pub use widen::VisibilityWidening;
 use widen::visibility_admits;
 pub(crate) use widen::world_admits;
@@ -197,7 +197,7 @@ pub(crate) const AUDIT_ROW_SOURCES: [&str; 3] = [
 ];
 /// `CONVERSATION_FACTS_SOURCE_PREFIX`: `COALESCE(source, '') LIKE '<prefix>%'` is a conversation fact.
 pub(crate) const CONVERSATION_PREFIX: &str = "cli:extract-conversation-facts";
-const MEMBER_PAGE_PREFIX: &str = "memory/members/";
+pub(crate) const MEMBER_PAGE_PREFIX: &str = "memory/members/";
 const SCOPE_PAGE_SLUG: &str = "memory/scope";
 const QUARANTINE_KEY: &str = "quarantine";
 
@@ -1647,7 +1647,56 @@ pub(crate) fn hidden_by_deleted_page(read: &dyn KvRead, row: &FactRecord) -> Res
             return Ok(true);
         }
     }
+    for slug in privacy::fact_provenance_slugs(read, row)? {
+        if read_page(read, &row.source_id, &slug)?.is_some_and(|p| p.deleted_at_us.is_some()) {
+            return Ok(true);
+        }
+    }
+    for page in privacy::fact_derivation_input_pages(read, row.id)? {
+        if page.deleted_at_us.is_some() {
+            return Ok(true);
+        }
+    }
     Ok(false)
+}
+
+/// `withdrawnFactHiddenSql`: hides active facts covered by a live `fact_withdrawals` row
+/// matching the canonical withdrawal rule (current and v1 fingerprints, scope-page and
+/// unbacked-name arms, member-page isolation). Expired rows are preserved for history reads.
+pub(crate) fn hidden_by_withdrawal(
+    read: &dyn KvRead,
+    row: &FactRecord,
+    withdrawals: &mut crate::trust::withdrawals::LedgerCache,
+) -> Result<bool> {
+    if row.expired_at_us.is_some() {
+        return Ok(false);
+    }
+    let entries = withdrawals.withdrawals_of(read, &row.source_id, &row.visibility, &row.fact)?;
+    if entries.is_empty() {
+        return Ok(false);
+    }
+    let md = row.source_markdown_slug.as_deref().unwrap_or("");
+    if md.starts_with(MEMBER_PAGE_PREFIX) {
+        return Ok(entries.iter().any(|(subject, _)| subject == md));
+    }
+    let entity = row.entity_slug.as_deref().unwrap_or("*");
+    let owned_scope = md == "memory/scope";
+    if entries
+        .iter()
+        .any(|(subject, _)| subject == "*" || subject == entity || (owned_scope && subject == md))
+    {
+        return Ok(true);
+    }
+    let unbacked = match row.entity_slug.as_deref() {
+        Some(slug) if !slug.contains('/') => {
+            read_page(read, &row.source_id, slug)?.is_none_or(|p| p.deleted_at_us.is_some())
+        }
+        _ => false,
+    };
+    Ok(unbacked
+        && entries.iter().any(|(subject, _)| {
+            !subject.starts_with(MEMBER_PAGE_PREFIX) && subject != "memory/scope"
+        }))
 }
 
 /// `privateProvenanceFilterUnderPolicy('facts')`, when the read passes `excludePrivate`. `owner_only` holds the
@@ -1665,15 +1714,62 @@ pub(crate) fn hidden_by_policy(
     }
 }
 
+#[derive(Default)]
+pub(crate) struct WithdrawalCache(crate::trust::withdrawals::LedgerCache);
+
+pub(crate) fn hidden_by_withdrawal_cached(
+    read: &dyn KvRead,
+    row: &FactRecord,
+    cache: &mut WithdrawalCache,
+) -> Result<bool> {
+    hidden_by_withdrawal(read, row, &mut cache.0)
+}
+
 pub(crate) use crate::generations::fact_hidden_by_rederive as hidden_by_rederive;
 
-/// `quarantinedProjectionHiddenSql('facts')`: the row's live page carries a `quarantine` key.
+pub(crate) fn hidden_by_rederive_fact(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
+    hidden_by_rederive(read, row)
+}
+
+pub(crate) fn origin_slug_access_denied(
+    read: &dyn KvRead,
+    source_id: &str,
+    slug: &str,
+    satisfied_rule_ids: &[String],
+) -> Result<bool> {
+    let folder_denied = crate::access_rules::folder_rules(read, source_id, slug)?
+        .iter()
+        .filter(|r| r.covers_derived)
+        .any(|r| {
+            let key = format!("{source_id}:{}", r.rule_id);
+            !satisfied_rule_ids.iter().any(|s| s == &key)
+        });
+    Ok(folder_denied || crate::access_rules::pending_covers(read, source_id, slug)?)
+}
+
+/// `quarantinedProjectionHiddenSql('facts')`: any live holding, provenance-slug, or
+/// `derivation_inputs` origin page carries a `quarantine` key.
 pub(crate) fn hidden_by_quarantine(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
-    let Some(slug) = &row.source_markdown_slug else {
-        return Ok(false);
-    };
-    Ok(read_page(read, &row.source_id, slug)?
-        .is_some_and(|p| p.deleted_at_us.is_none() && p.frontmatter.contains_key(QUARANTINE_KEY)))
+    if let Some(slug) = &row.source_markdown_slug
+        && read_page(read, &row.source_id, slug)?.is_some_and(|p| {
+            p.deleted_at_us.is_none() && p.frontmatter.contains_key(QUARANTINE_KEY)
+        })
+    {
+        return Ok(true);
+    }
+    for slug in privacy::fact_provenance_slugs(read, row)? {
+        if read_page(read, &row.source_id, &slug)?.is_some_and(|p| {
+            p.deleted_at_us.is_none() && p.frontmatter.contains_key(QUARANTINE_KEY)
+        }) {
+            return Ok(true);
+        }
+    }
+    for page in privacy::fact_derivation_input_pages(read, row.id)? {
+        if page.deleted_at_us.is_none() && page.frontmatter.contains_key(QUARANTINE_KEY) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn listed(list: &Option<Vec<String>>, value: &str) -> bool {
@@ -1699,6 +1795,7 @@ impl FactQuery {
         now: i64,
         trust: &TrustPolicy,
         owner_only: &mut OwnerOnlyCache,
+        withdrawals: &mut crate::trust::withdrawals::LedgerCache,
     ) -> Result<bool> {
         let eq = |want: &Option<String>, have: &Option<String>| want.is_none() || want == have;
         if !(eq(&self.entity_slug, &row.entity_slug)
@@ -1720,10 +1817,12 @@ impl FactQuery {
         {
             return Ok(false);
         }
+        let enforce_withdrawn = self.eligible || self.active_only;
         Ok(!hidden_by_deleted_page(read, row)?
             && !hidden_by_policy(read, row, &self.exclude_private, owner_only)?
             && !hidden_by_rederive(read, row)?
             && !(self.eligible && hidden_by_quarantine(read, row)?)
+            && !(enforce_withdrawn && hidden_by_withdrawal(read, row, withdrawals)?)
             && trust.admits(read, "facts", row.id, row.tier())?)
     }
 
@@ -1791,10 +1890,11 @@ impl Store {
         let now = self.env.now_micros();
         let mut rows = Vec::new();
         let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         for row in q.candidates(&*read)? {
             if q.source_id == row.source_id
                 && extra(&row)
-                && q.admits(&*read, &row, now, &trust, &mut owner_only)?
+                && q.admits(&*read, &row, now, &trust, &mut owner_only, &mut withdrawals)?
             {
                 rows.push(row);
             }
@@ -2039,6 +2139,7 @@ impl Store {
         let read = self.read()?;
         let mut rows = Vec::new();
         let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         for row in source_rows(&*read, &q.source_id)? {
             let ended = row.expired_at_us.or(row.valid_until_us);
             if row.superseded_by.is_none()
@@ -2048,6 +2149,7 @@ impl Store {
                 || hidden_by_deleted_page(&*read, &row)?
                 || hidden_by_rederive(&*read, &row)?
                 || (q.eligible && hidden_by_quarantine(&*read, &row)?)
+                || hidden_by_withdrawal(&*read, &row, &mut withdrawals)?
                 || !trust.admits(&*read, "facts", row.id, row.tier())?
             {
                 continue;
@@ -2068,15 +2170,22 @@ impl Store {
         no_nul("countUnconsolidatedFacts", &[("source_id", source_id)])?;
         let read = self.read()?;
         let now = self.env.now_micros();
-        Ok(source_rows(&*read, source_id)?
-            .iter()
-            .filter(|r| {
-                r.entity_slug.is_some()
-                    && r.consolidated_at_us.is_none()
-                    && r.active(now)
-                    && !r.audit_row()
-            })
-            .count() as u64)
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
+        let mut count = 0u64;
+        for r in source_rows(&*read, source_id)? {
+            if r.entity_slug.is_some()
+                && r.consolidated_at_us.is_none()
+                && r.active(now)
+                && !r.audit_row()
+                && !hidden_by_deleted_page(&*read, &r)?
+                && !hidden_by_quarantine(&*read, &r)?
+                && !hidden_by_rederive(&*read, &r)?
+                && !hidden_by_withdrawal(&*read, &r, &mut withdrawals)?
+            {
+                count += 1;
+            }
+        }
+        Ok(count)
     }
 
     /// `findCandidateDuplicates`: the entity's active rows, in one of three arms.
@@ -2134,21 +2243,27 @@ impl Store {
         let read = self.read()?;
         let now = self.env.now_micros();
         let filtered = q.keyword || cosine_query.is_some();
-        let rows: Vec<FactRecord> = entity_rows(&*read, &q.source_id, &q.entity_slug)?
-            .into_iter()
-            .filter(|r| {
-                r.active(now)
-                    && !(filtered && r.audit_row())
-                    && comparable.is_none_or(|(model, len)| r.comparable(model, len))
-                    && q.attributed_to
-                        .as_ref()
-                        .is_none_or(|who| r.attributed_to.as_ref().is_none_or(|a| a == who))
-                    && match &q.only_page {
-                        Some(page) => r.source_markdown_slug.as_ref() == Some(page),
-                        None => !(q.exclude_member_pages && r.on_owned_memory_page()),
-                    }
-            })
-            .collect();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
+        let mut rows: Vec<FactRecord> = Vec::new();
+        for r in entity_rows(&*read, &q.source_id, &q.entity_slug)? {
+            if r.active(now)
+                && !(filtered && r.audit_row())
+                && comparable.is_none_or(|(model, len)| r.comparable(model, len))
+                && q.attributed_to
+                    .as_ref()
+                    .is_none_or(|who| r.attributed_to.as_ref().is_none_or(|a| a == who))
+                && match &q.only_page {
+                    Some(page) => r.source_markdown_slug.as_ref() == Some(page),
+                    None => !(q.exclude_member_pages && r.on_owned_memory_page()),
+                }
+                && !hidden_by_deleted_page(&*read, &r)?
+                && !hidden_by_quarantine(&*read, &r)?
+                && !hidden_by_rederive(&*read, &r)?
+                && !hidden_by_withdrawal(&*read, &r, &mut withdrawals)?
+            {
+                rows.push(r);
+            }
+        }
         if let Some(target) = cosine_query {
             let mut ranked: Vec<(f64, FactRecord)> = rows
                 .into_iter()
@@ -2233,6 +2348,7 @@ impl Store {
         let mut seen = HashSet::new();
         let mut rows = Vec::new();
         let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         for source in &q.source_ids {
             if source.contains('\0') || !seen.insert(source.clone()) {
                 continue;
@@ -2250,6 +2366,7 @@ impl Store {
                     || hidden_by_deleted_page(&*read, &row)?
                     || hidden_by_quarantine(&*read, &row)?
                     || hidden_by_rederive(&*read, &row)?
+                    || hidden_by_withdrawal(&*read, &row, &mut withdrawals)?
                     || hidden_by_policy(&*read, &row, &q.exclude_private, &mut owner_only)?
                 {
                     continue;
@@ -2291,7 +2408,18 @@ impl Store {
         let read = self.read()?;
         let now = self.env.now_micros();
         let rows = source_rows(&*read, source_id)?;
-        let active: Vec<&FactRecord> = rows.iter().filter(|r| r.active(now)).collect();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
+        let mut active: Vec<&FactRecord> = Vec::new();
+        for r in &rows {
+            if r.active(now)
+                && !hidden_by_deleted_page(&*read, r)?
+                && !hidden_by_quarantine(&*read, r)?
+                && !hidden_by_rederive(&*read, r)?
+                && !hidden_by_withdrawal(&*read, r, &mut withdrawals)?
+            {
+                active.push(r);
+            }
+        }
         let mut by_entity: HashMap<&str, u64> = HashMap::new();
         for r in &active {
             if let Some(e) = &r.entity_slug {
@@ -2306,7 +2434,7 @@ impl Store {
             "total_active": active.len(),
             "total_today": active.iter().filter(|r| r.created_at_us > now - DAY_US).count(),
             "total_week": active.iter().filter(|r| r.created_at_us > now - 7 * DAY_US).count(),
-            "total_expired": rows.iter().filter(|r| !r.active(now)).count(),
+            "total_expired": rows.len() - active.len(),
             "total_consolidated": rows.iter().filter(|r| r.consolidated_at_us.is_some()).count(),
             "top_entities": top.iter().map(|(e, n)| json!({ "entity_slug": e, "count": n })).collect::<Vec<_>>(),
         }))
@@ -2327,13 +2455,16 @@ impl Store {
         let now = self.env.now_micros();
         let mut rows = Vec::new();
         let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         for source in sources {
             for row in source_rows(&*read, source)? {
                 if row.entity_slug.is_none()
                     && row.active(now)
                     && (!q.world_only || row.visibility == "world")
                     && !hidden_by_deleted_page(&*read, &row)?
+                    && !hidden_by_quarantine(&*read, &row)?
                     && !hidden_by_rederive(&*read, &row)?
+                    && !hidden_by_withdrawal(&*read, &row, &mut withdrawals)?
                     && !hidden_by_policy(&*read, &row, &q.exclude_private, &mut owner_only)?
                 {
                     rows.push(row);

@@ -59,10 +59,22 @@ CREATE TABLE IF NOT EXISTS write_gate_hold_rechecks (
 CREATE INDEX IF NOT EXISTS write_gate_hold_rechecks_queue_idx ON write_gate_hold_rechecks (queued_at, id);
 CREATE INDEX IF NOT EXISTS write_gate_hold_rechecks_hold_idx ON write_gate_hold_rechecks (hold_id);
 DO $rls$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('write_gate_hold_rechecks') AND NOT c.relrowsecurity) THEN
     ALTER TABLE write_gate_hold_rechecks ENABLE ROW LEVEL SECURITY;
   END IF;
 END $rls$;
+`;
+
+/**
+ * #11935: revision-bound, strictly non-promoting owner acknowledgments on
+ * write_gate_receipts. Never changes trust_tier or activation eligibility.
+ */
+export const WRITE_GATE_RECEIPT_ACKS_SQL = `
+ALTER TABLE write_gate_receipts
+  ADD COLUMN IF NOT EXISTS acknowledged_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS acknowledged_by TEXT,
+  ADD COLUMN IF NOT EXISTS acknowledged_revision TEXT;
 `;
 
 export const WRITE_GATE_SCHEMA_SQL = `
@@ -80,7 +92,10 @@ CREATE TABLE IF NOT EXISTS write_gate_receipts (
   detector_error   BOOLEAN NOT NULL DEFAULT false,
   request_id       TEXT,
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-  last_seen_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+  last_seen_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  acknowledged_at  TIMESTAMPTZ,
+  acknowledged_by  TEXT,
+  acknowledged_revision TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS write_gate_receipts_target_idx ON write_gate_receipts (target_table, target_id, content_hash, detector_version);
 CREATE INDEX IF NOT EXISTS write_gate_receipts_seen_idx ON write_gate_receipts (last_seen_at);
@@ -113,8 +128,12 @@ CREATE INDEX IF NOT EXISTS write_gate_holds_page_idx ON write_gate_holds (source
 CREATE INDEX IF NOT EXISTS write_gate_holds_status_idx ON write_gate_holds (status, source_id, id);
 DO $rls$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
-    ALTER TABLE write_gate_receipts ENABLE ROW LEVEL SECURITY;
-    ALTER TABLE write_gate_holds ENABLE ROW LEVEL SECURITY;
+    IF EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('write_gate_receipts') AND NOT c.relrowsecurity) THEN
+      ALTER TABLE write_gate_receipts ENABLE ROW LEVEL SECURITY;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('write_gate_holds') AND NOT c.relrowsecurity) THEN
+      ALTER TABLE write_gate_holds ENABLE ROW LEVEL SECURITY;
+    END IF;
   END IF;
 END $rls$;
 ${WRITE_GATE_HOLD_RECHECKS_SQL}`;

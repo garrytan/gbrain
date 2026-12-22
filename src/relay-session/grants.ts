@@ -4,13 +4,16 @@
  */
 import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { unlinkSync } from 'node:fs';
+import { decodeRelayV2X25519PublicKeyDer } from './mailbox-e2ee.ts';
 import { writePrivateTokenFile } from './paths.ts';
 import type { RelayV2Store } from './store.ts';
 import {
   RELAY_V2_DEFAULT_GRANT_TTL_DAYS,
+  RELAY_V2_MAILBOX_SCOPES,
   RELAY_V2_TOKEN_PREFIX,
   type RelayV2GrantRecord,
   type RelayV2IsolationLevel,
+  type RelayV2MailboxScope,
   type RelayV2RequireRoute,
   type RelayV2RiskTier,
   type RelayV2Role,
@@ -18,8 +21,9 @@ import {
 } from './types.ts';
 
 const ED25519_SPKI_PREFIX_HEX = '302a300506032b6570032100';
+const MAILBOX_SCOPE_SET: ReadonlySet<string> = new Set(RELAY_V2_MAILBOX_SCOPES);
 
-export const RELAY_V2_VALID_ROLES: readonly RelayV2Role[] = ['controller', 'observer', 'worker', 'admin'] as const;
+export const RELAY_V2_VALID_ROLES: readonly RelayV2Role[] = ['controller', 'observer', 'worker', 'admin', 'peer'] as const;
 export const RELAY_V2_VALID_REQUIRE_ROUTES: readonly RelayV2RequireRoute[] = ['any', 'loopback', 'tailnet'] as const;
 export const RELAY_V2_VALID_ISOLATION_LEVELS: readonly RelayV2IsolationLevel[] = [
   'os_isolated',
@@ -70,6 +74,8 @@ function defaultScopesForRole(role: RelayV2Role): string[] {
       return ['worker:exec'];
     case 'admin':
       return ['admin:*'];
+    case 'peer':
+      return [...RELAY_V2_MAILBOX_SCOPES];
   }
 }
 
@@ -101,6 +107,12 @@ function validateRoleScopes(role: RelayV2Role, scopes: readonly string[]): void 
         throw new Error(`Controller grant received unsupported scope "${s}"`);
       }
     }
+  } else if (role === 'peer') {
+    for (const s of scopes) {
+      if (!MAILBOX_SCOPE_SET.has(s)) {
+        throw new Error(`Peer grant received unsupported scope "${s}" (allowed: ${RELAY_V2_MAILBOX_SCOPES.join(', ')})`);
+      }
+    }
   }
 }
 
@@ -110,6 +122,7 @@ export interface IssueRelayV2GrantOpts {
   role: RelayV2Role;
   authMode?: 'bearer' | 'ed25519' | 'both';
   ed25519_pubkey_b64url?: string;
+  x25519_pubkey_b64url?: string;
   require_route?: RelayV2RequireRoute;
   allowed_tailnet_node_id?: string;
   allowed_tailnet_tag?: string;
@@ -160,6 +173,17 @@ export function issueRelayV2Grant(store: RelayV2Store, opts: IssueRelayV2GrantOp
 
   if (opts.bound_session_id && opts.role !== 'observer') {
     throw new Error('bound_session_id is only permitted on role="observer" grants');
+  }
+  if (opts.role === 'peer' && opts.bound_target_id) {
+    throw new Error('bound_target_id is not permitted on role="peer" grants');
+  }
+  if (opts.x25519_pubkey_b64url) {
+    if (opts.role !== 'peer') {
+      throw new Error('x25519_pubkey_b64url is only permitted on role="peer" grants');
+    }
+    if (!decodeRelayV2X25519PublicKeyDer(opts.x25519_pubkey_b64url)) {
+      throw new Error('x25519_pubkey_b64url must be a 43-character base64url raw 32-byte X25519 public key');
+    }
   }
 
   const taintFlags = opts.taint_flags ?? [];
@@ -250,6 +274,7 @@ export function issueRelayV2Grant(store: RelayV2Store, opts: IssueRelayV2GrantOp
       role: opts.role,
       token_sha256: tokenSha256,
       ed25519_pubkey_b64url: pubkey,
+      x25519_pubkey_b64url: opts.x25519_pubkey_b64url ?? null,
       require_route: requireRoute,
       allowed_tailnet_node_id: opts.allowed_tailnet_node_id ?? null,
       allowed_tailnet_tag: opts.allowed_tailnet_tag ?? null,
@@ -295,7 +320,8 @@ export type RelayV2AuthzAction =
   | { surface: 'control'; owner_principal_id?: string; target_id?: string; harness_id?: string }
   | { surface: 'approve'; owner_principal_id?: string; risk_tier: RelayV2RiskTier; target_id?: string; harness_id?: string }
   | { surface: 'worker'; target_id: string }
-  | { surface: 'webhook_cli' };
+  | { surface: 'webhook_cli' }
+  | { surface: 'mailbox'; scope: RelayV2MailboxScope };
 
 export type RelayV2AuthzDecision =
   | { allowed: true }
@@ -316,6 +342,14 @@ export function authorizeRelayV2Grant(
     return { allowed: false, status: 403, reason: 'grant_expired' };
   }
 
+  if (action.surface === 'mailbox') {
+    if (grant.role !== 'peer') return { allowed: false, status: 403, reason: 'peer_role_required' };
+    if (!grant.scopes.includes(action.scope)) {
+      return { allowed: false, status: 403, reason: 'missing_scope_' + action.scope.replace(':', '_') };
+    }
+    return { allowed: true };
+  }
+
   if (action.surface === 'worker') {
     if (grant.role !== 'worker') return { allowed: false, status: 403, reason: 'worker_role_required' };
     if (grant.bound_target_id !== action.target_id) {
@@ -328,6 +362,10 @@ export function authorizeRelayV2Grant(
     return grant.role === 'admin'
       ? { allowed: true }
       : { allowed: false, status: 403, reason: 'admin_role_required' };
+  }
+
+  if (grant.role === 'peer') {
+    return { allowed: false, status: 403, reason: 'peer_denied_session_control' };
   }
 
   if (grant.role === 'worker') {

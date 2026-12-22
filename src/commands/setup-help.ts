@@ -95,6 +95,14 @@ Flags:
   --instructions-only  Manage only the brain-first block (on OpenClaw and Hermes, with
                        its per-turn hook): no brain, MCP or other hook changes.
                        Works for a hosted connection too, and for any harness below.
+  --voice-hint         Optional, OFF by default (OpenClaw only): add a 10-line safety
+                       block for temporary, host-supplied voice delivery hints. Never
+                       captures or stores audio, never saves mood/tone labels to memory,
+                       never treats tone as consent, and lets literal words win on
+                       abstained, mixed, or conflicting cues. Check with gbrain doctor;
+                       remove with --no-voice-hint or --remove. Guide:
+                       docs/guides/voice-hint.md.
+  --no-voice-hint      Remove the optional voice-hint block and keep it off.
   --workspace DIR      OpenClaw: the agent workspace whose AGENTS.md gets the block
                        (default: agents.defaults.workspace, then ~/.openclaw/workspace).
   --skill-loading M    off (default), spring or resolve. spring adds a compact index of

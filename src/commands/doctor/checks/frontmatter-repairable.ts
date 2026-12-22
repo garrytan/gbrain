@@ -34,7 +34,7 @@ export function frontmatterRepairableFromReport(report: AuditReport, timeoutMs: 
     'Previews the minimal line fix per file (safe quoting first; interpretations only with --include-ambiguous) and prints the hash-bound apply command; it writes nothing.',
     'frontmatter_repairable', { docs: 'docs/guides/repair.md#frontmatter' });
   const partial = report.partial
-    ? ` PARTIAL SCAN: the walk stopped after ${timeoutMs / 1000}s, so ${timedOut.join(', ')} ${timedOut.length === 1 ? 'was' : 'were'} not fully checked; raise GBRAIN_DOCTOR_FM_TIMEOUT_MS and run gbrain doctor --only frontmatter_repairable again.`
+    ? ` PARTIAL SCAN: the walk stopped after ${timeoutMs / 1000}s, so ${timedOut.join(', ')} ${timedOut.length === 1 ? 'was' : 'were'} not fully checked; raise GBRAIN_DOCTOR_FM_TIMEOUT_MS and run gbrain doctor --only frontmatter_repairable --budget-ms 0 again (doctor's own deadline can stop the walk first; an explicit --budget-ms with --only lifts it).`
     : '';
   const notScanned = missing.length
     ? ` NOT SCANNED: the directory of ${missing.map(src => `${src.source_id} (${src.source_path})`).join(', ')} is missing; restore it, or point the source at its checkout with gbrain sources set-path <id> <path>, then run gbrain doctor --only frontmatter_repairable again.`

@@ -28,6 +28,7 @@ import { brainServes, brainShared } from '../core/access/serves.ts';
 import { ownerMemberId } from '../core/access/owner.ts';
 import { isOwnerOnlySourceConfig } from '../core/access/owner-only.ts';
 import { isConnectorSourceKind } from '../core/persistence/connector-identity.ts';
+import { SOURCE_CONFIG_OBJECT_SQL } from '../core/source-config-sql.ts';
 import { writeThroughConfigured } from '../core/persistence/switches.ts';
 import { NOT_PAGE_EMBEDDING_LEASE } from '../core/page-embedding-lease.ts';
 import { gitChildEnv } from '../core/git-env.ts';
@@ -91,11 +92,15 @@ const NOOP_LOGGER = { info() {}, warn() {}, error() {} };
 async function openDirectEngine(config: GBrainConfig): Promise<BrainEngine> {
   const { createEngine } = await import('../core/engine-factory.ts');
   const { connectWithRetry } = await import('../core/db.ts');
+  const { hasPendingMigrations } = await import('../core/migrate-pending.ts');
   const engineConfig = toEngineConfig(config);
   const engine = await createEngine(engineConfig);
   await connectWithRetry(engine, engineConfig, { noRetry: process.env.GBRAIN_NO_RETRY_CONNECT === '1' });
   try {
-    await engine.initSchema();
+    const { getDbUrlSource } = await import('../core/config.ts');
+    const { assertNotForeignDatabase } = await import('../core/foreign-database-guard.ts');
+    await assertNotForeignDatabase(engine, { source: getDbUrlSource() });
+    if (await hasPendingMigrations(engine)) await engine.initSchema({ ifNeeded: true });
   } catch (e) {
     await engine.disconnect().catch(() => {});
     throw e;
@@ -553,7 +558,7 @@ export async function provisionSkillSource(
         });
       } else {
         await engine.executeRaw(
-          'UPDATE sources SET local_path=$1 WHERE id=$2 AND incarnation=$3::uuid AND local_path IS NULL',
+          `UPDATE sources SET local_path=$1, config=${SOURCE_CONFIG_OBJECT_SQL} - ARRAY['managed_clone', 'url_clone']::text[] WHERE id=$2 AND incarnation=$3::uuid AND local_path IS NULL`,
           [root, sourceId, incarnation],
         );
       }

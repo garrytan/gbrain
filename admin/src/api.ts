@@ -49,12 +49,12 @@ export const api = {
     apiFetch(`/admin/api/oauth-requests/${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify(sourceId === undefined ? { decision, csrf } : { decision, csrf, source_id: sourceId }) }),
   login: (token: string) => apiFetch('/admin/login', { method: 'POST', body: JSON.stringify({ token }) }),
   signOutEverywhere: () => apiFetch('/admin/api/sign-out-everywhere', { method: 'POST' }),
-  stats: () => apiFetch('/admin/api/stats'),
-  health: () => apiFetch('/admin/api/health-indicators'),
+  stats: (options?: RequestInit) => apiFetch('/admin/api/stats', options),
+  health: (options?: RequestInit) => apiFetch('/admin/api/health-indicators', options),
   agents: () => apiFetch('/admin/api/agents'),
   agentsSpend: () => apiFetch('/admin/api/agents/spend'),
   sources: () => apiFetch('/admin/api/sources'),
-  grantCatalog: () => apiFetch('/admin/api/grant-catalog'),
+  grantCatalog: (options?: RequestInit) => apiFetch('/admin/api/grant-catalog', options),
   clientGrant: (clientId: string) => apiFetch(`/admin/api/grants/${encodeURIComponent(clientId)}`),
   clientDetails: (clientId: string) => apiFetch(`/admin/api/clients/${encodeURIComponent(clientId)}`),
   clientSetup: (clientId: string, harness: string, flow?: string) => {
@@ -66,7 +66,7 @@ export const api = {
   registerClient: (body: Record<string, unknown>) => apiFetch('/admin/api/register-client', { method: 'POST', body: JSON.stringify(body) }),
   recoverClient: (clientId: string, harness?: string, flow?: string) => apiFetch('/admin/api/recover-client', { method: 'POST', body: JSON.stringify({ clientId, harness, flow }) }),
   updateClientGrant: (clientId: string, body: Record<string, unknown>) => apiFetch('/admin/api/rescope-client', { method: 'POST', body: JSON.stringify({ ...body, clientId }) }),
-  requests: (page = 1, qs = '') => apiFetch(`/admin/api/requests?page=${page}${qs}`),
+  requests: (page = 1, qs = '', options?: RequestInit) => apiFetch(`/admin/api/requests?page=${page}${qs}`, options),
   apiKeys: () => apiFetch('/admin/api/api-keys'),
   createApiKey(keyName: string, scopes: string[]) {
     return apiFetch('/admin/api/api-keys', { method: 'POST', body: JSON.stringify({ name: keyName, scopes }) });
@@ -82,8 +82,8 @@ export const api = {
     }),
   revokeClient: (clientId: string) => apiFetch('/admin/api/revoke-client', { method: 'POST', body: JSON.stringify({ clientId }) }),
   // v0.36.1.0 (T15 / E6) — calibration endpoints.
-  calibrationProfile: (holder?: string) =>
-    apiFetch(`/admin/api/calibration/profile${holder ? `?holder=${encodeURIComponent(holder)}` : ''}`),
+  calibrationProfile: (holder?: string, options?: RequestInit) =>
+    apiFetch(`/admin/api/calibration/profile${holder ? `?holder=${encodeURIComponent(holder)}` : ''}`, options),
   calibrationChart: (type: string, holder?: string) =>
     apiFetchText(`/admin/api/calibration/charts/${encodeURIComponent(type)}${holder ? `?holder=${encodeURIComponent(holder)}` : ''}`),
   // v0.41 D2 — live minion-jobs dashboard snapshot.

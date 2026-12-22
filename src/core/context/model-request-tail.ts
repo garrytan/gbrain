@@ -61,11 +61,13 @@ function isPlainRecord(value: unknown): value is PlainRecord {
  * patterns.
  */
 export function escapeTurnTailTagCollisions(raw: string): string {
+  if (typeof raw !== 'string') return '';
   return raw.replace(/<(\/?gbrain_turn_context)(?=[\s>/]|$)/gi, '&lt;$1');
 }
 
 /** Wrap non-empty dynamic turn context in escaped <gbrain_turn_context> tags. */
 export function formatEphemeralTurnTail(rawBody: string): string {
+  if (typeof rawBody !== 'string') return '';
   const trimmed = rawBody.trim();
   if (!trimmed) return '';
   return `${TURN_TAIL_OPEN_TAG}\n${escapeTurnTailTagCollisions(trimmed)}\n${TURN_TAIL_CLOSE_TAG}`;

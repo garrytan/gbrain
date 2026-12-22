@@ -90,6 +90,23 @@ describe('gbrain takes journal', () => {
 });
 
 describe('gbrain takes scorecard --group-by', () => {
+  test('--source-id scopes the plain card, the grouped header and the journal together', async () => {
+    const sourceId = 'other-example';
+    await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1)', [sourceId]);
+    try {
+      const page = await engine.putPage('companies/acme-example', { title: 'Other', type: 'company', compiled_truth: 'Fixture.' }, { sourceId });
+      await engine.addTakesBatch([{ page_id: page.id, row_num: 1, claim: 'Ships', kind: 'bet', holder: 'world', weight: 0.8 }]);
+      const read = async (...args: string[]) => JSON.parse(await capture(() => runTakes(engine, [...args, '--source-id', sourceId, '--json'])));
+      expect((await read('journal')).totals.predictions).toBe(1);
+      expect(await read('scorecard', '--group-by', 'source')).toMatchObject({
+        total_bets: 1, resolved: 0, journal: { predictions: 1 }, groups: [{ key: sourceId, unresolved: 1 }],
+      });
+      expect(await read('scorecard')).toMatchObject({ total_bets: 1, resolved: 0 });
+    } finally {
+      await engine.executeRaw('DELETE FROM sources WHERE id = $1', [sourceId]);
+    }
+  });
+
   test('--json keeps the plain card and adds groups and journal totals', async () => {
     const plain = JSON.parse(await capture(() => runTakes(engine, ['scorecard', '--json'])));
     const grouped = JSON.parse(await capture(() => runTakes(engine, ['scorecard', '--group-by', 'holder', '--min-n', '1', '--json'])));

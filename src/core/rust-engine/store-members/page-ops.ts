@@ -24,7 +24,7 @@ import type { CorpusSampleOpts, DomainBankRow, DomainBankSampleOpts, PageReadSco
 import { toGetPage } from '../store-codec.ts';
 import type { StoreBrain } from '../store.ts';
 import { storeErrorCode } from '../store-errors.ts';
-import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
+import { dateMicros, refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 import { HYBRID_BAG_KEYS, refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
 
 /** PGLite's single-batch primitives throw a plain `Error` past `DELETE_BATCH_SIZE`; the caller chunks. */
@@ -42,10 +42,10 @@ function checkBatch(member: string, n: number): void {
  */
 async function readScope(brain: StoreBrain, member: string, opts: PageReadScope | undefined, markerRead = false): Promise<Record<string, unknown>> {
   if (opts === undefined || opts === null) return {};
-  for (const key of markerRead ? (['minTrust', 'suppressFlagged'] as const) : (['excludePrivate', 'minTrust', 'suppressFlagged'] as const)) {
+  for (const key of markerRead ? (['minTrust', 'suppressFlagged', 'beforeDate'] as const) : (['excludePrivate', 'minTrust', 'suppressFlagged', 'beforeDate'] as const)) {
     if (opts[key]) refuseMember(member, `option ${key}`);
   }
-  const ignored = ['requireSafeChunks', 'excludePrivate', 'minTrust', 'suppressFlagged', ...(markerRead ? HYBRID_BAG_KEYS : [])];
+  const ignored = ['requireSafeChunks', 'excludePrivate', 'minTrust', 'suppressFlagged', 'beforeDateInclusive', ...(markerRead ? HYBRID_BAG_KEYS : [])];
   const taken = takeOptions(member, opts, ['sourceId', 'sourceIds'], ignored);
   const excludePrivate = markerRead ? await storePagePolicy(brain, member, opts.excludePrivate) : undefined;
   await refuseUnmodelledLineage(brain, member, excludePrivate);
@@ -276,16 +276,25 @@ export const getPageTimestamps: StoreMember<[slugs: string[]], Map<string, Date>
   return new Map(rows.map((r) => [r.slug, reviveDate(r.ts)]));
 };
 
-export const getEffectiveDates: StoreMember<[refs: Array<{ slug: string; source_id: string }>, opts?: PageReadScope], Map<string, Date>> = async (
+export const getEffectiveDates: StoreMember<[refs: Array<{ slug: string; source_id: string }>, opts?: PageReadScope & { afterDate?: string; afterDateInclusive?: boolean }], Map<string, Date>> = async (
   brain,
   refs,
   opts,
 ) => {
   if (!refs.length) return new Map();
-  const scope = await readScope(brain, 'getEffectiveDates', opts, true);
+  const afterUs = opts?.afterDate ? BigInt(dateMicros('getEffectiveDates', opts.afterDate)) : null;
+  const scopeOpts = opts === undefined || opts === null ? opts : (() => {
+    const { afterDate: _ad, afterDateInclusive: _adi, ...rest } = opts;
+    return rest;
+  })();
+  const scope = await readScope(brain, 'getEffectiveDates', scopeOpts, true);
   const rows: Array<{ slug: string; source_id: string; ts: string }> = await storeCall({ member: 'getEffectiveDates' }, () =>
     brain.getEffectiveDates(refs.map((r) => ({ slug: r.slug, source_id: r.source_id })), scope));
-  return new Map(rows.map((r) => [`${r.source_id}::${r.slug}`, reviveDate(r.ts)]));
+  const filtered = afterUs === null ? rows : rows.filter((r) => {
+    const rowUs = BigInt(dateMicros('getEffectiveDates', r.ts));
+    return opts?.afterDateInclusive ? rowUs >= afterUs : rowUs > afterUs;
+  });
+  return new Map(filtered.map((r) => [`${r.source_id}::${r.slug}`, reviveDate(r.ts)]));
 };
 
 export const revertToVersion: StoreMember<[slug: string, versionId: number, opts?: { sourceId?: string }], void> = async (brain, slug, versionId, opts) => {

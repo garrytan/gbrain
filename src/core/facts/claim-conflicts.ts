@@ -29,6 +29,7 @@ import { claimBucketSql } from './typed-claim.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import { CLAIM_CONFLICTS_MAX_PAIRS_KEY, readPhaseConfigNumber } from '../cycle/phase-config-values.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
+import { projectionEligibleSql } from '../eligibility/sql.ts';
 
 export const CLAIM_CONFLICTS_MODE_KEY = 'dream.claim_conflicts.mode';
 export const CLAIM_CONFLICTS_MODES = ['propose', 'off'] as const;
@@ -87,7 +88,8 @@ const ACTIVE_CLAIMS = 'WITH f AS (\n'
   + '  SELECT id, entity_slug, visibility, claim_metric, claim_value, claim_unit, claim_period, COALESCE(valid_from, created_at) AS at, source_markdown_slug, ' + claimBucketSql('facts') + ' AS bucket\n'
   + '    FROM facts\n'
   + '   WHERE source_id = $1 AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())\n'
-  + '     AND entity_slug IS NOT NULL AND claim_metric IS NOT NULL AND claim_value IS NOT NULL AND source <> ALL($2::text[]))';
+  + '     AND entity_slug IS NOT NULL AND claim_metric IS NOT NULL AND claim_value IS NOT NULL AND source <> ALL($2::text[])\n'
+  + '     AND ' + projectionEligibleSql('facts', 'facts', undefined) + ')';
 const PAIR_JOIN = 'FROM f n JOIN f o\n'
   + '    ON o.entity_slug = n.entity_slug AND o.visibility = n.visibility AND o.claim_metric = n.claim_metric\n'
   + '   AND o.claim_unit IS NOT DISTINCT FROM n.claim_unit AND o.claim_period IS NOT DISTINCT FROM n.claim_period\n'

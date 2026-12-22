@@ -130,7 +130,11 @@ export function headStemsSql(lang: string = getFtsLanguage()): string {
  */
 export function factsFtsDocument(alias: string | null, lang: string = getFtsLanguage()): string {
   const col = (c: string) => alias ? `${alias}.${c}` : c;
-  return `to_tsvector('${lang}'::regconfig, ${col('fact')} || ' ' || replace(COALESCE(${col('entity_slug')}, ''), '-', ' '))`;
+  const vector = (text: string) => `to_tsvector('${lang}'::regconfig, ${text})`;
+  const slug = col('entity_slug');
+  const base = vector(`${col('fact')} || ' ' || replace(COALESCE(${slug}, ''), '-', ' ')`);
+  const leafHead = vector(`substring(${slug} from '/([^/-]+)(?:-[^/]*)?$')`);
+  return `(${base} || CASE WHEN length(${leafHead}) = 1 THEN ts_delete(${leafHead}, tsvector_to_array(${base})) ELSE ''::tsvector END)`;
 }
 
 /** The facts keyword GIN index over active facts under `lang`, named `name` (facts/fts-index.ts builds and swaps it). */

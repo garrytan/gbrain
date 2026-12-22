@@ -230,6 +230,9 @@ export const findAnomalies: StoreMember<[opts: AnomaliesOpts], AnomalyResult[]> 
   const lookbackDays = Math.max(1, (o.lookback_days as number | undefined) ?? 30);
   const sinceIso = (o.since as string | undefined) ?? new Date().toISOString().slice(0, 10);
   const sinceDate = new Date(sinceIso + 'T00:00:00Z');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(sinceIso) || Number.isNaN(sinceDate.getTime()) || sinceDate.toISOString().slice(0, 10) !== sinceIso) {
+    throw new RangeError('Invalid Date');
+  }
   const sinceEnd = new Date(sinceDate.getTime() + DAY_MS);
   const baselineStart = new Date(sinceDate.getTime() - lookbackDays * DAY_MS);
   // The same RangeError PGLite throws while binding an invalid date.

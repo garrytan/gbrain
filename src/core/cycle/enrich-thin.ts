@@ -407,6 +407,7 @@ export async function runPhaseEnrichThin(
       // on so a cheap source isn't starved by an expensive earlier one.
       if (totalSpent >= cfg.maxTotalCostUsd) break;
     } catch (err) {
+      if (opts.signal?.aborted) throw err;
       if (err instanceof BudgetExhausted) {
         // Defensive: runEnrichCore returns partial on budget rather than throwing.
         continue;
@@ -423,17 +424,19 @@ export async function runPhaseEnrichThin(
     }
   }
 
-  const totals = { enriched: 0, skipped_insufficient: 0, skipped_evidence_narrowed: 0, sources_processed: 0 };
+  const totals = { enriched: 0, failed: 0, skipped_insufficient: 0, skipped_evidence_narrowed: 0, sources_processed: 0 };
   for (const r of Object.values(perSourceResults)) {
     if (!r.error) totals.sources_processed++;
     totals.enriched += r.pages_enriched;
+    totals.failed += r.pages_failed;
     totals.skipped_insufficient += r.pages_skipped_insufficient;
     totals.skipped_evidence_narrowed += r.pages_skipped_evidence_narrowed ?? 0;
   }
 
   const anyError = Object.values(perSourceResults).some((r) => r.error);
-  const status = anyError ? 'warn' : 'ok';
-  const summary = `${totals.enriched} page(s) enriched across ${totals.sources_processed}/${sources.length} sources, ~$${totalSpent.toFixed(4)} spent`;
+  const status = anyError || totals.failed > 0 ? 'warn' : 'ok';
+  const failures = totals.failed > 0 ? `, ${totals.failed} failed` : '';
+  const summary = `${totals.enriched} page(s) enriched across ${totals.sources_processed}/${sources.length} sources${failures}, ~$${totalSpent.toFixed(4)} spent`;
 
   return {
     phase: 'enrich_thin',
@@ -444,6 +447,7 @@ export async function runPhaseEnrichThin(
       sources_count: sources.length,
       sources_processed: totals.sources_processed,
       pages_enriched: totals.enriched,
+      ...(totals.failed > 0 ? { pages_failed: totals.failed } : {}),
       pages_skipped_insufficient: totals.skipped_insufficient,
       pages_skipped_evidence_narrowed: totals.skipped_evidence_narrowed,
       spent_usd: totalSpent,

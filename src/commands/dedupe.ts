@@ -172,6 +172,18 @@ async function readDecisions(engine: BrainEngine): Promise<IdentityDecisionsRead
 export async function scan(engine: BrainEngine, opts: { kind?: DuplicateKind; sourceId?: string } = {}): Promise<Scan> {
   const read = await readDecisions(engine);
   const { result, kindOf, pages } = await findTypedDuplicateGroups(engine, { ...opts, decided: decidedSets(read) });
+  const inIdentity = await settledIdentitiesOf(engine, result.groups);
+  const settled = (g: DuplicateGroup) => {
+    if (g.kind !== 'cross_source' || sharesSource(g) || g.class === 'conflict' || g.members.length === 0) return false;
+    const ids = g.members.map(m => inIdentity.get(memberText(m)));
+    return ids.every(id => id !== undefined && id === ids[0]);
+  };
+  if (result.groups.some(settled)) {
+    result.groups = result.groups.filter(g => !settled(g));
+    for (const k of DUPLICATE_KINDS) result.counts.by_kind[k] = 0;
+    for (const c of Object.keys(result.counts.by_class)) result.counts.by_class[c as keyof typeof result.counts.by_class] = 0;
+    for (const g of result.groups) { result.counts.by_kind[g.kind]++; result.counts.by_class[g.class]++; }
+  }
   return { result, read, kindOf, pages };
 }
 
@@ -263,6 +275,15 @@ export function previewHash(groups: DuplicateGroup[]): string {
 /** The identity group each member sits in; a group the company sweep made is left out, since a confirm takes it over. */
 async function identitiesOf(engine: BrainEngine, groups: DuplicateGroup[]): Promise<Map<string, string>> {
   const ids = await identityIdsForPages(engine, groups.flatMap(g => g.members.map(m => ({ sourceId: m.source_id, slug: m.slug }))));
+  return new Map([...ids].filter(([, id]) => !id.startsWith('dedupe-auto/')));
+}
+
+async function settledIdentitiesOf(engine: BrainEngine, groups: DuplicateGroup[]): Promise<Map<string, string>> {
+  const ids = await identityIdsForPages(
+    engine,
+    groups.flatMap(g => g.members.map(m => ({ sourceId: m.source_id, slug: m.slug }))),
+    { excludeEstablishedBy: [GOOGLE_CONTACTS_LINK_ORIGIN] },
+  );
   return new Map([...ids].filter(([, id]) => !id.startsWith('dedupe-auto/')));
 }
 
@@ -414,16 +435,22 @@ async function runConfirm(engine: BrainEngine, args: string[]): Promise<void> {
   if (!chosen.length) { if (f.json) console.log(JSON.stringify({ confirmed: [] })); else console.log('Nothing to confirm.'); return; }
   const decisions: DecisionInput[] = [];
   for (const g of chosen) {
-    decisions.push({ verdict: 'same', members: g.members, group_id: g.id, entity_id: entityFor(g), canonical: await canonicalOf(engine, g.members, home?.sourceId ?? null), decided_by: DECIDED_BY });
+    decisions.push({ verdict: 'same', members: g.members, group_id: g.id, entity_id: entityFor(g), canonical: await canonicalOf(engine, g.members, home?.sourceId ?? 'default'), decided_by: DECIDED_BY });
   }
   const r = await recordDecisions(engine, decisions, `dedupe: confirm ${decisions.length} duplicate group(s) as one person or company`);
   const pending = (await engine.listIdentityDecisions()).pending;
+  const effectiveCanonical = new Map<string, IdentityMemberRef>();
+  for (const entityId of new Set(decisions.map(d => d.entity_id).filter((id): id is string => !!id))) {
+    const current = (await listEntityIdentities(engine, { entityId })).find(m => m.canonical);
+    if (current) effectiveCanonical.set(entityId, { source_id: current.source_id, slug: current.slug });
+  }
+  const canonicalFor = (d: DecisionInput): IdentityMemberRef => (d.entity_id ? effectiveCanonical.get(d.entity_id) : undefined) ?? d.canonical!;
   if (f.json) {
-    console.log(JSON.stringify({ confirmed: decisions.map(d => ({ group_id: d.group_id, entity_id: d.entity_id, canonical: d.canonical, members: d.members })), store: r.store,
+    console.log(JSON.stringify({ confirmed: decisions.map(d => ({ group_id: d.group_id, entity_id: d.entity_id, canonical: canonicalFor(d), members: d.members })), store: r.store,
       ...(r.receipt ? { commit: r.receipt.commit, outcome: r.receipt.outcome, ...(r.receipt.note ? { note: r.receipt.note } : {}) } : {}), pending }, null, 2));
     return;
   }
-  for (const d of decisions) console.log(`Confirmed ${d.group_id} as one: ${d.members.map(memberText).join(', ')} (identity ${d.entity_id}, canonical ${memberText(d.canonical!)}).`);
+  for (const d of decisions) console.log(`Confirmed ${d.group_id} as one: ${d.members.map(memberText).join(', ')} (identity ${d.entity_id}, canonical ${memberText(canonicalFor(d))}).`);
   console.log(storedText(r));
   if (pending.length) console.log(`${pending.length} member page(s) are not linked yet (page missing or in another group); gbrain doctor lists them.`);
 }

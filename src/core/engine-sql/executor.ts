@@ -52,6 +52,10 @@ export interface QueryOpts {
   signal?: AbortSignal;
 }
 
+export interface RawQueryOpts extends QueryOpts {
+  jitOff?: boolean;
+}
+
 /**
  * Engine differences a domain must branch on, stated as capabilities rather
  * than `if (dialect === ...)` (docs/designs/refactor-wave-1/w1-inventory.md).
@@ -88,7 +92,7 @@ export interface SqlExecutor {
   /** `query` over a composed fragment. */
   run<R = Row>(fragment: SqlFragment, opts?: QueryOpts): Promise<ExecResult<R>>;
   /** Master's `engine.executeRaw` path (Postgres counts the `raw` gauge). Rows only. */
-  executeRaw<R = Row>(sql: string, params?: unknown[], opts?: QueryOpts): Promise<R[]>;
+  executeRaw<R = Row>(sql: string, params?: unknown[], opts?: RawQueryOpts): Promise<R[]>;
   /** Master's direct `conn.unsafe(sql, params)` path (default driver options, no gauge). */
   unsafe<R = Row>(sql: string, params: readonly unknown[]): Promise<ExecResult<R>>;
   /** BEGIN on a root handle, a savepoint inside a transaction. */

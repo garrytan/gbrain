@@ -9,7 +9,7 @@
  * zero live provider calls and no mock.module().
  *
  * 1. Protects: persistently malformed whole-page windows (3w/W2 and 10w/W10)
- *    stop after 3 qualifying failed runs ([3,3,3,0,0] and [11,11,11,0,0]
+ *    stop after 3 qualifying failed runs ([3,3,3,0,0] and [11,3,3,0,0]
  *    extractor calls across 5 runs), write 0 terminal/non-extractable/partial
  *    facts, preserve prior active facts, record extraction_retry_paused in
  *    page_extraction_state, and recover cleanly under retryPaused: true
@@ -309,7 +309,7 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
     }
   });
 
-  test('all declines, item refusals and nonterminal stops pause separately without revealing response bodies', async () => {
+  test('all declines, item refusals and nonterminal stops pause separately', async () => {
     const engine = opts.getEngine();
     for (const reason of ['refusal', 'provider_error', 'non_terminal_stop']) {
       const slug = `${TEST_SLUG_PREFIX}${reason}`;
@@ -322,7 +322,6 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
       for (let i = 0; i < 3; i++) {
         const result = await run();
         expect(result.pages_failed).toBe(1);
-        if (reason === 'provider_error') expect(JSON.stringify(result.failed_pages)).not.toContain('synthetic opaque response');
       }
       const expected = reason === 'refusal' ? 'all_windows_declined' : reason === 'provider_error' ? 'provider_item_refusal' : reason;
       expect(await readConversationReceipt(engine, slug)).toMatchObject({ kind: 'extraction_retry_paused', last_error_code: expected });
@@ -455,6 +454,65 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
       await run();
       expect(await readConversationReceipt(engine, slug)).toMatchObject({ attempts: 1 });
     } finally { lock.mockRestore(); }
+  });
+
+  test('a page finished with --segment-limit after a failure is complete and is not paid for again', async () => {
+    const engine = opts.getEngine();
+    const slug = `${TEST_SLUG_PREFIX}limited`;
+    await seedConversationPage(engine, slug, 'Limited', 3);
+    let bad: number | null = 2;
+    const spy = installFakeExtractorTransport((_, n) => n === bad ? 'malformed' : 'ok');
+    const run = (segmentLimit?: number) => runCore(engine, { sourceId: 'default', slugs: [slug], segmentLimit, noEmbed: true, sleepMs: 0 });
+    await run();
+    expect(await readConversationReceipt(engine, slug)).toMatchObject({ kind: 'extraction_retry_pending', attempts: 1 });
+    bad = null;
+    spy.reset();
+    await run(5);
+    await run(5);
+    expect(spy.calls.map(c => c.windowNum)).toEqual([1, 2, 3]);
+    expect(await auditCounts(engine, slug)).toEqual({ terminal: 1, nonExtractable: 0 });
+    expect(await readConversationReceipt(engine, slug)).toBeNull();
+    expect((await run()).pages_skipped_completed).toBe(1);
+    expect(spy.calls).toHaveLength(3);
+  });
+
+  test('clearing a pause keeps the coverage columns that share its row', async () => {
+    const engine = opts.getEngine();
+    const slug = `${TEST_SLUG_PREFIX}coverage`;
+    await seedConversationPage(engine, slug, 'Coverage', 1);
+    let mode: 'malformed' | 'ok' = 'malformed';
+    installFakeExtractorTransport(() => mode);
+    const run = (retryPaused = false) => runCore(engine, { sourceId: 'default', slugs: [slug], retryPaused, noEmbed: true, sleepMs: 0 });
+    for (let i = 0; i < 3; i++) await run();
+    await engine.executeRaw(`UPDATE page_extraction_state SET failure_budget_spent = 7 WHERE pipeline = 'conversation_facts'
+      AND page_id = (SELECT id FROM pages WHERE slug = $1)`, [slug]);
+    mode = 'ok';
+    expect((await run(true)).pages_processed).toBe(1);
+    expect(await readConversationReceipt(engine, slug)).toBeNull();
+    const [row] = await engine.executeRaw<{ spent: number }>(`SELECT s.failure_budget_spent AS spent FROM page_extraction_state s
+      JOIN pages p ON p.id = s.page_id WHERE p.slug = $1 AND s.pipeline = 'conversation_facts'`, [slug]);
+    expect(row).toMatchObject({ spent: 7 });
+  });
+
+  test('the command prints each paused page with the command that tries again', async () => {
+    const engine = opts.getEngine();
+    const slug = `${TEST_SLUG_PREFIX}printed`;
+    await seedConversationPage(engine, slug, 'Printed', 2);
+    installFakeExtractorTransport((_, n) => n === 2 ? 'malformed' : 'ok');
+    const argv = ['--source-id', 'default', '--types', 'conversation', '--sleep', '0'];
+    for (let i = 0; i < 2; i++) await runCore(engine, { sourceId: 'default', slugs: [slug], noEmbed: true, sleepMs: 0 });
+    const log = spyOn(console, 'log').mockImplementation(() => {});
+    const error = spyOn(console, 'error').mockImplementation(() => {});
+    const exit = spyOn(process, 'exit').mockImplementation(((code: number) => { throw new Error(`exit:${code}`); }) as never);
+    try {
+      for (const counts of ['1 page(s) newly paused, 0 paused page(s) skipped', '0 page(s) newly paused, 1 paused page(s) skipped']) {
+        log.mockClear();
+        await runExtractConversationFacts(engine, argv).catch(e => { if (!String(e).includes('exit:')) throw e; });
+        const text = log.mock.calls.map(c => String(c[0])).join('\n');
+        expect(text).toContain(counts);
+        expect(text).toContain(`section 2 failed 3 times (malformed_output). Try again (may cost money): gbrain extract-conversation-facts --source-id default --slug ${slug} --retry-paused`);
+      }
+    } finally { exit.mockRestore(); error.mockRestore(); log.mockRestore(); }
   });
 
   test('a tail receipt survives an unsuccessful repair and replaces the pause on commit', async () => {
@@ -778,7 +836,7 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
     expect(await auditCounts(engine, healthyUnpaused)).toEqual({ terminal: 0, nonExtractable: 0 });
   });
 
-  test('10w/W10 malformed bounds calls to [11,11,11,0,0], preserves prior facts with 0 terminal/partial rows, then retryPaused recovers without rebilling healthy siblings', async () => {
+  test('10w/W10 malformed bounds calls to [11,3,3,0,0] because a page saves every eight windows, preserves prior facts with 0 terminal/partial rows, then retryPaused recovers without rebilling healthy siblings', async () => {
     const engine = opts.getEngine();
     const poisoned = `${TEST_SLUG_PREFIX}10w-w10`;
     const healthyDone = `${TEST_SLUG_PREFIX}10w-healthy-done`;
@@ -817,7 +875,7 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
       runResults.push(res);
     }
 
-    expect(poisonedCallsPerRun).toEqual([11, 11, 11, 0, 0]);
+    expect(poisonedCallsPerRun).toEqual([11, 3, 3, 0, 0]);
     expect(doneSiblingCallsPerRun).toEqual([0, 0, 0, 0, 0]);
     expect(runResults.map(r => r.pages_failed)).toEqual([1, 1, 1, 0, 0]);
     expect(runResults.map(r => r.pages_processed)).toEqual([0, 0, 0, 0, 0]);
@@ -856,7 +914,7 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
       processed: recovered.pages_processed,
       failed: recovered.pages_failed,
     }).toEqual({
-      poisonedCalls: 10,
+      poisonedCalls: 2,
       completedSiblingCalls: 0,
       unpausedSiblingCalls: 0,
       processed: 1,

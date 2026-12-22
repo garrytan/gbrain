@@ -52,6 +52,7 @@
  */
 
 import { withUnmanagedBeliefs } from '../belief/projection-point.ts';
+import { sqlEngineKind } from '../sql-engine-kind.ts';
 import { isQuarantined } from '../quarantine.ts';
 import { existsSync, readFileSync } from 'node:fs';
 
@@ -60,26 +61,41 @@ import type { Page } from '../types.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { PreparedMutation } from '../persistence/coordinator.ts';
 import { isTerminal, type WriteRequest } from '../persistence/model.ts';
+import { factOriginAllowedOnSlugSql, factOriginAllowedOnTargetSql } from '../access/member-facts.ts';
+import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
+import { withoutCallerAccess } from '../search/private-visibility.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { withWriteTrust } from '../persistence/context.ts';
 import { deriveTrust, recordTaintEdges } from '../trust/taint.ts';
+import { REDERIVE_READABLE_SQL } from '../eligibility/sql.ts';
 import { applyGateDecision, derivedGateConfig, derivedGateInput, emptyGateTally, mergeGateTally, type GateTally } from '../trust/derived-gate.ts';
 import { decideFactWrite, recordFlaggedRow } from '../write-gate-store.ts';
 import { authorizeWrite } from '../persistence/authority.ts';
 import { digest } from '../persistence/digest.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
 import { maintenanceCallerPreflight, maintenancePreflight, submitDatabaseMaintenanceIntent, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
+import { MaintenanceWriteWait } from '../persistence/maintenance-wait.ts';
 import { resolveManagedFactsEmbedding } from '../persistence/facts-maintenance.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { REVISION_BACKFILL_PENDING } from '../page-state/types.ts';
 import { opError, OperationError } from '../ops/contract.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { ItemRun } from '../item-failure.ts';
 import {
-  resolveSupersededByRow,
   supersessionChainOf,
-  type SupersedeTarget,
   type SupersessionChain,
 } from '../facts/supersede-resolve.ts';
+import {
+  factCellsDiffer,
+  linkedDeadlineSignal,
+  reconciledContext,
+  resolveSupersession,
+  withCrossPageLinks,
+  type ExistingPageFact,
+} from './extract-facts-helpers.ts';
 import { writeReceipt } from '../extract/receipt-writer.ts';
 import { fenceUnfencedFacts, isFenceHold, planUnfencedFacts } from '../facts/unfenced-facts.ts';
 import { heldMoveIncomplete, moveHeldFacts } from '../facts/held-fact-move.ts';
@@ -89,7 +105,7 @@ import { clearFenceHold, fenceOwnerKey, fenceReadOf, listFenceHolds, publishFenc
 import { factsFenceHeld, moveKeptRows } from '../generations/fence-evidence.ts';
 import type { BodyStorage } from '../page-body/types.ts';
 import { factFenceItems, factPreimages, factRetireItem } from '../generations/adapters/fact-rows.ts';
-import { incrementalFactsFence, segmentedBodyMatchesFile } from '../page-body/segment-facts.ts';
+import { incrementalFactsFence, segmentedBodyMatchesFile, segmentedFactsFence } from '../page-body/segment-facts.ts';
 import {
   duplicateActiveFenceRows,
   extractFactsFromFenceText,
@@ -117,89 +133,7 @@ import {
   type FactsReconcileOutcome,
 } from '../facts/reconcile-watermark.ts';
 
-interface ExistingPageFact {
-  id: number | string;
-  fact: string;
-  source: string | null;
-  row_num: number | string | null;
-  superseded_by: number | string | null;
-  expired_at: Date | string | null;
-  kind: string;
-  visibility: string;
-  notability: string;
-  context: string | null;
-  valid_from: Date | string | null;
-  valid_until: Date | string | null;
-  confidence: number | string;
-  claim_metric: string | null;
-  claim_value: number | string | null;
-  claim_unit: string | null;
-  claim_period: string | null;
-  has_embedding: boolean;
-}
 
-function timeOf(value: Date | string | null | undefined): number | null {
-  return value == null ? null : new Date(value).getTime();
-}
-
-/** A stored instant as its fence cell renders it, to the second (#10055: `remember` stores a sub-second valid_from). */
-function wholeSecond(value: Date | string | null | undefined): number | null {
-  const time = timeOf(value);
-  return time == null ? null : Math.floor(time / 1000) * 1000;
-}
-
-function numbersDiffer(stored: number | string | null, desired: number | null | undefined): boolean {
-  if (stored == null || desired == null) return (stored == null) !== (desired == null);
-  const a = Number(stored);
-  return Math.abs(a - desired) > 1e-6 * Math.max(1, Math.abs(desired));
-}
-
-/**
- * #10055: a superseded row's fence cell reads back as the generated `superseded by #N` marker, so while the row stays
- * retired it keeps the context it was written with; any other note in the cell is the owner's and replaces it.
- */
-function reconciledContext(stored: ExistingPageFact, desired: FenceExtractedFact): string | null {
-  const marker = stored.expired_at != null && desired.expired_at != null && stored.superseded_by != null
-    && /^superseded by #\d+$/i.test(desired.context ?? '');
-  return marker ? stored.context ?? null : desired.context ?? null;
-}
-
-/**
- * Whether a DB row matched to its fence row by (row_num, claim) needs an
- * in-place update. Expiry compares NULL-ness only: the mapper stamps a struck
- * row's `expired_at` (and a forgotten row's `valid_until`) with today, so a
- * value compare would churn the page every day. `valid_until` is compared
- * exactly for active rows, where it only ever comes from the fence cell.
- * Confidence and claim values are REAL / DOUBLE columns, compared with a
- * tolerance so float rounding never churns.
- */
-function factCellsDiffer(stored: ExistingPageFact, desired: FenceExtractedFact): boolean {
-  const desiredActive = desired.expired_at == null;
-  return stored.kind !== (desired.kind ?? 'fact')
-    || stored.visibility !== (desired.visibility ?? 'private')
-    || stored.notability !== (desired.notability ?? 'medium')
-    || (stored.context ?? null) !== reconciledContext(stored, desired)
-    || stored.source !== desired.source
-    || numbersDiffer(stored.confidence, desired.confidence ?? 1.0)
-    || (stored.claim_metric ?? null) !== (desired.claim_metric ?? null)
-    || numbersDiffer(stored.claim_value, desired.claim_value)
-    || (stored.claim_unit ?? null) !== (desired.claim_unit ?? null)
-    || (stored.claim_period ?? null) !== (desired.claim_period ?? null)
-    || (desired.valid_from != null && timeOf(stored.valid_from) !== desired.valid_from.getTime() && wholeSecond(stored.valid_from) !== desired.valid_from.getTime())
-    || (stored.expired_at == null) !== desiredActive
-    || (desiredActive && timeOf(stored.valid_until) !== timeOf(desired.valid_until));
-}
-
-/** Resolve one fence row's `superseded by #N` against the page's row -> id map. */
-function resolveSupersession(
-  desired: FenceExtractedFact,
-  byRow: ReadonlyMap<number, SupersedeTarget>,
-  chain: SupersessionChain,
-  slug: string,
-): { superseded_by: number | null; warning: string | null } {
-  if (desired.superseded_by_row === undefined) return { superseded_by: null, warning: null };
-  return resolveSupersededByRow(desired.row_num, desired.superseded_by_row, byRow.get(desired.superseded_by_row), slug, chain);
-}
 
 /**
  * Bring every fence row's `superseded_by` in line with its resolved
@@ -223,13 +157,19 @@ async function syncSupersession(
   );
   const rows = new Map(current.map(r => [Number(r.row_num), r]));
   const byRow = new Map([...rows].map(([row, r]) => [row, { id: Number(r.id), struck: r.expired_at != null }]));
+  const storedOf = (rowNum: number) => { const link = rows.get(rowNum)?.superseded_by; return link == null ? null : Number(link); };
+  const links = withCrossPageLinks(chain, desired, storedOf);
   const warnings: string[] = [];
   const changed: number[] = [];
   for (const f of desired) {
     const row = rows.get(f.row_num);
     if (!row) continue;
-    const { superseded_by, warning } = resolveSupersession(f, byRow, chain, slug);
-    const differs = superseded_by !== (row.superseded_by == null ? null : Number(row.superseded_by));
+    // A plan that read the row active while a forget expired it since (a reconcile with only inserts runs without the
+    // page lock) does not judge the row's link: an active fence row is reactivated above, under the lock, before this.
+    if (f.expired_at == null && row.expired_at != null) continue;
+    const stored = storedOf(f.row_num);
+    const { superseded_by, warning } = resolveSupersession(f, byRow, links, slug, stored);
+    const differs = superseded_by !== stored;
     if (warning && (differs || inserted.has(f.row_num))) warnings.push(warning);
     if (!differs) continue;
     changed.push(f.row_num);
@@ -377,18 +317,147 @@ async function listExistingFactsForPage(
   slug: string,
   sourceId: string,
 ): Promise<ExistingPageFact[]> {
-  return engine.executeRaw<ExistingPageFact>(
+  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  return withoutCallerAccess(() => withEngineScope(engine, () => engine.executeRaw<ExistingPageFact>(
     `SELECT id, fact, source, row_num, superseded_by, expired_at, kind, visibility, notability, context,
             valid_from, valid_until, confidence, claim_metric, claim_value, claim_unit, claim_period,
-            embedding IS NOT NULL AS has_embedding
+            embedding IS NOT NULL AS has_embedding,
+            (NOT ${REDERIVE_READABLE_SQL} OR EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'facts' AND nr.derived_id = facts.id::text AND nr.reason <> 'input_lowered')) AS needs_rederive
        FROM facts
       WHERE source_id = $1
         AND source_markdown_slug = $2
         AND COALESCE(source, '') NOT LIKE 'cli:%'
         AND NOT (row_num IS NULL AND expired_at IS NOT NULL)
+        AND NOT (row_num IS NULL AND NOT (${projectionEligibleSql('facts', 'facts', undefined)} AND CASE WHEN EXISTS (SELECT 1 FROM pages target_p WHERE target_p.source_id = facts.source_id AND target_p.slug = facts.source_markdown_slug) THEN EXISTS (SELECT 1 FROM pages target_p WHERE target_p.source_id = facts.source_id AND target_p.slug = facts.source_markdown_slug AND target_p.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql('facts', 'target_p')}) ELSE ${factOriginAllowedOnSlugSql('facts', 'facts.source_markdown_slug')} END))
       ORDER BY row_num ASC, id ASC`,
     [sourceId, slug],
+  )));
+}
+
+/**
+ * #12022: drop fence rows whose claim matches a `fact_purges` tombstone for
+ * this source/page before reconcile matching or insertion so stale or held
+ * fence rows never resurrect a purged claim or abort unrelated rows.
+ */
+async function filterPurgedExtractedFacts(
+  db: BrainEngine,
+  sourceId: string,
+  slug: string,
+  rows: readonly FenceExtractedFact[],
+): Promise<FenceExtractedFact[]> {
+  if (!rows.length) return [];
+  const flags = await db.readSourcePurgeFlags(sourceId);
+  if (!flags.facts) return [...rows];
+  const drop = new Set<number>();
+  if (db.capabilities?.has('raw_sql') === false) {
+    for (const r of rows) {
+      const vis = r.visibility ?? 'private';
+      if (await db.isFactPurged(sourceId, vis, r.fact, slug) || (r.entity_slug && r.entity_slug !== slug && await db.isFactPurged(sourceId, vis, r.fact, r.entity_slug))) {
+        drop.add(r.row_num);
+      }
+    }
+  } else {
+    const payload = rows.map(r => ({
+      row_num: r.row_num,
+      claim: r.fact,
+      visibility: r.visibility ?? 'private',
+      entity_slug: r.entity_slug ?? null,
+    }));
+    const purged = await db.executeRaw<{ row_num: number }>(
+      `WITH incoming AS MATERIALIZED (
+        SELECT i.row_num, i.visibility, i.entity_slug, gbrain_fact_fingerprint(i.claim) AS fp
+          FROM jsonb_to_recordset($2::text::jsonb) AS i(row_num integer, claim text, visibility text, entity_slug text)
+      )
+      SELECT DISTINCT incoming.row_num
+        FROM incoming
+        JOIN fact_purges p
+          ON p.source_id = $1
+         AND p.visibility = incoming.visibility
+         AND p.fact_hash = incoming.fp
+         AND (p.subject IN ('*', $3::text) OR (incoming.entity_slug IS NOT NULL AND p.subject = incoming.entity_slug))`,
+      [sourceId, JSON.stringify(payload), slug],
+    );
+    for (const p of purged) drop.add(Number(p.row_num));
+  }
+  return drop.size ? rows.filter(r => !drop.has(r.row_num)) : [...rows];
+}
+
+/**
+ * #12022: skip unmatched insert candidates that match a purge-hidden `needs_rederive`
+ * fact row on this page (across any visibility, blocking both private->world widening
+ * and world->private narrowing) while allowing legitimate post-purge re-derivation of
+ * detached multi-input facts onto a page updated after `nr.marked_at` when no
+ * `fact_purges` tombstone covers the hidden row. Fails closed without raw_sql or
+ * SELECT privilege on `needs_rederive`.
+ */
+async function filterRederiveHiddenInserts(
+  db: BrainEngine,
+  sourceId: string,
+  slug: string,
+  rows: readonly FenceExtractedFact[],
+): Promise<FenceExtractedFact[]> {
+  if (!rows.length) return [];
+  if (db.capabilities?.has('raw_sql') === false) sqlEngineKind('rust', 'extract_facts');
+  const payload = rows.map(r => ({
+    row_num: r.row_num,
+    claim: r.fact,
+    visibility: r.visibility ?? 'private',
+    entity_slug: r.entity_slug ?? null,
+  }));
+  const hidden = await db.executeRaw<{ row_num: number }>(
+    `WITH incoming AS MATERIALIZED (
+      SELECT i.row_num, i.visibility, i.entity_slug, gbrain_fact_fingerprint(i.claim) AS fp
+        FROM jsonb_to_recordset($3::text::jsonb) AS i(row_num integer, claim text, visibility text, entity_slug text)
+    )
+    SELECT DISTINCT incoming.row_num
+      FROM incoming
+      JOIN facts f
+        ON f.source_id = $1
+       AND f.source_markdown_slug = $2
+       AND gbrain_fact_fingerprint(f.fact) = incoming.fp
+      LEFT JOIN pages p
+        ON p.source_id = $1
+       AND p.slug = $2
+     WHERE (NOT ${REDERIVE_READABLE_SQL} OR EXISTS (
+        SELECT 1 FROM needs_rederive nr
+         WHERE nr.derived_table = 'facts'
+           AND nr.derived_id = f.id::text
+           AND nr.reason <> 'input_lowered'
+           AND (
+             nr.reason NOT LIKE '%:scrubbed'
+             OR f.row_num IS NOT NULL
+             OR f.expired_at IS NULL
+             OR p.updated_at IS NULL
+             OR p.updated_at <= nr.marked_at
+             OR EXISTS (
+               SELECT 1 FROM fact_purges fp
+                WHERE fp.source_id = f.source_id
+                  AND fp.visibility = f.visibility
+                  AND fp.fact_hash = gbrain_fact_fingerprint(f.fact)
+                  AND (fp.subject IN ('*', $2::text) OR (incoming.entity_slug IS NOT NULL AND fp.subject = incoming.entity_slug))
+             )
+           )
+      ))
+       AND NOT EXISTS (
+        SELECT 1 FROM facts live
+         WHERE live.source_id = $1
+           AND live.source_markdown_slug = $2
+           AND live.visibility = incoming.visibility
+           AND live.expired_at IS NULL
+           AND gbrain_fact_fingerprint(live.fact) = incoming.fp
+           AND ${REDERIVE_READABLE_SQL}
+           AND NOT EXISTS (
+             SELECT 1 FROM needs_rederive nr2
+              WHERE nr2.derived_table = 'facts'
+                AND nr2.derived_id = live.id::text
+                AND nr2.reason <> 'input_lowered'
+           )
+      )`,
+    [sourceId, slug, JSON.stringify(payload)],
   );
+  if (!hidden.length) return [...rows];
+  const drop = new Set(hidden.map(h => Number(h.row_num)));
+  return rows.filter(r => !drop.has(r.row_num));
 }
 
 /** The page a reconcile plans from: its body as strings, or a segmented page whose fences are read from its segments. */
@@ -469,8 +538,13 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
   const pageEffectiveDate = page.effective_date && FACT_DATE_SOURCES.has(page.effective_date_source ?? '') ? new Date(page.effective_date) : null;
   // #1781: duplicate ACTIVE rows (same claim and source) index once.
   const duplicates = duplicateActiveFenceRows(parsed.facts);
-  const extracted = extractFactsFromFenceText(parsed.facts, slug, sourceId, { pageEffectiveDate })
-    .filter(f => !duplicates.has(f.row_num));
+  const extracted = await filterPurgedExtractedFacts(
+    db,
+    sourceId,
+    slug,
+    extractFactsFromFenceText(parsed.facts, slug, sourceId, { pageEffectiveDate })
+      .filter(f => !duplicates.has(f.row_num)),
+  );
   // Reconcile by row number, the fence's own unique identity. A DB row whose
   // (row_num, claim) is still in the fence keeps its id and has its other
   // cells updated in place; a row whose number disappeared or whose claim
@@ -499,14 +573,21 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
     return fact && heldWidening.has(Number(fact.id)) ? { ...f, visibility: fact.visibility as FenceExtractedFact['visibility'] } : f;
   }).filter(f => {
     const fact = matched.get(f.row_num);
+    // #12022: never un-expire or resurrect a fact row hidden by a purge (needs_rederive, excluding input_lowered).
+    if (fact?.needs_rederive === true) return false;
     return fact !== undefined && factCellsDiffer(fact, f);
   });
-  const toInsert = extracted.filter(f => !matched.has(f.row_num));
+  const toInsert = await filterRederiveHiddenInserts(
+    db,
+    sourceId,
+    slug,
+    extracted.filter(f => !matched.has(f.row_num)),
+  );
   // #8819: on a managed brain, a stale row whose number and claim no fence of the page ever held was never in the fence,
   // so no edit of it withdrew the row: it stays active, and a new fence row claiming its number takes that position. A
   // row whose claim the fence states, at any number or visibility, still retires, so no wider copy of it stays active.
   const claims = new Set(extracted.map(f => f.fact));
-  const positioned = managed ? stale.filter(fact => fact.row_num != null && !claims.has(fact.fact))
+  const positioned = managed ? stale.filter(fact => fact.row_num != null && !claims.has(fact.fact) && fact.needs_rederive !== true && fact.expired_at == null)
     .map(fact => ({ id: Number(fact.id), row_num: Number(fact.row_num), fact: fact.fact, visibility: fact.visibility })) : [];
   const { held } = await factsFenceHeld(db, { sourceId, slug, rows: positioned });
   const kept = positioned.filter(row => !held.has(row.id)).map(row => row.id);
@@ -515,10 +596,9 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
   let inSync = false;
   if (retired.length === 0 && updates.length === 0 && toInsert.length === 0) {
     const byRow = new Map([...matched].map(([row, fact]) => [row, { id: Number(fact.id), struck: fact.expired_at != null }]));
-    inSync = extracted.every(f => {
-      const stored = matched.get(f.row_num)!.superseded_by;
-      return resolveSupersession(f, byRow, chain, slug).superseded_by === (stored == null ? null : Number(stored));
-    });
+    const storedOf = (row: number) => { const raw = matched.get(row)?.superseded_by; return raw == null ? null : Number(raw); };
+    const links = withCrossPageLinks(chain, extracted, storedOf);
+    inSync = extracted.every(f => resolveSupersession(f, byRow, links, slug, storedOf(f.row_num)).superseded_by === storedOf(f.row_num));
   }
   const read: FenceRead = segmented ? fenceReadOf(segmented.blocks) : readFenceBlocks(page, 'facts');
   return { fenceRows: parsed.facts.length, read, extracted, matched, stale: retired, updates, toInsert, kept, chain, inSync };
@@ -566,14 +646,56 @@ async function writeFenceReconcile(tx: BrainEngine, sourceId: string, slug: stri
   // #5575 I2: the fence rows restate the page (no model), so every write here is at the page's tier, capped at operator_curated.
   const derivation = await deriveTrust(tx, [{ table: 'pages', sourceId, slug }], { channel: 'derive:facts_fence', projection: true });
   return withWriteTrust(tx, derivation.trust, async () => {
+  // #12022: re-check updates and inserts under the page lock BEFORE detaching stale rows so a concurrent purge
+  // cannot be undone and a renumbered live non-hidden duplicate copy is preserved.
+  const blockedUpdateIds = new Set<number>();
+  if (plan.updates.length && tx.capabilities?.has('raw_sql') === false) {
+    sqlEngineKind('rust', 'extract_facts');
+  } else if (plan.updates.length) {
+    const updateChecks = plan.updates.map(f => ({
+      id: Number(plan.matched.get(f.row_num)!.id),
+      visibility: f.visibility ?? 'private',
+      entity_slug: f.entity_slug ?? null,
+    }));
+    const blocked = await tx.executeRaw<{ id: number }>(
+      `WITH u AS MATERIALIZED (
+        SELECT id, visibility, entity_slug
+          FROM jsonb_to_recordset($2::text::jsonb) AS x(id bigint, visibility text, entity_slug text)
+      )
+      SELECT DISTINCT f.id
+         FROM u
+         JOIN facts f
+           ON f.source_id = $1
+          AND f.id = u.id
+        WHERE (NOT ${REDERIVE_READABLE_SQL} OR EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'facts' AND nr.derived_id = f.id::text AND nr.reason <> 'input_lowered'))
+           OR EXISTS (
+             SELECT 1 FROM fact_purges p
+              WHERE p.source_id = f.source_id
+                AND p.visibility IN (f.visibility, u.visibility)
+                AND p.fact_hash = gbrain_fact_fingerprint(f.fact)
+                AND (
+                  p.subject IN ('*', $3::text)
+                  OR (f.entity_slug IS NOT NULL AND p.subject = f.entity_slug)
+                  OR (u.entity_slug IS NOT NULL AND p.subject = u.entity_slug)
+                )
+           )`,
+      [sourceId, JSON.stringify(updateChecks), slug],
+    );
+    for (const row of blocked) blockedUpdateIds.add(Number(row.id));
+  }
+  const safeInserts = writes.inserts.length
+    ? await filterRederiveHiddenInserts(tx, sourceId, slug, await filterPurgedExtractedFacts(tx, sourceId, slug, writes.inserts))
+    : [];
   for (const fact of writes.expireInPlace) {
     await tx.expireFactInPlace(sourceId, fact.id);
   }
   for (const fact of writes.detach) {
     await tx.expireAndDetachFact(sourceId, fact.id);
   }
+  const appliedUpdates: FenceExtractedFact[] = [];
   for (const f of plan.updates) {
     const matched = plan.matched.get(f.row_num)!;
+    if (blockedUpdateIds.has(Number(matched.id))) continue;
     await tx.updateFenceFactCells(sourceId, matched.id, {
       kind: f.kind ?? 'fact', visibility: f.visibility ?? 'private', notability: f.notability ?? 'medium',
       context: reconciledContext(matched, f), validFrom: f.valid_from?.toISOString() ?? null,
@@ -582,13 +704,14 @@ async function writeFenceReconcile(tx: BrainEngine, sourceId: string, slug: stri
       claimMetric: f.claim_metric ?? null, claimValue: f.claim_value ?? null,
       claimUnit: f.claim_unit ?? null, claimPeriod: f.claim_period ?? null,
     });
+    appliedUpdates.push(f);
   }
-  await moveKeptRows(tx, sourceId, slug, plan.kept, writes.inserts.map(f => f.row_num));
-  const { inserted, allowed } = await insertReconciledFacts(tx, sourceId, slug, writes.inserts, derivation, tally);
+  await moveKeptRows(tx, sourceId, slug, plan.kept, safeInserts.map(f => f.row_num));
+  const { inserted, allowed } = await insertReconciledFacts(tx, sourceId, slug, safeInserts, derivation, tally);
   const insertedRows = new Set(allowed.map(f => f.row_num));
   const linked = await syncSupersession(tx, sourceId, slug, plan.extracted, plan.chain, insertedRows);
   signal?.throwIfAborted();
-  const updated = new Set([...plan.updates.map(f => f.row_num), ...linked.changed.filter(row => !insertedRows.has(row))]);
+  const updated = new Set([...appliedUpdates.map(f => f.row_num), ...linked.changed.filter(row => !insertedRows.has(row))]);
   return { inserted: inserted.inserted, updated: updated.size, deleted: retiring.length, warnings: linked.warnings, ...(mergeGateTally(tally, undefined) ? { write_gate: tally } : {}) };
   });
 }
@@ -609,7 +732,7 @@ function maintenanceRequestIdFor(parts: unknown[]): string {
  * changed or the request is still pending (the next run retries).
  */
 async function publishFenceReconcile(engine: BrainEngine, authority: MaintenanceAuthority, page: { id: number; knowledge_revision?: string | null },
-  slug: string, toInsert: FenceExtractedFact[], deferEmbedding = false): Promise<{ inserted: number; updated: number; deleted: number; deferred: boolean; warnings: string[]; write_gate?: GateTally } | null> {
+  slug: string, toInsert: FenceExtractedFact[], deferEmbedding = false, signal?: AbortSignal): Promise<{ inserted: number; updated: number; deleted: number; deferred: boolean; warnings: string[]; write_gate?: GateTally } | null> {
   const sourceId = authority.writer.sourceId;
   const revision = page.knowledge_revision ?? REVISION_BACKFILL_PENDING;
   const embeddings = toInsert.filter(f => f.embedding).map(f => ({ row_num: f.row_num, fact: f.fact, model: f.embedding_model ?? null, vector: Array.from(f.embedding!) }));
@@ -619,7 +742,7 @@ async function publishFenceReconcile(engine: BrainEngine, authority: Maintenance
     if (prior && isTerminal(prior) && prior.state !== 'committed') continue;
     try {
       const receipt = await submitDatabaseMaintenanceIntent(engine, authority, slug,
-        { kind: FENCE_FACTS_INTENT, expected_revision: revision, page_id: page.id, embeddings, ...(deferEmbedding ? { defer_embedding: true } : {}) }, requestId);
+        { kind: FENCE_FACTS_INTENT, expected_revision: revision, page_id: page.id, embeddings, ...(deferEmbedding ? { defer_embedding: true } : {}) }, requestId, signal);
       return { inserted: Number(receipt.inserted ?? 0), updated: Number(receipt.updated ?? 0), deleted: Number(receipt.deleted ?? 0),
         deferred: receipt.deferred === true, warnings: Array.isArray(receipt.warnings) ? receipt.warnings.map(String) : [],
         ...(receipt.write_gate ? { write_gate: receipt.write_gate as GateTally } : {}) };
@@ -667,17 +790,33 @@ export async function prepareFenceFactsReconcile(engine: BrainEngine, row: Write
  * soft-deleted, never restores it, and the apply rechecks the deletion under
  * the page key, so a concurrent restore wins. Returns the expired ids.
  */
-async function expireDeletedPageFactsManaged(engine: BrainEngine, authority: MaintenanceAuthority, slug: string): Promise<number[]> {
+async function expireDeletedPageFactsManaged(engine: BrainEngine, authority: MaintenanceAuthority, slug: string, signal?: AbortSignal, liveGenId = '0'): Promise<number[]> {
+  if (isAborted(signal)) return [];
   const sourceId = authority.writer.sourceId;
   const snapshot = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
-  if (!snapshot?.page.deleted_at) return [];
+  if (!snapshot?.page.deleted_at || isAborted(signal)) return [];
+  const requestTag = snapshot.page.body_storage === 'segmented' ? 'extract-facts-deleted-page-v2' : 'extract-facts-deleted-page-v1';
+  const genKey = liveGenId && liveGenId !== '0' ? [`gen=${liveGenId}`] : [];
+  let stillHeld: boolean | undefined;
   for (let attempt = 0; ; attempt++) {
-    const requestId = maintenanceRequestIdFor(['extract-facts-deleted-page-v1', authority.writer.sourceIncarnation, sourceId, slug, snapshot.revision, attempt]);
+    if (isAborted(signal)) return [];
+    const requestId = maintenanceRequestIdFor([requestTag, authority.writer.sourceIncarnation, sourceId, slug, snapshot.revision, ...genKey, attempt]);
     const prior = await getWriteRequest(engine, authority.writer.principal, requestId);
-    if (prior && isTerminal(prior) && prior.state !== 'committed') continue;
+    if (prior && isTerminal(prior)) {
+      if (prior.state === 'committed') {
+        const outcome = prior.outcome as { expired?: unknown } | null;
+        const expired = Array.isArray(outcome?.expired) ? outcome.expired.map(Number) : [];
+        if (expired.length > 0) return expired;
+        if (stillHeld === undefined) {
+          stillHeld = !(await deletedPagesWithActiveFacts(engine, sourceId)).some(c => c.slug === slug);
+        }
+        if (stillHeld) return [];
+      }
+      continue;
+    }
     try {
       const receipt = await submitDatabaseMaintenanceIntent(engine, authority, slug,
-        { kind: DELETED_PAGE_FACTS_INTENT, expected_revision: snapshot.revision, page_id: snapshot.page.id, deleted_page: true }, requestId);
+        { kind: DELETED_PAGE_FACTS_INTENT, expected_revision: snapshot.revision, page_id: snapshot.page.id, deleted_page: true }, requestId, signal);
       return Array.isArray(receipt.expired) ? receipt.expired.map(Number) : [];
     } catch (error) {
       if (error instanceof OperationError && ['revision_conflict', 'page_not_found', 'page_identity_changed', 'write_pending'].includes(error.code)) return [];
@@ -710,10 +849,24 @@ async function expireDeletedPageFacts(tx: BrainEngine, sourceId: string, slug: s
         AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND ($3::integer IS NULL OR p.id = $3::integer) AND p.deleted_at IS NOT NULL)`,
     [sourceId, slug, pageId])).map(r => Number(r.id));
   if (!ids.length) return [];
-  const [stored] = await tx.executeRaw<{ compiled_truth: string | null; timeline: string | null; body_storage: BodyStorage | null }>(
-    'SELECT compiled_truth, timeline, body_storage FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NOT NULL ORDER BY id DESC LIMIT 1', [sourceId, slug]);
-  const generation = await publishFenceGeneration(tx, { kind: FACT_FENCE_KIND, sourceId, slug, read: stored ? readFenceBlocks(stored, 'facts') : { state: 'absent' }, items: [], originGone: true,
-    retire: (await factPreimages(tx, sourceId, ids)).map(factRetireItem), writer: 'deleted_page' });
+  const [stored] = await tx.executeRaw<{ id: number; compiled_truth: string | null; timeline: string | null; body_storage: BodyStorage | null; revision: string | null }>(
+    'SELECT id, compiled_truth, timeline, body_storage, knowledge_revision::text AS revision FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NOT NULL ORDER BY id DESC LIMIT 1', [sourceId, slug]);
+  let read: FenceRead = stored ? readFenceBlocks(stored, 'facts') : { state: 'absent' };
+  if (stored && read.state === 'segmented') {
+    try {
+      const seg = await segmentedFactsFence(tx, { id: stored.id, slug, source_id: sourceId });
+      read = Object.values(seg.view.repeated).some(Boolean) ? { state: 'unread' } : fenceReadOf(seg.blocks);
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
+      if (err instanceof OperationError && (err.code === 'page_body_segmented' || err.code === 'withdrawal_capacity')) {
+        read = { state: 'unread' };
+      } else {
+        throw err;
+      }
+    }
+  }
+  const generation = await publishFenceGeneration(tx, { kind: FACT_FENCE_KIND, sourceId, slug, read, items: [], originGone: true,
+    retire: (await factPreimages(tx, sourceId, ids)).map(factRetireItem), writer: 'deleted_page', pageRevision: stored?.revision ?? null });
   if (generation.state !== 'published') return [];
   return (await tx.expireFactsByIds(sourceId, ids)).map(r => Number(r.id));
 }
@@ -721,6 +874,8 @@ async function expireDeletedPageFacts(tx: BrainEngine, sourceId: string, slug: s
 export interface ExtractFactsOpts {
   /** Subset of slugs to reconcile. undefined = walk every page in the brain. */
   slugs?: string[];
+  /** Wall-clock budget (ms) for soft-deleted-page fact expiry; 0 skips it. */
+  deletedPageBudgetMs?: number;
   /** Dry-run: parse + count, no DB writes. */
   dryRun?: boolean;
   /** Optional source_id override for multi-source brains. Default 'default'. */
@@ -801,20 +956,22 @@ export interface ExtractFactsResult {
  * never gate.
  */
 async function pendingLegacyRows(engine: BrainEngine, sourceId: string): Promise<Map<string, number>> {
-  const legacy = await engine.executeRaw<{ entity_slug: string; n: string }>(
+  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  const managed = await managedPersistenceEnabled(engine);
+  const legacy = await withoutCallerAccess(() => withEngineScope(engine, () => engine.executeRaw<{ entity_slug: string; n: string }>(
     `SELECT f.entity_slug, COUNT(*) AS n
        FROM facts f
+       JOIN pages p
+         ON p.source_id = f.source_id
+        AND p.slug = f.entity_slug
+        AND p.deleted_at IS NULL
       WHERE f.source_id = $1
         AND f.row_num IS NULL
         AND f.dimension IS NULL
         AND f.entity_slug IS NOT NULL
         AND f.expired_at IS NULL
-        AND EXISTS (
-          SELECT 1 FROM pages p
-           WHERE p.source_id = f.source_id
-             AND p.slug = f.entity_slug
-             AND p.deleted_at IS NULL
-        )
+        AND ${projectionEligibleSql('facts', 'f', undefined, managed ? { includeWithdrawn: true } : undefined)}
+        AND ${factOriginAllowedOnTargetSql('f', 'p')}
         AND EXISTS (
           SELECT 1 FROM sources s
            WHERE s.id = f.source_id
@@ -822,7 +979,7 @@ async function pendingLegacyRows(engine: BrainEngine, sourceId: string): Promise
         )
       GROUP BY f.entity_slug`,
     [sourceId],
-  );
+  )));
   return new Map(legacy.map(row => [row.entity_slug, parseInt(row.n ?? '0', 10)]));
 }
 
@@ -993,24 +1150,17 @@ export async function runExtractFacts(
   // re-activates the rows that are still in it (the withdrawal trigger keeps
   // forgotten claims expired). Rows of a page that simply has no DB row yet
   // (a fence write ahead of sync) are untouched.
-  if (!opts.dryRun) {
-    // GBRA-161 PR 2: one transaction per deleted page, under its key, retiring through the fact generation (originGone).
-    const expireDeleted = async () => {
-      const expired: Array<{ id: number }> = [];
-      for (const slug of await deletedPagesWithActiveFacts(engine, sourceId)) {
-        expired.push(...(await maintenanceTransaction(engine, async tx => {
-          await tx.lockPageKeys([{ sourceId, slug }]);
-          return expireDeletedPageFacts(tx, sourceId, slug, null);
-        })).map(id => ({ id })));
-      }
-      return expired;
-    };
-    // Managed: one receipted request per page, rechecked under its key, so a
-    // concurrent restore is either seen as restored or waited for, never
-    // expired underneath it.
-    const expired = managed ? await expireDeletedPagesManaged(engine, sourceId, managedAuthority, result.warnings) : await expireDeleted();
+  const expireBudgetMs = opts.deletedPageBudgetMs ?? (opts.drain ? (opts.drain.budgetMs ?? FACTS_DRAIN_BUDGET_MS) : undefined);
+  const runDeletedExpiry = async () => {
+    if (opts.dryRun || isAborted(opts.signal) || (expireBudgetMs !== undefined && expireBudgetMs <= 0)) return;
+    const expireDeadline = expireBudgetMs !== undefined ? Date.now() + expireBudgetMs : undefined;
+    const expired = managed
+      ? await expireDeletedPagesManaged(engine, sourceId, managedAuthority, result.warnings, opts.signal, expireDeadline)
+      : await expireDeletedPagesUnmanaged(engine, sourceId, result.warnings, opts.signal, expireDeadline);
     result.factsExpiredForDeletedPages = expired.length;
-  }
+  };
+  const deferDeletedExpiry = Boolean(opts.slugs && opts.slugs.length > 0);
+  if (!deferDeletedExpiry) await runDeletedExpiry();
 
   // ── Resolve target slug set ───────────────────────────────────
   // v0.36.x #1096: presence — not length — distinguishes the modes.
@@ -1132,7 +1282,7 @@ export async function runExtractFacts(
     type Written = { inserted: number; updated: number; warnings: string[]; deleted?: number; deferred?: boolean; write_gate?: GateTally };
     const apply = async (): Promise<Written | null> => {
       const authority = await managedAuthority();
-      if (authority) return publishFenceReconcile(engine, authority, page, slug, toInsert, opts.deferEmbedding === true);
+      if (authority) return publishFenceReconcile(engine, authority, page, slug, toInsert, opts.deferEmbedding === true, opts.signal);
       try {
         return await withUnmanagedBeliefs(engine, sourceId, [slug], 'extract_facts', run => maintenanceTransaction(engine, tx => run(tx, async () => {
           opts.signal?.throwIfAborted();
@@ -1198,6 +1348,7 @@ export async function runExtractFacts(
     }
     if (outcome === 'stop') break;
   }
+  if (deferDeletedExpiry) await runDeletedExpiry();
 
   // v0.42 Wave B3: receipt + rollup. extract_facts is deterministic
   // (fence reconcile, no LLM cost); receipt only when facts were
@@ -1240,34 +1391,105 @@ export async function runExtractFacts(
  * A refused page never stops the expiry or the reconcile after it (GBRA-130 A-21): it is a
  * FACTS_EXPIRE_FAILED warning retried by the next run; a page the refusal breaker holds back is skipped.
  */
-/** The soft-deleted pages of `sourceId` that still have active fence rows. */
-async function deletedPagesWithActiveFacts(engine: BrainEngine, sourceId: string): Promise<string[]> {
-  return (await engine.executeRaw<{ slug: string }>(
-    `SELECT DISTINCT f.source_markdown_slug AS slug FROM facts f
+/** The soft-deleted pages of `sourceId` that still have active fence rows and are not already held `no_proof` for this deletion. */
+async function deletedPagesWithActiveFacts(engine: BrainEngine, sourceId: string): Promise<Array<{ slug: string; liveGenId: string }>> {
+  return (await engine.executeRaw<{ slug: string; live_gen_id: string }>(
+    `SELECT DISTINCT f.source_markdown_slug AS slug,
+        COALESCE((SELECT MAX(lg.id)::text FROM derived_generations lg
+          WHERE lg.source_id = f.source_id AND lg.kind = 'fact_fence'
+            AND lg.owner_key = 'page:' || f.source_markdown_slug AND lg.state = 'live'), '0') AS live_gen_id
+      FROM facts f
       WHERE f.source_id = $1 AND f.row_num IS NOT NULL AND f.expired_at IS NULL
-        AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NOT NULL)
+        AND EXISTS (
+          SELECT 1 FROM pages p
+          WHERE p.source_id = f.source_id
+            AND p.slug = f.source_markdown_slug
+            AND p.deleted_at IS NOT NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM derived_generations g
+              WHERE g.source_id = p.source_id
+                AND g.kind = 'fact_fence'
+                AND g.owner_key = 'page:' || p.slug
+                AND g.state = 'held'
+                AND g.held_reason = 'no_proof'
+                AND g.held_context->>'writer' = 'deleted_page'
+                AND (p.body_storage IS DISTINCT FROM 'segmented' OR COALESCE(g.held_context->>'read', '') <> 'segmented')
+                AND (
+                  (g.held_context->>'page_revision' IS NOT NULL AND g.held_context->>'page_revision' = p.knowledge_revision::text)
+                  OR (g.held_context->>'page_revision' IS NULL AND GREATEST(g.created_at, g.updated_at) >= p.deleted_at)
+                )
+                AND NOT EXISTS (
+                  SELECT 1 FROM derived_generations lg
+                  WHERE lg.source_id = g.source_id
+                    AND lg.kind = g.kind
+                    AND lg.owner_key = g.owner_key
+                    AND lg.state = 'live'
+                )
+            )
+        )
       ORDER BY 1`,
     [sourceId],
-  )).map(row => row.slug);
+  )).map(row => ({ slug: row.slug, liveGenId: String(row.live_gen_id ?? '0') }));
 }
 
-async function expireDeletedPagesManaged(engine: BrainEngine, sourceId: string,
-  managedAuthority: () => Promise<MaintenanceAuthority | null>, warnings: string[]): Promise<Array<{ id: number }>> {
+async function expireDeletedPagesUnmanaged(engine: BrainEngine, sourceId: string,
+  warnings: string[], signal?: AbortSignal, deadlineMs?: number): Promise<Array<{ id: number }>> {
   const expired: Array<{ id: number }> = [];
   const run = new ItemRun('extract_facts.expire_deleted');
-  for (const slug of await deletedPagesWithActiveFacts(engine, sourceId)) {
-    const authority = (await managedAuthority())!;
+  const candidates = await deletedPagesWithActiveFacts(engine, sourceId);
+  for (let i = 0; i < candidates.length; i++) {
+    if (i > 0 && i % FACTS_WALK_YIELD_EVERY === 0) await new Promise(r => setTimeout(r, 0));
+    if (isAborted(signal) || (deadlineMs !== undefined && Date.now() > deadlineMs)) break;
+    const { slug } = candidates[i]!;
     try {
-      expired.push(...(await expireDeletedPageFactsManaged(engine, authority, slug)).map(id => ({ id })));
+      expired.push(...(await maintenanceTransaction(engine, async tx => {
+        await tx.lockPageKeys([{ sourceId, slug }]);
+        return expireDeletedPageFacts(tx, sourceId, slug, null);
+      })).map(id => ({ id })));
       run.succeed();
     } catch (error) {
-      if (error instanceof OperationError && error.detail === 'refusal_breaker') {
-        warnings.push(`FACTS_EXPIRE_SKIPPED: ${slug}: ${error.code}: the same expiry was refused repeatedly; it is tried again once the page changes or the oldest refusal is 24 hours old`);
-        continue;
-      }
+      if (isAborted(signal)) throw error;
+      rethrowCapabilityRefusal(error);
       const failure = run.fail(slug, error);
-      warnings.push(`FACTS_EXPIRE_FAILED: ${slug}: ${failure.code}: ${failure.message.slice(0, 200)} (retried by the next extract_facts run${failure.requestId ? `; gbrain write-request -- ${failure.requestId} names the refusal` : ''})`);
+      warnings.push(`FACTS_EXPIRE_FAILED: ${slug}: ${failure.code}: ${failure.message.slice(0, 200)}`);
     }
   }
   return expired;
+}
+
+async function expireDeletedPagesManaged(engine: BrainEngine, sourceId: string,
+  managedAuthority: () => Promise<MaintenanceAuthority | null>, warnings: string[],
+  signal?: AbortSignal, deadlineMs?: number): Promise<Array<{ id: number }>> {
+  const { signal: passSignal, cleanup } = linkedDeadlineSignal(signal, deadlineMs);
+  const expired: Array<{ id: number }> = [];
+  const run = new ItemRun('extract_facts.expire_deleted');
+  // Isolate deleted-page waits from the shared authority.wait used by live-page reconciles.
+  const deletedWait = new MaintenanceWriteWait();
+  try {
+    if (isAborted(passSignal)) return expired;
+    const candidates = await deletedPagesWithActiveFacts(engine, sourceId);
+    for (let i = 0; i < candidates.length; i++) {
+      if (i > 0 && i % FACTS_WALK_YIELD_EVERY === 0) await new Promise(r => setTimeout(r, 0));
+      if (isAborted(passSignal) || (deadlineMs !== undefined && Date.now() > deadlineMs)) break;
+      const { slug, liveGenId } = candidates[i]!;
+      const baseAuthority = (await managedAuthority())!;
+      const authority: MaintenanceAuthority = { ...baseAuthority, wait: deletedWait };
+      try {
+        expired.push(...(await expireDeletedPageFactsManaged(engine, authority, slug, passSignal, liveGenId)).map(id => ({ id })));
+        run.succeed();
+      } catch (error) {
+        if (isAborted(signal)) throw error;
+        rethrowCapabilityRefusal(error);
+        if (error instanceof OperationError && error.detail === 'refusal_breaker') {
+          warnings.push(`FACTS_EXPIRE_SKIPPED: ${slug}: ${error.code}: the same expiry was refused repeatedly; it is tried again once the page changes or the oldest refusal is 24 hours old`);
+          continue;
+        }
+        const failure = run.fail(slug, error);
+        warnings.push(`FACTS_EXPIRE_FAILED: ${slug}: ${failure.code}: ${failure.message.slice(0, 200)} (retried by the next extract_facts run${failure.requestId ? `; gbrain write-request -- ${failure.requestId} names the refusal` : ''})`);
+      }
+    }
+    return expired;
+  } finally {
+    cleanup();
+  }
 }

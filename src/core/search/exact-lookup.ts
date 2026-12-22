@@ -42,6 +42,7 @@
 import { pageLeadSource, projectedLead } from '../page-window/bounded-lead.ts';
 import { truncateUtf8 } from '../text-safe.ts';
 import { hasReadPolicy } from './read-policy-sql.ts';
+import { pageSatisfiesDateBoundsExact } from './date-bounds.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { SearchResult, PageReadPolicy, DegradedStageEntry } from '../types.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -90,6 +91,8 @@ export interface ExactLookupOpts extends PageReadPolicy {
   excludeSlugs?: string[];
   /** Resolved prefix excludes (see IdentityTierOpts in hybrid.ts). */
   excludeSlugPrefixes?: string[];
+  afterDate?: string;
+  afterDateInclusive?: boolean;
   /**
    * The response's degraded list. When the supersession read that keeps a replaced page out of the identity slot
    * fails, the tier records `supersede_check_failed` here (the same stage and reasons as the post-fusion stage).
@@ -100,9 +103,11 @@ export interface ExactLookupOpts extends PageReadPolicy {
 /** The page-read keys of the tier's options: the policy the supersession read runs under, never the tier's own filters. */
 function supersedePolicy(opts: ExactLookupOpts): PageReadPolicy | undefined {
   if (!hasReadPolicy(opts)) return undefined;
-  const { sourceId, sourceIds, excludePrivate, requireSafeChunks, takesHoldersAllowList, minTrust, suppressFlagged } = opts;
-  return Object.fromEntries(Object.entries({ sourceId, sourceIds, excludePrivate, requireSafeChunks, takesHoldersAllowList, minTrust, suppressFlagged })
-    .filter(([, value]) => value !== undefined)) as PageReadPolicy;
+  const { sourceId, sourceIds, excludePrivate, requireSafeChunks, takesHoldersAllowList, minTrust, suppressFlagged, beforeDate, beforeDateInclusive } = opts;
+  return Object.fromEntries(Object.entries({
+    sourceId, sourceIds, excludePrivate, requireSafeChunks, takesHoldersAllowList, minTrust, suppressFlagged,
+    ...(beforeDate ? { beforeDate, beforeDateInclusive } : {}),
+  }).filter(([, value]) => value !== undefined)) as PageReadPolicy;
 }
 
 /** Max distinct sources probed for a slug-shaped query on a federated call. */
@@ -149,21 +154,23 @@ export async function structuralExactLookup(
         let page = scope != null
           ? await engine.getPage(q, { sourceId: scope, excludePrivate: opts.excludePrivate })
           : await engine.getPage(q, { excludePrivate: opts.excludePrivate }); // gbrain-allow-unscoped-getpage — read-only first-match; no paired write
-        if (page && await isPageHiddenByRederive(engine, page)) {
-          // A marked or archived first match must not shadow the same slug in another active source: probe remaining
-          // active sources even when the first match came from an archived source absent from listAllSources.
+        const isExcluded = async (candidate: NonNullable<Awaited<ReturnType<BrainEngine['getPage']>>>) =>
+          (await isPageHiddenByRederive(engine, candidate)) || !(await pageSatisfiesDateBoundsExact(engine, candidate, opts));
+        if (page && await isExcluded(page)) {
+          // A marked, archived, or out-of-bounds first match must not shadow the same slug in another active source:
+          // probe remaining active sources even when the first match came from an archived source absent from listAllSources.
           const activeSources = scope == null && typeof engine.listAllSources === 'function'
             ? (await engine.listAllSources()).map(s => s.id)
             : [];
           const tried = new Set<string>();
           let live: Awaited<ReturnType<BrainEngine['getPage']>> = null;
           while (!live && page) {
-            const markedIn = page.source_id ?? 'default';
-            if (tried.has(markedIn)) break;
-            tried.add(markedIn);
+            const skippedIn = page.source_id ?? 'default';
+            if (tried.has(skippedIn)) break;
+            tried.add(skippedIn);
             const others = activeSources.filter(id => !tried.has(id));
             page = others.length ? await engine.getPage(q, { sourceIds: others, excludePrivate: opts.excludePrivate }) : null;
-            if (page && !(await isPageHiddenByRederive(engine, page))) live = page;
+            if (page && !(await isExcluded(page))) live = page;
           }
           page = live;
         }
@@ -184,7 +191,8 @@ export async function structuralExactLookup(
           exact_lookup: 'slug',
         } as SearchResult);
         if (hits.length > beforeHits) slugHits++;
-      } catch {
+      } catch (err) {
+        if (opts.beforeDate) rethrowCapabilityRefusal(err);
         // fail-open: slug probe error → no tier hit from this scope
       }
     }
@@ -218,11 +226,14 @@ export async function structuralExactLookup(
         requireSafeChunks: opts.requireSafeChunks,
         ...(opts.type ? { type: opts.type as SearchResult['type'] } : {}),
         ...(opts.types?.length ? { types: opts.types as SearchResult['type'][] } : {}),
+        ...(opts.afterDate ? { afterDate: opts.afterDate, afterDateInclusive: opts.afterDateInclusive } : {}),
+        ...(opts.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : {}),
       });
       for (const r of rows) {
         if (!r.keyword_relaxed && textContainsIdentifier(r.chunk_text, ident)) push({ ...r, keyword_hit: true, exact_lookup: 'identifier' });
       }
-    } catch {
+    } catch (err) {
+      if (opts.beforeDate) rethrowCapabilityRefusal(err);
       // fail-open: identifier probe error → no tier hit
     }
   }

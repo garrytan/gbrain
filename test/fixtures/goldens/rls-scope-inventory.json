@@ -349,12 +349,12 @@
       },
       "countUnconsolidatedFacts#default": {
         "flagOffLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOffOpensTransaction": false,
+        "flagOffOpensTransaction": true,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
         "flagOnScopes": []
       },
@@ -440,23 +440,23 @@
       },
       "discoverOntologyDimensions#default": {
         "flagOffLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOffOpensTransaction": false,
+        "flagOffOpensTransaction": true,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
         "flagOnScopes": []
       },
       "discoverOntologyDimensions#sourceIds": {
         "flagOffLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOffOpensTransaction": false,
+        "flagOffOpensTransaction": true,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
         "flagOnScopes": []
       },
@@ -598,23 +598,23 @@
       },
       "findOntologyConflicts#default": {
         "flagOffLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOffOpensTransaction": false,
+        "flagOffOpensTransaction": true,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
         "flagOnScopes": []
       },
       "findOntologyConflicts#sourceIds+excludePrivate": {
         "flagOffLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOffOpensTransaction": false,
+        "flagOffOpensTransaction": true,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
         "flagOnScopes": []
       },
@@ -1170,12 +1170,12 @@
       },
       "getFactsHealth#default": {
         "flagOffLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOffOpensTransaction": false,
+        "flagOffOpensTransaction": true,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
         "flagOnScopes": []
       },
@@ -1221,22 +1221,26 @@
           "pool"
         ],
         "flagOffOpensTransaction": false,
-        "flagOn": "unscoped",
+        "flagOn": "scoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOnScopes": []
+        "flagOnScopes": [
+          "src-a"
+        ]
       },
       "getLastSeen#default": {
         "flagOffLanes": [
           "pool"
         ],
         "flagOffOpensTransaction": false,
-        "flagOn": "unscoped",
+        "flagOn": "scoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOnScopes": []
+        "flagOnScopes": [
+          "*"
+        ]
       },
       "getLinks#default": {
         "flagOffLanes": [
@@ -1295,22 +1299,26 @@
           "pool"
         ],
         "flagOffOpensTransaction": false,
-        "flagOn": "unscoped",
+        "flagOn": "scoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOnScopes": []
+        "flagOnScopes": [
+          "src-a,src-b"
+        ]
       },
       "getOnThisDay#default": {
         "flagOffLanes": [
           "pool"
         ],
         "flagOffOpensTransaction": false,
-        "flagOn": "unscoped",
+        "flagOn": "scoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOnScopes": []
+        "flagOnScopes": [
+          "*"
+        ]
       },
       "getOntology#default": {
         "flagOffLanes": [
@@ -1325,12 +1333,12 @@
       },
       "getOntology#sourceIds+excludePrivate": {
         "flagOffLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOffOpensTransaction": false,
+        "flagOffOpensTransaction": true,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
         "flagOnScopes": []
       },
@@ -1479,22 +1487,26 @@
           "pool"
         ],
         "flagOffOpensTransaction": false,
-        "flagOn": "unscoped",
+        "flagOn": "scoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOnScopes": []
+        "flagOnScopes": [
+          "*"
+        ]
       },
       "getSince#kind+sourceId": {
         "flagOffLanes": [
           "pool"
         ],
         "flagOffOpensTransaction": false,
-        "flagOn": "unscoped",
+        "flagOn": "scoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOnScopes": []
+        "flagOnScopes": [
+          "src-a"
+        ]
       },
       "getSource#default": {
         "flagOffLanes": [
@@ -1578,88 +1590,104 @@
           "pool"
         ],
         "flagOffOpensTransaction": false,
-        "flagOn": "unscoped",
+        "flagOn": "scoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOnScopes": []
+        "flagOnScopes": [
+          "*"
+        ]
       },
       "getTimeline#excludePrivate": {
         "flagOffLanes": [
           "pool"
         ],
         "flagOffOpensTransaction": false,
-        "flagOn": "unscoped",
+        "flagOn": "scoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOnScopes": []
+        "flagOnScopes": [
+          "*"
+        ]
       },
       "getTimeline#sourceId": {
         "flagOffLanes": [
           "pool"
         ],
         "flagOffOpensTransaction": false,
-        "flagOn": "unscoped",
+        "flagOn": "scoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOnScopes": []
+        "flagOnScopes": [
+          "src-a"
+        ]
       },
       "getTimeline#sourceIds+after+before": {
         "flagOffLanes": [
           "pool"
         ],
         "flagOffOpensTransaction": false,
-        "flagOn": "unscoped",
+        "flagOn": "scoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOnScopes": []
+        "flagOnScopes": [
+          "src-a,src-b"
+        ]
       },
       "getTimelineForDate#default": {
         "flagOffLanes": [
           "pool"
         ],
         "flagOffOpensTransaction": false,
-        "flagOn": "unscoped",
+        "flagOn": "scoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOnScopes": []
+        "flagOnScopes": [
+          "*"
+        ]
       },
       "getTimelineForDate#excludePrivate": {
         "flagOffLanes": [
           "pool"
         ],
         "flagOffOpensTransaction": false,
-        "flagOn": "unscoped",
+        "flagOn": "scoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOnScopes": []
+        "flagOnScopes": [
+          "*"
+        ]
       },
       "getTimelineForDate#sourceIds+excludePrivate": {
         "flagOffLanes": [
           "pool"
         ],
         "flagOffOpensTransaction": false,
-        "flagOn": "unscoped",
+        "flagOn": "scoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOnScopes": []
+        "flagOnScopes": [
+          "src-a,src-b"
+        ]
       },
       "getTimelineForDate#week+sourceId": {
         "flagOffLanes": [
           "pool"
         ],
         "flagOffOpensTransaction": false,
-        "flagOn": "unscoped",
+        "flagOn": "scoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOnScopes": []
+        "flagOnScopes": [
+          "src-a"
+        ]
       },
       "getVersions#default": {
         "flagOffLanes": [
@@ -2080,12 +2108,12 @@
       },
       "listFactsByEntity#allFilters": {
         "flagOffLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOffOpensTransaction": false,
+        "flagOffOpensTransaction": true,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
         "flagOnScopes": []
       },
@@ -2102,12 +2130,12 @@
       },
       "listFactsBySession#allFilters": {
         "flagOffLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOffOpensTransaction": false,
+        "flagOffOpensTransaction": true,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
         "flagOnScopes": []
       },
@@ -2135,12 +2163,12 @@
       },
       "listFactsKeyset#keyset": {
         "flagOffLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOffOpensTransaction": false,
+        "flagOffOpensTransaction": true,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
         "flagOnScopes": []
       },
@@ -2157,12 +2185,12 @@
       },
       "listFactsSince#allFilters": {
         "flagOffLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOffOpensTransaction": false,
+        "flagOffOpensTransaction": true,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
         "flagOnScopes": []
       },
@@ -2650,23 +2678,23 @@
       },
       "listSupersessions#default": {
         "flagOffLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOffOpensTransaction": false,
+        "flagOffOpensTransaction": true,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
         "flagOnScopes": []
       },
       "listSupersessions#since+visibility": {
         "flagOffLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOffOpensTransaction": false,
+        "flagOffOpensTransaction": true,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
         "flagOnScopes": []
       },
@@ -3406,13 +3434,15 @@
       "searchKeyword#fts": {
         "flagOffLanes": [
           "pool",
+          "reserved",
           "tx"
         ],
         "flagOffOpensTransaction": true,
         "flagOn": "scoped",
         "flagOnLanes": [
           "pool",
-          "tx"
+          "tx",
+          "tx>sp"
         ],
         "flagOnScopes": [
           "*"
@@ -3421,13 +3451,15 @@
       "searchKeyword#fts+orFallback": {
         "flagOffLanes": [
           "pool",
+          "reserved",
           "tx"
         ],
         "flagOffOpensTransaction": true,
         "flagOn": "scoped",
         "flagOnLanes": [
           "pool",
-          "tx"
+          "tx",
+          "tx>sp"
         ],
         "flagOnScopes": [
           "*",
@@ -3437,13 +3469,15 @@
       "searchKeyword#fts+sourceIds": {
         "flagOffLanes": [
           "pool",
+          "reserved",
           "tx"
         ],
         "flagOffOpensTransaction": true,
         "flagOn": "scoped",
         "flagOnLanes": [
           "pool",
-          "tx"
+          "tx",
+          "tx>sp"
         ],
         "flagOnScopes": [
           "src-a,src-b"
@@ -3482,13 +3516,15 @@
       "searchKeywordChunks#fts": {
         "flagOffLanes": [
           "pool",
-          "tx"
+          "tx",
+          "tx>sp"
         ],
         "flagOffOpensTransaction": true,
         "flagOn": "scoped",
         "flagOnLanes": [
           "pool",
-          "tx"
+          "tx",
+          "tx>sp"
         ],
         "flagOnScopes": [
           "*"
@@ -4030,7 +4066,7 @@
       }
     },
     "static": {
-      "callSites": 37,
+      "callSites": 42,
       "directMethods": {
         "_searchKeywordCJK": 1,
         "countChunklessPagesWithContent": 1,
@@ -4047,7 +4083,12 @@
         "getChunkPage": 1,
         "getChunkWindows": 1,
         "getChunks": 1,
+        "getLastSeen": 1,
         "getLinks": 1,
+        "getOnThisDay": 1,
+        "getSince": 1,
+        "getTimeline": 1,
+        "getTimelineForDate": 1,
         "keywordBoundedRead": 1,
         "listChunklessPagesWithContent": 1,
         "listCorpusSample": 1,
@@ -4326,10 +4367,10 @@
         "getFile": "none",
         "getHealth": "via:countStalePagesForExtraction",
         "getIngestLog": "none",
-        "getLastSeen": "none",
+        "getLastSeen": "direct",
         "getLatestCalibrationProfile": "none",
         "getLinks": "direct",
-        "getOnThisDay": "none",
+        "getOnThisDay": "direct",
         "getOntology": "none",
         "getPage": "via:readPageSnapshot",
         "getPageSealState": "none",
@@ -4339,14 +4380,14 @@
         "getRecentSalience": "none",
         "getSalienceScores": "none",
         "getScorecard": "none",
-        "getSince": "none",
+        "getSince": "direct",
         "getSource": "none",
         "getSourceStrictness": "none",
         "getStats": "none",
         "getTags": "none",
         "getTakeEmbeddings": "none",
-        "getTimeline": "none",
-        "getTimelineForDate": "none",
+        "getTimeline": "direct",
+        "getTimelineForDate": "direct",
         "getTrustProposal": "none",
         "getUnverifiedExtractionPageIds": "none",
         "getVersions": "none",
@@ -5151,6 +5192,7 @@
         "stripStaleFrontmatterKeys": "none",
         "sumStaleChunkChars": "none",
         "supersedeTake": "none",
+        "supersedingPageEdges": "none",
         "supersedingPageSlugs": "none",
         "sweepContradictionCache": "none",
         "sweepDreamVerdicts": "none",

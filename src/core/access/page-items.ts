@@ -93,7 +93,7 @@ export function listOf(r: unknown): unknown[] {
   if (isObj(r)) return Array.isArray(r.pages) ? r.pages : Array.isArray(r.results) ? r.results : Array.isArray(r.rows) ? r.rows : [];
   return [];
 }
-const SKIP_KEYS = new Set(['next', 'arguments', 'fix', 'verify', 'coverage', '_meta', 'room_access', 'guest']);
+const SKIP_KEYS = new Set(['next', 'arguments', 'fix', 'verify', 'coverage', '_meta', 'room_access', 'guest', 'bounded_memory']);
 /** entity and other composites: every object naming a page by slug, and every fact row in a `facts` list. */
 export function walk(v: unknown, src: string, out: Slot[], depth = 0): void {
   if (depth > 8) return;

@@ -817,6 +817,8 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
         judgeConfigHash: runJudgeHash,
         estCostUsd: st.judgeEstUsd,
         runCostUsd: st.judgeLedger ? st.judgeLedger.actualUsd : null,
+        ...(st.judgeLedger?.unknownAttempts ? { runUnknownAttempts: st.judgeLedger.unknownAttempts } : {}),
+        ...(st.judgeLedger?.unknownHoldUsd ? { runUnknownHoldUsd: st.judgeLedger.unknownHoldUsd } : {}),
         methodologyNote: JUDGE_METHODOLOGY_NOTE,
       });
       process.stderr.write(formatQaAccuracyStderr(qa));

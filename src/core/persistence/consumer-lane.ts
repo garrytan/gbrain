@@ -29,6 +29,7 @@
  * direct statement.
  */
 import type { BrainEngine } from '../engine.ts';
+import { unwrapReadOnlyEngine } from '../read-only-state.ts';
 import { registerEngineView, viewedEngine } from './switches.ts';
 
 export interface ConsumerConnectionRoute {
@@ -47,7 +48,7 @@ type RoutedEngine = BrainEngine & {
 /** The route this engine gives the consumer right now (the dual pool initializes lazily and can fall back, so this is read per call). */
 export function consumerConnectionRoute(engine: BrainEngine): ConsumerConnectionRoute {
   if (engine.kind !== 'postgres') return { lane: 'pool', pooler_mode: 'not_postgres' };
-  const routed = engine as RoutedEngine;
+  const routed = unwrapReadOnlyEngine(engine) as RoutedEngine;
   let direct = false, directHost: string | undefined, prepare: boolean | undefined;
   try { direct = process.env.GBRAIN_CONSUMER_DIRECT_LANE !== '0' && routed.connectionManager?.isDualPoolActive() === true; directHost = direct ? routed.connectionManager?.describeMode().direct_host : undefined; } catch { direct = false; }
   try { prepare = routed.sql?.options?.prepare; } catch { prepare = undefined; }

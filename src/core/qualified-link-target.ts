@@ -32,18 +32,20 @@ export async function resolveQualifiedSlug(
   exactSlugCandidates: (raw: string) => string[],
   targetSourceId: string,
   targetSlug: string,
+  getMetadata: (slug: string, sourceId: string) => Promise<{ slug: string } | null> =
+    (slug, sourceId) => engine.getPage(slug, { sourceId }),
 ): Promise<string | null> {
   const qKey = 'qualified:\u0000' + targetSourceId + '\u0000' + targetSlug;
   if (cache.has(qKey)) return cache.get(qKey)!;
   for (const candidate of exactSlugCandidates(targetSlug)) {
-    const page = await engine.getPage(candidate, { sourceId: targetSourceId }); // gbrain-allow-unscoped-getpage: scoped explicitly to targetSourceId
+    const page = await getMetadata(candidate, targetSourceId);
     if (page) {
       cache.set(qKey, candidate);
       return candidate;
     }
     if (typeof engine.resolveSlugWithAlias === 'function') {
       const canonical = await engine.resolveSlugWithAlias(candidate, targetSourceId);
-      if (canonical !== candidate && await engine.getPage(canonical, { sourceId: targetSourceId })) {
+      if (canonical !== candidate && await getMetadata(canonical, targetSourceId)) {
         cache.set(qKey, canonical);
         return canonical;
       }

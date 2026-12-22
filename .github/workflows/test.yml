@@ -363,8 +363,9 @@ jobs:
   # profile and every repository path this block names. Keeping that set small means a pull request that is behind
   # master on unrelated CI files (a release's manifest bump, another lane's scripts) still skips the cells. Named
   # exception in the CI event-parity doc (macOS runners): the dispatch runs the cells when the macos input or
-  # native_only is set, or when its open pull request's diff can change macOS behavior (ci-macos-scope.sh); a
-  # dispatch with no single open pull request, a pull request onto another base, a moved head or an unreadable file
+  # native_only is set, or when its open pull request's diff (or, for a PR-less gbrain-train/* shadow branch, its
+  # master...HEAD compare diff) can change macOS behavior (ci-macos-scope.sh); any other PR-less ref, multiple open
+  # pull requests, a pull request onto another base, a moved head, a >=300-file compare diff or an unreadable file
   # list runs them. This block must name no doc path and run no package script: each would join that set.
   macos-scope:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base }}
@@ -406,18 +407,35 @@ jobs:
           macos=run
           if [ -z "$FORCE" ]; then
             fields='"\(.head.sha) \(.changed_files) \(.base.ref)"'
-            if number=$(gh api "repos/$REPO/pulls?head=$OWNER:$REF_NAME&state=open&per_page=2" --jq 'if length == 1 then .[0].number else "" end') \
-              && [[ "$number" =~ ^[0-9]+$ ]] \
-              && pr=$(gh api "repos/$REPO/pulls/$number" --jq "$fields"); then
-              read -r head changed base <<< "$pr"
-              # A pull request onto another base (a stacked PR, rust-engine/main) is judged against that base, not master: run.
-              if [ "$head" = "$GITHUB_SHA" ] && [ "$base" = master ] && [[ "$changed" =~ ^[0-9]{1,4}$ ]] && [ "$changed" -lt 3000 ] \
-                && files=$(gh api --paginate "repos/$REPO/pulls/$number/files?per_page=100" --jq '.[] | [.filename, .previous_filename // ""] | @tsv') \
-                && [ "$(printf '%s\n' "$files" | awk 'NF { count++ } END { print count+0 }')" -eq "$changed" ] \
-                && [ "$(gh api "repos/$REPO/pulls/$number" --jq "$fields")" = "$pr" ]; then
-                # The head is read again after the list, so a push in between runs the cells. A renamed file is judged by its old path too.
-                macos=$(printf '%s\n' "$files" | tr '\t' '\n' | awk 'NF' | bash scripts/ci-macos-scope.sh) || macos=run
-                echo "pull request #$number at $head: $changed changed files"
+            if number=$(gh api "repos/$REPO/pulls?head=$OWNER:$REF_NAME&state=open&per_page=2" --jq 'if type != "array" then error("expected array") elif length == 0 then "none" elif length == 1 then (.[0].number | tostring) else "many" end'); then
+              if [[ "$number" =~ ^[0-9]+$ ]]; then
+                if pr=$(gh api "repos/$REPO/pulls/$number" --jq "$fields"); then
+                  read -r head changed base <<< "$pr"
+                  # A pull request onto another base (a stacked PR, rust-engine/main) is judged against that base, not master: run.
+                  if [ "$head" = "$GITHUB_SHA" ] && [ "$base" = master ] && [[ "$changed" =~ ^[0-9]{1,4}$ ]] && [ "$changed" -lt 3000 ] \
+                    && files=$(gh api --paginate "repos/$REPO/pulls/$number/files?per_page=100" --jq '.[] | [.filename, .previous_filename // ""] | @tsv') \
+                    && [ "$(printf '%s\n' "$files" | awk 'NF { count++ } END { print count+0 }')" -eq "$changed" ] \
+                    && [ "$(gh api "repos/$REPO/pulls/$number" --jq "$fields")" = "$pr" ]; then
+                    # The head is read again after the list, so a push in between runs the cells. A renamed file is judged by its old path too.
+                    macos=$(printf '%s\n' "$files" | tr '\t' '\n' | awk 'NF' | bash scripts/ci-macos-scope.sh) || macos=run
+                    echo "pull request #$number at $head: $changed changed files"
+                  fi
+                fi
+              elif [ "$number" = none ] \
+                && [ "${GITHUB_REF:-}" = "refs/heads/$REF_NAME" ] \
+                && [[ "$REF_NAME" =~ ^gbrain-train/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]] \
+                && [[ "$REF_NAME" != *".."* ]] \
+                && [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
+                && head_sha=$(git rev-parse --verify --quiet HEAD) \
+                && [ "$head_sha" = "$GITHUB_SHA" ]; then
+                # PR-less ephemeral merge-train shadow branch: diff master...$GITHUB_SHA via compare API; fail closed on error or >=300-file truncation.
+                if files=$(gh api "repos/$REPO/compare/master...$GITHUB_SHA?per_page=1" --jq 'if (.status != "ahead" and .status != "diverged") or (.ahead_by | type) != "number" or (.ahead_by <= 0) or (.files | type) != "array" or (.files | length) == 0 or (.files | length) >= 300 or any(.files[]; ((.filename // "") | type) != "string" or (.filename // "") == "" or (.previous_filename != null and (.previous_filename | type) != "string")) then error("unusable compare") else .files[] | [.filename, .previous_filename // ""] | @tsv end'); then
+                  changed=$(printf '%s\n' "$files" | awk 'NF { count++ } END { print count+0 }')
+                  if [ "$changed" -gt 0 ] && [ "$changed" -lt 300 ]; then
+                    macos=$(printf '%s\n' "$files" | tr '\t' '\n' | awk 'NF' | bash scripts/ci-macos-scope.sh) || macos=run
+                    echo "shadow branch $REF_NAME at $GITHUB_SHA: $changed changed files"
+                  fi
+                fi
               fi
             fi
           fi
@@ -849,14 +867,15 @@ jobs:
   # operation, command, flag, error code, doctor check, caller or route without its
   # reviewed entry, or changes a golden (scripts/ci-census-tests.sh prints them; the
   # crew runs the same command by hand). No aggregate, merge rule or reuse check
-  # reads it. Two shards of about 175 s of mined weight each on 2 vCPUs, like one
-  # of the two unit shards a 4-vCPU test runner packs.
+  # reads it. Six timing-balanced shards (~112 s of mined weight each on 2 vCPUs
+  # across ~203 files / ~674 s total mined weight, above the ~83 s single-file
+  # floor) keep PR census off the cheap-tier critical path.
   # Event parity (docs/ci-event-parity.md#enumeration-and-census-tests): pull
   # requests only, and not on a doc-only diff. Every full run (the full-ci
   # dispatch, every push to master, the nightly schedule) runs these files in the
   # unit shards.
   enumeration-census-tests:
-    name: enumeration and census tests (${{ matrix.shard }}/2)
+    name: enumeration and census tests (${{ matrix.shard }}/6)
     needs: [changes, dynamic-ci]
     if: ${{ !cancelled() && needs.dynamic-ci.outputs.enumeration-census-tests != 'false' && needs.changes.result == 'success' && (github.event_name == 'pull_request' && needs.changes.outputs.census != 'skip') }}
     runs-on: ubicloud-standard-2-ubuntu-2404
@@ -864,7 +883,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -896,11 +915,11 @@ jobs:
         with:
           name: shard-weights
           path: ${{ runner.temp }}/shard-weights
-      - name: Run shard ${{ matrix.shard }} of 2
+      - name: Run shard ${{ matrix.shard }} of 6
         timeout-minutes: 10
         env:
           GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
-        run: bash scripts/ci-census-tests.sh --run ${{ matrix.shard }} 2
+        run: bash scripts/ci-census-tests.sh --run ${{ matrix.shard }} 6
 
   # Event parity (docs/ci-event-parity.md#full-ci-on-pull-requests): full profile only. A
   # pull request runs the cheap tier; this job runs in the full-ci dispatch on its
@@ -1456,12 +1475,14 @@ jobs:
         continue-on-error: true
         with:
           fetch-depth: 0  # diff gate needs origin/master; baseline gate reads git show origin/master:
+          filter: tree:0
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 6
         with:
           fetch-depth: 0  # diff gate needs origin/master; baseline gate reads git show origin/master:
+          filter: tree:0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4

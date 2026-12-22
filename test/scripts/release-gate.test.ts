@@ -225,12 +225,12 @@ describe('release.yml waits for the CI gate', () => {
     const steps = wf.jobs.release!.steps;
     expect(steps.find(s => s.with?.target_commitish)!.with!.target_commitish).toBe('${{ needs.ci-gate.outputs.sha }}');
     const advance = steps.find(s => s.run?.includes('refs/tags/latest-stable'))!;
-    expect(advance.run).toContain('+${RELEASE_SHA}:refs/tags/latest-stable');
+    expect(advance.run).toContain('git push --force-with-lease="$lease_arg" origin "${RELEASE_SHA}:refs/tags/latest-stable"');
     expect(advance.env!.RELEASE_SHA).toBe('${{ needs.ci-gate.outputs.sha }}');
   });
 
   test('publish-template takes the template tree hash from the gated commit, not github.sha', () => {
-    const push = wf.jobs['publish-template']!.steps.find(s => s.run?.includes('git push --force'))!;
+    const push = wf.jobs['publish-template']!.steps.find(s => s.run?.includes('git push --force-with-lease='))!;
     expect(push.env!.RELEASE_SHA).toBe('${{ needs.ci-gate.outputs.sha }}');
     expect(push.run).toContain('TEMPLATE_TREE_HASH="$(git rev-parse "${RELEASE_SHA}:templates/bootstrap/template-repo" 2>/dev/null || true)"');
     expect(push.run!.indexOf('TEMPLATE_TREE_HASH="$(git rev-parse')).toBeLessThan(push.run!.indexOf('cd /tmp/template-tree'));

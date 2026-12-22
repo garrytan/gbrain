@@ -4,6 +4,7 @@ import type { PageWriteOptions, PageSnapshotOptions } from '../../page-state/typ
 import type { GetPageOpts, Page, PageFilters, PageInput, PageReadScope } from '../../types.ts';
 import { toGetPage, toListPage, toPutPage, withIsoDates } from '../store-codec.ts';
 import { sourceOriginScope } from '../../persistence/origin-guard.ts';
+import { normalizeSlug } from '../../utils.ts';
 import { isRevisionRejection, mapStoreError } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
@@ -30,7 +31,7 @@ export const readPageSnapshot: StoreMember<[slug: string, opts?: PageSnapshotOpt
   const snapshot: PageSnapshot | null = await storeCall({ member: 'readPageSnapshot', slug }, () => brain.readPageSnapshot(slug, scope));
   // The store returns the page's stored text, not the text the SQL engines overlay a withdrawn or purged claim out of,
   // so a caller read on a page that holds either refuses, exactly as `getPage` does.
-  if (excludePrivate && snapshot !== null && (snapshot.withdrawals.length > 0 || (snapshot.globalPurges?.count ?? 0) > 0)) {
+  if (excludePrivate && snapshot !== null && (snapshot.withdrawals.length > 0 || (snapshot.globalPurges?.count ?? 0) > 0 || (snapshot.globalWithdrawals?.count ?? 0) > 0)) {
     refuseMember('readPageSnapshot', 'excludePrivate on a page with withdrawals or purges: the store does not overlay them', 'withdrawal_overlay');
   }
   return snapshot === null ? null : { ...snapshot, page: toGetPage(snapshot.page) };
@@ -49,7 +50,7 @@ export const getPage: StoreMember<[slug: string, opts?: GetPageOpts], Page | nul
   await refuseUnmodelledLineage(brain, 'getPage', excludePrivate, { slug });
   if (excludePrivate) scope.excludePrivate = excludePrivate;
   const snapshot: PageSnapshot | null = await storeCall({ member: 'getPage', slug }, () => brain.readPageSnapshot(slug, scope));
-  if (excludePrivate && snapshot !== null && (snapshot.withdrawals.length > 0 || (snapshot.globalPurges?.count ?? 0) > 0)) {
+  if (excludePrivate && snapshot !== null && (snapshot.withdrawals.length > 0 || (snapshot.globalPurges?.count ?? 0) > 0 || (snapshot.globalWithdrawals?.count ?? 0) > 0)) {
     refuseMember('getPage', 'excludePrivate on a page with withdrawals or purges: the store does not overlay them', 'withdrawal_overlay');
   }
   return snapshot === null ? null : toGetPage(snapshot.page);
@@ -115,7 +116,14 @@ export const listPages: StoreMember<[filters?: PageFilters], Page[]> = async (br
  * exact half; a name it cannot find exactly is refused, since "no exact page" is not "nothing resembles it".
  */
 export const resolveSlugs: StoreMember<[partial: string, opts?: PageReadScope], string[]> = async (brain, partial, opts) => {
-  const found: string[] = await storeCall({ member: 'resolveSlugs' }, () => brain.resolveSlugs(partial, takeOptions('resolveSlugs', opts, ['sourceId', 'sourceIds'])));
+  const scope = takeOptions('resolveSlugs', opts, ['sourceId', 'sourceIds']);
+  const found: string[] = await storeCall({ member: 'resolveSlugs' }, () => brain.resolveSlugs(partial, scope));
+  if (found.length === 1 && found[0] === partial) return found;
+  const normalized = partial.includes('/') ? normalizeSlug(partial) : partial.normalize('NFC');
+  if (normalized && normalized !== partial) {
+    const again: string[] = await storeCall({ member: 'resolveSlugs' }, () => brain.resolveSlugs(normalized, scope));
+    if (again.length === 1 && again[0] === normalized) return again;
+  }
   if (found.length === 0) refuseMember('resolveSlugs', 'a name with no exact page needs trigram matching');
   return found;
 };

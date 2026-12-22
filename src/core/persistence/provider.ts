@@ -3,7 +3,7 @@ import type { GBrainConfig } from '../config.ts';
 import { operations } from '../operations.ts';
 import { opError, OperationError, type AuthInfo } from '../ops/contract.ts';
 import { hasScope, operationScopesAllowed } from '../scope.ts';
-import { localFederatedSourceIds, resolveSourceId } from '../source-resolver.ts';
+import { detectNonCanonicalDuplicateCheckout, localFederatedSourceIds, nonCanonicalCheckoutError, resolveRegisteredLocalPathSource, resolveSourceId } from '../source-resolver.ts';
 import { dispatchToolCall } from '../../mcp/dispatch.ts';
 import { registerLocalWriter, withVerifiedLocalRegistration } from './identity.ts';
 import { rustOwnerServesPersistence } from '../rust-engine/owner-ipc/client.ts';
@@ -12,6 +12,7 @@ import { isWriteErrorCode, isWriteReceipt } from './types.ts';
 import { LOCAL_CLI_OWNER_OPERATIONS, PERSISTENCE_META_KEY, PERSISTENCE_ROOM_MARKED_KEY, restoreRecoveryContract, type PersistenceIpcProvider } from './ipc.ts';
 import { currentCallerAccess } from '../search/private-visibility.ts';
 import { runPersistenceAdministration } from './administration.ts';
+import { isReadOnlyPersistenceAdmin } from './admin-contract.ts';
 import { boundedWriteWaitMs } from './write-wait.ts';
 import { sourceNamedByCheckout } from './unsourced-put-fork.ts';
 export { residentPersistenceConfig } from './local-client.ts';
@@ -19,6 +20,8 @@ import { startProjectionStatusCache } from '../page-state/projection-status.ts';
 import { NoticeLedger } from '../notice-ledger.ts';
 import { trustedCliRequired } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
+import { OperationTimeoutError } from '../timeout.ts';
+import { recordDelegatedLocalCliEpisodeOutcome } from '../episodes/live-hooks.ts';
 
 const localWritersFix: Action = { argv: ['gbrain', 'auth', 'local-writer', 'list', '--json'], consent: [], actor: 'agent',
   why: 'Shows this brain\'s local writer registrations with their grants, read-only.', requires_exclusive: false };
@@ -100,22 +103,77 @@ export async function createPersistenceIpcProvider(engine: BrainEngine, config: 
     const localCliLocalOnly = !verified.remote && verified.principal.kind === 'local_cli' && LOCAL_CLI_LOCAL_ONLY_OPS.has(request.operation);
     const writeWaitMs = boundedWriteWaitMs(request.write_wait_ms);
     const unsourcedLocal = request.routing.source === null && !verified.remote;
+    const fromCheckout = unsourcedLocal && await sourceNamedByCheckout(engine, request.operation, request.routing.cwd, sourceId);
+    if (unsourcedLocal && verified.principal.kind === 'local_cli' && params.source_id === undefined && !fromCheckout) {
+      const targetOp = operations.find(o => o.name === request.operation);
+      if (targetOp?.mutating === true && await resolveRegisteredLocalPathSource(engine, request.routing.cwd) === null) {
+        const conflict = await detectNonCanonicalDuplicateCheckout(engine, request.routing.cwd, {
+          allowedSourceIds: unrestricted ? null : new Set(verified.grant.sourceIds),
+          async: true,
+        });
+        if (conflict) throw nonCanonicalCheckoutError(targetOp.cliHints?.name ?? targetOp.name, conflict, undefined, { sourceScopeViaEnv: Boolean(targetOp.params && 'source' in targetOp.params) });
+      }
+    }
     // G8: an unpinned read from the trusted local CLI spans the source's federated set, as the same read does with no serve.
     const federated = unrestricted && unsourcedLocal && verified.principal.kind === 'local_cli' ? await localFederatedSourceIds(engine, sourceId, 'local_path') : undefined;
     // G8: the trusted local CLI's read comes back as a cold CLI run prints it: a fresh notice ledger per call, as per process.
     const withMeta = request.with_meta === true && !verified.remote && verified.principal.kind === 'local_cli';
+    // Host-level personal-default episode capture requires an unrestricted owner-ceiling local_cli grant
+    // (all sources, unrestricted operations and slug prefixes, read+write scopes, non-remote).
+    const isOwnerLocalCli = !verified.remote
+      && verified.principal.kind === 'local_cli'
+      && unrestricted
+      && verified.grant.operations === null
+      && verified.grant.slugPrefixes === null
+      && hasScope(verified.grant.scopes, 'read')
+      && hasScope(verified.grant.scopes, 'write');
+    const opStartedAt = Date.now();
     const marker = !verified.remote && verified.principal.kind === 'local_cli' ? request.agent_marker : undefined;
-    const result = await (await import('../interaction.ts')).withDelegatedAgentMarker(marker, async () => dispatchToolCall(engine, request.operation, params, {
-      // #6696 (A5): a verified local registration is the user's CLI or agent, as on the in-process entry points.
-      admissionOrigin: 'interactive', pendingAsError: true,
-      config, remote: verified.remote, transport: verified.remote || localSkillAdministration || localCliLocalOnly ? 'stdio' : undefined, sourceId, auth,
-      ...(writeWaitMs !== undefined ? { writeWaitMs } : {}),
-      ...(withMeta ? { noticeLedger: new NoticeLedger() } : {}),
-      ...(unrestricted ? (federated ? { localFederatedSourceIds: federated } : {}) : { localFederatedSourceIds: verified.grant.sourceIds }),
-      ...(unsourcedLocal ? { localSourceImplicit: true } : {}),
-      ...(unsourcedLocal && await sourceNamedByCheckout(engine, request.operation, request.routing.cwd, sourceId) ? { localSourceFromCheckout: true } : {}),
-    }));
+    let result: Awaited<ReturnType<typeof dispatchToolCall>>;
+    try {
+      result = await (await import('../interaction.ts')).withDelegatedAgentMarker(marker, async () => dispatchToolCall(engine, request.operation, params, {
+        // #6696 (A5): a verified local registration is the user's CLI or agent, as on the in-process entry points.
+        admissionOrigin: 'interactive', pendingAsError: true,
+        config, remote: verified.remote, transport: verified.remote || localSkillAdministration || localCliLocalOnly ? 'stdio' : undefined, sourceId, auth,
+        ...(writeWaitMs !== undefined ? { writeWaitMs } : {}),
+        ...(withMeta ? { noticeLedger: new NoticeLedger() } : {}),
+        ...(unrestricted ? (federated ? { localFederatedSourceIds: federated } : {}) : { localFederatedSourceIds: verified.grant.sourceIds }),
+        ...(unsourcedLocal ? { localSourceImplicit: true } : {}),
+        ...(fromCheckout ? { localSourceFromCheckout: true } : {}),
+      }));
+    } catch (err) {
+      if (isOwnerLocalCli) {
+        try {
+          recordDelegatedLocalCliEpisodeOutcome({
+            engine,
+            config,
+            opName: request.operation,
+            params,
+            startedAtMs: opStartedAt,
+            ok: false,
+            error: err,
+            timedOut: err instanceof OperationTimeoutError,
+          });
+        } catch { // silent-read-ok: best-effort delegated local CLI episode hook never affects IPC errors
+        }
+      }
+      throw err;
+    }
     const body = JSON.parse(result.content[0].text) as Record<string, unknown>;
+    if (isOwnerLocalCli) {
+      try {
+        recordDelegatedLocalCliEpisodeOutcome({
+          engine,
+          config,
+          opName: request.operation,
+          params,
+          startedAtMs: opStartedAt,
+          ok: !result.isError,
+          body,
+        });
+      } catch { // silent-read-ok: best-effort delegated local CLI episode hook never affects IPC answers
+      }
+    }
     // GBRA-498: the trusted local CLI's --room is marked here, where the brain is; any other lane's answer goes back
     // unmarked and the CLI marks every item unknown.
     const answer = async (): Promise<unknown> => {
@@ -143,6 +201,9 @@ export async function createPersistenceIpcProvider(engine: BrainEngine, config: 
     if (request.brain_id !== brain.brain_id || verified.remote || verified.principal.kind !== 'local_cli') {
       throw trustedCliRequired('Local administration requires this brain’s current trusted CLI registration.');
     }
-    return runPersistenceAdministration(engine, request.operation, request.params, config);
+    const execEngine = isReadOnlyPersistenceAdmin(request.operation, request.params)
+      ? (await import('../read-only-engine.ts')).createReadOnlyEngine(engine, 'ipc:administer:' + request.operation + ':read_only')
+      : engine;
+    return runPersistenceAdministration(execEngine, request.operation, request.params, config);
   }) };
 }

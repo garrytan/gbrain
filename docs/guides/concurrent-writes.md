@@ -364,8 +364,8 @@ timestamp; it does not claim that a cached row is current.
 
 | Observation | Recommended polling |
 | --- | ---: |
-| No known blocker, younger than 30 seconds | 1 second |
-| No known blocker, 30 seconds to under 2 minutes | 5 seconds |
+| No known blocker or unreleased refresh wait, younger than 30 seconds | 1 second |
+| No known blocker or unreleased refresh wait, 30 seconds to under 2 minutes | 5 seconds |
 | Ordinary contention or an earlier write | 5 seconds |
 | At least 2 minutes old, or an operator-required blocker | 30 seconds; inspect the existing owner |
 
@@ -375,6 +375,18 @@ Request age starts at durable acceptance; lease renewals do not reset it.
 `cause_unknown` is an honest lack of evidence. `waiting_on_earlier_write` never
 identifies another caller's request. Recovery, owner binding, native capability
 and pool-capacity reasons can require inspection without granting repair authority.
+
+For a `queued` receipt with `deferred.refresh_id`, poll the original request.
+When the linked refresh can be read, `deferred.refresh_state` shows its phase
+(`draining`, `fenced`, `merged`, `syncing`, `recovery_required`, `completed`,
+or `aborted`) and `deferred.refresh_released` says whether that barrier has
+lifted.
+`deferred.refresh_resumed: true` means a resume attempt was recorded, even
+if the phase stayed `syncing`. It does not guarantee success. An
+unreleased refresh can report `blocked` / `writer_busy` even after two minutes.
+That means the worktree is reserved, not that the process is alive. Compare
+phases across polls; an unchanged phase alone does not prove a stall. Release
+is not a commit, and missing refresh details do not prove release.
 
 **Say to your agent:** *“Keep the original request ID. Tell me whether this write
 is committed or needs the existing owner's inspection; don't submit a duplicate.”*
@@ -588,17 +600,21 @@ page revision and current writer grant. Confined writers, unchanged pages,
 disabled extraction, dream-generated content and pages whose frontmatter sets
 `facts_backstop: false` (`skipped: "opted_out"`, #6232) do not enqueue work.
 Removing that line queues extraction again, even with an unchanged body.
-Extraction reads only `compiled_truth`, so a write that leaves it unchanged on
-a live page that was already eligible records
-`facts_backstop: { skipped: "body_unchanged" }` and queues nothing. Title,
-tag, frontmatter and timeline edits fall in this case, as does
-`gbrain repair timeline` writing back rows the database already holds. If an
-extraction of that page is still pending (its effect not yet handed off, or
-its job not yet finished), the write queues anyway, because its new revision
-supersedes the pending one. A page that becomes eligible, or a deleted page
-written again, is extracted even with the same body. A body-preserving write
-does not extract an eligible page that was never extracted; its facts are
-extracted when the body next changes. For conversation-shaped pages
+Extraction reads only `compiled_truth`, so a write that leaves extractable
+content unchanged on a live, already-covered page records
+`facts_backstop: { skipped: "body_unchanged" }` and queues nothing. Durable
+coverage in `page_extraction_state` tracks covered revisions and extractable
+content hashes across queue wipes and non-body revision advances (title, tag,
+frontmatter, timeline, and managed fence writes), rather than relying solely on
+pending effects or completed jobs. If a page's durable coverage is currently
+held (`budget_exhausted` or `ambiguous_held`) at the same extractable content
+and policy, repeating the write records `facts_backstop: { skipped: "held" }`
+and waits for operator inspection or `gbrain jobs retry <id>` instead of
+re-spending. If an extraction of that page is still pending, the write advances
+or queues coverage for the new revision. A page that becomes eligible, or a
+deleted page written again, is extracted even with the same body. A
+body-preserving write does not extract an eligible page that was never
+extracted; its facts are extracted when the body next changes. For conversation-shaped pages
 (`conversation`, `meeting`, `slack`, `email`, `imessage`), `gbrain
 extract-conversation-facts --dry-run` previews a backfill without model calls,
 and `--max-cost-usd` caps its spend.

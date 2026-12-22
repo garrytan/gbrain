@@ -8,14 +8,105 @@
  */
 import { isAbsolute } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
-import { opError } from '../core/ops/contract.ts';
+import type { EngineConfig } from '../core/types.ts';
+import { OperationError, opError } from '../core/ops/contract.ts';
+import { redactDisplayDatabasePath, redactUrlsInText, stripUrlSecrets } from '../core/url-redact.ts';
 import { purgeLinesFromDatabase, readPurgeMirror, replayPurges, type PurgeReplayResult } from '../core/belief/purge-mirror.ts';
+import { readPgDatabaseIdentity, type PgDatabaseIdentity } from '../core/engine-sql/pg-database-identity.ts';
+
+export type { PgDatabaseIdentity };
 
 const flag = (args: string[], name: string): string | undefined => {
   const at = args.indexOf(name);
   if (at >= 0) return args[at + 1];
   return args.find(a => a.startsWith(`${name}=`))?.slice(name.length + 1);
 };
+
+const redactUrl = (url: string): string => {
+  const trimmed = url.trim();
+  return /^postgres(?:ql)?:\/\//i.test(trimmed) ? redactDisplayDatabasePath(trimmed) : '<redacted-url>';
+};
+
+const redactAuxiliaryDetail = (err: unknown): string => {
+  const raw = err instanceof Error ? err.message : String(err);
+  return stripUrlSecrets(redactUrlsInText(raw));
+};
+
+/**
+ * Canonical key for pre-connect same-database detection. Accounts for
+ * vendored postgres.js last-wins startup overrides (`?database=`, `?user=`),
+ * `PGDATABASE`/`PGUSER`/`PGPORT` fallbacks, case-sensitive Unix socket host
+ * paths, `target_session_attrs`, and last-wins routing startup parameters
+ * (`options`, `search_path`, `role`) so multi-tenant poolers (Supabase
+ * `postgres.<ref>`, Neon `options=endpoint=...`), startup-override recovery
+ * URLs, primary/standby routers, and schema-separated Postgres deployments
+ * never collide. Multi-host URLs return `null` so they fall through to live
+ * Postgres identity verification.
+ */
+function normalizePgUrlForSameDbCheck(raw: string, env: Record<string, string | undefined> = process.env): string | null {
+  const trimmed = raw.trim();
+  if (!/^postgres(?:ql)?:\/\//i.test(trimmed)) return null;
+  try {
+    const u = new URL(trimmed.replace(/^postgresql:/i, 'postgres:'));
+    const host = /%2f/i.test(u.hostname) ? decodeURIComponent(u.hostname) : u.hostname.toLowerCase();
+    if (host.includes(',')) return null;
+    const port = u.port || env.PGPORT?.trim() || '5432';
+    const hasQueryUser = u.searchParams.has('user');
+    const queryUser = u.searchParams.getAll('user').at(-1) ?? '';
+    if (hasQueryUser && !queryUser) return null;
+    const effectiveUser = hasQueryUser
+      ? queryUser
+      : (decodeURIComponent(u.username) || env.PGUSERNAME?.trim() || env.PGUSER?.trim() || '');
+    const hasQueryDb = u.searchParams.has('database');
+    const queryDb = u.searchParams.getAll('database').at(-1) ?? '';
+    const pathDb = decodeURIComponent((u.pathname || '/').replace(/\/+$/, '')).replace(/^\/+/, '');
+    const effectiveDb = hasQueryDb
+      ? (queryDb || effectiveUser)
+      : (pathDb || env.PGDATABASE?.trim() || effectiveUser);
+    const options = u.searchParams.getAll('options').at(-1) ?? '';
+    const searchPath = u.searchParams.getAll('search_path').at(-1) ?? '';
+    const role = u.searchParams.getAll('role').at(-1) ?? '';
+    const targetSessionAttrs = (u.searchParams.get('target_session_attrs') || env.PGTARGETSESSIONATTRS || '').trim();
+    return `${encodeURIComponent(effectiveUser)}@${host}:${port}/${encodeURIComponent(effectiveDb)}?options=${encodeURIComponent(options)}&search_path=${encodeURIComponent(searchPath)}&role=${encodeURIComponent(role)}&target_session_attrs=${encodeURIComponent(targetSessionAttrs)}`;
+  } catch { // silent-read-ok: pure synchronous URL/URI parse failure falls through to live Postgres identity check
+    return null;
+  }
+}
+
+export function sameNormalizedPgUrl(a: string, b: string, env: Record<string, string | undefined> = process.env): boolean {
+  const ta = a.trim();
+  const tb = b.trim();
+  if (!ta || !tb) return false;
+  if (ta === tb) return true;
+  const na = normalizePgUrlForSameDbCheck(ta, env);
+  const nb = normalizePgUrlForSameDbCheck(tb, env);
+  return na !== null && nb !== null && na === nb;
+}
+
+/**
+ * Compare live read-only Postgres identities for target vs auxiliary source.
+ * Allows distinct databases on the same cluster (different `db` / `db_oid`),
+ * schema-separated brains in the same database (different `schema_name`),
+ * primary vs read-replica (`in_recovery`), separate clusters (`sys_id`), and
+ * physical PITR clones on separate instances (different microsecond-precision
+ * UTC epoch `started_at`). Catches aliased URLs reaching the exact same live
+ * database across PgBouncer/pooler vs direct, Unix socket vs TCP, dual-stack
+ * IPv4/IPv6, different roles, or restricted `pg_control_system()`.
+ */
+export function isSamePgDatabase(target: PgDatabaseIdentity, source: PgDatabaseIdentity): boolean {
+  if (target.db !== source.db || target.db_oid !== source.db_oid) return false;
+  if (target.schema_name && source.schema_name && target.schema_name !== source.schema_name) return false;
+  if (target.sys_id && source.sys_id && target.sys_id !== source.sys_id) return false;
+  if (typeof target.in_recovery === 'boolean' && typeof source.in_recovery === 'boolean' && target.in_recovery !== source.in_recovery) return false;
+  if (target.started_at !== source.started_at) return false;
+  return true;
+}
+
+const sameDatabaseError = (urlEnv: string, url: string) => opError(
+  'invalid_params',
+  `${urlEnv} points to the same Postgres database as the active restored target (${redactUrl(url)}).`,
+  `Set ${urlEnv} to the pre-restore Postgres database URL (not the restored target), or pass --purge-mirror <absolute path> instead.`,
+);
 
 export interface ReplayPurgesReport extends PurgeReplayResult { applied: boolean; archived_at: string; from: 'purge_mirror' | 'database'; apply_argv?: string[] }
 
@@ -41,12 +132,30 @@ export async function replayPurgesCli(engine: BrainEngine, args: string[]): Prom
     if (!lines) throw opError('invalid_params', `The purge mirror ${mirror} does not exist or cannot be read.`, 'Check the path and its permissions (the mirror is 0600, owned by the brain\'s user).');
   } else {
     const url = process.env[urlEnv!];
-    if (!url) throw opError('invalid_params', `Environment variable ${urlEnv} is not set.`, `Set ${urlEnv} to the pre-restore database URL, then run the command again.`);
-    const { createEngine } = await import('../core/engine-factory.ts');
-    const pre = await createEngine({ engine: 'postgres', database_url: url });
+    if (!url || !url.trim()) throw opError('invalid_params', `Environment variable ${urlEnv} is not set.`, `Set ${urlEnv} to the pre-restore database URL, then run the command again.`);
+    const targetUrl = (engine as { connectedDatabaseUrl?: string }).connectedDatabaseUrl;
+    if (targetUrl && sameNormalizedPgUrl(targetUrl, url)) {
+      throw sameDatabaseError(urlEnv!, url);
+    }
+    const targetIdentity = await readPgDatabaseIdentity(engine);
+    const { constructEngine } = await import('../core/engine-construct.ts');
+    const pre = await constructEngine({ engine: 'postgres', database_url: url });
     try {
-      await pre.connect({ engine: 'postgres', database_url: url });
-      lines = await purgeLinesFromDatabase(pre);
+      try {
+        await pre.connect({ engine: 'postgres', database_url: url, poolSize: 1 } as EngineConfig & { poolSize: number });
+        const sourceIdentity = await readPgDatabaseIdentity(pre);
+        if (targetIdentity && sourceIdentity && isSamePgDatabase(targetIdentity, sourceIdentity)) {
+          throw sameDatabaseError(urlEnv!, url);
+        }
+        lines = await purgeLinesFromDatabase(pre);
+      } catch (err) {
+        if (err instanceof OperationError) throw err;
+        throw opError(
+          'database_error',
+          `Could not read pre-restore Postgres database from ${urlEnv} (${redactUrl(url)}): ${redactAuxiliaryDetail(err)}`,
+          `Verify that ${urlEnv} holds a reachable pre-restore Postgres database URL with the brain schema, or pass --purge-mirror <absolute path> instead.`,
+        );
+      }
     } finally { await pre.disconnect().catch(() => undefined); }
   }
   const apply = args.includes('--apply');

@@ -29,7 +29,7 @@
  * why the gate also demands the gbrain-authored stamp.
  */
 import { existsSync, readFileSync } from 'node:fs';
-import { loadConfig } from '../../../core/config.ts';
+import { tryLoadConfig } from '../../../cli/safe-config.ts';
 import { CODEX_HOOK_OWNERSHIP_TOKEN } from '../../../core/bootstrap/codex-hooks.ts';
 import { codexHooksPath } from '../../../core/bootstrap/host-specs.ts';
 import {
@@ -47,7 +47,7 @@ const ENABLE_FIX = 'gbrain config set integrations.memorable.enabled true';
 
 export async function buildMemorableRelayCheck(): Promise<Check> {
   try {
-    const cfg = loadConfig();
+    const cfg = tryLoadConfig();
     const gate = await memorableGateAllowed(cfg);
     const details: Record<string, unknown> = {
       enabled: gate.allowed || gate.reason === 'disclosure_missing',

@@ -11,7 +11,8 @@ import { createEngine } from '../core/engine-factory.ts';
 import { discoverOAuth, mintClientCredentialsToken, smokeTestMcp } from '../core/remote-mcp-probe.ts';
 import { runInitEmbedCheck } from '../core/init-embed-check.ts';
 import { PgliteBusyError } from '../core/pglite-lock.ts';
-import { inspectRemoteInitState, preserveConversionConfig, readInitConfigState, printInAgentReady } from '../core/agent-install/init-state.ts';
+import { inspectRemoteInitState, isFreshInitHome, preserveConversionConfig, readInitConfigState, printInAgentReady } from '../core/agent-install/init-state.ts';
+import { prepareInitPglitePath, warnEnvDatabaseOverride } from './init-env-override.ts';
 import { isNewContentDatabase, setupSharedBrainContent, type SharedContentOptions } from '../core/shared-skills/setup.ts';
 import { ensureSoloDeclaredAudience } from '../core/facts/writeback-audience.ts';
 import { resolveSourceId } from '../core/source-resolver.ts';
@@ -29,7 +30,7 @@ import type { McpSurface } from '../mcp/surface.ts';
 
 /** D2: `--json` writes exactly one document, after whichever branch ran (see init-json.ts). */
 export async function runInit(args: string[]) {
-  const fresh = !existsSync(configPath());
+  const fresh = isFreshInitHome();
   await runInitBranches(args);
   await (await import('./init-first-value.ts')).finishFirstRun(args.includes('--json'));
   if (fresh && existsSync(configPath())) (await import('../core/funnel.ts')).recordFunnelEvent('clean_install');
@@ -62,14 +63,14 @@ async function runInitBranches(args: string[]) {
   const isNonInteractive = args.includes('--non-interactive');
   const isMigrateOnly = args.includes('--migrate-only');
   const jsonOutput = args.includes('--json');
-  const fileState = readInitConfigState(jsonOutput, jsonOutput ? message => process.exit(initJsonError({ status: 'error', reason: 'invalid_existing_config', message },
-    'config_error', message, `Repair or move ${configPath()} aside, then re-run gbrain init.`)) : undefined);
+  const fileState = readInitConfigState(jsonOutput, jsonOutput ? (message, reason = 'invalid_existing_config', suggestion) => process.exit(initJsonError({ status: 'error', reason, message },
+    'config_error', message, suggestion ?? `Repair or move ${configPath()} aside, then re-run gbrain init.`)) : undefined);
   const urlIndex = args.indexOf('--url');
   const manualUrl = urlIndex !== -1 ? args[urlIndex + 1] : null;
   const keyIndex = args.indexOf('--key');
   const apiKey = keyIndex !== -1 ? args[keyIndex + 1] : null;
   const pathIndex = args.indexOf('--path');
-  const customPath = pathIndex !== -1 ? args[pathIndex + 1] : null;
+  const customPath = prepareInitPglitePath(pathIndex !== -1 ? (args[pathIndex + 1] ?? '') : null, jsonOutput);
   const contentRootIndex = args.indexOf('--content-root');
   if (args.includes('--git') && args.includes('--no-git')) failInitFlag('Choose --git or --no-git, not both.', jsonOutput);
   if (args.includes('--db-only') && (contentRootIndex !== -1 || args.includes('--git'))) failInitFlag('--db-only cannot be combined with --content-root or --git.', jsonOutput);
@@ -220,6 +221,7 @@ async function runInitBranches(args: string[]) {
 
   // Supabase/Postgres mode
   let databaseUrl: string;
+  let urlSource: import('../core/config.ts').DbUrlSource | undefined;
   if (manualUrl) {
     databaseUrl = manualUrl;
   } else if (isNonInteractive) {
@@ -230,6 +232,7 @@ async function runInitBranches(args: string[]) {
     const envUrl = effectiveEnvDatabaseUrl();
     if (envUrl) {
       databaseUrl = envUrl;
+      urlSource = process.env.GBRAIN_DATABASE_URL ? 'env:GBRAIN_DATABASE_URL' : 'env:DATABASE_URL';
     } else if (preservedPostgresUrl) {
       databaseUrl = preservedPostgresUrl;
     } else if (keptPostgresUrl) {
@@ -244,7 +247,7 @@ async function runInitBranches(args: string[]) {
     databaseUrl = await supabaseWizard();
   }
 
-  return initPostgres({ databaseUrl, jsonOutput, apiKey, aiOpts, schemaPack, skipEmbedCheck, content });
+  return initPostgres({ databaseUrl, urlSource, jsonOutput, apiKey, aiOpts, schemaPack, skipEmbedCheck, content });
 }
 
 const INIT_BOOLEAN_FLAGS = new Set([
@@ -302,7 +305,7 @@ function validateInitFlags(args: string[]) {
     }
 
     if (arg.startsWith('--')) {
-      failInitFlag(`gbrain init: unknown flag ${arg}`, args.includes('--json'));
+      failInitFlag(`gbrain init: unknown flag ${arg.includes('=') ? `${arg.slice(0, arg.indexOf('='))}=<redacted>` : arg}`, args.includes('--json'));
     }
   }
 }
@@ -872,7 +875,7 @@ async function initMigrateOnly(opts: { jsonOutput: boolean }) {
   // of truth for configureGateway-before-initSchema + the schema bring-up).
   const { runMigrateOnlyCore, MigrateOnlyError } = await import('./migrations/in-process.ts');
   try {
-    const result = await runMigrateOnlyCore();
+    const result = await runMigrateOnlyCore({ forceReplay: true });
     if (opts.jsonOutput) {
       setInitJsonResult({ status: 'success', engine: result.engine, mode: 'migrate-only' });
     } else {
@@ -880,7 +883,7 @@ async function initMigrateOnly(opts: { jsonOutput: boolean }) {
     }
   } catch (e) {
     // Preserve the CLI's shared retryable busy envelope for migration callers.
-    if (e instanceof PgliteBusyError || (e as { code?: unknown }).code === 'client_behind') throw e;
+    if (e instanceof PgliteBusyError || (e as { code?: unknown }).code === 'client_behind' || (e as { reason?: unknown }).reason === 'foreign_database') throw e;
     const isNoConfig = e instanceof MigrateOnlyError && e.message.startsWith('No brain configured');
     const msg = e instanceof Error ? e.message : String(e);
     if (opts.jsonOutput) process.exit(initJsonError({ status: 'error', reason: isNoConfig ? 'no_config' : 'migrate_failed', message: msg },
@@ -1105,7 +1108,7 @@ export async function initPGLite(opts: {
   skipEmbedCheck?: boolean;
   content?: SharedContentOptions;
 }) {
-  const dbPath = opts.customPath || gbrainPath('brain.pglite');
+  const dbPath = prepareInitPglitePath(opts.customPath || gbrainPath('brain.pglite'), opts.jsonOutput)!;
   console.log(`Setting up local brain with PGLite (no server needed)...`);
 
   // v0.37.10.0 T6 (D11): preflight schema dim BEFORE any DB write or schema
@@ -1265,9 +1268,10 @@ export async function initPGLite(opts: {
     // MEMORY_VERBS v1 [D6C]: TTHW stamp — `gbrain protocol stats` derives
     // install→first-verb-call from this. Idempotent on re-init.
     config.protocol_installed_at = config.protocol_installed_at ?? new Date().toISOString();
-    await ensureSoloDeclaredAudience(engine, config, { fresh: freshContentDatabase, skip: process.env.GBRAIN_SETUP_SKIP_AUDIENCE === '1' });
+    await ensureSoloDeclaredAudience(engine, config, { fresh: freshContentDatabase, skip: process.env.GBRAIN_SETUP_SKIP_AUDIENCE === '1', schemaPack: opts.schemaPack ?? null, brainId: process.env.GBRAIN_BRAIN_ID?.trim() || 'host' });
     preserveConversionConfig(false);
     saveConfig(config);
+    warnEnvDatabaseOverride(config, { source: 'init' });
     if (freshContentDatabase) (await import('./migrations/fresh-install.ts')).recordFreshInstallMigrations();
     if (freshContentDatabase) { const n = await import('../core/behavior-change-notice.ts'); n.stampFreshBrainBaseline(n.behaviorBrainKey(config)); }
     const contentReceipt = await setupSharedBrainContent({ engine, config, sourceId: await resolveSourceId(engine, undefined), remote: false, dryRun: false, logger: { info: console.error, warn: console.error, error: console.error } }, {
@@ -1364,6 +1368,7 @@ async function initPostgres(opts: Parameters<typeof initPostgresCore>[0]) {
 
 export async function initPostgresCore(opts: {
   databaseUrl: string;
+  urlSource?: import('../core/config.ts').DbUrlSource;
   jsonOutput: boolean;
   apiKey: string | null;
   aiOpts?: ResolvedAIOptions;
@@ -1443,6 +1448,7 @@ export async function initPostgresCore(opts: {
       throw e;
     }
 
+    await (await import('../core/foreign-database-guard.ts')).assertNotForeignDatabase(engine, { source: opts.urlSource ?? null });
     const freshContentDatabase = await isNewContentDatabase(engine);
     await assertInitEmbeddingIdentity(engine, resolvedModel);
     const kept = await keptEmbeddingIdentity(engine, opts.aiOpts, freshContentDatabase);
@@ -1575,9 +1581,10 @@ export async function initPostgresCore(opts: {
     config.self_upgrade = { mode: 'notify', mode_prompted: true, ...(freshContentDatabase && !existingFile.engine ? { channel: 'stable' as const } : {}), ...(config.self_upgrade ?? {}) };
     // MEMORY_VERBS v1 [D6C]: TTHW stamp (see the PGLite path).
     config.protocol_installed_at = config.protocol_installed_at ?? new Date().toISOString();
-    await ensureSoloDeclaredAudience(engine, config, { fresh: freshContentDatabase, skip: process.env.GBRAIN_SETUP_SKIP_AUDIENCE === '1' });
+    await ensureSoloDeclaredAudience(engine, config, { fresh: freshContentDatabase, skip: process.env.GBRAIN_SETUP_SKIP_AUDIENCE === '1', schemaPack: opts.schemaPack ?? null, brainId: process.env.GBRAIN_BRAIN_ID?.trim() || 'host' });
     preserveConversionConfig(false);
     saveConfig(config);
+    warnEnvDatabaseOverride(config, { source: 'init' });
     if (freshContentDatabase) (await import('./migrations/fresh-install.ts')).recordFreshInstallMigrations();
     if (freshContentDatabase) { const n = await import('../core/behavior-change-notice.ts'); n.stampFreshBrainBaseline(n.behaviorBrainKey(config)); }
     const contentReceipt = await setupSharedBrainContent({ engine, config, sourceId: await resolveSourceId(engine, undefined), remote: false, dryRun: false, logger: { info: console.error, warn: console.error, error: console.error } }, { ...opts.content, fresh: freshContentDatabase });
@@ -1863,14 +1870,14 @@ EXAMPLES
   gbrain init --pglite                      # Local-only, no API keys
   gbrain init --supabase                    # Interactive Supabase setup
   gbrain init --url postgresql://...        # Use a custom Postgres
-  gbrain init --mcp-only --issuer-url https://host:3001 --mcp-url https://host:3001/mcp --oauth-client-id <id> --oauth-client-secret <secret>  # Thin-client mode
+  gbrain init --mcp-only --issuer-url https://brain-host.example:3001 --mcp-url https://brain-host.example:3001/mcp --oauth-client-id <id>  # Thin-client mode (reads GBRAIN_REMOTE_CLIENT_SECRET from env or ~/.gbrain/.env)
 
 NOTES
   - Bare \`gbrain init\` always defaults to PGLite at ~/.gbrain/brain.pglite.
     In a directory with 1000+ .md files it prints a suggestion to use
     \`gbrain init --supabase\` (faster search at scale) but still proceeds
     with PGLite.
-  - Existing config is preserved unless --force is passed.
+  - Existing config is preserved unless --force is passed.\n  - Thin-client (--mcp-only): --issuer-url, --mcp-url, --oauth-client-id, and\n    --oauth-client-secret also read GBRAIN_REMOTE_ISSUER_URL, GBRAIN_REMOTE_MCP_URL,\n    GBRAIN_REMOTE_CLIENT_ID, and GBRAIN_REMOTE_CLIENT_SECRET. Prefer\n    GBRAIN_REMOTE_CLIENT_SECRET over --oauth-client-secret to avoid exposing the\n    secret in command arguments or shell history; init does not save a matching env\n    secret to config.json or write ~/.gbrain/.env (keep KEY=VALUE in chmod 600 ~/.gbrain/.env or process env; see docs/architecture/topologies.md).
 `.trim());
 }
 

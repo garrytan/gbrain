@@ -24,6 +24,7 @@
  */
 
 import { lstatSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { createGBrainContextEngine, ENGINE_ID, ENGINE_NAME, ENGINE_API_VERSION, type ContextEngine } from './core/context-engine.ts';
 import { createUnfoldTool, foldingOptionsFromPluginConfig, getSharedFoldStore, resolveContextFoldingConfig, type PluginFoldingConfigInput, type UnfoldToolDefinition } from './core/context/folding.ts';
@@ -193,7 +194,17 @@ function addBounded(set: Set<string>, value: string | undefined): void {
 
 function estimatePassThroughTokens(messages: readonly { content?: unknown }[]): number {
   return messages.reduce((sum, message) => {
-    const text = typeof message?.content === 'string' ? message.content : JSON.stringify(message?.content);
+    if (!message || typeof message !== 'object') return sum;
+    let text: string | undefined;
+    if (typeof message.content === 'string') {
+      text = message.content;
+    } else if (message.content !== undefined) {
+      try {
+        text = JSON.stringify(message.content);
+      } catch { // silent-read-ok: circular or non-serializable message content counts as 0 tokens
+        text = '';
+      }
+    }
     return sum + (typeof text === 'string' ? Math.ceil(text.length / 4) : 0);
   }, 0);
 }
@@ -504,6 +515,8 @@ export function register(api: PluginApi) {
           : undefined;
     return createGBrainContextEngine({
       workspaceDir,
+      gbrainHome: (typeof process !== 'undefined' && process.env.GBRAIN_HOME?.trim()) ? join(process.env.GBRAIN_HOME.trim(), '.gbrain') : join(homedir(), '.gbrain'),
+      sourceId: (typeof process !== 'undefined' && process.env.GBRAIN_SOURCE?.trim()) ? process.env.GBRAIN_SOURCE.trim() : undefined,
       resolveEntities: hostResolver,
       contextFolding: foldingOpts,
       foldStore: ensureFoldStore(),
@@ -512,6 +525,7 @@ export function register(api: PluginApi) {
       defaultAgentId: typeof ctx.agentId === 'string' && ctx.agentId.trim() ? ctx.agentId.trim() : undefined,
       defaultSessionKey: typeof ctx.sessionKey === 'string' && ctx.sessionKey.trim() ? ctx.sessionKey.trim() : undefined,
       tailCoordinator,
+      logger: api.logger,
     });
   };
   for (const id of [ENGINE_ID, 'gbrain-context-engine']) {

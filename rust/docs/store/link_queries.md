@@ -5,7 +5,7 @@ Code: `rust/crates/gbrain-store/src/link_queries.rs`, the napi methods in
 `src/core/rust-engine/store-members/link-queries.ts`. The references are `src/core/engine-sql/links.ts`
 (derived-link replacement, `removeLinksByPagesAndSource`, `listLinkSources`, `findOrphanPages`) and
 `src/core/search/read-enrichment.ts` (`readBacklinkCounts`, `readAdjacencyBoosts`, `readRelationalFanout`,
-`readChainHop`), `src/core/engine-sql/search-reads.ts` (`hasSupersedeEdges`, `supersedingPageSlugs`,
+`readChainHop`), `src/core/engine-sql/search-reads.ts` (`hasSupersedeEdges`, `supersedingPageSlugs`, `supersedingPageEdges`,
 `pagesLinkingTo`) and `src/core/engine-sql/link-reads.ts` (the site reads below, in
 `rust/crates/gbrain-store/src/link_queries/site_reads.rs`).
 
@@ -25,6 +25,7 @@ Code: `rust/crates/gbrain-store/src/link_queries.rs`, the napi methods in
 | `findOrphanPages({ sourceId?, sourceIds?, mode?, scopeInbound? })` | served |
 | `hasSupersedeEdges()` | served |
 | `supersedingPageSlugs(ids, policy?)` | served |
+| `supersedingPageEdges(ids, policy?)` | served |
 | `pagesLinkingTo(fromIds, toIds)` | served |
 | `inboundLinkCoverage({ sourceIds? })` | served |
 | `listJunkEntityHubs({ edgeThreshold, maxChunks, limit })` | served |
@@ -47,7 +48,7 @@ Code: `rust/crates/gbrain-store/src/link_queries.rs`, the napi methods in
 ### Refusals (`engine_capability_missing`)
 
 - The temporal read option (`temporal`) on every member but `relationalFanout` and `relationalChainHop`. `minTrust` and `suppressFlagged` are served wherever `pageReadFilter` reads
-  them (`getBacklinkCounts`, `getAdjacencyBoosts`, `supersedingPageSlugs`, `relationalFanout`, `relationalChainHop`,
+  them (`getBacklinkCounts`, `getAdjacencyBoosts`, `supersedingPageSlugs`, `supersedingPageEdges`, `relationalFanout`, `relationalChainHop`,
   `listLivePageSummaries`, `listPagesTitledIn`, `probePageTypes`, `readLongPageSizes`): `GraphScope` applies `trust::TrustPolicy` to the page's stamped tier
   and its write-gate receipts. `findOrphanPages` and `listLinkSources` still refuse them: their SQL does not read
   them through `pageReadFilter`, and no caller passes them. `takesHoldersAllowList` is accepted: it turns the live
@@ -58,13 +59,13 @@ Code: `rust/crates/gbrain-store/src/link_queries.rs`, the napi methods in
   readChainHop's `textGate` to edge context. The TypeScript member reads the caller and sends `textGate: 'body'` (the
   evidence page must be sealed and hold no facts / takes fence; a segmented page's `body_flags.has_protected` decides,
   fail closed), `'takes'` (an owner call whose credential names a holders list: sealed and no takes fence) or none (the
-  owner's own direct call). An unknown `textGate` is an invalid argument. `getBacklinkCounts`, `getAdjacencyBoosts` and
-  `supersedingPageSlugs` also accept and ignore the other keys of hybrid search's option bag
+  owner's own direct call). An unknown `textGate` is an invalid argument. `getBacklinkCounts`, `getAdjacencyBoosts`, `supersedingPageSlugs` and
+  `supersedingPageEdges` also accept and ignore the other keys of hybrid search's option bag
   (`HYBRID_BAG_KEYS`), because hybrid search hands them that whole bag as their policy; any other key still refuses.
 - A page id that is not a 32-bit integer (`getBacklinkCounts`, `getAdjacencyBoosts`, `relationalChainHop`): Postgres
   casts the ids into `int[]`. A non-safe-integer id in `getAdjacencyBoosts` throws the same `TypeError` the SQL engines
   throw, before any option is read.
-- A `supersedingPageSlugs` id that is not an integer (Postgres casts into `bigint[]`). Ids below 1 or above the safe
+- A `supersedingPageSlugs` or `supersedingPageEdges` id that is not an integer (Postgres casts into `bigint[]`). Ids below 1 or above the safe
   integer range match no page and are dropped. A `pagesLinkingTo` id that is not a 32-bit integer (the SQL casts into
   `int[]`); ids below 1 are dropped.
 - A `relationalFanout` depth or limit, or a `relationalChainHop` `neighborCap`, that is not an integer after the clamp.
@@ -85,7 +86,7 @@ sub-tag free. `remove_source_rows` deletes every key under `q <source id> \0`, s
 non-empty `sourceId`) and the live clause: not soft-deleted, no `quarantine` frontmatter key, and the source exists and
 is not archived. Under `excludePrivate` (the store page policy of `private-provenance.ts`, `page_hidden`), a page the
 policy hides fails the filter, live or not, in `getBacklinkCounts`, `getAdjacencyBoosts`, `relationalFanout`,
-`relationalChainHop` and `supersedingPageSlugs`. `findOrphanPages` drops a hidden candidate and ignores an inbound link
+`relationalChainHop`, `supersedingPageSlugs` and `supersedingPageEdges`. `findOrphanPages` drops a hidden candidate and ignores an inbound link
 from a hidden page or with a hidden origin (`privateLinkOriginFilterForCaller` tests the origin's privacy only, not
 whether it is live). The origin clause (`originFilter`) passes a link with no origin, or one whose origin page passes the
 live filter. The policy carries a caller's reader identity and private-readable grant (the `callerReaders`
@@ -137,12 +138,17 @@ error rolls back the whole batch.
   link id; the degree saturates at 300 (`CHAIN_DEGREE_SATURATION`). With `temporal`, both the step edges and the edges
   the degree counts pass the same relationship filter as `relationalFanout`, scoped by the hop's `excludePrivate`.
 - `hasSupersedeEdges`: true when any `supersedes` link exists, in any source, to any page.
-- `supersedingPageSlugs`: `{ to_page_id, by_slug }` rows for `supersedes` links to the listed pages from a page that is
-  not soft-deleted and is in the target's source. With a policy (even `{}`), both pages pass the live read filter and
+- `supersedingPageSlugs`: `{ to_page_id, by_slug }` rows for `supersedes` links to the listed pages from a distinct
+  page that is not soft-deleted and is in the target's source. With a policy (even `{}`), both pages pass the live read filter and
   the link origin, when it has one, passes it too; with no policy a soft-deleted target still counts. Rows come out by
   page id, then slug in byte order, as PGLite's `Unique` over a sort under the C collation emits them, and the member
   keeps the first row per page, so the smallest slug wins. Postgres may plan a hash `DISTINCT`, so its choice among
   several superseders of one page is planner-dependent; the parity cases give each page one superseder.
+- `supersedingPageEdges`: visible same-source `supersedes` edges targeting the listed pages (excluding self-edges
+  where `from_page_id == to_page_id`), returning `{ to_page_id, from_page_id, by_slug, source_id, link_source,
+  origin_page_id, effective_date, updated_at, created_at, from_trust_tier, to_trust_tier }` ordered by
+  `(to_page_id, by_slug, from_page_id, link_source, origin_page_id)`. Applies the same live, privacy, origin, and
+  trust read policy as `supersedingPageSlugs`.
 - `pagesLinkingTo`: the distinct listed linkers with a ranking link (not `amends`) to a listed target, ascending. The SQL
   reads `links` alone, so a soft-deleted linker or target still counts.
 

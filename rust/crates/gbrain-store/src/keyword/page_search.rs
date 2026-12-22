@@ -25,9 +25,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::cjk::{CjkMatcher, CjkTerm};
-use super::filters::{KeywordOptions, PageFilter, result_row, row_count, source_factor};
-use super::index::{basename, basename_pages};
+use super::filters::{KeywordOptions, PageFilter, result_row_opt, row_count, source_factor};
+use super::index::{basename, basename_pages, title_trigram_pages};
 use super::rank::ts_rank;
+use super::titles::representative;
+use super::trgm::prefix_trigram_bytes;
 use super::tsearch::{
     TsQuery, phraseto_tsquery, ts_matches, websearch_to_tsquery, with_query_stack,
 };
@@ -35,7 +37,7 @@ use super::walk::{Admit, ChunkSource, PageOrder, walk_chunks, walk_text_chunks};
 use crate::Store;
 use crate::chunks::ChunkRecord;
 use crate::error::{Result, StoreError};
-use crate::pages::PageRecord;
+use crate::pages::{PageRecord, all_pages, read_page_by_id};
 use crate::timeline::latest_entry_micros;
 use serde_json::Value;
 
@@ -45,10 +47,43 @@ const KEYWORD_COUNT_CAP: usize = 10_000;
 /// `KEYWORD_PHRASE_FACTOR` (search/sql-ranking.ts).
 const KEYWORD_PHRASE_FACTOR: f64 = 2.0;
 
-/// A page's best matching chunk, and whether the page is stale (only read when asked for).
+/// `TITLE_EXACT_SCORE` and `TITLE_PREFIX_SCORE` (search/keyword-title-prefix.ts).
+const TITLE_EXACT_SCORE: f64 = 1.0;
+const TITLE_PREFIX_SCORE: f64 = 1e-6;
+
+/// Matches `buildTitlePrefixMatchSql` in `src/core/search/keyword-title-prefix.ts`:
+/// case-insensitive prefix match with non-alphanumeric word boundary or exact trimmed match.
+fn title_prefix_score(title: &str, prefixes: &[String]) -> Option<f64> {
+    if prefixes.is_empty() {
+        return None;
+    }
+    let lower = title.to_lowercase();
+    let trimmed = lower.trim();
+    let mut exact = false;
+    let mut matched = false;
+    for prefix in prefixes {
+        if let Some(rest) = lower.strip_prefix(prefix.as_str()) {
+            if trimmed == prefix {
+                exact = true;
+                matched = true;
+            } else if rest.chars().next().is_some_and(|c| !c.is_alphanumeric()) {
+                matched = true;
+            }
+        }
+    }
+    if exact {
+        Some(TITLE_EXACT_SCORE)
+    } else if matched {
+        Some(TITLE_PREFIX_SCORE)
+    } else {
+        None
+    }
+}
+
+/// A page's best matching chunk (or representative chunk for a title-only hit), and whether stale.
 struct Best {
     score: f64,
-    chunk: ChunkRecord,
+    chunk: Option<ChunkRecord>,
     stale: bool,
 }
 
@@ -65,6 +100,7 @@ impl Store {
         query: &str,
         options: &KeywordOptions,
         with_stale: bool,
+        need_chunks: bool,
         mut visit: impl FnMut(PageRecord, Best) -> bool + Send,
     ) -> Result<()> {
         if query.trim().is_empty() {
@@ -104,6 +140,12 @@ impl Store {
                     basename_pages(read, &options.handles)
                 }
             })?;
+            let use_title = !options.title_prefixes.is_empty()
+                && !options.handles_only
+                && options.language.is_none()
+                && options.symbol_kind.is_none();
+            let mut seen_pages: BTreeSet<u64> = BTreeSet::new();
+            let mut keep_going = true;
             let mut admit = Admit {
                 filter: Some(&mut filter),
                 text_only: true,
@@ -115,6 +157,9 @@ impl Store {
                 PageOrder::Any,
                 &mut admit,
                 &mut |page, chunks| {
+                    if use_title {
+                        seen_pages.insert(page.id);
+                    }
                     let handle = options.handles.iter().any(|h| h == basename(&page.slug));
                     let mut factor: Option<f64> = None;
                     let mut best: Option<Best> = None;
@@ -137,14 +182,43 @@ impl Store {
                             rank * factor
                         };
                         let better = best.as_ref().is_none_or(|b| {
-                            score > b.score || (score == b.score && chunk.id < b.chunk.id)
+                            score > b.score
+                                || (score == b.score
+                                    && b.chunk.as_ref().is_none_or(|bc| chunk.id < bc.id))
                         });
                         if better {
                             best = Some(Best {
                                 score,
-                                chunk,
+                                chunk: Some(chunk),
                                 stale: false,
                             });
+                        }
+                    }
+                    if use_title
+                        && let Some(raw_title_score) =
+                            title_prefix_score(&page.title, &options.title_prefixes)
+                    {
+                        let factor =
+                            *factor.get_or_insert_with(|| source_factor(&page, &options.boosts));
+                        let title_score = raw_title_score * factor;
+                        match &mut best {
+                            Some(b) => {
+                                if title_score > b.score {
+                                    b.score = title_score;
+                                }
+                            }
+                            None => {
+                                let rep = if need_chunks {
+                                    representative(&*read, &page, options.detail_low)?
+                                } else {
+                                    None
+                                };
+                                best = Some(Best {
+                                    score: title_score,
+                                    chunk: rep,
+                                    stale: false,
+                                });
+                            }
                         }
                     }
                     let Some(mut best) = best else {
@@ -154,9 +228,74 @@ impl Store {
                         best.stale = latest_entry_micros(&*read, page.id)?
                             .is_some_and(|latest| page.updated_at_us < latest);
                     }
-                    Ok(visit(page, best))
+                    keep_going = visit(page, best);
+                    Ok(keep_going)
                 },
             )?;
+            if use_title && keep_going && matches!(source, ChunkSource::Index { .. }) {
+                let mut indexed_ids: Option<BTreeSet<u64>> = Some(BTreeSet::new());
+                for prefix in &options.title_prefixes {
+                    let trigrams = prefix_trigram_bytes(prefix);
+                    if trigrams.is_empty() {
+                        indexed_ids = None;
+                        break;
+                    }
+                    let ids = title_trigram_pages(&*read, &trigrams, trigrams.len())?;
+                    if let Some(set) = indexed_ids.as_mut() {
+                        set.extend(ids);
+                    }
+                }
+                let candidates: Vec<PageRecord> = match indexed_ids {
+                    Some(ids) => {
+                        let mut pages = Vec::new();
+                        for id in ids {
+                            if seen_pages.contains(&id) {
+                                continue;
+                            }
+                            if let Some(page) = read_page_by_id(&*read, id)? {
+                                pages.push(page);
+                            }
+                        }
+                        pages
+                    }
+                    None => all_pages(&*read)?,
+                };
+                for page in candidates {
+                    if seen_pages.contains(&page.id) {
+                        continue;
+                    }
+                    let Some(raw_title_score) =
+                        title_prefix_score(&page.title, &options.title_prefixes)
+                    else {
+                        continue;
+                    };
+                    if !filter.keeps(&*read, &page)? {
+                        continue;
+                    }
+                    let score = raw_title_score * source_factor(&page, &options.boosts);
+                    let rep = if need_chunks {
+                        representative(&*read, &page, options.detail_low)?
+                    } else {
+                        None
+                    };
+                    let stale = if with_stale {
+                        latest_entry_micros(&*read, page.id)?
+                            .is_some_and(|latest| page.updated_at_us < latest)
+                    } else {
+                        false
+                    };
+                    if !visit(
+                        page,
+                        Best {
+                            score,
+                            chunk: rep,
+                            stale,
+                        },
+                    ) {
+                        break;
+                    }
+                }
+            }
             Ok(())
         })
     }
@@ -191,13 +330,14 @@ impl Store {
                 }
                 let factor = *factor.get_or_insert_with(|| source_factor(&page, &options.boosts));
                 let score = matcher.term_counts(&chunk.chunk_text) as f64 * factor;
-                let better = best
-                    .as_ref()
-                    .is_none_or(|b| score > b.score || (score == b.score && chunk.id < b.chunk.id));
+                let better = best.as_ref().is_none_or(|b| {
+                    score > b.score
+                        || (score == b.score && b.chunk.as_ref().is_none_or(|bc| chunk.id < bc.id))
+                });
                 if better {
                     best = Some(Best {
                         score,
-                        chunk,
+                        chunk: Some(chunk),
                         stale: false,
                     });
                 }
@@ -216,7 +356,7 @@ impl Store {
     /// `countKeywordPages`: the matching pages, at most `KEYWORD_COUNT_CAP + 1`.
     pub fn count_keyword_pages(&self, query: &str, options: &KeywordOptions) -> Result<u64> {
         let mut n = 0usize;
-        self.keyword_pages(query, options, false, |_, _| {
+        self.keyword_pages(query, options, false, false, |_, _| {
             n += 1;
             n <= KEYWORD_COUNT_CAP
         })?;
@@ -245,7 +385,7 @@ impl Store {
         // Keyed by (score descending, page id) so the walk is the final order.
         let mut kept: BTreeMap<(std::cmp::Reverse<OrdF64>, u64), (PageRecord, Best)> =
             BTreeMap::new();
-        self.keyword_pages(query, options, false, |page, best| {
+        self.keyword_pages(query, options, false, true, |page, best| {
             let passes = after
                 .is_none_or(|(s, p)| best.score < s || (best.score == s && (page.id as f64) > p));
             if passes {
@@ -260,7 +400,7 @@ impl Store {
             .into_values()
             .skip(offset)
             .take(limit.unwrap_or(usize::MAX))
-            .map(|(page, best)| result_row(&page, &best.chunk, best.score, best.stale))
+            .map(|(page, best)| result_row_opt(&page, best.chunk.as_ref(), best.score, best.stale))
             .collect())
     }
 }
@@ -484,5 +624,125 @@ mod tests {
             )
             .unwrap();
         assert_eq!(stale(&handles), [("notes/two".to_string(), json!(false))]);
+    }
+
+    #[test]
+    fn title_prefixes_recovers_title_only_and_exact_pages_with_word_boundaries() {
+        let store = crate::test_support::store();
+        let put_titled = |slug: &str, title: &str, body: &str| {
+            let input: crate::pages::PageInput = serde_json::from_value(json!({
+                "type": "note", "title": title, "compiled_truth": body, "timeline": "",
+            }))
+            .unwrap();
+            store
+                .put_page(slug, &input, &crate::pages::PutPageOptions::default())
+                .unwrap();
+        };
+        put_titled("notes/exact", "Cobalt Relay", "unrelated body text alpha");
+        put_titled(
+            "notes/prefix",
+            "Cobalt Relay 2026-04-02",
+            "unrelated body text beta",
+        );
+        put_titled(
+            "notes/midword",
+            "Cobaltic Relay",
+            "unrelated body text gamma",
+        );
+        put_titled("notes/body", "Other Page", "cobalt relay mentioned in body");
+        let o = opts(json!({ "titlePrefixes": ["cobalt relay"] }));
+        assert_eq!(store.count_keyword_pages("Cobalt Relay", &o).unwrap(), 3);
+        let rows = store.search_keyword_pages("Cobalt Relay", &o).unwrap();
+        assert_eq!(slugs(&rows), ["notes/exact", "notes/body", "notes/prefix"]);
+        assert_eq!(rows[0]["score"].as_f64().unwrap(), 1.0);
+        assert_eq!(rows[2]["score"].as_f64().unwrap(), 1e-6);
+        assert!(rows[0]["chunk_text"].as_str().unwrap().contains("alpha"));
+
+        // Chunkless title-only page returns synthetic chunk_id=0 and empty chunk_text,
+        // soft-deleted title-matching page is excluded, and language filter disables title arm.
+        put_titled("notes/chunkless", "Quartz Beacon", "");
+        put_titled("notes/deleted", "Quartz Beacon 2026", "unrelated body");
+        store.delete_page("notes/deleted", None).unwrap();
+        let qo = opts(json!({ "titlePrefixes": ["quartz beacon"] }));
+        assert_eq!(store.count_keyword_pages("Quartz Beacon", &qo).unwrap(), 1);
+        let qrows = store.search_keyword_pages("Quartz Beacon", &qo).unwrap();
+        assert_eq!(slugs(&qrows), ["notes/chunkless"]);
+        assert_eq!(qrows[0]["chunk_id"], 0);
+        assert_eq!(qrows[0]["chunk_text"], "");
+        let lang_o = opts(json!({ "titlePrefixes": ["quartz beacon"], "language": "rust" }));
+        assert_eq!(
+            store.count_keyword_pages("Quartz Beacon", &lang_o).unwrap(),
+            0
+        );
+        assert!(
+            store
+                .search_keyword_pages("Quartz Beacon", &lang_o)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Verify KW_TITLE_TRIGRAM index path serves single-word, partial-word, and multi-word prefixes.
+        assert!(super::super::index::serves(&*store.read().unwrap()).unwrap());
+        put_titled("notes/hyphen", "Cobalt-Relay Ops Guide", "unrelated body");
+        let hyphen_o = opts(json!({ "titlePrefixes": ["cobalt-relay"] }));
+        assert_eq!(
+            slugs(
+                &store
+                    .search_keyword_pages("Cobalt-Relay", &hyphen_o)
+                    .unwrap()
+            ),
+            ["notes/hyphen"]
+        );
+    }
+
+    #[test]
+    fn title_prefixes_enforce_isolation_and_fallback() {
+        let store = crate::test_support::store();
+        let put = |slug: &str, v: Value| {
+            let input = serde_json::from_value(v).unwrap();
+            store.put_page(slug, &input, &Default::default()).unwrap();
+        };
+        put(
+            "notes/pub",
+            json!({ "type": "note", "title": "Amber Vault", "compiled_truth": "public body", "timeline": "" }),
+        );
+        put(
+            "notes/unsealed",
+            json!({ "type": "note", "title": "Amber Vault Unsealed", "compiled_truth": "unsealed", "timeline": "" }),
+        );
+        put(
+            "notes/priv",
+            json!({ "type": "note", "title": "Amber Vault Private", "compiled_truth": "secret", "timeline": "", "frontmatter": { "visibility": "private" } }),
+        );
+        put(
+            "notes/quar",
+            json!({ "type": "note", "title": "Amber Vault Quar", "compiled_truth": "hidden", "timeline": "", "frontmatter": { "quarantine": true } }),
+        );
+        for slug in ["notes/pub", "notes/priv", "notes/quar"] {
+            store.set_chunker_version(slug, "4", None).unwrap();
+        }
+        put(
+            "notes/punct",
+            json!({ "type": "note", "title": "...", "compiled_truth": "dots body", "timeline": "" }),
+        );
+        let policy = json!({ "honorAliases": true, "entityPrivacy": true, "ownerOnly": "fn" });
+        let strict = opts(json!({
+            "titlePrefixes": ["amber vault"],
+            "excludePrivate": policy,
+            "requireSafeChunks": true,
+            "suppressFlagged": true,
+            "detailLow": true
+        }));
+        assert_eq!(
+            store.count_keyword_pages("Amber Vault", &strict).unwrap(),
+            1
+        );
+        let rows = store.search_keyword_pages("Amber Vault", &strict).unwrap();
+        assert_eq!(slugs(&rows), ["notes/pub"]);
+        let punct_o = opts(json!({ "titlePrefixes": ["..."] }));
+        assert_eq!(
+            slugs(&store.search_keyword_pages("...", &punct_o).unwrap()),
+            ["notes/punct"]
+        );
     }
 }

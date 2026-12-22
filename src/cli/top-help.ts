@@ -127,8 +127,9 @@ TOOLS
   anomalies [--since D] [--sigma N]  v0.29: cohort-based statistical anomalies (tag, type)
   dedupe --preview [--json]          Likely duplicate person and company pages, with evidence; read-only
   feedback <status|reset>            retrieval feedback: learned page weights; rate answers with gbrain rate
-  transcripts <ingest|status|recent> v0.46: import agent session logs + chat exports (local-only)
+  transcripts <ingest|status|audit-unwritten|recent> v0.46: import & audit agent session logs (local-only)
   onboarding <status|off> [--json]   First-session suggestion: why it shows or not; turn it off
+  notices <mute|unmute|list|week1>   Mute/unmute coaching notices; manage week-1 discovery tip
   propose [--days N] [--json]        Jobs your agent could take on, from what is already in the brain
   value [--json]                     What your brain holds and has done for you, as counts
   dream [--dry-run] [--json]         Run the overnight maintenance cycle once (cron-friendly).
@@ -231,7 +232,7 @@ ADMIN
                                      certification, local usage stats + TTHW
   storage status [--repo <path>]     Storage tier status and health
         [--json]                     (git-tracked vs supabase-only)
-  relay <serve|listen|token|grant|session|attach|worker|webhook|canary>  Standalone isolated MCP relay surfaces (v1 & v2)
+  relay <serve|listen|token|grant|session|attach|worker|webhook|mailbox|canary>  Standalone isolated MCP relay surfaces (v1 & v2)
   serve                              MCP server (stdio)
     --surface verbs|core|starter|full  Tool surface: 7 memory verbs, 25-tool core
                                      memory profile (<5K tokens), starter, or full

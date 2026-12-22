@@ -97,6 +97,8 @@ describe('SQL predicates', () => {
     expect(facts).toContain('elig_qp.slug = f.source_markdown_slug');
     expect(facts).toContain("elig_qp.frontmatter ? 'quarantine'");
     expect(facts).not.toContain('COALESCE(elig_qp.frontmatter');
+    expect(facts).toContain('derivation_inputs');
+    expect(facts).toContain('fact_withdrawals');
     expect(facts).toContain('needs_rederive');
     expect(facts).not.toContain('write_gate_receipts');
     expect(projectionEligibleSql('takes', 't', { suppressFlagged: true })).toContain(`elig_r.target_table = 'takes'`);

@@ -61,7 +61,10 @@ are listed as skipped. It asks before any work (and before schema migrations):
                      command. --resume without --max-usd reuses the recorded cap.
   --target-score <n> Governs job steps only; included repair steps always run to
                      completion.
-  --no-embed         Repair steps re-seal or stamp text only (no paid embeddings).
+  --no-embed         Repair steps skip their own inline embedding. Repairs that
+                     republish pages (timeline, visibility and the other effect
+                     kinds) still re-embed what they publish, and the plan
+                     marks them paid.
   --json             Findings classified cleared, pending, consent_required,
                      operator_required and unsupported.
 
@@ -160,7 +163,16 @@ export async function pendingMigrationsNotice(engine: BrainEngine): Promise<Noti
   const { resolveBrainId } = await import('../../core/brain-resolver.ts');
   const { getCliOptions } = await import('../../core/cli-options.ts');
   try { if (resolveBrainId(getCliOptions().brain) !== 'host') return null; } catch { return null; }
-  if (!(await hasPendingMigrations(engine))) return null;
+  const { rethrowCapabilityRefusal } = await import('../../core/engine-capability-refusal.ts');
+  let pending = false;
+  try {
+    pending = await hasPendingMigrations(engine);
+  // silent-read-ok: probe-only doctor remediation plan skips the pending-migrations notice on transient config-read errors
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    return null;
+  }
+  if (!pending) return null;
   const current = await engine.getConfig('version').catch(() => null);
   return {
     code: 'migrations_pending', kind: 'safety',
@@ -323,7 +335,7 @@ export function classifyWaveFindings(before: WaveFinding[], after: WaveFinding[]
   const findings: RemediationFinding[] = [];
   for (const now of after) {
     const was = before.find(b => b.spec.id === now.spec.id);
-    const kind = waveRepairKind(now.spec);
+    const kind = waveRepairKind(now.spec, now.state === 'ok' && was && was.state !== 'ok' ? was.check : now.check);
     if (now.state === 'ok') {
       if (was && was.state !== 'ok') findings.push({ check_id: now.spec.id, class: 'cleared', message: now.check.message, ...(kind ? { repair_kind: kind } : {}) });
       continue;

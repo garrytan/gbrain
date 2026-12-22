@@ -170,11 +170,15 @@ test('prepareConversationFactsPublication.apply freezes immutable-master blocked
   const page = { id: 7, slug: 'notes/conversation-output', source_id: 'synthetic-source', title: 'Conversation output', type: 'note', compiled_truth: 'Synthetic body', timeline: '', frontmatter: {}, content_hash: 'synthetic-token', knowledge_revision: 'synthetic-revision' };
   const request = { ...relinkRequest, slug: '.maintenance/conversation-facts', page_id: null, intent: { kind: 'managed_maintenance_conversation_facts', protocol: 1, expected_revision: null, pages: [{ slug: page.slug, page_id: 7, expected_revision: 'synthetic-revision', version_token: 'page-synthetic-token-none', extractor_version: 1, generation: 'synthetic-generation', attempt: 1, selectors: { since: null, segment_limit: 50 }, complete: true, scope: 'full', newest_end: null, visibility: 'private', embedding: null, rows: [] }] } } as never;
   const typed: unknown[][] = [];
-  const engine = { readLocalWriterRow: async () => ({ lane: 'cli', revoked_at: null, grant_ceiling: { sourceIds: ['*'], scopes: ['write'], operations: null, slugPrefixes: null } }), getPage: async () => page, insertFacts: async () => ({ inserted: 1 }), maxConversationRowNum: async (...args: unknown[]) => { typed.push(args); return 12; } } as never;
+  const raw: unknown[][] = [];
+  const engine = { readLocalWriterRow: async () => ({ lane: 'cli', revoked_at: null, grant_ceiling: { sourceIds: ['*'], scopes: ['write'], operations: null, slugPrefixes: null } }), getPage: async () => page, insertFacts: async () => ({ inserted: 1 }), maxConversationRowNum: async (...args: unknown[]) => { typed.push(args); return 12; },
+    // The blocked outcome is a committed publication of the page, so it also advances the page's publication counter.
+    executeRaw: async (text: string, params: unknown[]) => { raw.push([text.split(' (')[0], params]); return []; } } as never;
   const output = await (await publication.prepareConversationFactsPublication(engine, request, { embedding_disabled: true } as never)).apply(engine);
   expect(output).toEqual({ status: 'completed', pages: [{ slug: 'notes/conversation-output', generation: 'synthetic-generation', deleted: 0, facts_inserted: 0, page_outcome: 'non_extractable', newest_end: null, status: 'blocked', reason: 'it does not carry exactly one page outcome' }], committed: 0, skipped: 0, blocked: 1, facts_inserted: 0 });
   expect(hash(output)).toBe('dc68f7ec9f64f72d3221b2b9186a6d06b31e1c694c812cc5e4c4c4672f00aaeb');
   expect(typed).toEqual([['synthetic-source', 'notes/conversation-output']]);
+  expect(raw).toEqual([['INSERT INTO conversation_publication_clock', ['synthetic-source', 'notes/conversation-output']]]);
 });
 test('publishConversationFacts freezes immutable-master outputs and positively reaches all four typed publication mutations', () => {
   const expected = {

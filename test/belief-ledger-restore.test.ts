@@ -8,12 +8,14 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import postgres from '#postgres';
 import { __setBeliefEmitterFaultForTests } from '../src/core/belief/append.ts';
 import { __setPurgeReplayFaultForTests, PURGE_MIRROR_FILE, purgeMirrorPath, readRestorePurgeReplay, replayPurgesFromDatabase, type PurgeReplayFault } from '../src/core/belief/purge-mirror.ts';
-import { replayPurgesCli } from '../src/commands/beliefs-replay-purges.ts';
+import { isSamePgDatabase, replayPurgesCli, sameNormalizedPgUrl, type PgDatabaseIdentity } from '../src/commands/beliefs-replay-purges.ts';
+import { readPgDatabaseIdentity } from '../src/core/engine-sql/pg-database-identity.ts';
 import { createPgliteBackup, restorePgliteBackup } from '../src/core/backup/snapshot.ts';
 import { runBackupCli } from '../src/commands/backup.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -609,5 +611,652 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       await forced(scenario, (r: any) => expect(r).toEqual({ request: r.request, state: 'complete',
         events: [['fact.purged', null, true, r.request], ['coverage.restored', null, false, 'complete']], left: [] }), replayFault('skip_replay'));
     }, 300_000);
+
+    test('#12953 (postgres): beliefs replay-purges --from-url-env reads pre-restore DB even when restored DB owns the module singleton, replays page_purges, emits no mismatch warning, and closes auxiliary pool cleanly', async () => {
+      const purgedSlug = 'notes/erased-pitr-example';
+      const purgedSecret = 'Vault pin 9041 must stay erased';
+      const keptSlug = 'notes/kept-pitr-example';
+      const r = await collect<Record<string, unknown>>(report => beliefBrain(async b => {
+        await b.put(purgedSlug, beliefPage({ title: 'Erased PITR Example', prose: 'Sensitive page.', facts: [purgedSecret] }));
+        await b.put(keptSlug, beliefPage({ title: 'Kept PITR Example', prose: 'Retained page.', facts: ['Public office hours are 9 to 5'] }));
+
+        const baseUrl = new URL(engineCase.databaseUrl!);
+        const [{ db: beforeDb }] = await b.engine.executeRaw<{ db: string }>('SELECT current_database() AS db');
+        const admin = postgres(engineCase.databaseUrl!, { max: 1, prepare: false });
+        await disposePersistenceConsumer(b.engine);
+        await admin.unsafe(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${beforeDb}' AND pid <> pg_backend_pid()`);
+
+        // Snapshot two restored copies taken BEFORE the page purge (0 page_purges rows, erased page resurrected).
+        const restoredCliDb = `gbrain_test_restored_cli_${randomUUID().replace(/-/g, '').slice(0, 14)}`;
+        const restoredSubprocDb = `gbrain_test_restored_sub_${randomUUID().replace(/-/g, '').slice(0, 14)}`;
+        const restoredOverrideDb = `gbrain_test_restored_ovr_${randomUUID().replace(/-/g, '').slice(0, 14)}`;
+        const emptyErrDb = `gbrain_test_empty_err_${randomUUID().replace(/-/g, '').slice(0, 14)}`;
+        await admin.unsafe(`CREATE DATABASE ${restoredCliDb} TEMPLATE ${beforeDb}`);
+        await admin.unsafe(`CREATE DATABASE ${restoredSubprocDb} TEMPLATE ${beforeDb}`);
+        await admin.unsafe(`CREATE DATABASE ${restoredOverrideDb} TEMPLATE ${beforeDb}`);
+        await admin.unsafe(`CREATE DATABASE ${emptyErrDb}`);
+        const archivedAt = new Date().toISOString();
+
+        const beforeUrlObj = new URL(baseUrl.toString()); beforeUrlObj.pathname = `/${beforeDb}`;
+        const restoredCliUrlObj = new URL(baseUrl.toString()); restoredCliUrlObj.pathname = `/${restoredCliDb}`;
+        const restoredSubprocUrlObj = new URL(baseUrl.toString()); restoredSubprocUrlObj.pathname = `/${restoredSubprocDb}`;
+        const emptyErrUrlObj = new URL(baseUrl.toString()); emptyErrUrlObj.pathname = `/${emptyErrDb}`;
+        const beforeUrl = beforeUrlObj.toString();
+        const restoredCliUrl = restoredCliUrlObj.toString();
+        const restoredSubprocUrl = restoredSubprocUrlObj.toString();
+        const emptyErrUrl = emptyErrUrlObj.toString();
+
+        const envVar = `GBRAIN_TEST_BEFORE_12953_${randomUUID().slice(0, 8).toUpperCase()}`;
+        const restoredSingleton = new PostgresEngine();
+        const warns: string[] = [];
+        const origWarn = console.warn;
+        const subprocHome = mkdtempSync(join(tmpdir(), 'gbrain-12953-cli-'));
+        try {
+          // Purge the page on before_db AFTER the snapshot (page_purges tombstone for 1 request on before_db, 0 on restored clones).
+          const snap = await b.engine.readPageSnapshot(purgedSlug, { sourceId: b.sourceId, includeDeleted: true });
+          const del = await deleteOp.handler(b.ctx, { slug: purgedSlug, purge: true, expected_revision: snap!.revision, request_id: randomUUID() }) as { status: string };
+          expect(del.status).toBe('purged');
+          const [beforePurgeStats] = await b.engine.executeRaw<{ rows: string; requests: string }>(
+            'SELECT count(*)::text AS rows, count(DISTINCT request_id)::text AS requests FROM page_purges WHERE slug = $1',
+            [purgedSlug],
+          );
+          const expectedPurgeRows = Number(beforePurgeStats?.rows ?? '0');
+          expect(expectedPurgeRows).toBeGreaterThanOrEqual(1);
+          expect(Number(beforePurgeStats?.requests ?? '0')).toBe(1);
+          // Release b.engine so pg_stat_activity on before_db reflects only auxiliary connections opened by replayPurgesCli.
+          await disposePersistenceConsumer(b.engine);
+          await b.engine.disconnect();
+
+          // Postgres removes an exiting backend's PGPROC row asynchronously after TCP close, so poll briefly for 0 backends.
+          const waitForZeroBackends = async (dbName: string, timeoutMs = 5_000): Promise<number> => {
+            const deadline = Date.now() + timeoutMs;
+            let count = -1;
+            while (true) {
+              count = Number((await admin.unsafe<{ n: string }[]>(
+                `SELECT count(*)::text AS n FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
+                [dbName],
+              ))[0]?.n ?? '-1');
+              if (count === 0 || Date.now() >= deadline) return count;
+              await new Promise(resolve => setTimeout(resolve, 25));
+            }
+          };
+
+          // Connect restoredCliDb WITHOUT poolSize so it owns the module singleton (exact CLI startup posture).
+          await restoredSingleton.connect({ engine: 'postgres', database_url: restoredCliUrl });
+          const restoredBeforeCount = Number((await restoredSingleton.executeRaw<{ n: string }>('SELECT count(*)::text AS n FROM page_purges'))[0]?.n ?? '0');
+          expect(restoredBeforeCount).toBe(0);
+          expect((await restoredSingleton.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE slug = $1', [purgedSlug])).length).toBe(1);
+
+          console.warn = (...args: unknown[]) => { warns.push(args.map(String).join(' ')); };
+          const dry = await withEnv({ [envVar]: beforeUrl }, () =>
+            replayPurgesCli(restoredSingleton, ['replay-purges', '--archived-at', archivedAt, '--from-url-env', envVar]));
+          const afterDryBackends = await waitForZeroBackends(beforeDb);
+          const afterDryPages = (await restoredSingleton.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE slug = $1', [purgedSlug])).length;
+
+          const applied = await withEnv({ [envVar]: beforeUrl }, () =>
+            replayPurgesCli(restoredSingleton, ['replay-purges', '--archived-at', archivedAt, '--from-url-env', envVar, '--apply']));
+          const afterApplyBackends = await waitForZeroBackends(beforeDb);
+          // Error path: an auxiliary read error (e.g. missing tables on target pre-restore DB) must also close its pool cleanly and leave primary singleton healthy.
+          const emptyErr = await withEnv({ [envVar]: emptyErrUrl }, () =>
+            replayPurgesCli(restoredSingleton, ['replay-purges', '--archived-at', archivedAt, '--from-url-env', envVar])).then(() => null, (e: unknown) => e);
+          const afterErrBackends = await waitForZeroBackends(emptyErrDb);
+          console.warn = origWarn;
+
+          // Primary restored module-singleton connection must still be healthy and now purged.
+          const afterApplyPages = (await restoredSingleton.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE slug = $1', [purgedSlug])).length;
+          const keptStillPresent = (await restoredSingleton.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE slug = $1', [keptSlug])).length;
+          const [restoredAfterStats] = await restoredSingleton.executeRaw<{ rows: string; requests: string }>(
+            'SELECT count(*)::text AS rows, count(DISTINCT request_id)::text AS requests FROM page_purges WHERE slug = $1',
+            [purgedSlug],
+          );
+          const restoredAfterPurges = Number(restoredAfterStats?.rows ?? '0') === expectedPurgeRows && Number(restoredAfterStats?.requests ?? '0') === 1;
+          const carriersLeft = await carriers({ ...b, engine: restoredSingleton }, purgedSecret);
+
+          // Real CLI subprocess proof: GBRAIN_DATABASE_URL points at restoredSubprocDb and BEFORE points at beforeDb.
+          mkdirSync(join(subprocHome, '.gbrain'), { recursive: true, mode: 0o700 });
+          writeFileSync(join(subprocHome, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres', database_url: restoredSubprocUrl }), { mode: 0o600 });
+          const proc = Bun.spawnSync({
+            cmd: [process.execPath, resolve('src/cli.ts'), 'beliefs', 'replay-purges', '--archived-at', archivedAt, '--from-url-env', envVar, '--apply', '--json'],
+            env: {
+              ...process.env,
+              GBRAIN_HOME: subprocHome,
+              GBRAIN_DATABASE_URL: restoredSubprocUrl,
+              DATABASE_URL: undefined,
+              [envVar]: beforeUrl,
+            } as Record<string, string>,
+            stdout: 'pipe',
+            stderr: 'pipe',
+          });
+          const subStderr = proc.stderr.toString('utf8');
+          const subStdout = proc.stdout.toString('utf8');
+          const subJson = proc.exitCode === 0 ? JSON.parse(subStdout) as { applied: boolean; from: string; state: string; replays: unknown[] } : null;
+
+          const subCheck = postgres(restoredSubprocUrl, { max: 1, prepare: false });
+          let subPurgedPagesLeft = -1;
+          let subPurgeMatched = false;
+          try {
+            subPurgedPagesLeft = (await subCheck.unsafe<{ slug: string }[]>('SELECT slug FROM pages WHERE slug = $1', [purgedSlug])).length;
+            const [subStats] = await subCheck.unsafe<{ rows: string; requests: string }[]>(
+              'SELECT count(*)::text AS rows, count(DISTINCT request_id)::text AS requests FROM page_purges WHERE slug = $1',
+              [purgedSlug],
+            );
+            subPurgeMatched = Number(subStats?.rows ?? '0') === expectedPurgeRows && Number(subStats?.requests ?? '0') === 1;
+          } finally {
+            await subCheck.end();
+          }
+
+          // Same-DB refusal (#12953 / 2a): pointing --from-url-env at the restored target DB
+          // (exact URL, aliased query-param URL, or host alias hitting live PG identity) must
+          // fail loudly non-zero with redacted URLs and never silently report 0 purges.
+          const qMarker = ['example', 'qtok', '12953'].join('-');
+          const pwMarker = ['example', 'pgpw', '12953'].join('-');
+          const exactSameErr = await withEnv({ [envVar]: restoredCliUrl }, () =>
+            replayPurgesCli(restoredSingleton, ['--archived-at', archivedAt, '--from-url-env', envVar, '--apply'])
+              .then(() => null, (e: unknown) => e),
+          );
+          const queryUrlObj = new URL(restoredCliUrl);
+          queryUrlObj.password = pwMarker;
+          queryUrlObj.searchParams.set('application_name', 'replay_probe');
+          queryUrlObj.searchParams.set('token', qMarker);
+          const querySameErr = await withEnv({ [envVar]: queryUrlObj.toString() }, () =>
+            replayPurgesCli(restoredSingleton, ['--archived-at', archivedAt, '--from-url-env', envVar, '--apply'])
+              .then(() => null, (e: unknown) => e),
+          );
+          // Host/options alias bypasses Layer 1 normalized URL check (toggling loopback host
+          // only when loopback so non-loopback CI hosts stay reachable, and setting a differing
+          // session TimeZone) so Layer 2 opens an isolated read-only pool, compares UTC live
+          // Postgres identity, rejects, and closes the auxiliary pool cleanly in finally.
+          const aliasUrlObj = new URL(restoredCliUrl);
+          if (aliasUrlObj.hostname === '127.0.0.1') aliasUrlObj.hostname = 'localhost';
+          else if (aliasUrlObj.hostname === 'localhost') aliasUrlObj.hostname = '127.0.0.1';
+          aliasUrlObj.searchParams.set('application_name', 'replay_alias_probe');
+          aliasUrlObj.searchParams.set('options', '-c TimeZone=America/Los_Angeles');
+          const hostAliasErr = await withEnv({ [envVar]: aliasUrlObj.toString() }, () =>
+            replayPurgesCli(restoredSingleton, ['--archived-at', archivedAt, '--from-url-env', envVar, '--apply'])
+              .then(() => null, (e: unknown) => e),
+          );
+          // Leading empty schema in search_path on BOTH source and target (simulating
+          // PostgreSQL default "$user", public with an empty role schema or Supabase's
+          // extensions, public): current_schema() differs from 'public', yet both sessions
+          // resolve fact_purges to public.fact_purges, so Layer 2 must still reject.
+          await restoredSingleton.executeRaw('CREATE SCHEMA IF NOT EXISTS empty_prefix_12953');
+          await restoredSingleton.executeRaw('CREATE SCHEMA IF NOT EXISTS extensions_12953');
+          await restoredSingleton.executeRaw('CREATE SCHEMA IF NOT EXISTS separate_brain_12953');
+          await restoredSingleton.executeRaw('CREATE TABLE IF NOT EXISTS separate_brain_12953.fact_purges (id int)');
+
+          const searchPathAliasObj = new URL(restoredCliUrl);
+          searchPathAliasObj.searchParams.set('application_name', 'replay_alias_probe');
+          searchPathAliasObj.searchParams.set('options', '-c search_path=empty_prefix_12953,public');
+          const searchPathSourceErr = await withEnv({ [envVar]: searchPathAliasObj.toString() }, () =>
+            replayPurgesCli(restoredSingleton, ['--archived-at', archivedAt, '--from-url-env', envVar, '--apply'])
+              .then(() => null, (e: unknown) => e),
+          );
+
+          // Target connected with leading empty schema (extensions_12953, public) vs source
+          // on default public: verify readPgDatabaseIdentity resolves target's fact_purges
+          // to 'public', rejects same-DB, and still distinguishes a schema with its own table.
+          const targetExtUrlObj = new URL(restoredCliUrl);
+          targetExtUrlObj.searchParams.set('options', '-c search_path=extensions_12953,public');
+          const targetExtEngine = new PostgresEngine();
+          let targetExtSchema: string | null = null;
+          let searchPathTargetErr: unknown = null;
+          let separateBrainSchema: string | null = null;
+          let separateBrainIsSame: boolean | null = null;
+          try {
+            await targetExtEngine.connect({ engine: 'postgres', database_url: targetExtUrlObj.toString(), poolSize: 1 } as never);
+            const targetExtId = await readPgDatabaseIdentity(targetExtEngine);
+            targetExtSchema = targetExtId?.schema_name ?? null;
+            const srcPublicAlias = new URL(restoredCliUrl);
+            srcPublicAlias.searchParams.set('application_name', 'replay_alias_probe');
+            searchPathTargetErr = await withEnv({ [envVar]: srcPublicAlias.toString() }, () =>
+              replayPurgesCli(targetExtEngine, ['--archived-at', archivedAt, '--from-url-env', envVar, '--apply'])
+                .then(() => null, (e: unknown) => e),
+            );
+            const sepUrlObj = new URL(restoredCliUrl);
+            sepUrlObj.searchParams.set('options', '-c search_path=separate_brain_12953,public');
+            const sepEngine = new PostgresEngine();
+            try {
+              await sepEngine.connect({ engine: 'postgres', database_url: sepUrlObj.toString(), poolSize: 1 } as never);
+              const sepId = await readPgDatabaseIdentity(sepEngine);
+              separateBrainSchema = sepId?.schema_name ?? null;
+              separateBrainIsSame = Boolean(targetExtId && sepId && isSamePgDatabase(targetExtId, sepId));
+            } finally {
+              await sepEngine.disconnect().catch(() => undefined);
+            }
+          } finally {
+            await targetExtEngine.disconnect().catch(() => undefined);
+          }
+
+          // Startup query-param `?database=` overrides (postgres.js StartupMessage):
+          // (a) distinct effective databases sharing the same URL path must NOT false-collide
+          //     and must replay purges cleanly with zero credential leaks;
+          // (b) identical effective databases via `/postgres?database=same_db` vs `/same_db`
+          //     and `/a?database=same_db` vs `/b?database=same_db` must fail closed non-zero.
+          const overrideTargetUrlObj = new URL(baseUrl.toString());
+          overrideTargetUrlObj.pathname = '/postgres';
+          overrideTargetUrlObj.searchParams.set('database', restoredOverrideDb);
+          const overrideSourceUrlObj = new URL(baseUrl.toString());
+          overrideSourceUrlObj.pathname = '/postgres';
+          overrideSourceUrlObj.searchParams.set('database', beforeDb);
+          const overrideDistinctEngine = new PostgresEngine();
+          let overrideDistinctApply: [boolean, string, string, number, number] | null = null;
+          let overrideSamePathVsQueryErr: unknown = null;
+          let overrideSameDiffPathsErr: unknown = null;
+          try {
+            await overrideDistinctEngine.connect({ engine: 'postgres', database_url: overrideTargetUrlObj.toString(), poolSize: 1 } as never);
+            const appliedOverride = await withEnv({ [envVar]: overrideSourceUrlObj.toString() }, () =>
+              replayPurgesCli(overrideDistinctEngine, ['--archived-at', archivedAt, '--from-url-env', envVar, '--apply']),
+            );
+            const [{ n: overridePurgedLeft }] = await overrideDistinctEngine.executeRaw<{ n: string }>('SELECT count(*)::text AS n FROM pages WHERE slug = $1', [purgedSlug]);
+            overrideDistinctApply = [appliedOverride.value.applied, appliedOverride.value.from, appliedOverride.value.state, appliedOverride.value.replays.length, Number(overridePurgedLeft)];
+
+            const sameQueryOverrideObj = new URL(baseUrl.toString());
+            sameQueryOverrideObj.password = pwMarker;
+            sameQueryOverrideObj.pathname = '/postgres';
+            sameQueryOverrideObj.searchParams.set('database', restoredCliDb);
+            sameQueryOverrideObj.searchParams.set('token', qMarker);
+            overrideSamePathVsQueryErr = await withEnv({ [envVar]: sameQueryOverrideObj.toString() }, () =>
+              replayPurgesCli(restoredSingleton, ['--archived-at', archivedAt, '--from-url-env', envVar, '--apply'])
+                .then(() => null, (e: unknown) => e),
+            );
+
+            const sameOtherPathObj = new URL(baseUrl.toString());
+            sameOtherPathObj.password = pwMarker;
+            sameOtherPathObj.pathname = '/other_path';
+            sameOtherPathObj.searchParams.set('database', restoredOverrideDb);
+            sameOtherPathObj.searchParams.set('token', qMarker);
+            overrideSameDiffPathsErr = await withEnv({ [envVar]: sameOtherPathObj.toString() }, () =>
+              replayPurgesCli(overrideDistinctEngine, ['--archived-at', archivedAt, '--from-url-env', envVar, '--apply'])
+                .then(() => null, (e: unknown) => e),
+            );
+          } finally {
+            await overrideDistinctEngine.disconnect().catch(() => undefined);
+          }
+          const subSameDbOverrideObj = new URL(baseUrl.toString());
+          subSameDbOverrideObj.password = pwMarker;
+          subSameDbOverrideObj.pathname = '/postgres';
+          subSameDbOverrideObj.searchParams.set('database', restoredSubprocDb);
+          subSameDbOverrideObj.searchParams.set('token', qMarker);
+          const subSameDbOverride = Bun.spawnSync({
+            cmd: [process.execPath, resolve('src/cli.ts'), 'beliefs', 'replay-purges', '--archived-at', archivedAt, '--from-url-env', envVar, '--apply', '--json'],
+            env: {
+              ...process.env,
+              GBRAIN_HOME: subprocHome,
+              GBRAIN_DATABASE_URL: restoredSubprocUrl,
+              DATABASE_URL: undefined,
+              [envVar]: subSameDbOverrideObj.toString(),
+            } as Record<string, string>,
+            stdout: 'pipe',
+            stderr: 'pipe',
+          });
+          const subSameDbOverrideOut = `${subSameDbOverride.stdout.toString('utf8')}\n${subSameDbOverride.stderr.toString('utf8')}`;
+
+          // Legitimate zero-result replay against a distinct pre-restore DB on the same cluster
+          // (using a future archivedAt after all purges) must still succeed cleanly with state 'none'.
+          const futureArchivedAt = new Date(Date.now() + 60_000).toISOString();
+          const legitZeroResult = await withEnv({ [envVar]: beforeUrl }, () =>
+            replayPurgesCli(restoredSingleton, ['--archived-at', futureArchivedAt, '--from-url-env', envVar]),
+          );
+          const afterZeroResultBackends = await waitForZeroBackends(beforeDb);
+          const aliasAppBackends = async () => {
+            const deadline = Date.now() + 5_000;
+            while (Date.now() < deadline) {
+              const [row] = await admin.unsafe<{ n: string }[]>(
+                "SELECT count(*)::text AS n FROM pg_stat_activity WHERE datname = $1 AND application_name = 'replay_alias_probe'",
+                [restoredCliDb],
+              );
+              if (Number(row?.n ?? '0') === 0) return 0;
+              await new Promise(r => setTimeout(r, 50));
+            }
+            const [row] = await admin.unsafe<{ n: string }[]>(
+              "SELECT count(*)::text AS n FROM pg_stat_activity WHERE datname = $1 AND application_name = 'replay_alias_probe'",
+              [restoredCliDb],
+            );
+            return Number(row?.n ?? '-1');
+          };
+          const afterHostAliasBackends = await aliasAppBackends();
+
+          const subSameExact = Bun.spawnSync({
+            cmd: [process.execPath, resolve('src/cli.ts'), 'beliefs', 'replay-purges', '--archived-at', archivedAt, '--from-url-env', envVar, '--apply', '--json'],
+            env: {
+              ...process.env,
+              GBRAIN_HOME: subprocHome,
+              GBRAIN_DATABASE_URL: restoredSubprocUrl,
+              DATABASE_URL: undefined,
+              [envVar]: restoredSubprocUrl,
+            } as Record<string, string>,
+            stdout: 'pipe',
+            stderr: 'pipe',
+          });
+          const subQueryUrlObj = new URL(restoredSubprocUrl);
+          subQueryUrlObj.password = pwMarker;
+          subQueryUrlObj.searchParams.set('application_name', 'replay_sub');
+          subQueryUrlObj.searchParams.set('token', qMarker);
+          const subSameQuery = Bun.spawnSync({
+            cmd: [process.execPath, resolve('src/cli.ts'), 'beliefs', 'replay-purges', '--archived-at', archivedAt, '--from-url-env', envVar, '--apply', '--json'],
+            env: {
+              ...process.env,
+              GBRAIN_HOME: subprocHome,
+              GBRAIN_DATABASE_URL: restoredSubprocUrl,
+              DATABASE_URL: undefined,
+              [envVar]: subQueryUrlObj.toString(),
+            } as Record<string, string>,
+            stdout: 'pipe',
+            stderr: 'pipe',
+          });
+          const subHostAliasObj = new URL(restoredSubprocUrl);
+          if (subHostAliasObj.hostname === '127.0.0.1') subHostAliasObj.hostname = 'localhost';
+          else if (subHostAliasObj.hostname === 'localhost') subHostAliasObj.hostname = '127.0.0.1';
+          subHostAliasObj.searchParams.set('application_name', 'replay_sub_alias');
+          subHostAliasObj.searchParams.set('options', '-c TimeZone=America/Los_Angeles');
+          const subSameHostAlias = Bun.spawnSync({
+            cmd: [process.execPath, resolve('src/cli.ts'), 'beliefs', 'replay-purges', '--archived-at', archivedAt, '--from-url-env', envVar, '--apply', '--json'],
+            env: {
+              ...process.env,
+              GBRAIN_HOME: subprocHome,
+              GBRAIN_DATABASE_URL: restoredSubprocUrl,
+              DATABASE_URL: undefined,
+              [envVar]: subHostAliasObj.toString(),
+            } as Record<string, string>,
+            stdout: 'pipe',
+            stderr: 'pipe',
+          });
+          const errCodeOf = (e: unknown) => (e && typeof e === 'object' && 'code' in e ? (e as { code: unknown }).code : null);
+          const errTextOf = (e: unknown) => (e instanceof Error ? `${e.message}\n${JSON.stringify(e)}` : String(e));
+          const subSameExactOut = `${subSameExact.stdout.toString('utf8')}\n${subSameExact.stderr.toString('utf8')}`;
+          const subSameQueryOut = `${subSameQuery.stdout.toString('utf8')}\n${subSameQuery.stderr.toString('utf8')}`;
+          const subSameHostAliasOut = `${subSameHostAlias.stdout.toString('utf8')}\n${subSameHostAlias.stderr.toString('utf8')}`;
+          const rawUserInfoRe = /postgres(?:ql)?:\/\/[^@\s*][^@\s]*@/i;
+
+          report({
+            warns: warns.filter(w => w.includes('different database_url') || w.includes('Using existing connection')),
+            dry: [dry.value.applied, dry.value.from, dry.value.replays.length, afterDryPages, afterDryBackends],
+            applied: [applied.value.applied, applied.value.from, applied.value.state, applied.value.replays.length, afterApplyPages, keptStillPresent, restoredAfterPurges, carriersLeft, afterApplyBackends],
+            errCleanup: [
+              errCodeOf(emptyErr) === 'database_error',
+              errTextOf(emptyErr).includes(envVar),
+              errTextOf(emptyErr).includes('db-repair') || errTextOf(emptyErr).includes('GBRAIN_DB_ACCESS'),
+              afterErrBackends,
+            ],
+            subproc: [
+              proc.exitCode,
+              subStderr.includes('different database_url') || subStderr.includes('Using existing connection'),
+              subJson ? [subJson.applied, subJson.from, subJson.state, subJson.replays.length] : null,
+              subPurgedPagesLeft,
+              subPurgeMatched,
+            ],
+            sameDb: {
+              exactCode: errCodeOf(exactSameErr),
+              queryCode: errCodeOf(querySameErr),
+              hostAliasCode: errCodeOf(hostAliasErr),
+              searchPathSourceCode: errCodeOf(searchPathSourceErr),
+              searchPathTargetCode: errCodeOf(searchPathTargetErr),
+              targetExtSchema,
+              separateBrainSchema,
+              separateBrainIsSame,
+              overrideDistinctApply,
+              overrideSamePathVsQueryCode: errCodeOf(overrideSamePathVsQueryErr),
+              overrideSameDiffPathsCode: errCodeOf(overrideSameDiffPathsErr),
+              subSameDbOverrideExit: subSameDbOverride.exitCode,
+              legitZero: [legitZeroResult.value.state, legitZeroResult.value.replays.length, afterZeroResultBackends],
+              afterHostAliasBackends,
+              leakedCredentials: [
+                errTextOf(exactSameErr),
+                errTextOf(querySameErr),
+                errTextOf(hostAliasErr),
+                errTextOf(searchPathSourceErr),
+                errTextOf(searchPathTargetErr),
+                errTextOf(overrideSamePathVsQueryErr),
+                errTextOf(overrideSameDiffPathsErr),
+                subSameExactOut,
+                subSameQueryOut,
+                subSameHostAliasOut,
+                subSameDbOverrideOut,
+              ].some(t => t.includes(qMarker) || t.includes(pwMarker) || rawUserInfoRe.test(t)),
+              subExactNonZero: subSameExact.exitCode !== 0,
+              subQueryNonZero: subSameQuery.exitCode !== 0,
+              subHostAliasNonZero: subSameHostAlias.exitCode !== 0,
+              subSilentNone: [subSameExactOut, subSameQueryOut, subSameHostAliasOut].some(t => t.includes('"state":"none"') || t.includes('0 purge(s)')),
+            },
+          });
+        } finally {
+          console.warn = origWarn;
+          await restoredSingleton.disconnect().catch(() => undefined);
+          rmSync(subprocHome, { recursive: true, force: true });
+          await admin.unsafe(`DROP DATABASE IF EXISTS ${restoredCliDb} WITH (FORCE)`);
+          await admin.unsafe(`DROP DATABASE IF EXISTS ${restoredSubprocDb} WITH (FORCE)`);
+          await admin.unsafe(`DROP DATABASE IF EXISTS ${restoredOverrideDb} WITH (FORCE)`);
+          await admin.unsafe(`DROP DATABASE IF EXISTS ${emptyErrDb} WITH (FORCE)`);
+          await admin.end();
+        }
+      }, { databaseUrl: engineCase.databaseUrl }));
+      expect(r).toEqual({
+        warns: [],
+        dry: [false, 'database', 1, 1, 0],
+        applied: [true, 'database', 'complete', 1, 0, 1, true, [], 0],
+        errCleanup: [true, true, false, 0],
+        subproc: [0, false, [true, 'database', 'complete', 1], 0, true],
+        sameDb: {
+          exactCode: 'invalid_params',
+          queryCode: 'invalid_params',
+          hostAliasCode: 'invalid_params',
+          searchPathSourceCode: 'invalid_params',
+          searchPathTargetCode: 'invalid_params',
+          targetExtSchema: 'public',
+          separateBrainSchema: 'separate_brain_12953',
+          separateBrainIsSame: false,
+          overrideDistinctApply: [true, 'database', 'complete', 1, 0],
+          overrideSamePathVsQueryCode: 'invalid_params',
+          overrideSameDiffPathsCode: 'invalid_params',
+          subSameDbOverrideExit: 2,
+          legitZero: ['none', 0, 0],
+          afterHostAliasBackends: 0,
+          leakedCredentials: false,
+          subExactNonZero: true,
+          subQueryNonZero: true,
+          subHostAliasNonZero: true,
+          subSilentNone: false,
+        },
+      });
+    }, 300_000);
   });
 }
+
+describe('beliefs replay-purges same-database identity guard (#12953)', () => {
+  test('normalized URL check catches equivalent URLs without colliding poolers, schemas, PGPORT, or Unix sockets', () => {
+    const pwA = ['example', 'pw', 'a'].join('-');
+    const pwB = ['example', 'pw', 'b'].join('-');
+    expect(sameNormalizedPgUrl(
+      `postgres://alice:${pwA}@127.0.0.1/gbrain_db`,
+      `postgresql://alice:${pwB}@127.0.0.1:5432/gbrain_db?application_name=replay&sslmode=disable`,
+      {},
+    )).toBe(true);
+    // PGPORT fallback avoids false collision between implicit PGPORT and explicit :5432.
+    expect(sameNormalizedPgUrl(
+      `postgres://alice:${pwA}@127.0.0.1/gbrain_db`,
+      `postgres://alice:${pwA}@127.0.0.1:5432/gbrain_db`,
+      { PGPORT: '5433' },
+    )).toBe(false);
+    // Different DB on the same Postgres cluster must remain allowed.
+    expect(sameNormalizedPgUrl(
+      `postgres://alice:${pwA}@127.0.0.1:5432/source_pre_restore`,
+      `postgres://alice:${pwA}@127.0.0.1:5432/target_restored`,
+    )).toBe(false);
+    // Distinct multi-tenant pooler projects (Supabase username tenant / Neon last-wins options) must never collide.
+    expect(sameNormalizedPgUrl(
+      `postgres://postgres.projA:${pwA}@pooler.example.com:6543/postgres`,
+      `postgres://postgres.projB:${pwB}@pooler.example.com:6543/postgres`,
+    )).toBe(false);
+    // Multi-host HA URLs and distinct target_session_attrs must fall through to Layer 2 live identity verification.
+    expect(sameNormalizedPgUrl(
+      `postgres://alice:${pwA}@primary.example.com,standby.example.com/gbrain?target_session_attrs=primary`,
+      `postgres://alice:${pwA}@primary.example.com,standby.example.com/gbrain?target_session_attrs=standby`,
+    )).toBe(false);
+    expect(sameNormalizedPgUrl(
+      `postgres://alice:${pwA}@router.example.com:5432/gbrain?target_session_attrs=primary`,
+      `postgres://alice:${pwA}@router.example.com:5432/gbrain?target_session_attrs=standby`,
+    )).toBe(false);
+    expect(sameNormalizedPgUrl(
+      `postgres://alice:${pwA}@router.example.com:5432/gbrain?options=a%26search_path%3Db`,
+      `postgres://alice:${pwA}@router.example.com:5432/gbrain?options=a&search_path=b`,
+    )).toBe(false);
+    // Startup query-param ?database= and ?user= overrides (postgres.js StartupMessage).
+    expect(sameNormalizedPgUrl(
+      `postgres://alice:${pwA}@127.0.0.1:5432/postgres?database=restored`,
+      `postgres://alice:${pwA}@127.0.0.1:5432/postgres?database=pre_restore`,
+    )).toBe(false);
+    expect(sameNormalizedPgUrl(
+      `postgres://alice:${pwA}@127.0.0.1:5432/postgres?database=same_db`,
+      `postgres://alice:${pwB}@127.0.0.1:5432/same_db`,
+    )).toBe(true);
+    expect(sameNormalizedPgUrl(
+      `postgres://alice:${pwA}@127.0.0.1:5432/path_a?database=same_db`,
+      `postgres://alice:${pwB}@127.0.0.1:5432/path_b?database=same_db`,
+    )).toBe(true);
+    expect(sameNormalizedPgUrl(
+      `postgres://postgres.projA:${pwA}@pooler.example.com:6543/postgres?user=postgres.projB`,
+      `postgres://postgres.projA:${pwB}@pooler.example.com:6543/postgres`,
+    )).toBe(false);
+    expect(sameNormalizedPgUrl(
+      `postgres://neon:${pwA}@ep.example.com:5432/neondb?options=a&options=endpoint%3Dep-pre`,
+      `postgres://neon:${pwA}@ep.example.com:5432/neondb?options=a&options=endpoint%3Dep-restored`,
+    )).toBe(false);
+    // Schema-separated Postgres URLs and case-sensitive Unix socket paths must not collide.
+    expect(sameNormalizedPgUrl(
+      `postgres://alice:${pwA}@127.0.0.1:5432/postgres?search_path=pre_restore`,
+      `postgres://alice:${pwA}@127.0.0.1:5432/postgres?search_path=restored`,
+    )).toBe(false);
+    expect(sameNormalizedPgUrl(
+      `postgres://alice:${pwA}@%2Ftmp%2FPG1/postgres`,
+      `postgres://alice:${pwA}@%2Ftmp%2Fpg1/postgres`,
+    )).toBe(false);
+  });
+
+  test('live DB identity guard rejects same DB across interfaces/poolers while allowing distinct DBs, schemas, replicas, and PITR clones', () => {
+    const base: PgDatabaseIdentity = {
+      db: 'postgres',
+      db_oid: '5',
+      schema_name: 'public',
+      srv_addr: '10.0.1.10',
+      srv_port: 5432,
+      started_at: '1797832823.526000',
+      in_recovery: false,
+      sys_id: '7312345678901234567',
+    };
+    // Same live DB (including restricted managed Postgres where pg_control_system() is null).
+    expect(isSamePgDatabase(base, { ...base })).toBe(true);
+    expect(isSamePgDatabase({ ...base, sys_id: null }, { ...base, sys_id: null })).toBe(true);
+    // Same live DB via pooler loopback vs direct IPv6 or Unix socket vs TCP even when sys_id is null.
+    expect(isSamePgDatabase(
+      { ...base, srv_addr: '127.0.0.1', sys_id: null },
+      { ...base, srv_addr: '2001:db8::1', sys_id: null },
+    )).toBe(true);
+    expect(isSamePgDatabase(
+      { ...base, srv_addr: null, srv_port: null, sys_id: null },
+      { ...base, srv_addr: '127.0.0.1', srv_port: 5432, sys_id: null },
+    )).toBe(true);
+    // Different DB on the same cluster (source_pre_restore vs target_restored): ALLOWED.
+    expect(isSamePgDatabase(base, { ...base, db: 'target_restored', db_oid: '16385' })).toBe(false);
+    // Distinct schema in the same Postgres database: ALLOWED.
+    expect(isSamePgDatabase(base, { ...base, schema_name: 'pre_restore' })).toBe(false);
+    // Primary vs read replica: ALLOWED.
+    expect(isSamePgDatabase(base, { ...base, in_recovery: true })).toBe(false);
+    // Physical PITR clone on a separate server (same db/oid/sys_id, different UTC epoch started_at): ALLOWED.
+    expect(isSamePgDatabase(base, { ...base, srv_addr: '10.0.1.20', started_at: '1797833723.654321' })).toBe(false);
+    // Two separate Postgres clusters/containers with the same db name and OID: ALLOWED.
+    expect(isSamePgDatabase(base, { ...base, sys_id: '7399999999999999999' })).toBe(false);
+  });
+
+  test('readPgDatabaseIdentity handles privilege restriction, non-privilege errors, capability refusal, and empty rows', async () => {
+    const baseRow = { db: 'postgres', db_oid: '5', schema_name: 'public', srv_addr: '127.0.0.1', srv_port: 5432, started_at: '1797832823.526000', in_recovery: false };
+    // Empty row returns null.
+    expect(await readPgDatabaseIdentity({ executeRaw: async () => [] })).toBeNull();
+    // can_read_sys_id === false skips pg_control_system() completely.
+    let calls = 0;
+    const noPriv = await readPgDatabaseIdentity({
+      executeRaw: async () => { calls++; return [{ ...baseRow, can_read_sys_id: false }] as never[]; },
+    });
+    expect(calls).toBe(1);
+    expect(noPriv?.sys_id).toBeNull();
+    // SQLSTATE 42501 on pg_control_system() falls back to sys_id: null.
+    let callIdx = 0;
+    const permDenied = await readPgDatabaseIdentity({
+      executeRaw: async () => {
+        if (callIdx++ === 0) return [{ ...baseRow, can_read_sys_id: true }] as never[];
+        throw Object.assign(new Error('permission denied for function pg_control_system'), { code: '42501' });
+      },
+    });
+    expect(permDenied?.sys_id).toBeNull();
+    // Non-privilege error (e.g. statement_timeout 57014) must NOT be swallowed.
+    let timeoutIdx = 0;
+    await expect(readPgDatabaseIdentity({
+      executeRaw: async () => {
+        if (timeoutIdx++ === 0) return [{ ...baseRow, can_read_sys_id: true }] as never[];
+        throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+      },
+    })).rejects.toThrow('statement timeout');
+    // Capability refusal (engine_capability_missing) must always propagate.
+    let capIdx = 0;
+    await expect(readPgDatabaseIdentity({
+      executeRaw: async () => {
+        if (capIdx++ === 0) return [{ ...baseRow, can_read_sys_id: true }] as never[];
+        throw Object.assign(new Error('capability missing'), { code: 'engine_capability_missing' });
+      },
+    })).rejects.toMatchObject({ code: 'engine_capability_missing' });
+  });
+
+  test('rejects whitespace --from-url-env, attributes target identity failures accurately, and redacts auxiliary credentials', async () => {
+    const fakePg = {
+      kind: 'postgres',
+      executeRaw: async () => [],
+    } as unknown as BrainEngine;
+    const archivedAt = '2026-10-01T12:00:00Z';
+    const envVar = 'GBRAIN_TEST_NEG_12953_URL';
+
+    // Whitespace-only env value fails with invalid_params.
+    await expect(withEnv({ [envVar]: '   \t  ' }, () =>
+      replayPurgesCli(fakePg, ['--archived-at', archivedAt, '--from-url-env', envVar]),
+    )).rejects.toMatchObject({ code: 'invalid_params' });
+
+    // Target-DB identity failure must propagate directly without blaming --from-url-env.
+    const failingTarget = {
+      kind: 'postgres',
+      executeRaw: async () => { throw new Error('target_connection_lost_12953'); },
+    } as unknown as BrainEngine;
+    const targetErr = await withEnv({ [envVar]: 'postgres://127.0.0.1:1/pre_restore' }, () =>
+      replayPurgesCli(failingTarget, ['--archived-at', archivedAt, '--from-url-env', envVar])
+        .then(() => null, (e: unknown) => e),
+    );
+    expect(targetErr).toBeInstanceOf(Error);
+    expect((targetErr as Error).message).toContain('target_connection_lost_12953');
+    expect((targetErr as Error).message).not.toContain(envVar);
+
+    // Auxiliary database_error must redact credentials even when password contains @, /, ?, or #.
+    const pwWithSpecials = ['ex', 'p@ss'].join('') + '/w?rd#1';
+    const qTok = ['ex', 'qtok', '999'].join('-');
+    const unreachableUrl = `postgres://alice:${encodeURIComponent(pwWithSpecials)}@127.0.0.1:1/pre_restore?token=${qTok}`;
+    const auxErr = await withEnv({ [envVar]: unreachableUrl }, () =>
+      replayPurgesCli(fakePg, ['--archived-at', archivedAt, '--from-url-env', envVar])
+        .then(() => null, (e: unknown) => e),
+    );
+    expect(auxErr).toMatchObject({ code: 'database_error' });
+    const auxText = auxErr instanceof Error ? `${auxErr.message}\n${JSON.stringify(auxErr)}` : String(auxErr);
+    expect(auxText).toContain(envVar);
+    expect(auxText).not.toContain(pwWithSpecials);
+    expect(auxText).not.toContain(encodeURIComponent(pwWithSpecials));
+    expect(auxText).not.toContain(qTok);
+    expect(auxText).not.toMatch(/postgres(?:ql)?:\/\/[^@\s*][^@\s]*@/i);
+
+    // Unencoded password with ? and # in URL must also never leak on database_error.
+    const rawSpecialPw = ['ex', 'my?sec'].join('') + '#1';
+    const rawSpecialUrl = `postgres://alice:${rawSpecialPw}@127.0.0.1:1/pre_restore`;
+    const rawAuxErr = await withEnv({ [envVar]: rawSpecialUrl }, () =>
+      replayPurgesCli(fakePg, ['--archived-at', archivedAt, '--from-url-env', envVar])
+        .then(() => null, (e: unknown) => e),
+    );
+    expect(rawAuxErr).toMatchObject({ code: 'database_error' });
+    const rawAuxText = rawAuxErr instanceof Error ? `${rawAuxErr.message}\n${JSON.stringify(rawAuxErr)}` : String(rawAuxErr);
+    expect(rawAuxText).not.toContain('my?sec');
+    expect(rawAuxText).not.toContain(rawSpecialPw);
+  });
+});

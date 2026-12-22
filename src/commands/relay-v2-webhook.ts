@@ -126,7 +126,7 @@ function resolveCreateGrantId(store: ReturnType<typeof openRelayV2Store>, explic
     .listGrants({ include_revoked: false })
     .filter((g) => g.role !== 'worker' && g.revoked_at === null && Date.parse(g.expires_at) > nowMs)
     .sort((a, b) => {
-      const rank = (r: string) => (r === 'admin' ? 0 : r === 'controller' ? 1 : 2);
+      const rank = (r: string) => (r === 'admin' ? 0 : r === 'controller' ? 1 : r === 'observer' ? 2 : 3);
       return rank(a.role) - rank(b.role) || b.created_at.localeCompare(a.created_at);
     });
   if (active.length > 0) return active[0]!.grant_id;
@@ -266,7 +266,7 @@ export async function runRelayV2Webhook(args: string[]): Promise<void> {
           : deliveries
               .map(
                 (d) =>
-                  `${d.delivery_id}  [${d.status}]  attempts=${d.attempts}  seq=${d.event_seq}  session=${d.session_id}  http=${d.last_status_code ?? '-'}${d.last_error ? '  err=' + d.last_error : ''}`,
+                  `${d.delivery_id}  [${d.status}]  attempts=${d.attempts}  seq=${d.event_seq}  ${d.mailbox_message_id ? 'mailbox=' + d.mailbox_message_id : 'session=' + d.session_id}  http=${d.last_status_code ?? '-'}${d.last_error ? '  err=' + d.last_error : ''}`,
               )
               .join('\n');
       await emitOutput(jsonMode, { webhook_id: webhookId, deliveries }, human);

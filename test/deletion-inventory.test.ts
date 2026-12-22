@@ -24,7 +24,7 @@ describe('deletion inventory', () => {
     const missing = rows.filter(r => !DELETION_INVENTORY_BY_TABLE.get(r.t)?.columns.includes(r.c)).map(r => `${r.t}.${r.c}`);
     expect(missing).toEqual([]);
     const tables = new Set(rows.map(r => r.t));
-    expect(DELETION_INVENTORY.filter(e => !tables.has(e.table)).map(e => e.table)).toEqual([]);
+    expect(DELETION_INVENTORY.filter(e => !e.postgresOnly && !tables.has(e.table)).map(e => e.table)).toEqual([]);
   });
 
   test('entries are well-formed: probed stores name probe columns they list; new purge stores are classified', () => {

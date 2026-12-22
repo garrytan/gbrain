@@ -29,7 +29,8 @@ import type { SkillResolverView } from './skill-resolver.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
-import { gbrainPath, loadConfig } from '../../../core/config.ts';
+import { gbrainPath } from '../../../core/config.ts';
+import { tryLoadConfig } from '../../../cli/safe-config.ts';
 import { peekLock } from '../../../core/pglite-lock.ts';
 import { harnessWiringEntry, httpStatusServerEntry, type ReadinessHarness } from '../../../core/readiness.ts';
 import { verifiedStatusMarkers } from '../../../core/serve-http-status-marker.ts';
@@ -51,6 +52,7 @@ import { launcherLaneFindings, setupRerunArgv } from '../../../core/setup/launch
 import { readSetupReceipt } from '../../../core/setup/claude-code.ts';
 import { readCodexSetupReceipt } from '../../../core/setup/codex.ts';
 import { brainFirstTarget, inspectBrainFirst, isBrainFirstHarness, readBrainFirstLedger, renderBrainFirstBlock, type BrainFirstAccess } from '../../../core/setup/brain-first.ts';
+import { voiceHintViews, type VoiceHintView } from '../../setup-voice-hint.ts';
 
 export const HARNESS_SMOKE_TIMEOUT_MS = 15_000;
 export const HARNESS_HTTP_PROBE_TIMEOUT_MS = 3_000;
@@ -226,7 +228,7 @@ type BrainLockView =
 /** The PGLite lock when this brain has one to consult; otherwise which kind of lock-less brain this is. */
 function brainLock(): BrainLockView {
   try {
-    const cfg = loadConfig();
+    const cfg = tryLoadConfig();
     if (!cfg) return { kind: 'none', remote: false };
     if (cfg.remote_mcp) return { kind: 'none', remote: true };
     if (cfg.engine !== 'pglite' || cfg.database_url) return { kind: 'none', remote: false };
@@ -637,11 +639,67 @@ export function withHookLaunchers(check: Check, problem: HookLauncherProblem | n
 }
 
 /** Registration read (full run) or registration read + smoke (`--only harness_wiring`), plus the brain-first block, its per-turn hook, the hook launcher and the skill-resolver lane (when configured). */
+const VOICE_HINT_PROBLEM: Record<Exclude<VoiceHintView['state'], 'current'>, string> = {
+  stale: 'is out of date',
+  missing: 'is missing from the instruction file',
+  damaged: 'has hand-edited markers',
+  orphan_present: 'is still present in the instruction file while opted out',
+  ledger_unreadable: 'has an unreadable ledger',
+  unreadable: 'could not be read',
+};
+
+/**
+ * Optional voice-hint managed block view (src/core/setup/voice-hint-block.ts).
+ * Returns `check` unchanged when no voice-hint block is recorded or present
+ * (keeping plain-install doctor output byte-for-byte identical).
+ */
+export function withVoiceHintBlocks(check: Check, views: VoiceHintView[]): Check {
+  if (views.length === 0) return check;
+  const details = { ...(check.details ?? {}), voice_hint: views };
+  const bad = views.filter((v) => v.state !== 'current');
+  if (bad.length === 0) return { ...check, details };
+  const notes = bad.map((v) =>
+    v.state === 'ledger_unreadable'
+      ? `the voice-hint ledger at ${v.path} is unreadable (${v.refresh})`
+      : v.state === 'unreadable'
+        ? `the ${v.harness} voice-hint target ${v.path} could not be read (${v.refresh})`
+        : `the ${v.harness} voice-hint block in ${v.path} ${VOICE_HINT_PROBLEM[v.state as Exclude<VoiceHintView['state'], 'current'>]}; fix with \`${v.refresh}\``,
+  );
+  const message = `${check.message} Voice hints: ${notes.join('; ')}.`;
+  const first = bad[0];
+  if (check.status !== 'ok') return { ...check, message, details };
+  const project = first.harness === 'cursor' || basename(first.path) === 'CLAUDE.local.md';
+  const projectDir = first.harness === 'cursor' ? dirname(dirname(dirname(first.path))) : dirname(first.path);
+  const fix: Action = first.state === 'ledger_unreadable'
+    ? { consent: [], actor: 'user', requires_exclusive: false, verify: doctorVerify(NAME),
+      why: `The voice-hint ledger at ${first.path} cannot be read; gbrain will not guess which voice-hint blocks it owns.`,
+      user_message: `Fix or restore the unreadable voice-hint ledger: ${first.refresh}` }
+    : first.state === 'unreadable'
+      ? { consent: [], actor: 'user', requires_exclusive: false, verify: doctorVerify(NAME),
+        why: `The voice-hint target ${first.path} could not be read (${first.refresh}); gbrain will not guess its state.`,
+        user_message: `Check permissions or path for ${first.path} (${first.refresh}), then re-run gbrain doctor.` }
+    : first.state === 'damaged'
+      ? { consent: [], actor: 'user', requires_exclusive: false, verify: doctorVerify(NAME),
+        why: `The voice-hint markers in ${first.path} were hand-edited; gbrain will not guess which lines are its own.`,
+        user_message: `Fix or delete the damaged <!-- gbrain:voice-hint:* --> markers in ${first.path}, then run: ${first.refresh}` }
+    : project
+      ? { consent: [], actor: 'user', requires_exclusive: false, verify: doctorVerify(NAME),
+        why: `Refreshes or removes the marked voice-hint block in ${first.path} while preserving existing brain-first wiring settings.`,
+        user_message: `The voice-hint block in ${first.path} needs attention. From ${projectDir}, run: ${first.refresh}` }
+    : first.harness === 'codex' || !isBrainFirstHarness(first.harness)
+      ? { consent: [], actor: 'user', requires_exclusive: false, verify: doctorVerify(NAME),
+        why: `Codex setup can touch Codex instruction and hook files, so run the voice-hint remediation yourself.`,
+        user_message: `The Codex voice-hint block in ${first.path} needs attention. Run: ${first.refresh}` }
+    : { argv: first.refresh_argv, consent: ['persistent_install'], actor: 'agent', requires_exclusive: false, verify: doctorVerify(NAME),
+      why: `Refreshes or removes the marked voice-hint block in ${first.path} while preserving recorded brain-first settings.` };
+  return { name: NAME, status: 'warn', message, details, fix };
+}
+
 export async function harnessWiringCheck(opts: { smoke: boolean; skillResolver?: SkillResolverView | null }): Promise<Check> {
   const regs = readHarnessRegistrations();
   const { skillsIndexViews } = await import('../../../core/setup/skills-block.ts');
   const views = instructionBlockViews(regs);
-  const check = withSkillsIndex(withHookLaunchers(withSurfaceNote(withTurnHooks(withInstructionBlocks(await registrationCheck(opts, regs), views), views, turnHookViews(views)), regs), hookLauncherProblems(views)), skillsIndexViews());
+  const check = withVoiceHintBlocks(withSkillsIndex(withHookLaunchers(withSurfaceNote(withTurnHooks(withInstructionBlocks(await registrationCheck(opts, regs), views), views, turnHookViews(views)), regs), hookLauncherProblems(views)), skillsIndexViews()), voiceHintViews());
   if (!opts.skillResolver) return check;
   const { describeSkillResolver } = await import('./skill-resolver.ts');
   return { ...check, message: `${check.message} ${describeSkillResolver(opts.skillResolver)}`, details: { ...(check.details ?? {}), skill_resolver: opts.skillResolver } };

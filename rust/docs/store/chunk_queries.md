@@ -119,9 +119,10 @@ the page projection, repair contextual-mode and evidence delivery. Each answers 
   private-readable grant included, through the `callerReaders` opt-in of `storePagePolicy`) and its live test: not deleted, no
   `quarantine` frontmatter key, in a source that exists and is not archived. The TypeScript member sends the scope;
   a `requireSafeChunks` scope refuses with `engine_capability_missing` before any store call. `resolveFrozenHits`
-  takes `minTrust` and `suppressFlagged` (assemble_evidence passes the caller's floor) and applies `trust::TrustPolicy`
-  to the page's stamped tier and its write-gate receipts; the other members refuse them, as no production caller
-  passes one. Under `allSources` with no `sourceIds`, the code reads drop `sourceId`, as `codeReadFilter` does. An
+  takes `minTrust`, `suppressFlagged`, `beforeDate`, and `beforeDateInclusive` (assemble_evidence passes the caller's
+  floor; supersession hydration passes temporal cutoffs), applying `trust::TrustPolicy` to the page's stamped tier
+  and its write-gate receipts and hiding pages dated past the cutoff; the other members refuse them, as no production
+  caller passes one. Under `allSources` with no `sourceIds`, the code reads drop `sourceId`, as `codeReadFilter` does. An
   empty `sourceIds` list answers `[]` or `false` without a store call.
 - A served page is sealed or carries the activation revision (`servedTextProjectionFilter`).
 - `findCodeDefinitions` orders by the definition-type rank (function, class, interface, type, enum, struct, then the
@@ -144,8 +145,8 @@ the page projection, repair contextual-mode and evidence delivery. Each answers 
   in page-id order, with `sealed` (NULL when there is no projection revision), `embed_skip` and the character count
   of their chunks.
 - `resolveFrozenHits` answers one row per hit in scope and per joined chunk, in hit order. A positive chunk id joins
-  that chunk, any other id joins chunk index 0, and a page that holds no such chunk gives a row with NULL chunk
-  columns. Only a chunk of the live body joins (`chunkGenerationFilter`): a chunk whose occurrence a deferred retire
+  that chunk, any non-positive id (`<= 0`) joins the first document-ordered live `text` chunk (`LIMIT 1`), and a page
+  that holds no such chunk gives a row with NULL chunk columns. Only a chunk of the live body joins (`chunkGenerationFilter`): a chunk whose occurrence a deferred retire
   closed has no live manifest row, so a hit on it reads no chunk.
 - `readSegmentRegions` takes `{ chunkId, pageId? }` hits. `pageId` is optional legacy caller metadata and does not
   select the page. The keyed chunk-ID index identifies the page from the chunk row, so the read opens only pages

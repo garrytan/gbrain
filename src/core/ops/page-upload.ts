@@ -23,7 +23,6 @@ import { isWriteRequestId } from '../persistence/types.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
 import { submissionAuthority } from '../persistence/authority.ts';
 import { pageNotVisibleError } from '../persistence/page-visibility.ts';
-import { assertLargePageAdmission } from '../persistence/large-page-guard.ts';
 import { sha256 } from '../persistence/digest.ts';
 import { isTerminal, type Principal, type WriteRequest } from '../persistence/model.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
@@ -197,8 +196,13 @@ const begin_page_upload: Operation = {
       throw opError('revision_required', `Page ${slug} already exists, so an upload with mode create cannot write it; nothing was staged.`,
         "Read the page with get_page body: 'none', then begin with mode replace and its revision as expected_revision.", { fix: pageFix(slug, sourceId) });
     }
-    // pages-02: a local begin that names no source must not stage a new page that already lives in exactly one other source.
-    if (mode === 'create') await (await import('../persistence/unsourced-put-fork.ts')).assertUnsourcedPutKeepsSource(ctx, sourceId, p, { targetHasRow: !!snapshot });
+    // pages-02 & GST-7048: a local begin that names no source checks canonical source ownership for create and missing replace/append targets.
+    if (mode === 'create' || !snapshot || snapshot.page.deleted_at) {
+      await (await import('../persistence/unsourced-put-fork.ts')).assertUnsourcedPutKeepsSource(ctx, sourceId, p, {
+        targetHasRow: mode === 'create' ? !!snapshot : Boolean(snapshot && !snapshot.page.deleted_at),
+        operation: mode === 'append' ? 'append_page' : mode === 'replace' ? 'edit_page' : 'put_page',
+      });
+    }
     if (mode !== 'create' && (!snapshot || snapshot.page.deleted_at)) {
       if (ctx.remote !== false) throw pageNotVisibleError();
       throw opError('page_not_found', `Page not found: ${slug}`, `An upload with mode ${mode} writes an existing page; begin with mode create to make it.`);
@@ -390,18 +394,21 @@ const commit_page_upload: Operation = {
       ...Object.fromEntries(PUT_PAGE_FLAGS.filter(key => p[key] !== undefined).map(key => [key, p[key]])),
       ...(p.wait_ms !== undefined ? { wait_ms: p.wait_ms } : {}) };
     if (!submitted && row.mode === 'replace') {
+      await submissionAuthority(ctx, 'put_page', row.source_id, row.source_incarnation, row.slug);
       const current = await ctx.engine.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
       if (current?.revision !== row.base_revision) {
         await abortUpload(ctx.engine, row.id);
         throw revisionChanged(row.slug, row.source_id);
       }
-      if (ctx.remote !== false) await assertLargePageAdmission(ctx.engine, row.slug, row.source_id, params);
     }
     try {
       // pages-02: the source was fixed at begin, so a commit that names none re-checks that a new page was not meanwhile written in one other source.
       return await submitPageMutation(ctx, { operation: 'put_page', params, stagedBody: true, ...(row.mode === 'create' ? { unsourcedForkGuard: true as const } : {}) });
     } catch (error) {
-      if (row.mode === 'replace' && error instanceof OperationError && error.code === 'revision_conflict') throw revisionChanged(row.slug, row.source_id);
+      if (row.mode === 'replace' && error instanceof OperationError && error.code === 'revision_conflict') {
+        await abortUpload(ctx.engine, row.id);
+        throw revisionChanged(row.slug, row.source_id);
+      }
       throw error;
     } finally {
       await settleCommit(ctx, principal, row).catch(() => undefined);

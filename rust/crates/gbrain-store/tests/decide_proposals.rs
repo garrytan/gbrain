@@ -432,7 +432,11 @@ fn the_pending_ids_of_a_sweep_leave_out_withdrawals_unless_asked() {
         .unwrap();
     b.insert_decide_review_proposal(&review("dup", "c", "d", "x"))
         .unwrap();
+    b.insert_decide_review_proposal(&review("withdraw", "e", "f", "x"))
+        .unwrap();
     b.transition_decide_review_proposal(&review_moved(3, "pending", "rejected"))
+        .unwrap();
+    b.transition_decide_review_proposal(&review_moved(4, "pending", "accepting"))
         .unwrap();
     assert_eq!(
         b.list_decide_review_proposal_ids("s1", false).unwrap(),
@@ -440,7 +444,7 @@ fn the_pending_ids_of_a_sweep_leave_out_withdrawals_unless_asked() {
     );
     assert_eq!(
         b.list_decide_review_proposal_ids("s1", true).unwrap(),
-        vec![1, 2]
+        vec![1, 2, 4]
     );
     assert!(
         b.list_decide_review_proposal_ids("s2", true)

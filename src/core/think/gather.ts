@@ -19,6 +19,8 @@ import type { BrainEngine, TakeHit, Take } from '../engine.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { EXTERNAL_DATA_RULE, needsDataEnvelope, trustAttributes } from '../eligibility/labels.ts';
 import { hybridSearch } from '../search/hybrid.ts';
+import { filterPageRefsByTemporalBounds, listWindowFloorPagesWithTemporalBounds, resolveAnchorSourceWithTemporalBounds, searchTakesWithTemporalBounds, traversePathsWithTemporalBounds } from '../search/relational-recall.ts';
+import { normalizeStrictUtcTimestamp, parseStrictUtcMicros, resolvePartialUtcBound, resolveTighterLowerBound, resolveTighterUpperBound, type UtcDateBound } from '../link-validity.ts';
 import { withLiteralQueryOperators } from '../search/query-operators.ts';
 import { INTERNAL_BREADTH_SEARCH_OPTS } from '../search/internal-breadth.ts';
 import { resolveHardExcludes } from '../search/source-boost.ts';
@@ -27,6 +29,8 @@ import { overlaidBoundedRows, pageLeadSource } from '../page-window/bounded-lead
 import { affectsRecall, type HybridSearchMeta, type Page, type SearchResult } from '../types.ts';
 import { GATHER_DEGRADED_PREFIX } from '../degraded-stamp.ts';
 import { DEFAULT_PAGES_BUDGET, PAGES_BLOCK_EXCERPT_FLOOR_CHARS, type PagesBudget } from './pages-budget.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { resolveSearchDateBounds } from '../search/date-bounds.ts';
 import { filterPagesToWindow, type TemporalWindow } from './temporal-window.ts';
 import { pageContentDate } from './temporal-context.ts';
 import { sanitizeQueryForPrompt } from '../search/expansion.ts';
@@ -49,6 +53,13 @@ export interface ThinkGatherOpts {
   /** Optional pre-computed embedding for the question. Lets the caller share embedding cost. */
   questionEmbedding?: Float32Array;
   window?: TemporalWindow;
+  windowSource?: 'caller' | 'question';
+  since?: string;
+  until?: string;
+  afterDate?: string;
+  afterDateInclusive?: boolean;
+  beforeDate?: string;
+  beforeDateInclusive?: boolean;
   /** When set, MCP-bound calls forward this allow-list to takes_search. Local CLI leaves unset. */
   takesHoldersAllowList?: string[];
   excludePrivate?: boolean;
@@ -130,6 +141,75 @@ function fuseRanked<T>(
  * single retriever failure doesn't crash the whole pipeline — synthesis
  * with partial gather results is more useful than no synthesis at all.
  */
+interface GatherDateBounds {
+  afterDate?: string;
+  afterDateInclusive?: boolean;
+  beforeDate?: string;
+  beforeDateInclusive?: boolean;
+}
+
+const MIN_UTC_MICROS = parseStrictUtcMicros('0001-01-01T00:00:00Z', 'min').micros;
+const MAX_UTC_MICROS = parseStrictUtcMicros('9999-12-31T23:59:59.999999Z', 'max').micros;
+
+function resolvePartialOrSearchBound(raw: string, boundary: 'since' | 'until'): UtcDateBound {
+  const s = raw.trim();
+  const partial = resolvePartialUtcBound(s, boundary);
+  if (partial) return partial;
+  const resolved = resolveSearchDateBounds(boundary === 'since' ? { since: s } : { until: s });
+  const bound = boundary === 'since' ? resolved.afterDate : resolved.beforeDate;
+  const inclusive = boundary === 'since' ? resolved.afterDateInclusive === true : resolved.beforeDateInclusive === true;
+  if (!bound) throw new TypeError(`invalid ${boundary} value: ${JSON.stringify(raw)}`);
+  return { iso: normalizeStrictUtcTimestamp(bound, boundary), inclusive };
+}
+
+function resolveGatherDateBounds(opts: ThinkGatherOpts): GatherDateBounds {
+  let lower: UtcDateBound | undefined;
+  let upper: UtcDateBound | undefined;
+  if (opts.afterDate !== undefined) {
+    lower = { iso: normalizeStrictUtcTimestamp(opts.afterDate, 'afterDate'), inclusive: opts.afterDateInclusive === true };
+  }
+  if (opts.beforeDate !== undefined) {
+    upper = { iso: normalizeStrictUtcTimestamp(opts.beforeDate, 'beforeDate'), inclusive: opts.beforeDateInclusive === true };
+  }
+  if (opts.since !== undefined && opts.since.trim() !== '') {
+    const r = resolvePartialOrSearchBound(opts.since, 'since');
+    lower = lower ? resolveTighterLowerBound(lower, r) : r;
+  }
+  if (opts.until !== undefined && opts.until.trim() !== '') {
+    const r = resolvePartialOrSearchBound(opts.until, 'until');
+    upper = upper ? resolveTighterUpperBound(upper, r) : r;
+  }
+  if (opts.window && opts.windowSource === 'caller') {
+    if (opts.window.startMs !== null) {
+      if (!Number.isFinite(opts.window.startMs)) throw new TypeError(`invalid window.startMs value: ${String(opts.window.startMs)}`);
+      const startMs = Math.trunc(opts.window.startMs);
+      const startUs = BigInt(startMs) * 1000n;
+      if (startUs < MIN_UTC_MICROS || startUs > MAX_UTC_MICROS) {
+        throw new TypeError(`window.startMs year out of range: ${String(opts.window.startMs)}`);
+      }
+      const wLower: UtcDateBound = { iso: normalizeStrictUtcTimestamp(new Date(startMs).toISOString(), 'window.startMs'), inclusive: true };
+      lower = lower ? resolveTighterLowerBound(lower, wLower) : wLower;
+    }
+    if (opts.window.endMs !== null) {
+      if (!Number.isFinite(opts.window.endMs)) throw new TypeError(`invalid window.endMs value: ${String(opts.window.endMs)}`);
+      const endMs = Math.trunc(opts.window.endMs);
+      const endUs = BigInt(endMs) * 1000n;
+      if (endUs < MIN_UTC_MICROS || endUs > MAX_UTC_MICROS) {
+        throw new TypeError(`window.endMs year out of range: ${String(opts.window.endMs)}`);
+      }
+      const nextMsUs = endUs + 1000n;
+      const wUpper: UtcDateBound = nextMsUs > MAX_UTC_MICROS
+        ? { iso: '9999-12-31T23:59:59.999999Z', inclusive: true }
+        : { iso: normalizeStrictUtcTimestamp(new Date(endMs + 1).toISOString(), 'window.endMs'), inclusive: false };
+      upper = upper ? resolveTighterUpperBound(upper, wUpper) : wUpper;
+    }
+  }
+  return {
+    ...(lower ? { afterDate: lower.iso, afterDateInclusive: lower.inclusive } : {}),
+    ...(upper ? { beforeDate: upper.iso, beforeDateInclusive: upper.inclusive } : {}),
+  };
+}
+
 export async function runGather(
   engine: BrainEngine,
   opts: ThinkGatherOpts,
@@ -158,6 +238,8 @@ export async function runGather(
 
   const warnings: string[] = [];
   const window = opts.window;
+  const resolvedBounds = resolveGatherDateBounds(opts);
+  const hasDateBounds = Boolean(resolvedBounds.afterDate || resolvedBounds.beforeDate);
 
   const toSearchResult = (page: Page, rank: number, lead: string): SearchResult => ({
     slug: page.slug, page_id: page.id, title: page.title, type: page.type,
@@ -174,6 +256,16 @@ export async function runGather(
   const searchDegraded = new Set<string>();
   const onMeta = (m: HybridSearchMeta) => { for (const d of m.degraded ?? []) if (affectsRecall(d)) searchDegraded.add(d.stage); };
 
+  const filterSearchHitsByBounds = async (hits: SearchResult[]): Promise<SearchResult[]> => {
+    if (!hasDateBounds || hits.length === 0) return hits;
+    const ok = await filterPageRefsByTemporalBounds(
+      engine,
+      hits.map(h => ({ slug: h.slug, source_id: h.source_id ?? opts.sourceId ?? 'default' })),
+      { ...pageScope, ...resolvedBounds },
+    );
+    return hits.filter(h => ok.has(`${h.source_id ?? opts.sourceId ?? 'default'}::${h.slug}`));
+  };
+
   // Stream 1: hybrid page search (existing primitive).
   // Both legs opt out of the reader-facing trims (autocut #4561, adaptive
   // return #5890): each cuts BEFORE the limit slice, so an evidence gather
@@ -185,18 +277,36 @@ export async function runGather(
       expansion: false,
       ...INTERNAL_BREADTH_SEARCH_OPTS,
       ...pageScope,
+      ...resolvedBounds,
       decide,
       onMeta,
-    })),
-    engine.listPages({
-      ...(window.startMs !== null ? { effective_after: new Date(window.startMs).toISOString() } : {}),
-      ...(window.endMs !== null ? { effective_before: new Date(window.endMs).toISOString() } : {}),
-      limit: 50, ...pageScope,
-      excludeSlugPrefixes: resolveHardExcludes(),
-    }).then(async pages => {
-      const leads = await visibleLeads(pages);
-      return pages.map((page, rank) => toSearchResult(page, rank, leads[rank]!));
-    }).catch((e) => {
+    })).then(filterSearchHitsByBounds),
+    (hasDateBounds
+      ? listWindowFloorPagesWithTemporalBounds(engine, {
+          ...pageScope, ...resolvedBounds,
+          windowStartMs: window.startMs, windowEndMs: window.endMs,
+          limit: 50, excludeSlugPrefixes: resolveHardExcludes(),
+        }).then(async rows => {
+          const leads = (await overlaidBoundedRows(engine, rows.map(r => ({ slug: r.slug, source_id: r.source_id, compiled_truth: r.lead ?? '' }))))
+            .map(r => opts.remote === false ? r.compiled_truth ?? '' : boundedProjectedPrefix(r.compiled_truth));
+          return rows.map((row, rank): SearchResult => ({
+            slug: row.slug, page_id: row.id, title: row.title, type: row.type,
+            chunk_text: leads[rank]!, chunk_source: 'compiled_truth',
+            chunk_id: 0, chunk_index: 0, score: 1 / (51 + rank), stale: false,
+            source_id: row.source_id, effective_date: row.effective_date,
+            effective_date_source: row.effective_date_source,
+          }));
+        })
+      : engine.listPages({
+          ...(window.startMs !== null ? { effective_after: new Date(window.startMs).toISOString() } : {}),
+          ...(window.endMs !== null ? { effective_before: new Date(window.endMs).toISOString() } : {}),
+          limit: 50, ...pageScope, excludeSlugPrefixes: resolveHardExcludes(),
+        }).then(async pages => {
+          const leads = await visibleLeads(pages);
+          return pages.map((page, rank) => toSearchResult(page, rank, leads[rank]!));
+        })
+    ).catch((e) => {
+      rethrowCapabilityRefusal(e);
       warnings.push('GATHER_WINDOW_FLOOR_FAILED');
       process.stderr.write(`[think.gather] window floor failed: ${(e as Error).message}\n`);
       return [] as SearchResult[];
@@ -213,20 +323,30 @@ export async function runGather(
     expansion: false,
     ...INTERNAL_BREADTH_SEARCH_OPTS,
     ...pageScope,
+    ...resolvedBounds,
     decide,
     onMeta,
-  }))).catch((e) => {
+  })).then(filterSearchHitsByBounds)).catch((e) => {
+    rethrowCapabilityRefusal(e);
     warnings.push('GATHER_HYBRID_FAILED');
     process.stderr.write(`[think.gather] hybrid stream failed: ${(e as Error).message}\n`);
     return [] as SearchResult[];
   });
 
   // Stream 2: keyword search across takes.
-  const takesKwPromise = engine.searchTakes(opts.question, {
-    limit: takesLimit,
-    ...pageScope,
-    eligibility: {},
-  }).catch((e) => {
+  const takesKwPromise = (hasDateBounds
+    ? searchTakesWithTemporalBounds(engine, { kind: 'keyword', query: opts.question }, {
+        limit: takesLimit,
+        ...pageScope,
+        ...resolvedBounds,
+      })
+    : engine.searchTakes(opts.question, {
+        limit: takesLimit,
+        ...pageScope,
+        eligibility: {},
+      })
+  ).catch((e) => {
+    rethrowCapabilityRefusal(e);
     warnings.push('GATHER_TAKES_KEYWORD_FAILED');
     process.stderr.write(`[think.gather] takes-keyword stream failed: ${(e as Error).message}\n`);
     return [] as TakeHit[];
@@ -234,11 +354,19 @@ export async function runGather(
 
   // Stream 3: vector search across takes (only when an embedding is supplied).
   const takesVecPromise: Promise<TakeHit[]> = opts.questionEmbedding
-    ? engine.searchTakesVector(opts.questionEmbedding, {
-        limit: takesLimit,
-        ...pageScope,
-        eligibility: {},
-      }).catch((e) => {
+    ? (hasDateBounds
+        ? searchTakesWithTemporalBounds(engine, { kind: 'vector', embedding: opts.questionEmbedding }, {
+            limit: takesLimit,
+            ...pageScope,
+            ...resolvedBounds,
+          })
+        : engine.searchTakesVector(opts.questionEmbedding, {
+            limit: takesLimit,
+            ...pageScope,
+            eligibility: {},
+          })
+      ).catch((e) => {
+        rethrowCapabilityRefusal(e);
         warnings.push('GATHER_TAKES_VECTOR_FAILED');
         process.stderr.write(`[think.gather] takes-vector stream failed: ${(e as Error).message}\n`);
         return [] as TakeHit[];
@@ -246,12 +374,16 @@ export async function runGather(
     : Promise.resolve([] as TakeHit[]);
 
   // Stream 4: graph walk (anchor only).
+  let graphFailed = false;
   const graphRefs: Array<{ slug: string; sourceId: string }> = [];
   const graphPromise: Promise<string[]> = opts.anchor
-    ? engine.traversePaths(opts.anchor, { depth: graphDepth, direction: 'both', ...pageScope })
-        .then(paths => {
-          const slugs = new Set<string>([opts.anchor!]);
-          for (const p of paths) {
+    ? (hasDateBounds
+        ? traversePathsWithTemporalBounds(engine, opts.anchor, { depth: graphDepth, ...pageScope, ...resolvedBounds })
+        : engine.traversePaths(opts.anchor, { depth: graphDepth, direction: 'both', ...pageScope })
+      )
+        .then((kept) => {
+          const slugs = new Set<string>();
+          for (const p of kept) {
             slugs.add(p.from_slug);
             slugs.add(p.to_slug);
             graphRefs.push({ slug: p.from_slug, sourceId: p.from_source_id }, { slug: p.to_slug, sourceId: p.to_source_id });
@@ -259,6 +391,8 @@ export async function runGather(
           return Array.from(slugs);
         })
         .catch((e) => {
+          rethrowCapabilityRefusal(e);
+          graphFailed = true;
           warnings.push('GATHER_GRAPH_FAILED');
           process.stderr.write(`[think.gather] graph stream failed: ${(e as Error).message}\n`);
           return [] as string[];
@@ -271,8 +405,18 @@ export async function runGather(
   // anchor CONTENT to the prompt. Fetch the page directly so its
   // compiled_truth always reaches the <pages> block.
   let anchorHydrateFailed = false;
+  const resolveAnchorPage = async (): Promise<Page | null> => {
+    const slug = opts.anchor!;
+    if (!hasDateBounds) {
+      return engine.getPage(slug, pageScope);
+    }
+    const winnerSource = await resolveAnchorSourceWithTemporalBounds(engine, slug, { ...pageScope, ...resolvedBounds });
+    if (!winnerSource) return null;
+    return engine.getPage(slug, { ...pageScope, sourceId: winnerSource, sourceIds: undefined });
+  };
   const anchorPagePromise: Promise<Page | null> = opts.anchor
-    ? engine.getPage(opts.anchor, pageScope).catch((e) => {
+    ? resolveAnchorPage().catch((e) => {
+        rethrowCapabilityRefusal(e);
         anchorHydrateFailed = true;
         warnings.push('GATHER_ANCHOR_HYDRATE_FAILED');
         process.stderr.write(`[think.gather] anchor hydrate failed: ${(e as Error).message}\n`);
@@ -287,14 +431,14 @@ export async function runGather(
   // Diagnostics honesty: count hybrid's own hits BEFORE the synthetic
   // anchor row is (possibly) unshifted below.
   const pagesFromHybrid = pages.length;
+  const anchorEligible = Boolean(anchorPage);
 
-  if (opts.anchor && !anchorPage && !anchorHydrateFailed) {
-    // The anchor slug resolves to no page (typo, wrong source scope, or
-    // deleted). Distinct from a hydrate ERROR: the caller asked to anchor on
-    // something that isn't there.
+  if (opts.anchor && !anchorEligible && !anchorHydrateFailed) {
+    // The anchor slug resolves to no eligible page (typo, wrong source scope,
+    // deleted, or outside the temporal cutoff). Distinct from a hydrate ERROR.
     warnings.push('ANCHOR_PAGE_NOT_FOUND');
   }
-  if (anchorPage && !pages.some(p => p.slug === anchorPage.slug)) {
+  if (anchorEligible && anchorPage && !pages.some(p => p.slug === anchorPage.slug)) {
     pages.unshift({
       slug: anchorPage.slug,
       page_id: anchorPage.id,
@@ -319,18 +463,37 @@ export async function runGather(
   ).slice(0, takesLimit);
 
   for (const stage of searchDegraded) warnings.push(`${GATHER_DEGRADED_PREFIX}${stage}`);
+  const includeAnchorInGraph = Boolean(opts.anchor && !graphFailed && (!hasDateBounds || anchorEligible));
+  const finalGraphSlugs = graphFailed
+    ? []
+    : includeAnchorInGraph
+      ? (graphSlugs.includes(opts.anchor!) ? graphSlugs : [opts.anchor!, ...graphSlugs])
+      : (hasDateBounds ? [] : graphSlugs);
+  const anchorSourceId = anchorPage?.source_id ?? opts.sourceId ?? 'default';
+  const rawGraphRefs = graphFailed
+    ? []
+    : includeAnchorInGraph
+      ? [{ slug: opts.anchor!, sourceId: anchorSourceId }, ...graphRefs]
+      : (hasDateBounds ? [] : graphRefs);
+  const seenGraphRefs = new Set<string>();
+  const finalGraphRefs = rawGraphRefs.filter(ref => {
+    const key = `${ref.sourceId}:${ref.slug}`;
+    if (seenGraphRefs.has(key)) return false;
+    seenGraphRefs.add(key);
+    return true;
+  });
   return {
     pages: pages.slice(0, gatherLimit),
     takes: fusedTakes,
-    graphSlugs,
-    graphRefs: opts.anchor ? [{ slug: opts.anchor, sourceId: anchorPage?.source_id ?? opts.sourceId ?? 'default' }, ...graphRefs] : graphRefs,
+    graphSlugs: finalGraphSlugs,
+    graphRefs: finalGraphRefs,
     outsideWindowSlugs,
     warnings,
     diagnostics: {
       pagesFromHybrid,
       takesFromKeyword: takesKw.length,
       takesFromVector: takesVec.length,
-      graphHits: graphSlugs.length,
+      graphHits: finalGraphSlugs.length,
       questionSanitizedFor: sanitizedQuestion === opts.question ? 'none' : 'expansion',
       ...(windowDiagnostic ? { window: windowDiagnostic } : {}),
     },

@@ -64,18 +64,32 @@ export async function runPhaseBookkeepingGc(engine: BrainEngine, dryRun: boolean
   const purgedAppliedCaptures = await (await import('../ingestion/applied-captures.ts')).purgeStaleAppliedCaptures(engine);
   let purgedFeedback = { events: 0, weights: 0 };
   try { purgedFeedback = await (await import('../feedback/store.ts')).pruneRetrievalFeedback(engine, (await (await import('../feedback/settings.ts')).loadFeedbackSettings(engine)).eventRetentionDays); } catch { /* pre-v207 brain */ }
+  let purgedWriteGateReceipts = 0;
+  let receiptPruneError: string | null = null;
+  try {
+    purgedWriteGateReceipts = await (await import('../write-gate-store.ts')).pruneWriteGateReceipts(engine);
+  } catch (err) { // capability-refusal-ok: raw-SQL refusal on Rust engine skips receipt pruning without aborting later GC steps
+    const { isEngineCapabilityRefusal } = await import('../engine-capability-refusal.ts');
+    const code = (err as { code?: string })?.code;
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!isEngineCapabilityRefusal(err) && code !== '42P01' && !/relation "write_gate_receipts" does not exist/i.test(msg)) {
+      receiptPruneError = msg;
+    }
+  }
   let secretPublish: Record<string, number> = {};
   try { secretPublish = await (await import('../git/redact-finish.ts')).secretPublishMaintenance(engine); } catch { /* never fatal */ }
   const rechecks = await heldWriteRechecks(engine, false);
   // A sweep that failed or could not see its evidence leaves held text it owes; the phase says so instead of ok.
   const sweepOwed = rechecks?.status === 'fail' || rechecks?.status === 'unknown';
+  const warn = sweepOwed || receiptPruneError !== null;
   return {
     phase: 'bookkeeping_gc',
-    status: sweepOwed ? 'warn' : 'ok',
+    status: warn ? 'warn' : 'ok',
     duration_ms: 0,
     summary:
       `${purgedCheckpoints} stale op_checkpoint(s), ${purgedBrainstormCheckpoints} stale brainstorm checkpoint(s), ` +
       `${purgedBatchRetryAuditFiles} stale batch-retry audit file(s) and ${purgedVolunteerEvents} stale volunteer event(s)` +
+      (receiptPruneError ? `; write-gate receipt prune failed (${receiptPruneError})` : '') +
       (sweepOwed ? `; the held-write recheck did not run to the end (${rechecks!.status}${rechecks!.reason ? `: ${String(rechecks!.reason)}` : ''})` : ''),
     details: {
       purged_checkpoints_count: purgedCheckpoints,
@@ -85,6 +99,8 @@ export async function runPhaseBookkeepingGc(engine: BrainEngine, dryRun: boolean
       ...(purgedDecisionReceipts > 0 ? { purged_decision_receipts_count: purgedDecisionReceipts } : {}),
       ...(purgedAppliedCaptures > 0 ? { purged_applied_captures_count: purgedAppliedCaptures } : {}),
       ...(purgedFeedback.events + purgedFeedback.weights > 0 ? { purged_retrieval_feedback_events_count: purgedFeedback.events, purged_retrieval_weights_count: purgedFeedback.weights } : {}),
+      ...(purgedWriteGateReceipts > 0 ? { purged_write_gate_receipts_count: purgedWriteGateReceipts } : {}),
+      ...(receiptPruneError ? { write_gate_receipt_prune_error: receiptPruneError } : {}),
       ...secretPublish,
       ...(rechecks ? { held_write_rechecks: rechecks } : {}),
     },

@@ -1421,7 +1421,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "1463 column(s) verified against live schema",
+          "message": "1568 column(s) verified against live schema",
           "name": "schema_columns",
           "priority": "hygiene",
           "status": "ok"
@@ -1429,7 +1429,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "All 204 table(s) the applied migrations create exist.",
+          "message": "All 212 table(s) the applied migrations create exist.",
           "name": "schema_missing_tables",
           "priority": "p0",
           "status": "ok"
@@ -3915,6 +3915,22 @@
           "elapsed_ms": "<volatile>",
           "message": "No compiled summary hygiene issues.",
           "name": "compiled_context_withdrawal_hygiene",
+          "priority": "hygiene",
+          "status": "ok"
+        },
+        {
+          "category": "brain",
+          "details": {
+            "dry_run_only": true,
+            "mutation_performed": false,
+            "restricted_origin_fanned": 0,
+            "suppressed_origin_active": 0,
+            "total_guarded": 0,
+            "withdrawn_still_active": 0
+          },
+          "elapsed_ms": "<volatile>",
+          "message": "No active legacy fact rows are hidden by read-time withdrawal, restricted-origin, or suppressed-origin guards (dry-run count only; no database changes).",
+          "name": "legacy_facts_read_guard",
           "priority": "hygiene",
           "status": "ok"
         },

@@ -44,9 +44,10 @@ import { emptyHome, withEnv } from '../helpers/with-env.ts';
 
 /** GST-687: the fixture pages carry no owner tier, so a remote reader gets each one's evidence fenced as a quote of its slug. */
 function asRead(remote: boolean, row: SearchResult, text: string): string {
-  if (!remote) return text;
+  const hdr = '[observed unknown]\n';
+  if (!remote) return hdr + text;
   expect((row as SearchResult & { quoted?: string }).quoted).toBe('transcript');
-  return fenceTranscriptText(text, row.slug);
+  return hdr + fenceTranscriptText(text, row.slug);
 }
 
 const FIXTURE = join(import.meta.dir, '../fixtures/goldens/evidence-delivery/off-path.json');
@@ -105,6 +106,7 @@ describe('evidence delivery parity', () => {
       const want = JSON.parse(readFileSync(FIXTURE, 'utf8')) as Record<string, string>;
       await engine.setConfig('search.return_unit', 'chunk');
       await engine.setConfig('think.return_unit', 'chunk');
+      await engine.setConfig('search.evidence_date_header', 'false');
       try {
         const got = await keyless(() => captureOffPath(engine));
         for (const key of Object.keys(want)) expect(`${key}: ${got[key]}`).toBe(`${key}: ${withCostWave(key, want[key])}`);
@@ -124,7 +126,7 @@ describe('evidence delivery parity', () => {
           }
         }
       } finally {
-        await engine.executeRaw(`DELETE FROM config WHERE key IN ('search.return_unit', 'think.return_unit')`);
+        await engine.executeRaw(`DELETE FROM config WHERE key IN ('search.return_unit', 'think.return_unit', 'search.evidence_date_header')`);
       }
     }, 120_000);
 

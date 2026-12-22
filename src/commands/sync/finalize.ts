@@ -29,20 +29,26 @@ import {
   readMetafilePagesMode,
 } from '../../core/sync.ts';
 import { shouldLogIngest } from '../import.ts';
+import { indexMarkdownTree, withPreservedLinkTargets, UnreadableMarkdownTreeError, type MarkdownTree, type MarkdownWalkFilter } from '../extract-tree.ts';
+import { isPrunedUnreadableDir, isSubtreeExcludedDir } from './uncheckable.ts';
 import type { SyncResult } from '../sync.ts';
 import { settleLegacyHolds } from './holds.ts';
 import { gitlinkFields } from './unsupported-paths.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
+import { embedRechunkedPages, shouldDeferRechunkEmbedForCost } from './rechunk.ts';
 import { partial, flushCheckpoint } from './sync-run.ts';
 import type { SyncPlan, SyncRun } from './sync-run.ts';
 
 export async function finishWithoutChanges(
   engine: BrainEngine,
-  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'lastCommit' | 'pin' | 'pullFailed' | 'ckpt' | 'malformedSkipped' | 'totalChanges' | 'holds' | 'gitlinks' | 'metafilePages'>,
+  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'lastCommit' | 'pin' | 'pullFailed' | 'ckpt' | 'malformedSkipped' | 'totalChanges' | 'holds' | 'gitlinks' | 'metafilePages' | 'workingTreeUncheckable' | 'upgradeRechunk'>,
   swept: number,
 ): Promise<SyncResult | undefined> {
-  const { opts, company, gitContextRoot, lastCommit, pin, pullFailed, ckpt, malformedSkipped, totalChanges, metafilePages } = plan;
+  const { opts, company, gitContextRoot, lastCommit, pin, pullFailed, ckpt, malformedSkipped, totalChanges, metafilePages, upgradeRechunk } = plan;
   if (totalChanges === 0) {
+    const rechunkPages = upgradeRechunk ? [...upgradeRechunk.pagesAffected] : [];
+    const rechunkChunks = upgradeRechunk?.chunksCreated ?? 0;
+    const rechunkPendingChars = upgradeRechunk?.pendingChars ?? 0;
     await settleLegacyHolds(engine, plan.holds);
     // #3068: same guard as the git-HEAD-equality gate above — a failed pull
     // plus zero imports must not produce a clean `up_to_date` (and must not
@@ -59,11 +65,51 @@ export async function finishWithoutChanges(
       return buildPartialResult({
         fromCommit: lastCommit,
         toCommit: lastCommit,
-        filesImported: 0,
-        pagesAffected: [],
-        chunksCreated: 0,
-        added: 0, modified: 0, deleted: swept, renamed: 0,
+        filesImported: rechunkPages.length,
+        pagesAffected: rechunkPages,
+        chunksCreated: rechunkChunks,
+        added: 0, modified: rechunkPages.length, deleted: swept, renamed: 0,
         reason: 'pull_failed',
+      });
+    }
+    if (plan.workingTreeUncheckable?.length) {
+      serr(
+        `[sync] ${plan.workingTreeUncheckable.length} working-tree path(s) could not be checked — reporting partial ` +
+        `(not up_to_date); sync anchor unchanged at ${lastCommit.slice(0, 8)}.`,
+      );
+      return buildPartialResult({
+        fromCommit: lastCommit,
+        toCommit: lastCommit,
+        filesImported: rechunkPages.length,
+        pagesAffected: rechunkPages,
+        chunksCreated: rechunkChunks,
+        added: 0, modified: rechunkPages.length, deleted: swept, renamed: 0,
+        reason: 'unreadable_paths',
+      });
+    }
+    if (opts.signal?.aborted) {
+      return buildPartialResult({
+        fromCommit: lastCommit,
+        toCommit: lastCommit,
+        filesImported: rechunkPages.length,
+        pagesAffected: rechunkPages,
+        chunksCreated: rechunkChunks,
+        added: 0, modified: rechunkPages.length, deleted: swept, renamed: 0,
+        reason: 'timeout',
+      });
+    }
+    const embedOutcome = rechunkPages.length > 0
+      ? await embedRechunkedPages(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, rechunkPages, rechunkPendingChars, opts)
+      : { embedded: 0 };
+    if (opts.signal?.aborted) {
+      return buildPartialResult({
+        fromCommit: lastCommit,
+        toCommit: lastCommit,
+        filesImported: rechunkPages.length,
+        pagesAffected: rechunkPages,
+        chunksCreated: rechunkChunks,
+        added: 0, modified: rechunkPages.length, deleted: swept, renamed: 0,
+        reason: 'timeout',
       });
     }
     // Update sync state even with no syncable changes (git advanced). v0.42.x
@@ -89,13 +135,14 @@ export async function finishWithoutChanges(
     // sweep orphaned `<rename:…>` sentinels here too.
     await sweepOrphanedRenameSentinels(engine, opts.sourceId ?? DEFAULT_SOURCE_ID);
     return {
-      status: swept > 0 ? 'synced' : 'up_to_date',
+      status: swept > 0 || rechunkPages.length > 0 ? 'synced' : 'up_to_date',
       fromCommit: lastCommit,
       toCommit: pin,
-      added: 0, modified: 0, deleted: swept, renamed: 0,
-      chunksCreated: 0,
-      embedded: 0,
-      pagesAffected: [],
+      added: 0, modified: rechunkPages.length, deleted: swept, renamed: 0,
+      chunksCreated: rechunkChunks,
+      embedded: embedOutcome.embedded,
+      pagesAffected: rechunkPages,
+      ...(embedOutcome.embedDeferralReason ? { embedDeferralReason: embedOutcome.embedDeferralReason } : {}),
       ...(malformedSkipped.length > 0 ? { malformedSkipped: malformedSkipped.length } : {}),
       ...gitlinkFields(plan),
     };
@@ -120,6 +167,35 @@ export async function finalizeIncrementalSync(
     return await partial(run, plan, 'timeout');
   }
 
+  // #12104: do not advance working-tree sync state OR pin/retain a completed-paths
+  // checkpoint while unreadable paths prevented verifying the tree. Clearing the
+  // checkpoint ensures recovery re-checks modified working-tree files (unchanged
+  // files already written short-circuit via content_hash; extract --stale covers
+  // any deferred extraction).
+  if (plan.workingTreeUncheckable?.length) {
+    run.deregisterCheckpointCleanup();
+    await clearOpCheckpoint(engine, plan.ckpt.paths);
+    if (!plan.company) await clearOpCheckpoint(engine, plan.ckpt.target);
+    const failedPaths = new Set(run.failedFiles.map(f => f.path));
+    await settleLegacyHolds(engine, plan.holds, [...filtered.deleted, ...filtered.renamed.map(r => r.from)].filter(p => !failedPaths.has(p)));
+    serr(
+      `[sync] ${plan.workingTreeUncheckable.length} working-tree path(s) could not be checked — reporting partial; ` +
+      `sync anchor unchanged at ${lastCommit.slice(0, 8)}.`,
+    );
+    return buildPartialResult({
+      fromCommit: lastCommit,
+      toCommit: lastCommit,
+      filesImported: run.filesImported,
+      pagesAffected,
+      chunksCreated: run.chunksCreated,
+      added: filtered.added.length,
+      modified: filtered.modified.length,
+      deleted: filtered.deleted.length + run.swept,
+      renamed: filtered.renamed.length,
+      reason: 'unreadable_paths',
+    });
+  }
+
   // v0.42.x (#1794): bank the final completed set before the gate so a block /
   // rewrite still persists everything drained this run (the next run resumes).
   await flushCheckpoint(run);
@@ -138,9 +214,12 @@ export async function finalizeIncrementalSync(
 
   const elapsed = Date.now() - start;
 
-  const gated = await applyBookmarkGate(run, plan, headVerificationSucceeded);
+  const extractSlugs = !opts.noExtract && totalChanges <= 100
+    ? await collectExtractSlugs(run, opts.sourceId ?? DEFAULT_SOURCE_ID)
+    : [];
+  const gated = await applyBookmarkGate(run, plan, headVerificationSucceeded, extractSlugs);
   if ('done' in gated) return gated.done;
-  const { gate } = gated;
+  const { gate, prefetchedTree } = gated;
 
   // Advanced. Surface what the gate did past the failures.
   if (gate.acknowledged > 0) {
@@ -179,14 +258,19 @@ export async function finalizeIncrementalSync(
     });
   }
 
-  const extractError = await extractAffectedPages(run, plan);
+  const extractError = await extractAffectedPages(run, plan, { tree: prefetchedTree, slugs: extractSlugs });
 
   await backstopAffectedPageFacts(run, plan);
 
-  const { embedded, embedSlugs } = await embedAffectedPages(run, plan, noEmbed);
+  const rechunk = plan.upgradeRechunk;
+  const incrementalSet = new Set(pagesAffected);
+  const rechunkOnlySlugs = (rechunk?.pagesAffected ?? []).filter(slug => !incrementalSet.has(slug) && !run.deletedSlugs.has(slug));
+  const combinedPagesAffected = rechunkOnlySlugs.length > 0 ? [...pagesAffected, ...rechunkOnlySlugs] : pagesAffected;
+  const combinedTotalChanges = totalChanges + rechunkOnlySlugs.length;
+  const { embedded, embedSlugs, costDeferred } = await embedAffectedPages(run, plan, noEmbed, rechunkOnlySlugs);
   // #6722: the pages this run left large or embed_skip, read once after the imports.
   const { readPageSizeStates, addSizeState } = await import('../../core/page-embedding-budget.ts');
-  const sizeStates = (await readPageSizeStates(engine, opts.sourceId ?? 'default', pagesAffected.filter(slug => !run.deletedSlugs.has(slug))))
+  const sizeStates = (await readPageSizeStates(engine, opts.sourceId ?? 'default', combinedPagesAffected.filter(slug => !run.deletedSlugs.has(slug))))
     .reduce<import('../../core/page-embedding-budget.ts').SyncSizeStates | undefined>((tally, state) => addSizeState(tally, state), undefined);
 
   if (malformedSkipped.length > 0) {
@@ -203,21 +287,22 @@ export async function finalizeIncrementalSync(
     serr(`  (silence with: gbrain config set schema.type_warnings false)`);
   }
 
-  // A run that only re-screened held files (and imported none) changed nothing.
-  const onlyRescreened = totalChanges === (plan.holds?.rescreen.length ?? 0) && pagesAffected.length === 0 && run.swept === 0;
+  // A run that only re-screened held files (and imported none) changed nothing,
+  // unless a canonical chunker-upgrade re-chunk also rebuilt pages in this run.
+  const onlyRescreened = totalChanges === (plan.holds?.rescreen.length ?? 0) && combinedPagesAffected.length === 0 && extractSlugs.length === 0 && run.swept === 0;
   return {
     status: onlyRescreened ? 'up_to_date' : 'synced',
     fromCommit: lastCommit,
     toCommit: pin,
     added: filtered.added.length,
-    modified: filtered.modified.length,
+    modified: filtered.modified.length + rechunkOnlySlugs.length,
     deleted: filtered.deleted.length + run.swept,
     renamed: filtered.renamed.length,
-    chunksCreated: run.chunksCreated,
+    chunksCreated: run.chunksCreated + (rechunk?.chunksCreated ?? 0),
     embedded,
-    pagesAffected,
+    pagesAffected: combinedPagesAffected,
     ...(sizeStates ? { size_states: sizeStates } : {}),
-    ...(totalChanges > 100 && embedSlugs.length > 0 ? { embedDeferralReason: 'large_sync' as const } : {}),
+    ...((combinedTotalChanges > 100 || costDeferred) && embedSlugs.length > 0 ? { embedDeferralReason: 'large_sync' as const } : {}),
     malformedSkipped: malformedSkipped.length,
     ...(typeWarningsEnabled && typeWarnings.length > 0 ? { type_warnings: typeWarnings } : {}),
     ...(uncommittedDrift ? { uncommitted: uncommittedDrift } : {}),
@@ -285,13 +370,56 @@ async function verifyPinnedHead(run: SyncRun, plan: Pick<SyncPlan, 'company' | '
   return headVerificationSucceeded;
 }
 
+async function collectExtractSlugs(run: SyncRun, sourceId: string): Promise<string[]> {
+  const seen = new Set(run.pagesAffected);
+  const candidates = [...new Set(run.unchangedSlugs)].filter(s => !seen.has(s) && !run.deletedSlugs.has(s));
+  if (candidates.length === 0) return run.pagesAffected;
+  if (await run.engine.countStalePagesForExtraction({ sourceId }) === 0) return run.pagesAffected;
+  return [...run.pagesAffected, ...candidates];
+}
+
+export function buildExtractTreeFilter(
+  plan: Pick<SyncPlan, 'company' | 'inScope' | 'scopeRel' | 'excluded' | 'syncScopeRelPath' | 'syncOpts'>,
+): MarkdownWalkFilter {
+  const scoped = plan.syncScopeRelPath.length > 0;
+  const companyIncluded = plan.company
+    ? plan.company.plan.manifest.filter(e => e.disposition === 'included').map(e => e.path)
+    : null;
+  const isScopeAncestor = (p: string): boolean =>
+    p === '.' || p === '' || (scoped && (p === plan.syncScopeRelPath || plan.syncScopeRelPath.startsWith(`${p}/`)));
+  return {
+    rootRelative: plan.scopeRel,
+    includeHidden: plan.syncOpts.includeHidden,
+    shouldIgnoreUnreadable: (entry) => {
+      const p = entry.path;
+      if (entry.isDir !== false) {
+        if (isScopeAncestor(p)) return false;
+        if (!plan.inScope(p)) return true;
+        const rel = plan.scopeRel(p);
+        if (companyIncluded) {
+          return !companyIncluded.some(inc => inc === rel || inc.startsWith(`${rel}/`));
+        }
+        if (isSubtreeExcludedDir(p, plan.excluded)) return true;
+        if (isPrunedUnreadableDir(rel, plan.syncOpts.includeHidden)) return true;
+        return false;
+      }
+      if (!plan.inScope(p)) return true;
+      const rel = plan.scopeRel(p);
+      if (companyIncluded) return !companyIncluded.includes(rel);
+      return plan.excluded(p);
+    },
+  };
+}
+
 async function applyBookmarkGate(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'anchorPath' | 'lastCommit' | 'pin' | 'ckpt' | 'filtered' | 'holds' | 'metafilePages'>,
+  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'syncImportRoot' | 'anchorPath' | 'lastCommit' | 'pin' | 'ckpt' | 'filtered' | 'holds' | 'metafilePages' | 'inScope' | 'scopeRel' | 'excluded' | 'syncScopeRelPath' | 'syncOpts'>,
   headVerificationSucceeded: boolean,
-): Promise<{ done: SyncResult } | { gate: Awaited<ReturnType<typeof applySyncFailureGate>> }> {
+  extractSlugs: string[],
+): Promise<{ done: SyncResult } | { gate: Awaited<ReturnType<typeof applySyncFailureGate>>; prefetchedTree?: MarkdownTree }> {
   const { engine, succeededPaths, failedFiles, pagesAffected } = run;
-  const { opts, company, gitContextRoot, anchorPath, lastCommit, pin, ckpt, filtered, metafilePages } = plan;
+  const { opts, company, gitContextRoot, syncImportRoot, anchorPath, lastCommit, pin, ckpt, filtered, metafilePages } = plan;
+  let prefetchedTree: MarkdownTree | undefined;
   // issue #1939 — gate the bookmark through the shared failure ledger.
   //   • Fresh failures still BLOCK (fail-closed): the next sync re-walks the
   //     diff and re-attempts. Escape hatch: --skip-failed.
@@ -303,6 +431,19 @@ async function applyBookmarkGate(
   // `advance` is the bookmark write; the gate runs it ONLY when advancing, and
   // ALWAYS before marking anything auto-skipped/acknowledged (crash-atomic).
   const advance = async (): Promise<void> => {
+    // #12922: walk the markdown tree BEFORE advancing last_commit when inline
+    // extraction will run. If any non-pruned directory is unreadable (EACCES/EIO),
+    // abort fail-closed so saved links are preserved, affected pages stay stale,
+    // last_commit stays unchanged, and the next ordinary sync recovers once
+    // permissions return.
+    if (extractSlugs.length > 0) {
+      prefetchedTree = await withPreservedLinkTargets(
+        engine,
+        gitContextRoot,
+        await indexMarkdownTree(gitContextRoot, await readMetafilePagesMode(engine), buildExtractTreeFilter(plan)),
+        { sourceId: opts.sourceId, gitRoot: gitContextRoot, rowRoot: syncImportRoot },
+      );
+    }
     // v0.42.x (#1794): advance to the PINNED target (not live HEAD) — commits
     // past the pin are the next sync's pin..HEAD diff. `commitTimeMs(pin)` stamps
     // newest_content_at against the commit we drained to. `last_sync_at` is bumped
@@ -334,21 +475,52 @@ async function applyBookmarkGate(
     ...(headVerificationSucceeded ? ['<head>'] : []),
   ];
 
-  const gate = await applySyncFailureGate({
-    sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID,
-    failedFiles,
-    succeededPaths: resolvedPaths,
-    commit: pin,
-    skipFailed: !company && opts.skipFailed === true,
-    ...(company ? { threshold: 0 } : {}),
-    // GBRA-130 A-18: files of this drain imported this run or banked by an
-    // earlier run of it (an infra code on one file while others import goes
-    // chronic, also across resumes) and the import breaker's verdict (a run
-    // where most files failed counts no attempt and auto-skips nothing).
-    imported: run.filesImported + run.bankedImports,
-    systemic: run.itemRun.systemic() !== null,
-    advance,
-  });
+  let gate: Awaited<ReturnType<typeof applySyncFailureGate>>;
+  try {
+    gate = await applySyncFailureGate({
+      sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID,
+      failedFiles,
+      succeededPaths: resolvedPaths,
+      commit: pin,
+      skipFailed: !company && opts.skipFailed === true,
+      ...(company ? { threshold: 0 } : {}),
+      // GBRA-130 A-18: files of this drain imported this run or banked by an
+      // earlier run of it (an infra code on one file while others import goes
+      // chronic, also across resumes) and the import breaker's verdict (a run
+      // where most files failed counts no attempt and auto-skips nothing).
+      imported: run.filesImported + run.bankedImports,
+      systemic: run.itemRun.systemic() !== null,
+      advance,
+    });
+  } catch (err) {
+    if (err instanceof UnreadableMarkdownTreeError) {
+      await clearOpCheckpoint(engine, ckpt.paths);
+      if (!company) await clearOpCheckpoint(engine, ckpt.target);
+      serr(`  Link/timeline extraction failed: ${err.message}`);
+      serr(
+        `[sync] incremental sync encountered unreadable path(s) during link extraction — reporting partial; ` +
+        `sync anchor unchanged at ${lastCommit.slice(0, 8)}.`,
+      );
+      return {
+        done: {
+          ...buildPartialResult({
+            fromCommit: lastCommit,
+            toCommit: lastCommit,
+            filesImported: run.filesImported,
+            pagesAffected,
+            chunksCreated: run.chunksCreated,
+            added: filtered.added.length,
+            modified: filtered.modified.length,
+            deleted: filtered.deleted.length + run.swept,
+            renamed: filtered.renamed.length,
+            reason: 'unreadable_paths',
+          }),
+          extract_error: err.message,
+        },
+      };
+    }
+    throw err;
+  }
   // #3479 blocker 2 — self-heal for orphaned `<rename:…>` sentinels: a
   // force-push that invalidates the pinned target means the rename never
   // re-enters the diff, so the ordinary convergence path above can never
@@ -475,12 +647,16 @@ async function applyBookmarkGate(
       bankedFiles: run.bankedFiles,
     } };
   }
-  return { gate };
+  return { gate, prefetchedTree };
 }
 
-async function extractAffectedPages(run: SyncRun, plan: Pick<SyncPlan, 'opts' | 'gitContextRoot' | 'pin' | 'totalChanges'>): Promise<string | undefined> {
+async function extractAffectedPages(
+  run: SyncRun,
+  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'syncImportRoot' | 'pin' | 'totalChanges' | 'inScope' | 'scopeRel' | 'excluded' | 'syncScopeRelPath' | 'syncOpts'>,
+  prefetched?: { tree?: MarkdownTree; slugs?: string[] },
+): Promise<string | undefined> {
   const { engine, pagesAffected } = run;
-  const { opts, gitContextRoot, pin, totalChanges } = plan;
+  const { opts, gitContextRoot, syncImportRoot, pin, totalChanges } = plan;
   // Auto-extract links + timeline (cheap CPU, but skip-inline for LARGE syncs).
   // Thread opts.sourceId so the extract phase reconciles edges + timeline
   // entries against the right source — pre-fix (Data R1 HIGH 1) this phase
@@ -562,17 +738,22 @@ async function extractAffectedPages(run: SyncRun, plan: Pick<SyncPlan, 'opts' | 
       ` Run 'gbrain extract --stale${opts.sourceId ? ` --source-id ${opts.sourceId}` : ''}' to extract now.`,
     );
   }
+  const slugsToExtract = prefetched?.slugs ?? pagesAffected;
   let extractError: string | undefined;
-  if (!opts.noExtract && totalChanges <= 100 && pagesAffected.length > 0) {
+  if (!opts.noExtract && totalChanges <= 100 && slugsToExtract.length > 0) {
     try {
       const { extractLinksForSlugs, extractTimelineForSlugs, stampExtracted, slugsSafeToStamp } = await import('../extract.ts');
-      const { indexMarkdownTree } = await import('../extract-tree.ts');
       // #774: pages' source_path is git-root-relative, so extract resolves
       // files from gitContextRoot (== repoPath realpath when unscoped).
       // GBRA-133 2b.1: one tree walk per run, shared by both hooks.
-      const tree = await indexMarkdownTree(gitContextRoot, await readMetafilePagesMode(engine));
-      const linksResult = await extractLinksForSlugs(engine, gitContextRoot, pagesAffected, { ...extractOpts, tree });
-      const timelineResult = await extractTimelineForSlugs(engine, gitContextRoot, pagesAffected, { ...extractOpts, tree });
+      const tree = prefetched?.tree ?? await withPreservedLinkTargets(
+        engine,
+        gitContextRoot,
+        await indexMarkdownTree(gitContextRoot, await readMetafilePagesMode(engine), buildExtractTreeFilter(plan)),
+        { sourceId: opts.sourceId, gitRoot: gitContextRoot, rowRoot: syncImportRoot },
+      );
+      const linksResult = await extractLinksForSlugs(engine, gitContextRoot, slugsToExtract, { ...extractOpts, tree });
+      const timelineResult = await extractTimelineForSlugs(engine, gitContextRoot, slugsToExtract, { ...extractOpts, tree });
       if (linksResult.created > 0 || timelineResult.created > 0) {
         slog(`  Extracted: ${linksResult.created} links, ${timelineResult.created} timeline entries`);
       }
@@ -648,11 +829,12 @@ async function backstopAffectedPageFacts(run: SyncRun, plan: Pick<SyncPlan, 'opt
 
 async function embedAffectedPages(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'totalChanges'>,
+  plan: Pick<SyncPlan, 'opts' | 'totalChanges' | 'upgradeRechunk'>,
   noEmbed: boolean,
-): Promise<{ embedded: number; embedSlugs: string[] }> {
+  rechunkOnlySlugs: readonly string[] = [],
+): Promise<{ embedded: number; embedSlugs: string[]; costDeferred: boolean }> {
   const { engine, pagesAffected, deletedSlugs } = run;
-  const { opts, totalChanges } = plan;
+  const { opts, totalChanges, upgradeRechunk } = plan;
   // Auto-embed (skip for large syncs — embedding calls OpenAI).
   // Thread sourceId so incremental source syncs embed the page row they just
   // imported instead of falling back to the default source.
@@ -663,30 +845,43 @@ async function embedAffectedPages(
   // sync. Non-mismatch errors stay best-effort (rate limits, transient
   // network) — those shouldn't break sync.
   let embedded = 0;
+  let costDeferred = false;
   // #1284: never hand deleted slugs to the embedder — embedPage throws
   // 'Page not found' per deleted slug and logs one error line each. Filter
   // against this run's confirmed-deleted set (slugs re-imported later in the
   // run were removed from it at their push sites).
-  const embedSlugs = pagesAffected.filter((s) => !deletedSlugs.has(s));
-  if (!noEmbed && embedSlugs.length > 0 && pagesAffected.length <= 100) {
-    try {
-      const { runEmbedCore } = await import('../embed.ts');
-      const embedOpts = opts.sourceId
-        ? { slugs: embedSlugs, sourceId: opts.sourceId }
-        : { slugs: embedSlugs };
-      await runEmbedCore(engine, embedOpts);
-      embedded = embedSlugs.length;
-    } catch (e: unknown) {
-      const { EmbeddingDimMismatchError } = await import('../embed.ts');
-      if (e instanceof EmbeddingDimMismatchError) {
-        serr('\n' + e.recipeMessage + '\n');
-        serr(`Tip: pass --no-embed to sync without embedding, then`);
-        serr(`run 'gbrain embed --stale' after fixing the schema.\n`);
+  const incrementalEmbedSlugs = pagesAffected.filter((s) => !deletedSlugs.has(s));
+  const embedSlugs = rechunkOnlySlugs.length > 0
+    ? [...incrementalEmbedSlugs, ...rechunkOnlySlugs]
+    : incrementalEmbedSlugs;
+  const combinedTotal = totalChanges + rechunkOnlySlugs.length;
+  const hasPendingWork = incrementalEmbedSlugs.length > 0 || (upgradeRechunk?.pendingChars ?? 0) > 0;
+  if (!noEmbed && !opts.signal?.aborted && embedSlugs.length > 0 && hasPendingWork && embedSlugs.length <= 100 && combinedTotal <= 100) {
+    if (!opts.costApproved && upgradeRechunk && upgradeRechunk.pendingChars > 0 && await shouldDeferRechunkEmbedForCost(engine, upgradeRechunk.pendingChars)) {
+      costDeferred = true;
+      slog(`Text imported. Pending re-chunk embeddings exceed sync.cost_gate_min_usd; run 'gbrain embed --stale' to generate embeddings.`);
+    } else {
+      try {
+        const { runEmbedCore } = await import('../embed.ts');
+        const embedOpts = {
+          slugs: embedSlugs,
+          ...(opts.sourceId ? { sourceId: opts.sourceId } : {}),
+          ...(opts.signal ? { signal: opts.signal } : {}),
+        };
+        await runEmbedCore(engine, embedOpts);
+        if (!opts.signal?.aborted) embedded = embedSlugs.length;
+      } catch (e: unknown) {
+        const { EmbeddingDimMismatchError } = await import('../embed.ts');
+        if (e instanceof EmbeddingDimMismatchError) {
+          serr('\n' + e.recipeMessage + '\n');
+          serr(`Tip: pass --no-embed to sync without embedding, then`);
+          serr(`run 'gbrain embed --stale' after fixing the schema.\n`);
+        }
+        // Other errors stay best-effort — rate limits, transient network.
       }
-      // Other errors stay best-effort — rate limits, transient network.
     }
-  } else if (noEmbed || totalChanges > 100) {
+  } else if (noEmbed || combinedTotal > 100) {
     slog(`Text imported. Run 'gbrain embed --stale' to generate embeddings.`);
   }
-  return { embedded, embedSlugs };
+  return { embedded, embedSlugs, costDeferred };
 }

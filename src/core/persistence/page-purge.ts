@@ -46,11 +46,16 @@ import { faultPoint } from './fault-points.ts';
 import { writeOriginDeletedMarker } from './sync-markers.ts';
 import { withTrustKeep } from './context.ts';
 import { clearRebuildableCache } from './rebuildable-cache.ts';
-import { carryingNeedles, findRequestsForSlugs, JOURNAL_SWEEP_MATCH_CAP, recheckRequestsCarrying, redactRequestIntents, sweepRequestsCarrying, sweepRequestsForGroups,
+import { carryingNeedles, findRequestsCarrying, findRequestsForSlugs, JOURNAL_SWEEP_MATCH_CAP, recheckRequestsCarrying, redactRequestIntents, sweepRequestsCarrying, sweepRequestsForGroups,
   type IntentRedactionTarget, type JournalRecheck, type JournalSweep } from './intent-redaction.ts';
 import { dropPurgedFenceRows } from '../facts/purge-overlay.ts';
 import { isOutcomeMarker, outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { derivedRowsFrom, hideDerivedRows } from '../facts/derivation-inputs.ts';
+import { assertDerivedPurgeEffectsFit, assertDerivedPurgeGitConsumers, DERIVED_PURGE_NEEDLE_CAP, listDerivedFactTargetSlugs, mirrorScrubbedDerivedPagesToDisk, queueDerivedPurgeEffects, readDerivedPurgeClaims, readReferencedPageDerivationInputs, rebuildScrubbedDerivedPages, scrubDerivedPageFacts, scrubDerivedPurgeSecondaryStores, type DerivedPageScrubResult } from '../facts/derived-page-purge.ts';
+import { sourceMirrorReadOnly } from './mirror-read-only.ts';
+import { continueDerivationPurges } from '../page-body/segment-derive.ts';
+import { appendPurgeCommitted } from '../belief/purge-mirror.ts';
+import { markBeliefCommits } from '../belief/append.ts';
 import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
 import { contentHash } from '../utils.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
@@ -62,7 +67,7 @@ import { pageChangeReasons, requestsRecordingReasons, stripPageGitNotes } from '
 import { assertHeldPageKeys } from '../page-state/guards.ts';
 import { clearOwedPurges, recordOwedPurge } from './derived-origin-hold.ts';
 import { noteBelief } from '../belief/ledger.ts';
-import { appendPurgeIntent } from '../belief/purge-mirror.ts';
+import { appendPurgeIntent, type PurgeMirrorFact } from '../belief/purge-mirror.ts';
 import { scrubPurgedSlugs } from '../feedback/store.ts';
 import { scrubPurgedNameStores } from './purge-name-stores.ts';
 import { scrubPurgedSlugStores } from './purge-slug-stores.ts';
@@ -73,6 +78,8 @@ import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, derivedStrea
 
 /** #9743: the most unreferenced segment text one claim-sweep statement lowers and scans (one text is at most 1 MiB). */
 const CLAIM_SWEEP_CHUNK_BYTES = 4 * 1024 * 1024;
+/** #12022: extra terminal reservation for `delete_page --purge` so up to 50 derived targets' v2 effects fit comfortably. */
+export const DELETE_PAGE_PURGE_RECEIPT_RESERVE = 128 * 1024;
 
 export const PURGE_RESIDUALS = 'Removed from live stores: the page row with its chunks, versions, takes, timeline, links and raw data, the facts filed on it (tombstoned), '
   + 'its take proposals, open loops and core notices, the retrieval feedback and captured eval results naming the slug, the volunteer log rows and mention-gazetteer names for it, stored write intents for the slug and its attached file records, and the sealed secret store originals only this page referenced. Still out of reach: the brain repository\'s '
@@ -146,13 +153,20 @@ async function sweepForPurge(engine: BrainEngine, row: WriteRequest, claims: str
   const groups = [{ key: row.id, claims }], memberForms = new Map<string, Set<string>>();
   enterClaimStep(clock, 'purge_batch', undefined, 'db');
   const queued = forms.length ? await engine.executeRaw<{ id: string; slug: string }>(`SELECT id::text AS id,slug FROM persistence_requests
-    WHERE state='queued' AND source_id=$1 AND sequence>$2::bigint AND operation='delete_page' AND intent->>'purge'='true' ORDER BY sequence LIMIT $3`,
+    WHERE state='queued' AND source_id=$1 AND sequence>$2::bigint AND operation='delete_page' AND intent->>'purge'='true'
+      AND COALESCE(intent->>'retention','false')<>'true' ORDER BY sequence LIMIT $3`,
   [row.source_id, String(row.sequence), PURGE_SWEEP_BATCH_MEMBERS - 1]) : [];
   let budget = forms.length;
   for (const member of queued) {
     const [page] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id=$1 AND slug=$2', [row.source_id, member.slug]);
     if (!page) continue;
-    const memberClaims = (await readPurgeClaims(engine, row.source_id, member.slug, Number(page.id))).needles;
+    const memberRead = await readPurgeClaims(engine, row.source_id, member.slug, Number(page.id));
+    const memberRefInputs = await readReferencedPageDerivationInputs(engine, row.source_id, member.slug, Number(page.id));
+    const memberDerived = await readDerivedPurgeClaims(engine, row.source_id, [
+      { table: 'pages', id: Number(page.id) },
+      ...memberRefInputs.inputs,
+    ], new Set([member.slug]));
+    const memberClaims = [...new Set([...memberRead.needles, ...memberDerived.claims])];
     const memberNeedles = carryingNeedles(memberClaims);
     if (!memberNeedles.length) continue;
     if (budget + memberNeedles.length > PURGE_SWEEP_BATCH_NEEDLES) break;
@@ -186,6 +200,10 @@ export interface PreparedPagePurge {
   derivedSlugs: string[];
   /** Cross-source belief streams whose derived rows need a permanent `derived.hidden` cutoff in their owning source. */
   crossDerivedKeys?: Array<{ sourceId: string; slug: string }>;
+  /** #12022: derived target pages B rewritten in the purge transaction, consumed by afterEffects and afterCommit. */
+  scrubbedDerived?: DerivedPageScrubResult;
+  /** #12022: true when derived claims exceeded DERIVED_PURGE_NEEDLE_CAP during preparation. */
+  derivedNeedlesTruncated?: boolean;
 }
 
 /**
@@ -204,19 +222,41 @@ export async function linkStreamSlugs(engine: Pick<BrainEngine, 'executeRaw'>, s
  */
 export async function preparePagePurge(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot, clock: ClaimPhaseClock | undefined): Promise<PreparedPagePurge> {
   enterClaimStep(clock, 'purge_claims', undefined, 'db');
-  const { needles, factRows, takeRows } = await readPurgeClaims(engine, row.source_id, snapshot.page.slug, snapshot.page.id);
+  const { needles: directNeedles } = await readPurgeClaims(engine, row.source_id, snapshot.page.slug, snapshot.page.id);
+  const refInputs = await readReferencedPageDerivationInputs(engine, row.source_id, snapshot.page.slug, snapshot.page.id);
+  if (refInputs.truncated) {
+    throw opError('withdrawal_capacity', 'This page has too many derivation-referenced facts, takes, or timeline entries to walk in one pass.',
+      `Page ${snapshot.page.slug} in source ${row.source_id} exceeded the 1000-row referenced derivation input bound, so nothing was purged. Reduce its derived references or purge derived facts first.`);
+  }
+  const purgeInputs = [{ table: 'pages', id: snapshot.page.id }, ...refInputs.inputs];
+  const derivedWalk = await derivedRowsFrom(engine, purgeInputs, {
+    excludeOwnOf: { sourceId: row.source_id, slugs: [snapshot.page.slug], pageIds: [snapshot.page.id] },
+  });
+  if (derivedWalk.truncated) {
+    throw opError('withdrawal_capacity', 'Derived facts referencing this page exceed the single-pass walk cap, so nothing was purged.',
+      `Page ${snapshot.page.slug} in source ${row.source_id} has more derived rows than one purge pass can walk; purge or reduce derived facts referencing it first.`);
+  }
+  const derivedClaims = await readDerivedPurgeClaims(engine, row.source_id, purgeInputs, new Set([snapshot.page.slug]));
+  const needles = [...new Set([...directNeedles, ...derivedClaims.claims])];
   const [slugIndex] = await readRequestIndexStates(engine, [PERSISTENCE_REQUEST_SLUG_INTENT_INDEX]);
-  const sweep = await sweepForPurge(engine, row, needles, clock);
   const retention = row.intent?.retention === true;
+  // #12835: retention expiry (`retention: true`, host-only 72h soft-delete cleanup) is not a privacy erasure:
+  // it already skips content/fact/take tombstones, belief-ledger redaction, and derived page_versions redaction,
+  // and unmanaged retention expiry calls slug-indexed `redactExpiredPageJournal` only. Skip the unindexed
+  // O(persistence_requests) cross-page claim-substring sweep on `retention: true` while keeping slug-indexed
+  // redaction of the page's own requests in `sweepPurgedPage`. Explicit `--purge` and owed purges keep the
+  // full cross-page journal sweep intact.
+  const sweep: JournalSweep = retention
+    ? { targets: [], pendingAtScan: [], ceiling: null, scanned: 0, complete: true, watermark: null, batch: 1 }
+    : await sweepForPurge(engine, row, needles, clock);
   const ledger = await sourceHasBeliefEvents(engine, row.source_id);
-  const derivedLocated = !retention ? await derivedStreamRows(engine, (await derivedRowsFrom(engine, [{ table: 'pages', id: snapshot.page.id },
-    ...factRows.map(f => ({ table: 'facts', id: f.id })), ...takeRows.map(t => ({ table: 'takes', id: t.id }))])).rows) : [];
+  const derivedLocated = !retention ? await derivedStreamRows(engine, derivedWalk.rows) : [];
   const ledgerBySource = new Map<string, boolean>([[row.source_id, ledger]]);
   const hasLedger = async (src: string) => {
     if (!ledgerBySource.has(src)) ledgerBySource.set(src, await sourceHasBeliefEvents(engine, src));
     return ledgerBySource.get(src)!;
   };
-  const derived: string[] = [];
+  const derived: string[] = await listDerivedFactTargetSlugs(engine, row.source_id, purgeInputs, new Set([snapshot.page.slug]));
   const crossSeen = new Set<string>();
   const crossDerivedKeys: Array<{ sourceId: string; slug: string }> = [];
   for (const d of derivedLocated) {
@@ -230,7 +270,7 @@ export async function preparePagePurge(engine: BrainEngine, row: WriteRequest, s
   crossDerivedKeys.sort((a, b) => a.sourceId.localeCompare(b.sourceId) || a.slug.localeCompare(b.slug));
   const linked = ledger ? await linkStreamSlugs(engine, row.source_id, snapshot.page.id) : [];
   const derivedSlugs = [...new Set([...derived, ...linked])].filter(s => s !== snapshot.page.slug).sort();
-  return { needles, sweep, slugIndex: slugIndex?.state ?? 'missing', retention, derivedSlugs, ...(crossDerivedKeys.length ? { crossDerivedKeys } : {}) };
+  return { needles, sweep, slugIndex: slugIndex?.state ?? 'missing', retention, derivedSlugs, ...(crossDerivedKeys.length ? { crossDerivedKeys } : {}), ...(derivedClaims.truncated ? { derivedNeedlesTruncated: true } : {}) };
 }
 
 /** The in-transaction journal lookups a statement timeout ends as `purge_lookup_timeout` (also the purge's fault-point seams). */
@@ -368,6 +408,11 @@ export interface PurgedPageSweep {
   timelineCap?: number;
   /** A restored archive older than some stores: the stores it has. Absent means every store exists (the live database). */
   present?: ReadonlySet<string>;
+  /** #12022: tombstoned derived fact ids, claims, and hashes scrubbed from target entity pages B. */
+  derivedFactIds?: number[];
+  derivedTombstonedClaims?: string[];
+  derivedTombstonedHashes?: string[];
+  derivedNeedlesTruncated?: boolean;
 }
 
 /** The stores the shared sweep touches that an older restored archive may not have yet. */
@@ -386,28 +431,37 @@ type SweptStore = typeof PURGE_SWEEP_STORES[number];
  */
 export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): Promise<{ removed: Record<string, number>; blobs: string[]; missingCaches: string[]; complete: boolean }> {
   const { sourceId, slug, pageId, requestId, factIds, takeIds, needles, reasons } = input;
+  const allFactIds = input.derivedFactIds?.length ? [...new Set([...factIds, ...input.derivedFactIds])] : factIds;
   const lookup = input.lookup ?? (<T>(_point: PurgeLookupPoint, fn: () => Promise<T>) => fn());
   const has = (store: SweptStore) => !input.present || input.present.has(store);
   const timelineCap = input.timelineCap ?? TIMELINE_RECEIPT_CAP;
   const count = async (sql: string, params: unknown[]) => (await tx.executeRaw(sql, params)).length;
-  const refs = factIds.map(String);
+  const refs = allFactIds.map(String);
   const removed: Record<string, number> = {};
   // #9820: a batch answer for the page loses its text; a text-free marker keeps the attempt's accounting until its batch settles.
   if (has('model_batch_items')) removed.model_batch_items = await count(`UPDATE model_batch_items SET state=CASE WHEN state='applied' THEN state ELSE 'discarded' END, result_body=NULL, updated_at=now()
     WHERE source_id=$1 AND origin_kind='page' AND origin_key=$2 AND (result_body IS NOT NULL OR state IN ('queued','in_batch','succeeded','publishing')) RETURNING 1`, [sourceId, String(pageId)]);
   if (has('decide_review_queue')) removed.decide_review_queue = await count('DELETE FROM decide_review_queue WHERE source_id=$1 AND (a_ref=ANY($2::text[]) OR b_ref=ANY($2::text[])) RETURNING 1', [sourceId, refs]);
   if (has('decide_review_proposals')) removed.decide_review_proposals = await count('DELETE FROM decide_review_proposals WHERE source_id=$1 AND (a_ref=ANY($2::text[]) OR b_ref=ANY($2::text[])) RETURNING 1', [sourceId, refs]);
-  if (has('decide_proposals')) removed.decide_proposals = await count('DELETE FROM decide_proposals WHERE source_id=$1 AND (new_fact_id=ANY($2::bigint[]) OR old_fact_id=ANY($2::bigint[])) RETURNING 1', [sourceId, factIds]);
+  if (has('decide_proposals')) removed.decide_proposals = await count('DELETE FROM decide_proposals WHERE source_id=$1 AND (new_fact_id=ANY($2::bigint[]) OR old_fact_id=ANY($2::bigint[])) RETURNING 1', [sourceId, allFactIds]);
   if (has('trust_proposals')) {
     removed.trust_proposals = await count(`DELETE FROM trust_proposals WHERE source_id=$1 AND ((target_table='pages' AND target_id=$2) OR (related_table='pages' AND related_id=$2)
       OR (target_table='facts' AND target_id=ANY($3::bigint[])) OR (related_table='facts' AND related_id=ANY($3::bigint[]))
-      OR (target_table='takes' AND target_id=ANY($4::bigint[])) OR (related_table='takes' AND related_id=ANY($4::bigint[]))) RETURNING 1`, [sourceId, pageId, factIds, takeIds]);
+      OR (target_table='takes' AND target_id=ANY($4::bigint[])) OR (related_table='takes' AND related_id=ANY($4::bigint[]))) RETURNING 1`, [sourceId, pageId, allFactIds, takeIds]);
   }
+  const derivedSecondary = (input.derivedFactIds?.length || input.derivedTombstonedClaims?.length || input.derivedTombstonedHashes?.length)
+    ? await scrubDerivedPurgeSecondaryStores(tx, sourceId, {
+        factIds: input.derivedFactIds ?? [],
+        claims: input.derivedTombstonedClaims ?? [],
+        hashes: input.derivedTombstonedHashes ?? [],
+        present: input.present,
+      })
+    : { holdIds: [], removed: {} };
   // The holds kept for another page are noted in the same statement (write-gate-binding.ts noteKeptHoldsCte).
   const noted = has('write_gate_hold_rechecks') ? `WITH ${noteKeptHoldsCte('$1', '$3', '$2', q => `${q}.id = $3::bigint`)} ` : '';
   const holds = has('write_gate_holds') ? (await tx.executeRaw<{ id: string }>(
     `${noted}DELETE FROM write_gate_holds h WHERE h.source_id=$1 AND ${holdOwnedByDeletedPageSql('h', '$3', '$2')} RETURNING h.id::text AS id`, [sourceId, slug, pageId])).map(h => h.id) : [];
-  if (has('write_gate_holds')) holds.push(...await dropPurgedCandidates(tx, sourceId, [{ id: pageId }]));
+  if (has('write_gate_holds')) holds.push(...await dropPurgedCandidates(tx, sourceId, [{ id: pageId }]), ...derivedSecondary.holdIds);
   if (has('write_gate_holds')) removed.write_gate_holds = holds.length;
   if (has('write_gate_receipts')) {
     removed.write_gate_receipts = await count(`DELETE FROM write_gate_receipts WHERE (target_table='pages' AND target_id=$1) OR (target_table='facts' AND target_id=ANY($2::text[]))
@@ -420,7 +474,11 @@ export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): 
   removed.query_cache = cleared ?? 0;
   removed.facts = await count(`DELETE FROM facts WHERE source_id=$1 AND ${PAGE_FACTS} RETURNING 1`, [sourceId, slug]);
   Object.assign(removed, await scrubPurgedSlugStores(tx, sourceId, [slug], { ifPresent: !!input.present, pageIds: [pageId] }));
-  let complete = true;
+  for (const [k, v] of Object.entries(derivedSecondary.removed)) {
+    if (k === 'write_gate_holds') continue;
+    removed[k] = (removed[k] ?? 0) + v;
+  }
+  let complete = !input.derivedNeedlesTruncated;
   if (has('persistence_requests')) {
     const census = await input.census();
     // The page's add_timeline_entry receipts keep the entry text in their outcome (`entry` summary and source, `bullet`) and its
@@ -435,13 +493,17 @@ export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): 
     // GBRA-217: the page's reasons are needles in its own requests only, so a short reason never redacts another page's receipt.
     removed.persistence_requests = await lookup('redaction_read', async () => await redactRequestIntents(tx, requests.filter(r => own.has(r.id)), requestId,
       { skipPending: true, needles: [...needles, ...reasons], exact: timelineText }) + await redactRequestIntents(tx, requests.filter(r => !own.has(r.id)), requestId, { skipPending: true, needles }));
-    complete = census.complete && timelineRows.length <= timelineCap;
+    complete = complete && census.complete && timelineRows.length <= timelineCap;
     if (has('persistence_effects')) removed.persistence_effects = await stripPageGitNotes(tx, sourceId, slug);
   }
   const files = has('files') ? await tx.executeRaw<{ storage_path: string }>(`DELETE FROM files WHERE (page_id=$1 OR (page_id IS NULL AND page_slug=$2 AND (source_id=$3 OR source_id IS NULL)))
     RETURNING storage_path`, [pageId, slug, sourceId]) : [];
   if (has('files')) removed.files = files.length;
-  if (has('derived_generations') && has('derived_generation_items')) Object.assign(removed, await (await import('../generations/ledger-scrub.ts')).scrubGenerationLedger(tx, sourceId, { slug }));
+  if (has('derived_generations') && has('derived_generation_items')) {
+    const gen = await (await import('../generations/ledger-scrub.ts')).scrubGenerationLedger(tx, sourceId, { slug });
+    removed.derived_generation_items = (removed.derived_generation_items ?? 0) + gen.derived_generation_items;
+    removed.derived_generations = (removed.derived_generations ?? 0) + gen.derived_generations;
+  }
   return { removed, blobs: files.map(f => f.storage_path).filter(Boolean), missingCaches, complete };
 }
 
@@ -491,21 +553,94 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   const reasons = await pageChangeReasons(tx, sourceId, slug, page.id);
   const segmentClaims = await readSegmentClaims(tx, sourceId, slug, page.id);
   const factIds = factRows.map(f => Number(f.id)), takeIds = takeRows.map(t => Number(t.id));
-  const derivedFrom = await derivedRowsFrom(tx, [{ table: 'pages', id: page.id }, ...factIds.map(id => ({ table: 'facts', id })), ...takeIds.map(id => ({ table: 'takes', id }))]);
-  const purgedHere = new Set([...factIds.map(id => `facts:${id}`), ...takeIds.map(id => `takes:${id}`)]);
+  const refInputs = await readReferencedPageDerivationInputs(tx, sourceId, slug, page.id);
+  if (refInputs.truncated) {
+    throw opError('withdrawal_capacity', 'This page has too many derivation-referenced facts, takes, or timeline entries to walk in one pass.',
+      `Page ${slug} in source ${sourceId} exceeded the 1000-row referenced derivation input bound, so nothing was purged. Reduce its derived references or purge derived facts first.`);
+  }
+  const purgedInputs = [{ table: 'pages', id: page.id }, ...refInputs.inputs];
+  const derivedFrom = await derivedRowsFrom(tx, purgedInputs, {
+    excludeOwnOf: { sourceId, slugs: [slug], pageIds: [page.id] },
+  });
+  if (derivedFrom.truncated) {
+    throw opError('withdrawal_capacity', 'Derived facts referencing this page exceed the single-pass walk cap, so nothing was purged.',
+      `Page ${slug} in source ${sourceId} has more derived rows than one purge pass can walk; purge or reduce derived facts referencing it first.`);
+  }
+  const purgedHere = new Set([
+    ...factIds.map(id => `facts:${id}`),
+    ...takeIds.map(id => `takes:${id}`),
+    ...refInputs.inputs.map(i => `${i.table}:${i.id}`),
+  ]);
   const derivedRows = derivedFrom.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
   const targets = !retention && derivedRows.length ? await lookup('ledger_redaction', () => derivedBeliefTargets(tx, sourceId, derivedRows, { allSources: true })) : [];
   const heldTargets = targets.filter(t => { try { assertHeldPageKeys(tx, [{ sourceId: t.draft.sourceId, slug: t.slug }]); return true; } catch { return false; } });
   const walk = derivedFrom.truncated || heldTargets.length < targets.length ? 'truncated' as const : 'complete' as const;
   if (!retention) noteBelief({ kind: 'purged', table: 'pages', ids: [page.id], request: row.id, ...(walk === 'truncated' ? { derivedWalk: walk } : {}) });
   const derived = await hideDerivedRows(tx, derivedRows, { sourceId, requestId: row.id, reason: 'page purge' });
+  const derivedScrub = await lookup('ledger_redaction', () => scrubDerivedPageFacts(tx, {
+    sourceId,
+    excludeSlugs: new Set([slug]),
+    purgedInputs,
+    purgedPageIds: [page.id],
+    derivedRows,
+    requestId: row.id,
+    tombstoneRequestId: retention ? null : row.id,
+    actor,
+    reason: retention ? 'retention purge' : 'page purge',
+    redactVersions: !retention,
+    createVersion: true,
+    checkPendingPublication: true,
+    requireHeldPageKeys: true,
+  }));
+  if (derivedScrub.rewrittenPages.length) {
+    await assertDerivedPurgeGitConsumers(tx, row.worktree_id);
+  }
+  prepared.scrubbedDerived = derivedScrub;
+  if (!retention && derivedScrub.tombstonedFactIds.length) {
+    noteBelief({ kind: 'purged', table: 'facts', ids: derivedScrub.tombstonedFactIds, request: row.id, markPurged: true });
+  }
+  for (const hash of derivedScrub.tombstonedHashes) {
+    if (!inventory.fps.includes(hash)) inventory.fps.push(hash);
+  }
+  const derivedNeedleSet = new Set<string>();
+  let derivedNeedlesTruncated = prepared.derivedNeedlesTruncated === true;
+  for (const claim of derivedScrub.tombstonedClaims) {
+    if (!inventory.claims.includes(claim)) inventory.claims.push(claim);
+    const trimmed = claim.trim();
+    if (trimmed.length >= 8) {
+      if (!segmentClaims.includes(trimmed)) segmentClaims.push(trimmed);
+      if (!needles.includes(trimmed) && !derivedNeedleSet.has(trimmed)) {
+        if (derivedNeedleSet.size < DERIVED_PURGE_NEEDLE_CAP) {
+          derivedNeedleSet.add(trimmed);
+          needles.push(trimmed);
+        } else {
+          derivedNeedlesTruncated = true;
+        }
+      }
+    }
+  }
+  const sweptSet = new Set(prepared.needles);
+  const lateNeedles = needles.filter(n => !sweptSet.has(n));
   let recheck: JournalRecheck = { targets: [], tail: 0, pendingRechecked: 0, complete: true };
   const { removed, blobs, missingCaches, complete } = await sweepPurgedPage(tx, { sourceId, slug, pageId: page.id, requestId: row.id, factIds, takeIds, needles, reasons, lookup,
+    derivedFactIds: derivedScrub.tombstonedFactIds,
+    derivedTombstonedClaims: derivedScrub.tombstonedClaims,
+    derivedTombstonedHashes: derivedScrub.tombstonedHashes,
+    derivedNeedlesTruncated,
     // #6511 [R2]: the preparation sweep's targets, plus the tail past its ceiling and the rows pending at scan time, re-tested here.
+    // #12835: retention expiry redacts the page's own slug-indexed requests (matching unmanaged redactExpiredPageJournal) without a cross-page claim scan.
     census: async () => {
+      if (retention) return { targets: [], complete: true };
       recheck = await lookup('tail_recheck', () => recheckRequestsCarrying(tx, sourceId, needles, prepared.sweep,
         { exclude: row.id, beforePending: () => faultPoint('purge:pending_recheck', { requestId: row.request_id, sourceId, operation: row.operation }) }));
-      return { targets: [...prepared.sweep.targets, ...recheck.targets], complete: prepared.sweep.complete && recheck.complete };
+      const lateTargets: IntentRedactionTarget[] = [];
+      let lateComplete = true;
+      for (const needle of lateNeedles) {
+        const found = await lookup('tail_recheck', () => findRequestsCarrying(tx, sourceId, needle, needle, JOURNAL_SWEEP_MATCH_CAP + 1));
+        if (found.length > JOURNAL_SWEEP_MATCH_CAP) lateComplete = false;
+        lateTargets.push(...found.slice(0, JOURNAL_SWEEP_MATCH_CAP));
+      }
+      return { targets: [...prepared.sweep.targets, ...recheck.targets, ...lateTargets], complete: prepared.sweep.complete && recheck.complete && lateComplete };
     } });
   const journalSweep = { scanned: prepared.sweep.scanned, ceiling: prepared.sweep.ceiling, watermark: prepared.sweep.watermark ?? null, batch: prepared.sweep.batch ?? 1,
     tail: recheck.tail, pending_rechecked: recheck.pendingRechecked, complete };
@@ -525,18 +660,39 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
     derived_walk: walk })) : heldTargets.length ? (await lookup('ledger_redaction', () =>
       appendDerivedHidden(tx, { sourceId, request: row.id, publicationId: row.id, op: 'delete_page', targets: heldTargets, truncated: walk === 'truncated' })), null) : null;
   if (ledger) removed.belief_events = ledger.purged_events + ledger.redacted_fields.length;
-  if (!retention) appendPurgeIntent({ request: row.id, request_id: row.request_id, source_id: sourceId, source_incarnation: row.source_incarnation,
-    scope: 'page', slug, purge_epoch: epoch, content_hashes: [...hashes], facts: mirrorFacts, takes: mirrorTakes, lifetimes });
-  const key = `${sourceId}:${row.request_id}`;
-  purgeContext.delete(key);
-  purgeContext.set(key, { needles, reasons, factIds, pageId: page.id, paths, segmentShas: shas.slice(0, 4096), segmentClaims, ledgerClaims: inventory.claims, ledger });
-  while (purgeContext.size > PURGE_CONTEXT_LIMIT) purgeContext.delete(purgeContext.keys().next().value!);
-  return { status: 'purged', slug, source_id: sourceId, residuals: PURGE_RESIDUALS, journal_sweep: journalSweep, ...(retention ? { retention: true } : {}),
+  if (derivedScrub.rewrittenSlugs.length) removed.derived_pages = derivedScrub.rewrittenSlugs.length;
+  if (derivedScrub.versionsRedacted) removed.derived_page_versions = derivedScrub.versionsRedacted;
+  if (derivedScrub.chunksRemoved) removed.derived_content_chunks = derivedScrub.chunksRemoved;
+  if (derivedScrub.tombstonedFacts.length) removed.derived_fact_tombstones = derivedScrub.tombstonedFacts.length;
+  const outcome: Record<string, unknown> = { status: 'purged', slug, source_id: sourceId, residuals: PURGE_RESIDUALS, journal_sweep: journalSweep, ...(retention ? { retention: true } : {}),
     purge: { content_hash8: storedHash?.slice(0, 8) ?? null, tombstoned: hashes.size > 0, content_hashes_tombstoned: hashes.size, removed,
       ...(missingCaches.length ? { missing_caches: missingCaches } : {}),
       ...(ledger ? { ledger: { purged_events: ledger.purged_events, redacted_fields: ledger.redacted_fields.length, live_carriers: ledger.live_carriers.length, derived_hidden: ledger.derived_hidden, derived_walk: ledger.derived_walk } } : {}),
       derived: { ...derived, truncated: derivedFrom.truncated },
       blobs } };
+  // Validate target count and terminal_reservation BEFORE writing the out-of-transaction purge mirror intent.
+  if (derivedScrub.rewrittenPages.length) {
+    assertDerivedPurgeEffectsFit(row, derivedScrub.rewrittenPages, retention, derivedScrub.strippedRows, outcome);
+  }
+  if (!retention) {
+    const mirrorFactSeen = new Set(mirrorFacts.map(f => `${f.visibility}\u0000${f.subject}\u0000${f.fact_hash}`));
+    const derivedFullHashes = new Set(derivedScrub.tombstonedHashes);
+    const allMirrorFacts: PurgeMirrorFact[] = [...mirrorFacts];
+    for (const f of derivedScrub.tombstonedFacts) {
+      const k = `${f.visibility}\u0000${f.subject}\u0000${f.fact_hash}`;
+      if (mirrorFactSeen.has(k)) continue;
+      mirrorFactSeen.add(k);
+      allMirrorFacts.push(derivedFullHashes.has(f.fact_hash) ? f : { ...f, partial: true });
+    }
+    appendPurgeIntent({ request: row.id, request_id: row.request_id, source_id: sourceId, source_incarnation: row.source_incarnation,
+      scope: 'page', slug, purge_epoch: epoch, content_hashes: [...hashes], facts: allMirrorFacts, takes: mirrorTakes, lifetimes });
+  }
+  const key = `${sourceId}:${row.request_id}`;
+  purgeContext.delete(key);
+  const allVerifiedFactIds = derivedScrub.tombstonedFactIds.length ? [...new Set([...factIds, ...derivedScrub.tombstonedFactIds])] : factIds;
+  purgeContext.set(key, { needles, reasons, factIds: allVerifiedFactIds, pageId: page.id, paths, segmentShas: shas.slice(0, 4096), segmentClaims, ledgerClaims: inventory.claims, ledger });
+  while (purgeContext.size > PURGE_CONTEXT_LIMIT) purgeContext.delete(purgeContext.keys().next().value!);
+  return outcome;
 }
 
 /**
@@ -617,7 +773,8 @@ export async function unpurgePage(ctx: OperationContext, p: Record<string, unkno
     const requests = [...new Set(cleared.filter(r => !scoped || r.by_request).map(r => r.request_id).filter((id): id is string => !!id))];
     const facts = requests.length ? (await tx.executeRaw('DELETE FROM fact_purges WHERE source_id=$1 AND request_id=ANY($2::uuid[]) RETURNING 1', [sourceId, requests])).length : 0;
     const takes = requests.length ? (await tx.executeRaw('DELETE FROM take_purges WHERE source_id=$1 AND request_id=ANY($2::uuid[]) RETURNING 1', [sourceId, requests])).length : 0;
-    return { slug, source_id: sourceId, cleared: cleared.length, fact_tombstones_cleared: facts, take_tombstones_cleared: takes,
+    const rederive = requests.length ? (await tx.executeRaw("DELETE FROM needs_rederive WHERE source_id=$1 AND derived_table='facts' AND request_id=ANY($2::uuid[]) RETURNING 1", [sourceId, requests])).length : 0;
+    return { slug, source_id: sourceId, cleared: cleared.length, fact_tombstones_cleared: facts, take_tombstones_cleared: takes, rederive_marks_cleared: rederive,
       next: cleared.length ? `The next import of ${slug} with its old content is accepted (gbrain sync --source ${sourceId} --no-pull). Nothing was restored.` : `No purge tombstone is recorded for ${slug} in source ${sourceId}.` };
   });
 }
@@ -676,4 +833,45 @@ export async function deletePageWithSegments(tx: BrainEngine, sourceId: string, 
     cursor = next;
   }
   return { shas: [...shas, ...carrying], page_body_manifest: manifest, page_body_stagings: stagings, page_segment_texts: texts + carrying.length };
+}
+
+/** #12022: hooks merged into `prepareDeletePageMutation` so derived entity pages B get effects, page locks, and post-commit projection rebuilds. */
+export function deletePagePurgeHooks(engine: BrainEngine, row: WriteRequest, preparedPurge: PreparedPagePurge | null | undefined) {
+  if (!preparedPurge) return {};
+  return {
+    ...(preparedPurge.derivedSlugs.length && row.worktree_id ? {
+      validate: (tx: BrainEngine) => assertDerivedPurgeGitConsumers(tx, row.worktree_id),
+    } : {}),
+    ...(preparedPurge.derivedSlugs.length ? {
+      afterEffects: (tx: BrainEngine) =>
+        queueDerivedPurgeEffects(tx, row, preparedPurge.scrubbedDerived?.rewrittenPages ?? [], preparedPurge.retention, preparedPurge.scrubbedDerived?.strippedRows),
+    } : {}),
+    ...(!preparedPurge.retention || preparedPurge.derivedSlugs.length > 0 ? {
+      afterCommit: async () => {
+        if (!preparedPurge.retention) {
+          appendPurgeCommitted(row.id);
+          if (preparedPurge.crossDerivedKeys?.length) await markBeliefCommits(engine, [row.id]).catch(() => undefined);
+        }
+        if (preparedPurge.scrubbedDerived?.hasDerivationSweep) {
+          await continueDerivationPurges(engine, row.source_id, { first: row.id, inline: true }).catch(() => undefined);
+        }
+        if (preparedPurge.scrubbedDerived?.rewrittenSlugs.length || preparedPurge.scrubbedDerived?.unsealedSlugs.length) {
+          await rebuildScrubbedDerivedPages(engine, row.source_id, preparedPurge.scrubbedDerived.rewrittenSlugs, preparedPurge.scrubbedDerived.unsealedSlugs);
+        }
+        if (!row.worktree_id && !row.authority.databaseOnlyReason && preparedPurge.scrubbedDerived?.rewrittenPages.length) {
+          if (!(await sourceMirrorReadOnly(engine, row.source_id))) {
+            await mirrorScrubbedDerivedPagesToDisk(
+              engine,
+              row.source_id,
+              preparedPurge.scrubbedDerived.rewrittenPages,
+              preparedPurge.scrubbedDerived.scrubbedBySlug,
+            ).catch(() => undefined);
+          }
+        }
+      },
+    } : {}),
+    ...(preparedPurge.derivedSlugs.length || preparedPurge.crossDerivedKeys?.length ? {
+      additionalPageKeys: [...preparedPurge.derivedSlugs.map(slug => ({ sourceId: row.source_id, slug })), ...(preparedPurge.crossDerivedKeys ?? [])],
+    } : {}),
+  };
 }

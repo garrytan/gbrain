@@ -314,13 +314,14 @@ export async function previewAndProposeShare(
   if (!existsSync(join(skillDir, 'SKILL.md'))) {
     throw opError('skill_check_failed', `No SKILL.md at ${skillDir}.`, 'Pass a skill name or folder containing SKILL.md.');
   }
-  const packId = opts.packId?.trim() || SHARE_PACK_ID_DEFAULT;
-  if (!SKILL_SOURCE_ID_RE.test(packId)) {
-    throw opError('invalid_params', `Invalid pack id "${packId}".`, 'Use lowercase letters, digits, dashes or underscores.');
+  let selectedPack = opts.packId?.trim();
+  if (selectedPack && !SKILL_SOURCE_ID_RE.test(selectedPack)) {
+    throw opError('invalid_params', `Invalid pack id "${selectedPack}".`, 'Use lowercase letters, digits, dashes or underscores.');
   }
 
   // 1. G8 known-names fetch: fail closed if unavailable; read bytes once so scanned bytes === packaged bytes (no TOCTOU).
   const g8 = await fetchKnownNamesFromBrain(opts);
+  let targetIncarnation: string | undefined;
   if (g8.ok) {
     const preCheckClient = openSkillBrain(opts);
     try {
@@ -345,6 +346,16 @@ export async function previewAndProposeShare(
               `Target source "${sourceId}" is owner-only; team skill sharing cannot target a personal owner-only skills source.`,
               'Pass a shared team skills source id after --to, or use gbrain skills personal-source / follow-dir for personal skills.',
             );
+          }
+          if (!readOnlyPreview || !selectedPack) {
+            const [target] = await eng.executeRaw<{ incarnation: string; pack_id: string | null }>(
+              `SELECT s.incarnation, p.pack_id FROM sources s
+                 LEFT JOIN shared_skill_packs p ON p.source_id=s.id AND p.source_incarnation=s.incarnation
+                 WHERE s.id=$1 AND NOT s.archived LIMIT 1`,
+              [sourceId],
+            );
+            targetIncarnation = target?.incarnation;
+            selectedPack ||= target?.pack_id || SHARE_PACK_ID_DEFAULT;
           }
         }
       }
@@ -412,7 +423,7 @@ export async function previewAndProposeShare(
     dry_run: opts.dryRun === true,
     skill_name: skillName,
     source_id: sourceId,
-    pack_id: packId,
+    pack_id: selectedPack || SHARE_PACK_ID_DEFAULT,
     inventory_sha256: invHash,
     total_bytes: bundle.total_bytes,
     file_count: outboundFiles.length,
@@ -435,19 +446,20 @@ export async function previewAndProposeShare(
 
   // uc11: without --yes, exit 3 (confirmation_required) with the exact outbound payload.
   if (!opts.yes) {
+    const target = `source "${sourceId}"` + (selectedPack ? ` (pack: ${selectedPack})` : '');
     const err = opError(
       'confirmation_required',
-      `Sharing "${skillName}" to source "${sourceId}" requires explicit confirmation. Nothing was proposed or published.`,
+      `Sharing "${skillName}" to ${target} requires explicit confirmation. Nothing was proposed or published.`,
       `Outbound bundle: ${outboundFiles.length} file(s), ${bundle.total_bytes} bytes, inventory hash ${invHash.slice(0, 12)}, G8 names + secrets scrub passed. Approve to create a non-publishing proposal for publisher review.`,
       {
         fix: {
           ask_user: true,
-          argv: ['gbrain', 'skills', 'share', skillName, '--to', sourceId, '--yes'],
+          argv: ['gbrain', 'skills', 'share', skillName, '--to', sourceId, ...(selectedPack ? ['--pack', selectedPack] : []), '--yes'],
           consent: ['egress'],
           actor: 'user',
           requires_exclusive: false,
-          why: `Creates a non-publishing share proposal for "${skillName}" targeting source "${sourceId}" bound to hash ${invHash.slice(0, 12)}.`,
-          user_message: `Create a share proposal for "${skillName}" (${outboundFiles.length} file(s), ${bundle.total_bytes} bytes, hash ${invHash.slice(0, 12)}) to source "${sourceId}"?`,
+          why: `Creates a non-publishing share proposal for "${skillName}" targeting ${target} bound to hash ${invHash.slice(0, 12)}.`,
+          user_message: `Create a share proposal for "${skillName}" (${outboundFiles.length} file(s), ${bundle.total_bytes} bytes, hash ${invHash.slice(0, 12)}) to ${target}?`,
         },
       },
     );
@@ -458,15 +470,6 @@ export async function previewAndProposeShare(
   const client = openSkillBrain(opts);
   try {
     const engine = await client.localEngine();
-    let resolvedPackId = packId;
-    const [existingTarget] = await engine.executeRaw<{ incarnation: string; pack_id: string | null }>(
-      `SELECT s.incarnation, p.pack_id FROM sources s
-         LEFT JOIN shared_skill_packs p ON p.source_id=s.id AND p.source_incarnation=s.incarnation
-         WHERE s.id=$1 AND NOT s.archived LIMIT 1`,
-      [sourceId],
-    );
-    if (existingTarget?.pack_id && !opts.packId) resolvedPackId = existingTarget.pack_id;
-
     const proposal: ShareProposal = {
       version: 1,
       proposal_id: randomUUID(),
@@ -474,8 +477,8 @@ export async function previewAndProposeShare(
       created_at: new Date().toISOString(),
       skill_name: skillName,
       source_id: sourceId,
-      ...(existingTarget?.incarnation ? { target_source_incarnation: existingTarget.incarnation } : {}),
-      pack_id: resolvedPackId,
+      ...(targetIncarnation ? { target_source_incarnation: targetIncarnation } : {}),
+      pack_id: preview.pack_id,
       description: bundle.description || `Shared skill ${skillName}`,
       triggers: bundle.triggers,
       file_classes: bundle.file_classes,
@@ -487,7 +490,7 @@ export async function previewAndProposeShare(
       files: bundle.files,
     };
     await saveProposal(engine, proposal);
-    return { status: 'proposed', preview: { ...preview, pack_id: resolvedPackId }, proposal };
+    return { status: 'proposed', preview, proposal };
   } finally {
     await client.close();
   }

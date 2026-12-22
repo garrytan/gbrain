@@ -20,8 +20,8 @@ use super::purge::withdrawal_covers;
 use super::withdrawal_guard::preserve_withdrawal;
 use super::{
     FactRecord, OwnerOnlyCache, PrivacyPolicy, bigint, embedding, foreign_key,
-    hidden_by_private_provenance, hidden_by_private_provenance_with, like, opt_time, page_hidden,
-    read_fact, source_rows, timestamptz_text, write_fact,
+    hidden_by_private_provenance_with, like, opt_time, page_hidden, read_fact, source_rows,
+    timestamptz_text, write_fact,
 };
 use crate::Store;
 use crate::env::iso;
@@ -139,6 +139,8 @@ pub struct ReplacementTargetArgs {
     pub exclude_private: Option<PrivacyPolicy>,
     #[serde(default)]
     pub own_page: Option<String>,
+    #[serde(default)]
+    pub own_page_policy: Option<PrivacyPolicy>,
     #[serde(default)]
     pub lock: Option<bool>,
 }
@@ -496,9 +498,118 @@ impl Store {
         let Some(f) = read_fact(&*read, id)?.filter(|f| f.source_id == args.source_id) else {
             return Ok(None);
         };
+        if super::hidden_by_deleted_page(&*read, &f)?
+            || super::hidden_by_quarantine(&*read, &f)?
+            || super::hidden_by_rederive(&*read, &f)?
+        {
+            return Ok(None);
+        }
         if let Some(policy) = &args.exclude_private {
-            let own = args.own_page.is_some() && f.source_markdown_slug == args.own_page;
-            if !own && hidden_by_private_provenance(&*read, &f, policy)? {
+            let mut owner_only = OwnerOnlyCache::default();
+            let floor_entity_policy = PrivacyPolicy {
+                entity_privacy: true,
+                provenance_only: false,
+                ..policy.clone()
+            };
+            let own_ok = match &args.own_page {
+                Some(slug) if f.source_markdown_slug.as_deref() == Some(slug.as_str()) => {
+                    if let Some(member_id) = slug.strip_prefix(super::MEMBER_PAGE_PREFIX) {
+                        if member_id.is_empty() {
+                            false
+                        } else {
+                            let reader = format!("member:{member_id}");
+                            let default_own = PrivacyPolicy {
+                                honor_aliases: policy.honor_aliases,
+                                entity_privacy: true,
+                                identity: vec![reader.clone()],
+                                owner_only: policy.owner_only,
+                                ..PrivacyPolicy::default()
+                            };
+                            let own_policy = args.own_page_policy.as_ref().unwrap_or(&default_own);
+                            match read_page(&*read, &f.source_id, slug)?
+                                .filter(|p| p.deleted_at_us.is_none())
+                            {
+                                Some(own_p)
+                                    if super::access_readers(&own_p.frontmatter)
+                                        .is_some_and(|r| r.contains(&reader)) =>
+                                {
+                                    !page_hidden(&*read, &own_p, own_policy)?
+                                        && super::privacy::fact_origin_allowed_on_target_opt(
+                                            &*read,
+                                            &f,
+                                            Some(&own_p),
+                                            None,
+                                            own_policy.owner_only,
+                                            false,
+                                            &mut owner_only,
+                                        )?
+                                        && !super::privacy::hidden_by_entity_policy_with(
+                                            &*read,
+                                            &f,
+                                            own_policy,
+                                            &mut owner_only,
+                                        )?
+                                }
+                                _ => false,
+                            }
+                        }
+                    } else if slug == "memory/scope" || args.own_page_policy.is_some() {
+                        false
+                    } else {
+                        match read_page(&*read, &f.source_id, slug)?
+                            .filter(|p| p.deleted_at_us.is_none())
+                        {
+                            Some(own_p) => {
+                                let page_oo_hidden = owner_only.sources(&*read)?.page_hidden(
+                                    &*read,
+                                    &own_p,
+                                    policy.owner_only,
+                                )?;
+                                super::access_readers(&own_p.frontmatter).is_none()
+                                    && !own_p.frontmatter.contains_key("readable_by")
+                                    && super::privacy::stamped_rules(&*read, &own_p)?.is_empty()
+                                    && !crate::access_rules::pending_covers(
+                                        &*read,
+                                        &own_p.source_id,
+                                        &own_p.slug,
+                                    )?
+                                    && !page_oo_hidden
+                                    && super::privacy::fact_origin_allowed_on_target_opt(
+                                        &*read,
+                                        &f,
+                                        Some(&own_p),
+                                        None,
+                                        policy.owner_only,
+                                        false,
+                                        &mut owner_only,
+                                    )?
+                                    && !super::privacy::hidden_by_entity_policy_with(
+                                        &*read,
+                                        &f,
+                                        &floor_entity_policy,
+                                        &mut owner_only,
+                                    )?
+                            }
+                            None => false,
+                        }
+                    }
+                }
+                _ => false,
+            };
+            let floor_ok = !super::privacy::hidden_by_private_provenance_with(
+                &*read,
+                &f,
+                policy,
+                &mut owner_only,
+            )? && !super::privacy::hidden_by_entity_policy_with(
+                &*read,
+                &f,
+                args.own_page_policy
+                    .as_ref()
+                    .unwrap_or(&floor_entity_policy),
+                &mut owner_only,
+            )?;
+            if !own_ok && !floor_ok {
                 return Ok(None);
             }
         }
@@ -558,37 +669,64 @@ impl Store {
             }
         }
         // The rows the withdrawal may have withdrawn: expired, this visibility, the claim's text.
-        let readable = |f: &FactRecord| -> Result<bool> {
+        let mut owner_only = OwnerOnlyCache::default();
+        let mut readable = |f: &FactRecord| -> Result<bool> {
+            let oo_form = if args.owner {
+                crate::owner_only::OwnerOnlyForm::Off
+            } else {
+                args.policy.owner_only
+            };
             if f.source_markdown_slug.as_deref() == Some(args.page.as_str()) {
-                return Ok(true);
-            }
-            if args.deny_other_pages {
-                // The SQL owner rule renders `FALSE` here, so `NOT EXISTS (SELECT 1 FROM pages .. AND NOT FALSE)` holds
-                // only when the row's source page and entity page have no pages row: such a row stays readable.
-                for slug in [f.source_markdown_slug.as_deref(), f.entity_slug.as_deref()]
-                    .into_iter()
-                    .flatten()
-                {
-                    if read_page(&*read, &f.source_id, slug)?.is_some() {
-                        return Ok(false);
-                    }
+                if args.deny_other_pages {
+                    return Ok(false);
                 }
-                return Ok(true);
-            }
-            if !args.owner && f.visibility != "world" {
-                return Ok(false);
-            }
-            for slug in [f.source_markdown_slug.as_deref(), f.entity_slug.as_deref()]
-                .into_iter()
-                .flatten()
-            {
-                if let Some(page) = read_page(&*read, &f.source_id, slug)?
-                    && page_hidden(&*read, &page, &args.policy)?
+                if !args.owner
+                    && owner_only.sources(&*read)?.fact_hidden(
+                        &*read,
+                        oo_form,
+                        f.id,
+                        &f.source_id,
+                    )?
                 {
                     return Ok(false);
                 }
+                let own_ok = match read_page(&*read, &f.source_id, &args.page)?
+                    .filter(|p| p.deleted_at_us.is_none())
+                {
+                    Some(own_p) => {
+                        !page_hidden(&*read, &own_p, &args.policy)?
+                            && super::privacy::fact_origin_allowed_on_target_opt(
+                                &*read,
+                                f,
+                                Some(&own_p),
+                                None,
+                                oo_form,
+                                false,
+                                &mut owner_only,
+                            )?
+                            && !super::privacy::hidden_by_entity_policy_with(
+                                &*read,
+                                f,
+                                &args.policy,
+                                &mut owner_only,
+                            )?
+                    }
+                    None => false,
+                };
+                return Ok(own_ok);
             }
-            Ok(true)
+            if !args.deny_other_pages && !args.owner && f.visibility != "world" {
+                return Ok(false);
+            }
+            Ok(!super::privacy::hidden_for_member_withdrawal(
+                &*read,
+                f,
+                &args.page,
+                args.owner,
+                args.deny_other_pages,
+                &args.policy,
+                &mut owner_only,
+            )?)
         };
         let mut candidates: Vec<(String, i64)> = Vec::new();
         let mut backing: Option<Vec<FactRecord>> = None;

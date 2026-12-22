@@ -1536,7 +1536,7 @@
           {
             "category": "ops",
             "elapsed_ms": "<volatile>",
-            "message": "RLS enabled on 203/203 public tables",
+            "message": "RLS enabled on 212/212 public tables",
             "name": "rls",
             "priority": "p0",
             "status": "ok"
@@ -1595,7 +1595,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "1469 column(s) verified against live schema",
+            "message": "1574 column(s) verified against live schema",
             "name": "schema_columns",
             "priority": "hygiene",
             "status": "ok"
@@ -1603,7 +1603,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "All 203 table(s) the applied migrations create exist.",
+            "message": "All 212 table(s) the applied migrations create exist.",
             "name": "schema_missing_tables",
             "priority": "p0",
             "status": "ok"
@@ -2412,6 +2412,37 @@
             "category": "ops",
             "details": {
               "canary_timeout_ms": "<volatile>",
+              "chunk_fts": {
+                "backfillCursor": 0,
+                "btreeGinInstalled": true,
+                "engineKind": "postgres",
+                "indexBuilding": false,
+                "indexExists": true,
+                "indexIsComposite": true,
+                "indexMode": "btree_gin",
+                "indexValid": true,
+                "projectionRowsCount": 23,
+                "rlsActive": false,
+                "rlsReadable": true,
+                "sampledDrift": {
+                  "drifted": 0,
+                  "missing": 0,
+                  "nullVector": 0,
+                  "total": 0
+                },
+                "selectable": true,
+                "sourceChunksCount": 23,
+                "state": "ready",
+                "storageBytes": {
+                  "heapBytes": 8192,
+                  "indexBytes": 40960,
+                  "toastBytes": 8192,
+                  "totalBytes": 57344
+                },
+                "tableExists": true,
+                "useChunkFts": "on",
+                "version": "1"
+              },
               "docs": "docs/guides/troubleshooting.md#keyword-search-times-out-on-a-large-postgres-brain",
               "negative_cache": {
                 "last_timeout_at": null,
@@ -4470,6 +4501,22 @@
             "elapsed_ms": "<volatile>",
             "message": "No compiled summary hygiene issues.",
             "name": "compiled_context_withdrawal_hygiene",
+            "priority": "hygiene",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "dry_run_only": true,
+              "mutation_performed": false,
+              "restricted_origin_fanned": 0,
+              "suppressed_origin_active": 0,
+              "total_guarded": 0,
+              "withdrawn_still_active": 0
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No active legacy fact rows are hidden by read-time withdrawal, restricted-origin, or suppressed-origin guards (dry-run count only; no database changes).",
+            "name": "legacy_facts_read_guard",
             "priority": "hygiene",
             "status": "ok"
           },
@@ -7655,7 +7702,7 @@
           {
             "category": "ops",
             "elapsed_ms": "<volatile>",
-            "message": "RLS enabled on 203/203 public tables",
+            "message": "RLS enabled on 212/212 public tables",
             "name": "rls",
             "priority": "p0",
             "status": "ok"
@@ -7714,7 +7761,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "1469 column(s) verified against live schema",
+            "message": "1574 column(s) verified against live schema",
             "name": "schema_columns",
             "priority": "hygiene",
             "status": "ok"
@@ -7722,7 +7769,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "All 203 table(s) the applied migrations create exist.",
+            "message": "All 212 table(s) the applied migrations create exist.",
             "name": "schema_missing_tables",
             "priority": "p0",
             "status": "ok"
@@ -8531,6 +8578,37 @@
             "category": "ops",
             "details": {
               "canary_timeout_ms": "<volatile>",
+              "chunk_fts": {
+                "backfillCursor": 0,
+                "btreeGinInstalled": true,
+                "engineKind": "postgres",
+                "indexBuilding": false,
+                "indexExists": true,
+                "indexIsComposite": true,
+                "indexMode": "btree_gin",
+                "indexValid": true,
+                "projectionRowsCount": 23,
+                "rlsActive": false,
+                "rlsReadable": true,
+                "sampledDrift": {
+                  "drifted": 0,
+                  "missing": 0,
+                  "nullVector": 0,
+                  "total": 0
+                },
+                "selectable": true,
+                "sourceChunksCount": 23,
+                "state": "ready",
+                "storageBytes": {
+                  "heapBytes": 8192,
+                  "indexBytes": 40960,
+                  "toastBytes": 8192,
+                  "totalBytes": 57344
+                },
+                "tableExists": true,
+                "useChunkFts": "on",
+                "version": "1"
+              },
               "docs": "docs/guides/troubleshooting.md#keyword-search-times-out-on-a-large-postgres-brain",
               "negative_cache": {
                 "last_timeout_at": null,
@@ -10601,6 +10679,22 @@
             "elapsed_ms": "<volatile>",
             "message": "No compiled summary hygiene issues.",
             "name": "compiled_context_withdrawal_hygiene",
+            "priority": "hygiene",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "dry_run_only": true,
+              "mutation_performed": false,
+              "restricted_origin_fanned": 0,
+              "suppressed_origin_active": 0,
+              "total_guarded": 0,
+              "withdrawn_still_active": 0
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No active legacy fact rows are hidden by read-time withdrawal, restricted-origin, or suppressed-origin guards (dry-run count only; no database changes).",
+            "name": "legacy_facts_read_guard",
             "priority": "hygiene",
             "status": "ok"
           },

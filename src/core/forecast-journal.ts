@@ -21,6 +21,7 @@ import type { BrainEngine } from './engine.ts';
 import { batchSlugCuts, coverageIntervals, finishCoverageAt, resolveCoverageInterval, type CoverageInterval } from './belief/coverage-report.ts';
 import { takeClaimHash } from './belief/keys.ts';
 import { gradeJudgeMeasured } from './cycle/grade-takes-measured.ts';
+import { ownerOnlyTakeAllowedSql, privatePagesFilterForCaller } from './search/private-visibility.ts';
 import { readTakeHorizons, type HorizonBasis } from './takes-horizon.ts';
 
 export type JournalState = 'resolved' | 'overdue' | 'open' | 'undated';
@@ -37,7 +38,7 @@ export interface JournalEntry {
 export interface JournalTotals { predictions: number; resolved: number; unresolved: number; open: number; overdue: number; undated: number; certified_prediction_times: number }
 export interface JournalQuery {
   sourceId?: string; sourceIds?: string[]; holder?: string; holders?: string[]; about?: string; since?: string; until?: string;
-  state?: JournalState; asOf?: Date; limit?: number;
+  state?: JournalState; asOf?: Date; limit?: number; excludePrivate?: boolean;
 }
 export interface ScorecardGroup {
   key: string; n: number; correct: number; incorrect: number; partial: number; unresolvable: number;
@@ -61,12 +62,13 @@ interface TakeRow {
 
 async function readPredictions(engine: BrainEngine, q: JournalQuery): Promise<TakeRow[]> {
   const sources = q.sourceIds?.length ? q.sourceIds : q.sourceId ? [q.sourceId] : null;
-  const holders = q.holders?.length ? q.holders : q.holder ? [q.holder] : null;
+  const holders = q.holder ? (q.holders?.filter(h => h === q.holder) ?? [q.holder]) : q.holders ?? null;
   return engine.executeRaw<TakeRow>(
     `SELECT t.id, p.source_id, p.slug AS page_slug, t.row_num, t.claim, t.kind, t.holder, t.weight, t.since_date,
             t.resolved_quality, t.resolved_at, t.resolved_by, t.resolved_source
-       FROM takes t JOIN pages p ON p.id = t.page_id
-      WHERE p.deleted_at IS NULL AND t.active AND t.kind <> 'fact'
+       FROM takes t JOIN pages p ON p.id = t.page_id JOIN sources s ON s.id = p.source_id
+      WHERE NOT s.archived AND p.deleted_at IS NULL AND t.active AND t.kind <> 'fact'
+        ${q.excludePrivate ? `AND ${privatePagesFilterForCaller('p')}${ownerOnlyTakeAllowedSql('t')}` : ''}
         AND ($1::text[] IS NULL OR p.source_id = ANY($1::text[]))
         AND ($2::text[] IS NULL OR t.holder = ANY($2::text[]))
         AND ($3::text IS NULL OR left(p.slug, length($3)) = $3)

@@ -16,7 +16,7 @@ use crate::env::{iso, parse_iso};
 use crate::error::{Result, StoreError};
 use crate::facts::{
     OwnerOnlyCache, PrivacyPolicy, hidden_by_deleted_page, hidden_by_policy, hidden_by_quarantine,
-    page_hidden, read_fact,
+    hidden_by_withdrawal, page_hidden, read_fact,
 };
 use crate::generations::{fact_hidden_by_rederive, page_marked, timeline_hidden_by_rederive};
 use crate::keys;
@@ -218,6 +218,7 @@ impl Store {
         let read = self.read()?;
         let mut out = Vec::new();
         let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         for id in fact_ids.iter().copied().collect::<BTreeSet<_>>() {
             let Some(row) = read_fact(&*read, id)? else {
                 continue;
@@ -228,6 +229,7 @@ impl Store {
                 || hidden_by_deleted_page(&*read, &row)?
                 || hidden_by_quarantine(&*read, &row)?
                 || fact_hidden_by_rederive(&*read, &row)?
+                || hidden_by_withdrawal(&*read, &row, &mut withdrawals)?
                 || !trust.admits(&*read, "facts", row.id, row.tier())?
             {
                 continue;

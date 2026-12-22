@@ -12,7 +12,8 @@ import { opError } from '../core/ops/contract.ts';
 import { sqlEngineKind } from '../core/sql-engine-kind.ts';
 import { ItemRun } from '../core/item-failure.ts';
 import { createEngine } from '../core/engine-factory.ts';
-import { loadConfig, saveConfig, toEngineConfig, gbrainPath, effectiveEnvDatabaseUrl, type GBrainConfig } from '../core/config.ts';
+import { loadConfig, saveConfig, toEngineConfig, gbrainPath, effectiveEnvDatabaseUrl, getDbUrlSource, type GBrainConfig } from '../core/config.ts';
+import { clearLegacyMigrationReceipt, stampLegacyMigrationReceiptAfterClose } from '../core/pglite-leftovers-check.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import type { EffectiveDateSource, EngineConfig, Page, PageKind } from '../core/types.ts';
 import { writeFileSync, readFileSync, existsSync, unlinkSync, statSync, mkdirSync, renameSync } from 'fs';
@@ -64,11 +65,17 @@ function parseArgs(args: string[]): MigrateOpts {
 
   const urlIdx = args.indexOf('--url');
   const pathIdx = args.indexOf('--path');
+  const hasPath = pathIdx !== -1;
+  const rawPath = hasPath ? args[pathIdx + 1] : undefined;
+  if (hasPath && (rawPath === undefined || rawPath.trim() === '' || rawPath.startsWith('-'))) {
+    throw opError('invalid_params', '--path requires a non-empty PGLite database directory path.', 'Usage: gbrain migrate --to pglite --path <dir>', { reason: 'invalid_path' });
+  }
+  const targetPath = hasPath ? rawPath : undefined;
 
   return {
     targetEngine,
     targetUrl: urlIdx !== -1 ? args[urlIdx + 1] : undefined,
-    targetPath: pathIdx !== -1 ? args[pathIdx + 1] : undefined,
+    targetPath,
     force: args.includes('--force'),
   };
 }
@@ -387,6 +394,7 @@ export async function copyMigrationFacts(
 export const MIGRATE_CONFIG_ENGINE_LOCAL_KEYS: ReadonlySet<string> = new Set([
   'engine',
   'version',
+  'schema.replay_fingerprint',
   'embedding_columns',
   'search_embedding_column',
 ]);
@@ -1030,6 +1038,21 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   // below (target initSchema, manifest handling, the copy) runs with the
   // daemon parked. Every process.exit in this function is above this line;
   // the paths below it return through the finally instead.
+  // Build and validate target config before taking the autopilot pause marker.
+  const targetConfig: EngineConfig = { engine: opts.targetEngine };
+  if (opts.targetEngine === 'postgres') {
+    // #427 guard: don't let a cwd-.env DATABASE_URL become a migration target.
+    targetConfig.database_url = opts.targetUrl || effectiveEnvDatabaseUrl();
+    if (!targetConfig.database_url) {
+      console.error('Target is Supabase but no connection string provided. Use: --url <connection_string>');
+      setCliExitVerdict(1);
+      return;
+    }
+  } else {
+    targetConfig.database_path = opts.targetPath !== undefined ? (await import('../core/pglite-path-guard.ts')).resolvePgliteDatabasePath(opts.targetPath) : gbrainPath('brain.pglite');
+  }
+  const targetId = migrationTargetId(targetConfig);
+
   const resumeAutopilot = await quiesceAutopilot(sourceEngine);
   if (!resumeAutopilot) {
     console.error('Could not take ownership of the autopilot pause (a concurrent migrate, an operator hold, or an unwritable marker — see above).');
@@ -1037,30 +1060,14 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     process.exit(1);
   }
 
-  // Build target config
-  const targetConfig: EngineConfig = { engine: opts.targetEngine };
-  if (opts.targetEngine === 'postgres') {
-    // #427 guard: don't let a cwd-.env DATABASE_URL become a migration target.
-    targetConfig.database_url = opts.targetUrl || effectiveEnvDatabaseUrl();
-    if (!targetConfig.database_url) {
-      console.error('Target is Supabase but no connection string provided. Use: --url <connection_string>');
-      // Not process.exit: that would skip the resume in the finally below and
-      // leave the daemon parked on the pause marker.
-      setCliExitVerdict(1);
-      resumeAutopilot();
-      return;
-    }
-  } else {
-    targetConfig.database_path = opts.targetPath || gbrainPath('brain.pglite');
-  }
-  const targetId = migrationTargetId(targetConfig);
-
-  // Connect to target
   console.log(`Connecting to target (${opts.targetEngine})...`);
-  const targetEngine = await createEngine(targetConfig);
-  await targetEngine.connect(targetConfig);
-  await targetEngine.initSchema();
+  let targetEngine: Awaited<ReturnType<typeof createEngine>>;
+  try { targetEngine = await createEngine(targetConfig); await targetEngine.connect(targetConfig); }
+  catch (error) { resumeAutopilot(); throw error; }
   try {
+    if (opts.targetEngine === 'postgres' && !opts.targetUrl) await (await import('../core/foreign-database-guard.ts')).assertNotForeignDatabase(targetEngine, { source: getDbUrlSource() });
+    if (opts.targetEngine === 'pglite' && targetConfig.database_path) clearLegacyMigrationReceipt(targetConfig.database_path);
+    await targetEngine.initSchema();
     await assertUnmanagedCanonicalWriter(targetEngine, 'engine migration', { migration: { side: 'target', ...migration } });
     await assertLegacyEngineMigration(targetEngine, { side: 'target', ...migration });
   } catch (error) {
@@ -1187,7 +1194,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   let factsResult: MigrateFactsResult = { copied: 0, failed: [], embeddings_dropped: 0, table_missing: false };
   let openLoopsResult: MigrateSimpleTableResult = { copied: 0, failed: [], table_missing: true };
   let loopSuppressionsResult: MigrateSimpleTableResult = { copied: 0, failed: [], table_missing: true };
-  let loopRowsFailed = 0;
+  let loopRowsFailed = 0, configSwitched = false;
   let configResult: { copied: number; skipped: string[] } = { copied: 0, skipped: [] };
   try {
     sourcesCopied = await copyMigrationSources(sourceEngine, targetEngine);
@@ -1326,8 +1333,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
         console.warn('WARNING: a DATABASE_URL-style env var is exported and does not match the migration target.');
         console.warn('It overrides config.json for every gbrain process — unset it (shell profile, launchd plist, systemd unit) or the brain stays on the old engine.');
       }
-      // Clean up the resume manifest — only safe once nothing is left pending.
-      clearManifest();
+      clearManifest(); configSwitched = true;
     }
   } finally {
     resumeAutopilot();
@@ -1367,7 +1373,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     ? `${configResult.copied} (skipped engine-local: ${configResult.skipped.join(', ')})`
     : String(configResult.copied));
 
-  const cleanRun = failures.length === 0 && factsResult.failed.length === 0 && loopRowsFailed === 0;
+  const cleanRun = configSwitched && failures.length === 0 && factsResult.failed.length === 0 && loopRowsFailed === 0;
   if (!cleanRun) {
     const parts = [
       failures.length > 0 ? `${migrated} of ${pagesToMigrate.length} pages copied, ${failures.length} failed (${completedSet.size} already done from a prior run)` : '',
@@ -1389,25 +1395,18 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   // embeddings immediately instead of on next CLI use. Non-fatal — prints
   // warnings and keeps going so the user sees the full picture.
   console.log('\nVerifying target...');
+  let targetVerified = false;
   try {
-    // #4485: compare timeline counts too — the LIMIT-100 truncation class of
-    // bug (a bounded read inside the copy) is invisible to the page-count
-    // check, so verify pins the row-level tables it can count cheaply on
-    // both sides. wave-g: counts are scoped to the COPIED page set (live
-    // pages), not the whole table — the copy iterates listPages() output,
-    // which excludes soft-deleted pages, so a soft-deleted source page that
-    // still owns timeline rows produced a false WARN under whole-table
-    // counts. Both sides use the identical predicate.
-    let sourceTimelineCount: number | undefined;
     try {
-      sourceTimelineCount = await countCopiedTimeline(sourceEngine);
-    } catch { /* older schema: skip the timeline parity check */ }
-    await verifyTarget(targetEngine, sourceStats.page_count, sourceTimelineCount);
-  } catch (e) {
-    console.warn(`  Verification could not complete: ${e instanceof Error ? e.message : String(e)}`);
-  }
-
-  await targetEngine.disconnect();
+      let sourceTimelineCount: number | undefined; try { sourceTimelineCount = await countCopiedTimeline(sourceEngine); } catch { /* older schema: skip */ }
+      targetVerified = await verifyTarget(targetEngine, sourceStats.page_count, sourceTimelineCount);
+    } catch (e) {
+      console.warn(`  Verification could not complete: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    if (configSwitched && targetVerified && sourceKind === 'pglite' && opts.targetEngine === 'postgres') {
+      await stampLegacyMigrationReceiptAfterClose(sourceEngine, sourceKind, opts.targetEngine, config.database_path || gbrainPath('brain.pglite'));
+    }
+  } finally { await targetEngine.disconnect(); }
 }
 
 /**
@@ -1440,27 +1439,28 @@ async function countCopiedTimeline(engine: BrainEngine): Promise<number | undefi
  * Prints a small table of signals; does not exit. Callers own engine
  * lifecycle.
  */
-async function verifyTarget(engine: BrainEngine, expectedPages: number, expectedTimelineEntries?: number): Promise<void> {
+export async function verifyTarget(engine: BrainEngine, expectedPages: number, expectedTimelineEntries?: number): Promise<boolean> {
+  let parityOk = true;
   const stats = await engine.getStats();
   if (stats.page_count === expectedPages) {
     console.log(`  ok  pages: ${stats.page_count} (matches source)`);
   } else {
+    parityOk = false;
     console.warn(`  WARN pages: ${stats.page_count} (source had ${expectedPages})`);
   }
 
-  // #4485: row-level parity for the timeline table — a bounded read inside
-  // the copy (the old LIMIT-100 truncation) passes the page-count check just
-  // fine, so the verify step counts the rows themselves. wave-g: scoped to
-  // the copied (live) page set on BOTH sides — see COPIED_TIMELINE_COUNT_SQL.
+  // #4485: row-level parity for the timeline table — scoped to live pages on BOTH sides.
   if (expectedTimelineEntries !== undefined) {
     try {
       const targetTimeline = (await countCopiedTimeline(engine)) ?? NaN;
       if (targetTimeline === expectedTimelineEntries) {
         console.log(`  ok  timeline entries: ${targetTimeline} (matches source)`);
       } else {
+        parityOk = false;
         console.warn(`  WARN timeline entries: ${targetTimeline} (source had ${expectedTimelineEntries})`);
       }
     } catch (e) {
+      parityOk = false;
       console.warn(`  WARN timeline entries: could not count (${e instanceof Error ? e.message : String(e)})`);
     }
   }
@@ -1491,4 +1491,5 @@ async function verifyTarget(engine: BrainEngine, expectedPages: number, expected
   }
 
   console.log('  Full health check: gbrain doctor');
+  return parityOk;
 }

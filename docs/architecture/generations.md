@@ -51,8 +51,14 @@ A partial result (an input cut at its cap, #6503) publishes additively: it write
 live generation forward, retires nothing and completes nothing.
 
 Adapters (`contract.ts`) own one kind each: `adapters/atoms.ts` (atoms, one key per origin page or transcript) in this
-release. An atom's identity leaves out the provenance a managed writer stamps (`source_kind`, `ingested_via`,
-`ingested_at`, `trust_tier` and the other content-hash ephemeral keys), so a managed write never reads as an edit.
+release. Optional `adapter.prepareItems` normalizes proposed items before planning and hashing (both `publishGeneration`
+and `planManagedGeneration`) so monotonic ACL/metadata preservation and owner privacy label guards align the ledger
+`item_set_hash` and per-item `identity_hash` with the live row across replays, holds, and revivals. `adapters/atoms.ts`
+runs unmanaged writes under `withWriteTrust` and `completeItems` `source_hash` stamps under `withTrustKeep`, persisting
+any guard-tier lowering or held widening via `persistAtomGuardLowering` so later passes never lose guard state, and
+honors relocated transcript locators and owned/retired item keys across live and superseded generations via `readTranscriptGenerationOwnership` while vetoing slugs actively owned by another live generation and locators claimed by newer foreign generations. An atom's
+identity leaves out the provenance a managed writer stamps (`source_kind`, `ingested_via`, `ingested_at`, `trust_tier`
+and the other content-hash ephemeral keys), so a managed write never reads as an edit.
 
 ### Facts and takes (PR 2)
 
@@ -208,16 +214,15 @@ managed atoms).
 
 `gbrain repair generations --kind <kind>` is explicit-only and preview-bound (docs/guides/repair.md#generations):
 `--mode restore` (the default) republishes the item set the selected live generation replaced, `--mode release-held`
-publishes a held result once (a managed source releases an atom page key through its writer), and `--mode cleanup` lists
+publishes a held result once (a managed source releases both `atom` `source_slug:` and `chronicle_event` `depth:` keys), and `--mode cleanup` lists
 pending members and orphan candidates, read-only (for `synthesis` it also lists unmatched predecessors, which its
-`--apply` retires; see [Synthesis](#synthesis)). A managed source restores retired atoms with `gbrain repair
+`--apply` retires; see [Synthesis](#synthesis); with `--held` it previews and drops verified orphaned holds for physically purged pages across fence and page-origin kinds). A managed source restores retired atoms with `gbrain repair
 atoms-restore`; `--mode restore` refuses there for every kind but the fence kinds, whose restore is a guarded page write. Doctor reports `generation_retirements` (ok, with the restorable
 count), `generation_held` (warn) and `generation_pending` (warn).
 
 ## Purge
 
-A page purge nulls the purged item's preimages and every held proposal naming it, and drops the page's fence holds (it
-deletes every row they would retire); a fact purge nulls every preimage and proposal carrying the claim (`ledger-scrub.ts`). Restore then refuses that item (`no_preimage`).
+A page purge nulls the purged item's preimages and every held proposal naming it, and drops all page-origin holds owned by that page (fence, `atom`, `chronicle_event`, `extracted_facts`, and single-page holds) and their attempt counters; a fact purge nulls every preimage and proposal carrying the claim (`ledger-scrub.ts`). Restore then refuses that item (`no_preimage`).
 
 ## Census
 

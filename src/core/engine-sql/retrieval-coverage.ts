@@ -107,7 +107,11 @@ export function coverageRelevance(
 
 /** The readiness probe's scope predicates over `pages p` (sources, visibility, kind, types, excluded prefixes), binding values through fragments. */
 function coverageScopeFilters(scope: ProjectionReadinessScope, includeSource = true): SqlFragment {
-  const filters = [sqlFragment`${trustedSql(pageReadFilter('p', { ...scope, sourceId: undefined, sourceIds: undefined }, [], true))}`];
+  const filters = [sqlFragment`${trustedSql(pageReadFilter('p', { ...scope, sourceId: undefined, sourceIds: undefined, beforeDate: undefined, beforeDateInclusive: undefined }, [], true))}`];
+  if (scope.beforeDate) {
+    const op = trustedSql(scope.beforeDateInclusive ? '<=' : '<');
+    filters.push(sqlFragment`COALESCE(p.effective_date, p.updated_at, p.created_at) ${op} ${scope.beforeDate}::text::timestamptz`);
+  }
   if (includeSource) {
     if (scope.sourceIds) filters.push(sqlFragment`p.source_id = ANY(${scope.sourceIds}::text[])`);
     else if (scope.sourceId) filters.push(sqlFragment`p.source_id = ${scope.sourceId}`);

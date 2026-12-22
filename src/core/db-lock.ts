@@ -24,7 +24,20 @@
 import { hostname } from 'os';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine, CycleLockFilter } from './engine.ts';
-import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
+import { isEngineCapabilityRefusal, rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
+import { classifyPgAccessError } from './pg-access-classify.ts';
+import {
+  getCode,
+  getMessage,
+  isConnectionEndedError,
+  isConnectionLoss,
+  isConnectTimeoutError,
+  isFilesystemError,
+  isNonConnectionSqlstate,
+  isServerRefusingConnections,
+  isVanishedSocketError,
+  quotesPath,
+} from './retry-matcher.ts';
 import { isRustEngineKind } from './sql-engine-kind.ts';
 import { consumeAbandonedPgliteLock, isAbandonedPgliteLock, trackActiveDbLockToken, untrackActiveDbLockToken } from './pglite-lifecycle.ts';
 
@@ -227,10 +240,142 @@ export function fenceLockRow(tx: Pick<BrainEngine, 'executeRaw'>, lockId: string
   return tx.executeRaw('SELECT 1 FROM gbrain_cycle_locks WHERE id=$1 AND acquisition_token=$2::uuid AND ttl_expires_at > now() FOR KEY SHARE', [lockId, token]);
 }
 
+export const DEFAULT_LOCK_RELEASE_RETRY_BUDGET_MS = 15_000;
+const DEFAULT_LOCK_RELEASE_RETRY_BASE_MS = 100;
+const DEFAULT_LOCK_RELEASE_RETRY_MAX_MS = 1_000;
+
+export interface LockReleaseRetryOpts {
+  /** Total wall-clock retry budget in ms (default 15_000). */
+  budgetMs?: number;
+  /** Initial backoff delay in ms (default 100). */
+  baseDelayMs?: number;
+  /** Maximum per-step backoff delay in ms (default 1_000). */
+  maxDelayMs?: number;
+  /** Test seam: sleep implementation (default setTimeout). */
+  sleep?: (ms: number) => Promise<void>;
+  /** Test seam: monotonic clock in ms (default performance.now). */
+  now?: () => number;
+}
+
+export interface TryAcquireDbLockOpts {
+  /** Optional bounded retry settings for transient DB drops during `handle.release()`. */
+  releaseRetry?: LockReleaseRetryOpts;
+}
+
+const TRANSIENT_RELEASE_CODES: ReadonlySet<string> = new Set([
+  'ECONNRESET',
+  'ECONNABORTED',
+  'ETIMEDOUT',
+  'EPIPE',
+  'ECONNREFUSED',
+  'EAI_AGAIN',
+  'CONNECTION_CLOSED',
+  'CONNECTION_DESTROYED',
+  'CONNECT_TIMEOUT',
+  '57P01',
+  '57P02',
+  '57P03',
+  '53300',
+]);
+
+const ENDED_CONNECTION_CLOSED_RE = /Transaction has ended|no longer owned|was discarded|is being discarded/i;
+const TRANSIENT_RELEASE_MESSAGE_RE =
+  /the database system is (?:starting up|shutting down|in recovery mode)|could not connect to server|connection refused|\b(?:ECONNREFUSED|EAI_AGAIN)\b/i;
+
+function isLocallyClosedLockReleaseError(candidate: unknown): boolean {
+  if (isConnectionEndedError(candidate) || isEngineCapabilityRefusal(candidate)) return true;
+  const code = getCode(candidate);
+  if (code === 'engine_closed') return true;
+  const msg = getMessage(candidate);
+  if (code === 'CONNECTION_CLOSED' && ENDED_CONNECTION_CLOSED_RE.test(msg)) return true;
+  if (candidate && typeof candidate === 'object' && (candidate as { problem?: unknown }).problem === 'No database connection') {
+    return true;
+  }
+  return /\bPGLite not connected\b|\bPGlite is closed\b/i.test(msg);
+}
+
+function isTransientLockReleaseNode(candidate: unknown): boolean {
+  const code = getCode(candidate);
+  if (code && (/^08[0-9A-Z]{3}$/.test(code) || TRANSIENT_RELEASE_CODES.has(code))) return true;
+  if (isVanishedSocketError(candidate) || isServerRefusingConnections(candidate) || isConnectTimeoutError(candidate)) return true;
+  if (isFilesystemError(candidate) || isNonConnectionSqlstate(code)) return false;
+  if (classifyPgAccessError(candidate).reason === 'pool_exhausted') return true;
+  if (isConnectionLoss(candidate)) return true;
+  const msg = getMessage(candidate);
+  return !quotesPath(msg) && TRANSIENT_RELEASE_MESSAGE_RE.test(msg);
+}
+
+export function isTransientLockReleaseError(err: unknown): boolean {
+  const queue: unknown[] = [err];
+  const seen = new Set<unknown>();
+  let matchedTransient = false;
+  for (let visited = 0; queue.length > 0 && visited < 16; ) {
+    const current = queue.shift();
+    if (current === null || current === undefined) continue;
+    if (typeof current === 'object') {
+      if (seen.has(current)) continue;
+      seen.add(current);
+    }
+    visited += 1;
+    if (isLocallyClosedLockReleaseError(current)) return false;
+    if (isTransientLockReleaseNode(current)) matchedTransient = true;
+    if (typeof current === 'object') {
+      const cause = (current as { cause?: unknown }).cause;
+      if (cause !== undefined) queue.push(cause);
+      const errors = (current as { errors?: unknown }).errors;
+      if (Array.isArray(errors)) {
+        for (const inner of errors) queue.push(inner);
+      }
+    }
+  }
+  return matchedTransient;
+}
+
+async function releaseCycleLockWithRetry(
+  engine: BrainEngine,
+  lockId: string,
+  owner: { holderPid: number; acquisitionToken: string },
+  opts: LockReleaseRetryOpts = {},
+): Promise<void> {
+  const budgetMs =
+    typeof opts.budgetMs === 'number' && Number.isFinite(opts.budgetMs)
+      ? Math.max(0, opts.budgetMs)
+      : DEFAULT_LOCK_RELEASE_RETRY_BUDGET_MS;
+  const baseDelayMs =
+    typeof opts.baseDelayMs === 'number' && Number.isFinite(opts.baseDelayMs)
+      ? Math.max(1, opts.baseDelayMs)
+      : DEFAULT_LOCK_RELEASE_RETRY_BASE_MS;
+  const maxDelayMs =
+    typeof opts.maxDelayMs === 'number' && Number.isFinite(opts.maxDelayMs)
+      ? Math.max(baseDelayMs, opts.maxDelayMs)
+      : Math.max(baseDelayMs, DEFAULT_LOCK_RELEASE_RETRY_MAX_MS);
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const now = opts.now ?? (() => performance.now());
+  const deadline = now() + budgetMs;
+  let elapsedWaitedMs = 0;
+  let nextDelayMs = baseDelayMs;
+
+  for (;;) {
+    try {
+      await engine.releaseCycleLock(lockId, owner);
+      return;
+    } catch (err) {
+      if (!isTransientLockReleaseError(err)) throw err;
+      const remainingMs = Math.min(deadline - now(), budgetMs - elapsedWaitedMs);
+      if (remainingMs <= 0) throw err;
+      const waitMs = Math.min(nextDelayMs, remainingMs);
+      await sleep(waitMs);
+      elapsedWaitedMs += waitMs;
+      nextDelayMs = Math.min(maxDelayMs, nextDelayMs * 2);
+    }
+  }
+}
+
 export async function tryAcquireDbLock(
   engine: BrainEngine,
   lockId: string,
   ttlMinutes: number = DEFAULT_TTL_MINUTES,
+  opts?: TryAcquireDbLockOpts,
 ): Promise<DbLockHandle | null> {
   const pid = process.pid;
   const host = hostname();
@@ -240,8 +385,8 @@ export async function tryAcquireDbLock(
 
   // v0.41.6.0 D5: auto-register cleanup so abnormal termination (SIGTERM/
   // SIGHUP/SIGPIPE/uncaughtException/EPIPE-on-stdout) releases the lock.
-  // The returned handle's release() deregisters before deleting — atomic
-  // in single-threaded JS so no double-DELETE on normal exit path.
+  // The returned handle's release() deregisters in finally so exit cleanup
+  // stays active across transient-DB release retries (DELETE is token-fenced).
   // withRefreshingLock just calls tryAcquireDbLock and gets the same
   // registration for free (single ownership site per outside-voice F11).
   const { registerCleanup } = await import('./process-cleanup.ts');
@@ -277,8 +422,12 @@ export async function tryAcquireDbLock(
         return ok;
       },
       release: async () => {
-        deregister();
-        try { await engine.releaseCycleLock(lockId, owner); } finally { untrackActiveDbLockToken(engine, acquisitionToken); }
+        try {
+          await releaseCycleLockWithRetry(engine, lockId, owner, opts?.releaseRetry);
+        } finally {
+          deregister();
+          untrackActiveDbLockToken(engine, acquisitionToken);
+        }
       },
     };
   };

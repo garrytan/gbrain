@@ -306,7 +306,9 @@ fn the_forget_target_reads_under_visibility_the_floor_and_a_member_page() {
             own_page: own.map(|slug| OwnPage {
                 slug: slug.into(),
                 reader: "member:alice-example".into(),
+                policy: None,
             }),
+            require_eligible: false,
         })
         .unwrap()
     };
@@ -766,4 +768,134 @@ fn the_withdrawal_claim_reads_the_subject_under_the_admission_rule() {
     );
     assert!(b.read_fact_withdrawal_claim(&q).unwrap().is_none());
     assert!(read(entity + 1000, false, None, false).is_none());
+}
+
+#[test]
+fn floor_hides_with_entity_honors_caller_record_folder_coverage() {
+    run_floor_hides_with_entity_caller_record_checks();
+}
+
+#[inline(never)]
+fn run_floor_hides_with_entity_caller_record_checks() {
+    let b = brain("memory-mutation-reads-floor-entity-coverage");
+    page(&b, "notes/public-origin", json!({}), None);
+    page(&b, "secret/covered-entity", json!({}), None);
+    let fact_id = claim(
+        &b,
+        "covered entity world fact",
+        Some("secret/covered-entity"),
+        "notes/public-origin",
+        "world",
+        1,
+    );
+    let covered_floor = json!({
+        "honorAliases": true,
+        "restricted": true,
+        "ownerOnly": "fn",
+        "callerRecord": true,
+        "folderCoverage": [{ "source_id": "default", "prefix": "secret/" }]
+    });
+    let uncovered_floor = json!({
+        "honorAliases": true,
+        "restricted": true,
+        "ownerOnly": "fn",
+        "callerRecord": true,
+        "folderCoverage": []
+    });
+    let q_covered: ForgetTargetQuery = args(json!({
+        "id": fact_id,
+        "sourceId": "default",
+        "worldOnly": true,
+        "remoteFloor": covered_floor,
+        "ownPage": null
+    }));
+    let q_uncovered: ForgetTargetQuery = args(json!({
+        "id": fact_id,
+        "sourceId": "default",
+        "worldOnly": true,
+        "remoteFloor": uncovered_floor,
+        "ownPage": null
+    }));
+    assert!(b.read_forget_target(&q_covered).unwrap().is_none());
+    assert!(b.read_forget_target(&q_uncovered).unwrap().is_some());
+    let tier_covered: RemoteForgetTierQuery = args(json!({
+        "factId": fact_id,
+        "sourceId": "default",
+        "remoteFloor": covered_floor
+    }));
+    let tier_uncovered: RemoteForgetTierQuery = args(json!({
+        "factId": fact_id,
+        "sourceId": "default",
+        "remoteFloor": uncovered_floor
+    }));
+    assert!(b.read_remote_forget_tier(&tier_covered).unwrap().is_none());
+    assert!(
+        b.read_remote_forget_tier(&tier_uncovered)
+            .unwrap()
+            .is_some()
+    );
+
+    // read_linked_fact_copies & has_hidden_fact_copy hide private-entity world copies
+    page(
+        &b,
+        "secret/vip-entity",
+        json!({ "visibility": "private" }),
+        None,
+    );
+    let unlinked = claim(
+        &b,
+        "shared secret entity claim",
+        None,
+        "notes/public-origin",
+        "world",
+        2,
+    );
+    let _linked_priv_ent = claim(
+        &b,
+        "shared secret entity claim",
+        Some("secret/vip-entity"),
+        "notes/public-origin",
+        "world",
+        3,
+    );
+    let linked_q: LinkedCopiesQuery = args(json!({
+        "id": unlinked,
+        "sourceId": "default",
+        "worldOnly": true,
+        "remoteFloor": uncovered_floor
+    }));
+    assert!(b.read_linked_fact_copies(&linked_q).unwrap().is_empty());
+    let hidden_q: HiddenCopyQuery = args(json!({
+        "id": unlinked,
+        "sourceId": "default",
+        "remoteFloor": uncovered_floor
+    }));
+    assert!(b.has_hidden_fact_copy(&hidden_q).unwrap());
+
+    // owner_reaches_fact checks bare NAME_KEY_PAGE_DIRS pages
+    page(
+        &b,
+        "people/bare-bob-p17",
+        json!({ "readable_by": ["member:bob-example"] }),
+        None,
+    );
+    let bare_ent = claim(
+        &b,
+        "bare bob claim",
+        Some("bare-bob-p17"),
+        "notes/public-origin",
+        "world",
+        4,
+    );
+    let reach_q: OwnerReachQuery = args(json!({
+        "id": bare_ent,
+        "sourceId": "default",
+        "policy": {
+            "honorAliases": true,
+            "entityPrivacy": true,
+            "identity": ["member:owner-example"],
+            "ownerOnly": "off"
+        }
+    }));
+    assert!(!b.owner_reaches_fact(&reach_q).unwrap());
 }

@@ -6,10 +6,11 @@
  *      the cached verdict; failing/blocked/refused pushes and clean lock-skips
  *      leave it untouched. Pinned with REAL behavior: a tmp git repo + local
  *      bare origin (the workspace-push.serial.test.ts fixture idiom).
- *   2. sources harden — after the harden loop, a run that produced >=1 report
- *      invalidates; a run whose rows were all skipped (no git repo) does not.
- *      Pinned with REAL behavior via a stub engine + --dry-run (dry-run is
- *      fully offline: pull/verify skipped, --no-cron, writes suppressed).
+ *   2. sources harden — after the harden loop, a real run that produced >=1
+ *      report invalidates; a --dry-run preview leaves the cache untouched
+ *      (#12321), and a run whose rows were all skipped (no git repo) does not.
+ *      Pinned with REAL behavior via a stub engine against the local tmp repo +
+ *      bare origin (--no-cron --no-verify stays offline with zero host writes).
  *   3. bootstrap repo — recordRepoInReceipt is module-private and driving the
  *      full `bootstrap repo` flow needs gh + a pushable GitHub remote, which
  *      is infeasible here. Pinned as an explicit SOURCE-TEXT contract instead
@@ -262,19 +263,24 @@ describe('sources harden — invalidation after the harden loop', () => {
   const rowEngine = (local_path: string): BrainEngine =>
     ({ executeRaw: async () => [{ id: 'wiki', local_path, config: null }] } as unknown as BrainEngine);
 
-  test('a run that produced a report drops the cached verdict (dry-run, real repo)', async () => {
+  test('a real run that produced a report drops the cached verdict', async () => {
     seedWarnCache();
-    // --dry-run --no-cron --no-verify keeps hardenBrainRepo fully offline and
-    // write-free while still producing a DurabilityReport, which is exactly
-    // the condition the invalidation call keys on (reports.length > 0).
-    await muted(() => runHarden(rowEngine(work), ['wiki', '--dry-run', '--no-cron', '--no-verify', '--json']));
+    // --no-cron --no-verify hardens the isolated tmp repo offline against its
+    // local bare origin while exercising the real post-harden invalidation.
+    await muted(() => runHarden(rowEngine(work), ['wiki', '--no-cron', '--no-verify', '--json']));
     expect(loadBackupStatus()).toBeNull();
+  }, T);
+
+  test('a --dry-run preview leaves the cached verdict intact (#12321)', async () => {
+    seedWarnCache();
+    await muted(() => runHarden(rowEngine(work), ['wiki', '--dry-run', '--no-cron', '--no-verify', '--json']));
+    expect(loadBackupStatus()).not.toBeNull();
   }, T);
 
   test('a run whose rows were ALL skipped (no git repo) leaves the cache alone', async () => {
     seedWarnCache();
     const plain = mkdtempSync(join(root, 'plain-')); // not a git repo → skipped
-    await muted(() => runHarden(rowEngine(plain), ['wiki', '--dry-run', '--no-cron', '--no-verify', '--json']));
+    await muted(() => runHarden(rowEngine(plain), ['wiki', '--no-cron', '--no-verify', '--json']));
     expect(loadBackupStatus()).not.toBeNull(); // zero reports → no invalidation
   }, T);
 });

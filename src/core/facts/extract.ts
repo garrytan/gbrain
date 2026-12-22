@@ -33,6 +33,7 @@ import { resolveModelDetailed, type ResolveSource } from '../model-config.ts';
 import { normalizeModelId, splitProviderModelId } from '../model-id.ts';
 import type { BrainEngine, NewFact, FactKind, FactAttribution } from '../engine.ts';
 import { normalizeExtractedMetricLabel } from './extract-from-fence.ts';
+import { rethrowIfAborted } from '../abort-check.ts';
 import { classifyNoiseTurn, isAgentMetaTalk } from '../transcripts/agent-noise-scrubber.ts';
 import { resolveNoiseScrubberConfig } from './noise-scrubber-config.ts';
 import { CHANGE_CUE } from './slots.ts';
@@ -269,7 +270,6 @@ export const ENTITY_HINTS_CAP = 5;
 export interface FactEmbeddingSignature { model: string; dimensions: number; }
 
 export interface ExtractInput {
-  resolvedSettings?: { maxTokens: number; appendix: string | null; junkFilter: boolean; missingConfidence: number; scrubber: NonNullable<ScrubberCache['value']> };
   turnText: string;
   /** Opaque session id (MCP _meta.session_id, CLI --session, or null). */
   sessionId?: string | null;
@@ -623,7 +623,7 @@ export class FactsExtractionError extends Error {
   }
 }
 
-type ScrubberCache = { value: Pick<Awaited<ReturnType<typeof resolveNoiseScrubberConfig>>, 'mode' | 'modeReadError'> | null };
+type ScrubberCache = { value: Awaited<ReturnType<typeof resolveNoiseScrubberConfig>> | null };
 
 async function scrubTurnBeforeCap(
   turnText: string,
@@ -632,7 +632,7 @@ async function scrubTurnBeforeCap(
 ): Promise<{ ok: true; text: string; skip: boolean } | { ok: false; error: Error }> {
   const cls = classifyNoiseTurn(turnText, { trustedAssistant: false });
   if (!cls.noise && cls.spans.length === 0) return { ok: true, text: turnText, skip: false };
-  cache.value ??= await resolveNoiseScrubberConfig(engine);
+  cache.value = await resolveNoiseScrubberConfig(engine);
   if (cache.value.modeReadError) {
     return { ok: false, error: new Error('Failed to read facts.agent_noise_scrubber from database config') };
   }
@@ -662,7 +662,7 @@ export async function extractFactsFromTurnWithOutcome(
   if (input.isDreamGenerated) return { ok: true, facts: [] };
   if (!input.turnText) return { ok: true, facts: [] };
 
-  const scrubberCache: ScrubberCache = { value: input.resolvedSettings?.scrubber ?? null };
+  const scrubberCache: ScrubberCache = { value: null };
   const preScrub = await scrubTurnBeforeCap(input.turnText, input.engine, scrubberCache);
   if (!preScrub.ok) return { ok: false, reason: 'provider_error', error: preScrub.error };
   if (preScrub.skip) return { ok: true, facts: [] };
@@ -683,7 +683,7 @@ export async function extractFactsFromTurnWithOutcome(
   // model, honor it — resolving again costs up to 3 engine.getConfig
   // round-trips per gated page write.
   const model = input.model ?? await getFactsExtractionModel(input.engine);
-  const maxTokens = input.resolvedSettings?.maxTokens ?? await getFactsExtractionMaxTokens(input.engine);
+  const maxTokens = await getFactsExtractionMaxTokens(input.engine);
 
   if (!isAvailable('chat', model)) {
     // No servable chat model → no extraction. Caller still inserts facts via
@@ -701,9 +701,9 @@ export async function extractFactsFromTurnWithOutcome(
   // a chat_unavailable early return must not pay config round-trips (#4298
   // resolved the model/gate ordering; these reads sit behind it).
   const [promptAppendix, junkFilterOn, missingConfidence, variant] = await Promise.all([
-    input.resolvedSettings ? input.resolvedSettings.appendix : getFactsExtractionPromptAppendix(input.engine),
-    input.resolvedSettings?.junkFilter ?? isJunkFilterEnabled(input.engine),
-    input.resolvedSettings?.missingConfidence ?? getMissingConfidence(input.engine),
+    getFactsExtractionPromptAppendix(input.engine),
+    isJunkFilterEnabled(input.engine),
+    getMissingConfidence(input.engine),
     input.variant ?? getExtractorVariant(input.engine),
   ]);
   const extractorSystem = promptAppendix
@@ -746,6 +746,7 @@ export async function extractFactsFromTurnWithOutcome(
     // models) produced unparseable JSON and silently extracted zero facts.
     // Retry ONCE at double the cap, then surface the truncation loudly.
     if (result.stopReason === 'length') {
+      rethrowIfAborted(input.abortSignal, 'facts extract aborted');
       process.stderr.write(
         `[facts-extract] WARN: extractor output truncated at maxTokens=${maxTokens} ` +
         `(model=${model}); retrying once at ${maxTokens * 2}\n`,
@@ -772,7 +773,8 @@ export async function extractFactsFromTurnWithOutcome(
   } catch (err) {
     // Re-throw aborts. Strict callers receive a failure outcome; the historical
     // wrapper below converts that outcome to [] for best-effort call sites.
-    if (isAbort(err)) throw err;
+    rethrowIfAborted(input.abortSignal, 'facts extract aborted');
+    if (isAbort(err) || isAIInvocationPolicyError(err)) throw err;
     return { ok: false, reason: 'provider_error', model, error: err };
   }
 
@@ -787,6 +789,7 @@ export async function extractFactsFromTurnWithOutcome(
   let parsedShape = parseExtractorJsonDetailed(result.text);
   if (!parsedShape ||
       (parsedShape.invalidCandidates > 0 && parsedShape.facts.length === 0)) {
+    rethrowIfAborted(input.abortSignal, 'facts extract aborted');
     process.stderr.write(
       `[facts-extract] WARN: extractor returned malformed output (model=${model}); ` +
       'retrying once with an explicit JSON-only reminder\n',
@@ -804,7 +807,8 @@ export async function extractFactsFromTurnWithOutcome(
         responseSchema,
       });
     } catch (err) {
-      if (isAbort(err)) throw err;
+      rethrowIfAborted(input.abortSignal, 'facts extract aborted');
+      if (isAbort(err) || isAIInvocationPolicyError(err)) throw err;
       return { ok: false, reason: 'provider_error', model, error: err };
     }
 
@@ -892,7 +896,7 @@ export async function extractFactsFromTurnWithOutcome(
           ...(input.embedding ? { embeddingModel: input.embedding.model, dimensions: input.embedding.dimensions } : {}) });
       }
     } catch (err) {
-      input.abortSignal?.throwIfAborted();
+      rethrowIfAborted(input.abortSignal, 'facts extract aborted');
       if (isAbort(err) || isAIInvocationPolicyError(err)) throw err;
       // Gateway-down → NULL embedding; classifier still runs without
       // fast-path. (eE8 distinction.)

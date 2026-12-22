@@ -106,7 +106,7 @@ describe('facts arm', () => {
       const rows = await query({ return_unit: 'page', token_budget: 2000, limit: 10 }) as Array<SearchResult & { delivered?: { reason?: string } }>;
       const fact = rows.find(r => r.result_type === 'fact' && r.chunk_text.includes('Missoula'))!;
       expect(fact.delivered?.reason).toBe('saved_fact');
-      expect(fact.chunk_text.startsWith('Saved fact')).toBe(true);
+      expect(fact.chunk_text).toMatch(/^\[observed [^\]]+\]\nSaved fact/);
     } finally { await engine.setConfig(QUERY_FACTS_ARM_KEY, 'false'); }
   });
 

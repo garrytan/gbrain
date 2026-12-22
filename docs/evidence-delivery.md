@@ -25,8 +25,9 @@ whole page, packed into a token budget.
 
 With `return_unit` omitted the unit is `auto`: hits on conversation pages
 (see [Conversation detection](#conversation-detection)) come back as the whole
-page, every other hit stays the ranked chunk it was. A response with no
-conversation hit is byte-identical to earlier releases. `return_unit: "chunk"`
+page, every other hit stays the ranked chunk it was. With
+`search.evidence_date_header` and `search.long_page_unit` off, a response with
+no conversation hit is byte-identical to earlier releases. `return_unit: "chunk"`
 (or `gbrain config set search.return_unit chunk`) turns the stage off
 entirely.
 
@@ -153,9 +154,16 @@ its date header line when date headers are on.
 
 ### Date headers
 
-With `search.evidence_date_header` on (default off), every delivered block,
-including `auto`'s unchanged chunks, starts with one fixed line, and
-`delivery.date_header` is `true`:
+With `search.evidence_date_header` on (default on across fresh and upgraded
+brains; `gbrain config set search.evidence_date_header false`, or `off`/`0`/`no`,
+opts out, and a config read error fails closed to off), every delivered block —
+including `auto`'s unchanged chunks and chunk-path `search`, `query`, `recall`
+and `assemble_evidence` page results when evidence delivery does not run —
+starts with one fixed line, and `delivery.date_header` is `true` (on chunk
+paths without delivery, `search` and `query` emit `_meta.retrieval.date_header: true`
+when full meta is requested — omitted by default lean remote MCP unless
+`include_meta: true` — while read failures always surface as
+`date_header_unavailable: true` in retrieval meta or top-level on `recall`):
 
 ```text
 [observed 2026-03-05]
@@ -170,7 +178,9 @@ renders as written, any other instant in `brain.timezone`. The header line
 and its newline are part of `chunk_text`: they count in `delivered.tokens`,
 `tokens_delivered` and the budget, `match_spans` offsets include them, and
 `evidenceFingerprint` hashes them; under an explicit `auto` budget the cap pays for
-them first and a cut keeps the header line whole. `recall` facts gain
+them first and a cut keeps the header line whole, and `snippet_chars` applies to
+the body while keeping the leading `[observed …]` header intact (falling back to
+the bare bracket when a titled header exceeds the cap or budget). `recall` facts gain
 `date_header: "[observed 2026-02-10; valid 2026-03-01 to unknown]"`. A fact's
 `observed` date is the observation date of the page it came from
 (`source_markdown_slug`, such as the conversation it was extracted from), read
@@ -227,16 +237,33 @@ applies to `search`, `query`, `recall`, `think` and `assemble_evidence`.
 ### Tail trim
 
 With `search.evidence_tail_trim` on (default off), an `auto` delivery for
-`search` or `query` drops whole-conversation blocks past the top 3 whose
-search score is under half of rank one's. A block that holds the query's terms
-nearly as fully as rank one (at least 80% of rank one's share of them) is kept:
-a low-scoring session can restate the asked fact with an earlier value, which
-an update question needs. Ranked chunks, saved facts and long pages are never
-dropped, and a delivery without a usable score on every row is unchanged.
-`delivery.tail_trim` reports `{ dropped, kept_by_query_terms }` and
+`search`, `query`, or `recall` drops whole-conversation blocks past the top 3 whose
+search score is under half of rank one's, while retaining non-redundant
+contradictory, superseding, or semantically matching evidence. A tail block is
+kept when it holds at least 80% of rank one's share of query terms
+(`kept_by_query_terms`, excluding same-day exact full-text verbatim echoes of a
+head anchor that carry no supersession, authoritative, or strong cross-encoder
+signal), or when the non-lexical evidence guard fires
+(`kept_by_semantic_guard`, omitted when 0): explicit supersession graph links
+(including transitive targets of surviving rows) or authoritative structural
+evidence (`superseded`, `superseded_by`, `supersession_*`, `alias_hit`,
+`relational_pinned`, `high_vector_match`), calibrated neural relevance
+(non-rubric `rerank_score` or unrejected `cosine`), standalone declarative
+epistemic retraction/contradiction/factual-negation cues, or cross-evidence
+topical grounding against query-matched head anchors paired with sentence-local
+update cues, same-unit quantity divergence, calendar divergence, multi-term
+negation polarity flip, or distinct dates on temporal/update queries (all
+heuristic guards exclude pure question-only blocks and are gated by neural
+rejection when embeddings or cross-encoder reranking ran). Rows flagged
+`injection_suspected` or `content_flag.reason === 'instruction_like'` are never
+rescued by the semantic guard. Ranked chunks, saved facts and long pages are
+never dropped, and a delivery without a usable score on every row is unchanged.
+`delivery.tail_trim` reports
+`{ dropped, kept_by_query_terms, kept_by_semantic_guard? }` and
 `dropped_reasons.tail_trim` counts the dropped blocks. On LongMemEval-S
-(development evidence), the trim cut delivered tokens by about 36% on the
-questions it touched, with no measurable loss on three reader models
+(development evidence for the original score-and-query-term trim), the trim cut
+delivered tokens by about 36% on the questions it touched, with no measurable
+loss on three reader models
 ([gbrain-evals#185](https://github.com/garrytan/gbrain-evals/pull/185)). The
 library `assembleEvidenceForHits` runs it when the call passes `query` and
 each hit's `score`.
@@ -487,7 +514,7 @@ explicit `snippet_chars` caps the text inside the fence, so the row can run
 longer than the cap by the marker and fence lines. Under `auto` an explicit
 budget pays for the fence, except that a rank-one row is kept when the fence
 alone exceeds a very small budget; budgets under other units do not count it.
-With `date_header`, the header stays the first line of the row, ahead of the marker and the fence.
+With `date_header`, the `[observed …]` header stays the first line of the row, ahead of the marker and the fence (for untrusted readers when `search.evidence_titles` appends a title, only the `[observed …]` bracket stays outside the fence while the title moves inside it).
 
 One result is returned per expanded page, at the page's best rank. `chunk_id`,
 `chunk_index`, `score` and the other ranking fields stay those of the page's
@@ -511,8 +538,8 @@ Response meta (`_meta.retrieval.delivery` over MCP; top-level `delivery` on
   "dropped_reasons": { "budget_floor": 1 },
   "fallbacks": ["budget_clamped"], // distinct non-fatal problem codes, never silent
   "budget_clamped": { "requested": 50000, "max": 32000 },
-  "date_header": true,             // only when search.evidence_date_header is on
-  "tail_trim": { "dropped": 1, "kept_by_query_terms": 0 }, // only when search.evidence_tail_trim ran
+  "date_header": true,             // when search.evidence_date_header is on (default)
+  "tail_trim": { "dropped": 1, "kept_by_query_terms": 0 }, // only when search.evidence_tail_trim ran (adds kept_by_semantic_guard when > 0)
   "auto_packing": "cap_only"       // explicit auto budgets only: the packing that ran
 }
 ```
@@ -537,7 +564,7 @@ delivered text and each result gains `delivered` (lean remote MCP keeps citation
 | `snippet_cap` | An explicit `snippet_chars` cut a block. | Capped block, `truncated: true`. |
 | `budget_clamped` | A remote budget above the max was clamped. | Clamped budget. |
 | `tokenizer_heuristic` | cl100k unavailable; char/4 heuristic used. | Counts from the heuristic. |
-| `date_header_unavailable` | Date headers are on but the page dates could not be read. | Every header reads `[observed unknown]`. |
+| `date_header_unavailable` | Date headers are on but the page dates could not be read. | Every header reads `[observed unknown]` (reported in `delivery.fallbacks`, or as `date_header_unavailable: true` on chunk paths). |
 | `long_page_pages` / `long_page_bytes` | `search.long_page_unit`: the long page came after 5 long pages, or would cross 1,000,000 stored-body bytes. | Its ranked chunk (`reason: long_page_chunk`). |
 | `long_page_over_budget` | `search.long_page_unit`: the long page's matching span no longer fit the budget. | Its ranked chunk (`reason: long_page_chunk`). |
 | `long_page_deadline` / `long_page_fetch_failed` / `long_page_preflight_failed` | `search.long_page_unit`: the size preflight or the long-page fetch (its fence-overlay reads included) missed the 2,000 ms deadline or failed. | Its ranked chunk (`reason: long_page_chunk`); a failed preflight leaves the call on the off path. |
@@ -547,6 +574,7 @@ delivered text and each result gains `delivered` (lean remote MCP keeps citation
 | drop `budget_note` | Explicit `auto` budget: a non-conversation chunk after rank one did not fit, or came after one that did not. | Result removed. |
 | drop `breadth_cap` | `breadth_capped`: the conversation is past the prefix whose target windows fit. | Result removed. |
 | drop `budget_recount` | Explicit `auto` budget: the final recount (after redaction and snippet markers) left no room for the row's title and a body. | Result removed. |
+| drop `tail_trim` | `search.evidence_tail_trim`: whole-conversation block past the top 3 under half of rank one's score, not kept by query-term or semantic/contradiction/supersession guards (or a same-day exact verbatim echo of a head anchor). | Result removed; counted in `delivery.tail_trim.dropped`. |
 | drop `weak_keyword_tail` | Keyword-only search page 1: low-score (`< 0.15`) OR-relaxed `weak_keyword` rows past the 5-row cap (skipped on explicit `match: "keyword"`). | Tail noise rows removed and delivery counters reconciled; remaining low-score OR-relaxed `weak_keyword` blocks cap at 300 characters unless `snippet_chars`, `return_unit`, or `match: "keyword"` is passed (`long_page` rows exempt). |
 
 ## Errors

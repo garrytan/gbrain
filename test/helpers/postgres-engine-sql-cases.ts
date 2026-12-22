@@ -1144,6 +1144,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'cosinesByChunkIds': OOS.searchReads,
   'hasSupersedeEdges': OOS.searchReads,
   'supersedingPageSlugs': OOS.searchReads,
+  'supersedingPageEdges': OOS.searchReads,
   'pagesLinkingTo': OOS.searchReads,
   'aliasCanonicalRefs': OOS.searchReads,
   'pageCollapseFacts': OOS.searchReads,

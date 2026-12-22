@@ -50,8 +50,8 @@ const digest = (text: string): string => createHash('sha256').update(text).diges
 
 /** The digest of what the store implements. Moving it is a statement that privacy.rs was read against the new text. */
 const PINNED = {
-  pages: '357b40ced0cb33966ec6078d77942ae7e814738d52fbff657820419d90508230',
-  facts: '5e2a1b1fc5272930c349e4d961716caf022c953b4e6ba80e5bfc8f83e41994d2',
+  pages: '8cc7103089570095ad990776c6a7ff7dc7edc6ebaf1646c83e9184a573ec670b',
+  facts: '2e6badd1b2fd37e345f939035a8f85e77ca29c60c15fe9bb8a09d42efe0dbc2a',
   ownerOnlyLineage: digest(`((SELECT gbrain_owner_only_lineage()) AND gbrain_owner_only_lineage('pages', p.id))`),
   ownerOnlyFactLineage: digest(`((SELECT gbrain_owner_only_lineage()) AND gbrain_owner_only_lineage('facts', facts.id))`),
   ownerOnlyModeLineage: digest(`((SELECT gbrain_owner_only_lineage()) AND gbrain_owner_only_lineage('pages', p.id, (SELECT gbrain_owner_only_read_mode())))`),
@@ -60,7 +60,9 @@ const PINNED = {
 /** The inputs the rendering reads, and whether privacy.rs models each (true) or documents it as empty or absent (false). */
 const TABLES: Record<string, boolean> = {
   pages: true, // read_page / read_page_by_id
+  derivation_inputs: true, // generations::inputs_of (hidden_by_provenance_page_with)
   sources: true, // OwnerOnlySources
+  access_rules: true, // access_rules::folder_rules / lineage_rules
   access_pending_coverage: false, // the store keeps no access rules or pending coverage: empty
   slug_aliases: true, // read_slug_alias (aliases.rs)
   slug_rename_history: true, // renamed_to (aliases.rs)

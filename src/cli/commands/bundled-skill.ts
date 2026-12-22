@@ -15,7 +15,8 @@ import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeStdoutFinal } from '../../core/cli-force-exit.ts';
-import { loadConfig, isThinClient } from '../../core/config.ts';
+import { isThinClient } from '../../core/config.ts';
+import { tryLoadConfig } from '../safe-config.ts';
 import { opError } from '../../core/ops/contract.ts';
 import { findGbrainRoot } from '../../core/skillpack/bundle.ts';
 import { suggestNearest } from '../../core/levenshtein.ts';
@@ -45,7 +46,7 @@ moved to another catalog says where it went.
 `;
 
 export function bundledSkillAudience(): SkillAudience {
-  return isThinClient(loadConfig()) ? 'downstream' : 'owner';
+  return isThinClient(tryLoadConfig()) ? 'downstream' : 'owner';
 }
 
 /**

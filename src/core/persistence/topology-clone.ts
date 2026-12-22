@@ -8,6 +8,7 @@ import { readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { parseRemoteUrl } from '../git-remote.ts';
 import { isOwnedClone, lfsDownloadsOff } from '../sources-ops.ts';
+import { isInsideManagedClonesDir, isSymlinkLeaf } from '../url-clone.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import type { SourceLifecycleInput } from './source-lifecycle.ts';
 import type { TopologyCloneRecovery } from './topology-clone-model.ts';
@@ -55,7 +56,7 @@ export async function runManagedSourceClone(engine:BrainEngine,input:SourceLifec
     throw opError('owner_unavailable','Reclone must run on the owner of the complete canonical worktree.',
     `This host does not own source ${input.sourceId}'s whole canonical worktree (it is unclaimed, owned elsewhere, or a subdirectory of a shared root), so nothing was recloned. Check the owner and run the reclone on that host.`,
     {fix:writerStatusFix(input.sourceId)});
-  if(input.operation==='reclone'&&(!source||!isOwnedClone({id:input.sourceId,local_path:source.local_path,config:source.config})))throw opError('unmanaged_path','Reclone only replaces a checkout created and managed by GBrain.',
+  if(input.operation==='reclone'&&(!source||!isOwnedClone({id:input.sourceId,local_path:source.local_path,config:source.config})||!isInsideManagedClonesDir(binding!.local_path!)))throw opError('unmanaged_path','Reclone only replaces a checkout created and managed by GBrain.',
     `Source ${input.sourceId}'s checkout was not cloned by gbrain, so reclone will not replace it; nothing changed. Update that checkout with git directly, or ask the user before converting it into a managed clone.`,
     {fix:sourcesListFix()});
   const url=input.remoteUrl??source?.config.remote_url;
@@ -70,6 +71,9 @@ export async function runManagedSourceClone(engine:BrainEngine,input:SourceLifec
   if(typeof requested!=='string'||!isAbsolute(requested)||requested.includes('\0'))throw opError('invalid_params','Clone destination must be an absolute path on the owner.',
     `Pass --path as an absolute directory on this host for source ${input.sourceId} (for example under the home directory); nothing was cloned.`);
   const target=canonicalFilesystemPath(resolve(requested));
+  if(input.operation==='reclone'&&(!isInsideManagedClonesDir(target)||isSymlinkLeaf(requested)))throw opError('unmanaged_path','Reclone only replaces a checkout created and managed by GBrain.',
+    `Source ${input.sourceId}'s checkout resolves outside GBrain's managed clones directory or through a symlink, so reclone will not replace it; nothing changed.`,
+    {fix:sourcesListFix()});
   if(input.operation==='add'&&existsSync(target))throw opError('source_changed','Clone destination already exists. Register its existing path explicitly.',
     `${target} already exists, so it was not cloned over. Register that directory as source ${input.sourceId} if it is the intended checkout, or pass a new --path.`,
     {fix:{argv:['gbrain','sources','add',input.sourceId,'--path',target,'--json'],consent:[],actor:'agent',requires_exclusive:false,
@@ -115,13 +119,19 @@ export async function runManagedSourceClone(engine:BrainEngine,input:SourceLifec
               {fix:writerStatusFix()});
         }
         const sources=await lockTopologyRows(tx,input.sourceId,bindings);
-        const [current]=await tx.executeRaw<{incarnation:string;last_commit:string|null;config:unknown}>('SELECT incarnation,last_commit,config FROM sources WHERE id=$1',[input.sourceId]);
+        const [current]=await tx.executeRaw<{incarnation:string;last_commit:string|null;local_path:string|null;config:unknown}>('SELECT incarnation,last_commit,local_path,config FROM sources WHERE id=$1',[input.sourceId]);
         if(current)lockedConfig=current.config;
         const replay=await priorTopologyChange(tx,principal,requestId,intent);if(replay)return replay;
         if((current?.incarnation??null)!==(source?.incarnation??null)||current?.last_commit!==source?.last_commit
+          ||(current?.local_path??null)!==(source?.local_path??null)
+          ||input.operation==='reclone'&&currentBinding?.local_path!==target
           ||current&&parseSourceConfig(current.config).remote_url!==source?.config.remote_url)throw opError('source_changed','The source changed before clone admission.',
             `Source ${input.sourceId} was added, replaced, synced or repointed while the ${input.operation} was being admitted, so nothing was recorded. Re-read the source, then run the command again if it still applies.`,
             {fix:writerStatusFix(input.sourceId)});
+        if(input.operation==='reclone'&&(!current||!isOwnedClone({id:input.sourceId,local_path:current.local_path,config:parseSourceConfig(current.config)})||!isInsideManagedClonesDir(target)))
+          throw opError('unmanaged_path','Reclone only replaces a checkout created and managed by GBrain.',
+            `Source ${input.sourceId}'s checkout is not a managed clone under GBrain's clones directory, so reclone will not replace it; nothing changed.`,
+            {fix:sourcesListFix()});
         const invalidated=await settleTopologyRequests(tx,sources,bindings.map(row=>row.worktree_id),principal);
         const incarnation=source?.incarnation??randomUUID();
         let canonicalStamp=currentBinding?await topologyCanonicalStamp(tx,worktreeId):'';

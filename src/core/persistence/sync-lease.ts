@@ -157,6 +157,11 @@ export const drainLeaseLive = (snap: LockSnapshot): boolean => isLockHolderLive(
  * pass row write or (#7327) hold write at all: a pass writes its row at the pin, per batch and at the stamp, and every
  * hold it writes or re-screens touches the source's hold summary row, so a pass screening only holds is progressing.
  */
+/** Latest managed commit, cursor save, pass row, or hold write recorded for a source. */
+export async function readSourceManagedProgress(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string): Promise<DrainHolderProgress> {
+  return holderProgress(engine, sourceId, null);
+}
+
 async function holderProgress(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, since: Date | null): Promise<DrainHolderProgress> {
   const [row] = await engine.executeRaw<{ committed: number | string; last_committed_at: Date | string | null; last_saved_at: Date | string | null }>(`
     SELECT (SELECT count(*) FROM persistence_requests r WHERE r.worktree_id=b.worktree_id AND r.state='committed'

@@ -272,6 +272,7 @@ async function cmdScorecard(engine: BrainEngine, args: string[]): Promise<void> 
     ? args[0]
     : (flagValue(args, '--holder') ?? flagValue(args, '--who'));
   const domainPrefix = flagValue(args, '--domain');
+  const sourceId = flagValue(args, '--source-id');
   const since = flagValue(args, '--since');
   const until = flagValue(args, '--until');
   const groupBy = flagValue(args, '--group-by');
@@ -291,7 +292,7 @@ async function cmdScorecard(engine: BrainEngine, args: string[]): Promise<void> 
   }
 
   const card = await engine.getScorecard(
-    { holder: holderAllowList ? undefined : holder, domainPrefix, since, until },
+    { holder: holderAllowList ? undefined : holder, domainPrefix, since, until, sourceId },
     holderAllowList, // CLI is local + trusted; allowList aggregates owner aliases when rawHolder === 'self'
   );
 
@@ -299,7 +300,6 @@ async function cmdScorecard(engine: BrainEngine, args: string[]): Promise<void> 
   let printGroups = () => {};
   if (groupBy) {
     const { readScorecardGroups, SCORECARD_DEFAULT_MIN_N } = await import('../core/forecast-journal.ts');
-    const sourceId = flagValue(args, '--source-id');
     const query = {
       ...(sourceId ? { sourceId } : {}),
       ...(holderAllowList ? { holders: holderAllowList } : holder ? { holder } : {}),

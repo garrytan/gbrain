@@ -15,6 +15,7 @@
 import type { BrainEngine } from './engine.ts';
 import type { BackfillSpec } from './backfill-base.ts';
 import { computeEffectiveDate } from './effective-date.ts';
+import { loadBrainTimeZone } from './import-file.ts';
 import { computeEmotionalWeight } from './cycle/emotional-weight.ts';
 
 export interface RegisteredBackfill {
@@ -74,7 +75,14 @@ function effectiveDateBackfill(): RegisteredBackfill {
       idColumn: 'id',
       selectColumns: ['slug', 'frontmatter', 'import_filename', 'effective_date', 'effective_date_source', 'created_at', 'updated_at'],
       needsBackfill: 'effective_date IS NULL',
-      compute: async (rows) => {
+      compute: async (rows, engine, runCache) => {
+        let timeZone: string | undefined;
+        if (runCache?.has('brain.timezone')) {
+          timeZone = runCache.get('brain.timezone') as string | undefined;
+        } else {
+          timeZone = await loadBrainTimeZone(engine);
+          runCache?.set('brain.timezone', timeZone);
+        }
         const updates: Array<{ id: number; updates: Record<string, unknown> }> = [];
         for (const r of rows as unknown as PageRow[]) {
           const fm = parseFrontmatter(r.frontmatter);
@@ -87,16 +95,15 @@ function effectiveDateBackfill(): RegisteredBackfill {
             slug: r.slug,
             frontmatter: fm,
             filename: filenameStem,
+            timeZone,
             createdAt: new Date(r.created_at),
             updatedAt: new Date(r.updated_at),
           });
           if (result.date !== null && result.source !== null) {
-            // result.date is Date; persist as ISO string (UTC midnight per
-            // computeEffectiveDate's date-truncation contract).
             updates.push({
               id: r.id,
               updates: {
-                effective_date: result.date.toISOString().slice(0, 10),
+                effective_date: result.date.toISOString(),
                 effective_date_source: result.source,
               },
             });

@@ -18,9 +18,11 @@ import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError } from '../ops/contract.ts';
 import { sourceScopeOpts } from '../ops/context.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import type { AgentVerb, RecipientClass, SpendPurpose } from '../agent-verbs.ts';
 import { submitPageMutation, requestPrincipalForContext } from '../persistence/page-mutations.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
+import { waitForWrite } from '../persistence/service.ts';
 import { isTerminal } from '../persistence/model.ts';
 import { grantedWriteSource, writeGrantRefusal } from '../persistence/write-grant.ts';
 import { dumpFrontmatterYaml } from '../data-frontmatter.ts';
@@ -411,11 +413,16 @@ export async function settleLedgerWrites(engine: BrainEngine, deadline: number):
   }
 }
 
-async function priorWrite(ctx: OperationContext, id: string, callerRequestId: string): Promise<string | null> {
+const LEDGER_REPLAY_WAIT_MS = 2000;
+
+async function priorWrite(ctx: OperationContext, id: string, callerRequestId: string, waitMs = 0): Promise<string | null> {
   let prior: Awaited<ReturnType<typeof getWriteRequest>> = null;
   try {
     prior = await withoutCallerAccess(async () => getWriteRequest(ctx.engine as never, await requestPrincipalForContext(trustedCtx(ctx)), id));
   } catch { return null; } // silent-read-ok: no local writer registered yet means no earlier write of this request
+  if (prior && !isTerminal(prior) && waitMs > 0) {
+    prior = await withoutCallerAccess(() => waitForWrite(ctx.engine, prior!, ctx.config, waitMs));
+  }
   if (prior && !isTerminal(prior)) throw stillWriting(callerRequestId);
   if (prior && prior.state !== 'committed') {
     throw opError((prior.error_code ?? 'storage_error') as Parameters<typeof opError>[0], `The earlier call with this request_id did not change ${prior.slug}: ${prior.error_message ?? prior.state}.`,
@@ -433,18 +440,23 @@ function moneyOf(input: LogActionInput): ActionRecord['money'] | undefined {
 
 /** log_action: record one outside action, or move a proposed or approved one on (a reservation settles here). */
 export async function logAction(ctx: OperationContext, input: LogActionInput, now = new Date()): Promise<LogActionResult> {
+  return logActionAttempt(ctx, input, now, true);
+}
+
+async function logActionAttempt(ctx: OperationContext, rawInput: LogActionInput, now: Date, retryOnConflict: boolean): Promise<LogActionResult> {
   const remote = ctx.remote !== false;
   assertLedgerWriteGrant(ctx, remote);
   const actor = actorFor(remote);
   const reader = ledgerReader(remote, ctx);
-  assertRequestIdAllowed(input.request_id);
-  const requestId = input.request_id ?? randomUUID();
+  assertRequestIdAllowed(rawInput.request_id);
+  const requestId = rawInput.request_id ?? randomUUID();
   const wid = writeRequestId(actor, requestId);
-  const hash = requestHash('log_action', input);
-  const replay = await priorWrite(ctx, wid, requestId);
+  const hash = requestHash('log_action', rawInput);
+  const replayWaitMs = ctx.writeWaitMs ?? LEDGER_REPLAY_WAIT_MS;
+  const replay = await priorWrite(ctx, wid, requestId, replayWaitMs);
   if (replay) {
     const stored = await readStored(ctx.engine, replay);
-    if (stored && ((input.action_id ?? replay) !== replay || (input.action_id === undefined) !== (stored.record.request_id === requestId))) {
+    if (stored && ((rawInput.action_id ?? replay) !== replay || (rawInput.action_id === undefined) !== (stored.record.request_id === requestId))) {
       throw opError('idempotency_conflict', `request_id ${requestId} already ${stored.record.request_id === requestId ? 'created' : 'moved'} ${replay}, so this different call was not applied.`,
         'Use a new request_id for each new call; settle a reservation with its action_id and a request_id of its own.');
     }
@@ -457,6 +469,7 @@ export async function logAction(ctx: OperationContext, input: LogActionInput, no
       && await ctx.engine.getConfig(dispatchedKey(replay)) !== null) await withReservedConfigWrite(() => ctx.engine.unsetConfig(dispatchedKey(replay)), [DISPATCHED_PREFIX]);
     if (stored) return { action_id: replay, status: stored.record.action.status, claim_basis: stored.record.claim_basis, evidence: (stored.record.evidence ?? []).map(e => ({ ref: e.ref, resolved: stored.record.claim_basis === 'evidenced' })), replayed: true };
   }
+  let input = rawInput;
   const existing = input.action_id ? await readStored(ctx.engine, input.action_id) : null;
   if (input.action_id && (!existing || !await readableOne(ctx.engine, reader, { slug: input.action_id, frontmatter: existing.frontmatter }) || (reader.kind !== 'brain' && existing.record.action.actor !== actor))) {
     throw opError('action_not_found', `No action ${input.action_id} that you logged was found, so nothing was changed.`, 'Pass the action_id log_action or policy_reserve returned, or log a new action without action_id.');
@@ -480,6 +493,9 @@ export async function logAction(ctx: OperationContext, input: LogActionInput, no
   if (prior) {
     if (input.verb !== prior.action.verb) throw invalid('verb', `${input.action_id} is a ${prior.action.verb} action, not ${input.verb}`);
     if (!canTransition(prior.action.status, status) || (prior.action.status === 'done' && status === 'done')) {
+      if (retryOnConflict && rawInput.request_id !== undefined && await priorWrite(ctx, wid, requestId, replayWaitMs)) {
+        return logActionAttempt(ctx, rawInput, now, false);
+      }
       throw opError('action_transition_invalid', `${input.action_id} is ${prior.action.status}; it cannot become ${status}, so nothing was changed.`,
         prior.action.status === 'done' ? 'A done action is never edited: log a new action with supersedes set to its action_id.' : 'Log a new action instead.', { detail: `${prior.action.status}->${status}` });
     }
@@ -535,7 +551,14 @@ export async function logAction(ctx: OperationContext, input: LogActionInput, no
     }
   }
   const slug = input.action_id ?? actionSlug(new Date(at), actor, requestId);
-  await writeAction(ctx, slug, fm, summary, requestId, wid, existing?.revision);
+  try {
+    await writeAction(ctx, slug, fm, summary, requestId, wid, existing?.revision);
+  } catch (error) {
+    if (retryOnConflict && rawInput.request_id !== undefined && error instanceof OperationError && error.code === 'idempotency_conflict') {
+      return logActionAttempt(ctx, rawInput, now, false);
+    }
+    throw error;
+  }
   if (prior?.hold?.dispatched_at && !keepHold) await withReservedConfigWrite(() => ctx.engine.unsetConfig(dispatchedKey(slug)), [DISPATCHED_PREFIX]);
   // The hook's hold for the same tool call stops counting: the agent's record now carries the spend (R2-P).
   const hookRec = floor?.hook.stored.record;
@@ -740,7 +763,7 @@ function actionNotFound(what: string): OperationError {
  * action exists. A call still being written answers write_pending: retry the read, never the outside action.
  */
 export async function getLedgerAction(ctx: OperationContext, q: { action_id?: string; request_id?: string }): Promise<LedgerEntry> {
-  const remote = ctx.remote !== false;
+  const remote = appliesRemoteReadPolicy(ctx.remote);
   const reader = ledgerReader(remote, ctx);
   let slug = q.action_id;
   if (!slug && q.request_id) {

@@ -29,6 +29,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig, configPath, type GBrainConfig } from '../core/config.ts';
 import { listRecipes } from '../core/ai/recipes/index.ts';
+import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { resolveChildCliInvocation } from '../core/minions/job-isolation.ts';
 import { hostedOptionMuted, writeHostedOption } from '../core/onboard/hosted-option.ts';
 import { bunSpawn } from '../core/spawn.ts';
@@ -131,6 +132,7 @@ export async function finishFirstRun(json: boolean): Promise<void> {
   let o: SetupMigrationsOutcome | null = null;
   try { o = cli ? applyFreshSetupMigrations(cli) : null; } catch { /* the brain exists; the pending line below names the finishing command */ }
   console.error(setupMigrationsLine('init', stamp.stamped.length, stamp.pending_fresh_install, o));
+  if (o?.failed) setCliExitVerdict(1);
   const memory: MemoryCheck = cli && (json || shown) ? await memoryCheck(cli) : { status: 'skipped', code: skip ? SKIP_FIRST_RUN_ENV : cli ? 'no_readout' : 'no_cli_for_children' };
   const pending = o ? o.left : stamp.pending_fresh_install;
   const migrations = { applied: o?.applied ?? [], pending, ...(o?.failed ? { failed: o.failed } : {}) };

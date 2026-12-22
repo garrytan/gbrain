@@ -9,7 +9,7 @@ import { providerItemRefusal } from '../ai/errors.ts';
 import { readExtractionReceiptsChecked, setExtractionReceiptChecked, type InputTruncated } from '../extraction-watermark.ts';
 import { AGENT_NOISE_SCRUBBER_RULES_VERSION, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
 import { CONVERSATION_EXTRACTOR_VERSION } from './audit-sources.ts';
-import { conversationOwner, ownerOf, sourceIdentity, type ConversationOwner } from './conversation-owner-guard.ts';
+import { conversationOwner, ownerOf, sourceIdentity } from './conversation-owner-guard.ts';
 import { renderSegmentForExtraction } from './conversation-windows.ts';
 import type { ConversationSegment } from './conversation-types.ts';
 import { buildExtractorSystem, getExtractorVariant, getFactsExtractionMaxTokens, getFactsExtractionModel,
@@ -77,13 +77,15 @@ export async function retrySettings(engine: BrainEngine, sourceId: string, mode:
     scrubber_mode: mode, scrubber_version: mode === 'on' ? AGENT_NOISE_SCRUBBER_RULES_VERSION : null,
     source_owner_sha: digest(ownerOf(identity, sourceId)), llm_fallback_model: fallback,
   };
-  return { ...makeContext(summary), windowSettings: { model, variant, resolvedSettings: { maxTokens, appendix, junkFilter, missingConfidence, scrubber: { mode } } } };
+  return makeContext(summary);
 }
 
 export interface RetryRun {
   engine: BrainEngine;
   sourceId: string;
   signal?: AbortSignal;
+  /** Aborts when the page lock is lost. */
+  lease?: AbortSignal;
   dryRun: boolean;
   force?: boolean;
   retryPaused?: boolean;
@@ -96,7 +98,6 @@ export interface RetryGate {
   corrupt: boolean;
   page: Page;
   version: string;
-  owner: ConversationOwner;
   pageHash: string;
   context: Awaited<ReturnType<typeof retrySettings>>;
   observed: InputTruncated | null;
@@ -162,7 +163,7 @@ export async function retryGate(run: RetryRun, page: Page, version: string, obse
   const pageHash = digest({ input_kind: sidecar ? 'sidecar' : 'page', owner });
   const prior = !corrupt && isRetry(observed) && observed.version_token === version && observed.context_hash === context.hash
     && observed.page_context_hash === pageHash ? observed : null;
-  return { page, version, owner, pageHash, context, observed, prior, corrupt };
+  return { page, version, pageHash, context, observed, prior, corrupt };
 }
 
 export function notePaused(run: RetryRun, slug: string, receipt: RetryReceipt, skipped: boolean) {
@@ -174,12 +175,13 @@ export function notePaused(run: RetryRun, slug: string, receipt: RetryReceipt, s
     last_window, first_failed_at, last_failed_at, context_summary });
   if (!skipped) return;
   r.pages_skipped_retry_paused = (r.pages_skipped_retry_paused ?? 0) + 1;
-  if (r.pages_skipped_retry_paused <= 20) process.stderr.write(`[extract-conversation-facts] SKIP ${run.sourceId}:${slug}: extraction_retry_paused (attempts=${attempts}/${limit}, last_error=${last_error_code}, window=${last_window?.ordinal ?? 'all'}); prior facts kept, 0 model calls. Auto-reopens when page/sidecar or extractor settings change. Preview: gbrain extract-conversation-facts --source-id ${run.sourceId} --slug ${slug} --retry-paused --dry-run (docs/operations/conversation-backfill-outcomes.md#retry-paused-pages)\n`);
+  if (r.pages_skipped_retry_paused <= 20) process.stderr.write(`[extract-conversation-facts] SKIP ${run.sourceId}:${slug}: extraction_retry_paused (attempts=${attempts}/${limit}, last_error=${last_error_code}, window=${last_window?.ordinal ?? 'all'}); prior facts kept, 0 model calls. Auto-reopens when page/sidecar or extractor settings change. Try again (may cost money; add --dry-run to preview): gbrain extract-conversation-facts --source-id ${run.sourceId} --slug ${slug} --retry-paused (docs/operations/conversation-backfill-outcomes.md#retry-paused-pages)\n`);
 }
 
 export async function recordWindowFailure(run: RetryRun, gate: RetryGate, stillCurrent: () => Promise<boolean>,
   failure: { seg: ConversationSegment; ordinal: number; error: unknown } | null): Promise<boolean> {
-  if (!run.full || run.signal?.aborted) return false;
+  const stopped = () => run.signal?.aborted || run.lease?.aborted;
+  if (!run.full || stopped()) return false;
   const error = failure?.error as { extractionReason?: string; cause?: unknown } | undefined;
   const detail = error?.extractionReason === 'provider_error' ? providerItemRefusal(error.cause) : null;
   const reason = error?.extractionReason;
@@ -205,7 +207,7 @@ export async function recordWindowFailure(run: RetryRun, gate: RetryGate, stillC
     first_failed_at: prior?.first_failed_at ?? now, last_failed_at: now, preserved_tail_receipt: gate.tail,
   };
   try {
-    if (!await stillCurrent() || run.signal?.aborted) return false;
+    if (!await stillCurrent() || stopped()) return false;
     if (!await setExtractionReceiptChecked(run.engine, page.id, 'conversation_facts', next, observed)) return false;
   } catch (error) {
     process.stderr.write(`[extract-conversation-facts] ${run.sourceId}:${page.slug}: extraction_receipt_write_failed (${classifyPgAccessError(error).reason}); facts not published; another run may incur model charges. Run gbrain doctor --json.\n`);

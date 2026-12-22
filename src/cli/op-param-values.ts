@@ -7,7 +7,7 @@
  * `validateParams` (types + enums) for the CLI parser.
  */
 import { inertText } from '../core/agent-output.ts';
-import { opError, type OperationMeta, type ParamDef } from '../core/ops/contract.ts';
+import { opError, opOwnsSource, type OperationError, type OperationMeta, type ParamDef } from '../core/ops/contract.ts';
 import { usageError } from './cli-error.ts';
 import { isBooleanLiteral } from '../core/op-flag-tokens.ts';
 
@@ -51,7 +51,80 @@ export function opBooleanValue(op: OperationMeta, key: string, raw: string): boo
 /** GST-5715: cap CLI argv `--pages` JSON at 64 KiB (below Linux MAX_ARG_STRLEN 128 KiB E2BIG ceiling); MCP/HTTP keep full 8 MiB. */
 export const CLI_PUT_PAGES_ARG_MAX_BYTES = 64 * 1024;
 
+export function missingOpFlagValue(op: OperationMeta, key: string, flag: string): OperationError {
+  if (key === 'source_id' || (key === 'source' && !opOwnsSource(op))) {
+    return usageError(`${flag} requires a value.`, `Pass a source ID after ${flag}, or omit ${flag} to use the current source.`);
+  }
+  return usageError(`${flag} requires a value.`, `Pass a value after ${flag} (see \`gbrain ${op.cliHints?.name ?? op.name} --help\`).`);
+}
+
+export function unexpectedPositionalError(
+  op: OperationMeta,
+  extraArg: string,
+  positional: readonly string[] = op.cliHints?.positional ?? [],
+): OperationError {
+  const cliName = op.cliHints?.name ?? op.name;
+  const token = inertText(extraArg.replace(/[\x00-\x1f\x7f]+/g, ' '), 60);
+  if (positional.length === 0) {
+    return usageError(
+      `Unexpected positional argument '${token}' for 'gbrain ${cliName}' (takes no positional arguments).`,
+      `Pass options as flags instead (see \`gbrain ${cliName} --help\`).`,
+    );
+  }
+  const expected = positional.map(p => `<${p}>`).join(' ');
+  const noun = positional.length === 1 ? '1 positional argument' : `${positional.length} positional arguments`;
+  return usageError(
+    `Unexpected extra argument '${token}' for 'gbrain ${cliName}' (expected at most ${noun}: ${expected}).`,
+    `If a value contains spaces, wrap it in quotes (e.g. gbrain ${cliName} ${positional.map(p => `"<${p}>"`).join(' ')}). Run \`gbrain ${cliName} --help\` for usage.`,
+  );
+}
+
+/**
+ * Handles an extra token once all declared positional slots are filled.
+ * Accepts trailing `--json` (`--json`, `--json=true|false`, `--json true|false`)
+ * strictly after at least one post-`--` positional filled a declared slot;
+ * every other token fails closed with `unexpectedPositionalError`.
+ */
+export function parseTrailingPostDashJsonOrThrow(
+  op: OperationMeta,
+  args: readonly string[],
+  index: number,
+  params: Map<string, unknown>,
+  positional: readonly string[],
+  postDashPositionals: number,
+): number {
+  const arg = args[index]!;
+  if (postDashPositionals > 0 && (arg === '--json' || arg.startsWith('--json='))) {
+    if (arg === '--json') {
+      const hasLiteral = isBooleanLiteral(args[index + 1]);
+      params.set('json', hasLiteral ? args[index + 1] === 'true' : true);
+      return hasLiteral ? index + 1 : index;
+    }
+    params.set('json', opBooleanValue(op, 'json', arg.slice(7)));
+    return index;
+  }
+  throw unexpectedPositionalError(op, arg, positional);
+}
+
 export function opFlagValue(op: OperationMeta, key: string, def: ParamDef | undefined, raw: string, prev: unknown): unknown {
+  if (raw === '' && (key === 'source_id' || (key === 'source' && !opOwnsSource(op)))) {
+    throw missingOpFlagValue(op, key, `--${key.replace(/_/g, '-')}`);
+  }
+  if (op.name === 'get_backlinks' && key === 'type' && raw.trim() === '') {
+    throw usageError(
+      'get_backlinks: --type must not be blank (use --type untyped for untyped pages, or omit --type for all types).',
+      'Pass a page type after --type (e.g. `gbrain backlinks notes/example --type person` or `--type untyped`), or omit `--type`.',
+    );
+  }
+  if (op.name === 'find_pages' && key === 'types' && def) {
+    const parsed = opStructuredValue(key, def, raw);
+    if (Array.isArray(parsed) && parsed.length === 0) {
+      throw usageError(
+        'find_pages: an explicit --types selector must include a non-empty page type.',
+        'Pass --types with a page type (e.g. `gbrain find acme --types person` or `--types \'["person"]\'`), or omit `--types` for all types.',
+      );
+    }
+  }
   if (op.name === 'put_pages' && key === 'pages' && Buffer.byteLength(raw, 'utf8') > CLI_PUT_PAGES_ARG_MAX_BYTES) {
     throw opError('request_too_large', `CLI --pages argument exceeds ${CLI_PUT_PAGES_ARG_MAX_BYTES} bytes (Linux MAX_ARG_STRLEN safety cap).`,
       'Split the batch into smaller CLI --pages calls (<= 64 KiB each), use gbrain put --file per page, or call put_pages over MCP/HTTP (up to 8 MiB).');

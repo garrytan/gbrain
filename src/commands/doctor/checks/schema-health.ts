@@ -9,7 +9,7 @@
 
 import { embedBackfillFix } from '../../../core/embed-consent.ts';
 import * as db from '../../../core/db.ts';
-import { loadConfig } from '../../../core/config.ts';
+import { tryLoadConfig } from '../../../cli/safe-config.ts';
 import { isSupabasePoolerUrl } from '../../../core/connection-manager.ts';
 import { LATEST_VERSION } from '../../../core/migrate.ts';
 import { schemaVersionHealth } from '../../../core/schema-version-health.ts';
@@ -196,7 +196,7 @@ async function publicSchemaExposure(sql: ReturnType<typeof db.getConnection>): P
   const roles = await sql`SELECT rolname FROM pg_roles
     WHERE rolname IN ('anon', 'authenticated', 'authenticator', 'service_role') ORDER BY rolname`;
   if (roles.length > 0) return `PostgREST role(s) present: ${(roles as unknown as Array<{ rolname: string }>).map(r => r.rolname).join(', ')}`;
-  const url = loadConfig()?.database_url ?? '';
+  const url = tryLoadConfig()?.database_url ?? '';
   let host = '';
   try { host = new URL(url.replace(/^postgres(ql)?:\/\//, 'http://')).hostname; } catch { /* no parsable URL */ }
   return /(^|\.)supabase\.(co|com)$/i.test(host) || isSupabasePoolerUrl(url) ? 'Supabase database URL' : null;
@@ -220,6 +220,20 @@ async function runSchemaVersion(ctx: DoctorContext): Promise<Check[]> {
     if (timeout) {
       const advice = migrationTimeoutAdvice(timeout, doctorVerify('schema_version'));
       checks.push({ name: 'schema_version', status: 'warn', message: `Version ${schemaVersion}, latest is ${LATEST_VERSION}. ${advice.message}`, details: { migration_timeout: timeout }, fix: advice.fix });
+    } else if (schemaVersion < LATEST_VERSION) {
+      const { probeOwnedTableShapeMismatch } = await import('../../../core/engine-sql/bootstrap.ts');
+      const foreignErr = await probeOwnedTableShapeMismatch(engine);
+      if (foreignErr) {
+        checks.push({
+          name: 'schema_version',
+          status: 'fail',
+          message: `Version ${schemaVersion}, latest is ${LATEST_VERSION}. ${foreignErr.message}`,
+          details: { schema_version: schemaVersion, latest_version: LATEST_VERSION, code: foreignErr.code, foreign_table: foreignErr.detail },
+          ...(foreignErr.fix ? { fix: foreignErr.fix } : {}),
+        });
+      } else {
+        checks.push({ name: 'schema_version', ...schemaVersionHealth(schemaVersion, LATEST_VERSION) });
+      }
     } else {
       checks.push({ name: 'schema_version', ...schemaVersionHealth(schemaVersion, LATEST_VERSION) });
     }

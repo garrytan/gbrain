@@ -43,4 +43,30 @@ describe.skipIf(!testBackends().includes('postgres'))('#6143 schema replay again
       expect(await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM pg_trigger WHERE tgname = 'managed_writer_guard' AND tgrelid = 'sources'::regclass")).toEqual([{ n: 1 }]);
     } finally { await reader.end(); await watcher.end(); await engine.disconnect(); await pg.close(); }
   }, 120_000);
+
+  test('GST-7031: replay under default 1s deadlock_timeout never blocks or deadlocks an open sources -> pages reader', async () => {
+    const pg = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
+    const reader = postgres(pg.databaseUrl, { max: 1, onnotice: () => {} });
+    const engine = new PostgresEngine();
+    try {
+      await engine.connect({ database_url: pg.databaseUrl, poolSize: 2 });
+      let replayFinishedWhileReaderOpen = false;
+      let readerErr: unknown = null;
+      await reader.begin(async sql => {
+        await sql`SET LOCAL deadlock_timeout = '1s'`;
+        await sql`SELECT 1 FROM sources LIMIT 1`;
+        // Replay must complete WHILE the reader transaction still holds AccessShareLock on sources
+        // (CREATE OR REPLACE TRIGGER takes ShareRowExclusiveLock, compatible with AccessShareLock).
+        await engine.initSchema();
+        replayFinishedWhileReaderOpen = true;
+        try {
+          await sql`SELECT 1 FROM pages LIMIT 1`;
+        } catch (err) {
+          readerErr = err;
+        }
+      });
+      expect(replayFinishedWhileReaderOpen).toBe(true);
+      expect(readerErr).toBeNull();
+    } finally { await reader.end(); await engine.disconnect(); await pg.close(); }
+  }, 120_000);
 });

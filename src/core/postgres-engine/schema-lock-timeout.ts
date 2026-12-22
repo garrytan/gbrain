@@ -45,15 +45,20 @@ export interface SchemaLockTimeoutOpts {
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 
-/** Resolve the timeout from opts > env > default. Invalid env falls through. */
-export function resolveSchemaLockTimeoutMs(opts: Pick<SchemaLockTimeoutOpts, 'timeoutMs'> = {}, env: NodeJS.ProcessEnv = process.env): number {
-  if (opts.timeoutMs !== undefined) return opts.timeoutMs;
+/** Resolve an explicit operator override from GBRAIN_SCHEMA_LOCK_TIMEOUT_SECONDS, or undefined when unset/invalid. */
+export function resolveSchemaLockTimeoutOverrideMs(env: NodeJS.ProcessEnv = process.env): number | undefined {
   const raw = env.GBRAIN_SCHEMA_LOCK_TIMEOUT_SECONDS;
   if (raw !== undefined && raw !== '') {
     const n = Number(raw);
     if (Number.isFinite(n) && n > 0) return n * 1000;
   }
-  return DEFAULT_TIMEOUT_MS;
+  return undefined;
+}
+
+/** Resolve the timeout from opts > env > default. Invalid env falls through. */
+export function resolveSchemaLockTimeoutMs(opts: Pick<SchemaLockTimeoutOpts, 'timeoutMs'> = {}, env?: NodeJS.ProcessEnv): number {
+  if (opts.timeoutMs !== undefined) return opts.timeoutMs;
+  return resolveSchemaLockTimeoutOverrideMs(env) ?? DEFAULT_TIMEOUT_MS;
 }
 
 /** Sessions blocking `pid`, identifiers only (no query text). */

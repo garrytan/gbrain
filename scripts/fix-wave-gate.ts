@@ -2,18 +2,20 @@
 /**
  * scripts/fix-wave-gate.ts — the decision behind .github/workflows/fix-wave-gate.yml.
  *
- * A pull request into master passes when either:
- *   - its head repository is garrytan/gbrain (only maintainers can push
- *     there; covers capy/* and garrytan/* branches), or
- *   - the `maintainer-override` label is on it AND the most recent `labeled`
- *     timeline event for that label was made by a human on MAINTAINERS.
- *     Bots never qualify, including capy-ai[bot] and github-actions[bot].
- * Everything else fails, including a null head repository (a deleted fork).
+ * A pull request into master passes ONLY when its head repository is
+ * garrytan/gbrain with a matching positive integer repository id to the
+ * garrytan/gbrain base repository and fork !== true (only maintainers can push
+ * there; covers capy/* and garrytan/* branches).
+ *
+ * Everything else fails closed: outside forks (regardless of labels, branch
+ * name, author, or doc/typo scope), missing/null/empty/ambiguous head or base
+ * repository metadata, and non-pull-request events. No label or override can
+ * bypass this gate.
  *
  * The workflow runs on pull_request_target, so both this file and the workflow
  * come from the default branch: a PR that edits either cannot change its own
- * result. This file reads only the event payload and the PR's timeline and
- * comments through the REST API; it never sees PR code. It imports nothing
+ * result. This file reads only the event payload (and PR comments through the
+ * REST API in --comment mode); it never sees PR code. It imports nothing
  * outside the runtime so the workflow can sparse-check-out this one file.
  *
  *   bun scripts/fix-wave-gate.ts [--event <payload.json>] [--comment]
@@ -26,14 +28,11 @@
 import { appendFileSync, readFileSync } from 'node:fs';
 
 export const TRUSTED_HEAD_REPO = 'garrytan/gbrain';
-export const OVERRIDE_LABEL = 'maintainer-override';
-/** Humans who may apply the override label. Edit only through a reviewed PR to master. */
-export const MAINTAINERS: readonly string[] = ['garrytan'];
 export const COMMENT_MARKER = '<!-- fix-wave-gate -->';
 const CONTRIBUTING_URL = 'https://github.com/garrytan/gbrain/blob/master/CONTRIBUTING.md#how-an-outside-pull-request-is-handled';
 const WELCOME_URL = 'https://github.com/garrytan/gbrain/blob/master/CONTRIBUTING.md#welcome-prs';
 
-interface Repo { id?: number; full_name?: string }
+interface Repo { id?: number; full_name?: string; fork?: boolean }
 interface Actor { login?: string; type?: string }
 export interface GateEvent {
   action?: string;
@@ -45,26 +44,24 @@ export interface GateEvent {
     base?: { repo?: Repo | null };
   };
 }
-export interface TimelineEvent { id?: number; event?: string; label?: { name?: string }; actor?: Actor | null; created_at?: string }
-export type Reason = 'same_repo' | 'maintainer_override' | 'override_not_by_maintainer' | 'fork' | 'head_repo_missing' | 'not_a_pull_request';
+export type Reason = 'same_repo' | 'fork' | 'head_repo_missing' | 'head_repo_ambiguous' | 'not_a_pull_request';
 export interface Decision { pass: boolean; reason: Reason; log: string[] }
 export interface GateClient {
-  labelEvents(pr: number): Promise<TimelineEvent[]>;
   commentBodies(pr: number): Promise<string[]>;
   createComment(pr: number, body: string): Promise<void>;
 }
 
 export function gateMessage(handle: string): string {
-  const credit = 'credit you in full (`Contributed by @' + handle + '`, a `Co-Authored-By:` trailer, and a `CHANGELOG.md` entry)';
+  const credit = 'crediting you in full (`Contributed by @' + handle + '`, a `Co-Authored-By:` trailer, and a `CHANGELOG.md` entry)';
   return [
     COMMENT_MARKER,
     `Thanks for this pull request, @${handle}. Here is how we handle outside contributions, so you know what to expect:`,
     '',
-    '- **Responsiveness is open; the code supply chain is closed.** We triage outside issues and pull requests quickly, and we treat external PRs as high-signal reference implementations, repros, and design proposals rather than direct merges.',
-    `- **Accepted code fixes are rebuilt and verified internally.** We re-implement accepted changes on current \`master\` through our full test, evaluation, security, and signed-release pipeline, ${credit}, and close this PR cleanly with a link to the verified fix.`,
-    '- **Direct external merges are rare exceptions**, limited to narrowly scoped, mechanically verified typo or human-readable documentation fixes (never Markdown that agents load, such as `SKILL.md` or `AGENTS.md`) or explicitly trusted maintainers, after full internal review and CI.',
+    '- **Responsiveness is open; the code supply chain is closed.** We triage outside issues and pull requests quickly, and we treat outside PRs as high-signal bug reports, repros, and reference implementations rather than direct merges.',
+    `- **Every accepted change is independently implemented and reviewed internally.** Maintainers own reproduction and implementation for accepted code, test, documentation, and typo changes—rebuilding from scratch on current \`master\` through our full test, evaluation, and security checks, ${credit}, and closing this PR cleanly with a link to the verified commit (reporting \`master\` landing separately from prerelease, verified release attestation, and \`stable\` promotion).`,
+    '- **One consistent rule:** we do not execute, import, copy, cherry-pick, or directly merge outside branches, including small diffs, green CI, familiar authors, or documentation/typo fixes.',
     '',
-    'For external code PRs, "closed, not merged" is the normal happy outcome and does not mean your contribution was turned down. When we do not take a change, we close the PR with a short note saying why and what would change our answer.',
+    'For outside PRs, "closed, not merged" is the normal happy outcome and does not mean your contribution was turned down. When we do not take a change, we close the PR with a short note saying why and what would change our answer.',
     '',
     'To help us triage and verify your contribution quickly, please include:',
     '',
@@ -77,54 +74,71 @@ export function gateMessage(handle: string): string {
     `How we welcome contributions and which areas should start with an issue: ${WELCOME_URL}`,
     `Full details in CONTRIBUTING.md ("How an outside pull request is handled"): ${CONTRIBUTING_URL}`,
     '',
-    'This comment comes from the fix-wave gate check. It is red on every outside pull request by design and is not a negative judgment of your work; a maintainer clears it only for an approved direct-merge exception.',
+    'This comment comes from the fix-wave gate check. It is red on every outside pull request by design and is not a negative judgment of your work; accepted changes land via an independent internal implementation on `master` with full credit.',
   ].join('\n');
 }
 
-export function isHumanMaintainer(actor: Actor | null | undefined): boolean {
-  if (!actor?.login) return false;
-  if (actor.type !== 'User' || actor.login.endsWith('[bot]')) return false;
-  return MAINTAINERS.includes(actor.login);
+function hasValidRepoIdentity(repo: Repo | null | undefined): repo is { id: number; full_name: string; fork?: boolean } {
+  return (
+    !!repo &&
+    typeof repo.full_name === 'string' &&
+    repo.full_name.trim().length > 0 &&
+    typeof repo.id === 'number' &&
+    Number.isInteger(repo.id) &&
+    repo.id > 0
+  );
 }
 
-export function needsTimeline(event: GateEvent): boolean {
-  const pr = event.pull_request;
-  return !!pr && !sameRepo(pr) && (pr.labels ?? []).some(l => l.name === OVERRIDE_LABEL);
-}
-
-function sameRepo(pr: NonNullable<GateEvent['pull_request']>): boolean {
-  const head = pr.head?.repo, base = pr.base?.repo;
-  return !!head && !!base && head.full_name === TRUSTED_HEAD_REPO && head.id !== undefined && head.id === base.id;
-}
-
-/** Pure. `timeline` is the PR's issue events in chronological order; read only when needsTimeline(). */
-export function decide(event: GateEvent, timeline: TimelineEvent[]): Decision {
+/** Pure. Fails closed for everything except an unambiguous same-repo garrytan/gbrain head. */
+export function decide(event: GateEvent): Decision {
   const pr = event.pull_request;
   if (!pr) return { pass: false, reason: 'not_a_pull_request', log: ['The event has no pull_request; failing closed.'] };
   const head = pr.head?.repo;
-  const log = [`PR #${pr.number} by @${pr.user?.login ?? 'unknown'}; head repository ${head?.full_name ?? 'null (deleted fork)'}.`];
-  if (sameRepo(pr)) return { pass: true, reason: 'same_repo', log: [...log, `Head repository is ${TRUSTED_HEAD_REPO}: only maintainers can push there. Pass.`] };
-  const fallback: Reason = head ? 'fork' : 'head_repo_missing';
-  if (!(pr.labels ?? []).some(l => l.name === OVERRIDE_LABEL)) return { pass: false, reason: fallback, log: [...log, `No ${OVERRIDE_LABEL} label. Fail.`] };
-  const applied = timeline.filter(e => e.event === 'labeled' && e.label?.name === OVERRIDE_LABEL).at(-1);
-  const who = applied?.actor ? `@${applied.actor.login} (${applied.actor.type ?? 'unknown type'})` : 'an unknown actor';
-  const audit = `${OVERRIDE_LABEL} applied by ${who} at ${applied?.created_at ?? 'unknown time'} (timeline event ${applied?.id ?? 'not found'})`;
-  if (applied && isHumanMaintainer(applied.actor)) return { pass: true, reason: 'maintainer_override', log: [...log, `${audit}. Maintainer allowlist: ${MAINTAINERS.join(', ')}. Pass.`] };
-  return { pass: false, reason: 'override_not_by_maintainer', log: [...log, `${audit}. Only a human on the maintainer allowlist (${MAINTAINERS.join(', ')}) can override. Fail.`] };
+  const base = pr.base?.repo;
+  const headLabel = typeof head?.full_name === 'string' && head.full_name.trim().length > 0 ? head.full_name : 'missing/empty';
+  const log = [`PR #${pr.number} by @${pr.user?.login ?? 'unknown'}; head repository ${headLabel}.`];
+
+  if (!hasValidRepoIdentity(head) || !hasValidRepoIdentity(base)) {
+    return {
+      pass: false,
+      reason: 'head_repo_missing',
+      log: [...log, 'Missing, null, or incomplete head/base repository metadata; failing closed.'],
+    };
+  }
+
+  const headIsTrustedName = head.full_name === TRUSTED_HEAD_REPO;
+  const headLooksTrustedCaseInsensitive = head.full_name.toLowerCase() === TRUSTED_HEAD_REPO.toLowerCase();
+  const baseIsTrusted = base.full_name === TRUSTED_HEAD_REPO;
+  const sameId = head.id === base.id;
+
+  if (headIsTrustedName && baseIsTrusted && sameId && head.fork !== true) {
+    return {
+      pass: true,
+      reason: 'same_repo',
+      log: [...log, `Head repository is ${TRUSTED_HEAD_REPO}: only maintainers can push there. Pass.`],
+    };
+  }
+
+  if (!baseIsTrusted || headLooksTrustedCaseInsensitive || sameId) {
+    return {
+      pass: false,
+      reason: 'head_repo_ambiguous',
+      log: [...log, `Ambiguous repository metadata (head=${head.full_name}#${head.id} fork=${String(head.fork)}, base=${base.full_name}#${base.id}); failing closed.`],
+    };
+  }
+
+  return {
+    pass: false,
+    reason: 'fork',
+    log: [...log, `Outside head repository (${head.full_name}) cannot merge directly; accepted changes land via an independent internal implementation on ${TRUSTED_HEAD_REPO}. Fail.`],
+  };
 }
 
 export interface Output { line(s: string): void; summary(s: string): void }
 
 export async function runGate(event: GateEvent, client: GateClient, out: Output, mode: 'gate' | 'comment'): Promise<number> {
-  let timeline: TimelineEvent[] = [];
-  if (needsTimeline(event)) {
-    try { timeline = await client.labelEvents(event.pull_request!.number); } catch (e) {
-      out.line(`::error title=Fix-wave gate::Could not read the PR timeline to audit the ${OVERRIDE_LABEL} label. Why: ${e instanceof Error ? e.message : String(e)}. Fix: re-run this check from the PR's Checks tab; if it repeats, confirm the workflow still has pull-requests: read.`);
-      return mode === 'gate' ? 1 : 0;
-    }
-  }
-  const d = decide(event, timeline);
-  for (const l of d.log) out.line(d.reason === 'maintainer_override' ? `::notice title=Fix-wave gate override::${l}` : l);
+  const d = decide(event);
+  for (const l of d.log) out.line(l);
   out.summary(`### Fix-wave gate: ${d.pass ? 'pass' : 'fail'} (${d.reason})\n\n${d.log.map(l => `- ${l}`).join('\n')}\n`);
   const handle = event.pull_request?.user?.login ?? 'contributor';
   if (mode === 'comment') {
@@ -141,7 +155,7 @@ export async function runGate(event: GateEvent, client: GateClient, out: Output,
   }
   if (d.pass) return 0;
   out.line(`::error title=Fix-wave gate::${gateMessage(handle).replace(COMMENT_MARKER + '\n', '').replace(/\n+/g, ' ')}`);
-  out.line(`Maintainers: a human on the allowlist (${MAINTAINERS.join(', ')}) can apply the ${OVERRIDE_LABEL} label to pass this check; see docs/RELEASING.md#fix-wave-gate.`);
+  out.line('Maintainers: accepted outside contributions land through an independent internal implementation on a garrytan/gbrain branch; see docs/RELEASING.md#fix-wave-gate.');
   return 1;
 }
 
@@ -167,7 +181,6 @@ function restClient(): GateClient {
     throw new Error(`${path} has more than 5000 entries`);
   };
   return {
-    labelEvents: pr => pages<TimelineEvent>(`/issues/${pr}/events`),
     commentBodies: async pr => (await pages<{ body?: string }>(`/issues/${pr}/comments`)).map(c => c.body ?? ''),
     createComment: async (pr, body) => { await call(`/issues/${pr}/comments`, { method: 'POST', body: JSON.stringify({ body }), headers: { 'content-type': 'application/json' } }); },
   };

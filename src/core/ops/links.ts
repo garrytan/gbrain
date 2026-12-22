@@ -2,9 +2,10 @@ import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { requestPrincipalForContext, submitPageMutation } from '../persistence/page-mutations.ts';
 import { refuseGuestSourceWrite } from '../guests/admission.ts';
 import { remoteTargetHidden } from '../persistence/page-visibility.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { WRITE_REQUEST_PARAM } from '../persistence/params.ts';
 import { MANAGED_LINK_SOURCES } from '../links-fence.ts';
-import { backlinkTypeFilter, readBacklinkPage, withLinkPageStatus } from './backlinks-paged.ts';
+import { backlinkTypeFilter, parseBacklinkType, readBacklinkPage, withLinkPageStatus } from './backlinks-paged.ts';
 import { cutLinkPage, finishLinkPage, linkId, parseLinkListing, reportLinkPage } from './link-paging.ts';
 /**
  * Links + graph operation cluster — pure move from operations.ts (v0.46.x
@@ -25,6 +26,7 @@ import {
   enforceClientSlugFence,
   federatedSearchScope,
   linkReadScopeOpts,
+  localFederatedScope,
   parseSourceIdParam,
   readPolicyOpts,
   reclassifyMutationTimePageMiss,
@@ -38,6 +40,7 @@ import { scopedRawRead } from './scoped-raw-read.ts';
 import type { OperationContext } from './contract.ts';
 import type { Link, PageReadPolicy } from '../types.ts';
 import { ALL_SOURCES } from '../source-id.ts';
+import { normalizeSlug } from '../utils.ts';
 import { PageMissingError } from '../engine-errors.ts';
 import { LINK_READ_CONTEXT_MAX_CHARS, LINK_READ_DEFAULT_LIMIT, LINK_READ_MAX_LIMIT, TRAVERSE_PATH_ROW_CAP, TRAVERSE_WALK_ROW_CAP } from '../engine-constants.ts';
 // #4224: flag-gated cross-source identity union for the link read ops.
@@ -130,9 +133,11 @@ const add_link: Operation = {
         );
       }
     }
+    if (linkType === 'supersedes' && normalizeSlug(String(p.from ?? '')) === normalizeSlug(String(p.to ?? ''))) {
+      throw opError('invalid_params', 'add_link: a page cannot supersede itself', 'Pass two distinct page slugs for from and to.');
+    }
     await primeRelationSemantics(ctx.engine);
     const dates = validateLinkDates(ctx, p, linkType);
-    if (ctx.dryRun) return { dry_run: true, action: 'add_link', from: p.from, to: p.to };
     // v114 (#1941): default omitted provenance to 'manual' (NOT the engine's
     // 'markdown' default) so hand/tool-created CLI edges are honestly manual,
     // and forbid forging the reconciliation-managed built-ins.
@@ -143,6 +148,7 @@ const add_link: Operation = {
         `use 'manual' (the default) or a custom kebab tag like 'citation-graph'`,
         `Omit link_source (defaults to 'manual') or pass a custom kebab tag such as 'citation-graph'; ${MANAGED_LINK_SOURCES.join(', ')} are reserved for reconciliation.`);
     }
+    if (ctx.dryRun) return { dry_run: true, action: 'add_link', from: p.from, to: p.to };
     // v0.31.8 (D7): single ctx.sourceId scopes both endpoints + origin. Cross-
     // source link creation is out of scope for this wave; use the engine API
     // directly for that edge case.
@@ -188,9 +194,21 @@ const add_link: Operation = {
   cliHints: { name: 'link', aliases: ['link-add'], positional: ['from', 'to'] },
 };
 
-function requireNonemptySelector(ctx: OperationContext, op: string, param: string, value: unknown): void {
-  if (typeof value === 'string' && value.trim() === '') {
-    throw invalidParam(ctx, op, param, `${op}: omit ${param} for unrestricted selection or pass a non-empty value.`, {
+function requireNonemptySelector(
+  ctx: OperationContext,
+  op: string,
+  param: string,
+  value: unknown,
+  opts?: { strict?: boolean; allowEmpty?: boolean },
+): void {
+  const invalid = opts?.strict
+    ? value !== undefined && (typeof value !== 'string' || (opts.allowEmpty ? value.length > 0 && value.trim() === '' : value.trim() === ''))
+    : typeof value === 'string' && value.trim() === '';
+  if (invalid) {
+    const msg = opts?.allowEmpty
+      ? `${op}: omit ${param} for all types, pass "" for untyped edges only, or pass a non-empty link type.`
+      : `${op}: omit ${param} for unrestricted selection or pass a non-empty value.`;
+    throw invalidParam(ctx, op, param, msg, {
       example: param === 'link_source' ? 'manual' : 'mentions',
     });
   }
@@ -205,14 +223,16 @@ const remove_link: Operation = {
     request_id: WRITE_REQUEST_PARAM,
     from: { type: 'string', required: true, description: 'Slug of the page the link originates from (same endpoint order as add_link).' },
     to: { type: 'string', required: true, description: 'Slug of the page the link points to.' },
-    link_type: { type: 'string', description: 'Only remove edges of this link type (omit = all types)' },
-    link_source: { type: 'string', description: 'Only remove edges of this provenance (e.g. citation-graph); omit = any provenance' },
+    link_type: { type: 'string', strictOptional: true, description: 'Only remove edges of this link type ("" = untyped only; omit = all types)' },
+    link_source: { type: 'string', strictOptional: true, description: 'Only remove edges of this provenance (e.g. citation-graph); omit = any provenance' },
   },
   mutating: true,
   scope: 'write',
   handler: async (ctx, p) => {
-    requireNonemptySelector(ctx, 'remove_link', 'link_type', p.link_type);
-    requireNonemptySelector(ctx, 'remove_link', 'link_source', p.link_source);
+    requireNonemptySelector(ctx, 'remove_link', 'link_type', p.link_type, { strict: true, allowEmpty: true });
+    requireNonemptySelector(ctx, 'remove_link', 'link_source', p.link_source, { strict: true });
+    const linkType = p.link_type as string | undefined;
+    const linkSource = p.link_source as string | undefined;
     enforceClientSlugFence(ctx, p.from as string, 'remove_link');
     if (ctx.dryRun) return { dry_run: true, action: 'remove_link', from: p.from, to: p.to };
     const writeSource = ctx.sourceId || 'default';
@@ -226,13 +246,13 @@ const remove_link: Operation = {
     const remove = async (engine: typeof ctx.engine, opts: typeof linkOpts) => {
       const removed = await engine.removeLink(
         p.from as string, p.to as string,
-        (p.link_type as string) || undefined,
-        (p.link_source as string) || undefined,
+        linkType,
+        linkSource,
         opts,
       );
       // Manual dated statements belong to manual edges; drop them with the edge.
-      if (removed > 0 && (!p.link_source || p.link_source === 'manual')) {
-        await removeManualTransitions(engine, { from: p.from as string, to: p.to as string, linkType: (p.link_type as string) || undefined, sourceId: opts?.fromSourceId ?? 'default' });
+      if (removed > 0 && (linkSource === undefined || linkSource === 'manual')) {
+        await removeManualTransitions(engine, { from: p.from as string, to: p.to as string, linkType, sourceId: opts?.fromSourceId ?? 'default' });
       }
       return removed;
     };
@@ -244,7 +264,7 @@ const remove_link: Operation = {
     if (await managedPersistenceEnabled(ctx.engine)) {
       if (!await ctx.engine.getPage(p.from as string, { sourceId: ctx.sourceId || 'default' })) return { status: 'ok', removed: 0 };
       const result = await submitPageMutation(ctx, { operation: 'remove_link', params: { ...(p.request_id !== undefined ? { request_id: p.request_id } : {}),
-        slug: p.from, to: p.to, ...(p.link_type ? { link_type: p.link_type } : {}), ...(p.link_source ? { link_source: p.link_source } : {}) } });
+        slug: p.from, to: p.to, ...(linkType !== undefined ? { link_type: linkType } : {}), ...(linkSource !== undefined ? { link_source: linkSource } : {}) } });
       return { status: 'ok', removed: Number(result.removed ?? 0),
         ...(Array.isArray(result.derived_from_text) ? { derived_from_text: result.derived_from_text, message: result.derived_message } : {}) };
     }
@@ -330,10 +350,11 @@ async function readLinkEdges(
   // itself runs in SQL (and a second read counts what it hid).
   const annotate = temporal.disabled ? undefined : { ...temporal, status: 'all' as const, during: undefined };
   const filtering = !temporal.disabled && relationshipFilterSql('l', temporal) !== 'TRUE';
-  const scopes: PageReadPolicy[] = ctx.remote === false && policy.sourceIds
+  const scopes: PageReadPolicy[] = !appliesRemoteReadPolicy(ctx.remote) && policy.sourceIds
     ? policy.sourceIds.map((sourceId) => ({ ...policy, sourceIds: undefined, sourceId }))
     : [policy];
   const read = async (page: LinkReadPage) => {
+    if (policy.sourceIds !== undefined && policy.sourceIds.length === 0) return { streams: [], rows: [] };
     const streams: Link[][] = [];
     const merged = new Map<string, Link>();
     for (const sourceOpts of scopes) {
@@ -342,22 +363,17 @@ async function readLinkEdges(
         ? await ctx.engine.getLinks(slug, readOpts)
         : await ctx.engine.getBacklinks(slug, readOpts);
       streams.push(links);
-      // #4224: flag-gated identity union — merge edges from the page's identity
-      // co-members (entity_identity.union config, default off; pure no-op then).
-      // Member visibility never widens past the caller's grant. The scalar base
-      // scope (when present) pins group resolution to the page actually read.
-      // The engine authorizes the base and every member read before merging;
-      // each union contributor must preserve this policy because no final filter runs.
-      const unioned = await unionLinksAcrossIdentity(ctx.engine, slug, links, direction, {
-        sourceId: sourceOpts.sourceId,
-        allowedSources: sourceOpts.sourceIds,
-        excludePrivate: sourceOpts.excludePrivate,
-        ...(annotate ? { temporal: annotate } : {}),
-        page,
-        onMemberRead: (rows) => streams.push(rows),
-      });
-      for (const l of unioned) if (!merged.has(linkIdentity(l))) merged.set(linkIdentity(l), l);
+      for (const l of links) if (!merged.has(linkIdentity(l))) merged.set(linkIdentity(l), l);
     }
+    const unioned = await unionLinksAcrossIdentity(ctx.engine, slug, [...merged.values()], direction, {
+      sourceId: policy.sourceId,
+      allowedSources: policy.sourceIds,
+      excludePrivate: policy.excludePrivate,
+      ...(annotate ? { temporal: annotate } : {}),
+      page,
+      onMemberRead: (rows) => streams.push(rows),
+    });
+    for (const l of unioned) if (!merged.has(linkIdentity(l))) merged.set(linkIdentity(l), l);
     return { streams, rows: [...merged.values()].sort((a, b) => linkId(a) - linkId(b)) };
   };
   const base: LinkReadPage = { ...(linkType ? { linkType } : {}), ...(fromType ? { fromType } : {}), contextChars: LINK_READ_CONTEXT_MAX_CHARS };
@@ -402,7 +418,7 @@ async function hintScopedLinkMiss(
   policy: PageReadPolicy,
   direction: 'out' | 'in',
 ): Promise<void> {
-  if (ctx.remote !== false || requested !== undefined || p.json === true) return;
+  if (appliesRemoteReadPolicy(ctx.remote) || requested !== undefined || p.json === true) return;
   const readSources = policy.sourceIds ?? (policy.sourceId !== undefined ? [policy.sourceId] : undefined);
   if (readSources === undefined) return;
   const slug = p.slug as string;
@@ -474,6 +490,7 @@ const get_backlinks: Operation = {
     all: LINK_ALL_PARAM,
   },
   handler: async (ctx, p) => {
+    parseBacklinkType(ctx, p.type);
     if (p.group !== undefined) return readBacklinkPage(ctx, p, (await resolveLinkReadScope(ctx, p, 'get_backlinks')).policy);
     const { links, nextCursor } = await readLinkEdges(ctx, p, 'get_backlinks', 'in');
     const policy = async () => (await resolveLinkReadScope(ctx, p, 'get_backlinks')).policy;
@@ -580,7 +597,7 @@ async function traverseChain(ctx: OperationContext, p: Record<string, unknown>, 
   const anchors = await resolveChainAnchors(ctx.engine, slug, policy);
   const plan: ChainPlan = { hops: parsed.hops, excludeAnchor: false };
   const { rows, diagnostics } = await runRelationalChain(ctx.engine, anchors, plan, temporal.disabled ? policy : { ...policy, temporal });
-  const remote = ctx.remote !== false;
+  const remote = appliesRemoteReadPolicy(ctx.remote);
   const edge = (e: ChainEvidenceEdge) => ({ ...e, context: presentEdgeContext(e.context, remote) });
   const answers = rows.filter(r => r.role === 'answer');
   const contexts = (await worldLinkContexts(ctx.engine, ctx.remote,
@@ -728,7 +745,7 @@ const wanted_pages: Operation = {
   handler: async (ctx, p) => {
     const named = p.source_id === undefined ? undefined : String(p.source_id);
     if (named !== undefined) assertSourceInCallerScope(ctx, named);
-    const policy = named !== undefined ? await readPolicyOpts(ctx, { sourceId: named }) : await readPolicyOpts(ctx);
+    const policy = named !== undefined ? await readPolicyOpts(ctx, { sourceId: named }) : await readPolicyOpts(ctx, localFederatedScope(ctx));
     const limit = p.limit === undefined ? WANTED_DEFAULT_LIMIT : Number(p.limit);
     const offset = p.offset === undefined ? 0 : Number(p.offset);
     const limitOk = Number.isInteger(limit) && limit >= 1 && limit <= WANTED_MAX_LIMIT;

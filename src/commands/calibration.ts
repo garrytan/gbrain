@@ -21,6 +21,7 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { runPhaseCalibrationProfile } from '../core/cycle/calibration-profile.ts';
 import { sourceScopeOpts, type OperationContext } from '../core/operations.ts';
+import { appliesRemoteReadPolicy } from '../core/search/private-visibility.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import { GBrainError } from '../core/types.ts';
 import { resolveOwnerHolders } from '../core/owner-holder.ts';
@@ -270,7 +271,7 @@ export async function getCalibrationProfileOp(
   const resolvedOwner = await resolveOwnerHolders(ctx.engine, {
     override: params.holder ?? undefined,
     configValue: await ctx.engine.getConfig('emotional_weight.user_holder'),
-    remote: ctx.remote !== false,
+    remote: appliesRemoteReadPolicy(ctx.remote),
   });
   const scope = sourceScopeOpts(ctx);
   return getLatestProfile(ctx.engine, { holder: resolvedOwner.canonical, holders: resolvedOwner.holders, ...scope });

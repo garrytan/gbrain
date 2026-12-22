@@ -61,10 +61,12 @@ export function registerConflictDatasets(): void {
       const questions = family.map((it, i) => {
         const id = `conflict:${i}`;
         itemFor[id] = it;
-        return conflictQuestion(id, it.rank ?? i, { id: i + 1, source_id: 'dataset', fact: it.inputs.candidate ?? '', visibility: 'world' });
+        const q = conflictQuestion(id, it.rank ?? i, { id: i + 1, source_id: 'dataset', fact: it.inputs.candidate ?? '', visibility: 'world' });
+        if (q.inputs?.candidate) q.inputs.candidate.synthetic = true;
+        return q;
       });
       const fact = family[0]?.state.fact ?? '';
-      return { state: { fact: { text: fact, class: 'facts', fact_id: 0, source_id: 'dataset', visibility: 'world' } }, questions, itemFor };
+      return { state: { fact: { text: fact, class: 'facts', fact_id: 0, source_id: 'dataset', visibility: 'world', synthetic: true } }, questions, itemFor };
     },
     calibrationValue: duplicateValue,
     calibrateExtra: calibrateProposalFloor,

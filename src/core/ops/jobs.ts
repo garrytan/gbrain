@@ -1,7 +1,7 @@
 import { prepareRemoteJob, prepareRemoteAgent, assertRemoteJobControl } from '../minions/submission-authority.ts';
 import type { MinionJob } from '../minions/types.ts';
 import { jobAudienceKey, jobOwnedSql, jobOwnerParams, type JobActor, type JobOwner } from '../minions/types.ts';
-import { currentCallerAccess } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, currentCallerAccess } from '../search/private-visibility.ts';
 
 function publicJob(job: MinionJob) {
   const { submission_authority: _authority, ...visible } = job;
@@ -12,14 +12,14 @@ function publicJob(job: MinionJob) {
 async function visibleJobs(ctx: OperationContext, jobs: MinionJob[], owner: JobOwner | null) {
   if (owner === null) return jobs.map(publicJob);
   const { describeJobs, withFencedCounts } = await import('../minions/job-insight.ts');
-  const insight = await describeJobs(ctx.engine, jobs, { owner, remote: ctx.remote !== false });
+  const insight = await describeJobs(ctx.engine, jobs, { owner, remote: appliesRemoteReadPolicy(ctx.remote) });
   return jobs.map(job => withFencedCounts(publicJob(job), insight.get(job.id)));
 }
 
 /** #7241: public jobs with submitted_by, blocked_by, liveness and spend (job-insight.ts), fenced like the row read. */
 async function insightJobs(ctx: OperationContext, jobs: MinionJob[], owner: JobOwner | null) {
   const { describeJobs, withInsight } = await import('../minions/job-insight.ts');
-  const insight = await describeJobs(ctx.engine, jobs, { owner, remote: ctx.remote !== false });
+  const insight = await describeJobs(ctx.engine, jobs, { owner, remote: appliesRemoteReadPolicy(ctx.remote) });
   return jobs.map(job => withInsight(publicJob(job), insight.get(job.id)));
 }
 
@@ -89,7 +89,16 @@ import {
  *     No credential identity → permission_denied (fail closed).
  */
 export function agentOwnerFence(ctx: OperationContext, opName: string): JobOwner | null {
-  if (ctx.remote === false) return null;
+  if (!appliesRemoteReadPolicy(ctx.remote)) return null;
+  if (ctx.remote === false) {
+    const access = currentCallerAccess();
+    if (access.owner && !access.actor && !access.audience?.length) return null;
+    throw scopeDeniedError({
+      op: opName, required: ['admin'], auth: ctx.auth, transport: 'stdio',
+      message: `${opName} under --as requires owner access or an authenticated client identity.`,
+      legacy_error: 'permission_denied',
+    });
+  }
   if (!ctx.auth && ctx.transport === 'stdio') return null;
   const access = currentCallerAccess();
   if (hasScope(ctx.auth?.scopes ?? [], 'admin') && access.owner && !access.actor && !access.audience?.length) return null;
@@ -740,6 +749,7 @@ const list_jobs: Operation = {
       const { listFinishedSince, TerminalCursorError } = await import('../minions/terminal-events.ts');
       try {
         const page = await listFinishedSince(ctx.engine, String(p.finished_since), {
+          status: p.status as string | undefined,
           queue: p.queue as string | undefined, name: p.name as string | undefined, limit: (p.limit as number) || 50,
           ...(owner !== null ? { owner } : {}),
         });
@@ -813,12 +823,12 @@ const retry_job: Operation = {
     if (ctx.dryRun) return { dry_run: true, action: 'retry_job', id: p.id };
     const owner = agentOwnerFence(ctx, 'retry_job');
     if (owner !== null) await assertJobOwned(ctx, p.id as number, owner);
-    const { MinionQueue } = await import('../minions/queue.ts');
+    const { MinionQueue, retryMinionJobWithGuard } = await import('../minions/queue.ts');
     const queue = new MinionQueue(ctx.engine);
     const prior = await queue.getJob(p.id as number);
     if (!prior) throw jobNotFound('Job not found');
     await assertRemoteJobControl(ctx, prior);
-    const retried = await queue.retryJob(p.id as number);
+    const retried = await retryMinionJobWithGuard(ctx.engine, p.id as number, undefined, { resetHeldCoverage: true });
     if (!retried) throw jobStateError(p.id, `Cannot retry job ${p.id} (must be failed or dead)`, 'Only failed or dead jobs can be re-queued.');
     // private_queue_owner_token is a capability credential (lease renewal /
     // attach), not job data — never expose it over MCP envelopes.

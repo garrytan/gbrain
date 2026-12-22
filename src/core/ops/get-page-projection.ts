@@ -1,6 +1,7 @@
 import type { Page } from '../types.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { isQuarantined, pageQuarantinedNotice, QUARANTINE_KEY } from '../quarantine.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { hasScope } from '../scope.ts';
 import type { OperationContext } from './contract.ts';
 import { createAuditWriter } from '../audit/audit-writer.ts';
@@ -42,7 +43,7 @@ const quarantinedReads = createAuditWriter<{ ts: string; slug: string; source_id
 export function readQuarantined(ctx: Pick<OperationContext, 'remote' | 'auth' | 'emitNotice'>, page: Pick<Page, 'slug' | 'frontmatter' | 'source_id'>, includeQuarantined: boolean): QuarantinedView | null {
   const scopes = ctx.auth?.scopes ?? [];
   const authorized = hasScope(scopes, 'admin') || hasScope(scopes, MEMORY_CONFIRM_SCOPE);
-  const view = quarantinedView(page, { remote: ctx.remote !== false, admin: authorized, includeQuarantined });
+  const view = quarantinedView(page, { remote: appliesRemoteReadPolicy(ctx.remote), admin: authorized, includeQuarantined });
   if (view) ctx.emitNotice?.(pageQuarantinedNotice(page.slug, view, 'read'));
   if (view?.body_enveloped) quarantinedReads.log({ slug: page.slug, source_id: page.source_id, client_id: ctx.auth?.clientId ?? '', reason: view.reason });
   return view;
@@ -58,7 +59,7 @@ export function historyQuarantine(ctx: Pick<OperationContext, 'remote' | 'auth' 
   return frontmatter => {
     const page = isQuarantined(live.frontmatter as Record<string, unknown> | null) ? live : isQuarantined(frontmatter) ? { ...live, frontmatter: frontmatter! } : null;
     if (!page) return null;
-    if (noticed) return quarantinedView(page, { remote: ctx.remote !== false, admin: false, includeQuarantined: false });
+    if (noticed) return quarantinedView(page, { remote: appliesRemoteReadPolicy(ctx.remote), admin: false, includeQuarantined: false });
     noticed = true;
     return readQuarantined(ctx, page, false);
   };
@@ -69,7 +70,7 @@ export function historyQuarantine(ctx: Pick<OperationContext, 'remote' | 'auth' 
  * GST-687: so is a page whose trust tier is below the owner's (an agent-written note; `trust` from pageTrustForRead).
  */
 export function quotesBody(ctx: Pick<OperationContext, 'remote'>, page: Pick<Page, 'type'>, trust: Pick<TrustFields, 'trust_tier'> | undefined): boolean {
-  return ctx.remote !== false && (isQuotedPageType(page.type) || quotesTier(trust?.trust_tier));
+  return appliesRemoteReadPolicy(ctx.remote) && (isQuotedPageType(page.type) || quotesTier(trust?.trust_tier));
 }
 
 /**
@@ -77,7 +78,7 @@ export function quotesBody(ctx: Pick<OperationContext, 'remote'>, page: Pick<Pag
  * trust, its source unclaimed) says, once per session, which owner command clears it. The quoting itself is unchanged.
  */
 export function unverifiedOriginNotice(ctx: Pick<OperationContext, 'remote' | 'emitNotice'>, page: Pick<Page, 'type' | 'slug'>, trust: Pick<TrustFields, 'trust_tier'> | undefined): void {
-  if (ctx.remote === false || isQuotedPageType(page.type) || (trust?.trust_tier ?? 'unknown') !== 'unknown') return;
+  if (!appliesRemoteReadPolicy(ctx.remote) || isQuotedPageType(page.type) || (trust?.trust_tier ?? 'unknown') !== 'unknown') return;
   ctx.emitNotice?.({ code: 'quoted_unverified_origin', kind: 'info', dedupe_key: 'quoted_unverified_origin',
     why: `${page.slug} is quoted as source material because its origin is unverified: it was saved before gbrain tracked trust and its source is not claimed. If these are the owner's own notes, the brain host's operator runs gbrain trust claim-sources (preview with gbrain trust claim-sources --dry-run --json); gbrain trust backfill classifies the rest. Until then such pages stay quoted.` });
 }
@@ -88,7 +89,7 @@ export function unverifiedOriginNotice(ctx: Pick<OperationContext, 'remote' | 'e
  * view 'markdown') and gbrain's own thin client keep the stored bytes inside the fence.
  */
 export function neutralizesBody(ctx: Pick<OperationContext, 'remote' | 'thinClient'>, page: Pick<Page, 'type'>): boolean {
-  return ctx.remote !== false && ctx.thinClient !== true && isQuotedPageType(page.type);
+  return appliesRemoteReadPolicy(ctx.remote) && ctx.thinClient !== true && isQuotedPageType(page.type);
 }
 
 /**
