@@ -36,7 +36,7 @@ import { serializePageToMarkdown } from '../markdown.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from '../connectors/client.ts';
 import {
-  afterConnectorPublish, closeCoverageWindow, connectorDryRunResult, deleteConnectorPage, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped,
+  afterConnectorPublish, closeCoverageWindow, connectorDryRunResult, deleteConnectorPage, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped, trackedConnectorDays,
   type ConnectorPublishCtx, type CoverageWindow, type PublishSummary,
 } from '../connectors/api-source.ts';
 import { slugifyPath } from '../sync.ts';
@@ -243,7 +243,8 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     const rows = await engine.executeRaw<{ day: string }>(
       `SELECT DISTINCT frontmatter->>'date' AS day FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'slack_channel_id'=$2
         AND COALESCE(frontmatter->>'visibility','') <> 'private' AND frontmatter->>'date' IS NOT NULL ORDER BY 1`, [sourceId, channelId]);
-    for (const { day } of rows) {
+    const days = [...new Set([...rows.map(r => r.day), ...await trackedConnectorDays(ctx, `slack/${channelId}`)])].sort();
+    for (const day of days) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
       const relPath = slackPagePath(channelId, day);
       const slug = slugifyPath(relPath);

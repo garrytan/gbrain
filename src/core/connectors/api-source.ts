@@ -468,6 +468,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
         }
         if (existsSync(filePath)) {
           const repoRel = checkoutPath(root, ctx.dir, relPath);
+          if (!preserveWorkingFile && disk && readWorkingFile(filePath)?.sha !== disk.sha) preserveWorkingFile = true;
           if (preserveWorkingFile) {
             const { git } = await import('../git/git-run.ts');
             if (git(root, ['ls-files', '--error-unmatch', '--', repoRel]).code === 0) {
@@ -519,6 +520,23 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed });
   summary.factsRetired += retired.retired;
   return 'modified';
+}
+
+/** Return ISO day strings (YYYY-MM-DD) whose markdown files under `dirRelPrefix` are still tracked in Git. */
+export async function trackedConnectorDays(ctx: ConnectorPublishCtx, dirRelPrefix: string): Promise<string[]> {
+  if (ctx.managed || ctx.record !== 'git' || !ctx.dir) return [];
+  const root = await gitCheckoutOf(ctx.dir);
+  if (!root) return [];
+  const { git } = await import('../git/git-run.ts');
+  const prefix = checkoutPath(root, ctx.dir, dirRelPrefix);
+  const res = git(root, ['ls-files', '--', prefix]);
+  if (res.code !== 0 || !res.stdout) return [];
+  const days: string[] = [];
+  for (const line of res.stdout.split('\n')) {
+    const m = /\/(\d{4}-\d{2}-\d{2})\.md$/.exec(line.trim());
+    if (m) days.push(m[1]!);
+  }
+  return days;
 }
 
 /**

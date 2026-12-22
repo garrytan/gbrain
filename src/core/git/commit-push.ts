@@ -789,7 +789,7 @@ function dirtyPaths(root: string, paths: string[]): Set<string> {
 }
 
 /** Drop ledger entries whose file no longer differs from HEAD (the caller holds the commit lock). New lines appended meanwhile go to a fresh ledger file. */
-export function settlePending(root: string): void {
+export function settlePending(root: string, drop?: readonly string[]): void {
   try {
     const file = absGitPath(root, PENDING_NAME);
     const settle = `${file}.settle`;
@@ -799,7 +799,7 @@ export function settlePending(root: string): void {
     readPendingFile(settle, entries);
     readPendingFile(moved, entries);
     const dirty = (() => { try { return dirtyPaths(root, [...entries.keys()]); } catch { return null; } })();
-    const keep = [...entries].filter(([path]) => !dirty || dirty.has(path)).map(([path, since]) => `${since}\t${JSON.stringify(path)}\n`);
+    const keep = [...entries].filter(([path]) => (!drop?.includes(path)) && (!dirty || dirty.has(path))).map(([path, since]) => `${since}\t${JSON.stringify(path)}\n`);
     if (keep.length) { writeFileSync(`${settle}.tmp`, keep.join('')); renameSync(`${settle}.tmp`, settle); }
     else rmSync(settle, { force: true });
     rmSync(moved, { force: true });
@@ -843,7 +843,7 @@ export function commitPathsLocked(repo: string, rel: string[], message: string, 
     // GST-2118: a file git left out stays in the ledger, so doctor dirty_age reports it and --pending retries it loudly.
     const ownSkipped = commit.skipped.filter(s => paths.includes(s.path));
     if (ownSkipped.length) notePending(root, ownSkipped.map(s => s.path));
-    settlePending(root);
+    settlePending(root, opts.untrack ? paths : undefined);
     if (ownSkipped.length) {
       const branch = git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout.trim();
       throw skippedPathsError(root, ownSkipped, { outcome: commit.sha ? 'committed_local' : 'nothing_to_commit', sha: commit.sha, committed: commit.sha, branch, remote: '', paths, integrated: 0, checkout: 'unchanged' });
@@ -1497,7 +1497,7 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
       assertNoOperationInProgress(root);
       if (rel.length) ({ sha: committed, skipped } = commitPaths(root, rel, opts.message!.trim(), { roots: opts.allowOutsideSourceRoot ? [''] : roots, lockPath: lock.lockPath, markHeld: true, bases: scopeBases(root, opts, rel),
         ...(opts.assertAllowedPaths ? { assertAllowedPaths: opts.assertAllowedPaths } : {}), ...(opts.untrack ? { untrack: managed ? { dbOnly: managed, pages: opts.untrackPages } : 'any' as const } : {}) }));
-      settlePending(root);
+      settlePending(root, opts.untrack ? rel : undefined);
     } finally {
       lock.release();
     }

@@ -771,6 +771,104 @@ function registerSuite(backend: TestBackend) {
           expect(readFileSync(filePath, 'utf8')).toContain('CONCURRENT EDITOR SAVE');
         });
       }
+
+      test('B4/RT-4: untracking a private channel file drops any prior pending-commit ledger entry so later public commits never re-commit it', async () => {
+        const dir = join(home, `git-b4-pending-${++seq}`);
+        initRepo(dir);
+        const CH2 = 'CPUBOTH001';
+        const fake: FakeSlack = {
+          teamId: 'TACME00001',
+          users: { UALICE0001: { name: 'Alice Example' } },
+          calls: [],
+          channels: [
+            { id: CH, name: 'chan-priv-soon', isPrivate: false, messages: [{ ts: slackTs(at(1, 9)), user: 'UALICE0001', text: 'Initial public.' }] },
+            { id: CH2, name: 'chan-other-pub', isPrivate: false, messages: [{ ts: slackTs(at(1, 9)), user: 'UALICE0001', text: 'Other channel initial.' }] },
+          ],
+        };
+        const config = { kind: 'slack', s_channels: `${CH},${CH2}`, s_record: 'git', s_dir: dir, federated: false };
+        const id = await makeSource(config, dir);
+        const sync = (nowMs: number) => runSlackSync(
+          engine,
+          id,
+          parseSlackSourceConfig(config, ''),
+          { ...options },
+          { now: () => nowMs, api: slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', minDelayMs: 0, sleep: async () => {}, now: () => nowMs, fetchImpl: slackFetch(fake) }) },
+        );
+        await sync(NOW);
+        const relPath = slackPagePath(CH, dayOf(1));
+        const filePath = join(dir, relPath);
+        // Step 1: a public commit fails once -> path enters brain-writethrough-pending.log
+        const hook = join(dir, '.git', 'hooks', 'pre-commit');
+        writeFileSync(hook, '#!/bin/sh\nexit 1\n');
+        chmodSync(hook, 0o755);
+        fake.channels[0]!.messages.push({ ts: slackTs(at(1, 10)), user: 'UALICE0001', text: 'Second public msg.' });
+        expect((await sync(NOW + 1_800_000)).status).toBe('partial');
+        rmSync(hook);
+
+        // Step 2: user adds an uncommitted note to that day file
+        writeFileSync(filePath, readFileSync(filePath, 'utf8') + '\nUSER SECRET UNCOMMITTED NOTE\n');
+        // Step 3: channel becomes private and syncs -> file leaves HEAD
+        fake.channels[0]!.isPrivate = true;
+        await sync(NOW + 3_600_000);
+        expect(spawnSync('git', ['ls-tree', '-r', '--name-only', 'HEAD'], { cwd: dir, encoding: 'utf8' }).stdout).not.toContain(relPath);
+        // Step 4: user adds another line to the untracked file; another public channel syncs and commits
+        writeFileSync(filePath, readFileSync(filePath, 'utf8') + '\nLATER PRIVATE NOTE NEVER FOR GIT\n');
+        fake.channels[1]!.messages.push({ ts: slackTs(at(1, 11)), user: 'UALICE0001', text: 'Other channel update.' });
+        const rAfter = await sync(NOW + 5_400_000);
+        expect(rAfter.failedFiles ?? 0).toBe(0);
+        const headTree = spawnSync('git', ['ls-tree', '-r', '--name-only', 'HEAD'], { cwd: dir, encoding: 'utf8' }).stdout;
+        expect(headTree).not.toContain(relPath);
+        const gitLog = spawnSync('git', ['log', '-p', '--', relPath], { cwd: dir, encoding: 'utf8' }).stdout;
+        expect(gitLog).not.toContain('LATER PRIVATE NOTE NEVER FOR GIT');
+        expect(gitLog).not.toContain('USER SECRET UNCOMMITTED NOTE');
+        expect(readFileSync(filePath, 'utf8')).toContain('LATER PRIVATE NOTE NEVER FOR GIT');
+      });
+
+      test('RT-3b: old day outside lookback whose untrack commit failed once still leaves HEAD on the next sync once Git works again', async () => {
+        const dir = join(home, `git-rt3b-old-${++seq}`);
+        initRepo(dir);
+        const fake: FakeSlack = {
+          teamId: 'TACME00001',
+          users: { UALICE0001: { name: 'Alice Example' } },
+          calls: [],
+          channels: [{
+            id: CH,
+            name: 'old-priv-turn',
+            isPrivate: false,
+            messages: [
+              { ts: slackTs(at(12, 9)), user: 'UALICE0001', text: 'Old day message.' },
+              { ts: slackTs(at(1, 9)), user: 'UALICE0001', text: 'Recent day message.' },
+            ],
+          }],
+        };
+        const config = { kind: 'slack', s_channels: CH, s_record: 'git', s_dir: dir, federated: false };
+        const id = await makeSource(config, dir);
+        const sync = (nowMs: number) => runSlackSync(
+          engine,
+          id,
+          parseSlackSourceConfig(config, ''),
+          { ...options },
+          { now: () => nowMs, api: slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', minDelayMs: 0, sleep: async () => {}, now: () => nowMs, fetchImpl: slackFetch(fake) }) },
+        );
+        await sync(NOW);
+        const rel12 = slackPagePath(CH, dayOf(12));
+        const file12 = join(dir, rel12);
+        writeFileSync(file12, readFileSync(file12, 'utf8') + '\nOLD DAY LOCAL EDIT\n');
+        const hook = join(dir, '.git', 'hooks', 'pre-commit');
+        writeFileSync(hook, '#!/bin/sh\nexit 1\n');
+        chmodSync(hook, 0o755);
+
+        fake.channels[0]!.isPrivate = true;
+        const rFail = await sync(NOW + DAY);
+        expect(rFail.status).toBe('partial');
+        expect(spawnSync('git', ['ls-tree', '-r', '--name-only', 'HEAD'], { cwd: dir, encoding: 'utf8' }).stdout).toContain(rel12);
+
+        rmSync(hook);
+        const rRecovered = await sync(NOW + 2 * DAY);
+        expect(rRecovered.failedFiles ?? 0).toBe(0);
+        expect(spawnSync('git', ['ls-tree', '-r', '--name-only', 'HEAD'], { cwd: dir, encoding: 'utf8' }).stdout).not.toContain(rel12);
+        expect(readFileSync(file12, 'utf8')).toContain('OLD DAY LOCAL EDIT');
+      });
     });
   });
 }
