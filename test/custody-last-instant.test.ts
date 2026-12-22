@@ -455,7 +455,7 @@ describe('a disk that can\'t say who has a file open', () => {
   });
 
   test('a network disk is known by its mount', () => {
-    const table = ['/dev/sda / ext4 rw 0 0', 'C:\\134 /mnt/c 9p rw 0 0', 'server:/x /nfs nfs4 rw 0 0', '//server/x /smb cifs rw 0 0', 'me@host:/x /ssh fuse.sshfs rw 0 0', '10.0.0.1:6789:/ /ceph ceph rw 0 0', 'overlay /in overlay rw 0 0'].join('\n');
-    expect(['/a', '/mnt/c/a', '/nfs/a', '/smb/a', '/ssh/a', '/ceph/a', '/in/a'].map(path => isNetwork(mountOf(path, table)!))).toEqual([false, false, true, true, true, true, false]);
+    const table = ['/dev/sda / ext4 rw 0 0', 'C:\\134 /mnt/c 9p rw 0 0', 'server:/x /nfs nfs4 rw 0 0', '//server/x /smb cifs rw 0 0', 'me@host:/x /ssh fuse.sshfs rw 0 0', '10.0.0.1:6789:/ /ceph ceph rw 0 0', 'overlay /in overlay rw 0 0', 'cloud /drive fuse.cloud rw 0 0', '/dev/sdb1 /ntfs fuseblk rw 0 0'].join('\n');
+    expect(['/a', '/mnt/c/a', '/nfs/a', '/smb/a', '/ssh/a', '/ceph/a', '/in/a', '/drive/a', '/ntfs/a'].map(path => isNetwork(mountOf(path, table)!))).toEqual([false, false, true, true, true, true, false, true, false]);
   });
 });

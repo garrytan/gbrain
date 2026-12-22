@@ -33,9 +33,14 @@ export function mountOf(path: string, table: string): Mount | null {
   }
   return best;
 }
-const NETWORK = new Set(['nfs', 'nfs4', 'cifs', 'smb3', 'ceph', 'afs', 'lustre', 'gpfs', 'beegfs', 'glusterfs', 'gfs2', 'ocfs2', 'fuse.s3fs']);
-/** Another computer can have the same disk mounted. Most of them name that computer before a colon. `C:\` of Windows is none. */
-export const isNetwork = ({ from, kind }: Mount): boolean => NETWORK.has(kind) || /:(?!\\)/.test(from);
+const NETWORK = new Set(['nfs', 'nfs4', 'cifs', 'smb3', 'ceph', 'afs', 'lustre', 'gpfs', 'beegfs', 'glusterfs', 'gfs2', 'ocfs2']);
+/** Disks on this computer that a program serves. */
+const SERVED_HERE = new Set(['fuseblk', 'fuse.fuse-overlayfs']);
+/**
+ * Another computer can have the same disk mounted. Most of them name that computer before a colon. `C:\` of Windows is none.
+ * A disk that a program serves can be anything, so it counts as one too. The script in the guide has the same rule.
+ */
+export const isNetwork = ({ from, kind }: Mount): boolean => NETWORK.has(kind) || kind.startsWith('fuse') && !SERVED_HERE.has(kind) || /:(?!\\)/.test(from);
 let network: ((folder: string) => boolean) | null = null;
 export function __setNetworkDiskForTest(is: ((folder: string) => boolean) | null): void { network = is; }
 /** Whether other computers can write to the disk of a folder, where this one can't see it. Yes when that can't be found out. */
@@ -129,7 +134,7 @@ const WHERE = {
   out: 'Name a folder on this computer\'s own disk, or on an encrypted disk that keeps permissions. Inside a container, use a volume of the container system, such as a Docker volume.',
 } as const;
 
-const NETWORK_DISK = 'Other computers can use that disk too, and gbrain cannot see whether one of them has a file open there. So it could not delete any file safely.';
+const NETWORK_DISK = 'That is a network disk, or one that a program provides, and gbrain cannot see whether another computer has a file open there. So it could not delete any file safely.';
 const NO_LEASES = 'That disk cannot say whether another program has a file open. So gbrain could not delete any file there safely.';
 function nearest(folder: string): string {
   while (!existsSync(folder) && dirname(folder) !== folder) folder = dirname(folder);

@@ -338,6 +338,17 @@ describe.skipIf(!AGE && !REQUIRED)('the script in the guide and gbrain give the 
     expect([left, done.status, done.stderr]).toEqual([[expect.stringMatching(/^file-\d+$/)], 1, expect.stringContaining(`${work} is still there and can hold readable secrets`)]);
   }, 60_000);
 
+  test.skipIf(process.platform !== 'linux')('on a network disk, and on one that a program serves, the script deletes nothing when it fails', async () => {
+    const m = machine(); const { key } = await m.init();
+    const file = saveAs(m, (await bundleOf(key, ['a', 'b'].map((id, index) => ({ id, value: Buffer.from(`value ${index}`), version: `cu_${String(index).padStart(16, '0')}` })))).bytes), saved = saveAs(m, Buffer.from(key)), env = { PATH: `${dirname(AGE!)}${delimiter}${process.env.PATH}`, HOME: m.home };
+    for (const [disk, stays] of [['ext4 /dev/sda', false], ['nfs4 server:/x', true], ['fuse.sshfs me@host:/x', true], ['fuse.cloud cloud', true], ['fuseblk /dev/sdb1', false]] as const) {
+      const folder = join(m.root, disk.replace(/\W/g, '')), work = `${folder}.unfinished`;
+      const hooked = `import builtins,io,os,re,runpy,signal,sys\nreal=open\ndef other(path,*a,**k):\n  if path!='/proc/self/mountinfo': return real(path,*a,**k)\n  with real(path) as f: return io.StringIO(re.sub(r'(?m) - \\S+ \\S+',' - ${disk}',f.read()))\nbuiltins.open=other\ndef hook(event,args):\n  if event=='open' and args[0]=='b' and args[2] & os.O_CREAT: raise OSError(28,'No space left on device')\nsys.addaudithook(hook)\nsys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')`;
+      const done = spawnSync('python3', ['-I', '-c', hooked, SCRIPT, file, saved, folder], { env, encoding: 'utf8' });
+      expect([disk, done.status, existsSync(work) ? readdirSync(work) : [], done.stderr.includes(`${work} is still there and can hold readable secrets`)]).toEqual([disk, 1, stays ? ['a'] : [], stays]);
+    }
+  }, 60_000);
+
   test('stops before it writes when the key, the hash, the folder or a program is not right', async () => {
     const { m, key, bundle, hash } = await filled();
     const refused = (ran: Ran, text: string): void => { expect(ran.out).toContain(text); expect([ran.ok, ran.made]).toEqual([false, false]); };

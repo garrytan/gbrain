@@ -238,8 +238,9 @@ gbrain says where. Close the program, look at the file, and delete it yourself.
 - **On macOS** gbrain asks which processes have the file open, also for reading. It can't see processes of other users, such
   as root.
 - **On a network disk** gbrain can't see whether another computer has a file open. So it makes no store and no readable file
-  there. The same holds for the few disks that can't answer at all. An encrypted backup can go there. The script for a computer
-  without gbrain leaves its files there when it fails, unless the server itself says that nobody has them open.
+  there. The same holds for a disk that a program provides, such as sshfs or a cloud drive, and for the few disks that can't
+  answer at all. An encrypted backup can go there. The script for a computer without gbrain works there too, but when it fails
+  it leaves its files and names them.
 
 **gbrain can't see whether another program runs as you, and can't protect these files from one that means harm.** Such a
 program can read every file that you can read, and could use the random name on purpose. So name a new folder that only you
@@ -389,7 +390,7 @@ shasum -a 256 open-custody-backup.py
 ```
 
 The script that belongs to this guide has the SHA-256
-`902094b8d3729862b7819b3a02849d7e2ca5879d505a5319c5d7d8a8e7ccd458`. **Save the script and this page with
+`101aa2f852ae48b24f97ebbd9d9fbe4d129929aeb65ca3f5bf3eb1c0fbd76056`. **Save the script and this page with
 your recovery key,** so you never depend on a download.
 
 **3. Run it.** Name the backup, a file with the recovery key, a folder that doesn't exist yet, and the SHA-256 that you saved

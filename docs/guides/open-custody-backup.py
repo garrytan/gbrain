@@ -9,7 +9,7 @@ which gets its real name when every file is complete.
 When it is stopped or fails, it deletes only files that it wrote itself and still holds open, and nothing at all after the
 first thing that looks different. Before each delete it moves the file to a new random name and looks at it there. So a
 file that another program put in its place at the last moment is recognized, and gets its name back. So does a file that
-another program still has open for writing, or when the system can't say whether one has. After a kill,
+another program still has open for writing, or when the system can't say whether one has, as on a network disk. After a kill,
 <new folder>.unfinished stays and can hold readable secrets: look at it, then delete it. A file in there whose name starts
 with .checking- was moved for that look. The end of its name is what it was called.
 Any program that runs as you can read these files. The script can't see or stop such a program.
@@ -209,10 +209,21 @@ def is_mine(name, place, made, files, at=None):
     return stat.S_ISREG(there.st_mode) and there.st_nlink == 1 and os.path.samestat(mine, there) and files[name].startswith(now)
 
 
+def is_network(fd):
+    """Whether another computer can have this Linux disk mounted too. A disk that a program serves can be anything, so it counts."""
+    with open(f"/proc/self/fdinfo/{fd}") as info, open("/proc/self/mountinfo") as mounts:
+        mount = re.search(r"mnt_id:\s*(\d+)", info.read())[1]
+        kind, source = next(line for line in mounts if line.split()[0] == mount).split(" - ")[1].split()[:2]
+    network = {"nfs", "nfs4", "cifs", "smb3", "ceph", "afs", "lustre", "gpfs", "beegfs", "glusterfs", "gfs2", "ocfs2"}
+    return kind in network or kind.startswith("fuse") and kind not in {"fuseblk", "fuse.fuse-overlayfs"} or re.search(r":(?!\\)", source) is not None
+
+
 def nobody_writes(fd):
     """Whether no other program can write into this file any more. Yes only when the system says so. On Linux it then also holds up every program that opens the file, until this script lets go of it."""
     try:
         if sys.platform.startswith("linux"):
+            if is_network(fd):
+                return False
             fcntl.fcntl(fd, fcntl.F_SETSIG, signal.SIGURG)
             fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_WRLCK)
             return True
@@ -222,7 +233,7 @@ def nobody_writes(fd):
             return False
         size = system.proc_listpidspath(1, 0, fcntl.fcntl(fd, 50, bytes(1024)), 2, found, ctypes.sizeof(found))
         return 0 <= size < ctypes.sizeof(found) and set(found[: size // 4]) <= {0, os.getpid()}
-    except (OSError, AttributeError):
+    except Exception:
         return False
 
 
