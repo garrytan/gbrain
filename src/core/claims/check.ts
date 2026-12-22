@@ -49,11 +49,14 @@ function sideOf(text: string): Side {
   };
 }
 
-const lineSides = new WeakMap<AllowedLine, Side>();
-function lineSide(line: AllowedLine): Side {
-  let side = lineSides.get(line);
-  if (!side) lineSides.set(line, side = sideOf(line.text.replace(/\bsource:.*$/i, '')));
-  return side;
+/** Reads each allowed line once; one reader serves every claim of a check. */
+export function lineReader(): (line: AllowedLine) => Side {
+  const sides = new Map<AllowedLine, Side>();
+  return line => {
+    let side = sides.get(line);
+    if (!side) sides.set(line, side = sideOf(line.text.replace(/\bsource:.*$/i, '')));
+    return side;
+  };
 }
 
 /** Content words. Chinese and Japanese put no space between words: each pair of neighbouring Han or Katakana signs is one. */
@@ -99,11 +102,11 @@ export function allowedLines(page: { slug: string; source_id: string; body: stri
   return out;
 }
 
-export function checkClaim(claim: string, lines: readonly AllowedLine[]): ClaimCheck {
+export function checkClaim(claim: string, lines: readonly AllowedLine[], lineSide = lineReader()): ClaimCheck {
   const whole = sideOf(claim), foreign = readsForeign(whole.style, whole.style);
   const units = numberClauses(claim, foreign).flatMap(part => writtenNumbers(part, foreign).map(n => ({ part, n })));
-  if (units.length < 2) return checkPart(claim, whole, whole.style, whole.numbers(foreign), lines);
-  const results = units.map(u => checkPart(claim, sideOf(u.part), whole.style, [u.n], lines));
+  if (units.length < 2) return checkPart(claim, whole, whole.style, whole.numbers(foreign), lines, lineSide);
+  const results = units.map(u => checkPart(claim, sideOf(u.part), whole.style, [u.n], lines, lineSide));
   const conflicting = results.filter(r => r.status === 'conflicts');
   if (conflicting.length) {
     return { claim, status: 'conflicts', conflicting: conflicting.flatMap(r => r.conflicting ?? []).slice(0, MAX_CONFLICTS) };
@@ -132,7 +135,7 @@ function numberClauses(claim: string, foreign: boolean): string[] {
   return out;
 }
 
-function checkPart(claim: string, part: Side, style: NumberStyle, claimNums: readonly WrittenNumber[], lines: readonly AllowedLine[]): ClaimCheck {
+function checkPart(claim: string, part: Side, style: NumberStyle, claimNums: readonly WrittenNumber[], lines: readonly AllowedLine[], lineSide: ReturnType<typeof lineReader>): ClaimCheck {
   const scored = lines.map(l => {
     const side = lineSide(l);
     const foreign = readsForeign(style, side.style) || readsForeign(side.style, style);

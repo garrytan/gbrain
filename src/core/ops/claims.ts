@@ -9,7 +9,7 @@
  * (setup's `gbrain put`, a local edit) keeps it approved. The claims: allowed filter runs in SQL, so the page cap
  * counts allowed-claims pages only.
  */
-import { allowedLines, checkClaim, extractClaims, type AllowedLine } from '../claims/check.ts';
+import { allowedLines, checkClaim, extractClaims, lineReader, type AllowedLine } from '../claims/check.ts';
 import { selfApprovalBlocked } from '../eligibility/precedence.ts';
 import { isQuarantined } from '../quarantine.ts';
 import type { Operation } from './contract.ts';
@@ -66,7 +66,8 @@ const check_claims: Operation = {
       read++;
       lines.push(...allowedLines({ slug: page.slug, source_id: page.source_id, body: visible.compiled_truth ?? '' }));
     }
-    const claims = extractClaims(text).map(claim => checkClaim(claim, lines));
+    const lineSide = lineReader();
+    const claims = extractClaims(text).map(claim => checkClaim(claim, lines, lineSide));
     const count = (status: string) => claims.filter(c => c.status === status).length;
     return {
       claims,
