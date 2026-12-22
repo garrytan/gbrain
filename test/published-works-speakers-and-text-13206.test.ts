@@ -55,6 +55,15 @@ describe('#13206: transcripts keep who is speaking', () => {
     expect(parseCaptionsToText('WEBVTT\n\n' + cue(0, 'No.') + cue(1, 'No.'), 'text/vtt')).toBe('No. No.');
   });
 
+  test('in a file with word times, repeated speech stays and a voice still changes the speaker', () => {
+    const lines = ['First line', 'No.', 'No.', 'I<00:00:03.500> went.', 'I', 'I stayed.'];
+    expect(parseCaptionsToText('WEBVTT\n\n' + lines.map((l, i) => cue(i, l)).join(''), 'text/vtt')).toBe('First line No. No. I went. I I stayed.');
+    const voices = cue(0, '<v Host>Did<00:00:00.500> you keep the shares?\n</v><v Guest>\nNo.</v>') + cue(1, '<v Host>What happened?\n</v><v Guest>\nI sold them.</v>');
+    expect(parseCaptionsToText('WEBVTT\n\n' + voices, 'text/vtt').split('\n\n')).toEqual(['Host: Did you keep the shares?', 'Guest: No.', 'Host: What happened?', 'Guest: I sold them.']);
+    const music = cue(0, ' \n[Music]') + cue(1, '[Music]\n ') + cue(2, '[Music]\nhello<00:00:02.300><c> there</c>') + cue(3, 'hello there\n ');
+    expect(parseCaptionsToText('WEBVTT\n\n' + music, 'text/vtt')).toBe('[Music] hello there');
+  });
+
   test('cue numbers, identifiers, notes and styles are dropped, spoken numbers and words are not', () => {
     const srt = '1\n00:00:00,000 --> 00:00:01,000\nHow many?\n\n2\n00:00:01,000 --> 00:00:02,000\n42\n\n3\n00:00:02,000 --> 00:00:03,000\nNOTE that down.\n';
     expect(parseCaptionsToText(srt, 'application/x-subrip')).toBe('How many? 42 NOTE that down.');
@@ -71,7 +80,7 @@ describe('#13206: transcripts keep who is speaking', () => {
   test('a feed that offers several transcripts gives the one that can name speakers', () => {
     const tag = (file: string, type: string) => `<podcast:transcript url="${SITE}/${file}" type="${type}"/>`;
     expect(parseItem(rss(1, tag('a.srt', 'application/x-subrip'))).transcript_url).toBe(`${SITE}/a.srt`);
-    expect(parseItem(rss(1, tag('a.srt', 'application/srt') + tag('a.vtt', 'text/vtt'))).transcript_url).toBe(`${SITE}/a.vtt`);
+    expect(parseItem(rss(1, tag('a.srt', 'application/srt') + tag('a.vtt', 'text/vtt')))).toMatchObject({ transcript_url: `${SITE}/a.vtt`, transcript_fallback_url: `${SITE}/a.srt` });
   });
 });
 
@@ -102,12 +111,13 @@ describe('#13206: a "<" shown as text keeps the words after it', () => {
   test('a "<" in an attribute, an unclosed script or comment, and letters that change length in lower case lose no word', () => {
     expect(body('<p title="a < b">One</p><img alt="x < y" src="z.png">Two', false)).toBe('One\nTwo');
     expect(body('İİİ<style>p{}</style>one <!-- a --> two<script>', true)).toBe('İİİone  two');
+    expect(body('<p>Try foo = "<b>abc</b>" here</p>', true)).toBe('Try foo = "abc" here');
     expect(body('see <!-- and <head> after', false)).toMatch(/see .* and\s+after/);
   });
 
   test('a feed full of openings that never close is read in linear time', () => {
     const started = performance.now();
-    for (const open of ['<!--', '<script>', '<header>', '<a "', '<']) sanitizeExternalText(open.repeat(100_000));
+    for (const open of ['<!--', '<script>', '<header>', '<a "', '<', '<a x="', '<a x=\'" y ', '<a b ', '<a =']) sanitizeExternalText(open.repeat(100_000));
     expect(() => parseItem(`<rss><channel>${'<![CDATA['.repeat(100_000)}`)).toThrow();
     expect(performance.now() - started).toBeLessThan(5_000);
   });
@@ -124,10 +134,14 @@ describe('#13206: a "<" shown as text keeps the words after it', () => {
     const key = (guid: string) => parseItem(`<?xml version="1.0"?><rss version="2.0"><channel><title>T</title><item><guid>${guid}</guid><title>x</title></item></channel></rss>`).work_key;
     expect(key('<![CDATA[tag:a&b<c>]]>')).not.toBe(key('tag:a&amp;b&lt;c&gt;'));
     expect(KNOWN_KEYS).toEqual([key('<![CDATA[tag:a&b<c>]]>'), key('tag:a&amp;b')]);
+    const link = parseItem('<rss><channel><title>T</title><item><link>https://widget-co-example.com/p?a=1&#x26;amp;b=2</link><title>x</title></item></channel></rss>');
+    expect(KNOWN_REF_KEYS).toEqual([key('opaque&#x000026;value'), link.work_key]);
+    expect(link.display_url).toBe('https://widget-co-example.com/p?a=1&b=2');
   });
 });
 /** As master computes them for these two guids: a changed key would publish the work a second time. */
 const KNOWN_KEYS = ['feed:feed_test:a3c0f570ec1702bd', 'feed:feed_test:06ac804d950ec436'];
+const KNOWN_REF_KEYS = ['feed:feed_test:b35a2d9a56e5cb09', 'url:1a8483152b94b649'];
 
 for (const backend of testBackends()) describe(`[${backend}] #13206: the synced page`, () => {
   let engine: BrainEngine;
@@ -178,6 +192,12 @@ for (const backend of testBackends()) describe(`[${backend}] #13206: the synced 
 
   test('SubRip under its standard type is stored', async () => {
     expect((await (await episode('1\n00:00:00,000 --> 00:00:01,000\nWelcome back.\n', 'application/x-subrip')).page()).compiled_truth).toContain('Welcome back.');
+  });
+
+  test('when the preferred transcript cannot be read, the other one is', async () => {
+    const feedItem = (n: string) => `<podcast:transcript url="${SITE}/transcript" type="text/plain"/><podcast:transcript url="${SITE}/${n}" type="application/json"/>`;
+    const work = await publish('podcastFeed', feedItem('missing.json'), { body: 'Guest: I sold my shares.', type: 'text/plain' });
+    expect((await work.page()).compiled_truth).toContain('Guest: I sold my shares.');
   });
 
   test('a caption file the owner attaches keeps its speakers', async () => {

@@ -162,6 +162,8 @@ export interface NormalizedWorkItem {
   body_text?: string;
   transcript_text?: string | null;
   transcript_url?: string | null;
+  /** Read when `transcript_url` gives no text. */
+  transcript_fallback_url?: string;
   source_channel?: string | null;
   duration?: string | null;
   author_name?: string | null;

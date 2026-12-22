@@ -33,18 +33,20 @@ export function captionTurns(raw: string): SpeakerTurn[] {
   const lines = raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
   const turns: SpeakerTurn[] = [];
   let speaker: string | null = null;
-  // Automatic captions show a line again while the next is spoken; only the new one carries a time per word.
+  // Automatic captions roll: a cue shows the previous line again above the new one, whose words are timed. A line without
+  // word times counts as rolling only beside a repeated line or the blank (not empty) line such files hold a place with.
   const automatic = raw.search(WORD_TIME_RE) !== -1;
-  let shown = new Set<string>(), before = new Set<string>();
+  let rolling = new Set<string>(), before = new Set<string>(), rolls = false;
   let skipping = /^WEBVTT\b/i.test(lines[0] ?? ''), afterBlank = true;
   for (const [i, rawLine] of lines.entries()) {
     const line = rawLine.trim();
     if (TIMING_RE.test(line)) {
-      [speaker, before, shown, skipping, afterBlank] = [null, shown, new Set(), false, false];
+      [speaker, before, rolling, rolls, skipping, afterBlank] = [null, rolling, new Set(), false, false, false];
       continue;
     }
     if (!line) {
       if (!rawLine) [skipping, afterBlank] = [false, true];
+      else rolls = true;
       continue;
     }
     if (afterBlank && /^(?:NOTE|STYLE|REGION)(?:\s|$)/.test(line)) skipping = true;
@@ -52,9 +54,12 @@ export function captionTurns(raw: string): SpeakerTurn[] {
     afterBlank = false;
     if (skipping || isCueId) continue;
     const words = (s: string) => s.replace(WORD_TIME_RE, '').replace(CUE_STYLE_TAG_RE, '').trim();
-    const whole = words(line);
-    shown.add(whole);
-    if (automatic && before.has(whole) && line.search(WORD_TIME_RE) === -1) continue;
+    if (automatic && line.search(VOICE_RE) === -1) {
+      const whole = words(line), timed = line.search(WORD_TIME_RE) !== -1, again = !timed && before.has(whole);
+      rolls ||= again;
+      if (timed || rolls) rolling.add(whole);
+      if (again) continue;
+    }
     let from = 0;
     for (const voice of line.matchAll(VOICE_RE)) {
       say(turns, speaker, words(line.slice(from, voice.index)));

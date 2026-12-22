@@ -629,9 +629,17 @@ async function resolveItemTranscript(
     ? hasBudgetFor(budget, nowFn(), 1, 0)
     : hasBudgetFor(budget, nowFn(), 2, PW_MAX_FEED_BYTES);
   if (!affordable) return { text: null, stop: !existingWork };
-  const text = item.transcript_url
-    ? await fetchBestEffortCaptionText(item.transcript_url, deps.http, budget)
+  const fallback = item.transcript_fallback_url;
+  let text = item.transcript_url
+    ? await fetchBestEffortCaptionText(item.transcript_url, deps.http, budget).catch((err) => {
+      if (fallback && ['connector_response_too_large', 'works_private_feed_rejected'].includes((err as { code?: string })?.code ?? '')) return null;
+      throw err;
+    })
     : await fetchYouTubePublicCaptions(item.youtube_video_id!, deps.http, budget);
+  if (!text && fallback) {
+    if (!hasBudgetFor(budget, nowFn(), 1, 0)) return { text: null, stop: !existingWork };
+    text = await fetchBestEffortCaptionText(fallback, deps.http, budget);
+  }
   return { text, stop: false };
 }
 

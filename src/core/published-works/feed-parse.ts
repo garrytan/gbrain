@@ -25,10 +25,14 @@ const xmlParser = new XMLParser({
   stopNodes: ['feed.title', 'feed.entry.title', 'feed.entry.summary', 'feed.entry.content'],
 });
 
-/** CDATA is literal text: written with these references, a feed is escaped once throughout and `textOf` decodes every node the same way. */
-const CDATA_REFS: ReadonlyArray<readonly [string, string]> = [['&', '&#x000026;'], ['<', '&#x00003C;'], ['>', '&#x00003E;']];
-const escapeCdata = (xml: string): string => replaceSpans(xml, /<!\[CDATA\[/, () => ']]>',
-  text => CDATA_REFS.reduce((t, [char, ref]) => t.replaceAll(char, ref), text));
+/**
+ * CDATA is literal text: its markup characters are held as noncharacters, which no feed holds, until the entities around it are
+ * decoded. So a node with both is decoded once throughout.
+ */
+const CDATA_CHARS: ReadonlyArray<readonly [string, string]> = [['&', '\uFDD0'], ['<', '\uFDD1'], ['>', '\uFDD2']];
+const holdCdata = (xml: string): string => replaceSpans(xml, /<!\[CDATA\[/g, /\]\]>/g,
+  text => CDATA_CHARS.reduce((t, [char, held]) => t.replaceAll(char, held), text));
+const releaseCdata = (text: string): string => CDATA_CHARS.reduce((t, [char, held]) => t.replaceAll(held, char), text);
 
 const LOCAL_MD_LINK_RE = /\[([^\]]+)\]\(((?!https?:\/\/|mailto:)[^)\s]+)\)/gi;
 
@@ -59,12 +63,12 @@ function asArray<T>(v: T | T[] | undefined | null): T[] {
 /** The text a feed gives an element: its XML escaping undone once, XHTML content as the markup it is. */
 function textOf(node: unknown): string {
   const xhtml = node !== null && typeof node === 'object' && (node as Record<string, unknown>)['@_type'] === 'xhtml';
-  return xhtml ? rawTextOf(node) : decodeSafeXmlEntities(nodeText(node));
+  return xhtml ? rawTextOf(node) : releaseCdata(decodeSafeXmlEntities(nodeText(node)));
 }
 
 /** An element's text as the feed wrote it, for keys and links: they were always read this way, and a changed key is a new work. */
 function rawTextOf(node: unknown): string {
-  return CDATA_REFS.reduceRight((t, [char, ref]) => t.replaceAll(ref, char), nodeText(node));
+  return releaseCdata(nodeText(node));
 }
 
 function nodeText(node: unknown): string {
@@ -123,19 +127,22 @@ function extractPodcastPeople(item: Record<string, unknown>): StructuredPerson[]
   return out;
 }
 
-/** The first transcript in a format that can name its speakers, else the first readable one (SubRip and plain text name nobody). */
-function extractPodcastTranscriptUrl(item: Record<string, unknown>): string | null {
-  let nameless: string | null = null;
+/**
+ * The first transcript in a format that can name its speakers, and the first readable one when that is another file (SubRip
+ * and plain text have no place for a name).
+ */
+function podcastTranscripts(item: Record<string, unknown>): Pick<NormalizedWorkItem, 'transcript_url' | 'transcript_fallback_url'> {
+  let first: string | null = null;
   for (const node of asArray(item['podcast:transcript'])) {
     if (!node || typeof node !== 'object') continue;
     const obj = node as Record<string, unknown>;
     const url = typeof obj['@_url'] === 'string' ? obj['@_url'].trim() : '';
     const type = String(obj['@_type'] ?? '').toLowerCase();
     if (!url) continue;
-    if (!type || type.includes('vtt') || type.includes('text/html') || type.includes('json')) return url;
-    if (type.includes('srt') || type.includes('subrip') || type.includes('text/plain')) nameless ??= url;
+    if (!type || type.includes('vtt') || type.includes('text/html') || type.includes('json')) return { transcript_url: url, ...(first ? { transcript_fallback_url: first } : {}) };
+    if (type.includes('srt') || type.includes('subrip') || type.includes('text/plain')) first ??= url;
   }
-  return nameless;
+  return { transcript_url: first };
 }
 
 export interface RejectedFeedItem {
@@ -162,7 +169,7 @@ export function parseFeedXml(
   }
   let parsed: Record<string, unknown>;
   try {
-    parsed = xmlParser.parse(escapeCdata(xmlText)) as Record<string, unknown>;
+    parsed = xmlParser.parse(holdCdata(xmlText)) as Record<string, unknown>;
   } catch {
     throw worksFeedNotXml(safeHost, contentType);
   }
@@ -220,7 +227,7 @@ function parseAtomFeed(atom: Record<string, unknown>, feed: FeedConfig): ParsedF
       textOf(typeof entryAuthorNode === 'string' ? entryAuthorNode : entryAuthorNode?.name ?? entryAuthorNode),
     ) || null;
     const tags = asArray(entry.category)
-      .map((c) => sanitizeInlineTitle(typeof c === 'string' ? textOf(c) : decodeSafeXmlEntities(String((c as Record<string, unknown>)['@_term'] ?? nodeText(c)))))
+      .map((c) => sanitizeInlineTitle(typeof c === 'string' ? textOf(c) : typeof (c as Record<string, unknown>)['@_term'] === 'string' ? decodeSafeXmlEntities((c as Record<string, string>)['@_term']!) : textOf(c)))
       .filter(Boolean);
     items.push({
       work_key: workKey,
@@ -283,7 +290,7 @@ function parseRssChannel(channel: Record<string, unknown>, rdfItems: unknown, fe
     const duration = sanitizeInlineTitle(textOf(item['itunes:duration'])) || null;
     const people = extractPodcastPeople(item);
     const guests = people.filter((p) => p.role === 'guest').map((p) => p.name);
-    const rawTxUrl = extractPodcastTranscriptUrl(item);
+    const { transcript_url: rawTxUrl, transcript_fallback_url: rawFallbackUrl } = podcastTranscripts(item);
     const transcriptUrl = rawTxUrl ? decodeSafeXmlEntities(rawTxUrl).trim() : null;
     const tags = asArray(item.category).map((c) => sanitizeInlineTitle(textOf(c))).filter(Boolean);
     items.push({
@@ -296,6 +303,7 @@ function parseRssChannel(channel: Record<string, unknown>, rdfItems: unknown, fe
       description,
       ...(bodyText ? { body_text: bodyText } : {}),
       transcript_url: transcriptUrl,
+      ...(rawFallbackUrl ? { transcript_fallback_url: decodeSafeXmlEntities(rawFallbackUrl).trim() } : {}),
       source_channel: feedTitle,
       duration,
       author_name: itemAuthor ?? feedAuthor,
