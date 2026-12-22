@@ -244,6 +244,7 @@ src/core/connectors/api-source.ts	fs_import	1	W7: filesystem boundary moves to t
 src/core/connectors/credentials.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/connectors/credentials.ts	process_env	4	W6: settings plane out of the core
 src/core/connectors/item-holds-store.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/connectors/page-file-removal.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/connectors/providers/claude.ts	module_collection	3	W6: per-engine state, or mark as a constant table
 src/core/connectors/spool.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/consent-cli.ts	process_global	1	W7: process-wide effects move to src/cli
@@ -489,7 +490,7 @@ src/core/git/skipped-paths.ts	fs_import	1	W7: filesystem boundary moves to the l
 src/core/git/untrack-admission.ts	fs_import	1	W7: filesystem boundary moves to the local app; GST-2964 moved commit-push's untrack admission here unchanged in kind: its readFileSync of the source's gbrain.yml and its lstatSync symlink checks left src/core/git/commit-push.ts, whose fs_import row stays 1 because this lint counts one node:fs import per file and commit-push.ts still imports node:fs for its own reads; no new filesystem read beyond the brain-recorded source root's gbrain.yml and a realpath of that root
 src/core/git/upstream-history.ts	fs_import	1	W7: filesystem boundary moves to the local app; reads the tail of the checkout reflog to tell a rewritten upstream from a fast-forward (lifted out of worktree-refresh.ts)
 src/core/github-app-token.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/github-source.ts	fs_import	2	W7: filesystem boundary moves to the local app
+src/core/github-source.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/github-source.ts	load_config	1	W6: settings plane out of the core
 src/core/github-source.ts	process_env	2	W6: settings plane out of the core
 src/core/google-socket/ledger.ts	fs_import	1	W7: filesystem boundary moves to the local app (broker ledger and mint audit file under the private home)
@@ -501,7 +502,6 @@ src/core/google/access.ts	spawn_import	1	W7: process-wide effects move to src/cl
 src/core/google/base-url.ts	process_env	1	W6: loopback-only DTU test override (GBRAIN_GOOGLE_API_BASE_URL); settings plane out of core (GST-4863)
 src/core/google/file-modes.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/google/gbrainio-gmail.ts	spawn_import	1	W7: process-wide effects move to src/cli (runs the gbrainio command line the source names, as access.ts runs --token-command)
-src/core/google/google-source.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/google/loop-detect.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/google/loops-reciprocity.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/google/people-calendar-sweep.ts	fs_import	1	W7: filesystem boundary moves to the local app
