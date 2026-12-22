@@ -41,7 +41,7 @@ import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../facts-fe
 import { isSeparatorRow, parseRowCells } from '../fence-shared.ts';
 import { protectedRegions } from '../fence-scan.ts';
 import { literalPathspecs } from '../git-env.ts';
-import { folderRestricted, isDerivationPrivate } from '../search/private-visibility.ts';
+import { folderRestricted, isDerivationPrivate, isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { contentHash } from '../utils.ts';
 import type { PreparedContentImport } from '../persistence/prepared-import.ts';
 
@@ -484,7 +484,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     const existing = await engine.getPage(slug, { sourceId });
     markdown = await carryStoredFences(sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
     const isPrivate = /^visibility: private$/m.test(markdown.split('\n---\n')[0] ?? '');
-    becamePrivate = isPrivate && !!existing && (fileLeft() || !isDerivationPrivate({ type: existing.type, frontmatter: existing.frontmatter, folder_restricted: false }));
+    becamePrivate = isPrivate && !!existing && (fileLeft() || !isPrivacyPrivatePage(existing));
     if (existing && !becamePrivate && !await isIncomingUnchanged(engine, sourceId, existing, markdown, relPath)) await assertFactsRetirable(engine, { sourceId, slug });
     if (ctx.record === 'git') {
       const root = await gitCheckoutOf(ctx.dir);

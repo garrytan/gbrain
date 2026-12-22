@@ -376,7 +376,10 @@ each('unmanaged: a fact on another page whose file is not UTF-8 holds the connec
     await engine.executeRaw('UPDATE facts SET source_session=$2 WHERE id=$1', [secret.id, connectorFactsSession(f.id, 'item')]);
     const hidden = (body: string) => publish(body, staged ? '' : 'visibility: private\n');
     // A staged source always renders public pages: there it is the owner who marks the page private.
-    if (staged) await engine.executeRaw(`UPDATE pages SET frontmatter=frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id=$1 AND slug='item'`, [f.id]);
+    // Elsewhere the stored page is still readable (`visibility: world` wins over the alias) and an interrupted run already removed its file.
+    const stored = staged ? { visibility: 'private' } : { visibility: 'world', access: 'private' };
+    await engine.executeRaw(`UPDATE pages SET frontmatter=frontmatter || $2::text::jsonb WHERE source_id=$1 AND slug='item'`, [f.id, JSON.stringify(stored)]);
+    if (!staged) rmSync(f.path('item'));
     expect(await withdrawn()).toBe(0);
     expect(await hidden('The cellar opens at ten.')).toBe(1);
     expect([await active(), await withdrawn(), f.bytes('menu').equals(secret.original)]).toEqual([1, 1, true]);
