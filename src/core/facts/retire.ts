@@ -43,10 +43,10 @@ export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId
     }
     return result;
   }
-  const byPage = new Map<string, Array<{ rowNum: number; claim: string }>>();
+  const byPage = new Map<string, Array<{ rowNum: number; fact: FactRow }>>();
   for (const row of rows) {
     if (row.row_num === null || !row.source_markdown_slug) { result.failed++; continue; }
-    byPage.set(row.source_markdown_slug, [...byPage.get(row.source_markdown_slug) ?? [], { rowNum: Number(row.row_num), claim: row.fact }]);
+    byPage.set(row.source_markdown_slug, [...byPage.get(row.source_markdown_slug) ?? [], { rowNum: Number(row.row_num), fact: row }]);
   }
   const [{ retiredFact }, { endFactRow }, { serializePageToMarkdown }, { submitPageMutation }] = await Promise.all([
     import('./forget.ts'), import('./fence-in-place.ts'), import('../markdown.ts'), import('../persistence/page-mutations.ts')]);
@@ -58,8 +58,8 @@ export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId
     if (!snapshot || isSegmentedPage(snapshot.page)) { result.failed += targets.length; continue; }
     let body = snapshot.page.compiled_truth ?? '';
     let struck = 0;
-    for (const { rowNum, claim } of targets) {
-      const next = endFactRow(body, rowNum, fact => retiredFact(fact, today, input.reason), { slug, claim });
+    for (const { rowNum, fact } of targets) {
+      const next = endFactRow(body, rowNum, held => retiredFact(held, today, input.reason), { slug, fact });
       if (next === null) continue;
       body = next;
       struck++;

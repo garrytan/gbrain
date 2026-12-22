@@ -228,8 +228,8 @@ export async function forgetFactInFence(
   // does so in a table that holds other text; in a table of rows only it goes by the row's number, as a forget does.
   const endRow = (body: string, rowNum: number, end = strike) => {
     const page = { slug: row.source_markdown_slug };
-    const byClaim = opts.retired !== undefined || (supersession !== undefined && !!parseFactsFenceFor(body, page).rewriteWarnings?.length);
-    return endFactRow(body, rowNum, end, { ...page, claim: byClaim ? row.fact : undefined });
+    const byFact = opts.retired !== undefined || (supersession !== undefined && !!parseFactsFenceFor(body, page).rewriteWarnings?.length);
+    return endFactRow(body, rowNum, end, { ...page, fact: byFact ? row : undefined });
   };
   let reassertExpiry = async (): Promise<ReassertOutcome> => true;
   if (expiresOnly) {

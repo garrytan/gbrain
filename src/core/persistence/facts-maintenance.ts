@@ -1,6 +1,7 @@
 import { isConnectorSourceKind } from './connector-identity.ts';
 import type { BrainEngine, NewFact } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
+import { hasRepeatedSectionFactsFence, parseFactsFenceFor } from '../facts-fence.ts';
 import type { FactsBackstopCtx } from '../facts/backstop.ts';
 import { factEventTime } from '../facts/event-time.ts';
 import { ENTITY_HINTS_CAP, type ExtractedFact, type FactEmbeddingSignature } from '../facts/extract.ts';
@@ -552,7 +553,7 @@ export async function resumeManagedFacts(engine: BrainEngine, session: ManagedFa
   const files = session.fileRefusalRetry ? await followFileRefusals(engine, session, stored) : stored;
   const embedded = session.fileRefusalRetry || session.inputKeyed ? await followEmbeddingRefusals(engine, session, files) : files;
   const rows = session.inputKeyed ? await followWithdrawalRefusals(engine, session, embedded) : embedded;
-  return collectManagedFacts(engine, session, session.entityMoveRetry ? await followEntityMoves(engine, session, rows) : rows);
+  return collectManagedFacts(engine, session, session.entityMoveRetry ? await followEntityMoves(engine, session, await followRepairedFences(engine, session, rows)) : rows);
 }
 
 /**
@@ -616,7 +617,7 @@ async function storedBatch(engine: BrainEngine, session: ManagedFactsSession): P
   return [...entities, completion].sort((a, b) => Number(a.sequence) - Number(b.sequence));
 }
 
-const FOLLOW_UP_RETRY_LABELS = ['file-refusal-retry', 'embedding-retry', 'withdrawal-retry', 'entity-moved-retry'] as const;
+const FOLLOW_UP_RETRY_LABELS = ['file-refusal-retry', 'embedding-retry', 'withdrawal-retry', 'fence-repaired-retry', 'entity-moved-retry'] as const;
 
 /**
  * GST-6991: read-only, index-bound lookup from an origin page write's `persistence_request_id`
@@ -900,13 +901,31 @@ async function followWithdrawalRefusals(engine: BrainEngine, session: ManagedFac
  * settled first, so a follow-up that loses the race again is followed within the same run.
  */
 async function followEntityMoves(engine: BrainEngine, session: ManagedFactsSession, rows: WriteRequest[]): Promise<WriteRequest[]> {
-  const settle = async (batch: WriteRequest[]) => {
-    const settled: WriteRequest[] = [];
-    for (const row of batch) settled.push(isTerminal(row) ? row
-      : session.wait.observe((await awaitWrite(engine, row, session.config, { waitMs: session.wait.ms(), signal: session.signal })).row));
-    return settled;
-  };
+  const settle = settleBatch(engine, session);
   return followRefusals(engine, session, await settle(rows), 'entity-moved-retry', isEntityMovedRefusal, readmitMovedFacts, settle);
+}
+
+const settleBatch = (engine: BrainEngine, session: ManagedFactsSession) => async (batch: WriteRequest[]): Promise<WriteRequest[]> => {
+  const settled: WriteRequest[] = [];
+  for (const row of batch) settled.push(isTerminal(row) ? row
+    : session.wait.observe((await awaitWrite(engine, row, session.config, { waitMs: session.wait.ms(), signal: session.signal })).row));
+  return settled;
+};
+
+/**
+ * #13339: the same walk for facts refused because their page's facts table had a row nobody could read. The stored refusal
+ * would replay after the table is repaired, so the session behind it would wait forever. The retained facts are re-admitted
+ * as #7602's are, once every refused page's table reads cleanly; until then nothing is admitted. No extraction runs again.
+ */
+async function followRepairedFences(engine: BrainEngine, session: ManagedFactsSession, rows: WriteRequest[]): Promise<WriteRequest[]> {
+  const settle = settleBatch(engine, session);
+  return followRefusals(engine, session, await settle(rows), 'fence-repaired-retry', row => refusedFence(row.slug, row.error_message).length > 0, async (db, followUp, refused) => {
+    for (const { slug } of refused) {
+      const page = await db.getPage(slug, { sourceId: session.authority.sourceId });
+      if (page && [page.compiled_truth, page.timeline ?? ''].some(text => hasRepeatedSectionFactsFence(text) || parseFactsFenceFor(text, { slug }).warnings.length)) return null;
+    }
+    return readmitMovedFacts(db, followUp, refused);
+  }, settle);
 }
 
 function withdrawalRefusal(row: WriteRequest): boolean {

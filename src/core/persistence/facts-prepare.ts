@@ -7,8 +7,8 @@ import type { Action } from '../agent-output.ts';
 import type { RegistryCode } from '../error-registry.ts';
 import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
 import { withHeldFactsFence } from '../facts/unfenced-facts.ts';
-import { factsFenceSection, parseFactsFenceFor, formatFenceDate, isHoldingSlug, normalizeClaimWhitespace } from '../facts-fence.ts';
-import { factRowEditor } from '../facts/fence-in-place.ts';
+import { factsFenceSection, parseFactsFenceFor, formatFenceDate, isHoldingSlug } from '../facts-fence.ts';
+import { factRowEditor, rowHoldsFact } from '../facts/fence-in-place.ts';
 import { getWorktreeBinding } from './ownership.ts';
 import { holdingHome, refuseUnheldFact } from '../facts/held-fact-move.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
@@ -359,7 +359,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
     // #13266: a row that says something else took the number since the fact was indexed, and is left alone.
     const struck = supersedes && rowNum !== undefined && supersedes.source_markdown_slug === row.slug && supersedes.row_num != null
       ? rows.find(held => held.rowNum === Number(supersedes.row_num)) : undefined;
-    if (struck && normalizeClaimWhitespace(struck.claim) === normalizeClaimWhitespace(supersedes!.fact)) {
+    if (struck && rowHoldsFact(struck, supersedes!, row.slug)) {
       const until = supersededValidUntil(supersedes!, filed.valid_from ?? null);
       refuseUnparsedRewrite(fenced, row.slug, row.source_id, () =>
         fence.strike(struck.rowNum, rowNum!, until ? formatFenceDate(until) : undefined));

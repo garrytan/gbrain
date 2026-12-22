@@ -46,7 +46,7 @@ export interface LoopFactRetirement {
 
 interface LoopFactState {
   loop: { id: number; source_id: string; status: string; fact_id: number | null } | null;
-  fact: { id: number; source_id: string; expired_at: string | null; row_num: number | null; source_markdown_slug: string | null; fact: string } | null;
+  fact: { id: number; source_id: string; expired_at: string | null; row_num: number | null; source_markdown_slug: string | null; fact: string; entity_slug: string | null } | null;
   shared: boolean;
 }
 
@@ -56,8 +56,8 @@ export async function loopFactState(db: BrainEngine, loopId: number, lock = fals
   const [loop] = await db.executeRaw<{ id: number; source_id: string; status: string; fact_id: number | null }>(
     `SELECT id, source_id, status, fact_id FROM open_loops WHERE id=$1${suffix}`, [loopId]);
   if (!loop || loop.fact_id === null) return { loop: loop ? { ...loop, id: Number(loop.id), fact_id: null } : null, fact: null, shared: false };
-  const [fact] = await db.executeRaw<{ id: number; source_id: string; expired_at: string | null; row_num: number | null; source_markdown_slug: string | null; fact: string }>(
-    `SELECT id, source_id, expired_at, row_num, source_markdown_slug, fact FROM facts WHERE id=$1${suffix}`, [loop.fact_id]);
+  const [fact] = await db.executeRaw<{ id: number; source_id: string; expired_at: string | null; row_num: number | null; source_markdown_slug: string | null; fact: string; entity_slug: string | null }>(
+    `SELECT id, source_id, expired_at, row_num, source_markdown_slug, fact, entity_slug FROM facts WHERE id=$1${suffix}`, [loop.fact_id]);
   const others = await db.executeRaw(`SELECT 1 FROM open_loops WHERE fact_id=$1 AND id<>$2 AND status='open' LIMIT 1`, [loop.fact_id, loop.id]);
   return {
     loop: { ...loop, id: Number(loop.id), fact_id: Number(loop.fact_id) },
@@ -108,7 +108,7 @@ export async function prepareLoopFactRetirement(engine: BrainEngine, row: WriteR
   if (held) return { observedRevision, noop: true, apply: async () => ({ fact_expired: held === 'already_expired', retryable: false, reason: held }) };
   const fact = state.fact!;
   const struck = fact.row_num !== null && fact.source_markdown_slug === row.slug && snapshot
-    ? endFactRow(snapshot.page.compiled_truth, fact.row_num, f => closedLoopRow(f, formatFenceDate(new Date()), state.loop!.status), { slug: row.slug, claim: fact.fact }) : null;
+    ? endFactRow(snapshot.page.compiled_truth, fact.row_num, f => closedLoopRow(f, formatFenceDate(new Date()), state.loop!.status), { slug: row.slug, fact }) : null;
   const page = struck !== null ? await (await import('./page-prepare.ts')).preparePageMutation(engine, { ...row, intent: {
     content: serializePageToMarkdown({ ...snapshot!.page, compiled_truth: struck }, snapshot!.tags), expected_revision: observedRevision, force: false,
   } }, config) : undefined;

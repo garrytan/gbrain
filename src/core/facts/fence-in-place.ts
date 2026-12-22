@@ -20,6 +20,15 @@ import { rewriteLossyFactsBlock } from './withdrawal-overlay.ts';
 
 type NumberedRow = NewFactRow & { rowNum: number };
 
+/** What the index says about the fact that a row held when the page was last read. */
+export interface IndexedFact { fact: string; entity_slug: string | null }
+
+/** Whether `row` still says what `fact` was indexed from: the same claim and, on a holding page, about the same entity. */
+export function rowHoldsFact(row: ParsedFact, fact: IndexedFact, slug: string | null | undefined): boolean {
+  return normalizeClaimWhitespace(row.claim) === normalizeClaimWhitespace(fact.fact)
+    && (!isHoldingSlug(slug) || (row.entity ?? null) === fact.entity_slug);
+}
+
 const besideText = (parsed: FactsFenceParseResult): boolean => parsed.warnings.length === 0 && (parsed.rewriteWarnings?.length ?? 0) > 0;
 
 /** Whether the facts tables of `body` (a section, or a whole page file with one table in each) read every row and hold other text, so rows go in beside it. */
@@ -36,14 +45,14 @@ function sameRows(before: readonly ParsedFact[], after: FactsFenceParseResult, c
  * `body` with row `rowNum` replaced by `end(row)`, an ended row: the table is re-rendered when it holds only rows, and
  * only that line changes when it holds other text. Null when the table lacks the row or its markers, has a row that
  * cannot be read, or holds other text in a section that repeats the markers. `opts.slug` names the page, so a holding
- * page's `entity` column is read. `opts.claim` is the ending fact's claim: a row that says something else took the
+ * page's `entity` column is read. `opts.fact` is the fact to end: a row that no longer holds it took the
  * number since the caller read the fact, and is not ended.
  */
-export function endFactRow(body: string, rowNum: number, end: (fact: ParsedFact) => ParsedFact, opts?: FactsFenceParseOpts & { claim?: string }): string | null {
+export function endFactRow(body: string, rowNum: number, end: (fact: ParsedFact) => ParsedFact, opts?: FactsFenceParseOpts & { fact?: IndexedFact }): string | null {
   const parsed = parseFactsFenceFor(body, opts);
   const target = parsed.facts.find(fact => fact.rowNum === rowNum);
   if (parsed.warnings.length > 0 || !target) return null;
-  if (opts?.claim !== undefined && normalizeClaimWhitespace(target.claim) !== normalizeClaimWhitespace(opts.claim)) return null;
+  if (opts?.fact && !rowHoldsFact(target, opts.fact, opts.slug)) return null;
   const ended = end(target);
   if (!besideText(parsed)) return replaceOrInsertFactsFence(body, renderFactsTable(parsed.facts.map(fact => fact === target ? ended : fact)));
   if (hasRepeatedSectionFactsFence(body)) return null;

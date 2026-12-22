@@ -230,12 +230,16 @@ for (const backend of testBackends()) {
             expect(check.message).toContain('gbrain sweep --retry-failed --apply');
             expect(check.message).toMatch(fault);
             expect(check.message + stopped.join()).not.toContain('likes tea');
-            if (kind === 'managed') return;
             const repaired = text.replace(`${UNREADABLE}\n`, '');
             writeFileSync(join(brain.root, `${ALICE}.md`), repaired);
-            await importFromContent(brain.engine, ALICE, repaired, { noEmbed: true, sourceId: 'default', sourcePath: `${ALICE}.md` });
+            if (kind === 'managed') {
+              git(brain.root, 'commit', '-qam', 'repair');
+              await performSync(brain.engine, { sourceId: 'default', noPull: true, noEmbed: true });
+            } else await importFromContent(brain.engine, ALICE, repaired, { noEmbed: true, sourceId: 'default', sourcePath: `${ALICE}.md` });
             await runSweep(brain.engine, ['--retry-failed', '--apply', '--json']);
-            expect({ ingested: await sweep(brain), saved: await saved(brain), modelCalls }).toEqual({ ingested: true, saved: [...slugs], modelCalls: 3 });
+            // A managed brain saves the facts it kept, so the retry pays for no model call.
+            const paid = modelCalls;
+            expect({ ingested: await sweep(brain), saved: await saved(brain), paid: modelCalls - paid }).toEqual({ ingested: true, saved: [...slugs], paid: kind === 'managed' ? 0 : 1 });
             expectOtherLinesKept(repaired, file(brain));
           }, true);
         }, 180_000);
@@ -335,19 +339,26 @@ for (const backend of testBackends()) {
         }), 180_000);
       }
 
-      if (kind === 'unmanaged') test('a fact on a holding page is struck in its file and stays ended', () => {
+      if (kind === 'unmanaged') {
         const slug = 'memory/unattributed';
         const text = page('Memory', '| 1 | Alice asked for a refund | fact | 1 | world | medium | 2026-01-05 |  | manual | ' + ITEM + ' |  |  |  |  |  | people/alice-example |', '', NOTE)
           .replace(`${HEADER}\n${RULE}`, `${HEADER} claim_metric | claim_value | claim_unit | claim_period | attributed_to | entity |\n${RULE}---|---|---|---|---|---|`);
-        return onBrain({ [slug]: text }, async (brain) => {
+        test('a fact on a holding page is struck in its file and stays ended', () => onBrain({ [slug]: text }, async (brain) => {
           expect(await retireFactsFromPage(brain.engine, { sourceId: 'default', slug: ITEM, reason: 'item changed', managed: false })).toMatchObject({ retired: 1, failed: 0 });
           expect(file(brain, slug)).toContain('~~Alice asked for a refund~~');
           expect(file(brain, slug)).toContain(NOTE);
           expect(existsSync(join(brain.root, `${slug}.md.tmp`))).toBe(false);
           await runExtractFacts(brain.engine, { sourceId: 'default' });
           expect(await brain.engine.executeRaw('SELECT expired_at IS NOT NULL AS ended FROM facts WHERE source_markdown_slug=$1', [slug])).toEqual([{ ended: true }]);
-        });
-      }, 180_000);
+        }), 180_000);
+        test('a holding page row that says the same about someone else is left alone', () => onBrain({ [slug]: text }, async (brain) => {
+          const changed = text.replace('people/alice-example', BOB).replace(ITEM, 'tickets/example-2');
+          writeFileSync(join(brain.root, `${slug}.md`), changed);
+          await importFromContent(brain.engine, slug, changed, { noEmbed: true, sourceId: 'default', sourcePath: `${slug}.md` });
+          await retireFactsFromPage(brain.engine, { sourceId: 'default', slug: ITEM, reason: 'item changed', managed: false });
+          expect(file(brain, slug)).toBe(changed);
+        }), 180_000);
+      }
     });
   }
 
