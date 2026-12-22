@@ -279,7 +279,7 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
     ? await importImageFile(engine, p.inputPath, p.sourcePath, tagImportOriginUri({ ...source, noEmbed: p.noEmbed, bytes: imageBytes, prepare }, externalOriginUri))
     : code
     ? await importCodeFile(engine, p.sourcePath, content, tagImportOriginUri({ ...source, noEmbed: true, prepare }, externalOriginUri))
-    : await importFromContent(engine, row.slug, content, { ...source, noEmbed: true, remote: false, preserveGateMarkers: true, preserveDbOnlyFences: dbOnly, prepare, fences: 'coordinated', boundedChunkWrites: true, writeGate: await ownerGateInput(engine, row, parseMarkdown(content, row.slug).frontmatter, p.sourcePath),
+    : await importFromContent(engine, row.slug, content, { ...source, restoreCodePages: true, noEmbed: true, remote: false, preserveGateMarkers: true, preserveDbOnlyFences: dbOnly, prepare, fences: 'coordinated', boundedChunkWrites: true, writeGate: await ownerGateInput(engine, row, parseMarkdown(content, row.slug).frontmatter, p.sourcePath),
       coordinated: true, existingSnapshot: snapshot, activePack: p.activePack, sourcePath: p.sourcePath, filename: basename(p.sourcePath, '.md'), allowEmptyOverwrite: true,
       ...(externalOriginUri ? { source_uri: externalOriginUri } : {}),
       segmentedOwner: { kind: 'import', principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: snapshot?.revision ?? null } });
