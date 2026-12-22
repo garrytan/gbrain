@@ -23,6 +23,7 @@ import {
   type WorkEvidenceKind,
   type WorkPrincipal,
 } from './types.ts';
+import type { WorkHandle } from './access.ts';
 import type { WakeContext } from './inbox.ts';
 
 export type GateStatus = 'passed' | 'failed' | 'insufficient_evidence';
@@ -94,10 +95,11 @@ export function isFinished(obj: RawWorkObjectiveRow, evidence: readonly RawWorkE
 export async function assertCloseable(
   tx: WorkGraphSqlExec,
   principal: WorkPrincipal,
-  obj: RawWorkObjectiveRow,
+  work: WorkHandle,
   sha: string,
 ): Promise<void> {
-  const evidence = await selectWorkEvidence(tx, obj.objective_id);
+  const obj = work.row;
+  const evidence = await selectWorkEvidence(tx, work);
   const gate = blockingGate(evidence);
   if (gate) {
     throw new WorkGraphError('ERR_INSUFFICIENT_EVIDENCE', `The newest gate is ${gate.gate_status} (eligible_count ${gate.eligible_count ?? 'unknown'}, failure_count ${gate.failure_count ?? 'unknown'}); rerun it before closing.`);
@@ -117,7 +119,7 @@ export async function assertCloseable(
   if (passing.every((e) => e.attached_by_principal === principal.principal_id)) {
     throw new WorkGraphError('ERR_SELF_CLOSE_FORBIDDEN', 'A verifier cannot close on evidence it attached itself.');
   }
-  const unsaved = await selectUnsavedArtifacts(tx, [obj.objective_id, Number(obj.revision), obj.worker_operation_id]);
+  const unsaved = await selectUnsavedArtifacts(tx, work, [Number(obj.revision), obj.worker_operation_id]);
   if (unsaved.length > 0) {
     throw new WorkGraphError('ERR_DURABLE_COPY_REQUIRED', `Artifact ${unsaved[0]!.sha256} exists only on an ephemeral machine; record a verified durable copy first.`);
   }
@@ -126,11 +128,12 @@ export async function assertCloseable(
 export async function handleDurableCopy(
   tx: WorkGraphSqlExec,
   principal: WorkPrincipal,
-  obj: RawWorkObjectiveRow,
+  work: WorkHandle,
   args: Record<string, unknown>,
   ctx: WakeContext,
   idemKey: string,
 ): Promise<Record<string, unknown>> {
+  const obj = work.row;
   const artifactSha = typeof args.artifact_sha256 === 'string' ? args.artifact_sha256 : '';
   const durableSha = typeof args.durable_sha256 === 'string' ? args.durable_sha256 : '';
   if (!SHA256_HEX_RE.test(artifactSha) || !SHA256_HEX_RE.test(durableSha)) {
@@ -143,7 +146,7 @@ export async function handleDurableCopy(
   if (durableSha !== artifactSha) {
     throw new WorkGraphError('ERR_DURABLE_COPY_MISMATCH', 'durable_sha256 differs from artifact_sha256, so the copy is not the artifact.');
   }
-  if (!(await selectWorkEvidence(tx, obj.objective_id)).some((e) => e.sha256 === artifactSha)) {
+  if (!(await selectWorkEvidence(tx, work)).some((e) => e.sha256 === artifactSha)) {
     throw new WorkGraphError('ERR_MISSING_OR_INVALID_EVIDENCE', 'artifact_sha256 is not evidence on this objective.');
   }
   const result = {
@@ -157,10 +160,10 @@ export async function handleDurableCopy(
     durable_sha256: durableSha,
     duplicate_suppressed: false,
   };
-  const known = (await selectWorkEventsByKind(tx, obj.objective_id, ctx.eventKind)).map((ev) => parseJsonObject(ev.payload_json));
+  const known = (await selectWorkEventsByKind(tx, work, ctx.eventKind)).map((ev) => parseJsonObject(ev.payload_json));
   if (known.some((p) => p.artifact_sha256 === artifactSha && p.durable_ref === durableRef)) return { ...result, duplicate_suppressed: true };
-  await insertWorkEvent(tx, [
-    ctx.eventId, idemKey, obj.objective_id, obj.isolation_domain, obj.project_id, Number(obj.revision),
+  await insertWorkEvent(tx, work, [
+    ctx.eventId, idemKey, Number(obj.revision),
     ctx.eventKind, principal.principal_id, obj.worker_operation_id,
     obj.state, obj.state, Number(obj.state_rank), Number(obj.state_rank), false,
     JSON.stringify({ artifact_sha256: artifactSha, durable_ref: durableRef, durable_sha256: durableSha }),

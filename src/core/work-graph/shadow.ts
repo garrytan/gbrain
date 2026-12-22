@@ -14,7 +14,6 @@ import {
   selectActiveWorkHolds,
   selectWorkEventsForObjective,
   selectWorkEvidence,
-  selectWorkObjective,
   selectWorkWatchesForObjective,
   type RawWorkEventRow,
   type RawWorkEvidenceRow,
@@ -24,7 +23,7 @@ import {
   type WorkGraphSqlExec,
 } from '../engine-sql/work-graph.ts';
 import { toIsoString } from './types.ts';
-import { assertPrincipalCanAccessObjective } from './auth.ts';
+import { readWork } from './access.ts';
 import {
   parseJsonObject,
   WorkGraphError,
@@ -437,15 +436,14 @@ export async function handleShadowDiff(
   const items: Array<Record<string, unknown> & WorkShadowDiff> = [];
 
   for (const entry of entries) {
-    const rows = await selectWorkObjective(tx, entry.objectiveId);
-    const obj = assertPrincipalCanAccessObjective(principal, projectId, rows[0]);
+    const work = await readWork(tx, principal, projectId, entry.objectiveId);
     const [holds, evidence, events, watches] = await Promise.all([
-      selectActiveWorkHolds(tx, entry.objectiveId),
-      selectWorkEvidence(tx, entry.objectiveId),
-      selectWorkEventsForObjective(tx, entry.objectiveId),
-      selectWorkWatchesForObjective(tx, entry.objectiveId),
+      selectActiveWorkHolds(tx, work),
+      selectWorkEvidence(tx, work),
+      selectWorkEventsForObjective(tx, work),
+      selectWorkWatchesForObjective(tx, work),
     ]);
-    const { belief, evidenceRefs, telemetry } = buildDbBelief(obj, holds, evidence, events, watches);
+    const { belief, evidenceRefs, telemetry } = buildDbBelief(work.row, holds, evidence, events, watches);
     const diff = computeWorkShadowDiff(belief, entry.observed, evidenceRefs);
     items.push({
       objective_id: entry.objectiveId,

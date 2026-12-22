@@ -1333,6 +1333,7 @@ test/wave6-concept-provenance-beliefs.test.ts
 test/withdrawal-keeps-trust-9739.test.ts
 test/withdrawal-overlay-concurrency.test.ts
 test/withdrawal-publication-file.test.ts
+test/work-graph-access.test.ts
 test/work-graph-findings.test.ts
 test/work-graph-mcp.test.ts
 test/work-graph-rules.test.ts

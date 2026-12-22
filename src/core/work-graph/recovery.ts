@@ -22,23 +22,22 @@ import {
   insertWorkEvent,
   insertWorkEventOnce,
   insertWorkOutbox,
-  lockOverdueWorkPickups,
-  lockStalledWork,
   releaseWorkObjectiveForReclaim,
   selectWorkEventsByKind,
   selectWorkEvidence,
-  selectWorkObjectiveForUpdate,
   selectWorkServerNow,
   updateWorkObjectiveGenerationClaim,
-  type RawWorkObjectiveRow,
   type WorkGraphSqlExec,
 } from '../engine-sql/work-graph.ts';
-import { selectWorkFindings } from '../engine-sql/work-graph-findings.ts';
 import { findingFacts } from './discovery.ts';
 import {
-  assertPrincipalCanAccessObjective,
-  assertPrincipalProjectForClaim,
-} from './auth.ts';
+  findUnrecordedForSweep,
+  lockOverdueWorkForSweep,
+  lockPermitted,
+  lockStalledWorkForSweep,
+  permitClaim,
+  type WorkHandle,
+} from './access.ts';
 import {
   parseJsonArray,
   parseJsonObject,
@@ -46,7 +45,6 @@ import {
   validatePinnedSkillRefs,
   WORK_STATE_RANK,
   WorkGraphError,
-  zeroDisclosureError,
   type PinnedSkillRef,
   type WorkPrincipal,
 } from './types.ts';
@@ -69,9 +67,10 @@ function buildRecoveryKey(objectiveId: string, missedRevision: number): string {
   return `recover:${objectiveId}:${missedRevision}`;
 }
 
-async function hasGenuineTaskPickup(tx: WorkGraphSqlExec, obj: RawWorkObjectiveRow): Promise<boolean> {
+async function hasGenuineTaskPickup(tx: WorkGraphSqlExec, work: WorkHandle): Promise<boolean> {
+  const obj = work.row;
   if (Number(obj.state_rank) >= WORK_STATE_RANK.worker_running) return true;
-  const evidence = await selectWorkEvidence(tx, obj.objective_id);
+  const evidence = await selectWorkEvidence(tx, work);
   return evidence.some((e) => e.worker_operation_id === obj.worker_operation_id && Number(e.revision) === Number(obj.revision));
 }
 
@@ -96,21 +95,20 @@ export async function handleRecoverUnclaimed(
     : null;
   const pinnedRefs = validatePinnedSkillRefs(args.pinned_skill_refs);
 
-  assertPrincipalProjectForClaim(principal, projectId, threadId, isolationDomain);
+  const permit = await permitClaim(tx, principal, objectiveId, { project_id: projectId, isolation_domain: isolationDomain }, threadId);
   if (principal.role === 'observer') {
     throw new WorkGraphError('ERR_SCOPE_DENIED', 'An observer records what other workers did and cannot claim work.');
   }
-  const locked = (await selectWorkObjectiveForUpdate(tx, objectiveId))[0];
-  const obj = assertPrincipalCanAccessObjective(principal, projectId, locked);
-  if (obj.isolation_domain !== isolationDomain) throw zeroDisclosureError();
+  const work = await lockPermitted(tx, permit);
+  const obj = work.row;
 
-  const activeHolds = await countActiveWorkHolds(tx, objectiveId);
+  const activeHolds = await countActiveWorkHolds(tx, work);
   if (activeHolds > 0) {
     throw new WorkGraphError('ERR_HOLD_RELEASE_FORBIDDEN', 'Active work hold blocks unbound-pickup recovery.');
   }
 
   // 1. The current revision is itself the product of a recovery: replays and later ticks add nothing.
-  const existingRecoveries = await selectWorkEventsByKind(tx, objectiveId, 'unbound_pickup_recovery');
+  const existingRecoveries = await selectWorkEventsByKind(tx, work, 'unbound_pickup_recovery');
   const currentRecovery = existingRecoveries.find((ev) => Number(ev.revision) === Number(obj.revision));
   if (currentRecovery) {
     const recoveryPayload = parseJsonObject(currentRecovery.payload_json);
@@ -134,7 +132,7 @@ export async function handleRecoverUnclaimed(
   }
 
   // 2. Mandatory negative control: genuine task-specific pickup MUST trigger 0 recovery events!
-  if (await hasGenuineTaskPickup(tx, obj)) {
+  if (await hasGenuineTaskPickup(tx, work)) {
     return {
       ok: true,
       objective_id: obj.objective_id,
@@ -193,9 +191,8 @@ export async function handleRecoverUnclaimed(
     recovered_claim_at: nowIso,
   };
 
-  await deactivateActiveWorkClaims(tx, objectiveId);
-  const updated = (await updateWorkObjectiveGenerationClaim(tx, [
-    objectiveId,
+  await deactivateActiveWorkClaims(tx, work);
+  const updated = (await updateWorkObjectiveGenerationClaim(tx, work, [
     expectedRevision,
     nextRev,
     'claimed',
@@ -216,11 +213,8 @@ export async function handleRecoverUnclaimed(
     throw new WorkGraphError('ERR_STALE_REVISION', 'Concurrent mutation prevented unbound-pickup recovery.');
   }
 
-  await insertWorkClaim(tx, [
+  await insertWorkClaim(tx, work, [
     `clm_${randomUUID()}`,
-    objectiveId,
-    isolationDomain,
-    projectId,
     expectedRevision,
     nextRev,
     recoveryKey,
@@ -249,8 +243,8 @@ export async function handleRecoverUnclaimed(
     effect_count: Number(updated.effect_count),
     timestamps,
   };
-  await insertWorkEvent(tx, [
-    eventId, recoveryKey, objectiveId, isolationDomain, projectId, nextRev,
+  await insertWorkEvent(tx, work, [
+    eventId, recoveryKey, nextRev,
     'unbound_pickup_recovery', principal.principal_id, workerOpId,
     obj.state, updated.state, Number(obj.state_rank), Number(updated.state_rank), false,
     JSON.stringify({
@@ -290,16 +284,17 @@ interface MissedWork {
 /** Frees the work and records why in one transaction. The revision its key is built from advances, so it happens once. */
 async function releaseMissedWork(
   tx: WorkGraphSqlExec,
-  obj: RawWorkObjectiveRow,
+  work: WorkHandle,
   missed: MissedWork,
   nowIso: string,
 ): Promise<ReleasedWork | null> {
+  const obj = work.row;
   // The lock query read holds from its own snapshot; one may have landed before the row lock was granted.
-  if (await countActiveWorkHolds(tx, obj.objective_id) > 0) return null;
+  if (await countActiveWorkHolds(tx, work) > 0) return null;
   const missedRevision = Number(obj.revision);
-  await deactivateActiveWorkClaims(tx, obj.objective_id);
-  const released = (await releaseWorkObjectiveForReclaim(tx, [
-    obj.objective_id, missedRevision, missedRevision + 1, obj.owner_principal, nowIso,
+  await deactivateActiveWorkClaims(tx, work);
+  const released = (await releaseWorkObjectiveForReclaim(tx, work, [
+    missedRevision, missedRevision + 1, obj.owner_principal, nowIso,
   ]))[0];
   if (!released) return null;
   const result = {
@@ -308,8 +303,8 @@ async function releaseMissedWork(
     missed_revision: missedRevision,
     revision: Number(released.revision),
   };
-  await insertWorkEvent(tx, [
-    missed.key, missed.key, obj.objective_id, obj.isolation_domain, obj.project_id, result.revision,
+  await insertWorkEvent(tx, work, [
+    missed.key, missed.key, result.revision,
     missed.eventKind, WORK_SWEEPER_PRINCIPAL, obj.worker_operation_id,
     obj.state, released.state, Number(obj.state_rank), Number(released.state_rank), false,
     JSON.stringify({
@@ -336,12 +331,13 @@ export async function sweepWorkGraph(
     const nowIso = (opts.clock?.now?.() ?? await selectWorkServerNow(tx)).toISOString();
     const recovered: ReleasedWork[] = [];
     const stalled: ReleasedWork[] = [];
-    for (const obj of await lockOverdueWorkPickups(tx, [nowIso, limit])) {
+    for (const work of await lockOverdueWorkForSweep(tx, nowIso, limit)) {
+      const obj = work.row;
       // The lock query read evidence from its own snapshot; some may have landed before the row lock was granted.
-      if (await hasGenuineTaskPickup(tx, obj)) continue;
+      if (await hasGenuineTaskPickup(tx, work)) continue;
       const dispatchedAt = toIsoString(obj.dispatched_at);
       const key = buildRecoveryKey(obj.objective_id, Number(obj.revision));
-      const released = await releaseMissedWork(tx, obj, {
+      const released = await releaseMissedWork(tx, work, {
         eventKind: 'unbound_pickup_recovery',
         key,
         payload: {
@@ -354,11 +350,12 @@ export async function sweepWorkGraph(
         },
       }, nowIso);
       if (!released) continue;
-      await insertWorkOutbox(tx, [key, obj.objective_id, obj.project_id, released.revision, 'pickup_recovered', obj.owner_principal]);
+      await insertWorkOutbox(tx, work, [key, released.revision, 'pickup_recovered', obj.owner_principal]);
       recovered.push(released);
     }
-    for (const obj of await lockStalledWork(tx, [nowIso, limit])) {
-      const released = await releaseMissedWork(tx, obj, {
+    for (const work of await lockStalledWorkForSweep(tx, nowIso, limit)) {
+      const obj = work.row;
+      const released = await releaseMissedWork(tx, work, {
         eventKind: 'stalled_progress_recovery',
         key: `stall:${obj.objective_id}:${Number(obj.revision)}`,
         payload: {
@@ -377,18 +374,14 @@ export async function sweepWorkGraph(
   });
 
   const findings: WorkSweepResult['findings'] = [];
-  const pending = await selectWorkFindings(engine, [
-    null, null, null, [], swept.server_now_utc, null, true, limit, null, null, null, null,
-  ]);
-  for (const f of pending) {
-    if (f.event_kind === null || f.event_key === null) continue;
-    const stored = await insertWorkEventOnce(engine, [
-      f.event_key, f.event_key, f.objective_id, f.isolation_domain!, f.project_id!, Number(f.revision),
-      f.event_kind, WORK_SWEEPER_PRINCIPAL, f.worker_operation_id,
-      f.state, f.state, Number(f.state_rank), Number(f.state_rank), false,
-      JSON.stringify(findingFacts(f)), null, swept.server_now_utc,
+  for (const { work, finding, event_kind, event_key } of await findUnrecordedForSweep(engine, swept.server_now_utc, limit)) {
+    const { revision, state, state_rank, worker_operation_id } = work.row;
+    const stored = await insertWorkEventOnce(engine, work, [
+      event_key, event_key, Number(revision), event_kind, WORK_SWEEPER_PRINCIPAL, worker_operation_id,
+      state, state, Number(state_rank), Number(state_rank), false,
+      JSON.stringify(findingFacts(finding)), null, swept.server_now_utc,
     ]);
-    if (stored.length > 0) findings.push({ kind: f.event_kind, key: f.event_key });
+    if (stored.length > 0) findings.push({ kind: event_kind, key: event_key });
   }
   return { ...swept, findings };
 }

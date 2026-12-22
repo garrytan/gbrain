@@ -1,0 +1,545 @@
+/**
+ * Every work_* tool against every limit a login can have. Runs on PGLite, and on PostgreSQL too when DATABASE_URL is set.
+ *
+ * Each case is one well-formed request. A login that may make it always does, so a refusal is never a malformed call.
+ * Every other login is refused before the request ever succeeded and again afterwards, when a reply to it is stored.
+ * The tools, event kinds and buckets come from the code: a new one fails here until it has an entry.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import * as graphSql from '../src/core/engine-sql/work-graph.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { WORK_OPERATION_REQUIRED_SCOPE, WORK_OPERATIONS, WORK_SCOPES } from '../src/core/scope.ts';
+import { WORK_ACTIONABLE_BUCKETS, WORK_FINDING_BUCKETS } from '../src/core/work-graph/discovery.ts';
+import {
+  addMissingWorkRoutes,
+  invokeWorkGraphTool,
+  seedWorkPrincipals,
+  sweepWorkGraph,
+  toWorkErrorEnvelope,
+  type WorkPrincipalSeed,
+} from '../src/core/work-graph/index.ts';
+import { createWorkMcpServer } from '../src/mcp/work-server.ts';
+import { WORK_MCP_TOOL_DEFS, WORK_SHADOW_TOOL_DEFS } from '../src/mcp/work-tool-defs.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends } from './helpers/test-backends.ts';
+
+type Body = Record<string, any>;
+type Role = 'captain' | 'worker' | 'observer' | 'verifier' | 'liaison';
+type Login = Partial<Omit<WorkPrincipalSeed, 'project_id'>> & { project_id?: string | null };
+
+const TIMEOUT = 120_000;
+const HOUR = 3_600_000;
+const iso = (offsetMs = 0) => new Date(Date.now() + offsetMs).toISOString();
+const RUN = randomUUID().slice(0, 8);
+const [HOME, OTHER, INTAKE] = [`proj-home-${RUN}`, `proj-other-${RUN}`, `proj-intake-${RUN}`];
+const ELSEWHERE = `obj-elsewhere-${RUN}`;
+const REPO = `${RUN}/routed`;
+const DOMAIN = 'domain:a';
+const TASK = 'task-a';
+const digestOf = (id: string) => createHash('sha256').update(id).digest('hex');
+
+const NOT_FOUND = 'ERR_NOT_FOUND_OR_DENIED';
+const TOOL_DEFS = [...WORK_MCP_TOOL_DEFS, ...WORK_SHADOW_TOOL_DEFS];
+const enumOf = (tool: string, property: string): string[] =>
+  (TOOL_DEFS.find((t) => t.name === tool)!.inputSchema.properties as Record<string, { enum: string[] }>)[property]!.enum;
+
+interface Limit {
+  name: string;
+  login: Login;
+  code: string;
+  /** The project named in the request; the work's own unless given. */
+  asks?: string;
+  /** The work carries no task. */
+  untagged?: boolean;
+  only?: readonly string[];
+}
+
+const LIMITS: readonly Limit[] = [
+  { name: 'with no project', login: { project_id: null }, code: 'ERR_BLANKET_DATA_DENIED' },
+  { name: 'in another project', login: { project_id: OTHER }, code: NOT_FOUND },
+  { name: 'in another project, which the request names', login: { project_id: OTHER }, asks: OTHER, code: NOT_FOUND },
+  { name: 'held to another domain', login: { isolation_domains: ['domain:b'] }, code: NOT_FOUND },
+  { name: 'held to a different task', login: { task_id: 'task-b' }, code: NOT_FOUND },
+  { name: 'held to a task, for work that has none', login: { task_id: 'task-b' }, untagged: true, code: NOT_FOUND },
+  { name: 'held to a different objective', login: { objective_id: ELSEWHERE }, code: NOT_FOUND },
+  { name: 'held to a different thread', login: { thread_id: 'thr-elsewhere' }, code: NOT_FOUND, only: ['work_claim', 'work_recover_unclaimed'] },
+  { name: 'without the scope', login: {}, code: 'ERR_SCOPE_DENIED' },
+  { name: 'that was revoked', login: { revoked: true }, code: 'ERR_PRINCIPAL_REVOKED' },
+  { name: 'that has expired', login: { expires_at: iso(-HOUR) }, code: 'ERR_TOKEN_EXPIRED' },
+];
+
+interface Request {
+  id: string;
+  /** Tells two requests by one login apart. */
+  nonce: string;
+  project_id: string;
+  login: Login;
+  tagged: boolean;
+}
+
+type Stage = 'created' | 'claimed' | 'proven' | 'submitted';
+
+interface Case {
+  tool: string;
+  label: string;
+  role: Role;
+  /** Absent when the request itself creates the work. */
+  stage?: Stage;
+  prepare?: (g: Graph, id: string) => Promise<unknown>;
+  args: (r: Request) => Body;
+  /** What a login that may see the work is told, when that is a refusal too. */
+  answer?: string;
+  /** Refused before any work is looked up, so every login within its project and scope gets the same answer. */
+  early?: true;
+  /** For an unknown id this request creates work, so a login may be free to make it for work of its own. */
+  creates?: true;
+  /** The allowed login is held to the task and domain but not to the objective: the request names a second one. */
+  second?: true;
+  storesAlert?: true;
+  project?: string;
+  skip?: readonly string[];
+}
+
+const op = (id: string) => `op-${id}`;
+const thread = 'thr-worker';
+const named = (r: Request) => ({ project_id: r.project_id, objective_id: r.id });
+const base = (r: Request) => ({ ...named(r), event_id: `evt-${r.nonce}` });
+const bound = (r: Request) => ({ ...base(r), revision: 2, worker_operation_id: op(r.id), observed_at_utc: iso() });
+const taking = (r: Request, revision: number) => ({
+  ...base(r), expected_revision: revision, isolation_domain: DOMAIN, thread_id: thread, worker_operation_id: op(r.id),
+  next_action_owner: 'worker', next_deadline_utc: iso(HOUR),
+});
+const proof = (r: Request) => ({ ...bound(r), artifact_ref: 'drive://proof.json', sha256: digestOf(r.id), provenance: 'check', verification_result: 'passed' });
+const closing = (r: Request) => ({ ...base(r), revision: 2, verified_evidence_sha256: digestOf(r.id), verification_summary: 'checked' });
+const task = (r: Request) => (r.tagged ? { task_id: TASK } : {});
+
+const CASES: readonly Case[] = [
+  { tool: 'work_get_status', label: '', role: 'captain', stage: 'proven', args: named },
+  { tool: 'work_get_decision_context', label: '', role: 'captain', stage: 'created', args: named },
+  { tool: 'work_shadow_diff', label: 'for one item', role: 'captain', stage: 'claimed', args: (r) => ({ ...named(r), observed_ground_truth: { state: 'claimed' } }) },
+  {
+    tool: 'work_shadow_diff', label: 'for a list', role: 'captain', stage: 'claimed',
+    args: (r) => ({ project_id: r.project_id, snapshots: [{ objective_id: r.id, observed_ground_truth: { state: 'claimed' } }] }),
+  },
+  { tool: 'work_create_objective', label: 'by project', role: 'captain', creates: true, args: (r) => ({ ...base(r), ...task(r), isolation_domain: DOMAIN }) },
+  {
+    tool: 'work_create_objective', label: 'by route', role: 'captain', creates: true,
+    args: (r) => ({ ...task(r), source_repo: REPO, objective_id: r.id, event_id: `evt-${r.nonce}` }),
+  },
+  {
+    tool: 'work_create_objective', label: 'by a liaison\'s route', role: 'liaison', project: INTAKE, creates: true,
+    args: (r) => ({ ...task(r), source_repo: REPO, objective_id: r.id, event_id: `evt-${r.nonce}` }),
+    skip: ['in another project', 'in another project, which the request names'],
+  },
+  {
+    tool: 'work_create_objective', label: 'naming a prerequisite', role: 'captain', stage: 'created', second: true,
+    args: (r) => ({
+      project_id: r.project_id, objective_id: r.login.objective_id ?? `obj-after-${r.nonce}`, event_id: `evt-${r.nonce}`,
+      isolation_domain: r.login.isolation_domains?.[0] ?? DOMAIN, depends_on: [r.id],
+    }),
+  },
+  { tool: 'work_claim', label: 'of new work', role: 'worker', creates: true, args: (r) => taking(r, 1) },
+  { tool: 'work_claim', label: 'of unclaimed work', role: 'worker', stage: 'created', creates: true, args: (r) => taking(r, 1) },
+  {
+    tool: 'work_claim', label: 'of work whose lease expired', role: 'worker', stage: 'claimed',
+    prepare: (g, id) => g.sql(`UPDATE work_claims SET lease_expires_at = now() - interval '1 minute' WHERE objective_id = $1`, [id]),
+    args: (r) => ({ ...taking(r, 2), reclaim_reason: 'expired_lease' }),
+  },
+  {
+    tool: 'work_recover_unclaimed', label: '', role: 'worker', stage: 'claimed',
+    prepare: (g, id) => g.sql(`UPDATE work_objectives SET dispatched_at = now() - interval '1 hour' WHERE objective_id = $1`, [id]),
+    args: (r) => taking(r, 2),
+  },
+  { tool: 'work_report', label: '', role: 'worker', stage: 'claimed', args: (r) => ({ ...bound(r), report_kind: 'progress', summary: 'x' }) },
+  { tool: 'work_attach_evidence', label: '', role: 'worker', stage: 'claimed', args: proof },
+  {
+    tool: 'work_block', label: '', role: 'worker', stage: 'claimed',
+    args: (r) => ({ ...base(r), revision: 2, block_kind: 'protected_wait_or_hold', reason: 'x', next_action_owner: 'owner' }),
+  },
+  {
+    tool: 'work_request_judgment', label: '', role: 'captain', stage: 'claimed',
+    args: (r) => ({ ...base(r), novel: true, prior_precedent_checked: true, novelty_justification: 'new', question: 'ship?' }),
+  },
+  { tool: 'work_verify_close', label: 'closing', role: 'verifier', stage: 'submitted', args: closing },
+  { tool: 'work_verify_close', label: 'rejecting', role: 'verifier', stage: 'submitted', args: (r) => ({ ...closing(r), verdict: 'failed', defect_reason: 'x' }) },
+];
+
+const MESSAGE = '18446744073709551615';
+type WakeCase = Omit<Case, 'tool' | 'label' | 'args'> & { label?: string; args?: (r: Request) => Body };
+const watch = (r: Request) => ({ watch_id: `watch-${r.id}` });
+const probe: WakeCase = { role: 'worker', stage: 'proven', args: (r) => ({ worker_operation_id: op(r.id), evidence_sha256: digestOf(r.id) }) };
+const WAKE_CASES: Readonly<Record<string, readonly WakeCase[]>> = {
+  late_ack: [{ role: 'worker', stage: 'claimed' }],
+  watch_queue_skipped: [{ role: 'worker', stage: 'claimed', args: (r) => ({ ...watch(r), queue_skip_reason: 'schedule' }) }],
+  watch_rearmed: [{ role: 'worker', stage: 'claimed', args: watch }],
+  watch_cancelled: [{ role: 'worker', stage: 'claimed', args: (r) => ({ ...watch(r), cancel_reason: 'done' }) }],
+  external_subscription_open: [{ role: 'worker', stage: 'claimed', args: watch }],
+  external_subscription_closed: [{ role: 'worker', stage: 'claimed', args: watch }],
+  subscription_event: [{ role: 'worker', stage: 'claimed', prepare: (g, id) => g.wake('worker', id, 'external_subscription_open', { watch_id: `watch-${id}` }), args: watch }],
+  pickup_probe: [probe],
+  no_reply_notice: [probe],
+  unrelated_timer: [{ role: 'worker', stage: 'claimed', answer: 'ERR_UNBOUND_PICKUP_DENIED' }],
+  hold_override_attempt: [{ role: 'worker', stage: 'claimed', answer: 'ERR_HOLD_RELEASE_FORBIDDEN', early: true }],
+  finite_op_exit_observed: [{
+    role: 'observer', stage: 'claimed',
+    args: (r) => ({ op_id: op(r.id), exit_code: 0, completed_at_utc: iso(), evidence_sha256: digestOf(r.id), artifact_ref: 'drive://receipt.json' }),
+  }],
+  external_alert: [
+    { role: 'observer', stage: 'claimed', storesAlert: true, args: (r) => ({ alert_id: `al-${r.nonce}`, claimed_transition: 'pr_opened', claimed_revision: 2 }) },
+    {
+      label: 'that the ledger contradicts', role: 'observer', stage: 'claimed', storesAlert: true, answer: 'ERR_IMPOSSIBLE_EVENT',
+      args: (r) => ({ alert_id: `al-${r.nonce}`, claimed_transition: 'merged', claimed_revision: 2 }),
+    },
+  ],
+  durable_copy_recorded: [{ role: 'worker', stage: 'proven', args: (r) => ({ artifact_sha256: digestOf(r.id), durable_ref: 'drive://copy.json', durable_sha256: digestOf(r.id) }) }],
+  message_delivered: [{ role: 'worker', stage: 'claimed' }],
+  status_ping: [{ role: 'worker', stage: 'claimed' }],
+  relay_notice: [{ role: 'worker', stage: 'claimed' }],
+  inbound_message: [{ role: 'observer', stage: 'claimed', args: () => ({ message_id: MESSAGE }) }],
+  message_alert: [{ role: 'observer', stage: 'claimed', args: (r) => ({ alert_id: `al-${r.nonce}`, preview_message_id: MESSAGE }) }],
+  message_handled: [{
+    role: 'captain', stage: 'claimed', second: true,
+    prepare: (g, id) => g.wake('observer', id, 'inbound_message', { message_id: MESSAGE }),
+    args: (r) => ({ message_id: MESSAGE, follow_up_objective_id: `obj-follow-${r.nonce}` }),
+  }],
+};
+
+const ALL_CASES: readonly Case[] = [
+  ...CASES,
+  ...Object.entries(WAKE_CASES).flatMap(([event_kind, cases]) => cases.map((c): Case => ({
+    ...c, tool: 'work_record_wake_event', label: [event_kind, c.label].filter(Boolean).join(' '),
+    args: (r) => ({ ...base(r), revision: 2, event_kind, observed_at_utc: iso(), ...c.args?.(r) }),
+  }))),
+];
+
+/** Which prepared work each bucket must list for a login that may see it. */
+const LISTED: Readonly<Record<string, string>> = {
+  unclaimed_ready: 'open', ready_to_verify: 'done', stranded_completion: 'done', unbounded_wait: 'done', expired_lease: 'lapsed',
+  overdue_pickup: 'missed', stalled_progress: 'silent', unasked_owner_question: 'stuck', preservation_due: 'stuck',
+  insufficient_evidence: 'stuck', impossible_event: 'stuck', unhandled_messages: 'stuck',
+};
+
+const ROLES: Readonly<Record<Role, readonly string[]>> = {
+  captain: ['work_read', 'work_claim', 'work_report'], worker: ['work_read', 'work_claim', 'work_report'], liaison: ['work_claim'],
+  observer: ['work_read', 'work_claim'], verifier: ['work_read', 'work_verify'],
+};
+
+/** Prepares work through logins limited by nothing but the project. */
+class Graph {
+  constructor(readonly engine: BrainEngine) {}
+
+  sql = <T = Body>(q: string, p: unknown[] = []) => this.engine.executeRaw<T>(q, p);
+
+  async seed(token: string, role: Role, login: Login): Promise<void> {
+    await seedWorkPrincipals(this.engine, [{ principal_id: role, role: role === 'worker' ? 'engineer' : role, scopes: ROLES[role], project_id: HOME, ...login, raw_token: token } as WorkPrincipalSeed]);
+  }
+
+  async call(token: string, tool: string, args: Body): Promise<Body> {
+    try {
+      return await invokeWorkGraphTool(this.engine, token, tool, args);
+    } catch (err) {
+      return toWorkErrorEnvelope(err);
+    }
+  }
+
+  async ok(role: Role, tool: string, args: Body): Promise<Body> {
+    const reply = await this.call(`whole-${role}`, tool, args);
+    if (reply.ok !== true) throw new Error(`${tool} by ${role} unexpectedly refused: ${JSON.stringify(reply)}`);
+    return reply;
+  }
+
+  request = (id: string): Request => ({ id, nonce: randomUUID(), project_id: HOME, login: {}, tagged: false });
+
+  wake = (role: Role, id: string, event_kind: string, extra: Body = {}) =>
+    this.ok(role, 'work_record_wake_event', { ...base(this.request(id)), revision: 2, event_kind, observed_at_utc: iso(), ...extra });
+
+  async prepare(id: string, tagged: boolean, stage: Stage, claim: Body = {}): Promise<void> {
+    const r = { ...this.request(id), tagged };
+    await this.ok('captain', 'work_create_objective', { ...base(r), ...task(r), isolation_domain: DOMAIN, title: `lighthouse ${id}` });
+    if (stage === 'created') return;
+    await this.ok('worker', 'work_claim', { ...taking(this.request(id), 1), ...claim });
+    if (stage === 'claimed') return;
+    await this.ok('worker', 'work_attach_evidence', proof(this.request(id)));
+    if (stage === 'proven') return;
+    await this.ok('worker', 'work_report', { ...bound(this.request(id)), report_kind: 'verification_ready', summary: 'x' });
+  }
+
+  /** Every row of every work_* table, so a table added later is watched too. */
+  async rows(): Promise<Map<string, string[]>> {
+    const tables = await this.sql<{ name: string }>(`SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'public' AND table_name LIKE 'work\\_%' ORDER BY 1`);
+    expect(tables.length).toBeGreaterThanOrEqual(10);
+    const all = new Map<string, string[]>();
+    for (const { name } of tables) all.set(name, (await this.sql<{ row: string }>(`SELECT to_jsonb(t)::text AS row FROM ${name} t ORDER BY 1`)).map((r) => r.row));
+    return all;
+  }
+
+  async changed<T>(action: () => Promise<T>): Promise<{ result: T; added: Body[]; removed: string[] }> {
+    const before = await this.rows();
+    const result = await action();
+    const after = await this.rows();
+    const minus = (a: Map<string, string[]>, b: Map<string, string[]>) => [...a].flatMap(([name, rows]) => {
+      const known = new Set(b.get(name));
+      return rows.filter((row) => !known.has(row));
+    });
+    return { result, added: minus(after, before).map((row) => JSON.parse(row) as Body), removed: minus(before, after) };
+  }
+}
+
+/** For an unknown id this login would create work inside its own limits, which is allowed. */
+const createsItsOwn = (c: Case, limit: Limit) => c.creates === true
+  && (limit.asks !== undefined || limit.untagged === true || (c.tool === 'work_claim' && limit.login.task_id !== undefined));
+
+describe('the table of cases', () => {
+  test('has an entry for every tool, event kind and bucket the code defines', () => {
+    const covered = [...new Set([...ALL_CASES.map((c) => c.tool), 'work_list_actionable'])].sort();
+    expect(covered).toEqual([...WORK_OPERATIONS].sort());
+    expect(TOOL_DEFS.map((t) => t.name).sort()).toEqual([...WORK_OPERATIONS].sort());
+    expect(Object.keys(WAKE_CASES).sort()).toEqual([...enumOf('work_record_wake_event', 'event_kind')].sort());
+    expect(Object.keys(LISTED).sort()).toEqual([...enumOf('work_list_actionable', 'bucket')].sort());
+    expect(Object.keys(LISTED).sort()).toEqual([...WORK_ACTIONABLE_BUCKETS, ...WORK_FINDING_BUCKETS].sort());
+  });
+});
+
+for (const kind of testBackends()) {
+  describe(`work graph access (${kind})`, () => {
+    let g: Graph;
+    let cleanup = async () => {};
+
+    beforeAll(async () => {
+      let engine: BrainEngine;
+      if (kind === 'pglite') {
+        const dir = mkdtempSync(join(tmpdir(), 'work-access-'));
+        engine = new PGLiteEngine();
+        await engine.connect({ engine: 'pglite', database_path: join(dir, 'db') });
+        await engine.initSchema();
+        cleanup = async () => { await engine.disconnect(); rmSync(dir, { recursive: true, force: true }); };
+      } else ({ engine, close: cleanup } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+      g = new Graph(engine);
+      for (const role of Object.keys(ROLES) as Role[]) await g.seed(`whole-${role}`, role, {});
+      await addMissingWorkRoutes(engine, [{ source_repo: REPO, project_id: HOME, isolation_domain: DOMAIN, captain_principal: 'captain' }]);
+    }, TIMEOUT);
+    afterAll(() => cleanup());
+
+    // First, while no refused alert has been stored for a login to see.
+    describe('work_list_actionable', () => {
+      const ids: Record<string, Record<string, string>> = { tagged: {}, untagged: {} };
+      const buckets = [undefined, ...Object.keys(LISTED)];
+      const ask = (token: string, bucket: string | undefined, project_id?: string) =>
+        g.call(token, 'work_list_actionable', { limit: 200, ...(bucket ? { bucket } : {}), ...(project_id ? { project_id } : {}) });
+
+      beforeAll(async () => {
+        for (const tag of ['tagged', 'untagged']) {
+          const id = (name: string) => (ids[tag]![name] ??= `obj-${tag}-${name}-${RUN}`);
+          const tagged = tag === 'tagged';
+          await g.prepare(id('open'), tagged, 'created');
+          await g.prepare(id('done'), tagged, 'submitted');
+          await g.wake('worker', id('done'), 'external_subscription_open', { watch_id: 'endless', expires_at: null });
+          await g.prepare(id('lapsed'), tagged, 'claimed');
+          await g.prepare(id('missed'), tagged, 'claimed', { state_update: 'assigned' });
+          await g.prepare(id('silent'), tagged, 'claimed', { progress_grace_seconds: 60 });
+          await g.ok('worker', 'work_report', { ...bound(g.request(id('silent'))), report_kind: 'progress', summary: 'x' });
+          await g.prepare(id('stuck'), tagged, 'claimed');
+          const stuck = g.request(id('stuck'));
+          await g.ok('worker', 'work_attach_evidence', { ...proof(stuck), storage_kind: 'ephemeral_vm' });
+          await g.ok('worker', 'work_attach_evidence', { ...proof(g.request(stuck.id)), sha256: digestOf('gate'), evidence_kind: 'gate_result' });
+          await g.wake('observer', stuck.id, 'inbound_message', { message_id: MESSAGE });
+          expect((await g.call('whole-observer', 'work_record_wake_event', {
+            ...base(g.request(stuck.id)), revision: 2, event_kind: 'external_alert', observed_at_utc: iso(), alert_id: `al-${stuck.id}`, claimed_transition: 'merged', claimed_revision: 2,
+          })).code).toBe('ERR_IMPOSSIBLE_EVENT');
+          await g.ok('worker', 'work_block', { ...base(g.request(stuck.id)), revision: 2, block_kind: 'protected_wait_or_hold', waiting_on: 'owner_decision', reason: 'x', next_action_owner: 'owner' });
+          await g.sql(`UPDATE work_objectives SET dispatched_at = now() - interval '1 hour' WHERE objective_id = $1`, [id('missed')]);
+          await g.sql(`UPDATE work_objectives SET progress_deadline_at = now() - interval '1 minute' WHERE objective_id = $1`, [id('silent')]);
+        }
+        await sweepWorkGraph(g.engine);
+        for (const tag of ['tagged', 'untagged']) {
+          await g.sql(`UPDATE work_claims SET lease_expires_at = now() - interval '1 minute' WHERE objective_id = $1`, [ids[tag]!.lapsed]);
+        }
+        await g.seed('list-fit', 'captain', { task_id: TASK, isolation_domains: [DOMAIN] });
+        for (const limit of LIMITS) {
+          const scopes = limit.code === 'ERR_SCOPE_DENIED' ? { scopes: [...WORK_SCOPES].filter((s) => s !== 'work_read') } : {};
+          await g.seed(`list-${limit.name}`, 'captain', { ...limit.login, ...scopes });
+        }
+      }, TIMEOUT);
+
+      test('lists everything for a login limited to nothing but the project, and only its own task for one that is', async () => {
+        for (const [bucket, name] of Object.entries(LISTED)) {
+          const seen = async (token: string) => (await ask(token, bucket)).items.map((i: Body) => i.objective_id);
+          const [all, own] = [await seen('whole-captain'), await seen('list-fit')];
+          expect([bucket, all.includes(ids.tagged![name]), all.includes(ids.untagged![name])]).toEqual([bucket, true, true]);
+          expect([bucket, own.includes(ids.tagged![name]), own.includes(ids.untagged![name])]).toEqual([bucket, true, false]);
+        }
+      }, TIMEOUT);
+
+      for (const limit of LIMITS.filter((l) => !l.only)) {
+        test(`shows nothing to a login ${limit.name}`, async () => {
+          const { added, removed } = await g.changed(async () => {
+            for (const bucket of buckets) {
+              const token = `list-${limit.name}`;
+              if (limit.asks === undefined && limit.login.project_id !== undefined) {
+                expect([bucket, (await ask(token, bucket, HOME)).code]).toEqual([bucket, limit.code]);
+                continue;
+              }
+              const reply = await ask(token, bucket, limit.asks);
+              if (limit.code !== NOT_FOUND) {
+                expect([bucket, reply.code]).toEqual([bucket, limit.code]);
+                continue;
+              }
+              expect([bucket, reply.ok, reply.items, reply.total_count, reply.next_cursor]).toEqual([bucket, true, [], 0, null]);
+              expect(JSON.stringify(reply)).not.toContain(HOME === reply.project_id ? 'obj-' : HOME);
+            }
+          });
+          expect([added, removed]).toEqual([[], []]);
+        }, TIMEOUT);
+      }
+    });
+
+    for (const [index, c] of ALL_CASES.entries()) {
+      describe([c.tool, c.label].filter(Boolean).join(' '), () => {
+        const id = { tagged: `obj-${index}-tagged-${RUN}`, untagged: `obj-${index}-untagged-${RUN}` };
+        const nonce = { tagged: randomUUID(), untagged: randomUUID() };
+        const token = (who: string) => `${index}-${who}`;
+        const limits = LIMITS.filter((l) => !c.skip?.includes(l.name) && (!l.only || l.only.includes(c.tool)));
+        const fits: ReadonlyArray<['tagged' | 'untagged', Login]> = [
+          ['tagged', { task_id: TASK, isolation_domains: [DOMAIN], thread_id: thread, ...(c.second ? {} : { objective_id: id.tagged }) }],
+          ['untagged', {}],
+        ];
+
+        beforeAll(async () => {
+          for (const [tag, login] of fits) {
+            if (c.stage) await g.prepare(id[tag], tag === 'tagged', c.stage);
+            await c.prepare?.(g, id[tag]);
+            await g.seed(token(tag), c.role, { ...(c.project ? { project_id: c.project } : {}), ...login });
+          }
+          const required = WORK_OPERATION_REQUIRED_SCOPE[c.tool]!;
+          for (const limit of limits) {
+            await g.seed(token(limit.name), c.role, {
+              ...(c.project ? { project_id: c.project } : {}), ...limit.login,
+              ...(limit.code === 'ERR_SCOPE_DENIED' ? { scopes: [...WORK_SCOPES].filter((s) => s !== required) } : {}),
+            });
+          }
+        }, TIMEOUT);
+
+        const send = (who: string, r: Request) => g.call(token(who), c.tool, c.args(r));
+        const refuses = (limit: Limit, repeated: boolean) => async () => {
+          const tag = limit.untagged ? 'untagged' : 'tagged';
+          const r: Request = { id: id[tag], nonce: nonce[tag], project_id: limit.asks ?? HOME, login: limit.login, tagged: !limit.untagged };
+          const hidden = await g.changed(() => send(limit.name, r));
+          expect(hidden.result.code).toBe(c.early && limit.code === NOT_FOUND ? c.answer! : limit.code);
+          expect(JSON.stringify(hidden.result)).not.toContain(r.id);
+          expect(hidden.removed).toEqual([]);
+          const files = c.storesAlert === true && limit.code === NOT_FOUND && (limit.asks !== undefined || limit.login.project_id === undefined);
+          const unresolved = { objective_id: null, isolation_domain: 'unresolved', event_kind: 'impossible_event', project_id: r.project_id };
+          expect(hidden.added).toEqual(files && !repeated ? [expect.objectContaining(unresolved)] : []);
+          expect(JSON.stringify(hidden.added)).not.toContain(r.id);
+          if (createsItsOwn(c, limit)) return;
+          expect(await send(limit.name, { ...r, id: `obj-missing-${randomUUID()}`, nonce: randomUUID() })).toEqual(hidden.result);
+        };
+
+        for (const limit of limits) {
+          if (!c.stage && createsItsOwn(c, limit)) continue;
+          test(`refuses a login ${limit.name}`, refuses(limit, false), TIMEOUT);
+        }
+
+        test('serves a login that may make the same request, and repeats its answer', async () => {
+          for (const [tag, login] of fits) {
+            const r: Request = { id: id[tag], nonce: nonce[tag], project_id: HOME, login, tagged: tag === 'tagged' };
+            for (const attempt of ['first', 'again']) {
+              const reply = await send(tag, r);
+              expect([tag, attempt, reply.code ?? reply.ok, c.answer ? '' : reply.message]).toEqual([tag, attempt, c.answer ?? true, c.answer ? '' : undefined]);
+            }
+          }
+        }, TIMEOUT);
+
+        for (const limit of limits) {
+          test(`refuses a login ${limit.name}, also for a request already answered`, refuses(limit, true), TIMEOUT);
+        }
+      });
+    }
+
+    test('follow-up work stays inside the limits of the login that handles the message', async () => {
+      const [only, taken] = [`obj-only-${RUN}`, `obj-taken-${RUN}`];
+      await g.prepare(only, true, 'claimed');
+      await g.wake('observer', only, 'inbound_message', { message_id: MESSAGE });
+      await g.seed('stranger', 'captain', { project_id: OTHER });
+      expect((await g.call('stranger', 'work_create_objective', { ...base(g.request(taken)), project_id: OTHER, isolation_domain: DOMAIN })).ok).toBe(true);
+      await g.seed('follow-only', 'captain', { objective_id: only });
+      for (const [who, target] of [['follow-only', `obj-escaped-${RUN}`], ['follow-only', taken], ['whole-captain', taken]] as const) {
+        const { result, added, removed } = await g.changed(() => g.call(who, 'work_record_wake_event', {
+          ...base(g.request(only)), revision: 2, event_kind: 'message_handled', observed_at_utc: iso(), message_id: MESSAGE, follow_up_objective_id: target,
+        }));
+        expect([result.code, added, removed]).toEqual([NOT_FOUND, [], []]);
+      }
+    }, TIMEOUT);
+
+    test('a tool the server does not offer answers like a tool that does not exist', async () => {
+      const id = `obj-shadow-${RUN}`;
+      await g.prepare(id, true, 'claimed');
+      await g.sql(`UPDATE work_objectives SET dispatched_at = now() - interval '1 hour' WHERE objective_id = $1`, [id]);
+      await g.seed('gone', 'worker', { revoked: true });
+      const connect = async (principalToken: string, includeShadowTools?: boolean) => {
+        const [near, far] = InMemoryTransport.createLinkedPair();
+        const client = new Client({ name: 'work-access', version: '1.0.0' }, { capabilities: {} });
+        await Promise.all([createWorkMcpServer({ engine: g.engine, principalToken, includeShadowTools }).connect(far), client.connect(near)]);
+        return async (name: string, args: Body) => {
+          const res = await client.callTool({ name, arguments: args });
+          return { isError: res.isError === true, text: (res.content as Array<{ text: string }>)[0]!.text };
+        };
+      };
+      const requests: Record<string, Body> = {
+        work_recover_unclaimed: taking(g.request(id), 2),
+        work_shadow_diff: { ...named(g.request(id)), observed_ground_truth: { state: 'claimed' } },
+      };
+      expect(Object.keys(requests).sort()).toEqual(WORK_SHADOW_TOOL_DEFS.map((t) => t.name).sort());
+      for (const [name, args] of Object.entries(requests)) {
+        for (const token of ['whole-worker', 'gone', 'never-issued']) {
+          const call = await connect(token);
+          const { result, added, removed } = await g.changed(() => call(name, args));
+          const unknown = await call('work_no_such_tool', args);
+          expect(result.isError).toBe(true);
+          expect(result).toEqual({ ...unknown, text: unknown.text.replaceAll('work_no_such_tool', name) });
+          expect([added, removed]).toEqual([[], []]);
+        }
+        expect((await (await connect('whole-worker', true))(name, args)).isError).toBe(false);
+      }
+    }, TIMEOUT);
+  });
+}
+
+describe('nothing reaches work without the check', () => {
+  const sources = [...new Bun.Glob('src/**/*.ts').scanSync(join(import.meta.dir, '..'))]
+    .map((path) => ({ path: path.replaceAll('\\', '/'), text: readFileSync(join(import.meta.dir, '..', path), 'utf8') }));
+
+  test('only the sweep uses the sweeper\'s way to work', () => {
+    expect(sources.filter((s) => /\w+ForSweep\b/.test(s.text)).map((s) => s.path).sort())
+      .toEqual(['src/core/work-graph/access.ts', 'src/core/work-graph/recovery.ts']);
+  });
+
+  test('every statement on a work table lives beside the others', () => {
+    const statement = /\b(?:FROM|JOIN|INTO|UPDATE)\s+work_(?:objectives|claims|evidence|holds|events|watches|outbox|inbox_cursors|principals|routes)\b/;
+    expect(sources.filter((s) => statement.test(s.text)).map((s) => s.path).sort())
+      .toEqual(['src/core/engine-sql/work-graph-findings.ts', 'src/core/engine-sql/work-graph.ts']);
+  });
+
+  test('a bare id, a row or a lookalike is not a checked handle', () => {
+    const compileOnly = (exec: graphSql.WorkGraphSqlExec, row: graphSql.RawWorkObjectiveRow) => [
+      // @ts-expect-error a bare id
+      graphSql.selectWorkEvidence(exec, row.objective_id),
+      // @ts-expect-error a raw row
+      graphSql.selectWorkEvidence(exec, row),
+      // @ts-expect-error an object with the same fields
+      graphSql.selectWorkEvidence(exec, { ...row, row, resolved: true }),
+      // @ts-expect-error a permit that was never given
+      graphSql.insertWorkObjective(exec, { ...row, limits: row, owner_principal: '' }, { nextActionOwner: null, pickupGraceSeconds: 1 }),
+      // @ts-expect-error limits written by hand
+      graphSql.selectWorkObjective(exec, { ...row, sweep: false, narrowed: false, isolation_domains: [] }, row.objective_id),
+    ];
+    expect(typeof compileOnly).toBe('function');
+  });
+});

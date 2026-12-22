@@ -10,19 +10,14 @@ import {
   insertWorkEventOnce,
   insertWorkEvidence,
   insertWorkOutbox,
-  selectWorkEventByIdempotencyKey,
   selectWorkEvidence,
-  selectWorkObjective,
-  selectWorkObjectiveForUpdate,
   selectWorkWatch,
   updateWorkObjectiveState,
   upsertWorkWatch,
-  type RawWorkEventRow,
-  type RawWorkObjectiveRow,
   type WorkGraphSqlExec,
 } from '../engine-sql/work-graph.ts';
 import { randomUUID } from 'node:crypto';
-import { assertPrincipalCanAccessObjective } from './auth.ts';
+import { lockWork, readWork, storedReply, type WorkHandle } from './access.ts';
 import { handleDurableCopy } from './evidence.ts';
 import { handleExternalAlert, handleMessageEvent, MESSAGE_EVENT_KINDS, type WakeContext } from './inbox.ts';
 import {
@@ -30,7 +25,6 @@ import {
   classifyWorkEvidence,
   optionalTime,
   parseJsonArray,
-  parseJsonObject,
   SHA256_HEX_RE,
   toIsoOrNull,
   toIsoString,
@@ -55,23 +49,6 @@ function asPositiveInt(val: unknown, label: string): number {
   return val;
 }
 
-function cachedWakeReplay(
-  existing: RawWorkEventRow | undefined,
-  principal: WorkPrincipal,
-  projectId: string,
-  objectiveId: string,
-): Record<string, unknown> | null {
-  if (!existing) return null;
-  if (
-    existing.actor_principal !== principal.principal_id
-    || existing.project_id !== projectId
-    || existing.objective_id !== objectiveId
-  ) {
-    return null;
-  }
-  return { ...parseJsonObject(existing.result_json), duplicate_suppressed: true };
-}
-
 /** Notices sent to a worker. They say nothing about the work, so they never extend a deadline or change a state. */
 const NOTICE_EVENT_KINDS: readonly string[] = ['message_delivered', 'status_ping', 'relay_notice'];
 
@@ -82,10 +59,10 @@ async function handleNotice(
   args: Record<string, unknown>,
   ctx: WakeContext,
 ): Promise<Record<string, unknown>> {
-  const obj = assertPrincipalCanAccessObjective(principal, ctx.projectId, (await selectWorkObjective(tx, ctx.objectiveId))[0]);
+  const work = await readWork(tx, principal, ctx.projectId, ctx.objectiveId);
+  const obj = work.row;
   const idemKey = buildIdempotencyKey(obj.project_id, obj.isolation_domain, ctx.objectiveId, ctx.revision, ctx.eventId);
-  const replay = async () => cachedWakeReplay((await selectWorkEventByIdempotencyKey(tx, idemKey))[0], principal, ctx.projectId, ctx.objectiveId);
-  const seen = await replay();
+  const seen = await storedReply(tx, principal, work, idemKey);
   if (seen) return seen;
   if (ctx.revision < Number(obj.revision)) {
     throw new WorkGraphError('ERR_STALE_REVISION', `Stale revision ${ctx.revision} < current ${obj.revision}.`);
@@ -94,14 +71,14 @@ async function handleNotice(
     ok: true, objective_id: ctx.objectiveId, project_id: ctx.projectId, revision: Number(obj.revision),
     event_kind: ctx.eventKind, counts_as_progress: false, duplicate_suppressed: false,
   };
-  const stored = await insertWorkEventOnce(tx, [
-    ctx.eventId, idemKey, ctx.objectiveId, obj.isolation_domain, ctx.projectId, Number(obj.revision),
+  const stored = await insertWorkEventOnce(tx, work, [
+    ctx.eventId, idemKey, Number(obj.revision),
     ctx.eventKind, principal.principal_id, obj.worker_operation_id,
     obj.state, obj.state, Number(obj.state_rank), Number(obj.state_rank), false,
     JSON.stringify({ payload_summary: args.payload_summary ?? null }), JSON.stringify(result), ctx.observedIso,
   ]);
   if (stored.length > 0) return result;
-  const raced = await replay();
+  const raced = await storedReply(tx, principal, work, idemKey);
   if (!raced) throw new WorkGraphError('ERR_ALREADY_CLAIMED', 'event_id was already used by another caller.');
   return raced;
 }
@@ -110,23 +87,24 @@ async function handleNotice(
 async function handleSubscriptionEvent(
   tx: WorkGraphSqlExec,
   principal: WorkPrincipal,
-  obj: RawWorkObjectiveRow,
+  work: WorkHandle,
   args: Record<string, unknown>,
   ctx: WakeContext,
   idemKey: string,
 ): Promise<Record<string, unknown>> {
+  const obj = work.row;
   if (obj.state === 'verified_closed') {
     throw new WorkGraphError('ERR_STALE_REVISION', 'Objective is verified_closed; a late delivery cannot reopen it.');
   }
   const watchId = asNonEmpty(args.watch_id ?? args.op_id ?? args.subscription_id, 'watch_id');
-  const watch = (await selectWorkWatch(tx, obj.objective_id, watchId))[0];
+  const watch = (await selectWorkWatch(tx, work, watchId))[0];
   if (watch?.watch_kind !== 'external_subscription') throw zeroDisclosureError();
   const result = {
     ok: true, objective_id: obj.objective_id, project_id: obj.project_id, revision: Number(obj.revision),
     state: obj.state, event_kind: ctx.eventKind, watch_id: watchId, duplicate_suppressed: false,
   };
-  await insertWorkEvent(tx, [
-    ctx.eventId, idemKey, obj.objective_id, obj.isolation_domain, obj.project_id, Number(obj.revision),
+  await insertWorkEvent(tx, work, [
+    ctx.eventId, idemKey, Number(obj.revision),
     ctx.eventKind, principal.principal_id, obj.worker_operation_id,
     obj.state, obj.state, Number(obj.state_rank), Number(obj.state_rank), false,
     JSON.stringify({ watch_id: watchId, payload_summary: args.payload_summary ?? null }), JSON.stringify(result), ctx.observedIso,
@@ -137,7 +115,7 @@ async function handleSubscriptionEvent(
 async function handleWakeWatchEvent(
   tx: WorkGraphSqlExec,
   principal: WorkPrincipal,
-  obj: RawWorkObjectiveRow,
+  work: WorkHandle,
   args: Record<string, unknown>,
   idemKey: string,
   eventId: string,
@@ -145,13 +123,14 @@ async function handleWakeWatchEvent(
   observedIso: string,
   nowIso: string,
 ): Promise<Record<string, unknown>> {
+  const obj = work.row;
   const rawWatchId = typeof args.watch_id === 'string' && args.watch_id.trim()
     ? args.watch_id.trim()
     : (typeof args.op_id === 'string' && args.op_id.trim()
         ? args.op_id.trim()
         : (typeof args.subscription_id === 'string' && args.subscription_id.trim() ? args.subscription_id.trim() : ''));
   const watchId = rawWatchId || asNonEmpty(args.watch_id, 'watch_id');
-  const prev = (await selectWorkWatch(tx, obj.objective_id, watchId))[0];
+  const prev = (await selectWorkWatch(tx, work, watchId))[0];
   const prevSkipped = prev ? parseJsonArray<Record<string, unknown>>(prev.skipped_events_json) : [];
   const reqVer = typeof args.schedule_version === 'number' && Number.isSafeInteger(args.schedule_version) && args.schedule_version >= 1
     ? args.schedule_version
@@ -199,8 +178,8 @@ async function handleWakeWatchEvent(
     cancelledAt = observedIso;
   }
 
-  await upsertWorkWatch(tx, [
-    watchId, obj.objective_id, obj.project_id, watchKind, status, disposition,
+  await upsertWorkWatch(tx, work, [
+    watchId, watchKind, status, disposition,
     activeVer, fireCount, JSON.stringify(prevSkipped), rearmedAt, cancelledAt, nowIso, expiresAt,
   ]);
   const res = {
@@ -222,8 +201,8 @@ async function handleWakeWatchEvent(
     active_schedule_version: activeVer,
     duplicate_suppressed: false,
   };
-  await insertWorkEvent(tx, [
-    eventId, idemKey, obj.objective_id, obj.isolation_domain, obj.project_id, Number(obj.revision),
+  await insertWorkEvent(tx, work, [
+    eventId, idemKey, Number(obj.revision),
     eventKind, principal.principal_id, obj.worker_operation_id,
     obj.state, obj.state, Number(obj.state_rank), Number(obj.state_rank), false,
     JSON.stringify({ watch_id: watchId, watch_kind: watchKind, watch_status: status, watch_disposition: disposition, schedule_version: activeVer }),
@@ -235,13 +214,14 @@ async function handleWakeWatchEvent(
 async function handlePickupProbeEvent(
   tx: WorkGraphSqlExec,
   principal: WorkPrincipal,
-  obj: RawWorkObjectiveRow,
+  work: WorkHandle,
   args: Record<string, unknown>,
   idemKey: string,
   eventId: string,
   eventKind: string,
   observedIso: string,
 ): Promise<Record<string, unknown>> {
+  const obj = work.row;
   const reqOp = typeof args.worker_operation_id === 'string' ? args.worker_operation_id.trim() : '';
   const reqSha = typeof args.evidence_sha256 === 'string' ? args.evidence_sha256.trim() : '';
   if (!reqOp || !obj.worker_operation_id || reqOp !== obj.worker_operation_id || !SHA256_HEX_RE.test(reqSha)) {
@@ -255,7 +235,7 @@ async function handlePickupProbeEvent(
   if (!Number.isFinite(observedMs) || observedMs < dispatchedMs) {
     throw new WorkGraphError('ERR_UNBOUND_PICKUP_DENIED', 'Pickup timestamp predates objective dispatch.');
   }
-  const evRows = await selectWorkEvidence(tx, obj.objective_id);
+  const evRows = await selectWorkEvidence(tx, work);
   if (!evRows.some((e) => e.sha256 === reqSha && e.worker_operation_id === reqOp)) {
     throw new WorkGraphError('ERR_UNBOUND_PICKUP_DENIED', 'Referenced post-dispatch evidence not found in ledger.');
   }
@@ -271,8 +251,8 @@ async function handlePickupProbeEvent(
     pickup_verified: true,
     duplicate_suppressed: false,
   };
-  await insertWorkEvent(tx, [
-    eventId, idemKey, obj.objective_id, obj.isolation_domain, obj.project_id, Number(obj.revision),
+  await insertWorkEvent(tx, work, [
+    eventId, idemKey, Number(obj.revision),
     eventKind, principal.principal_id, reqOp,
     obj.state, obj.state, Number(obj.state_rank), Number(obj.state_rank), false,
     JSON.stringify({ evidence_sha256: reqSha, payload_summary: args.payload_summary ?? null }),
@@ -291,13 +271,14 @@ async function handlePickupProbeEvent(
 async function handleObservedExit(
   tx: WorkGraphSqlExec,
   principal: WorkPrincipal,
-  obj: RawWorkObjectiveRow,
+  work: WorkHandle,
   args: Record<string, unknown>,
   idemKey: string,
   eventId: string,
   observedIso: string,
   nowIso: string,
 ): Promise<Record<string, unknown>> {
+  const obj = work.row;
   if (principal.role !== 'observer') {
     throw new WorkGraphError('ERR_SCOPE_DENIED', 'Only an observer principal may record another worker operation exit.');
   }
@@ -316,20 +297,20 @@ async function handleObservedExit(
     throw new WorkGraphError('ERR_MISSING_OR_INVALID_EVIDENCE', 'evidence_sha256 must be a 64-character lowercase hex digest.');
   }
 
-  const held = await countActiveWorkHolds(tx, obj.objective_id) > 0;
+  const held = await countActiveWorkHolds(tx, work) > 0;
   const succeeded = exitCode === 0;
   const advances = succeeded && Number(obj.state_rank) < WORK_STATE_RANK.verification_pending;
   const nextState = advances ? 'verification_pending' : obj.state;
   const nextRank = advances ? WORK_STATE_RANK.verification_pending : Number(obj.state_rank);
-  await insertWorkEvidence(tx, [
-    `ev_${randomUUID()}`, obj.objective_id, obj.project_id, Number(obj.revision), idemKey, artifactRef, sha256,
+  await insertWorkEvidence(tx, work, [
+    `ev_${randomUUID()}`, Number(obj.revision), idemKey, artifactRef, sha256,
     'observer:finite_op_exit', opId, principal.principal_id, observedIso,
     classifyWorkEvidence(artifactRef, '', undefined), succeeded ? 'passed' : 'failed',
     null, null, null, null, null,
   ]);
   if (advances) {
-    await updateWorkObjectiveState(tx, [obj.objective_id, nextState, nextRank, null, nowIso]);
-    if (!held) await insertWorkOutbox(tx, [idemKey, obj.objective_id, obj.project_id, Number(obj.revision), 'verification_ready', null]);
+    await updateWorkObjectiveState(tx, work, [nextState, nextRank, null, nowIso]);
+    if (!held) await insertWorkOutbox(tx, work, [idemKey, Number(obj.revision), 'verification_ready', null]);
   }
   const res = {
     ok: true,
@@ -345,8 +326,8 @@ async function handleObservedExit(
     finite_op_completed: succeeded,
     duplicate_suppressed: false,
   };
-  await insertWorkEvent(tx, [
-    eventId, idemKey, obj.objective_id, obj.isolation_domain, obj.project_id, Number(obj.revision),
+  await insertWorkEvent(tx, work, [
+    eventId, idemKey, Number(obj.revision),
     'finite_op_exit_observed', principal.principal_id, opId,
     obj.state, nextState, Number(obj.state_rank), nextRank, false,
     JSON.stringify({ exit_code: exitCode, completed_at_utc: completedAt, evidence_sha256: sha256, artifact_ref: artifactRef }),
@@ -377,10 +358,10 @@ export async function handleRecordWakeEvent(
   if (MESSAGE_EVENT_KINDS.includes(eventKind)) return handleMessageEvent(tx, principal, args, ctx);
   if (NOTICE_EVENT_KINDS.includes(eventKind)) return handleNotice(tx, principal, args, ctx);
 
-  const locked = (await selectWorkObjectiveForUpdate(tx, objectiveId))[0];
-  const obj = assertPrincipalCanAccessObjective(principal, projectId, locked);
+  const work = await lockWork(tx, principal, projectId, objectiveId);
+  const obj = work.row;
   const idemKey = buildIdempotencyKey(obj.project_id, obj.isolation_domain, objectiveId, revision, eventId);
-  const replay = cachedWakeReplay((await selectWorkEventByIdempotencyKey(tx, idemKey))[0], principal, projectId, objectiveId);
+  const replay = await storedReply(tx, principal, work, idemKey);
   if (replay) return replay;
 
   if (revision < Number(obj.revision)) {
@@ -389,24 +370,24 @@ export async function handleRecordWakeEvent(
   if (eventKind === 'unrelated_timer') {
     throw new WorkGraphError('ERR_UNBOUND_PICKUP_DENIED', 'Unrelated timer activity cannot count as bound task-specific pickup.');
   }
-  if (eventKind === 'durable_copy_recorded') return handleDurableCopy(tx, principal, obj, args, ctx, idemKey);
-  if (eventKind === 'subscription_event') return handleSubscriptionEvent(tx, principal, obj, args, ctx, idemKey);
+  if (eventKind === 'durable_copy_recorded') return handleDurableCopy(tx, principal, work, args, ctx, idemKey);
+  if (eventKind === 'subscription_event') return handleSubscriptionEvent(tx, principal, work, args, ctx, idemKey);
   if (eventKind === 'finite_op_exit_observed') {
-    return handleObservedExit(tx, principal, obj, args, idemKey, eventId, observedIso, nowIso);
+    return handleObservedExit(tx, principal, work, args, idemKey, eventId, observedIso, nowIso);
   }
   if (eventKind === 'pickup_probe' || eventKind === 'no_reply_notice') {
-    return handlePickupProbeEvent(tx, principal, obj, args, idemKey, eventId, eventKind, observedIso);
+    return handlePickupProbeEvent(tx, principal, work, args, idemKey, eventId, eventKind, observedIso);
   }
   if (eventKind === 'late_ack') {
     const currentRank = Number(obj.state_rank);
-    const activeHolds = await countActiveWorkHolds(tx, objectiveId);
+    const activeHolds = await countActiveWorkHolds(tx, work);
     let nextState = obj.state as WorkObjectiveState;
     let nextRank = currentRank;
     const isParty = principal.principal_id === obj.worker_principal || principal.principal_id === obj.owner_principal;
     if (isParty && currentRank < WORK_STATE_RANK.acked && activeHolds === 0) {
       nextState = 'acked';
       nextRank = WORK_STATE_RANK.acked;
-      await updateWorkObjectiveState(tx, [objectiveId, nextState, nextRank, null, nowIso]);
+      await updateWorkObjectiveState(tx, work, [nextState, nextRank, null, nowIso]);
     }
     const res = {
       ok: true,
@@ -420,8 +401,8 @@ export async function handleRecordWakeEvent(
       late_ack_recorded: true,
       duplicate_suppressed: false,
     };
-    await insertWorkEvent(tx, [
-      eventId, idemKey, objectiveId, obj.isolation_domain, projectId, Number(obj.revision),
+    await insertWorkEvent(tx, work, [
+      eventId, idemKey, Number(obj.revision),
       'late_ack', principal.principal_id, obj.worker_operation_id,
       obj.state, nextState, currentRank, nextRank, false,
       JSON.stringify({ payload_summary: args.payload_summary ?? null }),
@@ -436,7 +417,7 @@ export async function handleRecordWakeEvent(
     || eventKind === 'external_subscription_open'
     || eventKind === 'external_subscription_closed'
   ) {
-    return handleWakeWatchEvent(tx, principal, obj, args, idemKey, eventId, eventKind, observedIso, nowIso);
+    return handleWakeWatchEvent(tx, principal, work, args, idemKey, eventId, eventKind, observedIso, nowIso);
   }
 
   throw new WorkGraphError('ERR_ADMIN_ACTION_DENIED', `Unsupported wake event_kind '${eventKind}'.`);

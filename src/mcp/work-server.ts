@@ -5,7 +5,7 @@
  * Official @modelcontextprotocol/sdk stdio Server backed strictly by GBrain Postgres
  * work_* tables:
  *   - Lists ONLY 11 narrow work_* tools by default (zero broad memory/pages/raw SQL/hold-release);
- *     --shadow-tools adds the recovery and reconciliation tools
+ *     --shadow-tools adds the recovery and reconciliation tools, which otherwise do not exist for a caller
  *   - Enforces presented-token server-side principal & disjoint scope binding on every call
  *   - Suppresses _meta.brain_hot_memory unconditionally on all work_* responses & errors
  *   - Emits AGENT_OPERATOR_v1 CallToolResult envelopes ({ code, error, message })
@@ -49,6 +49,7 @@ export function createWorkMcpServer(opts: WorkMcpServerOptions): Server {
     ...WORK_MCP_TOOL_DEFS,
     ...(opts.includeShadowTools ? WORK_SHADOW_TOOL_DEFS : []),
   ];
+  const offered = new Set(listedDefs.map((t) => t.name));
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: listedDefs.map((t) => ({
@@ -65,7 +66,7 @@ export function createWorkMcpServer(opts: WorkMcpServerOptions): Server {
         ? (request.params.arguments as Record<string, unknown>)
         : {};
     try {
-      const data = await invokeWorkGraphTool(opts.engine, opts.principalToken, name, args, opts.clock);
+      const data = await invokeWorkGraphTool(opts.engine, opts.principalToken, name, args, opts.clock, (tool) => offered.has(tool));
       return {
         content: [{ type: 'text', text: JSON.stringify(data) }],
       };

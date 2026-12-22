@@ -1,30 +1,28 @@
 /**
  * Server-side presented-token authentication & scope enforcement for GBrain Work.
+ * What an authenticated login may reach is decided in access.ts.
  *
  * Rules:
  *   - Caller principal, project_id, task_id, objective_id, thread_id, expires_at,
  *     revoked, and disjoint scopes are derived STRICTLY from Postgres work_principals.
  *   - Zero IMPLIES edges into or out of work_read/work_claim/work_report/work_verify.
  *   - Non-work tokens fail closed on work_*; work_* tokens fail closed on non-work tools.
- *   - Unknown, cross-project, cross-task, and hidden objective denials are byte-identical.
+ *   - A tool the server does not offer gets the reply of a tool that does not exist.
  */
 import { createHash } from 'node:crypto';
 import {
   hasAnyWorkScope,
   hasScope,
-  isWorkOperation,
   requiredWorkScopeForOperation,
 } from '../scope.ts';
 import {
   selectWorkPrincipalByTokenHash,
-  type RawWorkObjectiveRow,
   type RawWorkPrincipalRow,
   type WorkGraphSqlExec,
 } from '../engine-sql/work-graph.ts';
 import {
   toIsoOrNull,
   WorkGraphError,
-  zeroDisclosureError,
   type WorkPrincipal,
 } from './types.ts';
 
@@ -52,7 +50,8 @@ export async function authenticateWorkPrincipal(
   exec: WorkGraphSqlExec,
   rawToken: string | null | undefined,
   toolName: string,
-  now: () => Date = () => new Date(),
+  now: () => Date,
+  isOffered: (tool: string) => boolean,
 ): Promise<WorkPrincipal> {
   if (!rawToken || typeof rawToken !== 'string' || rawToken.trim().length === 0) {
     throw new WorkGraphError('ERR_PRINCIPAL_REVOKED', 'Missing or invalid presented principal token.');
@@ -77,7 +76,7 @@ export async function authenticateWorkPrincipal(
     throw new WorkGraphError('ERR_BLANKET_DATA_DENIED', 'This login names no project, so it can reach no work. The operator sets one.');
   }
 
-  if (!isWorkOperation(toolName)) {
+  if (!isOffered(toolName)) {
     throw new WorkGraphError(
       'ERR_SCOPE_DENIED',
       hasAnyWorkScope(principal.scopes)
@@ -95,52 +94,4 @@ export async function authenticateWorkPrincipal(
   }
 
   return principal;
-}
-
-/** An empty list means the login is not limited to any domain. */
-export function canUseDomain(principal: WorkPrincipal, domain: string): boolean {
-  return principal.isolation_domains.length === 0 || principal.isolation_domains.includes(domain);
-}
-
-export function assertPrincipalCanAccessObjective(
-  principal: WorkPrincipal,
-  requestedProjectId: string,
-  objective: RawWorkObjectiveRow | null | undefined,
-): RawWorkObjectiveRow {
-  if (!objective) {
-    throw zeroDisclosureError();
-  }
-  if (objective.project_id !== requestedProjectId) {
-    throw zeroDisclosureError();
-  }
-  if (principal.project_id !== objective.project_id) {
-    throw zeroDisclosureError();
-  }
-  if (principal.task_id !== null && principal.task_id !== objective.task_id) {
-    throw zeroDisclosureError();
-  }
-  if (principal.objective_id !== null && principal.objective_id !== objective.objective_id) {
-    throw zeroDisclosureError();
-  }
-  if (!canUseDomain(principal, objective.isolation_domain)) {
-    throw zeroDisclosureError();
-  }
-  return objective;
-}
-
-export function assertPrincipalProjectForClaim(
-  principal: WorkPrincipal,
-  requestedProjectId: string,
-  requestedThreadId: string,
-  requestedDomain: string,
-): void {
-  if (principal.project_id !== requestedProjectId) {
-    throw zeroDisclosureError();
-  }
-  if (principal.thread_id !== null && principal.thread_id !== requestedThreadId) {
-    throw zeroDisclosureError();
-  }
-  if (!canUseDomain(principal, requestedDomain)) {
-    throw zeroDisclosureError();
-  }
 }

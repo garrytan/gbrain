@@ -4,10 +4,15 @@
  * Lives under src/core/engine-sql/ so SQL stays once for both PGLite and
  * PostgreSQL without violating the raw-SQL ratchet outside the engines.
  *
+ * No statement about a work item takes a bare id: each takes a WorkHandle,
+ * WorkPermit, WorkLimits or SweepScope, which only work-graph/access.ts makes.
+ *
  * INVARIANT: There is intentionally ZERO SQL statement to clear, deactivate,
  * or delete rows from work_holds in this module (ERR_HOLD_RELEASE_FORBIDDEN).
  */
 import type { BrainEngine } from '../engine.ts';
+import type { SweepScope, UnresolvedWork, WorkHandle, WorkLimits, WorkPermit } from '../work-graph/access.ts';
+import { renderFragment, sqlFragment, type SqlFragment } from './fragment.ts';
 
 export type WorkGraphSqlExec = Pick<BrainEngine, 'executeRaw'>;
 
@@ -233,46 +238,58 @@ export function revokeWorkPrincipalByTokenHash(
   );
 }
 
+/**
+ * The limits of a login on a work item `o`, written once.
+ * Work without a task is outside every task. An empty domain list means no domain limit.
+ */
+export function withinWorkLimits(limits: WorkLimits): SqlFragment {
+  return sqlFragment`o.project_id = ${limits.project_id}
+          AND (${limits.task_id}::text IS NULL OR o.task_id = ${limits.task_id})
+          AND (${limits.objective_id}::text IS NULL OR o.objective_id = ${limits.objective_id})
+          AND (cardinality(${limits.isolation_domains}::text[]) = 0 OR o.isolation_domain = ANY (${limits.isolation_domains}::text[]))`;
+}
+
 export function selectWorkObjective(
   exec: WorkGraphSqlExec,
+  limits: WorkLimits,
   objectiveId: string,
 ): Promise<RawWorkObjectiveRow[]> {
-  return exec.executeRaw<RawWorkObjectiveRow>(
-    `SELECT * FROM work_objectives WHERE objective_id = $1`,
-    [objectiveId],
+  const { text, params } = renderFragment(
+    sqlFragment`SELECT o.* FROM work_objectives o WHERE ${withinWorkLimits(limits)} AND o.objective_id = ${objectiveId}`,
   );
+  return exec.executeRaw<RawWorkObjectiveRow>(text, params);
 }
 
 /** NO KEY: writers still exclude each other, but an event insert elsewhere only needs the key and must not wait. */
 export function selectWorkObjectiveForUpdate(
   exec: WorkGraphSqlExec,
+  limits: WorkLimits,
   objectiveId: string,
 ): Promise<RawWorkObjectiveRow[]> {
-  return exec.executeRaw<RawWorkObjectiveRow>(
-    `SELECT * FROM work_objectives WHERE objective_id = $1 FOR NO KEY UPDATE`,
-    [objectiveId],
+  const { text, params } = renderFragment(
+    sqlFragment`SELECT o.* FROM work_objectives o WHERE ${withinWorkLimits(limits)} AND o.objective_id = ${objectiveId} FOR NO KEY UPDATE`,
   );
+  return exec.executeRaw<RawWorkObjectiveRow>(text, params);
 }
 
-export function insertWorkObjectiveIfAbsent(
+/** Asks about work that does not exist yet. */
+export async function isWithinWorkLimits(
   exec: WorkGraphSqlExec,
-  params: [string, string, string, string | null, string, string],
-): Promise<unknown[]> {
-  return exec.executeRaw(
-    `INSERT INTO work_objectives (
-       objective_id, isolation_domain, project_id, task_id,
-       revision, state, state_rank, pinned_skill_refs, decision_context,
-       authority_level, native_approval_granted, effect_count
-     ) VALUES ($1, $2, $3, $4, 1, 'unclaimed', 0, $5::text::jsonb, $6::text::jsonb, 'context_only', false, 0)
-     ON CONFLICT (objective_id) DO NOTHING`,
-    params,
-  );
+  limits: WorkLimits,
+  [projectId, taskId, objectiveId, isolationDomain]: [projectId: string, taskId: string | null, objectiveId: string, isolationDomain: string],
+): Promise<boolean> {
+  const { text, params } = renderFragment(sqlFragment`
+    SELECT 1 FROM (SELECT ${projectId}::text AS project_id, ${taskId}::text AS task_id,
+                          ${objectiveId}::text AS objective_id, ${isolationDomain}::text AS isolation_domain) o
+     WHERE ${withinWorkLimits(limits)}`);
+  const rows = await exec.executeRaw(text, params);
+  return rows.length > 0;
 }
 
 export function updateWorkObjectiveClaim(
   exec: WorkGraphSqlExec,
+  work: WorkHandle,
   params: [
-    string,
     number,
     number,
     string,
@@ -305,17 +322,18 @@ export function updateWorkObjectiveClaim(
            last_progress_at = NULL,
            progress_deadline_at = NULL,
            updated_at = $14::timestamptz
-     WHERE objective_id = $1
+     WHERE objective_id = $1 AND project_id = $15
        AND revision = $2
        AND state_rank < 2
      RETURNING *`,
-    params,
+    [work.objective_id, ...params, work.project_id],
   );
 }
 
 export function updateWorkObjectiveState(
   exec: WorkGraphSqlExec,
-  params: [string, string, number, string | null, string],
+  work: WorkHandle,
+  params: [string, number, string | null, string],
 ): Promise<RawWorkObjectiveRow[]> {
   return exec.executeRaw<RawWorkObjectiveRow>(
     `UPDATE work_objectives
@@ -323,16 +341,16 @@ export function updateWorkObjectiveState(
            state_rank = $3,
            next_action_owner = COALESCE($4, next_action_owner),
            updated_at = $5::timestamptz
-     WHERE objective_id = $1
+     WHERE objective_id = $1 AND project_id = $6
      RETURNING *`,
-    params,
+    [work.objective_id, ...params, work.project_id],
   );
 }
 
 export function updateWorkObjectiveGenerationClaim(
   exec: WorkGraphSqlExec,
+  work: WorkHandle,
   params: [
-    string,
     number,
     number,
     string,
@@ -369,17 +387,18 @@ export function updateWorkObjectiveGenerationClaim(
            updated_at = $14::timestamptz,
            decision_context = COALESCE($15::text::jsonb, decision_context),
            effect_count = CASE WHEN $16 THEN GREATEST(effect_count, 1) ELSE effect_count + 1 END
-     WHERE objective_id = $1
+     WHERE objective_id = $1 AND project_id = $17
        AND revision = $2
        AND state <> 'verified_closed'
      RETURNING *`,
-    params,
+    [work.objective_id, ...params, work.project_id],
   );
 }
 
 export function updateWorkObjectiveVerifiedClose(
   exec: WorkGraphSqlExec,
-  params: [string, string, string],
+  work: WorkHandle,
+  params: [string, string],
 ): Promise<RawWorkObjectiveRow[]> {
   return exec.executeRaw<RawWorkObjectiveRow>(
     `UPDATE work_objectives
@@ -388,15 +407,16 @@ export function updateWorkObjectiveVerifiedClose(
            verifier_principal = $2,
            closed_at = $3::timestamptz,
            updated_at = $3::timestamptz
-     WHERE objective_id = $1
+     WHERE objective_id = $1 AND project_id = $4
      RETURNING *`,
-    params,
+    [work.objective_id, ...params, work.project_id],
   );
 }
 
 export function releaseWorkObjectiveForReclaim(
   exec: WorkGraphSqlExec,
-  params: [string, number, number, string | null, string],
+  work: WorkHandle,
+  params: [number, number, string | null, string],
 ): Promise<RawWorkObjectiveRow[]> {
   return exec.executeRaw<RawWorkObjectiveRow>(
     `UPDATE work_objectives
@@ -412,37 +432,41 @@ export function releaseWorkObjectiveForReclaim(
            progress_deadline_at = NULL,
            closed_at = NULL,
            updated_at = $5::timestamptz
-     WHERE objective_id = $1
+     WHERE objective_id = $1 AND project_id = $6
        AND revision = $2
        AND state <> 'verified_closed'
      RETURNING *`,
-    params,
+    [work.objective_id, ...params, work.project_id],
   );
 }
 
 export function selectActiveWorkClaim(
   exec: WorkGraphSqlExec,
-  objectiveId: string,
+  work: WorkHandle,
 ): Promise<RawWorkClaimRow[]> {
   return exec.executeRaw<RawWorkClaimRow>(
-    `SELECT * FROM work_claims WHERE objective_id = $1 AND active = true ORDER BY created_at DESC LIMIT 1`,
-    [objectiveId],
+    `SELECT * FROM work_claims WHERE objective_id = $1 AND project_id = $2 AND active = true ORDER BY created_at DESC LIMIT 1`,
+    [work.objective_id, work.project_id],
   );
 }
 
 export function deactivateActiveWorkClaims(
   exec: WorkGraphSqlExec,
-  objectiveId: string,
+  work: WorkHandle,
 ): Promise<unknown[]> {
   return exec.executeRaw(
-    `UPDATE work_claims SET active = false WHERE objective_id = $1 AND active = true`,
-    [objectiveId],
+    `UPDATE work_claims SET active = false WHERE objective_id = $1 AND project_id = $2 AND active = true`,
+    [work.objective_id, work.project_id],
   );
 }
 
 export function insertWorkClaim(
   exec: WorkGraphSqlExec,
-  params: [string, string, string, string, number, number, string, string, string, string, string | null],
+  work: WorkHandle,
+  [claimId, ...claim]: [
+    claimId: string, claimedRevision: number, resultingRevision: number, idempotencyKey: string,
+    claimerPrincipal: string, threadId: string, workerOperationId: string, leaseExpiresAt: string | null,
+  ],
 ): Promise<unknown[]> {
   return exec.executeRaw(
     `INSERT INTO work_claims (
@@ -450,32 +474,34 @@ export function insertWorkClaim(
        claimed_revision, resulting_revision, idempotency_key,
        claimer_principal, thread_id, worker_operation_id, active, lease_expires_at
      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, true, $11::timestamptz)`,
-    params,
+    [claimId, work.objective_id, work.isolation_domain, work.project_id, ...claim],
   );
 }
 
 export function selectWorkEvidence(
   exec: WorkGraphSqlExec,
-  objectiveId: string,
+  work: WorkHandle,
 ): Promise<RawWorkEvidenceRow[]> {
   return exec.executeRaw<RawWorkEvidenceRow>(
-    `SELECT * FROM work_evidence WHERE objective_id = $1 ORDER BY seq ASC`,
-    [objectiveId],
+    `SELECT * FROM work_evidence WHERE objective_id = $1 AND project_id = $2 ORDER BY seq ASC`,
+    [work.objective_id, work.project_id],
   );
 }
 
-export async function countWorkEvidence(exec: WorkGraphSqlExec, objectiveId: string): Promise<number> {
+export async function countWorkEvidence(exec: WorkGraphSqlExec, work: WorkHandle): Promise<number> {
   const rows = await exec.executeRaw<{ cnt: string | number }>(
-    `SELECT COUNT(*)::int AS cnt FROM work_evidence WHERE objective_id = $1`,
-    [objectiveId],
+    `SELECT COUNT(*)::int AS cnt FROM work_evidence WHERE objective_id = $1 AND project_id = $2`,
+    [work.objective_id, work.project_id],
   );
   return Number(rows[0]?.cnt ?? 0);
 }
 
 export function insertWorkEvidence(
   exec: WorkGraphSqlExec,
-  params: [
-    string, string, string, number, string, string, string, string, string, string, string, string, string | null,
+  work: WorkHandle,
+  [evidenceId, ...evidence]: [
+    evidenceId: string, revision: number, idempotencyKey: string, artifactRef: string, sha256: string, provenance: string,
+    workerOperationId: string, attachedBy: string, observedAt: string, evidenceKind: string, verificationResult: string | null,
     eligibleCount: number | null, failureCount: number | null, gateStatus: string | null,
     storageKind: string | null, storageExpiresAt: string | null,
   ],
@@ -488,31 +514,33 @@ export function insertWorkEvidence(
        eligible_count, failure_count, gate_status, storage_kind, storage_expires_at
      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::timestamptz, $12, $13, $14, $15, $16, $17, $18::timestamptz)
      RETURNING *`,
-    params,
+    [evidenceId, work.objective_id, work.project_id, ...evidence],
   );
 }
 
+/** Holds are read by objective alone: one filed under the wrong project still blocks. */
 export function selectActiveWorkHolds(
   exec: WorkGraphSqlExec,
-  objectiveId: string,
+  work: WorkHandle,
 ): Promise<RawWorkHoldRow[]> {
   return exec.executeRaw<RawWorkHoldRow>(
     `SELECT * FROM work_holds WHERE objective_id = $1 AND active = true ORDER BY created_at ASC, hold_id ASC`,
-    [objectiveId],
+    [work.objective_id],
   );
 }
 
-export async function countActiveWorkHolds(exec: WorkGraphSqlExec, objectiveId: string): Promise<number> {
+export async function countActiveWorkHolds(exec: WorkGraphSqlExec, work: WorkHandle): Promise<number> {
   const rows = await exec.executeRaw<{ cnt: string | number }>(
     `SELECT COUNT(*)::int AS cnt FROM work_holds WHERE objective_id = $1 AND active = true`,
-    [objectiveId],
+    [work.objective_id],
   );
   return Number(rows[0]?.cnt ?? 0);
 }
 
 export function insertWorkHold(
   exec: WorkGraphSqlExec,
-  params: [string, string, string, string, string, string, waitingOn: string | null],
+  work: WorkHandle,
+  [holdId, ...hold]: [holdId: string, reason: string, holdKind: string, placedBy: string, waitingOn: string | null],
 ): Promise<RawWorkHoldRow[]> {
   return exec.executeRaw<RawWorkHoldRow>(
     `INSERT INTO work_holds (
@@ -520,57 +548,67 @@ export function insertWorkHold(
      ) VALUES ($1, $2, $3, $4, $5, $6, $7, true)
      ON CONFLICT (objective_id, hold_id) DO NOTHING
      RETURNING *`,
-    params,
+    [holdId, work.objective_id, work.project_id, ...hold],
   );
 }
 
 export function selectWorkEventByIdempotencyKey(
   exec: WorkGraphSqlExec,
+  work: WorkHandle,
   idempotencyKey: string,
 ): Promise<RawWorkEventRow[]> {
   return exec.executeRaw<RawWorkEventRow>(
-    `SELECT * FROM work_events WHERE idempotency_key = $1`,
-    [idempotencyKey],
+    `SELECT * FROM work_events WHERE idempotency_key = $1 AND objective_id = $2 AND project_id = $3`,
+    [idempotencyKey, work.objective_id, work.project_id],
+  );
+}
+
+/** One alert id is used once per login limits, whichever work it named, so this looks past the work it is asked about. */
+export function selectWorkAlertByKey(
+  exec: WorkGraphSqlExec,
+  target: WorkHandle | UnresolvedWork,
+  idempotencyKey: string,
+): Promise<Array<Pick<RawWorkEventRow, 'objective_id' | 'result_json'>>> {
+  return exec.executeRaw<Pick<RawWorkEventRow, 'objective_id' | 'result_json'>>(
+    `SELECT objective_id, result_json FROM work_events WHERE idempotency_key = $1 AND project_id = $2`,
+    [idempotencyKey, target.project_id],
   );
 }
 
 export function selectWorkLateAcks(
   exec: WorkGraphSqlExec,
-  objectiveId: string,
+  work: WorkHandle,
 ): Promise<RawWorkEventRow[]> {
   return exec.executeRaw<RawWorkEventRow>(
-    `SELECT * FROM work_events WHERE objective_id = $1 AND event_kind = 'late_ack' ORDER BY seq ASC`,
-    [objectiveId],
+    `SELECT * FROM work_events WHERE objective_id = $1 AND project_id = $2 AND event_kind = 'late_ack' ORDER BY seq ASC`,
+    [work.objective_id, work.project_id],
   );
 }
 
 export function selectWorkEventsByKind(
   exec: WorkGraphSqlExec,
-  objectiveId: string,
+  work: WorkHandle,
   eventKind: string,
 ): Promise<RawWorkEventRow[]> {
   return exec.executeRaw<RawWorkEventRow>(
-    `SELECT * FROM work_events WHERE objective_id = $1 AND event_kind = $2 ORDER BY seq ASC`,
-    [objectiveId, eventKind],
+    `SELECT * FROM work_events WHERE objective_id = $1 AND project_id = $3 AND event_kind = $2 ORDER BY seq ASC`,
+    [work.objective_id, eventKind, work.project_id],
   );
 }
 
 export function selectWorkEventsForObjective(
   exec: WorkGraphSqlExec,
-  objectiveId: string,
+  work: WorkHandle,
 ): Promise<RawWorkEventRow[]> {
   return exec.executeRaw<RawWorkEventRow>(
-    `SELECT * FROM work_events WHERE objective_id = $1 ORDER BY seq ASC`,
-    [objectiveId],
+    `SELECT * FROM work_events WHERE objective_id = $1 AND project_id = $2 ORDER BY seq ASC`,
+    [work.objective_id, work.project_id],
   );
 }
 
 export type WorkEventParams = [
   eventId: string,
-  idempotencyKey: string | null,
-  objectiveId: string | null,
-  isolationDomain: string,
-  projectId: string,
+  idempotencyKey: string,
   revision: number,
   eventKind: string,
   actorPrincipal: string,
@@ -585,8 +623,12 @@ export type WorkEventParams = [
   observedAtUtc: string | null,
 ];
 
+function eventValues(work: WorkHandle | UnresolvedWork, [eventId, idempotencyKey, ...event]: WorkEventParams): unknown[] {
+  return [eventId, idempotencyKey, work.objective_id, work.isolation_domain, work.project_id, ...event];
+}
+
 /** Stamped when written, not when its transaction began, so a recorded deadline miss is never dated before the deadline. */
-export function insertWorkEvent(exec: WorkGraphSqlExec, params: WorkEventParams): Promise<RawWorkEventRow[]> {
+export function insertWorkEvent(exec: WorkGraphSqlExec, work: WorkHandle, params: WorkEventParams): Promise<RawWorkEventRow[]> {
   return exec.executeRaw<RawWorkEventRow>(
     `INSERT INTO work_events (
        event_id, idempotency_key, objective_id, isolation_domain, project_id,
@@ -600,12 +642,12 @@ export function insertWorkEvent(exec: WorkGraphSqlExec, params: WorkEventParams)
        $14, $15::text::jsonb, $16::text::jsonb, $17::timestamptz, clock_timestamp()
      )
      RETURNING *`,
-    params,
+    eventValues(work, params),
   );
 }
 
 /** Adds nothing and returns no row when the key is already recorded, including by a caller committing at the same moment. */
-export function insertWorkEventOnce(exec: WorkGraphSqlExec, params: WorkEventParams): Promise<RawWorkEventRow[]> {
+export function insertWorkEventOnce(exec: WorkGraphSqlExec, work: WorkHandle | UnresolvedWork, params: WorkEventParams): Promise<RawWorkEventRow[]> {
   return exec.executeRaw<RawWorkEventRow>(
     `INSERT INTO work_events (
        event_id, idempotency_key, objective_id, isolation_domain, project_id,
@@ -620,34 +662,38 @@ export function insertWorkEventOnce(exec: WorkGraphSqlExec, params: WorkEventPar
      )
      ON CONFLICT (idempotency_key) DO NOTHING
      RETURNING *`,
-    params,
+    eventValues(work, params),
   );
 }
 
 export function selectWorkWatch(
   exec: WorkGraphSqlExec,
-  objectiveId: string,
+  work: WorkHandle,
   watchId: string,
 ): Promise<RawWorkWatchRow[]> {
   return exec.executeRaw<RawWorkWatchRow>(
-    `SELECT * FROM work_watches WHERE objective_id = $1 AND watch_id = $2`,
-    [objectiveId, watchId],
+    `SELECT * FROM work_watches WHERE objective_id = $1 AND project_id = $3 AND watch_id = $2`,
+    [work.objective_id, watchId, work.project_id],
   );
 }
 
 export function selectWorkWatchesForObjective(
   exec: WorkGraphSqlExec,
-  objectiveId: string,
+  work: WorkHandle,
 ): Promise<RawWorkWatchRow[]> {
   return exec.executeRaw<RawWorkWatchRow>(
-    `SELECT * FROM work_watches WHERE objective_id = $1 ORDER BY updated_at ASC, watch_id ASC`,
-    [objectiveId],
+    `SELECT * FROM work_watches WHERE objective_id = $1 AND project_id = $2 ORDER BY updated_at ASC, watch_id ASC`,
+    [work.objective_id, work.project_id],
   );
 }
 
 export function upsertWorkWatch(
   exec: WorkGraphSqlExec,
-  params: [string, string, string, string, string, string, number, number, string, string | null, string | null, string, expiresAt: string | null],
+  work: WorkHandle,
+  [watchId, ...watch]: [
+    watchId: string, watchKind: string, status: string, disposition: string, scheduleVersion: number, fireCount: number,
+    skippedEvents: string, rearmedAt: string | null, cancelledAt: string | null, updatedAt: string, expiresAt: string | null,
+  ],
 ): Promise<RawWorkWatchRow[]> {
   return exec.executeRaw<RawWorkWatchRow>(
     `INSERT INTO work_watches (
@@ -667,7 +713,7 @@ export function upsertWorkWatch(
        expires_at = EXCLUDED.expires_at,
        updated_at = EXCLUDED.updated_at
      RETURNING *`,
-    params,
+    [watchId, work.objective_id, work.project_id, ...watch],
   );
 }
 
@@ -679,11 +725,8 @@ export function upsertWorkWatch(
  */
 export function selectActionableWorkObjectives(
   exec: WorkGraphSqlExec,
-  params: [
-    projectId: string,
-    taskId: string | null,
-    objectiveId: string | null,
-    isolationDomains: string[],
+  limits: WorkLimits,
+  [callerPrincipal, serverNow, bucket, limit, afterCreatedAt, afterObjectiveId]: [
     callerPrincipal: string,
     serverNow: string,
     bucket: string | null,
@@ -692,8 +735,8 @@ export function selectActionableWorkObjectives(
     afterObjectiveId: string | null,
   ],
 ): Promise<RawActionableObjectiveRow[]> {
-  return exec.executeRaw<RawActionableObjectiveRow>(
-    `WITH scoped AS (
+  const { text, params } = renderFragment(
+    sqlFragment`WITH scoped AS (
        SELECT o.*,
               COALESCE(c.lease_expires_at, o.next_deadline_utc) AS lease_expires_at,
               EXISTS (SELECT 1 FROM work_evidence e
@@ -725,10 +768,7 @@ export function selectActionableWorkObjectives(
                 WHERE w.objective_id = o.objective_id AND w.watch_kind = 'external_subscription' AND w.status = 'open') AS open_external_subscriptions
          FROM work_objectives o
          LEFT JOIN work_claims c ON c.objective_id = o.objective_id AND c.active = true
-        WHERE o.project_id = $1
-          AND ($2::text IS NULL OR o.task_id = $2)
-          AND ($3::text IS NULL OR o.objective_id = $3)
-          AND (cardinality($4::text[]) = 0 OR o.isolation_domain = ANY ($4::text[]))
+        WHERE ${withinWorkLimits(limits)}
           AND o.state <> 'verified_closed'
           AND NOT EXISTS (SELECT 1 FROM work_holds h WHERE h.objective_id = o.objective_id AND h.active = true)
      ), bucketed AS (
@@ -737,15 +777,15 @@ export function selectActionableWorkObjectives(
               (s.state = 'unclaimed' AND s.just_recovered) AS overdue_pickup,
               (s.state = 'unclaimed' AND s.just_stalled) AS stalled_progress,
               COALESCE(s.state_rank BETWEEN 2 AND 6
-                AND s.lease_expires_at <= $6::timestamptz
+                AND s.lease_expires_at <= ${serverNow}::timestamptz
                 AND NOT (s.state = 'verification_pending' AND s.finished), false) AS expired_lease,
               (s.state = 'verification_pending' AND s.finished AND NOT s.sole_copy
-                AND s.owner_principal IS DISTINCT FROM $5 AND s.worker_principal IS DISTINCT FROM $5) AS ready_to_verify
+                AND s.owner_principal IS DISTINCT FROM ${callerPrincipal} AND s.worker_principal IS DISTINCT FROM ${callerPrincipal}) AS ready_to_verify
          FROM scoped s
      ), matched AS (
        SELECT b.*, (b.ready_to_verify AND b.open_external_subscriptions > 0) AS stranded_completion
          FROM bucketed b
-        WHERE CASE COALESCE($7::text, 'any')
+        WHERE CASE COALESCE(${bucket}::text, 'any')
                 WHEN 'unclaimed_ready' THEN b.unclaimed_ready
                 WHEN 'overdue_pickup' THEN b.overdue_pickup
                 WHEN 'stalled_progress' THEN b.stalled_progress
@@ -757,16 +797,16 @@ export function selectActionableWorkObjectives(
      ), page AS (
        SELECT m.*, m.created_at::text AS sort_at
          FROM matched m
-        WHERE $9::text IS NULL OR (m.created_at, m.objective_id) > ($9::text::timestamptz, $10::text)
+        WHERE ${afterCreatedAt}::text IS NULL OR (m.created_at, m.objective_id) > (${afterCreatedAt}::text::timestamptz, ${afterObjectiveId}::text)
         ORDER BY m.created_at ASC, m.objective_id ASC
-        LIMIT $8
+        LIMIT ${limit}
      )
      SELECT p.*, t.total_count
        FROM (SELECT COUNT(*)::int AS total_count FROM matched) t
        LEFT JOIN page p ON true
       ORDER BY p.created_at ASC, p.objective_id ASC`,
-    params,
   );
+  return exec.executeRaw<RawActionableObjectiveRow>(text, params);
 }
 
 /**
@@ -775,6 +815,7 @@ export function selectActionableWorkObjectives(
  */
 export function lockOverdueWorkPickups(
   exec: WorkGraphSqlExec,
+  _sweep: SweepScope,
   params: [serverNow: string, limit: number],
 ): Promise<RawWorkObjectiveRow[]> {
   return exec.executeRaw<RawWorkObjectiveRow>(
@@ -798,6 +839,7 @@ export function lockOverdueWorkPickups(
 /** Work whose worker reported progress once and then went quiet. Blocked and submitted work waits on someone else, so it is left alone. */
 export function lockStalledWork(
   exec: WorkGraphSqlExec,
+  _sweep: SweepScope,
   params: [serverNow: string, limit: number],
 ): Promise<RawWorkObjectiveRow[]> {
   return exec.executeRaw<RawWorkObjectiveRow>(
@@ -815,27 +857,29 @@ export function lockStalledWork(
 /** Progress is dated by the server and never moves back, even when two reports commit out of order. */
 export function updateWorkProgress(
   exec: WorkGraphSqlExec,
-  params: [objectiveId: string, serverNow: string],
+  work: WorkHandle,
+  params: [serverNow: string],
 ): Promise<unknown[]> {
   return exec.executeRaw(
     `UPDATE work_objectives
         SET last_progress_at = GREATEST(last_progress_at, $2::timestamptz),
             progress_deadline_at = GREATEST(last_progress_at, $2::timestamptz) + make_interval(secs => progress_grace_seconds)
-      WHERE objective_id = $1`,
-    params,
+      WHERE objective_id = $1 AND project_id = $3`,
+    [work.objective_id, ...params, work.project_id],
   );
 }
 
 export function updateWorkGrace(
   exec: WorkGraphSqlExec,
-  params: [objectiveId: string, pickupGraceSeconds: number | null, progressGraceSeconds: number | null],
+  work: WorkHandle,
+  params: [pickupGraceSeconds: number | null, progressGraceSeconds: number | null],
 ): Promise<unknown[]> {
   return exec.executeRaw(
     `UPDATE work_objectives
         SET pickup_grace_seconds = COALESCE($2::int, pickup_grace_seconds),
             progress_grace_seconds = COALESCE($3::int, progress_grace_seconds)
-      WHERE objective_id = $1`,
-    params,
+      WHERE objective_id = $1 AND project_id = $4`,
+    [work.objective_id, ...params, work.project_id],
   );
 }
 
@@ -873,21 +917,16 @@ export async function isActiveWorkPrincipalInProject(
   return rows.length > 0;
 }
 
-export function insertRoutedWorkObjective(
-  exec: WorkGraphSqlExec,
-  params: [
-    objectiveId: string,
-    isolationDomain: string,
-    projectId: string,
-    taskId: string | null,
-    pinnedSkillRefs: string,
-    decisionContext: string,
-    nextActionOwner: string,
-    pickupGraceSeconds: number,
-    progressGraceSeconds: number | null,
-    dependsOn: string[],
-  ],
-): Promise<RawWorkObjectiveRow[]> {
+export interface NewWorkDetails {
+  pinnedSkillRefs?: string;
+  decisionContext?: string;
+  nextActionOwner: string | null;
+  pickupGraceSeconds: number;
+  progressGraceSeconds?: number | null;
+  dependsOn?: readonly WorkHandle[];
+}
+
+export function insertWorkObjective(exec: WorkGraphSqlExec, permit: WorkPermit, details: NewWorkDetails): Promise<RawWorkObjectiveRow[]> {
   return exec.executeRaw<RawWorkObjectiveRow>(
     `INSERT INTO work_objectives (
        objective_id, isolation_domain, project_id, task_id, pinned_skill_refs, decision_context,
@@ -895,16 +934,20 @@ export function insertRoutedWorkObjective(
      ) VALUES ($1, $2, $3, $4, $5::text::jsonb, $6::text::jsonb, $7, $8, $9, $10::text[])
      ON CONFLICT (objective_id) DO NOTHING
      RETURNING *`,
-    params,
+    [
+      permit.objective_id, permit.isolation_domain, permit.project_id, permit.task_id,
+      details.pinnedSkillRefs ?? '[]', details.decisionContext ?? '{}',
+      details.nextActionOwner, details.pickupGraceSeconds, details.progressGraceSeconds ?? null,
+      (details.dependsOn ?? []).map((work) => work.objective_id),
+    ],
   );
 }
 
 export function insertWorkOutbox(
   exec: WorkGraphSqlExec,
-  params: [
+  work: WorkHandle,
+  [idempotencyKey, ...notice]: [
     idempotencyKey: string,
-    objectiveId: string,
-    projectId: string,
     revision: number,
     kind: 'objective_routed' | 'pickup_recovered' | 'verification_ready',
     targetPrincipal: string | null,
@@ -914,6 +957,6 @@ export function insertWorkOutbox(
     `INSERT INTO work_outbox (idempotency_key, objective_id, project_id, revision, kind, target_principal)
      VALUES ($1, $2, $3, $4, $5, $6)
      ON CONFLICT (idempotency_key) DO NOTHING`,
-    params,
+    [idempotencyKey, work.objective_id, work.project_id, ...notice],
   );
 }

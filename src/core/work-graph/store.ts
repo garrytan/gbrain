@@ -11,6 +11,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
+import { isWorkOperation } from '../scope.ts';
 import { hasPendingMigrations } from '../migrate-pending.ts';
 import {
   countActiveWorkHolds,
@@ -20,7 +21,6 @@ import {
   insertWorkEvent,
   insertWorkEvidence,
   insertWorkHold,
-  insertWorkObjectiveIfAbsent,
   insertWorkOutbox,
   isActiveWorkPrincipalInProject,
   releaseWorkObjectiveForReclaim,
@@ -32,8 +32,6 @@ import {
   selectWorkEventsForObjective,
   selectWorkEvidence,
   selectWorkLateAcks,
-  selectWorkObjective,
-  selectWorkObjectiveForUpdate,
   selectWorkServerNow,
   selectWorkWatchesForObjective,
   updateWorkObjectiveClaim,
@@ -43,7 +41,6 @@ import {
   updateWorkGrace,
   updateWorkProgress,
   upsertWorkPrincipal,
-  type RawWorkEventRow,
   type RawWorkEvidenceRow,
   type RawWorkObjectiveRow,
   type WorkGraphSqlExec,
@@ -52,15 +49,11 @@ import { selectInboxCursor } from '../engine-sql/work-graph-findings.ts';
 import { handleListActionable } from './discovery.ts';
 import { assertCloseable, isFinished, parseGateCounts, parseStorage } from './evidence.ts';
 import { handleRecoverUnclaimed } from './recovery.ts';
-import { handleCreateObjective, parseGraceSeconds } from './routing.ts';
+import { DEFAULT_PICKUP_GRACE_SECONDS, handleCreateObjective, parseGraceSeconds } from './routing.ts';
 import { computeStrandedCompletionState, deriveVerificationVerdict, handleShadowDiff } from './shadow.ts';
 import { handleRecordWakeEvent } from './wake.ts';
-import {
-  assertPrincipalCanAccessObjective,
-  assertPrincipalProjectForClaim,
-  authenticateWorkPrincipal,
-  hashWorkToken,
-} from './auth.ts';
+import { createWork, lockPermitted, lockWork, permitClaim, readWork, storedReply, type WorkHandle } from './access.ts';
+import { authenticateWorkPrincipal, hashWorkToken } from './auth.ts';
 import {
   buildIdempotencyKey,
   classifyWorkEvidence,
@@ -74,7 +67,6 @@ import {
   validatePinnedSkillRefs,
   WORK_STATE_RANK,
   WorkGraphError,
-  zeroDisclosureError,
   type PinnedSkillRef,
   type WorkObjectiveState,
   type WorkPrincipal,
@@ -98,24 +90,6 @@ function asPositiveInt(val: unknown, label: string): number {
     throw new WorkGraphError('ERR_STALE_REVISION', `${label} must be a positive integer.`);
   }
   return val;
-}
-
-function cachedResultIfMatching(
-  existing: RawWorkEventRow | undefined,
-  principal: WorkPrincipal,
-  projectId: string,
-  objectiveId: string,
-): Record<string, unknown> | null {
-  if (!existing) return null;
-  if (
-    existing.actor_principal !== principal.principal_id
-    || existing.project_id !== projectId
-    || existing.objective_id !== objectiveId
-  ) {
-    return null;
-  }
-  const prev = parseJsonObject(existing.result_json);
-  return { ...prev, duplicate_suppressed: true };
 }
 
 /** Finishes any pending schema upgrade before serving: an interrupted one leaves the tables in place at the old version. */
@@ -183,16 +157,16 @@ async function handleGetStatus(
 ): Promise<Record<string, unknown>> {
   const projectId = asNonEmptyString(args.project_id, 'project_id');
   const objectiveId = asNonEmptyString(args.objective_id, 'objective_id');
-  const rows = await selectWorkObjective(tx, objectiveId);
-  const obj = assertPrincipalCanAccessObjective(principal, projectId, rows[0]);
+  const work = await readWork(tx, principal, projectId, objectiveId);
+  const obj = work.row;
   const [holds, evidence, lateAckEvents, activeClaims, allEvents, watches, inboxCursor] = await Promise.all([
-    selectActiveWorkHolds(tx, objectiveId),
-    selectWorkEvidence(tx, objectiveId),
-    selectWorkLateAcks(tx, objectiveId),
-    selectActiveWorkClaim(tx, objectiveId),
-    selectWorkEventsForObjective(tx, objectiveId),
-    selectWorkWatchesForObjective(tx, objectiveId),
-    selectInboxCursor(tx, objectiveId),
+    selectActiveWorkHolds(tx, work),
+    selectWorkEvidence(tx, work),
+    selectWorkLateAcks(tx, work),
+    selectActiveWorkClaim(tx, work),
+    selectWorkEventsForObjective(tx, work),
+    selectWorkWatchesForObjective(tx, work),
+    selectInboxCursor(tx, work),
   ]);
   const failedEvents = allEvents.filter((ev) => ev.event_kind === 'verification_failed');
   const recoveryEvents = allEvents.filter((ev) => ev.event_kind === 'unbound_pickup_recovery');
@@ -313,8 +287,7 @@ async function handleGetDecisionContext(
 ): Promise<Record<string, unknown>> {
   const projectId = asNonEmptyString(args.project_id, 'project_id');
   const objectiveId = asNonEmptyString(args.objective_id, 'objective_id');
-  const rows = await selectWorkObjective(tx, objectiveId);
-  const obj = assertPrincipalCanAccessObjective(principal, projectId, rows[0]);
+  const obj = (await readWork(tx, principal, projectId, objectiveId)).row;
   return {
     ok: true,
     objective_id: obj.objective_id,
@@ -364,11 +337,12 @@ interface ResolvedClaimTransition {
 async function resolveClaimTransition(
   tx: WorkGraphSqlExec,
   principal: WorkPrincipal,
-  obj: RawWorkObjectiveRow,
+  work: WorkHandle,
   claimMode: WorkClaimMode,
   args: Record<string, unknown>,
   nowMs: number,
 ): Promise<ResolvedClaimTransition> {
+  const obj = work.row;
   const currentRank = Number(obj.state_rank);
   const currentRev = Number(obj.revision);
   if (obj.state === 'verified_closed') {
@@ -380,8 +354,8 @@ async function resolveClaimTransition(
       throw new WorkGraphError('ERR_STALE_REVISION', 'Objective has no active claim lease to reclaim.');
     }
     const recoveries = [
-      ...await selectWorkEventsByKind(tx, obj.objective_id, 'unbound_pickup_recovery'),
-      ...await selectWorkEventsByKind(tx, obj.objective_id, 'stalled_progress_recovery'),
+      ...await selectWorkEventsByKind(tx, work, 'unbound_pickup_recovery'),
+      ...await selectWorkEventsByKind(tx, work, 'stalled_progress_recovery'),
     ];
     const recoveryEv = recoveries.find((ev) => Number(ev.revision) === currentRev);
     const requiredKind = RECOVERY_KIND_BY_MODE[claimMode];
@@ -445,9 +419,9 @@ async function resolveClaimTransition(
     };
   }
 
-  const activeClaim = (await selectActiveWorkClaim(tx, obj.objective_id))[0];
+  const activeClaim = (await selectActiveWorkClaim(tx, work))[0];
   const leaseExpiresIso = resolveLeaseExpiryIso(activeClaim, obj);
-  const evidence = await selectWorkEvidence(tx, obj.objective_id);
+  const evidence = await selectWorkEvidence(tx, work);
   if (claimMode === 'reclaim_expired' && isLeaseExpiredAt(leaseExpiresIso, obj, evidence, nowMs)) {
     return {
       eventKind: 'claim_reclaimed',
@@ -501,7 +475,7 @@ async function handleClaim(
   const targetState = rawState as WorkObjectiveState;
   const claimMode = parseClaimMode(args);
   const pinnedRefs = validatePinnedSkillRefs(args.pinned_skill_refs);
-  assertPrincipalProjectForClaim(principal, projectId, threadId, isolationDomain);
+  const permit = await permitClaim(tx, principal, objectiveId, { project_id: projectId, isolation_domain: isolationDomain }, threadId);
   if (principal.role === 'observer') {
     throw new WorkGraphError('ERR_SCOPE_DENIED', 'An observer records what other workers did and cannot claim work.');
   }
@@ -521,24 +495,17 @@ async function handleClaim(
 
   const idemKey = buildIdempotencyKey(projectId, isolationDomain, objectiveId, expectedRevision, eventId);
   if (expectedRevision === 1) {
-    await insertWorkObjectiveIfAbsent(tx, [
-      objectiveId,
-      isolationDomain,
-      projectId,
-      principal.task_id,
-      JSON.stringify(pinnedRefs),
-      '{}',
-    ]);
+    await createWork(tx, permit, {
+      pinnedSkillRefs: JSON.stringify(pinnedRefs), nextActionOwner: null, pickupGraceSeconds: DEFAULT_PICKUP_GRACE_SECONDS,
+    });
   }
-  const locked = (await selectWorkObjectiveForUpdate(tx, objectiveId))[0];
-  const obj = assertPrincipalCanAccessObjective(principal, projectId, locked);
-  if (obj.isolation_domain !== isolationDomain) throw zeroDisclosureError();
+  const work = await lockPermitted(tx, permit);
+  const obj = work.row;
 
-  const existingAfterLock = (await selectWorkEventByIdempotencyKey(tx, idemKey))[0];
-  const replayAfterLock = cachedResultIfMatching(existingAfterLock, principal, projectId, objectiveId);
-  if (replayAfterLock) return replayAfterLock;
+  const replay = await storedReply(tx, principal, work, idemKey);
+  if (replay) return replay;
 
-  const activeHolds = await countActiveWorkHolds(tx, objectiveId);
+  const activeHolds = await countActiveWorkHolds(tx, work);
   if (activeHolds > 0) {
     throw new WorkGraphError('ERR_HOLD_RELEASE_FORBIDDEN', 'Active work hold blocks claim mutation.');
   }
@@ -559,8 +526,8 @@ async function handleClaim(
       effect_count: Number(obj.effect_count),
       duplicate_suppressed: false,
     };
-    await insertWorkEvent(tx, [
-      eventId, idemKey, objectiveId, obj.isolation_domain, projectId, currentRev,
+    await insertWorkEvent(tx, work, [
+      eventId, idemKey, currentRev,
       'late_ack', principal.principal_id, obj.worker_operation_id,
       obj.state, obj.state, currentRank, currentRank, false,
       JSON.stringify({ payload_summary: 'Late ACK via work_claim' }), JSON.stringify(res),
@@ -573,14 +540,14 @@ async function handleClaim(
     throw new WorkGraphError('ERR_STALE_REVISION', `Expected revision ${expectedRevision}, current revision is ${currentRev}.`);
   }
 
-  if (obj.depends_on.length > 0 && !(await selectWorkEventByIdempotencyKey(tx, `unblock:${objectiveId}`))[0]) {
+  if (obj.depends_on.length > 0 && !(await selectWorkEventByIdempotencyKey(tx, work, `unblock:${objectiveId}`))[0]) {
     throw new WorkGraphError('ERR_DEPENDENCY_OPEN', 'This work waits for prerequisites that are not all verified_closed yet; it is listed in unclaimed_ready once they are.');
   }
 
   const observedIso = typeof args.observed_at_utc === 'string' && args.observed_at_utc.trim()
     ? args.observed_at_utc.trim()
     : nowIso;
-  const transition = await resolveClaimTransition(tx, principal, obj, claimMode, args, nowMs);
+  const transition = await resolveClaimTransition(tx, principal, work, claimMode, args, nowMs);
 
   const nextRev = currentRev + 1;
   const targetRank = WORK_STATE_RANK[targetState];
@@ -595,18 +562,18 @@ async function handleClaim(
     : null;
 
   if (transition.deactivatePriorClaims) {
-    await deactivateActiveWorkClaims(tx, objectiveId);
+    await deactivateActiveWorkClaims(tx, work);
   }
 
   const updated = transition.deactivatePriorClaims || decisionContextJson !== null
-    ? (await updateWorkObjectiveGenerationClaim(tx, [
-        objectiveId, expectedRevision, nextRev, targetState, targetRank,
+    ? (await updateWorkObjectiveGenerationClaim(tx, work, [
+        expectedRevision, nextRev, targetState, targetRank,
         principal.principal_id, assignee, threadId, workerOpId,
         nextActionOwner, nextDeadlineUtc, JSON.stringify(finalPinned), nowIso, nowIso,
         decisionContextJson, transition.preserveSingleEffect,
       ]))[0]
-    : (await updateWorkObjectiveClaim(tx, [
-        objectiveId, expectedRevision, nextRev, targetState, targetRank,
+    : (await updateWorkObjectiveClaim(tx, work, [
+        expectedRevision, nextRev, targetState, targetRank,
         principal.principal_id, assignee, threadId, workerOpId,
         nextActionOwner, nextDeadlineUtc, JSON.stringify(finalPinned), nowIso, nowIso,
       ]))[0];
@@ -615,12 +582,9 @@ async function handleClaim(
   }
 
   const assignedGrace = targetState === 'assigned' ? pickupGrace : null;
-  if (assignedGrace !== null || progressGrace !== null) await updateWorkGrace(tx, [objectiveId, assignedGrace, progressGrace]);
-  await insertWorkClaim(tx, [
+  if (assignedGrace !== null || progressGrace !== null) await updateWorkGrace(tx, work, [assignedGrace, progressGrace]);
+  await insertWorkClaim(tx, work, [
     `clm_${randomUUID()}`,
-    objectiveId,
-    isolationDomain,
-    projectId,
     expectedRevision,
     nextRev,
     idemKey,
@@ -649,8 +613,8 @@ async function handleClaim(
     duplicate_suppressed: false,
     ...transition.extraResult,
   };
-  await insertWorkEvent(tx, [
-    eventId, idemKey, objectiveId, isolationDomain, projectId, nextRev,
+  await insertWorkEvent(tx, work, [
+    eventId, idemKey, nextRev,
     transition.eventKind, principal.principal_id, workerOpId,
     obj.state, updated.state, currentRank, Number(updated.state_rank), false,
     JSON.stringify({
@@ -738,10 +702,10 @@ async function handleReport(
     throw new WorkGraphError('ERR_ADMIN_ACTION_DENIED', `Unsupported report_kind '${reportKind}'.`);
   }
 
-  const locked = (await selectWorkObjectiveForUpdate(tx, objectiveId))[0];
-  const obj = assertPrincipalCanAccessObjective(principal, projectId, locked);
+  const work = await lockWork(tx, principal, projectId, objectiveId);
+  const obj = work.row;
   const idemKey = buildIdempotencyKey(obj.project_id, obj.isolation_domain, objectiveId, revision, eventId);
-  const replay = cachedResultIfMatching((await selectWorkEventByIdempotencyKey(tx, idemKey))[0], principal, projectId, objectiveId);
+  const replay = await storedReply(tx, principal, work, idemKey);
   if (replay) return replay;
 
   if (revision < Number(obj.revision)) {
@@ -755,12 +719,12 @@ async function handleReport(
   }
   assertReportFollowsDispatch(obj, observedIso, nowIso);
 
-  const activeHolds = await countActiveWorkHolds(tx, objectiveId);
+  const activeHolds = await countActiveWorkHolds(tx, work);
   const next = nextStateForReport(obj, reportKind, activeHolds, args.exit_code === undefined || args.exit_code === 0);
-  const updated = (await updateWorkObjectiveState(tx, [objectiveId, next.state, next.rank, null, nowIso]))[0]!;
-  if (updated.state !== 'verified_closed') await updateWorkProgress(tx, [objectiveId, nowIso]);
+  const updated = (await updateWorkObjectiveState(tx, work, [next.state, next.rank, null, nowIso]))[0]!;
+  if (updated.state !== 'verified_closed') await updateWorkProgress(tx, work, [nowIso]);
   if (next.state === 'verification_pending' && obj.state !== 'verification_pending') {
-    await insertWorkOutbox(tx, [idemKey, objectiveId, projectId, Number(updated.revision), 'verification_ready', null]);
+    await insertWorkOutbox(tx, work, [idemKey, Number(updated.revision), 'verification_ready', null]);
   }
   const res = {
     ok: true,
@@ -784,8 +748,8 @@ async function handleReport(
     reportPayload.completed_at_utc = args.completed_at_utc.trim();
     if (args.exit_code === 0) reportPayload.finite_op_completed = true;
   }
-  await insertWorkEvent(tx, [
-    eventId, idemKey, objectiveId, obj.isolation_domain, projectId, Number(updated.revision),
+  await insertWorkEvent(tx, work, [
+    eventId, idemKey, Number(updated.revision),
     `report:${reportKind}`, principal.principal_id, workerOpId,
     obj.state, updated.state, Number(obj.state_rank), Number(updated.state_rank), false,
     JSON.stringify(reportPayload), JSON.stringify(res), observedIso,
@@ -812,10 +776,10 @@ async function handleAttachEvidence(
     throw new WorkGraphError('ERR_MISSING_OR_INVALID_EVIDENCE', 'sha256 must be a 64-character lowercase hex digest.');
   }
 
-  const locked = (await selectWorkObjectiveForUpdate(tx, objectiveId))[0];
-  const obj = assertPrincipalCanAccessObjective(principal, projectId, locked);
+  const work = await lockWork(tx, principal, projectId, objectiveId);
+  const obj = work.row;
   const idemKey = buildIdempotencyKey(obj.project_id, obj.isolation_domain, objectiveId, revision, eventId);
-  const replay = cachedResultIfMatching((await selectWorkEventByIdempotencyKey(tx, idemKey))[0], principal, projectId, objectiveId);
+  const replay = await storedReply(tx, principal, work, idemKey);
   if (replay) return replay;
 
   if (revision < Number(obj.revision)) {
@@ -836,12 +800,12 @@ async function handleAttachEvidence(
   }
   const gate = parseGateCounts(args, evidenceKind, verificationResult);
   const storage = parseStorage(args);
-  await insertWorkEvidence(tx, [
-    evidenceId, objectiveId, projectId, Number(obj.revision), idemKey,
+  await insertWorkEvidence(tx, work, [
+    evidenceId, Number(obj.revision), idemKey,
     artifactRef, sha256, provenance, workerOpId, principal.principal_id, observedIso, evidenceKind, verificationResult,
     gate.eligible, gate.failures, gate.status, storage.kind, storage.expiresAt,
   ]);
-  const evidenceCount = await countWorkEvidence(tx, objectiveId);
+  const evidenceCount = await countWorkEvidence(tx, work);
   const res = {
     ok: true,
     objective_id: objectiveId,
@@ -857,8 +821,8 @@ async function handleAttachEvidence(
     evidence_count: evidenceCount,
     duplicate_suppressed: false,
   };
-  await insertWorkEvent(tx, [
-    eventId, idemKey, objectiveId, obj.isolation_domain, projectId, Number(obj.revision),
+  await insertWorkEvent(tx, work, [
+    eventId, idemKey, Number(obj.revision),
     'evidence_attached', principal.principal_id, workerOpId,
     obj.state, obj.state, Number(obj.state_rank), Number(obj.state_rank), false,
     JSON.stringify({ evidence_id: evidenceId, sha256, artifact_ref: artifactRef, provenance, evidence_kind: evidenceKind, verification_result: verificationResult, gate_status: gate.status, storage_kind: storage.kind }),
@@ -888,10 +852,10 @@ async function handleBlock(
     throw new WorkGraphError('ERR_ADMIN_ACTION_DENIED', `Invalid block_kind '${blockKind}'.`);
   }
 
-  const locked = (await selectWorkObjectiveForUpdate(tx, objectiveId))[0];
-  const obj = assertPrincipalCanAccessObjective(principal, projectId, locked);
+  const work = await lockWork(tx, principal, projectId, objectiveId);
+  const obj = work.row;
   const idemKey = buildIdempotencyKey(obj.project_id, obj.isolation_domain, objectiveId, revision, eventId);
-  const replay = cachedResultIfMatching((await selectWorkEventByIdempotencyKey(tx, idemKey))[0], principal, projectId, objectiveId);
+  const replay = await storedReply(tx, principal, work, idemKey);
   if (replay) return replay;
 
   if (revision < Number(obj.revision) || Number(obj.state_rank) >= WORK_STATE_RANK.verified_closed) {
@@ -905,20 +869,20 @@ async function handleBlock(
   }
   if (blockKind === 'protected_wait_or_hold') {
     holdId = typeof args.hold_id === 'string' && args.hold_id.trim() ? args.hold_id.trim() : `hold_${eventId}`;
-    const placed = await insertWorkHold(tx, [holdId, objectiveId, projectId, reason, blockKind, principal.principal_id, waitingOn]);
+    const placed = await insertWorkHold(tx, work, [holdId, reason, blockKind, principal.principal_id, waitingOn]);
     if (placed.length === 0) {
-      const existing = (await selectActiveWorkHolds(tx, objectiveId)).find((h) => h.hold_id === holdId);
+      const existing = (await selectActiveWorkHolds(tx, work)).find((h) => h.hold_id === holdId);
       if (existing?.waiting_on !== waitingOn) {
         throw new WorkGraphError('ERR_ADMIN_ACTION_DENIED', 'This hold_id was already used on this objective and this call would not place a hold; use a new hold_id.');
       }
     }
   }
-  const activeHoldCount = await countActiveWorkHolds(tx, objectiveId);
+  const activeHoldCount = await countActiveWorkHolds(tx, work);
   const targetRank = Math.max(Number(obj.state_rank), WORK_STATE_RANK.blocked_or_hold);
   const targetState: WorkObjectiveState = Number(obj.state_rank) > WORK_STATE_RANK.blocked_or_hold
     ? (obj.state as WorkObjectiveState)
     : 'blocked_or_hold';
-  const updated = (await updateWorkObjectiveState(tx, [objectiveId, targetState, targetRank, nextActionOwner, nowIso]))[0]!;
+  const updated = (await updateWorkObjectiveState(tx, work, [targetState, targetRank, nextActionOwner, nowIso]))[0]!;
   const res = {
     ok: true,
     objective_id: updated.objective_id,
@@ -931,8 +895,8 @@ async function handleBlock(
     active_hold_count: activeHoldCount,
     duplicate_suppressed: false,
   };
-  await insertWorkEvent(tx, [
-    eventId, idemKey, objectiveId, obj.isolation_domain, projectId, Number(updated.revision),
+  await insertWorkEvent(tx, work, [
+    eventId, idemKey, Number(updated.revision),
     `block:${blockKind}`, principal.principal_id, obj.worker_operation_id,
     obj.state, updated.state, Number(obj.state_rank), Number(updated.state_rank), false,
     JSON.stringify({ block_kind: blockKind, hold_id: holdId, reason, waiting_on: waitingOn, next_action_owner: nextActionOwner }),
@@ -944,7 +908,7 @@ async function handleBlock(
 async function handleVerificationFailed(
   tx: WorkGraphSqlExec,
   principal: WorkPrincipal,
-  obj: RawWorkObjectiveRow,
+  work: WorkHandle,
   args: Record<string, unknown>,
   idemKey: string,
   eventId: string,
@@ -952,6 +916,7 @@ async function handleVerificationFailed(
   optionalSha: string | null,
   nowIso: string,
 ): Promise<Record<string, unknown>> {
+  const obj = work.row;
   if (obj.state === 'verified_closed') {
     throw new WorkGraphError('ERR_STALE_REVISION', 'Objective is already verified_closed and cannot record verification_failed.');
   }
@@ -966,9 +931,8 @@ async function handleVerificationFailed(
   const currentRev = Number(obj.revision);
   const nextRev = currentRev + 1;
 
-  await deactivateActiveWorkClaims(tx, obj.objective_id);
-  const updated = (await releaseWorkObjectiveForReclaim(tx, [
-    obj.objective_id,
+  await deactivateActiveWorkClaims(tx, work);
+  const updated = (await releaseWorkObjectiveForReclaim(tx, work, [
     currentRev,
     nextRev,
     nextOwner,
@@ -999,8 +963,8 @@ async function handleVerificationFailed(
     effect_count: Number(updated.effect_count),
     duplicate_suppressed: false,
   };
-  await insertWorkEvent(tx, [
-    eventId, idemKey, obj.objective_id, obj.isolation_domain, obj.project_id, nextRev,
+  await insertWorkEvent(tx, work, [
+    eventId, idemKey, nextRev,
     'verification_failed', principal.principal_id, obj.worker_operation_id,
     obj.state, updated.state, Number(obj.state_rank), Number(updated.state_rank), false,
     JSON.stringify({
@@ -1050,8 +1014,8 @@ async function handleVerifyClose(
     throw new WorkGraphError('ERR_MISSING_OR_INVALID_EVIDENCE', 'verified_evidence_sha256 must be a 64-character lowercase hex digest.');
   }
 
-  const locked = (await selectWorkObjectiveForUpdate(tx, objectiveId))[0];
-  const obj = assertPrincipalCanAccessObjective(principal, projectId, locked);
+  const work = await lockWork(tx, principal, projectId, objectiveId);
+  const obj = work.row;
 
   // Who did the work decides, whatever scopes the token holds.
   if (
@@ -1062,10 +1026,10 @@ async function handleVerifyClose(
   }
 
   const idemKey = buildIdempotencyKey(obj.project_id, obj.isolation_domain, objectiveId, revision, eventId);
-  const replay = cachedResultIfMatching((await selectWorkEventByIdempotencyKey(tx, idemKey))[0], principal, projectId, objectiveId);
+  const replay = await storedReply(tx, principal, work, idemKey);
   if (replay) return replay;
 
-  const activeHolds = await countActiveWorkHolds(tx, objectiveId);
+  const activeHolds = await countActiveWorkHolds(tx, work);
   if (activeHolds > 0) {
     throw new WorkGraphError('ERR_HOLD_RELEASE_FORBIDDEN', 'Cannot close objective while an active work hold exists.');
   }
@@ -1080,10 +1044,10 @@ async function handleVerifyClose(
   }
 
   if (isFailedOutcome) {
-    return handleVerificationFailed(tx, principal, obj, args, idemKey, eventId, summary, verifiedSha || null, nowIso);
+    return handleVerificationFailed(tx, principal, work, args, idemKey, eventId, summary, verifiedSha || null, nowIso);
   }
 
-  await assertCloseable(tx, principal, obj, verifiedSha);
+  await assertCloseable(tx, principal, work, verifiedSha);
 
   if (obj.state === 'verified_closed') {
     if (obj.verifier_principal === principal.principal_id) {
@@ -1103,7 +1067,7 @@ async function handleVerifyClose(
     throw new WorkGraphError('ERR_STALE_REVISION', 'Objective is already verified_closed by another verifier.');
   }
 
-  const updated = (await updateWorkObjectiveVerifiedClose(tx, [objectiveId, principal.principal_id, nowIso]))[0]!;
+  const updated = (await updateWorkObjectiveVerifiedClose(tx, work, [principal.principal_id, nowIso]))[0]!;
   const res = {
     ok: true,
     objective_id: updated.objective_id,
@@ -1116,8 +1080,8 @@ async function handleVerifyClose(
     effect_count: Number(updated.effect_count),
     duplicate_suppressed: false,
   };
-  await insertWorkEvent(tx, [
-    eventId, idemKey, objectiveId, obj.isolation_domain, projectId, Number(updated.revision),
+  await insertWorkEvent(tx, work, [
+    eventId, idemKey, Number(updated.revision),
     'verified_close', principal.principal_id, obj.worker_operation_id,
     obj.state, updated.state, Number(obj.state_rank), 7, false,
     JSON.stringify({ verified_evidence_sha256: verifiedSha, verification_summary: summary }),
@@ -1145,13 +1109,13 @@ async function handleRequestJudgment(
     throw new WorkGraphError('ERR_NOT_NOVEL_JUDGMENT', 'work_request_judgment requires novel=true and prior_precedent_checked=true.');
   }
 
-  const locked = (await selectWorkObjectiveForUpdate(tx, objectiveId))[0];
-  const obj = assertPrincipalCanAccessObjective(principal, projectId, locked);
+  const work = await lockWork(tx, principal, projectId, objectiveId);
+  const obj = work.row;
   const idemKey = buildIdempotencyKey(obj.project_id, obj.isolation_domain, objectiveId, Number(obj.revision), eventId);
-  const replay = cachedResultIfMatching((await selectWorkEventByIdempotencyKey(tx, idemKey))[0], principal, projectId, objectiveId);
+  const replay = await storedReply(tx, principal, work, idemKey);
   if (replay) return replay;
   const holdId = args.hold_id === undefined ? null : asNonEmptyString(args.hold_id, 'hold_id');
-  if (holdId !== null && !(await selectActiveWorkHolds(tx, objectiveId)).some((h) => h.hold_id === holdId)) {
+  if (holdId !== null && !(await selectActiveWorkHolds(tx, work)).some((h) => h.hold_id === holdId)) {
     throw new WorkGraphError('ERR_NOT_FOUND_OR_DENIED', 'hold_id is not an active hold on this objective.');
   }
 
@@ -1167,8 +1131,8 @@ async function handleRequestJudgment(
     native_approval_granted: false,
     duplicate_suppressed: false,
   };
-  await insertWorkEvent(tx, [
-    eventId, idemKey, objectiveId, obj.isolation_domain, projectId, Number(obj.revision),
+  await insertWorkEvent(tx, work, [
+    eventId, idemKey, Number(obj.revision),
     'judgment_requested', principal.principal_id, obj.worker_operation_id,
     obj.state, obj.state, Number(obj.state_rank), Number(obj.state_rank), false,
     JSON.stringify({ novelty_justification: justification, question, ...(holdId === null ? {} : { hold_id: holdId }) }),
@@ -1210,6 +1174,7 @@ export async function invokeWorkGraphTool(
   toolName: string,
   rawArgs: Record<string, unknown> = {},
   clock: WorkStoreClock = {},
+  isOffered: (tool: string) => boolean = isWorkOperation,
 ): Promise<Record<string, unknown>> {
   const now = clock.now?.() ?? await selectWorkServerNow(engine);
   const nowIso = now.toISOString();
@@ -1219,7 +1184,7 @@ export async function invokeWorkGraphTool(
   // 1. Authenticate server-side principal (revocation & expiry fail closed first)
   //    Wait: screen forbidden tools & args right after token identity checks so
   //    revoked/expired tokens never bypass revocation while forbidden tools get canonical codes.
-  const principal = await authenticateWorkPrincipal(engine, rawToken, toolName, () => now).catch((err) => {
+  const principal = await authenticateWorkPrincipal(engine, rawToken, toolName, () => now, isOffered).catch((err) => {
     if (err instanceof WorkGraphError && (err.code === 'ERR_PRINCIPAL_REVOKED' || err.code === 'ERR_TOKEN_EXPIRED')) {
       throw err;
     }

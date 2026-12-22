@@ -10,15 +10,14 @@
  */
 import { advanceInboxCursor, selectNextInboxPosition } from '../engine-sql/work-graph-findings.ts';
 import {
-  insertRoutedWorkObjective,
   insertWorkEvent,
   insertWorkEventOnce,
+  selectWorkAlertByKey,
   selectWorkEventByIdempotencyKey,
-  selectWorkObjectiveForUpdate,
-  type RawWorkObjectiveRow,
   type WorkGraphSqlExec,
 } from '../engine-sql/work-graph.ts';
-import { assertPrincipalCanAccessObjective } from './auth.ts';
+import { createWork, limitsFor, lockWork, lockWorkForAlert, permitCreate, type UnresolvedWork, type WorkHandle } from './access.ts';
+import { DEFAULT_PICKUP_GRACE_SECONDS } from './routing.ts';
 import {
   isProjectCoordinator,
   joinKey,
@@ -43,7 +42,6 @@ export const CLAIMED_TRANSITIONS = ['closed', 'merged', 'pr_opened'] as const;
 
 const MESSAGE_ID_RE = /^[1-9][0-9]{0,19}$/;
 const MAX_MESSAGE_ID = 18_446_744_073_709_551_615n;
-const DEFAULT_PICKUP_GRACE_SECONDS = 300;
 
 function requireMessageId(args: Record<string, unknown>, key: string): string {
   const val = args[key];
@@ -53,8 +51,9 @@ function requireMessageId(args: Record<string, unknown>, key: string): string {
   return val;
 }
 
-function contradiction(obj: RawWorkObjectiveRow | null, transition: string, revision: number | null): string | null {
-  if (!obj) return 'objective_not_found';
+function contradiction(work: WorkHandle | UnresolvedWork, transition: string, revision: number | null): string | null {
+  if (!work.resolved) return 'objective_not_found';
+  const obj = work.row;
   if (obj.state === 'verified_closed') return 'already_closed';
   if (transition !== 'pr_opened') return 'postgres_holds_it_open';
   if (revision === null) return 'claimed_revision_unknown';
@@ -72,7 +71,7 @@ export async function handleExternalAlert(
   args: Record<string, unknown>,
   ctx: WakeContext,
 ): Promise<Record<string, unknown> | WorkGraphError> {
-  if (principal.project_id !== ctx.projectId) throw zeroDisclosureError();
+  const limits = limitsFor(principal, ctx.projectId);
   const alertId = requireText(args, 'alert_id');
   const transition = requireText(args, 'claimed_transition');
   if (!CLAIMED_TRANSITIONS.some((t) => t === transition)) {
@@ -83,53 +82,48 @@ export async function handleExternalAlert(
     throw new WorkGraphError('ERR_ADMIN_ACTION_DENIED', 'claimed_revision must be an integer or null.');
   }
 
-  let obj: RawWorkObjectiveRow | null = null;
-  try {
-    obj = assertPrincipalCanAccessObjective(principal, ctx.projectId, (await selectWorkObjectiveForUpdate(tx, ctx.objectiveId))[0]);
-  } catch (err) {
-    if (!(err instanceof WorkGraphError)) throw err;
-  }
-  const refusal = (storedObjectiveId: string | null) => obj && storedObjectiveId === obj.objective_id
+  const target = await lockWorkForAlert(tx, principal, ctx.projectId, ctx.objectiveId);
+  const refusal = (storedObjectiveId: string | null) => target.resolved && storedObjectiveId === target.objective_id
     ? new WorkGraphError('ERR_IMPOSSIBLE_EVENT', 'Postgres contradicts this alert. It was recorded for review and changed nothing.')
     : zeroDisclosureError();
 
   // A login with narrower limits keeps its alerts apart: a shared id would tell it about work it cannot see, or let it block that alert.
-  const limited = principal.isolation_domains.length > 0 || principal.task_id !== null || principal.objective_id !== null;
-  const limits = JSON.stringify([principal.isolation_domains.toSorted(), principal.task_id, principal.objective_id]);
-  const alertKey = [ctx.projectId, ...(limited ? [limits] : []), alertId];
+  const names = JSON.stringify([principal.isolation_domains.toSorted(), principal.task_id, principal.objective_id]);
+  const alertKey = [ctx.projectId, ...(limits.narrowed ? [names] : []), alertId];
   const impossibleKey = joinKey('impossible', ...alertKey);
   const confirmedKey = joinKey('alert', ...alertKey);
-  const priorImpossible = (await selectWorkEventByIdempotencyKey(tx, impossibleKey))[0];
+  const priorImpossible = (await selectWorkAlertByKey(tx, target, impossibleKey))[0];
   if (priorImpossible) return refusal(priorImpossible.objective_id);
-  const priorConfirmed = (await selectWorkEventByIdempotencyKey(tx, confirmedKey))[0];
+  const priorConfirmed = (await selectWorkAlertByKey(tx, target, confirmedKey))[0];
   if (priorConfirmed) {
-    if (priorConfirmed.objective_id !== obj?.objective_id) return zeroDisclosureError();
+    if (!target.resolved || priorConfirmed.objective_id !== target.objective_id) return zeroDisclosureError();
     return { ...parseJsonObject(priorConfirmed.result_json), duplicate_suppressed: true };
   }
 
-  const reason = contradiction(obj, transition, claimedRevision);
+  const reason = contradiction(target, transition, claimedRevision);
   const payload = { alert_id: alertId, claimed_transition: transition, claimed_revision: claimedRevision };
-  if (reason !== null) {
-    await insertWorkEventOnce(tx, [
-      ctx.eventId, impossibleKey, obj?.objective_id ?? null, obj?.isolation_domain ?? 'unresolved', ctx.projectId, ctx.revision,
+  if (reason !== null || !target.resolved) {
+    await insertWorkEventOnce(tx, target, [
+      ctx.eventId, impossibleKey, ctx.revision,
       'impossible_event', principal.principal_id, null, null, null, null, null, false,
       JSON.stringify({ ...payload, reason }), null, ctx.observedIso,
     ]);
-    return refusal(obj?.objective_id ?? null);
+    return refusal(target.objective_id);
   }
+  const obj = target.row;
   const result = {
     ok: true,
-    objective_id: obj!.objective_id,
+    objective_id: obj.objective_id,
     project_id: ctx.projectId,
-    revision: Number(obj!.revision),
+    revision: Number(obj.revision),
     event_kind: ctx.eventKind,
     alert_id: alertId,
     duplicate_suppressed: false,
   };
-  await insertWorkEvent(tx, [
-    ctx.eventId, confirmedKey, obj!.objective_id, obj!.isolation_domain, ctx.projectId, Number(obj!.revision),
-    'external_alert_confirmed', principal.principal_id, obj!.worker_operation_id,
-    obj!.state, obj!.state, Number(obj!.state_rank), Number(obj!.state_rank), false,
+  await insertWorkEvent(tx, target, [
+    ctx.eventId, confirmedKey, Number(obj.revision),
+    'external_alert_confirmed', principal.principal_id, obj.worker_operation_id,
+    obj.state, obj.state, Number(obj.state_rank), Number(obj.state_rank), false,
     JSON.stringify(payload), JSON.stringify(result), ctx.observedIso,
   ]);
   return result;
@@ -143,7 +137,8 @@ export async function handleMessageEvent(
   ctx: WakeContext,
 ): Promise<Record<string, unknown>> {
   const messageId = requireMessageId(args, ctx.eventKind === 'message_alert' ? 'preview_message_id' : 'message_id');
-  const obj = assertPrincipalCanAccessObjective(principal, ctx.projectId, (await selectWorkObjectiveForUpdate(tx, ctx.objectiveId))[0]);
+  const work = await lockWork(tx, principal, ctx.projectId, ctx.objectiveId);
+  const obj = work.row;
   const isLead = isProjectCoordinator(principal, ctx.projectId);
   if (!isLead && (ctx.eventKind === 'message_handled' || principal.role !== 'observer')) {
     throw new WorkGraphError('ERR_SCOPE_DENIED', ctx.eventKind === 'message_handled'
@@ -156,8 +151,8 @@ export async function handleMessageEvent(
       ok: true, objective_id: obj.objective_id, project_id: obj.project_id, revision: Number(obj.revision),
       event_kind: ctx.eventKind, ...facts, duplicate_suppressed: false,
     };
-    await insertWorkEvent(tx, [
-      ctx.eventId, key, obj.objective_id, obj.isolation_domain, obj.project_id, Number(obj.revision),
+    await insertWorkEvent(tx, work, [
+      ctx.eventId, key, Number(obj.revision),
       ctx.eventKind, principal.principal_id, obj.worker_operation_id,
       obj.state, obj.state, Number(obj.state_rank), Number(obj.state_rank), false,
       JSON.stringify(facts), JSON.stringify(result), ctx.observedIso,
@@ -165,7 +160,7 @@ export async function handleMessageEvent(
     return result;
   };
   const prior = async (key: string): Promise<Record<string, unknown> | null> => {
-    const row = (await selectWorkEventByIdempotencyKey(tx, key))[0];
+    const row = (await selectWorkEventByIdempotencyKey(tx, work, key))[0];
     return row ? { ...parseJsonObject(row.result_json), duplicate_suppressed: true } : null;
   };
 
@@ -176,30 +171,30 @@ export async function handleMessageEvent(
   }
   const inboxKey = `inbox:${obj.objective_id}:${messageId}`;
   if (ctx.eventKind === 'inbound_message') {
-    return await prior(inboxKey) ?? record(inboxKey, { message_id: messageId, position: await selectNextInboxPosition(tx, obj.objective_id) });
+    return await prior(inboxKey) ?? record(inboxKey, { message_id: messageId, position: await selectNextInboxPosition(tx, work) });
   }
 
   const handledKey = `message:${obj.objective_id}:${messageId}`;
   const already = await prior(handledKey);
   if (already) return already;
-  const arrived = (await selectWorkEventByIdempotencyKey(tx, inboxKey))[0];
+  const arrived = (await selectWorkEventByIdempotencyKey(tx, work, inboxKey))[0];
   if (!arrived) throw zeroDisclosureError();
   if (ctx.revision < Number(obj.revision)) {
     throw new WorkGraphError('ERR_STALE_REVISION', `Stale revision ${ctx.revision} < current ${obj.revision}.`);
   }
   const followUpId = requireText(args, 'follow_up_objective_id');
-  if (principal.objective_id !== null && followUpId !== principal.objective_id) throw zeroDisclosureError();
-  const created = await insertRoutedWorkObjective(tx, [
-    followUpId, obj.isolation_domain, obj.project_id, obj.task_id, '[]',
-    JSON.stringify({ title: `Follow up on message ${messageId}`, source_objective_id: obj.objective_id, message_id: messageId }),
-    principal.principal_id, DEFAULT_PICKUP_GRACE_SECONDS, null, [],
-  ]);
-  if (created.length === 0) throw zeroDisclosureError();
+  const permit = await permitCreate(tx, principal, followUpId, { project_id: obj.project_id, isolation_domain: obj.isolation_domain }, obj.task_id);
+  const created = await createWork(tx, permit, {
+    decisionContext: JSON.stringify({ title: `Follow up on message ${messageId}`, source_objective_id: obj.objective_id, message_id: messageId }),
+    nextActionOwner: permit.owner_principal,
+    pickupGraceSeconds: DEFAULT_PICKUP_GRACE_SECONDS,
+  });
+  if (!created) throw zeroDisclosureError();
   const handled = await record(handledKey, {
     message_id: messageId,
     position: Number(parseJsonObject(arrived.payload_json).position),
     follow_up_objective_id: followUpId,
   });
-  await advanceInboxCursor(tx, [obj.objective_id, obj.project_id]);
+  await advanceInboxCursor(tx, work);
   return handled;
 }

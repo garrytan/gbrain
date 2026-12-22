@@ -11,7 +11,8 @@
  */
 import { selectActionableWorkObjectives, type RawActionableObjectiveRow, type WorkGraphSqlExec } from '../engine-sql/work-graph.ts';
 import { selectWorkFindings, type RawWorkFindingRow } from '../engine-sql/work-graph-findings.ts';
-import { isProjectCoordinator, parseJsonObject, toIsoOrNull, WorkGraphError, zeroDisclosureError, type WorkPrincipal } from './types.ts';
+import { limitsFor, type WorkLimits } from './access.ts';
+import { isProjectCoordinator, parseJsonObject, toIsoOrNull, WorkGraphError, type WorkPrincipal } from './types.ts';
 
 export const WORK_ACTIONABLE_BUCKETS = [
   'stranded_completion',
@@ -106,17 +107,18 @@ export function findingFacts(row: RawWorkFindingRow): Record<string, unknown> {
 async function listFindings(
   tx: WorkGraphSqlExec,
   principal: WorkPrincipal,
-  projectId: string,
+  limits: WorkLimits,
   bucket: WorkFindingBucket,
   limit: number,
   rawCursor: unknown,
   nowIso: string,
 ): Promise<Record<string, unknown>> {
+  const projectId = limits.project_id;
   const after = decodeCursor(rawCursor, bucket, 4) ?? [null, null, null, null];
   const visible = !LEADS_ONLY.includes(bucket) || isProjectCoordinator(principal, projectId);
   const rows = visible
-    ? await selectWorkFindings(tx, [
-        projectId, principal.task_id, principal.objective_id, principal.isolation_domains, nowIso, bucket, false, limit + 1,
+    ? await selectWorkFindings(tx, limits, [
+        nowIso, bucket, limit + 1,
         after[0] as string | null, after[1] as string | null, after[2] as number | null, after[3] as string | null,
       ])
     : [];
@@ -154,21 +156,20 @@ export async function handleListActionable(
   args: Record<string, unknown>,
   nowIso: string,
 ): Promise<Record<string, unknown>> {
-  if (args.project_id !== undefined && args.project_id !== principal.project_id) throw zeroDisclosureError();
+  const limits = limitsFor(principal, args.project_id === undefined ? principal.project_id : args.project_id);
   const limit = args.limit === undefined ? DEFAULT_LIMIT : args.limit;
   if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > MAX_LIMIT) {
     throw new WorkGraphError('ERR_ADMIN_ACTION_DENIED', `limit must be an integer from 1 to ${MAX_LIMIT}.`);
   }
   const finding = WORK_FINDING_BUCKETS.find((b) => b === args.bucket);
-  if (finding) return listFindings(tx, principal, principal.project_id, finding, limit, args.cursor, nowIso);
+  if (finding) return listFindings(tx, principal, limits, finding, limit, args.cursor, nowIso);
   const bucket = WORK_ACTIONABLE_BUCKETS.find((b) => b === args.bucket) ?? null;
   if (bucket === null && args.bucket !== undefined) {
     throw new WorkGraphError('ERR_ADMIN_ACTION_DENIED', `Invalid bucket; expected one of ${[...WORK_ACTIONABLE_BUCKETS, ...WORK_FINDING_BUCKETS].join(', ')}.`);
   }
 
   const after = decodeCursor(args.cursor, bucket, 2) ?? [null, null];
-  const rows = await selectActionableWorkObjectives(tx, [
-    principal.project_id, principal.task_id, principal.objective_id, principal.isolation_domains,
+  const rows = await selectActionableWorkObjectives(tx, limits, [
     principal.principal_id, nowIso, bucket, limit + 1, after[0] as string | null, after[1] as string | null,
   ]);
   const found = rows.filter((r) => r.objective_id !== null);
@@ -177,7 +178,7 @@ export async function handleListActionable(
   const nextCursor = found.length > limit && last ? encodeCursor(bucket, [last.sort_at, last.objective_id]) : null;
   return {
     ok: true,
-    project_id: principal.project_id,
+    project_id: limits.project_id,
     server_now_utc: nowIso,
     bucket,
     total_count: Number(rows[0]?.total_count ?? 0),
