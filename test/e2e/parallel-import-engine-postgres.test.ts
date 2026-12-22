@@ -1,0 +1,185 @@
+/** Parallel import and sync write through the brain they were given, beside this computer's own PostgreSQL brain. */
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import postgres from '#postgres';
+import { runImport } from '../../src/commands/import.ts';
+import { performSync } from '../../src/commands/sync.ts';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { PostgresEngine } from '../../src/core/postgres-engine.ts';
+import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
+import { runCli } from '../helpers/cli-spawn.ts';
+import { withEnv } from '../helpers/with-env.ts';
+
+const DATABASE_URL = process.env.DATABASE_URL;
+const describeDb = DATABASE_URL ? describe : describe.skip;
+
+describeDb('parallel import and sync beside another PostgreSQL brain', () => {
+  let admin: ReturnType<typeof postgres>;
+  let own: PostgresEngine;
+  let ownUrl: string;
+  let teamUrl: string;
+  let root: string;
+  const databases: string[] = [];
+  const open = async (url: string) => {
+    const engine = new PostgresEngine();
+    await engine.connect({ database_url: url, poolSize: 2 });
+    return engine;
+  };
+  const createDatabase = async () => {
+    const name = `gbrain_test_parallel_${randomUUID().replaceAll('-', '')}`;
+    await admin.unsafe(`CREATE DATABASE ${name}`);
+    databases.push(name);
+    const url = new URL(DATABASE_URL!);
+    url.pathname = `/${name}`;
+    const engine = await open(url.toString());
+    await engine.initSchema();
+    return { url: url.toString(), engine };
+  };
+  const slugs = async (engine: BrainEngine) =>
+    (await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages ORDER BY slug')).map(row => row.slug);
+  const notes = (dir: string, name: string, count: number) => {
+    mkdirSync(dir, { recursive: true });
+    return Array.from({ length: count }, (_, i) => {
+      const slug = `${name}-${String(i).padStart(3, '0')}`;
+      writeFileSync(join(dir, `${slug}.md`), `---\ntype: note\ntitle: ${slug}\n---\n# ${slug}\n\nExample note ${slug}.\n`);
+      return slug;
+    });
+  };
+  const git = (repo: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=Example', '-c', 'user.email=example@example.com', ...args], { cwd: repo, stdio: 'pipe' });
+  const commit = (repo: string) => { git(repo, 'add', '-A'); git(repo, 'commit', '-qm', 'notes'); };
+  const asOwnComputer = <T>(run: () => Promise<T>) =>
+    withEnv({ GBRAIN_HOME: root, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_DIRECT_DATABASE_URL: undefined, GBRAIN_BRAIN_ID: undefined }, run);
+
+  beforeAll(async () => {
+    assertSafeE2eDatabaseUrl(DATABASE_URL!);
+    admin = postgres(DATABASE_URL!, { max: 1, prepare: false });
+    ({ url: ownUrl, engine: own } = await createDatabase());
+    const team = await createDatabase();
+    teamUrl = team.url;
+    await team.engine.disconnect();
+  }, 180_000);
+  afterAll(async () => {
+    await own?.disconnect();
+    for (const name of databases) await admin.unsafe(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+    await admin?.end();
+  }, 60_000);
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'parallel-import-engine-'));
+    mkdirSync(join(root, '.gbrain'));
+    writeFileSync(join(root, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres', database_url: ownUrl, embedding_disabled: true }), { mode: 0o600 });
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  for (const kind of ['postgres', 'pglite'] as const) {
+    describe(`${kind} brain`, () => {
+      let team: BrainEngine;
+      beforeEach(async () => {
+        if (kind === 'postgres') team = await open(teamUrl);
+        else {
+          team = new PGLiteEngine();
+          await team.connect({});
+          await team.initSchema();
+        }
+        for (const engine of [own, team]) await engine.executeRaw('DELETE FROM pages');
+        await team.executeRaw("DELETE FROM config WHERE key LIKE 'sync.%'");
+      }, 60_000);
+      afterEach(async () => { await team.disconnect(); });
+
+      test('import --workers', () => asOwnComputer(async () => {
+        const expected = notes(join(root, 'notes'), 'imported', 8);
+        const result = await runImport(team, [join(root, 'notes'), '--no-embed', '--workers', '4']);
+        expect(result.imported).toBe(8);
+        expect(await slugs(own)).toEqual([]);
+        expect(await slugs(team)).toEqual(expected);
+      }), 120_000);
+
+      test('first sync, then a sync of more than 100 files', () => asOwnComputer(async () => {
+        const repo = join(root, 'repo');
+        const first = notes(repo, 'first', 3);
+        git(repo, 'init', '-q');
+        commit(repo);
+        expect((await performSync(team, { repoPath: repo, noPull: true, noEmbed: true })).status).toBe('first_sync');
+        expect(await slugs(own)).toEqual([]);
+        expect(await slugs(team)).toEqual(first);
+        const second = notes(repo, 'second', 101);
+        commit(repo);
+        expect((await performSync(team, { repoPath: repo, noPull: true, noEmbed: true })).added).toBe(101);
+        expect(await slugs(own)).toEqual([]);
+        expect(await slugs(team)).toEqual([...first, ...second]);
+      }), 180_000);
+    });
+  }
+
+  for (const [name, address, reaches] of [
+    ['an engine that does not say where it is connected imports one file at a time', undefined, true],
+    ['an engine whose address cannot be reached fails and writes nowhere', 'postgresql://postgres@127.0.0.1:1/gbrain_test', false],
+  ] as const) {
+    test(name, () => asOwnComputer(async () => {
+      const connected = await open(teamUrl);
+      try {
+        for (const engine of [own, connected]) await engine.executeRaw('DELETE FROM pages');
+        await connected.executeRaw("DELETE FROM config WHERE key LIKE 'sync.%'");
+        const team = new Proxy(connected, {
+          get(target, key) {
+            if (key === 'connectedDatabaseUrl') return address;
+            const value = Reflect.get(target, key, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+        const imported = notes(join(root, 'notes'), 'imported', 4);
+        const repo = join(root, 'repo');
+        const synced = notes(repo, 'synced', 4);
+        git(repo, 'init', '-q');
+        commit(repo);
+        const runs = [
+          () => runImport(team, [join(root, 'notes'), '--no-embed', '--workers', '2']),
+          () => performSync(team, { repoPath: repo, noPull: true, noEmbed: true, concurrency: 2 }),
+        ];
+        for (const run of runs) {
+          if (reaches) await run();
+          else await expect(run()).rejects.toThrow();
+        }
+        expect(await slugs(own)).toEqual([]);
+        expect(await slugs(connected)).toEqual(reaches ? [...imported, ...synced] : []);
+      } finally {
+        await connected.disconnect();
+      }
+    }), 180_000);
+  }
+
+  test('gbrain import and gbrain sync with --brain, a folder pin and GBRAIN_BRAIN_ID', async () => {
+    const team = await open(teamUrl);
+    try {
+      for (const engine of [own, team]) await engine.executeRaw('DELETE FROM pages');
+      await team.executeRaw("DELETE FROM config WHERE key LIKE 'sync.%'");
+      mkdirSync(join(root, 'team-clone'));
+      mkdirSync(join(root, 'pinned'));
+      writeFileSync(join(root, 'pinned', '.gbrain-mount'), 'example-team\n');
+      writeFileSync(join(root, '.gbrain', 'mounts.json'), JSON.stringify({ version: 1, mounts: [
+        { id: 'example-team', path: join(root, 'team-clone'), engine: 'postgres', database_url: teamUrl, enabled: true },
+      ] }), { mode: 0o600 });
+      const gbrain = async (args: string[], cwd = root, brain?: string) => {
+        const run = await runCli(args, { cwd, timeoutMs: 120_000, env: { HOME: root, GBRAIN_HOME: root, GBRAIN_BRAIN_ID: brain, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_DIRECT_DATABASE_URL: undefined, GBRAIN_MOUNTS_PATH: undefined } });
+        expect(run.exitCode, run.stderr).toBe(0);
+      };
+      const named = notes(join(root, 'named'), 'a-named', 3);
+      await gbrain(['--brain', 'example-team', 'import', join(root, 'named'), '--no-embed', '--workers', '2']);
+      const pinned = notes(join(root, 'by-folder'), 'b-pinned', 3);
+      await gbrain(['import', join(root, 'by-folder'), '--no-embed', '--workers', '2'], join(root, 'pinned'));
+      const repo = join(root, 'repo');
+      const synced = notes(repo, 'c-synced', 3);
+      git(repo, 'init', '-q');
+      commit(repo);
+      await gbrain(['sync', '--repo', repo, '--no-pull', '--no-embed'], root, 'example-team');
+      expect(await slugs(own)).toEqual([]);
+      expect(await slugs(team)).toEqual([...named, ...pinned, ...synced]);
+    } finally {
+      await team.disconnect();
+    }
+  }, 300_000);
+});

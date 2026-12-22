@@ -321,3 +321,14 @@ export function resolveWorkersWithClamp(
   else reason = 'default';
   return { workers, wasClamped: false, requested: override, reason };
 }
+
+/**
+ * The address a parallel import opens its worker connections with: the one
+ * `engine` itself connected with, never this computer's configured brain.
+ * `undefined` (PGLite, or an engine that does not say where it is connected)
+ * means the caller imports one file at a time through `engine`.
+ */
+export function workerDatabaseUrl(engine: BrainEngine): string | undefined {
+  if (engine.kind === 'pglite') return undefined;
+  return (engine as { connectedDatabaseUrl?: string }).connectedDatabaseUrl || undefined;
+}
