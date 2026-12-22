@@ -761,6 +761,7 @@ export function runHarnessReferenceApply(
       for (const target of writeTargets) assertLegacySkillFilesystemWrite(target);
     }
 
+    const installed = findBridgeEntry(loadBridgeState({ statePath: opts.statePath }), { harness: opts.harness, dest: opts.destDir });
     for (const f of ref.files) {
       if (f.status === 'identical' || f.status === 'missing') {
         files.push({
@@ -787,7 +788,11 @@ export function runHarnessReferenceApply(
         });
         continue;
       }
-      if (f.differsKind === 'local_edit') {
+      // Someone may have saved the file since it was compared: only bytes the
+      // bridge wrote itself may be replaced.
+      const actual = f.differsKind === 'upstream_drift' ? readTargetFile(f.target) : null;
+      const editedSince = actual !== null && sha256Hex(actual) !== installed?.written[f.slug ?? SHARED_DEP_LEDGER_KEY]?.files[f.relTarget];
+      if (f.differsKind === 'local_edit' || editedSince) {
         refusedLocalEdit++;
         files.push({
           target: f.target,
@@ -799,7 +804,7 @@ export function runHarnessReferenceApply(
         });
         continue;
       }
-      if (f.differsKind !== 'upstream_drift') {
+      if (actual === null) {
         // 'unknown' — no install-time hash: a shared file predating the hash
         // ledger, a pre-existing file the install skipped (never ours), or a
         // lost state file. Rewriting would violate written-only ownership.
@@ -816,7 +821,6 @@ export function runHarnessReferenceApply(
         });
         continue;
       }
-      const actual = readTargetFile(f.target);
       const diffText = f.unifiedDiff ?? '';
       const parsed = parseUnifiedDiff(diffText);
       const res = applyHunks(actual, parsed);

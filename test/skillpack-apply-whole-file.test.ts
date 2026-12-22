@@ -156,3 +156,25 @@ describe('a hunk that matches in more than one place', () => {
     expect(runHarnessReference(opts).files.map(f => f.differsKind)).toEqual(['upstream_drift']);
   });
 });
+
+test('harness lane: an edit saved between the comparison and the write is kept', () => {
+  const { opts, target } = harnessInstall(`${HEAD}Step one.\n\nStep two.\n`, `${HEAD}Step one, checked.\n\nStep two.\n`);
+  const edited = `${HEAD}Step one.\n\nStep two.\nMy own note.\n`;
+  let reads = 0;
+  let editAt = Infinity;
+  const watched = {
+    ...opts,
+    get destDir() {
+      reads += 1;
+      if (reads === editAt) writeFileSync(target, edited);
+      return opts.destDir;
+    },
+  };
+  runHarnessReference(watched);
+  editAt = reads + 1;
+  reads = 0;
+  const result = runHarnessReferenceApply(watched);
+  expect(reads).toBeGreaterThanOrEqual(editAt);
+  expect(readFileSync(target, 'utf-8')).toBe(edited);
+  expect(result.files.map(f => f.status)).toEqual(['refused_local_edit']);
+});
