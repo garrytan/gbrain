@@ -7,7 +7,7 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -20,6 +20,7 @@ import {
   runHarnessReferenceApply,
 } from '../src/core/skillpack/harness-bridge.ts';
 import { runReferenceApply } from '../src/core/skillpack/reference.ts';
+import { replaceUnchangedFile } from '../src/core/skillpack/replace-unchanged.ts';
 import { runScaffold } from '../src/core/skillpack/scaffold.ts';
 
 const HEAD = '---\nname: alpha\ndescription: fixture skill\n---\n# alpha\n\n';
@@ -178,3 +179,67 @@ test('harness lane: an edit saved between the comparison and the write is kept',
   expect(readFileSync(target, 'utf-8')).toBe(edited);
   expect(result.files.map(f => f.status)).toEqual(['refused_local_edit']);
 });
+
+describe('replaceUnchangedFile', () => {
+  const file = (content: string) => {
+    const path = join(tmp('gb-whole-replace-'), 'SKILL.md');
+    writeFileSync(path, content);
+    return path;
+  };
+  const siblings = (path: string) => readdirSync(join(path, '..'));
+
+  test('an unchanged file is replaced, keeps its mode and leaves nothing behind', () => {
+    const path = file('old');
+    chmodSync(path, 0o600);
+    expect(replaceUnchangedFile(path, 'old', 'new')).toEqual({ replaced: true, keptCopy: null });
+    expect(readFileSync(path, 'utf-8')).toBe('new');
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(siblings(path)).toEqual(['SKILL.md']);
+  });
+
+  test('a file edited since the comparison is put back', () => {
+    const path = file('my edit');
+    expect(replaceUnchangedFile(path, 'old', 'new')).toEqual({ replaced: false, keptCopy: null });
+    expect(readFileSync(path, 'utf-8')).toBe('my edit');
+    expect(siblings(path)).toEqual(['SKILL.md']);
+  });
+
+  test('a save that lands during the swap wins', () => {
+    const path = file('old');
+    const result = replaceUnchangedFile(path, 'old', 'new', { afterMove: () => writeFileSync(path, 'my edit') });
+    expect(result).toEqual({ replaced: false, keptCopy: null });
+    expect(readFileSync(path, 'utf-8')).toBe('my edit');
+    expect(siblings(path)).toEqual(['SKILL.md']);
+  });
+
+  test('two edits during the update are both kept', () => {
+    const path = file('first edit');
+    const result = replaceUnchangedFile(path, 'old', 'new', { afterMove: () => writeFileSync(path, 'second edit') });
+    expect(result.replaced).toBe(false);
+    expect(readFileSync(path, 'utf-8')).toBe('second edit');
+    expect(readFileSync(result.keptCopy!, 'utf-8')).toBe('first edit');
+  });
+
+  test('a write that fails puts the file back', () => {
+    const path = file('old');
+    expect(() => replaceUnchangedFile(path, 'old', 'new', { afterMove: () => { throw new Error('disk full'); } })).toThrow('disk full');
+    expect(readFileSync(path, 'utf-8')).toBe('old');
+    expect(siblings(path)).toEqual(['SKILL.md']);
+  });
+});
+
+for (const dryRun of [false, true]) {
+  test(`workspace lane${dryRun ? ' (dry run)' : ''}: two paths that lead to one file are refused before anything is written`, () => {
+    const root = fixtureRoot(`${HEAD}Step one.\n`);
+    writeFileSync(join(root, 'skills', 'alpha', 'notes.md'), 'Notes.\n');
+    const ws = tmp('gb-whole-ws-');
+    runScaffold({ gbrainRoot: root, targetWorkspace: ws, skillSlug: 'alpha' });
+    const skill = join(ws, 'skills', 'alpha', 'SKILL.md');
+    const before = readFileSync(skill, 'utf-8');
+    rmSync(join(ws, 'skills', 'alpha', 'notes.md'));
+    symlinkSync('SKILL.md', join(ws, 'skills', 'alpha', 'notes.md'));
+    ship(root, `${HEAD}Step one, checked.\n`);
+    expect(() => runReferenceApply({ gbrainRoot: root, targetWorkspace: ws, skillSlug: 'alpha', dryRun })).toThrow('are the same file');
+    expect(readFileSync(skill, 'utf-8')).toBe(before);
+  });
+}

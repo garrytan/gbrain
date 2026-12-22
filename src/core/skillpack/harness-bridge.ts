@@ -50,6 +50,7 @@ import { copyArtifacts, CopyError, type CopyItem, type CopyOutcome } from './cop
 import { parseSkillFrontmatter } from '../skill-frontmatter.ts';
 import { unifiedDiff } from './diff-text.ts';
 import { parseUnifiedDiff, applyHunks } from './apply-hunks.ts';
+import { replaceUnchangedFile, type ReplaceUnchangedResult } from './replace-unchanged.ts';
 import {
   loadBridgeState,
   saveBridgeState,
@@ -828,14 +829,28 @@ export function runHarnessReferenceApply(
       if (!dryRun && landed) {
         const upstream = readFileSync(f.source, 'utf-8');
         assertLegacySkillFilesystemWrite(f.target);
+        let write: ReplaceUnchangedResult;
         try {
-          writeFileSync(f.target, upstream);
+          write = replaceUnchangedFile(f.target, actual, upstream);
         } catch (err) {
           throw new BridgeError(
             `write failed for ${f.target}: ${(err as Error).message}`,
             'write_failed',
             f.target,
           );
+        }
+        if (!write.replaced) {
+          refusedLocalEdit++;
+          files.push({
+            target: f.target,
+            relTarget: f.relTarget,
+            status: 'refused_local_edit',
+            hunksApplied: 0,
+            hunksConflicted: 0,
+            conflicts: ['the file was saved while the update ran, and the newest version was kept'
+              + (write.keptCopy ? `; the version saved just before it is in ${write.keptCopy}` : '')],
+          });
+          continue;
         }
         ledgerRefresh.push({
           slugKey: f.slug ?? SHARED_DEP_LEDGER_KEY,

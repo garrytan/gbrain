@@ -14,10 +14,11 @@
  */
 
 import { assertLegacySkillFilesystemWrite, confinedSkillChildWrite } from './writer-guard.ts';
-import { existsSync, readFileSync, statSync, writeFileSync } from 'fs';
+import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from 'fs';
 import { join } from 'path';
 
 import {
+  BundleError,
   enumerateScaffoldEntries,
   loadBundleManifest,
   bundledSkillSlugs,
@@ -201,6 +202,7 @@ export function runReferenceApply(opts: ReferenceApplyOptions): ReferenceApplyRe
     manifest,
   });
 
+  assertSeparateTargets(opts.targetWorkspace, entries);
   const files: ReferenceApplyFileResult[] = [];
   if (!opts.dryRun) for (const entry of entries) confinedSkillChildWrite(opts.targetWorkspace, entry.relWorkspaceTarget);
   for (const entry of entries) {
@@ -221,6 +223,25 @@ export function runReferenceApply(opts: ReferenceApplyOptions): ReferenceApplyRe
       totalHunksConflicted: files.reduce((s, f) => s + f.hunksConflicted, 0),
     },
   };
+}
+
+/** Two paths that lead to one file would let one update overwrite what the other just decided to keep. */
+function assertSeparateTargets(targetWorkspace: string, entries: readonly ScaffoldEntry[]): void {
+  const seen = new Map<string, string>();
+  for (const entry of entries) {
+    const target = join(targetWorkspace, entry.relWorkspaceTarget);
+    if (!existsSync(target)) continue;
+    const file = realpathSync(target);
+    const other = seen.get(file);
+    if (other !== undefined) {
+      throw new BundleError(
+        `${other} and ${target} are the same file, because one links to the other. Nothing was changed. ` +
+          'Replace the link with its own copy, then run this again.',
+        'shared_target',
+      );
+    }
+    seen.set(file, target);
+  }
 }
 
 function applyOne(
