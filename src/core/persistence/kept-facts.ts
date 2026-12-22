@@ -1,19 +1,38 @@
 /** How a save's reply and receipt say that a fact someone added was kept (facts/page-save-facts.ts decides which). */
 import { cliRenderContext, renderAction, type RenderContext } from '../agent-output.ts';
+import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
+import type { Body } from '../facts/filed-facts.ts';
+import { settlePageFacts, type SettledPageFacts } from '../facts/page-save-facts.ts';
+import type { WriteRequest } from './model.ts';
+import { storedWriterReadsHeld } from './page-visibility.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { READ_POLICY_KEY, resolveReadEligibility } from '../eligibility/policy.ts';
 import { redactRetrievalOutput } from '../search/output-redaction.ts';
 import { factVisibilitySql } from '../access/member-facts.ts';
 import { appliesRemoteReadPolicy, callerIsOwner, currentCallerAccess, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
 
-/** The outcome field that holds the kept facts' ids; it never leaves the journal. */
-export const KEPT_FACTS_FIELD = '_facts_kept';
 const KEPT = 'Your save left out something that was added to this page separately, so gbrain kept it and put it back into the facts table.';
-/** A receipt without the ids of the kept facts: whoever reads it is told only that something was kept. */
-export function withoutKeptFactIds(outcome: Record<string, unknown>): Record<string, unknown> {
-  const { [KEPT_FACTS_FIELD]: _ids, ...rest } = outcome;
-  return { ...rest, facts_kept: { message: KEPT } };
+
+/**
+ * Settles a whole-page save (`put_page`, `capture`) with the facts filed on the page, and records what it kept: the
+ * outcome says only that something was, because every reader of the receipt gets it as it is, and the ids go into the
+ * stored authority, which no version of gbrain serves. An enforced member's save (`keep_hidden_rows`) records none.
+ */
+export function savedPageFacts(engine: BrainEngine, row: WriteRequest, prior: Body): { settle(page: { compiled_truth: string; timeline: string }): Promise<SettledPageFacts | null>; record(tx: BrainEngine): Promise<Record<string, unknown>> } | null {
+  const p = row.intent ?? {};
+  if (p.kind || row.operation !== 'put_page' && row.operation !== 'capture') return null;
+  let kept: number[] = [];
+  return {
+    settle: async page => settlePageFacts(engine, { sourceId: row.source_id, slug: row.slug, page, prior, hidden: row.authority.remote || p.keep_hidden_rows === true,
+      reads: p.keep_hidden_rows !== true && await storedWriterReadsHeld(engine, row.authority), forced: p.force === true,
+      keep: facts => { kept = facts.map(fact => fact.id); } }),
+    record: async tx => {
+      if (!kept.length) return {};
+      if (p.keep_hidden_rows !== true) await tx.executeRaw(`UPDATE persistence_requests SET authority = jsonb_set(authority, '{factsKept}', $2::text::jsonb) WHERE id = $1::uuid`, [row.id, JSON.stringify(kept)]);
+      return { facts_kept: { message: KEPT } };
+    },
+  };
 }
 
 /**
@@ -21,11 +40,9 @@ export function withoutKeptFactIds(outcome: Record<string, unknown>): Record<str
  * it. The reply is a read, so it needs what a read of the page needs (a credential that may read, a requester the brain
  * may answer, a readable policy, redaction); a caller without it is told only that something was kept.
  */
-export async function withKeptFacts<T extends Record<string, unknown>>(ctx: OperationContext, row: { source_id: string; outcome?: Record<string, unknown> | null }, response: T): Promise<T> {
-  const ids = row.outcome?.[KEPT_FACTS_FIELD];
-  if (!Array.isArray(ids)) return response;
-  const facts = ids.length && process.env.GBRAIN_ENFORCED_MEMBER === undefined
-    ? await readableFacts(ctx, row.source_id, ids).catch(() => []) : []; // silent-read-ok: the save is committed, so an unreadable policy or fact leaves the general message
+export async function withKeptFacts<T extends Record<string, unknown>>(ctx: OperationContext, row: Pick<WriteRequest, 'source_id' | 'outcome' | 'authority'>, response: T): Promise<T> {
+  if (!row.outcome?.facts_kept) return response;
+  const ids = row.authority.factsKept ?? [], facts = ids.length ? await readableFacts(ctx, row.source_id, ids).catch(() => []) : []; // silent-read-ok: the save is committed, so an unreadable policy or fact leaves the general message
   if (!facts.length) return { ...response, facts_kept: { message: KEPT } };
   const render: RenderContext = ctx.remote === false ? cliRenderContext() : { transport: ctx.transport ?? 'stdio', isCallable: ctx.isCallable ?? (() => false), preapproved: () => false };
   const facts_kept = { message: `${KEPT} To remove a fact for certain, forget it or delete its row in the page's file.`,

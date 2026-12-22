@@ -468,7 +468,7 @@ export async function importFromContent(
     if (carried) { parsed.compiled_truth = carried.body; parsed.timeline = carried.tail; }
     const settled = await opts.settleFacts?.(parsed);
     const kept = opts.remote === true && existing && !(carried?.preservedKinds.includes('facts') && !carried.unbalancedKinds.includes('facts'))
-      ? await mergeHiddenFactRows(engine, slug, parsed, existing, opts.restoreHeldRows, settled?.gone) : null;
+      ? await mergeHiddenFactRows(engine, slug, parsed, existing, opts.restoreHeldRows, settled) : null;
     await settled?.restore(parsed);
     const fenceFields = { ...fences.fields, ...(kept?.count ? { privateRowsKept: kept } : {}) };
     const { assertPreparedFactWithdrawals, preserveWithdrawnFenceRows } = await import('./facts/withdrawal.ts');

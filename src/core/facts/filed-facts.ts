@@ -6,34 +6,34 @@ import { PAGE_EXTRACTION_SOURCE_LIST } from './gone-page-facts.ts';
 
 export type Body = { compiled_truth?: string | null; timeline?: string | null; body_storage?: 'inline' | 'segmented' | null };
 export interface FiledFact { id: number; row_num: number; fact: string; visibility: string; source: string; /** Extracted by gbrain and touched by nobody since. */ automatic: boolean;
-  /** Extracted from this page's own text. */ own_text: boolean; /** Not known to come from a whole-page save: remember, a file edit, a row edit. */ added: boolean }
+  /** Extracted from this page's own text. */ own_text: boolean; /** Written by a whole-page save, so its program knows it without reading the page. */ by_save: boolean;
+  /** Not known to come from a whole-page save (remember, a file edit, a row edit), or confirmed by the owner. */ added: boolean }
 
 /**
  * The page's live, numbered facts and where each came from. `write_origin` names the channel that first wrote a row and
  * outlives the receipt's intent, so a row nothing can place counts as added. A save that changes another cell of a row
- * restamps it, so the operation that created the row decides first. An edit through a synced file leaves only
+ * restamps it, so the operation that created the row decides first; a compacted receipt still says `imported_file`. An edit through a synced file leaves only
  * the sync as the row's last writer, so that makes a fact added too. Before an automatic one is dropped, ask
  * `rememberedIds`.
  */
 export async function filedFacts(engine: BrainEngine, sourceId: string, slug: string): Promise<FiledFact[]> {
-  return (await engine.executeRaw<FiledFact>(`SELECT * FROM (SELECT f.id, f.row_num, f.fact, f.visibility, COALESCE(f.source, '') AS source,
+  return (await engine.executeRaw<FiledFact & { confirmed: boolean }>(`SELECT * FROM (SELECT f.id, f.row_num, f.fact, f.visibility, COALESCE(f.source, '') AS source,
       f.source = ANY($3::text[]) AND COALESCE(f.source_session, '') ~ '^(put_page|sync|connector):'
         AND NOT COALESCE(f.write_origin ? 'owner_decision', false)
         AND NOT EXISTS (SELECT 1 FROM persistence_requests w WHERE w.id = f.last_write_request_id AND w.operation <> 'extract_facts'
           AND NOT (w.operation = 'submit_job' AND COALESCE(w.intent->>'kind', 'managed_sync') NOT LIKE 'managed\\_sync%')) AS automatic,
       COALESCE(f.source_session, '') = ANY($4::text[]) AS own_text,
-      (COALESCE(f.write_origin->>'channel', '') !~ ':(put_page|put_pages|capture)$' AND NOT EXISTS (SELECT 1 FROM persistence_requests a
-        WHERE a.id = f.write_request_id AND f.write_origin IS NULL AND a.operation IN ('put_page', 'capture') AND a.intent IS NOT NULL
-          AND NOT starts_with(COALESCE(a.intent->>'kind', ''), 'managed_file_')))
-        OR EXISTS (SELECT 1 FROM persistence_requests a WHERE a.id = f.write_request_id AND (a.operation NOT IN ('put_page', 'capture')
-          OR starts_with(COALESCE(a.intent->>'kind', ''), 'managed_file_')))
-        OR COALESCE(f.write_origin ? 'owner_decision', false) AS added,
+      (COALESCE(f.write_origin->>'channel', '') ~ ':(put_page|put_pages|capture)$' OR EXISTS (SELECT 1 FROM persistence_requests a
+        WHERE a.id = f.write_request_id AND f.write_origin IS NULL AND a.operation IN ('put_page', 'capture') AND a.intent IS NOT NULL))
+        AND NOT EXISTS (SELECT 1 FROM persistence_requests a WHERE a.id = f.write_request_id AND (a.operation NOT IN ('put_page', 'capture')
+          OR starts_with(COALESCE(a.intent->>'kind', ''), 'managed_file_') OR a.outcome->>'imported_file' = 'true')) AS by_save,
+      COALESCE(f.write_origin ? 'owner_decision', false) AS confirmed,
       COALESCE(f.source, '') LIKE 'cli:extract-conversation-facts%' AND COALESCE(f.write_origin->>'channel', '') !~ ':remember$'
         AND NOT EXISTS (SELECT 1 FROM persistence_requests a WHERE a.id = f.write_request_id AND a.operation = 'remember') AS extractor
     FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NOT NULL AND f.expired_at IS NULL) filed
     WHERE NOT extractor ORDER BY row_num`,
   [sourceId, slug, [...PAGE_EXTRACTION_SOURCE_LIST], [`put_page:${slug}`, `sync:${slug}`]]))
-    .map(row => ({ ...row, id: Number(row.id), row_num: Number(row.row_num) }));
+    .map(({ confirmed, ...row }) => ({ ...row, id: Number(row.id), row_num: Number(row.row_num), added: !row.by_save || confirmed }));
 }
 
 /**

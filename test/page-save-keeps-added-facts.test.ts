@@ -14,6 +14,7 @@ import { FACTS_FENCE, managedSource } from './pathological/managed-fixture.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests, __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import type { WriteRequest } from '../src/core/persistence/model.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
@@ -113,7 +114,7 @@ for (const { backend, databaseUrl } of pathologicalArms()) describe(`[${backend}
         expect(reply.facts_kept.facts).toEqual([expect.objectContaining({ id: String(id), fact: OWNER })]);
         if (remote) expect(reply.facts_kept.facts[0].forget.mcp).toEqual({ tool: 'forget', arguments: { id: String(id), source_id: b.sourceId } });
         else expect(reply.facts_kept.facts[0].forget.argv).toEqual(['gbrain', 'forget', String(id), '--source', b.sourceId]);
-        expect(JSON.stringify(reply)).not.toContain('_facts_kept');
+        expect(JSON.stringify(reply)).not.toContain('factsKept');
         const saved = await b.onPage();
         expect(await b.active()).toEqual(['Report row one', 'Report row two', OWNER].sort());
         const again = await b.save(content, remote);
@@ -377,11 +378,11 @@ for (const { backend, databaseUrl } of pathologicalArms()) describe(`[${backend}
       const secret = await put('notes/secret', 1);
       expect(secret.facts_kept.facts).toHaveLength(1);
       expect(JSON.stringify(secret)).not.toContain(token);
-      // An older gbrain serves the stored outcome as it is, so it holds no id of a fact the writer may not see.
+      // An older gbrain serves the stored outcome as it is, so it holds no id.
       await page('notes/private'); await add('notes/private', OWNER, 'private');
       const hidden = await put('notes/private', 1);
       general(hidden);
-      expect(await b.engine.executeRaw(`SELECT outcome->'_facts_kept' AS ids FROM persistence_requests WHERE request_id=$1`, [hidden.request_id])).toEqual([{ ids: [] }]);
+      expect(await b.engine.executeRaw(`SELECT outcome->'facts_kept' AS kept FROM persistence_requests WHERE outcome ? 'facts_kept' OR outcome ? '_facts_kept' GROUP BY 1`)).toEqual([{ kept: { message: expect.any(String) } }]);
     });
   }, 300_000);
 
@@ -419,6 +420,61 @@ for (const { backend, databaseUrl } of pathologicalArms()) describe(`[${backend}
       await b.extract(['Steps were 1000 today']);
       await save(SLUG, PAGE('Steps today were 2000.'), { content_origin: 'tool_output' }, true);
       expect(await b.active()).toEqual(['Steps were 1000 today']);
+    });
+  }, 300_000);
+
+  test('a program row someone stands behind is no proof that the program read the page', async () => {
+    await brain(databaseUrl, async b => {
+      const save = async (slug: string, body: string) => {
+        const prior = await b.engine.readPageSnapshot(slug, { sourceId: b.sourceId });
+        return b.op('put_page', { slug, content: body, request_id: randomUUID(), ...(prior ? { expected_revision: prior.revision } : {}) });
+      };
+      const add = (slug: string, fact: string) => b.op('remember', { fact, entity: slug, provenance: 'test', content_origin: 'user_said', visibility: 'world', request_id: randomUUID() });
+      const live = async (slug: string) => (await b.engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE source_markdown_slug=$1 AND expired_at IS NULL ORDER BY fact', [slug])).map(row => row.fact);
+      // The owner confirmed the program's row, or remembered the same words; then a later fact was added.
+      for (const how of ['confirmed', 'repeated']) {
+        const slug = `notes/proof-${how}`;
+        await save(slug, PAGE('Text.', ROW(1, 'Report row')));
+        if (how === 'repeated') await add(slug, 'Report row');
+        else await b.engine.executeRaw(`UPDATE facts SET write_origin = COALESCE(write_origin,'{}'::jsonb) || '{"owner_decision":{"action":"confirm"}}'::jsonb WHERE source_markdown_slug=$1`, [slug]);
+        await add(slug, OWNER);
+        expect((await save(slug, PAGE('Changed text.', ROW(1, 'Report row')))).facts_kept.facts[0].fact).toBe(OWNER);
+        expect(await live(slug)).toEqual(['Report row', OWNER]);
+      }
+      // The same words from another source, struck, do not stand in for the remembered row.
+      await save('notes/struck-source', PAGE('Text.', ROW(1, OWNER)));
+      await add('notes/struck-source', OWNER);
+      await save('notes/struck-source', PAGE('Text.', [ROW(1, 'Report row'), ROW(2, `~~${OWNER}~~`).replace('report-example', 'other-example')].join('\n')));
+      expect(await live('notes/struck-source')).toEqual(['Report row', OWNER]);
+      // A row typed into a file stays a person's after its receipt was compacted and the program changed one of its cells.
+      writeFileSync(join(dirname(b.file), 'compacted.md'), PAGE('Text.', ROW(1, OWNER)));
+      await runImport(b.engine, [dirname(dirname(b.file)), '--source', b.sourceId, '--no-embed']);
+      const [made] = await b.engine.executeRaw<WriteRequest>("SELECT r.* FROM persistence_requests r JOIN facts f ON f.write_request_id=r.id WHERE f.source_markdown_slug='notes/compacted'");
+      await b.engine.executeRaw("UPDATE persistence_effects SET state='committed' WHERE request_id=$1::uuid", [made!.id]);
+      await b.engine.executeRaw("UPDATE persistence_requests SET intent=NULL, compacted=true WHERE id=$1::uuid", [made!.id]);
+      await save('notes/compacted', PAGE('Text.', ROW(1, OWNER).replace('| fact |', '| preference |')));
+      await save('notes/compacted', PAGE('Text.', ROW(2, 'Report row')));
+      expect(await live('notes/compacted')).toEqual(['Report row', OWNER]);
+    });
+  }, 300_000);
+
+  test('a remote writer cannot find out a private fact by stating it', async () => {
+    await brain(databaseUrl, async b => {
+      for (const n of [1, 3]) for (const table of [true, false]) {
+       const answers: unknown[] = [];
+       for (const [i, row] of [ROW(n, 'Another claim'), ROW(n, OWNER), ROW(n, OWNER).replace('report-example', 'test')].entries()) {
+        const slug = `notes/guess-${n}-${i}-${table}`;
+        await b.op('put_page', { slug, content: PAGE('Text.'), request_id: randomUUID() });
+        const { id } = await b.op('remember', { fact: OWNER, entity: slug, provenance: 'test', content_origin: 'user_said', visibility: 'private', request_id: randomUUID() });
+        if (!table) await b.op('put_page', { slug, content: PAGE('Text again.'), request_id: randomUUID(), expected_revision: (await b.engine.readPageSnapshot(slug, { sourceId: b.sourceId }))!.revision });
+        const reply = await b.op('put_page', { slug, content: PAGE('Text.', row), request_id: randomUUID(), expected_revision: (await b.engine.readPageSnapshot(slug, { sourceId: b.sourceId }))!.revision }, true);
+        expect(await b.engine.executeRaw('SELECT visibility, expired_at FROM facts WHERE id=$1', [Number(id)])).toEqual([{ visibility: 'private', expired_at: null }]);
+        const read = await b.op('get_page', { slug, include_content: true }, true);
+        answers.push({ state: reply.state, kept: reply.facts_kept, rows: (read.content as string).split('\n').filter(line => line.startsWith('| ')).map(line => line.split('|')[1]!.trim()), keys: Object.keys(reply).sort() });
+       }
+       for (const answer of answers) expect(answer).toEqual(answers[0]);
+       expect(answers[0]).toMatchObject({ state: 'committed', rows: ['#', n === 1 ? '2' : '3'] });
+      }
     });
   }, 300_000);
 
