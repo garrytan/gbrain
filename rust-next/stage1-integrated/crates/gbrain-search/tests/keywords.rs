@@ -1,0 +1,176 @@
+mod common;
+
+use common::{Random, Temp};
+use gbrain_search::files::Dir;
+use gbrain_search::keywords::Keywords;
+use gbrain_search::{Hit, Pages, words};
+use std::collections::BTreeMap;
+
+type Model = BTreeMap<u32, (u64, Vec<(u32, String)>)>;
+
+/// The same formula over every current chunk, one after another.
+fn scan(model: &Model, query: &str, within: Option<&Pages>, count: usize) -> Vec<Hit> {
+    let words = words::count(query).1;
+    let chunks: Vec<_> = model.iter().flat_map(|(p, (lsn, c))| c.iter().map(move |(n, t)| (*p, *lsn, *n, (words::count(t).0.max(1), words::count(t).1)))).collect();
+    let total = chunks.len().max(1) as f64;
+    let average = (chunks.iter().map(|c| f64::from(c.3.0)).sum::<f64>() / total).max(1e-9);
+    let inside = |p: u32| within.is_none_or(|w| w.contains(p));
+    let own = chunks.iter().filter(|c| inside(c.0)).count() as f64;
+    let often = |c: &(u32, Vec<(u64, u32)>), h: u64| c.1.iter().find(|w| w.0 == h).map(|w| f64::from(w.1));
+    let weights: Vec<f64> = words
+        .iter()
+        .map(|(h, times)| {
+            let holding = chunks.iter().filter(|c| inside(c.0) && often(&c.3, *h).is_some()).count() as f64;
+            f64::from(*times) * ((own - holding + 0.5) / (holding + 0.5) + 1.0).ln()
+        })
+        .collect();
+    let mut hits = Vec::new();
+    for (page, text_lsn, number, c) in chunks.iter().filter(|c| inside(c.0)) {
+        let parts: Vec<f64> = words
+            .iter()
+            .zip(&weights)
+            .filter_map(|((h, _), w)| often(c, *h).map(|n| w * (n * 2.2 / (n + 1.2 * (1.0 - 0.45 + 0.45 * (f64::from(c.0) / average))) + 0.5)))
+            .collect();
+        if !parts.is_empty() {
+            hits.push(Hit { page: *page, text_lsn: *text_lsn, number: *number, score: parts.iter().fold(0.0, |a, b| a + b) });
+        }
+    }
+    hits.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.page.cmp(&b.page)).then(a.number.cmp(&b.number)));
+    hits.truncate(count);
+    hits
+}
+
+fn text(r: &mut Random, words: usize) -> String {
+    // Low word numbers are common, high ones rare.
+    let n = 1 + r.below(words);
+    (0..n).map(|_| format!("w{}", (1 << r.below(11)) + r.below(8))).collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn matches_a_full_scan_through_edits_purges_joins_and_restarts() {
+    for seed in 0..6 {
+        let (temp, mut r) = (Temp::new(), Random(seed));
+        let dir = Dir::open(&temp.0, None).unwrap();
+        let most = [8 << 10, 64 << 10, 16 << 20][seed as usize % 3];
+        let (mut index, mut model) = (Keywords::with_most(&dir, 1, most).unwrap(), Model::new());
+        let mut lsn = 0;
+        for step in 0..900 {
+            match r.below(40) {
+                0..30 => {
+                    let page = r.below(400) as u32;
+                    lsn += 1;
+                    let longest = if step % 90 == 0 { 3000 } else { 40 };
+                    let chunks: Vec<(u32, String)> = (0..r.below(4) as u32).map(|n| (n, text(&mut r, longest))).collect();
+                    index.put(page, lsn, &chunks.iter().map(|(n, t)| (*n, t.as_str())).collect::<Vec<_>>());
+                    model.insert(page, (lsn, chunks));
+                }
+                30..35 => index.flush().unwrap(),
+                35 => {
+                    index.flush().unwrap();
+                    drop(index);
+                    index = Keywords::with_most(&dir, 1, most).unwrap();
+                    assert!(index.whole());
+                }
+                36..38 => {
+                    let pages = [r.below(400) as u32, r.below(400) as u32];
+                    index.purge(&pages).unwrap();
+                    pages.iter().for_each(|p| drop(model.remove(p)));
+                }
+                _ => {
+                    let within: Pages = (0..400).filter(|_| r.below(3) == 0).collect();
+                    let few: Pages = (0..400).filter(|_| r.below(80) == 0).collect();
+                    for query in ["w1 w2 w3", "w1024", "w5 w600 w1030 w1030", "w64 w65 w9999", "nothing"] {
+                        for w in [None, Some(&within), Some(&few)] {
+                            for count in [1, 10, 1000] {
+                                assert_eq!(index.search(query, w, count).unwrap(), scan(&model, query, w, count), "seed {seed}, step {step}, {query}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(index.pages(), model.keys().copied().collect());
+        assert!(model.iter().all(|(p, (lsn, c))| index.version(*p) == Some((*lsn, c.len()))));
+        assert!(index.files().iter().all(|b| *b < most * 2), "{:?}", index.files());
+    }
+}
+
+#[test]
+fn an_older_put_changes_nothing_and_a_repeat_adds_nothing() {
+    let temp = Temp::new();
+    let dir = Dir::open(&temp.0, None).unwrap();
+    let index = Keywords::open(&dir, 1).unwrap();
+    index.put(7, 5, &[(0, "blue whale"), (1, "red fox")]);
+    index.put(7, 4, &[(0, "old text")]);
+    index.flush().unwrap();
+    index.put(7, 5, &[(0, "blue whale"), (1, "red fox"), (2, "grey wolf")]);
+    index.put(7, 5, &[(2, "grey wolf")]);
+    assert_eq!(index.version(7), Some((5, 3)));
+    for _ in 0..2 {
+        assert_eq!(index.search("whale", None, 9).unwrap().len(), 1);
+        assert_eq!(index.search("wolf", None, 9).unwrap().len(), 1);
+        assert!(index.search("old", None, 9).unwrap().is_empty());
+        index.flush().unwrap();
+    }
+    // The store is right if it has an older version than the index.
+    index.purge(&[7]).unwrap();
+    index.put(7, 3, &[(0, "old text")]);
+    assert_eq!((index.version(7), index.search("old", None, 9).unwrap().len(), index.search("whale", None, 9).unwrap().len()), (Some((3, 1)), 1, 0));
+}
+
+#[test]
+fn a_joined_file_never_brings_back_an_older_version() {
+    // Files are joined out of order: the large one with the newest text stays, small older ones around it are joined after it.
+    let temp = Temp::new();
+    let dir = Dir::open(&temp.0, None).unwrap();
+    let index = Keywords::with_most(&dir, 1, 64 << 10).unwrap();
+    index.put(1, 1, &[(0, "stale")]);
+    index.flush().unwrap();
+    let filler: Vec<String> = (0..3000).map(|i| format!("filler{i}")).collect();
+    index.put(1, 2, &[(0, "fresh"), (1, &filler.join(" "))]);
+    index.flush().unwrap();
+    for page in 2..40 {
+        index.put(page, 3, &[(0, "small")]);
+        index.flush().unwrap();
+        assert!(index.search("stale", None, 5).unwrap().is_empty());
+        assert_eq!(index.search("fresh", None, 5).unwrap().len(), 1);
+    }
+    assert!(index.files().len() < 20);
+}
+
+#[test]
+fn other_brains_and_damaged_files_are_reported_and_dropped() {
+    let temp = Temp::new();
+    let dir = Dir::open(&temp.0, None).unwrap();
+    let index = Keywords::open(&dir, 1).unwrap();
+    assert!(index.whole());
+    for page in 0..3 {
+        index.put(page, 1, &[(0, "alpha beta beta"), (1, "alpha gamma gamma")]);
+        index.flush().unwrap();
+    }
+    drop(index);
+    let mut files: Vec<_> = std::fs::read_dir(&temp.0).unwrap().map(|e| e.unwrap().path()).filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("words-")).collect();
+    files.sort();
+    assert_eq!(files.len(), 3);
+
+    // Every byte of a file is covered: either the open notices, or the first search that reads it.
+    let good = std::fs::read(&files[1]).unwrap();
+    for at in 0..good.len() {
+        let mut bad = good.clone();
+        bad[at] ^= 0x10;
+        std::fs::write(&files[1], &bad).unwrap();
+        let list = std::fs::read(temp.0.join("files")).unwrap();
+        let index = Keywords::open(&dir, 1).unwrap();
+        ["alpha", "beta", "gamma"].iter().for_each(|w| assert!(index.search(w, None, 9).unwrap().len() >= 2));
+        assert!(!index.whole(), "byte {at}");
+        std::fs::write(&files[1], &good).unwrap();
+        std::fs::write(temp.0.join("files"), list).unwrap();
+    }
+
+    let index = Keywords::open(&dir, 1).unwrap();
+    assert!(index.whole() && index.len() == 6);
+    drop(index);
+    let index = Keywords::open(&dir, 2).unwrap();
+    assert!(!index.whole() && index.is_empty() && index.pages().is_empty());
+    assert_eq!(std::fs::read_dir(&temp.0).unwrap().count(), 1);
+}

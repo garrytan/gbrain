@@ -1,0 +1,135 @@
+mod common;
+
+use common::{Random, Temp};
+use gbrain_search::{Indexes, Pages};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
+const DIMS: usize = 64;
+
+/// Two embedding columns on the same chunks, facts, and a page's takes. The old index kept one vector for each chunk number, so a second
+/// column, or a fact with the same number as a chunk, replaced the first.
+#[test]
+fn columns_facts_and_takes_never_replace_each_other() {
+    let (temp, mut r) = (Temp::new(), Random(1));
+    let columns = [("chunks", DIMS), ("chunks_large", 128), ("facts", DIMS), ("takes", DIMS)];
+    let small: Vec<_> = (0..96).map(|_| r.vector(DIMS)).collect();
+    let large: Vec<_> = (0..24).map(|_| r.vector(128)).collect();
+    {
+        let index = Indexes::open(&temp.0, 1, &columns).unwrap();
+        for i in 0..24 {
+            index.put_vectors("chunks", 7, 1, &[(i, &small[i as usize])]).unwrap();
+            index.put_vectors("chunks_large", 7, 1, &[(i, &large[i as usize])]).unwrap();
+            index.put_vectors("facts", 100 + i, 1, &[(0, &small[24 + i as usize])]).unwrap();
+            index.put_vectors("takes", 7, 1, &[(i, &small[48 + i as usize])]).unwrap();
+        }
+        index.flush().unwrap();
+        assert!(index.put_vectors("chunks_large", 7, 1, &[(0, &small[0])]).is_err());
+        assert!(index.put_vectors("missing", 7, 1, &[(0, &small[0])]).is_err());
+    }
+    let index = Indexes::open(&temp.0, 1, &columns).unwrap();
+    assert_eq!(columns.map(|(c, _)| index.column(c).unwrap().len()), [24; 4]);
+    for i in 0..24_u32 {
+        let first = |column: &str, v: &[f32]| index.search_vectors(column, v, None, 1).unwrap().hits[0];
+        for (column, page, number, v) in [("chunks", 7, i, &small[i as usize]), ("chunks_large", 7, i, &large[i as usize]), ("facts", 100 + i, 0, &small[24 + i as usize]), ("takes", 7, i, &small[48 + i as usize])] {
+            let hit = first(column, v);
+            assert!((hit.page, hit.number) == (page, number) && hit.score > 0.999, "{column} {i}");
+        }
+    }
+    index.purge(&[7, 101]).unwrap();
+    assert_eq!(columns.map(|(c, _)| index.column(c).unwrap().len()), [0, 0, 23, 0]);
+
+    // A column that is no longer named goes, and the others stay.
+    drop(index);
+    let index = Indexes::open(&temp.0, 1, &columns[2..]).unwrap();
+    assert_eq!(index.column("facts").unwrap().len(), 23);
+    assert!(!temp.0.join("vectors-chunks").exists());
+    assert!(Indexes::open(&temp.0, 1, &[("../up", 64)]).is_err());
+}
+
+#[test]
+fn an_unchecked_or_damaged_index_says_so() {
+    let temp = Temp::new();
+    let columns = [("chunks", DIMS)];
+    let v = Random(1).vector(DIMS);
+    let open = || Indexes::open(&temp.0, 1, &columns).unwrap();
+    let complete = |i: &Indexes| [i.search_text("whale", None, 5).unwrap().complete, i.search_vectors("chunks", &v, None, 5).unwrap().complete];
+    {
+        let index = open();
+        assert_eq!(complete(&index), [false; 2]);
+        index.checked();
+        for page in 0..3 {
+            index.put_text(page, 1, &[(0, "blue whale")]);
+            index.put_vectors("chunks", page, 1, &[(0, &v)]).unwrap();
+        }
+        index.flush().unwrap();
+        assert_eq!(complete(&index), [true; 2]);
+    }
+    let index = open();
+    assert_eq!(complete(&index), [false; 2]);
+    index.checked();
+    // A vector goes bad on disk while the index is open: the search that meets it says so, and shows nothing wrong.
+    let path = temp.0.join("vectors-chunks/vectors");
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[40] ^= 0x55;
+    std::fs::write(&path, bytes).unwrap();
+    let found = index.search_vectors("chunks", &v, None, 5).unwrap();
+    assert!(found.hits.len() == 2 && !found.complete);
+    assert_eq!(complete(&index), [true, false]);
+    index.purge(&[0]).unwrap();
+}
+
+/// A reader finds an edited page in its old version or its new one, never in both or neither. Pages below 500 are purged as well.
+#[test]
+fn readers_never_see_a_mix_while_pages_are_saved_flushed_and_purged() {
+    let temp = Temp::new();
+    let index = Indexes::open(&temp.0, 1, &[("chunks", DIMS)]).unwrap();
+    let vector = |page: u32, lsn: u64| Random(u64::from(page) << 32 | lsn).vector(DIMS);
+    let put = |page: u32, lsn: u64| {
+        index.put_text(page, lsn, &[(0, &format!("everywhere page{page} version{lsn}")), (1, "everywhere second")]);
+        index.put_vectors("chunks", page, lsn, &[(0, &vector(page, lsn))]).unwrap();
+    };
+    (0..1500).for_each(|p| put(p, 1));
+    index.flush().unwrap();
+    let still: Pages = (1000..1500).collect();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        for reader in 0..4_u64 {
+            let (index, done, still, vector) = (&index, &done, &still, &vector);
+            s.spawn(move || {
+                let mut r = Random(reader);
+                while !done.load(SeqCst) {
+                    let page = 1000 + r.below(500) as u32;
+                    let hit = index.search_vectors("chunks", &vector(page, 1), None, 1).unwrap().hits[0];
+                    assert!(hit.page == page && hit.score > 0.999);
+                    assert_eq!(index.search_text(&format!("page{page}"), None, 9).unwrap().hits.len(), 1);
+                    assert_eq!(index.search_text("everywhere", Some(still), 9999).unwrap().hits.len(), 1000);
+                    let page = 500 + r.below(500) as u32;
+                    assert_eq!(index.search_text(&format!("page{page}"), None, 9).unwrap().hits.len(), 1);
+                    let only = [page].into_iter().collect();
+                    assert_eq!(index.search_vectors("chunks", &vector(page, 1), Some(&only), 9).unwrap().hits.len(), 1);
+                    let page = r.below(1000) as u32;
+                    for h in index.search_text(&format!("page{page}"), None, 9).unwrap().hits {
+                        assert!(h.page == page && h.number == 0);
+                    }
+                    for h in index.search_vectors("chunks", &vector(page, 2), None, 3).unwrap().hits {
+                        let (a, b) = (vector(page, 2), vector(h.page, h.text_lsn));
+                        let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| f64::from(x * y)).sum::<f64>();
+                        assert!((h.score - dot(&a, &b) / (dot(&a, &a) * dot(&b, &b)).sqrt()).abs() < 1e-3, "a hit's score is another version's");
+                    }
+                }
+            });
+        }
+        let mut r = Random(77);
+        for lsn in 2..6000 {
+            put(r.below(1000) as u32, lsn);
+            if lsn % 50 == 0 {
+                index.flush().unwrap();
+            }
+            if lsn % 130 == 0 {
+                index.purge(&[r.below(500) as u32, r.below(500) as u32]).unwrap();
+            }
+        }
+        done.store(true, SeqCst);
+    });
+    assert!(index.text().whole() && index.column("chunks").unwrap().whole());
+}

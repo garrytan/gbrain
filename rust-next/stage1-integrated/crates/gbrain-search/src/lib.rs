@@ -1,0 +1,140 @@
+//! Search indexes for a brain's pages, facts and takes. The record store holds the text and the embeddings; everything here can be
+//! rebuilt from it.
+//!
+//! - **An entry names a page by its number and `text_lsn`,** the save that last changed its text. The caller checks both against the page's
+//!   row before it shows a hit.
+//! - **The indexes know nothing about access.** A search ranks within a bitmap of page numbers.
+//! - **A put is found at once** and is on disk after the next `flush`. After a crash the caller puts again what its log still holds.
+//! - **After `open`, the caller compares** its pages with `pages` and the `version`s here, puts what differs, purges what it doesn't have,
+//!   then calls `checked`. Until then every search says that it may be incomplete.
+//!
+//! What stays after a purge, by file: nothing of the page's words or vectors. The centres of vector groups are averages of at least 32
+//! vectors, and one can include a purged page's until its group splits or empties. Disk blocks freed by the filesystem keep their old
+//! content until they are used again: the keyword files hold hashes of words, not the words.
+
+#![forbid(unsafe_code)]
+
+pub mod files;
+pub mod keywords;
+pub mod quantize;
+mod segment;
+pub mod vectors;
+pub mod words;
+
+use files::{Dir, Watch};
+use keywords::Keywords;
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::io::{self, ErrorKind};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use vectors::Vectors;
+
+/// Page numbers. Facts have numbers from the same sequence, so no page and fact share one.
+pub type Pages = roaring::RoaringBitmap;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hit {
+    pub page: u32,
+    pub text_lsn: u64,
+    /// The chunk or take within the page.
+    pub number: u32,
+    pub score: f64,
+}
+
+pub(crate) fn best_first(a: &Hit, b: &Hit) -> Ordering {
+    b.score.total_cmp(&a.score).then(a.page.cmp(&b.page)).then(a.number.cmp(&b.number))
+}
+
+/// The answer to a search.
+#[derive(Clone, Debug)]
+pub struct Found {
+    pub hits: Vec<Hit>,
+    /// False if the index hasn't been compared with the store since it was opened, or a file turned out to be damaged. The hits are real,
+    /// but others may be missing.
+    pub complete: bool,
+}
+
+/// The keyword index, and one vector index for each embedding column.
+pub struct Indexes {
+    dir: Dir,
+    text: Keywords,
+    columns: BTreeMap<String, Vectors>,
+    checked: AtomicBool,
+}
+
+impl Indexes {
+    /// Opens the indexes in `dir`, or starts empty ones. `columns` names each embedding column and its number of dimensions: one for every
+    /// column of chunks, and one each for facts and takes. Columns found on disk but not named are removed.
+    pub fn open(dir: &Path, brain: u128, columns: &[(&str, usize)]) -> io::Result<Self> {
+        Self::open_watched(dir, brain, columns, None)
+    }
+
+    pub fn open_watched(dir: &Path, brain: u128, columns: &[(&str, usize)], watch: Option<Watch>) -> io::Result<Self> {
+        let dir = Dir::open(dir, watch)?;
+        for name in dir.names()? {
+            if let Some(column) = name.strip_prefix("vectors-")
+                && !columns.iter().any(|(c, _)| *c == column)
+            {
+                dir.remove_dir(&name)?;
+            }
+        }
+        let mut opened = BTreeMap::new();
+        for (column, dims) in columns {
+            if column.is_empty() || !column.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                return Err(io::Error::new(ErrorKind::InvalidInput, format!("bad column name {column:?}")));
+            }
+            opened.insert((*column).to_owned(), Vectors::open(&dir.inside(&format!("vectors-{column}"))?, brain, *dims)?);
+        }
+        Ok(Self { text: Keywords::open(&dir.inside("text")?, brain)?, columns: opened, dir, checked: AtomicBool::new(false) })
+    }
+
+    pub fn text(&self) -> &Keywords {
+        &self.text
+    }
+
+    pub fn column(&self, name: &str) -> io::Result<&Vectors> {
+        self.columns.get(name).ok_or_else(|| io::Error::new(ErrorKind::NotFound, format!("no embedding column {name:?}")))
+    }
+
+    pub fn put_text(&self, page: u32, text_lsn: u64, chunks: &[(u32, &str)]) {
+        self.text.put(page, text_lsn, chunks);
+    }
+
+    pub fn put_vectors(&self, column: &str, page: u32, text_lsn: u64, vectors: &[(u32, &[f32])]) -> io::Result<()> {
+        self.column(column)?.put(page, text_lsn, vectors)
+    }
+
+    pub fn search_text(&self, query: &str, within: Option<&Pages>, count: usize) -> io::Result<Found> {
+        let hits = self.text.search(query, within, count)?;
+        Ok(Found { hits, complete: self.checked.load(SeqCst) && self.text.whole() })
+    }
+
+    pub fn search_vectors(&self, column: &str, query: &[f32], within: Option<&Pages>, count: usize) -> io::Result<Found> {
+        let column = self.column(column)?;
+        let hits = column.search(query, within, count)?;
+        Ok(Found { hits, complete: self.checked.load(SeqCst) && column.whole() })
+    }
+
+    /// The caller has compared every page with the store and put or purged what differed.
+    pub fn checked(&self) {
+        self.checked.store(true, SeqCst);
+    }
+
+    /// Returns once everything put before the call is on disk.
+    pub fn flush(&self) -> io::Result<()> {
+        self.text.flush()?;
+        self.columns.values().try_for_each(Vectors::flush)
+    }
+
+    /// Returns once no index file in use holds a word or a vector of these pages or facts. If it fails or is cut short, call it again.
+    pub fn purge(&self, numbers: &[u32]) -> io::Result<()> {
+        self.text.purge(numbers)?;
+        self.columns.values().try_for_each(|c| c.purge(numbers))
+    }
+
+    /// Bytes handed to the disk since `open`.
+    pub fn written(&self) -> u64 {
+        self.dir.written()
+    }
+}

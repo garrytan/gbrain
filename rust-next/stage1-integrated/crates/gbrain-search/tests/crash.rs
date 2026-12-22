@@ -1,0 +1,271 @@
+mod common;
+
+use common::{Random, Recorder, Temp, all_bytes, find};
+use gbrain_search::files::{Step, Watch};
+use gbrain_search::quantize::{Rotation, to_f16};
+use gbrain_search::{Indexes, words};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+const DIMS: usize = 64;
+const COLUMNS: &[(&str, usize)] = &[("chunks", DIMS)];
+
+#[derive(Clone)]
+struct Version {
+    lsn: u64,
+    text: Vec<String>,
+    vectors: Vec<Vec<f32>>,
+}
+
+impl Version {
+    fn new(r: &mut Random, page: u32, lsn: u64) -> Self {
+        let chunks = 1 + r.below(3);
+        let text = (0..chunks).map(|_| format!("only{page}v{lsn} shared{} shared{} everywhere", r.below(9), r.below(300))).collect();
+        Self { lsn, text, vectors: (0..chunks).map(|_| r.vector(DIMS)).collect() }
+    }
+
+    fn put(&self, index: &Indexes, page: u32) -> io::Result<()> {
+        index.put_text(page, self.lsn, &self.text.iter().enumerate().map(|(i, t)| (i as u32, t.as_str())).collect::<Vec<_>>());
+        index.put_vectors("chunks", page, self.lsn, &self.vectors.iter().enumerate().map(|(i, v)| (i as u32, v.as_slice())).collect::<Vec<_>>())
+    }
+
+    fn is_in(&self, index: &Indexes, page: u32) -> bool {
+        let want = Some((self.lsn, self.text.len()));
+        index.text().version(page) == want && index.column("chunks").unwrap().version(page) == want
+    }
+
+    /// What a file would hold if any of this version were in it: the hash of its own word, and its vectors.
+    fn traces(&self, turn: &Rotation) -> Vec<Vec<u8>> {
+        let mut out = vec![words::count(self.text[0].split(' ').next().unwrap()).1[0].0.to_le_bytes().to_vec()];
+        out.extend(self.vectors.iter().map(|v| turn.unit(v).unwrap()[..16].iter().flat_map(|x| to_f16(*x).to_le_bytes()).collect()));
+        out
+    }
+
+    fn check_found(&self, index: &Indexes, page: u32) {
+        let hits = index.search_text(&format!("only{page}v{}", self.lsn), None, 9).unwrap().hits;
+        assert!(hits.len() == self.text.len() && hits.iter().all(|h| h.page == page && h.text_lsn == self.lsn));
+        let within = [page].into_iter().collect();
+        for (i, v) in self.vectors.iter().enumerate() {
+            let hit = index.search_vectors("chunks", v, Some(&within), 1).unwrap().hits[0];
+            assert!(hit.number == i as u32 && hit.text_lsn == self.lsn && hit.score > 0.999);
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Op {
+    Put(u32, Version),
+    Flush,
+    Purge(Vec<u32>),
+}
+
+impl Op {
+    fn run(&self, index: &Indexes) -> io::Result<()> {
+        match self {
+            Op::Put(page, version) => version.put(index, *page),
+            Op::Flush => index.flush(),
+            Op::Purge(pages) => index.purge(pages),
+        }
+    }
+}
+
+fn script(seed: u64, first: u32, then: usize) -> Vec<Op> {
+    let mut r = Random(seed);
+    let mut lsn = 0;
+    let mut next = || {
+        lsn += 1;
+        lsn
+    };
+    let mut ops: Vec<Op> = (0..first).map(|p| Op::Put(p, Version::new(&mut r, p, next()))).collect();
+    ops.push(Op::Flush);
+    for _ in 0..then {
+        let page = r.below(first as usize + 50) as u32;
+        ops.push(match r.below(20) {
+            0..15 => Op::Put(page, Version::new(&mut r, page, next())),
+            15..18 => Op::Flush,
+            _ => Op::Purge(vec![page, r.below(first as usize) as u32]),
+        });
+    }
+    ops
+}
+
+#[derive(Default)]
+struct Expected {
+    now: BTreeMap<u32, Version>,
+    flushed: BTreeMap<u32, u64>,
+    purged: BTreeMap<u32, Vec<Version>>,
+    all: BTreeMap<u32, Vec<Version>>,
+}
+
+impl Expected {
+    fn apply(&mut self, op: &Op) {
+        match op {
+            Op::Put(page, version) => {
+                self.now.insert(*page, version.clone());
+                self.all.entry(*page).or_default().push(version.clone());
+            }
+            Op::Flush => self.flushed = self.now.iter().map(|(p, v)| (*p, v.lsn)).collect(),
+            Op::Purge(pages) => {
+                for page in pages {
+                    self.now.remove(page);
+                    self.flushed.remove(page);
+                    self.purged.entry(*page).or_default().extend(self.all.remove(page).unwrap_or_default());
+                }
+            }
+        }
+    }
+
+    fn check_purged(&self, dir: &Path, turn: &Rotation) {
+        let versions = self.purged.iter().flat_map(|(page, versions)| versions.iter().map(move |v| (page, v)));
+        let (from, traces): (Vec<_>, Vec<_>) = versions.flat_map(|(page, v)| v.traces(turn).into_iter().enumerate().map(move |(i, t)| ((page, v.lsn, i), t))).unzip();
+        let left = find(&all_bytes(dir), &traces).map(|i| from[i]);
+        assert!(left.is_none(), "a purge left something behind (page, version, trace): {left:?}");
+    }
+
+    /// What the engine does at start: compare every page, put what differs, purge what shouldn't be there.
+    fn repair(&self, index: &Indexes) {
+        let known: BTreeSet<u32> = index.text().pages().iter().chain(index.column("chunks").unwrap().pages().iter()).collect();
+        let extra: Vec<u32> = known.into_iter().filter(|p| !self.now.contains_key(p)).collect();
+        index.purge(&extra).unwrap();
+        self.now.iter().filter(|(p, v)| !v.is_in(index, **p)).for_each(|(p, v)| v.put(index, *p).unwrap());
+        index.checked();
+    }
+
+    fn check_all(&self, index: &Indexes, r: &mut Random) {
+        assert!(index.text().whole() && index.column("chunks").unwrap().whole());
+        assert_eq!(index.text().pages(), self.now.keys().copied().collect());
+        assert_eq!(index.column("chunks").unwrap().pages(), self.now.keys().copied().collect());
+        assert!(self.now.iter().all(|(p, v)| v.is_in(index, *p)));
+        for _ in 0..20 {
+            let (page, version) = self.now.iter().nth(r.below(self.now.len())).unwrap();
+            version.check_found(index, *page);
+            for old in self.all[page].iter().filter(|v| v.lsn != version.lsn) {
+                assert!(index.search_text(&format!("only{page}v{}", old.lsn), None, 9).unwrap().hits.is_empty());
+            }
+        }
+        let chunks: usize = self.now.values().map(|v| v.text.len()).sum();
+        assert_eq!(index.search_text("everywhere", None, 100_000).unwrap().hits.len(), chunks);
+    }
+}
+
+fn check_cut(ops: &[Op], ends: &[usize], count: usize, dir: &Path, r: &mut Random) {
+    let turn = Rotation::new(DIMS);
+    let done = ends.partition_point(|e| *e <= count);
+    let mut expected = Expected::default();
+    ops[..done].iter().for_each(|op| expected.apply(op));
+    expected.check_purged(dir, &turn);
+
+    let index = Indexes::open(dir, 1, COLUMNS).unwrap();
+    assert!(index.text().whole() && index.column("chunks").unwrap().whole(), "a power cut isn't damage");
+    let purging: &[u32] = if let Some(Op::Purge(pages)) = ops.get(done) { pages } else { &[] };
+    // A page that was put again since the flush may be missing: the log has it.
+    for (page, _) in expected.flushed.iter().filter(|(p, lsn)| !purging.contains(p) && expected.now[p].lsn == **lsn) {
+        let has = [index.text().version(*page), index.column("chunks").unwrap().version(*page)];
+        assert!(expected.now[page].is_in(&index, *page), "page {page} was flushed, step {count} left {has:?}");
+    }
+    // The page whose put was cut short counts as saved: the log had it first.
+    if let Some(op) = ops.get(done) {
+        expected.apply(op);
+        if let Op::Purge(pages) = op {
+            index.purge(pages).unwrap();
+            expected.check_purged(dir, &turn);
+        }
+    }
+    assert!(!index.search_text("everywhere", None, 1).unwrap().complete);
+    expected.repair(&index);
+    assert!(index.search_text("everywhere", None, 1).unwrap().complete);
+    expected.check_all(&index, r);
+    index.flush().unwrap();
+    drop(index);
+    let index = Indexes::open(dir, 1, COLUMNS).unwrap();
+    expected.check_all(&index, r);
+    expected.check_purged(dir, &turn);
+}
+
+#[test]
+fn a_power_cut_at_any_step_loses_nothing_flushed_and_brings_nothing_back() {
+    // The first run is large enough for groups to split, the others cut at every step.
+    for (seed, first, then, every) in [(1, 900, 60, 23), (2, 12, 120, 1), (3, 12, 120, 1), (4, 60, 250, 3)] {
+        let (temp, recorder) = (Temp::new(), Arc::new(Recorder::default()));
+        let ops = script(seed, first, then);
+        let index = Indexes::open_watched(&temp.0, 1, COLUMNS, Some(recorder.watch())).unwrap();
+        let start = recorder.count();
+        let ends: Vec<usize> = ops
+            .iter()
+            .map(|op| {
+                op.run(&index).unwrap();
+                recorder.count()
+            })
+            .collect();
+        assert!(first < 900 || index.column("chunks").unwrap().groups().0 > 1);
+        drop(index);
+        // Puts only write vectors, all alike: start in the last of them.
+        let start = start.max(ends[first as usize - 1].saturating_sub(10));
+        let mut r = Random(seed);
+        for count in (start..=recorder.count()).step_by(every) {
+            let cut = Temp::new();
+            recorder.cut(&temp.0, count, r.next(), &cut.0);
+            check_cut(&ops, &ends, count, &cut.0, &mut r);
+        }
+    }
+}
+
+/// Fails the step numbered `at`, and after it as many as `more` says.
+fn failing(at: usize, more: usize) -> (Watch, Arc<AtomicUsize>) {
+    let seen = Arc::new(AtomicUsize::new(0));
+    let count = seen.clone();
+    let watch: Watch = Arc::new(move |_, _: &Step| {
+        let n = count.fetch_add(1, SeqCst);
+        if (at..=at + more).contains(&n) { Err(io::Error::other("the disk is full")) } else { Ok(()) }
+    });
+    (watch, seen)
+}
+
+#[test]
+fn a_failed_step_is_reported_and_a_retry_or_restart_puts_it_right() {
+    let ops = script(9, 20, 60);
+    let total = {
+        let temp = Temp::new();
+        let (watch, seen) = failing(usize::MAX - 9, 0);
+        let index = Indexes::open_watched(&temp.0, 1, COLUMNS, Some(watch)).unwrap();
+        ops.iter().for_each(|op| op.run(&index).unwrap());
+        seen.load(SeqCst)
+    };
+    let turn = Rotation::new(DIMS);
+    let mut r = Random(1);
+    for at in 0..total {
+        let temp = Temp::new();
+        let (watch, seen) = failing(at, at % 3);
+        let Ok(mut index) = Indexes::open_watched(&temp.0, 1, COLUMNS, Some(watch.clone())) else {
+            assert!(Indexes::open(&temp.0, 1, COLUMNS).is_ok());
+            continue;
+        };
+        let mut expected = Expected::default();
+        for op in &ops {
+            expected.apply(op);
+            for attempt in 0.. {
+                if op.run(&index).is_ok() {
+                    break;
+                }
+                assert!(seen.load(SeqCst) > at && attempt < 9);
+                // An index that can't tell what the disk holds refuses until it is opened again.
+                if attempt > 4 {
+                    drop(index);
+                    index = Indexes::open(&temp.0, 1, COLUMNS).unwrap();
+                    expected.repair(&index);
+                }
+            }
+            if !matches!(op, Op::Put(..)) {
+                expected.check_purged(&temp.0, &turn);
+            }
+        }
+        assert!(seen.load(SeqCst) > at);
+        expected.check_all(&index, &mut r);
+        index.flush().unwrap();
+        drop(index);
+        expected.check_all(&Indexes::open(&temp.0, 1, COLUMNS).unwrap(), &mut r);
+    }
+}

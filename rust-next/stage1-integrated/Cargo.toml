@@ -2,7 +2,9 @@
 resolver = "2"
 members = [
     "crates/gbrain-contract",
+    "crates/gbrain-query",
     "crates/gbrain-records",
+    "crates/gbrain-search",
     "crates/gbrain-wal",
 ]
 
@@ -17,6 +19,8 @@ unsafe_code = "forbid"
 
 [workspace.dependencies]
 gbrain-contract = { path = "crates/gbrain-contract" }
+gbrain-records = { path = "crates/gbrain-records" }
+gbrain-search = { path = "crates/gbrain-search" }
 gbrain-wal = { path = "crates/gbrain-wal" }
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
 redb = "=5.0.1"
