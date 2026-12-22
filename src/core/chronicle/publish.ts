@@ -37,6 +37,7 @@ import { OperationError, opError } from '../ops/contract.ts';
 import { computeContentHash } from '../ingestion/types.ts';
 import { parseMarkdown, serializeMarkdown } from '../markdown.ts';
 import { digest } from '../persistence/digest.ts';
+import { paidAnswerStored } from '../ai/paid-call.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
 import { awaitExistingMaintenanceRequest, maintenancePreflight, submitDatabaseMaintenanceIntent, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 import { preparePageMutation } from '../persistence/page-prepare.ts';
@@ -146,6 +147,8 @@ export interface ChronicleGenerationResult {
 export async function publishChronicleGeneration(engine: BrainEngine, opts: {
   sourceId: string; pin: ChronicleDepthPin | null; depthSlug?: string; events: BuiltChronicleEvent[]; decisionRequestId: string | null;
   replaces: boolean; proof?: EmptySourceProof; maintenance?: MaintenanceAuthority | null; signal?: AbortSignal;
+  /** Publish only the events under these slugs. */
+  only?: ReadonlySet<string>;
 }): Promise<ChronicleGenerationResult> {
   const { sourceId, pin } = opts;
   const depthSlug = pin?.slug ?? opts.depthSlug!;
@@ -153,7 +156,7 @@ export async function publishChronicleGeneration(engine: BrainEngine, opts: {
   const result: ChronicleGenerationResult = { written: [], retired: [], protected: [] };
   if (opts.signal?.aborted) { const e = new Error('aborted'); e.name = 'AbortError'; throw e; }
   const key = { kind: CHRONICLE_EVENT_KIND, sourceId, ownerKey: chronicleOwnerKey(depthSlug) };
-  const context: ChronicleGenerationContext = { decisionRequestId: opts.decisionRequestId, ...(pin?.purgeEpoch != null ? { purgeEpoch: pin.purgeEpoch } : {}) };
+  const context: ChronicleGenerationContext = { decisionRequestId: opts.decisionRequestId, ...(pin?.answerId ? { answerId: pin.answerId } : {}) };
   let input: InputState | null = null;
   const items: ProposedItem[] = [];
   const members = new Map<string, { event: BuiltChronicleEvent; verdict: Extract<TargetVerdict, { write: true }>; markdown: string }>();
@@ -164,6 +167,7 @@ export async function publishChronicleGeneration(engine: BrainEngine, opts: {
     if (input?.pin !== depthInputPin(pin)) return { ...result, superseded: 'superseded' };
     const owned = await ownedEventHashes(engine, sourceId, pin.pageId);
     for (const event of await resolveChronicleEventSlugs(engine, sourceId, opts.events)) {
+      if (opts.only && !opts.only.has(event.slug)) continue;
       const verdict = await judgeTarget(engine, sourceId, await engine.readPageSnapshot(event.slug, { sourceId, includeDeleted: true }), owned);
       if (!verdict.write) { result.protected.push({ slug: event.slug, reason: verdict.reason }); continue; }
       const markdown = serializeMarkdown(event.frontmatter, event.compiledTruth, '', { type: 'event', title: event.title, tags: [] });
@@ -363,9 +367,13 @@ async function publishManagedChronicle(engine: BrainEngine, maintenance: Mainten
     }
     if (priorMemberFailed) continue;
 
+    // A purge locks the source row first, so it either scrubs an admitted event text or is seen here before the text is journaled.
+    const notPurged = async (tx: BrainEngine) => {
+      if (pin?.answerId && !await paidAnswerStored(tx, request.key.sourceId, pin.answerId)) throw supersededError('purged');
+    };
     await engine.transaction(tx => recordActivation(tx, plan.intent));
     for (const submission of memberSubmissions) {
-      await submitDatabaseMaintenanceIntent(engine, maintenance, submission.slug, submission.intent, submission.requestId);
+      await submitDatabaseMaintenanceIntent(engine, maintenance, submission.slug, submission.intent, submission.requestId, undefined, notPurged);
     }
     const depth = await engine.readPageSnapshot(request.key.ownerKey.slice('depth:'.length), { sourceId: request.key.sourceId, includeDeleted: true });
     const activation: ActivationIntent & { expected_revision: string | null } = { ...plan.intent, runKey: plan.intent.activationId,

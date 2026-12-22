@@ -33,7 +33,8 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../core/engine.ts';
 import type { EnrichCandidate, PageType } from '../core/types.ts';
 import { operations, OperationError } from '../core/operations.ts';
-import { beginPaidCall, endPaidCall, mayAskAgain, paidCallUnknown, readPaidCall, savePaidAnswer, type PaidCallKey } from '../core/ai/paid-call.ts';
+import { provesNotAdmitted } from '../core/ops/contract.ts';
+import { beginPaidCall, endPaidCall, mayAskAgain, paidCallUnknown, readPaidCall, readPurgeEpoch, savePaidAnswer, type PaidCallKey } from '../core/ai/paid-call.ts';
 import { isLostAnswer, throughConnectionLoss } from '../core/settled-transaction.ts';
 import { acceptedPendingReceipt } from '../core/persistence/accepted-pending.ts';
 import { maintenancePreflight, publishMaintenancePage, type MaintenanceAuthority } from '../core/persistence/prepared-maintenance.ts';
@@ -307,16 +308,16 @@ export function assembleEvidence(parts: {
  * an active world row its holding page's body shows remote readers (held rows omitted). Retrieval filters by it, and
  * publication asks again so evidence narrowed during the model call is never published.
  */
-async function readableEvidence(engine: BrainEngine, sourceId: string, slug: string, slugs: string[], factIds: number[]): Promise<{ pages: Set<string>; facts: Set<number> }> {
+async function readableEvidence(engine: BrainEngine, sourceId: string, slug: string, slugs: string[], factIds: number[]): Promise<{ pages: Map<string, EvidencePage>; facts: Set<number> }> {
   const wanted = [...new Set(slugs.filter(Boolean))];
-  if (!wanted.length && !factIds.length) return { pages: new Set(), facts: new Set() };
-  const rows = await engine.executeRaw<{ kind: 'page' | 'fact'; key: string; fact: string | null; context: string | null; holding: string | null; labelled: boolean | null }>(
-    `SELECT 'page' AS kind, p.slug AS key, NULL AS fact, NULL AS context, NULL AS holding, NULL::boolean AS labelled
+  if (!wanted.length && !factIds.length) return { pages: new Map(), facts: new Set() };
+  const rows = await engine.executeRaw<{ kind: 'page' | 'fact'; key: string; fact: string | null; context: string | null; holding: string | null; labelled: boolean | null; page_id: string | null; page_hash: string | null }>(
+    `SELECT 'page' AS kind, p.slug AS key, NULL AS fact, NULL AS context, NULL AS holding, NULL::boolean AS labelled, (max(p.id) FILTER (WHERE p.deleted_at IS NULL))::text AS page_id, max(p.content_hash) FILTER (WHERE p.deleted_at IS NULL) AS page_hash
       FROM pages p JOIN pages t ON t.source_id = p.source_id AND t.slug = $2 AND t.deleted_at IS NULL
       WHERE p.source_id = $1 AND p.slug = ANY($3::text[])
       GROUP BY p.slug HAVING bool_or(p.deleted_at IS NULL) AND bool_and(${pageReadsToReadersOfSql('p', 't')} AND ${quarantineFilterFragment('p')})
     UNION ALL
-    SELECT 'fact' AS kind, f.id::text AS key, f.fact, f.context, f.source_markdown_slug AS holding, ${pageAdmitsLabelledOnlySql('t')} AS labelled
+    SELECT 'fact' AS kind, f.id::text AS key, f.fact, f.context, f.source_markdown_slug AS holding, ${pageAdmitsLabelledOnlySql('t')} AS labelled, NULL AS page_id, NULL AS page_hash
       FROM facts f JOIN pages t ON t.source_id = f.source_id AND t.slug = f.entity_slug AND t.deleted_at IS NULL
       WHERE f.source_id = $1 AND f.entity_slug = $2 AND f.id = ANY($4::bigint[]) AND f.expired_at IS NULL
         AND (f.valid_until IS NULL OR f.valid_until > now()) AND ${factReadsToReadersOfSql('f', 't')}
@@ -334,13 +335,15 @@ async function readableEvidence(engine: BrainEngine, sourceId: string, slug: str
   const visible = (r: (typeof facts)[number]) => !r.labelled
     || (shown.get(r.holding ?? '') ?? []).some((row) => row.claim === r.fact && (!r.context || row.context === r.context));
   return {
-    pages: new Set(rows.filter((r) => r.kind === 'page').map((r) => r.key)),
+    pages: new Map(rows.filter((r) => r.kind === 'page').map((r) => [r.key, { id: Number(r.page_id), hash: r.page_hash }])),
     facts: new Set(facts.filter(visible).map((r) => Number(r.key))),
   };
 }
 
+/** The live page a supporting slug named when it was read; another page under that slug later is no longer that evidence. */
+interface EvidencePage { id: number; hash: string | null }
 /** Evidence for one page, with the pages and facts it came from (GST-3815: checked again before publication). */
-interface RetrievedEvidence { evidence: EnrichEvidence[]; pages: string[]; factIds: number[] }
+interface RetrievedEvidence { evidence: EnrichEvidence[]; pages: Map<string, EvidencePage>; factIds: number[] }
 
 async function retrieveEvidence(
   engine: BrainEngine,
@@ -351,7 +354,7 @@ async function retrieveEvidence(
   const facts: EnrichEvidence[] = [];
   const backlinks: EnrichEvidence[] = [];
   const hybrid: EnrichEvidence[] = [];
-  const pages: string[] = [];
+  const pages = new Map<string, EvidencePage>();
   const factIds: number[] = [];
   const seen = new Set<string>();
 
@@ -397,7 +400,7 @@ async function retrieveEvidence(
       if (seen.has(dedup)) continue;
       seen.add(dedup);
       backlinks.push({ source_slug: l.from_slug, text: ctx });
-      pages.push(l.from_slug, ...(l.origin_slug ? [l.origin_slug] : []));
+      for (const from of [l.from_slug, l.origin_slug]) if (from) pages.set(from, readable.get(from)!);
       n++;
     }
   } catch (err) {
@@ -422,7 +425,7 @@ async function retrieveEvidence(
       seen.add(dedup);
       if (h.chunk_text && h.chunk_text.trim()) {
         hybrid.push({ source_slug: h.slug, text: h.chunk_text });
-        pages.push(h.slug);
+        pages.set(h.slug, readable.get(h.slug)!);
       }
     }
   } catch {
@@ -482,6 +485,7 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
   const { engine, sourceId } = ctx;
   const slug = candidate.slug;
 
+  const purgeEpoch = await readPurgeEpoch(engine, sourceId);
   const snapshot = await engine.readPageSnapshot(slug, { sourceId });
   if (!snapshot) {
     ctx.result.pages_skipped_disappeared++;
@@ -492,6 +496,11 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
 
   const kind = inferEnrichKind(page.type, slug);
   const retrieved = await retrieveEvidence(engine, sourceId, slug, page.title || slug);
+  // A purge ran while the evidence was being read, so some of it may be gone; nothing was paid for yet, and the next run reads it afresh.
+  if (await readPurgeEpoch(engine, sourceId) !== purgeEpoch) {
+    ctx.result.pages_skipped_evidence_narrowed = (ctx.result.pages_skipped_evidence_narrowed ?? 0) + 1;
+    return;
+  }
   const evidence = retrieved.evidence;
   // GST-3815: the stub as every reader of the page reads it, so no private fence row or take reaches the prose.
   const omitRows = await heldRowsForCaller(engine, true, { sourceId, slug, compiled_truth: page.compiled_truth ?? '', timeline: page.timeline });
@@ -598,10 +607,12 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
   if (ctx.signal?.aborted) return giveUp();
 
   // The answer is in memory only, so a dropped connection repeats this one save, after a look at whether it landed.
-  // GST-3815: evidence whose readers narrowed since the model read it is never published; the next run retries the page.
+  // GST-3815: evidence whose readers narrowed, or that a purge changed, since the model read it is never published; the next run retries the page.
   const assertEvidence = async (db: BrainEngine) => {
-    const still = await readableEvidence(db, sourceId, slug, retrieved.pages, retrieved.factIds);
-    if (retrieved.pages.some((s) => !still.pages.has(s)) || retrieved.factIds.some((id) => !still.facts.has(id))) throw new EvidenceNarrowedError();
+    const still = await readableEvidence(db, sourceId, slug, [...retrieved.pages.keys()], retrieved.factIds);
+    const purged = await readPurgeEpoch(db, sourceId) !== purgeEpoch;
+    const changed = [...retrieved.pages].some(([s, read]) => still.pages.get(s)?.id !== read.id || (purged && still.pages.get(s)?.hash !== read.hash));
+    if (changed || retrieved.factIds.some((id) => !still.facts.has(id))) throw new EvidenceNarrowedError();
   };
   let repeated = false;
   try {
@@ -621,7 +632,7 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
     // An accepted write still publishes: the record stays until the page has changed.
     if (acceptedPendingReceipt(error)) throw error;
     // Only a typed refusal is a known result; after any other database error the call stays recorded, so it is not paid for again.
-    if (error instanceof OperationError && !isLostAnswer(error)) {
+    if (error instanceof OperationError && !isLostAnswer(error) && !provesNotAdmitted(error)) {
       await end();
       throw error;
     }

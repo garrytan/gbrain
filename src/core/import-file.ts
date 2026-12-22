@@ -17,7 +17,8 @@ import { getImportOriginUri, tagImportOriginUri } from './duplicate-import-check
 import { realpathOrResolve } from './path-confine.ts';
 import { createHash } from 'crypto';
 import type { BrainEngine, FileSpec } from './engine.ts';
-import { settledTransaction, throughConnectionLoss } from './settled-transaction.ts';
+import { isLostConnection, settledTransaction, throughConnectionLoss } from './settled-transaction.ts';
+import { opError } from './ops/contract.ts';
 import { classifyImportHold, parseMarkdown, resolveParsedSubtype, type ParseOpts, type ParsedMarkdown } from './markdown.ts';
 import { alignWithStored } from './persistence/align-stored.ts';
 import { CODE_FILE_MAX_BYTES, isLargePageBytes } from './page-size-policy.ts';
@@ -717,7 +718,7 @@ export async function importFromContent(
     // Embeddings this import just paid for exist only here until the commit, so a lost connection repeats the save, never the file.
     const paidVectors = !opts.prepare && chunks.some((chunk, i) => chunk.embedding && !reused.has(i));
     const readSettings = () => Promise.all([loadBrainTimeZone(engine), readMentionPolicy(engine).catch(() => null)]);
-    const [timeZone, mentionPolicy] = await (paidVectors ? throughConnectionLoss(engine, readSettings) : readSettings());
+    const [timeZone, mentionPolicy] = await (paidVectors ? throughConnectionLoss(engine, readSettings).catch(error => { throw paidSaveLost(slug, error); }) : readSettings());
     let chunkReplacementDeferred = false;
     const applyPrepared = async (tx: BrainEngine, preimage?: PageSnapshot | null) => {
       if (!opts.coordinated) await assertImportBase(tx, slug, txOpts.sourceId, existing, reused.size > 0);
@@ -883,7 +884,7 @@ export async function importFromContent(
         : opts.boundedChunkWrites ? { afterCommit: async (target: BrainEngine) => { if (chunkReplacementDeferred) await continueDeferredProjection(target, txOpts.sourceId, slug); } } : {}),
     });
     await withUnmanagedBeliefs(engine, txOpts.sourceId, [slug], 'import', run => maintenanceTransaction(engine, tx => run(tx, () => applyPrepared(tx)), writeTrustOfGate(opts.writeGate),
-      paidVectors ? write => settledTransaction(engine, write, { unknown: (_, error) => error as Error }) : undefined).catch(async (err: unknown) => {
+      paidVectors ? settledPaidSave(engine, slug) : undefined).catch(async (err: unknown) => {
       await abortSegmentedStaging(engine, segmented?.prepared);
       // #4287: name the dimension-mismatch rollback instead of letting the bare
       // pgvector message ("expected N dimensions, not M") surface with no code,
@@ -1423,7 +1424,7 @@ export async function importCodeFile(
     const result: ImportResult = { slug, status: 'imported', chunks: chunks.length };
     return opts.prepare({ slug, parsedPage, observedRevision: existing?.knowledge_revision ?? null, noop: false, result, validate: async () => {}, apply });
   }
-  await maintenanceTransaction(engine, apply);
+  await maintenanceTransaction(engine, apply, undefined, !opts.noEmbed && needsEmbedIndexes.some(i => chunks[i]!.embedding) ? settledPaidSave(engine, slug) : undefined);
 
   // v0.20.0 Cathedral II Layer 5 (A1): extracted call-site edges persist
   // in code_edges_symbol (unresolved — we don't attempt within-file target
@@ -1539,11 +1540,29 @@ export interface ImportTransactionSpec {
   after?: (tx: BrainEngine) => Promise<void>;
 }
 
+/**
+ * How a page save runs once its embeddings or image text were paid for: they exist only in memory, so a lost connection
+ * repeats the save and never the provider call. When the database stays away, the error says so, and nothing pays again by itself.
+ */
+function settledPaidSave(engine: BrainEngine, slug: string) {
+  return <T>(write: (tx: BrainEngine) => Promise<T>): Promise<T> =>
+    settledTransaction(engine, write, { unknown: (_, error) => error as Error }).catch(error => { throw paidSaveLost(slug, error); });
+}
+
+function paidSaveLost(slug: string, error: unknown): unknown {
+  if (!isLostConnection(error)) return error;
+  return opError('write_outcome_unknown', `The database stayed unreachable after the provider was paid for ${slug}'s embeddings or image text, so whether the page was saved is unknown.`,
+    'Importing the file again reads the saved page first and pays the provider again only if that page is missing. If the user agrees to that small cost, run the same import again.',
+    { reason: 'paid_call_unanswered', retryable: false });
+}
+
 export async function withImportTransaction(
   engine: BrainEngine,
   spec: ImportTransactionSpec,
+  /** The chunks carry provider output this import just paid for. */
+  paid = false,
 ): Promise<void> {
-  await maintenanceTransaction(engine, tx => applyImportTransaction(tx, spec));
+  await maintenanceTransaction(engine, tx => applyImportTransaction(tx, spec), undefined, paid ? settledPaidSave(engine, spec.slug) : undefined);
 }
 
 async function applyImportTransaction(tx: BrainEngine, spec: ImportTransactionSpec): Promise<void> {
@@ -1919,12 +1938,14 @@ export async function importImageFile(
   // EXIF metadata (cherry-2). Pure JS, sub-ms; no concurrency knob needed.
   const exif = await readExifSafe(buf);
 
+  // Read before anything is paid for, so a lost connection here costs nothing.
+  const distrusted = existing?.content_hash === hash && await provenanceDistrusted(engine, existing.id);
   // OCR opt-in (cherry-1). Runs through the per-process limiter so 100
   // images first-import doesn't serialize into 200s of OCR latency.
   const ocr = opts.noEmbed
     ? { text: '', successful: false }
     : await _ocrLimiter(() => maybeOcr(engine, decoded.buf, decoded.mime));
-  if ((hadProtectedOcr || (existing?.content_hash === hash && await provenanceDistrusted(engine, existing.id))) && !ocr.successful) {
+  if ((hadProtectedOcr || distrusted) && !ocr.successful) {
     return { slug: imageSlug, status: 'skipped', chunks: 0,
       error: OCR_REQUIRED_ERROR };
   }
@@ -2025,7 +2046,7 @@ export async function importImageFile(
 
   if (opts.prepare) return opts.prepare({ slug: imageSlug, observedRevision: existing?.knowledge_revision ?? null, noop: false,
     result: { slug: imageSlug, status: 'imported', chunks: 1 }, validate: async () => {}, apply: tx => applyImportTransaction(tx, spec) });
-  await withImportTransaction(engine, spec);
+  await withImportTransaction(engine, spec, embedding !== null || ocr.successful);
 
   return { slug: imageSlug, status: 'imported', chunks: 1 };
 }

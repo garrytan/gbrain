@@ -374,8 +374,9 @@ export async function submitMaintenanceIntent(engine: BrainEngine, authority: Ma
  * after a crash. No worktree is bound, so no file is staged.
  */
 export async function submitDatabaseMaintenanceIntent(engine: BrainEngine, authority: MaintenanceAuthority, slug: string,
-  intent: Record<string, unknown> & { kind: string; expected_revision: string | null }, requestId: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
-  return submitMaintenance(engine, authority, slug, intent, requestId, false, signal);
+  intent: Record<string, unknown> & { kind: string; expected_revision: string | null }, requestId: string, signal?: AbortSignal,
+  beforeAdmit?: (tx: BrainEngine) => Promise<void>): Promise<Record<string, unknown>> {
+  return submitMaintenance(engine, authority, slug, intent, requestId, false, signal, beforeAdmit);
 }
 
 /** #13086: awaits an already-admitted maintenance request without re-submitting a mutated intent. */

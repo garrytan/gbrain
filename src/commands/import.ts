@@ -54,7 +54,8 @@ import { getEmbeddingModel } from '../core/ai/gateway.ts';
 import { managedRootMarkerFor } from '../core/persistence/root-registry.ts';
 import { readManagedModeTyped } from '../core/persistence/ownership.ts';
 import { requestSignal } from '../core/request-signal.ts';
-import { isLostConnection, settledTransaction, throughConnectionLoss } from '../core/settled-transaction.ts';
+import { isLostAnswer, isLostConnection, settledTransaction, throughConnectionLoss } from '../core/settled-transaction.ts';
+import { getCode } from '../core/retry-matcher.ts';
 import { isEngineCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { readPageBodyPolicy } from '../core/page-body/limits.ts';
 import { importSourceRefusal } from './import-source-refusal.ts';
@@ -231,6 +232,8 @@ export interface RunImportResult {
   errors: number;
   chunksCreated: number;
   failures: Array<{ path: string; error: string }>;
+  /** The first file whose save has no known result although it may have been paid for; a job never repeats that by itself. */
+  outcomeUnknown?: string;
   /** Files dropped by the malformed-filename gate (walker + per-file defense). */
   malformedSkipped?: number;
   /** Managed directory import: files left out because their path is a reserved skill path (never an error). */
@@ -705,6 +708,7 @@ export async function runImport(
   let unchangedPages = 0;
   /** A database that stays away costs one file its pauses, not every file. */
   let databaseAway = false;
+  let outcomeUnknown: string | undefined;
   const errorCounts: Record<string, number> = {};
   const errorSamples: Record<string, string> = {};
   const failures: Array<{ path: string; error: string }> = []; // Bug 9
@@ -773,7 +777,7 @@ export async function runImport(
           const found = await importOnce();
           return maybeSaved && found.status === 'skipped' && !found.skip_reason && (!found.error || found.error === 'unchanged') ? { ...found, status: 'imported' } : found;
         }, databaseAway || !noEmbed || !isMarkdownFilePath(filePath) ? [] : IMPORT_SETTLE_PAUSES_MS, isLostConnection)
-          .catch((error: unknown) => { databaseAway = isLostConnection(error); throw error; });
+          .catch((error: unknown) => { databaseAway = isLostAnswer(error); throw error; });
       databaseAway = false;
       // An import that landed while cancellation arrived is still complete.
       // Account for it before stopping, so resume never loses a successful path.
@@ -843,6 +847,7 @@ export async function runImport(
         }
         errors++;
         skipped++;
+        if (getCode(e) === 'write_outcome_unknown') outcomeUnknown ??= msg;
         failures.push({ path: importRelPath, error: msg });
       }
     }
@@ -1262,7 +1267,7 @@ export async function runImport(
   if (imported > 0 && !opts.managedBookmark) await refreshProjectionStatistics(engine, imported);
   if (imported > 0) recordFunnelEvent('import');
   return {
-    imported, skipped, errors, chunksCreated, failures, ...importLinksResultFields(linksSummary),
+    imported, skipped, errors, chunksCreated, failures, ...(outcomeUnknown ? { outcomeUnknown } : {}), ...importLinksResultFields(linksSummary),
     ...(resealSummary ? { resealed: resealSummary } : {}), ...fenceTally.fields(),
     ...(totalMalformed > 0 ? { malformedSkipped: totalMalformed } : {}),
     ...(reservedSkillExcluded.length > 0 ? { reservedSkillSkipped: reservedSkillExcluded.length } : {}),

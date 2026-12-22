@@ -26,7 +26,7 @@ import { recordWriteGateReceipt } from '../../write-gate-store.ts';
 import type { EmptySourceProof } from '../proofs.ts';
 import type { GenerationAdapter, GenerationKey, InputState, ItemRow, ProposedItem } from '../contract.ts';
 import { contentHash } from '../../utils.ts';
-import { readPurgeEpoch } from '../../ai/paid-call.ts';
+import { paidAnswerStored } from '../../ai/paid-call.ts';
 import { markdownItem, pageIdentityHash, pagePreimage, preimageIdentity, readPageRows, type PageRowData } from './page.ts';
 
 export const EVENT_OBJECT_KEYS = ['when', 'who', 'what', 'where', 'kind', 'depth'] as const;
@@ -112,8 +112,8 @@ export interface ChronicleDepthPin {
   contentHash: string;
   incarnation: string;
   visibility: Visibility;
-  /** Set when the events come from a paid answer: a purge in the source since then may have named what they say. */
-  purgeEpoch?: string | null;
+  /** The stored paid answer the events come from: a purge that named what it says takes it away, and the events with it. */
+  answerId?: string;
 }
 
 export async function pinDepth(engine: Pick<BrainEngine, 'executeRaw' | 'isFolderRestricted'>, snapshot: PageSnapshot): Promise<ChronicleDepthPin> {
@@ -131,12 +131,8 @@ export async function depthPinBroken(tx: BrainEngine, sourceId: string, pin: Chr
   if (Number(current.page.id) !== pin.pageId || current.revision !== pin.revision
     || String(current.page.content_hash ?? '') !== pin.contentHash || current.sourceIncarnation !== pin.incarnation
     || effectiveVisibility({ kind: 'page', page: await withFolderRestricted(tx, current.page) }) !== pin.visibility) return 'superseded';
-  if (await purgedSince(tx, sourceId, pin.purgeEpoch)) return 'purged';
+  if (pin.answerId && !await paidAnswerStored(tx, sourceId, pin.answerId)) return 'purged';
   return decisionRequestId && !await grantHolds(tx, decisionRequestId) ? 'superseded' : null;
-}
-
-async function purgedSince(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, epoch: string | null | undefined): Promise<boolean> {
-  return epoch != null && await readPurgeEpoch(tx, sourceId, true) !== epoch;
 }
 
 async function grantHolds(tx: BrainEngine, decisionRequestId: string): Promise<boolean> {
@@ -162,7 +158,7 @@ export const depthInputPin = (pin: ChronicleDepthPin) => digest(['chronicle-dept
  * and the identity of each event it proposes. An event live at exactly its proposed identity is the extractor's output,
  * so the activation recognises what this publication wrote before the chronicle ledger records its hash.
  */
-export interface ChronicleGenerationContext { decisionRequestId: string | null; purgeEpoch?: string | null; planned?: Record<string, string> }
+export interface ChronicleGenerationContext { decisionRequestId: string | null; answerId?: string; planned?: Record<string, string> }
 
 /** One proposed event: the markdown its page is written from and the projection row it puts on the depth page. */
 export interface ChronicleEventContent {
@@ -310,7 +306,7 @@ export const chronicleEventAdapter: GenerationAdapter<ChronicleGenerationContext
     const pin = await pinDepth(engine, snapshot);
     const size = pageBodyBytes(snapshot.page);
     const revoked = context?.decisionRequestId ? !await grantHolds(engine, context.decisionRequestId) : false;
-    if (await purgedSince(engine, key.sourceId, context?.purgeEpoch)) return { pin: `${depthInputPin(pin)}:purged`, size };
+    if (context?.answerId && !await paidAnswerStored(engine, key.sourceId, context.answerId)) return { pin: `${depthInputPin(pin)}:purged`, size };
     return { pin: revoked ? `${depthInputPin(pin)}:grant_revoked` : depthInputPin(pin), size };
   },
   readItems: (engine, key, itemKeys, context) => readEventItems(engine, key, itemKeys, context),

@@ -2,6 +2,7 @@
  * `import` Minion job handler (built-in; registered by registerBuiltinHandlers in src/commands/jobs.ts).
  */
 import type { BrainEngine } from '../../engine.ts';
+import { opError } from '../../ops/contract.ts';
 import type { MinionHandler } from '../types.ts';
 
 export function makeImportHandler(engine: BrainEngine): MinionHandler {
@@ -16,6 +17,11 @@ export function makeImportHandler(engine: BrainEngine): MinionHandler {
     if (job.data.dir) importArgs.push(String(job.data.dir));
     if (job.data.noEmbed) importArgs.push('--no-embed');
     const result = await runImport(engine, importArgs, { signal: job.signal, sourceId: typeof job.data.sourceId === 'string' ? job.data.sourceId : undefined });
+    if (result.outcomeUnknown) {
+      throw opError('write_outcome_unknown', `${result.imported} file(s) imported, ${result.errors} failed. ${result.outcomeUnknown}`,
+        'gbrain does not run this import again by itself, because that could pay for embeddings twice. If the user agrees, submit the same import again; it skips every file already saved.',
+        { reason: 'paid_call_unanswered', retryable: false });
+    }
     if (result.errors > 0) {
       throw new Error(`Import failed for ${result.errors} file(s); fix rejected documents and retry the job.`);
     }

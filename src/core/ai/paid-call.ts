@@ -50,6 +50,12 @@ export async function readPaidCall(engine: BrainEngine, key: PaidCallKey): Promi
   return row?.state === 'succeeded' && row.result_body !== null ? { state: 'answered', id: row.id, askedAt: new Date(row.updated_at), answer: row.result_body } : { state: 'new' };
 }
 
+/** Whether a stored answer is still there: a purge clears the ones that quote what it removed. Locks the source, as a purge does first. */
+export async function paidAnswerStored(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, id: string): Promise<boolean> {
+  await readPurgeEpoch(engine, sourceId, true);
+  return (await engine.executeRaw(`SELECT 1 FROM model_batch_items WHERE source_id=$1 AND publication_ref=$2 AND state='succeeded'`, [sourceId, id])).length > 0;
+}
+
 /** Counts the purges in a source (belief/purge.ts bumpPurgeEpoch); read before the page, it tells whether one ran since. */
 export async function readPurgeEpoch(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, lock = false): Promise<string | null> {
   const [source] = await engine.executeRaw<{ epoch: string }>(`SELECT purge_epoch::text AS epoch FROM sources WHERE id=$1${lock ? ' FOR SHARE' : ''}`, [sourceId]);
@@ -65,7 +71,8 @@ async function lockPage(tx: BrainEngine, key: PaidCallKey): Promise<{ purgeEpoch
 
 /**
  * Records that the call is about to be made. `seen` is the page as the caller read it, with the purge epoch read before
- * it. Null: make no call, because the page changed or went away, something was purged since, another run recorded the call first, or `stillMine` found that another run took this one's work over.
+ * it. Null: make no call, because the page changed or went away, something was purged since, another run recorded the
+ * call first, or `stillMine` found that another run took this one's work over.
  */
 export async function beginPaidCall(engine: BrainEngine, key: PaidCallKey, seen: { contentHash: string | null; purgeEpoch?: string | null }, stillMine?: (tx: BrainEngine) => Promise<boolean>): Promise<PaidCallTicket | null> {
   const id = randomUUID();

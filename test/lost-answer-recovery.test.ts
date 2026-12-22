@@ -29,14 +29,16 @@ import { runChronicleBackfill } from '../src/core/chronicle/backfill.ts';
 import type { ChronicleEventProposal } from '../src/core/chronicle/extract-events.ts';
 import { runEnrichCore } from '../src/commands/enrich.ts';
 import { runImport } from '../src/commands/import.ts';
+import { importCodeFile, importImageFile } from '../src/core/import-file.ts';
 import { makeEnrichHandler } from '../src/core/minions/handlers/enrich.ts';
 import { makeImportHandler } from '../src/core/minions/handlers/import.ts';
 import { jobAdmissionUnknown } from '../src/core/engine-sql/jobs.ts';
-import { OperationError } from '../src/core/ops/contract.ts';
+import { markNotAdmitted, OperationError } from '../src/core/ops/contract.ts';
 import { jobRefusal } from '../src/core/minions/refusal.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { settledTransaction, throughConnectionLoss } from '../src/core/settled-transaction.ts';
 import { beginPaidCall, mayAskAgain, readPaidCall, savePaidAnswer, sweepPaidCalls, type PaidCallKey } from '../src/core/ai/paid-call.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { LockStolenError } from '../src/core/db-lock.ts';
 import { invokeAI } from '../src/core/ai/invocation-guard.ts';
 import { jobSpendAuthorization, runWithJobSpend } from '../src/core/minions/spend-authorization.ts';
@@ -156,8 +158,8 @@ const stored = (engine: BrainEngine) => engine.executeRaw<{ phase: string; state
   "SELECT phase, state, result_body FROM model_batch_items WHERE phase IN ('chronicle','enrich') ORDER BY id");
 const pageId = async (engine: BrainEngine, slug: string) => Number((await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug=$1', [slug]))[0]!.id);
 
-async function purgeClaim(b: ManagedBrain): Promise<void> {
-  const [fact] = await b.engine.executeRaw<{ id: number; hash: string }>('SELECT id, gbrain_fact_fingerprint(fact) AS hash FROM facts WHERE fact=$1', [CLAIM]);
+async function purgeClaim(b: ManagedBrain, claim = CLAIM): Promise<void> {
+  const [fact] = await b.engine.executeRaw<{ id: number; hash: string }>('SELECT id, gbrain_fact_fingerprint(fact) AS hash FROM facts WHERE fact=$1', [claim]);
   await operationsByName.purge_fact!.handler(b.ctx, { id: Number(fact!.id), confirm: fact!.hash.slice(0, 8), reason: 'test purge' });
 }
 
@@ -270,6 +272,62 @@ describe('timeline extraction', () => {
       expect((await b.engine.executeRaw<{ attempts: number }>('SELECT attempts FROM chronicle_page_state'))[0]!.attempts).toBe([1, 3][i]!);
       await ready(b.engine);
     }
+  }), 120_000);
+
+  test('a run whose row another run took over during the call leaves its answer to that run', () => brain(async b => {
+    await meeting(b);
+    let calls = 0;
+    const judge = async () => {
+      if (++calls === 1) await b.engine.executeRaw('UPDATE chronicle_page_state SET attempts=attempts+1');
+      return { events: [event(CLAIM)] };
+    };
+    await runPhaseChronicle(b.engine, { judge });
+    expect((await row(b.engine)).state).toBe('pending');
+    expect(await stored(b.engine)).toMatchObject([{ state: 'succeeded' }]);
+    await ready(b.engine);
+    await runPhaseChronicle(b.engine, { judge });
+    expect({ calls, state: (await row(b.engine)).state, events: await events(b.engine) }).toEqual({ calls: 1, state: 'extracted', events: [CLAIM] });
+  }), 120_000);
+
+  const OTHER = 'Bob booked the launch venue';
+  /** An engine that runs `then` once, right after the first of its transactions that ran a statement matching `sql`. */
+  const after = (engine: BrainEngine, sql: RegExp, then: () => Promise<void>) => {
+    const wrapped = Object.create(engine) as BrainEngine;
+    const transaction: BrainEngine['transaction'] = engine.transaction.bind(engine);
+    const state = { engine: wrapped, ran: false };
+    Object.defineProperty(wrapped, 'transaction', { configurable: true, writable: true, value: async <T>(run: (tx: BrainEngine) => Promise<T>) => {
+      let seen = false;
+      const value = await transaction(tx => run(Object.create(tx, { executeRaw: { configurable: true, writable: true, value: (text: string, params?: unknown[]) => {
+        seen ||= sql.test(text);
+        return tx.executeRaw(text, params);
+      } } }) as BrainEngine));
+      if (seen && !state.ran) { state.ran = true; await then(); }
+      return value;
+    } });
+    return state;
+  };
+
+  test.each([[CLAIM, 'a claim the answer quotes', false], ['Carol prefers tea', 'an unrelated claim', true]])('purging "%s", %s, while the events are being written', (purged, _what, kept) => brain(async b => {
+    await meeting(b);
+    await operationsByName.remember!.handler(b.ctx, { fact: purged, entity: 'people/alice-example', provenance: 'test, 2026-12-22' });
+    let calls = 0;
+    const judge = async () => { calls++; return { events: [event(OTHER), event(CLAIM)] }; };
+    // The first event is admitted; the purge lands before the next one.
+    const hooked = after(b.engine, /INSERT INTO persistence_requests/, async () => {
+      while (!(await events(b.engine)).length) await new Promise(done => setTimeout(done, 50));
+      await purgeClaim(b, purged);
+    });
+    await runPhaseChronicle(hooked.engine, { judge });
+    expect(hooked.ran).toBe(true);
+    expect((await events(b.engine)).sort()).toEqual(kept ? [CLAIM, OTHER] : [OTHER]);
+    expect(await row(b.engine)).toMatchObject(kept ? { state: 'extracted' } : { state: 'failed', reason: 'judge_outcome_unknown' });
+    if (!kept) expect(await b.engine.executeRaw("SELECT slug FROM persistence_requests WHERE intent::text ILIKE '%quartz-heron%'")).toEqual([]);
+    expect(calls).toBe(1);
+
+    // Every live event belongs to its page, so none outlives it.
+    await operationsByName.delete_page!.handler(b.ctx, { slug: MEETING, expected_revision: (await b.engine.readPageSnapshot(MEETING, { sourceId: 'default' }))!.revision });
+    for (let cycle = 0; cycle < 2; cycle++) await runPhaseChronicle(b.engine, { judge });
+    expect(await events(b.engine)).toEqual([]);
   }), 120_000);
 
   test('a claim purged from another page during the call never becomes an event, and the page is not paid for again on its own', () => brain(async b => {
@@ -403,6 +461,41 @@ describe('enrichment', () => {
     expect(await enrich(engine, synth)).toMatchObject({ pages_enriched: 0, pages_failed: 1, pages_outcome_unknown: 1 });
     expect(await enrich(b.engine, synth)).toMatchObject({ pages_skipped_outcome_unknown: 1 });
     expect(calls).toBe(1);
+  }), 120_000);
+
+  test('a save the database was too busy to admit keeps the call recorded', () => brain(async b => {
+    await person(b);
+    let calls = 0;
+    let busy = false;
+    const engine = Object.create(b.engine, { transaction: { configurable: true, writable: true, value: async (...args: Parameters<BrainEngine['transaction']>) => {
+      if (busy) throw markNotAdmitted(new OperationError('storage_error', 'The database is busy.', 'Try again.'));
+      return b.engine.transaction(...args);
+    } } }) as BrainEngine;
+    const synth = async () => { calls++; busy = true; return PROSE; };
+    expect(await enrich(engine, synth)).toMatchObject({ pages_enriched: 0, pages_outcome_unknown: 1 });
+    expect(await enrich(b.engine, synth)).toMatchObject({ pages_skipped_outcome_unknown: 1 });
+    expect(calls).toBe(1);
+  }), 120_000);
+
+  test.each([
+    ['another page takes over the slug of a supporting page', false, async (b: ManagedBrain) => {
+      await put(b, 'notes/other', '---\ntype: note\ntitle: Other note\n---\n\nSomething else.');
+      await b.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+        await tx.executeRaw("UPDATE pages SET slug='notes/moved' WHERE slug='notes/n1'");
+        await tx.executeRaw("UPDATE pages SET slug='notes/n1' WHERE slug='notes/other'");
+      }, { requestId: null, principal: { kind: 'application', id: 'test' } }));
+    }],
+    ['a claim is purged from a supporting page', false, (b: ManagedBrain) => purgeClaim(b)],
+    ['an unrelated claim is purged', true, (b: ManagedBrain) => purgeClaim(b, 'Carol prefers tea')],
+  ])('when %s during the call, the text is published: %p', (_what, published, change) => brain(async b => {
+    await person(b);
+    await operationsByName.remember!.handler(b.ctx, { fact: CLAIM, entity: 'notes/n1', provenance: 'test, 2026-12-22' });
+    await put(b, 'people/carol-example', '---\ntype: person\ntitle: Carol Example\nenriched_at: 2999-01-01\n---\n\nStub.');
+    await operationsByName.remember!.handler(b.ctx, { fact: 'Carol prefers tea', entity: 'people/carol-example', provenance: 'test, 2026-12-22' });
+    let calls = 0;
+    const result = await enrich(b.engine, async () => { if (++calls === 1) await change(b); return PROSE; }, { limit: 1 });
+    expect(result).toMatchObject(published ? { pages_enriched: 1 } : { pages_enriched: 0, pages_skipped_evidence_narrowed: 1 });
+    expect((await b.engine.getPage(PERSON, { sourceId: 'default' }))!.compiled_truth.includes('leads the launch')).toBe(published);
   }), 120_000);
 
   test.each([[1, 'inside the admission'], [4, 'before the save is repeated']])('evidence purged after %i lost connection(s), %s, is never published', (drops) => brain(async b => {
@@ -608,6 +701,16 @@ describe('import', () => {
       expect(embeds).toBe(2);
       expect((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM content_chunks WHERE embedding IS NOT NULL'))[0]!.n).toBe(1);
 
+      // The answer stays unknown: the job ends instead of paying again by its own retry.
+      writeFileSync(join(dir, 'a.md'), '---\ntype: note\ntitle: A\n---\n\nThird paid text.\n');
+      const restarted = Object.create(lost.engine, { executeRaw: { value: async (sql: string, params?: unknown[]) =>
+        engine.executeRaw(sql, sql.includes('txid_status') ? [params![0], 'another start'] : params) } }) as BrainEngine;
+      const refused = await makeImportHandler(restarted)({ data: { dir, sourceId: 'default' }, signal } as unknown as MinionJobContext).catch((error: unknown) => error);
+      expect(refused).toMatchObject({ code: 'write_outcome_unknown', reason: 'paid_call_unanswered', retryable: false });
+      expect(jobRefusal(refused)).toBeTruthy();
+      expect(embeds).toBe(3);
+      drops = [];
+
       writeFileSync(join(dir, 'a.md'), '---\ntype: note\ntitle: A\n---\n\nFree text.\n');
       const page = lost.engine.transaction;
       let dropped = false;
@@ -617,8 +720,45 @@ describe('import', () => {
         throw closed();
       } });
       expect(await runImport(lost.engine, [dir, '--no-embed', '--workers', '1'], { sourceId: 'default', noExtract: true })).toMatchObject({ imported: 1, errors: 0 });
-      expect({ dropped, embeds }).toEqual({ dropped: true, embeds: 2 });
+      expect({ dropped, embeds }).toEqual({ dropped: true, embeds: 3 });
     } finally {
+      __setEmbedTransportForTests(null);
+      resetGateway();
+      await engine.disconnect();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  test('an image or a code file whose save lost its connection is saved with the output already paid for', async () => {
+    const engine = new PGLiteEngine();
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-lost-image-'));
+    const realFetch = globalThis.fetch;
+    try {
+      await engine.connect({});
+      await engine.initSchema();
+      const lost = lossy(engine);
+      let calls = 0;
+      globalThis.fetch = (async () => {
+        calls++;
+        lost.drops.push('before');
+        return new Response(JSON.stringify({ data: [{ embedding: Array(1024).fill(0.1), index: 0 }], model: 'voyage-multimodal-3' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }) as unknown as typeof fetch;
+      configureGateway({ embedding_model: 'voyage:voyage-multimodal-3', embedding_multimodal_model: 'voyage:voyage-multimodal-3', embedding_dimensions: 1024, env: { VOYAGE_API_KEY: 'test-key' } });
+      writeFileSync(join(dir, 'a.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
+      expect(await importImageFile(lost.engine, join(dir, 'a.png'), 'a.png', { sourceId: 'default' })).toMatchObject({ status: 'imported' });
+      expect({ calls, left: lost.drops }).toEqual({ calls: 1, left: [] });
+
+      resetGateway();
+      configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: { OPENAI_API_KEY: 'sk-test' } });
+      __setEmbedTransportForTests((async ({ values }: { values: string[] }) => {
+        calls++;
+        lost.drops.push('before');
+        return { embeddings: values.map(() => Array(1536).fill(0.01)), usage: { tokens: 0 } };
+      }) as unknown as Parameters<typeof __setEmbedTransportForTests>[0]);
+      expect(await importCodeFile(lost.engine, 'src/a.ts', 'export function launch() { return 1; }\n', { sourceId: 'default' })).toMatchObject({ status: 'imported' });
+      expect({ calls, left: lost.drops }).toEqual({ calls: 2, left: [] });
+    } finally {
+      globalThis.fetch = realFetch;
       __setEmbedTransportForTests(null);
       resetGateway();
       await engine.disconnect();

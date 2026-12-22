@@ -148,6 +148,7 @@ async function recordCost(engine: BrainEngine, row: ChronicleLedgerRow, attempt:
  * replayed completion adds nothing, and recorded even from a stale executor because the money was
  * spent. The outcome itself applies only while `attempt` is still the row's latest attempt, so a
  * completion arriving after its lease expired and another executor claimed the row is fenced.
+ * Returns whether the outcome was applied.
  */
 async function finish(engine: BrainEngine, row: ChronicleLedgerRow, attempt: number, patch: {
   state: ChronicleLedgerRow['state']; reason: string | null; nextAttemptAt: Date | null;
@@ -157,21 +158,22 @@ async function finish(engine: BrainEngine, row: ChronicleLedgerRow, attempt: num
   keepJudged?: boolean;
   /** This attempt was a paid judge call that ended in a SAME_INPUT_FAILURES outcome. */
   countFailure?: boolean;
-}): Promise<void> {
-  await settledTransaction(engine, async tx => {
+}): Promise<boolean> {
+  return settledTransaction(engine, async tx => {
     await recordCost(tx, row, attempt, patch.costUsd);
-    await tx.executeRaw(
+    const applied = await tx.executeRaw(
       `UPDATE chronicle_page_state SET state=$5, reason=$6, next_attempt_at=$7::timestamptz, unpriced=COALESCE($8::boolean, unpriced),
          event_slugs=COALESCE($9::text[], event_slugs), event_hashes=COALESCE($10::text[], event_hashes),
          judge_input_hash=CASE WHEN $15::boolean THEN judge_input_hash ELSE $12 END,
          judge_window_chars=CASE WHEN $15::boolean THEN judge_window_chars ELSE $13::int END,
          judge_window_hash=CASE WHEN $15::boolean THEN judge_window_hash ELSE $14 END,
          judge_input_failures=judge_input_failures + $16::int, updated_at=now()
-        WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4 AND attempts=$11`,
+        WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4 AND attempts=$11 RETURNING 1`,
       [...key(row), patch.state, patch.reason, patch.nextAttemptAt ? patch.nextAttemptAt.toISOString() : null, patch.unpriced ?? null,
         patch.events ? patch.events.map((e) => e.slug) : null, patch.events ? patch.events.map((e) => e.hash) : null, attempt,
         patch.judged?.inputHash ?? null, patch.judged?.window.length ?? null, patch.judged?.windowHash ?? null,
         patch.keepJudged === true, patch.countFailure ? 1 : 0]);
+    return applied.length > 0;
   }, { unknown: (_value, error) => error as Error });
 }
 
@@ -265,7 +267,7 @@ function classifyJudge(result: ChronicleJudgeResult | null, thrown: unknown): Ju
 }
 
 /** The page as the judge reads it: a segmented page's window, else the page itself. */
-async function judgePage(engine: BrainEngine, snapshot: PageSnapshot): Promise<Awaited<ReturnType<typeof segmentedJudgePage>>> {
+async function judgePage(engine: BrainEngine, snapshot: PageSnapshot): Promise<{ page: Page; lastMessage?: Date | null; bodyTruncated: boolean }> {
   return isSegmentedPage(snapshot.page) ? segmentedJudgePage(engine, snapshot.page)
     : { page: snapshot.page, lastMessage: undefined, bodyTruncated: (snapshot.page.compiled_truth ?? '').length > JUDGE_BODY_CHARS };
 }
@@ -334,9 +336,9 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
     return done('skipped', 'judge_input_unchanged');
   }
   /** The page was paid for but its answer is gone: its attempts are used up, so nothing but a new backfill picks it up again. */
-  const paidForNothing = async (attempt: number, extra: Parameters<typeof done>[2] = {}, cost: { costUsd?: number | null; unpriced?: boolean } = {}) => {
+  const paidForNothing = async (attempt: number, extra: Parameters<typeof done>[2] = {}, patch: Pick<Parameters<typeof finish>[3], 'costUsd' | 'unpriced' | 'events'> = {}) => {
     await settledTransaction(engine, async tx => {
-      await finish(tx, row, attempt, { state: 'failed', reason: 'judge_outcome_unknown', nextAttemptAt: null, judged: judgedInput, ...cost });
+      await finish(tx, row, attempt, { state: 'failed', reason: 'judge_outcome_unknown', nextAttemptAt: null, judged: judgedInput, ...patch });
       await tx.executeRaw(
         `UPDATE chronicle_page_state SET attempts=GREATEST(attempts, COALESCE(max_attempts, 0), $5::int)
           WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4 AND state='failed' AND reason='judge_outcome_unknown'`, [...key(row), CHRONICLE_DEFAULTS.maxAttempts]);
@@ -391,9 +393,9 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
     `SELECT 1 FROM chronicle_page_state WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4 AND attempts=$5 AND state IN ('pending','failed') FOR UPDATE`,
     [...key(row), attempts])).length > 0) : null;
   if (paid && earlier.state === 'new' && !ticket) return { kind: 'waiting', reason: 'judge_running' };
+  const answerId = ticket?.id ?? (earlier.state === 'answered' ? earlier.id : undefined);
   const forget = async () => {
-    const id = ticket?.id ?? (earlier.state === 'answered' ? earlier.id : null);
-    if (paid && id) await endPaidCall(engine, paid, id);
+    if (paid && answerId) await endPaidCall(engine, paid, answerId);
   };
   try {
     result = invite ? { events: [invite] } : earlier.state === 'answered' ? JSON.parse(earlier.answer) as ChronicleJudgeResult
@@ -444,20 +446,25 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
   const { events, dropped } = built;
   // #8972: a truncated generation that re-read the text of every live event is complete for what the page has produced.
   const truncated = bodyTruncated && !(replacesPreviousGeneration(built, false) && await windowCoversLiveEvents(engine, row, pin.slug, judgedInput.window));
+  const publish = (over: Partial<Parameters<typeof publishChronicleGeneration>[1]> = {}) => throughConnectionLoss(engine, () => publishChronicleGeneration(engine, {
+    sourceId: row.source_id, pin: answerId ? { ...pin, answerId } : pin, decisionRequestId: row.request_id, maintenance: ctx.maintenance, signal: ctx.signal,
+    events: invite ? markInviteEvents(events) : events, replaces: replacesPreviousGeneration(built, truncated), ...over,
+  }));
   let generation;
   try {
-    generation = await throughConnectionLoss(engine, () => publishChronicleGeneration(engine, {
-      sourceId: row.source_id, pin: paid ? { ...pin, purgeEpoch } : pin, decisionRequestId: row.request_id, maintenance: ctx.maintenance, signal: ctx.signal,
-      events: invite ? markInviteEvents(events) : events, replaces: replacesPreviousGeneration(built, truncated),
-    }));
+    generation = await publish();
   } catch (error) {
     if (ctx.signal?.aborted || (error as Error)?.name === 'AbortError') throw error;
     console.warn(`[chronicle] ${row.slug}: publishing events failed (${error instanceof Error ? error.message : String(error)}); the row retries with backoff. Run now: gbrain dream --phase chronicle`);
     await finish(engine, row, attempts, { state: 'failed', reason: 'publish_error', nextAttemptAt: backoff(attempts, now, maxAttempts), ...cost });
     return done('failed', 'publish_error', { ...judged, dropped });
   }
-  if (generation.superseded && paid && await readPurgeEpoch(engine, row.source_id) !== purgeEpoch) {
-    return paidForNothing(attempts, { ...judged, written: generation.written.length, dropped }, cost);
+  const left = generation.superseded && paid ? await readPaidCall(engine, paid) : null;
+  if (left?.state === 'unanswered' && left.id === answerId) {
+    const ended = await paidForNothing(attempts, { ...judged, written: generation.written.length, dropped }, { ...cost, events: generation.written });
+    // The purge scrubbed the events that were already live. They still get their generation, so they go when the page does.
+    if (generation.written.length) await publish({ pin, replaces: false, only: new Set(generation.written.map(e => e.slug)) });
+    return ended;
   }
   if (generation.superseded) {
     await finish(engine, row, attempts, { state: 'skipped', reason: 'superseded', nextAttemptAt: null, events: generation.written, judged: invite ? undefined : judgedInput, ...cost });
@@ -467,10 +474,11 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
   const reason = events.length > 0 ? null : proposals.length === 0 ? 'no_events' : allDroppedReason(dropped);
   // An ended invite's projection and a held result (nothing published) never stand for a judged input; a generation that
   // dropped future-dated proposals stands for it only until the screen's cutoff day moves.
-  await finish(engine, row, attempts, { state: 'extracted', reason, nextAttemptAt: null, events: generation.written,
+  const applied = await finish(engine, row, attempts, { state: 'extracted', reason, nextAttemptAt: null, events: generation.written,
     judged: invite || generation.held ? undefined
       : dropped.future_dated ? { ...judgedInput, inputHash: cutoffInputHash(judgedInput.inputHash, cutoff) } : judgedInput, ...cost });
-  await forget();
+  // Another run took the row over meanwhile and still has to finish it: it uses this answer instead of paying for its own.
+  if (applied) await forget();
   return done('extracted', reason, { ...judged, written: generation.written.length, retired: generation.retired.length, dropped });
 }
 
