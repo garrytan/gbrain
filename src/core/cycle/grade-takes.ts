@@ -680,8 +680,8 @@ async function recordJudgedVerdict(engine: BrainEngine, take: Take, key: readonl
   }
 }
 
-/** Managed brains: publish the resolution through takes_resolve against the exact page revision whose fence holds the judged claim. */
-async function applyManagedVerdict(engine: BrainEngine, take: Take, resolution: TakeResolution, evidenceSig: string): Promise<void> {
+/** Managed brains: publish the resolution through takes_resolve against the exact page revision whose fence holds the judged claim. The same transaction marks the verdict applied. */
+async function applyManagedVerdict(engine: BrainEngine, take: Take, resolution: TakeResolution, verdictKey: readonly [number, string, string, string]): Promise<void> {
   const page = await judgedTakePage(engine, take);
   if (!page) throw new Error('the judged take moved or changed during grading; it is graded again next run');
   const snapshot = await engine.readPageSnapshot(page.slug, { sourceId: page.source_id });
@@ -696,8 +696,8 @@ async function applyManagedVerdict(engine: BrainEngine, take: Take, resolution: 
   await submitPageMutation({ engine, config: { engine: engine.kind } as never, remote: false, sourceId: page.source_id,
     dryRun: false, logger: { info() {}, warn() {}, error() {} } }, { operation: 'takes_resolve', params: {
     slug: page.slug, source_id: page.source_id, expected_revision: snapshot.revision, row_num: take.row_num, quality: resolution.quality,
-    evidence: resolution.source, resolved_by: resolution.resolvedBy,
-    request_id: createHash('sha256').update(`grade_takes:${take.id}:${evidenceSig}:${snapshot.revision}`).digest('hex').replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*/, '$1-$2-4$3-a$4-$5') } });
+    evidence: resolution.source, resolved_by: resolution.resolvedBy, graded_verdict: verdictKey,
+    request_id: createHash('sha256').update(`grade_takes:${take.id}:${verdictKey[3]}:${snapshot.revision}`).digest('hex').replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*/, '$1-$2-4$3-a$4-$5') } });
 }
 
 async function maybeWriteGstackCoupling(take: Take, verdict: JudgeVerdict, warnings: string[]): Promise<void> {
@@ -1119,15 +1119,15 @@ class GradeTakesPhase extends BaseCyclePhase {
 
       if (shouldApply && resolution && managed) {
         try {
-          await applyManagedVerdict(engine, take, resolution, recordedSig);
+          await applyManagedVerdict(engine, take, resolution, verdictKey);
           appliedNow = true;
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           result.warnings.push(`auto-apply failed on take ${take.id}: ${msg}`);
+          // An accepted write that is still pending marks the verdict when it lands. After any other failure the verdict is dropped, so the next run grades the take again.
+          if ((err as { code?: unknown } | null)?.code !== 'write_pending') await engine.executeRaw(`DELETE FROM take_grade_cache
+            WHERE take_id=$1 AND prompt_version=$2 AND judge_model_id=$3 AND evidence_signature=$4 AND NOT applied`, [...verdictKey]);
         }
-        // Marked applied only once the page is written. After a failure the verdict is dropped, so the next run grades the take again.
-        await engine.executeRaw(`${appliedNow ? 'UPDATE take_grade_cache SET applied=true' : 'DELETE FROM take_grade_cache'}
-          WHERE take_id=$1 AND prompt_version=$2 AND judge_model_id=$3 AND evidence_signature=$4 AND NOT applied`, [...verdictKey]);
       }
       if (appliedNow) {
         result.auto_applied += 1;

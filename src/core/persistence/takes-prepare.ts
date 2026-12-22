@@ -282,6 +282,9 @@ async function prepare(engine: BrainEngine, row: WriteRequest, config: GBrainCon
         await tx.resolveTake(snapshot.page.id,t.rowNum,{quality:t.resolvedQuality!,outcome:t.resolvedOutcome,
           value:t.resolvedValue,unit:t.resolvedUnit,source:t.resolvedEvidence,resolvedBy:t.resolvedBy!});
         await tx.executeRaw('UPDATE takes SET resolved_at=$3::timestamptz WHERE page_id=$1 AND row_num=$2',[snapshot.page.id,t.rowNum,t.resolvedAt]);
+        // A grade_takes verdict is marked applied with the grade it wrote, so a crash cannot leave one without the other.
+        if (Array.isArray(p.graded_verdict) && !row.authority.remote) await tx.executeRaw(`UPDATE take_grade_cache SET applied=true WHERE prompt_version=$3 AND judge_model_id=$4 AND evidence_signature=$5
+          AND take_id=(SELECT id FROM takes WHERE page_id=$1 AND row_num=$2)`,[snapshot.page.id,t.rowNum,...p.graded_verdict.slice(1)]);
       }
       const [written]=allocated!==undefined?await tx.executeRaw<{id:number;trust_tier:string}>('SELECT id,trust_tier FROM takes WHERE page_id=$1 AND row_num=$2',[snapshot.page.id,allocated]):[];
       if (written && contestedOld) result.contested=await recordContestedTake(tx,{sourceId:row.source_id,oldId:contestedOld.id,oldTier:storedTrustTier(contestedOld.tier),

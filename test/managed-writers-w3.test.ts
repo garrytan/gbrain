@@ -372,7 +372,7 @@ test('#12738: a managed grade is recorded as applied only after its page is writ
 });
 
 /** Grades every take of the source once and counts the paid judge calls for `claim`. */
-async function gradeManaged(engine: BrainEngine, sourceId: string, claim: string, promptVersion: string) {
+async function gradeManaged(engine: BrainEngine, sourceId: string, claim: string, promptVersion: string, over: Partial<BrainEngine> = {}) {
   const { runPhaseGradeTakes } = await import('../src/core/cycle/grade-takes.ts');
   let calls = 0;
   const judge = async ({ take }: { take: { claim: string } }) => {
@@ -380,7 +380,7 @@ async function gradeManaged(engine: BrainEngine, sourceId: string, claim: string
     calls += 1;
     return { verdict: 'correct' as const, confidence: 0.99, reasoning: 'shipped' };
   };
-  const result = await runPhaseGradeTakes({ engine, sourceId, remote: false, config: {} as never, dryRun: false, logger } as never,
+  const result = await runPhaseGradeTakes({ engine: Object.assign(Object.create(engine), over), sourceId, remote: false, config: {} as never, dryRun: false, logger } as never,
     { autoResolve: true, minAgeMonths: 0, judge: judge as never, evidenceRetriever: (async () => 'evidence') as never, promptVersion });
   const [stored] = await engine.executeRaw<{ q: string | null }>('SELECT t.resolved_quality AS q FROM takes t JOIN pages p ON p.id=t.page_id WHERE p.source_id=$1 AND t.claim=$2', [sourceId, claim]);
   return { calls, applied: result.details.auto_applied, quality: stored?.q };
@@ -399,6 +399,43 @@ test.each([['holder', "holder = 'world'"], ['date', "since_date = '2019-01'"]])(
     expect((await engine.readPageSnapshot(`notes/other-${field}`, { sourceId }))!.page.compiled_truth).not.toContain('grade_takes');
   });
 });
+
+const verdictsOf = async (engine: BrainEngine, claim: string) => (await engine.executeRaw<{ applied: boolean; q: string | null }>(
+  'SELECT g.applied, t.resolved_quality AS q FROM take_grade_cache g JOIN takes t ON t.id=g.take_id WHERE t.claim=$1', [claim]));
+
+test('#13288: a crash right after a grade reaches its page leaves the verdict marked applied', async () => {
+  const claim = 'Pulleys ship before the crash';
+  await managedFixture(async (engine, sourceId) => { await putPage(engine, sourceId, 'notes/crash-after-grade', takesPage('Crash', claim)); }, async (engine, sourceId) => {
+    // Once the page holds the grade, the process can no longer reach the database.
+    const executeRaw = async function (this: BrainEngine, sql: string, params?: unknown[]) {
+      if (/^\s*(UPDATE|DELETE FROM) take_grade_cache/.test(sql) && this.executeRaw === executeRaw && (await verdictsOf(engine, claim))[0]?.q) throw new Error('process stopped');
+      return engine.executeRaw.call(this, sql, params);
+    } as BrainEngine['executeRaw'];
+    await gradeManaged(engine, sourceId, claim, 'w3-crash', { executeRaw }).catch(() => {});
+    expect(await verdictsOf(engine, claim)).toEqual([{ applied: true, q: 'correct' }]);
+  });
+});
+
+test.if(backends.includes('postgres'))('a grade whose page write outlasts the wait keeps its paid verdict and marks it applied when it lands', async () => {
+  const claim = 'Winches ship on a slow save';
+  await managedFixture(async (engine, sourceId) => { await putPage(engine, sourceId, 'notes/slow-grade', takesPage('Slow', claim)); }, async (engine, sourceId) => {
+    if (engine.kind !== 'postgres') return;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let holder: Promise<unknown> | undefined;
+    const readPageSnapshot = async function (this: BrainEngine, slug, opts) {
+      const snapshot = await engine.readPageSnapshot.call(this, slug, opts);
+      if (slug === 'notes/slow-grade' && !holder) await new Promise<void>(locked => {
+        holder = engine.transaction(async tx => { await tx.executeRaw('SELECT id FROM takes WHERE claim=$1 FOR UPDATE', [claim]); locked(); await held; });
+      });
+      return snapshot;
+    } as BrainEngine['readPageSnapshot'];
+    try { expect(await gradeManaged(engine, sourceId, claim, 'w3-slow', { readPageSnapshot })).toEqual({ calls: 1, applied: 0, quality: null }); } finally { release(); await holder; }
+    for (let i = 0; i < 200 && !(await verdictsOf(engine, claim))[0]?.applied; i++) await Bun.sleep(50);
+    expect(await verdictsOf(engine, claim)).toEqual([{ applied: true, q: 'correct' }]);
+    expect((await gradeManaged(engine, sourceId, claim, 'w3-slow')).calls).toBe(0);
+  });
+}, 60_000);
 
 test('a take in the timeline section is graded once, not judged again every run', async () => {
   const claim = 'Levers ship from the timeline';
