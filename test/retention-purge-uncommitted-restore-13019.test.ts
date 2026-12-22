@@ -866,6 +866,27 @@ for (const backend of testBackends()) {
       expect(await syncHolds(engine)).toEqual({});
     }, { databaseUrl, setup: repoSetup }), 240_000);
 
+    test('strict canonical:git, a restored version that differs from the synced one only in line endings Git keeps: sync asks', () => managedBrain(async ({ engine, ctx, root }) => {
+      await engine.executeRaw(`UPDATE sources SET config = config || '{"canonical":"git"}'::jsonb WHERE id='default'`);
+      const slug = 'notes/line-endings', rel = `${slug}.md`, lf = '---\ntitle: One Line\ntype: note\n---\nOne line about Acme Example.\n', crlf = lf.replaceAll('\n', '\r\n');
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      writeFileSync(join(root, '.gitattributes'), '*.md -text\n');
+      writeFileSync(join(root, rel), crlf);
+      await commitAll(root, 'add the note with CRLF');
+      writeFileSync(join(root, rel), lf);
+      await commitAll(root, 'turn it into LF');
+      await performManagedSync(engine, SYNC_OPTS);
+      const live = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      await submitPageMutation(ctx, { operation: 'delete_page', params: { slug, expected_revision: live.revision, request_id: randomUUID() } });
+      await settleManagedGitEffects(engine);
+      await commitAll(root, 'commit the deletion');
+      await performManagedSync(engine, SYNC_OPTS);
+      writeFileSync(join(root, rel), crlf);
+      const purged = await purgeDeletedPagesCoordinated(engine, 0);
+      expect(purged.kept_files).toEqual([{ source_id: 'default', slug, path: rel }]);
+      await expectSyncAsks(engine, root, rel, slug, null);
+    }, { databaseUrl, setup: repoSetup }), 240_000);
+
     for (const committed of [false, true] as const) test(`with write-through off when the purge runs, a page sync itself deleted still comes back with its file (${committed ? 'committed before' : 'committed after'} the purge)`, () => managedBrain(async ({ engine, root }) => {
       const twinA = 'notes/quiet-a.md', twinB = 'notes/quiet-b.md', slug = 'notes/quiet-a';
       mkdirSync(join(root, 'notes'), { recursive: true });

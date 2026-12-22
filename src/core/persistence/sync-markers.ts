@@ -19,10 +19,12 @@ import { join, relative, resolve, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { hardenedGitSync } from '../hardened-git.ts';
 import { companyBrainProfile } from '../company-brain/policy.ts';
-import { gitBlobOid, sha256 } from './digest.ts';
+import { sha256 } from './digest.ts';
 import { faultPoint } from './fault-points.ts';
 import { getWorktreeBinding, managedPersistenceEnabled } from './ownership.ts';
 import { readSyncFile } from './sync-discovery.ts';
+import { probeBytePathGone } from '../sync-byte-paths.ts';
+import { storedBlob } from './pending-import.ts';
 import { readSyncImportProvenance } from './sync-holds.ts';
 import { syncOriginPath } from './sync-origin.ts';
 import type { SyncDeleteCaps, SyncDeleteTrip } from '../sync-reconcile.ts';
@@ -163,16 +165,15 @@ async function ownedRoot(engine: BrainEngine, sourceId: string): Promise<string 
   return binding?.local_path && binding.owner_host_id === hostId && binding.state === 'active' ? join(binding.local_path, binding.relative_path) : null;
 }
 
-/** Whether the file on disk at the origin holds none of `oids`, read as Git stores it (CRLF folded or not); an unreadable one counts. */
-function diskUnrecorded(root: string | null, slugMode: string | null, sourcePath: string, oids: readonly string[]): boolean {
+/** Whether Git would store the file on disk at the origin as none of `oids`; one Git cannot read counts, an absent one does not. */
+async function diskUnrecorded(root: string | null, slugMode: string | null, sourcePath: string, oids: readonly string[]): Promise<boolean> {
   const origin = originGitPaths(root, slugMode, sourcePath);
   if (!origin) return true;
   for (const gitPath of origin.candidates) {
-    let bytes: Buffer | null;
-    try { bytes = readSyncFile(root!, origin.scope ? gitPath.slice(origin.scope.length + 1) : gitPath); } catch { return true; }
-    if (bytes === null) continue;
-    const folded = Buffer.from(bytes.toString('latin1').replaceAll('\r\n', '\n'), 'latin1');
-    if (![bytes, folded].some(form => oids.includes(gitBlobOid(form, 'sha1')) || oids.includes(gitBlobOid(form, 'sha256')))) return true;
+    const rel = origin.scope ? gitPath.slice(origin.scope.length + 1) : gitPath;
+    if (probeBytePathGone(root!, Buffer.from(rel)) === 'gone') continue;
+    const oid = await storedBlob(root!, join(root!, rel));
+    if (oid === null || !oids.includes(oid)) return true;
   }
   return false;
 }
@@ -207,7 +208,7 @@ export async function writeOriginDeletedMarker(tx: BrainEngine, input: { sourceI
   const oids = [...new Set([record?.blob_oid, record?.disk_blob_oid].filter((oid): oid is string => typeof oid === 'string' && oid.length > 0))];
   const marker: OriginDeletedMarker = {
     source_id: sourceId, incarnation: source.incarnation, kind: 'deleted',
-    blob_oids: input.ask === 'unrecorded' && diskUnrecorded(root, slugMode, page.source_path, oids) ? [] : oids,
+    blob_oids: input.ask === 'unrecorded' && await diskUnrecorded(root, slugMode, page.source_path, oids) ? [] : oids,
     page_id: page.id, slug: page.slug, at: new Date().toISOString(),
   };
   await tx.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys,updated_at) VALUES($1,$2,jsonb_build_array($3::text::jsonb),now())

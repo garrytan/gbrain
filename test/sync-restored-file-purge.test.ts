@@ -270,6 +270,27 @@ for (const backend of testBackends()) {
       fileKept(root, A);
     }, { setup, databaseUrl }), 300_000);
 
+    test('working-tree mode: a committed file back on disk while its page\'s purge is prepared defers the purge, and the next sync restores the page', () => managedBrain(async ({ engine, root }) => {
+      await engine.setConfig('sync.include_working_tree', 'true');
+      await sync(engine);
+      const id = (await page(engine, A))!.id, parked = join(root, '..', 'doc-a.parked');
+      renameSync(join(root, `${A}.md`), parked);
+      await sync(engine);
+      let back = false;
+      installFaultHook(async (point, detail) => {
+        if (point !== 'consumer:prepared' || detail.operation !== 'delete_page' || back) return;
+        back = true;
+        renameSync(parked, join(root, `${A}.md`));
+      });
+      const { purgeDeletedPagesCoordinated } = await import('../src/core/persistence/purge-deleted.ts');
+      let result: Awaited<ReturnType<typeof purgeDeletedPagesCoordinated>>;
+      try { result = await purgeDeletedPagesCoordinated(engine, 0); } finally { installFaultHook(undefined); }
+      expect([back, result.count, result.deferred]).toEqual([true, 0, 1]);
+      await sync(engine);
+      expect(await page(engine, A)).toMatchObject({ id, deleted_at: null });
+      fileKept(root, A);
+    }, { setup, databaseUrl }), 300_000);
+
     test('a sync-made tombstone whose returned file sync holds is refused with the hold, not deferred, and the file stays', () => managedBrain(async ({ engine, root }) => {
       await sync(engine);
       await removeAndSync(engine, root, [A]);
