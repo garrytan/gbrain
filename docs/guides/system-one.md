@@ -295,10 +295,17 @@ prepared, for example because it moved to another person or source or became
 more visible: run the command again after checking the proposal. Undo also
 refuses when a fact's text, end date, person, source or visibility changed after
 the accept, or when the old fact is on another page now. It then prints both
-facts as they are now; if the old one still holds, save it again with `gbrain remember`.
+facts as they are now; if the old one still holds, save it again with
+`gbrain remember --visibility private`, or with `--visibility world` only if
+everyone who can read that source may see it.
 Renaming a person's page moves both facts together and does not block undo of a
 fact that is only in the database; undo of a fact in the page's `## Facts` table
 still refuses after a rename (`fence_changed`).
+
+Accepting a less trusted fact over a more trusted one asks you to confirm in the
+terminal. If either fact's trust level changes after that, for example because
+you confirmed the old fact meanwhile, the accept changes nothing and says
+`confirmation_required`: run it again to see and confirm the current levels.
 
 ### Ambiguous-band review (rides `conflict`)
 

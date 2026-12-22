@@ -15,7 +15,7 @@ import type { BrainEngine } from '../../core/engine.ts';
 import { refusalLine } from '../../core/ai/decide/outcomes.ts';
 import { PROPOSAL_STATUSES, getProposal, listProposals, proposalIdsFromSweep, type ProposalStatus } from '../../core/ai/decide/proposals-store.ts';
 import { runConflictSweep, type ConflictSweepResult } from '../../core/ai/decide/sweep.ts';
-import { applyProposalAction, loadPairFact, pendingProposalActionResult, rejectProposal, type ProposalActionResult } from '../../core/facts/proposal-supersede.ts';
+import { applyProposalAction, loadPairFact, pendingProposalActionResult, rejectProposal, type ConfirmedTiers, type ProposalActionResult } from '../../core/facts/proposal-supersede.ts';
 import { listReviewProposals, reviewProposalIdsFromSweep, runReviewLanes, REVIEW_PROPOSAL_STATUSES, type ReviewLaneResult, type ReviewProposalRow } from '../../core/ai/decide/review-lane.ts';
 import { acceptReviewProposal, pendingReviewAcceptResult, rejectReviewProposal, undoReviewProposal, type ReviewActionResult } from '../../core/facts/proposal-review.ts';
 import { flagValue } from '../decide.ts';
@@ -94,8 +94,15 @@ function resultLine(r: ProposalActionResult): string {
 
 const UNDO_CHANGED = new Set(['old_fact_changed', 'new_fact_changed', 'pair_scope_changed', 'fence_changed']);
 
-/** A refused undo of a changed pair shows both facts as they are now and how to bring the old one back (local CLI only, as `list`). */
-async function withUndoAdvice(engine: BrainEngine, r: ProposalActionResult): Promise<ProposalActionResult> {
+/**
+ * A refused undo of a changed pair shows both facts as they are now and how to bring the old one back, and an accept whose
+ * tiers changed after the prompt says to confirm again (local CLI only, as `list`).
+ */
+async function withAdvice(engine: BrainEngine, r: ProposalActionResult): Promise<ProposalActionResult> {
+  if (r.action === 'accept' && r.status === 'refused' && r.reason === 'confirmation_required') {
+    return { ...r, fix: `Nothing was changed: the old fact is more trusted than the new one, and you have not confirmed that. `
+      + `To review and confirm it, run gbrain decide proposals accept ${r.id} in a terminal.` };
+  }
   if (r.action !== 'undo' || r.status !== 'refused' || !UNDO_CHANGED.has(r.reason ?? '')) return r;
   const proposal = await getProposal(engine, r.id);
   if (!proposal) return r;
@@ -104,7 +111,8 @@ async function withUndoAdvice(engine: BrainEngine, r: ProposalActionResult): Pro
     return `${label} #${id}: ${f ? `${f.fact} [${f.entity_slug ?? 'no entity'}, source ${f.source_id}, ${f.visibility}]` : '(fact missing)'}`;
   };
   return { ...r, fix: `Nothing was changed: a fact or its page changed since the accept, so undo could bring back the wrong fact. `
-    + `${await show('old', proposal.old_fact_id)}; ${await show('new', proposal.new_fact_id)}. If the old fact still holds, save it again with gbrain remember.` };
+    + `${await show('old', proposal.old_fact_id)}; ${await show('new', proposal.new_fact_id)}. If the old fact still holds, save it again for the right person and source with gbrain remember --visibility private. `
+    + `Use --visibility world instead only if everyone who can read that source may see it.` };
 }
 
 const LIST_STATUSES = [...new Set([...PROPOSAL_STATUSES, ...REVIEW_PROPOSAL_STATUSES])] as const;
@@ -219,16 +227,17 @@ async function actionCommand(engine: BrainEngine, action: 'accept' | 'reject' | 
     : [];
   const review = reviewIds.length ? await reviewActionCommand(engine, action, reviewIds, args, true, writeWaitMs) : { results: [], refusedForConfirmation: false };
   if (review.refusedForConfirmation) return 1;
+  const confirmed = new Map<number, ConfirmedTiers>();
   if (action === 'accept') {
     // #5575 CEO-9/DX-7: a tier-crossing supersession needs the owner's typed confirmation; others are unchanged.
-    try { await confirmTierCrossingAccepts(engine, ids, ['gbrain', 'decide', 'proposals', 'accept', ...args]); }
+    try { await confirmTierCrossingAccepts(engine, ids, ['gbrain', 'decide', 'proposals', 'accept', ...args], confirmed); }
     catch (error) { if (await reportTrustCliError(error, json)) return 3; throw error; }
   }
   const results: ProposalActionResult[] = [];
   for (const id of ids) {
     try {
       results.push(action === 'reject' ? await rejectProposal(engine, id)
-        : await withUndoAdvice(engine, await applyProposalAction(engine, id, action, undefined, undefined, writeWaitMs !== undefined ? { writeWaitMs } : undefined)));
+        : await withAdvice(engine, await applyProposalAction(engine, id, action, undefined, undefined, { writeWaitMs, confirmedTiers: confirmed.get(id) })));
     } catch (err) {
       const receipt = pendingReceiptOf(err);
       if (receipt && action !== 'reject') {

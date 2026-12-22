@@ -11,7 +11,8 @@
  * Also: an unchanged proposal is accepted and undone; a page rename keeps the
  * undo; a proposal accepted before the scope was recorded is undone unless that
  * could revive a moved or exposed fact; an owner-widened trust proposal is
- * undone; the two facts are locked in id order (Postgres).
+ * undone; the two facts are locked in id order (Postgres); a less trusted fact
+ * replaces a more trusted one only with the tiers the owner confirmed.
  * Serial per file: mutates GBRAIN_HOME, the persistence consumer and the fault hook.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
@@ -19,6 +20,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import postgres from '#postgres';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { GBrainConfig } from '../../src/core/config.ts';
@@ -27,16 +29,19 @@ import { runProposalsCommand } from '../../src/commands/decide/proposals.ts';
 import { runExtractFacts } from '../../src/core/cycle/extract-facts.ts';
 import { parseFactsFence } from '../../src/core/facts-fence.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
-import { insertProposal } from '../../src/core/ai/decide/proposals-store.ts';
-import { applyProposalAction, type ProposalAction } from '../../src/core/facts/proposal-supersede.ts';
+import { getProposal, insertProposal } from '../../src/core/ai/decide/proposals-store.ts';
+import { applyProposalAction, type ConfirmedTiers, type ProposalAction } from '../../src/core/facts/proposal-supersede.ts';
 import { maintenanceBeliefTransaction } from '../../src/core/belief/writers.ts';
 import { withCoordinatedWrite } from '../../src/core/persistence/context.ts';
 import { installFaultHook } from '../../src/core/persistence/fault-points.ts';
 import { claimWorktree } from '../../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
+import { __setConfirmationIoForTests } from '../../src/core/trust/confirm.ts';
+import { setRowTier } from '../../src/core/trust/page-handlers.ts';
 import { TRUST_PAIR_STORE } from '../../src/core/trust/supersede-handlers.ts';
 import { insertTrustProposal } from '../../src/core/trust/proposals.ts';
+import type { TrustTier } from '../../src/core/trust/tier.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { testBackends, type TestBackend } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
@@ -210,7 +215,12 @@ const accepted = async (b: Brain) => {
   expect((await applyProposalAction(b.engine, id, 'accept', b.config)).status).toBe('accepted');
   return id;
 };
-const oldFact = async (b: Brain) => (await b.engine.executeRaw<{ expired_at: unknown; superseded_by: unknown }>('SELECT expired_at, superseded_by FROM facts WHERE id=$1', [b.oldId]))[0];
+async function runCli(b: Brain, args: string[]): Promise<{ exit: number; out: string }> {
+  const lines: string[] = [], log = console.log;
+  console.log = (...a: unknown[]) => { lines.push(a.join(' ')); };
+  try { return { exit: await runProposalsCommand(b.engine, args), out: lines.join('\n') }; } finally { console.log = log; }
+}
+const oldFact = async (b: Brain) => (await b.engine.executeRaw<{ expired_at: unknown; superseded_by: unknown }>('SELECT expired_at, superseded_by::int AS superseded_by FROM facts WHERE id=$1', [b.oldId]))[0];
 
 for (const backend of backends) for (const managed of [true, false]) {
   describe(`${backend}, ${managed ? 'managed' : 'unmanaged'}`, () => {
@@ -260,13 +270,67 @@ for (const backend of backends) for (const managed of [true, false]) {
     if (!managed) test('a refused undo on the CLI shows both facts and how to save the old one again', () => withBrain(backend, managed, async b => {
       const id = await accepted(b);
       await apply(b, b.newId, SCOPE[0]!);
-      const out: string[] = [], log = console.log;
-      console.log = (...a: unknown[]) => { out.push(a.join(' ')); };
-      try { expect(await runProposalsCommand(b.engine, ['undo', String(id)])).toBe(1); } finally { console.log = log; }
-      expect(out.join('\n')).toContain(`proposal ${id}: undo refused (new_fact_changed)`);
-      expect(out.join('\n')).toContain(`old #${b.oldId}: Alice leads research [people/alice-example, source ${b.sourceId}, private]`);
-      expect(out.join('\n')).toContain(`new #${b.newId}: Alice leads design [people/bob-example, source ${b.sourceId}, private]`);
-      expect(out.join('\n')).toContain('gbrain remember');
+      const { exit, out } = await runCli(b, ['undo', String(id)]);
+      expect(exit).toBe(1);
+      expect(out).toContain(`proposal ${id}: undo refused (new_fact_changed)`);
+      expect(out).toContain(`old #${b.oldId}: Alice leads research [people/alice-example, source ${b.sourceId}, private]`);
+      expect(out).toContain(`new #${b.newId}: Alice leads design [people/bob-example, source ${b.sourceId}, private]`);
+      expect(out).toContain('gbrain remember --visibility private');
+    }), 60_000);
+
+    test('accept refuses when the owner confirms the old fact before commit, or did since the last prompt', () => withBrain(backend, managed, async b => {
+      const id = await b.propose();
+      const tiers = async () => (await b.engine.executeRaw<{ trust_tier: string }>('SELECT trust_tier FROM facts WHERE id IN ($1,$2) ORDER BY id = $2', [b.oldId, b.newId])).map(r => r.trust_tier);
+      const [before, fresh] = await tiers() as [TrustTier, TrustTier];
+      expect(before).toBe(fresh);
+      const raise = (tier: TrustTier) => setRowTier(b.engine, { table: 'facts', id: b.oldId, sourceId: b.sourceId, tier, ceiling: 'user_confirmed' }).then(changed => { expect(changed).toBe(true); });
+      await expectRefused(b, id, 'accept', () => raise('operator_curated'));
+      const left = await b.state();
+      const refused = { id, action: 'accept' as const, status: 'refused' as const, reason: 'confirmation_required' };
+      const accept = (confirmedTiers?: ConfirmedTiers) => applyProposalAction(b.engine, id, 'accept', b.config, undefined, { confirmedTiers });
+      expect(await accept()).toEqual(refused);
+      expect(await b.state()).toEqual(left);
+      // The owner approved replacing a fact from their notes; it is confirmed by them now.
+      const seen = { old: 'operator_curated' as const, new: fresh };
+      expect(await tiers()).toEqual([seen.old, seen.new]);
+      await raise('user_confirmed');
+      const confirmed = await b.state();
+      expect(await accept(seen)).toEqual(refused);
+      expect(await b.state()).toEqual(confirmed);
+      expect(await accept({ old: 'user_confirmed', new: fresh })).toEqual({ id, action: 'accept', status: 'accepted' });
+      expect(await applyProposalAction(b.engine, id, 'undo', b.config)).toEqual({ id, action: 'undo', status: 'undone' });
+      expect(await tiers()).toEqual(['user_confirmed', fresh]);
+    }), 60_000);
+
+    test('the CLI accepts a tier-crossing proposal the owner confirms, and refuses when the old fact is confirmed after the prompt', () => withBrain(backend, managed, async b => {
+      const id = await b.propose();
+      const raise = (tier: TrustTier) => setRowTier(b.engine, { table: 'facts', id: b.oldId, sourceId: b.sourceId, tier, ceiling: 'user_confirmed' });
+      await raise('operator_curated');
+      const accept = async (atPrompt: () => Promise<unknown>) => {
+        const input = new PassThrough(), output = new PassThrough();
+        let prompt = '', answered = false;
+        output.on('data', chunk => {
+          prompt += String(chunk);
+          const token = /Type (\S+) to confirm/.exec(prompt)?.[1];
+          if (token && !answered) { answered = true; void atPrompt().then(() => input.write(`${token}\n`)); }
+        });
+        __setConfirmationIoForTests({ probe: { stdinIsTTY: true, stdoutIsTTY: true, env: { GBRAIN_INTERACTIVE: '1' } }, input, output, timeoutMs: 20_000 });
+        try { return await runCli(b, ['accept', String(id)]); } finally { __setConfirmationIoForTests(null); }
+      };
+      const refused = await accept(() => raise('user_confirmed'));
+      expect(refused.exit).toBe(1);
+      expect(refused.out).toContain(`proposal ${id}: accept refused (confirmation_required)`);
+      expect(refused.out).toContain(`gbrain decide proposals accept ${id} in a terminal`);
+      expect(await oldFact(b)).toEqual({ expired_at: null, superseded_by: null });
+      expect(await accept(async () => {})).toMatchObject({ exit: 0 });
+      expect(await oldFact(b)).toMatchObject({ superseded_by: b.newId });
+    }), 60_000);
+
+    test('a proposal whose fact was deleted becomes stale', () => withBrain(backend, managed, async b => {
+      const id = await b.propose();
+      await b.write('DELETE FROM facts WHERE id=$1', [b.newId]);
+      expect(await applyProposalAction(b.engine, id, 'accept', b.config)).toEqual({ id, action: 'accept', status: 'stale', reason: 'fact_missing' });
+      expect((await getProposal(b.engine, id))!.status).toBe('stale');
     }), 60_000);
 
     test('undo still works when both facts moved to one new person, as a page rename does', () => withBrain(backend, managed, async b => {
@@ -373,6 +437,34 @@ for (const backend of backends) for (const managed of [true, false]) {
         });
         expect(await accept).toEqual({ id, action: 'accept', status: 'accepted' });
       } finally { await sql.end(); }
+    }), 60_000);
+
+    if (backend === 'postgres' && !managed) test('an accept Postgres ends to resolve a deadlock changes nothing and says to run it again', () => withBrain(backend, managed, async b => {
+      const [low, high] = [b.oldId, b.newId].sort((x, y) => x - y);
+      const id = await b.propose();
+      const before = await b.state();
+      const sql = postgres(postgresUrl, { max: 2, prepare: false });
+      try {
+        let accept!: ReturnType<typeof runCli>;
+        await sql.begin(async tx => {
+          // The accept finds the deadlock first, so it is the one Postgres ends.
+          await tx`SET LOCAL deadlock_timeout = '30s'`;
+          await tx`SELECT id FROM facts WHERE id = ${high!} FOR UPDATE`;
+          accept = runCli(b, ['accept', String(id)]);
+          for (let waited = 0; ; waited += 25) {
+            const blocked = await sql`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%FROM facts WHERE id%FOR UPDATE%'`;
+            if (blocked.length) break;
+            if (waited > 15_000) throw new Error('the accept never waited for the locked fact');
+            await Bun.sleep(25);
+          }
+          await tx`SELECT id FROM facts WHERE id = ${low!} FOR UPDATE`;
+        });
+        const { exit, out } = await accept;
+        expect(exit).toBe(1);
+        expect(out).toContain('rolled back and nothing changed. Run it again.');
+        expect(await b.state()).toEqual(before);
+      } finally { await sql.end(); }
+      expect((await applyProposalAction(b.engine, id, 'accept', b.config)).status).toBe('accepted');
     }), 60_000);
 
     if (backend === 'postgres' && !managed) test('a rename of the person that reaches the facts in another order never deadlocks with an accept', () => withBrain(backend, managed, async b => {

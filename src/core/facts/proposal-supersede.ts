@@ -26,6 +26,7 @@ import { serializePageToMarkdown } from '../markdown.ts';
 import { assertInlineBody, bodyUnread } from '../page-body/page-shape.ts';
 import { contentHash } from '../utils.ts';
 import { withPageLock } from '../page-lock.ts';
+import { isDeadlockError } from '../deadlock-retry.ts';
 import { assertSourceFilesystemActive, withSourceFilesystemLock } from '../minions/source-filesystem.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget } from '../write-through.ts';
 import { opError } from '../ops/contract.ts';
@@ -43,6 +44,7 @@ import type { WriteReceipt } from '../persistence/types.ts';
 import { cliRenderContext } from '../agent-output.ts';
 import { pollCommand } from '../persistence/write-wait.ts';
 import { noteBelief } from '../belief/ledger.ts';
+import { compareTrust, storedTrustTier, type TrustTier } from '../trust/tier.ts';
 import { lockedBeliefBatch } from '../belief/writers.ts';
 import { fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody, type StoredBody } from './file-body-guard.ts';
 
@@ -62,7 +64,11 @@ export interface PairFact {
   row_num: number | null;
   source_markdown_slug: string | null;
   source?: string | null;
+  trust_tier?: string | null;
 }
+
+/** The two tiers the owner confirmed when an accept lets a less trusted fact supersede a more trusted one (commands/trust.ts). */
+export interface ConfirmedTiers { old: TrustTier; new: TrustTier }
 
 /** The scope fields are absent on a proposal accepted before #12003 (undoRefusal). */
 export interface FactFields { expired_at: string | null; valid_until: string | null; superseded_by: number | null; fact_sha256: string;
@@ -71,6 +77,7 @@ export interface FenceState { slug: string; row_num: number; row: ParsedFact; pa
 export interface SupersedeState { old: FactFields; new: FactFields; fence: FenceState | null }
 
 export type ProposalAction = 'accept' | 'undo';
+export interface ProposalActionOptions { writeWaitMs?: number; confirmedTiers?: ConfirmedTiers }
 export interface ProposalActionResult {
   id: number;
   action: ProposalAction | 'reject';
@@ -118,7 +125,7 @@ const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 
 export async function loadPairFact(engine: BrainEngine, id: number, lock = false): Promise<PairFact | null> {
   const [r] = await engine.executeRaw<Record<string, unknown>>(
-    `SELECT id, source_id, entity_slug, visibility, fact, expired_at, valid_from, valid_until, superseded_by, row_num, source_markdown_slug, source
+    `SELECT id, source_id, entity_slug, visibility, fact, expired_at, valid_from, valid_until, superseded_by, row_num, source_markdown_slug, source, trust_tier
        FROM facts WHERE id = $1${lock ? ' FOR UPDATE' : ''}`, [id]);
   if (!r) return null;
   return {
@@ -126,7 +133,7 @@ export async function loadPairFact(engine: BrainEngine, id: number, lock = false
     fact: String(r.fact), expired_at: iso(r.expired_at), valid_from: iso(r.valid_from), valid_until: iso(r.valid_until),
     superseded_by: r.superseded_by === null || r.superseded_by === undefined ? null : Number(r.superseded_by),
     row_num: r.row_num === null || r.row_num === undefined ? null : Number(r.row_num), source_markdown_slug: (r.source_markdown_slug as string | null) ?? null,
-    source: (r.source as string | null) ?? null,
+    source: (r.source as string | null) ?? null, trust_tier: (r.trust_tier as string | null) ?? null,
   };
 }
 
@@ -160,6 +167,16 @@ export function staleReason(proposal: Pick<ProposalRow, 'source_id'>, oldF: Pair
   if (!active(newF)) return 'new_fact_inactive';
   if (oldF.source_id !== proposal.source_id || newF.source_id !== proposal.source_id || oldF.entity_slug !== newF.entity_slug || oldF.visibility !== newF.visibility) return 'scope_changed';
   return null;
+}
+
+/**
+ * True when a decide accept would let a less trusted fact supersede a more trusted one without the owner's confirmation of
+ * exactly these tiers: a fact confirmed after the prompt, or while the request was queued, needs a new one. The trust
+ * stores confirm their own decisions.
+ */
+function crossingUnconfirmed(store: PairProposalStore, oldF: PairFact, newF: PairFact, confirmed: Partial<ConfirmedTiers> | undefined): boolean {
+  const old = storedTrustTier(oldF.trust_tier), fresh = storedTrustTier(newF.trust_tier);
+  return store === DECIDE_PROPOSAL_STORE && compareTrust(fresh, old) < 0 && (confirmed?.old !== old || confirmed.new !== fresh);
 }
 
 /** The old fact's validity end on accept (supersede-interval.ts's rule; an old fact with no event date has no lower bound). */
@@ -238,7 +255,7 @@ async function assertPairUnchanged(tx: BrainEngine, store: PairProposalStore, pr
   const locked = new Map<number, PairFact | null>();
   for (const id of [proposal.old_fact_id, proposal.new_fact_id].sort((a, b) => a - b)) locked.set(id, await loadPairFact(tx, id, true));
   const oldF = locked.get(proposal.old_fact_id) ?? null, newF = locked.get(proposal.new_fact_id) ?? null;
-  if (!oldF || !newF || stableJson(oldF) !== stableJson(planned.old) || stableJson(newF) !== stableJson(planned.new)
+  if (stableJson(oldF) !== stableJson(planned.old) || stableJson(newF) !== stableJson(planned.new)
     || (accepting && staleReason(proposal, oldF, newF, Date.now()))) throw pairChanged(proposal.id, during);
 }
 
@@ -342,7 +359,7 @@ async function withFenceLocks<T>(engine: BrainEngine, slug: string | null, sourc
   return withSourceFilesystemLock(engine, target.writeRoot, () => withPageLock(slug, () => run(target.filePath), { timeoutMs: 5_000 }));
 }
 
-async function acceptUnmanaged(engine: BrainEngine, proposal: PairProposal, store: PairProposalStore): Promise<ProposalActionResult> {
+async function acceptUnmanaged(engine: BrainEngine, proposal: PairProposal, store: PairProposalStore, confirmed?: ConfirmedTiers): Promise<ProposalActionResult> {
   const first = await loadPairFact(engine, proposal.old_fact_id);
   const lockSlug = fencePageOf(first);
   return withFenceLocks(engine, lockSlug, proposal.source_id, async (filePath) => {
@@ -354,6 +371,7 @@ async function acceptUnmanaged(engine: BrainEngine, proposal: PairProposal, stor
       await store.transition(engine, fresh.id, 'pending', 'stale');
       return { id: fresh.id, action: 'accept', status: 'stale', reason: stale };
     }
+    if (crossingUnconfirmed(store, oldF!, newF!, confirmed)) return { id: fresh.id, action: 'accept', status: 'refused', reason: 'confirmation_required' };
     if (fencePageOf(oldF) !== lockSlug) throw pairChanged(fresh.id, 'this accept');
     const fenceBacked = isFenceBackedFact(oldF!);
     const slug = fenceBacked ? oldF!.source_markdown_slug : null;
@@ -450,7 +468,7 @@ const proposalsFix = (why: string) => readFix(why, { argv: ['gbrain', 'decide', 
 
 /** Coordinator preparer: the same plan as the unmanaged path, published by the coordinator as one unit. */
 export async function prepareProposalMutation(engine: BrainEngine, row: WriteRequest, config: GBrainConfig): Promise<PreparedMutation> {
-  const p = row.intent as { proposal_id?: number; action?: ProposalAction; store?: string } | null;
+  const p = row.intent as { proposal_id?: number; action?: ProposalAction; store?: string; confirmed_tiers?: Partial<ConfirmedTiers> } | null;
   const id = Number(p?.proposal_id);
   const store = await pairStore(p?.store);
   if (row.operation !== DECIDE_PROPOSAL_OPERATION || !Number.isSafeInteger(id) || (p?.action !== 'accept' && p?.action !== 'undo') || row.authority.remote || !store) {
@@ -493,6 +511,7 @@ export async function prepareProposalMutation(engine: BrainEngine, row: WriteReq
       await store.transition(tx, id, 'pending', 'stale');
       return { id, action, status: 'stale', reason: stale };
     } };
+    if (crossingUnconfirmed(store, oldF!, newF!, p.confirmed_tiers)) return done({ id, action, status: 'refused', reason: 'confirmation_required' });
     // The request was admitted for the page the old fact was on then: on another page its fence row would stay unstruck.
     if ((fencePageOf(oldF) ?? row.slug) !== row.slug) throw pairChanged(id, during);
     const plan = oldF!.source_markdown_slug === row.slug && snapshot
@@ -546,7 +565,7 @@ export function pendingProposalActionResult(id: number, action: ProposalAction, 
   };
 }
 
-async function submitManaged(engine: BrainEngine, proposal: PairProposal, action: ProposalAction, config: GBrainConfig, store: PairProposalStore, opts?: { writeWaitMs?: number }): Promise<ProposalActionResult> {
+async function submitManaged(engine: BrainEngine, proposal: PairProposal, action: ProposalAction, config: GBrainConfig, store: PairProposalStore, opts?: ProposalActionOptions): Promise<ProposalActionResult> {
   const { initializeLocalPersistence, requestPrincipalForContext } = await import('../persistence/page-mutations.ts');
   const { submissionAuthority } = await import('../persistence/authority.ts');
   const { admitWrite } = await import('../persistence/journal.ts');
@@ -571,7 +590,8 @@ async function submitManaged(engine: BrainEngine, proposal: PairProposal, action
   const binding = snapshot && writeThrough ? await getWorktreeBinding(engine, sourceId) : null;
   if (!writeThrough) authority.databaseOnlyReason = 'disabled_by_config';
   const writeWaitMs = opts?.writeWaitMs ?? 30_000;
-  const intent = { proposal_id: proposal.id, action, ...(store === DECIDE_PROPOSAL_STORE ? {} : { store: store.name }) };
+  const intent = { proposal_id: proposal.id, action, ...(store === DECIDE_PROPOSAL_STORE ? {} : { store: store.name }),
+    ...(opts?.confirmedTiers ? { confirmed_tiers: opts.confirmedTiers } : {}) };
   const row = await admitWrite(engine, {
     principal, operation: DECIDE_PROPOSAL_OPERATION, sourceId, sourceIncarnation: source.incarnation, slug, pageId: snapshot?.page.id ?? null,
     requestId: randomUUID(), callerIntent: intent, intent, authority, worktreeId: binding?.worktree_id ?? null, topologyGeneration: binding?.topology_generation ?? null,
@@ -589,13 +609,20 @@ async function managed(engine: BrainEngine): Promise<boolean> {
 
 /** Accept or undo one proposal through the brain's supersede write path. */
 export async function applyProposalAction(engine: BrainEngine, id: number, action: ProposalAction, config?: GBrainConfig,
-  store: PairProposalStore = DECIDE_PROPOSAL_STORE, opts?: { writeWaitMs?: number }): Promise<ProposalActionResult> {
+  store: PairProposalStore = DECIDE_PROPOSAL_STORE, opts?: ProposalActionOptions): Promise<ProposalActionResult> {
   const proposal = await store.get(engine, id);
   if (!proposal) return { id, action, status: 'not_found' };
   const want = action === 'accept' ? 'pending' : 'accepted';
   if (proposal.status !== want) return { id, action, status: 'refused', reason: proposal.status };
   if (await managed(engine)) return submitManaged(engine, proposal, action, config ?? ({ engine: engine.kind } as GBrainConfig), store, opts);
-  return action === 'accept' ? acceptUnmanaged(engine, proposal, store) : undoUnmanaged(engine, proposal, store);
+  try {
+    return await (action === 'accept' ? acceptUnmanaged(engine, proposal, store, opts?.confirmedTiers) : undoUnmanaged(engine, proposal, store));
+  } catch (err) {
+    if (!isDeadlockError(err)) throw err;
+    throw opError('storage_error', `Another command was changing the same facts, so this ${action} was rolled back and nothing changed. Run it again.`,
+      `Postgres ended the ${action} of proposal ${id} to resolve a deadlock. The other command went on; the same ${action} is safe to repeat.`,
+      { reason: 'database_contention', retryable: true, fix: proposalsFix(`Shows proposal ${id}'s current status, read-only.`) });
+  }
 }
 
 export async function rejectProposal(engine: BrainEngine, id: number): Promise<ProposalActionResult> {
