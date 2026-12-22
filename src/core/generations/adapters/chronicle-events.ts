@@ -27,6 +27,7 @@ import type { EmptySourceProof } from '../proofs.ts';
 import type { GenerationAdapter, GenerationKey, InputState, ItemRow, ProposedItem } from '../contract.ts';
 import { contentHash } from '../../utils.ts';
 import { markdownItem, pageIdentityHash, pagePreimage, preimageIdentity, readPageRows, type PageRowData } from './page.ts';
+import { eventHeldElsewhereSql } from '../../engine-sql/rename-derived-bindings.ts';
 
 export const EVENT_OBJECT_KEYS = ['when', 'who', 'what', 'where', 'kind', 'depth'] as const;
 export const EVENT_FRONTMATTER_KEYS = ['event', 'event_date', 'captured_via', 'visibility', 'chronicle_depth_hash'] as const;
@@ -247,8 +248,8 @@ async function projectionRows(db: BrainEngine, pageIds: readonly number[]): Prom
 }
 
 /**
- * The event rows of `itemKeys` and every live event naming the depth page, classified: owned live events and verified
- * retirements are items; an operator-edited or operator-deleted event (or any other page at a proposed slug) is left out.
+ * The event rows of `itemKeys` and every live event naming or recorded for the depth page, classified: owned live events and
+ * verified retirements are items; an event another page's live generation lists is that page's (#13022); an operator-edited or operator-deleted event (or any other page at a proposed slug) is left out.
  */
 async function readEventItems(db: BrainEngine, key: GenerationKey, itemKeys: readonly string[], context?: ChronicleGenerationContext): Promise<Map<string, ItemRow>> {
   const depth = depthOf(key);
@@ -270,10 +271,12 @@ async function readEventItems(db: BrainEngine, key: GenerationKey, itemKeys: rea
   const rows = await readPageRows(db, key.sourceId, `p.slug = ANY($2::text[]) OR (p.deleted_at IS NULL AND p.type='event' AND p.frontmatter->'event'->>'depth' = $3
       AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%')`, [lookupKeys, depth]);
   if (!rows.length) return new Map();
-  const hashes = await db.executeRaw<{ slug: string; content_hash: string | null }>('SELECT slug, content_hash FROM pages WHERE source_id=$1 AND id = ANY($2::bigint[])',
-    [key.sourceId, rows.map(row => row.page_id)]);
+  const hashes = await db.executeRaw<{ slug: string; content_hash: string | null; elsewhere: boolean }>(
+    `SELECT p.slug, p.content_hash, ${eventHeldElsewhereSql('$1', '$3', 'p.slug')} AS elsewhere FROM pages p WHERE p.source_id=$1 AND p.id = ANY($2::bigint[])`,
+    [key.sourceId, rows.map(row => row.page_id), key.ownerKey]);
   const hashOf = new Map(hashes.map(row => [row.slug, row.content_hash]));
-  const events: EventRow[] = rows.filter(row => row.type === 'event').map(row => ({ ...row, content_hash: hashOf.get(row.slug) ?? null }));
+  const heldElsewhere = new Set(hashes.filter(row => row.elsewhere && !recorded.has(row.slug)).map(row => row.slug));
+  const events: EventRow[] = rows.filter(row => row.type === 'event' && !heldElsewhere.has(row.slug)).map(row => ({ ...row, content_hash: hashOf.get(row.slug) ?? null }));
   const retired = await ledgerRetired(db, key.sourceId, events.filter(row => row.deleted).map(row => row.slug));
   const projections = await projectionRows(db, events.map(row => row.page_id));
   const out = new Map<string, ItemRow>();

@@ -34,6 +34,7 @@ import { OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { parseFactsFence } from '../facts-fence.ts';
+import { moveChronicleGenerations } from '../engine-sql/rename-derived-bindings.ts';
 import { importFile } from '../import-file.ts';
 import { movePageIdReferences } from '../page-state/rename-alias.ts';
 import { withTrustKeep } from '../persistence/context.ts';
@@ -258,11 +259,14 @@ async function carryIdentity(engine: BrainEngine, record: IdentityDowngrade, has
       // #10003: retiring authors no text, so the tombstone keeps its stored trust tier, as a soft delete does.
       await withTrustKeep(tx, ['pages'], () => tx.executeRaw('UPDATE pages SET slug = $1, deleted_at = now(), updated_at = now() WHERE id = $2 AND source_id = $3',
         [retired, provisionalId, sourceId]));
+      await moveChronicleGenerations(tx, sourceId, newSlug, retired);
       if (await tx.updateSlug(oldSlug, newSlug, { sourceId }) !== 1) throw changedSincePreview(record, `page ${oldSlug} could not move to ${newSlug}`);
       await assertOriginUnclaimed(tx, { sourceId, pageId: oldId, sourcePath: record.to, revive: true });
       // origin-guard-ok: assertOriginUnclaimed above revives and assigns in the same transaction
       await tx.executeRaw('UPDATE pages SET deleted_at = NULL, source_path = $1, updated_at = now() WHERE id = $2', [record.to, oldId]);
       await movePageIdReferences(tx, provisionalId, oldId);
+      // The survivor takes the new file's text, so it keeps the events extracted from that text (#13022).
+      await moveChronicleGenerations(tx, sourceId, retired, newSlug, { preferMoved: true });
     });
     const imported = await importFile(tx, file.path, record.to, { noEmbed: true, sourceId });
     if (imported.slug !== newSlug || imported.error) throw changedSincePreview(record, `the new file did not import onto ${newSlug} (${imported.error ?? imported.slug})`);

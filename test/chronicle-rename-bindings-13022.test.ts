@@ -41,6 +41,7 @@ import { withWriteTrust } from '../src/core/persistence/context.ts';
 import { sha256 } from '../src/core/persistence/digest.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { renameIdentityRepair } from '../src/core/repair/rename-identity.ts';
 import { visibilityRepair } from '../src/core/repair/visibility.ts';
 import { __resetPrivateVisibilityCacheForTests, privatePagesFilterForCaller, withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { relowerClaimedRows, runTrustBackfill } from '../src/core/trust/backfill.ts';
@@ -53,6 +54,7 @@ import { durableGitRepo, gitAsync } from './helpers/git-publication.ts';
 import { managedBrain, settleManagedGitEffects, type ManagedBrain } from './helpers/managed-brain.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends, type TestBackend } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const TODAY = new Date().toISOString().slice(0, 10);
 const BODY = 'Alice Example and Bob Example reviewed the beta release checklist and confirmed every delivery milestone. '.repeat(3);
@@ -1137,6 +1139,139 @@ for (const backend of testBackends()) {
         expect(await runTitled(engine)).toMatchObject({ retired: 1 });
         expect(await liveWhats(engine)).toEqual(['Commitment for Own']);
       } finally {
+        await close();
+      }
+    }, 120_000);
+
+    /** One phase in which every page yields the same event, so a reused slug proposes the event its earlier page still has. */
+    const runShared = async (engine: BrainEngine, what = 'Shared commitment') => {
+      const { judged, written, retired } = await runChronicle(engine, [what]);
+      return { judged, written, retired };
+    };
+
+    test('a page at a reused slug gets an event of its own when the moved page still holds the same one, and keeps it when that page goes', async () => {
+      const { engine, close } = await openClassicBrain(backend);
+      try {
+        await chronicleOn(engine);
+        await meeting(engine, 'meetings/a', 'Original');
+        expect(await runShared(engine)).toMatchObject({ written: 1 });
+        expect(await rename(engine, 'meetings/a', 'meetings/b')).toBe('renamed');
+        expect(await runShared(engine)).toEqual({ judged: 0, written: 0, retired: 0 });
+        await meeting(engine, 'meetings/a', 'Original');
+        expect(await runShared(engine)).toEqual({ judged: 1, written: 1, retired: 0 });
+        expect(await meetingTimelineSummaries(engine, 'meetings/a')).toEqual(['Shared commitment']);
+        expect(await meetingTimelineSummaries(engine, 'meetings/b')).toEqual(['Shared commitment']);
+        const own = (await engine.executeRaw<{ event_slugs: string[] }>("SELECT event_slugs FROM chronicle_page_state WHERE slug = 'meetings/a'"))[0]!.event_slugs;
+        expect(own).toHaveLength(1);
+
+        await maintenanceTransaction(engine, tx => tx.softDeletePage('meetings/b', { sourceId: 'default' }));
+        expect(await runShared(engine)).toEqual({ judged: 0, written: 0, retired: 1 });
+        expect((await liveEventRows(engine)).map(e => e.slug)).toEqual(own);
+        expect(await meetingTimelineSummaries(engine, 'meetings/a')).toEqual(['Shared commitment']);
+        // A later extraction updates the same page instead of moving the event to the freed name.
+        await meeting(engine, 'meetings/a', 'Original, corrected');
+        expect(await runShared(engine)).toEqual({ judged: 1, written: 1, retired: 0 });
+        expect((await liveEventRows(engine)).map(e => e.slug)).toEqual(own);
+      } finally {
+        await close();
+      }
+    }, 120_000);
+
+    test('deleting a moved page leaves an event it once had and another page has now', async () => {
+      const { engine, close } = await openClassicBrain(backend);
+      try {
+        await chronicleOn(engine);
+        await meeting(engine, 'meetings/a', 'Original');
+        expect(await runTitled(engine)).toMatchObject({ written: 1 });
+        expect(await rename(engine, 'meetings/a', 'meetings/b')).toBe('renamed');
+        await meeting(engine, 'meetings/b', 'Edited');
+        expect(await runTitled(engine)).toMatchObject({ written: 1, retired: 1 });
+        await meeting(engine, 'meetings/a', 'Original');
+        expect(await runTitled(engine)).toMatchObject({ written: 1, retired: 0 });
+        await maintenanceTransaction(engine, tx => tx.softDeletePage('meetings/b', { sourceId: 'default' }));
+        expect(await runTitled(engine)).toMatchObject({ retired: 1 });
+        expect(await liveWhats(engine)).toEqual(['Commitment for Original']);
+        expect(await meetingTimelineSummaries(engine, 'meetings/a')).toEqual(['Commitment for Original']);
+      } finally {
+        await close();
+      }
+    }, 120_000);
+
+    test('managed brain: a page moved onto a purged slug before its first extraction still has its events retired when it is deleted', () =>
+      withManagedGit(async ({ engine, ctx, root }) => {
+        const sync = () => performSync(engine, { repoPath: root, noPull: true, noEmbed: true, sourceId: 'default' });
+        const commit = async (message: string, ...args: string[]) => { await gitAsync(root, ...args); await gitAsync(root, 'commit', '-q', '-m', message); await sync(); };
+        const put = async (slug: string, title: string) => { await operationsByName.put_page.handler(ctx, { slug, content: meetingMarkdown(title) }); await settleManagedGitEffects(engine); await sync(); };
+        await put('meetings/slot', 'First');
+        expect(await runTitled(engine, true)).toMatchObject({ written: 1 });
+        await commit('Delete the first meeting', 'rm', 'meetings/slot.md');
+        expect(await runTitled(engine, true)).toMatchObject({ retired: 1 });
+        expect(await purgeDeletedPagesCoordinated(engine, 0, { allowBulkPurge: true })).toMatchObject({ slugs: ['meetings/slot'] });
+        await put('meetings/second', 'Second');
+        await commit('Move the second meeting onto its slug', 'mv', 'meetings/second.md', 'meetings/slot.md');
+        expect(await runTitled(engine, true)).toMatchObject({ judged: 1, written: 1 });
+        await commit('Delete the second meeting', 'rm', 'meetings/slot.md');
+        expect(await runTitled(engine, true)).toMatchObject({ retired: 1 });
+        expect(await liveWhats(engine)).toEqual([]);
+      }), 180_000);
+
+    test('a fallback rename onto a page whose own events are all retired carries the moved page\'s events', async () => {
+      const { engine, close } = await openClassicBrain(backend);
+      try {
+        await chronicleOn(engine);
+        await meeting(engine, 'meetings/from', 'Moved');
+        await meeting(engine, 'meetings/onto', 'Emptied');
+        expect(await runTitled(engine)).toMatchObject({ written: 2 });
+        await meeting(engine, 'meetings/onto', 'Emptied', 'Too short');
+        expect(await runTitled(engine)).toMatchObject({ retired: 1 });
+        await meeting(engine, 'meetings/onto', 'Moved', BODY, new Date(Date.now() - 60 * 86_400_000).toISOString().slice(0, 10));
+        await carryRenameIdentity(engine, 'default', 'meetings/from', 'meetings/onto');
+        await maintenanceTransaction(engine, tx => tx.softDeletePage('meetings/from', { sourceId: 'default' }));
+        for (let night = 0; night < 2; night++) expect(await runTitled(engine)).toMatchObject({ judged: 0, retired: 0 });
+        expect(await liveWhats(engine)).toEqual(['Commitment for Moved']);
+        expect(await meetingTimelineSummaries(engine, 'meetings/onto')).toEqual(['Commitment for Moved']);
+      } finally {
+        await close();
+      }
+    }, 120_000);
+
+    test('repair rename-identity keeps the events of the page the new file was imported as', async () => {
+      const { engine, close } = await openClassicBrain(backend);
+      const home = mkdtempSync(join(tmpdir(), 'gbrain-13022-identity-'));
+      try {
+        await withEnv({ GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home }, async () => {
+          await chronicleOn(engine);
+          const root = join(home, 'src');
+          const shared = Array.from({ length: 30 }, (_, i) => `- Shared meeting ${i}: discussed the project roadmap, hiring and next steps.`).join('\n');
+          const untitled = (body: string) => `---\ntype: meeting\ndate: ${TODAY}\n---\n\n${body}\n`;
+          mkdirSync(join(root, 'meetings'), { recursive: true });
+          writeFileSync(join(root, 'meetings/plan.md'), untitled(shared));
+          writeFileSync(join(root, 'peer.md'), '---\ntype: note\ntitle: Peer\n---\n\nOther.\n');
+          durableGitRepo(root, ['meetings/plan.md', 'peer.md']);
+          await engine.executeRaw("UPDATE sources SET local_path = $1 WHERE id = 'default'", [root]);
+          const sync = () => performSync(engine, { repoPath: root, noPull: true, noEmbed: true, noExtract: true, sourceId: 'default', concurrency: 1 });
+          await sync();
+          expect(await runTitled(engine)).toMatchObject({ written: 1 });
+          await gitAsync(root, 'mv', 'meetings/plan.md', 'meetings/roadmap.md');
+          writeFileSync(join(root, 'meetings/roadmap.md'), untitled(`${shared}\nAn added paragraph.`));
+          await gitAsync(root, 'add', '-A');
+          await gitAsync(root, 'commit', '-q', '-m', 'Move and edit');
+          await sync();
+          expect(await runTitled(engine)).toMatchObject({ judged: 1, written: 1, retired: 1 });
+
+          const options = { apply: false, slugs: ['meetings/roadmap'] };
+          const repairScope = { brain_id: 'test', source_ids: ['default'] };
+          const preview = await renameIdentityRepair.plan(engine, repairScope, null, options as never);
+          const plan = await renameIdentityRepair.plan(engine, repairScope, null, { ...options, apply: true, expect: preview.preview_hash } as never);
+          expect(await renameIdentityRepair.apply({ engine } as never, plan.items[0]!)).toMatchObject({ outcome: 'carried' });
+
+          await engine.setConfig('auto_chronicle', 'false');
+          for (let night = 0; night < 2; night++) expect(await runTitled(engine)).toMatchObject({ judged: 0, retired: 0 });
+          expect(await liveWhats(engine)).toEqual(['Commitment for Roadmap']);
+          expect(await meetingTimelineSummaries(engine, 'meetings/roadmap')).toEqual(['Commitment for Roadmap']);
+        });
+      } finally {
+        rmSync(home, { recursive: true, force: true });
         await close();
       }
     }, 120_000);

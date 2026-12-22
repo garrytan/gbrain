@@ -20,6 +20,7 @@
  * and its last message time comes from a block-by-block parse
  * (segmentedJudgePage).
  */
+import { eventHeldElsewhereSql } from '../engine-sql/rename-derived-bindings.ts';
 import type { BrainEngine } from '../engine.ts';
 import { BudgetTracker, type PricingOverrides } from '../budget/budget-tracker.ts';
 import { recordOnTracker } from '../ai/budget-record.ts';
@@ -203,7 +204,7 @@ async function failedAttemptsOnSameInput(engine: BrainEngine, row: ChronicleLedg
 
 /**
  * #8972: whether a judge that read `window` (a body longer than the window) re-read every text the page's live events
- * came from. Fails closed: every live chronicle event naming the depth page must be one a ledger row of the page
+ * came from. Fails closed: every live chronicle event of the page (named by its slug or recorded for it, and not another page's) must be one a ledger row of the page
  * recorded, and every such row must have recorded a judged window that `window` starts with. An event no row accounts
  * for, or a row recorded before the window was stored (or by an earlier extractor), keeps the generation additive (#7013).
  */
@@ -213,12 +214,7 @@ async function windowCoversLiveEvents(engine: BrainEngine, row: ChronicleLedgerR
         AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%'
         AND (
           (p.frontmatter->'event'->>'depth' = $2
-            AND NOT EXISTS (
-              SELECT 1 FROM derived_generations og
-              JOIN derived_generation_items ogi ON ogi.generation_id = og.id
-              WHERE og.source_id = $1 AND og.kind = 'chronicle_event' AND og.state = 'live'
-                AND og.owner_key <> ('depth:' || $2) AND ogi.action <> 'retired' AND ogi.item_key = p.slug
-            )
+            AND NOT ${eventHeldElsewhereSql('$1', "('depth:' || $2)", 'p.slug')}
             AND NOT EXISTS (
               SELECT 1 FROM chronicle_page_state oc
               WHERE oc.source_id = $1 AND oc.page_id <> $3 AND p.slug = ANY(oc.event_slugs)
