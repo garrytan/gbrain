@@ -18,6 +18,8 @@ import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts'
 import { parseMarkdown, frontmatterBodyOffset, findTimelineSplitIndex, validatorFrontmatterFence } from '../core/markdown.ts';
 import { atomicWriteFileSync } from '../core/atomic-write.ts';
 import { withPageLock } from '../core/page-lock.ts';
+import { entriesThatMayHoldPages, isAccessRefusal, skipUnreadablePageless } from '../core/pageless-folder.ts';
+import type { BrainEngine } from '../core/engine.ts';
 import { callerCwd, resolveCallerPath } from '../core/caller-path.ts';
 
 export interface BacklinkGap {
@@ -94,13 +96,22 @@ export function buildBacklinkEntry(sourceTitle: string, sourcePath: string): str
 /**
  * Pages the walker visits: every `.md` under `brainDir`, skipping dot
  * entries and `_`-prefixed files, in readdir order (the order the gap list
- * follows). Symlinks are not followed as directories (lstat).
+ * follows). Symlinks are not followed as directories (lstat). A directory this
+ * account may not list or enter goes to `onUnreadable`, which decides (#13187).
  */
-function* walkMarkdownFiles(brainDir: string, dir = brainDir): Generator<{ full: string; relPath: string }> {
-  for (const entry of readdirSync(dir)) {
-    if (entry.startsWith('.')) continue;
-    const full = join(dir, entry);
-    if (lstatSync(full).isDirectory()) yield* walkMarkdownFiles(brainDir, full);
+function* walkMarkdownFiles(brainDir: string, onUnreadable: (dir: string, error: unknown) => void, dir = brainDir): Generator<{ full: string; relPath: string }> {
+  let entries: Array<{ name: string; full: string; isDirectory: boolean }>;
+  try {
+    entries = readdirSync(dir).filter(name => !name.startsWith('.')).map(name => {
+      const full = join(dir, name);
+      return { name, full, isDirectory: lstatSync(full).isDirectory() };
+    });
+  } catch (error) {
+    onUnreadable(dir, error);
+    return;
+  }
+  for (const { name: entry, full, isDirectory } of entries) {
+    if (isDirectory) yield* walkMarkdownFiles(brainDir, onUnreadable, full);
     else if (entry.endsWith('.md') && !entry.startsWith('_')) yield { full, relPath: relative(brainDir, full) };
   }
 }
@@ -148,10 +159,19 @@ class BacklinkGapScan {
   /** target slug -> candidate indexes the target already credits */
   private readonly credited = new Map<string, Set<number>>();
 
+  /** Directories below the brain that refused to be read. */
+  readonly unreadable: Array<{ path: string; code: string; message: string; isDir: true; error: unknown }> = [];
+
   constructor(private readonly brainDir: string) {}
 
+  private readonly noteUnreadable = (dir: string, error: unknown): void => {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (dir === this.brainDir || !isAccessRefusal(code)) throw error;
+    this.unreadable.push({ path: relative(this.brainDir, dir), code: code!, message: String(error), isDir: true, error });
+  };
+
   *pass1(): Generator<void> {
-    for (const { full, relPath } of walkMarkdownFiles(this.brainDir)) {
+    for (const { full, relPath } of walkMarkdownFiles(this.brainDir, this.noteUnreadable)) {
       let content: string;
       try {
         content = readFileSync(full, 'utf-8');
@@ -217,10 +237,16 @@ class BacklinkGapScan {
   }
 }
 
+/** Without a brain to ask, only what the folder is and what Git tracks can show that it holds no page. */
+function refuseUnreadable(brainDir: string, scan: BacklinkGapScan): void {
+  for (const { path, error } of scan.unreadable) if (!skipUnreadablePageless(error, brainDir, join(brainDir, path))) throw error;
+}
+
 /** Scan a brain directory for back-link gaps (synchronous; see findBacklinkGapsAsync for the yielding form). */
 export function findBacklinkGaps(brainDir: string): BacklinkGap[] {
   const scan = new BacklinkGapScan(brainDir);
   for (const _ of scan.pass1()) { /* drain */ }
+  refuseUnreadable(brainDir, scan);
   for (const _ of scan.pass2()) { /* drain */ }
   return scan.gaps();
 }
@@ -229,16 +255,24 @@ export function findBacklinkGaps(brainDir: string): BacklinkGap[] {
  * The same scan, yielding to the event loop every BACKLINKS_YIELD_EVERY files
  * so timers (the progress heartbeat, the worker RSS watchdog) run mid-scan.
  */
-export async function findBacklinkGapsAsync(brainDir: string): Promise<BacklinkGap[]> {
+export async function findBacklinkGapsAsync(brainDir: string, engine?: BrainEngine | null): Promise<BacklinkGap[]> {
   const scan = new BacklinkGapScan(brainDir);
-  const yieldNow = () => new Promise<void>(resolve => setImmediate(resolve));
-  for (const pass of [scan.pass1(), scan.pass2()]) {
+  const drain = async (pass: Generator<void>) => {
+    const yieldNow = () => new Promise<void>(resolve => setImmediate(resolve));
     let n = 0;
     for (const _ of pass) {
       if (++n % BACKLINKS_YIELD_EVERY === 0) await yieldNow();
     }
     await yieldNow();
+  };
+  await drain(scan.pass1());
+  if (engine && scan.unreadable.length > 0) {
+    const [blocking] = await entriesThatMayHoldPages(engine, scan.unreadable, { root: brainDir });
+    if (blocking) throw blocking.error;
+  } else {
+    refuseUnreadable(brainDir, scan);
   }
+  await drain(scan.pass2());
   return scan.gaps();
 }
 
@@ -411,6 +445,8 @@ export interface BacklinksOpts {
   action: 'check' | 'fix';
   dir: string;
   dryRun?: boolean;
+  /** With a brain, an unreadable folder that pages were imported from stops the scan too. */
+  engine?: BrainEngine | null;
 }
 
 export interface BacklinksResult {
@@ -494,7 +530,7 @@ export async function runBacklinksCore(opts: BacklinksOpts): Promise<BacklinksRe
   const stopHb = startHeartbeat(progress, 'walking pages for missing back-links…');
   let gaps: BacklinkGap[];
   try {
-    gaps = await findBacklinkGapsAsync(opts.dir);
+    gaps = await findBacklinkGapsAsync(opts.dir, opts.engine);
   } finally {
     stopHb();
     progress.finish();

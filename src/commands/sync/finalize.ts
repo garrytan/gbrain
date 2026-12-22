@@ -31,6 +31,7 @@ import {
 import { shouldLogIngest } from '../import.ts';
 import { indexMarkdownTree, withPreservedLinkTargets, UnreadableMarkdownTreeError, type MarkdownTree, type MarkdownWalkFilter } from '../extract-tree.ts';
 import { isPrunedUnreadableDir, isSubtreeExcludedDir } from './uncheckable.ts';
+import { entriesThatMayHoldPages } from '../../core/pageless-folder.ts';
 import type { SyncResult } from '../sync.ts';
 import { settleLegacyHolds } from './holds.ts';
 import { gitlinkFields } from './unsupported-paths.ts';
@@ -411,6 +412,11 @@ export function buildExtractTreeFilter(
   };
 }
 
+/** `buildExtractTreeFilter`, and stop only for an unreadable folder that may hold a page (#13187). */
+function syncTreeFilter(engine: BrainEngine, plan: Parameters<typeof buildExtractTreeFilter>[0] & Pick<SyncPlan, 'opts' | 'gitContextRoot'>): MarkdownWalkFilter {
+  return { ...buildExtractTreeFilter(plan), mayHoldPages: entries => entriesThatMayHoldPages(engine, entries, { root: plan.gitContextRoot, sourceId: plan.opts.sourceId }) };
+}
+
 async function applyBookmarkGate(
   run: SyncRun,
   plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'syncImportRoot' | 'anchorPath' | 'lastCommit' | 'pin' | 'ckpt' | 'filtered' | 'holds' | 'metafilePages' | 'inScope' | 'scopeRel' | 'excluded' | 'syncScopeRelPath' | 'syncOpts'>,
@@ -440,7 +446,7 @@ async function applyBookmarkGate(
       prefetchedTree = await withPreservedLinkTargets(
         engine,
         gitContextRoot,
-        await indexMarkdownTree(gitContextRoot, await readMetafilePagesMode(engine), buildExtractTreeFilter(plan)),
+        await indexMarkdownTree(gitContextRoot, await readMetafilePagesMode(engine), syncTreeFilter(engine, plan)),
         { sourceId: opts.sourceId, gitRoot: gitContextRoot, rowRoot: syncImportRoot },
       );
     }
@@ -749,7 +755,7 @@ async function extractAffectedPages(
       const tree = prefetched?.tree ?? await withPreservedLinkTargets(
         engine,
         gitContextRoot,
-        await indexMarkdownTree(gitContextRoot, await readMetafilePagesMode(engine), buildExtractTreeFilter(plan)),
+        await indexMarkdownTree(gitContextRoot, await readMetafilePagesMode(engine), syncTreeFilter(engine, plan)),
         { sourceId: opts.sourceId, gitRoot: gitContextRoot, rowRoot: syncImportRoot },
       );
       const linksResult = await extractLinksForSlugs(engine, gitContextRoot, slugsToExtract, { ...extractOpts, tree });

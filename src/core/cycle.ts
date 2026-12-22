@@ -1141,7 +1141,7 @@ export async function runPhaseLint(brainDir: string, dryRun: boolean, engine?: B
   }
 }
 
-export async function runPhaseBacklinks(brainDir: string, dryRun: boolean): Promise<PhaseResult> {
+export async function runPhaseBacklinks(brainDir: string, dryRun: boolean, engine?: BrainEngine | null): Promise<PhaseResult> {
   try {
     // Maintenance cycles must not rewrite tracked brain pages with generated
     // "Referenced in" timeline bullets. The graph extractor/auto-link path is
@@ -1153,6 +1153,7 @@ export async function runPhaseBacklinks(brainDir: string, dryRun: boolean): Prom
       action: 'check',
       dir: brainDir,
       dryRun,
+      engine,
     });
     const gaps = result.gaps_found ?? 0;
     const added = result.fixed ?? 0;
@@ -2269,7 +2270,7 @@ async function runCycleUnscoped(
         phaseResults.push(skipNoBrainDir('backlinks'));
       } else {
         progress.start('cycle.backlinks');
-        const { result, duration_ms } = await timePhase(() => runPhaseBacklinks(brainDir, dryRun), 'backlinks');
+        const { result, duration_ms } = await timePhase(() => runPhaseBacklinks(brainDir, dryRun, engine), 'backlinks');
         result.duration_ms = duration_ms;
         phaseResults.push(result);
         progress.finish();

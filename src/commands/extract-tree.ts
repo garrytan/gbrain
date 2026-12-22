@@ -15,6 +15,7 @@ import { listSkipWorktreePaths } from '../core/sync-reconcile.ts';
 import { readGitSourceHolds } from '../core/persistence/sync-holds.ts';
 import { discoverGitRoot } from '../core/sync-git.ts';
 import { relativeEscapesRoot } from '../core/path-confine.ts';
+import { entriesThatMayHoldPages } from '../core/pageless-folder.ts';
 import { isMissingSchemaObject } from '../core/utils.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, isPrunedUnreadableDir, isSubtreeExcludedDir, type UncheckablePath } from './sync/uncheckable.ts';
@@ -53,6 +54,8 @@ export interface MarkdownWalkFilter {
   rootRelative?: (relPath: string) => string;
   /** Hidden/retired-atom glob waivers (from `--include-hidden` / `sync.include_hidden`). */
   includeHidden?: readonly string[];
+  /** #13187: the unreadable entries that may hold a page. The walk stops for these only; unset, for every one. */
+  mayHoldPages?: (entries: UncheckablePath[]) => Promise<UncheckablePath[]>;
 }
 
 /**
@@ -63,6 +66,7 @@ export interface MarkdownWalkFilter {
 export async function buildConfigMarkdownWalkFilter(
   engine: Pick<BrainEngine, 'getConfig'>,
   extraExclude: readonly string[] = [],
+  pages?: { engine: Partial<Pick<BrainEngine, 'executeRaw'>>; root: string; sourceId?: string },
 ): Promise<MarkdownWalkFilter> {
   const excludePatterns = [
     ...extraExclude,
@@ -75,6 +79,7 @@ export async function buildConfigMarkdownWalkFilter(
   const excluded = (p: string): boolean => excludePatterns.length > 0 && matchesAnyGlob(p, excludePatterns);
   return {
     includeHidden,
+    ...(pages ? { mayHoldPages: entries => entriesThatMayHoldPages(pages.engine, entries, pages) } : {}),
     shouldIgnoreUnreadable: (entry) => {
       const p = entry.path;
       if (entry.isDir !== false) {
@@ -370,18 +375,28 @@ export async function indexMarkdownTree(
     tree.files.push({ ...file, slug });
     indexSlugPath(tree.slugToPath, slug, file.relPath);
   };
-  for (const _ of markdownWalk(dir, dir, emit, metafilePages, undefined, undefined, filter)) await new Promise<void>(resolve => setImmediate(resolve));
+  const unreadable: UncheckablePath[] = [];
+  for (const _ of markdownWalk(dir, dir, emit, metafilePages, undefined, entry => unreadable.push(entry), filter)) await new Promise<void>(resolve => setImmediate(resolve));
+  await refuseUnreadable(dir, unreadable, filter);
   return tree;
+}
+
+async function refuseUnreadable(dir: string, unreadable: UncheckablePath[], filter: MarkdownWalkFilter | undefined): Promise<void> {
+  if (unreadable.length === 0) return;
+  const blocking = await filter?.mayHoldPages?.(unreadable) ?? unreadable;
+  if (blocking.length > 0) throw new UnreadableMarkdownTreeError(dir, blocking);
 }
 
 /** Walk `dir` honoring persisted `sync.exclude` / `sync.include_hidden` and `sync.metafile_pages`. */
 export async function walkEngineMarkdownFiles(
-  engine: Pick<BrainEngine, 'getConfig'>,
+  engine: Pick<BrainEngine, 'getConfig'> & Partial<Pick<BrainEngine, 'executeRaw'>>,
   dir: string,
 ): Promise<{ path: string; relPath: string }[]> {
-  const [metafilePages, filter] = await Promise.all([readMetafilePagesMode(engine), buildConfigMarkdownWalkFilter(engine)]);
+  const [metafilePages, filter] = await Promise.all([readMetafilePagesMode(engine), buildConfigMarkdownWalkFilter(engine, [], { engine, root: dir })]);
+  const unreadable: UncheckablePath[] = [];
   const files: { path: string; relPath: string }[] = [];
-  for (const _ of markdownWalk(dir, dir, file => files.push(file), metafilePages, undefined, undefined, filter)) { /* one directory done */ }
+  for (const _ of markdownWalk(dir, dir, file => files.push(file), metafilePages, undefined, entry => unreadable.push(entry), filter)) { /* one directory done */ }
+  await refuseUnreadable(dir, unreadable, filter);
   return files;
 }
 
@@ -391,7 +406,8 @@ export async function indexEngineMarkdownTree(
   dir: string,
   opts?: PreservedLinkTargetsOpts & { includePreserved?: boolean },
 ): Promise<MarkdownTree> {
-  const [metafilePages, filter] = await Promise.all([readMetafilePagesMode(engine), buildConfigMarkdownWalkFilter(engine)]);
+  const [metafilePages, filter] = await Promise.all([readMetafilePagesMode(engine),
+    buildConfigMarkdownWalkFilter(engine, [], { engine, root: dir, sourceId: opts?.sourceId })]);
   const tree = await indexMarkdownTree(dir, metafilePages, filter);
   if (opts?.includePreserved !== false && opts?.sourceId !== undefined && typeof engine.executeRaw === 'function') {
     return withPreservedLinkTargets(engine as Pick<BrainEngine, 'executeRaw'>, dir, tree, opts);

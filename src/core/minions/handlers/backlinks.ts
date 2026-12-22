@@ -17,6 +17,6 @@ export function makeBacklinksHandler(engine: BrainEngine): MinionHandler {
     const dir = typeof job.data.dir === 'string'
       ? job.data.dir
       : (await engine.getConfig('sync.repo_path')) ?? '.';
-    return await runBacklinksCore({ action, dir, dryRun: !!job.data.dryRun });
+    return await runBacklinksCore({ action, dir, dryRun: !!job.data.dryRun, engine });
   };
 }

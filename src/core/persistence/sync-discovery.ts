@@ -13,6 +13,7 @@ import { buildDetachedWorkingTreeManifestWithUncheckable, computeSyncDelta } fro
 import { formatUncheckableWarning, isPrunedUnreadableDir, isSubtreeExcludedDir } from '../../commands/sync/uncheckable.ts';
 import { assertRemovableVolumeReadable, classifyRemovableVolumeTccFailure, removableVolumeTccOpError } from '../macos-removable-volume.ts';
 import { serr } from '../console-prefix.ts';
+import { entriesThatMayHoldPages } from '../pageless-folder.ts';
 import { confirmedSyncDelta, confirmRenameIdentities, explicitIdVeto, frontmatterIdentity, identityHeadDigest } from '../sync-rename-identity.ts';
 import { isSyncable, isSyncMetafile, isCodeFilePath, isImageFilePath, matchesAnyGlob, readMetafilePagesMode, resolveSlugForPath, slugifyPath, type DowngradedRename, type SyncManifest } from '../sync.ts';
 import { diskMetafileHeads, firstMetafileHead, gitMetafileHeads, listMetafileNamedBlobs, metafilePagePredicate, type GitMetafileHeads } from '../sync-metafile-pages.ts';
@@ -485,7 +486,8 @@ function retireDbOnlyDeletes(entries: readonly SyncEntry[], retired: Set<SyncEnt
   return storageInvalidKept.length ? { storageInvalidKept } : {};
 }
 
-function loadManagedWorkingTreeManifest(
+async function loadManagedWorkingTreeManifest(
+  engine: BrainEngine,
   gitRoot: string,
   working: boolean,
   sourceId: string,
@@ -493,10 +495,10 @@ function loadManagedWorkingTreeManifest(
   eligible: (gitPath: string) => boolean,
   excluded: (gitPath: string) => boolean,
   includeHidden: string[],
-): SyncManifest {
+): Promise<SyncManifest> {
   const { manifest, uncheckable } = buildDetachedWorkingTreeManifestWithUncheckable(gitRoot);
   if (!working || uncheckable.length === 0) return manifest;
-  const inScope = uncheckable.filter(u => {
+  const inScope = await entriesThatMayHoldPages(engine, uncheckable.filter(u => {
     if (u.isDir) {
       const isAncestor = u.path === '.' || u.path === '' || (!!scope && (u.path === scope || scope.startsWith(`${u.path}/`)));
       if (isAncestor) return true;
@@ -505,7 +507,7 @@ function loadManagedWorkingTreeManifest(
       return !isSubtreeExcludedDir(u.path, excluded) && !isPrunedUnreadableDir(rel, includeHidden);
     }
     return eligible(u.path);
-  });
+  }), { root: gitRoot, sourceId });
   if (inScope.length === 0) return manifest;
   const warning = formatUncheckableWarning(inScope, 'working-tree sync', gitRoot);
   serr(warning);
@@ -533,7 +535,7 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
     { commits: [target, source.last_commit], working });
   const originScope: SyncOriginScope = { sourceId, root, scope, slugMode };
   // #6729: inexact renames keep their page identity only when confirmed (an imported dirty tree reads its target side from the working tree).
-  const confirm = { sourceId, sourcePathOf: sourcePath }, built: SyncManifest = company ? { added: [], modified: [], deleted: [], renamed: [] } : loadManagedWorkingTreeManifest(gitRoot, working, sourceId, scope, eligible, excluded, includeHidden);
+  const confirm = { sourceId, sourcePathOf: sourcePath }, built: SyncManifest = company ? { added: [], modified: [], deleted: [], renamed: [] } : await loadManagedWorkingTreeManifest(engine, gitRoot, working, sourceId, scope, eligible, excluded, includeHidden);
   const dirty = working ? await confirmRenameIdentities(engine, gitRoot, 'HEAD', null, built, confirm) : built;
   const delta = !opts.full && !walk && source.last_commit ? await confirmedSyncDelta(engine, gitRoot, source.last_commit, target, confirm) : null;
   const entries = new Map<string, SyncEntry>();

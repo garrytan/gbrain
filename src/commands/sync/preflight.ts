@@ -22,6 +22,7 @@ import {
 } from '../../core/sync-anchor.ts';
 import type { SlugRootMode } from '../../core/sync-anchor.ts';
 import { buildLosslessWorkingTreeManifest, computeLosslessSyncDelta, mergeSyncManifests, type LosslessDelta } from '../../core/sync-delta.ts';
+import { entriesThatMayHoldPages } from '../../core/pageless-folder.ts';
 import { formatUncheckableWarning, isPrunedUnreadableDir, isSubtreeExcludedDir, type UncheckablePath } from './uncheckable.ts';
 import { classifyRemovableVolumeTccFailure, removableVolumeTccOpError } from '../../core/macos-removable-volume.ts';
 import { hostMacOsVolumeProbe } from '../macos-removable-volume-host.ts';
@@ -1087,7 +1088,7 @@ async function resolveWorkingTreeScope(
         workingTreeManifest.renamed.length > 0)
     : wtSyncableTotal > 0;
 
-  const workingTreeUncheckable = rawWorkingTreeUncheckable.filter(u => {
+  const syncableUncheckable = rawWorkingTreeUncheckable.filter(u => {
     if (u.isDir) {
       const isScopeAncestor = u.path === '.' || u.path === '' || (scoped && (u.path === syncScopeRelPath || syncScopeRelPath.startsWith(`${u.path}/`)));
       if (isScopeAncestor) return true;
@@ -1095,6 +1096,9 @@ async function resolveWorkingTreeScope(
     }
     return inScope(u.path) && !excluded(u.path) && (isSelectedForRun(u.path, syncOpts) || unsyncableReason(u.path, syncOpts) === 'malformed-path');
   });
+  const workingTreeUncheckable = importWorkingTree && syncableUncheckable.length > 0
+    ? await entriesThatMayHoldPages(engine, syncableUncheckable, { root: gitContextRoot, sourceId: opts.sourceId })
+    : syncableUncheckable;
   if (importWorkingTree && workingTreeUncheckable.length > 0) {
     serr(formatUncheckableWarning(workingTreeUncheckable, 'working-tree sync', gitContextRoot));
   }

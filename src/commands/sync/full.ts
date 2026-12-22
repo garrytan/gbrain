@@ -53,6 +53,7 @@ import {
   syncDeleteTrip,
   syncDeleteTripText,
 } from '../../core/sync-reconcile.ts';
+import { entriesThatMayHoldPages } from '../../core/pageless-folder.ts';
 import { formatUncheckableWarning, isPrunedUnreadableDir, isSubtreeExcludedDir, matchUnreadableDir, probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { classifyPreservedSourcePath } from '../../core/classic-file-holds.ts';
@@ -203,6 +204,9 @@ export async function performFullSync(
     }));
     await settleFullSyncHolds(engine, holds, { root: holdRoot, gitRoot: gitContextRoot, walked, failed: fullFailureSet, unreadableDirs: holdUnreadable });
   }
+  const blockingUnreadable = importUnreadable.length > 0
+    ? await entriesThatMayHoldPages(engine, importUnreadable, { root: syncScopeRoot, sourceId: opts.sourceId, includeGitignored: opts.includeGitignored })
+    : importUnreadable;
   const importUnreadableSet = new Set(holdUnreadable.map(u => u.path));
   const isUnreadableImportPath = (p: string): boolean =>
     importUnreadableSet.has(p) || matchUnreadableDir(p, holdUnreadable) !== null;
@@ -217,7 +221,7 @@ export async function performFullSync(
     // #12104: abort before advancing last_commit (and before applySyncFailureGate
     // acknowledges/auto-skips failures) when unreadable paths prevented checking
     // live pages or walking non-excluded directories.
-    if (reconcileResult.uncheckable.length > 0 || importUnreadable.length > 0) {
+    if (reconcileResult.uncheckable.length > 0 || blockingUnreadable.length > 0) {
       throw new UnreadablePathsAbort();
     }
     // Persist sync state so the next sync is incremental. Routed through
@@ -244,7 +248,7 @@ export async function performFullSync(
     if (err instanceof UnreadablePathsAbort) {
       const rr = reconcileResult ?? { deleted: 0, reexportFailures: [] as ReexportFailure[], uncheckable: [] as UncheckablePath[] };
       if (rr.deleted > 0) await sweepOrphanedRenameSentinels(engine, fullSourceId, fullFailureSet);
-      if (rr.uncheckable.length === 0) serr(formatUncheckableWarning(importUnreadable, 'full sync', syncScopeRoot));
+      if (rr.uncheckable.length === 0) serr(formatUncheckableWarning(blockingUnreadable, 'full sync', syncScopeRoot));
       serr(
         `[sync] full sync encountered unreadable path(s) — reporting partial; ` +
         `sync anchor unchanged at ${previousCommit ? previousCommit.slice(0, 8) : '<initial>'}.`,

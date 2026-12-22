@@ -1,0 +1,238 @@
+/**
+ * #13187: a folder gbrain may not open and does not need (`lost+found` at the root of a volume, an ignored database
+ * folder) must not stop sync, link extraction, `gbrain dream` or `gbrain sources add`. A folder that may hold a page
+ * still stops them (#12104, #12922): one that is not ignored, one with a committed or staged-for-removal file, and one
+ * that live pages came from.
+ *
+ * Seam: `_setVolumeRootProbeForTests` names the volume root, since a test cannot mount a disk. `chmod 000` stands for a
+ * folder of another account, so the file skips as root and on Windows. Synthetic fixtures only.
+ */
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { findBacklinkGaps } from '../src/commands/backlinks.ts';
+import { runExtractCore } from '../src/commands/extract.ts';
+import { performSync } from '../src/commands/sync.ts';
+import { runPhaseBacklinks } from '../src/core/cycle.ts';
+import { extractTakesFromFs } from '../src/core/cycle/extract-takes.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { _setVolumeRootProbeForTests, pagelessReason } from '../src/core/pageless-folder.ts';
+import { assertNoPhysicalRootOverlap } from '../src/core/persistence/physical-root-record.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const testChmod = process.platform !== 'win32' && (process.getuid?.() ?? 1) !== 0 ? test : test.skip;
+const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', ...args],
+  { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const page = (title: string, body: string) => `---\ntitle: ${title}\ntype: person\n---\n\n${body}\n`;
+
+for (const backend of testBackends()) {
+  describe(`#13187 unreadable folders that hold no pages (${backend})`, () => {
+    let engine: BrainEngine, close: () => Promise<void>, work: string, seq = 0;
+    const locked: string[] = [];
+
+    beforeAll(async () => {
+      work = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-13187-')));
+      if (backend === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+      else {
+        engine = new PGLiteEngine();
+        await engine.connect({});
+        await engine.initSchema();
+        close = () => engine.disconnect();
+      }
+      await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+    }, 180_000);
+    afterEach(() => {
+      _setVolumeRootProbeForTests(null);
+      for (const path of locked.splice(0)) chmodSync(path, 0o755);
+    });
+    afterAll(async () => {
+      await close?.();
+      rmSync(work, { recursive: true, force: true });
+    }, 60_000);
+
+    async function brain(ignore = '', opts: { volume?: boolean } = {}) {
+      const sourceId = `pageless-13187-${++seq}`, repo = join(work, `repo-${seq}`), alice = join(repo, 'people', 'alice-example.md');
+      if (opts.volume) _setVolumeRootProbeForTests(dir => dir === repo);
+      mkdirSync(dirname(alice), { recursive: true });
+      git(repo, 'init', '-q');
+      writeFileSync(join(repo, '.gitignore'), ignore);
+      writeFileSync(alice, page('Alice Example', 'A synthetic note.'));
+      const commit = (...paths: string[]) => { git(repo, 'add', '--', ...paths); git(repo, 'commit', '-qm', 'notes', '--', ...paths); return git(repo, 'rev-parse', 'HEAD'); };
+      const first = commit('.gitignore', 'people');
+      await engine.executeRaw('INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)', [sourceId, repo]);
+      return {
+        repo, alice, sourceId, first, commit,
+        lock(folder: string, mode = 0o000) {
+          const path = join(repo, folder);
+          mkdirSync(path, { recursive: true });
+          writeFileSync(join(path, 'data.bin'), 'x');
+          chmodSync(path, mode);
+          locked.push(path);
+        },
+        addBob() {
+          writeFileSync(join(repo, 'people', 'bob-example.md'), page('Bob Example', 'Met [[people/alice-example]].\n\n## Timeline\n\n- **2026-01-05** | Synthetic kickoff'));
+          return commit('people');
+        },
+        async sync(extra: Record<string, unknown> = {}) {
+          const lines: string[] = [];
+          const spy = spyOn(console, 'error').mockImplementation((...args: unknown[]) => { lines.push(args.map(String).join(' ')); });
+          try {
+            const result = await withEnv({ GBRAIN_HOME: work }, () => performSync(engine, { repoPath: repo, sourceId, noPull: true, noEmbed: true, concurrency: 1, ...extra } as never));
+            const [row] = await engine.executeRaw<{ last_commit: string | null }>('SELECT last_commit FROM sources WHERE id = $1', [sourceId]);
+            return { outcome: [result.status, result.reason ?? null, row!.last_commit], stderr: lines.join('\n') };
+          } finally { spy.mockRestore(); }
+        },
+        links: async (slug: string) => (await engine.getLinks(slug, { sourceId })).map(link => link.to_slug).sort(),
+      };
+    }
+
+    testChmod('a first sync at the root of a volume finishes beside lost+found and says it was skipped', async () => {
+      const b = await brain('', { volume: true });
+      b.lock('lost+found');
+      const run = await b.sync();
+      expect(run.outcome).toEqual(['first_sync', null, b.first]);
+      expect(run.stderr).toContain('skipped 1 folder(s) this account cannot open, because they hold no pages: lost+found (volume system folder)');
+      expect((await b.sync()).outcome).toEqual(['up_to_date', null, b.first]);
+      const second = b.addBob();
+      expect((await b.sync({ full: true })).outcome.slice(1)).toEqual([null, second]);
+    }, 120_000);
+
+    for (const [name, folder, ignore, volume, mode, reason] of [
+      ['lost+found at the root of a volume', 'lost+found', '', true, 0o000, 'volume system folder'],
+      ['an ignored folder', 'db-data', 'db-data/\n', false, 0o000, 'ignored by Git'],
+      ['a folder inside an ignored one', 'infra/pg/db-data', 'infra/\n', false, 0o000, 'ignored by Git'],
+      ['an ignored folder that lists but refuses its files', 'db-data', 'db-data/\n', false, 0o444, 'ignored by Git'],
+      ['an ignored folder with a name beyond ASCII', 'données', 'données/\n', false, 0o000, 'ignored by Git'],
+    ] as const) {
+      testChmod(`a later sync saves links and timeline beside ${name}`, async () => {
+        const b = await brain(ignore, { volume });
+        await b.sync();
+        b.lock(folder, mode);
+        const second = b.addBob();
+        const run = await b.sync();
+        expect(run.outcome).toEqual(['synced', null, second]);
+        expect(run.stderr).toContain(`${folder} (${reason})`);
+        expect(await b.links('people/bob-example')).toEqual(['people/alice-example']);
+        expect((await engine.getTimeline('people/bob-example', { sourceId: b.sourceId })).map(entry => entry.summary)).toEqual(['Synthetic kickoff']);
+        expect((await b.sync()).outcome).toEqual(['up_to_date', null, second]);
+      }, 120_000);
+    }
+
+    testChmod('a working-tree sync finishes beside lost+found', async () => {
+      const b = await brain('', { volume: true });
+      await b.sync();
+      b.lock('lost+found');
+      appendFileSync(b.alice, 'An edit not committed yet.\n');
+      expect((await b.sync({ workingTree: true })).outcome.slice(0, 2)).toEqual(['synced', null]);
+    }, 120_000);
+
+    testChmod('extract, the dream backlinks and takes phases, and sources add go on beside both', async () => {
+      const b = await brain('db-data/\n', { volume: true });
+      await b.sync();
+      b.addBob();
+      await b.sync({ noExtract: true });
+      b.lock('lost+found');
+      b.lock('db-data');
+      await runExtractCore(engine, { dir: b.repo, mode: 'links', sourceId: b.sourceId, quiet: true } as never);
+      expect(await b.links('people/bob-example')).toEqual(['people/alice-example']);
+      expect(await runPhaseBacklinks(b.repo, false, engine)).toMatchObject({ status: 'ok', details: { gaps: 1 } });
+      expect(findBacklinkGaps(b.repo).map(gap => gap.targetPage)).toEqual(['people/alice-example.md']);
+      await extractTakesFromFs(engine, { repoPath: b.repo, sourceId: b.sourceId } as never);
+      expect(() => assertNoPhysicalRootOverlap(b.repo)).not.toThrow();
+    }, 120_000);
+
+    /** The sync stops and the recorded commit stays at `anchor`. */
+    async function expectStops(b: Awaited<ReturnType<typeof brain>>, anchor: string | null, extra: Record<string, unknown> = {}) {
+      expect((await b.sync(extra)).outcome).toEqual(['partial', 'unreadable_paths', anchor]);
+    }
+
+    for (const [name, folder, ignore] of [
+      ['a folder that is not ignored', 'meetings', ''],
+      ['a lost+found that is not at the root of a volume', 'lost+found', ''],
+      ['a folder whose contents, not itself, are ignored', 'meetings', 'meetings/*\n!meetings/kept-example.md\n'],
+    ] as const) {
+      testChmod(`control: ${name} still stops every reader`, async () => {
+        const b = await brain(ignore);
+        await b.sync();
+        b.lock(folder);
+        b.addBob();
+        await expectStops(b, b.first);
+        await expect(runExtractCore(engine, { dir: b.repo, mode: 'links', sourceId: b.sourceId, quiet: true } as never)).rejects.toThrow('Cannot read');
+        expect(await runPhaseBacklinks(b.repo, false, engine)).toMatchObject({ status: 'fail' });
+        expect(() => findBacklinkGaps(b.repo)).toThrow('EACCES');
+        expect(() => assertNoPhysicalRootOverlap(b.repo)).toThrow('EACCES');
+      }, 120_000);
+    }
+
+    testChmod('control: a first sync beside an unreadable folder of its own records no commit', async () => {
+      const b = await brain();
+      b.lock('meetings');
+      await expectStops(b, null);
+    }, 120_000);
+
+    for (const staged of [false, true]) {
+      testChmod(`control: an ignored folder with a committed page still stops sync${staged ? ' once its removal is staged' : ''}`, async () => {
+        const b = await brain('meetings/\n', { volume: true });
+        for (const folder of ['meetings', 'lost+found']) {
+          mkdirSync(join(b.repo, folder));
+          writeFileSync(join(b.repo, folder, 'kickoff-example.md'), page('Kickoff Example', 'A synthetic note.'));
+        }
+        git(b.repo, 'add', '-f', 'meetings', 'lost+found');
+        git(b.repo, 'commit', '-qm', 'kickoff');
+        if (staged) git(b.repo, 'rm', '-rq', '--cached', 'meetings', 'lost+found');
+        b.lock('meetings');
+        b.lock('lost+found');
+        expect([pagelessReason(b.repo, 'meetings'), pagelessReason(b.repo, 'lost+found')]).toEqual([null, null]);
+        await expectStops(b, null);
+        expect(() => findBacklinkGaps(b.repo)).toThrow('EACCES');
+      }, 120_000);
+    }
+
+    testChmod('control: a page imported from an ignored folder keeps stopping sync, and its page and link stay', async () => {
+      const b = await brain('private/\n');
+      mkdirSync(join(b.repo, 'private'));
+      writeFileSync(join(b.repo, 'private', 'carol-example.md'), page('Carol Example', 'A synthetic note.'));
+      appendFileSync(b.alice, 'Met [[private/carol-example]].\n');
+      const imported = b.commit('people');
+      await b.sync({ includeGitignored: true });
+      await runExtractCore(engine, { dir: b.repo, mode: 'links', sourceId: b.sourceId, quiet: true } as never);
+      expect(await b.links('people/alice-example')).toEqual(['private/carol-example']);
+      b.lock('private');
+      appendFileSync(b.alice, 'Another line.\n');
+      b.commit('people');
+      await expectStops(b, imported);
+      await expectStops(b, imported, { full: true });
+      expect(await runPhaseBacklinks(b.repo, false, engine)).toMatchObject({ status: 'fail' });
+      expect(await b.links('people/alice-example')).toEqual(['private/carol-example']);
+      expect(await engine.getPage('private/carol-example', { sourceId: b.sourceId })).not.toBeNull();
+    }, 120_000);
+
+    testChmod('control: a page saved into an ignored folder without a recorded file still stops sync', async () => {
+      const b = await brain('Media Notes/\n');
+      await b.sync();
+      await engine.putPage('media-notes/clip-example', { type: 'note', title: 'Clip Example', compiled_truth: 'A synthetic note.', timeline: '', frontmatter: {} }, { sourceId: b.sourceId });
+      b.lock('Media Notes');
+      b.addBob();
+      await expectStops(b, b.first);
+    }, 120_000);
+
+    testChmod('control: --include-gitignored asks for the ignored folder, so it still stops', async () => {
+      const b = await brain('private/\n');
+      b.lock('private');
+      await expectStops(b, null, { includeGitignored: true });
+    }, 120_000);
+
+    testChmod('control: when Git cannot answer, the folder may hold pages', async () => {
+      const b = await brain('db-data/\n');
+      b.lock('db-data');
+      expect(pagelessReason(b.repo, 'db-data')).toBe('ignored by Git');
+      writeFileSync(join(b.repo, '.git', 'index'), 'not an index');
+      expect(pagelessReason(b.repo, 'db-data')).toBeNull();
+    }, 120_000);
+  });
+}
