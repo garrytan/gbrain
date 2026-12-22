@@ -48,13 +48,13 @@ export async function pinLedgerDays(engine: BrainEngine, ledger: Map<string, Arc
 /**
  * The days before `from` where a Grok session's log holds turns the archive does not: a first use long after the session
  * was created, or an earlier release that archived only its last turn. A run reports them (deferred_days) and the
- * catch-up archives them. A day whose archived turns are gone from the log keeps its page, so it is not one.
+ * catch-up archives them. A log that lost turns a day was archived with never asks for that day again.
  */
 export function daysMissingTurns(entry: ArchiveScanEntry, from: string, archived: (day: string) => ArchiveLedgerEntry | undefined): string[] {
   if (entry.harness !== 'grok') return [];
   return entry.days.filter(day => {
     const [row, ids] = [archived(day), entry.dayIds?.[day] ?? []];
-    return day < from && (!row?.hash || (!!row.ids && ids.length > row.ids.length && row.ids.every(id => ids.includes(id))));
+    return day < from && (row?.ids ?? []).every(id => ids.includes(id)) && (!row?.hash || (!!row.ids && ids.length > row.ids.length));
   });
 }
 

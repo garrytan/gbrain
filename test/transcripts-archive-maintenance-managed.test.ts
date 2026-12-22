@@ -185,36 +185,81 @@ describe('accepted writes on a writer-claimed brain (review fixes)', () => {
     expect(row!.hash).toBeTruthy();
   }, 240_000);
 
+  const grokLog = () => join(dir, 'sessions', 'project', '00000000-0000-4000-8000-000000000001', 'chat_history.jsonl');
+  const writeGrok = (turns: string[], day: string, at: string) => {
+    mkdirSync(dirname(grokLog()), { recursive: true });
+    writeFileSync(grokLog(), turns.map((text, i) => JSON.stringify(i % 2 ? { type: 'assistant', content: text } : { type: 'user', content: [{ type: 'text', text }] }) + '\n').join(''));
+    writeFileSync(join(dirname(grokLog()), 'summary.json'), JSON.stringify({ info: { id: '00000000-0000-4000-8000-000000000001' }, created_at: day + 'T08:00:00Z', last_active_at: day + 'T08:0' + turns.length + ':00Z' }));
+    utimesSync(grokLog(), new Date(at), new Date(at));
+  };
+  const maintainGrok = (now: string, budgetMs?: number) => withEnv({ GBRAIN_HOME: dir, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_WRITE_WAIT_MS: undefined },
+    () => runArchiveMaintenance(engine, { runner: 'test', now: new Date(now), readers: fileArchiveReaders([{ format: 'grok', root: join(dir, 'sessions'), extension: '.jsonl' }]).filter(r => r.harness === 'grok'), ...(budgetMs ? { budgetMs } : {}) }));
+  const cancelWaiting = async (which: (slug: string) => boolean = () => true) => {
+    const cli = await withEnv({ GBRAIN_HOME: dir }, () => readLocalWriter(engine, 'cli'));
+    const waiting = await engine.executeRaw<{ request_id: string; slug: string }>("SELECT request_id, slug FROM persistence_requests WHERE state NOT IN ('committed','failed','cancelled')");
+    for (const q of waiting.filter(q => which(q.slug))) await cancelWriteRequest(engine, { kind: 'local_cli', id: cli.id }, q.request_id);
+  };
+  const settledRequests = () => waitFor(async () => (await requests()).every(r => r.state === 'committed' || r.state === 'cancelled'), { timeoutMs: 30_000, label: 'the accepted writes settle' });
+  const grokPage = async (day: string) => (await archivedPages(engine)).filter(p => p.slug.startsWith('conversations/grok/' + day + '/')).map(p => p.body).join('\n');
+  const FOUR = ['first question', 'first answer', 'second question', 'second answer'];
+
   for (const [what, end] of [['published', 'publish'], ['has not published yet', 'wait'], ['cancelled, after an earlier version was published', 'cancel']] as const) test(`an accepted Grok day the coordinator ${what} is not replaced by a shorter one after the log was reset`, async () => {
-    const log = join(dir, 'sessions', 'project', '00000000-0000-4000-8000-000000000001', 'chat_history.jsonl');
-    const write = (turns: string[], at: string) => {
-      mkdirSync(dirname(log), { recursive: true });
-      writeFileSync(log, turns.map((text, i) => JSON.stringify(i % 2 ? { type: 'assistant', content: text } : { type: 'user', content: [{ type: 'text', text }] }) + '\n').join(''));
-      writeFileSync(join(dirname(log), 'summary.json'), JSON.stringify({ info: { id: '00000000-0000-4000-8000-000000000001' }, created_at: '2026-11-09T10:00:00Z', last_active_at: '2026-11-09T11:00:00Z' }));
-      utimesSync(log, new Date(at), new Date(at));
-    };
-    const maintain = (now: string, budgetMs?: number) => withEnv({ GBRAIN_HOME: dir, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_WRITE_WAIT_MS: undefined },
-      () => runArchiveMaintenance(engine, { runner: 'test', now: new Date(now), readers: fileArchiveReaders([{ format: 'grok', root: join(dir, 'sessions'), extension: '.jsonl' }]).filter(r => r.harness === 'grok'), ...(budgetMs ? { budgetMs } : {}) }));
-    const four = ['first question', 'first answer', 'second question', 'second answer'];
-    write(four, '2026-11-09T11:00:00Z');
+    const day = '2026-11-09';
+    writeGrok(FOUR, day, '2026-11-09T11:00:00Z');
     if (end === 'cancel') {
-      expect((await maintain('2026-11-09T12:00:00Z')).record).toMatchObject({ written: 1, errors: [] });
-      write([...four, 'third question'], '2026-11-09T13:00:00Z');
+      expect((await maintainGrok('2026-11-09T12:00:00Z')).record).toMatchObject({ written: 1, errors: [] });
+      writeGrok([...FOUR, 'third question'], day, '2026-11-09T13:00:00Z');
     }
     const restore = stallCoordinator();
     try {
-      expect((await maintain('2026-11-09T14:00:00Z', 1_500)).record?.accepted).toBeGreaterThanOrEqual(1);
-      write(four.slice(0, 2), '2026-11-09T15:00:00Z');
-      if (end === 'wait') expect((await maintain('2026-11-09T16:00:00Z', 1_500)).record?.accepted).toBeGreaterThanOrEqual(1);
-      if (end === 'cancel') {
-        const cli = await withEnv({ GBRAIN_HOME: dir }, () => readLocalWriter(engine, 'cli'));
-        for (const q of await engine.executeRaw<{ request_id: string }>("SELECT request_id FROM persistence_requests WHERE state NOT IN ('committed','failed','cancelled')")) await cancelWriteRequest(engine, { kind: 'local_cli', id: cli.id }, q.request_id);
-      }
+      expect((await maintainGrok('2026-11-09T14:00:00Z', 1_500)).record?.accepted).toBeGreaterThanOrEqual(1);
+      writeGrok(FOUR.slice(0, 2), day, '2026-11-09T15:00:00Z');
+      if (end === 'wait') expect((await maintainGrok('2026-11-09T16:00:00Z', 1_500)).record?.accepted).toBeGreaterThanOrEqual(1);
+      if (end === 'cancel') await cancelWaiting();
     } finally { restore(); }
-    await waitFor(async () => (await requests()).every(r => r.state === 'committed' || r.state === 'cancelled'), { timeoutMs: 30_000, label: 'the accepted writes settle' });
-    await maintain('2026-11-09T17:00:00Z');
-    expect((await archivedPages(engine)).find(p => p.slug.startsWith('conversations/grok/2026-11-09/'))?.body).toContain('second answer');
+    await settledRequests();
+    await maintainGrok('2026-11-09T17:00:00Z');
+    expect(await grokPage(day)).toContain('second answer');
     expect((await readArchiveLedger(engine, 'conversations')).find(e => e.harness === 'grok')).toMatchObject({ messages: 4, hash: expect.any(String) });
+  }, 240_000);
+
+  for (const day of ['2026-11-09', '2026-10-01']) test(`a Grok day of ${day} published in part is not shortened after the log was reset, and is completed from a whole log`, async () => {
+    await engine.setConfig('pages.max_bytes', '32768');
+    const six = [...FOUR, 'third question', 'third answer'].map(text => text + ' ' + 'word '.repeat(1_200));
+    writeGrok(six, day, '2026-11-09T11:00:00Z');
+    const restore = stallCoordinator();
+    try {
+      expect((await maintainGrok('2026-11-09T14:00:00Z', 1_500)).record?.accepted).toBeGreaterThanOrEqual(1);
+      await cancelWaiting(slug => slug.endsWith('-p2'));
+    } finally { restore(); }
+    await settledRequests();
+    const partly = await grokPage(day);
+    expect(partly).toContain('second answer');
+    expect(partly).not.toContain('third answer');
+    writeGrok(six.slice(0, 2), day, '2026-11-09T15:00:00Z');
+    await maintainGrok('2026-11-09T17:00:00Z');
+    expect(await grokPage(day)).toBe(partly);
+    writeGrok(six, day, '2026-11-09T18:00:00Z');
+    await maintainGrok('2026-11-09T20:00:00Z');
+    expect(await grokPage(day)).toContain('third answer');
+  }, 240_000);
+
+  test('an update an earlier release had accepted, and that was cancelled, leaves the published Grok day whole after a reset', async () => {
+    const day = '2026-10-01';
+    writeGrok(FOUR, day, '2026-11-09T11:00:00Z');
+    expect((await maintainGrok('2026-11-09T12:00:00Z')).record).toMatchObject({ written: 1, errors: [] });
+    writeGrok([...FOUR, 'third question'], day, '2026-11-09T13:00:00Z');
+    const restore = stallCoordinator();
+    try { expect((await maintainGrok('2026-11-09T14:00:00Z', 1_500)).record?.accepted).toBeGreaterThanOrEqual(1); await cancelWaiting(); } finally { restore(); }
+    await settledRequests();
+    const [row] = await engine.executeRaw<{ key: string; value: string }>("SELECT key, value FROM config WHERE key LIKE 'transcripts.archive.ledger.%.grok.%'");
+    const ledger = JSON.parse(row!.value) as { pending: { replaces?: unknown } };
+    expect(ledger.pending.replaces).toBeTruthy();
+    delete ledger.pending.replaces;
+    await engine.setConfig(row!.key, JSON.stringify(ledger));
+    writeGrok(FOUR.slice(0, 2), day, '2026-11-09T15:00:00Z');
+    await maintainGrok('2026-11-09T17:00:00Z');
+    expect(await grokPage(day)).toContain('second answer');
   }, 240_000);
 
   test('a day still queued when the brain becomes shared gets an owner-only rule', async () => {

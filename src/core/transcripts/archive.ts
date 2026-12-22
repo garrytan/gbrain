@@ -1022,7 +1022,8 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       const lost = before?.ids ? before.ids.some(id => !ids.includes(id) && !conv.session.filteredMessageIds?.includes(id)) : (before?.messages ?? 0) > rendered.messages;
       const written = before?.hash ?? before?.pending?.hash;
       const keep = lost || (parsed?.partial_copy === true && written !== contentHash);
-      if (before?.hash && keep) {
+      // Part of a refused write may have been published, so its page is never replaced by a shorter one either.
+      if (keep && (before?.hash || (before?.slug && !before.pending && await pageExists(engine, sourceId, before.slug)))) {
         if (justPublished && !dryRun) await writeLedger(engine, before);
         outcome.status = 'kept';
         outcome.message = 'the source no longer holds every message the archive wrote for this day (a reset or compaction); the archived page is kept';
@@ -1055,7 +1056,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         ledger: { source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day, hash: contentHash, complete, slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages, ids, ...(raw[0]?.position !== undefined ? { times: slice.indexes.map(i => raw[i]!.timestamp) } : {}), source: daySignature(ids), redaction: redactionVersion },
         hold,
         ...(before ? { replaces: before } : {}),
-        staleSlugs: renamed.length ? renamed : Array.from({ length: Math.max(0, (before?.parts ?? 0) - rendered.parts.length) }, (_, i) => rendered.baseSlug + '-p' + (rendered.parts.length + i + 1)),
+        staleSlugs: renamed.length ? renamed : Array.from({ length: Math.max(0, (lost ? 0 : before?.parts ?? 0) - rendered.parts.length) }, (_, i) => rendered.baseSlug + '-p' + (rendered.parts.length + i + 1)),
       });
       batchBytes += rendered.parts.reduce((n, p) => n + p.content.length, 0);
       queued++;
