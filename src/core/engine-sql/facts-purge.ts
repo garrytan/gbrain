@@ -623,8 +623,8 @@ export async function countLegacyDerivedPages(raw: EngineRawRead, sourceId: stri
 /** verifyFactPurge, PGLite only: compacts the tables a purge touches (`query_cache` too when it exists); rejects when the VACUUM fails. */
 export async function vacuumPurgedTables(raw: EngineRawRead, withQueryCache: boolean): Promise<void> {
   await raw(withQueryCache
-    ? 'VACUUM facts, takes, pages, content_chunks, page_versions, persistence_requests, query_cache'
-    : 'VACUUM facts, takes, pages, content_chunks, page_versions, persistence_requests');
+    ? 'VACUUM facts, takes, timeline_entries, pages, content_chunks, page_versions, persistence_requests, query_cache'
+    : 'VACUUM facts, takes, timeline_entries, pages, content_chunks, page_versions, persistence_requests');
 }
 
 /** The page text stores a page purge's receipt searches for the purged page's claims. */
@@ -931,6 +931,69 @@ export async function insertPurgeEffects(raw: EngineRawRead, requestId: string, 
         FROM sources s LEFT JOIN persistence_source_bindings b ON b.source_id=s.id AND b.source_incarnation=s.incarnation
         CROSS JOIN (VALUES ('withdrawal-mirror'),('git'),('embedding')) AS k(kind)
         WHERE s.id=$2 ON CONFLICT(request_id,kind) DO NOTHING`, [requestId, sourceId, JSON.stringify(data)]);
+}
+
+export interface PurgeMirroredTimelineEntry { id: number; slug: string }
+
+/** Canonical `timeline_entries.detail` markers referencing mirrored event facts (`fact_id=<id>`). */
+export function mirroredFactTimelineDetails(factIds: readonly number[]): string[] {
+  const details = new Set<string>();
+  for (const id of factIds) {
+    if (Number.isSafeInteger(id) && id > 0) details.add(`fact_id=${id}`);
+  }
+  return [...details];
+}
+
+/** planFactPurge: lists mirrored `timeline_entries` rows (`detail = 'fact_id=<id>'`) in the source that a fact purge deletes. */
+export async function listPurgeMirroredTimelineEntries(
+  raw: EngineRawRead,
+  sourceId: string,
+  factIds: readonly number[],
+): Promise<PurgeMirroredTimelineEntry[]> {
+  const details = mirroredFactTimelineDetails(factIds);
+  if (!details.length) return [];
+  const rows = await raw<{ id: number | string | bigint; slug: string }>(
+    `SELECT t.id, p.slug FROM timeline_entries t JOIN pages p ON p.id = t.page_id
+     WHERE p.source_id = $1 AND btrim(COALESCE(t.detail, '')) = ANY($2::text[])
+     ORDER BY t.id`,
+    [sourceId, details],
+  );
+  return rows.map(r => ({ id: Number(r.id), slug: r.slug }));
+}
+
+/**
+ * submitPurgeFactMutation: atomically deletes mirrored `timeline_entries` rows referencing
+ * any purged fact (`btrim(COALESCE(t.detail, '')) = 'fact_id=<id>'`) in the source, along
+ * with any `trust_proposals` or `write_gate_receipts` rows pointing at those deleted
+ * timeline rows. Run inside the purge transaction.
+ */
+export async function deletePurgedMirroredTimelineEntries(
+  raw: EngineRawRead,
+  sourceId: string,
+  factIds: readonly number[],
+): Promise<{ timelineIds: number[]; trustProposals: number; gateReceipts: number }> {
+  const details = mirroredFactTimelineDetails(factIds);
+  if (!details.length) return { timelineIds: [], trustProposals: 0, gateReceipts: 0 };
+  const deleted = await raw<{ id: number | string | bigint }>(
+    `DELETE FROM timeline_entries t USING pages p
+     WHERE t.page_id = p.id AND p.source_id = $1 AND btrim(COALESCE(t.detail, '')) = ANY($2::text[])
+     RETURNING t.id`,
+    [sourceId, details],
+  );
+  const timelineIds = deleted.map(r => Number(r.id));
+  if (!timelineIds.length) return { timelineIds, trustProposals: 0, gateReceipts: 0 };
+  const trustProposals = (await raw(
+    `DELETE FROM trust_proposals WHERE source_id = $1
+     AND ((target_table = 'timeline_entries' AND target_id = ANY($2::bigint[]))
+       OR (related_table = 'timeline_entries' AND related_id = ANY($2::bigint[])))
+     RETURNING 1`,
+    [sourceId, timelineIds],
+  )).length;
+  const gateReceipts = (await raw(
+    `DELETE FROM write_gate_receipts WHERE target_table = 'timeline_entries' AND target_id = ANY($1::text[]) RETURNING 1`,
+    [timelineIds.map(String)],
+  )).length;
+  return { timelineIds, trustProposals, gateReceipts };
 }
 
 export interface PurgeSourceLock { incarnation: string; archived: boolean }

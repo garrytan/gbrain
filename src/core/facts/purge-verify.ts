@@ -40,6 +40,7 @@ import { carriesClaimSql } from './claim-match-sql.ts';
 import { NAMED_ROW_PROBES, purgeProbeSelect, type PurgeProbe } from './purge-plan-statements.ts';
 import { holdResidueOfDeletedPageSql } from '../write-gate-binding.ts';
 import { checkChunkFtsReadability } from '../postgres-engine/chunk-fts-readiness.ts';
+import { mirroredFactTimelineDetails } from '../engine-sql/facts-purge.ts';
 
 function isPostgresEngine(engine: BrainEngine): boolean {
   const kind = engine.kind;
@@ -483,6 +484,16 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
     [src, target.visibility, target.fact_hash, plan.subject], plan.factIds.length, removed.facts);
   await swept('takes', `SELECT 1 FROM takes k JOIN pages p ON p.id=k.page_id WHERE p.source_id=$1 AND gbrain_fact_fingerprint(k.claim)=$2 AND ($3='*' OR p.slug=$3)`,
     [src, target.fact_hash, plan.subject], plan.takes.length, removed.takes);
+  const mirroredTimelineDetails = mirroredFactTimelineDetails(plan.factIds);
+  if (mirroredTimelineDetails.length) {
+    await swept(
+      'mirrored_timeline_entries',
+      `SELECT 1 FROM timeline_entries t JOIN pages p ON p.id=t.page_id WHERE p.source_id=$1 AND btrim(COALESCE(t.detail,''))=ANY($2::text[])`,
+      [src, mirroredTimelineDetails],
+      plan.mirroredTimeline?.length ?? 0,
+      removed.mirrored_timeline_entries,
+    );
+  }
   const prose = { status: 'out_of_scope' as const, reason: 'source_prose', detail: 'The claim text survives outside a facts fence (page prose, title or frontmatter); purge the page or edit it to remove it.' };
   await swept('pages', `SELECT 1 FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NULL AND ${carriesClaimSql('p', 2)}`,
     [src, ...claimNeedles(claim)], plan.pages.length, removed.pages, prose);
@@ -584,7 +595,7 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
       : 'Removed from live stores. Residuals below are copies purge cannot reach; this is not physical erasure.',
     fact_id: target.id, fact_hash: target.fact_hash, hash8: target.fact_hash.slice(0, 8), source_id: src, subject: plan.subject, visibility: target.visibility,
     residuals, stores, vector_probe: await vectorProbe(engine, target), next,
-    ...(engine.kind === 'postgres' && !dryRun ? { tell_user_to_run: { argv: ['psql', '-c', 'VACUUM (VERBOSE) facts, takes, pages, content_chunks, chunk_fts, page_versions, persistence_requests'],
+    ...(engine.kind === 'postgres' && !dryRun ? { tell_user_to_run: { argv: ['psql', '-c', 'VACUUM (VERBOSE) facts, takes, timeline_entries, pages, content_chunks, chunk_fts, page_versions, persistence_requests'],
       why: 'Deleted rows stay in Postgres table pages and WAL until VACUUM and WAL recycling; the operator runs it (gbrain does not on Postgres).' } } : {}),
   };
 }

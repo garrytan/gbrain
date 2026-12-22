@@ -62,6 +62,7 @@ import { sweepPeopleStores } from '../people/purge.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, derivedStreamRows, derivedStreamSlugs, redactCarryingFields, redactPurgedKeys, registerLiveCarriers, registerVersionCarriers, sourceHasBeliefEvents,
   type LedgerPurgeReport } from '../belief/purge.ts';
+import { deletePurgedMirroredTimelineEntries, listPurgeMirroredTimelineEntries, type PurgeMirroredTimelineEntry } from '../engine-sql/facts-purge.ts';
 
 export const PURGE_OPERATION = 'purge_fact';
 const PURGE_TERMINAL_RESERVATION = 64 * 1024;
@@ -76,6 +77,8 @@ export interface PurgePlan {
   subject: string;
   factIds: number[];
   takes: Array<{ id: number; page_id: number }>;
+  /** Mirrored `timeline_entries` rows (`detail = 'fact_id=<id>'`) in this source owned by `factIds`. */
+  mirroredTimeline?: PurgeMirroredTimelineEntry[];
   pages: Array<{ slug: string; page_id: number; revision: string }>;
   versions: number;
   requests: Awaited<ReturnType<typeof findRequestsCarrying>>;
@@ -200,7 +203,12 @@ export async function planFactPurge(engine: BrainEngine, target: PurgeTarget, al
       + 'Run the dry run again later (a smaller or compacted journal finishes it); if it times out again, report it with the persistence_request_indexes and persistence_request_growth entries of gbrain doctor --json.',
       { fix: readFix('Lists the request-table indexes and their state, read-only.', { argv: ['gbrain', 'repair', 'request-indexes', '--json'] }) });
   });
-  const inputs: DerivationRef[] = [...factIds.map(id => ({ table: 'facts', id })), ...takes.map(t => ({ table: 'takes', id: t.id }))];
+  const mirroredTimeline = await listPurgeMirroredTimelineEntries(engine.executeRaw.bind(engine), target.source_id, factIds);
+  const inputs: DerivationRef[] = [
+    ...factIds.map(id => ({ table: 'facts', id })),
+    ...takes.map(t => ({ table: 'takes', id: t.id })),
+    ...mirroredTimeline.map(t => ({ table: 'timeline_entries', id: t.id })),
+  ];
   const derived = await derivedRowsFrom(engine, inputs);
   const [counts] = await engine.executeRaw<{ q: number; rp: number; dp: number }>(`SELECT
     (SELECT count(*)::int FROM decide_review_queue WHERE source_id=$1 AND (a_ref=ANY($2::text[]) OR b_ref=ANY($2::text[]))) AS q,
@@ -209,9 +217,9 @@ export async function planFactPurge(engine: BrainEngine, target: PurgeTarget, al
   [target.source_id, factIds.map(String), factIds]);
   const review = { decide_review_queue: Number(counts?.q ?? 0), decide_review_proposals: Number(counts?.rp ?? 0), decide_proposals: Number(counts?.dp ?? 0) };
   const { createHash } = await import('node:crypto');
-  const revision = createHash('sha256').update(JSON.stringify({ subject, factIds, takes: takes.map(t => t.id),
+  const revision = createHash('sha256').update(JSON.stringify({ subject, factIds, takes: takes.map(t => t.id), mirroredTimeline: mirroredTimeline.map(t => t.id),
     pages: pages.map(p => [p.page_id, p.revision]), requests: requests.map(r => r.id), stagings })).digest('hex').slice(0, 16);
-  return { subject, factIds, takes, pages, versions: Number(versions?.n ?? 0), requests, stagings, held, derived,
+  return { subject, factIds, takes, mirroredTimeline, pages, versions: Number(versions?.n ?? 0), requests, stagings, held, derived,
     reviewRows: review.decide_review_queue + review.decide_review_proposals + review.decide_proposals, review, revision };
 }
 
@@ -597,7 +605,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
       const ledgerPresent = await sourceHasBeliefEvents(tx, p.sourceId);
       const streams = ledgerPresent ? await factPurgeStreams(tx, p.sourceId, plan) : [];
       const crossKeys = (await derivedStreamRows(tx, plan.derived.rows)).filter(r => r.sourceId !== p.sourceId).map(r => ({ sourceId: r.sourceId, slug: r.slug }));
-      await tx.lockPageKeys([...[...new Set([...plan.pages.map(page => page.slug), ...streams])].map(slug => ({ sourceId: p.sourceId, slug })), ...crossKeys]);
+      await tx.lockPageKeys([...[...new Set([...plan.pages.map(page => page.slug), ...(plan.mirroredTimeline ?? []).map(t => t.slug), ...streams])].map(slug => ({ sourceId: p.sourceId, slug })), ...crossKeys]);
       const epoch = await bumpPurgeEpoch(tx, p.sourceId);
       const derivedTargets = plan.derived.rows.length ? await ledgerLookup(() => derivedBeliefTargets(tx, p.sourceId, plan.derived.rows, { allSources: true }), current.id, p.sourceId) : [];
       const walk = plan.derived.truncated ? 'truncated' as const : 'complete' as const;
@@ -634,6 +642,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
       const proposals = (await tx.executeRaw('DELETE FROM take_proposals WHERE source_id=$1 AND gbrain_fact_fingerprint(claim_text)=$2 RETURNING 1', [p.sourceId, current.fact_hash])).length;
       const notices = (await tx.executeRaw(`UPDATE core_edit_notices SET base_text=NULL WHERE source_id=$1 AND strpos(lower(base_text),$2)>0 RETURNING 1`,
         [p.sourceId, current.fact.toLowerCase()])).length;
+      const mirroredTimeline = await deletePurgedMirroredTimelineEntries(tx.executeRaw.bind(tx), p.sourceId, ids);
       const facts = (await tx.executeRaw('DELETE FROM facts WHERE id=ANY($1::bigint[]) AND source_id=$2 RETURNING id', [ids, p.sourceId])).length;
       await sweepPeopleStores(tx, p.sourceId, { factIds: ids });
       const bodies = await rewritePageBodies(tx, p.sourceId, plan.pages);
@@ -663,10 +672,10 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
         WHERE s.id=$2 ON CONFLICT(request_id,kind) DO NOTHING`, [admitted.id, p.sourceId, JSON.stringify({ version: 2, mode: 'purge',
         commit_subject: `gbrain: purge fact ${token}`, commit_line: `purge fact ${token}`,
         targets: pages.map(page => ({ slug: page.slug, page_id: Number(page.id), revision: page.knowledge_revision })) })]);
-      counts = { facts, takes, chunks, page_versions: versions.redacted, pages: rewritten.length, persistence_requests: intents, persistence_effects: effectReasons,
+      counts = { facts, takes, mirrored_timeline_entries: mirroredTimeline.timelineIds.length, chunks, page_versions: versions.redacted, pages: rewritten.length, persistence_requests: intents, persistence_effects: effectReasons,
         reason_purge_tombstones: reasonTombstones,
-        query_cache: cache, decide_review: review, open_loops: loops, take_proposals: proposals, core_edit_notices: notices, ...ledger,
-        write_gate_holds: holdIds.length, write_gate_receipts: gateReceipts, page_segment_texts: segments.texts, page_segment_derivations: bodies.derivations,
+        query_cache: cache, decide_review: review + mirroredTimeline.trustProposals, open_loops: loops, take_proposals: proposals, core_edit_notices: notices, ...ledger,
+        write_gate_holds: holdIds.length, write_gate_receipts: gateReceipts + mirroredTimeline.gateReceipts, page_segment_texts: segments.texts, page_segment_derivations: bodies.derivations,
         page_body_stagings: segments.stagings, page_body_staging_parts: segments.parts, persistence_requests_cancelled: segments.cancelled,
         derived_hidden: Object.values(derived.hidden).reduce((a, b) => a + b, 0) };
       derivedHidden = derived;
