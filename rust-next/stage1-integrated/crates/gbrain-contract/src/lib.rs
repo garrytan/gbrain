@@ -176,6 +176,8 @@ pub enum ContractError {
     StoreUuidMismatch,
     /// Invalid field value or completeness/DAG invariant violation.
     InvalidInvariant(&'static str),
+    /// Invalid selector, identifier, or caller argument (fail-closed, never widened).
+    InvalidArgument(&'static str),
     /// Consumer slot was evicted under `max_wal_retain_bytes` and must resync via snapshot.
     WalSegmentReclaimed {
         /// Evicted consumer's last acknowledged LSN.
@@ -204,6 +206,7 @@ impl fmt::Display for ContractError {
             }
             Self::StoreUuidMismatch => write!(f, "WAL segment store_uuid does not match store metadata"),
             Self::InvalidInvariant(m) => write!(f, "contract invariant violation: {m}"),
+            Self::InvalidArgument(m) => write!(f, "invalid argument: {m}"),
             Self::WalSegmentReclaimed {
                 consumer_acked_lsn,
                 wal_floor_lsn,
@@ -1546,6 +1549,9 @@ pub trait DurableFs: Send + Sync {
     /// Returns `true` iff `rel_path` exists.
     fn exists(&self, rel_path: &Path) -> bool;
 
+    /// Evicts any cached open file descriptor for `rel_path` (for example when sealing a WAL segment).
+    fn evict_cached_fd(&self, _rel_path: &Path) {}
+
     /// Atomically writes a `0600` marker file (`temp + chmod 0600 + full_sync_file + rename + sync_dir`).
     fn write_atomic_0600(&self, rel_path: &Path, data: &[u8]) -> io::Result<()> {
         static NEXT_ATOMIC_SEQ: std::sync::atomic::AtomicU64 =
@@ -1607,6 +1613,595 @@ pub struct SrVerdictRecord {
     pub seed: u64,
     /// Mandatory W1 positive-control proof (`true` iff positive control fired as expected).
     pub positive_control_fired: bool,
+}
+
+// ============================================================================
+// 12. Orthogonal 2D Link Identity & Non-Widening Deletion Selector
+// ============================================================================
+
+/// Non-empty, non-whitespace-only UTF-8 string validated on construction and deserialization.
+///
+/// Rejects empty strings, whitespace-only strings, and embedded NUL bytes fail-closed so
+/// callers cannot silently widen a narrow selector or collapse provenance keys.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(try_from = "String", into = "String"))]
+pub struct NonEmptyString(String);
+
+impl NonEmptyString {
+    /// Validates and constructs a `NonEmptyString`.
+    pub fn new(value: impl Into<String>) -> Result<Self, ContractError> {
+        let s = value.into();
+        if s.is_empty() || s.trim().is_empty() {
+            return Err(ContractError::InvalidArgument(
+                "value must be non-empty and not whitespace-only",
+            ));
+        }
+        if s.as_bytes().contains(&0) {
+            return Err(ContractError::InvalidArgument(
+                "value must not contain NUL bytes",
+            ));
+        }
+        Ok(Self(s))
+    }
+
+    /// Borrows the validated string slice.
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for NonEmptyString {
+    type Error = ContractError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
+impl From<NonEmptyString> for String {
+    fn from(value: NonEmptyString) -> Self {
+        value.0
+    }
+}
+
+impl AsRef<str> for NonEmptyString {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for NonEmptyString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// First orthogonal dimension of link deletion: filter on `link_type`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    serde(tag = "kind", content = "value", rename_all = "snake_case")
+)]
+pub enum LinkTypeFilter {
+    /// Matches every link type (both typed and untyped).
+    AllTypes,
+    /// Matches only explicitly untyped links (`link_type == ""`).
+    UntypedOnly,
+    /// Matches only links with this exact non-empty `link_type`.
+    Exact(NonEmptyString),
+}
+
+impl LinkTypeFilter {
+    /// Parses a raw optional `link_type` selector without widening.
+    ///
+    /// - `None` -> `AllTypes`
+    /// - `Some("")` -> `UntypedOnly` (NEVER widened to `AllTypes` or coerced to `"relates_to"`)
+    /// - `Some(whitespace)` -> fail-closed `Err`
+    /// - `Some(non_empty)` -> `Exact`
+    pub fn from_optional_raw(raw: Option<&str>) -> Result<Self, ContractError> {
+        match raw {
+            None => Ok(Self::AllTypes),
+            Some("") => Ok(Self::UntypedOnly),
+            Some(s) => NonEmptyString::new(s).map(Self::Exact),
+        }
+    }
+
+    /// Returns `true` iff `candidate_link_type` matches this filter.
+    #[inline]
+    pub fn matches(&self, candidate_link_type: &str) -> bool {
+        match self {
+            Self::AllTypes => true,
+            Self::UntypedOnly => candidate_link_type.is_empty(),
+            Self::Exact(expected) => candidate_link_type == expected.as_str(),
+        }
+    }
+}
+
+/// Second orthogonal dimension of link deletion: filter on provenance (`link_source`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    serde(tag = "kind", content = "value", rename_all = "snake_case")
+)]
+pub enum LinkSourceFilter {
+    /// Matches links regardless of provenance (`link_source`).
+    AnySource,
+    /// Matches only links carrying this exact non-empty provenance (`link_source`).
+    Exact(NonEmptyString),
+}
+
+impl LinkSourceFilter {
+    /// Parses a raw optional `provenance` (`link_source`) selector fail-closed.
+    ///
+    /// - `None` -> `AnySource`
+    /// - `Some("")` or whitespace-only -> fail-closed `Err` (NEVER widened to `AnySource`)
+    /// - `Some(non_empty)` -> `Exact`
+    pub fn from_optional_raw(raw: Option<&str>) -> Result<Self, ContractError> {
+        match raw {
+            None => Ok(Self::AnySource),
+            Some(s) => NonEmptyString::new(s).map(Self::Exact),
+        }
+    }
+
+    /// Returns `true` iff `candidate_provenance` matches this filter.
+    #[inline]
+    pub fn matches(&self, candidate_provenance: &str) -> bool {
+        match self {
+            Self::AnySource => true,
+            Self::Exact(expected) => candidate_provenance == expected.as_str(),
+        }
+    }
+}
+
+/// Orthogonal 2D link deletion selector: `LinkTypeFilter x LinkSourceFilter`.
+///
+/// Invariant: a narrow deletion request MUST NEVER silently become a broader deletion.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct LinkDeleteSelector {
+    /// Link-type constraint (`AllTypes`, `UntypedOnly`, or `Exact`).
+    pub link_type: LinkTypeFilter,
+    /// Provenance (`link_source`) constraint (`AnySource` or `Exact`).
+    pub provenance: LinkSourceFilter,
+}
+
+impl LinkDeleteSelector {
+    /// Parses both orthogonal dimensions from raw optional strings fail-closed.
+    ///
+    /// When both dimensions are unconstrained (`(AllTypes, AnySource)`), `allow_unscoped_bulk`
+    /// MUST be `true` or construction fails closed.
+    pub fn from_raw(
+        link_type: Option<&str>,
+        provenance: Option<&str>,
+        allow_unscoped_bulk: bool,
+    ) -> Result<Self, ContractError> {
+        let sel = Self {
+            link_type: LinkTypeFilter::from_optional_raw(link_type)?,
+            provenance: LinkSourceFilter::from_optional_raw(provenance)?,
+        };
+        if sel.is_unscoped_bulk() && !allow_unscoped_bulk {
+            return Err(ContractError::InvalidArgument(
+                "unscoped bulk link deletion requires explicit confirmation",
+            ));
+        }
+        Ok(sel)
+    }
+
+    /// Explicit selector matching every link between a pair across all types and provenances.
+    pub const fn all_between_pair() -> Self {
+        Self {
+            link_type: LinkTypeFilter::AllTypes,
+            provenance: LinkSourceFilter::AnySource,
+        }
+    }
+
+    /// Selector matching an exact `(link_type, provenance)` pair.
+    pub fn exact(
+        link_type: impl Into<String>,
+        provenance: impl Into<String>,
+    ) -> Result<Self, ContractError> {
+        Ok(Self {
+            link_type: LinkTypeFilter::Exact(NonEmptyString::new(link_type)?),
+            provenance: LinkSourceFilter::Exact(NonEmptyString::new(provenance)?),
+        })
+    }
+
+    /// Selector matching untyped (`""`) links from a specific provenance.
+    pub fn untyped_with_provenance(
+        provenance: impl Into<String>,
+    ) -> Result<Self, ContractError> {
+        Ok(Self {
+            link_type: LinkTypeFilter::UntypedOnly,
+            provenance: LinkSourceFilter::Exact(NonEmptyString::new(provenance)?),
+        })
+    }
+
+    /// Returns `true` iff both dimensions are unconstrained wildcards.
+    #[inline]
+    pub const fn is_unscoped_bulk(&self) -> bool {
+        matches!(
+            (&self.link_type, &self.provenance),
+            (LinkTypeFilter::AllTypes, LinkSourceFilter::AnySource)
+        )
+    }
+
+    /// Conjunctive 2D predicate evaluated on a stored link's `(link_type, provenance)`.
+    #[inline]
+    pub fn matches(&self, candidate_link_type: &str, candidate_provenance: &str) -> bool {
+        self.link_type.matches(candidate_link_type)
+            && self.provenance.matches(candidate_provenance)
+    }
+}
+
+/// Full 2D link identity key `(src_slot, dst_slot, link_type, provenance)`.
+///
+/// Two links between the same page pair with distinct `provenance` values are distinct records;
+/// removing one provenance preserves any sibling provenance and its projected graph edge.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct LinkIdentity {
+    /// Source page dense slot.
+    pub src_slot: u32,
+    /// Destination page dense slot.
+    pub dst_slot: u32,
+    /// Canonical link type (`""` for explicitly untyped links).
+    pub link_type: String,
+    /// Non-empty link provenance (`link_source`, e.g., `"manual"`, `"auto"`).
+    pub provenance: NonEmptyString,
+}
+
+impl LinkIdentity {
+    /// Validates and constructs a 2D `LinkIdentity`.
+    ///
+    /// `link_type` may be `""` (explicitly untyped) or non-empty non-whitespace;
+    /// whitespace-only `link_type` and empty/whitespace `provenance` fail closed.
+    pub fn new(
+        src_slot: u32,
+        dst_slot: u32,
+        link_type: impl Into<String>,
+        provenance: impl Into<String>,
+    ) -> Result<Self, ContractError> {
+        let lt = link_type.into();
+        if !lt.is_empty() {
+            let _ = NonEmptyString::new(lt.clone())?;
+        }
+        let prov = NonEmptyString::new(provenance)?;
+        Ok(Self {
+            src_slot,
+            dst_slot,
+            link_type: lt,
+            provenance: prov,
+        })
+    }
+
+    /// Maps this link's `link_type` onto the compact CSR projection `LinkKind`.
+    #[inline]
+    pub fn csr_kind(&self) -> LinkKind {
+        link_kind_for_type(&self.link_type)
+    }
+}
+
+/// Maps a canonical `link_type` string onto its compact CSR projection `LinkKind`.
+#[inline]
+pub fn link_kind_for_type(link_type: &str) -> LinkKind {
+    match link_type {
+        "wikilink" | "wiki_link" => LinkKind::WikiLink,
+        "mentions" | "mention" => LinkKind::Mention,
+        "relates_to" => LinkKind::RelatesTo,
+        "supersedes" => LinkKind::Supersedes,
+        _ => LinkKind::Other,
+    }
+}
+
+// ============================================================================
+// 13. Schema-to-Registry Completeness (Page-Dependent vs System Tables)
+// ============================================================================
+
+/// Stable 53-bit page identity key. Intentionally does NOT implement `NotPageKeyed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct PageId(pub u64);
+
+/// Dense storage slot key for a page. Intentionally does NOT implement `NotPageKeyed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct DenseSlot(pub u32);
+
+/// Canonical `(source_id, slug)` page lookup key. Intentionally does NOT implement `NotPageKeyed`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct PageKey {
+    /// Owning source identifier.
+    pub source_id: String,
+    /// Normalized page slug.
+    pub slug: String,
+}
+
+/// Marker trait for table key types that are strictly NOT page-keyed.
+///
+/// `PageId`, `DenseSlot`, and `PageKey` intentionally do NOT implement `NotPageKeyed`, so
+/// `define_system_table!` rejects any page-keyed table at compile time:
+///
+/// ```compile_fail
+/// use gbrain_contract::{define_system_table, PageId};
+/// define_system_table!(
+///     BAD_SYS_TABLE,
+///     name = "bad_page_table",
+///     key = PageId,
+///     val = u64,
+///     exempt_reason = "should not compile"
+/// );
+/// ```
+pub trait NotPageKeyed {}
+
+impl NotPageKeyed for () {}
+impl NotPageKeyed for u32 {}
+impl NotPageKeyed for u64 {}
+impl NotPageKeyed for [u8; 16] {}
+impl NotPageKeyed for String {}
+impl NotPageKeyed for &'static str {}
+
+/// Storage durability class separating authoritative page-dependent state from rebuildable caches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum TableClass {
+    /// Authoritative user/domain state that MUST NEVER be silently dropped on move/merge.
+    DurablePrimary,
+    /// Rebuildable index, digest, staging, or derivation cache that MUST NEVER be blindly moved.
+    DerivedCache,
+}
+
+/// Authoritative merge/cascade policy enforced for every page-dependent table family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum CascadePolicy {
+    /// Transfer durable rows from source page to surviving target page atomically (with dedupe).
+    TransferOnMerge,
+    /// Refuse blind merge while rows are present until explicitly resolved.
+    BlockMergeIfPresent,
+    /// Invalidate and rebuild derived/cache rows from canonical state; never blindly row-move.
+    RebuildableIndex,
+}
+
+/// Exhaustive enumeration of all page-dependent table families across canonical SQL (30 FK tables,
+/// 39 FKs) and first-class structured facts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum DependentFamily {
+    /// Structured page facts (origin/subject-bound; durable primary).
+    Facts,
+    /// Page timeline and dated event rows (`page_id`, `event_page_id`).
+    TimelineEntries,
+    /// Page tags (`page_id`).
+    Tags,
+    /// Page takes / editorial judgments (`page_id`).
+    Takes,
+    /// Structured raw JSON payloads attached to a page (`page_id`).
+    RawData,
+    /// Directed 2D links (`from_page_id`, `to_page_id`, `origin_page_id`).
+    Links,
+    /// Unresolved outbound link targets (`origin_page_id`).
+    WantedLinks,
+    /// Temporal link relationships (`from_page_id`, `to_page_id`).
+    LinkRelationships,
+    /// Temporal link transitions (`from_page_id`, `to_page_id`, `origin_page_id`).
+    LinkTransitions,
+    /// Pending link-edge proposals (`from_page_id`, `a_to_page_id`, `b_to_page_id`, `ending_to_page_id`).
+    LinkEdgeProposals,
+    /// Historical page versions (`page_id`).
+    PageVersions,
+    /// File attachments (`page_id`).
+    Files,
+    /// Canonical entity identity bindings (`page_id`).
+    EntityIdentities,
+    /// Guest provenance marks (`page_id`).
+    GuestMarks,
+    /// Guest promotion records (`guest_page_id`).
+    GuestPromotions,
+    /// Explicit sensitivity/label write guards (`page_id`).
+    PageLabelGuards,
+    /// Secret-store occurrence audit references (`page_id`).
+    SecretStoreOccurrence,
+    /// Synthesis evidence citations (`synthesis_page_id`).
+    SynthesisEvidence,
+    /// Derived text chunks and embeddings (`page_id`).
+    ContentChunks,
+    /// Derived chronicle extraction cursor (`page_id`).
+    ChroniclePageState,
+    /// Derived conversation publication watermark (`page_id`).
+    ConversationPublicationClock,
+    /// Derived atom extraction checkpoint (`page_id`).
+    ExtractAtomsPageState,
+    /// Derived segmented body manifest (`page_id`).
+    PageBodyManifest,
+    /// Transient in-flight write staging (`page_id`).
+    PageBodyStagings,
+    /// Derived per-page derivation spend counter (`page_id`).
+    PageDerivationSpend,
+    /// Derived per-page embedding budget state (`page_id`).
+    PageEmbeddingBudget,
+    /// Derived extraction worker state (`page_id`).
+    PageExtractionState,
+    /// Derived fact-reconciliation checkpoint (`page_id`).
+    PageFactsReconcile,
+    /// Derived mention-scanner state (`page_id`).
+    PageMentionState,
+    /// Derived per-segment derivation cache (`page_id`).
+    PageSegmentDerivations,
+    /// Derived page-view digest cache (`page_id`).
+    PageViewDigests,
+}
+
+impl DependentFamily {
+    /// Complete ordered list of every `DependentFamily` variant for bijection verification.
+    pub const ALL: &'static [Self] = &[
+        Self::Facts,
+        Self::TimelineEntries,
+        Self::Tags,
+        Self::Takes,
+        Self::RawData,
+        Self::Links,
+        Self::WantedLinks,
+        Self::LinkRelationships,
+        Self::LinkTransitions,
+        Self::LinkEdgeProposals,
+        Self::PageVersions,
+        Self::Files,
+        Self::EntityIdentities,
+        Self::GuestMarks,
+        Self::GuestPromotions,
+        Self::PageLabelGuards,
+        Self::SecretStoreOccurrence,
+        Self::SynthesisEvidence,
+        Self::ContentChunks,
+        Self::ChroniclePageState,
+        Self::ConversationPublicationClock,
+        Self::ExtractAtomsPageState,
+        Self::PageBodyManifest,
+        Self::PageBodyStagings,
+        Self::PageDerivationSpend,
+        Self::PageEmbeddingBudget,
+        Self::PageExtractionState,
+        Self::PageFactsReconcile,
+        Self::PageMentionState,
+        Self::PageSegmentDerivations,
+        Self::PageViewDigests,
+    ];
+}
+
+/// Compile-time metadata descriptor for one registered page-dependent table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageDependentTableDescriptor {
+    /// Canonical storage/SQL table name.
+    pub table_name: &'static str,
+    /// Dependent family enum variant bound to this table.
+    pub family: DependentFamily,
+    /// Authoritative vs derived/cache classification.
+    pub class: TableClass,
+    /// Merge/cascade policy (compile-time verified against `class`).
+    pub policy: CascadePolicy,
+    /// Foreign-key columns referencing `pages(id)` (empty for subject/slug-bound tables).
+    pub fk_columns: &'static [&'static str],
+}
+
+/// Compile-time metadata descriptor for one non-page-keyed system table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SystemTableDescriptor {
+    /// Canonical system table name.
+    pub table_name: &'static str,
+    /// Explicit rationale for exemption from page-dependent merge/cascade handling.
+    pub exempt_reason: &'static str,
+}
+
+/// Declares a page-dependent storage table bound to an exhaustive `DependentFamily` variant
+/// and compile-time checked `(TableClass, CascadePolicy)` pairing.
+///
+/// Compile-time invariant enforced by the macro:
+/// - `TableClass::DurablePrimary` MUST use `TransferOnMerge` or `BlockMergeIfPresent` (never `RebuildableIndex`).
+/// - `TableClass::DerivedCache` MUST use `RebuildableIndex` (never `TransferOnMerge`).
+///
+/// ```compile_fail
+/// use gbrain_contract::{define_page_dependent_table, CascadePolicy, DependentFamily, PageId, TableClass};
+/// define_page_dependent_table!(
+///     BAD_DURABLE,
+///     name = "facts",
+///     key = PageId,
+///     val = String,
+///     family = DependentFamily::Facts,
+///     class = TableClass::DurablePrimary,
+///     policy = CascadePolicy::RebuildableIndex,
+///     fk_columns = &[],
+/// );
+/// ```
+///
+/// ```compile_fail
+/// use gbrain_contract::{define_page_dependent_table, CascadePolicy, DependentFamily, PageId, TableClass};
+/// define_page_dependent_table!(
+///     BAD_DERIVED,
+///     name = "page_view_digests",
+///     key = PageId,
+///     val = String,
+///     family = DependentFamily::PageViewDigests,
+///     class = TableClass::DerivedCache,
+///     policy = CascadePolicy::TransferOnMerge,
+///     fk_columns = &["page_id"],
+/// );
+/// ```
+#[macro_export]
+macro_rules! define_page_dependent_table {
+    (
+        $vis:vis $ident:ident,
+        name = $table_name:expr,
+        key = $key_ty:ty,
+        val = $val_ty:ty,
+        family = $family:expr,
+        class = $class:expr,
+        policy = $policy:expr,
+        fk_columns = $fk_cols:expr $(,)?
+    ) => {
+        const _: () = {
+            let _class_policy_ok: bool = matches!(
+                ($class, $policy),
+                (
+                    $crate::TableClass::DurablePrimary,
+                    $crate::CascadePolicy::TransferOnMerge
+                ) | (
+                    $crate::TableClass::DurablePrimary,
+                    $crate::CascadePolicy::BlockMergeIfPresent
+                ) | (
+                    $crate::TableClass::DerivedCache,
+                    $crate::CascadePolicy::RebuildableIndex
+                )
+            );
+            assert!(
+                _class_policy_ok,
+                "invalid (TableClass, CascadePolicy): DurablePrimary cannot be RebuildableIndex and DerivedCache cannot TransferOnMerge"
+            );
+            let _ = core::mem::size_of::<$key_ty>();
+            let _ = core::mem::size_of::<$val_ty>();
+        };
+
+        $vis const $ident: $crate::PageDependentTableDescriptor =
+            $crate::PageDependentTableDescriptor {
+                table_name: $table_name,
+                family: $family,
+                class: $class,
+                policy: $policy,
+                fk_columns: $fk_cols,
+            };
+    };
+}
+
+/// Declares a non-page-keyed system table, statically asserting `KeyType: NotPageKeyed` so
+/// `PageId`, `DenseSlot`, and `PageKey` tables can never masquerade as system tables.
+#[macro_export]
+macro_rules! define_system_table {
+    (
+        $vis:vis $ident:ident,
+        name = $table_name:expr,
+        key = $key_ty:ty,
+        val = $val_ty:ty,
+        exempt_reason = $reason:expr $(,)?
+    ) => {
+        const _: () = {
+            const fn _assert_not_page_keyed<T: $crate::NotPageKeyed>() {}
+            _assert_not_page_keyed::<$key_ty>();
+            let _ = core::mem::size_of::<$val_ty>();
+            assert!(!$reason.is_empty(), "system table exempt_reason must be non-empty");
+        };
+
+        $vis const $ident: $crate::SystemTableDescriptor = $crate::SystemTableDescriptor {
+            table_name: $table_name,
+            exempt_reason: $reason,
+        };
+    };
 }
 
 #[cfg(test)]
@@ -1816,5 +2411,95 @@ mod tests {
             },
         );
         assert_eq!(mask.resolve_policy_override(55, 0), None);
+    }
+
+    #[test]
+    fn link_delete_selector_2d_orthogonal_non_widening_contract() {
+        // Empty string link_type narrows strictly to UntypedOnly — NEVER widens to AllTypes or relates_to.
+        let untyped_any = LinkDeleteSelector::from_raw(Some(""), None, false).unwrap();
+        assert_eq!(untyped_any.link_type, LinkTypeFilter::UntypedOnly);
+        assert_eq!(untyped_any.provenance, LinkSourceFilter::AnySource);
+        assert!(untyped_any.matches("", "manual"));
+        assert!(untyped_any.matches("", "auto"));
+        assert!(!untyped_any.matches("relates_to", "manual"));
+        assert!(!untyped_any.matches("mentions", "auto"));
+
+        // Combined 2D constraints: (Exact, Exact) and (UntypedOnly, Exact).
+        let mentions_auto = LinkDeleteSelector::from_raw(Some("mentions"), Some("auto"), false).unwrap();
+        assert!(mentions_auto.matches("mentions", "auto"));
+        assert!(!mentions_auto.matches("mentions", "manual"));
+        assert!(!mentions_auto.matches("relates_to", "auto"));
+
+        let untyped_manual = LinkDeleteSelector::from_raw(Some(""), Some("manual"), false).unwrap();
+        assert!(untyped_manual.matches("", "manual"));
+        assert!(!untyped_manual.matches("", "auto"));
+        assert!(!untyped_manual.matches("mentions", "manual"));
+
+        // Provenance-only filter: (AllTypes, Exact).
+        let auto_only = LinkDeleteSelector::from_raw(None, Some("auto"), false).unwrap();
+        assert!(auto_only.matches("", "auto"));
+        assert!(auto_only.matches("mentions", "auto"));
+        assert!(!auto_only.matches("mentions", "manual"));
+
+        // Invalid / empty / whitespace selectors MUST fail closed, never widen.
+        assert!(matches!(
+            LinkDeleteSelector::from_raw(Some("mentions"), Some(""), false),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            LinkDeleteSelector::from_raw(None, Some("   "), false),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            LinkDeleteSelector::from_raw(Some("   "), Some("manual"), false),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            LinkDeleteSelector::from_raw(Some("bad\0type"), None, false),
+            Err(ContractError::InvalidArgument(_))
+        ));
+
+        // Unscoped bulk deletion (AllTypes, AnySource) fails closed unless explicitly confirmed.
+        assert!(matches!(
+            LinkDeleteSelector::from_raw(None, None, false),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        let explicit_bulk = LinkDeleteSelector::from_raw(None, None, true).unwrap();
+        assert!(explicit_bulk.is_unscoped_bulk());
+        assert!(explicit_bulk.matches("", "manual"));
+        assert!(explicit_bulk.matches("relates_to", "auto"));
+    }
+
+    #[test]
+    fn non_empty_string_try_from_rejects_empty_and_whitespace() {
+        assert!(NonEmptyString::try_from(String::new()).is_err());
+        assert!(NonEmptyString::try_from("   ".to_string()).is_err());
+        let ok = NonEmptyString::try_from("manual".to_string()).unwrap();
+        assert_eq!(ok.as_str(), "manual");
+    }
+
+    #[test]
+    fn dependent_table_and_system_table_macros_enforce_classification() {
+        define_page_dependent_table!(
+            TEST_FACTS,
+            name = "facts",
+            key = PageId,
+            val = String,
+            family = DependentFamily::Facts,
+            class = TableClass::DurablePrimary,
+            policy = CascadePolicy::TransferOnMerge,
+            fk_columns = &[],
+        );
+        define_system_table!(
+            TEST_SYS,
+            name = "store_format_meta",
+            key = [u8; 16],
+            val = Vec<u8>,
+            exempt_reason = "global store header",
+        );
+        assert_eq!(TEST_FACTS.family, DependentFamily::Facts);
+        assert_eq!(TEST_FACTS.class, TableClass::DurablePrimary);
+        assert_eq!(TEST_SYS.table_name, "store_format_meta");
+        assert_eq!(DependentFamily::ALL.len(), 31);
     }
 }
