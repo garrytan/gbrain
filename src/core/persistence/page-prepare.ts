@@ -46,6 +46,8 @@ import { remoteFactsPreservationOptions, remoteLabelsChecked, defaultSourceMembe
 import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import { absentCanonicalPath, findAbsentOverlongClaimants, findLiveFileClaimants, type FileClaimant, type FileClaimTarget } from './file-claims.ts';
 import { digest, sha256 } from './digest.ts';
+import { cacheOmitsOnlyManagedFences, canonical, canonicalDifference } from './file-page-comparison.ts';
+import { gbrainWroteHeldBytes } from './unimported-file.ts';
 import { replaceableFile } from '../facts/file-body-guard.ts';
 import { stripMirroredRows, type StrippedFenceRow } from '../facts/derived-page-purge.ts';
 import { releaseHiddenMoment } from '../facts/derivation-inputs.ts';
@@ -159,24 +161,6 @@ async function assertLabelGuardUnchanged(tx: BrainEngine, row: WriteRequest, tru
     `The label guard of page ${row.slug} (the labels and the owner reader it keeps) changed after this write was prepared, so it published nothing; the page itself is unchanged. Submit the same write again: it is prepared against the current guard.`);
 }
 
-/**
- * The parser trims titles, so a stored title differing only in surrounding whitespace is not drift (#5635), and it
- * never carries `type`/`title`/`tags`/`slug` into the frontmatter object, so a stored copy of one (#6454: older
- * imports kept them) is compared through `comparableFrontmatter` on both sides, never as drift.
- */
-function canonical(page: Pick<Page, 'type' | 'title' | 'compiled_truth' | 'timeline' | 'frontmatter'>, tags: string[]) {
-  return { type: page.type, title: page.title.trim(), compiled_truth: page.compiled_truth, timeline: page.timeline ?? '',
-    frontmatter: comparableFrontmatter(page.frontmatter), tags: [...new Set(tags)].sort() };
-}
-/** GST-2603: what two canonical readings differ in, by frontmatter key, then title, type, tags, body and timeline; empty when they are equal. */
-function canonicalDifference(a: ReturnType<typeof canonical>, b: ReturnType<typeof canonical>): string[] {
-  if (digest(a) === digest(b)) return [];
-  const has = (frontmatter: Record<string, unknown>, key: string) => Object.hasOwn(frontmatter, key) && frontmatter[key] !== undefined;
-  const keys = [...new Set([...Object.keys(a.frontmatter), ...Object.keys(b.frontmatter)])].filter(key => has(a.frontmatter, key) !== has(b.frontmatter, key)
-    || has(a.frontmatter, key) && digest(a.frontmatter[key]) !== digest(b.frontmatter[key])).sort();
-  const fields = (['title', 'type', 'tags', 'compiled_truth', 'timeline'] as const).filter(field => digest(a[field]) !== digest(b[field]));
-  return [...keys, ...fields.map(field => field === 'compiled_truth' ? 'body' : field)];
-}
 interface CanonicalProvenance { source_kind: string; ingested_via: string; ingested_at: string | null; }
 /**
  * Writes whose caller supplies the page text, and so could supply provenance stamps in its frontmatter. Unlike
@@ -637,12 +621,20 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     const landed = !matches && !staleCache && content !== null && beforeHash() === fileContentHash(content)
       && await sourceCanonicalGit(engine, row.source_id) && await committedBlob(root, path) !== null;
     if (landed) return { path, root, content, expectedBeforeHash: beforeHash() };
-    const expectedHeadPin = matches && before ? await assertMatchedFileHeadFence(engine, { row, binding, root, path, snapshot, diskBytes: before instanceof Buffer && !bodyUnread(snapshot.page) ? before : null, clock: options.clock }) : undefined;
+    const matchedHeadPin = () => assertMatchedFileHeadFence(engine, { row, binding, root, path, snapshot, diskBytes: before instanceof Buffer && !bodyUnread(snapshot.page) ? before : null, clock: options.clock });
     if (!matches && !staleCache) {
       const held = await heldFileRefusal(engine, row, root, path, 'drift', options.remote === true);
       if (held) {
         await observeShadowDriftReason(engine, { row, reason: 'sync_held' });
         throw held;
+      }
+      const sourcePath = snapshot.page.source_path;
+      if (sourcePath && before instanceof Buffer && beforeUtf8 !== null && typeof content === 'string' && !snapshot.page.deleted_at
+        && isSourceDbOnlySlug(root, row.slug, 'not_db_only') && cacheOmitsOnlyManagedFences(row.slug, beforeUtf8, snapshot, content, options.activePack)
+        && await gbrainWroteHeldBytes(engine, { source_id: row.source_id, slug: row.slug, page_id: snapshot.page.id, raw_file_hash: beforeHash() },
+          { revisionOnly: snapshot.revision, sourcePath })) {
+        const pin = await matchedHeadPin();
+        return { path, root, content: before, expectedBeforeHash: beforeHash(), ...(pin ? { expectedHeadPin: pin } : {}) };
       }
       // #6394: a page that never recorded its file reconciles against the file at its slug path only when adopted explicitly.
       const adopt = !snapshot.page.source_path && !snapshot.page.source_uri ? ['--adopt-slug-path'] : [];
@@ -672,6 +664,7 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
       // GST-1601: the drifted file rides the refusal, so the owner can adopt a one-sided local edit (local-edit-adoption.ts).
       throw driftRefusal(true);
     }
+    const expectedHeadPin = matches ? await matchedHeadPin() : undefined;
     if (matches && options.labelEdit && typeof content === 'string') {
       return { path, root, content: labelEditFile(row.slug, before, content, options.labelEdit, snapshot, options.activePack), expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
     }
