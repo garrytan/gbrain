@@ -179,6 +179,73 @@ function pinRowToEvidenceItem(
   };
 }
 
+function hitToEvidenceItem(
+  hit: SearchChildResult['hits'][number],
+  lib: LibraryRecord,
+  activeSnapshotId: string,
+  normalizedScore: number,
+): LibraryEvidenceItem {
+  const ocrStatus = hit.ocr_status as LibraryOcrStatus;
+  const safePubKey = sanitizeNullableLibraryMeta(hit.publication_key);
+  const safeRevId = sanitizeNullableLibraryMeta(hit.revision_id);
+  const safeOcrEngine = sanitizeNullableLibraryMeta(hit.ocr_engine);
+  return {
+    citation_id: hit.citation_id,
+    library_slug: lib.library_slug,
+    library_title: sanitizeLibraryMetaField(lib.title),
+    snapshot_id: activeSnapshotId,
+    snapshot_status: 'active',
+    title: sanitizeLibraryMetaField(hit.title) || 'Untitled',
+    doc_date: sanitizeNullableLibraryMeta(hit.doc_date),
+    evidence_group: sanitizeLibraryMetaField(hit.evidence_group) || 'reference',
+    evidence_group_label: sanitizeLibraryMetaField(hit.evidence_group_label) || 'Reference',
+    evidence_kind: sanitizeLibraryMetaField(hit.evidence_kind) || 'reference',
+    text_origin: sanitizeLibraryMetaField(hit.text_origin) || 'archive',
+    excerpt: fenceLibraryExcerpt({
+      librarySlug: lib.library_slug,
+      citationId: hit.citation_id,
+      text: hit.snippet_text || hit.body.slice(0, 400),
+    }),
+    quoted: 'library',
+    ocr_status: ocrStatus,
+    ocr_engine: safeOcrEngine,
+    ocr_confidence: hit.ocr_confidence,
+    ocr_limitation_note: sanitizeNullableLibraryMeta(ocrLimitationNote(ocrStatus, safeOcrEngine, hit.ocr_confidence)),
+    scan_ref: sanitizeNullableLibraryMeta(hit.scan_ref),
+    revision_id: safeRevId,
+    revision_timestamp: sanitizeNullableLibraryMeta(hit.revision_timestamp),
+    section_path: sanitizeNullableLibraryMeta(hit.section_path),
+    timestamp_start: sanitizeNullableLibraryMeta(hit.timestamp_start),
+    timestamp_end: sanitizeNullableLibraryMeta(hit.timestamp_end),
+    score: Number(normalizedScore.toFixed(4)),
+    pin: {
+      library_slug: lib.library_slug,
+      snapshot_id: activeSnapshotId,
+      object_sha256: hit.object_sha256,
+      citation_id: hit.citation_id,
+      doc_canonical_key: sanitizeLibraryMetaField(hit.doc_canonical_key),
+      ...(safePubKey ? { publication_key: safePubKey } : {}),
+      ...(safeRevId ? { revision_id: safeRevId } : {}),
+      grant_epoch: lib.access_epoch,
+    },
+  };
+}
+
+function sanitizeCoverageNotice(c: LibraryCoverageNotice): LibraryCoverageNotice {
+  const safeNearest = c.nearest_available
+    ? c.nearest_available.map((v) => sanitizeLibraryMetaField(v)).filter(Boolean)
+    : undefined;
+  const safeScans = c.scan_refs
+    ? c.scan_refs.map((v) => sanitizeLibraryMetaField(v)).filter(Boolean)
+    : undefined;
+  return {
+    ...c,
+    message: sanitizeLibraryMetaField(c.message),
+    ...(safeNearest && safeNearest.length > 0 ? { nearest_available: safeNearest } : {}),
+    ...(safeScans && safeScans.length > 0 ? { scan_refs: safeScans } : {}),
+  };
+}
+
 export async function searchAuthorizedLibraries(input: SearchLibrariesInput): Promise<LibraryEvidenceBundle> {
   if (input.libraries.length === 0) {
     return { groups: [], items: [], coverage: [], pins: [] };
@@ -364,50 +431,7 @@ export async function searchAuthorizedLibraries(input: SearchLibrariesInput): Pr
         );
         if (!rel.passed) continue;
 
-        const ocrStatus = hit.ocr_status as LibraryOcrStatus;
-        const safePubKey = sanitizeNullableLibraryMeta(hit.publication_key);
-        const safeRevId = sanitizeNullableLibraryMeta(hit.revision_id);
-        const safeOcrEngine = sanitizeNullableLibraryMeta(hit.ocr_engine);
-        libItems.push({
-          citation_id: hit.citation_id,
-          library_slug: lib.library_slug,
-          library_title: sanitizeLibraryMetaField(lib.title),
-          snapshot_id: catState.active_snapshot_id,
-          snapshot_status: 'active',
-          title: sanitizeLibraryMetaField(hit.title) || 'Untitled',
-          doc_date: sanitizeNullableLibraryMeta(hit.doc_date),
-          evidence_group: sanitizeLibraryMetaField(hit.evidence_group) || 'reference',
-          evidence_group_label: sanitizeLibraryMetaField(hit.evidence_group_label) || 'Reference',
-          evidence_kind: sanitizeLibraryMetaField(hit.evidence_kind) || 'reference',
-          text_origin: sanitizeLibraryMetaField(hit.text_origin) || 'archive',
-          excerpt: fenceLibraryExcerpt({
-            librarySlug: lib.library_slug,
-            citationId: hit.citation_id,
-            text: hit.snippet_text || hit.body.slice(0, 400),
-          }),
-          quoted: 'library',
-          ocr_status: ocrStatus,
-          ocr_engine: safeOcrEngine,
-          ocr_confidence: hit.ocr_confidence,
-          ocr_limitation_note: sanitizeNullableLibraryMeta(ocrLimitationNote(ocrStatus, safeOcrEngine, hit.ocr_confidence)),
-          scan_ref: sanitizeNullableLibraryMeta(hit.scan_ref),
-          revision_id: safeRevId,
-          revision_timestamp: sanitizeNullableLibraryMeta(hit.revision_timestamp),
-          section_path: sanitizeNullableLibraryMeta(hit.section_path),
-          timestamp_start: sanitizeNullableLibraryMeta(hit.timestamp_start),
-          timestamp_end: sanitizeNullableLibraryMeta(hit.timestamp_end),
-          score: Number(rel.normalizedScore.toFixed(4)),
-          pin: {
-            library_slug: lib.library_slug,
-            snapshot_id: catState.active_snapshot_id,
-            object_sha256: hit.object_sha256,
-            citation_id: hit.citation_id,
-            doc_canonical_key: sanitizeLibraryMetaField(hit.doc_canonical_key),
-            ...(safePubKey ? { publication_key: safePubKey } : {}),
-            ...(safeRevId ? { revision_id: safeRevId } : {}),
-            grant_epoch: lib.access_epoch,
-          },
-        });
+        libItems.push(hitToEvidenceItem(hit, lib, catState.active_snapshot_id, rel.normalizedScore));
       }
 
       const covNotices = classifyLibraryCoverage({
@@ -464,20 +488,7 @@ export async function searchAuthorizedLibraries(input: SearchLibrariesInput): Pr
     ...(g.hasOcr ? { caveat: 'Contemporary OCR source; verify critical details against scan_ref.' } : {}),
   }));
 
-  const sanitizedCoverage: LibraryCoverageNotice[] = finalCoverage.map((c) => {
-    const safeNearest = c.nearest_available
-      ? c.nearest_available.map((v) => sanitizeLibraryMetaField(v)).filter(Boolean)
-      : undefined;
-    const safeScans = c.scan_refs
-      ? c.scan_refs.map((v) => sanitizeLibraryMetaField(v)).filter(Boolean)
-      : undefined;
-    return {
-      ...c,
-      message: sanitizeLibraryMetaField(c.message),
-      ...(safeNearest && safeNearest.length > 0 ? { nearest_available: safeNearest } : {}),
-      ...(safeScans && safeScans.length > 0 ? { scan_refs: safeScans } : {}),
-    };
-  });
+  const sanitizedCoverage: LibraryCoverageNotice[] = finalCoverage.map(sanitizeCoverageNotice);
   const sanitizedDegraded = finalDegraded.map((d) => ({
     ...d,
     message: sanitizeLibraryMetaField(d.message),
