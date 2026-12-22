@@ -4,6 +4,7 @@
  * the progress-aware stall watchdog.
  */
 import { existsSync } from 'fs';
+import { noteImportedPath } from './working-tree-paths.ts';
 import { join } from 'path';
 import { AbortError } from '../../core/abort-check.ts';
 import { importCompanyBrainFile } from '../../core/company-brain/profile.ts';
@@ -38,9 +39,10 @@ import type { SyncPlan, SyncProgress, SyncRun } from './sync-run.ts';
 import { noteCommittedProgress } from '../../core/forward-progress.ts';
 import { wrapShadowSibling } from '../../shadow/state.ts';
 
-type ImportPlan = Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin' | 'company' | 'gitContextRoot' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons'>;
+type ImportPlan = Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin' | 'company' | 'gitContextRoot' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons' | 'workingTreePaths'>;
 
 type ImportContext = {
+  workingTreePaths: SyncPlan['workingTreePaths'];
   opts: SyncOpts;
   company: SyncPlan['company'];
   gitContextRoot: string;
@@ -120,7 +122,7 @@ export async function runImportsPhase(
     opts = watchdog.opts;
     const { stallTimer, progressAt } = watchdog;
 
-    const ctx: ImportContext = { opts, company, gitContextRoot, syncRepoPath, syncActivePack, noEmbed, pacer, progressAt, progress, holds, reasons };
+    const ctx: ImportContext = { opts, company, gitContextRoot, syncRepoPath, syncActivePack, noEmbed, pacer, progressAt, progress, holds, reasons, workingTreePaths: plan.workingTreePaths };
     const aborted = await drainImports(run, plan, ctx, importsToDo, effectiveConcurrency, runParallel, stallTimer);
     if (aborted) return aborted;
 
@@ -370,6 +372,7 @@ async function importOnePath(run: SyncRun, ctx: ImportContext, eng: BrainEngine,
       // issue #1939: record the file path (not slug) so the gate clears any
       // prior failure-ledger row — success resets the auto-skip attempt streak.
       succeededPaths.push(path);
+      await noteImportedPath(eng, ctx.workingTreePaths, path);
       // v0.41.13.0 (T2): bump filesImported on every successful
       // persist. partial() reports this so cron operators see how
       // much actually landed before --timeout fired.
@@ -399,7 +402,10 @@ async function importOnePath(run: SyncRun, ctx: ImportContext, eng: BrainEngine,
       // so mark it completed (matches import-checkpoint's posture).
       // #12922: retain slug so recovery after an unreadable-tree partial
       // still extracts any page left stale from the prior aborted run.
-      if (result.slug && !result.skip_reason) run.unchangedSlugs.push(result.slug);
+      if (result.slug && !result.skip_reason) {
+        run.unchangedSlugs.push(result.slug);
+        await noteImportedPath(eng, ctx.workingTreePaths, path);
+      }
       await clearLegacyHold(eng, holds, path);
       await markCompleted(run, path);
     }

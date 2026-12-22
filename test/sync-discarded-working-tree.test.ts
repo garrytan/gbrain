@@ -124,13 +124,13 @@ for (const backend of testBackends()) {
       expect((await pages())['notes/plan']).toBe('Second committed plan.');
     }, 120_000);
 
-    test('another checkout of the source deletes nothing the first one imported untracked', async () => {
+    test('another checkout of the source undoes nothing the first one imported', async () => {
       await sync(); write('plan', 'A draft.'); write('scratch', 'Untracked.'); await sync({ workingTree: true });
       const other = mkdtempSync(join(tmpdir(), 'gbrain-discard-clone-'));
       try {
         execFileSync('git', ['clone', '-q', repo, other], { stdio: 'pipe' });
         await sync({ repoPath: other });
-        expect(await pages()).toEqual({ ...COMMITTED, 'notes/scratch': 'Untracked.' });
+        expect(await pages()).toEqual({ ...COMMITTED, 'notes/plan': 'A draft.', 'notes/scratch': 'Untracked.' });
       } finally { rmSync(other, { recursive: true, force: true }); }
       await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='notes'", [repo]);
       discard(); await sync();
@@ -252,6 +252,112 @@ for (const backend of testBackends()) {
       writeFileSync(join(repo, '.git/info/exclude'), 'notes/later\n');
       symlinkSync('/nonexistent/unmounted', join(repo, 'notes/later')); await sync();
       expect((await pages())['notes/later/idea']).toBe('Untracked.');
+    }, 120_000);
+
+    const ids = async () => Object.fromEntries((await engine.executeRaw<{ slug: string; id: number }>(
+      "SELECT slug, id FROM pages WHERE source_id='notes' AND deleted_at IS NULL ORDER BY slug")).map(r => [r.slug, Number(r.id)]));
+    /** An edit saved to the database alone. */
+    const editPage = (name: string, text: string) => engine.executeRaw("UPDATE pages SET compiled_truth=$1 WHERE source_id='notes' AND slug=$2", [text, `notes/${name}`]);
+    const syncFrom = async (other: string, extra: Record<string, unknown> = {}) => {
+      await sync({ repoPath: other, ...extra });
+      await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='notes'", [repo]);
+    };
+
+    for (const full of [false, true]) test(`a page edited after its uncommitted import is neither deleted nor overwritten (${full ? '--full' : 'plain'})`, async () => {
+      await sync(); write('plan', 'A draft.'); write('scratch', 'Untracked.'); await sync({ workingTree: true });
+      await editPage('scratch', 'Edited in the database.');
+      if (!full) await editPage('plan', 'Edited in the database too.');
+      discard(); await sync({ full });
+      expect(await pages()).toMatchObject({ 'notes/scratch': 'Edited in the database.', 'notes/plan': full ? 'Committed plan.' : 'Edited in the database too.' });
+    }, 120_000);
+
+    test('a page another checkout imported from an ignored file stays', async () => {
+      await sync(); write('scratch', 'From the first checkout.'); await sync({ workingTree: true });
+      const other = mkdtempSync(join(tmpdir(), 'gbrain-discard-clone-'));
+      try {
+        execFileSync('git', ['clone', '-q', repo, other], { stdio: 'pipe' });
+        writeFileSync(join(other, '.git/info/exclude'), 'notes/scratch.md\n');
+        writeFileSync(join(other, 'notes/scratch.md'), '# scratch\n\nFrom the second checkout.\n');
+        await syncFrom(other, { includeGitignored: true });
+        expect((await pages())['notes/scratch']).toBe('From the second checkout.');
+        discard(); await sync();
+        expect((await pages())['notes/scratch']).toBe('From the second checkout.');
+      } finally { rmSync(other, { recursive: true, force: true }); }
+    }, 120_000);
+
+    test('a clean checkout leaves a rename the first one imported, and the first one can still discard it', async () => {
+      await sync(); const { 'notes/plan': id } = await ids();
+      git('mv', 'notes/plan.md', 'notes/plan-b.md'); await sync({ workingTree: true });
+      const other = mkdtempSync(join(tmpdir(), 'gbrain-discard-clone-'));
+      try {
+        execFileSync('git', ['clone', '-q', repo, other], { stdio: 'pipe' });
+        await syncFrom(other);
+        expect(Object.keys(await pages())).toEqual(['notes/contacts', 'notes/plan-b']);
+      } finally { rmSync(other, { recursive: true, force: true }); }
+      git('reset', '-q', '--hard'); await sync();
+      expect(await pages()).toEqual(COMMITTED);
+      expect((await ids())['notes/plan']).toBe(id);
+    }, 120_000);
+
+    for (const workingTree of [false, true]) test(`a discarded rename whose old file was edited again (${workingTree ? '--working-tree' : 'plain'})`, async () => {
+      await sync(); const { 'notes/plan': id } = await ids();
+      git('mv', 'notes/plan.md', 'notes/plan-b.md'); await sync({ workingTree: true });
+      git('reset', '-q', '--hard'); write('plan', 'A new draft.'); await sync({ workingTree });
+      expect(Object.values(await ids())).toContain(id);
+      if (workingTree) expect(await pages()).toEqual({ ...COMMITTED, 'notes/plan': 'A new draft.' });
+      git('checkout', '--', '.'); await sync();
+      expect(await pages()).toEqual(COMMITTED);
+      expect((await ids())['notes/plan']).toBe(id);
+    }, 120_000);
+
+    test('a discarded rename whose old slug another page took deletes and overwrites neither page', async () => {
+      await sync(); const { 'notes/plan': id } = await ids();
+      git('mv', 'notes/plan.md', 'notes/plan-b.md'); await sync({ workingTree: true });
+      await engine.putPage('notes/plan', { type: 'note', title: 'plan', compiled_truth: 'Saved at the old name.', timeline: '', frontmatter: {} }, { sourceId: 'notes' });
+      git('reset', '-q', '--hard'); await sync(); await sync();
+      expect(await pages()).toMatchObject({ 'notes/plan': 'Saved at the old name.', 'notes/plan-b': 'Committed plan.' });
+      expect((await ids())['notes/plan-b']).toBe(id);
+    }, 120_000);
+
+    test('discarded chained renames give every page its own slug back', async () => {
+      await sync(); const before = await ids();
+      git('mv', 'notes/contacts.md', 'notes/people.md'); git('mv', 'notes/plan.md', 'notes/contacts.md'); await sync({ workingTree: true });
+      git('reset', '-q', '--hard'); await sync();
+      expect(await pages()).toEqual(COMMITTED);
+      expect(Object.values(await ids()).sort()).toEqual(Object.values(before).sort());
+      await sync();
+      expect(await pages()).toEqual(COMMITTED);
+    }, 120_000);
+
+    test('a file renamed twice before its commit keeps the first page', async () => {
+      await sync(); const { 'notes/plan': id } = await ids();
+      git('mv', 'notes/plan.md', 'notes/plan-b.md'); await sync({ workingTree: true });
+      git('mv', 'notes/plan-b.md', 'notes/plan-c.md'); await sync({ workingTree: true });
+      expect(Object.values(await ids())).toContain(id);
+      git('reset', '-q', '--hard'); await sync();
+      expect(await pages()).toEqual(COMMITTED);
+      expect((await ids())['notes/plan']).toBe(id);
+    }, 120_000);
+
+    test('a page saved where a file never imported stays', async () => {
+      await sync(); writeFileSync(join(repo, 'notes/idea.md'), '---\ntitle: [unclosed\n---\n\nBroken.\n');
+      await sync({ workingTree: true }); unlinkSync(join(repo, 'notes/idea.md')); await sync();
+      await persistSavedIdea(engine, { slug: 'notes/idea', content: '---\ntype: note\ntitle: Idea\n---\n\nA saved idea.\n', sourceId: 'notes', provenanceVia: 'brainstorm' });
+      await sync({ workingTree: true }); rmSync(join(repo, 'notes/idea.md'), { force: true }); await sync();
+      expect((await pages())['notes/idea']).toBe('A saved idea.');
+    }, 120_000);
+
+    test('a sync that also extracts still undoes its import', async () => {
+      await sync({ noExtract: false }); write('plan', 'A draft about [[notes/contacts]].'); write('scratch', 'Untracked, see [[notes/plan]].');
+      await sync({ workingTree: true, noExtract: false }); discard(); await sync({ noExtract: false });
+      expect(await pages()).toEqual(COMMITTED);
+    }, 120_000);
+
+    test('a file whose content filter is switched off is tracked', async () => {
+      writeFileSync(join(repo, '.gitattributes'), '*.md -filter\n'); git('add', '-A'); git('commit', '-qm', 'attributes');
+      await sync(); write('plan', 'A draft.'); await sync({ workingTree: true });
+      git('checkout', '--', '.'); await sync();
+      expect(await pages()).toEqual(COMMITTED);
     }, 120_000);
 
     test('the cost estimate counts the files a discard brings back', async () => {

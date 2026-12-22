@@ -187,7 +187,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   const sourceRootMode = scoped && slugRootMode === 'source-root';
   const workingTreePaths = company ? null : await openWorkingTreePaths(engine, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, gitRoot: gitContextRoot,
     manifest: workingTreeRead ? workingTreeManifest : null, pagePath: path => sourceRootMode ? scopeRel(path) : path,
-    selected: path => inScope(path) && !excluded(path) && isSelectedForRun(path, syncOpts) });
+    selected: path => inScope(path) && !excluded(path) && isSelectedForRun(path, syncOpts), importsUncommitted: importWorkingTree });
   const discarded = !!workingTreePaths && workingTreePaths.present.length + workingTreePaths.gone.length + workingTreePaths.movedBack.length > 0;
   if (holds) {
     const holdUnreadableDirs = sourceRootMode
@@ -343,7 +343,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   }
   await holdUnsupportedPaths(engine, holds, bytePaths);
   // A path an interrupted run already drained at its uncommitted state is drained again now that it changed back.
-  const changedBack = new Set(workingTreePaths ? [...workingTreePaths.present, ...workingTreePaths.gone, ...workingTreePaths.movedBack.map(moved => moved.path)].map(workingTreePaths.pagePath) : []);
+  const changedBack = new Set(workingTreePaths ? [...workingTreePaths.present, ...workingTreePaths.gone, ...workingTreePaths.movedBack].map(workingTreePaths.pagePath) : []);
   const undrained = changedBack.size ? completedPaths.filter(path => !changedBack.has(path)) : completedPaths;
 
   return {

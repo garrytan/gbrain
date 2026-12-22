@@ -89,6 +89,9 @@ describe('estimateInlineNewTokens — ladder', () => {
     expect(r.tokens).toBeGreaterThan(0);
     expect(r.changedSources).toBe(1);
     expect(estimateInlineNewTokens([source], CURRENT).tokens).toBe(0);
+    mkdirSync(join(repo, '.github'), { recursive: true });
+    writeFileSync(join(repo, '.github/release.md'), '# Release\n\nimported with sync.include_hidden\n');
+    expect(estimateInlineNewTokens([{ ...source, restored_paths: ['.github/release.md'] }], CURRENT).tokens).toBeGreaterThan(0);
   });
 
   test('first sync (last_commit null) → full-tree ceiling', () => {

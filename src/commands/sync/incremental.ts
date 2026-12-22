@@ -19,7 +19,7 @@ import { runRenamesPhase } from './renames.ts';
 import { readUpstreamDivergence, type UpstreamResultField } from '../../core/sync-upstream-rewrite.ts';
 import { createSyncRun, abortUnpersistedPin, registerCheckpointCleanup, type SyncPlan } from './sync-run.ts';
 import { scanClassicReasons, withReasonNotices } from './reasons.ts';
-import { moveBackDiscardedRenames, noteWorkingTreePaths } from './working-tree-paths.ts';
+import { moveBackDiscardedRenames, noteWorkingTreePaths, recordImportedPaths } from './working-tree-paths.ts';
 
 export async function performSyncInner(engine: BrainEngine, opts: SyncOpts): Promise<SyncResult & UpstreamResultField> {
   // #5988: content refusals are held, not failed; every exit reports the holds.
@@ -91,9 +91,15 @@ async function runPlannedPhases(engine: BrainEngine, plan: SyncPlan): Promise<Sy
   // NOTE: none of the phase calls below may run inside engine.transaction().
   // importFromContent opens its own per-file transaction and PGLite
   // transactions are not reentrant (#132 — see imports.ts).
-  return (await runDeletesPhase(run, plan, progress))
-    ?? (await runRenamesPhase(run, plan, progress, noEmbed))
-    ?? (await runImportsPhase(run, plan, progress, noEmbed))
+  let ended: SyncResult | undefined;
+  try {
+    ended = (await runDeletesPhase(run, plan, progress))
+      ?? (await runRenamesPhase(run, plan, progress, noEmbed))
+      ?? (await runImportsPhase(run, plan, progress, noEmbed));
+  } finally {
+    if (plan.workingTreePaths) await recordImportedPaths(engine, plan.workingTreePaths);
+  }
+  return ended
     ?? (await finalizeIncrementalSync(run, plan, { noEmbed, typeWarningsEnabled, start }));
 }
 

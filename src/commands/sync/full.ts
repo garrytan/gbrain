@@ -60,7 +60,7 @@ import { heldRenameOrigins, holdClassicFile, holdRefusedImport, moveHeldRenames,
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { fileHistory, scanClassicReasons, withReasonNotices } from './reasons.ts';
-import { moveBackDiscardedRenames, noteWorkingTreePaths, openWorkingTreePaths, settleWorkingTreePaths, type WorkingTreePaths } from './working-tree-paths.ts';
+import { moveBackDiscardedRenames, noteImportedPath, noteWorkingTreePaths, recordImportedPaths, openWorkingTreePaths, settleWorkingTreePaths, type WorkingTreePaths } from './working-tree-paths.ts';
 import { buildLosslessWorkingTreeManifest } from '../../core/sync-delta.ts';
 import { OperationError } from '../../core/ops/contract.ts';
 
@@ -169,6 +169,7 @@ export async function performFullSync(
       onFileResult: async (path, filePath, fileResult) => {
         noteScreenedImport(holds, path, fileResult);
         if (await holdRefusedImport(engine, holds, path, filePath, fileResult)) return 'held';
+        if (fileResult.status === 'imported' || (fileResult.status === 'skipped' && !fileResult.error)) await noteImportedPath(engine, workingTreePaths, path);
         // GBRA-133 PR 3a: an imported page is committed work, so the sync deadline extends while a full import lands pages.
         if (fileResult.status === 'imported') noteCommittedProgress();
         return undefined;
@@ -176,6 +177,7 @@ export async function performFullSync(
     });
     if (opts.signal?.aborted) throw new ImportAbortError('interrupted', 1, result);
   } catch (error) {
+    if (workingTreePaths) await recordImportedPaths(engine, workingTreePaths);
     assertSourceFilesystemActive(true);
     if (!(error instanceof ImportAbortError) || !error.partialResult || !opts.signal?.aborted || currentJobSignal()?.aborted) throw error;
     const partial = error.partialResult;
@@ -196,6 +198,7 @@ export async function performFullSync(
   // the whole tree, so any previously-tracked failing path that ISN'T failing
   // now has been resolved → clear it (resets its auto-skip streak); current
   // failures still climb their attempts.
+  if (workingTreePaths) await recordImportedPaths(engine, workingTreePaths);
   const fullSourceId = opts.sourceId ?? DEFAULT_SOURCE_ID;
   const fullFailureSet = new Set(result.failures.map(f => f.path));
   const holdScopePrefix = holdRoot !== syncScopeRoot ? relative(holdRoot, syncScopeRoot).replace(/\\/g, '/') : '';
@@ -234,7 +237,10 @@ export async function performFullSync(
     await writeSyncAnchor(engine, opts.sourceId, 'repo_path', anchorPath);
     await writeChunkerVersion(engine, opts.sourceId, chunkerStamp());
     await recordMetafilePagesApplied(engine, fullSourceId, metafilePages);
-    if (workingTreePaths) await settleWorkingTreePaths(engine, workingTreePaths, fullFailureSet);
+    if (workingTreePaths) {
+      await recordImportedPaths(engine, workingTreePaths);
+      await settleWorkingTreePaths(engine, workingTreePaths, fullFailureSet);
+    }
   };
 
   let fullGate: Awaited<ReturnType<typeof applySyncFailureGate>>;
@@ -538,7 +544,7 @@ async function openFullSyncWorkingTreePaths(engine: BrainEngine, opts: SyncOpts,
   const scopeRel = (path: string) => scope && inScope(path) ? path.slice(scope.length + 1) : path;
   const metafilePage = metafilePagePredicate(metafilePages, firstMetafileHead(diskMetafileHeads(gitContextRoot), gitMetafileHeads(gitContextRoot, commits).read), scopeRel);
   const syncable = { strategy: opts.strategy, includeHidden: opts.includeHidden, metafilePage, ...(scope ? { scopeRel } : {}) };
-  return openWorkingTreePaths(engine, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, gitRoot: gitContextRoot, manifest, pagePath: slugRoot ? path => path : scopeRel,
+  return openWorkingTreePaths(engine, { importsUncommitted: true, sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, gitRoot: gitContextRoot, manifest, pagePath: slugRoot ? path => path : scopeRel,
     selected: path => inScope(path) && !(opts.exclude?.length && matchesAnyGlob(scopeRel(path), opts.exclude)) && isSyncable(path, syncable) });
 }
 

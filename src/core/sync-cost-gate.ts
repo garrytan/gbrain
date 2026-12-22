@@ -327,7 +327,7 @@ export function estimateInlineNewTokens(
       ...delta.manifest.added.filter(p => isSyncable(p, syncOpts)),
       ...delta.manifest.modified.filter(p => isSyncable(p, syncOpts)),
       ...delta.manifest.renamed.filter(r => isSyncable(r.to, syncOpts)).map(r => r.to),
-      ...(src.restored_paths ?? []).filter(p => isSyncable(p, syncOpts)),
+      ...(src.restored_paths ?? []),
     ]);
     tokens += estimateDeltaTokens(localPath, changedPaths);
     changedSources++;
@@ -557,12 +557,13 @@ export async function runInlineCostGate(
   }
 
   // ── Inline path ───────────────────────────────────────────────
-  const priced = await Promise.all(sources.map(async src => src.local_path && src.sourceId
+  const managed = await readManagedMode(engine).catch(() => false);
+  const priced = await Promise.all(sources.map(async src => !managed && src.local_path && src.sourceId
     ? { ...src, restored_paths: await restoredWorkingTreePaths(engine, src.sourceId, src.local_path) } : src));
   const inline = estimateInlineNewTokens(priced, chunkerStamp(), {
     forceFullTree: ctx.includeGitignored === true,
     noPull: ctx.noPull === true,
-    chunkerDriftWalks: full === true || !(await readManagedMode(engine).catch(() => false)),
+    chunkerDriftWalks: full === true || !managed,
     metafilePages: await readMetafilePagesMode(engine),
   });
   // D7A: `--full` runs `performFullSync` → `runEmbedCore({stale:true})`, which
