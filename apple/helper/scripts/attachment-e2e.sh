@@ -13,7 +13,7 @@
 # It writes to the Messages folder, so it refuses to run anywhere else.
 set -euo pipefail
 
-[ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || {
+[ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ "$(id -un)" = runner ] || {
   echo "attachment-e2e.sh changes the Messages folder, so it runs only on a throwaway GitHub runner." >&2
   exit 1
 }
@@ -101,7 +101,7 @@ step "today's helper, before attachments ($before)"
 git -C "$repo" fetch -q --depth=1 origin "$before"
 git -C "$repo" worktree add -q --detach "$work/before" FETCH_HEAD
 [ ! -e "$work/before/apple/helper/Sources/HelperCore/Attachments.swift" ] || die "$before already reads attachments"
-rm -f "$config"
+[ ! -e "$config" ] || mv "$config" "$work/config.before"
 bash "$work/before/apple/helper/scripts/install.sh" >"$work/install.log" 2>&1 || { cat "$work/install.log"; die "installing the earlier helper"; }
 identity="$(designated)"
 "$helper" init --port "$port" --enable imessage
@@ -176,7 +176,7 @@ same "with attachments on"
 step "nothing was imported and nothing was logged"
 gbrain stats --json 2>/dev/null | cmp - "$work/stats.before" || die "the brain changed"
 grep -q 'route=/v1/imessage/attachment-text status=200' "$log" || die "the log has no attachment request to check"
-sudo log show --start "$started" --style compact --predicate 'process == "gbrain-apple-helper"' >"$work/system.log" 2>/dev/null
+sudo log show --start "$started" --style compact --predicate 'process == "gbrain-apple-helper" OR process == "gbrain-attachment-reader"' >"$work/system.log" 2>/dev/null
 for secret in Zebra Walrus Otter Heron ticket.png plan.pdf Attachments/a 15550100 GUID- ATT- "$reader"; do
   ! grep -qF -- "$secret" "$log" || die "the helper's log names '$secret'"
   ! grep -F -- "$secret" "$work/system.log" | head -n 3 | grep . || die "the system log names '$secret'"

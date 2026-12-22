@@ -20,10 +20,10 @@ func patientLimits() -> ExtractLimits {
 let attachmentToken = "synthetic-attachment-token"
 
 func attachmentRouter(_ fixture: Fixture, worker: String = workerPath, limits: ExtractLimits = patientLimits(), listener: Listener = .loopback,
-                      enabled: Set<String> = ["imessage"]) -> Router {
+                      enabled: Set<String> = ["imessage"], allowed: @escaping () -> Bool = { true }) -> Router {
     let reader = TokenGrant(name: "attachments", verifier: Token.verifier(fromHex: Token.hexDigest(attachmentToken))!,
                             scopes: [SourceCatalog.readScope("imessage"), AttachmentReader.scope])
-    let settings = RouterSettings(listener: listener, liveGrants: { grants() + [reader] }, liveEnabled: { enabled }, sources: [IMessageSource(dbPath: fixture.path)],
+    let settings = RouterSettings(listener: listener, liveGrants: { grants() + (allowed() ? [reader] : []) }, liveEnabled: { enabled }, sources: [IMessageSource(dbPath: fixture.path)],
                                   version: "test", attachments: AttachmentReader(dbPath: fixture.path, extractor: Extractor(executable: worker, limits: limits)))
     return Router(settings: settings, localAddresses: { [macTailnet] })
 }

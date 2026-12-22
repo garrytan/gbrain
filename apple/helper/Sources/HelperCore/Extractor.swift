@@ -7,6 +7,7 @@ public struct ExtractLimits {
     public var maxPages = 20
     public var maxPageCharacters = 200_000
     public var maxOutputBytes = 32_000_000
+    public var maxMemory: UInt64 = 3_000_000_000
     public var softSeconds: Double = 20
     public var hardSeconds: Double = 60
 
@@ -73,7 +74,7 @@ public final class Extractor {
         if let failure = lines.lazy.compactMap(\.failure).first { throw Self.problem(failure, limits: limits) }
         let pages = Array(zip(lines.compactMap(\.page), page...).prefix { $0.page == $1 }.map(\.0))
         guard let header = lines.first, let type = header.type, let pageCount = header.pageCount, !pages.isEmpty else {
-            throw run.timedOut ? Problem.attachmentTimeout : Problem.attachmentExtractFailed
+            throw run.stopped ?? Problem.attachmentExtractFailed
         }
         return Extraction(type: type, pageCount: pageCount, pages: pages)
     }
@@ -89,7 +90,7 @@ public final class Extractor {
         }
     }
 
-    func runWorker(_ data: Data, page: Int, maxPages: Int) throws -> (output: Data, timedOut: Bool) {
+    func runWorker(_ data: Data, page: Int, maxPages: Int) throws -> (output: Data, stopped: Problem?) {
         let arguments = ["extract-worker", String(page), String(maxPages), String(limits.softSeconds), String(limits.maxPixels), String(limits.maxPageCharacters)]
         guard let process = try? Worker.process(executable: executable, arguments: arguments) else { throw Problem.attachmentExtractFailed }
         let input = Pipe(), output = Pipe()
@@ -106,12 +107,13 @@ public final class Extractor {
         let descriptor = output.fileHandleForReading.fileDescriptor
         var collected = Data()
         var chunk = [UInt8](repeating: 0, count: 1 << 16)
-        var timedOut = false
+        var stopped: Problem?
         while true {
             let remaining = deadline.timeIntervalSinceNow
-            guard remaining > 0 else { timedOut = true; break }
+            guard remaining > 0 else { stopped = .attachmentTimeout; break }
+            guard Self.memory(of: process.processIdentifier) <= limits.maxMemory else { stopped = .attachmentTooLarge("Reading the file needs more than \(limits.maxMemory / 1_000_000) MB of memory."); break }
             var poller = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
-            guard poll(&poller, 1, Int32(min(remaining, 1) * 1000) + 1) > 0 else { continue }
+            guard poll(&poller, 1, Int32(min(remaining, 0.2) * 1000) + 1) > 0 else { continue }
             let count = read(descriptor, &chunk, chunk.count)
             guard count > 0 else { break }
             collected.append(contentsOf: chunk[0..<count])
@@ -120,6 +122,14 @@ public final class Extractor {
         kill(process.processIdentifier, SIGKILL)
         process.waitUntilExit()
         if let end = collected.lastIndex(of: UInt8(ascii: "\n")) { collected = collected[...end] } else { collected = Data() }
-        return (collected, timedOut)
+        return (collected, stopped)
+    }
+
+    static func memory(of pid: pid_t) -> UInt64 {
+        var usage = rusage_info_v0()
+        let status = withUnsafeMutablePointer(to: &usage) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V0, $0) }
+        }
+        return status == 0 ? usage.ri_phys_footprint : 0
     }
 }

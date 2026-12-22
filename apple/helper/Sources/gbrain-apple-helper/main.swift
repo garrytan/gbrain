@@ -112,10 +112,10 @@ case "token":
     switch arguments.dropFirst().first {
     case "add":
         guard let verifier = value("--verifier") else { fail("token add needs --verifier <sha256 of the token>", code: 64) }
-        config.tokens.removeAll { $0.name == tokenName }
-        config.tokens.append(TokenEntry(name: tokenName, verifier: verifier.lowercased(), scopes: values("--scope")))
+        let lostAttachments = config.replaceToken(TokenEntry(name: tokenName, verifier: verifier.lowercased(), scopes: values("--scope")))
         save(config)
         print("token \(tokenName) saved")
+        if lostAttachments { print("This is a different token, so attachment reading is off for it. To allow it: \(name) attachments-setup --token \(tokenName)") }
     case "remove":
         guard config.tokens.contains(where: { $0.name == tokenName }) else { fail("no token named \(tokenName)", code: 1) }
         config.tokens.removeAll { $0.name == tokenName }
@@ -138,8 +138,9 @@ case "attachments-setup":
         exit(0)
     }
     guard let tokenName else { fail("attachments-setup needs --token <the name of a token that reads messages>, or --off", code: 64) }
+    let before = loadConfig().0
     do {
-        var preview = loadConfig().0
+        var preview = before
         try preview.allowAttachments(token: tokenName)
     } catch {
         fail("\(error). Nothing was changed.", code: 1)
@@ -147,6 +148,7 @@ case "attachments-setup":
     print("Testing the attachment reader on a made-up picture and a made-up PDF. The first run can take a minute while macOS prepares its text model.")
     if let problem = SelfTest.run(executable: workerPath) { fail("\(problem). Attachment reading was not turned on.", code: 1) }
     var config = lockedConfig()
+    guard config.attachments == before.attachments else { fail("The attachment setting changed while the test ran, so nothing was changed. Run the command again if you still want it.", code: 1) }
     do {
         try config.allowAttachments(token: tokenName)
     } catch {
@@ -159,8 +161,8 @@ case "extract-worker":
     exit(Worker.main(arguments: Array(arguments.dropFirst()), executable: programPath))
 
 case "check-worker-sandbox":
-    guard arguments.count == 3, let port = UInt16(arguments[2]) else { fail(usage, code: 64) }
-    let leaks = Worker.confinementLeaks(executable: programPath, readable: arguments[1], port: port)
+    guard arguments.count == 3, let file = UUID(uuidString: arguments[1]), let port = UInt16(arguments[2]) else { fail(usage, code: 64) }
+    let leaks = Worker.confinementLeaks(executable: programPath, file: file, port: port)
     print(leaks.isEmpty ? "confined" : leaks.joined(separator: ", "))
     exit(leaks.isEmpty ? 0 : 1)
 

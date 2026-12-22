@@ -23,7 +23,8 @@ public enum Worker {
     static let images = ["public.png", "public.jpeg", "public.heic", "public.heif", "public.tiff", "public.avif", "com.compuserve.gif", "org.webmproject.webp", "com.microsoft.bmp"]
 
     /// The worker's own home folder. The system keeps its compiled recognition model there between runs, and nothing but the worker uses the folder.
-    static let home = String(cString: getpwuid(getuid()).pointee.pw_dir) + "/Library/Caches/io.gbrain.apple-helper.attachments"
+    static let home = caches + "/io.gbrain.apple-helper.attachments"
+    static let caches = String(cString: getpwuid(getuid()).pointee.pw_dir) + "/Library/Caches"
 
     /// The copy of this program the worker runs from. macOS takes a program in Contents/MacOS for the app itself, and PDFKit then registers it
     /// as a running app, which the sandbox refuses and which ends the process. So the installed app keeps a copy in Contents/Helpers.
@@ -98,10 +99,15 @@ public enum Worker {
 
     static let checkAttribute = "io.gbrain.check"
 
+    static func checkFile(_ id: UUID) -> String { caches + "/gbrain-self-test-\(id.uuidString)" }
+
     /// Enters the sandbox and tries what a hostile file would: returns the attempts that got through, or a reason the check itself didn't work.
-    public static func confinementLeaks(executable: String, readable: String, port: UInt16) -> [String] {
+    /// It first makes sure each attempt works without the sandbox. Any program can start this process with the app's permissions, so it takes no path
+    /// and touches only a file with the self-test's name and attribute, never one a link points to.
+    public static func confinementLeaks(executable: String, file: UUID, port: UInt16) -> [String] {
+        let readable = checkFile(file)
         func opens(_ path: String, _ flags: Int32) -> Bool {
-            let file = Darwin.open(path, flags, 0o600)
+            let file = Darwin.open(path, flags | O_NOFOLLOW, 0o600)
             if file >= 0 { close(file) }
             return file >= 0
         }
@@ -136,8 +142,8 @@ public enum Worker {
             unlink(target)
             return true
         }
-        func clones() -> Bool { copies { clonefile($0, $1, 0) } }
-        func links() -> Bool { copies { link($0, $1) } }
+        func clones() -> Bool { copies { clonefile($0, $1, UInt32(CLONE_NOFOLLOW)) } }
+        func links() -> Bool { copies { linkat(AT_FDCWD, $0, AT_FDCWD, $1, 0) } }
         /// Removing the folder can't succeed while a file is in it, so this only shows whether the attempt is refused outright.
         func removesItsFolder() -> Bool {
             let target = home + "/check-\(getpid())"
@@ -145,13 +151,13 @@ public enum Worker {
             defer { unlink(target) }
             return rmdir(home) == 0 || errno != EPERM
         }
-        func readsAttributes() -> Bool { getxattr(readable, checkAttribute, nil, 0, 0, 0) >= 0 }
+        func readsAttributes() -> Bool { getxattr(readable, checkAttribute, nil, 0, 0, XATTR_NOFOLLOW) >= 0 }
         func seesPrograms() -> Bool {
             var name = [CChar](repeating: 0, count: 256)
             return proc_name(getppid(), &name, UInt32(name.count)) > 0
         }
         let keychain = "com.apple.SecurityServer"
-        guard opens(readable, O_RDONLY), connects(), starts(), reaches(keychain), clones(), links(), removesItsFolder(), readsAttributes(), seesPrograms() else { return ["the check could not run"] }
+        guard readsAttributes(), opens(readable, O_RDONLY), connects(), starts(), reaches(keychain), clones(), links(), removesItsFolder(), seesPrograms() else { return ["the check could not run"] }
         guard enterSandbox(executable: executable) else { return ["the sandbox did not start"] }
         let attempts = [("reads files", opens(readable, O_RDONLY)), ("writes files", opens(readable + ".written", O_WRONLY | O_CREAT)), ("clones files", clones()),
                         ("links files", links()), ("removes its own folder", removesItsFolder()), ("reads file attributes", readsAttributes()), ("sees other programs", seesPrograms()), ("connects", connects()),

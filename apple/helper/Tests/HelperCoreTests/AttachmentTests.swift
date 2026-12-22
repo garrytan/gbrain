@@ -247,6 +247,34 @@ let group = "chat900001"
         #expect(ask(attachmentRouter(fixture, worker: executableScript(fixture, "exit 9")), attachmentTarget(friend, 1, 1)).code == "attachment_extract_failed")
     }
 
+    @Test func aFileThatNeedsTooMuchMemoryIsStopped() {
+        let fixture = Fixture.withAttachments()
+        fixture.attach(1, to: 1, path: fixture.file("image.png", png(["Huge"])))
+        var limits = ExtractLimits()
+        limits.maxMemory = 150_000_000
+        let started = Date()
+        let answer = ask(attachmentRouter(fixture, worker: executableScript(fixture, "exec /usr/bin/perl -e '$n = 300_000_000; $x = \"a\" x $n; sleep 30'"), limits: limits), attachmentTarget(friend, 1, 1))
+        #expect(answer.code == "attachment_too_large")
+        #expect((answer.body["detail"] as? String)?.contains("memory") == true)
+        #expect(Date().timeIntervalSince(started) < 20)
+    }
+
+    @Test func turningItOffDuringAReadReturnsNoText() {
+        let fixture = Fixture.withAttachments()
+        fixture.attach(1, to: 1, path: fixture.file("image.png", png(["Late"])))
+        let started = fixture.directory.appendingPathComponent("started").path
+        let header = #"{"type":"public.png","pageCount":1}"#
+        let page = #"{"page":{"page":1,"method":"vision","text":"done","textStatus":"ok","truncated":false}}"#
+        let program = executableScript(fixture, "/usr/bin/touch '\(started)'\necho '\(header)'\necho '\(page)'")
+        #expect(ask(attachmentRouter(fixture, worker: program), attachmentTarget(friend, 1, 1)).texts == ["done"])
+        try! FileManager.default.removeItem(atPath: started)
+        let routed = send(attachmentRouter(fixture, worker: program, allowed: { !FileManager.default.fileExists(atPath: started) }),
+                          request(attachmentTarget(friend, 1, 1), auth: "Bearer \(attachmentToken)"))
+        #expect(FileManager.default.fileExists(atPath: started))
+        #expect(code(routed) == "attachments_not_allowed")
+        #expect(!String(decoding: routed.response.body, as: UTF8.self).contains("done"))
+    }
+
     @Test func aGapOrACutPageIsNeverComplete() {
         let fixture = Fixture.withAttachments()
         fixture.attach(1, to: 1, path: fixture.file("image.png", png(["Gap"])))
@@ -271,6 +299,20 @@ let group = "chat900001"
         #expect(ask(attachmentRouter(fixture), attachmentTarget(friend, 1, 1)).texts == ["Null date"])
     }
 
+    @Test func anUnsentMessageIsRefusedAndAnEditedOneIsRead() {
+        let fixture = Fixture.withAttachments()
+        let path = fixture.file("image.png", png(["Still here"]))
+        fixture.message(20, chat: 1, text: nil, date: minutes(20), handle: 1, edited: minutes(21))
+        fixture.message(21, chat: 1, text: nil, body: archive("\u{FFFC}new words"), date: minutes(22), handle: 1, edited: minutes(23))
+        fixture.message(22, chat: 1, text: nil, date: minutes(24), handle: 1)
+        for id in [20, 21, 22] as [Int64] { fixture.attach(id, to: id, path: path) }
+        let r = attachmentRouter(fixture)
+        #expect(ask(r, attachmentTarget(friend, 20, 20)).code == "attachment_not_found")
+        #expect(ask(r, "/v1/imessage/attachments?thread_id=\(friend)&message_id=GUID-20").code == "attachment_not_found")
+        #expect(ask(r, attachmentTarget(friend, 21, 21)).texts == ["Still here"])
+        #expect(ask(r, attachmentTarget(friend, 22, 22)).texts == ["Still here"])
+    }
+
     @Test func aLinkedAttachmentsFolderIsRefused() {
         let fixture = Fixture.withAttachments()
         try! FileManager.default.removeItem(atPath: fixture.attachments)
@@ -284,6 +326,31 @@ let group = "chat900001"
 
     @Test func theWorkerCannotReachFilesTheNetworkOrOtherServices() {
         #expect(SelfTest.run(executable: workerPath) == nil)
+    }
+
+    @Test func theSandboxCheckTouchesOnlyTheSelfTestsOwnFile() throws {
+        func check(_ file: String) throws -> (status: Int32, output: String) {
+            let process = try Worker.process(executable: workerPath, arguments: ["check-worker-sandbox", file, "9"])
+            let output = Pipe()
+            process.standardOutput = output
+            process.standardError = output
+            try process.run()
+            let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            process.waitUntilExit()
+            return (process.terminationStatus, text)
+        }
+        let fixture = Fixture()
+        let secret = fixture.directory.appendingPathComponent("secret").path
+        try Data("private".utf8).write(to: URL(fileURLWithPath: secret))
+        setxattr(secret, Worker.checkAttribute, "1", 1, 0, 0)
+        #expect(try check(secret).status == 64)
+        let id = UUID()
+        symlink(secret, Worker.checkFile(id))
+        defer { unlink(Worker.checkFile(id)) }
+        let linked = try check(id.uuidString)
+        #expect(linked.status == 1)
+        #expect(linked.output.contains("the check could not run"))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: Worker.home).allSatisfy { !$0.hasPrefix("check-") })
     }
 
     @Test func theInstalledAppReadsAttachmentsFromItsOwnCopyOfTheProgram() {
@@ -392,6 +459,15 @@ let group = "chat900001"
         #expect(try config.validated().grants.map { $0.scopes.contains(AttachmentReader.scope) } == [true, false])
         let written = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(config)) as? [String: Any])
         #expect((written["tokens"] as? [[String: Any]])?.first?["scopes"] as? [String] == ["read:imessage"])
+        let sameToken = TokenEntry(name: "sync", verifier: Token.hexDigest(token).uppercased(), scopes: ["read:imessage"])
+        let lostSame = config.replaceToken(sameToken)
+        #expect(!lostSame)
+        #expect(config.attachments?.tokens == ["sync"])
+        let lostDifferent = config.replaceToken(TokenEntry(name: "sync", verifier: Token.hexDigest("another"), scopes: ["read:imessage"]))
+        #expect(lostDifferent)
+        #expect(config.attachments == nil)
+        #expect(config.tokens.map(\.name) == ["contacts", "sync"])
+        try config.allowAttachments(token: "sync")
         config.stopAttachments(token: "sync")
         #expect(config.attachments == nil)
         config.tokens[0].scopes.append(AttachmentReader.scope)

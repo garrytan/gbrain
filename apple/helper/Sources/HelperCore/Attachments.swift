@@ -28,11 +28,14 @@ extension Reader {
             .map { column("attachment", $0, "a", fallback: "NULL") }.joined(separator: ", ")
     }
 
+    /// An unsent message has a retraction date, or on newer systems an edit date and no body left.
     func attachmentSQL(chatCount: Int, one: Bool) -> String {
         """
         SELECT m.ROWID, a.guid, a.filename, \(attachmentFieldsSQL())
         FROM message m JOIN message_attachment_join maj ON maj.message_id = m.ROWID JOIN attachment a ON a.ROWID = maj.attachment_id
         WHERE m.guid = ?\(one ? " AND a.guid = ?" : "") AND COALESCE(\(column("message", "date_retracted", "m", fallback: "0")), 0) = 0
+          AND NOT (COALESCE(\(column("message", "date_edited", "m", fallback: "0")), 0) <> 0 AND LENGTH(COALESCE(m.text, '')) = 0
+                   AND LENGTH(COALESCE(\(column("message", "attributedBody", "m", fallback: "NULL")), '')) = 0)
           AND EXISTS (SELECT 1 FROM chat_message_join cmj WHERE cmj.message_id = m.ROWID AND cmj.chat_id IN (\(placeholders(chatCount))))
         ORDER BY a.ROWID\(one ? " LIMIT 1" : "")
         """

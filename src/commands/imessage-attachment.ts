@@ -5,7 +5,7 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { resolveApiToken } from '../core/connectors/credentials.ts';
-import { ATTACHMENT_TRUST, attachmentHelper, type AttachmentHelperOpts, type AttachmentProblem } from '../core/apple/attachment-client.ts';
+import { ATTACHMENT_NOTICE, ATTACHMENT_TRUST, attachmentHelper, type AttachmentHelperOpts, type AttachmentProblem } from '../core/apple/attachment-client.ts';
 import { IMESSAGE_HELPER_PORT_KEY } from '../core/imessage/types.ts';
 import { OperationError } from '../core/ops/contract.ts';
 
@@ -54,7 +54,7 @@ function count(flags: Map<string, string>, name: string): number | undefined {
 
 const explain = (problem: AttachmentProblem) => `${problem.code}: ${problem.detail}${problem.fix ? `\n${problem.fix}` : ''}`;
 
-export async function runImessageAttachment(engine: BrainEngine, args: string[], seams: Pick<AttachmentHelperOpts, 'fetchImpl' | 'sleep'> = {}): Promise<void> {
+export async function runImessageAttachment(engine: BrainEngine, args: string[], seams: Pick<AttachmentHelperOpts, 'fetchImpl' | 'sleep' | 'now'> = {}): Promise<void> {
   const sub = args[0];
   if (!sub || sub === '--help' || sub === '-h' || args.includes('--help')) { console.log(HELP); return; }
   if (sub !== 'list' && sub !== 'text') throw badRequest(`Unknown imessage-attachment command ${sub}.`);
@@ -74,7 +74,7 @@ export async function runImessageAttachment(engine: BrainEngine, args: string[],
       return;
     }
     console.log(json ? JSON.stringify({ status: 'ok', trust: ATTACHMENT_TRUST, thread_id: threadId, message_id: messageId, attachments: found.attachments })
-      : found.attachments.map(a => [a.id, a.mime_type ?? a.uti ?? 'unknown type', a.bytes === null ? 'unknown size' : `${a.bytes} bytes`].join('  ')).join('\n'));
+      : [`Names and types below come from the sender. ${ATTACHMENT_NOTICE}`, ...found.attachments.map(a => [a.id, a.mime_type ?? a.uti ?? 'unknown type', a.bytes === null ? 'unknown size' : `${a.bytes} bytes`].join('  '))].join('\n'));
     return;
   }
   if (!attachmentId) throw badRequest('text needs --attachment; gbrain imessage-attachment list shows a message\'s attachment ids.');

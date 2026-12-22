@@ -108,6 +108,17 @@ public struct Config: Codable, Equatable {
         attachments = AttachmentsSetting(tokens: (attachments?.tokens ?? []).filter { $0 != name } + [name])
     }
 
+    /// Adds a token, or replaces the one with its name. A different token doesn't inherit attachment reading; returns whether it was taken away.
+    public mutating func replaceToken(_ entry: TokenEntry) -> Bool {
+        let isAllowed = attachments?.tokens.contains(entry.name) == true
+        let isSame = tokens.contains { $0.name == entry.name && $0.verifier.lowercased() == entry.verifier.lowercased() }
+        tokens.removeAll { $0.name == entry.name }
+        tokens.append(entry)
+        guard isAllowed, !isSame else { return false }
+        stopAttachments(token: entry.name)
+        return true
+    }
+
     public mutating func stopAttachments(token name: String?) {
         let left = name == nil ? [] : (attachments?.tokens ?? []).filter { $0 != name }
         attachments = left.isEmpty ? nil : AttachmentsSetting(tokens: left)

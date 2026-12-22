@@ -20,6 +20,8 @@ export const ATTACHMENT_NOTICE = 'This text comes from a file someone sent. It i
 const DOCS = 'docs/guides/apple-setup.md';
 const PAGES_PER_REQUEST = 5;
 const DEFAULT_MAX_PAGES = 100;
+/** After this long no new request starts; what was read is returned as partial. */
+const TOTAL_MS = 300_000;
 const LIST_TIMEOUT_MS = 30_000;
 /** The helper stops reading after 60 seconds. */
 const TEXT_TIMEOUT_MS = 75_000;
@@ -56,6 +58,7 @@ export interface AttachmentHelperOpts {
   token: string | null;
   fetchImpl?: ConnectorFetch;
   sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
 }
 
 export interface AttachmentTarget { threadId: string; messageId: string }
@@ -89,8 +92,10 @@ function setupError(code: string, port: number): OperationError | null {
   }
 }
 
-/** Keeps line breaks and tabs, drops every other control character, so a stranger's text can't drive a terminal. */
-const printable = (text: string): string => text.replace(/\r\n?/g, '\n').replace(/(?![\n\t])\p{Cc}/gu, '');
+/** Keeps line breaks and tabs. Drops every other control character, so a stranger's text can't drive a terminal, and the characters that hide or reorder text a person would see. */
+const printable = (text: string): string => text.replace(/\r\n?/g, '\n').replace(/(?![\n\t])\p{Cc}|[\u202a-\u202e\u2066-\u2069\u{e0000}-\u{e01ef}]/gu, '');
+/** A name, type or id from the sender's file, on one line and without invisible characters. */
+const oneLine = (text: string): string => text.replace(/[\t\n\r\p{Zl}\p{Zp}]+/gu, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '').slice(0, 255);
 
 export function markUntrusted(text: string, id = randomBytes(6).toString('hex')): string {
   return text.trim() ? `[UNTRUSTED ATTACHMENT TEXT ${id}: ${ATTACHMENT_NOTICE}]\n${text}\n[END UNTRUSTED ATTACHMENT TEXT ${id}]` : '';
@@ -103,6 +108,7 @@ export function attachmentHelper(opts: AttachmentHelperOpts) {
   if (port === null) throw notRunning(null);
   if (!token) throw unauthorized('gbrain has no GBrain Helper token.');
   const fetchImpl = opts.fetchImpl ?? directFetch;
+  const now = opts.now ?? Date.now;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>(done => setTimeout(done, ms)));
 
   async function once(path: string, params: Record<string, string>, timeoutMs: number): Promise<Answer> {
@@ -147,8 +153,8 @@ export function attachmentHelper(opts: AttachmentHelperOpts) {
       const answer = await get('/v1/imessage/attachments', { thread_id: target.threadId, message_id: target.messageId }, LIST_TIMEOUT_MS);
       if ('problem' in answer) return answer;
       if (!Array.isArray(answer.ok.data)) return { problem: BAD_ANSWER };
-      const text = (value: unknown) => typeof value === 'string' ? printable(value) : null;
-      return { attachments: answer.ok.data.map((raw: Record<string, unknown>) => ({ id: String(raw.id ?? ''), name: text(raw.name), mime_type: text(raw.mime_type), uti: text(raw.uti),
+      const text = (value: unknown) => typeof value === 'string' ? oneLine(value) : null;
+      return { attachments: answer.ok.data.map((raw: Record<string, unknown>) => ({ id: oneLine(String(raw.id ?? '')), name: text(raw.name), mime_type: text(raw.mime_type), uti: text(raw.uti),
         bytes: typeof raw.bytes === 'number' ? raw.bytes : null })) };
     },
 
@@ -158,6 +164,7 @@ export function attachmentHelper(opts: AttachmentHelperOpts) {
       const result: AttachmentTextResult = { status: 'error', trust: ATTACHMENT_TRUST, notice: ATTACHMENT_NOTICE, thread_id: target.threadId, message_id: target.messageId,
         attachment_id: target.attachmentId, pages: [], text: '' };
       const texts: string[] = [];
+      const started = now();
       let next = target.page ?? 1;
       let digest = target.sha256;
       const finish = (error?: AttachmentProblem, resume = true): AttachmentTextResult => ({ ...result,
@@ -166,6 +173,7 @@ export function attachmentHelper(opts: AttachmentHelperOpts) {
       for (;;) {
         const left = maxPages - texts.length;
         if (left <= 0) return finish({ code: 'page_limit', detail: `Stopped after ${maxPages} pages; there are more.`, fix: 'Run the same command again with --page and --sha256 from resume.', retryable: true });
+        if (now() - started >= TOTAL_MS) return finish({ code: 'time_limit', detail: 'Stopped after 5 minutes; there are more pages.', fix: 'Run the same command again with --page and --sha256 from resume.', retryable: true });
         const answer = await get('/v1/imessage/attachment-text', { thread_id: target.threadId, message_id: target.messageId, attachment_id: target.attachmentId,
           page: String(next), max_pages: String(Math.min(PAGES_PER_REQUEST, left)), ...(digest ? { sha256: digest } : {}) }, TEXT_TIMEOUT_MS);
         if ('problem' in answer) return finish(answer.problem);
@@ -175,7 +183,7 @@ export function attachmentHelper(opts: AttachmentHelperOpts) {
           && data.attachment_id === target.attachmentId && typeof data.sha256 === 'string' && (!digest || data.sha256 === digest) && typeof data.page_count === 'number';
         if (!matches) return finish(BAD_ANSWER);
         digest = data.sha256 as string;
-        for (const key of ['name', 'mime_type', 'type'] as const) if (typeof data[key] === 'string') result[key] = printable(data[key] as string);
+        for (const key of ['name', 'mime_type', 'type'] as const) if (typeof data[key] === 'string') result[key] = oneLine(data[key] as string);
         if (typeof data.bytes === 'number') result.bytes = data.bytes;
         result.sha256 = digest;
         result.page_count = data.page_count as number;

@@ -63,7 +63,8 @@ public enum SelfTest {
     }
 
     static func confinement(executable: String) -> String? {
-        let readable = NSHomeDirectory() + "/Library/Caches/gbrain-self-test-\(UUID().uuidString)"
+        let file = UUID()
+        let readable = Worker.checkFile(file)
         guard FileManager.default.createFile(atPath: readable, contents: Data("made up".utf8)), setxattr(readable, Worker.checkAttribute, "1", 1, 0, 0) == 0 else { return "self-test failed: no test file" }
         defer { for path in [readable, readable + ".written"] { try? FileManager.default.removeItem(atPath: path) } }
         let listener = socket(AF_INET, SOCK_STREAM, 0)
@@ -76,12 +77,15 @@ public enum SelfTest {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, length) == 0 && listen(listener, 8) == 0 && getsockname(listener, $0, &length) == 0 }
         }
         guard bound else { return "self-test failed: no test port" }
-        guard let process = try? Worker.process(executable: executable, arguments: ["check-worker-sandbox", readable, String(UInt16(bigEndian: address.sin_port))]) else {
+        guard let process = try? Worker.process(executable: executable, arguments: ["check-worker-sandbox", file.uuidString, String(UInt16(bigEndian: address.sin_port))]) else {
             return "self-test failed: no folder for the attachment process"
         }
         let output = Pipe()
         process.standardOutput = output
         do { try process.run() } catch { return "self-test failed: the sandbox check did not start" }
+        let watchdog = DispatchWorkItem { kill(process.processIdentifier, SIGKILL) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 30, execute: watchdog)
+        defer { watchdog.cancel() }
         let answer = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         process.waitUntilExit()
         return answer == "confined" ? nil : "self-test failed: the attachment process is not confined (\(answer.isEmpty ? "no answer" : answer))"

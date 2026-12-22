@@ -149,7 +149,12 @@ public final class Router {
 
     func read(_ request: HTTPRequest, attachments: AttachmentReader, grant: TokenGrant, route: String, requestId: String) -> Routed {
         answer(source: "imessage", grant: grant, route: route, requestId: requestId, needing: (AttachmentReader.scope, .attachmentsNotAllowed),
-               problem: { Problem.from($0, dbPath: attachments.dbPath) }) { try attachments.handle(path: request.path, query: request.query) }
+               problem: { Problem.from($0, dbPath: attachments.dbPath) }) {
+            let result = try attachments.handle(path: request.path, query: request.query)
+            // Reading a file can take a minute, and the owner may have turned it off meanwhile.
+            guard settings.grants().contains(grant), settings.enabled().contains("imessage") else { throw Problem.attachmentsNotAllowed }
+            return result
+        }
     }
 
     func read(_ request: HTTPRequest, from source: SourceModule, grant: TokenGrant, route: String, requestId: String) -> Routed {
