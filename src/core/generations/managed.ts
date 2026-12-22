@@ -66,6 +66,8 @@ export interface ActivationPlanIntent {
   /** The adapter context the activation reads the input and items with (atoms: the transcript file). */
   context: unknown;
   locator: string | null;
+  /** Held generation id being released by this activation, if any. */
+  releaseHoldId?: string;
   /** Completeness evidence the producer adds (PublishRequest.note). */
   note?: Record<string, unknown>;
 }
@@ -130,7 +132,7 @@ export async function planManagedGeneration<C>(engine: BrainEngine, adapter: Gen
     expectedGeneration: planned.expectedGeneration!, input: request.input ?? input, operationId, setHash, runId: request.runId ?? null, partial: request.partial === true,
     proof: request.proof ?? null, retiredBy: request.approved?.retiredBy ?? opts.retiredBy ?? adapter.retiredBy, approved: request.approved !== undefined,
     members: members.map(({ item: _item, ...member }) => member), kept, carried: plan.kind === 'publish' ? plan.carried : [],
-    context: request.context ?? null, locator: opts.locator ?? null, ...(request.note ? { note: request.note } : {}) } };
+    context: request.context ?? null, locator: opts.locator ?? null, ...(request.release ? { releaseHoldId: request.release.holdId } : {}), ...(request.note || request.release ? { note: { ...request.note, ...(request.release ? { released: request.release.reason } : {}) } } : {}) } };
 }
 
 /** Records an admitted activation and its members, in the admission transaction (before any member runs). */
@@ -154,16 +156,19 @@ export async function prepareGenerationActivation(engine: BrainEngine, row: Writ
       { fix: readFix('Shows the source owner and any write in flight, read-only.', { argv: ['gbrain', 'sources', 'writer', 'status', '--source', row.source_id, '--json'] }) });
   }
   const memberKeys = [...new Set([...p.members.map(member => member.slug), ...p.kept])];
+  const lockSlugs = [...new Set([...memberKeys, ...(p.carried ?? [])])];
   // A database-only kind journals its activation on the input page, bound to the revision it planned against.
-  return { observedRevision: typeof p.expected_revision === 'string' ? p.expected_revision : null, noop: true, additionalPageKeys: adapter.lockKeys(p.key, memberKeys),
+  return { observedRevision: typeof p.expected_revision === 'string' ? p.expected_revision : null, noop: true, additionalPageKeys: adapter.lockKeys(p.key, lockSlugs),
     validate: async tx => { await tx.executeRaw('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [generationKeyLock(p.key)]); },
     apply: async tx => {
       const live = await readLiveGeneration(tx, p.key);
       if ((live?.generation ?? 0) !== p.expectedGeneration) {
         throw generationFenced('stale_generation', p.key, `the live generation is ${live?.generation ?? 0}, the producer planned against ${p.expectedGeneration} (activation ${p.activationId})`);
       }
-      if (p.key.kind === 'chronicle_event' && typeof p.note?.released === 'string' && typeof p.runId === 'string' && p.runId.startsWith('release:')) {
-        const releaseHoldId = p.runId.slice('release:'.length);
+      const releaseHoldId = typeof p.releaseHoldId === 'string' && p.releaseHoldId
+        ? p.releaseHoldId
+        : (typeof p.note?.released === 'string' && typeof p.runId === 'string' && p.runId.startsWith('release:') ? p.runId.slice('release:'.length) : null);
+      if (releaseHoldId) {
         if (!await heldGenerationStillActive(tx.executeRaw.bind(tx), p.key, releaseHoldId)) {
           throw generationFenced('stale_generation', p.key, `held generation ${releaseHoldId} is no longer held (activation ${p.activationId})`);
         }

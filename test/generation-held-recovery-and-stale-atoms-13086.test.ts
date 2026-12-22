@@ -1313,5 +1313,98 @@ for (const backend of backends) {
         expect((err as OperationError).code).toBe('repair_preview_timeout');
       }, 120_000);
     });
+
+    test('Managed release race hardening: carried lock keys, managed atom hold-liveness fence, and atomic unchanged hold clear', async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        // 1. managed.ts:156 — prepareGenerationActivation locks carried event pages in additionalPageKeys
+        const carriedSlug = 'life/events/2026-12-21-carried-event';
+        const actId = randomUUID();
+        const prep = await prepareGenerationActivation(engine, {
+          id: actId,
+          request_id: actId,
+          source_id: 'default',
+          slug: '__generation_activate__',
+          operation: 'submit_job',
+          authority: { remote: false } as never,
+          intent: {
+            kind: GENERATION_ACTIVATE_INTENT,
+            activationId: actId,
+            key: { kind: 'chronicle_event', sourceId: 'default', ownerKey: 'depth:meetings/carried-lock' },
+            expectedGeneration: 1,
+            input: null,
+            operationId: 'op-carried-lock',
+            setHash: 'hash-carried-lock',
+            runId: 'release:h-carried',
+            partial: true,
+            proof: null,
+            retiredBy: 'chronicle-rejudge',
+            approved: false,
+            members: [],
+            kept: [],
+            carried: [carriedSlug],
+            context: null,
+            locator: null,
+            note: { released: 'shrunk' },
+            runKey: 'rk-carried',
+          },
+        } as never);
+        expect(prep.additionalPageKeys).toContainEqual({ sourceId: 'default', slug: carriedSlug });
+
+        // 2. managed.ts:165 — managed atom release-held (plan.kind==='publish') fences under lock when holdId was superseded by a newer hold
+        const supSlug = 'notes/atom-superseded-publish-race';
+        await putManagedNote(ctx, supSlug, BODY);
+        const supPage = (await engine.getPage(supSlug, { sourceId: 'default' }))!;
+        const supSession = (await managedAtomSession(engine, 'default'))!;
+        const supOrigin = await readAtomOrigin(engine, supSession, { kind: 'page', slug: supSlug, content: supPage.compiled_truth, contentHash: supPage.content_hash! });
+        const supAtomSlug = 'atoms/2026-12-21/superseded-atom-race-aabbccdd';
+        const supAtomMd = `---\ntype: atom\ntitle: Superseded Race Atom\nsource_slug: ${supSlug}\nsource_hash: ${supPage.content_hash!.slice(0, 16)}\nextracted_by: extract_atoms-v0.60\ndream_generated: true\nmanaged_extraction: true\n---\n\nSynthetic atom body for superseded managed release fence.\n`;
+        // Seed newer hold H2 while release attempts stale H1
+        await seedHeldRow(engine, { kind: 'atom', ownerKey: `source_slug:${supSlug}`, holdId: 'h-atom-newer-h2', proposal: [{ key: supAtomSlug, content: supAtomMd, identityHash: 'h2-id' }] });
+        const supPublishErr = await publishManagedAtomGeneration(engine, supSession, supOrigin, [{ slug: supAtomSlug, content: supAtomMd, links: [] }], {
+          key: { kind: 'atom', sourceId: 'default', ownerKey: `source_slug:${supSlug}` },
+          content: supPage.compiled_truth,
+          runId: 'release:h-atom-stale-h1',
+          release: { holdId: 'h-atom-stale-h1', reason: 'shrunk' },
+        }).catch(e => e);
+        expect(supPublishErr).toBeInstanceOf(OperationError);
+        expect((supPublishErr as OperationError).code).toBe('generation_fenced');
+        expect(await engine.executeRaw("SELECT hold_id FROM derived_generations WHERE state='held' AND owner_key=$1", [`source_slug:${supSlug}`])).toEqual([{ hold_id: 'h-atom-newer-h2' }]);
+
+        // 3. atom-maintenance.ts:410 — empty 0-item unchanged managed atom release fences inside managed_atom_complete tx without writing op_checkpoints or extract_atoms_page_state
+        const unchSupSlug = 'notes/atom-unchanged-superseded-race';
+        await putManagedNote(ctx, unchSupSlug, BODY);
+        const unchSupPage = (await engine.getPage(unchSupSlug, { sourceId: 'default' }))!;
+        const unchSupOrigin = await readAtomOrigin(engine, supSession, { kind: 'page', slug: unchSupSlug, content: unchSupPage.compiled_truth, contentHash: unchSupPage.content_hash! });
+        const unchPin = `${unchSupPage.content_hash}:0`;
+        await engine.executeRaw(
+          `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, input_pin, item_set_hash)
+           VALUES ('default', 'atom', $1, 1, 'live', 'live:unch-sup-atom', $2, 'empty-unch-sup')`,
+          [`source_slug:${unchSupSlug}`, unchPin],
+        );
+        await seedHeldRow(engine, { kind: 'atom', ownerKey: `source_slug:${unchSupSlug}`, holdId: 'h-unch-newer-h2', proposal: [] });
+        const unchSupErr = await publishManagedAtomGeneration(engine, supSession, unchSupOrigin, [], {
+          key: { kind: 'atom', sourceId: 'default', ownerKey: `source_slug:${unchSupSlug}` },
+          content: unchSupPage.compiled_truth,
+          runId: 'release:h-unch-stale-h1',
+          release: { holdId: 'h-unch-stale-h1', reason: 'attempts_exhausted' },
+        }).catch(e => e);
+        expect(unchSupErr).toBeInstanceOf(OperationError);
+        expect((unchSupErr as OperationError).code).toBe('generation_fenced');
+        expect(await engine.executeRaw("SELECT hold_id FROM derived_generations WHERE state='held' AND owner_key=$1", [`source_slug:${unchSupSlug}`])).toEqual([{ hold_id: 'h-unch-newer-h2' }]);
+        expect(await engine.executeRaw('SELECT 1 FROM extract_atoms_page_state WHERE page_id=$1', [unchSupPage.id])).toEqual([]);
+        expect(await engine.executeRaw("SELECT 1 FROM op_checkpoints WHERE op='managed-atoms' AND completed_keys::text LIKE $1", [`%${unchSupPage.content_hash}%`])).toEqual([]);
+        // Now releasing the actual active hold h-unch-newer-h2 succeeds atomically, clearing h-unch-newer-h2 and writing extract_atoms_page_state
+        const unchOk = await publishManagedAtomGeneration(engine, supSession, unchSupOrigin, [], {
+          key: { kind: 'atom', sourceId: 'default', ownerKey: `source_slug:${unchSupSlug}` },
+          content: unchSupPage.compiled_truth,
+          runId: 'release:h-unch-newer-h2',
+          release: { holdId: 'h-unch-newer-h2', reason: 'attempts_exhausted' },
+        });
+        expect(unchOk.state).toBe('unchanged');
+        expect(unchOk.receipts.every(r => r.state === 'committed')).toBe(true);
+        expect(await engine.executeRaw("SELECT hold_id FROM derived_generations WHERE state='held' AND owner_key=$1", [`source_slug:${unchSupSlug}`])).toEqual([]);
+        expect(await engine.executeRaw('SELECT 1 FROM extract_atoms_page_state WHERE page_id=$1', [unchSupPage.id])).toHaveLength(1);
+      });
+    }, 120_000);
   });
 }

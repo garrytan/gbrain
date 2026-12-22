@@ -108,6 +108,8 @@ export interface AtomIntent extends Record<string, unknown> {
   attempts?: number;
   /** Raw derived visibility before pre-preservation when a guarded visibility widening was held. */
   requested_visibility?: string;
+  /** Held generation identity cleared atomically inside managed_atom_complete for unchanged releases. */
+  releaseHold?: { key: GenerationKey; holdId: string };
 }
 
 const ownerStatusFix = (sourceId: string): Action => readFix(
@@ -404,19 +406,9 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
     approved: generation.approved, release: generation.release, expectedGeneration: generation.expectedGeneration }, { retiredBy: ATOM_RETIRED_BY_REEXTRACT, scope: generation.approved ? null : claim.runKey, locator: generation.locator ?? (effectiveOrigin.kind === 'transcript' ? effectiveOrigin.locator : null) });
   if (plan.kind === 'held') return { state: 'held', reason: plan.outcome.reason, holdId: plan.outcome.holdId, receipts: [] };
   if (plan.kind === 'unchanged') {
-    const unchangedRunKey = generation.release
-      ? digest(['managed-atoms-release-unchanged', generation.key.sourceId, generation.key.ownerKey, generation.release.holdId])
-      : undefined;
-    const receipts = generation.approved ? [] : await publishManagedAtoms(engine, session, effectiveOrigin, [], undefined, undefined, undefined, preparedAtoms.length > 0 ? generation.key : undefined, unchangedRunKey);
-    if (generation.release && receipts.every(r => r.state === 'committed')) {
-      const cleared = await engine.transaction(async tx => {
-        await lockGenerationKey(tx.executeRaw.bind(tx), generationKeyLock(generation.key));
-        return clearHeldGenerationRow(tx.executeRaw.bind(tx), generation.key, generation.release!.holdId);
-      });
-      if (!cleared) {
-        throw generationFenced('stale_generation', generation.key, `held generation ${generation.release.holdId} was already released or superseded`);
-      }
-    }
+    const unchangedRunKey = generation.release ? digest(['managed-atoms-release-unchanged', generation.key.sourceId, generation.key.ownerKey, generation.release.holdId]) : undefined;
+    const releaseHold = generation.release && !generation.approved ? { key: generation.key, holdId: generation.release.holdId } : undefined;
+    const receipts = generation.approved ? [] : await publishManagedAtoms(engine, session, effectiveOrigin, [], undefined, undefined, undefined, preparedAtoms.length > 0 ? generation.key : undefined, unchangedRunKey, releaseHold);
     return { state: 'unchanged', receipts };
   }
   // #9079: a release is its own run; under the drain's key its completion collides with the drain's for this input.
@@ -706,7 +698,7 @@ export interface ManagedAtomRetirement {
 
 export async function publishManagedAtoms(engine: BrainEngine, session: ManagedAtomSession, origin: AtomOrigin,
   atoms: Array<{ slug: string; content: string; links: LinkBatchInput[]; requestedVisibility?: string; generationKey?: GenerationKey; expectedTarget?: { pageId: number | null; revision: string | null } }>,
-  failure?: string, reviewedRetirements?: ManagedAtomRetirement[], heldAttempts?: number, retainedGenerationKey?: GenerationKey, runKeyOverride?: string): Promise<WriteReceipt[]> {
+  failure?: string, reviewedRetirements?: ManagedAtomRetirement[], heldAttempts?: number, retainedGenerationKey?: GenerationKey, runKeyOverride?: string, releaseHold?: { key: GenerationKey; holdId: string }): Promise<WriteReceipt[]> {
   const claim = atomClaim(session, origin);
   const key = runKeyOverride ?? claim.runKey;
   const advance = claim.checkpointKey ? { checkpointKey: claim.checkpointKey, expectedCheckpoint: claim.expectedCheckpoint ?? null } : {};
@@ -762,7 +754,7 @@ export async function publishManagedAtoms(engine: BrainEngine, session: ManagedA
     const children: string[] = [];
     const accepted: WriteRequest[] = [];
     for (const input of [...inputs, { slug: '__managed_atom_complete__', pageId: null,
-      intent: { kind: 'managed_atom_complete', runKey: key, origin, children, ...(failure ? { failure } : {}), ...(heldAttempts ? { attempts: heldAttempts } : {}), ...(retainedGenerationKey ? { retainedGenerationKey } : {}), ...advance } as AtomIntent }]) {
+      intent: { kind: 'managed_atom_complete', runKey: key, origin, children, ...(failure ? { failure } : {}), ...(heldAttempts ? { attempts: heldAttempts } : {}), ...(retainedGenerationKey ? { retainedGenerationKey } : {}), ...(releaseHold ? { releaseHold } : {}), ...advance } as AtomIntent }]) {
       const requestId = atomRequestId(key, input.slug);
       const row = await admitWriteInTransaction(tx, { principal: session.authority.principal, authority: session.authority,
         operation: 'submit_job', sourceId: session.sourceId, sourceIncarnation: session.incarnation,
@@ -886,6 +878,11 @@ export async function prepareManagedAtomMutation(engine: BrainEngine, row: Write
       [p.children ?? [], row.source_incarnation]);
     additionalPageKeys.push(...targets.map(target => ({ sourceId: row.source_id, slug: target.slug })));
     return { observedRevision: null, noop: true, additionalPageKeys, validate, apply: async tx => {
+      if (p.releaseHold) {
+        if (p.releaseHold.key.sourceId !== row.source_id) throw opError('permission_denied', 'Cross-source release hold is not allowed.', `Release hold source ${p.releaseHold.key.sourceId} does not match request source ${row.source_id}.`);
+        await lockGenerationKey(tx.executeRaw.bind(tx), generationKeyLock(p.releaseHold.key));
+        if (!await clearHeldGenerationRow(tx.executeRaw.bind(tx), p.releaseHold.key, p.releaseHold.holdId)) throw generationFenced('stale_generation', p.releaseHold.key, `held generation ${p.releaseHold.holdId} was already released or superseded`);
+      }
       const children = p.children ?? [];
       const committed = await tx.executeRaw<{ id: string; kind: AtomIntent['kind'] }>(`SELECT r.id,
         COALESCE(r.intent->>'kind',r.outcome->>'atom_kind') AS kind FROM persistence_requests r
