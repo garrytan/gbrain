@@ -3,19 +3,27 @@ import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { isMissingSchemaObject } from '../core/utils.ts';
 import { classifyItemFailure } from '../core/item-failure.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
-import { ownerOnlySourceSql } from '../core/access/owner-only.ts';
+import { ownerOnlyForm, ownerOnlyPageSql, ownerOnlySourceSql } from '../core/access/owner-only.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../core/migrate-pending.ts';
 import {
+  folderRestrictedSql,
+  HONOR_ALIASES_KEY,
+  originAllowedSql,
+  OWNER_READS_RESTRICTED_KEY,
+  parseHonorAliasesConfig,
   privacyAliasSql,
+  privacyPartSql,
   privateSnapshotFilterFragment,
-  readHonorAliases,
+  REMOTE_PRIVATE_PAGES_KEY,
   remoteReadFloorSql,
   withCallerAccess,
+  withHonorAliases,
   withoutCallerAccess,
   withSchemaVersion,
 } from '../core/search/private-visibility.ts';
 
 const FULL_ACCESS_PREDICATE_MIN_SCHEMA = 285;
+const RELAXED_PRIVACY_VALUES = new Set(['visible', 'true', '1']);
 
 export interface MigrateTableFailure {
   id: string;
@@ -36,6 +44,19 @@ export interface MigrateRetryTargetOpts {
   targetEngine: 'postgres' | 'pglite';
   targetUrl?: string;
   targetPath?: string;
+}
+
+interface GuardedLivePageRef {
+  source_id: string;
+  slug: string;
+  needs_readers_guard: boolean;
+  page_readers: string[] | null;
+  has_readable_by: boolean;
+  readable_by_json: unknown;
+  source_has_page_readers_col: boolean;
+  needs_owner_only_source: boolean;
+  needs_pinned_question: boolean;
+  needs_privacy_guard: boolean;
 }
 
 /**
@@ -83,6 +104,12 @@ function parseJsonArray<T>(value: unknown): T[] {
   return Array.isArray(parsed) ? (parsed as T[]) : [];
 }
 
+function parseJsonObject<T>(value: unknown): T | null {
+  if (value == null) return null;
+  const parsed = typeof value === 'string' ? JSON.parse(value) : value;
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as T) : null;
+}
+
 function hasFullAccessPageColumns(pageCols: readonly string[]): boolean {
   return (
     pageCols.includes('page_readers')
@@ -93,13 +120,21 @@ function hasFullAccessPageColumns(pageCols: readonly string[]): boolean {
   );
 }
 
-async function resolveEngineHonorAliases(engine: BrainEngine, failClosedValue: boolean): Promise<boolean> {
-  if (!('getConfig' in engine) || typeof engine.getConfig !== 'function') return failClosedValue;
+/**
+ * Reads a config key without mutating process-wide private-visibility policy caches
+ * (`honorAliasEngines` / `aliasOptOutEngines` / `strictEngines`).
+ */
+async function readConfigNoMutate(
+  engine: BrainEngine,
+  key: string,
+): Promise<{ ok: boolean; value: string | null }> {
+  if (!('getConfig' in engine) || typeof engine.getConfig !== 'function') return { ok: false, value: null };
   try {
-    return await readHonorAliases(engine, { onError: 'throw' });
-  } catch (error) { // silent-read-ok: fail-closed visibility.honor_aliases probe (true on source, false on target)
+    const value = await engine.getConfig(key);
+    return { ok: true, value: value ?? null };
+  } catch (error) { // silent-read-ok: fail-closed config probe for read-guard parity
     rethrowCapabilityRefusal(error);
-    return failClosedValue;
+    return { ok: false, value: null };
   }
 }
 
@@ -110,7 +145,7 @@ async function resolveSchemaVersion(engine: BrainEngine): Promise<number | undef
   return schemaVersionSeen(engine);
 }
 
-function renderStrictRemoteReadFloor(schemaVer: number, alias: string): string {
+function withStrictAnonymousAccess<T>(schemaVer: number, honorAliases: boolean, fn: () => T): T {
   return withoutCallerAccess(() =>
     withCallerAccess(
       {
@@ -122,9 +157,15 @@ function renderStrictRemoteReadFloor(schemaVer: number, alias: string): string {
         labelledOnly: false,
         liveFolderCoverage: true,
       },
-      () => withSchemaVersion(schemaVer, () => remoteReadFloorSql(alias)),
+      () => withSchemaVersion(schemaVer, () => withHonorAliases(honorAliases, fn)),
     ),
   );
+}
+
+function renderSnapshotPrivacySql(honorAliases: boolean, alias: string, hasTypeCol: boolean): string {
+  if (hasTypeCol) return withHonorAliases(honorAliases, () => privateSnapshotFilterFragment(alias));
+  const aliasPart = honorAliases ? ` AND NOT (${alias}.frontmatter->>'visibility' IS NULL AND ${privacyAliasSql(alias)})` : '';
+  return `(COALESCE(${alias}.frontmatter->>'visibility', 'world') <> 'private' AND NOT COALESCE(${alias}.frontmatter ? 'pinned_question', false)${aliasPart})`;
 }
 
 /**
@@ -138,405 +179,588 @@ function renderStrictRemoteReadFloor(schemaVer: number, alias: string): string {
 function buildLiveFilesClauses(
   fileCols: readonly string[],
   pageCols: readonly string[],
-): { fromClause: string; eligiblePredicate: string; softDeletedPredicate: string } {
+  pagesTableAlias = 'pages',
+): { eligiblePredicate: string; softDeletedPredicate: string } {
+  const hasDeletedAt = pageCols.includes('deleted_at');
+  if (!hasDeletedAt) return { eligiblePredicate: 'TRUE', softDeletedPredicate: 'FALSE' };
   const hasPageId = fileCols.includes('page_id');
   const hasPageSlug = fileCols.includes('page_slug');
-  const hasPages = pageCols.length > 0;
-  const hasDeletedAt = pageCols.includes('deleted_at');
-  const pageJoin = hasPageId && hasPages ? ' LEFT JOIN pages p ON p.id = f.page_id' : '';
-  if (!hasPages || !hasDeletedAt) {
-    return {
-      fromClause: `FROM files f${pageJoin}`,
-      eligiblePredicate: 'TRUE',
-      softDeletedPredicate: 'FALSE',
-    };
+  const fileSourceExpr = fileCols.includes('source_id') ? "COALESCE(f.source_id, 'default')" : "'default'";
+  const pageSourceMatch = pageCols.includes('source_id') ? ` AND dp.source_id = ${fileSourceExpr}` : '';
+  const softDeletedParts: string[] = [];
+  if (hasPageId) {
+    softDeletedParts.push(`(f.page_id IS NOT NULL AND EXISTS (SELECT 1 FROM ${pagesTableAlias} dp WHERE dp.id = f.page_id AND dp.deleted_at IS NOT NULL))`);
   }
-  let ownSoftDeletedJoin = '';
   if (hasPageSlug) {
     const unboundCond = hasPageId ? 'f.page_id IS NULL AND ' : '';
-    if (pageCols.includes('source_id')) {
-      const sourceExpr = fileCols.includes('source_id') ? "COALESCE(f.source_id, 'default')" : "'default'";
-      ownSoftDeletedJoin =
-        ' LEFT JOIN (SELECT DISTINCT source_id, slug FROM pages WHERE deleted_at IS NOT NULL) own_sp'
-        + ` ON ${unboundCond}f.page_slug IS NOT NULL AND own_sp.source_id = ${sourceExpr} AND own_sp.slug = f.page_slug`;
-    } else {
-      ownSoftDeletedJoin =
-        ' LEFT JOIN (SELECT DISTINCT slug FROM pages WHERE deleted_at IS NOT NULL) own_sp'
-        + ` ON ${unboundCond}f.page_slug IS NOT NULL AND own_sp.slug = f.page_slug`;
-    }
+    softDeletedParts.push(`(${unboundCond}f.page_slug IS NOT NULL AND EXISTS (SELECT 1 FROM ${pagesTableAlias} dp WHERE dp.slug = f.page_slug${pageSourceMatch} AND dp.deleted_at IS NOT NULL))`);
   }
-  const fromClause = `FROM files f${pageJoin}${ownSoftDeletedJoin}`;
-  let softDeletedPredicate = 'FALSE';
-  if (hasPageId && hasPageSlug) {
-    softDeletedPredicate = '((f.page_id IS NOT NULL AND p.id IS NOT NULL AND p.deleted_at IS NOT NULL) OR (f.page_id IS NULL AND own_sp.slug IS NOT NULL))';
-  } else if (hasPageSlug) {
-    softDeletedPredicate = '(own_sp.slug IS NOT NULL)';
-  } else if (hasPageId) {
-    softDeletedPredicate = '(f.page_id IS NOT NULL AND p.id IS NOT NULL AND p.deleted_at IS NOT NULL)';
-  }
-  return {
-    fromClause,
-    eligiblePredicate: softDeletedPredicate === 'FALSE' ? 'TRUE' : `NOT ${softDeletedPredicate}`,
-    softDeletedPredicate,
-  };
+  if (softDeletedParts.length === 0) return { eligiblePredicate: 'TRUE', softDeletedPredicate: 'FALSE' };
+  const softDeletedPredicate = `(${softDeletedParts.join(' OR ')})`;
+  return { eligiblePredicate: `NOT ${softDeletedPredicate}`, softDeletedPredicate };
 }
 
 /**
- * Fail-closed source predicate: returns TRUE for any page row `sp` that an
- * unprivileged remote caller may not read under fileReadableSql. Fails closed
- * to TRUE when schema version is unknown or < 285 on a v283+ schema, or when
- * SQL evaluates to NULL, so no hidden source attachment can ever slip past the
- * target read-guard parity check.
+ * Builds the source `files` read query scoped strictly to pages referenced by `files`
+ * (`O(|files|)` via `file_refs` / `matched_ids` / `matched_pages`) and computes per-page,
+ * per-layer read-guard flags on `source` matching `fileReadableSql` / `privatePagesFilterForCaller`:
+ *
+ * - `__has_unmigrated_guard`: TRUE when ANY matching source page (`sp.id = f.page_id OR sp.slug = f.page_slug`)
+ *   is (a) an uncopied soft-deleted page that is non-world-readable under any layer (or collides with a live
+ *   labelled page), (b) a live page carrying unmigrated mandatory access (`folderRestrictedSql`,
+ *   `NOT originAllowedSql`, or non-source `owner_only` lineage/marks/`closed` fallback), or (c) on a v283+
+ *   source whose schema version is unknown or < 285. No surviving weaker guard on another layer or page can mask this.
+ * - `__guarded_live_by_id` / `__guarded_live_by_slug`: exact per-page surviving guards (`readable_by` / `page_readers`,
+ *   `owner_only` source, `pinned_question`, `privacyPartSql`) that target MUST preserve on each matching live page.
  */
-async function buildSourcePageHiddenPredicate(
-  source: BrainEngine,
-  sourcePageCols: readonly string[],
-  sourceHonor: boolean,
-): Promise<string> {
-  if (hasFullAccessPageColumns(sourcePageCols)) {
-    const schemaVer = await resolveSchemaVersion(source);
-    if (schemaVer === undefined || schemaVer < FULL_ACCESS_PREDICATE_MIN_SCHEMA) return 'TRUE';
-    const worldReadableSql = renderStrictRemoteReadFloor(schemaVer, 'sp');
-    return sourceHonor
-      ? `(((${worldReadableSql}) IS NOT TRUE) OR (sp.frontmatter->>'visibility' IS NULL AND ${privacyAliasSql('sp')}))`
-      : `((${worldReadableSql}) IS NOT TRUE)`;
-  }
-  if (!sourcePageCols.includes('frontmatter')) return 'TRUE';
-  const parts: string[] = [
-    sourcePageCols.includes('type')
-      ? `NOT (${privateSnapshotFilterFragment('sp')})`
-      : "(COALESCE(sp.frontmatter->>'visibility', 'world') = 'private' OR COALESCE(sp.frontmatter ? 'pinned_question', false))",
-    "COALESCE(sp.frontmatter ? 'readable_by', false)",
-    "COALESCE(sp.frontmatter ? 'derived_from', false)",
-  ];
-  if (sourceHonor) parts.push(`(sp.frontmatter->>'visibility' IS NULL AND ${privacyAliasSql('sp')})`);
-  if (sourcePageCols.includes('type')) parts.push("sp.type IN ('atom', 'question', 'concept', 'event')");
-  if (sourcePageCols.includes('page_readers')) parts.push('sp.page_readers IS NOT NULL');
-  if (sourcePageCols.includes('folder_rule_ids')) parts.push('sp.folder_rule_ids IS NOT NULL');
-  if (sourcePageCols.includes('source_id')) {
-    const sourceSourcesCols = await tableColumns(source, 'sources');
-    if (sourceSourcesCols.includes('id') && sourceSourcesCols.includes('config')) {
-      parts.push(ownerOnlySourceSql('sp.source_id'));
-    }
-  }
-  return `COALESCE((${parts.join(' OR ')}), TRUE)`;
-}
-
-/**
- * Fail-closed target predicate: returns TRUE ONLY when target is proven to hide
- * page row `tp` from unprivileged remote callers under fileReadableSql. Fails
- * closed to FALSE when schema version is unknown or < 285 on a v283+ target,
- * when target lacks source's alias enforcement, or when SQL evaluates to NULL.
- */
-async function buildTargetPageHiddenPredicate(
-  target: BrainEngine,
-  targetPageCols: readonly string[],
-  sourceHonor: boolean,
-  targetHonor: boolean,
-): Promise<string> {
-  if (targetPageCols.length === 0) return 'FALSE';
-  if (sourceHonor && !targetHonor) return 'FALSE';
-  // copyMigrationConfig copies source's visibility.honor_aliases onto target afterwards, so target can rely on aliases only when both engines honor them.
-  const effectiveTargetHonor = sourceHonor && targetHonor;
-  if (hasFullAccessPageColumns(targetPageCols)) {
-    const schemaVer = await resolveSchemaVersion(target);
-    if (schemaVer === undefined || schemaVer < FULL_ACCESS_PREDICATE_MIN_SCHEMA) return 'FALSE';
-    const worldReadableSql = renderStrictRemoteReadFloor(schemaVer, 'tp');
-    return effectiveTargetHonor
-      ? `(((${worldReadableSql}) IS FALSE) OR (tp.frontmatter->>'visibility' IS NULL AND ${privacyAliasSql('tp')}))`
-      : `((${worldReadableSql}) IS FALSE AND NOT (tp.frontmatter->>'visibility' IS NULL AND ${privacyAliasSql('tp')}))`;
-  }
-  if (!targetPageCols.includes('frontmatter')) return 'FALSE';
-  const parts: string[] = [
-    "COALESCE(tp.frontmatter->>'visibility', 'world') = 'private'",
-    "COALESCE(tp.frontmatter ? 'pinned_question', false)",
-    "COALESCE(tp.frontmatter ? 'readable_by', false)",
-  ];
-  if (effectiveTargetHonor) parts.push(`(tp.frontmatter->>'visibility' IS NULL AND ${privacyAliasSql('tp')})`);
-  return `COALESCE((${parts.join(' OR ')}), FALSE)`;
-}
-
-async function buildSourceFilesQuery(opts: {
-  source: BrainEngine;
+function buildSourceFilesQuery(opts: {
   cols: readonly string[];
   sourceCols: readonly string[];
   sourcePageCols: readonly string[];
+  sourceHasSources: boolean;
+  sourceSchemaVer: number | undefined;
   sourceHonor: boolean;
-  canRemapPageId: boolean;
-  canCheckSlugPages: boolean;
-}): Promise<string> {
-  const { source, cols, sourceCols, sourcePageCols, sourceHonor, canRemapPageId, canCheckSlugPages } = opts;
-  const { fromClause, eligiblePredicate, softDeletedPredicate } = buildLiveFilesClauses(sourceCols, sourcePageCols);
-  const extraJoins: string[] = [];
-  const selectParts: string[] = [
-    `(${eligiblePredicate}) AS __eligible`,
-    `(${softDeletedPredicate}) AS __soft_deleted`,
-  ];
-  for (const c of cols) {
-    if (c === 'page_id') {
-      selectParts.push(
-        canRemapPageId
-          ? 'f."page_id" AS __source_page_id, p.source_id AS __linked_page_source_id, p.slug AS __linked_page_slug'
-          : 'f."page_id"',
-      );
-    } else if (c === 'metadata') {
-      selectParts.push(`CASE WHEN ${eligiblePredicate} THEN f."metadata"::text ELSE NULL END AS "metadata"`);
-    } else if (c === 'size_bytes') {
-      selectParts.push('f."size_bytes"::text AS "size_bytes"');
-    } else if (c === 'created_at') {
-      selectParts.push(`to_char(f."created_at" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "created_at"`);
-    } else {
-      selectParts.push(`f."${c}"`);
-    }
-  }
-  if (canCheckSlugPages) {
-    const liveWhere = sourcePageCols.includes('deleted_at') ? ' WHERE deleted_at IS NULL' : '';
-    extraJoins.push(
-      ` LEFT JOIN (SELECT slug, json_agg(json_build_object('source_id', source_id, 'slug', slug) ORDER BY source_id)::text AS live_pages FROM pages${liveWhere} GROUP BY slug) slug_live ON slug_live.slug = f.page_slug`,
-    );
-    selectParts.push("COALESCE(slug_live.live_pages, '[]') AS __slug_live_pages");
+}): string {
+  const { cols, sourceCols, sourcePageCols, sourceHasSources, sourceSchemaVer, sourceHonor } = opts;
+  const selectCols = cols.map((c) => {
+    if (c === 'metadata') return 'f."metadata"::text AS "metadata"';
+    if (c === 'size_bytes') return 'f."size_bytes"::text AS "size_bytes"';
+    if (c === 'created_at') return `to_char(f."created_at" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "created_at"`;
+    return `f."${c}"`;
+  });
+  const fileHasPageId = sourceCols.includes('page_id');
+  const fileHasPageSlug = sourceCols.includes('page_slug');
+  const fileHasSourceId = sourceCols.includes('source_id');
+  const pageHasId = sourcePageCols.includes('id');
+  const pageHasSlug = sourcePageCols.includes('slug');
+  const pageHasSourceId = sourcePageCols.includes('source_id');
+  const pageHasDeletedAt = sourcePageCols.includes('deleted_at');
+  const orderCol = cols.includes('id') ? 'f.id' : cols.includes('storage_path') ? 'f.storage_path' : `f.${cols[0]}`;
+
+  if (sourcePageCols.length === 0 || !pageHasId) {
+    const failClosedWithoutId = sourcePageCols.length > 0 && fileHasPageSlug ? '(f.page_slug IS NOT NULL)' : 'FALSE';
+    return `SELECT ${selectCols.join(', ')},
+              FALSE AS __is_soft_deleted,
+              NULL::text AS __page_slug,
+              NULL::text AS __page_source_id,
+              '[]'::json AS __slug_live_pages,
+              ${failClosedWithoutId} AS __has_unmigrated_guard,
+              NULL::json AS __guarded_live_by_id,
+              '[]'::json AS __guarded_live_by_slug
+         FROM files f
+        ORDER BY ${orderCol}`;
   }
 
-  const canHideById = sourceCols.includes('page_id') && sourcePageCols.includes('id');
-  const canHideBySlug = sourceCols.includes('page_slug') && sourcePageCols.includes('slug');
-  let ctePrefix = '';
-  if (sourcePageCols.length > 0 && (canHideById || canHideBySlug)) {
-    const sourceHiddenPred = await buildSourcePageHiddenPredicate(source, sourcePageCols, sourceHonor);
-    const cteCols = [canHideById ? 'sp.id' : null, canHideBySlug ? 'sp.slug' : null].filter(Boolean).join(', ');
-    ctePrefix = `WITH hidden_pages AS (SELECT ${cteCols} FROM pages sp WHERE ${sourceHiddenPred}) `;
-    const hiddenTerms: string[] = [];
-    if (canHideById) {
-      extraJoins.push(' LEFT JOIN (SELECT DISTINCT id FROM hidden_pages) hid_id ON f.page_id IS NOT NULL AND hid_id.id = f.page_id');
-      hiddenTerms.push('hid_id.id IS NOT NULL');
+  const { softDeletedPredicate } = buildLiveFilesClauses(sourceCols, sourcePageCols, 'matched_pages');
+  const spSourceExpr = pageHasSourceId ? "COALESCE(sp.source_id, 'default')" : "'default'::text";
+  const spDeletedExpr = pageHasDeletedAt ? '(sp.deleted_at IS NOT NULL)' : 'FALSE';
+  const sourceHasFullAccess = hasFullAccessPageColumns(sourcePageCols);
+
+  const g = {
+    unmigrated: 'TRUE',
+    needsReaders: 'FALSE',
+    pageReaders: 'NULL::text[]',
+    hasReadableBy: 'FALSE',
+    readableByJson: 'NULL::jsonb',
+    needsOwnerOnlySource: 'FALSE',
+    needsPinned: 'FALSE',
+    needsPrivacy: 'FALSE',
+  };
+
+  if (sourceHasFullAccess) {
+    if (sourceSchemaVer !== undefined && sourceSchemaVer >= FULL_ACCESS_PREDICATE_MIN_SCHEMA) {
+      const worldReadableSql = withStrictAnonymousAccess(sourceSchemaVer, sourceHonor, () => remoteReadFloorSql('sp'));
+      const folderRestricted = withStrictAnonymousAccess(sourceSchemaVer, sourceHonor, () => folderRestrictedSql('sp'));
+      const originAllowed = withStrictAnonymousAccess(sourceSchemaVer, sourceHonor, () => originAllowedSql('sp'));
+      const ownerOnlyPage = ownerOnlyPageSql('sp', ownerOnlyForm(sourceSchemaVer));
+      const ownerOnlySrc = sourceHasSources ? ownerOnlySourceSql('sp.source_id') : 'FALSE';
+      const privacySql = withStrictAnonymousAccess(sourceSchemaVer, sourceHonor, () => privacyPartSql('sp'));
+      g.unmigrated = `CASE WHEN ${spDeletedExpr} THEN ((${worldReadableSql}) IS NOT TRUE)
+        ELSE (((${folderRestricted}) IS NOT FALSE) OR ((${originAllowed}) IS NOT TRUE)
+          OR (((${ownerOnlyPage}) IS NOT FALSE) AND NOT COALESCE(${ownerOnlySrc}, FALSE))) END`;
+      g.needsReaders = "COALESCE(sp.page_readers IS NOT NULL OR (sp.frontmatter ? 'readable_by'), FALSE)";
+      g.pageReaders = 'sp.page_readers';
+      g.hasReadableBy = "COALESCE(sp.frontmatter ? 'readable_by', FALSE)";
+      g.readableByJson = "sp.frontmatter->'readable_by'";
+      g.needsOwnerOnlySource = `COALESCE(${ownerOnlySrc}, FALSE)`;
+      g.needsPinned = "COALESCE(sp.frontmatter ? 'pinned_question', FALSE)";
+      g.needsPrivacy = `((${privacySql}) IS NOT TRUE)`;
     }
-    if (canHideBySlug) {
-      extraJoins.push(' LEFT JOIN (SELECT DISTINCT slug FROM hidden_pages) hid_slug ON f.page_slug IS NOT NULL AND hid_slug.slug = f.page_slug');
-      hiddenTerms.push('hid_slug.slug IS NOT NULL');
-    }
-    selectParts.push(`(${hiddenTerms.join(' OR ')}) AS __source_hidden`);
-  } else {
-    selectParts.push('FALSE AS __source_hidden');
+  } else if (sourcePageCols.includes('frontmatter')) {
+    const hasTypeCol = sourcePageCols.includes('type');
+    const hasReadableBy = "COALESCE(sp.frontmatter ? 'readable_by', FALSE)";
+    const hasPinned = "COALESCE(sp.frontmatter ? 'pinned_question', FALSE)";
+    const ownerOnlySrc = sourceHasSources && pageHasSourceId ? `COALESCE(${ownerOnlySourceSql('sp.source_id')}, FALSE)` : 'FALSE';
+    const hasDerived = `COALESCE((sp.frontmatter ? 'derived_from')${hasTypeCol ? " OR sp.type IN ('atom', 'concept', 'event', 'question')" : ''}, FALSE)`;
+    const snapshotHidden = `((${renderSnapshotPrivacySql(sourceHonor, 'sp', hasTypeCol)}) IS NOT TRUE)`;
+    g.unmigrated = `CASE WHEN ${spDeletedExpr} THEN (${hasReadableBy} OR ${hasPinned} OR ${ownerOnlySrc} OR ${hasDerived} OR ${snapshotHidden}) ELSE FALSE END`;
+    g.needsReaders = hasReadableBy;
+    g.hasReadableBy = hasReadableBy;
+    g.readableByJson = "sp.frontmatter->'readable_by'";
+    g.needsOwnerOnlySource = ownerOnlySrc;
+    g.needsPinned = hasPinned;
+    g.needsPrivacy = `(${snapshotHidden} OR ${hasDerived})`;
   }
 
-  const orderClause = cols.includes('id') ? ' ORDER BY f."id"' : '';
-  return `${ctePrefix}SELECT ${selectParts.join(', ')} ${fromClause}${extraJoins.join('')}${orderClause}`;
+  const guardObjSql = (alias: string) => `json_build_object(
+    'source_id', ${alias}.sp_source_id, 'slug', ${alias}.slug,
+    'needs_readers_guard', ${alias}.needs_readers_guard, 'page_readers', ${alias}.page_readers,
+    'has_readable_by', ${alias}.has_readable_by, 'readable_by_json', ${alias}.readable_by_json,
+    'source_has_page_readers_col', ${sourceHasFullAccess ? 'TRUE' : 'FALSE'},
+    'needs_owner_only_source', ${alias}.needs_owner_only_source,
+    'needs_pinned_question', ${alias}.needs_pinned_question,
+    'needs_privacy_guard', ${alias}.needs_privacy_guard
+  )`;
+
+  const anyLiveGuard = (alias: string) =>
+    `(NOT ${alias}.is_soft_deleted AND (${alias}.needs_readers_guard OR ${alias}.needs_owner_only_source OR ${alias}.needs_pinned_question OR ${alias}.needs_privacy_guard))`;
+
+  const matchByIdSql = fileHasPageId && pageHasId
+    ? 'SELECT sp.id FROM pages sp WHERE sp.id IN (SELECT page_id FROM file_refs WHERE page_id IS NOT NULL)'
+    : 'SELECT NULL::integer AS id WHERE FALSE';
+  const matchBySlugSql = fileHasPageSlug && pageHasSlug
+    ? 'SELECT sp.id FROM pages sp WHERE sp.slug IN (SELECT page_slug FROM file_refs WHERE page_slug IS NOT NULL)'
+    : 'SELECT NULL::integer AS id WHERE FALSE';
+
+  const joinOwnSp = fileHasPageId && pageHasId ? 'LEFT JOIN matched_pages own_sp ON own_sp.id = f.page_id' : '';
+  const joinSlugLive = fileHasPageSlug && pageHasSlug ? 'LEFT JOIN slug_live sl ON sl.slug = f.page_slug' : '';
+  const joinGid = fileHasPageId && pageHasId ? 'LEFT JOIN page_guards gid ON gid.id = f.page_id' : '';
+  const joinGslug = fileHasPageSlug && pageHasSlug ? 'LEFT JOIN guards_by_slug gslug ON gslug.slug = f.page_slug' : '';
+
+  const pageSlugExpr = fileHasPageId && pageHasId && pageHasSlug ? 'own_sp.slug' : 'NULL::text';
+  const pageSourceExpr = fileHasPageId && pageHasId
+    ? (pageHasSourceId ? "COALESCE(own_sp.source_id, 'default')" : "'default'::text")
+    : (fileHasSourceId ? "COALESCE(f.source_id, 'default')" : "'default'::text");
+  const slugLivePagesExpr = fileHasPageSlug && pageHasSlug ? "COALESCE(sl.live_pages, '[]'::json)" : "'[]'::json";
+
+  const hasUnmigratedExpr = [
+    fileHasPageId && pageHasId ? 'COALESCE(gid.unmigrated_guard, FALSE)' : 'FALSE',
+    fileHasPageSlug && pageHasSlug ? 'COALESCE(gslug.has_unmigrated, FALSE)' : 'FALSE',
+    // A cross-source soft-deleted page colliding with a live labelled page drops a labelledOnly caller's deny.
+    `((${fileHasPageId && pageHasId ? 'COALESCE(gid.is_soft_deleted, FALSE)' : 'FALSE'} OR ${fileHasPageSlug && pageHasSlug ? 'COALESCE(gslug.has_soft_deleted, FALSE)' : 'FALSE'})
+      AND (${fileHasPageId && pageHasId ? 'COALESCE(NOT gid.is_soft_deleted AND gid.needs_readers_guard, FALSE)' : 'FALSE'} OR ${fileHasPageSlug && pageHasSlug ? 'COALESCE(gslug.has_live_readers, FALSE)' : 'FALSE'}))`,
+  ].join(' OR ');
+
+  const guardedByIdExpr = fileHasPageId && pageHasId
+    ? `CASE WHEN gid.id IS NOT NULL AND ${anyLiveGuard('gid')} THEN ${guardObjSql('gid')} ELSE NULL::json END`
+    : 'NULL::json';
+  const guardedBySlugExpr = fileHasPageSlug && pageHasSlug ? "COALESCE(gslug.guarded_live, '[]'::json)" : "'[]'::json";
+
+  return `WITH file_refs AS (
+      SELECT DISTINCT
+        ${fileHasPageId ? 'f.page_id' : 'NULL::integer AS page_id'},
+        ${fileHasPageSlug ? 'f.page_slug' : 'NULL::text AS page_slug'}
+      FROM files f
+    ),
+    matched_ids AS (
+      ${matchByIdSql}
+      UNION
+      ${matchBySlugSql}
+    ),
+    matched_pages AS (
+      SELECT sp.*
+      FROM pages sp
+      JOIN matched_ids mi ON mi.id = sp.id
+    ),
+    slug_live AS (
+      ${pageHasSlug
+        ? `SELECT sp.slug,
+                  json_agg(json_build_object('source_id', ${spSourceExpr}, 'slug', sp.slug)) AS live_pages
+             FROM matched_pages sp
+            WHERE ${pageHasDeletedAt ? 'sp.deleted_at IS NULL' : 'TRUE'}
+            GROUP BY sp.slug`
+        : "SELECT NULL::text AS slug, '[]'::json AS live_pages WHERE FALSE"}
+    ),
+    page_guards AS (
+      SELECT sp.id,
+             ${pageHasSlug ? 'sp.slug' : 'NULL::text AS slug'},
+             ${spSourceExpr} AS sp_source_id,
+             ${spDeletedExpr} AS is_soft_deleted,
+             (${g.unmigrated}) AS unmigrated_guard,
+             (${g.needsReaders}) AS needs_readers_guard,
+             (${g.pageReaders}) AS page_readers,
+             (${g.hasReadableBy}) AS has_readable_by,
+             (${g.readableByJson}) AS readable_by_json,
+             (${g.needsOwnerOnlySource}) AS needs_owner_only_source,
+             (${g.needsPinned}) AS needs_pinned_question,
+             (${g.needsPrivacy}) AS needs_privacy_guard
+        FROM matched_pages sp
+    ),
+    guards_by_slug AS (
+      ${pageHasSlug
+        ? `SELECT pg.slug,
+                  BOOL_OR(pg.unmigrated_guard) AS has_unmigrated,
+                  BOOL_OR(pg.is_soft_deleted) AS has_soft_deleted,
+                  BOOL_OR(NOT pg.is_soft_deleted AND pg.needs_readers_guard) AS has_live_readers,
+                  COALESCE(
+                    json_agg(${guardObjSql('pg')} ORDER BY pg.sp_source_id, pg.slug)
+                      FILTER (WHERE ${anyLiveGuard('pg')}),
+                    '[]'::json
+                  ) AS guarded_live
+             FROM page_guards pg
+            GROUP BY pg.slug`
+        : "SELECT NULL::text AS slug, FALSE AS has_unmigrated, FALSE AS has_soft_deleted, FALSE AS has_live_readers, '[]'::json AS guarded_live WHERE FALSE"}
+    )
+    SELECT ${selectCols.join(', ')},
+           (${softDeletedPredicate}) AS __is_soft_deleted,
+           ${pageSlugExpr} AS __page_slug,
+           ${pageSourceExpr} AS __page_source_id,
+           ${slugLivePagesExpr} AS __slug_live_pages,
+           (${hasUnmigratedExpr}) AS __has_unmigrated_guard,
+           ${guardedByIdExpr} AS __guarded_live_by_id,
+           ${guardedBySlugExpr} AS __guarded_live_by_slug
+      FROM files f
+      ${joinOwnSp}
+      ${joinSlugLive}
+      ${joinGid}
+      ${joinGslug}
+     ORDER BY ${orderCol}`;
 }
 
+/**
+ * True when the target database already has any rows in `files`.
+ * Used by `runMigrateEngine`'s non-empty target guard so a target populated
+ * only with `files` rows is never silently wiped without `--force`.
+ * Missing table (42P01) returns false; permission/connection errors propagate.
+ */
 async function deleteAllTargetFiles(target: BrainEngine): Promise<void> {
   await target.executeRaw('DELETE FROM files');
 }
 
-/** Bounded probe for the non-empty-target guard so a files-only foreign target is not wiped without --force. */
 export async function targetHasFileRows(target: BrainEngine): Promise<boolean> {
   try {
     const rows = await target.executeRaw<{ one: number }>('SELECT 1 AS one FROM files LIMIT 1');
     return rows.length > 0;
-  } catch (error) { // silent-read-ok: older pre-files target schema has no files table to protect
-    rethrowCapabilityRefusal(error);
-    if (isMissingSchemaObject(error, 'table', 'files')) return false;
-    throw error;
+  } catch (err) { // silent-read-ok: older pre-files target schema has no files table to protect
+    rethrowCapabilityRefusal(err);
+    if (isMissingSchemaObject(err, 'table', 'files')) return false;
+    throw err;
   }
 }
 
-/** Count eligible live/unattached/orphaned files rows (excluding confirmed soft-deleted owning pages); fails closed on missing table or non-numeric result. */
+/**
+ * Count `files` rows that `copyMigrationFiles` is expected to migrate (live-page
+ * attachments + unsorted attachments where `page_id` and `page_slug` are NULL;
+ * attachments whose owning source page is soft-deleted are excluded because legacy
+ * engine migration omits soft-deleted pages). Orphaned `files.page_id` rows stay
+ * counted so `verifyTarget` cannot report parity when they fail to copy.
+ */
 export async function countMigrationFiles(engine: BrainEngine): Promise<number> {
   const fileCols = await tableColumns(engine, 'files');
   if (fileCols.length === 0) throw new Error('files table is missing; cannot count files');
   const pageCols = await tableColumns(engine, 'pages');
-  const { fromClause, eligiblePredicate } = buildLiveFilesClauses(fileCols, pageCols);
+  const { eligiblePredicate } = buildLiveFilesClauses(fileCols, pageCols);
   const whereClause = eligiblePredicate === 'TRUE' ? '' : ` WHERE ${eligiblePredicate}`;
   const rows = await engine.executeRaw<{ count: string }>(
-    `SELECT count(*)::text AS count ${fromClause}${whereClause}`,
+    `SELECT count(*)::text AS count FROM files f${whereClause}`,
   );
-  const raw = String(rows[0]?.count ?? '').trim();
-  if (!/^\d+$/.test(raw)) {
-    throw new Error(`unexpected files count result: ${JSON.stringify(rows[0]?.count ?? null)}`);
+  const raw = rows[0]?.count;
+  const trimmed = raw == null ? '' : String(raw).trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`unexpected files count result: ${JSON.stringify(rows)}`);
   }
-  return Number(raw);
+  return Number.parseInt(trimmed, 10);
 }
 
 /**
- * #13091: copy the `files` attachment-metadata table across PGLite <-> Postgres.
- *
- * - Column list is the source∩target intersection via pg_catalog so older
- *   schemas copy cleanly, while a target missing the `files` table when the
- *   source has one fails closed instead of silently dropping every row.
- * - Attachments owned by confirmed soft-deleted source pages (scoped to the
- *   file's own source, defaulting to 'default' on pre-v23 schemas) are skipped
- *   and reported in `result.skipped`.
- * - `page_id` is remapped by the live page's `(source_id, slug)` on target;
- *   missing target pages and orphaned `files.page_id` rows fail closed
- *   (`missing_target_page`) instead of being dropped or copied unbound.
- * - End-to-end read-guard parity: any file hidden from remote callers on source
- *   must remain hidden on target under the fail-closed read-floor predicate,
- *   refusing with `target_read_guard_missing` otherwise (covering unmigrated
- *   access_rules, access_pending_coverage, owner_only lineage/marks,
- *   slug_rename_history, soft-deleted origins, and cross-source collisions).
- * - `metadata` travels through `COALESCE($N::text::jsonb, '{}'::jsonb)`,
- *   `size_bytes` through `::bigint`, and `created_at` as UTC microseconds via
- *   `to_char(... AT TIME ZONE 'UTC', ...)`.
- * - Delete-and-recopy + sequence `setval` makes retries and `--force` runs
- *   idempotent and prevents PK collisions on subsequent uploads.
+ * Copy the `files` table from source to target (#13091):
+ * - Wipes target `files` before copying (idempotent across `--force` and retries),
+ *   even when the source schema predates the `files` table.
+ * - Remaps `page_id` via the source page's `(source_id, slug)` -> target `pages.id`
+ *   lookup (fail-closed: an orphaned `page_id` or missing target page records a
+ *   `missing_target_page` row failure and blocks the config flip).
+ * - Excludes attachments whose owning source page is soft-deleted in the file's own
+ *   source (falling back to `'default'` on pre-v23 schemas without `source_id`) and
+ *   reports that count in `result.skipped`.
+ * - Enforces per-page, per-layer read-guard parity matching `fileReadableSql` /
+ *   `privatePagesFilterForCaller` without mutating global `honorAliasEngines`: refuses
+ *   with `target_read_guard_missing` whenever any matching source page relies on
+ *   unmigrated mandatory access, an uncopied soft-deleted restricted page, or a guard
+ *   that target does not preserve on its matching live page.
  */
 export async function copyMigrationFiles(
   source: BrainEngine,
   target: BrainEngine,
   onRow?: () => void,
 ): Promise<MigrateSimpleTableResult> {
-  const sourceCols = await tableColumns(source, 'files');
-  const targetColSet = new Set(await tableColumns(target, 'files'));
+  const result: MigrateSimpleTableResult = { copied: 0, failed: [], table_missing: false, skipped: 0 };
+  const [sourceCols, targetCols, sourcePageCols, targetPageCols, sourceSourcesCols, targetSourcesCols] = await Promise.all([
+    tableColumns(source, 'files'),
+    tableColumns(target, 'files'),
+    tableColumns(source, 'pages'),
+    tableColumns(target, 'pages'),
+    tableColumns(source, 'sources'),
+    tableColumns(target, 'sources'),
+  ]);
   if (sourceCols.length === 0) {
-    if (targetColSet.size > 0) await deleteAllTargetFiles(target);
+    if (targetCols.length > 0) await deleteAllTargetFiles(target);
     return { copied: 0, failed: [], table_missing: true };
   }
-  if (targetColSet.size === 0) {
-    throw new Error('Target database is missing the files table; refusing to drop source file rows.');
+  if (targetCols.length === 0) {
+    throw new Error('Target schema is missing the files table (run initSchema on target before migrating).');
   }
-  const cols = sourceCols.filter((c) => targetColSet.has(c));
+  const cols = sourceCols.filter((c) => targetCols.includes(c));
   if (cols.length === 0) {
-    throw new Error('Target files table shares no columns with source files table; refusing to drop source file rows.');
+    throw new Error('Target files table shares no columns with source files table.');
   }
 
-  const sourcePageCols = await tableColumns(source, 'pages');
-  const targetPageCols = await tableColumns(target, 'pages');
-  const sourceHonor = await resolveEngineHonorAliases(source, true);
-  const targetHonor = await resolveEngineHonorAliases(target, false);
-  const hasPageId = cols.includes('page_id');
-  const hasSourcePageIdentity = sourcePageCols.includes('source_id') && sourcePageCols.includes('slug');
-  const canRemapPageId = hasPageId && hasSourcePageIdentity;
-  const canCheckSlugPages = sourceCols.includes('page_slug') && hasSourcePageIdentity;
+  const [
+    sourceHonorCfg,
+    targetHonorCfg,
+    sourceRelaxCfg,
+    targetRelaxCfg,
+    sourceOwnerRestCfg,
+    targetOwnerRestCfg,
+    sourceSchemaVer,
+    targetSchemaVer,
+  ] = await Promise.all([
+    readConfigNoMutate(source, HONOR_ALIASES_KEY),
+    readConfigNoMutate(target, HONOR_ALIASES_KEY),
+    readConfigNoMutate(source, REMOTE_PRIVATE_PAGES_KEY),
+    readConfigNoMutate(target, REMOTE_PRIVATE_PAGES_KEY),
+    readConfigNoMutate(source, OWNER_READS_RESTRICTED_KEY),
+    readConfigNoMutate(target, OWNER_READS_RESTRICTED_KEY),
+    resolveSchemaVersion(source),
+    resolveSchemaVersion(target),
+  ]);
 
-  const sourceSql = await buildSourceFilesQuery({
-    source,
+  const sourceHonor = sourceHonorCfg.ok ? parseHonorAliasesConfig(sourceHonorCfg.value) : true;
+  const targetHonor = targetHonorCfg.ok ? parseHonorAliasesConfig(targetHonorCfg.value) : false;
+  // copyMigrationConfig copies source's visibility.honor_aliases onto target afterwards,
+  // so target can rely on privacy aliases only when BOTH source and target honor them.
+  const targetEffectiveHonor = sourceHonor && targetHonor;
+  const sourceRelaxesPrivacy = sourceRelaxCfg.ok ? RELAXED_PRIVACY_VALUES.has(sourceRelaxCfg.value ?? '') : false;
+  const targetRelaxesPrivacy = targetRelaxCfg.ok ? RELAXED_PRIVACY_VALUES.has(targetRelaxCfg.value ?? '') : true;
+  const targetPrivacyRelaxedUnexpectedly = !sourceRelaxesPrivacy && targetRelaxesPrivacy;
+  const sourceOwnerReadsRestricted = sourceOwnerRestCfg.ok ? sourceOwnerRestCfg.value?.trim() === '1' : false;
+  const targetOwnerReadsRestricted = targetOwnerRestCfg.ok ? targetOwnerRestCfg.value?.trim() === '1' : true;
+  const targetReadersRelaxedUnexpectedly = !sourceOwnerReadsRestricted && targetOwnerReadsRestricted;
+
+  const sourceHasFullAccess = hasFullAccessPageColumns(sourcePageCols);
+  const targetHasFullAccess = hasFullAccessPageColumns(targetPageCols);
+  const sourceHasSources = sourceSourcesCols.length > 0;
+  const targetHasSources = targetSourcesCols.length > 0;
+
+  // Wipe before inserting so retries and --force runs never accumulate stale rows.
+  await deleteAllTargetFiles(target);
+
+  // Build (source_id, slug) -> target pages.id map for live target pages.
+  const targetPageMap = new Map<string, number>();
+  const canRemapPageId = cols.includes('page_id') && targetPageCols.includes('id') && targetPageCols.includes('slug');
+  if (targetPageCols.includes('id') && targetPageCols.includes('slug')) {
+    const targetHasSourceId = targetPageCols.includes('source_id');
+    const targetDeletedFilter = targetPageCols.includes('deleted_at') ? 'WHERE deleted_at IS NULL' : '';
+    const targetPages = await target.executeRaw<{ id: number; slug: string; source_id?: string }>(
+      `SELECT id, slug${targetHasSourceId ? ", COALESCE(source_id, 'default') AS source_id" : ''} FROM pages ${targetDeletedFilter}`,
+    );
+    for (const p of targetPages) {
+      targetPageMap.set(`${p.source_id ?? 'default'}\0${p.slug}`, Number(p.id));
+    }
+  }
+
+  const sourceQuery = buildSourceFilesQuery({
     cols,
     sourceCols,
     sourcePageCols,
+    sourceHasSources,
+    sourceSchemaVer,
     sourceHonor,
-    canRemapPageId,
-    canCheckSlugPages,
   });
-  const rows = await source.executeRaw<Record<string, unknown>>(sourceSql);
-  const targetHiddenPred = await buildTargetPageHiddenPredicate(target, targetPageCols, sourceHonor, targetHonor);
+  const rawRows = await source.executeRaw<Record<string, unknown>>(sourceQuery, undefined, { jitOff: true });
 
-  await deleteAllTargetFiles(target);
+  const targetPrivacySql = targetHasFullAccess && targetSchemaVer !== undefined && targetSchemaVer >= FULL_ACCESS_PREDICATE_MIN_SCHEMA
+    ? withStrictAnonymousAccess(targetSchemaVer, targetEffectiveHonor, () => privacyPartSql('tp'))
+    : null;
+  const targetSnapshotPrivacySql = targetPageCols.includes('frontmatter')
+    ? renderSnapshotPrivacySql(targetEffectiveHonor, 'tp', targetPageCols.includes('type'))
+    : null;
+  const targetHasSourceIdCol = targetPageCols.includes('source_id');
+  const targetHasDeletedAtCol = targetPageCols.includes('deleted_at');
+  const targetOwnerOnlySrcSql = targetHasSources && targetHasSourceIdCol ? ownerOnlySourceSql('tp.source_id') : 'FALSE';
 
-  let paramIdx = 1;
-  const valueExprs = cols.map((c) => {
-    if (c === 'page_id') return `$${paramIdx++}::integer`;
-    if (c === 'metadata') return `COALESCE($${paramIdx++}::text::jsonb, '{}'::jsonb)`;
-    if (c === 'size_bytes') return `$${paramIdx++}::text::bigint`;
-    if (c === 'created_at') return `COALESCE($${paramIdx++}::text::timestamptz, now())`;
-    return `$${paramIdx++}`;
-  });
-  const insertSql = `INSERT INTO files (${cols.map((c) => `"${c}"`).join(', ')}) VALUES (${valueExprs.join(', ')})`;
+  // Cache target parity checks per (guarded live page, targetPageId, targetSlug) so multiple attachments on one page probe once.
+  const targetGuardCache = new Map<string, boolean>();
+  const verifyTargetPageGuardParity = async (
+    gp: GuardedLivePageRef,
+    targetPageId: number | null,
+    targetSlug: string | null,
+  ): Promise<boolean> => {
+    if (targetPageCols.length === 0 || !targetPageCols.includes('slug')) return false;
+    if (sourceHasFullAccess && !targetHasFullAccess) return false;
+    if (targetHasFullAccess && (targetSchemaVer === undefined || targetSchemaVer < FULL_ACCESS_PREDICATE_MIN_SCHEMA)) return false;
+    if (gp.needs_privacy_guard && targetPrivacyRelaxedUnexpectedly) return false;
+    if (gp.needs_readers_guard && targetReadersRelaxedUnexpectedly) return false;
+    if (gp.needs_owner_only_source && (!targetHasSources || !targetHasSourceIdCol)) return false;
+    if (gp.needs_readers_guard && !targetPageCols.includes('frontmatter')) return false;
+    if (gp.needs_pinned_question && !targetPageCols.includes('frontmatter')) return false;
+    if (gp.needs_privacy_guard && !targetHasFullAccess && !targetSnapshotPrivacySql) return false;
 
-  const result: MigrateSimpleTableResult = { copied: 0, failed: [], table_missing: false, skipped: 0 };
-  const targetPageCache = new Map<string, number | null>();
-  const resolveTargetPageId = async (sourceId: string, slug: string): Promise<number | null> => {
-    const pageKey = `${sourceId}\0${slug}`;
-    let cached = targetPageCache.get(pageKey);
-    if (cached === undefined) {
-      const [tp] = await target.executeRaw<{ id: number }>(
-        'SELECT id FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL',
-        [sourceId, slug],
-      );
-      cached = tp ? Number(tp.id) : null;
-      targetPageCache.set(pageKey, cached);
+    const pageReadersJson = gp.page_readers == null ? null : JSON.stringify(gp.page_readers);
+    const readableByJson = gp.readable_by_json === undefined ? null : JSON.stringify(gp.readable_by_json);
+    const cacheKey = JSON.stringify([
+      gp.source_id,
+      gp.slug,
+      gp.needs_readers_guard,
+      pageReadersJson,
+      gp.has_readable_by,
+      gp.source_has_page_readers_col,
+      readableByJson,
+      gp.needs_owner_only_source,
+      gp.needs_pinned_question,
+      gp.needs_privacy_guard,
+      targetPageId,
+      targetSlug,
+    ]);
+    const cached = targetGuardCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+
+    const conds: string[] = ['tp.slug = $1'];
+    const params: unknown[] = [gp.slug];
+    if (targetHasSourceIdCol) {
+      params.push(gp.source_id);
+      conds.push(`COALESCE(tp.source_id, 'default') = $${params.length}`);
     }
-    return cached;
-  };
-  const targetHiddenCache = new Map<string, boolean>();
-  const isTargetFileHidden = async (pageId: number | null, pageSlug: string | null): Promise<boolean> => {
-    if (targetHiddenPred === 'FALSE' || (pageId === null && pageSlug === null)) return false;
-    const cacheKey = `${pageId ?? ''}\0${pageSlug ?? ''}`;
-    let cached = targetHiddenCache.get(cacheKey);
-    if (cached === undefined) {
-      const conds: string[] = [];
-      const params: unknown[] = [];
-      if (pageId !== null && targetPageCols.includes('id')) {
-        params.push(pageId);
-        conds.push(`tp.id = $${params.length}::integer`);
-      }
-      if (pageSlug !== null && targetPageCols.includes('slug')) {
-        params.push(pageSlug);
-        conds.push(`tp.slug = $${params.length}`);
-      }
-      if (conds.length === 0) {
-        cached = false;
-      } else {
-        const [hit] = await target.executeRaw<{ hidden: boolean }>(
-          `SELECT EXISTS (SELECT 1 FROM pages tp WHERE (${conds.join(' OR ')}) AND (${targetHiddenPred})) AS hidden`,
-          params,
+    if (targetHasDeletedAtCol) conds.push('tp.deleted_at IS NULL');
+
+    // Confirm fileReadableSql on target actually reaches tp for the inserted file row.
+    const reachParts: string[] = [];
+    if (targetPageId != null && targetPageCols.includes('id')) {
+      params.push(targetPageId);
+      reachParts.push(`tp.id = $${params.length}`);
+    }
+    if (targetSlug != null) {
+      params.push(targetSlug);
+      reachParts.push(`tp.slug = $${params.length}`);
+    }
+    if (reachParts.length === 0) {
+      targetGuardCache.set(cacheKey, false);
+      return false;
+    }
+    conds.push(`(${reachParts.join(' OR ')})`);
+
+    if (gp.needs_readers_guard) {
+      if (targetHasFullAccess && gp.source_has_page_readers_col) {
+        params.push(pageReadersJson);
+        const prIdx = params.length;
+        params.push(gp.has_readable_by);
+        const hrIdx = params.length;
+        conds.push(
+          `((($${prIdx}::text IS NULL AND tp.page_readers IS NULL) OR ($${prIdx}::text IS NOT NULL AND tp.page_readers IS NOT NULL AND tp.page_readers <@ ARRAY(SELECT jsonb_array_elements_text($${prIdx}::text::jsonb)) AND ARRAY(SELECT jsonb_array_elements_text($${prIdx}::text::jsonb)) <@ tp.page_readers)) AND COALESCE(tp.frontmatter ? 'readable_by', FALSE) = $${hrIdx}::boolean)`,
         );
-        cached = hit?.hidden === true;
+      } else {
+        params.push(readableByJson);
+        const rbIdx = params.length;
+        const readersMatch = targetHasFullAccess ? ' AND tp.page_readers IS NOT DISTINCT FROM gbrain_access_readers(tp.frontmatter)' : '';
+        conds.push(`(COALESCE(tp.frontmatter ? 'readable_by', FALSE) = TRUE AND tp.frontmatter->'readable_by' IS NOT DISTINCT FROM $${rbIdx}::text::jsonb${readersMatch})`);
       }
-      targetHiddenCache.set(cacheKey, cached);
     }
-    return cached;
+
+    if (gp.needs_owner_only_source) {
+      conds.push(`COALESCE(${targetOwnerOnlySrcSql}, FALSE) = TRUE`);
+    }
+
+    if (gp.needs_pinned_question) {
+      conds.push("COALESCE(tp.frontmatter ? 'pinned_question', FALSE) = TRUE");
+    }
+
+    if (gp.needs_privacy_guard) {
+      conds.push(`((${targetPrivacySql ?? targetSnapshotPrivacySql!}) IS FALSE)`);
+    }
+
+    const [row] = await target.executeRaw<{ ok: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM pages tp WHERE ${conds.join(' AND ')}) AS ok`,
+      params,
+    );
+    const ok = row?.ok === true;
+    targetGuardCache.set(cacheKey, ok);
+    return ok;
   };
 
-  for (const raw of rows) {
-    const row = nullifyUndefinedColumns(raw);
-    if (!row.__eligible) {
-      if (row.__soft_deleted) result.skipped = (result.skipped ?? 0) + 1;
+  const placeholders = cols.map((c, i) => {
+    const idx = `$${i + 1}`;
+    if (c === 'page_id') return `${idx}::integer`;
+    if (c === 'metadata') return `COALESCE(${idx}::text::jsonb, '{}'::jsonb)`;
+    if (c === 'size_bytes') return `${idx}::text::bigint`;
+    if (c === 'created_at') return `COALESCE(${idx}::text::timestamptz, now())`;
+    return idx;
+  });
+  const insertSql = `INSERT INTO files (${cols.map((c) => `"${c}"`).join(', ')}) VALUES (${placeholders.join(', ')})`;
+
+  for (const rawRow of rawRows) {
+    const row = nullifyUndefinedColumns(rawRow);
+    if (row.__is_soft_deleted === true) {
+      result.skipped = (result.skipped ?? 0) + 1;
       continue;
     }
+
     let resolvedPageId: number | null = null;
-    if (canRemapPageId && row.__source_page_id != null) {
-      const linkedSource = row.__linked_page_source_id == null ? null : String(row.__linked_page_source_id);
-      const linkedSlug = row.__linked_page_slug == null ? null : String(row.__linked_page_slug);
-      if (linkedSource === null || linkedSlug === null) {
+    if (canRemapPageId && row.page_id != null) {
+      const srcSlug = row.__page_slug == null ? null : String(row.__page_slug);
+      const srcSource = row.__page_source_id == null ? 'default' : String(row.__page_source_id);
+      const mapped = srcSlug == null ? undefined : targetPageMap.get(`${srcSource}\0${srcSlug}`);
+      if (mapped === undefined) {
         result.failed.push({
           id: String(row.id ?? row.storage_path ?? '?'),
           code: 'missing_target_page',
-          reason: 'bound source page identity could not be resolved; refusing to copy attachment unbound',
+          reason: srcSlug == null
+            ? `source page_id ${String(row.page_id)} has no matching source page row`
+            : `target page (${srcSource}, ${srcSlug}) is missing; refusing to orphan file row`,
         });
         onRow?.();
         continue;
       }
-      const cached = await resolveTargetPageId(linkedSource, linkedSlug);
-      if (cached === null) {
+      resolvedPageId = mapped;
+    } else if (row.page_slug != null) {
+      const livePages = parseJsonArray<{ source_id?: string; slug?: string }>(row.__slug_live_pages);
+      const missingLive = livePages.filter(
+        (lp) => lp.slug != null && !targetPageMap.has(`${lp.source_id ?? 'default'}\0${lp.slug}`),
+      );
+      if (missingLive.length > 0) {
         result.failed.push({
           id: String(row.id ?? row.storage_path ?? '?'),
           code: 'missing_target_page',
-          reason: `linked live page ${linkedSource}/${linkedSlug} is absent on target; refusing to copy attachment unbound`,
-        });
-        onRow?.();
-        continue;
-      }
-      resolvedPageId = cached;
-    }
-    if (canCheckSlugPages && row.__slug_live_pages != null) {
-      const slugPages = parseJsonArray<{ source_id: string; slug: string }>(row.__slug_live_pages);
-      let missingSlugPage: { source_id: string; slug: string } | null = null;
-      for (const sp of slugPages) {
-        if ((await resolveTargetPageId(sp.source_id, sp.slug)) === null) {
-          missingSlugPage = sp;
-          break;
-        }
-      }
-      if (missingSlugPage) {
-        result.failed.push({
-          id: String(row.id ?? row.storage_path ?? '?'),
-          code: 'missing_target_page',
-          reason: `slug-linked live page ${missingSlugPage.source_id}/${missingSlugPage.slug} is absent on target; refusing to copy attachment unguarded`,
+          reason: `live source page(s) for slug ${String(row.page_slug)} are missing on target (${missingLive.map((m) => `${m.source_id ?? 'default'}/${m.slug}`).join(', ')}); refusing to copy unbound file without its page`,
         });
         onRow?.();
         continue;
       }
     }
-    if (row.__source_hidden === true) {
-      const targetPageId = canRemapPageId ? resolvedPageId : (row.page_id == null ? null : Number(row.page_id));
-      const targetSlug = row.page_slug == null ? null : String(row.page_slug);
-      if (!(await isTargetFileHidden(targetPageId, targetSlug))) {
-        result.failed.push({
-          id: String(row.id ?? row.storage_path ?? '?'),
-          code: 'target_read_guard_missing',
-          reason: `attachment is hidden from remote callers on source${targetSlug ? ` (slug ${targetSlug})` : ''} but target would not hide it; refusing to copy without its read guard`,
-        });
-        onRow?.();
-        continue;
+
+    const targetPageId = canRemapPageId ? resolvedPageId : (row.page_id == null ? null : Number(row.page_id));
+    const targetSlug = row.page_slug == null ? null : String(row.page_slug);
+
+    if (row.__has_unmigrated_guard === true) {
+      result.failed.push({
+        id: String(row.id ?? row.storage_path ?? '?'),
+        code: 'target_read_guard_missing',
+        reason: `attachment relies on an unmigrated or uncopied read guard on source${targetSlug ? ` (slug ${targetSlug})` : ''}; refusing to copy without its read guard`,
+      });
+      onRow?.();
+      continue;
+    }
+
+    const guardedMap = new Map<string, GuardedLivePageRef>();
+    const byIdGuard = parseJsonObject<GuardedLivePageRef>(row.__guarded_live_by_id);
+    if (byIdGuard) guardedMap.set(`${byIdGuard.source_id}\0${byIdGuard.slug}`, byIdGuard);
+    for (const gp of parseJsonArray<GuardedLivePageRef>(row.__guarded_live_by_slug)) {
+      guardedMap.set(`${gp.source_id}\0${gp.slug}`, gp);
+    }
+
+    let missingTargetGuard = false;
+    for (const gp of guardedMap.values()) {
+      if (!(await verifyTargetPageGuardParity(gp, targetPageId, targetSlug))) {
+        missingTargetGuard = true;
+        break;
       }
+    }
+    if (missingTargetGuard) {
+      result.failed.push({
+        id: String(row.id ?? row.storage_path ?? '?'),
+        code: 'target_read_guard_missing',
+        reason: `attachment is protected by a read guard on source${targetSlug ? ` (slug ${targetSlug})` : ''} that target does not preserve; refusing to copy without its read guard`,
+      });
+      onRow?.();
+      continue;
     }
 
     const params: unknown[] = [];

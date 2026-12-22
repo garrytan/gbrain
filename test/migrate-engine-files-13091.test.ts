@@ -18,7 +18,12 @@ import {
 } from '../src/commands/migrate-files.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import { noteSchemaVersion } from '../src/core/migrate-pending.ts';
-import { readHonorAliases } from '../src/core/search/private-visibility.ts';
+import {
+  __aliasPolicyEngineCountForTests,
+  __resetPrivateVisibilityCacheForTests,
+  readHonorAliases,
+  withCallerAccess,
+} from '../src/core/search/private-visibility.ts';
 
 let source: PGLiteEngine;
 let target: PGLiteEngine;
@@ -33,6 +38,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterEach(() => {
+  __resetPrivateVisibilityCacheForTests();
   _resetCliExitVerdictForTests();
   process.exitCode = 0;
 });
@@ -40,14 +46,19 @@ afterEach(() => {
 afterAll(async () => {
   await source.disconnect();
   await target.disconnect();
+  source = undefined as unknown as PGLiteEngine;
+  target = undefined as unknown as PGLiteEngine;
+  __resetPrivateVisibilityCacheForTests();
 });
 
 async function resetBrains(): Promise<void> {
+  __resetPrivateVisibilityCacheForTests();
   for (const eng of [source, target]) {
     await eng.executeRaw('DELETE FROM files');
     await eng.executeRaw('DELETE FROM pages');
     await eng.executeRaw('DELETE FROM access_rules');
     await eng.executeRaw('DELETE FROM access_pending_coverage');
+    await eng.executeRaw("DELETE FROM config WHERE key IN ('visibility.honor_aliases', 'search.remote_private_pages')");
     await eng.executeRaw("DELETE FROM sources WHERE id <> 'default'");
   }
 }
@@ -722,5 +733,324 @@ describe('copyMigrationFiles (#13091)', () => {
       console.log = origLog;
       console.warn = origWarn;
     }
+  }, 60_000);
+
+  test('p5/targeted#1: refuses files whose surviving visibility:private or broader readable_by masks dropped mandatory access guards (access_rules, access_pending_coverage, soft-deleted cross-source readable_by)', async () => {
+    await resetBrains();
+    for (const eng of [source, target]) {
+      await eng.executeRaw("INSERT INTO sources (id, name, config) VALUES ('other', 'Other', '{}'::jsonb)");
+    }
+    await source.executeRaw("INSERT INTO access_policy_state (source_id) VALUES ('default') ON CONFLICT (source_id) DO NOTHING");
+    await source.executeRaw(
+      "INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision, covers_derived) VALUES ('default', 'hr-alice', 'hr/', ARRAY['member:alice-example']::text[], 1, true)",
+    );
+    await source.executeRaw(
+      "INSERT INTO access_pending_coverage (source_id, prefix, reason) VALUES ('default', 'pending/', 'pending')",
+    );
+
+    // 1) visibility:private + unmigrated access_rules
+    await source.putPage('hr/comp', { type: 'note', title: 'HR Comp', compiled_truth: 'pay', frontmatter: { visibility: 'private' } });
+    // 2) broader readable_by [alice, bob] + narrower unmigrated access_rules [alice]
+    await source.putPage('hr/review', { type: 'note', title: 'HR Review', compiled_truth: 'rev', frontmatter: { readable_by: ['member:alice-example', 'member:bob-example'] } });
+    // 3) visibility:private + unmigrated access_pending_coverage
+    await source.putPage('pending/priv', { type: 'note', title: 'Pending Priv', compiled_truth: 'p', frontmatter: { visibility: 'private' } });
+    // 4) live visibility:private colliding by slug with soft-deleted cross-source readable_by
+    await source.putPage('shared/col', { type: 'note', title: 'Live Priv', compiled_truth: 'a', frontmatter: { visibility: 'private' } }, { sourceId: 'default' });
+    await source.putPage('shared/col', { type: 'note', title: 'Del Readers', compiled_truth: 'b', frontmatter: { readable_by: ['member:alice-example'] } }, { sourceId: 'other' });
+
+    const pComp = (await source.getPage('hr/comp'))!;
+    const pRev = (await source.getPage('hr/review'))!;
+    const pPend = (await source.getPage('pending/priv'))!;
+    const pColLive = (await source.getPage('shared/col', { sourceId: 'default' }))!;
+    const pColDel = (await source.getPage('shared/col', { sourceId: 'other' }))!;
+    await source.executeRaw('UPDATE pages SET deleted_at = now() WHERE id = $1', [pColDel.id]);
+
+    // Target has only migrated live pages (no access_rules, no access_pending_coverage, no soft-deleted other/shared/col)
+    await target.putPage('hr/comp', { type: 'note', title: 'HR Comp', compiled_truth: 'pay', frontmatter: { visibility: 'private' } });
+    await target.putPage('hr/review', { type: 'note', title: 'HR Review', compiled_truth: 'rev', frontmatter: { readable_by: ['member:alice-example', 'member:bob-example'] } });
+    await target.putPage('pending/priv', { type: 'note', title: 'Pending Priv', compiled_truth: 'p', frontmatter: { visibility: 'private' } });
+    await target.putPage('shared/col', { type: 'note', title: 'Live Priv', compiled_truth: 'a', frontmatter: { visibility: 'private' } }, { sourceId: 'default' });
+
+    await source.executeRaw(
+      `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+       VALUES ('default', 'hr/comp', $1, 'sal.pdf', 'hr/comp/sal.pdf', 'application/pdf', 10, 'sha256:p5a', '{}'::jsonb),
+              ('default', 'hr/review', $2, 'rev.pdf', 'hr/review/rev.pdf', 'application/pdf', 10, 'sha256:p5b', '{}'::jsonb),
+              ('default', 'pending/priv', $3, 'pend.pdf', 'pending/priv/pend.pdf', 'application/pdf', 10, 'sha256:p5c', '{}'::jsonb),
+              ('default', 'shared/col', $4, 'col.pdf', 'shared/col/col.pdf', 'application/pdf', 10, 'sha256:p5d', '{}'::jsonb)`,
+      [pComp.id, pRev.id, pPend.id, pColLive.id],
+    );
+
+    const bobAccess = {
+      identity: ['member:bob-example'],
+      privateReadableSources: ['default'],
+      hidePrivate: true,
+      restricted: true,
+      owner: false,
+      liveFolderCoverage: true,
+    };
+    const srcBob = await withCallerAccess(bobAccess, () =>
+      operationsByName.file_list!.handler(remoteReadCtx(source), {}) as Promise<Array<{ storage_path: string }>>,
+    );
+    expect(srcBob).toEqual([]);
+
+    const res = await copyMigrationFiles(source, target);
+    expect(res.copied).toBe(0);
+    expect(res.failed).toHaveLength(4);
+    expect(res.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
+
+    const tgtBob = await withCallerAccess(bobAccess, () =>
+      operationsByName.file_list!.handler(remoteReadCtx(target), {}) as Promise<Array<{ storage_path: string }>>,
+    );
+    expect(tgtBob).toEqual([]);
+  }, 60_000);
+
+  test('p5/targeted#2: visibility.honor_aliases=false never mutates global honorAliasEngines, blocks chronicle event bypasses, and copies public + guarded aliased pages on attempt 1 and retry', async () => {
+    await resetBrains();
+    await source.setConfig('visibility.honor_aliases', 'false');
+    await source.executeRaw("INSERT INTO access_policy_state (source_id) VALUES ('default') ON CONFLICT (source_id) DO NOTHING");
+    await source.executeRaw(
+      "INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision, covers_derived) VALUES ('default', 'ev-only', 'events/ruled/', ARRAY['member:alice-example']::text[], 1, true)",
+    );
+
+    await source.putPage('meetings/m1', { type: 'note', title: 'M1', compiled_truth: 'ok', frontmatter: { access: 'restricted' } });
+    await source.putPage('notes/priv-orig', { type: 'note', title: 'Priv Orig', compiled_truth: 'secret', frontmatter: { visibility: 'private' } });
+    const privOrig = (await source.getPage('notes/priv-orig'))!;
+    await source.executeRaw('UPDATE pages SET deleted_at = now() WHERE id = $1', [privOrig.id]);
+
+    // 1) Life Chronicle event with access_rules + aliased origin (unaliased event)
+    await source.putPage('events/ruled/e1', {
+      type: 'event', title: 'E1', compiled_truth: 'ev',
+      frontmatter: { visibility: 'world', captured_via: 'life-chronicle:1', event: { depth: 'meetings/m1' } },
+    });
+    // 2) Life Chronicle event with soft-deleted derived_from + aliased origin
+    await source.putPage('events/e2', {
+      type: 'event', title: 'E2', compiled_truth: 'ev2',
+      frontmatter: { visibility: 'world', captured_via: 'life-chronicle:1', event: { depth: 'meetings/m1' }, derived_from: 'notes/priv-orig' },
+    });
+    // 3) Public aliased page (no visibility) — world-readable under honor_aliases=false
+    await source.putPage('notes/public-aliased', {
+      type: 'note', title: 'Pub Alias', compiled_truth: 'pub', frontmatter: { access: 'restricted' },
+    });
+    // 4) Guarded aliased page (access:restricted + readable_by) — guarded by readable_by on both engines
+    await source.putPage('notes/guarded-aliased', {
+      type: 'note', title: 'Guard Alias', compiled_truth: 'sec',
+      frontmatter: { access: 'restricted', readable_by: ['member:alice-example'] },
+    });
+
+    const pE1 = (await source.getPage('events/ruled/e1'))!;
+    const pE2 = (await source.getPage('events/e2'))!;
+    const pPub = (await source.getPage('notes/public-aliased'))!;
+    const pGuard = (await source.getPage('notes/guarded-aliased'))!;
+
+    // Mirror live pages to FRESH target (before copyMigrationConfig sets visibility.honor_aliases='false' on target)
+    await target.putPage('meetings/m1', { type: 'note', title: 'M1', compiled_truth: 'ok', frontmatter: { access: 'restricted' } });
+    await target.putPage('events/ruled/e1', {
+      type: 'event', title: 'E1', compiled_truth: 'ev',
+      frontmatter: { visibility: 'world', captured_via: 'life-chronicle:1', event: { depth: 'meetings/m1' } },
+    });
+    await target.putPage('events/e2', {
+      type: 'event', title: 'E2', compiled_truth: 'ev2',
+      frontmatter: { visibility: 'world', captured_via: 'life-chronicle:1', event: { depth: 'meetings/m1' }, derived_from: 'notes/priv-orig' },
+    });
+    await target.putPage('notes/public-aliased', {
+      type: 'note', title: 'Pub Alias', compiled_truth: 'pub', frontmatter: { access: 'restricted' },
+    });
+    await target.putPage('notes/guarded-aliased', {
+      type: 'note', title: 'Guard Alias', compiled_truth: 'sec',
+      frontmatter: { access: 'restricted', readable_by: ['member:alice-example'] },
+    });
+
+    await source.executeRaw(
+      `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+       VALUES ('default', 'events/ruled/e1', $1, 'rec1.mp3', 'events/ruled/e1/rec1.mp3', 'audio/mpeg', 10, 'sha256:e1', '{}'::jsonb),
+              ('default', 'events/e2', $2, 'rec2.mp3', 'events/e2/rec2.mp3', 'audio/mpeg', 10, 'sha256:e2', '{}'::jsonb),
+              ('default', 'notes/public-aliased', $3, 'pub.pdf', 'notes/public-aliased/pub.pdf', 'application/pdf', 10, 'sha256:pa', '{}'::jsonb),
+              ('default', 'notes/guarded-aliased', $4, 'guard.pdf', 'notes/guarded-aliased/guard.pdf', 'application/pdf', 10, 'sha256:ga', '{}'::jsonb)`,
+      [pE1.id, pE2.id, pPub.id, pGuard.id],
+    );
+
+    expect(__aliasPolicyEngineCountForTests()).toBe(0);
+
+    // Attempt 1 (fresh target without visibility.honor_aliases yet)
+    const res1 = await copyMigrationFiles(source, target);
+    expect(__aliasPolicyEngineCountForTests()).toBe(0);
+    expect(res1.copied).toBe(2);
+    expect(res1.failed).toHaveLength(2);
+    expect(res1.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
+    const copied1 = await target.executeRaw<{ storage_path: string }>('SELECT storage_path FROM files ORDER BY storage_path');
+    expect(copied1.map((r) => r.storage_path)).toEqual(['notes/guarded-aliased/guard.pdf', 'notes/public-aliased/pub.pdf']);
+
+    // Simulate copyMigrationConfig copying visibility.honor_aliases='false' to target, then retry copyMigrationFiles
+    await target.setConfig('visibility.honor_aliases', 'false');
+    const res2 = await copyMigrationFiles(source, target);
+    expect(__aliasPolicyEngineCountForTests()).toBe(0);
+    expect(res2.copied).toBe(2);
+    expect(res2.failed).toHaveLength(2);
+    expect(res2.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
+    const copied2 = await target.executeRaw<{ storage_path: string }>('SELECT storage_path FROM files ORDER BY storage_path');
+    expect(copied2.map((r) => r.storage_path)).toEqual(['notes/guarded-aliased/guard.pdf', 'notes/public-aliased/pub.pdf']);
+
+    // Verify unprivileged remote file_list on target only sees the public aliased file (never events/e1, events/e2, or guarded-aliased)
+    const tgtRemote = await operationsByName.file_list!.handler(remoteReadCtx(target), {}) as Array<{ storage_path: string }>;
+    expect(tgtRemote.map((r) => r.storage_path)).toEqual(['notes/public-aliased/pub.pdf']);
+  }, 60_000);
+
+  test('p5/specialist-batched#4: fails closed on target honor_aliases opt-out, target search.remote_private_pages=visible, target schemaVer < 285/unreadable, and covers pre-v283 pages schema', async () => {
+    await resetBrains();
+    await source.putPage('notes/aliased-readers', {
+      type: 'note', title: 'Aliased Readers', compiled_truth: 'sec',
+      frontmatter: { access: 'restricted', readable_by: ['member:alice-example'] },
+    });
+    await source.putPage('notes/plain-priv', {
+      type: 'note', title: 'Plain Priv', compiled_truth: 'sec',
+      frontmatter: { visibility: 'private' },
+    });
+    const pAliased = (await source.getPage('notes/aliased-readers'))!;
+    const pPriv = (await source.getPage('notes/plain-priv'))!;
+    await target.putPage('notes/aliased-readers', {
+      type: 'note', title: 'Aliased Readers', compiled_truth: 'sec',
+      frontmatter: { access: 'restricted', readable_by: ['member:alice-example'] },
+    });
+    await target.putPage('notes/plain-priv', {
+      type: 'note', title: 'Plain Priv', compiled_truth: 'sec',
+      frontmatter: { visibility: 'private' },
+    });
+    await source.executeRaw(
+      `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+       VALUES ('default', 'notes/aliased-readers', $1, 'ar.pdf', 'notes/aliased-readers/ar.pdf', 'application/pdf', 10, 'sha256:ar', '{}'::jsonb),
+              ('default', 'notes/plain-priv', $2, 'pp.pdf', 'notes/plain-priv/pp.pdf', 'application/pdf', 10, 'sha256:pp', '{}'::jsonb)`,
+      [pAliased.id, pPriv.id],
+    );
+
+    // Case 1: sourceHonor=true, target explicitly opts out of visibility.honor_aliases
+    await target.setConfig('visibility.honor_aliases', 'false');
+    const resTargetOptOut = await copyMigrationFiles(source, target);
+    expect(resTargetOptOut.copied).toBe(1);
+    expect(resTargetOptOut.failed).toHaveLength(1);
+    expect(resTargetOptOut.failed[0]!.code).toBe('target_read_guard_missing');
+    await target.executeRaw("DELETE FROM config WHERE key = 'visibility.honor_aliases'");
+
+    // Case 2: source enforces privacy, target has search.remote_private_pages='visible'
+    await target.setConfig('search.remote_private_pages', 'visible');
+    const resTargetRelax = await copyMigrationFiles(source, target);
+    expect(resTargetRelax.copied).toBe(0);
+    expect(resTargetRelax.failed).toHaveLength(2);
+    expect(resTargetRelax.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
+    await target.executeRaw("DELETE FROM config WHERE key = 'search.remote_private_pages'");
+
+    // Case 3: target schema version < 285
+    const pre285Target = {
+      executeRaw: target.executeRaw.bind(target),
+      getConfig: target.getConfig.bind(target),
+    } as unknown as BrainEngine;
+    noteSchemaVersion(pre285Target, 284);
+    const resTarget284 = await copyMigrationFiles(source, pre285Target);
+    expect(resTarget284.copied).toBe(0);
+    expect(resTarget284.failed).toHaveLength(2);
+    expect(resTarget284.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
+
+    // Case 4: target schema version unreadable
+    const unreadableVerTarget = {
+      executeRaw: target.executeRaw.bind(target),
+      getConfig: async (k: string) => (k === 'version' ? Promise.reject(new Error('timeout')) : target.getConfig(k)),
+    } as unknown as BrainEngine;
+    const resTargetUnreadable = await copyMigrationFiles(source, unreadableVerTarget);
+    expect(resTargetUnreadable.copied).toBe(0);
+    expect(resTargetUnreadable.failed).toHaveLength(2);
+    expect(resTargetUnreadable.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
+
+    // Case 5: shadowed pre-v283 pages schema lacking page_readers and folder_rule_ids
+    await source.executeRaw('CREATE SCHEMA IF NOT EXISTS pre283_src');
+    try {
+      await source.executeRaw('SET search_path TO pre283_src, public');
+      await source.executeRaw(`CREATE TABLE pre283_src.pages (
+        id SERIAL PRIMARY KEY,
+        slug TEXT NOT NULL,
+        type TEXT NOT NULL DEFAULT 'note',
+        source_id TEXT NOT NULL DEFAULT 'default',
+        frontmatter JSONB NOT NULL DEFAULT '{}'::jsonb,
+        deleted_at TIMESTAMPTZ
+      )`);
+      await source.executeRaw(`CREATE TABLE pre283_src.files (
+        id SERIAL PRIMARY KEY,
+        source_id TEXT NOT NULL DEFAULT 'default',
+        page_slug TEXT,
+        page_id INTEGER,
+        filename TEXT NOT NULL,
+        storage_path TEXT NOT NULL,
+        mime_type TEXT,
+        size_bytes BIGINT,
+        content_hash TEXT,
+        metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+        created_at TIMESTAMPTZ DEFAULT now()
+      )`);
+      await source.executeRaw(`INSERT INTO pre283_src.pages (id, slug, type, source_id, frontmatter) VALUES (1, 'notes/plain-priv', 'note', 'default', '{"visibility":"private"}'::jsonb)`);
+      await source.executeRaw(`INSERT INTO pre283_src.pages (id, slug, type, source_id, frontmatter, deleted_at) VALUES (2, 'notes/col', 'note', 'other', '{"visibility":"private"}'::jsonb, now())`);
+      await source.executeRaw("INSERT INTO pre283_src.pages (id, slug, type, source_id, frontmatter) VALUES (3, 'notes/col', 'note', 'default', '{}'::jsonb)");
+      await source.executeRaw(
+        `INSERT INTO pre283_src.files (source_id, page_slug, page_id, filename, storage_path, size_bytes, content_hash, metadata)
+         VALUES ('default', 'notes/plain-priv', 1, 'ok.pdf', 'notes/plain-priv/ok.pdf', 10, 'sha256:pre1', '{}'::jsonb),
+                ('default', 'notes/col', 3, 'bad.pdf', 'notes/col/bad.pdf', 10, 'sha256:pre2', '{}'::jsonb)`,
+      );
+      await target.putPage('notes/col', { type: 'note', title: 'Col', compiled_truth: 'ok', frontmatter: {} });
+
+      const resPre283 = await copyMigrationFiles(source, target);
+      expect(resPre283.copied).toBe(1);
+      expect(resPre283.failed).toHaveLength(1);
+      expect(resPre283.failed[0]!.code).toBe('target_read_guard_missing');
+      const rowsPre283 = await target.executeRaw<{ storage_path: string }>('SELECT storage_path FROM files ORDER BY storage_path');
+      expect(rowsPre283.map((r) => r.storage_path)).toEqual(['notes/plain-priv/ok.pdf']);
+    } finally {
+      await source.executeRaw('SET search_path TO public');
+      await source.executeRaw('DROP SCHEMA IF EXISTS pre283_src CASCADE');
+    }
+  }, 60_000);
+
+  test('p5/red-team#1: buildSourceFilesQuery scopes CTEs to files-referenced pages and passes jitOff: true on source executeRaw', async () => {
+    await resetBrains();
+    await source.executeRaw(
+      `INSERT INTO pages (slug, type, title, compiled_truth, source_id, frontmatter)
+       SELECT $1 || g, (ARRAY[$2,$3,$4,$5])[1 + (g % 4)], $6 || g, $7, $8, $9::jsonb
+         FROM generate_series(1, 300) g`,
+      ['bulk/unref-', 'note', 'atom', 'concept', 'event', 'Unref ', 'body', 'default', '{}'],
+    );
+    await source.putPage('notes/referenced', { type: 'note', title: 'Ref', compiled_truth: 'ok', frontmatter: { visibility: 'private' } });
+    const refPage = (await source.getPage('notes/referenced'))!;
+    await target.putPage('notes/referenced', { type: 'note', title: 'Ref', compiled_truth: 'ok', frontmatter: { visibility: 'private' } });
+    await source.executeRaw(
+      `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, size_bytes, content_hash, metadata)
+       VALUES ('default', 'notes/referenced', $1, 'ref.pdf', 'notes/referenced/ref.pdf', 10, 'sha256:ref', '{}'::jsonb)`,
+      [refPage.id],
+    );
+
+    let capturedSql = '';
+    let capturedJitOff = false;
+    const spySource = new Proxy(source, {
+      get(t, prop) {
+        const value = Reflect.get(t, prop, t);
+        if (prop === 'executeRaw') {
+          return (sql: string, params?: unknown[], opts?: { jitOff?: boolean }) => {
+            if (sql.includes('__has_unmigrated_guard')) {
+              capturedSql = sql;
+              capturedJitOff = opts?.jitOff === true;
+            }
+            return (value as Function).call(t, sql, params, opts);
+          };
+        }
+        return typeof value === 'function' ? value.bind(t) : value;
+      },
+    }) as BrainEngine;
+
+    const res = await copyMigrationFiles(spySource, target);
+    expect(res.copied).toBe(1);
+    expect(res.failed).toEqual([]);
+    expect(capturedJitOff).toBe(true);
+    expect(capturedSql).toContain('WITH file_refs AS');
+    expect(capturedSql).toContain('matched_pages AS');
+
+    const explainRows = await source.executeRaw<{ 'QUERY PLAN': string }>(`EXPLAIN (ANALYZE, FORMAT TEXT) ${capturedSql}`);
+    const planText = explainRows.map((r) => r['QUERY PLAN']).join('\n');
+    // matched_pages must contain only the 1 referenced page, never scanning/evaluating all 300 unreferenced pages inside page_guards
+    expect(planText).not.toMatch(/Rows Removed by Filter: (?:[2-9]\d\d|\d{4,})/);
   }, 60_000);
 });

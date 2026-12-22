@@ -952,7 +952,24 @@ const embeddedPolicyOf = (key: object) => {
   return policy;
 };
 const ALIAS_OPT_OUT_VALUES = ['false', '0', 'off', 'no'];
+const honorAliasesOverrideStore = new AsyncLocalStorage<boolean>();
+
+/** Parses a raw `visibility.honor_aliases` config value (true unless false/0/off/no). */
+export function parseHonorAliasesConfig(raw: string | null | undefined): boolean {
+  return !ALIAS_OPT_OUT_VALUES.includes(raw?.trim().toLowerCase() ?? '');
+}
+
+/**
+ * Runs `fn` with an explicit `visibility.honor_aliases` setting without reading or
+ * mutating the process-wide `honorAliasEngines` / `aliasOptOutEngines` sets.
+ */
+export function withHonorAliases<T>(honor: boolean, fn: () => T): T {
+  return honorAliasesOverrideStore.run(honor, fn);
+}
+
 function honorAliases(): boolean {
+  const override = honorAliasesOverrideStore.getStore();
+  if (override !== undefined) return override;
   const scoped = embeddedKeyInScope();
   if (scoped) return embeddedPolicy.get(scoped)?.honorAliases ?? true;
   if (unscopedWithOpenEmbeddedEngines()) return true;

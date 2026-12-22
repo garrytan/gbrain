@@ -18,6 +18,7 @@ import { copyMigrationFiles, runMigrateEngine, verifyTarget } from '../../src/co
 import { countMigrationFiles } from '../../src/commands/migrate-files.ts';
 import { loadConfigFileOnly } from '../../src/core/config.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../../src/core/cli-force-exit.ts';
+import { __aliasPolicyEngineCountForTests, __resetPrivateVisibilityCacheForTests, withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
 import { hasDatabase } from './helpers.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
@@ -259,6 +260,7 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
   }, 150_000);
 
   afterEach(() => {
+    __resetPrivateVisibilityCacheForTests();
     _resetCliExitVerdictForTests();
     process.exitCode = 0;
   });
@@ -913,6 +915,190 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
       if (forceSource) await forceSource.disconnect();
       await pgTargetForce.close();
       forceHome.cleanup();
+    }
+  }, 150_000);
+
+  test('p5 blockers on real Postgres 16 -> PGLite: refuses masked mandatory guards (visibility:private/broader readable_by + access_rules/soft-deleted collision) and preserves honor_aliases=false without leaking chronicle events or breaking aliased pages', async () => {
+    const pgMasked = await pgTemplate.clone('migrate_files_13091_p5_masked');
+    const pgAlias = await pgTemplate.clone('migrate_files_13091_p5_alias');
+    const origLog = console.log;
+    const origErr = console.error;
+    const origWarn = console.warn;
+
+    // Part A (p5/targeted#1 + p5/specialist-batched#2): masked mandatory guards on real PG16
+    const maskedHome = setupHome({ engine: 'postgres', database_url: 'postgresql://unused/source' });
+    const maskedTargetPath = join(maskedHome.home, 'target-p5-masked.pglite');
+    try {
+      await pgMasked.engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('other', 'Other', '{}'::jsonb)");
+      await pgMasked.engine.executeRaw("INSERT INTO access_policy_state (source_id) VALUES ('default') ON CONFLICT (source_id) DO NOTHING");
+      await pgMasked.engine.executeRaw(
+        "INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision, covers_derived) VALUES ('default', 'hr-alice', 'hr/', ARRAY['member:alice-example']::text[], 1, true)",
+      );
+      await pgMasked.engine.putPage('hr/comp', { type: 'note', title: 'HR Comp', compiled_truth: 'pay', frontmatter: { visibility: 'private' } });
+      await pgMasked.engine.putPage('hr/review', { type: 'note', title: 'HR Review', compiled_truth: 'rev', frontmatter: { readable_by: ['member:alice-example', 'member:bob-example'] } });
+      await pgMasked.engine.putPage('shared/col', { type: 'note', title: 'Live Priv', compiled_truth: 'a', frontmatter: { visibility: 'private' } }, { sourceId: 'default' });
+      await pgMasked.engine.putPage('shared/col', { type: 'note', title: 'Del Readers', compiled_truth: 'b', frontmatter: { readable_by: ['member:alice-example'] } }, { sourceId: 'other' });
+      await pgMasked.engine.putPage('notes/live-priv', { type: 'note', title: 'Clean Priv', compiled_truth: 'ok', frontmatter: { visibility: 'private' } });
+
+      const pComp = (await pgMasked.engine.getPage('hr/comp'))!;
+      const pRev = (await pgMasked.engine.getPage('hr/review'))!;
+      const pColLive = (await pgMasked.engine.getPage('shared/col', { sourceId: 'default' }))!;
+      const pColDel = (await pgMasked.engine.getPage('shared/col', { sourceId: 'other' }))!;
+      const pClean = (await pgMasked.engine.getPage('notes/live-priv'))!;
+      await pgMasked.engine.executeRaw('UPDATE pages SET deleted_at = now() WHERE id = $1', [pColDel.id]);
+
+      await pgMasked.engine.executeRaw(
+        `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+         VALUES ('default', 'hr/comp', $1, 'sal.pdf', 'hr/comp/sal.pdf', 'application/pdf', 10, 'sha256:pg5a', '{}'::jsonb),
+                ('default', 'hr/review', $2, 'rev.pdf', 'hr/review/rev.pdf', 'application/pdf', 10, 'sha256:pg5b', '{}'::jsonb),
+                ('default', 'shared/col', $3, 'col.pdf', 'shared/col/col.pdf', 'application/pdf', 10, 'sha256:pg5c', '{}'::jsonb),
+                ('default', 'notes/live-priv', $4, 'ok.pdf', 'notes/live-priv/ok.pdf', 'application/pdf', 10, 'sha256:pg5d', '{}'::jsonb)`,
+        [pComp.id, pRev.id, pColLive.id, pClean.id],
+      );
+
+      const errs: string[] = [];
+      console.log = () => {};
+      console.error = (...a: unknown[]) => errs.push(a.join(' '));
+      console.warn = () => {};
+      try {
+        await runMigrateEngine(pgMasked.engine, ['--to', 'pglite', '--path', maskedTargetPath]);
+      } finally {
+        console.log = origLog;
+        console.error = origErr;
+        console.warn = origWarn;
+      }
+      expect(currentExitCode()).toBe(1);
+      expect(loadConfigFileOnly()?.engine).toBe('postgres');
+      expect(errs.join('\n')).toContain('3 file row(s) FAILED to copy:');
+      expect(errs.join('\n')).toContain('target_read_guard_missing');
+
+      const tgt = new PGLiteEngine();
+      await tgt.connect({ database_path: maskedTargetPath });
+      try {
+        const rows = await tgt.executeRaw<{ storage_path: string }>('SELECT storage_path FROM files ORDER BY storage_path');
+        expect(rows.map((r) => r.storage_path)).toEqual(['notes/live-priv/ok.pdf']);
+        const bobFiles = await withCallerAccess(
+          { identity: ['member:bob-example'], privateReadableSources: ['default'], hidePrivate: true, restricted: true, owner: false, liveFolderCoverage: true },
+          () => operationsByName.file_list!.handler({ engine: tgt, config: { engine: 'pglite' }, remote: true } as unknown as OperationContext, {}) as Promise<Array<{ storage_path: string }>>,
+        );
+        // bob has privateReadableSources:['default'] so notes/live-priv is allowed (matching source), while all 3 masked mandatory-guard files were never copied!
+        expect(bobFiles.map((r) => r.storage_path)).toEqual(['notes/live-priv/ok.pdf']);
+      } finally {
+        await tgt.disconnect();
+      }
+    } finally {
+      console.log = origLog;
+      console.error = origErr;
+      console.warn = origWarn;
+      await pgMasked.close();
+      maskedHome.cleanup();
+    }
+
+    // Part B (p5/targeted#2 + p5/specialist-batched#1): visibility.honor_aliases='false' on real PG16
+    _resetCliExitVerdictForTests();
+    __resetPrivateVisibilityCacheForTests();
+    process.exitCode = 0;
+    const aliasHome = setupHome({ engine: 'postgres', database_url: 'postgresql://unused/source' });
+    const aliasTargetPath = join(aliasHome.home, 'target-p5-alias.pglite');
+    try {
+      await pgAlias.engine.setConfig('visibility.honor_aliases', 'false');
+      await pgAlias.engine.executeRaw("INSERT INTO access_policy_state (source_id) VALUES ('default') ON CONFLICT (source_id) DO NOTHING");
+      await pgAlias.engine.executeRaw(
+        "INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision, covers_derived) VALUES ('default', 'ev-only', 'events/ruled/', ARRAY['member:alice-example']::text[], 1, true)",
+      );
+      await pgAlias.engine.putPage('meetings/m1', { type: 'note', title: 'M1', compiled_truth: 'ok', frontmatter: { access: 'restricted' } });
+      await pgAlias.engine.putPage('notes/priv-orig', { type: 'note', title: 'Priv Orig', compiled_truth: 'secret', frontmatter: { visibility: 'private' } });
+      const privOrig = (await pgAlias.engine.getPage('notes/priv-orig'))!;
+      await pgAlias.engine.executeRaw('UPDATE pages SET deleted_at = now() WHERE id = $1', [privOrig.id]);
+
+      await pgAlias.engine.putPage('events/ruled/e1', {
+        type: 'event', title: 'E1', compiled_truth: 'ev',
+        frontmatter: { visibility: 'world', captured_via: 'life-chronicle:1', event: { depth: 'meetings/m1' } },
+      });
+      await pgAlias.engine.putPage('events/e2', {
+        type: 'event', title: 'E2', compiled_truth: 'ev2',
+        frontmatter: { visibility: 'world', captured_via: 'life-chronicle:1', event: { depth: 'meetings/m1' }, derived_from: 'notes/priv-orig' },
+      });
+      await pgAlias.engine.putPage('notes/public-aliased', {
+        type: 'note', title: 'Pub Alias', compiled_truth: 'pub', frontmatter: { access: 'restricted' },
+      });
+      await pgAlias.engine.putPage('notes/guarded-aliased', {
+        type: 'note', title: 'Guard Alias', compiled_truth: 'sec',
+        frontmatter: { access: 'restricted', readable_by: ['member:alice-example'] },
+      });
+
+      const pE1 = (await pgAlias.engine.getPage('events/ruled/e1'))!;
+      const pE2 = (await pgAlias.engine.getPage('events/e2'))!;
+      const pPub = (await pgAlias.engine.getPage('notes/public-aliased'))!;
+      const pGuard = (await pgAlias.engine.getPage('notes/guarded-aliased'))!;
+
+      await pgAlias.engine.executeRaw(
+        `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+         VALUES ('default', 'events/ruled/e1', $1, 'rec1.mp3', 'events/ruled/e1/rec1.mp3', 'audio/mpeg', 10, 'sha256:pge1', '{}'::jsonb),
+                ('default', 'events/e2', $2, 'rec2.mp3', 'events/e2/rec2.mp3', 'audio/mpeg', 10, 'sha256:pge2', '{}'::jsonb),
+                ('default', 'notes/public-aliased', $3, 'pub.pdf', 'notes/public-aliased/pub.pdf', 'application/pdf', 10, 'sha256:pgpa', '{}'::jsonb),
+                ('default', 'notes/guarded-aliased', $4, 'guard.pdf', 'notes/guarded-aliased/guard.pdf', 'application/pdf', 10, 'sha256:pgga', '{}'::jsonb)`,
+        [pE1.id, pE2.id, pPub.id, pGuard.id],
+      );
+
+      expect(__aliasPolicyEngineCountForTests()).toBe(0);
+      const errs1: string[] = [];
+      console.log = () => {};
+      console.error = (...a: unknown[]) => errs1.push(a.join(' '));
+      console.warn = () => {};
+      try {
+        await runMigrateEngine(pgAlias.engine, ['--to', 'pglite', '--path', aliasTargetPath]);
+      } finally {
+        console.log = origLog;
+        console.error = origErr;
+        console.warn = origWarn;
+      }
+      expect(__aliasPolicyEngineCountForTests()).toBe(0);
+      expect(currentExitCode()).toBe(1);
+      expect(loadConfigFileOnly()?.engine).toBe('postgres');
+      expect(errs1.join('\n')).toContain('2 file row(s) FAILED to copy:');
+      expect(errs1.join('\n')).toContain('target_read_guard_missing');
+
+      const tgt1 = new PGLiteEngine();
+      await tgt1.connect({ database_path: aliasTargetPath });
+      try {
+        expect(await tgt1.getConfig('visibility.honor_aliases')).toBe('false');
+        const rows1 = await tgt1.executeRaw<{ storage_path: string }>('SELECT storage_path FROM files ORDER BY storage_path');
+        expect(rows1.map((r) => r.storage_path)).toEqual(['notes/guarded-aliased/guard.pdf', 'notes/public-aliased/pub.pdf']);
+        const remote1 = await operationsByName.file_list!.handler(
+          { engine: tgt1, config: { engine: 'pglite' }, remote: true } as unknown as OperationContext,
+          {},
+        ) as Array<{ storage_path: string }>;
+        expect(remote1.map((r) => r.storage_path)).toEqual(['notes/public-aliased/pub.pdf']);
+      } finally {
+        await tgt1.disconnect();
+      }
+
+      // Now remove the 2 unmigrated-guard event attachments and retry (target ALREADY has visibility.honor_aliases='false')
+      await pgAlias.engine.executeRaw("DELETE FROM files WHERE page_slug IN ('events/ruled/e1', 'events/e2')");
+      _resetCliExitVerdictForTests();
+      __resetPrivateVisibilityCacheForTests();
+      process.exitCode = 0;
+      const logs2: string[] = [];
+      console.log = (...a: unknown[]) => logs2.push(a.join(' '));
+      console.error = () => {};
+      console.warn = () => {};
+      try {
+        await runMigrateEngine(pgAlias.engine, ['--to', 'pglite', '--path', aliasTargetPath]);
+      } finally {
+        console.log = origLog;
+        console.error = origErr;
+        console.warn = origWarn;
+      }
+      expect(currentExitCode()).toBe(0);
+      expect(loadConfigFileOnly()?.engine).toBe('pglite');
+      expect(logs2.join('\n')).toContain('ok  files: 2 (matches source)');
+    } finally {
+      console.log = origLog;
+      console.error = origErr;
+      console.warn = origWarn;
+      await pgAlias.close();
+      aliasHome.cleanup();
     }
   }, 150_000);
 });
