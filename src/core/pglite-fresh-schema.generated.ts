@@ -5381,8 +5381,8 @@ ALTER TABLE public."work_holds" ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public."work_holds" FROM PUBLIC;
 
 CREATE TABLE public."work_inbox_cursors" (
-  objective_id text NOT NULL,
   project_id text NOT NULL,
+  objective_id text NOT NULL,
   last_position bigint NOT NULL,
   updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
@@ -5392,9 +5392,9 @@ ALTER TABLE public."work_inbox_cursors" ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public."work_inbox_cursors" FROM PUBLIC;
 
 CREATE TABLE public."work_objectives" (
+  project_id text NOT NULL,
   objective_id text NOT NULL,
   isolation_domain text NOT NULL,
-  project_id text NOT NULL,
   task_id text,
   revision integer DEFAULT 1 NOT NULL,
   state text DEFAULT 'unclaimed'::text NOT NULL,
@@ -6739,15 +6739,15 @@ ALTER TABLE public.wanted_links ADD CONSTRAINT wanted_links_reference_unique UNI
 
 ALTER TABLE public.work_claims ADD CONSTRAINT work_claims_claimed_revision_check CHECK ((claimed_revision >= 1));
 
-ALTER TABLE public.work_claims ADD CONSTRAINT work_claims_idempotency_key_key UNIQUE (idempotency_key);
-
 ALTER TABLE public.work_claims ADD CONSTRAINT work_claims_pkey PRIMARY KEY (claim_id);
+
+ALTER TABLE public.work_claims ADD CONSTRAINT work_claims_project_id_idempotency_key_key UNIQUE (project_id, idempotency_key);
 
 ALTER TABLE public.work_claims ADD CONSTRAINT work_claims_resulting_revision_check CHECK ((resulting_revision >= 1));
 
-ALTER TABLE public.work_events ADD CONSTRAINT work_events_idempotency_key_key UNIQUE (idempotency_key);
-
 ALTER TABLE public.work_events ADD CONSTRAINT work_events_pkey PRIMARY KEY (seq);
+
+ALTER TABLE public.work_events ADD CONSTRAINT work_events_project_id_idempotency_key_key UNIQUE (project_id, idempotency_key);
 
 ALTER TABLE public.work_evidence ADD CONSTRAINT work_evidence_check CHECK (((evidence_kind = 'gate_result'::text) = (gate_status IS NOT NULL)));
 
@@ -6759,9 +6759,9 @@ ALTER TABLE public.work_evidence ADD CONSTRAINT work_evidence_failure_count_chec
 
 ALTER TABLE public.work_evidence ADD CONSTRAINT work_evidence_gate_status_check CHECK ((gate_status = ANY (ARRAY['passed'::text, 'failed'::text, 'insufficient_evidence'::text])));
 
-ALTER TABLE public.work_evidence ADD CONSTRAINT work_evidence_idempotency_key_key UNIQUE (idempotency_key);
-
 ALTER TABLE public.work_evidence ADD CONSTRAINT work_evidence_pkey PRIMARY KEY (evidence_id);
+
+ALTER TABLE public.work_evidence ADD CONSTRAINT work_evidence_project_id_idempotency_key_key UNIQUE (project_id, idempotency_key);
 
 ALTER TABLE public.work_evidence ADD CONSTRAINT work_evidence_revision_check CHECK ((revision >= 1));
 
@@ -6773,19 +6773,19 @@ ALTER TABLE public.work_evidence ADD CONSTRAINT work_evidence_storage_kind_check
 
 ALTER TABLE public.work_evidence ADD CONSTRAINT work_evidence_verification_result_check CHECK ((verification_result = ANY (ARRAY['passed'::text, 'failed'::text])));
 
-ALTER TABLE public.work_holds ADD CONSTRAINT work_holds_pkey PRIMARY KEY (objective_id, hold_id);
+ALTER TABLE public.work_holds ADD CONSTRAINT work_holds_pkey PRIMARY KEY (project_id, objective_id, hold_id);
 
 ALTER TABLE public.work_holds ADD CONSTRAINT work_holds_waiting_on_check CHECK ((waiting_on = 'owner_decision'::text));
 
 ALTER TABLE public.work_inbox_cursors ADD CONSTRAINT work_inbox_cursors_last_position_check CHECK ((last_position >= 1));
 
-ALTER TABLE public.work_inbox_cursors ADD CONSTRAINT work_inbox_cursors_pkey PRIMARY KEY (objective_id);
+ALTER TABLE public.work_inbox_cursors ADD CONSTRAINT work_inbox_cursors_pkey PRIMARY KEY (project_id, objective_id);
 
 ALTER TABLE public.work_objectives ADD CONSTRAINT work_objectives_effect_count_check CHECK ((effect_count >= 0));
 
 ALTER TABLE public.work_objectives ADD CONSTRAINT work_objectives_pickup_grace_seconds_check CHECK (((pickup_grace_seconds >= 1) AND (pickup_grace_seconds <= 86400)));
 
-ALTER TABLE public.work_objectives ADD CONSTRAINT work_objectives_pkey PRIMARY KEY (objective_id);
+ALTER TABLE public.work_objectives ADD CONSTRAINT work_objectives_pkey PRIMARY KEY (project_id, objective_id);
 
 ALTER TABLE public.work_objectives ADD CONSTRAINT work_objectives_progress_grace_seconds_check CHECK (((progress_grace_seconds >= 1) AND (progress_grace_seconds <= 86400)));
 
@@ -6795,11 +6795,11 @@ ALTER TABLE public.work_objectives ADD CONSTRAINT work_objectives_state_check CH
 
 ALTER TABLE public.work_objectives ADD CONSTRAINT work_objectives_state_rank_check CHECK (((state_rank >= 0) AND (state_rank <= 7)));
 
-ALTER TABLE public.work_outbox ADD CONSTRAINT work_outbox_idempotency_key_key UNIQUE (idempotency_key);
-
 ALTER TABLE public.work_outbox ADD CONSTRAINT work_outbox_kind_check CHECK ((kind = ANY (ARRAY['objective_routed'::text, 'pickup_recovered'::text, 'verification_ready'::text])));
 
 ALTER TABLE public.work_outbox ADD CONSTRAINT work_outbox_pkey PRIMARY KEY (seq);
+
+ALTER TABLE public.work_outbox ADD CONSTRAINT work_outbox_project_id_idempotency_key_key UNIQUE (project_id, idempotency_key);
 
 ALTER TABLE public.work_outbox ADD CONSTRAINT work_outbox_revision_check CHECK ((revision >= 1));
 
@@ -6813,7 +6813,7 @@ ALTER TABLE public.work_watches ADD CONSTRAINT work_watches_active_schedule_vers
 
 ALTER TABLE public.work_watches ADD CONSTRAINT work_watches_fire_count_check CHECK ((fire_count >= 0));
 
-ALTER TABLE public.work_watches ADD CONSTRAINT work_watches_pkey PRIMARY KEY (objective_id, watch_id);
+ALTER TABLE public.work_watches ADD CONSTRAINT work_watches_pkey PRIMARY KEY (project_id, objective_id, watch_id);
 
 ALTER TABLE public.work_watches ADD CONSTRAINT work_watches_status_check CHECK ((status = ANY (ARRAY['queued'::text, 'open'::text, 'closed'::text, 'superseded_pending_rearm'::text, 'superseded_rearmed'::text, 'skipped_unknown'::text, 'genuinely_cancelled'::text])));
 
@@ -7267,21 +7267,21 @@ CREATE INDEX idx_timeline_page ON public.timeline_entries USING btree (page_id);
 
 CREATE INDEX idx_versions_page ON public.page_versions USING btree (page_id);
 
-CREATE INDEX idx_work_claims_objective ON public.work_claims USING btree (objective_id, created_at DESC);
+CREATE INDEX idx_work_claims_objective ON public.work_claims USING btree (project_id, objective_id, created_at DESC);
 
-CREATE UNIQUE INDEX idx_work_claims_one_active_per_objective ON public.work_claims USING btree (objective_id) WHERE (active = true);
+CREATE UNIQUE INDEX idx_work_claims_one_active_per_objective ON public.work_claims USING btree (project_id, objective_id) WHERE (active = true);
 
 CREATE INDEX idx_work_events_impossible ON public.work_events USING btree (project_id, seq) WHERE (event_kind = 'impossible_event'::text);
 
-CREATE INDEX idx_work_events_kind ON public.work_events USING btree (objective_id, event_kind, seq);
+CREATE INDEX idx_work_events_kind ON public.work_events USING btree (project_id, objective_id, event_kind, seq);
 
-CREATE INDEX idx_work_events_objective_seq ON public.work_events USING btree (objective_id, seq);
+CREATE INDEX idx_work_events_objective_seq ON public.work_events USING btree (project_id, objective_id, seq);
 
-CREATE INDEX idx_work_evidence_objective ON public.work_evidence USING btree (objective_id, created_at);
+CREATE INDEX idx_work_evidence_objective ON public.work_evidence USING btree (project_id, objective_id, created_at);
 
-CREATE INDEX idx_work_evidence_sole_copy ON public.work_evidence USING btree (objective_id, sha256) WHERE (storage_kind IS NOT NULL);
+CREATE INDEX idx_work_evidence_sole_copy ON public.work_evidence USING btree (project_id, objective_id, sha256) WHERE (storage_kind IS NOT NULL);
 
-CREATE INDEX idx_work_holds_active_objective ON public.work_holds USING btree (objective_id) WHERE (active = true);
+CREATE INDEX idx_work_holds_active_objective ON public.work_holds USING btree (project_id, objective_id) WHERE (active = true);
 
 CREATE INDEX idx_work_objectives_domain_project ON public.work_objectives USING btree (isolation_domain, project_id, state_rank);
 
@@ -7289,13 +7289,11 @@ CREATE INDEX idx_work_objectives_pending_pickup ON public.work_objectives USING 
 
 CREATE INDEX idx_work_objectives_progress_deadline ON public.work_objectives USING btree (progress_deadline_at) WHERE (progress_deadline_at IS NOT NULL);
 
-CREATE INDEX idx_work_objectives_project ON public.work_objectives USING btree (project_id, objective_id);
-
 CREATE INDEX idx_work_outbox_undelivered ON public.work_outbox USING btree (project_id, seq) WHERE (delivered_at IS NULL);
 
 CREATE INDEX idx_work_principals_principal_id ON public.work_principals USING btree (principal_id);
 
-CREATE INDEX idx_work_watches_open_external ON public.work_watches USING btree (objective_id) WHERE ((watch_kind = 'external_subscription'::text) AND (status = 'open'::text));
+CREATE INDEX idx_work_watches_open_external ON public.work_watches USING btree (project_id, objective_id) WHERE ((watch_kind = 'external_subscription'::text) AND (status = 'open'::text));
 
 CREATE INDEX ingest_applied_captures_applied_at_idx ON public.ingest_applied_captures USING btree (applied_at);
 
@@ -7901,19 +7899,19 @@ ALTER TABLE public.wanted_links ADD CONSTRAINT wanted_links_origin_page_id_fkey 
 
 ALTER TABLE public.wanted_links ADD CONSTRAINT wanted_links_source_id_fkey FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE;
 
-ALTER TABLE public.work_claims ADD CONSTRAINT work_claims_objective_id_fkey FOREIGN KEY (objective_id) REFERENCES work_objectives(objective_id) ON DELETE CASCADE;
+ALTER TABLE public.work_claims ADD CONSTRAINT work_claims_project_id_objective_id_fkey FOREIGN KEY (project_id, objective_id) REFERENCES work_objectives(project_id, objective_id) ON DELETE CASCADE;
 
-ALTER TABLE public.work_events ADD CONSTRAINT work_events_objective_id_fkey FOREIGN KEY (objective_id) REFERENCES work_objectives(objective_id) ON DELETE CASCADE;
+ALTER TABLE public.work_events ADD CONSTRAINT work_events_project_id_objective_id_fkey FOREIGN KEY (project_id, objective_id) REFERENCES work_objectives(project_id, objective_id) ON DELETE CASCADE;
 
-ALTER TABLE public.work_evidence ADD CONSTRAINT work_evidence_objective_id_fkey FOREIGN KEY (objective_id) REFERENCES work_objectives(objective_id) ON DELETE CASCADE;
+ALTER TABLE public.work_evidence ADD CONSTRAINT work_evidence_project_id_objective_id_fkey FOREIGN KEY (project_id, objective_id) REFERENCES work_objectives(project_id, objective_id) ON DELETE CASCADE;
 
-ALTER TABLE public.work_holds ADD CONSTRAINT work_holds_objective_id_fkey FOREIGN KEY (objective_id) REFERENCES work_objectives(objective_id) ON DELETE CASCADE;
+ALTER TABLE public.work_holds ADD CONSTRAINT work_holds_project_id_objective_id_fkey FOREIGN KEY (project_id, objective_id) REFERENCES work_objectives(project_id, objective_id) ON DELETE CASCADE;
 
-ALTER TABLE public.work_inbox_cursors ADD CONSTRAINT work_inbox_cursors_objective_id_fkey FOREIGN KEY (objective_id) REFERENCES work_objectives(objective_id) ON DELETE CASCADE;
+ALTER TABLE public.work_inbox_cursors ADD CONSTRAINT work_inbox_cursors_project_id_objective_id_fkey FOREIGN KEY (project_id, objective_id) REFERENCES work_objectives(project_id, objective_id) ON DELETE CASCADE;
 
-ALTER TABLE public.work_outbox ADD CONSTRAINT work_outbox_objective_id_fkey FOREIGN KEY (objective_id) REFERENCES work_objectives(objective_id) ON DELETE CASCADE;
+ALTER TABLE public.work_outbox ADD CONSTRAINT work_outbox_project_id_objective_id_fkey FOREIGN KEY (project_id, objective_id) REFERENCES work_objectives(project_id, objective_id) ON DELETE CASCADE;
 
-ALTER TABLE public.work_watches ADD CONSTRAINT work_watches_objective_id_fkey FOREIGN KEY (objective_id) REFERENCES work_objectives(objective_id) ON DELETE CASCADE;
+ALTER TABLE public.work_watches ADD CONSTRAINT work_watches_project_id_objective_id_fkey FOREIGN KEY (project_id, objective_id) REFERENCES work_objectives(project_id, objective_id) ON DELETE CASCADE;
 
 ALTER TABLE public.write_gate_hold_rechecks ADD CONSTRAINT write_gate_hold_rechecks_source_id_fkey FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE;
 

@@ -4191,9 +4191,9 @@ CREATE TABLE IF NOT EXISTS work_principals (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS work_objectives (
-  objective_id TEXT PRIMARY KEY,
-  isolation_domain TEXT NOT NULL,
   project_id TEXT NOT NULL,
+  objective_id TEXT NOT NULL,
+  isolation_domain TEXT NOT NULL,
   task_id TEXT,
   revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
   state TEXT NOT NULL DEFAULT 'unclaimed' CHECK (state IN (
@@ -4228,30 +4228,33 @@ CREATE TABLE IF NOT EXISTS work_objectives (
   progress_deadline_at TIMESTAMPTZ,
   closed_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (project_id, objective_id)
 );
 CREATE TABLE IF NOT EXISTS work_claims (
   claim_id TEXT PRIMARY KEY,
-  objective_id TEXT NOT NULL REFERENCES work_objectives (objective_id) ON DELETE CASCADE,
+  objective_id TEXT NOT NULL,
   isolation_domain TEXT NOT NULL,
   project_id TEXT NOT NULL,
   claimed_revision INTEGER NOT NULL CHECK (claimed_revision >= 1),
   resulting_revision INTEGER NOT NULL CHECK (resulting_revision >= 1),
-  idempotency_key TEXT NOT NULL UNIQUE,
+  idempotency_key TEXT NOT NULL,
   claimer_principal TEXT NOT NULL,
   thread_id TEXT NOT NULL,
   worker_operation_id TEXT NOT NULL,
   active BOOLEAN NOT NULL DEFAULT true,
   lease_expires_at TIMESTAMPTZ,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (project_id, idempotency_key),
+  FOREIGN KEY (project_id, objective_id) REFERENCES work_objectives (project_id, objective_id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS work_evidence (
   seq BIGSERIAL NOT NULL UNIQUE,
   evidence_id TEXT PRIMARY KEY,
-  objective_id TEXT NOT NULL REFERENCES work_objectives (objective_id) ON DELETE CASCADE,
+  objective_id TEXT NOT NULL,
   project_id TEXT NOT NULL,
   revision INTEGER NOT NULL CHECK (revision >= 1),
-  idempotency_key TEXT NOT NULL UNIQUE,
+  idempotency_key TEXT NOT NULL,
   artifact_ref TEXT NOT NULL,
   sha256 TEXT NOT NULL CHECK (sha256 ~ '^[a-f0-9]{64}$'),
   provenance TEXT NOT NULL,
@@ -4266,11 +4269,13 @@ CREATE TABLE IF NOT EXISTS work_evidence (
   attached_by_principal TEXT NOT NULL,
   observed_at_utc TIMESTAMPTZ NOT NULL DEFAULT now(),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CHECK ((evidence_kind = 'gate_result') = (gate_status IS NOT NULL))
+  CHECK ((evidence_kind = 'gate_result') = (gate_status IS NOT NULL)),
+  UNIQUE (project_id, idempotency_key),
+  FOREIGN KEY (project_id, objective_id) REFERENCES work_objectives (project_id, objective_id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS work_holds (
   hold_id TEXT NOT NULL,
-  objective_id TEXT NOT NULL REFERENCES work_objectives (objective_id) ON DELETE CASCADE,
+  objective_id TEXT NOT NULL,
   project_id TEXT NOT NULL,
   reason TEXT NOT NULL,
   hold_kind TEXT NOT NULL DEFAULT 'protected_wait_or_hold',
@@ -4278,13 +4283,14 @@ CREATE TABLE IF NOT EXISTS work_holds (
   placed_by_principal TEXT NOT NULL,
   active BOOLEAN NOT NULL DEFAULT true,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (objective_id, hold_id)
+  PRIMARY KEY (project_id, objective_id, hold_id),
+  FOREIGN KEY (project_id, objective_id) REFERENCES work_objectives (project_id, objective_id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS work_events (
   seq BIGSERIAL PRIMARY KEY,
   event_id TEXT NOT NULL,
-  idempotency_key TEXT UNIQUE,
-  objective_id TEXT REFERENCES work_objectives (objective_id) ON DELETE CASCADE,
+  idempotency_key TEXT,
+  objective_id TEXT,
   isolation_domain TEXT NOT NULL,
   project_id TEXT NOT NULL,
   revision INTEGER NOT NULL DEFAULT 1,
@@ -4299,11 +4305,13 @@ CREATE TABLE IF NOT EXISTS work_events (
   payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,
   result_json JSONB,
   observed_at_utc TIMESTAMPTZ,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (project_id, idempotency_key),
+  FOREIGN KEY (project_id, objective_id) REFERENCES work_objectives (project_id, objective_id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS work_watches (
   watch_id TEXT NOT NULL,
-  objective_id TEXT NOT NULL REFERENCES work_objectives (objective_id) ON DELETE CASCADE,
+  objective_id TEXT NOT NULL,
   project_id TEXT NOT NULL,
   watch_kind TEXT NOT NULL DEFAULT 'timer',
   status TEXT NOT NULL CHECK (status IN (
@@ -4323,7 +4331,8 @@ CREATE TABLE IF NOT EXISTS work_watches (
   cancelled_at TIMESTAMPTZ,
   expires_at TIMESTAMPTZ,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (objective_id, watch_id)
+  PRIMARY KEY (project_id, objective_id, watch_id),
+  FOREIGN KEY (project_id, objective_id) REFERENCES work_objectives (project_id, objective_id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS work_routes (
   source_repo TEXT PRIMARY KEY,
@@ -4334,37 +4343,40 @@ CREATE TABLE IF NOT EXISTS work_routes (
 );
 CREATE TABLE IF NOT EXISTS work_outbox (
   seq BIGSERIAL PRIMARY KEY,
-  idempotency_key TEXT NOT NULL UNIQUE,
-  objective_id TEXT NOT NULL REFERENCES work_objectives (objective_id) ON DELETE CASCADE,
+  idempotency_key TEXT NOT NULL,
+  objective_id TEXT NOT NULL,
   project_id TEXT NOT NULL,
   revision INTEGER NOT NULL CHECK (revision >= 1),
   kind TEXT NOT NULL CHECK (kind IN ('objective_routed', 'pickup_recovered', 'verification_ready')),
   target_principal TEXT,
   delivered_at TIMESTAMPTZ,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (project_id, idempotency_key),
+  FOREIGN KEY (project_id, objective_id) REFERENCES work_objectives (project_id, objective_id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS work_inbox_cursors (
-  objective_id TEXT PRIMARY KEY REFERENCES work_objectives (objective_id) ON DELETE CASCADE,
   project_id TEXT NOT NULL,
+  objective_id TEXT NOT NULL,
   last_position BIGINT NOT NULL CHECK (last_position >= 1),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (project_id, objective_id),
+  FOREIGN KEY (project_id, objective_id) REFERENCES work_objectives (project_id, objective_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_work_principals_principal_id ON work_principals (principal_id);
-CREATE INDEX IF NOT EXISTS idx_work_objectives_project ON work_objectives (project_id, objective_id);
 CREATE INDEX IF NOT EXISTS idx_work_objectives_domain_project ON work_objectives (isolation_domain, project_id, state_rank);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_work_claims_one_active_per_objective
-  ON work_claims (objective_id)
+  ON work_claims (project_id, objective_id)
   WHERE active = true;
-CREATE INDEX IF NOT EXISTS idx_work_claims_objective ON work_claims (objective_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_work_evidence_objective ON work_evidence (objective_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_work_claims_objective ON work_claims (project_id, objective_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_work_evidence_objective ON work_evidence (project_id, objective_id, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_work_holds_active_objective
-  ON work_holds (objective_id)
+  ON work_holds (project_id, objective_id)
   WHERE active = true;
-CREATE INDEX IF NOT EXISTS idx_work_events_objective_seq ON work_events (objective_id, seq ASC);
-CREATE INDEX IF NOT EXISTS idx_work_events_kind ON work_events (objective_id, event_kind, seq ASC);
+CREATE INDEX IF NOT EXISTS idx_work_events_objective_seq ON work_events (project_id, objective_id, seq ASC);
+CREATE INDEX IF NOT EXISTS idx_work_events_kind ON work_events (project_id, objective_id, event_kind, seq ASC);
 CREATE INDEX IF NOT EXISTS idx_work_events_impossible ON work_events (project_id, seq) WHERE event_kind = 'impossible_event';
-CREATE INDEX IF NOT EXISTS idx_work_evidence_sole_copy ON work_evidence (objective_id, sha256) WHERE storage_kind IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_work_watches_open_external ON work_watches (objective_id)
+CREATE INDEX IF NOT EXISTS idx_work_evidence_sole_copy ON work_evidence (project_id, objective_id, sha256) WHERE storage_kind IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_work_watches_open_external ON work_watches (project_id, objective_id)
   WHERE watch_kind = 'external_subscription' AND status = 'open';
 CREATE INDEX IF NOT EXISTS idx_work_objectives_progress_deadline ON work_objectives (progress_deadline_at)
   WHERE progress_deadline_at IS NOT NULL;

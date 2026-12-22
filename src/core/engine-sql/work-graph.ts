@@ -518,21 +518,20 @@ export function insertWorkEvidence(
   );
 }
 
-/** Holds are read by objective alone: one filed under the wrong project still blocks. */
 export function selectActiveWorkHolds(
   exec: WorkGraphSqlExec,
   work: WorkHandle,
 ): Promise<RawWorkHoldRow[]> {
   return exec.executeRaw<RawWorkHoldRow>(
-    `SELECT * FROM work_holds WHERE objective_id = $1 AND active = true ORDER BY created_at ASC, hold_id ASC`,
-    [work.objective_id],
+    `SELECT * FROM work_holds WHERE objective_id = $1 AND project_id = $2 AND active = true ORDER BY created_at ASC, hold_id ASC`,
+    [work.objective_id, work.project_id],
   );
 }
 
 export async function countActiveWorkHolds(exec: WorkGraphSqlExec, work: WorkHandle): Promise<number> {
   const rows = await exec.executeRaw<{ cnt: string | number }>(
-    `SELECT COUNT(*)::int AS cnt FROM work_holds WHERE objective_id = $1 AND active = true`,
-    [work.objective_id],
+    `SELECT COUNT(*)::int AS cnt FROM work_holds WHERE objective_id = $1 AND project_id = $2 AND active = true`,
+    [work.objective_id, work.project_id],
   );
   return Number(rows[0]?.cnt ?? 0);
 }
@@ -546,7 +545,7 @@ export function insertWorkHold(
     `INSERT INTO work_holds (
        hold_id, objective_id, project_id, reason, hold_kind, placed_by_principal, waiting_on, active
      ) VALUES ($1, $2, $3, $4, $5, $6, $7, true)
-     ON CONFLICT (objective_id, hold_id) DO NOTHING
+     ON CONFLICT (project_id, objective_id, hold_id) DO NOTHING
      RETURNING *`,
     [holdId, work.objective_id, work.project_id, ...hold],
   );
@@ -660,7 +659,7 @@ export function insertWorkEventOnce(exec: WorkGraphSqlExec, work: WorkHandle | U
        $10, $11, $12, $13,
        $14, $15::text::jsonb, $16::text::jsonb, $17::timestamptz, clock_timestamp()
      )
-     ON CONFLICT (idempotency_key) DO NOTHING
+     ON CONFLICT (project_id, idempotency_key) DO NOTHING
      RETURNING *`,
     eventValues(work, params),
   );
@@ -701,7 +700,7 @@ export function upsertWorkWatch(
        active_schedule_version, fire_count, skipped_events_json,
        rearmed_at, cancelled_at, updated_at, expires_at
      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::text::jsonb, $10::timestamptz, $11::timestamptz, $12::timestamptz, $13::timestamptz)
-     ON CONFLICT (objective_id, watch_id) DO UPDATE SET
+     ON CONFLICT (project_id, objective_id, watch_id) DO UPDATE SET
        watch_kind = EXCLUDED.watch_kind,
        status = EXCLUDED.status,
        watch_disposition = EXCLUDED.watch_disposition,
@@ -740,37 +739,37 @@ export function selectActionableWorkObjectives(
        SELECT o.*,
               COALESCE(c.lease_expires_at, o.next_deadline_utc) AS lease_expires_at,
               EXISTS (SELECT 1 FROM work_evidence e
-                       WHERE e.objective_id = o.objective_id AND e.revision = o.revision
+                       WHERE e.project_id = o.project_id AND e.objective_id = o.objective_id AND e.revision = o.revision
                          AND e.worker_operation_id = o.worker_operation_id
                          AND e.evidence_kind = 'verification_result' AND e.verification_result = 'passed'
                          AND NOT EXISTS (SELECT 1 FROM work_evidence g
-                                          WHERE g.objective_id = o.objective_id AND g.evidence_kind = 'gate_result' AND g.sha256 = e.sha256))
+                                          WHERE g.project_id = o.project_id AND g.objective_id = o.objective_id AND g.evidence_kind = 'gate_result' AND g.sha256 = e.sha256))
                 AND COALESCE((SELECT g.gate_status FROM work_evidence g
-                               WHERE g.objective_id = o.objective_id AND g.evidence_kind = 'gate_result'
+                               WHERE g.project_id = o.project_id AND g.objective_id = o.objective_id AND g.evidence_kind = 'gate_result'
                                ORDER BY g.seq DESC LIMIT 1), 'passed') = 'passed' AS finished,
               EXISTS (SELECT 1 FROM work_evidence s
-                       WHERE s.objective_id = o.objective_id AND s.revision = o.revision
+                       WHERE s.project_id = o.project_id AND s.objective_id = o.objective_id AND s.revision = o.revision
                          AND s.worker_operation_id = o.worker_operation_id AND s.storage_kind = 'ephemeral_vm'
                          AND NOT EXISTS (SELECT 1 FROM work_events d
-                                          WHERE d.objective_id = o.objective_id AND d.event_kind = 'durable_copy_recorded'
+                                          WHERE d.project_id = o.project_id AND d.objective_id = o.objective_id AND d.event_kind = 'durable_copy_recorded'
                                             AND d.payload_json->>'artifact_sha256' = s.sha256)) AS sole_copy,
               cardinality(o.depends_on) > 0
-                AND NOT EXISTS (SELECT 1 FROM work_events u WHERE u.idempotency_key = 'unblock:' || o.objective_id) AS dependency_open,
+                AND NOT EXISTS (SELECT 1 FROM work_events u WHERE u.project_id = o.project_id AND u.idempotency_key = 'unblock:' || o.objective_id) AS dependency_open,
               EXISTS (SELECT 1 FROM work_events r
-                       WHERE r.objective_id = o.objective_id AND r.revision = o.revision
+                       WHERE r.project_id = o.project_id AND r.objective_id = o.objective_id AND r.revision = o.revision
                          AND r.event_kind = 'stalled_progress_recovery') AS just_stalled,
               EXISTS (SELECT 1 FROM work_events r
-                       WHERE r.objective_id = o.objective_id AND r.revision = o.revision
+                       WHERE r.project_id = o.project_id AND r.objective_id = o.objective_id AND r.revision = o.revision
                          AND r.event_kind = 'unbound_pickup_recovery') AS just_recovered,
               (SELECT COUNT(*)::int FROM work_events r
-                WHERE r.objective_id = o.objective_id AND r.event_kind IN ('unbound_pickup_recovery', 'stalled_progress_recovery')) AS recovery_event_count,
+                WHERE r.project_id = o.project_id AND r.objective_id = o.objective_id AND r.event_kind IN ('unbound_pickup_recovery', 'stalled_progress_recovery')) AS recovery_event_count,
               (SELECT COUNT(*)::int FROM work_watches w
-                WHERE w.objective_id = o.objective_id AND w.watch_kind = 'external_subscription' AND w.status = 'open') AS open_external_subscriptions
+                WHERE w.project_id = o.project_id AND w.objective_id = o.objective_id AND w.watch_kind = 'external_subscription' AND w.status = 'open') AS open_external_subscriptions
          FROM work_objectives o
-         LEFT JOIN work_claims c ON c.objective_id = o.objective_id AND c.active = true
+         LEFT JOIN work_claims c ON c.project_id = o.project_id AND c.objective_id = o.objective_id AND c.active = true
         WHERE ${withinWorkLimits(limits)}
           AND o.state <> 'verified_closed'
-          AND NOT EXISTS (SELECT 1 FROM work_holds h WHERE h.objective_id = o.objective_id AND h.active = true)
+          AND NOT EXISTS (SELECT 1 FROM work_holds h WHERE h.project_id = o.project_id AND h.objective_id = o.objective_id AND h.active = true)
      ), bucketed AS (
        SELECT s.*,
               (s.state = 'unclaimed' AND NOT s.dependency_open) AS unclaimed_ready,
@@ -823,11 +822,11 @@ export function lockOverdueWorkPickups(
       WHERE o.dispatched_at + make_interval(secs => o.pickup_grace_seconds) <= $1::timestamptz
         AND (o.state IN ('queued', 'assigned', 'acked')
              OR (o.state = 'claimed'
-                 AND COALESCE((SELECT c.lease_expires_at FROM work_claims c WHERE c.objective_id = o.objective_id AND c.active = true),
+                 AND COALESCE((SELECT c.lease_expires_at FROM work_claims c WHERE c.project_id = o.project_id AND c.objective_id = o.objective_id AND c.active = true),
                               o.next_deadline_utc) <= $1::timestamptz))
-        AND NOT EXISTS (SELECT 1 FROM work_holds h WHERE h.objective_id = o.objective_id AND h.active = true)
+        AND NOT EXISTS (SELECT 1 FROM work_holds h WHERE h.project_id = o.project_id AND h.objective_id = o.objective_id AND h.active = true)
         AND NOT EXISTS (SELECT 1 FROM work_evidence e
-                         WHERE e.objective_id = o.objective_id AND e.revision = o.revision
+                         WHERE e.project_id = o.project_id AND e.objective_id = o.objective_id AND e.revision = o.revision
                            AND e.worker_operation_id = o.worker_operation_id)
       ORDER BY o.dispatched_at ASC
       LIMIT $2
@@ -846,7 +845,7 @@ export function lockStalledWork(
     `SELECT o.* FROM work_objectives o
       WHERE o.progress_deadline_at <= $1::timestamptz
         AND o.state IN ('queued', 'claimed', 'assigned', 'acked', 'worker_running')
-        AND NOT EXISTS (SELECT 1 FROM work_holds h WHERE h.objective_id = o.objective_id AND h.active = true)
+        AND NOT EXISTS (SELECT 1 FROM work_holds h WHERE h.project_id = o.project_id AND h.objective_id = o.objective_id AND h.active = true)
       ORDER BY o.progress_deadline_at ASC
       LIMIT $2
       FOR NO KEY UPDATE OF o SKIP LOCKED`,
@@ -932,7 +931,7 @@ export function insertWorkObjective(exec: WorkGraphSqlExec, permit: WorkPermit, 
        objective_id, isolation_domain, project_id, task_id, pinned_skill_refs, decision_context,
        next_action_owner, pickup_grace_seconds, progress_grace_seconds, depends_on
      ) VALUES ($1, $2, $3, $4, $5::text::jsonb, $6::text::jsonb, $7, $8, $9, $10::text[])
-     ON CONFLICT (objective_id) DO NOTHING
+     ON CONFLICT (project_id, objective_id) DO NOTHING
      RETURNING *`,
     [
       permit.objective_id, permit.isolation_domain, permit.project_id, permit.task_id,
@@ -956,7 +955,7 @@ export function insertWorkOutbox(
   return exec.executeRaw(
     `INSERT INTO work_outbox (idempotency_key, objective_id, project_id, revision, kind, target_principal)
      VALUES ($1, $2, $3, $4, $5, $6)
-     ON CONFLICT (idempotency_key) DO NOTHING`,
+     ON CONFLICT (project_id, idempotency_key) DO NOTHING`,
     [idempotencyKey, work.objective_id, work.project_id, ...notice],
   );
 }

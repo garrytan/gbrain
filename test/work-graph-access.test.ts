@@ -289,9 +289,15 @@ class Graph {
   }
 }
 
+/** An id is taken only within one project, so this login gets work of its own under the same id. */
+const sharesTheId = (c: Case, limit: Limit) => c.creates === true && limit.asks !== undefined;
 /** For an unknown id this login would create work inside its own limits, which is allowed. */
 const createsItsOwn = (c: Case, limit: Limit) => c.creates === true
-  && (limit.asks !== undefined || limit.untagged === true || (c.tool === 'work_claim' && limit.login.task_id !== undefined));
+  && (limit.untagged === true || (c.tool === 'work_claim' && limit.login.task_id !== undefined));
+
+/** A reply without what differs between any two requests: the id it names and the times. */
+const comparable = (reply: Body, id: string): unknown => JSON.parse(JSON.stringify(reply)
+  .replaceAll(id, '<id>').replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, '<time>'));
 
 describe('the table of cases', () => {
   test('has an entry for every tool, event kind and bucket the code defines', () => {
@@ -440,7 +446,7 @@ for (const kind of testBackends()) {
         };
 
         for (const limit of limits) {
-          if (!c.stage && createsItsOwn(c, limit)) continue;
+          if (sharesTheId(c, limit) || (!c.stage && createsItsOwn(c, limit))) continue;
           test(`refuses a login ${limit.name}`, refuses(limit, false), TIMEOUT);
         }
 
@@ -455,6 +461,19 @@ for (const kind of testBackends()) {
         }, TIMEOUT);
 
         for (const limit of limits) {
+          if (sharesTheId(c, limit)) {
+            test(`answers a login ${limit.name}, as if nobody else used the id`, async () => {
+              const project_id = limit.asks!;
+              const ask = (name: string, once: string) => g.changed(() => send(limit.name, { id: name, nonce: once, project_id, login: limit.login, tagged: true }));
+              const same = await ask(id.tagged, nonce.tagged);
+              const freeId = `obj-free-${randomUUID()}`;
+              const free = await ask(freeId, randomUUID());
+              expect(comparable(same.result, id.tagged)).toEqual(comparable(free.result, freeId));
+              expect(same.added.map((row) => row.project_id)).toEqual(same.added.map(() => project_id));
+              expect([same.added.length, same.removed]).toEqual([free.added.length, []]);
+            }, TIMEOUT);
+            continue;
+          }
           test(`refuses a login ${limit.name}, also for a request already answered`, refuses(limit, true), TIMEOUT);
         }
       });
@@ -467,12 +486,15 @@ for (const kind of testBackends()) {
       await g.seed('stranger', 'captain', { project_id: OTHER });
       expect((await g.call('stranger', 'work_create_objective', { ...base(g.request(taken)), project_id: OTHER, isolation_domain: DOMAIN })).ok).toBe(true);
       await g.seed('follow-only', 'captain', { objective_id: only });
-      for (const [who, target] of [['follow-only', `obj-escaped-${RUN}`], ['follow-only', taken], ['whole-captain', taken]] as const) {
-        const { result, added, removed } = await g.changed(() => g.call(who, 'work_record_wake_event', {
-          ...base(g.request(only)), revision: 2, event_kind: 'message_handled', observed_at_utc: iso(), message_id: MESSAGE, follow_up_objective_id: target,
-        }));
+      const handle = (who: string, target: string) => g.changed(() => g.call(who, 'work_record_wake_event', {
+        ...base(g.request(only)), revision: 2, event_kind: 'message_handled', observed_at_utc: iso(), message_id: MESSAGE, follow_up_objective_id: target,
+      }));
+      for (const target of [`obj-escaped-${RUN}`, taken]) {
+        const { result, added, removed } = await handle('follow-only', target);
         expect([result.code, added, removed]).toEqual([NOT_FOUND, [], []]);
       }
+      const { result, added, removed } = await handle('whole-captain', taken);
+      expect([result.follow_up_objective_id, added.map((row) => row.project_id), removed]).toEqual([taken, added.map(() => HOME), []]);
     }, TIMEOUT);
   });
 }

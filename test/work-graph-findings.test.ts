@@ -422,7 +422,7 @@ for (const kind of testBackends()) {
       expect((await make('twin-0', HOME)).ok).toBe(true);
       expect((await make('twin-0', HOME)).duplicate_suppressed).toBe(true);
       const elsewhere = await make('twin-1', OTHER);
-      expect(elsewhere.code).toBe('ERR_NOT_FOUND_OR_DENIED');
+      expect([elsewhere.ok, elsewhere.project_id, elsewhere.duplicate_suppressed]).toEqual([true, OTHER, false]);
       expect(JSON.stringify(elsewhere)).not.toContain(HOME);
     }, TIMEOUT);
 
