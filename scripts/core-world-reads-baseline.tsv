@@ -213,7 +213,7 @@ src/core/cli-force-exit.ts	process_global	1	W7: process-wide effects move to src
 src/core/cli-force-exit.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/cli-options.ts	process_global	1	W7: process-wide effects move to src/cli
 src/core/cli-preflight.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/cli-preflight.ts	process_env	7	W6: settings plane out of the core
+src/core/cli-preflight.ts	process_env	10	stays: start-up reads the folder's .env into the process and drops what it may not set, before any brain or engine opens
 src/core/cli-preflight.ts	process_global	10	W7: process-wide effects move to src/cli
 src/core/cli-preflight.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/cli-socket/execute.ts	load_config	1	W6: settings plane out of the core
@@ -237,7 +237,7 @@ src/core/config-snapshot.ts	als_store	2	W2: engine scope (decision E) replaces a
 src/core/config-snapshot.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/config.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/config.ts	load_config	1	W6: settings plane out of the core
-src/core/config.ts	process_env	54	W6: settings plane out of the core
+src/core/config.ts	process_env	53	W6: settings plane out of the core
 src/core/connection-audit.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/connection-manager.ts	process_env	6	W6: settings plane out of the core
 src/core/connectors/api-source.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -384,7 +384,7 @@ src/core/entities/evidence/collapse.ts	fs_import	1	W7: filesystem boundary moves
 src/core/env-number.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/env-number.ts	process_env	1	W6: settings plane out of the core
 src/core/env-trust.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/env-trust.ts	process_env	1	W6: settings plane out of the core
+src/core/env-trust.ts	process_env	2	stays: start-up reads the folder's .env into the process and drops what it may not set, before any brain or engine opens
 src/core/eval-capture.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/eval-capture.ts	process_env	1	W6: settings plane out of the core
 src/core/eval-contradictions/cost-prompt.ts	process_env	2	W6: settings plane out of the core

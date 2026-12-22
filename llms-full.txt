@@ -2939,7 +2939,9 @@ Rules for the wrapper and everything that calls it:
    and autopilot; doctor `host_identity_mismatch` names a process that differs.
 2. **Run the installed binary.** Never `bun run src/cli.ts` from a checkout with
    the caller's inherited environment: it skips the wrapper's settings and can
-   run another build than the serve.
+   run another build than the serve. If a job has to name Bun and the file, add
+   the [start flags](../../SECURITY.md#environment-variables-and-cwd-env-files)
+   right after `bun`.
 3. **Keep stderr and the exit code.** Never send gbrain's stderr to
    `/dev/null`. Append it to a log and branch on the exit code
    ([exit codes](exit-codes.md)): `10` means the write was accepted and is

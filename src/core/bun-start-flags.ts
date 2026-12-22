@@ -13,7 +13,7 @@
  * the list for `env -S`; Bun's Windows launcher passes the text on as it is,
  * and its last `--config=` puts the default back.
  */
-import { isAbsolute, relative, resolve } from 'path';
+import { isAbsolute, resolve, sep } from 'path';
 
 export const BUN_START_FLAGS: readonly string[] = process.platform === 'win32'
   ? ['--no-env-file']
@@ -28,8 +28,7 @@ const isGbrainCli = (file: string): boolean => /[\\/]src[\\/]cli\.ts$/.test(file
 function isOwnScript(file: unknown): boolean {
   if (typeof file !== 'string' || !isAbsolute(file)) return false;
   if (file === process.argv[1]) return isGbrainCli(file);
-  const rel = relative(SRC_ROOT, file);
-  return /\.[cm]?[jt]s$/.test(rel) && !rel.startsWith('..') && !isAbsolute(rel);
+  return /\.[cm]?[jt]s$/.test(file) && resolve(file).startsWith(SRC_ROOT + sep);
 }
 
 /** The start flags `execArgv` does not already settle. */

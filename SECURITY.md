@@ -91,6 +91,15 @@ the files of the directory you are in, and the checks below still drop what a
 `.env` may not set. To load your checkout's `.env` in full, name it:
 `bun --env-file=.env src/cli.ts`.
 
+In your own scripts, start gbrain with the `gbrain` command. If a script has to
+name Bun and the file, give Bun the same flags, so it starts the same way in
+every folder and keeps every setting you made before the start (on Windows, only
+the first):
+
+```bash
+bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null /path/to/gbrain/src/cli.ts stats
+```
+
 Hooks get a second layer, because a harness runs them in the session's
 directory with nothing for you to approve. Every hook that
 `gbrain setup claude-code|codex` writes (the read-context and capture hooks,

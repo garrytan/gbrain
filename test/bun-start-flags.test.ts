@@ -396,6 +396,10 @@ describe('gbrain doctor names what a folder holds', () => {
     expect(JSON.stringify(check)).not.toContain('planted');
     expect(folderEnvNamesCheck({ ...input, crontab: '0 * * * * /usr/bin/backup\n' })!.details).toMatchObject({ folders: [{ folder: here }] });
     expect(folderEnvNamesCheck({ ...input, cwd: folder({}).dir, crontab: null })).toBeNull();
+    const own = folderEnvNamesCheck({ ...input, cwd: folder({}).dir, crontab: null, installDir: here })!;
+    expect(own.details).toMatchObject({ folders: [{ folder: here, names: ['GBRAIN_HOME', 'OPENAI_API_KEY'] }] });
+    expect(own.message).toContain(BUN_START_FLAGS.join(' '));
+    expect(check.message).not.toContain('Started there');
   });
 });
 
