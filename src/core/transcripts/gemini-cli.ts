@@ -493,6 +493,56 @@ function readRegularFileBounded(path: string, maxBytes: number): { ok: true; tex
   }
 }
 
+/** The session id and the user and gemini messages a session file records, rewound ones included. */
+function recordedMessages(text: string): { sessionId?: string; ids: Set<string> } {
+  const meta: GeminiMetadata = {};
+  const ids = new Set<string>();
+  const add = (items: unknown) => {
+    for (const m of Array.isArray(items) ? items : [items]) {
+      if (isGeminiMessageRecord(m) && (m.type === 'user' || m.type === 'gemini')) ids.add(m.id || `${m.type} ${m.timestamp}`);
+    }
+  };
+  const visit = (rec: unknown) => {
+    if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return;
+    const obj = rec as Record<string, unknown>;
+    const set = isGeminiMetadataRecord(obj) ? obj : obj.$set as Record<string, unknown> | undefined;
+    if (!set || typeof set !== 'object') return add(obj);
+    mergeMetadata(meta, set);
+    add(set.messages);
+  };
+  try {
+    visit(JSON.parse(text));
+  } catch {
+    for (const line of text.split('\n')) {
+      try { visit(JSON.parse(line)); } catch { /* a torn line records nothing */ }
+    }
+  }
+  return { sessionId: meta.sessionId, ids };
+}
+
+/**
+ * #12640: Gemini CLI resumes a session saved as `<name>.json` in `<name>.jsonl` beside it. It copies every message
+ * there, appends the new turns and leaves the `.json` as it was, so one file of the pair speaks for the session: the
+ * `.jsonl`, unless a resume cut short left it with only some of the `.json`'s messages. True when that is not `path`.
+ */
+function isSupersededByResumePair(path: string, text: string, maxBytes: number): boolean {
+  const legacy = path.endsWith('.json');
+  const sibling = legacy ? `${path}l` : path.slice(0, -1);
+  try {
+    const st = lstatSync(sibling);
+    if (!st.isFile() || st.size === 0) return false;
+  } catch {
+    return false;
+  }
+  const other = readRegularFileBounded(sibling, maxBytes);
+  // A `.jsonl` this run cannot read reports its own error; the older copy still must not replace its page.
+  if (!other.ok) return legacy;
+  const [json, jsonl] = (legacy ? [text, other.text] : [other.text, text]).map(recordedMessages) as [ReturnType<typeof recordedMessages>, ReturnType<typeof recordedMessages>];
+  if (!json.sessionId || json.sessionId !== jsonl.sessionId) return false;
+  const cutShort = jsonl.ids.size < json.ids.size && [...jsonl.ids].every((id) => json.ids.has(id));
+  return legacy ? !cutShort : cutShort;
+}
+
 export const geminiCliAdapter: TranscriptAdapter = {
   format: 'gemini-cli',
   specTarget: SPEC_TARGET,
@@ -534,6 +584,10 @@ export const geminiCliAdapter: TranscriptAdapter = {
     const trimmed = text.trim();
     if (!trimmed) {
       return { bytesRead, skippedLines: 0, truncated: false, sessions: 0, expectedEmpty: true, zeroSessionsReason: 'empty file' };
+    }
+
+    if (isSupersededByResumePair(path, text, maxBytes)) {
+      return { bytesRead, skippedLines: 0, truncated: false, sessions: 0, expectedEmpty: true, zeroSessionsReason: 'the session is read from the file of the same name beside this one (a resumed legacy session)' };
     }
 
     const meta: GeminiMetadata = {};

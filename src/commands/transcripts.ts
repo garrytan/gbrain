@@ -398,6 +398,9 @@ async function runIngest(engine: BrainEngine, args: string[], dispatch: Pick<Cli
     setCliExitVerdict(2);
     return;
   }
+  // #12641: taken before any file is listed or read. A turn stamped from here on
+  // can be in a file this run has already read, so the watermark never passes it.
+  const readFrom = new Date(Date.now() - 1).toISOString();
   // The watermark fingerprint binds the USER-STATED spec, captured BEFORE
   // discovery expands it — binding expanded file lists would mint a new
   // fingerprint every time a harness writes a new session, so the all-lane
@@ -516,8 +519,14 @@ async function runIngest(engine: BrainEngine, args: string[], dispatch: Pick<Cli
         if (!sinceIso || v > sinceIso) sinceIso = v;
       }
     }
+    // An earlier release recorded a session stamped ahead of the clock as the
+    // watermark. It hid sessions no run has read, so it bounds nothing here.
+    const aheadOfClock = sinceIso !== undefined && sinceIso > readFrom;
+    if (aheadOfClock) sinceIso = undefined;
     if (!sinceIso && !parsed.quiet) {
-      console.error('transcripts ingest: no previous clean run for this scope — full scan');
+      console.error(aheadOfClock
+        ? 'transcripts ingest: the previous watermark is ahead of the clock — full scan'
+        : 'transcripts ingest: no previous clean run for this scope — full scan');
     }
   }
 
@@ -562,10 +571,12 @@ async function runIngest(engine: BrainEngine, args: string[], dispatch: Pick<Cli
   // Watermark: advance ONLY on a clean, untruncated, non-dry scan — and only
   // when the run ATTESTED full coverage (no since bound, or since=last). An
   // explicit since run never scanned below its cutoff and must not vouch for
-  // sessions there.
+  // sessions there. The newest turn seen can be later than what was read (a
+  // file read last holds a turn written during the run, or a clock is ahead),
+  // so the watermark stops at the moment the run started reading.
   const attestsCoverage = parsed.since === undefined || parsed.since === 'last';
   if (result.cleanScan && result.maxSessionTs && attestsCoverage) {
-    await recordCompleted(engine, checkpointKey, [`since:${result.maxSessionTs}`]);
+    await recordCompleted(engine, checkpointKey, [`since:${result.maxSessionTs < readFrom ? result.maxSessionTs : readFrom}`]);
   }
 
   // --facts: ONE extractor invocation over every touched slug (including

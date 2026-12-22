@@ -101,7 +101,9 @@ export async function checkTranscriptArchiveFreshness(
     const readable = status.harnesses.filter(h => !h.info && h.newest_session_day);
     const idle = [...new Set(status.harnesses.filter(h => h.info).map(h => h.harness))];
     const unread = [...new Set(status.harnesses.filter(h => !h.info && !h.read_at && !h.newest_session_day).map(h => h.harness))];
+    const olderDays = record?.backfill?.deferred ?? 0;
     const idleNote = [
+      ...(olderDays ? [olderDays + ' older day(s) still to archive over the next maintenance passes'] : []),
       ...(idle.length ? ['no readable sessions for ' + idle.join(', ') + ' (gbrain transcripts archive status names each reader)'] : []),
       ...(unread.length ? ['not read by an archive run yet: ' + unread.join(', ')] : []),
     ].join('; ');

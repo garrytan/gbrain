@@ -71,6 +71,18 @@ export const CODEX_SPEC_TARGET: HostSpecTarget = {
     'turn_context, compacted: all skipped. Unknown fields tolerated.',
 };
 
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const RESUMED_ROLLOUT_RE = new RegExp(`-(${UUID})_(${UUID})\\.jsonl$`, 'i');
+
+/**
+ * #12714: a resumed thread goes on in a new rollout, `rollout-<ts>-<thread id>_<rollout id>.jsonl`, whose session_meta
+ * keeps the thread id and which holds only the turns after the resume. Null for every other rollout name.
+ */
+export function resumedCodexRollout(path: string): { threadId: string; rolloutId: string } | null {
+  const m = RESUMED_ROLLOUT_RE.exec(path);
+  return m && m[1]!.toLowerCase() !== m[2]!.toLowerCase() ? { threadId: m[1]!, rolloutId: m[2]! } : null;
+}
+
 function textFromBlocks(content: unknown, blockType: string): string {
   if (!Array.isArray(content)) return '';
   const parts: string[] = [];
@@ -393,10 +405,12 @@ export const codexAdapter: TranscriptAdapter = {
     if (messages.length > 0) {
       sessions = 1;
       const sid = sessionId || basename(path, '.jsonl');
+      const resumed = resumedCodexRollout(path);
       yield {
         meta: {
           harness: 'codex',
           sessionId: sid,
+          ...(resumed?.threadId.toLowerCase() === sid.toLowerCase() ? { segmentId: resumed.rolloutId } : {}),
           cwd,
           startedAt: startedAt || messages[0].timestamp || undefined,
           raw: rawMeta ?? { session_id: sid, source_path: path },

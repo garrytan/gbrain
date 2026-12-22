@@ -57,6 +57,12 @@ a time, never when the archive is off, and never fails the pass: its outcome, er
 `transcripts.archive.backfill_days_per_run` older days) and by time: after 120 seconds it starts no new conversation,
 and the next pass picks up the rest.
 
+When passes are further apart than the run window (a laptop closed from Friday evening to Monday), the next pass runs
+the same capped backfill from the last day complete passes reached (`through` in `transcripts.archive.backfill_state`),
+so the rest of Friday and any day no pass ran on are archived too. Like other backfilled days, they are searchable by
+keyword at once and their embedding waits for your approval. A brain archived by an earlier release catches up once,
+from the day its first backfill finished.
+
 `gbrain transcripts archive run` archives now, on demand, whatever the pass is doing; it works with automatic
 maintenance turned off (`maintenance.auto false`), and `gbrain transcripts archive status` says so when it is off.
 On a PGLite brain whose agent `gbrain serve` is still shutting down after its session, `run` waits up to 15 seconds
@@ -117,7 +123,7 @@ Frontmatter carries `transcript_archive` (harness, day, timezone, message count,
 the day is complete) beside the usual `transcript_import` block. Archived transcript pages do not populate `wanted_links`, and Codex `guardian_review` approval rollouts are skipped by default across `archive run`, `archive backfill`, and setup history import unless you pass `--include-guardian` on `archive run` / `archive backfill` or set `transcripts.codex.include_guardian true`.
 
 Running the archive again on the same input changes nothing. A day still in progress is rewritten in place as it
-grows, and closes once its last message is older than `transcripts.archive.quiet_minutes` (default 180; set to `0` or pass `--quiet-minutes 0` to release open-day holds immediately, or pass `--embed` on `run` to release open-day holds and embed touched pages right away while keeping backfill approval unchanged).
+grows (a Grok session, which records no time per message, can also add turns to its first day after that day left the run window), and closes once its last message is older than `transcripts.archive.quiet_minutes` (default 180; set to `0` or pass `--quiet-minutes 0` to release open-day holds immediately, or pass `--embed` on `run` to release open-day holds and embed touched pages right away while keeping backfill approval unchanged).
 
 ## Days and timezone
 

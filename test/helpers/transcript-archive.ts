@@ -5,6 +5,10 @@
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { ArchiveChannel, ArchiveConversation, ArchiveReader } from '../../src/core/transcripts/archive.ts';
 import type { TranscriptFormat } from '../../src/core/transcripts/types.ts';
+import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { isolatedPersistencePostgres } from './persistence-postgres.ts';
+import { resetPgliteState, truncateCascade } from './reset-pglite.ts';
+import type { TestBackend } from './test-backends.ts';
 
 export type Turn = ['user' | 'assistant', string, string];
 
@@ -40,4 +44,27 @@ export async function archivedPages(engine: BrainEngine, sourceId = 'conversatio
 /** Every archive config row except transcripts.archive.last_read.*, which records what each run read (and when), not what it archived. */
 export async function ledgerRows(engine: BrainEngine): Promise<Array<{ key: string; value: string }>> {
   return engine.executeRaw<{ key: string; value: string }>("SELECT key, value FROM config WHERE key LIKE 'transcripts.archive.%' AND key NOT LIKE 'transcripts.archive.last\\_read.%' ORDER BY key");
+}
+
+/** One engine for a two-backend transcript suite, with a reset that leaves only the default source and no archive state. */
+export async function openTranscriptEngine(backend: TestBackend): Promise<{ engine: BrainEngine; reset: () => Promise<void>; close: () => Promise<void> }> {
+  if (backend === 'postgres') {
+    const { engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
+    return {
+      engine, close,
+      reset: async () => {
+        await truncateCascade(engine, ['sources', 'op_checkpoints']);
+        await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('default', 'default', '{"federated": true}'::jsonb) ON CONFLICT (id) DO NOTHING`);
+        await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.%'");
+      },
+    };
+  }
+  const engine = new PGLiteEngine();
+  await engine.connect({});
+  await engine.initSchema();
+  const version = await engine.getConfig('version');
+  return {
+    engine, close: () => engine.disconnect(),
+    reset: async () => { await resetPgliteState(engine); if (version) await engine.setConfig('version', version); },
+  };
 }

@@ -43,6 +43,11 @@ export interface TranscriptMessage {
   /** ISO 8601 UTC, from the SOURCE. Adapters never invent timestamps. */
   timestamp: string;
   text: string;
+  /**
+   * #12639: the message's place among its session's messages, from 0. Set only when the format records no time per
+   * message (Grok), so `timestamp` is a session time that moves as the session grows and other messages share it.
+   */
+  position?: number;
   /** Exact platform-verified originating event identity when explicitly supplied by the source (never inferred). */
   originatingEvent?: VoiceOriginatingEvent;
   /** Canonical opaque voice reference (`voice:v1:<sha256>`) derived strictly from originatingEvent or explicitly supplied. */
@@ -93,6 +98,13 @@ export interface TranscriptSessionMeta {
   harness: TranscriptFormat;
   /** Source-native session/conversation id (uniqueness suffix for the slug). */
   sessionId: string;
+  /**
+   * #12714: this file's own id, set when a harness went on with session `sessionId` in a new file (a resumed Claude
+   * Code transcript that starts with records of the session it continues, a resumed Codex thread's next rollout). A
+   * per-session page is keyed by it, so the files of one session never overwrite each other's page; the conversation
+   * archive merges them by `sessionId`.
+   */
+  segmentId?: string;
   title?: string;
   cwd?: string;
   model?: string;

@@ -354,7 +354,7 @@ export const grokAdapter: TranscriptAdapter = {
         continue;
       }
       typedLines++;
-      if (mapped.kind === 'message') messages.push(mapped.message);
+      if (mapped.kind === 'message') messages.push({ ...mapped.message, position: messages.length });
     }
 
     const fromPath = identityFromPath(path);

@@ -65,7 +65,7 @@ import { parseTranscriptMaxBytes, validateTranscriptMaxBytes } from './byte-cap.
 import { isCodexGuardianIncluded } from './codex.ts';
 import { createHermesSnapshotPool, type HermesSnapshotPool } from './hermes-snapshot.ts';
 import { mergeMessageVoiceMetadata, transcriptFullId, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from './types.ts';
-import { archiveMessageId } from './archive-message-id.ts';
+import { archivedMessagesLost, archiveMessageId } from './archive-message-id.ts';
 import {
   collectDayVoiceLinks,
   upsertPageVoiceRefLinks,
@@ -128,6 +128,8 @@ export interface ArchiveScanEntry {
   days: string[];
   /** Per day, the identities (archiveMessageId) of its messages, so backfill can tell a finished day from a changed one. */
   dayIds?: Record<string, string[]>;
+  /** Its messages carry a position, not a time of their own (#12639), so new ones can land on a day behind the run window. */
+  positions?: boolean;
   newest?: string;
   load(): Promise<ArchiveConversation | null>;
 }
@@ -169,6 +171,7 @@ export interface ArchiveLedgerEntry {
   messages?: number;
   /** Identities (archiveMessageId) of the messages the page holds; a rewrite that would drop one is kept instead. */
   ids?: string[];
+  positions?: boolean; // the ids come from message positions (archiveMessageId)
   /** Signature of the source's message identities for the day when it was written; backfill skips a finished day whose source still matches. */
   source?: string;
   /** Version of the redaction rules (built-in detectors and the user's patterns) the day was written under; backfill re-checks a day written under other rules. */
@@ -917,13 +920,15 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   for (const entry of scanned) {
     const hash = transcriptFullId(entry.conversationKey);
     const live: string[] = [];
-    for (const day of entry.days.filter(d => d >= from && d <= to)) {
+    const archived = (day: string) => ledger.get(entry.harness + '.' + hash + '.' + day);
+    const grewBehindWindow = (day: string) => entry.positions && (opts.mode === 'run' || archived(day)) && archived(day)?.source !== daySignature(entry.dayIds?.[day] ?? []);
+    for (const day of entry.days.filter(d => d <= to && (d >= from || grewBehindWindow(d)))) {
       if (covered(entry.harness, day)) {
         result.days.push({ harness: entry.harness, conversation_key_hash: hash, day, status: 'skipped_legacy' });
         result.skipped_legacy++;
         continue;
       }
-      const done = ledger.get(entry.harness + '.' + hash + '.' + day);
+      const done = archived(day);
       const sig = entry.dayIds?.[day] ? daySignature(entry.dayIds[day]!) : undefined;
       if (opts.mode === 'backfill' && done?.hash && !done.held && done.complete && day < today && sig && done.source === sig && done.redaction === redactionVersion) { result.unchanged++; continue; }
       live.push(day);
@@ -1010,8 +1015,8 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       // stored Google and iMessage connector pages, not archived transcript days).
       ({ rendered, contentHash } = maybeKeepPlainArchiveDay(before?.hash, dayInput, rendered, contentHash));
       const allowMutableRewrite = conv.harness === 'gemini-cli' && (conv.session.meta.raw as { mutable_clean_parse?: unknown } | undefined)?.mutable_clean_parse === true;
-      const filteredIds = conv.session.filteredMessageIds?.length ? new Set(conv.session.filteredMessageIds) : null;
-      const lost = !allowMutableRewrite && (before?.ids ? before.ids.some(id => !ids.includes(id) && !filteredIds?.has(id)) : (before?.messages ?? 0) > rendered.messages);
+      const lost = !allowMutableRewrite && archivedMessagesLost(before, { ids, messages: rendered.messages, session: raw, filtered: conv.session.filteredMessageIds });
+      const identity = { ids, source: daySignature(ids), ...(entry.positions ? { positions: true } : {}) };
       if (before?.hash && lost) {
         outcome.status = 'kept';
         outcome.message = 'the source no longer holds every message the archive wrote for this day (a reset or compaction); the archived page is kept';
@@ -1040,7 +1045,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       if (before?.hash === contentHash && !before.held && await pageExists(engine, sourceId, rendered.baseSlug)) {
         if (voiceLinks.length > 0) await upsertPageVoiceRefLinks(engine, { sourceId, slug: rendered.baseSlug, links: voiceLinks });
         outcome.status = 'unchanged';
-        if (before.redaction !== redactionVersion) await writeLedger(engine, { ...before, redaction: redactionVersion });
+        if (before.redaction !== redactionVersion || (entry.positions && !before.positions)) await writeLedger(engine, { ...before, ...(entry.positions ? identity : {}), redaction: redactionVersion });
         if (hold === 'release') await releaseOpenDayHold(engine, sourceId, rendered.parts.map(p => p.slug));
         if (embedLive) for (const part of rendered.parts) embedSlugs.add(part.slug);
         continue;
@@ -1056,7 +1061,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         harness: conv.harness,
         ...(redacted.session.meta.raw ? { raw: redacted.session.meta.raw } : {}),
         ...(voiceLinks.length > 0 ? { voiceLinks, voiceTurns } : {}),
-        ledger: { source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day, hash: contentHash, complete, slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages, ids, source: daySignature(ids), redaction: redactionVersion },
+        ledger: { source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day, hash: contentHash, complete, slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages, ...identity, redaction: redactionVersion },
         hold,
         staleSlugs: renamed.length ? renamed : Array.from({ length: Math.max(0, (before?.parts ?? 0) - rendered.parts.length) }, (_, i) => rendered.baseSlug + '-p' + (rendered.parts.length + i + 1)),
       });

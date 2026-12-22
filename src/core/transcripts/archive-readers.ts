@@ -29,7 +29,7 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
     ...(present ? {} : { unavailable: NO_SESSIONS(root.format) }),
     async *scan({ sinceMs, minMtimeMs, dayOf, maxBytes, snapshotPool, includeGuardian }) {
       const floor = minMtimeMs ?? sinceMs;
-      const found = new Map<string, { harness: TranscriptFormat; sessionId: string; dayIds: Map<string, Set<string>>; newest?: string; paths: string[] }>();
+      const found = new Map<string, { harness: TranscriptFormat; sessionId: string; dayIds: Map<string, Set<string>>; newest?: string; positions?: boolean; paths: string[] }>();
       let readerErr: unknown;
       for (const file of discoverTranscriptFiles([root], { includeArchived: true, ...(includeGuardian ? { includeGuardian: true } : {}) })) {
         if (floor !== undefined) {
@@ -51,6 +51,7 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
               const day = dayOf(m.timestamp);
               const ids = seen.dayIds.get(day) ?? new Set<string>();
               seen.dayIds.set(day, ids.add(archiveMessageId(m)));
+              if (m.position !== undefined) seen.positions = true;
               if (!seen.newest || m.timestamp > seen.newest) seen.newest = m.timestamp;
             }
           }
@@ -62,7 +63,7 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
       for (const s of found.values()) {
         yield {
           harness: s.harness, conversationKey: s.sessionId, sessionId: s.sessionId, via: 'file' as const,
-          days: [...s.dayIds.keys()], dayIds: Object.fromEntries([...s.dayIds].map(([d, ids]) => [d, [...ids]])), ...(s.newest ? { newest: s.newest } : {}),
+          days: [...s.dayIds.keys()], dayIds: Object.fromEntries([...s.dayIds].map(([d, ids]) => [d, [...ids]])), ...(s.newest ? { newest: s.newest } : {}), ...(s.positions ? { positions: true } : {}),
           load: () => loadSession(s.harness, s.sessionId, s.paths, {
             ...(maxBytes !== undefined ? { maxBytes } : {}),
             ...(snapshotPool ? { snapshotPool } : {}),

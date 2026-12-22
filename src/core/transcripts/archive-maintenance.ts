@@ -9,7 +9,9 @@
  * archive at once (a repository write still takes the checkout's writer lock through gbrain git commit-push). One
  * pass archives the forward window (archive run) and then one bounded backfill run over older days
  * (transcripts.archive.backfill_days_per_run, newest first, embedding held as archive_backfill) until backfill has
- * nothing left. One pass is bounded by a count (the run window, transcripts.archive.run_window_days, and
+ * nothing left. The backfill state then records how far complete passes reached (ArchiveBackfillState), and a pass whose
+ * window starts later than that (the machine was off for longer than the window) runs the same backfill over the days
+ * in between (#12354). One pass is bounded by a count (the run window, transcripts.archive.run_window_days, and
  * backfill_days_per_run) and by time (ARCHIVE_MAINTENANCE_BUDGET_MS: no further reader or conversation starts after
  * it once one conversation has been written, so a slow reader still moves forward every pass).
  * On a managed brain each day page is a put_page write request through the write coordinator (submitPageMutation),
@@ -48,6 +50,37 @@ const LOCK_TTL_MIN = 30;
 export const ARCHIVE_MAINTENANCE_BUDGET_MS = 120_000;
 /** Run refusals that end this pass's archive step as a recorded skip the next pass retries (the floor ignores a skip). */
 export const ARCHIVE_RETRYABLE_CODES: readonly string[] = ['archive_run_busy', 'archive_audience_unproven', 'archive_audience_changed'];
+
+/** Every day before `through` was archived after it closed, or while a later pass still had it in its window. */
+interface ArchiveBackfillState { done: true; at: string; through?: string }
+
+const validDay = (day: unknown): day is string => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(day));
+
+function parseBackfillState(raw: string | null): ArchiveBackfillState | null {
+  try {
+    const parsed = raw ? JSON.parse(raw) as Partial<ArchiveBackfillState> | null : null;
+    return parsed?.done === true ? { done: true, at: String(parsed.at ?? ''), ...(validDay(parsed.through) ? { through: parsed.through } : {}) } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The first day a backfill still has to look at: all of them until the first one finished, then the day complete
+ * passes reached. A state written before `through` existed, or a `through` from a clock that was ahead, counts from
+ * the day before the first backfill finished (`at` is UTC, days are local).
+ */
+function backfillFrom(state: ArchiveBackfillState | null, today: string): string {
+  if (!state) return ARCHIVE_BACKFILL_EARLIEST;
+  if (state.through && state.through <= today) return state.through;
+  return validDay(state.at.slice(0, 10)) ? addDays(state.at.slice(0, 10), -1) : ARCHIVE_BACKFILL_EARLIEST;
+}
+
+/** How far a forward run reached: its earliest day not settled yet, today when all are, null when a reader or the clock cut it short. */
+function forwardReach(forward: ArchiveRunResult): string | null {
+  if (!forward.to || forward.stopped_at_deadline || forward.errors.some(e => e.reader)) return null;
+  return forward.days.filter(d => d.day >= forward.from && (d.status === 'error' || d.status === 'held' || d.status === 'accepted')).map(d => d.day).sort()[0] ?? forward.to;
+}
 
 export interface ArchiveMaintenanceError { code: string; message: string }
 
@@ -149,11 +182,12 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
         if (forward.accepted) record.accepted = (record.accepted ?? 0) + forward.accepted;
         record.held += forward.held;
         record.errors.push(...resultErrors(forward));
-        const state = await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY).catch(() => null);
-        const done = !!state && (JSON.parse(state) as { done?: boolean }).done === true;
+        const state = parseBackfillState(await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY).catch(() => null));
+        const from = backfillFrom(state, forward.to);
+        const behind = !state || from < forward.from;
         if (forward.stopped_at_deadline) record.stopped_at_deadline = true;
-        if (!done && forward.from && !record.stopped_at_deadline && Date.now() < deadlineAtMs) {
-          const backfill = await run(engine, { mode: 'backfill', from: ARCHIVE_BACKFILL_EARLIEST, to: addDays(forward.from, -1), now, deadlineAtMs, makeContext, ...(readers ? { readers } : {}) });
+        if (behind && forward.from && !record.stopped_at_deadline && Date.now() < deadlineAtMs) {
+          const backfill = await run(engine, { mode: 'backfill', from, to: addDays(forward.from, -1), now, deadlineAtMs, makeContext, ...(readers ? { readers } : {}) });
           if (backfill.stopped_at_deadline) record.stopped_at_deadline = true;
           const errors = resultErrors(backfill);
           record.written += backfill.written;
@@ -161,7 +195,11 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
           record.held += backfill.held;
           record.errors.push(...errors);
           record.backfill = { written: backfill.written, deferred: backfill.deferred_days.length, done: backfill.deferred_days.length === 0 && errors.length === 0 && !backfill.stopped_at_deadline && backfill.held === 0 && !backfill.accepted };
-          if (record.backfill.done) await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at }));
+        }
+        const caughtUp = behind ? record.backfill?.done === true : true;
+        const through = forwardReach(forward) ?? state?.through;
+        if (caughtUp && (!state || through !== state.through)) {
+          await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at: state?.at || at, ...(through ? { through } : {}) } satisfies ArchiveBackfillState));
         }
         if (record.errors.length) {
           record.status = 'partial';

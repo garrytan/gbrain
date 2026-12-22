@@ -93,10 +93,11 @@ export async function planCodexRecovery(
     plan.rollouts_scanned++;
     try {
       for await (const session of codexAdapter.parse(path, includeGuardian ? { includeGuardian: true } : undefined)) {
-        if (!wanted.has(session.meta.sessionId)) continue;
+        const id = session.meta.segmentId ?? session.meta.sessionId;
+        if (!wanted.has(id)) continue;
         const userTurns = session.messages.filter((m) => m.role === 'user').length;
-        const prev = found.get(session.meta.sessionId);
-        if (!prev || userTurns > prev.userTurns) found.set(session.meta.sessionId, { path, userTurns });
+        const prev = found.get(id);
+        if (!prev || userTurns > prev.userTurns) found.set(id, { path, userTurns });
       }
     } catch {
       /* an unreadable rollout simply restores nothing */

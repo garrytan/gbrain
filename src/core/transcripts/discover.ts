@@ -25,7 +25,7 @@ import { isOpenclawArchivedFile, isOpenclawCheckpointFile, isOpenclawSkippedArti
 import { isGrokChatHistoryFile } from './grok.ts';
 import { isGeminiCliSessionFile } from './gemini-cli.ts';
 import { isClaudeCodeSubagentFile, isClaudeCodeWorkflowArtifactFile } from './claude-code.ts';
-import { isCodexGuardianRolloutFile } from './codex.ts';
+import { isCodexGuardianRolloutFile, resumedCodexRollout } from './codex.ts';
 import { isClaudeCliSelfTranscriptPath } from '../ai/providers/claude-cli-scratch.ts';
 
 export interface DiscoveredFile {
@@ -275,6 +275,9 @@ function pathMatchesImportedSession(path: string, sessionIds: Set<string>, forma
   // — a Set hit avoids the O(ids) substring scan.
   const stem = base.replace(/\.jsonl?$/, '');
   if (sessionIds.has(stem)) return true;
+  // A resumed rollout's name also holds the thread id, whose page is the first rollout's (#12714).
+  const resumed = format === 'codex' ? resumedCodexRollout(base) : null;
+  if (resumed) return sessionIds.has(resumed.rolloutId);
   if (format === 'grok') {
     const parent = segs[segs.length - 2] ?? '';
     if (sessionIds.has(parent)) return true;

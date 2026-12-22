@@ -313,6 +313,8 @@ export async function runTranscriptsIngest(
           break;
         }
         const session = step.value;
+        // #12714: a page belongs to one file of a session, so from here on a resumed file goes by its own id.
+        if (session.meta.segmentId) session.meta = { ...session.meta, sessionId: session.meta.segmentId };
         result.sessionsSeen++;
         opts.onSession?.(session.meta.sessionId);
         const lastTs = lastMessageTs(session.messages);

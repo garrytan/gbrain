@@ -205,7 +205,11 @@ export const claudeCodeAdapter: TranscriptAdapter = {
     const r = parseClaudeSessionFile(path, {
       maxBytes: opts.maxBytes ?? TRANSCRIPT_JSONL_HARD_CAP,
     });
-    const sessionId = r.sessionId || basename(path, '.jsonl');
+    const stem = basename(path, '.jsonl');
+    const sessionId = r.sessionId || stem;
+    // Claude Code names a transcript after its session. One that starts with
+    // records of another session resumed it (#12714).
+    const resumed = SESSION_DIR_RE.test(stem) && stem.toLowerCase() !== sessionId.toLowerCase();
     let sessions = 0;
     if (r.turns.length > 0) {
       sessions = 1;
@@ -213,6 +217,7 @@ export const claudeCodeAdapter: TranscriptAdapter = {
         meta: {
           harness: 'claude-code',
           sessionId,
+          ...(resumed ? { segmentId: stem } : {}),
           cwd: r.cwd,
           startedAt: utcTimestamp(r.startedAt) || undefined,
           raw: { sessionId, cwd: r.cwd ?? null, source_path: path },
