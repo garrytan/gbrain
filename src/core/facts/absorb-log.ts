@@ -70,7 +70,7 @@ export const FACTS_ABSORB_REASONS = [
  * the first attempt instead of re-running inference before the same refusal.
  */
 export const DETERMINISTIC_WRITE_REFUSALS: readonly string[] = [
-  'writer_coordinator_required', 'permission_denied', 'invalid_params', 'writer_registration_required',
+  'writer_coordinator_required', 'permission_denied', 'access_member_disabled', 'invalid_params', 'writer_registration_required',
 ];
 
 /** #6778: reasons for facts writes that are not refusals; doctor facts_extraction_health keeps them out of the failure threshold. */

@@ -226,21 +226,28 @@ export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority,
     const writer = localWriterRow(engine, a.principal.id, lock);
     const lane = a.principal.kind === 'local_cli' ? 'cli' : 'stdio';
     // GST-7150: a stdio server's write needs the member it names to be enabled when it is admitted and again when it is
-    // published (the locking checks), read alongside the writer row. A local agent job (restrictedNamespace, not
-    // delegated) is the owner's own run, never a stdio connection.
-    const member = lock && lane === 'stdio' && !(a.restrictedNamespace && !a.delegated)
-      ? transactionMemo(engine, `stdio-member:${a.stdioMember ?? ''}`, () => requireStdioMember(engine, a.stdioMember)) : null;
-    member?.catch(() => {});
-    const [row] = await writer;
+    // published (the locking checks), read alongside the writer row. Both reads end before either can refuse, so none
+    // is left running on a transaction that is ending.
+    const [writerRead, memberCheck] = await Promise.allSettled([writer, lock ? authorizeStdioMember(engine, a) : undefined]);
+    if (writerRead.status === 'rejected') throw writerRead.reason;
+    const [row] = writerRead.value;
     if (!row || row.revoked_at != null || row.lane !== lane || a.remote !== (lane === 'stdio')) deny('The local writer is revoked or its trust lane changed.');
     const g = row.grant_ceiling;
     assertSkillWriteScopes(g?.scopes ?? [], op, a.remote);
     if (!g || !strings(g.sourceIds) || !(g.sourceIds.includes('*') || g.sourceIds.includes(a.sourceId)) ||
       !hasScope(g.scopes, 'write') || !operationAllowed(g.operations, op) || !prefixAllowed(g.slugPrefixes, slug)) deny('The current local writer grant excludes this request.');
-    await member;
+    if (memberCheck.status === 'rejected') throw memberCheck.reason;
     return;
   }
   deny('Application authority is unavailable through submitted write requests.');
+}
+/**
+ * GST-7150: refuses (access_member_disabled) a stored stdio write whose server names a member that is not enabled. A local
+ * agent job (restrictedNamespace, not delegated) is the owner's own run, never a stdio connection.
+ */
+export async function authorizeStdioMember(engine: AuthorityEngine, a: WriteAuthority): Promise<void> {
+  if (a.principal.kind !== 'local_stdio' || (a.restrictedNamespace && !a.delegated)) return;
+  await transactionMemo(engine, `stdio-member:${a.stdioMember ?? ''}`, () => requireStdioMember(engine, a.stdioMember));
 }
 /** `pageVisibility: false` is for a caller that checks the target's visibility itself after locking the page. */
 export async function authorizeStoredRequest(engine: AuthorityEngine, row: WriteRequest, lock = false, opts: { pageVisibility?: boolean } = {}): Promise<void> {

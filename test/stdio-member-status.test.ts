@@ -3,7 +3,7 @@
  * member is enabled.
  * 1. Protects: every read, write and on_behalf_of call of a server whose named member is disabled, removed, unknown or
  *    ill-formed is refused with access_member_disabled and a message that says which, and so is a write it queued
- *    before the change; whoami still explains the binding, without the hot memory other answers carry; enabling the
+ *    before the change and the facts extraction of a page it wrote; whoami still explains the binding, without the hot memory other answers carry; enabling the
  *    member restores the server; a server that names nobody is unchanged.
  * 2. Fails when: a call of a server whose member is not enabled is answered, a config value that could
  *    not be read counts as unset, or the check reaches an unbound server or the owner's own local agent job.
@@ -19,6 +19,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { authorizeStoredRequest, submissionAuthority } from '../src/core/persistence/authority.ts';
+import { readFactsBackstopJobPage } from '../src/core/persistence/effect-facts.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { admitWrite } from '../src/core/persistence/journal.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -193,6 +194,27 @@ for (const kind of testBackends()) {
           await access(engine, 'member', 'enable', CAROL);
         }
         await publish(named);
+      }, 60_000);
+
+      test('facts of a page the server wrote are not extracted once its member is disabled, a server naming nobody aside', async () => {
+        const job = async (opts: Partial<DispatchOpts>) => {
+          const slug = `notes/facts-${randomUUID().slice(0, 8)}`;
+          const out = await call('put_page', { slug, content: page('Facts') }, opts);
+          expect({ isError: out.isError, text: out.isError ? out.text : '' }).toEqual({ isError: false, text: '' });
+          const [request] = await engine.executeRaw<{ id: string; state: string }>("SELECT id::text AS id, state FROM persistence_requests WHERE slug = $1 AND operation = 'put_page'", [slug]);
+          expect(request?.state).toBe('committed');
+          const snapshot = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+          return { slug, sourceId: 'default', persistence_request_id: request!.id, page_id: snapshot.page.id, revision: snapshot.revision };
+        };
+        const named = await job({ stdioMember: BOB });
+        const unnamed = await job({});
+        expect(await readFactsBackstopJobPage(engine, named)).toHaveProperty('page');
+        await access(engine, 'member', 'disable', BOB);
+        try {
+          expect(await readFactsBackstopJobPage(engine, named)).toEqual({ skipped: 'access_member_disabled' });
+          expect(await readFactsBackstopJobPage(engine, unnamed)).toHaveProperty('page');
+        } finally { await access(engine, 'member', 'enable', BOB); }
+        expect(await readFactsBackstopJobPage(engine, named)).toHaveProperty('page');
       }, 60_000);
 
       test('a binding that cannot be read is never treated as unset', async () => {
