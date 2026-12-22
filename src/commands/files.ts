@@ -25,6 +25,7 @@ import { humanSize } from '../core/file-resolver.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import { firstPositionalArg, hasExplicitDryRunOrPreviewFlag } from './dry-run-args.ts';
+import { existingPointer, isTheStoredFile } from './files-redirect-checks.ts';
 
 /** Size threshold: files >= 100 MB use TUS resumable upload */
 const SIZE_THRESHOLD = 100 * 1024 * 1024;
@@ -1131,6 +1132,7 @@ async function redirectFiles(args: string[]) {
   let redirected = 0;
   let skippedMissing = 0;
   let skippedMismatch = 0;
+  let skippedOnlyCopy = 0;
   for (const filePath of files) {
     const relPath = toStorageRelPath(dir, filePath);
     const statBefore = lstatSync(filePath);
@@ -1167,6 +1169,21 @@ async function redirectFiles(args: string[]) {
       continue;
     }
 
+    if (await isTheStoredFile(storage, backend, resolvedStoragePath, filePath)) {
+      console.error(`  Skipping ${relPath}: your storage folder holds this same file, not a second copy, so removing it would lose it`);
+      skippedOnlyCopy++;
+      continue;
+    }
+    const pointerPath = filePath + '.redirect.yaml';
+    const bucket = marker.bucket || storageConfig.bucket || 'brain-files';
+    const target = `${backend}://${bucket}/${resolvedStoragePath}`;
+    const existing = existingPointer(pointerPath, { target, storage_path: resolvedStoragePath, hash: `sha256:${localHash}` });
+    if (existing === 'other') {
+      console.error(`  Skipping ${relPath}: ${relPath}.redirect.yaml already exists and does not point to this stored file, so writing the pointer would overwrite it`);
+      skippedOnlyCopy++;
+      continue;
+    }
+
     if (dryRun) {
       console.log(`  Would redirect: ${relPath} -> ${resolvedStoragePath}`);
       redirected++;
@@ -1200,14 +1217,12 @@ async function redirectFiles(args: string[]) {
       }
     }
 
-    const pointerPath = filePath + '.redirect.yaml';
     assertManagedFilesystemWrite(pointerPath);
     assertManagedFilesystemWrite(filePath);
 
     const mimeType = getMimeType(filePath);
-    const bucket = marker.bucket || storageConfig.bucket || 'brain-files';
     const pointer = stringify({
-      target: `${backend}://${bucket}/${resolvedStoragePath}`,
+      target,
       bucket,
       storage_path: resolvedStoragePath,
       size: statAfter.size,
@@ -1216,7 +1231,7 @@ async function redirectFiles(args: string[]) {
       mime: mimeType || 'application/octet-stream',
       uploaded: new Date().toISOString(),
     });
-    atomicWriteFileSync(pointerPath, pointer);
+    if (existing === 'none') atomicWriteFileSync(pointerPath, pointer);
     assertManagedFilesystemWrite(filePath);
     unlinkSync(filePath);
     redirected++;
@@ -1225,7 +1240,7 @@ async function redirectFiles(args: string[]) {
   if (dryRun) {
     console.log(`\nDry run: ${redirected} files would be redirected.`);
   } else {
-    console.log(`Redirected ${redirected} files. Originals removed, breadcrumbs created.`);
+    console.log(`Redirected ${redirected} files.${redirected > 0 ? ' Originals removed, breadcrumbs created.' : ''}`);
   }
   if (skippedMismatch > 0) {
     console.error(`Skipped ${skippedMismatch} file(s) due to remote SHA-256 mismatch (local originals preserved).`);
@@ -1233,7 +1248,10 @@ async function redirectFiles(args: string[]) {
   if (skippedMissing > 0) {
     console.error(`Skipped ${skippedMissing} files (not found in remote storage — run 'gbrain files mirror' first).`);
   }
-  if (skippedMismatch > 0 || skippedMissing > 0) {
+  if (skippedOnlyCopy > 0) {
+    console.error(`Skipped ${skippedOnlyCopy} file(s) that this would have lost for good (nothing about them changed).`);
+  }
+  if (skippedMismatch > 0 || skippedMissing > 0 || skippedOnlyCopy > 0) {
     process.exit(1);
   }
   if (!dryRun) {
