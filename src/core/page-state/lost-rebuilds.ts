@@ -34,12 +34,13 @@ export async function readLostRebuildScan(engine: Pick<BrainEngine, 'getConfig'>
 }
 
 const MARKED = `starts_with(c.chunk_text, '[') AND position('${FENCE_TRUST_ORIGIN}' IN left(c.chunk_text, 100)) > 0`;
+/** OFFSET 0: each probe reads one page's rows by key; without it the planner hashes the whole facts and chunks tables for every window. */
+const fenceRow = (filter = 'TRUE') => `EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug AND f.row_num IS NOT NULL AND ${filter} OFFSET 0)`;
 const CANDIDATE = `p.deleted_at IS NULL AND p.page_kind = 'markdown' AND p.body_storage IS DISTINCT FROM 'segmented' AND ${currentTextProjectionFilter('p')}
   AND EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND NOT s.archived)
-  AND EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug AND f.row_num IS NOT NULL)
-  AND (EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug AND f.row_num IS NOT NULL
-      AND ${trustRankSql('f.trust_tier')} < ${trustRankSql('p.trust_tier')})
-    OR EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id AND ${MARKED}))`;
+  AND CASE WHEN ${fenceRow()} THEN ${fenceRow(`${trustRankSql('f.trust_tier')} < ${trustRankSql('p.trust_tier')}`)}
+    OR EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id AND ${MARKED} OFFSET 0) ELSE false END`;
+export const LOST_REBUILD_WINDOW_SQL = `SELECT p.id, p.source_id, p.slug, (${CANDIDATE}) AS candidate FROM pages p WHERE p.id > $1 ORDER BY p.id LIMIT ${SCAN_WINDOW}`;
 
 async function lostItsRebuild(engine: BrainEngine, pageId: number, sourceId: string, slug: string): Promise<boolean> {
   const [page] = await engine.executeRaw<{ compiled_truth: string | null; timeline: string | null; frontmatter: Record<string, unknown> | null }>(
@@ -67,8 +68,7 @@ export async function queueLostRebuilds(engine: BrainEngine, opts: { budgetMs?: 
   let queued = 0;
   while (!spent()) {
     const rows = await engine.executeRaw<{ id: number; source_id: string; slug: string; candidate: boolean }>(
-      `SELECT p.id, p.source_id, p.slug, (${CANDIDATE}) AS candidate
-        FROM pages p WHERE p.id > $1 ORDER BY p.id LIMIT ${SCAN_WINDOW}`, [state.after]);
+      LOST_REBUILD_WINDOW_SQL, [state.after]);
     for (const row of rows) {
       if (row.candidate) {
         if (spent()) { await save(); return { queued, done: false }; }

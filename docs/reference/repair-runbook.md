@@ -5475,8 +5475,9 @@ persistence owner's resident projection rebuild (`gbrain serve` or autopilot);
 an `embed` or `import` run can be one too. Nothing was installed by the losing
 command, and the newer projection is kept. `detail` names what changed:
 `text_projection_revision` (the page was sealed), `chunk_digest` (its chunk
-set changed) or `indexing_context` (the embedding column, model, chunker
-version or another indexing input changed).
+set changed), `indexing_context` (the embedding column, model, chunker
+version or another indexing input changed) or `fence_overlay` (a row of the
+page's facts fence changed state).
 
 Callers that install a projection re-read the page and prepare again up to
 three times before reporting this code. To recover, re-run the same command;
