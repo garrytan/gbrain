@@ -57,6 +57,7 @@ import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync }
 
 import type { BrainEngine } from '../engine.ts';
 import { sanitizeText } from '../batch-rows.ts';
+import { readReusedSlugFacts } from '../engine-sql/old-slug-facts.ts';
 import { isDurabilityHardened } from '../brain-repo-durability.ts';
 import { factsFenceHeld } from '../generations/fence-evidence.ts';
 import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
@@ -174,6 +175,10 @@ export interface UnfencedFactsOutcome {
  * submits nothing), `prior_refusal` (a managed adoption of the same intent was
  * refused in the last day; it is retried a day after the refusal, or at once
  * when `FACT_FENCE_PLANNER` changes).
+ *
+ * `old_slug_reused` (#13121) is not about rendering: the fact was saved before
+ * the page took a slug another page used to have, so which of the two it is
+ * about is unknown and it is written to neither.
  */
 export type UnrenderableClass = 'empty' | 'struck' | 'line_break_markup' | 'claim' | 'kind' | 'visibility' | 'validity' | 'source' | 'parse'
   | 'whole_fence' | 'prior_refusal';
@@ -183,8 +188,8 @@ export interface UnadoptableFactRecord {
   source_id: string;
   slug: string;
   fact_id: number;
-  reason: 'fence_unrenderable' | 'duplicate_claim';
-  class: UnrenderableClass | 'duplicate_claim';
+  reason: 'fence_unrenderable' | 'duplicate_claim' | 'old_slug_reused';
+  class: UnrenderableClass | 'duplicate_claim' | 'old_slug_reused';
   /** `prior_refusal`: the refused request, readable with `gbrain write-request -- <id>`. */
   request_id?: string;
 }
@@ -258,13 +263,15 @@ export function adoptableClaim(row: Pick<UnfencedFactRow, 'fact' | 'kind' | 'vis
   return { claim: back.claim };
 }
 
-/** The `failed_pages` entry for a page with unadoptable rows: `<slug> (fence_unrenderable: N row(s), <class>; duplicate_claim: N row(s))`. */
+/** The `failed_pages` entry for a page with unadoptable rows: `<slug> (fence_unrenderable: N row(s), <class>; duplicate_claim: N row(s); old_slug_reused: N row(s))`. */
 export function unadoptableRowsToken(slug: string, records: UnadoptableFactRecord[]): string {
   const parts: string[] = [];
   const unrenderable = records.filter(r => r.reason === 'fence_unrenderable');
   if (unrenderable.length) parts.push(`fence_unrenderable: ${unrenderable.length} row(s), ${[...new Set(unrenderable.map(r => r.class))].sort().join(', ')}`);
   const duplicates = records.filter(r => r.reason === 'duplicate_claim');
   if (duplicates.length) parts.push(`duplicate_claim: ${duplicates.length} row(s)`);
+  const reused = records.filter(r => r.reason === 'old_slug_reused');
+  if (reused.length) parts.push(`old_slug_reused: ${reused.length} row(s)`);
   return `${slug} (${parts.join('; ')})`;
 }
 
@@ -447,6 +454,7 @@ export async function withHeldFactsFence<T extends { compiled_truth: string; tim
  * carries the parsed claim the fence projects, to be written back into
  * `facts.fact` with the row number. Rows the codec would change further, and
  * a second row whose normalized claim and source the page already carries,
+ * and a row that may be about the page that had this slug before (#13121)
  * are returned in `rejected` and left alone.
  */
 export async function planFence(engine: BrainEngine, sourceId: string, entitySlug: string, body: string, group: UnfencedFactRow[]):
@@ -484,7 +492,12 @@ export async function planFence(engine: BrainEngine, sourceId: string, entitySlu
     const owner = occupied.get(f.rowNum);
     return f.active && owner !== undefined && owner.fact === f.claim && (owner.source ?? '') === (f.source ?? '');
   }).map(f => dupKey(f.claim, f.source, f.visibility, f.entity ?? '')));
+  const reused = isHoldingSlug(entitySlug) ? new Set<number>() : await readReusedSlugFacts(engine, sourceId, entitySlug, group.map(row => row.id));
   for (const row of group) {
+    if (reused.has(Number(row.id))) {
+      rejected.push({ source_id: sourceId, slug: entitySlug, fact_id: Number(row.id), reason: 'old_slug_reused', class: 'old_slug_reused' });
+      continue;
+    }
     const oracle = adoptableClaim(row);
     if ('rejected' in oracle) {
       rejected.push({ source_id: sourceId, slug: entitySlug, fact_id: Number(row.id), reason: 'fence_unrenderable', class: oracle.rejected });

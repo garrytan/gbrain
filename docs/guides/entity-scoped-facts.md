@@ -112,8 +112,16 @@ notice whose step is `ask_user`: tell the user the fact is saved in the
 database only and ask whether to create a page for the entity (its
 `user_message` says this); if they agree, its fix is the `put_page` call that
 creates the page. Once the page exists,
-the next maintenance cycle (`gbrain dream`) can move the facts saved for that
-entity into the page's Facts table and its file. On a source whose pages are
+the next maintenance cycle (`gbrain dream`) moves the facts saved for that
+entity, by its slug or by its bare name, into the page's Facts table and its
+file. A name two pages answer stays where it is, and recall by that name still
+finds the fact. An old slug of a renamed page names the renamed page, so a fact
+saved under it is filed there. If another page has taken the slug since, the
+slug names that page, and a fact saved before it did is written to neither:
+`gbrain doctor` and `gbrain repair facts-rehome` list it as `old_slug_reused`
+([repair runbook](../reference/repair-runbook.md#facts-rehome)). When a bare
+name was a page's name before a rename, the notice names that page and asks
+whether the fact is about it. On a source whose pages are
 canonical in Git (`canonical: git`), the fact is not left in the database
 alone: it is committed to Git as a row of `memory/unattributed` whose `entity`
 column names the entity, before the reply returns. The reply then names

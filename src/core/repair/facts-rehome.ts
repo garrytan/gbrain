@@ -18,6 +18,9 @@
  *   - ambiguous / unverified / unresolved: listed, never moved.
  *   - fence_owned: every fact of the slug is a page's Facts table row, whose
  *     page text the repair does not rewrite; listed, never moved.
+ *   - old_slug_reused (#13121): facts saved before their page took a slug
+ *     another page used to have. Which of the two they are about is unknown;
+ *     listed (rows already in the page's Facts table counted), never moved.
  *
  * Explicit-only and preview-bound: the preview lists every page-less slug with
  * its class and the fact ids it would move, prints a hash and saves the
@@ -32,6 +35,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
 import { resolveStrictEntityReference } from '../entities/resolve.ts';
+import { listReusedSlugPages, readReusedSlugFacts } from '../engine-sql/old-slug-facts.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
 import { RELINK_OPERATION } from '../facts/relink-publish.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
@@ -48,12 +52,12 @@ export interface PagelessEntity {
   ids: number[];
   /** Facts carrying it that are a page's Facts table row; never moved. */
   fenced: number;
-  class: 'rehome' | 'ambiguous' | 'unverified' | 'unresolved' | 'fence_owned';
+  class: 'rehome' | 'ambiguous' | 'unverified' | 'unresolved' | 'fence_owned' | 'old_slug_reused';
   /** The page a rehome moves the facts to. */
   target: string | null;
 }
 
-/** Every page-less entity slug of these sources, classified, in (source, slug) order. Read-only. */
+/** Every page-less entity slug of these sources, classified, in (source, slug) order, then every page that took another page's old slug with facts from before it did. Read-only. */
 export async function classifyPagelessEntities(engine: BrainEngine, sourceIds: string[]): Promise<PagelessEntity[]> {
   const rows = await engine.executeRaw<{ source_id: string; slug: string; ids: Array<number | string> | null; fenced: number | string }>(`
     SELECT f.source_id, f.entity_slug AS slug,
@@ -70,9 +74,13 @@ export async function classifyPagelessEntities(engine: BrainEngine, sourceIds: s
     const base = { source_id: row.source_id, slug: row.slug, ids, fenced: Number(row.fenced) };
     if (!ids.length) { out.push({ ...base, class: 'fence_owned', target: null }); continue; }
     const resolved = await resolveStrictEntityReference(engine, row.source_id, row.slug);
-    if (resolved.slug !== null && resolved.slug !== row.slug) out.push({ ...base, class: 'rehome', target: resolved.slug });
+    if (resolved.slug !== null && resolved.slug !== row.slug) {
+      const reused = (await readReusedSlugFacts(engine, row.source_id, resolved.slug, ids)).size > 0;
+      out.push({ ...base, class: reused ? 'old_slug_reused' : 'rehome', target: resolved.slug });
+    }
     else out.push({ ...base, class: resolved.slug === null && (resolved.miss === 'ambiguous' || resolved.miss === 'unverified') ? resolved.miss : 'unresolved', target: null });
   }
+  for (const page of await listReusedSlugPages(engine, sourceIds)) out.push({ source_id: page.source_id, slug: page.slug, ids: page.ids, fenced: page.fenced, class: 'old_slug_reused', target: page.slug });
   return out;
 }
 
@@ -97,6 +105,8 @@ function item(entity: PagelessEntity, index: number, hash: string, last: boolean
 function detail(entity: PagelessEntity): string {
   const kept = entity.fenced ? `; ${entity.fenced} fenced fact(s) kept` : '';
   if (entity.class === 'rehome') return `${entity.ids.length} fact(s) move to ${entity.target}${kept}`;
+  if (entity.class === 'old_slug_reused') return `fact(s) ${entity.ids.join(', ')} saved before ${entity.target} took a slug another page used to have: not moved, ask the user which page each is about`
+    + (entity.slug === entity.target && entity.fenced ? `; ${entity.fenced} already in this page's Facts table` : '');
   if (entity.class === 'fence_owned') return `${entity.fenced} fact(s), all page Facts table rows: kept as is`;
   return `${entity.ids.length} fact(s) kept: ${entity.class === 'ambiguous' ? 'more than one page answers' : entity.class === 'unverified' ? 'only a bare-name guess answers' : 'no page answers'}${kept}`;
 }

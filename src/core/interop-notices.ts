@@ -421,10 +421,22 @@ export function profilePrivateHiddenNotice(hidden?: number): Notice {
  * per session. GST-2492: a fact held in Git (on memory/unattributed) needs nothing, so the notice only says where it is
  * and when it moves; a fact in the database alone needs the user's word, so the step asks before creating the page.
  */
-export function entityPageMissingNotice(sourceId: string, entitySlug: string, held?: { slug: string; committed: boolean }): Notice {
+export function entityPageMissingNotice(sourceId: string, entitySlug: string, held?: { slug: string; committed: boolean }, formerly?: string | null): Notice {
   const base = { code: 'entity_page_missing', kind: 'info' as const, dedupe_key: `${sourceId}\0${entitySlug}` };
   if (held) return { ...base,
-    why: `${held.committed ? 'Saved and committed to Git' : 'Saved in the database only, as its folder keeps its pages out of Git'}; held on ${held.slug} until ${entitySlug} has a page. Say that when you report the save. Nothing needs to run: once the page exists, the next maintenance cycle (gbrain dream) moves the fact into the page's Facts table${held.committed ? ', in its file' : ''}.` };
+    why: `${held.committed ? 'Saved and committed to Git' : 'Saved in the database only, as its folder keeps its pages out of Git'}; held on ${held.slug} until ${entitySlug} has a page. Say that when you report the save. Nothing needs to run: once the page exists, the next maintenance cycle (gbrain dream) moves the fact into the page's Facts table${held.committed ? ', in its file' : ''}.${formerly ? ` ${formerly} had this name before it was renamed: ask the user whether the fact is about that page, and if so save it again with entity ${formerly} and forget this copy.` : ''}` };
+  if (formerly) return { ...base,
+    why: `No page in source ${sourceId} is named ${entitySlug} now, so the fact is stored in the database only: recall returns it under ${entitySlug}, but it is on no page and in no file in Git. ${formerly} had this name before it was renamed. gbrain does not decide whether the fact is about that page; say that when you report the save, and ask the user.`,
+    user_message: `The fact is saved, but it is not filed on a page: no page is named ${entitySlug} now. ${formerly} had that name before it was renamed. Is the fact about ${formerly}?`,
+    fix: {
+      ask_user: true,
+      argv: ['gbrain', 'remember', '<fact>', '--entity', formerly],
+      mcp: { tool: 'remember', arguments: { fact: '<fact>', entity: formerly } },
+      inputs: [{ name: 'fact', how: 'The same fact text you just saved.' }],
+      consent: [], actor: 'agent', requires_exclusive: false,
+      why: `Saves the fact on ${formerly}. Run it only after the user says the fact is about that page, then forget the first copy by its id.`,
+      verify: { argv: ['gbrain', 'recall', formerly], mcp: { tool: 'recall', arguments: { entity: formerly } } },
+    } };
   const userMessage = `The fact is saved in the database only: ${entitySlug} has no page, so it is in no file in Git. Should I create a page for ${entitySlug}?`;
   return { ...base,
     why: `Entity ${entitySlug} has no page in source ${sourceId}, so a fact saved for it is stored in the database only: recall returns it, but it is on no page and in no file in Git. Say that when you report the save, and ask the user whether to create the page; once it exists, the next maintenance cycle (gbrain dream) can move the facts saved for ${entitySlug} into the page's Facts table, in its file.`,

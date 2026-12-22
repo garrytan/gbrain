@@ -31,6 +31,7 @@ import { pageEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { resolveSearchDateBounds } from '../search/date-bounds.ts';
 import { normalizeStrictUtcTimestamp, resolvePartialUtcBound, resolveTighterUpperBound, type UtcDateBound } from '../link-validity.ts';
+import { readSlugRedirect } from '../engine-sql/old-slug-facts.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
@@ -186,7 +187,8 @@ function referenceText(raw: string): string {
  *      it next, before any other page's alias, and so does (#6925) a
  *      slug-shaped organization reference's one live page under another
  *      organization directory (`companies/x` → `orgs/x`). Then an
- *      unambiguous alias.
+ *      unambiguous alias. A slug a page was renamed or merged away from
+ *      (#13121) resolves to that page before any of these.
  *   2. Resolve a bare name only when prefix expansion finds one candidate,
  *      or one candidate whose title is exactly that name.
  *   3. For multi-token input, take a fuzzy candidate within the source only
@@ -218,6 +220,10 @@ export async function resolveEntitySlug(
     const exact = await tryExactSlug(engine, source_id, slugForm, ctx);
     if (exact) return exact.retired ? (await followRetirementWithCtx(engine, source_id, exact.slug, ctx))?.slug ?? fallbackSlugify(trimmed) : exact.slug;
   }
+
+  // 1.1. A renamed page's old slug names that page (#13121).
+  const renamed = await followSlugAliasWithCtx(engine, source_id, trimmed, ctx);
+  if (renamed) return renamed.slug;
 
   // 1.25. Exact own name: a live page whose slug basename IS the mention wins
   //       over another page's alias — "Jordan Lee-Example" is
@@ -322,6 +328,23 @@ async function tryOrgDirVariant(engine: BrainEngine, source_id: string, raw: str
   const rows = await selectLiveSlugs(engine, source_id, variants, ctx);
   const live = await canonicalPages(engine, source_id, rows.map(r => r.slug), ctx.retirementPrivacy, ctx);
   return live.length === 1 ? live[0].slug : null;
+}
+
+/**
+ * #13121: the live page a path-shaped slug was renamed or merged into (`slug_aliases`, the record `get_page` follows).
+ * Callers try the slug's own live page first, so another page that took the slug since still wins. Null for a bare name,
+ * a slug with no record, and a page gone or outside the caller's read policy.
+ */
+async function followSlugAliasWithCtx(engine: BrainEngine, source_id: string, trimmed: string, ctx: NormalizedResolveCtx): Promise<{ slug: string; type: string | null } | null> {
+  if (!trimmed.includes('/')) return null;
+  const target = await readSlugRedirect(engine, source_id, [storedSlugForm(trimmed)]);
+  const [page] = target.length ? await canonicalPages(engine, source_id, target, ctx.retirementPrivacy, ctx) : [];
+  return page ?? null;
+}
+
+/** #13121: `followSlugAliasWithCtx` for local maintenance, which reads every page of the source. */
+export function followSlugAlias(engine: BrainEngine, source_id: string, slug: string): Promise<{ slug: string; type: string | null } | null> {
+  return followSlugAliasWithCtx(engine, source_id, slug, normalizeResolveOpts());
 }
 
 const NAME_NOISE_TOKENS = new Set(['the', 'inc', 'llc', 'ltd', 'co', 'corp', 'corporation', 'plc', 'gmbh']);
@@ -721,6 +744,9 @@ export async function resolveEntitySlugWithSource(
     }
   }
 
+  const renamed = await followSlugAliasWithCtx(engine, source_id, trimmed, ctx);
+  if (renamed) return { slug: renamed.slug, source: 'alias_exact' };
+
   const basenames = await findExactBasenameCandidates(engine, source_id, trimmed, ctx);
   if (basenames.length === 1) return { slug: basenames[0].slug, source: 'fuzzy_match' };
 
@@ -814,6 +840,8 @@ export async function resolveStrictEntityReference(
     const exact = await pick(await live([exactSlugForm(trimmed)]), 'exact_page');
     if (exact) return exact;
   }
+  const renamed = await followSlugAliasWithCtx(engine, source_id, trimmed, ctx);
+  if (renamed) return await isEntity(renamed) ? { slug: renamed.slug, arm: 'alias_exact' } : { slug: null, miss: 'not_entity' };
   const token = slugify(trimmed);
   // #12451: a one-word name matches a page's whole basename only when the caller explicitly named the entity;
   // inferred subjects keep the multi-word rule so bare prose words never attach to a page.

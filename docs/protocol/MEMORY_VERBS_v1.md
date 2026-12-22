@@ -473,8 +473,12 @@ the fact is saved in the database only and asks whether to create a page for
 the entity, and its fix is the `put_page` call to make once the user agrees.
 When the fact is held in Git (`write_through.held_for`), the notice only says
 where it is and that it moves once the page exists; it has no fix. Once the
-page exists, the next maintenance cycle can move the entity's facts into its
-Facts table and file. A brain with no Git repository gets no such notice.
+page exists, the next maintenance cycle moves the entity's facts into its
+Facts table and file. An `entity` slug that a page was renamed away from names
+that page, so `entity_slug` and `page` in the reply carry its current slug. A
+bare name that used to be a page's name is not resolved to it: the fact keeps
+the name, and the notice names the page and asks whether the fact is about it.
+A brain with no Git repository gets no such notice.
 
 #### remember items: several facts in one call (additive)
 

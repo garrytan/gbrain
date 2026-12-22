@@ -79,14 +79,18 @@ export async function holdingPageFor(engine: BrainEngine, sourceId: string, enti
 }
 
 /**
- * The page a held row keyed `key` moves to: the page at that slug, else, for a key with no folder (remember keys a new
+ * The page a held row keyed `key` moves to: the page at that slug, else (#13121) the page renamed or merged away from it,
+ * else, for a key with no folder (remember keys a new
  * name that way), the one page `remember` itself would resolve the name to. Two or more such pages: the row stays held and
  * the candidates are named. Null: no page yet.
  */
 export async function heldFactTarget(engine: BrainEngine, sourceId: string, key: string): Promise<{ slug: string } | { ambiguous: string[] } | null> {
   if (await engine.heldTargetPageLive(sourceId, key)) return { slug: key };
-  if (key.includes('/')) return null;
-  const { entityReferenceCandidates, resolveStrictEntityReference } = await import('../entities/resolve.ts');
+  const { entityReferenceCandidates, followSlugAlias, resolveStrictEntityReference } = await import('../entities/resolve.ts');
+  if (key.includes('/')) {
+    const renamed = await followSlugAlias(engine, sourceId, key);
+    return renamed && { slug: renamed.slug };
+  }
   const strict = await resolveStrictEntityReference(engine, sourceId, key, { sameName: true });
   if (strict.slug !== null) return { slug: strict.slug };
   return strict.miss === 'ambiguous' ? { ambiguous: await entityReferenceCandidates(engine, sourceId, key) } : null;

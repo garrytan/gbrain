@@ -99,6 +99,8 @@ import {
 import { writeReceipt } from '../extract/receipt-writer.ts';
 import { fenceUnfencedFacts, isFenceHold, planUnfencedFacts } from '../facts/unfenced-facts.ts';
 import { heldMoveIncomplete, moveHeldFacts } from '../facts/held-fact-move.ts';
+import { rehomePagelessFacts } from '../facts/pageless-rehome.ts';
+import { listReusedSlugPages } from '../engine-sql/old-slug-facts.ts';
 import { classifyRunStop, upsertExtractRollup } from '../extract/rollup-writer.ts';
 import { factsFenceView } from '../facts-fence.ts';
 import { clearFenceHold, fenceOwnerKey, fenceReadOf, listFenceHolds, publishFenceGeneration, readFenceBlocks, FACT_FENCE_KIND, type FenceRead } from '../generations/fence.ts';
@@ -924,6 +926,8 @@ export interface ExtractFactsResult {
   unfencedRowsFenced: number;
   /** GST-2492: held facts this run moved into their new entity page or their folder's holding page (present only when it moved any). */
   heldFactsMoved?: number;
+  /** #13121: database-only facts re-keyed from an old slug or a bare name to the page it names. Absent when none were. */
+  factsRehomed?: number;
   /** Active fence-owned rows expired because their page was soft-deleted. */
   factsExpiredForDeletedPages: number;
   guardTriggered: boolean;
@@ -953,9 +957,11 @@ export interface ExtractFactsResult {
  * (`dimension IS NULL`, #6264: those are never fenced, so they must not gate
  * either). Rows without a page or checkout (#2484: the inline writer's
  * slugify-floor / stub-guard-blocked slugs) are structurally unfenceable and
- * never gate.
+ * never gate. Nor do `undecided` rows (#13121: saved before the page took
+ * another page's old slug, never fenced here), unless they carry the page as
+ * their provenance, which the reconcile would read as the page's own.
  */
-async function pendingLegacyRows(engine: BrainEngine, sourceId: string): Promise<Map<string, number>> {
+async function pendingLegacyRows(engine: BrainEngine, sourceId: string, undecided: number[]): Promise<Map<string, number>> {
   if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   const managed = await managedPersistenceEnabled(engine);
   const legacy = await withoutCallerAccess(() => withEngineScope(engine, () => engine.executeRaw<{ entity_slug: string; n: string }>(
@@ -970,6 +976,7 @@ async function pendingLegacyRows(engine: BrainEngine, sourceId: string): Promise
         AND f.dimension IS NULL
         AND f.entity_slug IS NOT NULL
         AND f.expired_at IS NULL
+        AND NOT (f.id = ANY($2::bigint[]) AND f.source_markdown_slug IS DISTINCT FROM f.entity_slug)
         AND ${projectionEligibleSql('facts', 'f', undefined, managed ? { includeWithdrawn: true } : undefined)}
         AND ${factOriginAllowedOnTargetSql('f', 'p')}
         AND EXISTS (
@@ -978,7 +985,7 @@ async function pendingLegacyRows(engine: BrainEngine, sourceId: string): Promise
              AND s.local_path IS NOT NULL
         )
       GROUP BY f.entity_slug`,
-    [sourceId],
+    [sourceId, undecided],
   )));
   return new Map(legacy.map(row => [row.entity_slug, parseInt(row.n ?? '0', 10)]));
 }
@@ -1042,6 +1049,18 @@ export async function runExtractFacts(
   let unboundRefused = new Set<string>();
   let fenceStepFailed = false;
   if (!opts.dryRun) {
+    // #13121: a fact saved under a renamed page's old slug, or by name before its page existed, is keyed to its page
+    // first, so the fence step below writes it there in this run.
+    try {
+      const rehomed = await rehomePagelessFacts(engine, sourceId);
+      const moved = rehomed.moved.reduce((n, m) => n + m.ids.length, 0);
+      if (moved) result.factsRehomed = moved;
+      result.warnings.push(...rehomed.undecided.map(u => `FACT_NOT_FILED: ${u.key} facts ${u.ids.join(',')} (old_slug_reused: they may be about the page that had this name before ${u.page})`),
+        ...rehomed.failed.map(f => `FACT_NOT_FILED: ${f.key} (${(f.error instanceof Error ? f.error.message : String(f.error)).slice(0, 300)})`));
+      result.pagesFailed += rehomed.failed.filter(f => !isFenceHold(f.error)).length;
+    } catch (e) {
+      result.warnings.push(`FACT_NOT_FILED: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`);
+    }
     try {
       const fence = await fenceUnfencedFacts(engine, await planUnfencedFacts(engine, { sourceId }), { pageLockRoot: opts.pageLockRoot });
       result.unfencedRowsFenced = fence.fenced;
@@ -1072,7 +1091,8 @@ export async function runExtractFacts(
   // #6610: rows the unbound-source policy keeps unfenced on database-only pages stay held out of reconciliation
   // but never gate the run; doctor fence_integrity names the opt-in that fences them.
   // #6946, #7098: so do the database-only rows of a clone gbrain owns or a read-only mirror, which is never fenced.
-  const pending = await pendingLegacyRows(engine, sourceId);
+  const reused = await listReusedSlugPages(engine, [sourceId]);
+  const pending = await pendingLegacyRows(engine, sourceId, reused.flatMap(page => page.ids));
   const legacySlugs = new Set(pending.keys());
   const gating = await readOnlyCheckout(engine, sourceId) ? [] : [...pending].filter(([slug]) => !unboundRefused.has(slug));
   const legacyCount = gating.reduce((sum, [, n]) => sum + n, 0);
@@ -1109,7 +1129,7 @@ export async function runExtractFacts(
   // observation's subject and expire it.
   let phantomResult: PhantomPassResult = emptyPhantomPassResult();
   if (opts.brainDir) {
-    const holdSlugs = new Set([...legacySlugs, ...(await engine.executeRaw<{ slug: string }>(
+    const holdSlugs = new Set([...legacySlugs, ...reused.map(page => page.slug), ...(await engine.executeRaw<{ slug: string }>(
       `SELECT DISTINCT source_markdown_slug AS slug FROM facts
         WHERE source_id = $1 AND dimension IS NOT NULL AND expired_at IS NULL AND source_markdown_slug NOT LIKE '%/%'`,
       [sourceId])).map(row => row.slug)]);

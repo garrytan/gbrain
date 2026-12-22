@@ -142,16 +142,24 @@ function duplicateClaimSources(found: Omit<UnrenderableLegacyFacts, 'unbound'>):
   return [...new Set(found.pages.filter(page => page.rows.some(row => row.reason === 'duplicate_claim')).map(page => page.source_id))];
 }
 
+/** #13121: the sources of the facts saved before their page took another page's old slug, in page order. */
+function reusedSlugSources(found: Omit<UnrenderableLegacyFacts, 'unbound'>): string[] {
+  return [...new Set(found.pages.filter(page => page.rows.some(row => row.reason === 'old_slug_reused')).map(page => page.source_id))];
+}
+
 function unrenderableSentence(found: Omit<UnrenderableLegacyFacts, 'unbound'>): string {
   const pages = found.pages.slice(0, 5).map(page => `${page.slug} (${page.source_id}): ${[...new Set(page.rows.map(row => row.class))].sort().join(', ')}`).join('; ');
   const duplicates = found.pages.reduce((sum, page) => sum + page.rows.filter(row => row.reason === 'duplicate_claim').length, 0);
   const sources = duplicateClaimSources(found);
+  const reused = found.pages.reduce((sum, page) => sum + page.rows.filter(row => row.reason === 'old_slug_reused').length, 0);
   return `${found.total} legacy fact row(s) on ${found.pages.length} page(s) cannot be adopted into their facts fence: ${pages}${found.pages.length > 5 ? '; …' : ''}. `
-    + 'They stay active and searchable and nothing is lost: the fence codec would change their text (or the page already carries the claim), so gbrain leaves them as legacy rows '
+    + 'They stay active and searchable and nothing is lost: the fence codec would change their text, the page already carries the claim, or the fact may be about another page, so gbrain leaves them as legacy rows '
     + 'and those pages skip destructive fact reconciliation. '
     + (duplicates ? `${duplicates} of them copy a claim their page's facts table already carries (duplicate_claim): ${sources.map(id => `gbrain repair duplicate-facts --source ${id}`).join('; ')} previews retiring each copy onto its fence row (read-only; applying it needs the user's agreement), and the page then reconciles again. ` : '')
-    + (duplicates < found.total ? 'For the other rows there is no safe automatic fix; report the pages and reason classes with the gbrain version. ' : '')
-    + 'Do not forget or expire a row to clear this count.'
+    + (reused ? `${reused} of them were saved before the page took a slug another page used to have (old_slug_reused), so gbrain does not guess which page they are about and writes them to neither; such a row alone does not stop its page from reconciling. `
+      + `${reusedSlugSources(found).map(id => `gbrain repair facts-rehome --source ${id}`).join('; ')} lists them (read-only): ask the user about each one, save it again with remember under the right page, then forget the old copy. ` : '')
+    + (duplicates + reused < found.total ? 'For the other rows there is no safe automatic fix; report the pages and reason classes with the gbrain version. ' : '')
+    + 'Do not forget or expire any other row to clear this count.'
     + (found.complete ? '' : ' The scan did not finish within its time budget, so more rows may be affected; run gbrain doctor --only fence_integrity again.');
 }
 
@@ -237,6 +245,9 @@ export async function fenceIntegrityResult(engine: BrainEngine, opts: { timeoutM
           : duplicateClaimSources(unrenderable).length ? agentFix(['gbrain', 'repair', 'duplicate-facts', '--source', duplicateClaimSources(unrenderable)[0]!, '--json'],
             `Previews, read-only, the groups of active copies of one fact in ${duplicateClaimSources(unrenderable)[0]} and the row each keeps: a legacy copy of a claim its page's facts table carries keeps the fence row and is superseded onto it. Show the preview to the user; it prints the apply command with --expect <hash>, which runs only with their agreement.`,
             'fence_integrity', { docs: 'docs/guides/repair.md#duplicate-facts' })
+          : reusedSlugSources(unrenderable).length ? agentFix(['gbrain', 'repair', 'facts-rehome', '--source', reusedSlugSources(unrenderable)[0]!, '--json'],
+            `Lists, read-only, the facts of ${reusedSlugSources(unrenderable)[0]} saved before their page took a slug another page used to have. Ask the user which page each is about, save it again with remember under that page, then forget the old copy by its id.`,
+            'fence_integrity', { docs: 'docs/reference/repair-runbook.md#facts-rehome' })
           : unbound.length && !unrenderable.total ? agentFix(['gbrain', 'config', 'set', UNBOUND_WRITE_KEY, 'database_only'],
             `Allows database-only writes to sources with a checkout but no canonical owner, so the next extract_facts run fences these rows into their database pages. It is brain-wide (every database-only page of such a source stays database-only after binding), so ask the user first.`,
             'fence_integrity', { ask_user: true, docs: UNBOUND_SOURCE_DOCS,
