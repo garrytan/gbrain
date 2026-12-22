@@ -357,11 +357,8 @@ export async function isFactPurged(engine: BrainEngine, sourceId: string, visibi
 
 /** Writers check this before isFactWithdrawn so a purged claim refuses with typed purged_content, before any provider work. */
 export async function assertFactNotPurged(engine: BrainEngine, sourceId: string, input: { visibility: string; fact: string; entity_slug: string | null }): Promise<void> {
-  if (await isFactPurged(engine, sourceId, input.visibility, input.fact, input.entity_slug)) throw purgedClaimRefusal();
-}
-
-export function purgedClaimRefusal(): OperationError {
-  return opError('purged_content', 'purged_content: this claim was purged from this source and cannot be saved again.',
+  if (!await isFactPurged(engine, sourceId, input.visibility, input.fact, input.entity_slug)) return;
+  throw opError('purged_content', 'purged_content: this claim was purged from this source and cannot be saved again.',
     'Purged content stays out of the brain. If it is still true, remember it in new words; only the owner can clear a purge tombstone.');
 }
 

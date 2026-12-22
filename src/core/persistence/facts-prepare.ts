@@ -17,8 +17,8 @@ import { probeDerivedCoverageSchemaSql, readDerivedCoverageRowSql } from '../eng
 import { computeExtractableContentHash, computeFactsPolicyHash } from '../facts/durable-coverage.ts';
 import { assertFactNotWithdrawn, decideSingleFact, factWithdrawnRefusal, type FactCandidate, type SingleFactIntent } from '../facts/single-prepare.ts';
 import { supersededValidUntil } from '../facts/supersede-interval.ts';
-import { assertFactNotPurged, isFactWithdrawn, purgedClaimRefusal } from '../facts/withdrawal.ts';
-import { isClaimReplaced, originPageKeys, readClaimPurges, type SettledClaimReason } from '../facts/settled-claims.ts';
+import { assertFactNotPurged, isFactWithdrawn } from '../facts/withdrawal.ts';
+import { isClaimReplaced, originPageKeys, type SettledClaimReason } from '../facts/settled-claims.ts';
 import { samePageRewording, warnSamePageShadow } from '../facts/same-page-shadow.ts';
 import { readDedupVetoMode } from '../facts/idf-veto.ts';
 import { extractFactsFromFenceText, pageFactDate } from '../facts/extract-from-fence.ts';
@@ -115,26 +115,19 @@ async function checkManagedOriginalDuplicate(
 }
 
 /**
- * Why this claim is left out of the group, with the subject it matched; null when it is saved. A tombstone an owner's
- * purge left throws and refuses the group. #13259: one the retention purge left only skips its claim, and so does a
- * claim the user replaced (settled-claims.ts), each under its frozen flag.
+ * Why this claim is left out of the group, with the subject it matched; null when it is saved. A purge tombstone throws
+ * and refuses the group. #13259: under its frozen flag, a claim the user replaced is left out (settled-claims.ts).
  */
 async function managedSettledClaim(engine: BrainEngine, sourceId: string, fact: SingleFactIntent & { valid_from?: Date | null }, originalSubject: string | null,
   p: ManagedFactIntent): Promise<{ reason: SettledClaimReason; subject: SingleFactIntent } | null> {
   const subjects = originalSubject && originalSubject !== fact.entity_slug ? [fact, { ...fact, entity_slug: originalSubject }] : [fact];
-  if (p.withdrawn !== 'skip') {
-    if (subjects.length > 1) for (const subject of subjects) await assertFactNotPurged(engine, sourceId, subject);
-    for (const subject of subjects) await assertFactNotWithdrawn(engine, sourceId, subject);
-    return null;
+  if (p.withdrawn === 'skip' || subjects.length > 1) {
+    for (const subject of subjects) await assertFactNotPurged(engine, sourceId, subject);
   }
-  let purged: SingleFactIntent | null = null;
   for (const subject of subjects) {
-    const purges = await readClaimPurges(engine, sourceId, subject.visibility, subject.fact, subject.entity_slug);
-    if (purges.owner) await assertFactNotPurged(engine, sourceId, subject);
-    if (purges.retention) purged ??= subject;
+    if (p.withdrawn !== 'skip') await assertFactNotWithdrawn(engine, sourceId, subject);
+    else if (await isFactWithdrawn(engine, sourceId, null, subject.fact, subject.entity_slug)) return { reason: 'fact_withdrawn', subject };
   }
-  if (purged) return { reason: 'purged_content', subject: purged };
-  for (const subject of subjects) if (await isFactWithdrawn(engine, sourceId, null, subject.fact, subject.entity_slug)) return { reason: 'fact_withdrawn', subject };
   return p.replaced === 'skip' && p.origin && await isClaimReplaced(engine, sourceId, fact, originalSubject, originPageKeys(sourceId, { id: p.origin.pageId, slug: p.origin.slug }))
     ? { reason: 'claim_replaced', subject: fact } : null;
 }
@@ -269,13 +262,13 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
     if (done.length !== children.length) throw factsRefusal('revision_conflict', FACTS_BATCH_INCOMPLETE_MESSAGE, row,
       `${children.length - done.length} of the batch's ${children.length} per-entity fact requests have not committed, so the extraction cannot be recorded as complete.`,
       'once the entity requests are final, run extract_facts again for the same turn with a new request_id only if facts are still missing.');
-    const withdrawnSkipped = done.reduce((sum, item) => sum + Number(item.outcome.withdrawn_skipped ?? 0), 0);
+    const withdrawnSkipped = done.reduce((sum, item) => sum + Number(item.outcome.withdrawn_skipped ?? 0), p.left_out?.length ?? 0);
     const wouldDedupSamePage = done.reduce((sum, item) => sum + Number(item.outcome.would_dedup_same_page ?? 0), 0);
     const dedupVetoed = done.reduce((sum, item) => sum + Number(item.outcome.dedup_vetoed ?? 0), 0);
     return { status: 'completed', entity_requests: children.length, kind: p.kind, batch_key: p.batchKey, input_digest: p.inputDigest,
       inserted: done.reduce((sum, item) => sum + Number(item.outcome.inserted ?? 0), 0),
       duplicate: done.reduce((sum, item) => sum + Number(item.outcome.duplicate ?? 0), 0),
-      ...(withdrawnSkipped ? { withdrawn_skipped: withdrawnSkipped } : {}),
+      ...(withdrawnSkipped ? { withdrawn_skipped: withdrawnSkipped } : {}), ...(p.left_out ? { skipped_claims: p.left_out } : {}),
       ...(wouldDedupSamePage ? { would_dedup_same_page: wouldDedupSamePage } : {}),
       ...(dedupVetoed ? { dedup_vetoed: dedupVetoed } : {}),
       fact_ids: done.flatMap(item => item.outcome.fact_ids ?? []) };
@@ -332,7 +325,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   const blocked: GatedRowDecision[] = [];
   // #6506: automatic extraction skips a claim forgotten at any visibility and keeps the rest of the group; a purge
   // tombstone still refuses the group, as it does for every writer; explicit writers (no flag) refuse the forgotten claim.
-  // #13259: so are a claim the retention purge took and one the user replaced, both named in the outcome by position.
+  // #13259: so is one the user replaced, named in the outcome by position.
   const settled: Array<LeftOutClaim & { fact: typeof facts[number]['fact']; originalSubject: string | null }> = [];
   // #6333 shadow (managed mirror of the backstop's counter): a same-page rewording is counted on the entity outcome
   // and named on stderr; nothing is dropped. The count is frozen in the receipt, so a replay reports it, not recounts it.
@@ -419,15 +412,14 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       const stale = () => factsRefusal('revision_conflict', FACTS_DEDUP_CHANGED_MESSAGE, row,
         `A matching fact in source ${row.source_id} was added or retired before publication, so the deduplication decision for ${row.slug} is stale and none of these facts were published.`);
       for (const { fact, originalSubject, reason } of settled) {
-        if (reason === 'claim_replaced' && !await managedSettledClaim(tx, row.source_id, fact, originalSubject, p)) throw stale();
+        if (reason === 'claim_replaced' && (await managedSettledClaim(tx, row.source_id, fact, originalSubject, p))?.reason !== reason) throw stale();
       }
       for (const entry of entries) {
         // #6506 (R15): under `withdrawn: 'skip'` a claim forgotten between preparation and this locked validation is a
         // terminal revision_conflict whose detail names the withdrawal (the fence body is already rendered, and an
         // extract_facts request is never re-prepared); an input-keyed batch recovers through its follow-up batch.
-        const left = await managedSettledClaim(tx, row.source_id, entry.fact, entry.originalSubject, { ...p, replaced: undefined });
-        // #13259: one the retention purge took since is refused, and the follow-up batch saves the rest; one replaced since was a duplicate of its old fact (checked below).
-        if (left?.reason === 'purged_content') throw purgedClaimRefusal();
+        const left = await managedSettledClaim(tx, row.source_id, entry.fact, entry.originalSubject, p);
+        if (left?.reason === 'claim_replaced') throw stale();
         if (left) {
           const refusal = factsRefusal('revision_conflict', 'A claim was forgotten after these facts were prepared.', row,
             `A claim in this group was forgotten in source ${row.source_id} after the facts were prepared, so none of these facts were published; the forgotten claim stays withdrawn.`);

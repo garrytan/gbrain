@@ -555,8 +555,8 @@ note it came from is read again, for example because another line of that note
 changed; the result lists it under `skipped_claims` with
 `reason: "claim_replaced"`. This holds while your correction is an active fact.
 The claim is saved again when the correction was forgotten or ran out, when a
-different note states it, or when the note now dates it later than the
-correction. Repeating the old words in the same note without a later date does
+different note states it, when a number in it changed, or when the note now
+dates it later than the correction. Repeating the old words in the same note without a later date does
 not count as a change. To go back to the old claim, `remember` it.
 
 `gbrain forget <id> --purge` **purges**: an owner-only command on the brain

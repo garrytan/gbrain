@@ -14,6 +14,9 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
+import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { inspectManagedFactsBatchRefusals } from '../src/core/persistence/facts-maintenance.ts';
 import { ALICE, BOB, noteFactsBrain, type NoteFactsBrain } from './helpers/note-facts-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -21,9 +24,12 @@ const MARCH = 'meetings/2026-03-02-example', JUNE = 'meetings/2026-06-08-example
 const OLD = 'Alice Example is the finance lead at Acme Example', NEW = 'Alice Example is the operations lead at Acme Example';
 const NEWER = 'Alice Example is the managing director at Acme Example', HOME = 'Alice Example lives in Porto', MOVED = 'Alice Example lives in Braga';
 const TRIP = 'Alice Example travels to Lisbon every month';
-const LATER = '2027-03-01';
+const LATER = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
 const replaced = (claim = OLD) => ({ entity_slug: ALICE, claim, reason: 'claim_replaced' });
 const purged = (claim = OLD) => ({ entity_slug: ALICE, claim, reason: 'purged_content' });
+/** The extraction requests of a note that still hold `claim`. */
+const holding = (b: NoteFactsBrain, slug: string, claim = OLD) => b.engine.executeRaw(
+  "SELECT state,error_code FROM persistence_requests WHERE operation='extract_facts' AND intent->'origin'->>'slug'=$1 AND intent::text LIKE '%'||$2||'%'", [slug, claim]);
 /** The March note is read and the user corrects its claim. */
 async function corrected(b: NoteFactsBrain): Promise<void> {
   await b.note(MARCH, `${OLD}.`, [OLD]);
@@ -81,8 +87,26 @@ for (const backend of testBackends()) for (const shape of ['managed', 'classic']
     await b.note(MARCH, `${OLD}. ${TRIP}. Bob too.`, [{ fact: OLD, entity: BOB }, OLD]);
     expect(await b.recalled(BOB)).toEqual([OLD]);
     expect(await b.recalled()).toEqual([NEW]);
-    await b.note(MARCH, `${OLD}. From March 2027 she is again.`, [{ fact: OLD, valid_from: LATER }]);
+    await b.note(MARCH, `${OLD}. From next month she is again.`, [{ fact: OLD, valid_from: LATER }]);
     expect(await b.recalled()).toEqual([OLD, NEW].sort());
+  });
+
+  brain('a figure that changed is a new claim, and the corrected one stays out when it is read without its person', async b => {
+    const down = 'Alice Example reported a quarterly return of -10%', up = 'Alice Example reported a quarterly return of 10%';
+    await b.note(MARCH, `${down}.`, [down]);
+    await b.remember('Alice Example reported break-even results', { replaces: down });
+    await b.note(MARCH, `${down}. ${TRIP}.`, [{ fact: down, entity: null }, TRIP]);
+    expect(await b.engine.executeRaw('SELECT 1 FROM facts WHERE fact=$1 AND expired_at IS NULL', [down])).toEqual([]);
+    await b.note(MARCH, `${up}. ${TRIP}.`, [up, TRIP]);
+    expect(await b.recalled()).toEqual([up, 'Alice Example reported break-even results', TRIP].sort());
+  });
+
+  brain('the correction holds again once another copy of the old claim ran out', async b => {
+    await corrected(b);
+    await b.note(JUNE, `${OLD}.`, [OLD]);
+    await b.lapse(OLD);
+    await reread(b);
+    expect(await b.recalled()).toEqual([NEW, TRIP]);
   });
 
   brain('a later note by itself can state the old claim', async b => {
@@ -110,9 +134,7 @@ for (const backend of testBackends()) for (const shape of ['managed', 'classic']
     expect(read).toMatchObject({ inserted: 1, duplicate: 0, withdrawn_skipped: 1, skipped_claims: [purged()] });
     expect(await b.note(JUNE, `${OLD}. ${TRIP}. ${HOME}.`, [OLD, TRIP, HOME])).toMatchObject({ inserted: 1, duplicate: 1, skipped_claims: [purged()] });
     expect(await b.recalled()).toEqual([HOME, TRIP].sort());
-    // Nothing stored repeats the purged text.
-    const receipts = JSON.stringify(await b.engine.executeRaw("SELECT intent,outcome FROM persistence_requests WHERE operation='extract_facts' AND outcome ? 'skipped_claims'"));
-    expect(receipts).not.toContain(OLD);
+    if (shape === 'managed') expect(await holding(b, JUNE)).toEqual([]);
   });
 
   brain('the facts job of a page write leaves out a corrected claim and a purged one, and saves the rest', async b => {
@@ -142,5 +164,35 @@ for (const backend of testBackends()) for (const shape of ['managed', 'classic']
     const read = await b.purgedWhileSaving(OLD, () => b.note(JUNE, `${OLD}. ${TRIP}.`, [OLD, TRIP]));
     expect(await b.recalled()).toEqual([TRIP]);
     expect(read).toMatchObject({ inserted: 1, skipped_claims: [purged()] });
+    expect(await holding(b, JUNE)).toEqual([]);
+    // The same text read once more answers from what was stored, which holds no purged text.
+    expect(await b.read(JUNE, [OLD, TRIP])).toMatchObject({ inserted: 1, skipped_claims: [{ entity_slug: ALICE, reason: 'purged_content' }] });
+  });
+
+  if (shape === 'managed') brain('a page write whose facts met that purge counts as saved', async b => {
+    const read = await b.purgedWhileSaving(OLD, () => b.written(JUNE, `${OLD}. ${TRIP}.`, [OLD, TRIP]));
+    expect(read).toMatchObject({ inserted: 1, skipped_claims: [{ entity_slug: ALICE, reason: 'purged_content' }] });
+    const [write] = await b.engine.executeRaw<{ id: string }>("SELECT id FROM persistence_requests WHERE operation='put_page' AND slug=$1", [JUNE]);
+    expect(await inspectManagedFactsBatchRefusals(b.engine, write!.id)).toMatchObject({ resolved: true });
+  });
+
+  if (shape === 'managed') brain('a correction or a purge that lands while its note is read again is honoured', async b => {
+    await corrected(b);
+    const before = await holding(b, MARCH);
+    await b.purgedWhileSaving(OLD, () => reread(b));
+    expect(await b.recalled()).toEqual([NEW, TRIP]);
+    expect(await holding(b, MARCH)).toEqual(before);
+    await b.note(JUNE, `${HOME}.`, [HOME]);
+    await b.whileSaving(() => b.correctedRow(HOME, MOVED), () => b.note(JUNE, `${HOME}. Again.`, [HOME], { visibility: 'world' }));
+    expect(await b.recalled()).toEqual([NEW, MOVED, TRIP].sort());
+  });
+
+  if (shape === 'managed') brain('a purged claim is not stored when its group is refused for another reason', async b => {
+    await b.tombstone(OLD, null, 'retention purge');
+    const file = join((await b.engine.executeRaw<{ local_path: string }>("SELECT local_path FROM sources WHERE id='default'"))[0]!.local_path, `${ALICE}.md`);
+    appendFileSync(file, '\nA line by hand.\n');
+    await expect(b.note(JUNE, `${OLD}. ${TRIP}.`, [OLD, TRIP])).rejects.toThrow();
+    expect(await holding(b, JUNE)).toEqual([]);
+    expect(await holding(b, JUNE, TRIP)).toHaveLength(1);
   });
 });

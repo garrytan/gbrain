@@ -25,11 +25,6 @@ export function intentCarriesContent(intent: unknown): boolean {
   return !!named && [named.content, named.fact, named.claim].some(v => typeof v === 'string' && v);
 }
 
-/** #13259: the outcome of an extraction that saved the rest of its group without a purged claim, which its intent still holds. */
-export function leftOutPurgedClaim(outcome: Record<string, unknown> | null): boolean {
-  return Array.isArray(outcome?.skipped_claims) && outcome.skipped_claims.some((claim: { reason?: unknown }) => claim.reason === 'purged_content');
-}
-
 /** Selected by completeWrite's terminal statement (#6007: no extra round trip): does the source hold any fact or page tombstone? */
 export const PURGE_PRESENCE_COLUMNS = `EXISTS (SELECT 1 FROM fact_purges WHERE source_id=done.source_id) AS purge_has_facts,
     EXISTS (SELECT 1 FROM page_purges WHERE source_id=done.source_id) AS purge_has_pages`;

@@ -39,10 +39,14 @@ export interface NoteFactsBrain {
   save(slug: string, text: string): Promise<void>;
   /** Saves the note and extracts it; the model finds `said`. */
   note(slug: string, text: string, said: Array<string | SaidClaim>, opts?: { visibility?: 'private' | 'world' }): Promise<NoteRead>;
+  /** Extracts the saved note once more, unchanged. */
+  read(slug: string, said: Array<string | SaidClaim>): Promise<NoteRead>;
   /** Saves the note the way an agent does: `put_page` queues the facts job, and the jobs handler runs it. */
   written(slug: string, text: string, said: Array<string | SaidClaim>): Promise<NoteRead>;
   /** The user states a fact; `replaces` names the claim it corrects. */
   remember(fact: string, opts?: { replaces?: string; entity?: string; valid_until?: string; visibility?: 'private' | 'world' }): Promise<Record<string, any>>;
+  /** What `remember` with `replaces` leaves in the database, for a moment when no other write can run. */
+  correctedRow(fact: string, replacement: string): Promise<void>;
   forget(fact: string): Promise<void>;
   /** The active fact's validity ends in the past. */
   lapse(fact: string): Promise<void>;
@@ -50,7 +54,9 @@ export interface NoteFactsBrain {
   append(slug: string, text: string, said: Array<string | SaidClaim>): Promise<NoteRead>;
   /** Records a purge tombstone for a claim about ALICE. */
   tombstone(fact: string, requestId: string | null, reason: string, visibility?: 'private' | 'world'): Promise<void>;
-  /** The automatic purge takes `fact` once, after the first extraction request was prepared and before it is published. */
+  /** Runs `act` once, after the first extraction request of `run` was prepared and before it is published. */
+  whileSaving<T>(act: () => Promise<unknown>, run: () => Promise<T>): Promise<T>;
+  /** The automatic purge takes `fact` at that moment. */
   purgedWhileSaving<T>(fact: string, run: () => Promise<T>): Promise<T>;
   /** Deletes the page and runs the automatic purge of deleted pages, as if its 72 hours had passed. */
   expire(slug: string): Promise<void>;
@@ -102,7 +108,7 @@ async function build(engine: BrainEngine, managed: boolean, ctx: OperationContex
     if (managed) await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
     try { return await fn(); } finally { if (managed) await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1'); }
   };
-  const brain: NoteFactsBrain = { engine, managed, op, save,
+  const brain: NoteFactsBrain = { engine, managed, op, save, read,
     async note(slug, text, said, opts = {}) {
       await save(slug, text);
       return read(slug, said, opts.visibility);
@@ -129,17 +135,24 @@ async function build(engine: BrainEngine, managed: boolean, ctx: OperationContex
       return op('remember', { fact, entity: opts.entity ?? ALICE, provenance: 'user, chat', visibility: opts.visibility ?? 'private',
         ...(opts.valid_until ? { valid_until: opts.valid_until } : {}), ...(opts.replaces ? { replaces: String(await activeId(opts.replaces)) } : {}) });
     },
+    async correctedRow(fact, replacement) {
+      const id = await activeId(fact);
+      await raw(() => engine.executeRaw(`WITH correction AS (INSERT INTO facts(source_id,entity_slug,fact,kind,visibility,source)
+        SELECT source_id,entity_slug,$2,kind,visibility,'remember' FROM facts WHERE id=$1 RETURNING id)
+        UPDATE facts SET expired_at=now(),superseded_by=(SELECT id FROM correction) WHERE id=$1`, [id, replacement]));
+    },
     async forget(fact) { await op('forget_fact', { id: await activeId(fact), reason: 'synthetic' }); },
     async lapse(fact) { const id = await activeId(fact); await raw(() => engine.executeRaw("UPDATE facts SET valid_until=now()-interval '1 hour' WHERE id=$1", [id])); },
     async tombstone(fact, requestId, reason, visibility = 'private') {
       await raw(() => engine.executeRaw(TOMBSTONE, [fact, visibility, ALICE, requestId, reason]));
     },
-    async purgedWhileSaving(fact, run) {
+    purgedWhileSaving: (fact, run) => brain.whileSaving(() => engine.executeRaw(TOMBSTONE, [fact, 'private', ALICE, null, 'retention purge']), run),
+    async whileSaving(act, run) {
       let once = false;
       installFaultHook(async (point, detail) => {
         if (once || point !== 'consumer:prepared' || detail.operation !== 'extract_facts') return;
         once = true;
-        await engine.executeRaw(TOMBSTONE, [fact, 'private', ALICE, null, 'retention purge']);
+        await act();
       });
       try { return await run(); } finally { installFaultHook(undefined); }
     },
