@@ -120,11 +120,8 @@ describe('#13202 gbrain sources harden and the crontab', () => {
     try {
       writeFileSync(table, 'GBRAIN_DATABASE_URL=' + url + '\n');
       await withEnv(env({ GBRAIN_CLI_PATH: undefined }), async () => { expect(installDurabilityCron('pulled', work, 'main', 1800, false, 'linux').status).toBe('fixed'); });
-      const job = Bun.spawn(['bash', join(root, '.gbrain', 'brain-pull-pulled.sh')], {
-        env: { ...process.env, ...env(), GBRAIN_DATABASE_URL: url, DATABASE_URL: url, GBRAIN_BRAIN_ID: 'other', GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1' } as Record<string, string>, stdout: 'pipe', stderr: 'pipe',
-      });
-      const said = await new Response(job.stderr).text();
-      expect([await job.exited, said]).toEqual([0, expect.any(String)]);
+      const job = env({ GBRAIN_DATABASE_URL: url, DATABASE_URL: url, GBRAIN_BRAIN_ID: 'other', GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1' });
+      expect(await withEnv(job, () => Bun.spawn(['bash', join(root, '.gbrain', 'brain-pull-pulled.sh')], { env: { ...process.env }, stdout: 'ignore', stderr: 'inherit' }).exited)).toBe(0);
       expect(git(work, 'log', '-1', '--format=%s')).toBe('second');
       expect(connections).toBe(0);
     } finally { database.stop(true); }
