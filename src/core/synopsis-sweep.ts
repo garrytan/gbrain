@@ -184,8 +184,9 @@ export interface SynopsisSweepPlan {
 
 /**
  * The pages a sweep would queue (eligible, not large-inline, not yet stamped
- * per_chunk_synopsis, or a segmented page with a window settled `malformed`
- * before #13113, which may have been spend pressure), oldest id first, with the token and dollar estimate on
+ * per_chunk_synopsis, or a segmented page with a segment a budget stopped part-way or one that fell back before
+ * #13113, when a segment recorded only its first fallback and later windows may have been spend pressure),
+ * oldest id first, with the token and dollar estimate on
  * the configured synopsis model. A page's synopsis document is its chunks joined
  * (synopsisDocument) capped at SYNOPSIS_DOC_MAX_CHARS (a segmented page: its lead plus one segment window),
  * sent once per chunk with the chunk and the prompt overhead, at 4 chars per
@@ -208,7 +209,7 @@ export async function planSynopsisSweep(engine: BrainEngine, opts: {
        FROM (${eligiblePagesSql({ sourceParam: opts.sourceId ? '$2' : undefined, withChars: true })}) eligible
       WHERE NOT large_inline AND (stamped IS DISTINCT FROM 'per_chunk_synopsis'
         OR segmented AND EXISTS (SELECT 1 FROM page_segment_derivations d WHERE d.page_id = eligible.id AND d.pipeline = 'synopsis'
-          AND d.pipeline_version = 1 AND d.receipt->>'fallback_kind' = 'malformed'))
+          AND (d.state = 'partial' OR d.pipeline_version = 1 AND d.receipt->>'fallback_kind' IS NOT NULL)))
       ORDER BY id`,
     opts.sourceId ? [config.global_tier, [opts.sourceId]] : [config.global_tier]);
   const selected = opts.limit ? rows.slice(0, opts.limit) : rows;

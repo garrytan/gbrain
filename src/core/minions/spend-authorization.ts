@@ -156,6 +156,8 @@ export class SpendGroupRefusedError extends UnrecoverableError {
 /** Live holds of sibling attempts fill the group: the job is delayed (no attempt burned) and retried. */
 export class SpendGroupPressureError extends RateLeaseUnavailableError {
   readonly tag = 'SPEND_GROUP_REFUSED';
+  /** Set by a handler that runs the refused call again itself: a later failure is then the job's own, not this pressure. */
+  rerun = false;
   constructor(budgetKey: string, liveCents: number, capCents: number) {
     super(budgetKey, Math.round(liveCents), Math.round(capCents), pressureRetryMs);
     this.name = 'SpendGroupPressureError';
@@ -343,7 +345,8 @@ export async function runWithJobSpend<T>(
   try {
     result = await withAIInvocationGuard(guard, () => handler(spendCtx), { inherit: true });
   } catch (error) {
-    const typed = seen.refusal ?? (error instanceof SpendGroupRefusedError ? error : null);
+    const refusal = seen.refusal instanceof SpendGroupPressureError && seen.refusal.rerun ? null : seen.refusal;
+    const typed = refusal ?? (error instanceof SpendGroupRefusedError ? error : null);
     if (typed instanceof SpendGroupRefusedError) await recordRefusal(engine, job, typed);
     throw typed ?? error;
   }

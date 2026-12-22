@@ -24,6 +24,7 @@ import { runReindexSynopsis } from '../src/commands/reindex-synopsis.ts';
 import { makeContextualReindexHandler } from '../src/core/minions/handlers/contextual-reindex-per-chunk.ts';
 import { reembedPageWithContextualRetrieval } from '../src/core/contextual-retrieval-service.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
+import { UnrecoverableError } from '../src/core/minions/errors.ts';
 import { reserveGroup, settle } from '../src/core/minions/budget-meter.ts';
 import { __setGroupPressureRetryMsForTests, jobSpendAuthorization, runWithJobSpend, SpendGroupPressureError } from '../src/core/minions/spend-authorization.ts';
 import { planSynopsisSweep, releaseUnsettledSweepKeys, SYNOPSIS_SWEEP_JOB, synopsisSweepKey } from '../src/core/synopsis-sweep.ts';
@@ -40,6 +41,8 @@ let home: string;
 let calls = 0;
 let stopReason: 'end' | 'refusal' = 'end';
 let afterCall: (() => Promise<void>) | null = null;
+const embedSizes: number[] = [];
+let afterEmbed: (() => Promise<void>) | null = null;
 
 beforeAll(() => {
   home = mkdtempSync(join(tmpdir(), 'gbrain-synopsis-pressure-'));
@@ -48,8 +51,11 @@ beforeAll(() => {
   process.env.GBRAIN_CONTEXTUAL_SYNOPSIS_MODEL = MODEL;
   delete process.env.GBRAIN_CONTEXTUAL_CHUNK_CONCURRENCY;
   configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: DIMS, env: { OPENAI_API_KEY: 'sk-test-fake', ANTHROPIC_API_KEY: 'sk-ant-test-fake' } });
-  __setEmbedTransportForTests((async ({ values }: { values: string[] }) =>
-    ({ embeddings: values.map(() => new Array(DIMS).fill(0.001)), usage: { tokens: values.length * 200 } })) as never);
+  __setEmbedTransportForTests((async ({ values }: { values: string[] }) => {
+    embedSizes.push(values.length);
+    await afterEmbed?.();
+    return { embeddings: values.map(() => new Array(DIMS).fill(0.001)), usage: { tokens: values.length * 200 } };
+  }) as never);
   __setChatTransportForTests(async () => {
     calls++;
     await new Promise(resolve => setTimeout(resolve, 20));
@@ -69,9 +75,9 @@ afterAll(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-beforeEach(() => { calls = 0; stopReason = 'end'; _resetCliExitVerdictForTests(); });
+beforeEach(() => { calls = 0; embedSizes.length = 0; stopReason = 'end'; _resetCliExitVerdictForTests(); });
 
-const body = (title: string) => `---\ntype: note\ntitle: ${title}\n---\n\n${Array.from({ length: 18 }, (_, i) => `Paragraph ${i} about ${title}. `.repeat(30)).join('\n\n')}\n`;
+const body = (title: string, paragraphs = 18) => `---\ntype: note\ntitle: ${title}\n---\n\n${Array.from({ length: paragraphs }, (_, i) => `Paragraph ${i} about ${title}. `.repeat(30)).join('\n\n')}\n`;
 const quiet = async <T>(fn: () => Promise<T>): Promise<T> => {
   const { log, error } = console;
   const write = process.stderr.write.bind(process.stderr);
@@ -90,7 +96,24 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
   }, 120_000);
   afterAll(async () => { if (close) await close(); else await engine.disconnect(); });
 
-  const seed = (slug: string) => importFromContent(engine, slug, body(slug), { sourceId: 'default' });
+  const seed = (slug: string, paragraphs?: number) => importFromContent(engine, slug, body(slug, paragraphs), { sourceId: 'default' });
+  const chunkCount = async (slug: string) => Number((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM content_chunks c JOIN pages p ON p.id = c.page_id WHERE p.slug = $1', [slug]))[0]!.n);
+  const claimed = async (slug: string, capUsd: number) => {
+    const spend = jobSpendAuthorization({ consented_effects: ['paid'], cap_usd: capUsd, cap_source: 'user', via: 'max_usd' }, { command: 'reindex --synopsis' });
+    await new MinionQueue(engine).add(SYNOPSIS_SWEEP_JOB, { page_slug: slug, expected_source_id: 'default' }, {}, { allowProtectedSubmit: true, spendAuthorization: spend });
+    const job = (await new MinionQueue(engine).claim('tok', 60_000, 'default', [SYNOPSIS_SWEEP_JOB]))!;
+    const ctx = { id: job.id, name: job.name, data: job.data, attempts_made: 0, signal: new AbortController().signal } as never;
+    const attempt = (spendPressureWaitMs: number) => quiet(() => runWithJobSpend(engine, job, ctx,
+      makeContextualReindexHandler({ engine, reembedPage: args => reembedPageWithContextualRetrieval({ ...args, spendPressureWaitMs }) })));
+    // Another job's hold over the whole cap, whatever this page has reserved: every later call is refused until it settles.
+    const holdCap = async (ms: number) => {
+      const id = (await engine.executeRaw<{ id: string }>(`INSERT INTO mcp_spend_reservations (reservation_id, budget_key, estimated_cents, model, provider, status, expires_at, estimate_known)
+        VALUES (gen_random_uuid(), $1, $2, $3, 'anthropic', 'pending', now() + interval '10 minutes', true) RETURNING reservation_id::text AS id`, [`group:${spend.group_id}`, capUsd * 100, MODEL]))[0]!.id;
+      return new Promise(resolve => setTimeout(resolve, ms)).then(() => settle(engine, id, 0));
+    };
+    const drop = () => engine.executeRaw('DELETE FROM minion_jobs WHERE id = $1', [job.id]);
+    return { spend, attempt, holdCap, drop };
+  };
   const modeOf = async (slug: string) => (await engine.executeRaw<{ mode: string | null }>('SELECT contextual_retrieval_mode AS mode FROM pages WHERE slug = $1', [slug]))[0]!.mode;
   const sweep = (...args: string[]) => quiet(() => runReindexSynopsis(engine, ['--synopsis', '--yes', ...args], { pollMs: 50 }));
 
@@ -109,13 +132,8 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
   test('another job\'s live holds delay the job once they outlast the wait; holds that settle sooner cost no chunk twice', async () => {
     await seed('notes/gamma-example');
     const before = await modeOf('notes/gamma-example');
-    const spend = jobSpendAuthorization({ consented_effects: ['paid'], cap_usd: 0.5, cap_source: 'user', via: 'max_usd' }, { command: 'reindex --synopsis' });
-    await new MinionQueue(engine).add(SYNOPSIS_SWEEP_JOB, { page_slug: 'notes/gamma-example', expected_source_id: 'default' }, {}, { allowProtectedSubmit: true, spendAuthorization: spend });
-    const job = (await new MinionQueue(engine).claim('tok', 60_000, 'default', [SYNOPSIS_SWEEP_JOB]))!;
+    const { spend, attempt, holdCap, drop } = await claimed('notes/gamma-example', 0.5);
     const hold = await reserveGroup(engine, { budgetKey: `group:${spend.group_id}`, capCents: 50, estimatedCents: 49, model: MODEL, provider: 'anthropic' });
-    const ctx = { id: job.id, name: job.name, data: job.data, attempts_made: 0, signal: new AbortController().signal } as never;
-    const attempt = (spendPressureWaitMs: number) => quiet(() => runWithJobSpend(engine, job, ctx,
-      makeContextualReindexHandler({ engine, reembedPage: args => reembedPageWithContextualRetrieval({ ...args, spendPressureWaitMs }) })));
 
     expect(await attempt(50).catch(error => error)).toBeInstanceOf(SpendGroupPressureError);
     expect(calls).toBe(0);
@@ -123,23 +141,51 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
 
     await settle(engine, hold.reservationId, 1);
     // A second job takes the whole cap twice while this one runs: once after its first synopses, once before the embed.
-    const [{ n: total }] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM content_chunks c JOIN pages p ON p.id = c.page_id WHERE p.slug = 'notes/gamma-example'`) as [{ n: number }];
+    const total = await chunkCount('notes/gamma-example');
     const blocked: Promise<unknown>[] = [];
-    afterCall = async () => {
-      if (calls !== 2 && calls !== Number(total)) return;
-      const [{ cents }] = await engine.executeRaw<{ cents: number }>(`SELECT COALESCE(sum(estimated_cents), 0)::float8 AS cents FROM mcp_spend_reservations WHERE budget_key = $1 AND status = 'pending'`, [`group:${spend.group_id}`]) as [{ cents: number }];
-      const id = (await engine.executeRaw<{ id: string }>(`INSERT INTO mcp_spend_reservations (reservation_id, budget_key, estimated_cents, model, provider, status, expires_at, estimate_known)
-        VALUES (gen_random_uuid(), $1, $2, $3, 'anthropic', 'pending', now() + interval '10 minutes', true) RETURNING reservation_id::text AS id`, [`group:${spend.group_id}`, 50 - Number(cents), MODEL]))[0]!.id;
-      blocked.push(new Promise(resolve => setTimeout(resolve, 1200)).then(() => settle(engine, id, 0)));
-    };
+    afterCall = async () => { if (calls === 2 || calls === total) blocked.push(holdCap(1200)); };
     try {
       expect(await attempt(20_000)).toMatchObject({ ok: true, mode_applied: 'per_chunk_synopsis' });
     } finally { afterCall = null; }
     await Promise.all(blocked);
     expect(blocked).toHaveLength(2);
-    expect(calls).toBe(Number(total));
+    expect(calls).toBe(total);
     expect(await modeOf('notes/gamma-example')).toBe('per_chunk_synopsis');
-    await engine.executeRaw('DELETE FROM minion_jobs WHERE id = $1', [job.id]);
+    await drop();
+  }, 60_000);
+
+  test('pressure between two embedding requests sends no chunk to the provider twice', async () => {
+    await seed('notes/zeta-example', 420);
+    const total = await chunkCount('notes/zeta-example');
+    expect(total).toBeGreaterThan(100);
+    const { attempt, holdCap, drop } = await claimed('notes/zeta-example', 50);
+    embedSizes.length = 0;
+    let blocked: Promise<unknown> | null = null;
+    afterEmbed = async () => { blocked ??= holdCap(1200); };
+    try {
+      expect(await attempt(20_000)).toMatchObject({ ok: true, mode_applied: 'per_chunk_synopsis', chunks_embedded: total });
+    } finally { afterEmbed = null; }
+    await blocked;
+    expect(embedSizes.length).toBeGreaterThan(1);
+    expect(embedSizes.reduce((sum, n) => sum + n, 0)).toBe(total);
+    expect(calls).toBe(total);
+    await drop();
+  }, 120_000);
+
+  test('a rejected key after the page waited out spend pressure fails the job instead of delaying it', async () => {
+    await seed('notes/eta-example');
+    const { attempt, holdCap, drop } = await claimed('notes/eta-example', 0.5);
+    let blocked: Promise<unknown> | null = null;
+    afterCall = async () => {
+      if (blocked) throw Object.assign(new Error('invalid x-api-key'), { status: 401 });
+      blocked = holdCap(300);
+    };
+    try {
+      expect(await attempt(20_000).catch(error => error)).toBeInstanceOf(UnrecoverableError);
+    } finally { afterCall = null; }
+    await blocked;
+    await drop();
+    await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/eta-example'`);
   }, 60_000);
 
   test('a refused synopsis settles the page at the title tier: the kind is recorded and the next sweep does not pay again', async () => {

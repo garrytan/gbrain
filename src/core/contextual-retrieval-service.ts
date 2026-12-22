@@ -42,6 +42,7 @@
 import { createHash } from 'crypto';
 import * as fs from 'node:fs';
 import { embedBatch } from './embedding.ts';
+import { readPartialEmbedProgress } from './ai/embed-batch-plan.ts';
 import { embeddingSendBlocked, embeddingsDisabled } from './embedding-disabled.ts';
 import { resolveContextualRetrievalMode } from './contextual-retrieval-resolver.ts';
 import {
@@ -63,7 +64,7 @@ import {
 import type { SynopsisFailureKind } from './audit-synopsis.ts';
 import { runSlidingPool } from './worker-pool.ts';
 import { isAIInvocationPolicyError } from './ai/invocation-guard.ts';
-import { RateLeaseUnavailableError } from './minions/rate-leases.ts';
+import { SpendGroupPressureError } from './minions/spend-authorization.ts';
 import type { BrainEngine } from './engine.ts';
 import type { ChunkInput, CRMode, Page } from './types.ts';
 import type { SourceRow } from './sources-ops.ts';
@@ -341,16 +342,28 @@ async function assertEmbeddingSendAllowed(engine: BrainEngine): Promise<void> {
     : { kind: 'transient_error', cause: 'db', detail: 'The embedding_disabled setting could not be read, so nothing was sent; the job retries.' });
 }
 
+/** Embed `texts`. After a wait for spend pressure only the texts without a vector are sent: the others are paid for. */
 async function sendEmbeddings(args: ReembedPageArgs, texts: string[]): Promise<Float32Array[]> {
-  return waitOutSpendPressure(args, async () => {
+  const vectors: (Float32Array | null)[] = texts.map(() => null);
+  await waitOutSpendPressure(args, async () => {
     await assertEmbeddingSendAllowed(args.engine);
-    return embedBatch(texts, { abortSignal: args.abortSignal });
+    const missing = texts.flatMap((_, i) => vectors[i] ? [] : [i]);
+    const keep = (got: readonly (Float32Array | null)[]) => got.forEach((vector, j) => { vectors[missing[j]!] = vector; });
+    try {
+      keep(await embedBatch(missing.map(i => texts[i]!), { abortSignal: args.abortSignal }));
+    } catch (err) {
+      keep(readPartialEmbedProgress(err)?.vectors ?? []);
+      throw err;
+    }
   });
+  return vectors as Float32Array[];
 }
 
-/** The spend guard refused the call because live holds fill the cap (SpendGroupPressureError): it fits once they settle. */
-function isSpendPressure(err: unknown): boolean {
-  return isAIInvocationPolicyError(err) && err instanceof RateLeaseUnavailableError;
+/** True when live holds fill the spend cap, so the call fits once they settle; the caller then runs that call again. */
+function willRerunAfterPressure(err: unknown): boolean {
+  if (!(err instanceof SpendGroupPressureError)) return false;
+  err.rerun = true;
+  return true;
 }
 
 /**
@@ -364,7 +377,7 @@ async function waitOutSpendPressure<T>(args: ReembedPageArgs, call: () => Promis
     try {
       return await call();
     } catch (err) {
-      if (!isSpendPressure(err) || args.abortSignal?.aborted || Date.now() >= deadline) throw err;
+      if (args.abortSignal?.aborted || Date.now() >= deadline || !willRerunAfterPressure(err)) throw err;
       await new Promise(resolve => setTimeout(resolve, Math.min(1000, Math.max(1, deadline - Date.now()))));
     }
   }
@@ -544,7 +557,7 @@ async function reembedPage(args: ReembedPageArgs): Promise<ReembedPageResult> {
 const SYNOPSIS_WRAPPER_CHARS = 320;
 /**
  * page_segment_derivations.pipeline_version of the synopsis pipeline (wave-b spec 8.6). 2 (#13113): version 1 settled a
- * window refused by spend pressure as a `malformed` fallback, so planSynopsisSweep selects those pages once more.
+ * window refused by spend pressure as a fallback, so planSynopsisSweep selects pages with a version 1 fallback once more.
  */
 export const SYNOPSIS_DERIVATION_VERSION = 2;
 
@@ -825,7 +838,7 @@ async function synopsisWrappedTexts(opts: {
     return null;
   };
   const failed = await run(chunks.map((_, i) => i), clampContextualChunkConcurrency(args.chunkConcurrency ?? resolveContextualChunkConcurrency()),
-    i => build(i).catch(err => { if (!isSpendPressure(err)) throw err; pressured.push(i); }))
+    i => build(i).catch(err => { if (!willRerunAfterPressure(err)) throw err; pressured.push(i); }))
     ?? await run(pressured, 1, i => waitOutSpendPressure(args, () => build(i)));
   return failed ?? wrappedTexts;
 }

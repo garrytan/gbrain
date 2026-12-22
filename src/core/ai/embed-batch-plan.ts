@@ -7,6 +7,7 @@
 import type { Recipe } from './types.ts';
 import { resolveRecipe } from './model-resolver.ts';
 import { truncateUtf8 } from '../text-safe.ts';
+import { isAIInvocationPolicyError } from './invocation-guard.ts';
 import { degenerateEmbeddingReason, EmbeddingZeroNormError, sendableEmbeddingInputs } from './embedding-guard.ts';
 import { BudgetExhausted, type BudgetAdmission, type BudgetEstimate, type BudgetReservation, type BudgetTracker } from '../budget/budget-tracker.ts';
 
@@ -133,7 +134,12 @@ export function embedRequestCeilings(texts: ReadonlyArray<string>, modelStr: str
     .map(batch => embedRequestMaxInputTokens(batch, recipe, parsed.modelId));
 }
 
-/** Completed prefix vectors (and any degenerate-vector refusal seen before the cap) carried across a mid-batch BudgetExhausted stop. */
+/** A budget or the spend guard refused a request before it was sent: the requests before it are already paid for. */
+export function isAdmissionRefusal(error: unknown): boolean {
+  return error instanceof BudgetExhausted || isAIInvocationPolicyError(error);
+}
+
+/** Completed prefix vectors (and any degenerate-vector refusal seen before the cap) carried across a mid-batch admission refusal. */
 export interface PartialEmbedProgress {
   vectors: (Float32Array | null)[];
   completed: number;
@@ -163,14 +169,14 @@ export function readPartialEmbedProgress(error: unknown): PartialEmbedProgress |
   return error && typeof error === 'object' ? ((error as Record<symbol, unknown>)[PARTIAL_PROGRESS_SYM] as PartialEmbedProgress | undefined) : undefined;
 }
 
-/** Split a sub-batch across input boundaries, preserving already-paid prefix vectors if the second half hits BudgetExhausted. */
+/** Split a sub-batch across input boundaries, preserving already-paid prefix vectors if the second half is refused admission. */
 export async function splitEmbedHalf<T>(texts: string[], runHalf: (slice: string[]) => Promise<T[]>): Promise<T[]> {
   const mid = Math.ceil(texts.length / 2);
   const first = await runHalf(texts.slice(0, mid));
   try {
     return [...first, ...await runHalf(texts.slice(mid))];
   } catch (error) {
-    if (error instanceof BudgetExhausted) {
+    if (isAdmissionRefusal(error)) {
       const nested = readPartialSlice<T>(error);
       attachPartialSlice(error, nested ? [...first, ...nested] : first);
     }
@@ -191,7 +197,7 @@ export async function runAdmittedEmbedBatches(
     try {
       allEmbeddings.push(...await runSubBatch(batch));
     } catch (error) {
-      if (error instanceof BudgetExhausted) {
+      if (isAdmissionRefusal(error)) {
         const partial = readPartialSlice<Float32Array>(error);
         if (partial?.length) allEmbeddings.push(...partial);
         if (allEmbeddings.length > 0) {

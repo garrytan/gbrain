@@ -255,6 +255,16 @@ export function defineSynopsisSegmentHashCases(opts: { getBrain: () => AppendBra
       expect(await swept()).toBe(false);
       await brain.engine.executeRaw(`UPDATE page_segment_derivations SET pipeline_version = 1 WHERE page_id = $1 AND pipeline = 'synopsis'`, [id]);
       expect(await swept()).toBe(true);
+      // Version 1 kept only a segment's first fallback, so a refusal can hide a later window that spend pressure stopped.
+      await brain.engine.executeRaw(`UPDATE page_segment_derivations SET receipt = '{"fallback_kind":"refusal"}'::jsonb
+        WHERE page_id = $1 AND pipeline = 'synopsis' AND receipt->>'fallback_kind' = 'malformed'`, [id]);
+      expect(await swept()).toBe(true);
+      // A page cap that stops the repair part-way leaves the page for the next sweep.
+      await brain.engine.setConfig(PAGE_DERIVATION_CAP_KEY, '1');
+      await brain.engine.executeRaw(`UPDATE page_derivation_spend SET spent_usd = 1 WHERE page_id = $1 AND family = 'synopsis'`, [id]);
+      expect(await run(slug)).toEqual({ kind: 'skipped', reason: 'budget_limited' });
+      expect(await swept()).toBe(true);
+      await roomyCap();
       reset();
       expect(await run(slug)).toMatchObject({ kind: 'success', chunks_embedded: titled.length });
       expect(calls.map(c => c.chunkIndex).sort((x, y) => x - y)).toEqual(titled);
