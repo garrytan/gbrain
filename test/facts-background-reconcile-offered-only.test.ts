@@ -205,6 +205,21 @@ for (const backend of testBackends()) {
         expect(paidCalls).toBe(4);
       }, 60_000);
 
+      test('text written by gbrain sync --no-extract over a page whose queued job was lost is not paid for', async () => {
+        commitNotes(named(4));
+        await sync();
+        expect(await openJobs()).toBe(4);
+        await engine.executeRaw('DELETE FROM minion_jobs');
+        commitNotes(named(3), ' The plan now covers two teams.');
+        await sync({ noExtract: true });
+        await leaveToResident();
+        expect(paidCalls).toBe(1);
+        commitNotes(named(3), ' The plan now covers three teams.');
+        await sync();
+        await leaveToResident();
+        expect(paidCalls).toBe(4);
+      }, 60_000);
+
       test('control: a synced page whose queued job was lost is recovered once, beside pages nobody offered', async () => {
         commitNotes(named(3));
         await sync();

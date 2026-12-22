@@ -855,6 +855,17 @@ async function validateManagedAuthorityForDuePage(
   return { ok: true, requestId: row.authority_request_id, remoteWrite: req.authority?.remote !== false };
 }
 
+/**
+ * The write that left the pending mark offered the page's current text. `gbrain import` and `sync --no-extract` replace the
+ * text and leave the mark, so paying for it would be a call nobody asked for (#13320). A mark that recorded no text passes.
+ */
+function markCoversLiveText(mark: DueDerivedPageRow['write_policy'], snap: PageSnapshot): boolean {
+  if (mark?.authority_extractable_hash == null && mark?.authority_body_generation == null) return true;
+  return isSegmentedPage(snap.page)
+    ? mark.authority_body_generation === snap.bodyGeneration
+    : mark.authority_extractable_hash === computeExtractableContentHash(snap.page.compiled_truth);
+}
+
 async function handleTerminalSkipInReconcile(
   engine: BrainEngine,
   row: DueDerivedPageRow,
@@ -1036,6 +1047,10 @@ export async function reconcileDueFactsPages(
         }
         persistenceRequestId = auth.requestId;
         remoteWrite = auth.remoteWrite;
+      } else if (!markCoversLiveText(row.write_policy, snap)) {
+        await handleTerminalSkipInReconcile(engine, row, 'text_not_offered');
+        res.skippedPolicy++;
+        continue;
       }
 
       const reconcileKey = `derived-facts-reconcile:${row.page_id}:${row.knowledge_revision}`;
