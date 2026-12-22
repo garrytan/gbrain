@@ -181,7 +181,7 @@ export function writeFatalCliError(e: unknown, opts: { argv?: readonly string[];
       ...(fix ? { fix } : {}),
       ...(busy.reason === 'live_serve' ? { docs: 'docs/ENGINES.md#pglite-live-serve' } : {}),
     });
-    return writeCliError(err, command, { argv, legacy: { error: 'pglite_busy', retryable: true, reason: busy.reason, next_action: next } });
+    return writeCliError(err, command, { argv, legacy: { error: 'pglite_busy', retryable: true, reason: busy.reason, next_action: suggestion } });
   }
   if (!jsonRequested(argv) && !(e instanceof RemoteMcpError)) {
     try {

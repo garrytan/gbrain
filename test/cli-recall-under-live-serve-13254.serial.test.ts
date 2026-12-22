@@ -185,6 +185,15 @@ describe('gbrain recall while a live serve owns the PGLite brain', () => {
     expect(doc.fix.argv).toBeUndefined();
     expect(doc.fix.then.argv.slice(0, 3)).toEqual(['gbrain', 'orphans', '--json']);
     expect(r.stdout + r.stderr).not.toMatch(/\bkill\b/);
+    expect(doc.next_action).toBe(doc.suggestion);
+    // Every command that needs the database to itself says the same: the server is in use and healthy, and what still works.
+    for (const args of [['sources', 'list'], ['takes', 'list'], ['health'], ['graph-query', 'people/alice-example']]) {
+      const text = await cli(args);
+      expect(text.exitCode).toBe(1);
+      expect(text.stderr).toContain(doc.message);
+      expect(text.stderr).toContain(doc.suggestion);
+      expect(text.stderr).not.toMatch(/\bkill\b|stop it|Wait for the current/);
+    }
     expect(serve!.exitCode).toBeNull();
     expect(JSON.parse(readFileSync(join(home, '.gbrain', 'config.json'), 'utf8')).engine).toBe('pglite');
   }, 90_000);
