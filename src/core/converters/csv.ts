@@ -19,11 +19,13 @@ function parseDelimitedRows(
   delimiter: string,
   maxRows: number,
   maxCols: number,
-): { rows: string[][]; truncatedReason?: string } {
+): { rows: string[][]; brokenQuotes: boolean; truncatedReason?: string } {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = '';
   let inQuotes = false;
+  let quoteClosed = false;
+  let brokenQuotes = false;
   let truncatedReason: string | undefined;
   let colCapped = false;
   let i = 0;
@@ -36,6 +38,7 @@ function parseDelimitedRows(
       colCapped = true;
     }
     field = '';
+    quoteClosed = false;
   };
 
   const pushRow = (): boolean => {
@@ -63,6 +66,7 @@ function parseDelimitedRows(
           i += 2;
         } else {
           inQuotes = false;
+          quoteClosed = true;
           i++;
         }
       } else {
@@ -86,6 +90,7 @@ function parseDelimitedRows(
       i++;
       if (!pushRow()) break;
     } else {
+      if (ch === '"' || (quoteClosed && ch.trim())) brokenQuotes = true;
       field += ch;
       i++;
     }
@@ -98,7 +103,7 @@ function parseDelimitedRows(
     truncatedReason = `max_cols (${maxCols})`;
   }
 
-  return { rows, ...(truncatedReason ? { truncatedReason } : {}) };
+  return { rows, brokenQuotes, ...(truncatedReason ? { truncatedReason } : {}) };
 }
 
 const DELIMITER_SAMPLE_CHARS = 64 * 1024;
@@ -107,8 +112,8 @@ const DELIMITER_SAMPLE_ROWS = 100;
 /**
  * Picks the field delimiter of a `.csv` file. Spreadsheet programs write `;` where the decimal
  * separator is a comma, so splitting such a file on commas cuts every amount in two. `;` is chosen only
- * when it divides the first records more regularly than the comma does; a tie goes to `;` only when it
- * bounds a quoted field that holds a comma, or every unquoted comma sits between digits.
+ * when it divides the first records more regularly than the comma does. A tie goes to the one that never
+ * cuts through a quoted field, else to `;` only when every unquoted comma sits between digits.
  */
 function detectCsvDelimiter(text: string): ',' | ';' {
   if (!text.includes(';')) return ',';
@@ -116,20 +121,21 @@ function detectCsvDelimiter(text: string): ',' | ';' {
   const sample = clipped ? text.slice(0, DELIMITER_SAMPLE_CHARS) : text;
 
   /** Share of records that have the most common field count, where that count is two or more. */
-  const measure = (delimiter: string): { rows: string[][]; share: number } => {
+  const measure = (delimiter: string): { rows: string[][]; share: number; brokenQuotes: boolean } => {
     const parsed = parseDelimitedRows(sample, delimiter, DELIMITER_SAMPLE_ROWS, Number.POSITIVE_INFINITY);
     const lastIsPartial = clipped && !parsed.truncatedReason?.startsWith('max_rows');
     const rows = (lastIsPartial ? parsed.rows.slice(0, -1) : parsed.rows)
       .filter((row) => row.length > 1 || row[0]!.trim().length > 0);
     const counts = new Map<number, number>();
     for (const row of rows) if (row.length > 1) counts.set(row.length, (counts.get(row.length) ?? 0) + 1);
-    return { rows, share: rows.length > 0 ? Math.max(0, ...counts.values()) / rows.length : 0 };
+    const share = rows.length > 0 ? Math.max(0, ...counts.values()) / rows.length : 0;
+    return { rows, share, brokenQuotes: parsed.brokenQuotes };
   };
 
   const semicolon = measure(';');
   const comma = measure(',');
   if (semicolon.share === 1 && comma.share === 1) {
-    if (/;"[^",]*,[^"]*"(?=[;\r\n]|$)|(?:^|[\r\n])"[^",]*,[^"]*";/.test(sample)) return ';';
+    if (semicolon.brokenQuotes !== comma.brokenQuotes) return comma.brokenQuotes ? ';' : ',';
     const unquoted = sample.replace(/"[^"]*"/g, '""');
     return /,/.test(unquoted) && !/(?<!\d),|,(?!\d)/.test(unquoted) ? ';' : ',';
   }

@@ -205,6 +205,12 @@ describe('CSV delimiter', () => {
     expect(await csv('1,50;2,50\n3,00;4,10\n')).toEqual(['| 1,50 | 2,50 |', '| 3,00 | 4,10 |']);
     expect(await csv('A;"1,50"\nB;"2,50"\n')).toEqual(['| A | 1,50 |', '| B | 2,50 |']);
     expect(await csv('"Doe, Jane";1,50\n"Roe, Max";2,75\n')).toEqual(['| Doe, Jane | 1,50 |', '| Roe, Max | 2,75 |']);
+    expect(await csv('A;"3, ""new"""\nB;"4, used"\n')).toEqual(['| A | 3, "new" |', '| B | 4, used |']);
+  });
+
+  test('control: a comma file whose quoted fields begin and end with semicolons', async () => {
+    expect(await csv('"a;",";b"\n"c;",";d"\n')).toEqual(['| a; | ;b |', '| c; | ;d |']);
+    expect(await csv('"a;b,c",1\n"d;e,f",2\n')).toEqual(['| a;b,c | 1 |', '| d;e,f | 2 |']);
   });
 
   test('quoted semicolons, blank lines, a title line and a short total row', async () => {
@@ -221,7 +227,7 @@ describe('CSV delimiter', () => {
 
   test('more columns than the output keeps', async () => {
     const row = Array.from({ length: 150 }, (_, i) => `${i},5`).join(';');
-    const { markdown, truncatedReason } = await convert(Buffer.from(`${row}\n${row}\n`), 'wide.csv');
+    const { markdown, truncatedReason } = await convert(Buffer.from(`${row};notes, more\n${row};other\n`), 'wide.csv');
     expect(truncatedReason).toBe('max_cols (100)');
     expect(markdown).toStartWith('| 0,5 | 1,5 |');
   });
