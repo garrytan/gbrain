@@ -36,6 +36,7 @@ import { ManagedConnectorSync } from '../src/core/persistence/connector-sync.ts'
 import { assertMovedSnapshotUnchanged } from '../src/core/persistence/connector-sync-move.ts';
 import { applyCarriedPrivacyFrontmatter, carryPrivacyIntoMarkdown, migrateMovedConnectorPage, retireMovedUnmanagedPage } from '../src/core/connectors/page-move.ts';
 import { clearPolicyInvalid, markPolicyInvalid, proposeRevision } from '../src/core/access/policy.ts';
+import { deleteConnectorPage, publishConnectorPage } from '../src/core/connectors/api-source.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { intentCarriesContent, intentCarriesPurgedContent } from '../src/core/persistence/purged-intent.ts';
 import { parseMarkdown } from '../src/core/markdown.ts';
@@ -616,6 +617,40 @@ for (const backend of testBackends()) {
         } finally {
           stub.stop();
         }
+      }), 180_000);
+
+    test('a move out of an unmanaged git checkout removes the old file, and keeps one that has uncommitted local edits', async () =>
+      withUnmanagedBrain(databaseUrl, async (engine, root) => {
+        const sourceId = 'git-moved';
+        const dir = join(root, sourceId);
+        mkdirSync(dir, { recursive: true });
+        initStrictCheckout(dir);
+        await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)',
+          [sourceId, dir, JSON.stringify({ kind: 'apple-contacts' })]);
+        const summary = { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, factsRetired: 0, pagesAffected: [] as string[] };
+        const ctx = { engine, sourceId, managed: null, summary, label: 'Apple Contacts', tag: 'apple-contacts', record: 'git' as const, dir };
+        const publish = (name: string, movedFrom?: string) => publishConnectorPage(ctx, {
+          relPath: `contacts/apple/${name}.md`, markdown: `---\ntitle: ${name}\ntype: person\n---\n\n# ${name}\n\nSynthetic contact.\n`,
+          commitMessage: `apple-contacts(${sourceId}): ${name}`, privateMessage: 'private', retireReason: 'changed', movedFrom,
+        });
+        const retire = (from: string, to: string) => deleteConnectorPage(ctx, `contacts/apple/${from}.md`, `apple-contacts(${sourceId}): ${from} moved`, 'moved', { soft: true, movedTo: `contacts/apple/${to}` });
+        const fact = 'gmv operator note: follow up before quarter close';
+
+        await publish('dana-a');
+        expect((await callOp(engine, sourceId, 'remember', { fact, entity: 'contacts/apple/dana-a', provenance: 'operator-cli-note', visibility: 'world' })).isError).toBe(false);
+        await publish('dana-b', 'contacts/apple/dana-a');
+        await retire('dana-a', 'dana-b');
+        expect(existsSync(join(dir, 'contacts/apple/dana-a.md'))).toBe(false);
+
+        const edited = join(dir, 'contacts/apple/dana-b.md');
+        writeFileSync(edited, `${readFileSync(edited, 'utf8')}\nUncommitted local note.\n`);
+        await publish('dana-c', 'contacts/apple/dana-b');
+        const quiet = spyOn(process.stderr, 'write').mockImplementation(() => true);
+        try { await retire('dana-b', 'dana-c'); } finally { quiet.mockRestore(); }
+        expect(readFileSync(edited, 'utf8')).toContain('Uncommitted local note.');
+        expect(await engine.getPage('contacts/apple/dana-b', { sourceId })).toBeNull();
+        expect(await engine.executeRaw('SELECT 1 FROM facts WHERE source_id = $1 AND entity_slug = $2 AND fact = $3 AND expired_at IS NULL', [sourceId, 'contacts/apple/dana-c', fact])).toHaveLength(1);
+        expect(summary.factsRetired).toBe(0);
       }), 180_000);
 
     test('timeline rows survive a contact rename and later re-render with extraction on, when an earlier version held them', async () =>
