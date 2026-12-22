@@ -45,9 +45,11 @@ const rowKey = (key: KnownSecretsKey) => `${BULK_CONFIG_EXCLUDED_PREFIX}~redacte
 const hashOf = (label: string, text: string) => createHash('sha256').update(`${label}\u0000${text}`).digest('hex').slice(0, 32);
 const outside = (text: string, spans: readonly RedactedSpan[]) => {
   let [out, at] = ['', 0];
-  for (const [from, to] of spans) { out += `${text.slice(at, from)}\u0000`; at = to; }
+  for (const [from, to] of spans) { out += `${text.slice(at, from)}\u0000`; at = Math.max(at, to); }
   return out + text.slice(at);
 };
+/** `more` that no span of `spans` covers. */
+const uncovered = (more: readonly RedactedSpan[], spans: readonly RedactedSpan[]) => more.filter(([from, to]) => !spans.some(other => other[0] <= from && to <= other[1]));
 /** Whether the secret is the whole message and could be an ordinary word: said again, it need not be the secret. */
 const onlyAWord = (text: string, spans: readonly RedactedSpan[]) =>
   spans.length === 1 && !/[^\s"'`\u0000]/.test(outside(text, spans)) && !(spans[0]![1] - spans[0]![0] >= 16 && /\d/.test(text));
@@ -95,7 +97,7 @@ export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, ses
         if (minute !== null ? !known.minutes.some(at => at !== null && Math.abs(at - minute) <= 1) : free.get(known)! <= 0) return;
         free.set(known, free.get(known)! - 1);
       }
-      const spans = (known?.spans ?? spansOf(m.role, text)).filter(([from, to]) => !found.some(other => other[0] <= from && to <= other[1]));
+      const spans = uncovered(known?.spans ?? spansOf(m.role, text), found);
       if (!spans.length) return;
       setKnownSpans(m, spans);
       missing = true;
@@ -115,10 +117,12 @@ export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, ses
     const shown = hashOf(speakerLabel(redacted.session.messages[i]!), stripped(redacted.session.messages[i]!.text));
     const before = find(m.role, text);
     let entry = before ? messages.get(before)! : added.find(a => is(a, m.role, text));
-    if (!entry) {
-      const weak = spans.some(([from, to]) => to - from < 20 || !/^\S*\d\S*$/.test(text.slice(from, to))) || undefined;
-      entry = { length: text.length, spans, around: hashOf(m.role, outside(text, spans)), whole: wholeOf(m.role, text, weak), ...(weak ? { weak } : {}), shown: [] };
-      added.push(entry);
+    if (!entry) added.push(entry = { length: text.length, spans: [], around: '', whole: '', shown: [] });
+    // A later message can name one more secret of a message the row already has.
+    if (uncovered(spans, entry.spans).length) {
+      const all = [...spans, ...uncovered(entry.spans, spans)].sort((a, b) => a[0] - b[0]);
+      const weak = all.some(([from, to]) => to - from < 20 || !/^\S*\d\S*$/.test(text.slice(from, to))) || undefined;
+      Object.assign(entry, { spans: all, around: hashOf(m.role, outside(text, all)), whole: wholeOf(m.role, text, weak), weak });
     }
     if (!entry.shown.includes(shown)) entry.shown = [...entry.shown, shown];
     if (i === session.messages.length - 1) entry.last = true;

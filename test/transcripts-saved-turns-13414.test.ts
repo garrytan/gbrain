@@ -657,6 +657,23 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     }
   }, 180_000);
 
+  test('a second secret that is named only later stays redacted too', async () => {
+    const second = 'Zk4Wn8Yh2Qc6Vb1Jm5Tx';
+    const use = `Use ${SECRET} for the staging deploy and ${second} for production ?`;
+    const pages = async () => [(await imported())[0]!.body, await archived()];
+    for (const [hour, last, turns] of [[13, 10, [`Authorization: Bearer ${SECRET} ?`, use, 'Noted.']], [14, 20, [`Authorization: Bearer ${SECRET} ?`, use, 'Noted.', `Authorization: Bearer ${second} ?`, 'Noted again.']],
+      [15, 30, [use, 'Noted.', 'Done.']], [16, 40, [use, 'Done.', 'Bye.']]] as Array<[number, number, string[]]>) {
+      writeGrok(turns, last);
+      await ingest(grokFile);
+      await archive(hour, files('grok'));
+      for (const page of await pages()) {
+        expect(page).not.toContain(SECRET);
+        if (hour > 13) expect(page).not.toContain(second);
+        expect(page.split('Use <REDACTED:')).toHaveLength(2);
+      }
+    }
+  }, 180_000);
+
   test('a page of an older version: a redacted message stays redacted, and a long word hours later stays as it is', async () => {
     const forget = () => engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.~redacted.%'");
     const token = 'hunter2-long-password-1';
