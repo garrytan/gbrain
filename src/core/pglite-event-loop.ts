@@ -8,10 +8,11 @@ import { engineKey } from './engine-key.ts';
 
 export const EVENT_LOOP_HOLD_MS = 25;
 
-const shared = new WeakSet<object>();
+const SHARED = Symbol('gbrain.eventLoopShared');
+type Shareable = { [SHARED]?: true };
 
-/** `gbrain serve` only: a CLI command has no second caller to let in. */
-export function shareEventLoop(engine: object): void { shared.add(engineKey(engine)); }
+/** `gbrain serve` only: a CLI command has no second caller to let in. Only PGLite reads the mark. */
+export function shareEventLoop(engine: object): void { (engineKey(engine) as Shareable)[SHARED] = true; }
 
 /**
  * The wait before one statement of `owner`, or undefined for none. Call it while holding PGlite's transaction mutex: a
@@ -22,7 +23,7 @@ export function shareEventLoop(engine: object): void { shared.add(engineKey(engi
 export function eventLoopTurns(owner: object, inTransaction: () => boolean): () => Promise<void> | undefined {
   let heldSince: number | undefined;
   return () => {
-    if (!shared.has(owner)) return undefined;
+    if (!(owner as Shareable)[SHARED]) return undefined;
     const now = performance.now();
     if (heldSince === undefined) {
       heldSince = now;

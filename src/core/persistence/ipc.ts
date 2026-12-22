@@ -550,6 +550,9 @@ async function exchange(socketPath: string, request: unknown, timeoutMs: number,
   });
 }
 
+const refusedUnadmitted = (error: unknown): error is OperationError =>
+  error instanceof OperationError && error.code === 'queue_capacity' && error.detail === PERSISTENCE_LISTENER_CAPACITY;
+
 /**
  * #12507: one exchange, sent again (same frame, same request_id) while the listener refuses it for its own capacity, which
  * proves it was never admitted. Every other outcome, a lost acknowledgment above all, is returned as it came. Retries stop
@@ -565,7 +568,7 @@ async function exchangeWhenAdmitted(socketPath: string, request: object, timeout
       return await exchange(socketPath, attempt === 0 || waitMs === undefined ? request
         : { ...request, write_wait_ms: Math.floor(Math.max(0, Math.min(waitMs, remaining - WRITE_ADMISSION_HEADROOM_MS))) }, remaining, requestId);
     } catch (error) {
-      if (!(error instanceof OperationError && error.code === 'queue_capacity' && error.detail === PERSISTENCE_LISTENER_CAPACITY)) throw error;
+      if (!refusedUnadmitted(error)) throw error;
       const pause = Math.min(500, 25 * 2 ** attempt) * (0.5 + Math.random() / 2);
       remaining = deadline - performance.now() - pause;
       if (remaining < answerFloor) {

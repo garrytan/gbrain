@@ -4,22 +4,29 @@
  *
  * Every assertion is about which statement ran first, never about wall-clock time.
  */
-import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { shareEventLoop } from '../src/core/pglite-event-loop.ts';
 import { createReadOnlyEngine } from '../src/core/read-only-engine.ts';
 
 let engine: PGLiteEngine;
-beforeEach(async () => {
+let wrapped: PGLiteEngine;
+let outside: PGLiteEngine;
+beforeAll(async () => {
   engine = new PGLiteEngine();
-  await engine.connect({ engine: 'pglite' } as never);
+  wrapped = new PGLiteEngine();
+  outside = new PGLiteEngine();
+  for (const e of [engine, wrapped, outside]) await e.connect({ engine: 'pglite' } as never);
   await engine.executeRaw('CREATE TABLE seen (who text, n serial)');
+  shareEventLoop(engine);
+  shareEventLoop(createReadOnlyEngine(wrapped, 'test'));
 });
-afterEach(async () => { await engine.disconnect(); });
+afterAll(async () => { for (const e of [engine, wrapped, outside]) await e.disconnect(); });
+beforeEach(async () => { await engine.executeRaw('TRUNCATE seen'); });
 
 const LONG = 12;
 /** A call of many short statements, and another client's request that reaches this process while it runs (a timer, as a socket read would). */
-async function longCallWithVisitor(on: Pick<PGLiteEngine, 'executeRaw'> = engine) {
+async function longCallWithVisitor(on: PGLiteEngine) {
   const order: string[] = [];
   const visitor = new Promise<void>((resolve, reject) => {
     setTimeout(() => { on.executeRaw('SELECT 1').then(() => { order.push('visitor'); resolve(); }, reject); }, 1);
@@ -31,21 +38,18 @@ async function longCallWithVisitor(on: Pick<PGLiteEngine, 'executeRaw'> = engine
 }
 
 test('a shared engine answers another client while a call of many statements runs', async () => {
-  shareEventLoop(engine);
-  expect(await longCallWithVisitor()).toEqual(['visitor', 'long call']);
+  expect(await longCallWithVisitor(engine)).toEqual(['visitor', 'long call']);
 });
 
 test('sharing through a wrapper reaches the engine that owns the database', async () => {
-  shareEventLoop(createReadOnlyEngine(engine, 'test'));
-  expect(await longCallWithVisitor()).toEqual(['visitor', 'long call']);
+  expect(await longCallWithVisitor(wrapped)).toEqual(['visitor', 'long call']);
 });
 
 test('an engine outside serve is unchanged', async () => {
-  expect(await longCallWithVisitor()).toEqual(['long call', 'visitor']);
+  expect(await longCallWithVisitor(outside)).toEqual(['long call', 'visitor']);
 });
 
 test('a statement waiting for its turn keeps its place ahead of one issued during that turn', async () => {
-  shareEventLoop(engine);
   const issued: string[] = [];
   const insert = (who: string) => { issued.push(who); return engine.executeRaw('INSERT INTO seen (who) VALUES ($1)', [who]); };
   await engine.executeRaw('SELECT 1');
@@ -58,7 +62,6 @@ test('a statement waiting for its turn keeps its place ahead of one issued durin
 });
 
 test('no turn inside a transaction its caller opened: another client\'s write is not rolled back with it', async () => {
-  shareEventLoop(engine);
   const visitor = new Promise<void>((resolve, reject) => {
     setTimeout(() => { engine.executeRaw(`INSERT INTO seen (who) VALUES ('visitor')`).then(() => resolve(), reject); }, 1);
   });
