@@ -45,6 +45,8 @@ export type FileUploadOwnership =
 
 const ACTIVE_PAGE_ID_SQL = 'SELECT id FROM pages WHERE slug = $1 AND source_id = $2 AND deleted_at IS NULL';
 
+const UNIQUE_ACTIVE_PAGE_BY_SLUG_SQL = 'SELECT p.id, p.source_id FROM pages p JOIN sources s ON s.id = p.source_id AND s.archived IS NOT TRUE WHERE p.slug = $1 AND p.deleted_at IS NULL LIMIT 2';
+
 const FILE_UPLOAD_OWNER_SQL = `SELECT
   f.source_id,
   f.page_id,
@@ -190,6 +192,16 @@ export async function readActivePageId(exec: RawExec, sourceId: string, pageSlug
   return row ? Number(row.id) : null;
 }
 
+export async function readUniqueActivePageForSlug(
+  exec: RawExec,
+  pageSlug: string | null,
+): Promise<{ sourceId: string; pageId: number } | null> {
+  if (!pageSlug) return null;
+  const rows = await exec.executeRaw<{ id: number; source_id: string }>(UNIQUE_ACTIVE_PAGE_BY_SLUG_SQL, [pageSlug]);
+  if (rows.length !== 1) return null;
+  return { sourceId: String(rows[0]!.source_id), pageId: Number(rows[0]!.id) };
+}
+
 export async function readFileUploadOwner(exec: RawExec, storagePath: string): Promise<FileUploadOwnerRow | null> {
   const [row] = await exec.executeRaw<FileUploadOwnerRow>(FILE_UPLOAD_OWNER_SQL, [storagePath]);
   if (!row) return null;
@@ -327,5 +339,20 @@ export async function releaseUnboundOwnerClaim(exec: RawExec, rollback: UnboundC
     ]);
   } catch (err) { // silent-read-ok: best-effort rollback of an unbound claim while rethrowing the primary upload or DB error
     rethrowCapabilityRefusal(err);
+  }
+}
+
+/**
+ * Fail-closed check before deleting a newly created object during DB-error rollback.
+ * Returns true only when the database confirms no files row exists for storagePath;
+ * if a concurrent identical-bytes adopter committed a row (or the DB query fails),
+ * returns false so rollback never deletes live bytes.
+ */
+export async function isStoragePathUnrecorded(exec: RawExec, storagePath: string): Promise<boolean> {
+  try {
+    const rows = await exec.executeRaw('SELECT 1 FROM files WHERE storage_path = $1 LIMIT 1', [storagePath]);
+    return rows.length === 0;
+  } catch { // silent-read-ok: fail closed on DB error so rollback never deletes an object a concurrent adopter may have committed
+    return false;
   }
 }
