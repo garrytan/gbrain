@@ -165,9 +165,10 @@ export interface ArchiveDayRender { baseSlug: string; parts: RenderedPart[]; mes
 export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
   const { harness, conversationKey, day, slice, redacted } = input;
   const flags = redacted.imperativeFlags;
-  const session = { meta: { ...redacted.session.meta, startedAt: slice.messages.find(m => m.timestamp)?.timestamp }, messages: slice.messages };
+  const labelled = { meta: { ...redacted.session.meta, startedAt: slice.messages.find(m => m.timestamp)?.timestamp }, messages: slice.messages };
+  const session = (input.savedSpeakers ? withSavedSpeakers(labelled) : null) ?? labelled;
   const sub: RedactedSession = {
-    session: (input.savedSpeakers && withSavedSpeakers(session)) || session,
+    session,
     redactionCount: 0,
     imperativesFlagged: flags ? slice.indexes.filter(i => flags[i]).length : 0,
     ...(flags ? { imperativeFlags: slice.indexes.map(i => flags[i] === true) } : {}),
@@ -189,7 +190,7 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
     first_ts: timestamps[0] ?? null,
     last_ts: timestamps[timestamps.length - 1] ?? null,
     messages: slice.messages.length,
-    redactions: redactionCounts(slice.messages, !input.omitCronJobStamp ? safeCronJob : undefined),
+    redactions: redactionCounts(session.messages, !input.omitCronJobStamp ? safeCronJob : undefined),
     complete: input.complete,
     ...(input.embeddingHold ? { embedding_hold: input.embeddingHold } : {}),
   };

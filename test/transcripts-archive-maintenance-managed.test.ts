@@ -7,6 +7,7 @@
  * accepted but has not published yet counts as accepted and is not written again. Synthetic sessions only.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,6 +18,7 @@ import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { cancelWriteRequest } from '../src/core/persistence/control.ts';
 import { addMember } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
+import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { makeContext } from '../src/cli/main.ts';
 import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import { ARCHIVE_MAINTENANCE_FLOOR_KEY, readArchiveMaintenance, runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
@@ -155,6 +157,34 @@ describe('accepted writes on a writer-claimed brain (review fixes)', () => {
     const submitted = (await requests()).length;
     expect(await run(true)).toMatchObject({ written: 0, unchanged: 1, errors: [] });
     expect((await requests()).length).toBe(submitted);
+  }, 240_000);
+
+  test('a purged day whose write back was accepted and then refused stays purged under the new speakers too (#12768)', async () => {
+    const turns = [['user', '2026-10-01T10:00:00.000Z', 'split this'], ['user', '2026-10-01T10:01:00.000Z', 'canary-relayed-0044 moved']] as Parameters<typeof conversation>[2];
+    const run = (relayed: boolean, deadline?: number) => {
+      const c = conversation('claude-code', 'purged-relayed', turns);
+      if (relayed) Object.assign(c.session.messages[1]!, { speaker: OTHER_AGENT_SPEAKER, fromAgent: true });
+      return withEnv({ GBRAIN_HOME: dir, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_WRITE_WAIT_MS: undefined },
+        () => runTranscriptArchive(engine, { mode: 'run', now: new Date('2026-10-02T12:00:00Z'), readers: [staticReader('claude-code', [c])],
+          makeContext: source => makeContext(engine, { source, dry_run: false }), ...(deadline ? { deadlineAtMs: deadline } : {}) }));
+    };
+    const saved = async () => (await archivedPages(engine)).filter(p => p.body.includes('canary-relayed-0044'));
+    expect((await run(false)).written).toBe(1);
+    const [page] = await saved();
+    const [{ source_id: source, revision }] = await engine.executeRaw<{ source_id: string; revision: string }>('SELECT source_id, knowledge_revision::text AS revision FROM pages WHERE slug = $1', [page!.slug]);
+    await withEnv({ GBRAIN_HOME: dir, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => submitPageMutation(await makeContext(engine, { source, dry_run: false }),
+      { operation: 'delete_page', params: { slug: page!.slug, purge: true, expected_revision: revision, request_id: randomUUID() } }));
+    expect(await saved()).toEqual([]);
+
+    const restore = stallCoordinator();
+    try { expect((await run(true, Date.now() + 1_500)).accepted).toBeGreaterThanOrEqual(1); } finally { restore(); }
+    const states = () => engine.executeRaw<{ state: string }>("SELECT state FROM persistence_requests WHERE operation = 'put_page' AND slug = $1 ORDER BY created_at", [page!.slug]);
+    await waitFor(async () => (await states()).at(-1)!.state === 'failed', { timeoutMs: 30_000, label: 'the purge refuses the write back' });
+
+    for (let again = 0; again < 2; again++) {
+      expect((await run(true)).days.map(d => d.status)).toEqual(['error']);
+      expect(await saved()).toEqual([]);
+    }
   }, 240_000);
 
   test('a day still queued when the brain becomes shared gets an owner-only rule', async () => {

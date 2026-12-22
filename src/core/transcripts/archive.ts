@@ -72,7 +72,7 @@ import {
   type VoiceRefLinkInput,
 } from '../voice-ref/index.ts';
 import { loadImportRedactionPatterns, PAGE_CEILING_FILL, redactSession, withSavedSpeakers, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
-import { deleteStaleTranscriptPart, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
+import { deleteStaleTranscriptPart, purgedPart, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
 import {
   addDays, assertTimeZone, localDay, renderArchiveDay, renderDayIndex, sliceSessionByDay, conversationHash8,
   type ArchiveChannel, type DayIndexEntry,
@@ -1051,7 +1051,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         continue;
       }
       const embeddingHold = hold === 'backfill' ? ARCHIVE_BACKFILL_HOLD_REASON : hold === 'open' ? ARCHIVE_OPEN_DAY_HOLD_REASON : undefined;
-      if (dayInput.savedSpeakers && !before?.hash) ({ rendered, contentHash } = renderDay(Object.assign(dayInput, { savedSpeakers: false }))); // its write never landed
+      if (!before?.hash && withSavedSpeakers(redacted.session)) ({ rendered, contentHash } = renderDay(Object.assign(dayInput, { savedSpeakers: !!await purgedPart(engine, sourceId, renderArchiveDay({ ...dayInput, savedSpeakers: true, embeddingHold }).parts) }))); // no saved page to match, so new labels, unless the owner purged the day under the saved ones
       if (embeddingHold) rendered = renderArchiveDay({ ...dayInput, embeddingHold });
       const renamed = before?.slug && before.slug !== rendered.baseSlug
         ? [before.slug, ...Array.from({ length: Math.max(0, (before.parts ?? 1) - 1) }, (_, i) => before.slug + '-p' + (i + 2))]

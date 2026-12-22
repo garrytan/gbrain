@@ -495,6 +495,29 @@ for (const backend of testBackends()) describe(`[${backend}] pages (repo-less)`,
       expect(await texts()).toEqual(before);
     });
 
+    test('a purged day stays purged when a private pattern matches the new speaker label', async () => {
+      const home = mkdtempSync(join(dir, 'label-pattern-'));
+      mkdirSync(join(home, '.gbrain'), { recursive: true });
+      writeFileSync(join(home, '.gbrain', 'harvest-private-patterns.txt'), '\\bAnother agent\\b\n');
+      await withEnv({ GBRAIN_HOME: home }, async () => {
+        const saved = owned('claude-code', 'team-lead', leadTurns);
+        expect((await nextDay([saved])).written).toBe(1);
+        const sourceId = await archiveSource();
+        const { slug } = (await day('claude-code'))!;
+        await engine.executeRaw('INSERT INTO page_purges(source_id, content_hash, slug) SELECT source_id, content_hash, slug FROM pages WHERE slug = $1 AND source_id = $2', [slug, sourceId]);
+        await engine.deletePage(slug, { sourceId });
+        leadFile('label-pattern');
+        try {
+          const refused = async (reader: ReturnType<typeof root>) => expect((await nextDay([reader])).days).toMatchObject([{ status: 'error', message: expect.stringContaining('purged_content') }]);
+          await refused(saved);
+          await refused(root('label-pattern', 'claude-code'));
+          await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.%'");
+          await refused(root('label-pattern', 'claude-code'));
+          expect(await day('claude-code')).toBeUndefined();
+        } finally { await engine.executeRaw('DELETE FROM page_purges'); }
+      });
+    });
+
     test('new redaction rules rewrite a saved day only when they find something in it, whole messages and a teammate\'s included', async () => {
       await seed();
       const readers = wrongDays('redaction');

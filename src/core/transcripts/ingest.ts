@@ -443,6 +443,12 @@ async function releaseOwnerFacts(engine: BrainEngine, sourceId: string, parts: R
   for (const { id } of rows) await engine.retireSegmentDerivations(id, [], { kind: 'conversation_facts' });
 }
 
+/** The purge record the first of these pages would meet, when the owner purged its exact content from this source. */
+export async function purgedPart(engine: BrainEngine, sourceId: string, parts: readonly RenderedPart[]): Promise<{ slug: string } | undefined> {
+  const hashes = parts.map(p => contentHash(parseMarkdown(p.content, p.slug)));
+  return (await engine.executeRaw<{ slug: string }>('SELECT slug FROM page_purges WHERE source_id = $1 AND content_hash = ANY($2::text[]) LIMIT 1', [sourceId, hashes]))[0];
+}
+
 /**
  * #5575: a purge blocks a page by its content, and other speaker labels are other content. A session whose labels changed
  * with #12768 or #12725 is refused when the page it was saved as was purged, as an unchanged one is.
@@ -450,8 +456,7 @@ async function releaseOwnerFacts(engine: BrainEngine, sourceId: string, parts: R
 async function refusePurgedSession(engine: BrainEngine, sourceId: string, redacted: RedactedSession, renderOpts: Parameters<typeof renderSessionParts>[1]): Promise<void> {
   const session = withSavedSpeakers(redacted.session);
   if (!session) return;
-  const hashes = renderSessionParts({ ...redacted, session }, renderOpts).parts.map(p => contentHash(parseMarkdown(p.content, p.slug)));
-  const [purged] = await engine.executeRaw<{ slug: string }>('SELECT slug FROM page_purges WHERE source_id = $1 AND content_hash = ANY($2::text[]) LIMIT 1', [sourceId, hashes]);
+  const purged = await purgedPart(engine, sourceId, renderSessionParts({ ...redacted, session }, renderOpts).parts);
   if (purged) throw opError('purged_content', `purged_content: ${purged.slug} was purged from this source and cannot be saved again.`,
     `Leave it out, or run gbrain pages unpurge ${purged.slug} to allow it again.`);
 }
