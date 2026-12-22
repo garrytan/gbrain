@@ -24,9 +24,11 @@ import {
   readHonorAliases,
   withCallerAccess,
 } from '../src/core/search/private-visibility.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 let source: PGLiteEngine;
 let target: PGLiteEngine;
+let v282Source: PGLiteEngine;
 
 beforeAll(async () => {
   source = new PGLiteEngine();
@@ -35,6 +37,9 @@ beforeAll(async () => {
   target = new PGLiteEngine();
   await target.connect({});
   await target.initSchema();
+  v282Source = new PGLiteEngine();
+  await v282Source.connect({});
+  await v282Source.initSchema();
 }, 120_000);
 
 afterEach(() => {
@@ -46,8 +51,10 @@ afterEach(() => {
 afterAll(async () => {
   await source.disconnect();
   await target.disconnect();
+  await v282Source.disconnect();
   source = undefined as unknown as PGLiteEngine;
   target = undefined as unknown as PGLiteEngine;
+  v282Source = undefined as unknown as PGLiteEngine;
   __resetPrivateVisibilityCacheForTests();
 });
 
@@ -1134,17 +1141,12 @@ describe('copyMigrationFiles (#13091)', () => {
     );
     await target.setConfig('search.remote_private_pages', 'visible');
 
-    const prevEnv = process.env.GBRAIN_REMOTE_PRIVATE_PAGES;
-    process.env.GBRAIN_REMOTE_PRIVATE_PAGES = '1';
-    try {
+    await withEnv({ GBRAIN_REMOTE_PRIVATE_PAGES: '1' }, async () => {
       const res = await copyMigrationFiles(source, target);
       expect(res.copied).toBe(0);
       expect(res.failed).toHaveLength(1);
       expect(res.failed[0]!.code).toBe('target_read_guard_missing');
-    } finally {
-      if (prevEnv === undefined) delete process.env.GBRAIN_REMOTE_PRIVATE_PAGES;
-      else process.env.GBRAIN_REMOTE_PRIVATE_PAGES = prevEnv;
-    }
+    });
 
     __resetPrivateVisibilityCacheForTests();
     const tgtVisible = await operationsByName.file_list!.handler(remoteReadCtx(target), {}) as Array<{ storage_path: string }>;
@@ -1198,64 +1200,57 @@ describe('copyMigrationFiles (#13091)', () => {
 
   test('p6/red-team#1: un-upgraded v282 source (page_readers present, folder_rule_ids absent, version=282) fails closed on derived origin-restricted and unrepaired page_readers files', async () => {
     await resetBrains();
-    const v282 = new PGLiteEngine();
-    await v282.connect({});
-    try {
-      await v282.initSchema();
-      // Seed soft-deleted origin with readable_by, live derived visibility:private atom, and live unrepaired readable_by page
-      await v282.putPage('notes/origin-src', { type: 'note', title: 'Origin', compiled_truth: 'orig', frontmatter: { readable_by: ['bob-example'] } });
-      await v282.executeRaw(`UPDATE pages SET deleted_at = now() WHERE slug = 'notes/origin-src'`);
-      await v282.putPage('atoms/derived-atom', {
-        type: 'atom',
-        title: 'Derived',
-        compiled_truth: 'derived',
-        frontmatter: { visibility: 'private', derived_from: ['notes/origin-src'] },
-      });
-      await v282.putPage('notes/unrepaired-readers', {
-        type: 'note',
-        title: 'Unrepaired',
-        compiled_truth: 'unrepaired',
-        frontmatter: { readable_by: ['alice-example'] },
-      });
-      // Simulate unrepaired v282 row (readable_by present in frontmatter while page_readers is NULL) + drop folder_rule_ids + set version=282
-      await v282.executeRaw(`ALTER TABLE pages DISABLE TRIGGER ALL`);
-      await v282.executeRaw(`UPDATE pages SET page_readers = NULL WHERE slug = 'notes/unrepaired-readers'`);
-      await v282.executeRaw(`ALTER TABLE pages ENABLE TRIGGER ALL`);
-      await v282.executeRaw(`ALTER TABLE pages DROP COLUMN folder_rule_ids CASCADE`);
-      await v282.executeRaw(`UPDATE config SET value = '282' WHERE key = 'version'`);
+    // Seed soft-deleted origin with readable_by, live derived visibility:private atom, and live unrepaired readable_by page
+    await v282Source.putPage('notes/origin-src', { type: 'note', title: 'Origin', compiled_truth: 'orig', frontmatter: { readable_by: ['bob-example'] } });
+    await v282Source.executeRaw(`UPDATE pages SET deleted_at = now() WHERE slug = 'notes/origin-src'`);
+    await v282Source.putPage('atoms/derived-atom', {
+      type: 'atom',
+      title: 'Derived',
+      compiled_truth: 'derived',
+      frontmatter: { visibility: 'private', derived_from: ['notes/origin-src'] },
+    });
+    await v282Source.putPage('notes/unrepaired-readers', {
+      type: 'note',
+      title: 'Unrepaired',
+      compiled_truth: 'unrepaired',
+      frontmatter: { readable_by: ['alice-example'] },
+    });
+    // Simulate unrepaired v282 row (readable_by present in frontmatter while page_readers is NULL) + drop folder_rule_ids + set version=282
+    await v282Source.executeRaw(`ALTER TABLE pages DISABLE TRIGGER ALL`);
+    await v282Source.executeRaw(`UPDATE pages SET page_readers = NULL WHERE slug = 'notes/unrepaired-readers'`);
+    await v282Source.executeRaw(`ALTER TABLE pages ENABLE TRIGGER ALL`);
+    await v282Source.executeRaw(`ALTER TABLE pages DROP COLUMN folder_rule_ids CASCADE`);
+    await v282Source.executeRaw(`UPDATE config SET value = '282' WHERE key = 'version'`);
 
-      const atomPage = (await v282.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'atoms/derived-atom'`))[0]!;
-      const unrepPage = (await v282.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'notes/unrepaired-readers'`))[0]!;
-      await v282.executeRaw(
-        `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, size_bytes, content_hash, metadata)
-         VALUES ('default', 'atoms/derived-atom', $1, 'atom.pdf', 'atoms/derived-atom/atom.pdf', 10, 'sha256:v282a', '{}'::jsonb),
-                ('default', 'notes/unrepaired-readers', $2, 'doc.pdf', 'notes/unrepaired-readers/doc.pdf', 10, 'sha256:v282b', '{}'::jsonb)`,
-        [atomPage.id, unrepPage.id],
-      );
+    const atomPage = (await v282Source.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'atoms/derived-atom'`))[0]!;
+    const unrepPage = (await v282Source.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'notes/unrepaired-readers'`))[0]!;
+    await v282Source.executeRaw(
+      `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, size_bytes, content_hash, metadata)
+       VALUES ('default', 'atoms/derived-atom', $1, 'atom.pdf', 'atoms/derived-atom/atom.pdf', 10, 'sha256:v282a', '{}'::jsonb),
+              ('default', 'notes/unrepaired-readers', $2, 'doc.pdf', 'notes/unrepaired-readers/doc.pdf', 10, 'sha256:v282b', '{}'::jsonb)`,
+      [atomPage.id, unrepPage.id],
+    );
 
-      // Copy live pages onto v358 target (without the soft-deleted origin; target trigger populates page_readers on unrepaired-readers)
-      await target.putPage('atoms/derived-atom', {
-        type: 'atom',
-        title: 'Derived',
-        compiled_truth: 'derived',
-        frontmatter: { visibility: 'private', derived_from: ['notes/origin-src'] },
-      });
-      await target.putPage('notes/unrepaired-readers', {
-        type: 'note',
-        title: 'Unrepaired',
-        compiled_truth: 'unrepaired',
-        frontmatter: { readable_by: ['alice-example'] },
-      });
+    // Copy live pages onto v358 target (without the soft-deleted origin; target trigger populates page_readers on unrepaired-readers)
+    await target.putPage('atoms/derived-atom', {
+      type: 'atom',
+      title: 'Derived',
+      compiled_truth: 'derived',
+      frontmatter: { visibility: 'private', derived_from: ['notes/origin-src'] },
+    });
+    await target.putPage('notes/unrepaired-readers', {
+      type: 'note',
+      title: 'Unrepaired',
+      compiled_truth: 'unrepaired',
+      frontmatter: { readable_by: ['alice-example'] },
+    });
 
-      const res = await copyMigrationFiles(v282, target);
-      expect(res.copied).toBe(0);
-      expect(res.failed).toHaveLength(2);
-      expect(res.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
+    const res = await copyMigrationFiles(v282Source, target);
+    expect(res.copied).toBe(0);
+    expect(res.failed).toHaveLength(2);
+    expect(res.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
 
-      const tgtRows = await target.executeRaw<{ storage_path: string }>('SELECT storage_path FROM files');
-      expect(tgtRows).toEqual([]);
-    } finally {
-      await v282.disconnect();
-    }
+    const tgtRows = await target.executeRaw<{ storage_path: string }>('SELECT storage_path FROM files');
+    expect(tgtRows).toEqual([]);
   }, 60_000);
 });
