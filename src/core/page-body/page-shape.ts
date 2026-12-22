@@ -110,11 +110,11 @@ export function assertInlineBody(page: BodyShape & { slug?: string; source_id?: 
  */
 export function pageBodyBytes(
   page: BodyShape & { compiled_truth?: string | null; timeline?: string | null },
-  opts?: { joinNewline?: boolean },
+  opts?: { joinNewline?: boolean; transform?: (text: string) => string },
 ): number {
   if (isSegmentedPage(page)) return Number(page.body_bytes ?? 0);
-  const truth = page.compiled_truth ?? '';
-  const timeline = page.timeline ?? '';
+  const truth = opts?.transform ? opts.transform(page.compiled_truth ?? '') : (page.compiled_truth ?? '');
+  const timeline = opts?.transform ? opts.transform(page.timeline ?? '') : (page.timeline ?? '');
   return Buffer.byteLength(truth, 'utf8') + Buffer.byteLength(timeline, 'utf8') + (opts?.joinNewline && timeline.length > 0 ? 1 : 0);
 }
 

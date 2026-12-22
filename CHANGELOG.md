@@ -10,6 +10,66 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.880.0] - 2026-12-21
+
+**Durable derived-state fact extraction core runtime that survives queue wipes, worker crashes, and managed authority checks without re-extracting grandfathered pages.**
+
+**Re-chunk eligible pages from canonical database state during a `chunkerStamp()` upgrade sync instead of running a destructive full disk re-import.**
+
+**Rewrite colliding incoming superseded-by references when restoring privacy-hidden fact rows.**
+
+<!-- behavior-change: lint_fence_preservation_and_classic_scope_13005 -->
+**Stop default-ON `lint --fix` from deleting closing Markdown code fences, collapsing blank lines inside code blocks, miscounting unfixable frontmatter issues, or rewriting out-of-scope files during classic-brain cycles and Minion jobs.**
+
+**Stop phantom redirects from resurrecting deleted or moved canonical files or folding facts from missing stub files.**
+
+**Scope pregate lane selection for rust-next.yml so unrelated pull requests skip macOS rust-next checks.**
+
+**Preserve independent link_type and link_source selectors on remove_link and reject empty or null destructive optional parameters (#13044).**
+
+**Restore compatibility for trailing `--json` after `-- <arg>` across CLI operations and update `write-request --help` and `cold-start` docs to place `--json` before `--`.**
+
+### Added
+- Unified transactional derived-coverage state machine (`src/core/engine-sql/derived-coverage-state.ts` and `src/core/engine-sql/derived-coverage.ts`) enforcing `pages FOR SHARE` to `page_extraction_state FOR UPDATE` lock order, monotonic pipeline versions, revision and attempt fencing, and Cut C dispatch preservation.
+- Durable fact-extraction reconciliation (`src/core/facts/durable-coverage.ts`) wired across publication effects, facts backstop, on-demand facts drain and cycle drain, operator retry reset, and `gbrain doctor` health checks.
+- Dual-engine PGLite and PostgreSQL 16 suites (`test/derived-facts-coverage-state.test.ts` and `test/derived-facts-queue-loss.test.ts`) covering on-demand queue-loss survival, 100-page upgrade grandfathering with zero provider calls, Cut C per-item batch reconciliation, and state-machine invariants.
+
+- Add the opt-in pure-safe Rust storage contract and write-ahead log crates (`gbrain-contract` and `gbrain-wal`) under `rust-next/stage1-integrated/`, excluded from `rust-next/Cargo.toml` so default PGLite and PostgreSQL builds are unaffected.
+- Add path-scoped `.github/workflows/rust-next.yml` validating pure-safe `#![forbid(unsafe_code)]` builds, Clippy (`-D warnings`), Linux x86_64 `strace` syscall durability checks, and `macos-26` arm64 `F_FULLFSYNC` file and directory durability proofs.
+
+### Fixed
+- Release write-receipt compaction authority guards for soft-deleted pages and share the exclusion predicate across housekeeping queries.
+- Add rolling-upgrade fallback when `watermark_updated_at` is absent during pre-migration watermark writes, and reset process-owned coverage leases on engine graduation.
+- Preserve authorized fact extraction across non-body writes when the extractable body hash or body generation matches, unify unmanaged `pending_revision` and managed `authority_revision` lease checks, and settle or park unleased Cut C rows on terminal reconcile skips without starving healthy due pages.
+
+- Replaced the `performFullSync` fallback in the classic sync `chunker_version` gate when `lastCommit === headCommit` with a canonical-database re-chunk pass (`src/commands/sync/rechunk.ts`) that rebuilds and re-seals eligible inline markdown, code, and segmented pages directly from stored database state while preserving unchanged chunk embeddings.
+- Preserved database-only body edits, frontmatter-only database edits (including title, tags, custom fields, and `visibility` settings), and `page_versions` history without re-reading disk files or writing new revisions during a chunker-stamp upgrade sync.
+- Prevented chunker-stamp upgrade syncs from soft-deleting committed pages absent from the working tree (uncommitted deletes or sparse checkouts) and prevented uncommitted `git mv` state from deleting the original slug or importing the uncommitted destination.
+- Re-chunked and re-sealed held pages from their canonical database rows during chunker-stamp upgrades so held pages remain fresh and searchable without clearing active holds or importing invalid working-tree files.
+
+- Rewrote incoming `superseded by #N` references in `restoreHiddenFactRows` to the newly assigned row number whenever an incoming fact row collides with a privacy-hidden or held row and is renumbered, matching `parseSupersededByFromContext` semantics and preserving genuinely pre-existing stored links by `(rowNum, claim)` identity (#13068, contributed by @alanshurafa).
+
+- Restricted whole-document Markdown wrapper fence detection and unwrapping in `src/commands/lint.ts` and `src/commands/lint-fences.ts` (`lintContent` / `fixContent`) to balanced CommonMark outer wrappers that open the document and remain open through the final closing fence (supporting CRLF, 4+ backticks, and tilde fences), preventing `fixContent` from deleting the closing fence of a normal trailing code block, unwrapping across two separate code blocks, or collapsing blank lines inside fenced code blocks. Reported by @DaCal90 (#13005).
+- Separated frontmatter validation rules (`frontmatter-missing-close`, `frontmatter-null-bytes`, `frontmatter-nested-quotes`) from `lint --fix` fixability so frontmatter-only pages are no longer routed into `fixContent`, mutated, committed, or falsely counted toward `total_fixed`, and mixed pages count only the `llm-preamble` / `code-fence-wrap` fixes actually applied.
+- Extended DB-backed sync-scope filtering (`sync.exclude`, source `strategy` including `--strategy code`, `sync.metafile_pages`, and reserved `skills/` paths) to classic brains (including legacy `sync.repo_path`) across engine-backed callers (dream/autopilot cycle, Minion `lint`/`lint-fix` handlers, and `runLintCore({ engine })`), while applying `.gitignore` (including global `core.excludesFile`), Git submodule skipping, and `HARDENED_GIT_ARGS` across all directory lint walks including standalone `gbrain lint` (standalone CLI DB/mount scope follows in PR 2).
+- Hardened managed `lint --fix` under `sync.write_through=false` to run `fileMatchesSnapshot` unconditionally (refusing stale disk bytes with `file_database_drift`), reject interior symlinked directories and root-loop symlinks (including via outer root aliases), preserve `binding.state === 'active'` selection, and avoid initializing missing PGLite clusters during `resolveLintContentSanity`.
+
+- Held classic phantom redirects before materializing a missing canonical file whenever the canonical page records a checkout file (`source_path` or a `file://` `source_uri`), preventing uncommitted deletions or `git mv` renames from being resurrected or duplicated while preserving materialization for genuinely database-only canonical pages (#13020, contributed by @DaCal90).
+- Resolved classic stub paths through `resolvePageWriteTarget` and required a recorded stub file (`source_path` or `file://` `source_uri`) to be present and matching on disk before folding its facts into the canonical page, while keeping `replaceableFile` unchanged for unrelated callers.
+- Verified the stub page's canonical file target via `prepareFileTarget` before admission and inside `preparePhantomMerge` (with locked re-verification in `validate`) on managed brains so uncommitted stub deletions or renames fail closed instead of merging facts into the canonical page.
+
+- Scope `rust-next.yml/macos-26-arm64-fullfsync` and `rust-next.yml/linux-x86_64` in `.gstack/pregate.json` to `rust-next/stage1-integrated/**`, `rust-next/Cargo.toml`, and `.github/workflows/rust-next.yml` through `test/scripts/rust-next-workflow.test.ts` so unrelated pull requests skip extra remote `rust-next` dispatches while changes to those paths keep macOS 26 durability enforcement.
+
+- Added schema-level `strictOptional` metadata on `ParamDef` so `normalizeOptionalParams` preserves `""` and `null` and `findInvalidParam` rejects `null` on destructive optional selectors instead of coercing them to omitted.
+- Preserved `link_type` (omitted for all types, `""` for untyped edges only, or exact type) and `link_source` (omitted for any provenance, exact source, or `invalid_params` on `""`, whitespace, or `null`) across `validate-params`, `remove_link`, `prepareManualLinkMutation`, `assertRemovalAttributable`, and SQL/Rust engine boundaries so a narrow deletion never widens to delete unrelated typed edges, dated transitions, or `## Links` fence rows.
+- Marked `source_id` on `delete_page`, `entity_identity_unlink`, `code_traversal_cache_clear`, and `delete_skill`, plus `source_id`, `about`, and `role` on `household_replace`, as `strictOptional` with matching direct-handler null checks, while keeping read-operation absent-idiom normalization unchanged.
+
+<!-- behavior-change: strict_optional_destructive_selectors_13044 -->
+
+- Accepted trailing `--json` (`--json`, `--json=true`, `--json=false`, and `--json true|false`) in `parseOpArgs` and `gbrain recall` only after all declared positional slots following `--` are filled, restoring receipt polling with `gbrain write-request [--brain <name>] -- <request_id> --json` and `gbrain whois -- "<email>" --json` while keeping literal values like `gbrain search -- --json` and rejecting genuine extra positional arguments with `invalid_params`.
+- Extended `jsonRequested` and shared-op error writers to recognize trailing `--json` after filled post-`--` positional slots so errors such as `not_found` and `invalid_params` emit valid Agent Operator v1 JSON envelopes on stdout while open positional slots, zero-positional commands, and variadic commands keep `--json` literal.
+- Updated `gbrain write-request --help` and `skills/cold-start/hardening.md` so canonical usage places `[--json]` before `--`.
+
 ## [0.60.879.0] - 2026-12-21
 
 **Inherit pinned date bounds across keyword search cursors, hide OAuth-only agent-job tools from stdio catalogs without an agent grant, and return `page_revision` when `remember` appends to an entity page.**
