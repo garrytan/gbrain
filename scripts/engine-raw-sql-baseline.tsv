@@ -557,7 +557,7 @@ src/core/github-source.ts	execute_raw	3
 src/core/google/attachment-backfill.ts	execute_raw	2
 src/core/google/counterparty.ts	execute_raw	2
 src/core/google/file-modes.ts	execute_raw	2
-src/core/google/gmail-saved-pages.ts	execute_raw	3	the email page read moved from google-source.ts, one read of which saved pages carry facts, tags, links or dated entries, and one of the saved text a cut gbrain.io answer leaves out, until the Google connector moves behind engine methods
+src/core/google/gmail-saved-pages.ts	execute_raw	2	the email page read moved from google-source.ts, and one read of which saved pages carry facts, tags, links or dated entries, until the Google connector moves behind engine methods
 src/core/google/google-source.ts	execute_raw	4	+1 GST-3452: re-tier pages whose participants joined the private-senders list (one read of connector email pages, until the Google connector moves behind engine methods)
 src/core/google/ingest-tiers.ts	execute_raw	1	GST-3452: which participants have a person page (one alias read per thread, as counterparty.ts does, until the Google connector moves behind engine methods)
 src/core/google/loop-catchup.ts	execute_raw	8

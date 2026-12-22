@@ -284,7 +284,9 @@ async function processThread(
     if (existingPages.length === 0) return null;
   }
   const ownerStamp = await sourceSpeakerOwnerStamp(deps.engine, deps.sourceId);
-  let rendered = renderThreadPage(thread, ownerStamp ?? undefined);
+  const priorPages = existingPages ?? await querySourceEmailPages(deps, thread.threadId);
+  const savedSections = await savedMessageSections(deps, priorPages, thread);
+  let rendered = renderThreadPage(thread, ownerStamp ?? undefined, { savedSections });
   let tier: IngestTier = 'full';
   const tiered = Boolean(deps.cfg.ingestTiers || deps.privateSenders);
   if (rendered && tiered) {
@@ -295,12 +297,11 @@ async function processThread(
     summary.ingestTiers = { ...summary.ingestTiers, [tier]: (summary.ingestTiers?.[tier] ?? 0) + 1 };
     seen.tier = tier;
   }
-  const priorPages = existingPages ?? await querySourceEmailPages(deps, thread.threadId);
   // Pure noise and tier none write no new page and skip detection: nothing opens and nothing closes. A saved page is
   // written again only when it must change (`savedPagesRewriteTier`).
   if (!rendered || tier === 'none') {
     const rewriteTier = savedPagesRewriteTier(priorPages, thread, deps.privateSenders ?? null);
-    rendered = rewriteTier ? renderThreadPage(thread, ownerStamp ?? undefined, { keepNoise: true, savedSections: await savedMessageSections(deps, priorPages, thread) }) : null;
+    rendered = rewriteTier ? renderThreadPage(thread, ownerStamp ?? undefined, { keepNoise: true, savedSections }) : null;
     if (!rendered || !rewriteTier) {
       await settleUnrendered(priorPages);
       return thread;

@@ -8,6 +8,7 @@ import { TAKES_FENCE_BEGIN, stripTakesFence } from '../takes-fence.ts';
 import { MANAGED_LINK_SOURCES } from '../links-fence.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
+import { wholeBodySnapshot } from '../persistence/segmented-apply.ts';
 import { materializeTimeline } from '../persistence/canonical-projections.ts';
 import { slugifyPath } from '../sync.ts';
 import type { GoogleSyncDeps } from './sweep-shared.ts';
@@ -75,16 +76,19 @@ export function savedPagesRewriteTier(pages: SourceEmailPage[], thread: GmailThr
   return duplicates || pages.some((p) => holdsRemovedMessage(p, thread)) ? (listed ? 'private' : 'record') : null;
 }
 
-/** The saved section of each message gbrain.io left the body out of (`omitted`), so a rewrite keeps text the answer does not carry. Every line a message could start a section with is escaped at render. */
+/** A rendered message starts at its heading and citation. A body cannot forge that pair: `neutralizeOutsideText` escapes `[Source:`. */
+const MESSAGE_START = /^(?=\\?## .*\n\n\[Source: email ")/m;
+
+/** The saved section of each message gbrain.io left the body out of (`omitted`), so a re-render keeps text the answer does not carry. */
 export async function savedMessageSections(deps: GoogleSyncDeps, pages: SourceEmailPage[], thread: GmailThreadData): Promise<Map<string, string>> {
   const sections = new Map<string, string>();
   const omitted = thread.messages.filter((m) => m.omitted);
   if (omitted.length === 0) return sections;
-  const rows = await deps.engine.executeRaw<{ body: string | null }>(
-    'SELECT compiled_truth AS body FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL', [deps.sourceId, pages.map((p) => p.slug)]);
-  for (const { body } of rows) {
-    for (const section of stripTakesFence(stripFactsFence(body ?? '')).split(/^(?=## )/m)) {
-      const cite = section.split('\n')[2] ?? '';
+  for (const { slug } of pages) {
+    const saved = await wholeBodySnapshot(deps.engine, await deps.engine.readPageSnapshot(slug, { sourceId: deps.sourceId }), 'Gmail saved message sections');
+    const body = stripTakesFence(stripFactsFence(saved?.page.compiled_truth ?? '')).replace(/(?:\n## (?:Facts|Takes)\s*)+$/, '\n');
+    for (const section of body.split(MESSAGE_START)) {
+      const cite = section.split('\n', 3)[2] ?? '';
       const message = omitted.find((m) => cite.endsWith(`#inbox/${m.id})`));
       if (message && !section.includes(GMAIL_OMITTED_MARKER)) sections.set(message.id, section.trimEnd());
     }

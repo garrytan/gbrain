@@ -15,6 +15,7 @@ import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { withStoredReaders } from '../src/core/google/google-render.ts';
 import { pagesWithAdditions, querySourceEmailPages } from '../src/core/google/gmail-saved-pages.ts';
 import type { GoogleSyncDeps } from '../src/core/google/sweep-shared.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -263,19 +264,34 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     await box.expectTextGone(await box.only(), 'Foxgloves');
   }), 120_000);
 
-  test('a trashed message leaves the page even when gbrain.io cut the conversation to fit', () => each(mode, async (engine) => {
-    const second = m2({ labels: ['INBOX', 'CATEGORY_PROMOTIONS'] });
+  for (const kept of ['record', 'full'] as const) test(`a trashed message leaves a page of a conversation gbrain.io cut to fit, and the text it left out stays (${kept})`, () => each(mode, async (engine) => {
+    const second = m2({ from: '2026-12-02 Deals <deals@shop.example.invalid>', labels: ['INBOX', 'CATEGORY_PROMOTIONS'] });
     const peer = m2({ tid: '17ffb000000000ff', id: '18ffb000000000ff', to: OWNER, ms: NOW - 2 * DAY, body: 'Hello.' });
-    const box = await mailbox(engine, mode, [cut({ labels: ['INBOX', 'CATEGORY_PROMOTIONS', 'STARRED'] }), second, peer], { access: 'gbrainio' });
+    const body = 'Marigolds go by the gate.\n\n## Agenda\n\nThe budget is forty tulips.\n\n## Facts\n\nBees like clover.';
+    const box = await mailbox(engine, mode, [cut({ body, labels: ['INBOX', 'CATEGORY_PROMOTIONS', 'STARRED'] }), second, peer], { access: 'gbrainio' });
     await box.sync();
-    expect((await box.only()).compiled_truth).toContain('Foxgloves');
-    const newest = cut({ id: '18ffb00000000003', ms: NOW - 3_600_000, body: 'Another offer.' });
-    await box.sync([cut({ omitted: true }), { ...second, labels: ['TRASH'] }, newest, peer]);
-    const page = await box.only();
-    await box.expectTextGone(page, 'Foxgloves');
-    expect(page.compiled_truth).toContain('Marigolds');
-    expect(page.compiled_truth).toContain('Another offer.');
+    const { slug } = await box.only();
+    await box.addToPage(slug);
+    const newest = cut({ id: '18ffb00000000003', ms: NOW - 3_600_000, body: 'Another offer.', ...(kept === 'full' ? { labels: ['INBOX', 'STARRED'] } : {}) });
+    const next = [cut({ omitted: true }), { ...second, labels: ['TRASH'] }, newest, peer];
+    for (let i = 0; i < 2; i++) {
+      expect((await box.sync(next)).status).not.toBe('partial');
+      const page = await box.only();
+      expect(page.slug).toBe(slug);
+      await box.expectTextGone(page, 'Foxgloves');
+      for (const text of ['Marigolds', 'forty tulips', 'Bees like clover', 'Another offer.']) expect(page.compiled_truth.split(text)).toHaveLength(2);
+      expect(page.compiled_truth.match(/^## Facts$/gm)).toHaveLength(2);
+      await box.expectAdditions(slug);
+    }
   }), 120_000);
+
+  if (mode === 'unmanaged') test('a page written again from several names only the readers they share', () => {
+    const page = (...readable_by: string[]) => ({ frontmatter: { readable_by } });
+    const render = '---\ntype: email\n---\nx';
+    expect(withStoredReaders(render, [page('alice-example', 'bob-example'), { frontmatter: {} }, page('member:bob-example')])).toBe('---\ntype: email\nreadable_by: ["member:bob-example"]\n---\nx');
+    expect(withStoredReaders(render, [page('alice-example'), page('bob-example')])).toContain('readable_by: []');
+    expect(withStoredReaders(render, [{ frontmatter: {} }])).toBe(render);
+  });
 
   test('a page saved with a draft label is written again without the draft', () => each(mode, async (engine) => {
     const box = await mailbox(engine, mode, [m1({ labels: ['INBOX', 'STARRED'] })], { tiers: true });
