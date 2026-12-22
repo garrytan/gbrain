@@ -292,24 +292,26 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   const pageDate = pageFactDate({ slug: row.slug, frontmatter: page0?.frontmatter, timeZone: await engine.getConfig('brain.timezone') });
   for (const { fact, originalSubject } of facts) {
     if (await managedWithdrawal(engine, row.source_id, fact, originalSubject, p.withdrawn)) { withdrawnSkipped++; continue; }
-    const key = JSON.stringify([fact.fact, fact.kind ?? null, fact.kind === 'event' ? utcCalendarDay(fact.valid_from ?? null) : null, fact.visibility, fact.entity_slug]);
-    const earlier = (seen.get(key) ?? []).find(i => attributionCompatible(entries[i].fact.attributed_to, fact.attributed_to)
+    const willFile = fact.entity_slug !== null && !fallback(fact) || await holdable(fact);
+    const effectiveFact = willFile && fact.valid_from == null && pageDate ? { ...fact, valid_from: pageDate } : fact;
+    const key = JSON.stringify([effectiveFact.fact, effectiveFact.kind ?? null, effectiveFact.kind === 'event' ? utcCalendarDay(effectiveFact.valid_from ?? null) : null, effectiveFact.visibility, effectiveFact.entity_slug]);
+    const earlier = (seen.get(key) ?? []).find(i => attributionCompatible(entries[i].fact.attributed_to, effectiveFact.attributed_to)
       && (!entries[i].originalDuplicate || entries[i].originalSubject === originalSubject));
-    if (earlier !== undefined) { entries.push({ fact, originalSubject, duplicateId: null, duplicateOf: earlier }); continue; }
+    if (earlier !== undefined) { entries.push({ fact: effectiveFact, originalSubject, duplicateId: null, duplicateOf: earlier }); continue; }
     seen.set(key, [...(seen.get(key) ?? []), entries.length]);
-    const decision = await decideSingleFact(engine, row.source_id, fact, dedupEmbedding(fact), fact.embedding_model, fact.source, { dropOnly, dedupVetoMode, onVeto: () => { dedupVetoed++; } });
+    const decision = await decideSingleFact(engine, row.source_id, effectiveFact, dedupEmbedding(effectiveFact), effectiveFact.embedding_model, effectiveFact.source, { dropOnly, dedupVetoMode, onVeto: () => { dedupVetoed++; } });
     const originalDuplicateId = decision.candidate ? null
-      : await checkManagedOriginalDuplicate(engine, row, fact, originalSubject, { canReadPrivate: canReadPrivatePrepare, dedupVetoMode, onVeto: () => { dedupVetoed++; }, restrictedCache, lockKeys });
-    const shadow = decision.candidate || originalDuplicateId !== null ? null : await samePageRewording(engine, row.source_id, fact, dedupEmbedding(fact), { vetoMode: dedupVetoMode });
-    if (shadow) { wouldDedupSamePage++; warnSamePageShadow(fact.source_session ?? null, shadow.id, shadow.score); }
+      : await checkManagedOriginalDuplicate(engine, row, effectiveFact, originalSubject, { canReadPrivate: canReadPrivatePrepare, dedupVetoMode, onVeto: () => { dedupVetoed++; }, restrictedCache, lockKeys });
+    const shadow = decision.candidate || originalDuplicateId !== null ? null : await samePageRewording(engine, row.source_id, effectiveFact, dedupEmbedding(effectiveFact), { vetoMode: dedupVetoMode });
+    if (shadow) { wouldDedupSamePage++; warnSamePageShadow(effectiveFact.source_session ?? null, shadow.id, shadow.score); }
     const supersedes = p.supersede === true && decision.status === 'superseded' ? decision.candidate! : undefined;
-    if (decision.candidate && !supersedes) { entries.push({ fact, originalSubject, duplicateId: decision.candidate.id }); continue; }
-    if (originalDuplicateId !== null) { entries.push({ fact, originalSubject, duplicateId: originalDuplicateId, originalDuplicate: true }); continue; }
-    const gate = taint ? decideFactWrite(fact, { sourceId: row.source_id, slug: row.slug, pageId: row.page_id, payload: { ...fact, embedding: null },
+    if (decision.candidate && !supersedes) { entries.push({ fact: effectiveFact, originalSubject, duplicateId: decision.candidate.id }); continue; }
+    if (originalDuplicateId !== null) { entries.push({ fact: effectiveFact, originalSubject, duplicateId: originalDuplicateId, originalDuplicate: true }); continue; }
+    const gate = taint ? decideFactWrite(effectiveFact, { sourceId: row.source_id, slug: row.slug, pageId: row.page_id, payload: { ...effectiveFact, embedding: null },
       input: derivedGateInput(taint.trust, row.id), cfg: gateCfg! }) : undefined;
     if (gate && gate.action !== 'insert') { blocked.push(gate); continue; }
-    const rowNum = fact.entity_slug !== null && !fallback(fact) || await holdable(fact) ? nextRow++ : undefined;
-    const filed = rowNum !== undefined && fact.valid_from == null && pageDate ? { ...fact, valid_from: pageDate } : fact;
+    const rowNum = willFile ? nextRow++ : undefined;
+    const filed = effectiveFact;
     // #6385 R12: an entity fence that does not parse cleanly refuses typed instead of losing the rows it skipped.
     if (rowNum !== undefined) refuseUnparsedRewrite(fenced, row.slug, row.source_id, () => fence.append({
       rowNum, claim: fact.fact, kind: fact.kind, visibility: fact.visibility,

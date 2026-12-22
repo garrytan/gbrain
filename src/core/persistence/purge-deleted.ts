@@ -341,6 +341,8 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
               AND ($3::text IS NULL OR floor(extract(epoch FROM deleted_at)*1000000)::bigint::text = $3) FOR UPDATE`,
               [row.id, hours, only ? row.deleted_us : null]);
             if (!eligible.length) return false;
+            await reanchorSurvivingSupports(tx, row.source_id, row.slug, { mode: 'full' });
+            await pruneSupportEvidenceForPage(tx, row.source_id, row.slug, { mode: 'full' }, new Map());
             const refInputs = await readReferencedPageDerivationInputs(tx, row.source_id, row.slug, row.id, { includeUnfencedAbout: true });
             const purgedInputs: DerivationRef[] = [{ table: 'pages', id: row.id }, ...refInputs.inputs];
             const purgedHere = new Set(refInputs.inputs.map(i => `${i.table}:${i.id}`));
@@ -378,8 +380,6 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
               rebuiltTargets.pages.push(...scrub.rewrittenPages);
               for (const [k, v] of Object.entries(scrub.scrubbedBySlug)) { const list = rebuiltTargets.scrubbedBySlug[k] ?? []; list.push(...v); rebuiltTargets.scrubbedBySlug[k] = list; }
             }
-            await reanchorSurvivingSupports(tx, row.source_id, row.slug, { mode: 'full' });
-            await pruneSupportEvidenceForPage(tx, row.source_id, row.slug, { mode: 'full' }, new Map());
             const secrets = await pageSecretOccurrences(tx, [row.id]);
             const gone = await tx.executeRaw<{ source_id: string; slug: string; deleted_at: string }>(`DELETE FROM pages WHERE id = $1 AND deleted_at IS NOT NULL AND deleted_at < now() - ($2 || ' hours')::interval AND ${identityDowngradePurgeHold('pages')} AND ${atomRetirementPurgeHold('pages')} AND ${derivedRetirementPurgeHold('pages')} AND ${derivedOriginPurgeHold('pages')}
               AND ($3::text IS NULL OR floor(extract(epoch FROM deleted_at)*1000000)::bigint::text = $3) RETURNING source_id, slug, deleted_at::text AS deleted_at`,
@@ -1007,6 +1007,8 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
         let candidates: Array<{ page: { id: number; slug: string }; purgedInputs: DerivationRef[]; derivedRows: DerivedRow[]; rawTargetSlugs: string[] }> = [];
         const activeSlugs = new Set<string>();
         for (const p of pagesInSource) {
+          await reanchorSurvivingSupports(tx, sourceId, p.slug, { mode: 'full' });
+          await pruneSupportEvidenceForPage(tx, sourceId, p.slug, { mode: 'full' }, new Map());
           const refInputs = await readReferencedPageDerivationInputs(tx, sourceId, p.slug, p.id, { includeUnfencedAbout: true });
           const purgedInputs: DerivationRef[] = [{ table: 'pages', id: p.id }, ...refInputs.inputs];
           const purgedHere = new Set(refInputs.inputs.map(i => `${i.table}:${i.id}`));
@@ -1061,10 +1063,6 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
         ).values()];
         const allPurgedFactIds = new Set(allPurgedInputs.filter(i => i.table === 'facts').map(i => String(i.id)));
         const sameSourceFacts = await filterSameSourceDerivedFactRows(tx, sourceId, allDerivedRows, allPurgedFactIds);
-        for (const c of candidates) {
-          await reanchorSurvivingSupports(tx, sourceId, c.page.slug, { mode: 'full' });
-          await pruneSupportEvidenceForPage(tx, sourceId, c.page.slug, { mode: 'full' }, new Map());
-        }
         if (sameSourceFacts.length) {
           await hideDerivedRows(tx, sameSourceFacts, { sourceId, requestId: null, reason: 'retention purge' });
           const scrub = await scrubDerivedPageFacts(tx, {

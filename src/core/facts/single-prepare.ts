@@ -6,7 +6,7 @@ import { FACT_WITHDRAWN_MESSAGE, FACT_WITHDRAWN_SUGGESTION, isFactWithdrawn } fr
 import { assertFactNotPurged } from './withdrawal.ts';
 import { cosineVerdict, isCaptureLane } from './capture-dedup.ts';
 import { readDedupVetoMode, type DedupVetoMode, type DedupVetoResult } from './idf-veto.ts';
-import { areDistinctDatedEvents, isSafeExactDuplicateMatch } from './exact-dedup-guard.ts';
+import { areDistinctDatedEvents, isSafeExactDuplicateMatch, utcCalendarDay } from './exact-dedup-guard.ts';
 import { interleaveFusion } from '../search/fusion-lists.ts';
 import { readSupersessionThreshold } from './supersession-threshold.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
@@ -166,6 +166,8 @@ export function factDedupProvenanceSql(alias: string, pageSlug: string | undefin
 export async function decideSingleFact(engine: BrainEngine, sourceId: string, input: SingleFactIntent, embedding: Float32Array | null, embeddingModel?: string | null, lane?: string | null, opts: { excludePrivate?: boolean; dropOnly?: boolean; dedupVetoMode?: DedupVetoMode; onVeto?: (result: DedupVetoResult) => void } = {}): Promise<FactDecision> {
   if (opts.excludePrivate && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   const runScoped = <T>(fn: () => Promise<T>) => (opts.excludePrivate ? withEngineScope(engine, fn) : fn());
+  const candLike = { fact: input.fact, kind: input.kind, valid_from: input.valid_from ?? input.slot?.valid_from ?? null };
+  const inputDay = input.kind === 'event' ? utcCalendarDay(candLike.valid_from) : null;
   const exactRows = await runScoped(() => engine.executeRaw<FactCandidate>(`WITH cand AS MATERIALIZED (
     SELECT * FROM facts WHERE source_id=$1
       AND entity_slug IS NOT DISTINCT FROM $2 AND visibility=$3 AND expired_at IS NULL
@@ -175,8 +177,11 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
       AND ${input.page_slug ? 'source_markdown_slug=$6' : `($6::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})`}
   )
   SELECT * FROM cand facts WHERE ${projectionEligibleSql('facts', 'facts', undefined)}${factDedupProvenanceSql('facts', input.page_slug, opts.excludePrivate === true)}
-  ORDER BY id LIMIT 50`, [sourceId, input.entity_slug, input.visibility, input.fact, input.attributed_to ?? null, input.page_slug ?? null]));
-  const candLike = { fact: input.fact, kind: input.kind, valid_from: input.valid_from ?? input.slot?.valid_from ?? null };
+  ORDER BY
+    CASE WHEN $7::text IS NOT NULL AND kind = 'event' AND valid_from IS NOT NULL
+         AND to_char(valid_from AT TIME ZONE 'UTC', 'YYYY-MM-DD') = $7 THEN 0 ELSE 1 END,
+    id
+  LIMIT 50`, [sourceId, input.entity_slug, input.visibility, input.fact, input.attributed_to ?? null, input.page_slug ?? null, inputDay]));
   const exactVetoedIds = new Set<number>();
   if (exactRows.length > 0) {
     const vetoMode = opts.dedupVetoMode ?? await readDedupVetoMode(engine);

@@ -4,6 +4,8 @@ import { opError } from '../ops/contract.ts';
 import { pageIdentityError, rememberAcceptsPageCreatedSince } from './page-identity.ts';
 import { assertPageRevision } from '../page-state/types.ts';
 import { assertFactNotWithdrawn, decideReplacement, decideSingleFact, factDedupProvenanceSql, prepareFactEmbedding, type SingleFactIntent } from '../facts/single-prepare.ts';
+import { isSafeExactDuplicateMatch, utcCalendarDay } from '../facts/exact-dedup-guard.ts';
+import { readDedupVetoMode } from '../facts/idf-veto.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { storedMemberCallerAccess } from './page-visibility.ts';
@@ -65,13 +67,22 @@ function outcome(id: number, status: 'inserted' | 'duplicate' | 'superseded', en
 export async function activeUnlinkedCopy(engine: BrainEngine, sourceId: string, input: SingleFactIntent, excludePrivate: boolean): Promise<number | null> {
   // GST-359 C2: a member's fact links only its own page's unlinked copy; no other write links one on a member page.
   if (excludePrivate && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
-  const run = () => engine.executeRaw<{ id: number }>(`SELECT id FROM facts
+  const candLike = { fact: input.fact, kind: input.kind, valid_from: input.valid_from ?? input.slot?.valid_from ?? null };
+  const inputDay = input.kind === 'event' ? utcCalendarDay(candLike.valid_from) : null;
+  const run = () => engine.executeRaw<{ id: number | string; fact: string; kind: string | null; valid_from: Date | string | null }>(`SELECT id, fact, kind, valid_from FROM facts
     WHERE source_id=$1 AND visibility=$2 AND entity_slug IS NULL AND expired_at IS NULL
       AND (valid_until IS NULL OR valid_until > now()) AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($3) AND ${projectionEligibleSql('facts', 'facts', undefined)}${factDedupProvenanceSql('facts', input.page_slug, excludePrivate)}
       AND ${input.page_slug ? 'source_markdown_slug=$4' : `($4::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})`}
-    ORDER BY id DESC LIMIT 1`, [sourceId, input.visibility, input.fact, input.page_slug ?? null]);
-  const [row] = await (excludePrivate ? withEngineScope(engine, run) : run());
-  return row ? Number(row.id) : null;
+    ORDER BY
+      CASE WHEN $5::text IS NOT NULL AND kind = 'event' AND valid_from IS NOT NULL
+           AND to_char(valid_from AT TIME ZONE 'UTC', 'YYYY-MM-DD') = $5 THEN 0 ELSE 1 END,
+      id DESC
+    LIMIT 50`, [sourceId, input.visibility, input.fact, input.page_slug ?? null, inputDay]);
+  const rows = await (excludePrivate ? withEngineScope(engine, run) : run());
+  if (!rows.length) return null;
+  const vetoMode = await readDedupVetoMode(engine);
+  const match = rows.find(row => isSafeExactDuplicateMatch(candLike, row, { vetoMode }));
+  return match ? Number(match.id) : null;
 }
 
 /** Every retry renders the semantic append from the latest coherent snapshot. */

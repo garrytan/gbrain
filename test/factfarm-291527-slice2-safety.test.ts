@@ -1169,5 +1169,140 @@ for (const backend of testBackends()) {
       const lowAfter = (await engine.executeRaw<{ write_origin: unknown }>('SELECT write_origin FROM facts WHERE id = $1', [fLow]))[0];
       expect(readSupportEvidence(lowAfter?.write_origin).map(s => s.slug)).toContain('conversations/rt5-extra-2');
     });
+
+    test('P2-RT-1 & P2-RT-2: retention purge preserves downstream derived facts referencing rescued F1, and activeUnlinkedCopy honors #11165 and distinct-day event guards', async () => {
+      // P2-RT-1: soft-deleted page A owns corroborated F1 (live support on C) AND downstream derived fact F2
+      // depends on facts:<F1> via derivation_inputs. Retention purge must re-anchor F1 BEFORE walking
+      // readReferencedPageDerivationInputs/derivedRowsFrom so F2 stays active with zero false fact_purges.
+      await seedConversationPage('conversations/p2-rt1-a', 'Northwind supports passkeys.');
+      await seedConversationPage('conversations/p2-rt1-c', 'Northwind supports passkeys.');
+      const f1Claim = 'Northwind Example supports passkeys.';
+      await publishConv(SRC, 'conversations/p2-rt1-a', [
+        { entity_slug: NORTHWIND, fact: f1Claim, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      await publishConv(SRC, 'conversations/p2-rt1-c', [
+        { entity_slug: NORTHWIND, fact: f1Claim, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      const f1 = (await activeFactsFor(NORTHWIND)).find(f => f.fact === f1Claim)!;
+      expect(f1.source_markdown_slug).toBe('conversations/p2-rt1-a');
+
+      // Seed downstream derived fact F2 on NORTHWIND depending on facts:<f1.id>.
+      const f2Claim = 'Northwind Example uses passwordless auth.';
+      const f2Inserted = await engine.insertFact({
+        fact: f2Claim,
+        kind: 'fact',
+        entity_slug: NORTHWIND,
+        visibility: 'world',
+        source: 'synthesis:derived',
+      }, { source_id: SRC });
+      await engine.executeRaw(
+        `UPDATE facts SET source_markdown_slug = $1 WHERE id = $2`,
+        [NORTHWIND, f2Inserted.id],
+      );
+      await engine.executeRaw(
+        `INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id)
+         VALUES ('facts', $1, 'facts', $2) ON CONFLICT DO NOTHING`,
+        [String(f2Inserted.id), String(f1.id)],
+      );
+
+      // Raw legacy soft-delete aged > 72h on page A, then run retention purge.
+      await engine.softDeletePage('conversations/p2-rt1-a', { sourceId: SRC });
+      await engine.executeRaw(
+        `UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE source_id = $1 AND slug = $2`,
+        [SRC, 'conversations/p2-rt1-a'],
+      );
+      await purgeDeletedPagesCoordinated(engine, 72, { allowBulkPurge: true });
+
+      const nwActive = await activeFactsFor(NORTHWIND);
+      expect(nwActive.find(f => f.id === f1.id)?.source_markdown_slug).toBe('conversations/p2-rt1-c');
+      expect(nwActive.find(f => f.id === f2Inserted.id)?.expired_at).toBeNull();
+      const falsePurges = await engine.executeRaw<{ fact_hash: string }>(
+        `SELECT fact_hash FROM fact_purges WHERE source_id = $1 AND fact_hash = gbrain_fact_fingerprint($2)`,
+        [SRC, f2Claim],
+      );
+      expect(falsePurges).toHaveLength(0);
+
+      // P2-RT-2: coexisting unlinked #11165 pair (-5ms vs 5ms) and distinct-day events ->
+      // linking the older claim onto an entity MUST NOT supersede the contrasting/newer unlinked row.
+      const uNeg = await dispatchToolCall(engine, 'remember', {
+        fact: 'Offset changed by -5ms',
+        kind: 'fact',
+        visibility: 'world',
+        provenance: 'user-manual',
+        content_origin: 'user_said',
+        infer_entity: false,
+      }, { remote: false, sourceId: SRC });
+      const uPos = await dispatchToolCall(engine, 'remember', {
+        fact: 'Offset changed by 5ms',
+        kind: 'fact',
+        visibility: 'world',
+        provenance: 'user-manual',
+        content_origin: 'user_said',
+        infer_entity: false,
+      }, { remote: false, sourceId: SRC });
+      expect(uNeg.isError).toBeFalsy();
+      expect(uPos.isError).toBeFalsy();
+      const uNegId = Number((JSON.parse(uNeg.content[0]!.text) as { id: string }).id);
+      const uPosId = Number((JSON.parse(uPos.content[0]!.text) as { id: string }).id);
+      expect(uPosId).not.toBe(uNegId);
+
+      // Now link the OLDER negative claim onto ALICE -> MUST link uNegId, keeping uPosId active!
+      const linkedNeg = await dispatchToolCall(engine, 'remember', {
+        fact: 'Offset changed by -5ms',
+        kind: 'fact',
+        entity: ALICE,
+        visibility: 'world',
+        provenance: 'user-manual',
+        content_origin: 'user_said',
+      }, { remote: false, sourceId: SRC });
+      expect(linkedNeg.isError).toBeFalsy();
+      const linkedBody = JSON.parse(linkedNeg.content[0]!.text) as { superseded_fact_id?: string };
+      expect(Number(linkedBody.superseded_fact_id)).toBe(uNegId);
+      const posStillActive = await engine.executeRaw<{ id: number | string; expired_at: unknown }>(
+        `SELECT id, expired_at FROM facts WHERE id = $1`,
+        [uPosId],
+      );
+      expect(posStillActive[0]?.expired_at).toBeNull();
+
+      // Distinct-day unlinked events: linking 2025 event onto BOB MUST NOT supersede 2026 unlinked event!
+      const ev25 = await dispatchToolCall(engine, 'remember', {
+        fact: 'Annual offsite held in Tahoe',
+        kind: 'event',
+        visibility: 'world',
+        provenance: 'user-manual',
+        content_origin: 'user_said',
+        valid_from: '2025-06-15T12:00:00Z',
+        infer_entity: false,
+      }, { remote: false, sourceId: SRC });
+      const ev26 = await dispatchToolCall(engine, 'remember', {
+        fact: 'Annual offsite held in Tahoe',
+        kind: 'event',
+        visibility: 'world',
+        provenance: 'user-manual',
+        content_origin: 'user_said',
+        valid_from: '2026-06-15T12:00:00Z',
+        infer_entity: false,
+      }, { remote: false, sourceId: SRC });
+      const ev25Id = Number((JSON.parse(ev25.content[0]!.text) as { id: string }).id);
+      const ev26Id = Number((JSON.parse(ev26.content[0]!.text) as { id: string }).id);
+      expect(ev26Id).not.toBe(ev25Id);
+      const linkedEv25 = await dispatchToolCall(engine, 'remember', {
+        fact: 'Annual offsite held in Tahoe',
+        kind: 'event',
+        entity: BOB,
+        visibility: 'world',
+        provenance: 'user-manual',
+        content_origin: 'user_said',
+        valid_from: '2025-06-15T12:00:00Z',
+      }, { remote: false, sourceId: SRC });
+      expect(linkedEv25.isError).toBeFalsy();
+      const linkedEvBody = JSON.parse(linkedEv25.content[0]!.text) as { superseded_fact_id?: string };
+      expect(Number(linkedEvBody.superseded_fact_id)).toBe(ev25Id);
+      const ev26StillActive = await engine.executeRaw<{ id: number | string; expired_at: unknown }>(
+        `SELECT id, expired_at FROM facts WHERE id = $1`,
+        [ev26Id],
+      );
+      expect(ev26StillActive[0]?.expired_at).toBeNull();
+    });
   });
 }
