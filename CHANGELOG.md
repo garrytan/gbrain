@@ -53,6 +53,8 @@ identifiers and attribution are available in the pre-removal Git revision
 <!-- public-surface: no-behavior-change: removes the env.gbrain_direct_database_url field of engine status --json, which was never in a published version -->
 **`GBRAIN_DIRECT_DATABASE_URL` works as in v0.60.881.0.**
 
+**Update Hono to 4.13.26, which fixes a low-severity advisory in its AWS Lambda adapters.**
+
 ### Added
 
 - Add orthogonal 2D link identity and delete selectors (`LinkTypeFilter`, `LinkSourceFilter`, `LinkDeleteSelector`, `LinkIdentity`) and compile-time exhaustive page-dependent schema registry macros (`define_page_dependent_table!`, `define_system_table!`, `DependentFamily`) in `gbrain-contract` (kept strictly opt-in under `rust-next/stage1-integrated/`).
@@ -170,6 +172,8 @@ Notes imported before this release are still missing their attendees. Run `gbrai
 - A rollback to an older release, or back to one that was stable before, still works at any time.
 
 - `gbrain doctor`, `gbrain serve` and `gbrain engine status` treat `GBRAIN_DIRECT_DATABASE_URL` as they do in v0.60.881.0.
+
+- The `hono` override moves from `^4.13.16` to `^4.13.26` (GHSA-fchq-xxfc-3c5m). Hono comes in through the MCP SDK's HTTP transport. GBrain doesn't use the affected AWS Lambda adapters.
 
 ### To pin a brain again
 - An earlier upgrade may already have removed your pin. Check the `gbrain` entry in `~/.claude.json` (or under `CLAUDE_CONFIG_DIR`). Without `GBRAIN_BRAIN_ID` it is not pinned.
