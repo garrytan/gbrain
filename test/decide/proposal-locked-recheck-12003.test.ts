@@ -31,6 +31,8 @@ import { parseFactsFence } from '../../src/core/facts-fence.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
 import { getProposal, insertProposal } from '../../src/core/ai/decide/proposals-store.ts';
 import { applyProposalAction, type ConfirmedTiers, type ProposalAction } from '../../src/core/facts/proposal-supersede.ts';
+import { __resetCliRoutingForTests, installCliRouting } from '../../src/core/fix-routing.ts';
+import '../../src/core/operations.ts';
 import { maintenanceBeliefTransaction } from '../../src/core/belief/writers.ts';
 import { withCoordinatedWrite } from '../../src/core/persistence/context.ts';
 import { installFaultHook } from '../../src/core/persistence/fault-points.ts';
@@ -215,10 +217,12 @@ const accepted = async (b: Brain) => {
   expect((await applyProposalAction(b.engine, id, 'accept', b.config)).status).toBe('accepted');
   return id;
 };
+/** Runs `gbrain --brain work-brain decide proposals ...`. */
 async function runCli(b: Brain, args: string[]): Promise<{ exit: number; out: string }> {
   const lines: string[] = [], log = console.log;
   console.log = (...a: unknown[]) => { lines.push(a.join(' ')); };
-  try { return { exit: await runProposalsCommand(b.engine, args), out: lines.join('\n') }; } finally { console.log = log; }
+  installCliRouting(() => ({ brain: 'work-brain', source: b.other }));
+  try { return { exit: await runProposalsCommand(b.engine, args), out: lines.join('\n') }; } finally { console.log = log; __resetCliRoutingForTests(); }
 }
 const oldFact = async (b: Brain) => (await b.engine.executeRaw<{ expired_at: unknown; superseded_by: unknown }>('SELECT expired_at, superseded_by::int AS superseded_by FROM facts WHERE id=$1', [b.oldId]))[0];
 
@@ -275,7 +279,7 @@ for (const backend of backends) for (const managed of [true, false]) {
       expect(out).toContain(`proposal ${id}: undo refused (new_fact_changed)`);
       expect(out).toContain(`old #${b.oldId}: Alice leads research [people/alice-example, source ${b.sourceId}, private]`);
       expect(out).toContain(`new #${b.newId}: Alice leads design [people/bob-example, source ${b.sourceId}, private]`);
-      expect(out).toContain('gbrain remember --visibility private');
+      expect(out).toContain('gbrain remember --visibility private --brain work-brain.');
     }), 60_000);
 
     test('accept refuses when the owner confirms the old fact before commit, or did since the last prompt', () => withBrain(backend, managed, async b => {
@@ -296,6 +300,7 @@ for (const backend of backends) for (const managed of [true, false]) {
       await raise('user_confirmed');
       const confirmed = await b.state();
       expect(await accept(seen)).toEqual(refused);
+      expect(await accept({ old: 'user_confirmed', new: 'external_untrusted' })).toEqual(refused);
       expect(await b.state()).toEqual(confirmed);
       expect(await accept({ old: 'user_confirmed', new: fresh })).toEqual({ id, action: 'accept', status: 'accepted' });
       expect(await applyProposalAction(b.engine, id, 'undo', b.config)).toEqual({ id, action: 'undo', status: 'undone' });
@@ -320,7 +325,7 @@ for (const backend of backends) for (const managed of [true, false]) {
       const refused = await accept(() => raise('user_confirmed'));
       expect(refused.exit).toBe(1);
       expect(refused.out).toContain(`proposal ${id}: accept refused (confirmation_required)`);
-      expect(refused.out).toContain(`gbrain decide proposals accept ${id} in a terminal`);
+      expect(refused.out).toContain(`run gbrain decide proposals accept ${id} --brain work-brain in a terminal`);
       expect(await oldFact(b)).toEqual({ expired_at: null, superseded_by: null });
       expect(await accept(async () => {})).toMatchObject({ exit: 0 });
       expect(await oldFact(b)).toMatchObject({ superseded_by: b.newId });
