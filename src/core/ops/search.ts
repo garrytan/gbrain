@@ -64,7 +64,7 @@ import { declaredNames, titleName } from '../mentions/aliases.ts';
 import { aliasPhrase, resolveQueryEntity, wholeQueryEntityNames, withAliasFanOut, type FanoutMeta, type ResolvedEntity } from '../search/alias-fanout.ts';
 import { entitySavedFacts, stripCollapseColumns } from '../search/entity-facts.ts';
 import { FACT_MATCH_STOPWORDS, matchingSavedFacts } from '../search/saved-facts-match.ts';
-import { collapseFactReads } from '../facts/capture-dedup.ts';
+import { collapseFactReads, sharesMention } from '../facts/capture-dedup.ts';
 import { mentionCoverageNotice, readMentionCoverage } from '../mentions/coverage.ts';
 import { keepEnumeratedRows, keywordCountMeta, keywordOnlyBounds, parseSearchPaging, queryKeywordCountFilters, queryUnlistedCountFilters, readKeywordPage, runKeywordOnlySearch, startKeywordCount, withCountMeta } from '../search/keyword-paging.ts';
 import { searchLimitCap } from '../search/eval-pool-depth.ts';
@@ -458,7 +458,7 @@ async function buildRetrievalResponseMeta(
   const factRowIds = new Set((results as SearchResult[]).flatMap(r => r.fact_row ? [r.fact_row.id] : []));
   // #7043: a matched fact may copy an entity fact; the merged list collapses again before the response.
   const merged = await collapseFactReads(ctx.engine, [...entityFacts,
-    ...matched.facts.filter(m => !entityFacts.some(e => e.id === m.id)).map(({ corrected_by: _, ...m }) => m)].filter(f => !factRowIds.has(f.id)), { excludePrivate, ...(opts.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : {}) });
+    ...matched.facts.filter(m => !entityFacts.some(e => e.id === m.id || sharesMention(e, m))).map(({ corrected_by: _, ...m }) => m)].filter(f => !factRowIds.has(f.id)), { excludePrivate, ...(opts.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : {}) });
   const shownAs = new Map([...factRowIds].map(id => [id, id]));
   for (const f of merged) for (const id of f.collapsed_ids ?? [f.id]) shownAs.set(id, f.id);
   // #7938: the matcher's correction decisions cover facts its cap cut, which the entity facts can bring back. A

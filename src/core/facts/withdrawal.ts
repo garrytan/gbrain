@@ -15,7 +15,7 @@ import { factWithdrawalSubjectSql, onOwnedMemoryPageSql } from '../access/member
 import { ownedMemorySubjectSql, unbackedEntitySql } from './withdrawal-schema.ts';
 import { dropWithdrawnLabels } from '../people/purge.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
-import { evaluateExactDedupGuard } from './exact-dedup-guard.ts';
+import { areDistinctDatedEvents, evaluateExactDedupGuard, splitEventOccurrences } from './exact-dedup-guard.ts';
 import { readDedupVetoMode } from './idf-veto.ts';
 
 export interface WithdrawalCommit {
@@ -104,6 +104,8 @@ export interface ActiveWithdrawalSiblings {
   targetId: number;
   /** Other active rows that represent the same exact claim and would be expired alongside targetId. */
   exactDuplicates: number[];
+  /** Mentions of the same event on other days (splitEventOccurrences): the target's own fact, stored once per day. */
+  sameOccurrence: number[];
   /** Other active rows sharing gbrain_fact_fingerprint that are semantically distinct (#11165 / distinct dated event). */
   fingerprintCollisions: number[];
 }
@@ -149,17 +151,19 @@ export async function findActiveWithdrawalSiblings(
       ORDER BY id`,
     [sourceId, target.visibility, target.fact_hash, target.subject, id],
   );
-  if (!siblings.length) return { targetId: id, exactDuplicates: [], fingerprintCollisions: [] };
+  if (!siblings.length) return { targetId: id, exactDuplicates: [], sameOccurrence: [], fingerprintCollisions: [] };
   const vetoMode = await readDedupVetoMode(engine);
+  const sameClaim = siblings.filter(sib => evaluateExactDedupGuard({ fact: target.fact }, { fact: sib.fact }, { vetoMode }).allowed);
+  const occurrence = new Set(splitEventOccurrences([target, ...sameClaim]).find(rows => rows.includes(target)));
   const exactDuplicates: number[] = [];
+  const sameOccurrence: number[] = [];
   const fingerprintCollisions: number[] = [];
   for (const sib of siblings) {
-    const sid = Number(sib.id);
-    const guard = evaluateExactDedupGuard(target, sib, { vetoMode });
-    if (guard.allowed) exactDuplicates.push(sid);
-    else fingerprintCollisions.push(sid);
+    if (sameClaim.includes(sib) && !areDistinctDatedEvents(target, sib)) exactDuplicates.push(Number(sib.id));
+    else if (occurrence.has(sib)) sameOccurrence.push(Number(sib.id));
+    else fingerprintCollisions.push(Number(sib.id));
   }
-  return { targetId: id, exactDuplicates, fingerprintCollisions };
+  return { targetId: id, exactDuplicates, sameOccurrence, fingerprintCollisions };
 }
 
 export async function recordFactWithdrawal(

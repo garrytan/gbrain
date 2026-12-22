@@ -82,3 +82,31 @@ export function isSafeExactDuplicateMatch(
 ): boolean {
   return evaluateExactDedupGuard(candidate, existing, opts).allowed;
 }
+
+/** Copies of one event at most this many days apart are mentions of one occurrence; a longer gap starts another. */
+export const SAME_EVENT_WINDOW_DAYS = 60;
+
+/**
+ * Splits copies of one claim into occurrences. Dated events are ordered by UTC day and linked while each gap is at most
+ * SAME_EVENT_WINDOW_DAYS, so the split is the same whatever order the rows were stored or read in. An undated or
+ * non-event copy says nothing about which occurrence it means: it joins the earliest one and never links two.
+ */
+export function splitEventOccurrences<T extends Pick<ExactDedupFactLike, 'kind' | 'valid_from'>>(rows: readonly T[]): T[][] {
+  const dayOf = (row: T) => (row.kind === 'event' ? utcCalendarDay(row.valid_from) : null);
+  const dated = rows.flatMap(row => { const day = dayOf(row); return day === null ? [] : [{ row, at: Date.parse(day) }]; }).sort((a, b) => a.at - b.at);
+  const occurrences: T[][] = [];
+  dated.forEach(({ row, at }, i) => {
+    if (i > 0 && at - dated[i - 1]!.at <= SAME_EVENT_WINDOW_DAYS * 86_400_000) occurrences[occurrences.length - 1]!.push(row);
+    else occurrences.push([row]);
+  });
+  const rest = rows.filter(row => dayOf(row) === null);
+  if (rest.length) occurrences.length ? occurrences[0]!.push(...rest) : occurrences.push(rest);
+  return occurrences;
+}
+
+/** The copies that date an occurrence: its events on the earliest day, or every copy when none is a dated event. */
+export function datingCopies<T extends Pick<ExactDedupFactLike, 'kind' | 'valid_from'>>(occurrence: readonly T[]): readonly T[] {
+  const days = occurrence.map(row => (row.kind === 'event' ? utcCalendarDay(row.valid_from) : null));
+  const first = days.reduce((a, b) => (a === null || (b !== null && b < a) ? b : a), null);
+  return first === null ? occurrence : occurrence.filter((_, i) => days[i] === first);
+}

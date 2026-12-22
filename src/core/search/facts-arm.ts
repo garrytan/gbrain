@@ -27,7 +27,8 @@ import { truncateUtf8 } from '../text-safe.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { enforceTokenBudget, resultTokens } from './token-budget.ts';
 import { configFlagOn, factDateHeader, factObservationDates } from './evidence-date.ts';
-import { collapseFactReads } from '../facts/capture-dedup.ts';
+import { SAVED_FACTS_COLLAPSE_WINDOW } from './entity-facts.ts';
+import { collapseFactReads, type CollapseReadScope } from '../facts/capture-dedup.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { conversationSignal } from './evidence-delivery.ts';
 import { factsFromQuotedPages } from './transcript-quote.ts';
@@ -227,17 +228,25 @@ async function poolScope(engine: BrainEngine, scope: FactsArmScope): Promise<Fac
 
 const day = (v: Date | string | null) => (v ? new Date(v).toISOString().slice(0, 10) : null);
 
-/** The active facts that match `query`, newest valid_from first (at most MAX_FACT_ROWS). */
+/** One candidate per claim (capture-dedup.ts `collapseFactReads`), as id and the ids it stands for, in the given order. */
+async function collapseCandidates(engine: BrainEngine, facts: FactCandidate[], scope?: CollapseReadScope): Promise<Array<{ id: number; ids: number[] }>> {
+  const rows = facts.map(c => ({ ...c, id: Number(c.id), created_at: c.created_at ?? c.valid_from ?? new Date(0), visibility: c.visibility ?? '', attributed_to: c.attributed_to ?? null }));
+  return (await collapseFactReads(engine, rows, scope)).map(r => ({ id: r.id, ids: r.collapsed_ids ?? [r.id] }));
+}
+
+/** The active facts that match `query`, one per claim, newest valid_from first (at most MAX_FACT_ROWS). */
 export async function matchQueryFacts(engine: BrainEngine, query: string, scope: FactsArmScope, queryEmbedding?: Float32Array | null): Promise<FactCandidate[]> {
-  const { candidates } = await collectFactCandidates(engine, query, await poolScope(engine, scope), queryEmbedding, { depth: { keyword: 50, cosine: 10, entity: MAX_FACT_ROWS } });
+  const pool = await poolScope(engine, scope);
+  const { candidates } = await collectFactCandidates(engine, query, pool, queryEmbedding, { depth: { keyword: 50, cosine: 10, entity: SAVED_FACTS_COLLAPSE_WINDOW } });
   const ops = scope.operators;
   const terms = queryTerms(query);
   const matched = (c: FactCandidate) => { const haystack = `${c.fact} ${c.entity_slug ?? ''}`.toLowerCase(); return terms.filter(t => haystack.includes(t)).length; };
-  return candidates
+  const relevant = candidates
     .filter(c => !(ops?.hasExclusions && matchesNegativeFilter(c.fact, ops)))
     .filter(c => c.entity || (c.similarity ?? -1) >= FACT_COSINE_MIN || (terms.length > 0 && matched(c) >= Math.max(Math.min(2, terms.length), Math.ceil(terms.length * TERM_SHARE_MIN))))
-    .sort((a, b) => factRecency(b) - factRecency(a) || Number(b.id) - Number(a.id))
-    .slice(0, MAX_FACT_ROWS);
+    .sort((a, b) => factRecency(b) - factRecency(a) || Number(b.id) - Number(a.id));
+  const byId = new Map(relevant.map(c => [Number(c.id), c]));
+  return (await collapseCandidates(engine, relevant, { excludePrivate: pool.excludePrivate })).slice(0, MAX_FACT_ROWS).map(r => byId.get(r.id)!);
 }
 
 /**
@@ -429,8 +438,7 @@ async function applyFactReserve(engine: BrainEngine, query: string, results: Sea
     const maxRows = policy.rowShare === null ? Math.min(policy.maxRows, callerRows || policy.maxRows) : Math.min(policy.maxRows, Math.max(1, Math.floor(rowCap * policy.rowShare)));
     // GBRA-574 A2: copies of one claim (exact fingerprint, capture-dedup.ts) take one row, shown as first stated; a differing value never merges.
     const byId = new Map(scored.map(c => [Number(c.id), c]));
-    const collapsed = await collapseFactReads(engine, scored.map(c => ({ ...c, id: Number(c.id), created_at: c.created_at ?? c.valid_from ?? new Date(0), visibility: c.visibility ?? '', attributed_to: c.attributed_to ?? null })), { mergeEventDates: true });
-    const members = collapsed.map(r => (r.collapsed_ids ?? [r.id]).map(id => byId.get(id)!));
+    const members = (await collapseCandidates(engine, scored, { mergeEventDates: true })).map(r => r.ids.map(id => byId.get(id)!));
     // GBRA-574 B5: later facts that retract or call off a pooled fact, read under the same policy.
     const rawAnswers = policy.dated ? await laterRetractions(engine, scope, members.flat()).catch(() => new Map<number, FactCandidate[]>()) : new Map<number, FactCandidate[]>();
     const answers = ops?.hasExclusions

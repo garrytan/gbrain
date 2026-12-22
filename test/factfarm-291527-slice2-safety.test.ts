@@ -782,6 +782,149 @@ for (const backend of testBackends()) {
       expect((await datedEventRows()).map(r => r.valid_from!.slice(0, 10))).toEqual(['2025-01-10', '2026-01-10']);
     });
 
+    const MOVED = 'Alice Example moved to Oslo.';
+    const day = (n: number) => new Date(Date.UTC(2025, 0, 1 + n)).toISOString().slice(0, 10);
+
+    /** One conversation per entry, published in the given order: an event stated on that day (null: the row has no date). */
+    async function mentionMove(days: Array<number | null>) {
+      for (const n of days) {
+        const slug = `conversations/oslo-${n ?? 'undated'}`;
+        await seedConversationPage(slug, MOVED);
+        await publishConv(SRC, slug, [{ entity_slug: ALICE, fact: MOVED, kind: 'event', visibility: 'world', source: CONV_SOURCE,
+          ...(n === null ? {} : { valid_from: new Date(`${day(n)}T09:00:00Z`) }) }], { scope: 'full' });
+      }
+    }
+
+    async function clearMentions() {
+      for (const table of ['learning_items', 'facts']) await engine.executeRaw(`DELETE FROM ${table}`);
+    }
+
+    async function call(op: string, params: Record<string, unknown>) {
+      const res = await dispatchToolCall(engine, op, params, { remote: false, sourceId: SRC });
+      expect(res.isError).toBeFalsy();
+      return JSON.parse((res.content[0] as { text: string }).text);
+    }
+
+    /** How many facts each reader shows for the move, and the dates recall gives them. */
+    async function shownMoves() {
+      const recalled = (await recallActive(ALICE)).facts as Array<{ valid_from?: string | null }>;
+      const found = await call('query', { query: 'Where did Alice Example move?', expand: false });
+      const card = (await call('entity', { name: ALICE })) as { card: { active_fact_count: number; recent_facts?: unknown[] } };
+      await runPhaseLearningDerive(engine, { runId: randomUUID(), dryRun: false });
+      const learned = await readLearned(engine, localCtx(), { sourceIds: [SRC], since: new Date('2000-01-01T00:00:00Z'), limit: 20 });
+      return {
+        recall: recalled.length,
+        query: ((Array.isArray(found) ? found : found.results) as Array<{ result_type?: string }>).filter(r => r.result_type === 'fact').length,
+        card: card.card.active_fact_count,
+        cardFacts: card.card.recent_facts?.length ?? 0,
+        learned: learned.items.filter(i => i.kind === 'fact_added').length,
+        dates: recalled.map(f => f.valid_from?.slice(0, 10) ?? null).sort(),
+      };
+    }
+    const shown = (n: number, dates: Array<string | null>) => ({ recall: n, query: n, card: n, cardFacts: n, learned: n, dates });
+
+    test('WINDOW-1: an event restated within 60 days is one fact, and at 61 days it is two', async () => {
+      for (const [gap, dates] of [[4, [day(0)]], [59, [day(0)]], [60, [day(0)]], [61, [day(0), day(61)]], [365, [day(0), day(365)]]] as const) {
+        for (const order of [[0, gap], [gap, 0]]) {
+          await clearMentions();
+          await mentionMove(order);
+          expect({ order, ...await shownMoves() }).toEqual({ order, ...shown(dates.length, [...dates]) });
+        }
+      }
+    }, 120_000);
+
+    test('WINDOW-2: mentions chained by gaps of 60 days or less are one fact in every reading order', async () => {
+      const orders = [[0, 40, 80], [0, 80, 40], [40, 0, 80], [40, 80, 0], [80, 0, 40], [80, 40, 0]];
+      for (const order of orders) {
+        await clearMentions();
+        await mentionMove(order);
+        expect({ order, ...await shownMoves() }).toEqual({ order, ...shown(1, [day(0)]) });
+        await clearMentions();
+        await mentionMove(order.map(n => n * 2));
+        expect({ order, doubled: true, ...await shownMoves() }).toEqual({ order, doubled: true, ...shown(3, [day(0), day(80), day(160)]) });
+      }
+    }, 120_000);
+
+    test('WINDOW-3: an undated copy joins a dated event and never links two of them', async () => {
+      for (const order of [[0, null], [null, 0]]) {
+        await clearMentions();
+        for (const n of order) {
+          await engine.insertFact({ fact: MOVED, kind: 'event', entity_slug: ALICE, visibility: 'world', source: CONV_SOURCE,
+            ...(n === null ? {} : { valid_from: new Date(`${day(n)}T09:00:00Z`) }) }, { source_id: SRC });
+          if (n === null) await engine.executeRaw('UPDATE facts SET valid_from = NULL WHERE id = (SELECT max(id) FROM facts)');
+        }
+        expect({ order, ...await shownMoves() }).toEqual({ order, ...shown(1, [day(0)]) });
+      }
+      for (const order of [[0, null, 100], [null, 100, 0], [100, 0, null]]) {
+        await clearMentions();
+        for (const n of order) {
+          await engine.insertFact({ fact: MOVED, kind: 'event', entity_slug: ALICE, visibility: 'world', source: CONV_SOURCE,
+            ...(n === null ? {} : { valid_from: new Date(`${day(n)}T09:00:00Z`) }) }, { source_id: SRC });
+          if (n === null) await engine.executeRaw('UPDATE facts SET valid_from = NULL WHERE id = (SELECT max(id) FROM facts)');
+        }
+        expect({ order, ...await shownMoves() }).toEqual({ order, ...shown(2, [day(0), day(100)]) });
+      }
+    }, 120_000);
+
+    test('WINDOW-4: learned_undo removes every mention of one event and is refused when it would take a second event with it', async () => {
+      await mentionMove([0, 40, 80]);
+      await runPhaseLearningDerive(engine, { runId: randomUUID(), dryRun: false });
+      const [item] = (await readLearned(engine, localCtx(), { sourceIds: [SRC], since: new Date('2000-01-01T00:00:00Z'), limit: 20 })).items.filter(i => i.kind === 'fact_added');
+      expect((await undoItems(engine, localCtx(), null, [Number(item!.id)], null)).map(d => d.status)).toEqual(['undone']);
+      expect(await activeFactsFor(ALICE)).toHaveLength(0);
+
+      await engine.executeRaw('DELETE FROM fact_withdrawals');
+      await clearMentions();
+      await mentionMove([0, 200]);
+      await runPhaseLearningDerive(engine, { runId: randomUUID(), dryRun: false });
+      const [apart] = (await readLearned(engine, localCtx(), { sourceIds: [SRC], since: new Date('2000-01-01T00:00:00Z'), limit: 20 })).items.filter(i => i.kind === 'fact_added');
+      expect((await undoItems(engine, localCtx(), null, [Number(apart!.id)], null)).map(d => d.status)).toEqual(['refused']);
+      expect(await activeFactsFor(ALICE)).toHaveLength(2);
+    });
+
+    test('WINDOW-5: learned lists one item for a chain whose middle mention arrives after both ends were recorded', async () => {
+      const listed = async () => {
+        await runPhaseLearningDerive(engine, { runId: randomUUID(), dryRun: false });
+        return (await readLearned(engine, localCtx(), { sourceIds: [SRC], since: new Date('2000-01-01T00:00:00Z'), limit: 20 })).items.filter(i => i.kind === 'fact_added').length;
+      };
+      const seen: number[] = [];
+      for (const n of [0, 80, 40]) {
+        await mentionMove([n]);
+        seen.push(await listed());
+      }
+      expect(seen).toEqual([1, 2, 1]);
+
+      await clearMentions();
+      const inOrder: number[] = [];
+      for (const n of [0, 40, 80]) {
+        await mentionMove([n]);
+        inOrder.push(await listed());
+      }
+      expect(inOrder).toEqual([1, 1, 1]);
+      const [items] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM learning_items WHERE target_table = 'facts'`);
+      expect(items!.n).toBe(1);
+    });
+
+    test('WINDOW-6: an unbudgeted query fills its fact rows with different facts, not mentions of one event', async () => {
+      await mentionMove([0, 4, 8]);
+      for (const fact of ['Alice Example moved the design review.', 'Alice Example moved the budget meeting.']) {
+        await engine.insertFact({ fact, kind: 'fact', entity_slug: ALICE, visibility: 'world', source: CONV_SOURCE, valid_from: new Date('2024-06-01T00:00:00Z') }, { source_id: SRC });
+      }
+      const found = await call('query', { query: 'What did Alice Example move?', expand: false });
+      const rows = (Array.isArray(found) ? found : found.results) as Array<{ result_type?: string; chunk_text: string }>;
+      expect(new Set(rows.filter(r => r.result_type === 'fact').map(r => r.chunk_text.split('): ')[1])).size).toBe(3);
+    });
+
+    test('WINDOW-7: saved_facts shows one row for an event mentioned more often than one read fetches', async () => {
+      await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, valid_from, created_at)
+        SELECT $1, $2, $3, 'event', 'world', $4, '2023-01-01T09:00:00Z'::timestamptz + g * interval '7 days', now() - g * interval '1 minute' FROM generate_series(0, 79) g`,
+        [SRC, ALICE, MOVED, CONV_SOURCE]);
+      const res = await dispatchToolCall(engine, 'search', { query: 'Alice Example moved Oslo' }, { remote: false, sourceId: SRC });
+      const saved = (res as { _meta?: { retrieval?: { saved_facts?: Array<{ fact: string }> } } })._meta?.retrieval?.saved_facts ?? [];
+      expect(saved).toHaveLength(1);
+      expect(saved[0]!.fact).toContain(MOVED);
+    });
+
     test('P4-RT-3 (findDuplicateFacts transitive clustering preserves distinct dated kind=event rows when an older undated/fact copy shares the fingerprint)', async () => {
       const claim = 'Alice Example spoke at the annual summit.';
       await seedConversationPage('conversations/p4-rt3-a', 'Summit history.');

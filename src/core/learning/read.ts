@@ -10,6 +10,7 @@ import type { BrainEngine, FactAttribution, FactRow } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { collapseFactReads } from '../facts/capture-dedup.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
+import { otherEventMentions } from './event-mentions.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { ownerMemberId } from '../access/owner.ts';
 import { appliesRemoteReadPolicy, callerIsOwner, currentCallerAccess, privatePagesFilterForCaller, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
@@ -199,11 +200,15 @@ export async function liveItems(engine: BrainEngine, ctx: OperationContext, f: C
           list.push(String(a.row.id));
           byFactId.set(a.id, list);
         }
-        const collapsed = await collapseFactReads(engine, afterSlots, { excludePrivate: f.excludePrivate });
-        for (const rep of collapsed) {
+        const own = new Map(afterSlots.map(a => [a.id, a]));
+        const mentions = own.size > 1 ? await otherEventMentions(engine, afterSlots, liveFactSql('f', f)) : [];
+        const collapsed = await collapseFactReads(engine, [...afterSlots, ...mentions], { excludePrivate: f.excludePrivate });
+        for (const shown of collapsed) {
+          const rep = own.get(shown.id) ?? (shown.collapsed_ids ?? []).map(id => own.get(id)).find(a => a !== undefined);
+          if (!rep) continue;
           survivingFacts.push(rep.row);
           if (window.collapsedItemIds) {
-            const groupFactIds = rep.collapsed_ids ?? [rep.id];
+            const groupFactIds = shown.collapsed_ids ?? [shown.id];
             const itemIds = [...new Set(groupFactIds.flatMap(fid => byFactId.get(fid) ?? []))];
             window.collapsedItemIds.set(String(rep.row.id), itemIds);
           }

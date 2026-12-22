@@ -37,6 +37,7 @@ import { recordDuplicateQuestions } from './duplicates.ts';
 import { keylessThinContacts } from '../cycle/enrich-thin.ts';
 import { collapseFactReads } from '../facts/capture-dedup.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
+import { otherEventMentions } from './event-mentions.ts';
 import type { FactAttribution, FactRow } from '../engine.ts';
 
 export const LEARNING_WATERMARK_KEY = 'learning.derive.watermark';
@@ -157,10 +158,14 @@ async function deriveFactLearningItems(
       const priorAccepted = acceptedByKind.get(learningKind) ?? [];
       const priorIds = new Set<number>([...existingIds, ...priorAccepted.map(r => r.id)]);
       const combined = [...(existingByKind.get(learningKind) ?? []), ...priorAccepted, ...afterSlots];
-      const collapsed = await collapseFactReads(engine, combined);
-      for (const rep of collapsed) {
-        const groupIds = rep.collapsed_ids ?? [rep.id];
+      const mentions = await otherEventMentions(engine, combined, 'f.expired_at IS NULL AND f.superseded_by IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())');
+      const fresh = new Map(afterSlots.map(r => [r.id, r]));
+      const collapsed = await collapseFactReads(engine, [...combined, ...mentions]);
+      for (const shown of collapsed) {
+        const groupIds = shown.collapsed_ids ?? [shown.id];
         if (groupIds.some(id => priorIds.has(id))) continue;
+        const rep = fresh.get(shown.id) ?? groupIds.map(id => fresh.get(id)).find(r => r !== undefined);
+        if (!rep) continue;
         if (priorAccepted.length >= cap) {
           truncated = true;
           break;

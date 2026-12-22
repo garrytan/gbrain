@@ -45,7 +45,7 @@ import {
   evaluateDedupVeto, readDedupVetoMode,
   type DedupVetoContext, type DedupVetoMode, type DedupVetoResult,
 } from './idf-veto.ts';
-import { isSafeExactDuplicateMatch } from './exact-dedup-guard.ts';
+import { datingCopies, isSafeExactDuplicateMatch, splitEventOccurrences } from './exact-dedup-guard.ts';
 
 export const CAPTURE_LANES = ['hook:writeback', 'sweep:corpus', 'hook:compact'] as const;
 export const CAPTURE_DEDUP_WINDOW_MS = 15 * 60 * 1000;
@@ -423,7 +423,9 @@ export type CollapsedHotFact<R extends CollapsibleFact> = R & { entity_slugs?: s
  * (fingerprint, entity) group; groups of different entities merge only when
  * the claim names one of them. Input order is preserved by representative.
  * A group holding claims from two different known speakers (user and
- * assistant) also splits by speaker, so one never hides the other.
+ * assistant) also splits by speaker, so one never hides the other. Dated
+ * events also split by occurrence (exact-dedup-guard.ts), and an occurrence is
+ * shown by the newest copy of its earliest day.
  */
 /** `members` (optional) receives raw row id -> emitted representative id, so delta can advance its facts keyset through raw rows. */
 export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainEngine, sourceId: string, rows: R[], members?: Map<number, number>, scope?: CollapseReadScope): Promise<CollapsedHotFact<R>[]> {
@@ -437,7 +439,6 @@ export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainE
     ? await entityNames(engine, sourceId, multiEntity.flatMap(group => group.flatMap(r => r.entity_slug ? [r.entity_slug] : [])), scope)
         .catch(err => { if (scope?.beforeDate) rethrowCapabilityRefusal(err); return new Map<string, string[]>(); })
     : new Map<string, string[]>();
-  const comparable = (row: R) => scope?.mergeEventDates ? { fact: row.fact } : row;
   const clusterOf = new Map<R, R[]>();
   for (const group of byFingerprint.values()) {
     const named = group.some(r => r.entity_slug && claimNamesEntity(r.fact, names.get(r.entity_slug) ?? []));
@@ -449,13 +450,13 @@ export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainE
       clusters.set(key, [...(clusters.get(key) ?? []), row]);
     }
     for (const bucket of clusters.values()) {
-      const subclusters: R[][] = [];
-      for (const row of bucket) {
-        const match = subclusters.find(sc => sc.every(m => isSafeExactDuplicateMatch(comparable(row), comparable(m))));
+      const claims: R[][] = [];
+      for (const row of [...bucket].sort((a, b) => (a.fact < b.fact ? -1 : a.fact > b.fact ? 1 : a.id - b.id))) {
+        const match = claims.find(sc => sc.every(m => isSafeExactDuplicateMatch({ fact: row.fact }, { fact: m.fact })));
         if (match) match.push(row);
-        else subclusters.push([row]);
+        else claims.push([row]);
       }
-      for (const cluster of subclusters) for (const row of cluster) clusterOf.set(row, cluster);
+      for (const claim of claims) for (const cluster of scope?.mergeEventDates ? [claim] : splitEventOccurrences(claim)) for (const row of cluster) clusterOf.set(row, cluster);
     }
   }
   const out: CollapsedHotFact<R>[] = [];
@@ -464,12 +465,20 @@ export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainE
     const cluster = clusterOf.get(row)!;
     if (emitted.has(cluster)) continue;
     emitted.add(cluster);
-    const newest = cluster.reduce((a, b) => b.created_at.getTime() > a.created_at.getTime() || b.created_at.getTime() === a.created_at.getTime() && b.id > a.id ? b : a);
+    const newest = (scope?.mergeEventDates ? cluster : datingCopies(cluster)).reduce((a, b) => b.created_at.getTime() > a.created_at.getTime() || b.created_at.getTime() === a.created_at.getTime() && b.id > a.id ? b : a);
     if (members) for (const r of cluster) members.set(r.id, newest.id);
     const slugs = [...new Set([newest.entity_slug, ...cluster.map(r => r.entity_slug)].filter((s): s is string => !!s))];
     out.push(slugs.length > 1 ? { ...newest, entity_slugs: slugs } : newest);
   }
   return out;
+}
+
+/**
+ * True when two collapsed rows stand for one event: they share a mention. Two reads that each fetch a bounded number of
+ * an event's mentions can show it by mentions too far apart to collapse again.
+ */
+export function sharesMention(a: { id: number; kind?: string | null; collapsed_ids?: number[] }, b: { id: number; collapsed_ids?: number[] }): boolean {
+  return a.kind === 'event' && (a.collapsed_ids ?? [a.id]).some(id => (b.collapsed_ids ?? [b.id]).includes(id));
 }
 
 /** A row of a read that spans sources and visibilities; `created_at` may arrive as text from a raw read. */
