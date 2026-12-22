@@ -62,12 +62,16 @@ export const AUTOPILOT_CRON_SCHEDULE = '*/5 * * * *';
 /** Every command a release has written after the schedule for the brain at `brainHome`, the current one first. */
 function autopilotCronCommands(job: AutopilotJob, brainHome: string): string[] {
   const command = (log: string, marker: string | null) => `${shellQuote(join(brainHome, 'autopilot-run.sh'))} >> ${shellQuote(log)} 2>&1${marker ? ` ${marker}` : ''}`;
-  // Before per-brain names (#5195) no line had a marker, and every brain logged under $HOME.
-  const legacy = command(`${process.env.HOME || ''}/.gbrain/autopilot.log`, null);
-  if (job.kind === 'unassigned') return [legacy];
-  // A brain on another volume than the home logs under ~/Library on macOS (#8017).
-  const logs = [...(brainHome === job.homeDir ? [job.logPath] : []), join(brainHome, 'autopilot.log'), join(homedir(), 'Library', 'Logs', 'gbrain', `${job.launchdLabel}.log`)];
-  return [...logs.map(log => command(log, job.cronMarker)), legacy];
+  const log = join(brainHome, 'autopilot.log');
+  return [
+    ...(brainHome === job.homeDir ? [command(job.logPath, job.cronMarker)] : []),
+    command(log, job.cronMarker),
+    // A brain on another volume than the home logs under ~/Library on macOS (#8017).
+    command(join(homedir(), 'Library', 'Logs', 'gbrain', `${job.launchdLabel}.log`), job.cronMarker),
+    // Before per-brain names (#5195) no line had a marker, and every brain logged under $HOME, which for the default brain is its own.
+    command(log, null),
+    command(`${process.env.HOME || ''}/.gbrain/autopilot.log`, null),
+  ];
 }
 
 /** The line `--install` writes for this brain. */

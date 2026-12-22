@@ -116,6 +116,7 @@ cat "$1" > '${table}'
       ['since b7e3005b: a HOME that ends in a slash', () => ({ line: cron(`${home}/.gbrain`, `${home}//.gbrain/autopilot.log`), env: { HOME: `${home}/` } })],
       ['since 99dd1a08: another GBRAIN_HOME, logging under HOME, before it has an id', work => ({ line: cron(`${work}/.gbrain`, `${home}/.gbrain/autopilot.log`), env: { GBRAIN_HOME: work } })],
       ['since 99dd1a08: the same line once the brain has an id', (work) => { seedId(work); return { line: cron(`${work}/.gbrain`, `${home}/.gbrain/autopilot.log`), env: { GBRAIN_HOME: work } }; }],
+      ['since b7e3005b: a default brain that is now reached through GBRAIN_HOME', work => ({ line: cron(`${work}/.gbrain`, `${work}/.gbrain/autopilot.log`), env: { GBRAIN_HOME: work } })],
       ['since 0588aea6: another brain, with its id and its own log', (work) => { seedId(work); return { line: cron(`${work}/.gbrain`, `${work}/.gbrain/autopilot.log`, ID), env: { GBRAIN_HOME: work } }; }],
       ['since 0588aea6: that brain after its home moved', (work) => { seedId(work, '/srv/before the move/.gbrain'); return { line: cron('/srv/before the move/.gbrain', '/srv/before the move/.gbrain/autopilot.log', ID), env: { GBRAIN_HOME: work } }; }],
       ['since ed76db07: macOS with the cron target and the brain on another volume', (work) => { seedId(work); return { line: cron(`${work}/.gbrain`, `${home}/Library/Logs/gbrain/com.gbrain.autopilot.0a1b2c3d.log`, ID), env: { GBRAIN_HOME: work } }; }],
@@ -162,13 +163,12 @@ cat "$1" > '${table}'
     expect(again.stdout).toContain('Crontab entry already exists');
     expect(again.stdout).toContain(named);
 
-    for (const env of [{}, { GBRAIN_HOME: join(root, 'work') }]) {
-      const table1 = readFileSync(table, 'utf-8');
+    for (const [env, after] of [[{ GBRAIN_HOME: join(root, 'work') }, readFileSync(table, 'utf-8')], [{}, mine]] as const) {
       const result = uninstall(env, home);
       expect(result.status).toBe(0);
       expect(result.stdout).toContain('unchanged');
       expect(result.stdout + result.stderr).not.toContain('example-secret');
-      expect(readFileSync(table, 'utf-8')).toBe('GBRAIN_HOME' in env ? table1 : mine);
+      expect(readFileSync(table, 'utf-8')).toBe(after);
     }
   }, 240_000);
 
