@@ -16,7 +16,7 @@ import { FACTS_DEFAULT_VISIBILITY_KEY, type FactVisibility } from '../facts/visi
 import { PAGE_WRITE_NOTABILITY_FILTER_DEFAULT, PAGE_WRITE_NOTABILITY_FILTER_KEY, parseNotabilityFilter } from '../facts/notability-filter.ts';
 import { isConnectorIntentKind } from './connector-identity.ts';
 import { connectorFactsSession } from '../facts/retire.ts';
-import { advanceCoveredRevisionOnNonBodyWriteSql, clearStaleFactsAuthorityOnSkipSql } from '../engine-sql/derived-coverage.ts';
+import { advanceCoverageOnFactsFenceRewriteSql, advanceCoveredRevisionOnNonBodyWriteSql, clearStaleFactsAuthorityOnSkipSql } from '../engine-sql/derived-coverage.ts';
 import { computeExtractableContentHash, computeFactsPolicyHash, isMissingDerivedCoverageSchemaError, markFactsPending } from '../facts/durable-coverage.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { declarePersistenceProtocol, isPersistenceDeclaration, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
@@ -39,6 +39,33 @@ const NON_BODY_COVERAGE_ADVANCE_OPERATIONS = new Set([
 ]);
 
 /**
+ * Inline-only non-body advance: inline facts backstop reads compiled_truth only (never timeline),
+ * whereas runSegmentedBackstop extracts BOTH compiled_truth and timeline segments. Never allow
+ * add_timeline_entry to advance or carry authority on a segmented page.
+ */
+const INLINE_ONLY_NON_BODY_COVERAGE_ADVANCE_OPERATIONS = new Set([
+  'add_timeline_entry',
+]);
+
+/**
+ * Strictly region-disjoint segmented protected-fence-only operations (## Facts / ## Takes) whose edits
+ * are stripped by readOccurrenceExtractableText and provably never mutate compiled_truth or timeline prose.
+ * Existing-page fenced `remember` (`intent.fence === true`) is matched alongside this set.
+ */
+const SEGMENTED_PROTECTED_FENCE_ONLY_OPERATIONS = new Set([
+  'extract_facts',
+  'forget',
+  'forget_fact',
+  'retire_connector_facts',
+  'relink_facts',
+  'takes_add',
+  'takes_update',
+  'takes_supersede',
+  'takes_resolve',
+  'takes_remove',
+]);
+
+/**
  * `snapshot` is the publication's final read of the page, including deleted rows, in this transaction.
  * A remote put_page/capture/edit_page also queues a `links` effect (an append_page to the compiled truth, one scoped
  * to its appended bytes), in one statement that inserts nothing while `auto_link` or `mcp.remote_auto_links` is off (unset is on).
@@ -47,6 +74,8 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
   outcome: Record<string, unknown>, prepared?: PreparedMutation,
   /** A grouped publication completes its members after queueing all of them, then calls `reconcileFinishedBatch` itself. */
   opts: { deferBatchReconcile?: boolean; /** G2 (git-door.ts): the file is already committed; its Git effect only pushes. */ pushOnly?: boolean;
+    /** Pre-apply locked page snapshot for soft-delete resurrection (#6042) and exact segmented fence-rewrite proofs (0 extra SQL). */
+    beforeSnapshot?: PageSnapshot | null;
     /** GBRA-190 G4 (D2): every page a multi-page publication wrote, sorted by slug; its Git and embedding effects walk them (effect-targets.ts). */
     pageTargets?: readonly { slug: string; page_id: number; revision: string }[] } = {}): Promise<void> {
   if (prepared?.noop) return;
@@ -156,8 +185,9 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
           ? 'high-only'
           : ((nfRaw == null ? null : parseNotabilityFilter(nfRaw)) ?? PAGE_WRITE_NOTABILITY_FILTER_DEFAULT);
         const originKind = connector ? 'sync:import' : 'mcp:put_page';
-        const policyHash = computeFactsPolicyHash({ notabilityFilter, visibility, originKind });
+        const policyHash = computeFactsPolicyHash({ notabilityFilter, visibility, originKind, page: snapshot.page });
         const segmented = isSegmentedPage(snapshot.page);
+        const resurrected = Boolean(opts.beforeSnapshot?.page.deleted_at);
         const marked = await markFactsPending(tx, {
           pageId: Number(snapshot.page.id),
           revision: snapshot.revision,
@@ -166,6 +196,7 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
           bodyGeneration: segmented ? (snapshot.bodyGeneration ?? null) : null,
           policyHash,
           authorityRequestId: row.id,
+          resurrected,
           inTransaction: true,
           lockedPage,
           writePolicy: {
@@ -195,21 +226,40 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
         ? String((outcome.facts_backstop as { skipped: string }).skipped)
         : undefined;
       if (skipReason === undefined) {
-        const isNonBodyOp =
-          NON_BODY_COVERAGE_ADVANCE_OPERATIONS.has(row.operation ?? '')
-          || (row.operation === 'submit_job' && String(row.intent?.kind ?? '').startsWith('managed_maintenance_'));
-        if (isNonBodyOp) {
-          const seg = isSegmentedPage(snapshot.page);
-          await advanceCoveredRevisionOnNonBodyWriteSql(tx, {
+        const seg = isSegmentedPage(snapshot.page);
+        const opName = row.operation ?? '';
+        const isSegmentedProtectedFenceOp =
+          SEGMENTED_PROTECTED_FENCE_ONLY_OPERATIONS.has(opName)
+          || (opName === 'remember' && (row.intent as { fence?: unknown } | null)?.fence === true);
+        if (seg && isSegmentedProtectedFenceOp && opts.beforeSnapshot?.revision) {
+          await advanceCoverageOnFactsFenceRewriteSql(tx, {
             pageId: Number(snapshot.page.id),
             readRevision: snapshot.revision,
-            extractableHash: seg ? null : computeExtractableContentHash(snapshot.page.compiled_truth),
-            bodyGeneration: seg ? (snapshot.bodyGeneration ?? null) : null,
+            bodyGeneration: snapshot.bodyGeneration ?? null,
+            previousRevision: opts.beforeSnapshot.revision,
+            previousBodyGeneration: opts.beforeSnapshot.bodyGeneration ?? null,
             inTransaction: true,
             lockedPage,
           }).catch(err => {
             if (!isMissingDerivedCoverageSchemaError(err)) throw err;
           });
+        } else {
+          const isNonBodyOp =
+            NON_BODY_COVERAGE_ADVANCE_OPERATIONS.has(opName)
+            || (!seg && INLINE_ONLY_NON_BODY_COVERAGE_ADVANCE_OPERATIONS.has(opName))
+            || (row.operation === 'submit_job' && String(row.intent?.kind ?? '').startsWith('managed_maintenance_'));
+          if (isNonBodyOp) {
+            await advanceCoveredRevisionOnNonBodyWriteSql(tx, {
+              pageId: Number(snapshot.page.id),
+              readRevision: snapshot.revision,
+              extractableHash: seg ? null : computeExtractableContentHash(snapshot.page.compiled_truth),
+              bodyGeneration: seg ? (snapshot.bodyGeneration ?? null) : null,
+              inTransaction: true,
+              lockedPage,
+            }).catch(err => {
+              if (!isMissingDerivedCoverageSchemaError(err)) throw err;
+            });
+          }
         }
       } else if (skipReason !== 'backstop_error') {
         const segSkip = isSegmentedPage(snapshot.page);
