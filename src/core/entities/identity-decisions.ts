@@ -210,7 +210,7 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
     const lock = acquireCommitLock(checkoutRoot(root));
     const prior = process.env[COMMIT_LOCK_ENV];
     process.env[COMMIT_LOCK_ENV] = lock.lockPath;
-    const before = new Map<string, string | null>();
+    const before = new Map<string, Buffer | null>();
     try {
       if (recheck) files = await recheck();
       if (!files.length) return null;
@@ -230,7 +230,7 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
       for (const dir of new Set(files.map(f => dirname(f.path)))) mkdirSync(join(root, dir), { recursive: true });
       for (const f of files) {
         const abs = join(root, f.path);
-        before.set(abs, existsSync(abs) ? readFileSync(abs, 'utf8') : null);
+        before.set(abs, existsSync(abs) ? readFileSync(abs) : null);
         if (f.text === null) { rmSync(abs, { force: true }); continue; }
         const fd = openSync(abs, constants.O_WRONLY | constants.O_CREAT | (f.create ? constants.O_EXCL : constants.O_TRUNC) | constants.O_NOFOLLOW, 0o644);
         try { writeSync(fd, f.text); } finally { closeSync(fd); }

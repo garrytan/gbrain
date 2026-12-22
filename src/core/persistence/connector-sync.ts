@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
+import { fileNotUtf8, fileNotUtf8Refusal } from '../file-encoding.ts';
 import { basename, join, resolve } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
@@ -306,6 +307,7 @@ async function connectorFileTarget(engine: BrainEngine, row: Pick<WriteRequest, 
     { fix: ownerStatusFix(row.source_id, 'Shows the registered canonical root the connector file must stay inside.') });
   const before = persistenceFileHash(path);
   if (before && content !== null && before !== sha256(content)) {
+    if (fileNotUtf8(path)) throw fileNotUtf8Refusal(row.slug, row.source_id);
     throw new OperationError('source_changed', 'An unindexed file already occupies the canonical page path.', 'Import the file before replacing it.');
   }
   return { path, root, content, expectedBeforeHash: before };

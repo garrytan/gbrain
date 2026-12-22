@@ -253,6 +253,7 @@ export function buildSingleSyncJsonEnvelope(
     toCommit?: string;
     bankedFiles?: number;
     upstream?: UpstreamDivergenceReport;
+    fileRefusals?: readonly unknown[];
   },
   embedBackfill?: SyncEmbedBackfillOutcome,
   costGate?: Record<string, unknown>,
@@ -270,6 +271,7 @@ export function buildSingleSyncJsonEnvelope(
     deleted: result.deleted,
     chunks_created: result.chunksCreated,
     embedded: result.embedded,
+    ...(result.fileRefusals?.length ? { file_refusals: result.fileRefusals } : {}),
     // #4684: the cost-gate status object rides inside the ONE envelope.
     ...(costGate ? { cost_gate: costGate } : {}),
     ...(embedBackfill ? { embed_backfill: embedBackfill } : {}),

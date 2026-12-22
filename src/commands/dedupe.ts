@@ -846,7 +846,7 @@ async function runAuto(engine: BrainEngine, args: string[]): Promise<void> {
 
 function collapseText(c: CollapseOutcome): string {
   if (c.status === 'skipped') {
-    return `  ${c.collapse} not written: ${c.reason === 'frontmatter_not_editable' ? 'a page\'s frontmatter cannot be edited line by line without touching other keys; edit it by hand' : 'a page changed since it was read; run the command again'}`;
+    return `  ${c.collapse} not written: ${c.reason === 'frontmatter_not_editable' ? 'a page\'s frontmatter cannot be edited line by line without touching other keys; edit it by hand' : c.reason === 'file_not_utf8' ? 'a page\'s file is not UTF-8 text, so it was left unchanged; save it as UTF-8, sync the source, then run the command again' : 'a page changed since it was read; run the command again'}`;
   }
   const where = c.store === 'git' ? `commit ${c.commit?.slice(0, 12) ?? 'none'}${c.outcome ? `, ${c.outcome}` : ''}${c.note ? `. ${c.note}` : ''}` : 'through the page door; each page keeps its earlier version (gbrain revert)';
   return c.status === 'undone' ? `  undid collapse ${c.collapse} (${where})`

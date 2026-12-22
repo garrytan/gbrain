@@ -22,7 +22,7 @@ import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { join, relative } from 'node:path';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
-import { connectorFileNotUtf8 } from '../file-encoding.ts';
+import { connectorFileNotUtf8, FILE_NOT_UTF8 } from '../file-encoding.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -78,10 +78,11 @@ export function connectorDryRunResult(label: string, sourceId: string): SyncResu
 
 /**
  * The run's lease or its source is gone (the lock was lost, or the source was archived, replaced or reconfigured
- * mid-run): nothing more is written under it, so no item or feed handler holds this error and carries on.
+ * mid-run): nothing more is written under it, so no item or feed handler holds this error and carries on. One page whose
+ * file is not UTF-8 (#11623) refuses with the same code and is that item's failure alone.
  */
 export function isLeaseLoss(error: unknown): boolean {
-  return ((error as { name?: string } | null)?.name ?? '').startsWith('Lock') || (error instanceof OperationError && error.code === 'source_changed');
+  return ((error as { name?: string } | null)?.name ?? '').startsWith('Lock') || (error instanceof OperationError && error.code === 'source_changed' && error.reason !== FILE_NOT_UTF8);
 }
 
 /** Errors that stop the whole run (credential, permission, quota, budget, cancel) rather than hold one item. */
@@ -135,7 +136,7 @@ export interface StagedConnectorWrite {
 }
 
 /** One read of a working-tree file: the byte SHA and the text both come from the same buffer, so what was checked is what the SHA names. */
-function readWorkingFile(filePath: string): { sha: string; text: string; utf8: boolean } | null {
+function readWorkingFile(filePath: string): { sha: string; bytes: Buffer; text: string; utf8: boolean } | null {
   let bytes: Buffer;
   try {
     bytes = readFileSync(filePath);
@@ -143,7 +144,7 @@ function readWorkingFile(filePath: string): { sha: string; text: string; utf8: b
     if ((error as { code?: string }).code === 'ENOENT') return null;
     throw error;
   }
-  return { sha: createHash('sha256').update(bytes).digest('hex'), text: bytes.toString('utf8'), utf8: isUtf8(bytes) };
+  return { sha: createHash('sha256').update(bytes).digest('hex'), bytes, text: bytes.toString('utf8'), utf8: isUtf8(bytes) };
 }
 
 function sha256FileIfExists(filePath: string): string | null {
@@ -360,7 +361,8 @@ async function stagePrivateRemoval(
   if (queued) return;
   const disk = readWorkingFile(filePath);
   if (!disk) return;
-  await assertReplaceableWorkingFile(ctx, root, relPath, disk, target.markdown, target.indexedHash, target.indexed);
+  // #11623: a file that is not UTF-8 reads equal to a page that lost its letters, so only its committed bytes count.
+  await assertReplaceableWorkingFile(ctx, root, relPath, disk, disk.utf8 ? target.markdown : null, target.indexedHash, target.indexed);
   batch.removals.push({ relPath, filePath, expectedFileSha: disk.sha, commitMessage });
 }
 
@@ -695,7 +697,7 @@ export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: str
               },
               onCommitError: () => {
                 if (removed && !existsSync(filePath) && git(root, ['cat-file', '-e', `HEAD:${relCheckout}`]).code === 0) {
-                  atomicWriteFileSync(filePath, disk.text, { mode: 0o600 });
+                  atomicWriteFileSync(filePath, disk.bytes, { mode: 0o600 });
                 }
               },
             });

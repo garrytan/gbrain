@@ -21,6 +21,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { FILE_NOT_UTF8, fileNotUtf8 } from '../../file-encoding.ts';
 import { join, resolve } from 'node:path';
 import { dump, JSON_SCHEMA } from 'js-yaml';
 import type { BrainEngine } from '../../engine.ts';
@@ -68,10 +69,10 @@ export interface CollapseRecord { collapse: string; class: CollapseClass; source
 /**
  * skipped: nothing was written, because a page changed since the plan or the undo (changed), a file's frontmatter cannot
  * be edited line by line without touching other keys (frontmatter_not_editable; edit it by hand), a file has edits not
- * committed yet (uncommitted_changes; commit them first), the source's checkout is read-only (read_only_source), or the
+ * committed yet (uncommitted_changes; commit them first), a file is not UTF-8 text (file_not_utf8; save it as UTF-8), the source's checkout is read-only (read_only_source), or the
  * write failed (failed, with the error in note). A note on any outcome names what is left to do by hand.
  */
-export type CollapseSkip = 'changed' | 'frontmatter_not_editable' | 'uncommitted_changes' | 'read_only_source' | 'failed';
+export type CollapseSkip = 'changed' | 'frontmatter_not_editable' | 'uncommitted_changes' | 'file_not_utf8' | 'read_only_source' | 'failed';
 export interface CollapseOutcome { collapse: string; status: 'collapsed' | 'undone' | 'skipped'; reason?: CollapseSkip; store: 'git' | 'database'; commit?: string | null; outcome?: string; note?: string }
 
 type DatabaseOnlyMode = 'no_repo_configured' | 'disabled_by_config' | undefined;
@@ -256,6 +257,8 @@ async function writeInGit(engine: BrainEngine, root: string, sourceId: string, s
   const receipt = await commitBrainFiles(root, [], message, async () => {
     if (guard && !(await guard())) return [];
     if ((await git(root, ['status', '--porcelain', '-z', '--', paths.retired, ...(paths.kept ? [paths.kept] : [])])).length) { blocked = 'uncommitted_changes'; return []; }
+    // #11623: the edit writes the whole file back, so a file that is not UTF-8 is left alone.
+    if ([paths.retired, paths.kept].some(p => p && existsSync(join(root, p)) && fileNotUtf8(join(root, p)))) { blocked = FILE_NOT_UTF8; return []; }
     const read = (p: string) => (existsSync(join(root, p)) ? readFileSync(join(root, p), 'utf8') : null);
     const goneText = read(paths.retired);
     const keptText = paths.kept ? read(paths.kept) : null;

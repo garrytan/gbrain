@@ -766,11 +766,14 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
           for (let index = 0; index < files.length; index++) {
             hooks.fileBoundary?.('before_file', row, index);
             const record = records[index];
-            if ((skill ? bundleFileHash(record) : fileHash(record.path)) !== record.beforeHash) throw localEditRefusal('The canonical file changed before publication.', row, skill, 'just before publication');
+            const unmoved = () => { if ((skill ? bundleFileHash(record) : fileHash(record.path)) !== record.beforeHash) throw localEditRefusal('The canonical file changed before publication.', row, skill, 'just before publication'); };
+            unmoved();
             if (skill) publishStagedBundleFile(record, phase => hooks.fileBoundary?.(phase, row, index));
             else publishFile(files[index], record.staging?.publication?.path, () => {
               hooks.stagingFlushed?.(row);
               hooks.fileBoundary?.('staging_flushed', row, index);
+              // #11623: an editor's save while the new bytes were staged and flushed is never renamed over.
+              unmoved();
             });
             hooks.fileBoundary?.('after_file', row, index);
           }

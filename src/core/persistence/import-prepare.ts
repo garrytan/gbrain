@@ -15,7 +15,7 @@ import { applyInference } from '../frontmatter-inference.ts';
 import { getCompanyBrainProfile } from '../company-brain/profile.ts';
 import { hasMalformedPathSegment, isCodeFilePath, slugifyCodePath, slugifyPath } from '../sync.ts';
 import { OperationError, opError } from '../ops/contract.ts';
-import { FILE_NOT_UTF8 } from '../file-encoding.ts';
+import { FILE_NOT_UTF8, fileNotUtf8 } from '../file-encoding.ts';
 import { contentRefusalError, importSizeLimit, screenImportContent, type ContentRefusal } from '../import-screen.ts';
 import { fenceWhere } from '../fence-repair/refusal.ts';
 import { pageFencesNormalized } from '../fence-repair/report.ts';
@@ -135,12 +135,14 @@ export function importTargetHash(target: string): string | null {
   return sha256(bytes);
 }
 
+const inputNotUtf8 = (sourcePath: string) => opError('invalid_params', 'The file is not UTF-8 text, so it was not imported and its bytes were not changed. Save it as UTF-8, then import it again.',
+  `Save ${sourcePath} as UTF-8 (it holds bytes from another encoding, often Windows-1252 or Latin-1), then import it again.`, { reason: FILE_NOT_UTF8, docs: FILE_NOT_UTF8_DOCS });
+
 export function managedImportContent(sourcePath: string, bytes: Buffer, activePack?: ImportPack): { slug: string; content: string; frontmatter_recovery?: { quoted: boolean; comment_value: boolean } } {
   managedImportPathChecks(sourcePath);
   if (isImageFilePath(sourcePath)) return { slug: sourcePath.replaceAll('\\', '/').toLowerCase(), content: bytes.toString('base64') };
   // #11623: this import rewrites the file it reads, so bytes it can only read as U+FFFD would be lost.
-  if (!isUtf8(bytes)) throw opError('invalid_params', 'The file is not UTF-8 text, so it was not imported and its bytes were not changed. Save it as UTF-8, then import it again.',
-    `Save ${sourcePath} as UTF-8 (it holds bytes from another encoding, often Windows-1252 or Latin-1), then import it again.`, { reason: FILE_NOT_UTF8, docs: FILE_NOT_UTF8_DOCS });
+  if (!isUtf8(bytes)) throw inputNotUtf8(sourcePath);
   let content = bytes.toString('utf8').replace(/^\uFEFF/, '');
   if (isCodeFilePath(sourcePath)) return { slug: slugifyCodePath(sourcePath), content };
   if (!/\.mdx?$/i.test(sourcePath)) throw opError('invalid_params', 'Managed import supports Markdown, code and supported image files.',
@@ -180,6 +182,7 @@ export async function managedStreamedIdentity(sourcePath: string, input: string,
   managedImportPathChecks(sourcePath);
   if (target !== input) throw outsideRootTooLarge(input, target, sourceId, bytes,
     `${basename(input)} is over the single-string import limit, so it imports only from its place inside the source root (its canonical file is never rewritten). Move it into the source and import it there.`);
+  if (fileNotUtf8(input)) throw inputNotUtf8(sourcePath);
   const hash = createHash('sha256');
   for await (const part of createReadStream(input)) hash.update(part);
   const head = Buffer.alloc(Math.min(FRONTMATTER_HEAD_MAX_BYTES, bytes));

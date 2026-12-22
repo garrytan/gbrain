@@ -15,7 +15,7 @@ import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { importManagedFiles } from '../src/core/persistence/import-mutations.ts';
-import { createStagedConnectorGitBatch, flushStagedConnectorGit, publishConnectorPage, type ConnectorPublishCtx } from '../src/core/connectors/api-source.ts';
+import { createStagedConnectorGitBatch, deleteConnectorPage, flushStagedConnectorGit, isLeaseLoss, publishConnectorPage, type ConnectorPublishCtx } from '../src/core/connectors/api-source.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { writePageThrough } from '../src/core/write-through.ts';
 import { writeFactsToFence } from '../src/core/facts/fence-write.ts';
@@ -25,6 +25,16 @@ import { addTakeToPage } from '../src/core/takes-write.ts';
 import { applyProposalAction } from '../src/core/facts/proposal-supersede.ts';
 import { runPhantomRedirectPass, tryRedirectPhantom } from '../src/core/cycle/phantom-redirect.ts';
 import { writeDerivedPageThrough, writeDreamPageFile } from '../src/core/cycle/derived-write-through.ts';
+import { applyAutoLinks, planAutoLinks } from '../src/core/entities/evidence/auto.ts';
+import { submissionAuthority } from '../src/core/persistence/authority.ts';
+import { admitWrite, claimNextWrite } from '../src/core/persistence/journal.ts';
+import { publishMutation, recoverPublication } from '../src/core/persistence/coordinator.ts';
+import { getWorktreeBinding } from '../src/core/persistence/ownership.ts';
+import { hostIdFor } from '../src/core/persistence/identity.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
+import { buildSingleSyncJsonEnvelope } from '../src/core/sync-embed-backfill.ts';
+import { frontmatterRepair } from '../src/core/repair/frontmatter.ts';
+import { resolveRepairScope } from '../src/core/repair/core.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -185,6 +195,7 @@ each('managed: sync of a folder without Git names the file that is not UTF-8, sy
     expect(result.status).toBe('synced');
     expect(result.failedFiles ?? 0).toBe(0);
     expect(result.fileRefusals).toMatchObject([{ path: 'menu.md', code: 'file_not_utf8', docs: 'docs/guides/write-refusals.md#file_not_utf8' }]);
+    expect(buildSingleSyncJsonEnvelope(id, result)).toMatchObject({ sync_status: 'synced', file_refusals: [{ path: 'menu.md', code: 'file_not_utf8' }] });
     let printed = ''; printSyncResult(result, { write: (text: string) => { printed += text; return true; } } as unknown as NodeJS.WriteStream);
     expect(printed).toContain('Refused file_not_utf8: menu.md');
     expect(readFileSync(at('menu')).equals(original)).toBe(true);
@@ -213,10 +224,10 @@ each('managed: sync of a folder without Git names the file that is not UTF-8, sy
 const FACT = (text: string) => ({ fact: text, kind: 'fact' as const, notability: 'medium' as const, source: 'synthetic test', visibility: 'world' as const, embedding: null, sessionId: null });
 const target = (f: Fixture, slug: string) => ({ sourceId: f.id, localPath: f.root, slug, resolutionSource: 'exact_page' as const });
 /** Adds a fact to the page's file, then saves the file again as Windows-1252, commits and syncs it. */
-async function factOnResavedNote(f: Fixture, slug: string, text: string): Promise<{ id: number; original: Buffer }> {
+async function factOnResavedNote(f: Fixture, slug: string, text: string, edit = (body: string) => body): Promise<{ id: number; original: Buffer }> {
   const written = await writeFactsToFence(f.engine, target(f, slug), [FACT(text)]);
   expect(written.inserted).toBe(1);
-  const original = cp1252(f.bytes(slug).toString('utf8'));
+  const original = cp1252(edit(f.bytes(slug).toString('utf8')));
   expect(original.includes(0xe8)).toBe(true);
   writeFileSync(f.path(slug), original); commit(f.root); await f.sync();
   return { id: written.ids[0]!, original };
@@ -281,6 +292,15 @@ each('managed: forget_fact refuses a page whose file is not UTF-8 and rewrites a
   expect(f.bytes('plain').toString('utf8')).toContain(`~~${claim}~~`);
 });
 
+each('managed: a file too large to import as one string is refused for its encoding too', async engine => {
+  const f = await fixture(engine, true, { seed: note('Seed') });
+  const original = Buffer.concat([Buffer.from(note('Big', 'A long synthetic line of text for a large page.\n'.repeat(560_000))), Buffer.from([0xe9, 0x0a])]);
+  writeFileSync(f.path('big'), original);
+  const [big] = await importManagedFiles(engine, [{ filePath: f.path('big'), sourcePath: 'big.md' }], { sourceId: f.id, noEmbed: true });
+  expect(big).toMatchObject({ status: 'rejected', reason: { reason: 'file_not_utf8' } });
+  expect(f.bytes('big').equals(original)).toBe(true);
+});
+
 each('managed: importing a UTF-8 file from another folder does not replace a file that is not UTF-8', async engine => {
   const original = cp1252(note('Menu'));
   const f = await fixture(engine, true, { menu: original, plain: note('Plain') });
@@ -295,13 +315,22 @@ each('managed: importing a UTF-8 file from another folder does not replace a fil
 });
 
 each('unmanaged: a fact superseded on a page whose file is not UTF-8 stays superseded after facts are extracted again', async engine => {
-  const f = await fixture(engine, false, { menu: note('Menu'), plain: note('Plain') });
+  const f = await fixture(engine, false, { menu: note('Menu'), low: note('Low'), plain: note('Plain') });
   const old = await factOnResavedNote(f, 'menu', 'The kitchen opens at noon');
   const next = await writeFactsToFence(engine, target(f, 'plain'), [FACT('The kitchen opens at one')]);
   expect(await forgetFactInFence(engine, old.id, { sourceId: f.id, supersededBy: { rowNum: null, factId: next.ids[0]! } })).toMatchObject({ ok: true, warning: expect.stringContaining('file_not_utf8') });
   await runExtractFacts(engine, { sourceId: f.id, slugs: ['menu'] });
-  expect(await engine.executeRaw("SELECT id FROM facts WHERE source_id=$1 AND fact='The kitchen opens at noon' AND expired_at IS NULL", [f.id])).toEqual([]);
+  const active = (fact: string) => engine.executeRaw('SELECT id FROM facts WHERE source_id=$1 AND fact=$2 AND expired_at IS NULL', [f.id, fact]);
+  expect(await active('The kitchen opens at noon')).toEqual([]);
   expect(f.bytes('menu').equals(old.original)).toBe(true);
+
+  // Extraction reads a lone fence below the timeline too.
+  const low = await factOnResavedNote(f, 'low', 'The terrace opens in May', text => { const at = text.indexOf('## Facts'); return `${text.slice(0, at)}<!-- timeline -->\n\n- **2026-12-01** | Tasting\n\n${text.slice(at)}`; });
+  expect((await engine.getPage('low', { sourceId: f.id }))!.timeline).toContain('The terrace opens in May');
+  expect(await forgetFactInFence(engine, low.id, { sourceId: f.id, supersededBy: { rowNum: null, factId: next.ids[0]! } })).toMatchObject({ ok: true });
+  await runExtractFacts(engine, { sourceId: f.id, slugs: ['low'] });
+  expect(await active('The terrace opens in May')).toEqual([]);
+  expect(f.bytes('low').equals(low.original)).toBe(true);
 });
 
 /** `engine`, running `save` once, at the first call `when` accepts: a query (its `sql`) or another method, in a transaction too. */
@@ -425,6 +454,82 @@ each('unmanaged: a page saved while a connector writes the pages before it in on
   writeFileSync(f.path('second'), committed);
   await run();
   for (const slug of ['first', 'second']) expect(f.bytes(slug).toString('utf8')).toContain('Rewritten.');
+});
+
+each('unmanaged: a removal whose commit fails puts back the bytes of a file that is not UTF-8', async engine => {
+  const original = cp1252(note('Menu'));
+  const f = await fixture(engine, false, { menu: original });
+  const ctx: ConnectorPublishCtx = { engine, sourceId: f.id, managed: null, label: 'Example', tag: 'example', record: 'git', dir: f.root,
+    summary: { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 } };
+  const head = git(f.root, 'rev-parse', 'HEAD'), hook = join(f.root, '.git', 'hooks', 'pre-commit');
+  mkdirSync(dirname(hook), { recursive: true }); writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  await expect(deleteConnectorPage(ctx, 'menu.md', 'remove', 'deleted upstream')).rejects.toThrow();
+  expect(git(f.root, 'rev-parse', 'HEAD')).toBe(head);
+  expect(f.bytes('menu').equals(original)).toBe(true);
+});
+
+each('unmanaged: merging two pages of one person leaves both files alone when one is not UTF-8', async engine => {
+  const person = (title: string, handle: string, body: string) => `---\ntype: person\ntitle: ${title}\ngithub: ${handle}\n---\n\n${body}\n`;
+  const handle = `ex-${randomUUID().slice(0, 8)}`, other = `ex-${randomUUID().slice(0, 8)}`;
+  const files = { 'people/dana-example': Buffer.from(person('Dana Example', handle, 'Older copy.')), 'people/dana-example-2': cp1252(person('Dana Example', handle, PROSE)),
+    'people/gus-example': Buffer.from(person('Gus Example', other, 'Older copy.')), 'people/gus-example-2': Buffer.from(person('Gus Example', other, PROSE)) };
+  const f = await fixture(engine, false, files);
+  const plan = await planAutoLinks(engine, { sourceId: f.id });
+  expect(plan.collapses.map(c => c.canonical.split('/')[1]!.slice(0, 3)).sort()).toEqual(['dan', 'gus']);
+  const { collapses } = await applyAutoLinks(engine, plan);
+  const outcome = (name: string) => collapses.find(c => c.collapse === plan.collapses.find(p => p.canonical.includes(name))!.collapse);
+  expect(outcome('gus')).toMatchObject({ status: 'collapsed', store: 'git' });
+  expect(outcome('dana')).toMatchObject({ status: 'skipped', reason: 'file_not_utf8', store: 'git' });
+  for (const slug of ['people/dana-example', 'people/dana-example-2'] as const) expect(f.bytes(slug).equals(files[slug])).toBe(true);
+});
+
+each('managed: a file saved while the new bytes are staged is kept and the write is refused', async engine => {
+  const f = await fixture(engine, true, { menu: note('Menu') });
+  const binding = (await getWorktreeBinding(engine, f.id))!, host = hostIdFor(engine), late = cp1252(note('Menu', `${PROSE} Closed on Sunday.`));
+  const write = async (stagingFlushed: () => void) => {
+    const authority = await submissionAuthority({ engine, remote: false, sourceId: f.id } as OperationContext, 'put_page', f.id, binding.source_incarnation, 'menu');
+    const page = (await engine.readPageSnapshot('menu', { sourceId: f.id }))!, intent = { content: note('Menu', 'Rewritten.') };
+    const { id } = await admitWrite(engine, { principal: authority.principal, authority, operation: 'put_page', sourceId: f.id, sourceIncarnation: binding.source_incarnation, slug: 'menu',
+      worktreeId: binding.worktree_id, topologyGeneration: binding.topology_generation, pageId: page.page.id, callerIntent: intent, intent });
+    const row = (await claimNextWrite(engine, host))!; expect(row.id).toBe(id);
+    return publishMutation(engine, row, { observedRevision: page.revision, file: { path: f.path('menu'), root: f.root, content: intent.content },
+      apply: async tx => { await tx.putPage('menu', { type: 'note', title: 'Menu', compiled_truth: 'Rewritten.', frontmatter: {} }, { sourceId: f.id }); return { slug: 'menu' }; } }, host, { stagingFlushed });
+  };
+  const before = f.bytes('menu');
+  const refused = await write(() => writeFileSync(f.path('menu'), late));
+  expect(f.bytes('menu').equals(late)).toBe(true);
+  // The journal holds the write until the file is what it was or the owner decides, as for any edit made during publication.
+  expect(refused).toMatchObject({ state: 'recovering', error_code: 'source_changed', blocked_reason: 'unexpected_file_bytes' });
+  expect((await engine.getPage('menu', { sourceId: f.id }))!.compiled_truth).toBe(PROSE);
+  writeFileSync(f.path('menu'), before);
+  expect(await recoverPublication(engine, refused.id, host)).toMatchObject({ state: 'conflict', error_code: 'source_changed', recovery: null });
+  expect(await write(() => {})).toMatchObject({ state: 'committed' });
+  expect(f.bytes('menu').toString('utf8')).toContain('Rewritten.');
+});
+
+each('unmanaged: gbrain repair frontmatter keeps a file saved at any database call of its apply', async engine => {
+  const broken = `---\ntype: note\ntitle: Menu: of the day\n---\n\n${PROSE}\n`, late = cp1252(note('Menu', `${PROSE} Closed on Sunday.`));
+  const f = await fixture(engine, false, { menu: broken });
+  const ctx = (e: BrainEngine) => ({ engine: e, remote: false, config: { engine: e.kind }, sourceId: f.id, dryRun: false, logger: console }) as unknown as OperationContext;
+  const kept: boolean[] = [];
+  for (let at = 1, saved = true; saved; at++) {
+    writeFileSync(f.path('menu'), broken);
+    const { items } = await frontmatterRepair.plan(engine, await resolveRepairScope(engine, f.id), null);
+    expect(items).toHaveLength(1);
+    let calls = 0; saved = false;
+    await frontmatterRepair.apply(ctx(savedDuring(engine, () => ++calls === at, () => { saved = true; writeFileSync(f.path('menu'), late); })), items[0]!).catch(() => undefined);
+    if (saved) kept.push(f.bytes('menu').equals(late));
+  }
+  expect(kept.length).toBeGreaterThan(5);
+  expect(kept).not.toContain(false);
+  expect(f.bytes('menu').toString('utf8')).toContain("Menu: of the day");
+});
+
+test('a page whose file is not UTF-8 holds one connector item, not the run', async () => {
+  const { fileNotUtf8Refusal } = await import('../src/core/file-encoding.ts');
+  const { opError } = await import('../src/core/ops/contract.ts');
+  expect(isLeaseLoss(fileNotUtf8Refusal('menu', 'example'))).toBe(false);
+  expect(isLeaseLoss(opError('source_changed', 'The source was replaced.', 'Run the sync again.'))).toBe(true);
 });
 
 test('gbrain lint --fix keeps a file saved after it read the file', async () => withEnv(env(), async () => {

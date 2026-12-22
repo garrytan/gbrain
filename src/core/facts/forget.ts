@@ -274,9 +274,12 @@ export async function forgetFactInFence(
     const expected = await readStoredBody(engine, row.source_id, slug);
     const page = await engine.getPage(slug, { sourceId: row.source_id });
     if (!page) return;
-    if (isSegmentedPage(page)) return strikeSegments(page.id, ['truth']);
-    const struck = strikeFenceRow(page.compiled_truth ?? '', row.row_num, strike);
+    if (isSegmentedPage(page)) return strikeSegments(page.id, ['truth', 'timeline']);
+    // The first facts fence, in either half of the page: extraction reads a lone fence below the timeline too.
+    const inTruth = locateOutsideCode(page.compiled_truth ?? '', FENCE_BEGIN, FENCE_END).beginIdx >= 0;
+    const struck = strikeFenceRow((inTruth ? page.compiled_truth : page.timeline) ?? '', row.row_num, strike);
     if (struck === null) return;
+    const [truth, timeline] = inTruth ? [struck, page.timeline ?? ''] : [page.compiled_truth ?? '', struck];
     // The FILE was not rewritten on this tier, so the row must NOT keep the
     // importer's hash: sync would see file == row and skip, leaving
     // content_chunks with the live claim for good. A row-shaped hash over the
@@ -290,7 +293,7 @@ export async function forgetFactInFence(
         return;
       }
       await tx.createVersion(slug, { sourceId: row.source_id });
-      await tx.refreshPageBody(slug, row.source_id, struck, page.timeline ?? '', contentHash({ ...page, compiled_truth: struck }));
+      await tx.refreshPageBody(slug, row.source_id, truth, timeline, contentHash({ ...page, compiled_truth: truth, timeline }));
     });
   };
 

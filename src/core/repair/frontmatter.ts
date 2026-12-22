@@ -678,6 +678,8 @@ async function applyRepair(ctx: OperationContext, repair: ApprovedRepair, select
   let backup: string | undefined;
   if (repair.before !== repair.after) {
     backup = createFrontmatterBackup(target, { sourcePath: root, runId: makeFrontmatterBackupRunId() });
+    // #11623: the reads above can take long enough for an editor to save the file again, in any encoding.
+    if (sha256(readFileSync(target)) !== repair.before) return changed(`${repair.path} changed on disk since the preview`);
     writeFileSync(target, bound.content);
   }
   if (repair.rename_from) {
