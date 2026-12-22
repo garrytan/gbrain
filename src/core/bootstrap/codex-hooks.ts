@@ -53,7 +53,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, readFileSync, statSync } from 'node:fs';
 import { atomicWriteTextFile } from './atomic-write.ts';
 import { ownedEntryFingerprint } from './adopted-connections.ts';
-import { readCodexTomlTable } from './codex-toml.ts';
+import { readCodexTomlTable, withoutManagedSpan } from './codex-toml.ts';
 import type { HostSpecTarget } from './host-specs.ts';
 import { CODEX_HOOK_EVENTS, codexConfigPath, codexHooksPath } from './host-specs.ts';
 
@@ -89,14 +89,16 @@ const SESSION_END_EVENT: string = CODEX_HOOK_EVENTS[0];
 
 /** Strip the managed trust block (and trailing blank lines) out of a
  * config.toml text — THE one implementation for write and remove, so a
- * marker or CRLF-handling change can never half-propagate. */
+ * marker or CRLF-handling change can never half-propagate. The user's tables
+ * that Codex wrote inside the block stay (#13410); throws when they cannot be
+ * told apart from gbrain's. */
 function stripTrustBlock(text: string): { remainder: string[]; crlf: boolean; found: boolean } {
   const crlf = text.includes('\r\n');
   const lines = text.replace(/\r\n/g, '\n').split('\n');
   const begin = lines.indexOf(TRUST_BLOCK_BEGIN);
   const end = lines.indexOf(TRUST_BLOCK_END);
   const found = begin >= 0 && end > begin;
-  const remainder = found ? [...lines.slice(0, begin), ...lines.slice(end + 1)] : [...lines];
+  const remainder = found ? withoutManagedSpan(lines, begin, end) : [...lines];
   while (remainder.length > 0 && remainder[remainder.length - 1]!.trim() === '') remainder.pop();
   return { remainder, crlf, found };
 }
@@ -183,7 +185,7 @@ export interface WriteCodexHooksResult {
   configPath: string;
   trustKey?: string;
   replacedPrior?: boolean;
-  reason?: 'hooks_json_unparseable' | 'foreign_trust_entry' | 'config_toml_unreadable';
+  reason?: 'hooks_json_unparseable' | 'foreign_trust_entry' | 'config_toml_unreadable' | 'trust_block_mixed';
   notes: string[];
 }
 
@@ -251,7 +253,13 @@ export function writeCodexHooks(opts: {
       return { ok: false, hooksPath, configPath, reason: 'config_toml_unreadable', notes: [`${configPath} exists but is unreadable — fix permissions and re-run.`] };
     }
   }
-  const { remainder, crlf } = stripTrustBlock(configText);
+  let stripped: ReturnType<typeof stripTrustBlock>;
+  try {
+    stripped = stripTrustBlock(configText);
+  } catch (e) {
+    return { ok: false, hooksPath, configPath, reason: 'trust_block_mixed', notes: [`${configPath}: ${(e as Error).message}`] };
+  }
+  const { remainder, crlf } = stripped;
   // Foreign-ownership guard: our table header outside our block would become
   // a duplicate-table hard parse error that bricks codex entirely. TOLERANT
   // match — any [hooks.state.…] header line mentioning our key, in either
@@ -354,11 +362,15 @@ export function removeCodexHooks(opts: { hooksPath?: string; configPath?: string
 
   if (existsSync(configPath)) {
     const raw = readFileSync(configPath, 'utf8');
-    const { remainder, crlf, found } = stripTrustBlock(raw);
-    if (found) {
-      removed = true;
-      const next = remainder.length ? remainder.join('\n') + '\n' : '';
-      atomicWriteTextFile(configPath, crlf ? next.replace(/\n/g, '\r\n') : next, { forceMode: statSync(configPath).mode & 0o777 });
+    try {
+      const { remainder, crlf, found } = stripTrustBlock(raw);
+      if (found) {
+        const next = remainder.length ? remainder.join('\n') + '\n' : '';
+        atomicWriteTextFile(configPath, crlf ? next.replace(/\n/g, '\r\n') : next, { forceMode: statSync(configPath).mode & 0o777 });
+        removed = true;
+      }
+    } catch (e) {
+      notes.push(`${configPath}: gbrain's hook trust entry was not removed. ${(e as Error).message}`);
     }
   }
   return { hooksPath, configPath, removed, notes };

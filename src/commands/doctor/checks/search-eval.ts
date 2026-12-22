@@ -11,9 +11,6 @@ import type { Check } from '../../doctor.ts';
 import { ALLOWED_TYPES, conversationFactsEligibleSql, pageTypesForAllowed, isConversationFactsEligiblePage, requireParseableConversationFlag } from '../../../core/facts/conversation-types.ts';
 import { checkError } from '../check-fix.ts';
 import { PASS_FLOOR_THRESHOLD, PASS_MEAN_THRESHOLD } from '../../../core/cross-modal-eval/aggregate.ts';
-import { CHUNK_FTS_NON_MODE_CONFIG_KEYS } from '../../../core/search/chunk-fts-config.ts';
-import { VECTOR_HALFVEC_NON_MODE_CONFIG_KEYS } from '../../../core/search/vector-halfvec-index.ts';
-import { VECTOR_BOUNDED_FALLBACK_KEY } from '../../../core/search/vector-fallback-admission.ts';
 
 /**
  * v0.32.3 [CDX-20]: surface mode + per-key override drift.
@@ -28,12 +25,8 @@ import { VECTOR_BOUNDED_FALLBACK_KEY } from '../../../core/search/vector-fallbac
 export async function checkSearchMode(engine: BrainEngine): Promise<Check> {
   try {
     const mode = await engine.getConfig('search.mode');
-    const overrides = await engine.listConfigKeys('search.');
-    // Exclude search.mode itself + the upgrade-notice state key from the
-    // override roster — they aren't knobs.
-    const overrideKeys = overrides.filter(k => k !== 'search.mode' && k !== 'search.mode_upgrade_notice_shown' && k !== 'search.mode_source' && k !== VECTOR_BOUNDED_FALLBACK_KEY && !CHUNK_FTS_NON_MODE_CONFIG_KEYS.has(k) && !VECTOR_HALFVEC_NON_MODE_CONFIG_KEYS.has(k));
-
-    const { loadSearchModeConfig, resolveSearchMode } = await import('../../../core/search/mode.ts');
+    const { loadSearchModeConfig, resolveSearchMode, searchModeOverrides } = await import('../../../core/search/mode.ts');
+    const overrideKeys = searchModeOverrides(await engine.listConfigKeys('search.'));
     const loaded = await loadSearchModeConfig(engine);
     const resetReranker = resolveSearchMode({ mode: loaded.mode }).reranker_model;
     const context = !mode

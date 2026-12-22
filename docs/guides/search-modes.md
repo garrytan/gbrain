@@ -271,7 +271,7 @@ realistic-scale walkthrough live in
 
 ```bash
 gbrain search modes              # what is running, with per-knob attribution
-gbrain search modes --reset      # clear search.* overrides (mode bundle wins)
+gbrain search modes --reset      # clear mode overrides, print old values; other search.* settings stay
 gbrain search stats [--days N]   # cache hit rate, intent mix, budget drops,
                                  # rerank gate counts when the gate is on
 gbrain search tune [--apply]     # data-driven recommendations

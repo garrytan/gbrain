@@ -25,6 +25,9 @@
  * - The rendered output is parse-validated BEFORE rename, and our table's
  *   keys are asserted to be exactly what we wrote; on any failure the
  *   original file is kept.
+ * - Only gbrain's own table is replaced or removed. Codex writes new tables
+ *   above our end marker (#13410), so every other table found between the
+ *   markers is the user's: it is moved out of the block and kept.
  * - Exactly one begin/end pair, in order, full-line match — anything else is
  *   a hand-edit; refuse rather than guess.
  * - Secrets hygiene: tmp file created 0600 with a random suffix, the target
@@ -125,8 +128,69 @@ function findBlock(lines: string[]): BlockSpan {
 function stripBlock(lines: string[]): { remainder: string[]; hadBlock: boolean } {
   const span = findBlock(lines);
   if (span.begin === -1) return { remainder: lines, hadBlock: false };
-  const remainder = [...lines.slice(0, span.begin), ...lines.slice(span.end + 1)];
-  return { remainder, hadBlock: true };
+  return { remainder: withoutManagedSpan(lines, span.begin, span.end), hadBlock: true };
+}
+
+/** `lines` without the managed block from marker line `begin` to marker line `end`, keeping the user's tables found inside it. */
+export function withoutManagedSpan(lines: string[], begin: number, end: number): string[] {
+  const before = lines.slice(0, begin);
+  const kept = userTablesInside(lines.slice(begin + 1, end));
+  const separator = kept.length > 0 && before.length > 0 && before[before.length - 1]!.trim() !== '' ? [''] : [];
+  return [...before, ...separator, ...kept, ...lines.slice(end + 1)];
+}
+
+/**
+ * The lines of a managed block that are not gbrain's (#13410). Codex adds a table after its last sibling and leaves comments
+ * where they are, so what the user adds lands above our end marker. The first table is gbrain's, with its subtables; every
+ * other one is the user's and is kept as written, with the comments above it. Throws when that split would lose or change
+ * a setting.
+ */
+function userTablesInside(inside: string[]): string[] {
+  const parses = (count: number): boolean => { try { parseToml(inside.slice(0, count).join('\n')); return true; } catch { return false; } };
+  // Text up to a real header parses; text that ends inside a multi-line string or array does not.
+  const headers = inside.flatMap((line, i) => (/^\s*\[/.test(line) && parses(i) && parses(i + 1) ? [i] : []));
+  const paths = headers.map((i) => headerPath(inside[i]!));
+  const own = paths[0];
+  const kept: string[] = [];
+  headers.forEach((start, n) => {
+    if (own && paths[n] && own.every((seg, i) => paths[n]![i] === seg)) return;
+    const withComments = (from: number): number => {
+      while (from > 0 && /^\s*(#.*)?$/.test(inside[from - 1]!)) from--;
+      return from;
+    };
+    const next = headers[n + 1];
+    kept.push(...inside.slice(withComments(start), next === undefined ? inside.length : withComments(next)));
+  });
+  while (kept.length > 0 && kept[0]!.trim() === '') kept.shift();
+  let same = false;
+  try {
+    const all = parseToml(inside.join('\n'));
+    same = own ? canonicalJson(parseToml(kept.join('\n'))) === canonicalJson(withoutPath(all, own)) : Object.keys(all).length === 0;
+  } catch { /* not the same */ }
+  if (!same) {
+    throw new Error(
+      'config.toml has settings inside the gbrain-managed block that gbrain cannot separate from its own. ' +
+        'Nothing was changed: move them outside the two gbrain marker lines and re-run.',
+    );
+  }
+  return kept;
+}
+
+/** The key path a `[table]` or `[[table]]` header line opens, or null when it cannot be read. */
+function headerPath(line: string): string[] | null {
+  const path: string[] = [];
+  try {
+    let node: unknown = parseToml(line);
+    for (;;) {
+      if (Array.isArray(node)) node = node[0];
+      if (!isTable(node) || Object.keys(node).length === 0) return path.length > 0 ? path : null;
+      const key = Object.keys(node)[0]!;
+      path.push(key);
+      node = node[key];
+    }
+  } catch {
+    return null;
+  }
 }
 
 function parseToml(text: string): Record<string, unknown> {
@@ -361,9 +425,8 @@ export function writeCodexHttpServerBlock(
       // Inline-to-helper migration: preserve unrelated backup content verbatim
       // without copying the migrated plaintext bearer token into config.toml.bak.
       const redactedLines = [
-        ...lines.slice(0, span.begin),
+        ...remainder,
         '# gbrain managed block redacted on migration to http_headers_helper',
-        ...lines.slice(span.end + 1),
       ];
       atomicWriteToml(backupPath, redactedLines.join('\n'), crlf, true);
       notes.push(`Redacted the migrated inline bearer token from ${backupPath}.`);
@@ -387,7 +450,7 @@ export function writeCodexHttpServerBlock(
 
 /**
  * Remove the managed block (marker-keyed; content outside survives
- * byte-for-byte). Absent file / absent block are calm no-ops. Damaged
+ * byte-for-byte, and the user's tables inside it are kept). Absent file / absent block are calm no-ops. Damaged
  * markers refuse via findBlock — removal never guesses.
  */
 export function removeCodexHttpServerBlock(

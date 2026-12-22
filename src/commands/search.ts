@@ -36,8 +36,8 @@
 import type { BrainEngine } from '../core/engine.ts';
 import {
   SEARCH_MODES,
-  SEARCH_MODE_KEY,
   isSearchMode,
+  searchModeOverrides,
 } from '../core/search/mode.ts';
 import {
   readSearchStats,
@@ -150,7 +150,8 @@ async function runModesSubcommand(engine: BrainEngine, args: string[]): Promise<
   if ('refused' in parsed) return;
   const dryRunSource = parsed.mode;
 
-  // --reset path: clear every search.* OVERRIDE key (not search.mode itself).
+  // --reset path: clear the overrides of the mode bundle, printing each value so it can be put back.
+  // search.mode and every search.* setting no mode defines stay.
   // --mode <mode> (alias --source) is a dry-run that prints what would change.
   if (reset || dryRunSource) {
     const dryRun = Boolean(dryRunSource);
@@ -158,18 +159,15 @@ async function runModesSubcommand(engine: BrainEngine, args: string[]): Promise<
       console.error(`Invalid --mode value: ${dryRunSource}. Expected one of: ${SEARCH_MODES.join(', ')}`);
       process.exit(1);
     }
-    const { CHUNK_FTS_NON_MODE_CONFIG_KEYS } = await import('../core/search/chunk-fts-config.ts');
-    const { VECTOR_BOUNDED_FALLBACK_KEY } = await import('../core/search/vector-fallback-admission.ts');
-    const { VECTOR_HALFVEC_NON_MODE_CONFIG_KEYS } = await import('../core/search/vector-halfvec-index.ts');
-    const overrides = await engine.listConfigKeys('search.');
-    const toRemove = overrides.filter((k) => k !== SEARCH_MODE_KEY && k !== 'search.mode_upgrade_notice_shown' && k !== 'search.mode_source' && k !== VECTOR_BOUNDED_FALLBACK_KEY && !CHUNK_FTS_NON_MODE_CONFIG_KEYS.has(k) && !VECTOR_HALFVEC_NON_MODE_CONFIG_KEYS.has(k));
+    const toRemove = searchModeOverrides(await engine.listConfigKeys('search.'));
     if (toRemove.length === 0) {
       console.log('No search.* overrides set. Mode bundle is the only voice.');
       return;
     }
+    const old = await Promise.all(toRemove.map(async (k) => `  - ${k} = ${await engine.getConfig(k)}`));
     if (dryRun) {
       console.log(`--mode ${dryRunSource} (dry run). Would unset ${toRemove.length} key(s):`);
-      for (const k of toRemove) console.log(`  - ${k}`);
+      for (const line of old) console.log(line);
       console.log(`No changes written. Re-run with --reset to apply.`);
       return;
     }
@@ -179,7 +177,8 @@ async function runModesSubcommand(engine: BrainEngine, args: string[]): Promise<
       deleted += n;
     }
     console.log(`Reset complete. Unset ${deleted} key(s):`);
-    for (const k of toRemove) console.log(`  - ${k}`);
+    for (const line of old) console.log(line);
+    console.log('Put one back with: gbrain config set <key> <value>. Other search.* settings were not touched.');
     console.log(`Mode bundle is now the only voice. Verify with: gbrain search modes`);
     return;
   }
@@ -506,7 +505,7 @@ const USAGE = `Usage: gbrain search <modes|stats|tune|diagnose> [flags]
 
 Subcommands:
   modes [--json]              Show active mode, bundles, and per-knob source.
-  modes --reset               Clear all search.* overrides (mode bundle wins).
+  modes --reset               Clear the overrides of the mode bundle (prints the old values).
   modes --reset --mode <mode> Dry-run: list what --reset would change
                               (--source <mode> is a deprecated alias).
   stats [--days N] [--json]   Cache hit rate, intent mix, budget pressure.
