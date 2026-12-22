@@ -575,8 +575,10 @@ export function withTurnHooks(check: Check, views: InstructionBlockView[], hooks
   if (!bad) return { ...check, details };
   const message = `${check.message} Per-turn hook: ${bad.detail}, so ${bad.state === 'outdated' ? 'it needs one more setup run' : 'the brain-first rule does not reach each turn'} (check: ${bad.state === 'hook_failed' || bad.state === 'outdated' ? 'gbrain doctor --only harness_wiring' : bad.native_inspect}).`;
   if (check.status !== 'ok') return { ...check, message, details };
-  const view = views.find((v) => v.harness === bad.harness);
-  const rerun = view ? repairArgv(view).argv : undefined;
+  // Hermes's hook is checked in the current home, so another home's recorded server never goes into its repair.
+  const current = bad.harness === 'hermes' ? brainFirstTarget('hermes') : undefined;
+  const view = views.find((v) => v.harness === bad.harness && (!current || ('path' in current && v.path === current.path)));
+  const rerun = view ? repairArgv(view).argv : current ? ['gbrain', 'setup', 'hermes', '--instructions-only'] : undefined;
   const fix: Action = rerun ? turnHookFix(bad.harness, rerun)
     : { consent: [], actor: 'user', requires_exclusive: false, verify: doctorVerify(NAME), why: turnHookFix(bad.harness, []).why,
       user_message: `The gbrain per-turn hook for ${bad.harness} is not active: ${bad.detail}. From that project directory, run: gbrain setup ${bad.harness} --instructions-only` };

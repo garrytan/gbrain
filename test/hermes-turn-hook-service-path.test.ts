@@ -49,6 +49,7 @@ function box() {
     HOME: home, GBRAIN_HOME: home, HERMES_HOME: undefined, CLAUDE_CONFIG_DIR: undefined, CODEX_HOME: undefined, XDG_CONFIG_HOME: undefined,
     GBRAIN_AGENT_INSTRUCTIONS: undefined, GBRAIN_SURFACE: undefined, GBRAIN_SOURCE: undefined, GBRAIN_HOOKS: undefined,
     DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, PATH: `${bunDir}:/usr/bin:/bin`,
+    CLAUDECODE: undefined, CLAUDE_CODE_ENTRYPOINT: undefined, CODEX_SANDBOX: undefined, CODEX_CI: undefined, OPENCODE: undefined, OPENCODE_PID: undefined,
   };
   return { root, home, hermes, localBin, bin, script, env, terminal: env.PATH!, service: `${localBin}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` };
 }
@@ -151,6 +152,20 @@ describe('gbrain doctor runs the Hermes hook before it calls it wired (#13160)',
       expect(context).not.toContain(TASK);
     }
     expect((await doctor(b)).details.turn_hooks).toEqual([expect.objectContaining({ harness: 'hermes', state: 'wired' })]);
+  });
+
+  posix('with two Hermes homes, the setup command names the server of the home it checked', async () => {
+    const b = box();
+    const beta = { ...b, hermes: join(b.root, 'beta'), env: { ...b.env, HERMES_HOME: join(b.root, 'beta') } };
+    mkdirSync(beta.hermes);
+    for (const f of ['SOUL.md', 'config.yaml']) writeFileSync(join(beta.hermes, f), readFileSync(join(b.hermes, f), 'utf8'));
+    await runCli(['setup', 'hermes', '--instructions-only', '--gbrain-bin', b.bin, '--name', 'alpha', '--json'], { cwd: b.root, env: b.env });
+    await runCli(['setup', 'hermes', '--instructions-only', '--gbrain-bin', b.bin, '--name', 'beta', '--json'], { cwd: b.root, env: beta.env });
+    installEnvBunHook(b);
+    installEnvBunHook(beta);
+    for (const [at, name] of [[b, 'alpha'], [beta, 'beta']] as const) {
+      expect((await doctor(at)).fix.argv).toEqual(['gbrain', 'setup', 'hermes', '--instructions-only', '--name', name]);
+    }
   });
 
   posix('an earlier hook pasted by hand under the user\'s own hooks: is named for replacement, and seen beside the new one', async () => {
