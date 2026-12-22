@@ -192,6 +192,20 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
     await drop();
   }, 60_000);
 
+  test('once one chunk has settled the page at the title tier, its waiting calls are not sent or charged', async () => {
+    await seed('notes/tango-example');
+    expect(await chunkCount('notes/tango-example')).toBeGreaterThan(2);
+    const { spend, attempt, drop } = await claimed('notes/tango-example', 0.3);
+    stopReason = 'refusal';
+    expect(await attempt(20_000)).toMatchObject({ ok: true, mode_applied: 'title' });
+    expect(calls).toBe(1);
+    const charged = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM mcp_spend_reservations
+      WHERE budget_key = $1 AND model = $2 AND (status IN ('pending','expired') OR actual_cents > 0)`, [`group:${spend.group_id}`, MODEL]);
+    expect(Number(charged[0]!.n)).toBe(1);
+    await drop();
+    await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/tango-example'`);
+  }, 60_000);
+
   test('a page never gives up on its own calls, even when one takes longer than the wait', async () => {
     await seed('notes/iota-example');
     const total = await chunkCount('notes/iota-example');

@@ -832,6 +832,11 @@ async function synopsisWrappedTexts(opts: {
   const wrappedTexts: string[] = new Array(chunks.length);
   // A failed call keeps its spend hold, which can refuse the calls beside it: the chunk's failure decides the page then.
   let failed: ChunkSynopsisPhase1Error | null = null;
+  // That failure settles the whole page, so a call the spend guard held back meanwhile is not sent when it lets go.
+  const unlessFailed = <T>(run: () => Promise<T>) => !hasAIInvocationGuard() ? run() : withAIInvocationGuard(async () => {
+    if (failed) throw failed;
+    return { settle: async () => {} };
+  }, run, { inherit: true });
   const poolResult = await runSlidingPool({
     items: [...chunks],
     workers: clampContextualChunkConcurrency(args.chunkConcurrency ?? resolveContextualChunkConcurrency()),
@@ -840,7 +845,7 @@ async function synopsisWrappedTexts(opts: {
     failureLabel: (c) => String(c.chunk_index),
     onItem: async (c, i) => {
       try {
-        wrappedTexts[i] = await buildWrappedChunkText({ ...opts, chunk: c });
+        wrappedTexts[i] = await unlessFailed(() => buildWrappedChunkText({ ...opts, chunk: c }));
       } catch (err) {
         if (err instanceof ChunkSynopsisPhase1Error) failed ??= err;
         throw err;
