@@ -65,7 +65,7 @@ import { isCodexGuardianIncluded } from './codex.ts';
 import { createHermesSnapshotPool, type HermesSnapshotPool } from './hermes-snapshot.ts';
 import { mergeMessageVoiceMetadata, transcriptFullId, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from './types.ts';
 import { archiveMessageId, daySignature } from './archive-message-id.ts';
-import { acceptedDay } from './archive-receipt.ts';
+import { settleAcceptedDays } from './archive-receipt.ts';
 import { daysMissingTurns, pinLedgerDays } from './archive-day-pins.ts';
 import { collectDayVoiceLinks, upsertPageVoiceRefLinks, type VoiceRefLinkInput } from '../voice-ref/index.ts';
 import { loadImportRedactionPatterns, PAGE_CEILING_FILL, redactSession, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
@@ -175,8 +175,8 @@ export interface ArchiveLedgerEntry {
   /** Version of the redaction rules (built-in detectors and the user's patterns) the day was written under; backfill re-checks a day written under other rules. */
   redaction?: string;
   held?: ArchiveHeld;
-  /** A write the coordinator accepted and has not published: its request ids and the content hash it carries. */
-  pending?: { requests: string[]; hash: string; complete: boolean };
+  /** A write the coordinator accepted and has not published: its request ids, the content hash it carries and the row it replaces. */
+  pending?: { requests: string[]; hash: string; complete: boolean; replaces?: ArchiveLedgerEntry };
   updated_at?: string;
 }
 
@@ -679,8 +679,9 @@ interface DayWrite {
   ledger?: ArchiveLedgerEntry;
   hold: 'backfill' | 'open' | 'release' | null;
   staleSlugs: string[];
-  /** Request ids of the coordinator writes accepted and not yet published. */
+  /** Request ids of the coordinator writes accepted and not yet published, and the ledger row before them. */
   pending?: string[];
+  replaces?: ArchiveLedgerEntry;
 }
 
 /** Reads every reader once for a run, and unless it is a dry run records what each one found (transcripts.archive.last_read.<source>) for status and doctor. */
@@ -873,6 +874,8 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   let batch: DayWrite[] = [];
   let batchBytes = 0;
   const ledger = new Map((await readArchiveLedger(engine, sourceId)).map(e => [e.harness + '.' + e.conversation_key_hash + '.' + e.day, e]));
+  const settled = await settleAcceptedDays(engine, ledger);
+  if (opts.mode === 'run' && !dryRun) for (const key of settled) if (ledger.get(key)!.day < from) await writeLedger(engine, ledger.get(key)!);
   const flushBatch = async () => {
     if (!batch.length) return;
     if (ctx.signal?.aborted) throw ctx.signal.reason;
@@ -926,7 +929,11 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       }
       const done = ledger.get(entry.harness + '.' + hash + '.' + day);
       const sig = entry.dayIds?.[day] ? daySignature(entry.dayIds[day]!) : undefined;
-      if (opts.mode === 'backfill' && done?.hash && !done.held && done.complete && day < today && sig && done.source === sig && done.redaction === redactionVersion) { result.unchanged++; continue; }
+      if (opts.mode === 'backfill' && done?.hash && !done.held && done.complete && day < today && sig && done.source === sig && done.redaction === redactionVersion) {
+        if (settled.has(entry.harness + '.' + hash + '.' + day) && !dryRun) await writeLedger(engine, done);
+        result.unchanged++;
+        continue;
+      }
       live.push(day);
       allDays.add(day);
     }
@@ -1005,45 +1012,32 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         ...(readableBy ? { readable_by: readableBy } : {}),
       });
       const before = prior(outcome.day);
-      const voiceTurns = buildArchiveVoiceTurns(raw, slice.indexes, voiceLinks, before?.hash ? before.ids : undefined);
+      const justPublished = settled.has(entry.harness + '.' + hash + '.' + outcome.day);
+      const voiceTurns = buildArchiveVoiceTurns(raw, slice.indexes, voiceLinks, before?.hash && !justPublished ? before.ids : undefined);
       // GST-3216: a day archived before speaker_owner existed gets the marker only on a write it needs anyway; adding
       // it alone would rewrite every archived day of a session that is read again (`gbrain identity backfill` covers
       // stored Google and iMessage connector pages, not archived transcript days).
       ({ rendered, contentHash } = maybeKeepPlainArchiveDay(before?.hash, dayInput, rendered, contentHash));
       const parsed = conv.harness === 'gemini-cli' ? conv.session.meta.raw as { partial_copy?: unknown } | undefined : undefined;
       const lost = before?.ids ? before.ids.some(id => !ids.includes(id) && !conv.session.filteredMessageIds?.includes(id)) : (before?.messages ?? 0) > rendered.messages;
-      const accepted = await acceptedDay(engine, before);
-      const archived = before?.hash ?? accepted?.hash;
-      if (archived && (lost || (parsed?.partial_copy === true && archived !== contentHash))) {
-        if (accepted?.row && !dryRun) await writeLedger(engine, accepted.row);
+      const written = before?.hash ?? before?.pending?.hash;
+      const keep = lost || (parsed?.partial_copy === true && written !== contentHash);
+      if (before?.hash && keep) {
+        if (justPublished && !dryRun) await writeLedger(engine, before);
         outcome.status = 'kept';
         outcome.message = 'the source no longer holds every message the archive wrote for this day (a reset or compaction); the archived page is kept';
         continue;
       }
       if (dryRun) { outcome.status = 'planned'; continue; }
-      if (accepted?.hash === contentHash) {
-        if (accepted.row) {
-          const pendingPageReady = voiceLinks.length > 0 && await pageExists(engine, sourceId, rendered.baseSlug);
-          if (pendingPageReady) {
-            await upsertPageVoiceRefLinks(engine, { sourceId, slug: rendered.baseSlug, links: voiceLinks });
-          }
-          await writeLedger(engine, accepted.row);
-          outcome.status = 'unchanged';
-          if (hold === 'release') await releaseOpenDayHold(engine, sourceId, rendered.parts.map(p => p.slug));
-          if (pendingPageReady && opts.mode === 'run' && !dryRun && !privacy.shared && !(context?.config && isThinClient(context.config))) {
-            await (await import('../episodes/live-hooks.ts')).emitLiveArchiveVoiceEpisodesBestEffort({ engine, remote: context ? context.remote : false, brainId: context?.brainId, mode: opts.mode, dryRun, shared: privacy.shared, sourceId, slug: rendered.baseSlug, harness: conv.harness, voiceTurns });
-          }
-          if (embedLive) for (const part of rendered.parts) embedSlugs.add(part.slug);
-          continue;
-        }
-        outcome.status = 'accepted';
-        continue;
-      }
+      if (before?.pending && (keep || written === contentHash)) { outcome.status = 'accepted'; continue; }
       if (before?.hash === contentHash && !before.held && await pageExists(engine, sourceId, rendered.baseSlug)) {
         if (voiceLinks.length > 0) await upsertPageVoiceRefLinks(engine, { sourceId, slug: rendered.baseSlug, links: voiceLinks });
         outcome.status = 'unchanged';
-        if (before.redaction !== redactionVersion) await writeLedger(engine, { ...before, redaction: redactionVersion });
+        if (justPublished || before.redaction !== redactionVersion) await writeLedger(engine, { ...before, redaction: redactionVersion });
         if (hold === 'release') await releaseOpenDayHold(engine, sourceId, rendered.parts.map(p => p.slug));
+        if (justPublished && voiceLinks.length > 0 && opts.mode === 'run' && !privacy.shared && !(context?.config && isThinClient(context.config))) {
+          await (await import('../episodes/live-hooks.ts')).emitLiveArchiveVoiceEpisodesBestEffort({ engine, remote: context ? context.remote : false, brainId: context?.brainId, mode: opts.mode, dryRun, shared: privacy.shared, sourceId, slug: rendered.baseSlug, harness: conv.harness, voiceTurns });
+        }
         if (embedLive) for (const part of rendered.parts) embedSlugs.add(part.slug);
         continue;
       }
@@ -1060,6 +1054,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         ...(voiceLinks.length > 0 ? { voiceLinks, voiceTurns } : {}),
         ledger: { source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day, hash: contentHash, complete, slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages, ids, ...(raw[0]?.position !== undefined ? { times: slice.indexes.map(i => raw[i]!.timestamp) } : {}), source: daySignature(ids), redaction: redactionVersion },
         hold,
+        ...(before ? { replaces: before } : {}),
         staleSlugs: renamed.length ? renamed : Array.from({ length: Math.max(0, (before?.parts ?? 0) - rendered.parts.length) }, (_, i) => rendered.baseSlug + '-p' + (rendered.parts.length + i + 1)),
       });
       batchBytes += rendered.parts.reduce((n, p) => n + p.content.length, 0);
@@ -1352,7 +1347,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
   for (const w of writes) {
     if (w.outcome.status === 'accepted' && w.ledger) {
       const { hash, complete, ...queued } = w.ledger;
-      await writeLedger(engine, { ...queued, pending: { requests: w.pending ?? [], hash: hash ?? '', complete: complete === true } });
+      await writeLedger(engine, { ...queued, pending: { requests: w.pending ?? [], hash: hash ?? '', complete: complete === true, ...(w.replaces ? { replaces: w.replaces } : {}) } });
     }
     if (w.outcome.status !== 'written') continue;
     if (w.raw) await engine.putRawData(w.parts[0]!.slug, 'transcript:' + w.harness, w.raw, { sourceId });

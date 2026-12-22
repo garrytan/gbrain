@@ -185,26 +185,35 @@ describe('accepted writes on a writer-claimed brain (review fixes)', () => {
     expect(row!.hash).toBeTruthy();
   }, 240_000);
 
-  for (const published of [true, false]) test(`an accepted Grok day the coordinator ${published ? 'published' : 'has not published yet'} is not replaced after the log was reset`, async () => {
+  for (const [what, end] of [['published', 'publish'], ['has not published yet', 'wait'], ['cancelled, after an earlier version was published', 'cancel']] as const) test(`an accepted Grok day the coordinator ${what} is not replaced by a shorter one after the log was reset`, async () => {
     const log = join(dir, 'sessions', 'project', '00000000-0000-4000-8000-000000000001', 'chat_history.jsonl');
     const write = (turns: string[], at: string) => {
       mkdirSync(dirname(log), { recursive: true });
       writeFileSync(log, turns.map((text, i) => JSON.stringify(i % 2 ? { type: 'assistant', content: text } : { type: 'user', content: [{ type: 'text', text }] }) + '\n').join(''));
-      writeFileSync(join(dirname(log), 'summary.json'), JSON.stringify({ info: { id: '00000000-0000-4000-8000-000000000001' }, created_at: '2026-11-01T10:00:00Z', last_active_at: '2026-11-01T11:00:00Z' }));
+      writeFileSync(join(dirname(log), 'summary.json'), JSON.stringify({ info: { id: '00000000-0000-4000-8000-000000000001' }, created_at: '2026-11-09T10:00:00Z', last_active_at: '2026-11-09T11:00:00Z' }));
       utimesSync(log, new Date(at), new Date(at));
     };
     const maintain = (now: string, budgetMs?: number) => withEnv({ GBRAIN_HOME: dir, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_WRITE_WAIT_MS: undefined },
       () => runArchiveMaintenance(engine, { runner: 'test', now: new Date(now), readers: fileArchiveReaders([{ format: 'grok', root: join(dir, 'sessions'), extension: '.jsonl' }]).filter(r => r.harness === 'grok'), ...(budgetMs ? { budgetMs } : {}) }));
-    write(['first question', 'first answer', 'second question', 'second answer'], '2026-11-10T08:00:00Z');
+    const four = ['first question', 'first answer', 'second question', 'second answer'];
+    write(four, '2026-11-09T11:00:00Z');
+    if (end === 'cancel') {
+      expect((await maintain('2026-11-09T12:00:00Z')).record).toMatchObject({ written: 1, errors: [] });
+      write([...four, 'third question'], '2026-11-09T13:00:00Z');
+    }
     const restore = stallCoordinator();
     try {
-      expect((await maintain('2026-11-10T09:00:00Z', 1_500)).record?.accepted).toBeGreaterThanOrEqual(1);
-      write(['first question', 'first answer'], '2026-11-10T10:00:00Z');
-      if (!published) await maintain('2026-11-10T11:00:00Z', 1_500);
+      expect((await maintain('2026-11-09T14:00:00Z', 1_500)).record?.accepted).toBeGreaterThanOrEqual(1);
+      write(four.slice(0, 2), '2026-11-09T15:00:00Z');
+      if (end === 'wait') expect((await maintain('2026-11-09T16:00:00Z', 1_500)).record?.accepted).toBeGreaterThanOrEqual(1);
+      if (end === 'cancel') {
+        const cli = await withEnv({ GBRAIN_HOME: dir }, () => readLocalWriter(engine, 'cli'));
+        for (const q of await engine.executeRaw<{ request_id: string }>("SELECT request_id FROM persistence_requests WHERE state NOT IN ('committed','failed','cancelled')")) await cancelWriteRequest(engine, { kind: 'local_cli', id: cli.id }, q.request_id);
+      }
     } finally { restore(); }
-    await waitFor(async () => (await requests()).every(r => r.state === 'committed'), { timeoutMs: 30_000, label: 'the accepted writes publish' });
-    await maintain('2026-11-10T12:00:00Z');
-    expect((await archivedPages(engine)).find(p => p.slug.startsWith('conversations/grok/2026-11-01/'))?.body).toContain('second answer');
+    await waitFor(async () => (await requests()).every(r => r.state === 'committed' || r.state === 'cancelled'), { timeoutMs: 30_000, label: 'the accepted writes settle' });
+    await maintain('2026-11-09T17:00:00Z');
+    expect((await archivedPages(engine)).find(p => p.slug.startsWith('conversations/grok/2026-11-09/'))?.body).toContain('second answer');
     expect((await readArchiveLedger(engine, 'conversations')).find(e => e.harness === 'grok')).toMatchObject({ messages: 4, hash: expect.any(String) });
   }, 240_000);
 

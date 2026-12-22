@@ -449,18 +449,60 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     expect(await page('2026-11-05')).toContain('session three');
   }, 120_000);
 
+  test('a capped catch-up finishes after the log has left the files a run reads', async () => {
+    await pass('2026-11-19T09:00:00Z');
+    await engine.setConfig('transcripts.archive.backfill_days_per_run', '1');
+    writeFileSync(log, FOUR);
+    summary('2026-11-10T10:00:00Z', '2026-11-11T11:00:00Z');
+    touch('2026-11-16T12:00:00Z');
+    expect((await maintain('2026-11-20T09:00:00Z')).record.backfill).toEqual({ written: 1, deferred: 1, done: false });
+    expect((await maintain('2026-11-21T09:00:00Z')).record.backfill).toEqual({ written: 1, deferred: 0, done: true });
+    expect(await turns()).toEqual(ALL);
+    expect((await maintain('2026-11-22T09:00:00Z')).runs.map(r => r.mode)).toEqual(['run']);
+  }, 120_000);
+
+  /** The only archived day as a run leaves it when the coordinator published the page after the run ended. */
+  const asPublishedLater = async () => {
+    const [row] = await engine.executeRaw<{ key: string; value: string }>("SELECT key, value FROM config WHERE key LIKE 'transcripts.archive.ledger.%'");
+    const { hash, complete, ...accepted } = JSON.parse(row!.value) as Record<string, unknown>;
+    await engine.setConfig(row!.key, JSON.stringify({ ...accepted, pending: { requests: [], hash, complete } }));
+  };
+
+  test('a last turn an earlier release archived keeps its day when the same reply was given before', async () => {
+    writeFileSync(log, SYSTEM + user('first question') + assistant('yes') + user('second question') + assistant('yes'));
+    summary('2026-11-10T10:00:00Z', '2026-11-11T11:00:00Z');
+    await backfill('2026-11-11', '2026-11-11', '2026-11-19T12:00:00Z');
+    await asEarlierRelease([['assistant', '2026-11-11T11:00:00.000Z', 'yes']]);
+    await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at: '2026-11-19T09:00:00.000Z' }));
+    await pass('2026-11-20T09:00:00Z');
+    expect(await turns()).toEqual(['first question', 'second question', 'yes', 'yes']);
+    expect((await readArchiveLedger(engine, 'conversations')).filter(e => e.harness === 'grok').map(e => [e.day, e.messages])).toEqual([['2026-11-10', 3], ['2026-11-11', 1]]);
+  }, 120_000);
+
+  test('a last turn an earlier release archived, published after its run ended, is not archived twice once the session grew', async () => {
+    writeFileSync(log, FOUR);
+    summary('2026-11-10T10:00:00Z', '2026-11-11T11:00:00Z');
+    await backfill('2026-11-11', '2026-11-11', '2026-11-19T12:00:00Z');
+    await asEarlierRelease([['assistant', '2026-11-11T11:00:00.000Z', 'second answer']]);
+    await asPublishedLater();
+    appendFileSync(log, user('third question') + assistant('third answer'));
+    summary('2026-11-10T10:00:00Z', '2026-11-12T11:00:00Z');
+    await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at: '2026-11-10T09:00:00.000Z' }));
+    await pass('2026-11-20T09:00:00Z');
+    expect(await turns()).toEqual([...ALL, 'third answer', 'third question']);
+    expect((await readArchiveLedger(engine, 'conversations')).filter(e => e.harness === 'grok').map(e => [e.day, e.messages])).toEqual([['2026-11-10', 3], ['2026-11-11', 1], ['2026-11-12', 2]]);
+  }, 120_000);
+
   test('an older day published after its run ended is kept when the log was reset, and asks for no further catch-up', async () => {
     await pass('2026-11-10T09:00:00Z');
     writeFileSync(log, FOUR);
     summary('2026-11-01T10:00:00Z', '2026-11-01T11:00:00Z');
     touch('2026-11-10T14:00:00Z');
     await pass('2026-11-10T16:00:00Z');
-    const [row] = await engine.executeRaw<{ key: string; value: string }>("SELECT key, value FROM config WHERE key LIKE 'transcripts.archive.ledger.%'");
-    const { hash, complete, ...accepted } = JSON.parse(row!.value) as Record<string, unknown>;
-    await engine.setConfig(row!.key, JSON.stringify({ ...accepted, pending: { requests: [], hash, complete } })); // every request committed, not reconciled yet
+    await asPublishedLater();
     writeFileSync(log, SYSTEM + user('first question') + assistant('first answer'));
     touch('2026-11-10T17:00:00Z');
-    expect((await maintain('2026-11-10T23:00:00Z')).runs.map(r => [r.mode, r.written])).toEqual([['run', 0], ['backfill', 0]]);
+    expect((await maintain('2026-11-10T23:00:00Z')).runs.map(r => [r.mode, r.written])).toEqual([['run', 0]]);
     expect(await turns()).toEqual(ALL);
     expect((await maintain('2026-11-11T06:00:00Z')).runs.map(r => r.mode)).toEqual(['run']);
   }, 120_000);

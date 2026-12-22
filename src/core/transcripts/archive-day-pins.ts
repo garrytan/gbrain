@@ -68,10 +68,11 @@ async function legacyDayTimes(engine: BrainEngine, sourceId: string, row: { slug
   const stamps = [day?.first_ts, day?.last_ts].filter((time): time is string => !!time);
   const missing = new Set(row.ids);
   const times = new Map<number, string>();
-  session.messages.forEach((m, i) => {
-    if (taken(i)) return;
-    const time = stamps.find(timestamp => missing.delete(archiveMessageId({ role: m.role, timestamp, text: m.text })));
+  // A reply given twice is the one the session still dates to that time, before any other with the same text.
+  for (const own of [true, false]) session.messages.forEach((m, i) => {
+    if (taken(i) || times.has(i)) return;
+    const time = stamps.find(timestamp => (!own || timestamp === m.timestamp) && missing.delete(archiveMessageId({ role: m.role, timestamp, text: m.text })));
     if (time) times.set(i, time);
   });
-  return missing.size === 0 ? times : null;
+  return missing.size === 0 ? new Map([...times].sort(([a], [b]) => a - b)) : null;
 }

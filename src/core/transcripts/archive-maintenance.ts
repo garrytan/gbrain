@@ -52,15 +52,15 @@ export const ARCHIVE_MAINTENANCE_BUDGET_MS = 120_000;
 /** Run refusals that end this pass's archive step as a recorded skip the next pass retries (the floor ignores a skip). */
 export const ARCHIVE_RETRYABLE_CODES: readonly string[] = ['archive_run_busy', 'archive_audience_unproven', 'archive_audience_changed'];
 
-/** Every day before `through` was archived after it closed, or while a later pass still had it in its window. */
-interface ArchiveBackfillState { done: true; at: string; through?: string }
+/** Every day before `through` was archived after it closed, or while a later pass still had it in its window. `owed`: a catch-up began and has not finished. */
+interface ArchiveBackfillState { done: true; at: string; through?: string; owed?: true }
 
 const validDay = (day: unknown): day is string => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(day));
 
 function parseBackfillState(raw: string | null): ArchiveBackfillState | null {
   try {
     const parsed = raw ? JSON.parse(raw) as Partial<ArchiveBackfillState> | null : null;
-    return parsed?.done === true ? { done: true, at: String(parsed.at ?? ''), ...(validDay(parsed.through) ? { through: parsed.through } : {}) } : null;
+    return parsed?.done === true ? { done: true, at: String(parsed.at ?? ''), ...(validDay(parsed.through) ? { through: parsed.through } : {}), ...(parsed.owed ? { owed: true } : {}) } : null;
   } catch {
     return null;
   }
@@ -186,7 +186,8 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
         record.errors.push(...resultErrors(forward));
         const state = parseBackfillState(await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY).catch(() => null));
         const from = forward.from && backfillFrom(state, forward.to, at);
-        const behind = !state?.through || from < forward.from || forward.deferred_days.length > 0;
+        const behind = !state?.through || state.owed || from < forward.from || forward.deferred_days.length > 0;
+        if (state && forward.from && behind && !state.owed) await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ ...state, owed: true } satisfies ArchiveBackfillState));
         if (forward.stopped_at_deadline) record.stopped_at_deadline = true;
         if (behind && forward.from && !record.stopped_at_deadline && Date.now() < deadlineAtMs) {
           const backfill = await run(engine, { mode: 'backfill', catchUp: true, from: from < forward.from ? from : forward.from, to: addDays(forward.from, -1), now, deadlineAtMs, makeContext, ...(readers ? { readers } : {}) });
@@ -201,7 +202,7 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
         if (forward.from && (!behind || record.backfill?.done)) {
           // Nothing older than this window is missing, so even a forward run cut short reached the window's first day.
           const through = forwardReach(forward) ?? (behind ? forward.from : from);
-          if (through !== state?.through) await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at: state?.at || at, through } satisfies ArchiveBackfillState));
+          if (behind || through !== state?.through) await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at: state?.at || at, through } satisfies ArchiveBackfillState));
         }
         if (record.errors.length) {
           record.status = 'partial';
