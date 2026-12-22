@@ -18,11 +18,11 @@ import {
   isPersistenceIpcMutation, isPersistenceIpcOperation, isPersistenceIpcRegistration,
   persistenceSocketPathForConfig, requestPersistenceCapabilities, requestPersistenceOperation,
   PersistenceIpcTransportError, type PersistenceIpcCapabilities, type PersistenceIpcRegistration, type PersistenceIpcRequest,
-  refusedUnadmitted, requestPersistenceAdministration, ownerAdministers, readUsesProvider, PERSISTENCE_IPC_READ_EXTENSIONS, PERSISTENCE_LISTENER_CAPACITY, PERSISTENCE_META_KEY, PERSISTENCE_ROOM_MARKED_KEY, PERSISTENCE_ROOM_MAX_CHARS,
+  listenerCapacity, requestPersistenceAdministration, ownerAdministers, readUsesProvider, LOCAL_CLI_OWNER_OPERATIONS, PERSISTENCE_IPC_READ_EXTENSIONS, PERSISTENCE_META_KEY, PERSISTENCE_ROOM_MARKED_KEY, PERSISTENCE_ROOM_MAX_CHARS,
 } from './ipc.ts';
 import type { PersistenceAdminOperation } from './admin-contract.ts';
 import type { BehaviorEnvDifference } from '../cli-socket/identity.ts';
-import { currentCliWriteWait, replayWhilePending, writeExchangeBudget } from './write-wait.ts';
+import { currentCliWriteWait, refusedAttempt, replayWhilePending, writeExchangeBudget } from './write-wait.ts';
 import { persistenceResidentOwner } from './resident-owner.ts';
 
 function noDiscoveryPath(message: string, holder: LockHolderInfo, brainId?: string): OperationError {
@@ -151,6 +151,11 @@ export async function maybeDelegateLocalAdministration(
   operation: PersistenceAdminOperation, params: Record<string, unknown>, config: GBrainConfig,
   options: { timeoutMs?: number; startupWaitMs?: number } = {},
 ): Promise<LocalDelegationResult> {
+  return namingRequest(params.request_id, false, () => delegateAdministration(operation, params, config, options));
+}
+
+async function delegateAdministration(operation: PersistenceAdminOperation, params: Record<string, unknown>, config: GBrainConfig,
+  options: { timeoutMs?: number; startupWaitMs?: number }): Promise<LocalDelegationResult> {
   // A PGLite lock holder, or a Rust serve owner whose engine reports `persistence_journal` and answers its
   // persistence socket (resident-owner.ts); any other owner leaves the command to the engine path.
   const owner = await persistenceResidentOwner(config);
@@ -205,25 +210,17 @@ export async function maybeDelegateLocalOperation(
   options: LocalOperationOptions = {},
 ): Promise<LocalDelegationResult> {
   if (!isPersistenceIpcOperation(operation)) return { handled: false };
-  if (!isPersistenceIpcMutation(operation)) return delegateOperation(operation, params, hostConfig, options);
+  const run = () => delegateOperation(operation, params, hostConfig, options);
+  if (!isPersistenceIpcMutation(operation)) return LOCAL_CLI_OWNER_OPERATIONS.has(operation) ? namingRequest(params.request_id, false, run) : run();
   const neverSent = params.request_id === undefined || options.newRequestId === true;
   const requestId = params.request_id = parseWriteRequestId(params.request_id) ?? randomUUID();
-  try { return await delegateOperation(operation, params, hostConfig, options); }
-  catch (error) {
-    if (!refusedUnadmitted(error)) throw error;
-    if (!neverSent) throw retryRefused(requestId);
-    error.requestId ??= requestId; // refused while asking what the owner supports, before the request was built
-    throw error;
-  }
+  return namingRequest(requestId, neverSent, run);
 }
 
-/** #12507: a full listener refuses an attempt without looking the write up, so a retry's refusal cannot say that nothing was saved: the attempt before it may have been. */
-function retryRefused(requestId: string): OperationError {
-  const error = opError('queue_capacity', `The persistence listener is at capacity, so this attempt was not taken. Whether an earlier attempt with request_id ${requestId} was saved is unknown.`,
-    `Run it again in a few seconds with the same arguments and the same request_id (${requestId}): it returns the saved result, or saves the write once. Never allocate a replacement ID.`,
-    { detail: PERSISTENCE_LISTENER_CAPACITY, retryable: true });
-  error.requestId = requestId;
-  return error;
+/** #12507: a full listener's refusal says what it means for the request ID the caller sent, also when it came before the request was built. */
+async function namingRequest<T>(requestId: unknown, neverSent: boolean, run: () => Promise<T>): Promise<T> {
+  try { return await run(); }
+  catch (error) { throw refusedAttempt(error) && typeof requestId === 'string' ? listenerCapacity(requestId, neverSent) : error; }
 }
 
 async function delegateOperation(operation: PersistenceIpcRequest['operation'], params: Record<string, unknown>, hostConfig: GBrainConfig | null, options: LocalOperationOptions): Promise<LocalDelegationResult> {

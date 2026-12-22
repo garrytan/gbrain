@@ -11,19 +11,18 @@ import type { ProjectionBacklog } from '../page-state/projections.ts';
 import { resolveSocketPathForConfig, socketHasLiveListener } from '../context/resolve-ipc.ts';
 import { ownerExceptionFailure, ownerExceptionLogText } from './publication-failure.ts';
 import { isWriteErrorCode, isWriteReceipt, isWriteRequestId, publicWriteReceipt, type WriteReceipt } from './types.ts';
-import { isWireWriteWaitMs, PAGE_BATCH_DEFAULT_WAIT_MS, WRITE_ADMISSION_HEADROOM_MS } from './write-wait.ts';
+import { isWireWriteWaitMs, PAGE_BATCH_DEFAULT_WAIT_MS, PERSISTENCE_LISTENER_CAPACITY, refusedAttempt, WRITE_ADMISSION_HEADROOM_MS } from './write-wait.ts';
 import { isPersistenceAdminExtension, isPersistenceAdminOperation, PERSISTENCE_ADMIN_EXTENSIONS, PERSISTENCE_ADMIN_OPERATIONS, type PersistenceAdminExtension, type PersistenceAdminOperation } from './admin-contract.ts';
 import { claimLocalIpcBinding, isWindowsIpcPipe, prepareLocalIpcPath } from '../context/ipc-path.ts';
 import type { BehaviorEnv } from '../cli-socket/identity.ts';
 
+export { PERSISTENCE_LISTENER_CAPACITY };
 export const PERSISTENCE_IPC_VERSION = 1;
 // Five million content bytes can require six JSON bytes each (e.g. NUL).
 // Leave bounded room for frontmatter, credentials, routing, and the envelope.
 export const PERSISTENCE_IPC_MAX_BYTES = 32 * 1024 * 1024;
 /** Requests running at once, and separately connections still sending their frame. */
 export const PERSISTENCE_IPC_MAX_CONNECTIONS = 8;
-/** #12507: the `detail` of the listener's own capacity refusal, which comes before admission: the same request may be sent again. */
-export const PERSISTENCE_LISTENER_CAPACITY = 'listener_capacity';
 /** Refused callers the listener still owes its answer; one past this is closed without it. */
 const MAX_REFUSING = 64;
 /** How long an answered caller may take to read its reply and close before its connection, and the slot it holds, is dropped. */
@@ -254,11 +253,21 @@ function responseFrame(value: unknown): string {
   return frame;
 }
 
-/** #12507: the listener is full, so this request was never read or never admitted. A bare close would read as a lost acknowledgment. */
-function listenerCapacity(requestId?: unknown): OperationError {
-  return markNotAdmitted(opError('queue_capacity', 'The persistence listener is at capacity, so this request was not admitted.',
-    `The process that holds this brain is already running ${PERSISTENCE_IPC_MAX_CONNECTIONS} local requests. This attempt read and wrote nothing: run it again in a few seconds with the same arguments${typeof requestId === 'string' ? ` and the same request_id (${requestId}); never allocate a replacement ID` : ''}.`,
-    { detail: PERSISTENCE_LISTENER_CAPACITY, retryable: true }));
+/**
+ * #12507: the listener is full, so this attempt ran nothing. A bare close would read as a lost acknowledgment. The listener
+ * never looks a write up, so it cannot say that nothing was saved under `requestId`: an attempt before this one may have been.
+ * Only `neverSent`, which the caller that made the ID knows, proves that (`not_admitted`).
+ */
+export function listenerCapacity(requestId?: string, neverSent = false): OperationError {
+  const busy = `The process that holds this brain is already running ${PERSISTENCE_IPC_MAX_CONNECTIONS} local requests.`;
+  const error = opError('queue_capacity', 'The persistence listener is at capacity, so this attempt was not taken.'
+    + (requestId && !neverSent ? ` Whether an earlier attempt with request_id ${requestId} was saved is unknown.` : ''),
+    !requestId ? `${busy} Run the same command again in a few seconds.`
+      : neverSent ? `${busy} Nothing was written: run it again in a few seconds with the same arguments and the same request_id (${requestId}); never allocate a replacement ID.`
+        : `${busy} Run it again in a few seconds with the same arguments and the same request_id (${requestId}): it returns the saved result, or saves the write once. Never allocate a replacement ID.`,
+    { detail: PERSISTENCE_LISTENER_CAPACITY, retryable: true });
+  if (requestId) error.requestId = requestId;
+  return neverSent ? markNotAdmitted(error) : error;
 }
 
 /** Bind only when no live listener owns the discovery path. Never displace on timeout. */
@@ -365,7 +374,7 @@ export async function startPersistenceIpcServer(
           if (request.brain_id !== provider.brainId) throw opError('source_changed', 'The persistence listener now serves a different brain.',
             `This socket's owner serves brain ${provider.brainId}, not the brain ${request.brain_id} the request was built for, so nothing was admitted. Check which brain the command targets (its brain selection) against the owner in fix, then submit the request again.`,
             { fix: writerStatusFix('Shows the brain this host\'s owner serves and its sources, read-only.') });
-          if (active >= PERSISTENCE_IPC_MAX_CONNECTIONS) throw listenerCapacity(request.params.request_id);
+          if (active >= PERSISTENCE_IPC_MAX_CONNECTIONS) throw listenerCapacity();
           active++;
           admitted = true;
           releaseSlot();
@@ -569,13 +578,9 @@ function waitingAtMost(request: object, waitMs: number, leftMs: number): object 
   return { ...request, write_wait_ms: Math.min(waitMs, leftMs), ...(isWireWriteWaitMs(own) ? { params: { ...params, wait_ms: Math.min(own, leftMs) } } : {}) };
 }
 
-/** The listener refused this attempt for its own capacity, before the owner looked at the request. */
-export const refusedUnadmitted = (error: unknown): error is OperationError =>
-  error instanceof OperationError && error.code === 'queue_capacity' && error.detail === PERSISTENCE_LISTENER_CAPACITY;
-
 /**
  * #12507: one exchange, sent again (same frame, same request_id) while the listener refuses it for its own capacity, which
- * proves it was never admitted. Every other outcome, a lost acknowledgment above all, is returned as it came. Retries stop
+ * proves that attempt ran nothing. Every other outcome, a lost acknowledgment above all, is returned as it came. Retries stop
  * while enough of the deadline is left for an admitted request to answer, so the caller ends with the typed refusal rather
  * than an unknown submission; a write's commit wait shrinks with what is left (writeExchangeBudget's rule).
  */
@@ -588,7 +593,7 @@ async function exchangeWhenAdmitted(socketPath: string, request: object, timeout
       return await exchange(socketPath, attempt === 0 || waitMs === undefined ? request
         : waitingAtMost(request, waitMs, Math.floor(Math.max(0, remaining - WRITE_ADMISSION_HEADROOM_MS))), remaining, requestId);
     } catch (error) {
-      if (!refusedUnadmitted(error)) throw error;
+      if (!refusedAttempt(error)) throw error;
       const pause = Math.min(500, 25 * 2 ** attempt) * (0.5 + Math.random() / 2);
       remaining = deadline - performance.now() - pause;
       if (remaining < answerFloor) {

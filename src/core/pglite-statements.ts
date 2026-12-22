@@ -23,6 +23,7 @@ const { serialize } = protocol as unknown as {
     execute(input: Record<string, never>): Uint8Array;
     close(input: { type: 'S'; name: string }): Uint8Array;
     sync(): Uint8Array;
+    query(text: string): Uint8Array;
   };
 };
 const defaultParsers = types.parsers as unknown as Record<number, Parser>;
@@ -98,11 +99,11 @@ export class PgliteReservationCallerTransactionError extends Error {
   }
 }
 
-/** Raised when a caller sends a bare BEGIN to the engine `gbrain serve` shares: other clients' statements run between its statements, so they would join, and roll back with, its transaction. */
+/** Raised when a call leaves a transaction open on the engine `gbrain serve` shares (a bare BEGIN): other clients' statements run between its statements, so they would join, and roll back with, that transaction. */
 export class PgliteSharedTransactionError extends Error {
   readonly code = 'pglite_shared_transaction';
   constructor() {
-    super('PGLite: a transaction cannot be opened with a bare BEGIN on the engine gbrain serve shares between clients; another client\'s statement would run inside it. '
+    super('PGLite: this call left a transaction open (a bare BEGIN) on the engine gbrain serve shares between clients, so it was rolled back; another client\'s statement would have run inside it. '
       + 'Use engine.transaction() or withReservedConnection(), which keep other statements out until they end.');
     this.name = 'PgliteSharedTransactionError';
   }
@@ -127,7 +128,8 @@ type GuardedDatabase = ExclusiveDatabase & { [BROKEN]?: PgliteReservationCleanup
  * otherwise run inside the writes left open (a queued COMMIT saves them; a queued write is acknowledged,
  * then lost on close). PGlite's query, exec, sql and transaction all take this mutex on the instance.
  * The wrapper holds only the database (and the engine that owns it), never a cache, so it cannot keep a finished cache reachable.
- * Under the same mutex, an engine `gbrain serve` shares gives the event loop its turn (pglite-event-loop.ts).
+ * Under the same mutex, an engine `gbrain serve` shares gives the event loop its turn (pglite-event-loop.ts), and a
+ * transaction the call left open is rolled back before the next caller gets the connection (PgliteSharedTransactionError).
  */
 function recheckBrokenUnderMutex(db: GuardedDatabase, owner: object): void {
   for (const member of PGLITE_PRIVATE_MEMBERS) {
@@ -144,10 +146,36 @@ function recheckBrokenUnderMutex(db: GuardedDatabase, owner: object): void {
     return runExclusive.call(this, () => {
       const broken = db[BROKEN];
       if (broken) return Promise.reject(broken);
-      const turn = nextTurn();
-      return turn ? turn.then(fn) : fn();
+      if (!sharesEventLoop(owner) || db.isInTransaction()) return fn();
+      return (async () => {
+        await nextTurn();
+        const rollback = () => db.execProtocol(serialize.query('ROLLBACK'), { syncToFs: false });
+        const result = await fn().catch(async (error: unknown) => {
+          // A reservation that already broke the engine has reported it; otherwise only a ROLLBACK that left the writes open outranks the call's own error.
+          if (!db[BROKEN]) await rollbackLeftOpen(db, rollback, error).catch((cleanup: unknown) => { if (cleanup instanceof PgliteReservationCleanupError) throw cleanup; });
+          throw error;
+        });
+        if (await rollbackLeftOpen(db, rollback)) throw new PgliteSharedTransactionError();
+        return result;
+      })();
     }) as Promise<T>;
   };
+}
+
+/**
+ * Under the transaction mutex: rolls back a transaction its holder left open; true when there was one.
+ * A ROLLBACK that fails with the transaction still open breaks the engine (every later statement is
+ * refused), since releasing the connection would let the next caller run inside, or commit, those writes.
+ */
+async function rollbackLeftOpen(db: GuardedDatabase, rollback: () => Promise<unknown>, callbackError?: unknown): Promise<boolean> {
+  if (!db.isInTransaction()) return false;
+  try {
+    await db._runExclusiveQuery(async () => { await rollback(); await db.syncToFs(); });
+  } catch (error) {
+    if (!db.isInTransaction()) throw error;
+    throw db[BROKEN] = new PgliteReservationCleanupError(error, callbackError);
+  }
+  return true;
 }
 
 /** The index after whitespace, empty statements (`;`), `--` comments and nested `/* *\/` comments, as PostgreSQL's lexer skips them. */
@@ -204,12 +232,6 @@ function isTransactionControl(sql: string): boolean {
 function endsTransaction(sql: string): boolean {
   const [first, next] = keywordAt(sql, 0);
   return TRANSACTION_END_KEYWORDS.has(first) || (first === 'PREPARE' && isPrepareTransaction(sql, next));
-}
-
-/** BEGIN or START TRANSACTION, after any leading trivia. */
-function startsTransaction(sql: string): boolean {
-  const [first] = keywordAt(sql, 0);
-  return first === 'BEGIN' || first === 'START';
 }
 
 type Execute = <R>(sql: string, params?: unknown[]) => Promise<R[]>;
@@ -288,13 +310,12 @@ export class PgliteStatementCache {
   private readonly order = ++PgliteStatementCache.created;
   /** Set when a reservation could not roll back its callback's transaction; every later statement is refused, including ones already queued for the mutex. */
   private get broken(): PgliteReservationCleanupError | undefined { return (this.db as GuardedDatabase)[BROKEN]; }
-  private set broken(error: PgliteReservationCleanupError) { (this.db as GuardedDatabase)[BROKEN] = error; }
   private statements = new Map<string, Statement>();
   private seen = new Set<string>();
   private retired: string[] = [];
   private next = 0;
 
-  constructor(private readonly db: PGlite, private readonly capacity = 256, private readonly owner: object = db) {
+  constructor(private readonly db: PGlite, private readonly capacity = 256, owner: object = db) {
     recheckBrokenUnderMutex(db as GuardedDatabase, owner);
   }
 
@@ -310,7 +331,6 @@ export class PgliteStatementCache {
         return (...args: unknown[]) => {
           const refusal = this.refusal();
           if (refusal) return Promise.reject(refusal);
-          if ((key === 'query' || key === 'exec') && sharesEventLoop(this.owner) && startsTransaction(String(args[0]))) return Promise.reject(new PgliteSharedTransactionError());
           return (value as (...a: unknown[]) => unknown)(...args);
         };
       },
@@ -417,33 +437,17 @@ export class PgliteStatementCache {
       return await db._runExclusiveTransaction(() => reservations.run([...enclosing, reservation], async () => {
         // A transaction open before fn started is its caller's (an engine-level BEGIN); fn runs inside it, as it always did.
         const ownsTransactions = !db.isInTransaction();
+        const rollback = () => this.executeUnnamed('ROLLBACK', []);
         // Its statements run inside that transaction; ending or splitting it is the caller's call (PgliteReservationCallerTransactionError).
         const result = await untilSettled(reservation, ownsTransactions ? execute : inCallerTransaction(execute), fn).catch(async (error: unknown) => {
           // Only a ROLLBACK that left the writes open outranks the callback's own error.
-          if (ownsTransactions) await this.rollbackLeftOpen(error).catch((cleanup: unknown) => { if (cleanup instanceof PgliteReservationCleanupError) throw cleanup; });
+          if (ownsTransactions) await rollbackLeftOpen(db, rollback, error).catch((cleanup: unknown) => { if (cleanup instanceof PgliteReservationCleanupError) throw cleanup; });
           throw error;
         });
-        if (ownsTransactions && await this.rollbackLeftOpen()) throw new PgliteReservationOpenTransactionError();
+        if (ownsTransactions && await rollbackLeftOpen(db, rollback)) throw new PgliteReservationOpenTransactionError();
         return result;
       }));
     } finally { reservation.held = false; reservation.cache = null; }
-  }
-
-  /**
-   * Under a held reservation: rolls back a transaction its callback left open; true when there was one.
-   * A ROLLBACK that fails with the transaction still open breaks the engine (every later statement is
-   * refused), since releasing the connection would let the next caller run inside, or commit, those writes.
-   */
-  private async rollbackLeftOpen(callbackError?: unknown): Promise<boolean> {
-    const db = this.db as ExclusiveDatabase;
-    if (!db.isInTransaction()) return false;
-    try {
-      await db._runExclusiveQuery(async () => { await this.executeUnnamed('ROLLBACK', []); await db.syncToFs(); });
-    } catch (error) {
-      if (!db.isInTransaction()) throw error;
-      throw this.broken = new PgliteReservationCleanupError(error, callbackError);
-    }
-    return true;
   }
 
   /**

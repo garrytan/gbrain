@@ -196,13 +196,19 @@ export async function replayWhilePending<T>(send: () => Promise<T>, waitMs: numb
       }
       const notAdmittedDelay = retryableNotAdmittedDelayMs(error);
       if (notAdmittedDelay === null || remaining <= 0 || notAdmittedDelay > remaining) {
-        // #12507: a replay the owner had no room for is refused as not admitted; the write itself was, and may still commit.
-        throw admitted !== undefined && provesNotAdmitted(error) ? admitted : error;
+        // #12507: a replay the owner had no room for; the write itself was admitted, and may still commit.
+        throw admitted !== undefined && (refusedAttempt(error) || provesNotAdmitted(error)) ? admitted : error;
       }
       await sleep(Math.max(notAdmittedDelay, 50));
     }
   }
 }
+
+/** #12507: the `detail` of the local listener's own capacity refusal, which comes before the owner looks at the request. */
+export const PERSISTENCE_LISTENER_CAPACITY = 'listener_capacity';
+/** The listener refused this attempt for its own capacity: it ran nothing, so the same request may be sent again. Says nothing about an earlier attempt. */
+export const refusedAttempt = (error: unknown): error is OperationError =>
+  error instanceof OperationError && error.code === 'queue_capacity' && error.detail === PERSISTENCE_LISTENER_CAPACITY;
 
 /** GST-5715: direct CLI execution helper that pins a stable request_id and replays pre-admission retryable waits. */
 export async function runDirectOpWithWriteWait<T>(
