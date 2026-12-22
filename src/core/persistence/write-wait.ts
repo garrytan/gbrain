@@ -18,6 +18,8 @@ import { shellQuote } from '../shell-quote.ts';
 export const AGENT_WRITE_WAIT_MS = 5_000;
 /** CLI default: long enough for a normal commit over a remote pooler (#5232 measured ~8 s). */
 export const CLI_WRITE_WAIT_MS = 30_000;
+/** put_pages holds its reply this long when the call names no wait_ms. */
+export const PAGE_BATCH_DEFAULT_WAIT_MS = 25_000;
 export const MAX_WRITE_WAIT_MS = 600_000;
 /** Transport budget beyond the wait for identity checks and admission (O-DX-1). */
 export const WRITE_ADMISSION_HEADROOM_MS = 15_000;

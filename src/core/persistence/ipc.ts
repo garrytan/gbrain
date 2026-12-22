@@ -11,7 +11,7 @@ import type { ProjectionBacklog } from '../page-state/projections.ts';
 import { resolveSocketPathForConfig, socketHasLiveListener } from '../context/resolve-ipc.ts';
 import { ownerExceptionFailure, ownerExceptionLogText } from './publication-failure.ts';
 import { isWriteErrorCode, isWriteReceipt, isWriteRequestId, publicWriteReceipt, type WriteReceipt } from './types.ts';
-import { WRITE_ADMISSION_HEADROOM_MS } from './write-wait.ts';
+import { PAGE_BATCH_DEFAULT_WAIT_MS, WRITE_ADMISSION_HEADROOM_MS } from './write-wait.ts';
 import { isPersistenceAdminExtension, isPersistenceAdminOperation, PERSISTENCE_ADMIN_EXTENSIONS, PERSISTENCE_ADMIN_OPERATIONS, type PersistenceAdminExtension, type PersistenceAdminOperation } from './admin-contract.ts';
 import { claimLocalIpcBinding, isWindowsIpcPipe, prepareLocalIpcPath } from '../context/ipc-path.ts';
 import type { BehaviorEnv } from '../cli-socket/identity.ts';
@@ -26,6 +26,8 @@ export const PERSISTENCE_IPC_MAX_CONNECTIONS = 8;
 export const PERSISTENCE_LISTENER_CAPACITY = 'listener_capacity';
 /** Refused callers the listener still owes its answer; one past this is closed without it. */
 const MAX_REFUSING = 64;
+/** How long an answered caller may take to read its reply and close before its connection, and the slot it holds, is dropped. */
+const REPLY_DRAIN_MS = 30_000;
 const REFUSAL_LINGER_MS = 2_000;
 export const PERSISTENCE_IPC_OPERATIONS = [
   'put_page', 'put_pages', 'capture', 'delete_page', 'restore_page', 'revert_version', 'edit_page', 'append_page',
@@ -282,8 +284,9 @@ export async function startPersistenceIpcServer(
   }
 
   const sockets = new Set<Socket>();
-  // #12507: a slot is held by a connection still sending its frame (`reading`) or by a request that is running (`active`),
-  // so a write waiting for its commit never uses up the slots a new caller needs to be read and answered.
+  // #12507: a slot is held by a connection still sending its frame (`reading`) or by a request the owner took (`active`),
+  // so a write waiting for its commit never uses up the slots a new caller needs to be read and answered. Either slot is
+  // held until the connection closes, so callers that stop reading their replies cannot pile up beyond the slots.
   let reading = 0;
   let refusing = 0;
   let active = 0;
@@ -322,7 +325,6 @@ export async function startPersistenceIpcServer(
       chunks.push(newline === -1 ? chunk : chunk.subarray(0, newline));
       if (newline === -1) return;
       handled = true; // latch before async dispatch, even if another frame arrives
-      releaseSlot();
       clearTimeout(readTimeout);
       const payload = Buffer.concat(chunks).toString('utf8');
       chunks = [];
@@ -352,6 +354,7 @@ export async function startPersistenceIpcServer(
             if (active >= PERSISTENCE_IPC_MAX_CONNECTIONS) throw listenerCapacity();
             active++;
             admitted = true;
+            releaseSlot();
             const status = await provider.projectionStatus();
             if (!socket.destroyed) socket.end(responseFrame({ version: 1, ok: true, result: status }));
             return;
@@ -365,6 +368,7 @@ export async function startPersistenceIpcServer(
           if (active >= PERSISTENCE_IPC_MAX_CONNECTIONS) throw listenerCapacity(request.params.request_id);
           active++;
           admitted = true;
+          releaseSlot();
           if (request.kind === 'administration' && !provider.administer) throw opError('unavailable', 'This owner does not support local administration.',
             'The running persistence owner was started without local administration (an older release or a non-CLI owner), so nothing ran. Restart the owner on this gbrain release, or stop it and run the administration command from the gbrain CLI on this host.',
             { fix: ownerVersionsFix() });
@@ -383,7 +387,13 @@ export async function startPersistenceIpcServer(
           }
           if (!socket.destroyed) socket.end(responseFrame({ version: 1, ok: false, error: publicError(error, mutation?.requestId) }));
         } finally {
-          if (admitted) active--;
+          const closed = () => { if (admitted) active--; };
+          if (socket.destroyed) closed();
+          else {
+            const drain = setTimeout(() => socket.destroy(), REPLY_DRAIN_MS);
+            drain.unref();
+            socket.once('close', () => { clearTimeout(drain); closed(); });
+          }
         }
       })();
     });
@@ -552,6 +562,13 @@ async function exchange(socketPath: string, request: unknown, timeoutMs: number,
   });
 }
 
+/** A write asked again later than it was built: every reply deadline it carries (`write_wait_ms`, its own `wait_ms`, put_pages' default) is cut to `leftMs`. `wait_ms` is never part of a write's identity (#6007). */
+function waitingAtMost(request: object, waitMs: number, leftMs: number): object {
+  const { operation, params } = request as { operation?: string; params?: Record<string, unknown> };
+  const own = params?.wait_ms ?? (operation === 'put_pages' ? PAGE_BATCH_DEFAULT_WAIT_MS : undefined);
+  return { ...request, write_wait_ms: Math.min(waitMs, leftMs), ...(typeof own === 'number' ? { params: { ...params, wait_ms: Math.min(own, leftMs) } } : {}) };
+}
+
 const refusedUnadmitted = (error: unknown): error is OperationError =>
   error instanceof OperationError && error.code === 'queue_capacity' && error.detail === PERSISTENCE_LISTENER_CAPACITY;
 
@@ -568,7 +585,7 @@ async function exchangeWhenAdmitted(socketPath: string, request: object, timeout
   for (let attempt = 0, remaining = timeoutMs; ; attempt++) {
     try {
       return await exchange(socketPath, attempt === 0 || waitMs === undefined ? request
-        : { ...request, write_wait_ms: Math.floor(Math.max(0, Math.min(waitMs, remaining - WRITE_ADMISSION_HEADROOM_MS))) }, remaining, requestId);
+        : waitingAtMost(request, waitMs, Math.floor(Math.max(0, remaining - WRITE_ADMISSION_HEADROOM_MS))), remaining, requestId);
     } catch (error) {
       if (!refusedUnadmitted(error)) throw error;
       const pause = Math.min(500, 25 * 2 ** attempt) * (0.5 + Math.random() / 2);

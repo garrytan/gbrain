@@ -126,6 +126,43 @@ test('an answer lost after admission is still unknown and is never sent again', 
   expect(dispatches).toBe(1);
 });
 
+test('callers that stop reading their replies keep their slots, so unread replies never exceed them', async () => {
+  const path = socketPath();
+  let dispatches = 0;
+  bindings.push((await startPersistenceIpcServer(path, { brainId: BRAIN, dispatch: async () => { dispatches++; return { page: 'x'.repeat(8 * 1024 * 1024) }; } }))!);
+  const stalled: Socket[] = [];
+  for (let i = 0; i < PERSISTENCE_IPC_MAX_CONNECTIONS; i++) {
+    const socket = net.createConnection(path);
+    stalled.push(socket);
+    socket.on('error', () => {});
+    socket.pause();
+    await once(socket, 'connect');
+    socket.write(JSON.stringify(write(i)) + '\n');
+  }
+  while (dispatches < PERSISTENCE_IPC_MAX_CONNECTIONS) await Bun.sleep(5);
+  const refused = await requestPersistenceOperation(path, write(9), 600).then(() => null, e => e);
+  expect(refused).toMatchObject({ code: 'queue_capacity', detail: PERSISTENCE_LISTENER_CAPACITY });
+  expect(dispatches).toBe(PERSISTENCE_IPC_MAX_CONNECTIONS);
+  for (const socket of stalled) socket.destroy();
+  expect(await requestPersistenceOperation(path, write(9), 10_000)).toMatchObject({ page: expect.any(String) });
+}, 20_000);
+
+for (const [name, request, sent] of [
+  ['the call\'s own wait_ms', { params: { request_id: uuid(9), slug: 'example', content: 'Example', wait_ms: 20_000 } }, 20_000],
+  ['the put_pages default', { operation: 'put_pages', params: { request_id: uuid(9), pages: [] } }, 25_000],
+] as const) {
+  test(`a write admitted late waits no longer than the caller still will: ${name}`, async () => {
+    const owner = await heldOwner();
+    const ninth = requestPersistenceOperation(owner.path, write(9, { write_wait_ms: 5_000, ...request } as never), 20_000);
+    await Bun.sleep(300);
+    owner.releaseAll();
+    await Promise.all([ninth, ...owner.full]);
+    const wait = owner.dispatched.find(r => r.params.request_id === uuid(9))!.params.wait_ms as number;
+    expect(wait).toBeLessThanOrEqual(5_000);
+    expect(wait).toBeLessThan(sent);
+  });
+}
+
 test('a write admitted earlier keeps its pending receipt when its replay finds no room: never "nothing was written"', async () => {
   const path = socketPath();
   let holding = false;

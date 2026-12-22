@@ -9,10 +9,11 @@
  * Lane: serial (spawns a real serve and cold PGLite inits).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { inspectLockHolder } from '../src/core/pglite-lock.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 
 const CLI = resolve(import.meta.dir, '..', 'src', 'cli.ts');
@@ -62,7 +63,9 @@ beforeAll(async () => {
   serve = Bun.spawn({ cmd: [process.execPath, '--no-env-file', CLI, 'serve'], cwd: home, stdin: 'pipe', stdout: 'ignore', stderr: 'ignore',
     env: { ...Object.fromEntries(Object.entries(process.env).filter(([k, v]) => v !== undefined && !/DATABASE_URL$/.test(k))) as Record<string, string>, HOME: home, GBRAIN_HOME: home, GBRAIN_SKIP_STARTUP_HOOKS: '1' } });
   const deadline = Date.now() + 60_000;
-  while ((await cli(['get', 'notes/append-served'])).exitCode !== 0) {
+  // A `get` also succeeds by opening the brain itself, so the serve must hold the lock before it can answer one.
+  const database = (JSON.parse(readFileSync(join(home, '.gbrain', 'config.json'), 'utf8')) as { database_path: string }).database_path;
+  while (inspectLockHolder(database).pid !== serve.pid || (await cli(['get', 'notes/append-served'])).exitCode !== 0) {
     if (Date.now() > deadline) throw new Error('serve never answered');
     await Bun.sleep(500);
   }
@@ -85,7 +88,7 @@ describe('a CLI write the live serve runs prints what the same write prints with
     });
   }
   for (const name of ['takesAdd', 'takesRebuild', 'forget'] as const) {
-    test(`${name}: the same stderr, notices included`, () => {
+    test(`${name}: the same stderr`, () => {
       expect([served[name], cold[name]].map(r => r.exitCode === 0 || r.stderr)).toEqual([true, true]);
       expect(block(served[name].stderr, 'served')).toBe(block(cold[name].stderr, 'cold'));
     });
