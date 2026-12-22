@@ -210,7 +210,9 @@ that and waits out Slack's rate limits.
 Each message is a line `**Name** (YYYY-MM-DD H:MM AM): text` with its own UTC
 date and time, the layout the conversation parser reads. Thread replies follow
 their parent, marked `↳`, even when they were posted on a later day; a reply
-also sent to the channel is marked as such. Mentions, channel links and links
+also sent to the channel is marked as such. A forwarded message follows the
+message that forwarded it, marked `↪ (forwarded by <name>)`, under its original
+author's name and time; link previews and app cards are not read. Mentions, channel links and links
 become plain text; edited messages are marked `(edited)`, deactivated users
 `(deactivated)`, bots `(bot)`, and a deleted message that still has replies
 shows as `(message deleted)`. Message text is made inert like meeting
@@ -228,6 +230,11 @@ not imported unless it was also sent to the channel. Raise `--lookback-days`
 for channels with long-running threads. Editing an existing thread reply does
 not rebuild its day on its own; the edit lands the next time that day is
 rebuilt for another change.
+
+Days stored before gbrain read forwarded messages gain the forwarded words on
+the first sync after the upgrade, inside the lookback. For older days, and for
+forwards posted as thread replies, run `gbrain sync --source <id> --full`, which
+reads the whole `--history-days` window again.
 
 ### Private channels
 

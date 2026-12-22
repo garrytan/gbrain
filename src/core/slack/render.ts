@@ -4,7 +4,8 @@
  * (`**Speaker** (YYYY-MM-DD H:MM AM): text`, the `imessage-slack` builtin).
  * The day boundary is midnight in the source's time zone; every anchor carries
  * its own UTC date and time, so a thread reply posted on a later day is dated
- * correctly. Thread replies follow their parent, marked `↳`.
+ * correctly. Thread replies follow their parent, marked `↳`. A forwarded message
+ * follows the message that forwarded it, marked `↪`, as its original author's own turn.
  *
  * Frontmatter is serialized as data. Every Slack-authored field passes through
  * `neutralizeOutsideText` on its own, after each continuation line loses its
@@ -128,26 +129,51 @@ export function skippedMessage(m: SlackMessage, skip: readonly SlackSkippable[])
   return false;
 }
 
+/**
+ * The messages `m` forwards, each as its original author's message. Slack's `fallback` stands in for missing words, without
+ * the date and name it opens with. An original dated after its forward, or not at all, takes the forward's time.
+ */
+export function forwardedMessages(m: SlackMessage): SlackMessage[] {
+  if (m.subtype === 'tombstone') return [];
+  return (m.attachments ?? []).filter(a => a.is_share).flatMap(a => {
+    const opening = /^\[[^\]]*\] /.exec(a.fallback ?? '')?.[0];
+    const named = `${opening}${a.author_name}: `;
+    const text = a.text?.trim() ? a.text : opening && a.fallback!.startsWith(named) ? a.fallback!.slice(named.length) : a.fallback ?? '';
+    if (!text.trim()) return [];
+    const at = Number(a.ts);
+    return [{ ts: at > 0 && at <= Number(m.ts) ? String(a.ts) : m.ts, user: a.author_id, username: a.author_name, text }];
+  });
+}
+
 /** A day's top-level messages that change its page: replies are fetched only for a day whose fingerprint moved. */
 export function slackDayFingerprint(input: Pick<SlackDayInput, 'channel' | 'messages'> & { privateOnly: boolean }): string {
-  const rows = input.messages.map(m => [m.ts, m.subtype ?? '', m.user ?? '', m.text ?? '', m.edited?.ts ?? '', m.reply_count ?? 0, m.latest_reply ?? '',
-    (m.files ?? []).map(f => f.name ?? f.title ?? ''), m.bot_profile?.name ?? m.username ?? '']);
+  const rows = input.messages.map(m => {
+    const forwards = forwardedMessages(m);
+    return [m.ts, m.subtype ?? '', m.user ?? '', m.text ?? '', m.edited?.ts ?? '', m.reply_count ?? 0, m.latest_reply ?? '',
+      (m.files ?? []).map(f => f.name ?? f.title ?? ''), m.bot_profile?.name ?? m.username ?? '',
+      ...(forwards.length ? [forwards.map(f => [f.ts, f.user ?? '', f.username ?? '', f.text])] : [])];
+  });
   return createHash('sha256').update(JSON.stringify([RENDER_VERSION, input.channel.name, input.channel.isPrivate, input.privateOnly, rows])).digest('hex').slice(0, 32);
 }
 
 function messageLines(m: SlackMessage, users: Readonly<Record<string, SlackUser>>, marker: string): string[] {
   const user = m.user ? users[m.user] : undefined;
   const base = m.user ? user?.name ?? m.user : m.bot_profile?.name ?? m.username ?? m.bot_id ?? 'Unknown';
+  const forwards = forwardedMessages(m);
   const speaker = `${speakerName(base)}${user?.deleted ? ' (deactivated)' : ''}${user?.bot || (!m.user && m.bot_id) ? ' (bot)' : ''}`;
   const userName = (id: string) => users[id]?.name ?? id;
   const files = (m.files ?? []).map(f => `[file: ${(f.name ?? f.title ?? 'attachment').replace(/[[\]]/g, ' ')}]`);
+  const said = !m.text?.trim() && !files.length && forwards.length ? '_(forwarded a message)_' : slackText(m.text ?? '', userName);
   const lines = m.subtype === 'tombstone' ? ['_(message deleted)_']
-    : neutralizeOutsideText([slackText(m.text ?? '', userName), files.join(' ')].filter(Boolean).join('\n').split('\n').map(line => line.trimStart()).filter(Boolean).join('\n')).split('\n');
+    : neutralizeOutsideText([said, files.join(' ')].filter(Boolean).join('\n').split('\n').map(line => line.trimStart()).filter(Boolean).join('\n')).split('\n');
   const edited = m.edited ? ' _(edited)_' : '';
   const text = `${marker}${lines.shift() ?? ''}`;
   for (let i = 0; i < lines.length; i++) if (BUILTIN_PATTERNS.some(p => p.regex.test(lines[i]!))) lines[i] = `\\${lines[i]}`;
-  if (!lines.length) return [`**${speaker}** (${anchorTime(m.ts)}): ${text}${edited}`];
-  return [`**${speaker}** (${anchorTime(m.ts)}): ${text}`, ...lines.slice(0, -1), `${lines.at(-1)}${edited}`];
+  // An author the workspace does not list goes by the name Slack sent with the forward.
+  const quoted = forwards.flatMap(f => messageLines({ ...f, user: f.user && users[f.user] && users[f.user]!.name !== f.user ? f.user : undefined, username: f.username ?? f.user },
+    users, `↪ (forwarded by ${speakerName(base)}) `));
+  if (!lines.length) return [`**${speaker}** (${anchorTime(m.ts)}): ${text}${edited}`, ...quoted];
+  return [`**${speaker}** (${anchorTime(m.ts)}): ${text}`, ...lines.slice(0, -1), `${lines.at(-1)}${edited}`, ...quoted];
 }
 
 export function renderSlackDay(input: SlackDayInput): string {

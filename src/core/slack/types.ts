@@ -57,9 +57,13 @@ export interface SlackMessage {
   latest_reply?: string;
   edited?: { ts?: string; user?: string };
   files?: Array<{ name?: string; title?: string }>;
+  /** A forwarded message (Share message) arrives as an `is_share` attachment with the original's words, author and ts; link previews and app cards have no `is_share`. */
+  attachments?: SlackAttachment[];
   bot_id?: string;
   bot_profile?: { name?: string };
   username?: string;
 }
+
+export interface SlackAttachment { is_share?: boolean; author_id?: string; author_name?: string; text?: string; fallback?: string; ts?: string | number }
 
 export interface SlackUser { name: string; deleted: boolean; bot: boolean }

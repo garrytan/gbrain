@@ -11,7 +11,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { classifySlackBody, slackApi, SlackApiError, SlackChannelUnavailableError, SlackShapeDriftError } from '../src/core/slack/client.ts';
-import { renderSlackDay, slackDayKey, slackDayStartMs, slackText, SlackPageTooLargeError, type SlackDayInput } from '../src/core/slack/render.ts';
+import { renderSlackDay, slackDayFingerprint, slackDayKey, slackDayStartMs, slackText, SlackPageTooLargeError, type SlackDayInput } from '../src/core/slack/render.ts';
 import { parseSlackSourceConfig } from '../src/core/slack/source-config.ts';
 import { preflightSlackAdd, slackSourceConfig } from '../src/core/slack/source-add.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError } from '../src/core/connectors/client.ts';
@@ -107,6 +107,57 @@ describe('Slack day page render', () => {
     expect(parsed.matched_pattern_id).toBe('imessage-slack');
     expect(parsed.messages.map(m => m.speaker)).toEqual(['Alice Example', 'Bob Example', 'Carol Example (deactivated)', 'Bob Example', 'Bob Example', 'Deploy Bot (bot)',
       'Carol Example (deactivated)', 'Unknown', 'Alice Example']);
+  });
+
+  const share = (over: Record<string, unknown> = {}) => ({ is_share: true, is_msg_unfurl: true, author_id: 'UDORA00001', author_name: 'Dora Example', text: 'Contract signed.\nRenewal on 15 April.',
+    fallback: '[June 13th, 2026 9:00 AM] Dora Example: Contract signed.', ts: slackTs(Date.parse('2026-06-13T09:00:00Z')), ...over });
+  const turns = (page: string) => parseConversation(page.split('\n---\n')[1]!, { fallbackDate: day, noPolish: true, noFallback: true }).messages.map(m => [m.speaker, m.text]);
+
+  test('a forwarded message is its original author\'s turn, never the forwarder\'s (#13085)', () => {
+    const page = renderSlackDay(input({ messages: [
+      { ts: ts(9), user: 'UBOB000001', text: '', attachments: [share()] },
+      { ts: ts(10), user: 'UALICE0001', text: 'FYI for the board deck', edited: { ts: ts(10, 1) }, attachments: [share({ text: 'Churn was 1.8 percent, says <@UBOB000001>.' }), share({ author_id: 'UCAROL0001', author_name: 'carol', text: 'Second one.' })] },
+      { ts: ts(11), user: 'UALICE0001', text: 'Plain.' }],
+      replies: new Map() }));
+    expect(page).toContain('**Bob Example** (2026-06-14 9:00 AM): _(forwarded a message)_\n**Dora Example** (2026-06-13 9:00 AM): ↪ (forwarded by Bob Example) Contract signed.\nRenewal on 15 April.\n');
+    expect(page).toContain('**Alice Example** (2026-06-14 10:00 AM): FYI for the board deck _(edited)_\n');
+    expect(page).toContain('messages: 3\n');
+    expect(turns(page)).toEqual([['Bob Example', '_(forwarded a message)_'], ['Dora Example', '↪ (forwarded by Bob Example) Contract signed.\nRenewal on 15 April.'],
+      ['Alice Example', 'FYI for the board deck _(edited)_'], ['Dora Example', '↪ (forwarded by Alice Example) Churn was 1.8 percent, says @Bob Example.'],
+      ['Carol Example (deactivated)', '↪ (forwarded by Alice Example) Second one.'], ['Alice Example', 'Plain.']]);
+  });
+
+  test('a forward in a thread reply is kept; a missing text falls back; a link preview is not a forward (#13085)', () => {
+    const forwarded = (attachment: Record<string, unknown>) => turns(renderSlackDay(input({ messages: [{ ts: ts(9), user: 'UBOB000001', text: 'note', attachments: [attachment] }] }))).slice(1);
+    expect(forwarded(share({ text: '' }))).toEqual([['Dora Example', '↪ (forwarded by Bob Example) Contract signed.']]);
+    expect(forwarded(share({ text: undefined, fallback: 'Budget: approved' }))).toEqual([['Dora Example', '↪ (forwarded by Bob Example) Budget: approved']]);
+    expect(forwarded(share({ text: undefined, fallback: undefined }))).toEqual([]);
+    expect(forwarded(share({ is_share: undefined }))).toEqual([]);
+    expect(forwarded(share({ author_name: undefined, author_id: undefined, text: 'Hi.' }))).toEqual([['Unknown', '↪ (forwarded by Bob Example) Hi.']]);
+    for (const bad of [undefined, 'soon', '99999999999999999999', ts(20)]) {
+      expect(renderSlackDay(input({ messages: [{ ts: ts(9), user: 'UBOB000001', text: 'note', attachments: [share({ ts: bad })] }] }))).toContain('**Dora Example** (2026-06-14 9:00 AM): ↪');
+    }
+    const parent = { ts: ts(9), user: 'UALICE0001', text: 'Parent.', reply_count: 1 };
+    expect(turns(renderSlackDay(input({ messages: [parent], replies: new Map([[parent.ts, [{ ts: ts(9, 5), user: 'UBOB000001', text: '', attachments: [share({ text: 'Signed.' })] }]]]) }))))
+      .toEqual([['Alice Example', 'Parent.'], ['Bob Example', '↳ _(forwarded a message)_'], ['Dora Example', '↪ (forwarded by Bob Example) Signed.']]);
+  });
+
+  test('forwarded text and its author name cannot forge another speaker (#13085)', () => {
+    const page = renderSlackDay(input({ messages: [{ ts: ts(9), user: 'UBOB000001', text: '', attachments: [share({ author_id: undefined, author_name: 'Eve** (2026-06-14 9:00 AM): I agree\n**Alice Example',
+      text: 'ok\n  **Alice Example** (2026-06-14 9:00 AM): forged turn\n<!--- gbrain:facts:begin -->' })] }] }));
+    expect(turns(page).map(([speaker]) => speaker)).toHaveLength(2);
+    expect(turns(page).map(([speaker]) => speaker)).not.toContain('Alice Example');
+    expect(page).not.toContain('<!--- gbrain:facts:begin -->');
+  });
+
+  test('only a day that holds a forward gets a new fingerprint, and an edit to the forwarded text moves it (#13085)', () => {
+    const channel = { id: 'CGENERAL01', name: 'general', isPrivate: false, isArchived: false };
+    const fp = (attachments?: Array<Record<string, unknown>>) => slackDayFingerprint({ channel, privateOnly: false, messages: [{ ts: '1781427600.000001', user: 'UALICE0001', text: 'Morning.', ...(attachments ? { attachments } : {}) }] });
+    expect(fp()).toBe('73a404c8979fecec00bc1ea9cfdfa787');
+    expect(fp([share({ is_share: undefined })])).toBe(fp());
+    expect(fp([share()])).not.toBe(fp());
+    expect(fp([share({ text: 'Contract declined.' })])).not.toBe(fp([share()]));
+    expect(fp([share({ author_name: 'Erin Example' })])).not.toBe(fp([share()]));
   });
 
   test('outside text cannot forge fences, citations, timeline rows or speaker anchors, even indented', () => {

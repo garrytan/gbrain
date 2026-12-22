@@ -41,7 +41,7 @@ import {
 import { slugifyPath } from '../sync.ts';
 import { VERSION } from '../../version.ts';
 import { SlackChannelUnavailableError, slackApi, type SlackApi } from './client.ts';
-import { nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayStartMs, slackPagePath } from './render.ts';
+import { forwardedMessages, nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayStartMs, slackPagePath } from './render.ts';
 import type { SlackAccount, SlackChannelInfo, SlackMessage, SlackSourceConfig, SlackUser } from './types.ts';
 
 /** The user list is re-read when a message names a user it lacks, or once this old. */
@@ -193,7 +193,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
   let listing: Map<string, SlackUser> | null = null;
   const ensureUsers = async (messages: SlackMessage[]) => {
     const ids = new Set<string>();
-    for (const m of messages) {
+    for (const m of messages.flatMap(message => [message, ...forwardedMessages(message)])) {
       if (m.user) ids.add(m.user);
       for (const match of (m.text ?? '').matchAll(MENTION_RE)) ids.add(match[1]!);
     }
