@@ -45,6 +45,7 @@ import { logConnectionEvent } from './connection-audit.ts';
 import { directPoolProfile, type DirectPoolProfile } from './direct-pool-profile.ts';
 import { deriveDirectUrl, deriveSessionPoolerUrl, isSupabasePoolerUrl } from './supabase-pooler-url.ts';
 import { settingsConnectionOptions } from './embedded-engine.ts';
+import { verifyPoolsReachSameDatabase } from './postgres-engine/direct-route-crosscheck.ts';
 
 export { deriveDirectUrl, deriveSessionPoolerUrl, isSupabasePoolerUrl };
 
@@ -228,6 +229,16 @@ export class ConnectionManager {
 
   /** Direct DDL route is available (even on one-shot commands whose regular queries stay on the read pool). */
   hasDirectDdlRoute(): boolean { return this.isDirectRouteConfigured(); }
+
+  /**
+   * Open and verify the direct route reaches the same Postgres database as the main pool.
+   * No-op when no direct route is configured. Throws `direct_database_mismatch` if the
+   * direct route connects to a different database or cluster.
+   */
+  async verifyDirectRoute(): Promise<void> {
+    if (!this.isDirectRouteConfigured()) return;
+    await this.getDirectPool();
+  }
 
   private isDirectRouteConfigured(): boolean {
     if (this._killSwitch || !this._directUrl) return false;
@@ -478,6 +489,13 @@ export class ConnectionManager {
       const [row] = can?.can ? await pool`SELECT pg_backend_pid() AS pid, current_database()::text AS db, (SELECT system_identifier FROM pg_catalog.pg_control_system())::text AS sysid, extract(epoch FROM pg_catalog.pg_postmaster_start_time())::text AS started`.catch(denied(async () => [can])) : [can]; // silent-read-ok: a denied identity read leaves the direct pool unproven
       const held = [before, driverPids(pool)].every((p) => p.length === 1 && p[0] === Number(row?.pid)); // one connection, the one that read it all
       if (row) this._probes.set(pool, { pid: Number(row?.pid), driverPids: held ? [Number(row?.pid)] : null, database: row?.db ?? null, systemIdentifier: row?.sysid ?? null, postmasterStart: row?.started ?? null });
+      // #13130: prove the direct pool reaches the exact same database as the read pool before any DDL or consumer claims run.
+      if (this._readPool && this._directUrl && this._directUrl !== this.opts.url) {
+        await verifyPoolsReachSameDatabase(this._readPool, pool, {
+          mainTarget: redactPgUrl(this.opts.url),
+          directTarget: redactPgUrl(this._directUrl),
+        });
+      }
       logConnectionEvent({
         pool: 'ddl',
         op: 'init',

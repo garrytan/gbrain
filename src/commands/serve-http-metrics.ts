@@ -309,7 +309,7 @@ export async function probeLiveness(
  * `transport` serve read at startup (serve-health.ts). The endpoint is
  * unauthenticated, so it only reports: it never retires a connection.
  */
-type DeepHealthCode = 'persistence_restart_required' | 'pool_inflight_over_budget' | 'deep_health_probe_failed';
+type DeepHealthCode = 'persistence_restart_required' | 'pool_inflight_over_budget' | 'deep_health_probe_failed' | 'direct_database_mismatch';
 export type DeepHealthResult =
   | { ok: true; status: 200; body: { status: 'ok'; deep: true; version: string; engine: string; probe_ms: number; pool: PoolHealthSnapshot | null; transport: ServeTransport | null } }
   | { ok: false; status: 503; body: { error: 'service_unavailable'; code: DeepHealthCode; reason?: 'pending' | 'timeout' | 'error'; error_description: string; fix: string; docs: string; self_exit_suppressed?: true; deep: true; pool: PoolHealthSnapshot | null; transport: ServeTransport | null } };
@@ -357,6 +357,17 @@ export async function probeDeepHealth(
       : unavailable('deep_health_probe_failed', `Deep health probe failed: ${msg}`, 'error');
   } finally {
     if (timer !== null) clearTimeout(timer);
+  }
+  // #13130: verify an active Postgres direct route reaches the same database as the main pool.
+  const cm = (engine as unknown as { connectionManager?: { isDualPoolActive?: () => boolean; verifyDirectRoute?: () => Promise<void> } | null }).connectionManager;
+  if (cm?.isDualPoolActive?.() && cm.verifyDirectRoute) {
+    try {
+      await cm.verifyDirectRoute();
+    } catch (e: unknown) {
+      if (e && typeof e === 'object' && (e as { code?: unknown }).code === 'direct_database_mismatch') {
+        return unavailable('direct_database_mismatch', e instanceof Error ? e.message : String(e));
+      }
+    }
   }
   const snapshot = pool();
   // #6543 (A4): a driver with per-statement budgets reports the statements past their own budget, so a transaction that

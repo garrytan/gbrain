@@ -289,9 +289,19 @@ export async function finishHttpServe(
   exitOnce(0);
 }
 
+/** #13130: verify an active Postgres direct route reaches the same database before starting resident consumers. */
+async function verifyServeDirectRoute(engine: BrainEngine, args: string[]): Promise<void> {
+  if (readOnlyServeSkipsResidentDuties(isReadOnlyServeArgs(args), engine.kind)) return;
+  const cm = (engine as unknown as { connectionManager?: { isDualPoolActive?: () => boolean; verifyDirectRoute?: () => Promise<void> } | null }).connectionManager;
+  if (cm?.isDualPoolActive?.() && cm.verifyDirectRoute) await cm.verifyDirectRoute();
+}
+
 /** gbrain serve (stdio and --http) runs in a local scope, so its own AI calls use the process gateway (engine-scope.ts). */
 export function runServe(engine: BrainEngine, args: string[] = [], opts: ServeOptions = {}) {
-  return withLocalScope(() => serveBrain(engine, args, opts));
+  return withLocalScope(async () => {
+    await verifyServeDirectRoute(engine, args);
+    return serveBrain(engine, args, opts);
+  });
 }
 
 async function serveBrain(

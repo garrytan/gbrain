@@ -11,7 +11,10 @@
  * src/commands/doctor/registry.ts and src/core/doctor-categories.ts.
  */
 
-import { loadConfig, gbrainPath, configPath, getDbUrlSource, type DbUrlSource } from '../../../core/config.ts';
+import { configDir, loadConfig, gbrainPath, configPath, getDbUrlSource, type DbUrlSource } from '../../../core/config.ts';
+import { OperationError } from '../../../core/ops/contract.ts';
+import { directDatabaseMismatchError } from '../../../core/postgres-engine/direct-route-crosscheck.ts';
+import { findStaticDirectUrlMismatch } from '../../direct-env-check.ts';
 import { tryLoadConfig } from '../../../cli/safe-config.ts';
 import { inspectPgliteDatabasePath } from '../../../core/pglite-path-guard.ts';
 import { diagnoseInvalidGbrainHome, readConfigFileStrict } from '../../../core/gbrain-home-guard.ts';
@@ -402,13 +405,16 @@ async function runConnection(ctx: DoctorContext): Promise<Check[]> {
   progress.heartbeat('connection');
   try {
     // #6696 B1: the ops tier proves the round trip only; the page count is a full count the deadline does not afford.
+    let connMessage: string;
     if (cheapTier(ctx.tier)) {
       await engine.executeRaw('SELECT 1 AS ok');
-      checks.push({ name: 'connection', status: 'ok', message: `Connected (${ctx.tier} tier: page count not read).` });
+      connMessage = `Connected (${ctx.tier} tier: page count not read).`;
     } else {
       const stats = await engine.getStats();
-      checks.push({ name: 'connection', status: 'ok', message: `Connected, ${stats.page_count} pages` });
+      connMessage = `Connected, ${stats.page_count} pages`;
     }
+    const directCheck = await checkDirectRouteForDoctor(engine);
+    checks.push(directCheck ?? { name: 'connection', status: 'ok', message: connMessage });
   } catch (e: unknown) {
     // A round trip the ops deadline ended (a saturated pool, a blocked server) is unknown, not a classified outage.
     const deadlineAt = ctx.deadline?.deadlineAt;
@@ -420,6 +426,56 @@ async function runConnection(ctx: DoctorContext): Promise<Check[]> {
     ctx.connectionFailed = true;
   }
   return checks;
+}
+
+async function checkDirectRouteForDoctor(engine: import('../../../core/engine.ts').BrainEngine): Promise<Check | null> {
+  switch (engine.kind) {
+    case 'pglite':
+    case 'rust':
+      return null;
+    case 'postgres':
+      break;
+    default: {
+      const unreachable: never = engine.kind;
+      return unreachable;
+    }
+  }
+  const cm = (engine as unknown as {
+    connectionManager?: { hasDirectDdlRoute?: () => boolean; verifyDirectRoute?: () => Promise<void> } | null;
+    _savedConfig?: { database_url?: string };
+  }).connectionManager;
+  if (cm?.hasDirectDdlRoute?.() && cm.verifyDirectRoute) {
+    try {
+      await cm.verifyDirectRoute();
+    } catch (err) {
+      if (err instanceof OperationError && err.code === 'direct_database_mismatch') {
+        return {
+          name: 'connection',
+          status: 'fail',
+          message: err.message,
+          details: { code: err.code, reason: 'direct_database_mismatch', ...(err.detail ? { detail: err.detail } : {}) },
+          ...(err.fix ? { fix: err.fix } : {}),
+        };
+      }
+      // Network/auth failures on an optional direct pool are surfaced elsewhere; do not mask a healthy main connection.
+    }
+    return null;
+  }
+  // Even if GBRAIN_DIRECT_DATABASE_URL is not exported in this shell, check ~/.gbrain/env (sourced by serve/autopilot).
+  const mainUrl = (engine as unknown as { _savedConfig?: { database_url?: string } })._savedConfig?.database_url ?? tryLoadConfig()?.database_url;
+  if (!mainUrl) return null;
+  let gbrainDir: string | undefined;
+  try { gbrainDir = configDir(); } catch { return null; }
+  const staticMismatch = findStaticDirectUrlMismatch(mainUrl, { gbrainDir });
+  if (!staticMismatch) return null;
+  const err = directDatabaseMismatchError(staticMismatch.mainTarget, staticMismatch.directTarget, `found in ${staticMismatch.source}`);
+  return {
+    name: 'connection',
+    status: 'fail',
+    message: err.message,
+    details: { code: err.code, reason: 'direct_database_mismatch', source: staticMismatch.source, detail: err.detail },
+    ...(err.fix ? { fix: err.fix } : {}),
+  };
 }
 
 export const connectionEntry: DoctorEntry = {
