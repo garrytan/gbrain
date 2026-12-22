@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 362647,
-    "stdoutSha256": "fd71d8053aa844cdda41affee4ca27dc8124176431386bc8f70a935e96044d6f",
+    "stdoutBytes": 362863,
+    "stdoutSha256": "e1dbf84dd71e935a89e4ac3f3405901571fbaa0d78c2c04f81a1a0fa90992be6",
     "toolNames": [
       "remember",
       "entity",
@@ -476,6 +476,7 @@
         "parameters": {
           "fact_id": "string?",
           "id": "string?",
+          "include_lookalikes": "boolean?",
           "reason": "string?",
           "request_id": "string?",
           "semantic_review": "boolean?"
@@ -490,6 +491,10 @@
             "id": {
               "description": "fact_id alias.",
               "type": "string"
+            },
+            "include_lookalikes": {
+              "description": "true: also forget facts that differ only in a sign, comparison or path case.",
+              "type": "boolean"
             },
             "reason": {
               "description": "Audit note.",

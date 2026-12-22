@@ -170,7 +170,7 @@
       "argv": "forget fact-1",
       "exitCode": 1,
       "stderr": [
-        "Usage: gbrain forget <fact-id> [--reason <text>] [--source <id>] [--request-id <uuid>] [--json]"
+        "Usage: gbrain forget <fact-id> [--reason <text>] [--include-lookalikes] [--source <id>] [--request-id <uuid>] [--json]"
       ],
       "stdout": []
     },
