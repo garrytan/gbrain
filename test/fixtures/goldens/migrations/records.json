@@ -5977,8 +5977,8 @@
         "idempotent": true,
         "name": "retired_owner_fence",
         "sql": {
-          "length": 1509,
-          "sha256": "121a7104879a929afcb28e142d2dadff8d096bbbed00d0ce8aa0c9d19aac19d5"
+          "length": 1860,
+          "sha256": "98d49ed1454905c9e39e3e0dc6a1b53566c6aa889083fbadc8c6436698c2ab08"
         },
         "sqlFor": "absent",
         "transaction": "absent",

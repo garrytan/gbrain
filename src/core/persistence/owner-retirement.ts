@@ -94,7 +94,7 @@ export async function planOwnerRetirement(engine: BrainEngine, { copiedIdentity,
     if (seen && (!owner.last_active || seen > owner.last_active)) owner.last_active = seen;
     owners.set(row.owner, owner);
   }
-  if (shared && !ownerHost && owners.size + retired.length > 1) throw refuse('Several machines own or owned checkouts of this brain, so name the one that is lost.',
+  if (shared && !ownerHost && owners.size && owners.size + retired.length > 1) throw refuse('Several machines own or owned checkouts of this brain, so name the one that is lost.',
     `Ask the user which machine is gone, then add --owner-host with its id: ${[...owners.values()].map(owner => `${owner.host_id} (${owner.source_ids.join(', ')}; last active ${owner.last_active ?? 'at no recorded time'})`).join('; ')}.`);
   const live = shared ? lost.find(row => activity.get(row.id)?.live) : undefined;
   if (live) throw refuse(`The owner ${live.owner} is still running against this database, so it is not lost.`,
