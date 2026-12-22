@@ -21,11 +21,11 @@
 // tests can drive the boundary helper with synthetic packs without
 // writing to `~/.gbrain/schema-packs/`.
 
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { GBrainConfig } from '../config.ts';
-import { gbrainPath } from '../config.ts';
+import { configPath, gbrainPath } from '../config.ts';
 import type { SchemaPackManifest } from './manifest-v1.ts';
 import { loadPackFromFile } from './loader.ts';
 import {
@@ -201,6 +201,37 @@ export async function loadResolvedPackByName(name: string): Promise<ResolvedPack
  */
 export function resolveActivePackNameOnly(input: LoadActivePackInput): ResolutionResult {
   return resolveActivePackName(buildResolutionInput(input));
+}
+
+/**
+ * Strictly read `~/.gbrain/config.json` for tier-6 `schema_pack` resolution:
+ * - ENOENT falls back to `fallback` (e.g. an in-memory worker config).
+ * - Unreadable or malformed JSON throws instead of silently falling back to `gbrain-base`.
+ */
+export function readHomeConfigForSchemaPackStrict(fallback?: Partial<GBrainConfig> | null): GBrainConfig | null {
+  let raw: string;
+  try {
+    raw = readFileSync(configPath(), 'utf-8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+      return (fallback ?? null) as GBrainConfig | null;
+    }
+    throw new Error(`Could not read host config file for schema_pack resolution: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`Host config file is malformed JSON: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Host config file must contain a JSON object.');
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (obj.schema_pack !== undefined && typeof obj.schema_pack !== 'string') {
+    throw new Error('Host config schema_pack must be a string.');
+  }
+  return obj as unknown as GBrainConfig;
 }
 
 /**

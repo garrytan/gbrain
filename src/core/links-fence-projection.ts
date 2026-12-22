@@ -19,6 +19,7 @@ import { executeRawJsonb } from './sql-query.ts';
 import { sanitizeForJsonb } from './batch-rows.ts';
 import { refreshRelationships, type RelationshipKey } from './link-relationships.ts';
 import { loadActivePackForLocalEngine } from './schema-pack/best-effort.ts';
+import type { ResolvedPack } from './schema-pack/registry.ts';
 import { compareLinksFenceRows, LINKS_FENCE_ORIGIN_FIELD, readPageLinksFence, type LinksFenceRow } from './links-fence.ts';
 import { identityIndexHasSource } from './schema-migrations/v302-link-transitions-source.ts';
 
@@ -29,11 +30,12 @@ type Tx = Pick<BrainEngine, 'executeRaw'>;
  * reconciled). Rows typed with a link type the active pack does not declare are dropped here.
  */
 export async function linksFenceProjectionRows(engine: Pick<BrainEngine, 'getConfig'>, sourceId: string,
-  page: { compiled_truth: string; timeline?: string | null }): Promise<LinksFenceRow[] | null> {
+  page: { compiled_truth: string; timeline?: string | null },
+  opts: { pack?: ResolvedPack | null } = {}): Promise<LinksFenceRow[] | null> {
   const fence = readPageLinksFence(page);
   if (fence.state !== 'parsed') return null;
   if (!fence.rows.some(row => row.type)) return fence.rows;
-  const pack = await loadActivePackForLocalEngine(engine, { sourceId });
+  const pack = opts.pack !== undefined ? opts.pack : await loadActivePackForLocalEngine(engine, { sourceId });
   return pack ? fence.rows.filter(row => !row.type || pack.manifest.link_types.some(type => type.name === row.type)) : fence.rows;
 }
 

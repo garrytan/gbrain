@@ -33,6 +33,7 @@ import { openedFactRowSql } from './context.ts';
 import { fenceRowKeys, moveKeptRows, pageFenceRowKeys } from '../generations/fence-evidence.ts';
 import { projectTakeFenceGeneration } from '../generations/adapters/take-rows.ts';
 import { linksFenceProjectionRows, projectLinksFence } from '../links-fence-projection.ts';
+import type { ResolvedPack } from '../schema-pack/registry.ts';
 import { primeRelationSemantics } from '../link-semantics-pack.ts';
 
 const FENCE_PAIRS=[{begin:FACTS_FENCE_BEGIN,end:FACTS_FENCE_END},{begin:TAKES_FENCE_BEGIN,end:TAKES_FENCE_END}];
@@ -667,7 +668,8 @@ function takeCollision(rows: number[], sections: Map<number, FenceSection>, slug
  * over the single-string ceiling) is read block by block (segmentedPriorView).
  */
 export async function prepareCanonicalProjections(engine: BrainEngine, page: ParsedPage, slug: string, sourceId: string,
-  prior: PageSnapshot | null, writer: ProjectionWriter, policy?: TimelineWritePolicy): Promise<(tx: BrainEngine, pageId?: number) => Promise<CanonicalProjectionResult>> {
+  prior: PageSnapshot | null, writer: ProjectionWriter, policy?: TimelineWritePolicy,
+  opts?: { linksFencePack?: ResolvedPack | null }): Promise<(tx: BrainEngine, pageId?: number) => Promise<CanonicalProjectionResult>> {
   // #7247: a fence row without a valid_from takes the page's stated date, as extract_facts does, never the import time.
   const factDate = pageFactDate({ slug, frontmatter: page.frontmatter, timeZone: await engine.getConfig('brain.timezone') });
   const { factRows, takes, quoted, sections, untilCells } = compileCanonicalProjections(page, slug, sourceId, factDate);
@@ -677,8 +679,8 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
   // GBRA-161 PR 2: the incoming body's fences decide the fact and take generations; an absent one retires nothing.
   const fenceReads = { facts: readFenceBlocks(page, 'facts'), takes: readFenceBlocks(page, 'takes') };
   // G5: the links fence projects its own edges; a body with no fence (or one that does not parse) leaves them as they are.
-  const fenceLinks = projectFences && !bodyUnread(page) ? await linksFenceProjectionRows(engine, sourceId, page) : null;
-  if (fenceLinks) await primeRelationSemantics(engine);
+  const fenceLinks = projectFences && !bodyUnread(page) ? await linksFenceProjectionRows(engine, sourceId, page, opts?.linksFencePack !== undefined ? { pack: opts.linksFencePack } : {}) : null;
+  if (fenceLinks && opts?.linksFencePack === undefined) await primeRelationSemantics(engine);
   const storedRows = prior ? await storedTimeline(engine, prior.page.id) : [];
   const prior_ = prior ? await priorView(engine, prior.page, slug, storedRows) : null;
   // #8819: the fence rows of the body this write replaces, read at the observed revision, for the fact generation's evidence.

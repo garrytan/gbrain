@@ -39,6 +39,7 @@ import { linkMember } from '../src/core/access/actor.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { approveMemoryProposal } from '../src/core/persistence/memory-proposals.ts';
 import { prepareManualLinkMutation } from '../src/core/persistence/manual-links.ts';
+import { pageNotVisibleError } from '../src/core/persistence/page-visibility.ts';
 import { admitPageMutation, awaitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { parseLinksFence, readPageLinksFence, type LinksFenceRow } from '../src/core/links-fence.ts';
@@ -49,6 +50,7 @@ import { durableGitRepo, git } from './helpers/git-publication.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const ALICE = 'people/alice-example';
 const BOB = 'people/bob-example';
@@ -419,13 +421,13 @@ for (const backend of testBackends()) {
       await seedManaged(ctx);
 
       // Control: adjusting valid_until on an existing closed period updates it in place.
-      await op(ctx, 'add_link', { from: ALICE, to: ACME, link_type: 'works_at', valid_from: '2020-01-01', valid_until: '2022-06-30' });
+      await op(ctx, 'add_link', { from: ALICE, to: ACME, link_type: 'works_at', valid_from: '2020-01-01', valid_until: '2022-06-30', context: 'Senior Engineer' });
       await op(ctx, 'add_link', { from: ALICE, to: ACME, link_type: 'works_at', valid_until: '2023-01-01' });
       expect((await readRelState(engine, ALICE, ACME, 'works_at')).stints).toEqual([{ from: '2020-01-01', until: '2023-01-01' }]);
 
-      // Add a second closed stint and a second source, plus two invested_in rounds.
-      await op(ctx, 'add_link', { from: ALICE, to: ACME, link_type: 'works_at', valid_from: '2024-01-01', valid_until: '2025-06-30' });
-      await op(ctx, 'add_link', { from: ALICE, to: ACME, link_type: 'works_at', link_source: 'crm-import', valid_from: '2018-01-01', valid_until: '2019-01-01' });
+      // Add a second closed stint with a distinct note and a second source, plus two invested_in rounds with distinct notes.
+      await op(ctx, 'add_link', { from: ALICE, to: ACME, link_type: 'works_at', valid_from: '2024-01-01', valid_until: '2025-06-30', context: 'VP Engineering' });
+      await op(ctx, 'add_link', { from: ALICE, to: ACME, link_type: 'works_at', link_source: 'crm-import', valid_from: '2018-01-01', valid_until: '2019-01-01', context: 'CRM record' });
       await op(ctx, 'add_link', { from: ALICE, to: ACME, link_type: 'invested_in', valid_from: '2021-03-01', context: 'Seed' });
       await op(ctx, 'add_link', { from: ALICE, to: ACME, link_type: 'invested_in', valid_from: '2023-06-01', context: 'Series A' });
 
@@ -441,29 +443,35 @@ for (const backend of testBackends()) {
       expect(conflictErr!.message).toContain('2024-01-01');
       expect(readPageLinksFence((await engine.readPageSnapshot(ALICE, { sourceId: 'default' }))!.page).rows).toEqual(beforeRows);
 
-      // Page rewrite drops ## Links section -> next add_link rebuilds ALL multi-period & multi-round rows cleanly!
+      // Regression for d89d80443556: when a page rewrite drops ## Links on an edge with multiple periods/notes
+      // under one (to, type, source), add_link MUST refuse link_dates_unattributed instead of rebuilding every
+      // period with the latest note (which overwrote 'Senior Engineer' with 'VP Engineering' and 'Seed' with 'Series A').
       await putManaged(ctx, ALICE, PERSON_MD('Alice Example', 'Rewritten without links section.'));
-      await op(ctx, 'add_link', { from: ALICE, to: BETA, link_type: 'advises', valid_from: '2025-01-01' });
-      const rebuilt = readPageLinksFence((await engine.readPageSnapshot(ALICE, { sourceId: 'default' }))!.page).rows;
-      expect(rebuilt.map((r: LinksFenceRow) => [r.to, r.type, r.source, r.validFrom ?? '', r.validUntil ?? ''])).toEqual([
-        [ACME, 'invested_in', 'manual', '2021-03-01', ''],
-        [ACME, 'invested_in', 'manual', '2023-06-01', ''],
-        [ACME, 'works_at', 'crm-import', '2018-01-01', '2019-01-01'],
-        [ACME, 'works_at', 'manual', '2020-01-01', '2023-01-01'],
-        [ACME, 'works_at', 'manual', '2024-01-01', '2025-06-30'],
-        [BETA, 'advises', 'manual', '2025-01-01', ''],
+      const droppedRev = (await engine.readPageSnapshot(ALICE, { sourceId: 'default' }))!.revision;
+      await expect(op(ctx, 'add_link', { from: ALICE, to: BETA, link_type: 'advises', valid_from: '2025-01-01' }))
+        .rejects.toMatchObject({ code: 'link_dates_unattributed', message: expect.stringContaining("Restore the page's complete ## Links section from page history") });
+      expect((await engine.readPageSnapshot(ALICE, { sourceId: 'default' }))!.revision).toBe(droppedRev);
+      expect((await readRelState(engine, ALICE, ACME, 'works_at')).transitions).toEqual([
+        'start 2018-01-01', 'end 2019-01-01', 'start 2020-01-01', 'end 2023-01-01', 'start 2024-01-01', 'end 2025-06-30',
+      ]);
+      expect((await readRelState(engine, ALICE, ACME, 'invested_in')).transitions).toEqual([
+        'start 2021-03-01', 'start 2023-06-01',
       ]);
 
-      // 2D remove_link removes only (works_at x manual) periods while keeping (works_at x crm-import) and (invested_in x manual).
+      // 2D remove_link removes only (works_at x manual) while keeping (works_at x crm-import) and (invested_in x manual).
       expect(await op(ctx, 'remove_link', { from: ALICE, to: ACME, link_type: 'works_at', link_source: 'manual' })).toEqual({ status: 'ok', removed: 1 });
-      const afterRemove = readPageLinksFence((await engine.readPageSnapshot(ALICE, { sourceId: 'default' }))!.page).rows;
-      expect(afterRemove.map((r: LinksFenceRow) => [r.to, r.type, r.source, r.validFrom ?? '', r.validUntil ?? ''])).toEqual([
-        [ACME, 'invested_in', 'manual', '2021-03-01', ''],
-        [ACME, 'invested_in', 'manual', '2023-06-01', ''],
-        [ACME, 'works_at', 'crm-import', '2018-01-01', '2019-01-01'],
-        [BETA, 'advises', 'manual', '2025-01-01', ''],
-      ]);
       expect((await readRelState(engine, ALICE, ACME, 'works_at')).stints).toEqual([{ from: '2018-01-01', until: '2019-01-01' }]);
+      // Multi-round invested_in still refuses dropped-fence rebuild rather than overwriting 'Seed' with 'Series A'.
+      await expect(op(ctx, 'add_link', { from: ALICE, to: BETA, link_type: 'advises', valid_from: '2025-01-01' }))
+        .rejects.toMatchObject({ code: 'link_dates_unattributed' });
+      // Once only single-period edges remain, dropped-fence rebuild succeeds and preserves the single row's exact dates and note.
+      expect(await op(ctx, 'remove_link', { from: ALICE, to: ACME, link_type: 'invested_in', link_source: 'manual' })).toEqual({ status: 'ok', removed: 1 });
+      await op(ctx, 'add_link', { from: ALICE, to: BETA, link_type: 'advises', valid_from: '2025-01-01', context: 'Board advisor' });
+      const rebuilt = readPageLinksFence((await engine.readPageSnapshot(ALICE, { sourceId: 'default' }))!.page).rows;
+      expect(rebuilt.map((r: LinksFenceRow) => [r.to, r.type, r.source, r.validFrom ?? '', r.validUntil ?? '', r.context])).toEqual([
+        [ACME, 'works_at', 'crm-import', '2018-01-01', '2019-01-01', 'CRM record'],
+        [BETA, 'advises', 'manual', '2025-01-01', '', 'Board advisor'],
+      ]);
 
       // Replaying a same-day valid_until close is idempotent and never corrupts an earlier closed stint.
       await op(ctx, 'add_link', { from: BOB, to: ACME, link_type: 'works_at', valid_from: '2020-01-01', valid_until: '2022-01-01', context: 'stint 1' });
@@ -477,33 +485,21 @@ for (const backend of testBackends()) {
         { to: ACME, type: 'works_at', source: 'manual', validFrom: '2025-03-01', validUntil: '2025-03-01', context: 'canceled same day' },
       ]);
 
-      // Dropped-fence reconstruction of a genuinely disjoint open-start + later stint ([, 2022-01-01) + [2023-01-01, 2025-01-01))
-      // preserves both rows cleanly, while any date shared across starts and ends refuses fail-closed.
+      // Dropped-fence multi-period edges refuse link_dates_unattributed (both shared-boundary ACME and
+      // multi-period BETA) so neither per-period notes nor row boundaries are ever guessed or overwritten.
       await op(ctx, 'add_link', { from: BOB, to: BETA, link_type: 'works_at', valid_until: '2022-01-01', context: 'prior stint' });
       await op(ctx, 'add_link', { from: BOB, to: BETA, link_type: 'works_at', valid_from: '2023-01-01', valid_until: '2025-01-01', context: 'disjoint rejoin' });
       await putManaged(ctx, BOB, PERSON_MD('Bob Example', 'Rewritten without links section.'));
-      // BOB also holds a closed+same-day ACME row ([2020..2022] + [2025-03-01..2025-03-01]) whose transitions
-      // share 2025-03-01 across starts and ends, so rebuilding BOB's dropped fence MUST refuse link_dates_unattributed without losing end:2025-03-01.
       await expect(op(ctx, 'add_link', { from: BOB, to: ALICE, link_type: 'advises', context: 'rebuild bob fence' }))
         .rejects.toMatchObject({ code: 'link_dates_unattributed', message: expect.stringContaining("Restore the page's complete ## Links section from page history") });
       expect((await readRelState(engine, BOB, ACME, 'works_at')).transitions).toEqual([
         'start 2020-01-01', 'end 2022-01-01', 'end 2025-03-01', 'start 2025-03-01',
       ]);
-      // Once the shared-boundary ACME edge is removed, BOB's disjoint BETA rows rebuild cleanly.
       await op(ctx, 'remove_link', { from: BOB, to: ACME, link_type: 'works_at' });
-      await op(ctx, 'add_link', { from: BOB, to: ALICE, link_type: 'advises', context: 'rebuild bob fence' });
-      expect(readPageLinksFence((await engine.readPageSnapshot(BOB, { sourceId: 'default' }))!.page).rows
-        .filter(r => r.to === BETA && r.type === 'works_at')
-        .map(r => [r.validFrom, r.validUntil])).toEqual([
-        [undefined, '2022-01-01'],
-        ['2023-01-01', '2025-01-01'],
-      ]);
+      await expect(op(ctx, 'add_link', { from: BOB, to: ALICE, link_type: 'advises', context: 'rebuild bob fence' }))
+        .rejects.toMatchObject({ code: 'link_dates_unattributed' });
       const bobBeta = await readRelState(engine, BOB, BETA, 'works_at');
       expect(bobBeta.transitions).toEqual(['end 2022-01-01', 'start 2023-01-01', 'end 2025-01-01']);
-      expect(bobBeta.stints).toEqual([
-        { from: null, until: '2022-01-01' },
-        { from: '2023-01-01', until: '2025-01-01' },
-      ]);
 
       // Dropped-fence round-trip guard: ambiguous { start: D, end: D } (lone [D, D] vs [, D)+[D, )),
       // mixed event start + dated range, and hand-edited overlapping rows ALL refuse link_dates_unattributed
@@ -601,6 +597,28 @@ for (const backend of testBackends()) {
         .rejects.toMatchObject({ code: 'link_dates_unattributed' });
       expect((await readRelState(engine, BOB, BETA, 'works_at')).transitions).toEqual([
         'start 2020-01-01', 'end 2022-01-01', 'start 2022-01-01',
+      ]);
+
+      // (f) Disjoint starts/ends without intersection ([,2022)+[2020,2025)+[2024,)) share transitions
+      // {starts:2020,2024; ends:2022,2025} with [2020,2022)+[2024,2025); after dropping the fence,
+      // add_link(valid_from:2023) MUST refuse link_dates_unattributed instead of inventing the wrong
+      // pairing and deleting start:2024-01-01.
+      await op(ctx, 'remove_link', { from: BOB, to: BETA, link_type: 'works_at' });
+      const disjointAmbiguousFence = [
+        '<!--- gbrain:links:begin -->',
+        '| to | type | source | valid_from | valid_until | context |',
+        '|---|---|---|---|---|---|',
+        `| ${BETA} | works_at | manual |  | 2022-01-01 | early |`,
+        `| ${BETA} | works_at | manual | 2020-01-01 | 2025-01-01 | span |`,
+        `| ${BETA} | works_at | manual | 2024-01-01 |  | current |`,
+        '<!--- gbrain:links:end -->',
+      ].join('\n');
+      await putManaged(ctx, BOB, `${PERSON_MD('Bob Example', 'Disjoint ambiguous rows.')}\n## Links\n\n${disjointAmbiguousFence}\n`);
+      await putManaged(ctx, BOB, PERSON_MD('Bob Example', 'Dropped fence with disjoint ambiguous rows.'));
+      await expect(op(ctx, 'add_link', { from: BOB, to: BETA, link_type: 'works_at', valid_from: '2023-01-01' }))
+        .rejects.toMatchObject({ code: 'link_dates_unattributed' });
+      expect((await readRelState(engine, BOB, BETA, 'works_at')).transitions).toEqual([
+        'start 2020-01-01', 'end 2022-01-01', 'start 2024-01-01', 'end 2025-01-01',
       ]);
       await op(ctx, 'remove_link', { from: BOB, to: BETA, link_type: 'works_at' });
 
@@ -769,7 +787,8 @@ for (const backend of testBackends()) {
           expect(bobBetaPromoted.semantics).toBe('event');
           expect(bobBetaPromoted.transitions).toEqual(['start 2021-03-01', 'start 2023-06-01']);
 
-          // Undated add_link on a dropped-fence page with an unreadable pack also fails closed before rebuilding rows.
+          // Undated add_link on a dropped-fence page with an unreadable pack also fails closed before rebuilding rows,
+          // and error.suggestion carries no raw host path or exception detail.
           await putManaged(ctx, BOB, PERSON_MD('Bob Example', 'Dropped fence before unreadable pack check.'));
           await disposePersistenceConsumer(engine);
           const admittedDroppedAdd = await admitPageMutation(ctx, {
@@ -783,9 +802,182 @@ for (const backend of testBackends()) {
             engine,
             admittedDroppedAdd.row,
             { engine: engine.kind, embedding_disabled: true } as never,
-          ).then(() => null, e => e as { code?: string });
+          ).then(() => null, e => e as { code?: string; message?: string; suggestion?: string });
           expect(droppedPackErr?.code).toBe('unavailable');
+          expect(droppedPackErr?.suggestion).not.toMatch(/unknown schema pack/i);
+          expect(droppedPackErr?.suggestion).not.toContain(packDir);
           expect((await readRelState(engine, BOB, BETA, 'promoted')).transitions).toEqual(['start 2021-03-01', 'start 2023-06-01']);
+
+        }, { open, setup: gitSetup });
+      } finally {
+        setPackRelationSemantics(new Map());
+        _resetPackLocatorForTests();
+        _resetPackCacheForTests();
+        rmSync(packDir, { recursive: true, force: true });
+      }
+    }, 180_000);
+
+    test('file-config-only custom pack fails closed on malformed/absent config, honors worker config, propagates DB errors, and preserves remote anti-oracle', async () => {
+      const packDir = mkdtempSync(join(tmpdir(), 'gbrain-pack-fileonly-13059-'));
+      const customPack = {
+        api_version: 'gbrain-schema-pack-v1',
+        name: 'org-fileonly-13059',
+        version: '1.0.0',
+        extends: null,
+        page_types: [],
+        frontmatter_links: [],
+        link_types: [
+          { name: 'promoted', temporal: 'event' },
+          { name: 'works_at', temporal: 'state' },
+        ],
+      };
+      writeFileSync(join(packDir, 'pack.json'), JSON.stringify(customPack));
+      __setPackLocatorForTests(name => name === customPack.name ? join(packDir, 'pack.json') : bundledPackPath(name));
+      _resetPackCacheForTests();
+      try {
+        await managedBrain(async ({ engine, ctx }) => {
+          const cfgFile = join(process.env.GBRAIN_HOME!, '.gbrain', 'config.json');
+          mkdirSync(join(process.env.GBRAIN_HOME!, '.gbrain'), { recursive: true });
+          await withEnv({ GBRAIN_SCHEMA_PACK: undefined }, async () => {
+            writeFileSync(cfgFile, JSON.stringify({ engine: engine.kind, schema_pack: customPack.name }));
+            _resetPackCacheForTests();
+            await seedManaged(ctx);
+            await putManaged(ctx, BOB, [
+              PERSON_MD('Bob Example', 'File-only pack page.'),
+              '## Links',
+              '',
+              '<!--- gbrain:links:begin -->',
+              '| to | type | source | valid_from | valid_until | context |',
+              '|---|---|---|---|---|---|',
+              `| ${BETA} | promoted | manual | 2023-06-01 |  | L6 |`,
+              '<!--- gbrain:links:end -->',
+              '',
+            ].join('\n'));
+            const hiddenSlug = 'companies/hidden-13059-example';
+            await putManaged(ctx, hiddenSlug, '---\ntype: company\ntitle: Hidden Example\nvisibility: private\n---\n\n# Hidden Example\n');
+            await putManaged(ctx, ALICE, [
+              PERSON_MD('Alice Example', 'Has private target.'),
+              '## Links',
+              '',
+              '<!--- gbrain:links:begin -->',
+              '| to | type | source | valid_from | valid_until | context |',
+              '|---|---|---|---|---|---|',
+              `| ${hiddenSlug} | works_at | manual | 2020-01-01 |  | secret |`,
+              '<!--- gbrain:links:end -->',
+              '',
+            ].join('\n'));
+            await putManaged(ctx, ALICE, PERSON_MD('Alice Example', 'Dropped fence with private target.'));
+            await disposePersistenceConsumer(engine);
+
+            const admittedFileEvent = await admitPageMutation(ctx, {
+              operation: 'add_link',
+              params: { request_id: randomUUID(), slug: BOB, to: BETA, link_type: 'promoted', link_source: 'manual', context: 'L5', valid_from: '2021-03-01' },
+            });
+            const admittedOtherLink = await admitPageMutation(ctx, {
+              operation: 'add_link',
+              params: { request_id: randomUUID(), slug: BOB, to: ACME, link_type: 'works_at', link_source: 'manual', context: 'side link' },
+            });
+            const admittedOtherRemove = await admitPageMutation(ctx, {
+              operation: 'remove_link',
+              params: { request_id: randomUUID(), slug: BOB, to: ACME, link_type: 'works_at' },
+            });
+
+            // (a) Malformed home config.json fails closed instead of silently falling back to gbrain-base and deleting 2023-06-01.
+            writeFileSync(cfgFile, '{ malformed json');
+            setPackRelationSemantics(new Map());
+            _resetPackCacheForTests();
+            const malformedErr = await prepareManualLinkMutation(
+              engine,
+              admittedFileEvent.row,
+              { engine: engine.kind, embedding_disabled: true } as never,
+            ).then(() => null, e => e as { code?: string; suggestion?: string });
+            expect(malformedErr?.code).toBe('unavailable');
+            expect(malformedErr?.suggestion).not.toContain(process.env.GBRAIN_HOME!);
+
+            // (b) Remote hidden/deleted target check runs BEFORE strict pack loading (zero pack leak on malformed config).
+            const clientId = `client-13059-${randomUUID().slice(0, 8)}`;
+            await engine.executeRaw(
+              `INSERT INTO oauth_clients(client_id,client_secret_hash,client_name,scope,source_id) VALUES($1,'fixture-hash','example-client','read write','default')`,
+              [clientId],
+            );
+            const remoteCtx = {
+              ...ctx,
+              remote: true,
+              transport: 'http',
+              auth: { token: 'fixture', clientId, principal: { kind: 'oauth_client', id: clientId }, scopes: ['read', 'write'], sourceId: 'default' },
+            } as OperationContext;
+            const admittedRemote = await admitPageMutation(remoteCtx, {
+              operation: 'add_link',
+              params: { request_id: randomUUID(), slug: ALICE, to: ACME, link_type: 'works_at', link_source: 'manual', context: 'probe' },
+            });
+            const remoteErr = await prepareManualLinkMutation(
+              engine,
+              admittedRemote.row,
+              { engine: engine.kind, embedding_disabled: true } as never,
+            ).then(() => null, e => e as { code?: string; message?: string });
+            expect(remoteErr?.code).toBe('page_not_found');
+            expect(remoteErr?.message).toBe(pageNotVisibleError().message);
+
+            // (c) Absent home config.json without worker schema_pack resolves gbrain-base -> dated 'promoted' (reference),
+            //     unrelated add_link, and unrelated remove_link on the page holding kept dated 'promoted' ALL fail closed (unavailable).
+            rmSync(cfgFile, { force: true });
+            setPackRelationSemantics(new Map());
+            _resetPackCacheForTests();
+            const missingHomeErr = await prepareManualLinkMutation(
+              engine,
+              admittedFileEvent.row,
+              { engine: engine.kind, embedding_disabled: true } as never,
+            ).then(() => null, e => e as { code?: string });
+            expect(missingHomeErr?.code).toBe('unavailable');
+            const keptAddErr = await prepareManualLinkMutation(
+              engine,
+              admittedOtherLink.row,
+              { engine: engine.kind, embedding_disabled: true } as never,
+            ).then(() => null, e => e as { code?: string });
+            expect(keptAddErr?.code).toBe('unavailable');
+            const keptRemoveErr = await prepareManualLinkMutation(
+              engine,
+              admittedOtherRemove.row,
+              { engine: engine.kind, embedding_disabled: true } as never,
+            ).then(() => null, e => e as { code?: string });
+            expect(keptRemoveErr?.code).toBe('unavailable');
+            expect((await readRelState(engine, BOB, BETA, 'promoted')).transitions).toEqual(['start 2023-06-01']);
+
+            // (d) Transient DB failure during schema_pack lookup propagates unwrapped (retryable, not terminal pack unavailable).
+            const transientDbErr = new Error('transient connection reset');
+            const failingEngine = Object.assign(Object.create(Object.getPrototypeOf(engine)), engine, {
+              getConfig: async (key: string) => {
+                if (key === 'schema_pack') throw transientDbErr;
+                return engine.getConfig(key);
+              },
+            });
+            const dbErr = await prepareManualLinkMutation(
+              failingEngine,
+              admittedFileEvent.row,
+              { engine: engine.kind, embedding_disabled: true } as never,
+            ).then(() => null, e => e);
+            expect(dbErr).toBe(transientDbErr);
+
+            // (e) Absent home config.json while worker config still names the custom pack preserves BOTH event dates
+            //     in the fence AND projects BOTH through linksFenceProjectionRows with event semantics.
+            setPackRelationSemantics(new Map());
+            _resetPackCacheForTests();
+            const preparedWithWorkerCfg = await prepareManualLinkMutation(
+              engine,
+              admittedFileEvent.row,
+              { engine: engine.kind, embedding_disabled: true, schema_pack: customPack.name } as never,
+            );
+            const workerContent = typeof preparedWithWorkerCfg.file?.content === 'string' ? preparedWithWorkerCfg.file.content : '';
+            expect(parseLinksFence(workerContent).rows.filter(r => r.type === 'promoted').map(r => r.validFrom)).toEqual(['2021-03-01', '2023-06-01']);
+            await awaitPageMutation(
+              { ...ctx, config: { engine: engine.kind, embedding_disabled: true, schema_pack: customPack.name } },
+              { operation: 'add_link', params: {} },
+              admittedFileEvent,
+            );
+            const bobPromoted = await readRelState(engine, BOB, BETA, 'promoted');
+            expect(bobPromoted.semantics).toBe('event');
+            expect(bobPromoted.transitions).toEqual(['start 2021-03-01', 'start 2023-06-01']);
+          });
         }, { open, setup: gitSetup });
       } finally {
         setPackRelationSemantics(new Map());
