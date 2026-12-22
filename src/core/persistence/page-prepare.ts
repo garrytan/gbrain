@@ -1,5 +1,7 @@
 import { isEmbedSkipped } from '../embed-skip.ts';
 import { sizeStateField } from '../page-embedding-budget.ts';
+import { settlePageFacts } from '../facts/page-save-facts.ts';
+import { KEPT_FACTS_FIELD } from './kept-facts.ts';
 import { enterClaimStep, waitingOnWhile, type ClaimPhaseClock } from './claim-phase.ts';
 import { boundedReads } from './bounded-reads.ts';
 import { isQuarantined, quarantineOutcome } from '../quarantine.ts';
@@ -1249,6 +1251,15 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     const { timeline, materialized } = await materializeTimeline(engine,parsed,row.slug,snapshot,writer,timelinePolicy);
     if (materialized) content = serializePageToMarkdown({...snapshot.page,...parsed,timeline,type:parsed.typeExplicit ? parsed.type : snapshot.page.type},parsed.tags);
   }
+  let keptFacts: number[] = [], goneFacts: number[] = [];
+  if (projected && snapshot && !targetDeleted && !replacesTombstone && typeof content === 'string' && !p.kind && (row.operation === 'put_page' || row.operation === 'capture')) {
+    enterClaimStep(clock, 'settle_facts', undefined, 'db');
+    const parsed = parseMarkdown(content, row.slug), before = { compiled_truth: parsed.compiled_truth, timeline: parsed.timeline ?? '' };
+    const settled = await settlePageFacts(engine, { sourceId: row.source_id, slug: row.slug, page: before, prior: snapshot.page, hidden: row.authority.remote || p.keep_hidden_rows === true });
+    keptFacts = settled.kept; goneFacts = settled.gone;
+    if (settled.page !== before) content = serializePageToMarkdown({ ...snapshot.page, ...parsed, ...settled.page, type: parsed.typeExplicit ? parsed.type : snapshot.page.type }, parsed.tags);
+  }
+  const keptOutcome = keptFacts.length ? { [KEPT_FACTS_FIELD]: keptFacts } : {};
   const storedTier = snapshot ? await storedPageTier(engine, row.source_id, row.slug) : null;
   // Detect an exact canonical no-op before ingestion can invoke any provider.
   // Revision/identity checks above still apply to stale identical replacements.
@@ -1260,7 +1271,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
       const file=await prepareFileTarget(engine,row,snapshot,targetDeleted ? null : serializePageToMarkdown(snapshot.page,snapshot.tags),undefined,{ activePack, remote: row.authority.remote, clock });
       return {observedRevision,noop:true,file,...await pageDatabaseOnlyPublication(engine,row,file),
         apply:async()=>({...pageNoopAdvisories(row),status:'skipped',slug:row.slug,source_id:row.source_id,noop:true,chunks:0,chunk_skip_reason:'write_skipped',
-          ...(row.operation==='capture'?{channel:'capture',content_hash:p.capture_hash}:{}),...fenceRepairOutcome})};
+          ...(row.operation==='capture'?{channel:'capture',content_hash:p.capture_hash}:{}),...fenceRepairOutcome,...keptOutcome})};
     }
   }
   let prepared: PreparedContentImport | undefined;
@@ -1279,7 +1290,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   const lean = options.coordinated === true && !targetDeleted && row.operation !== 'restore_page' && !versionTags;
   enterClaimStep(clock, 'import_content', undefined, 'db');
   const result = await importFromContent(engine, row.slug, content, {
-    ...source, noEmbed: true, remote: row.authority.remote || p.keep_hidden_rows === true, ...await remoteFactsPreservationOptions(engine, row, Boolean(snapshot && isSegmentedPage(snapshot.page)), p.keep_hidden_rows === true), activePack, fences: projected ? 'coordinated' : 'lenient', coordinated: lean, boundedChunkWrites: options.boundedChunkWrites,
+    ...source, noEmbed: true, remote: row.authority.remote || p.keep_hidden_rows === true, ...await remoteFactsPreservationOptions(engine, row, Boolean(snapshot && isSegmentedPage(snapshot.page)), p.keep_hidden_rows === true), activePack, ...(goneFacts.length ? { goneFactRows: new Set(goneFacts) } : {}), fences: projected ? 'coordinated' : 'lenient', coordinated: lean, boundedChunkWrites: options.boundedChunkWrites,
     segmentedOwner: { kind: row.operation === 'edit_page' ? 'edit' : 'put', principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: observedRevision },
     ...(lean ? { existingSnapshot: snapshot } : {}),
     // #6259: only owner-tier intents keep gate-owned markers; an ordinary put_page, local or remote, has them stripped.
@@ -1450,7 +1461,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
       // #6259: say the gate hid the page, not only why it has no chunks.
       ...(!noop && quarantineOutcome(ready.parsedPage.frontmatter) ? { quarantined: quarantineOutcome(ready.parsedPage.frontmatter) } : {}),
       ...(row.operation === 'capture' ? { channel: 'capture', content_hash: p.capture_hash } : {}),
-      ...(edited ? editDiff(row.slug, edited.before, edited.after) : {}), ...fencesNormalized, ...fenceRepairOutcome,
+      ...(edited ? editDiff(row.slug, edited.before, edited.after) : {}), ...fencesNormalized, ...fenceRepairOutcome, ...keptOutcome,
       ...(lowered ? { trust_lowered: lowered } : {}), ...(lowered && heldLabels ? { privacy_labels_kept: { keys: heldLabels.keys, proposal_ref: lowered.proposal_ref } } : {}), ...(gate ? { gate } : {}),
       // DX-1: a guarded supersession reports contested (the first proposal; every one when the write contested several rows).
       ...(contested.length ? { contested: { proposal_ref: contested[0], ...(contested.length > 1 ? { proposal_refs: contested } : {}) } } : {}) };

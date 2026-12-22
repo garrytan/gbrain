@@ -26,6 +26,7 @@ import { CONSUMER_LAPSED_MS, CONSUMER_LIVE_MS, consumerIdentity, RESIDENT_CONSUM
 import { classifyHolderLiveness, syncLockId } from '../db-lock.ts';
 import { publicFailureDetail } from './publication-failure.ts';
 import { ownerWidened } from '../search/private-visibility.ts';
+import { KEPT_FACTS_FIELD, withoutKeptFactIds } from './kept-facts.ts';
 import { catalogueError } from '../error-catalogue.ts';
 import { ACTIVE_REFRESH_STATES_SQL, refreshFenceClear, RELEASED_DEFERRED } from './worktree-refresh-schema.ts';
 import { refreshProgress, refreshRetryHint, seconds } from './refresh-retry-hint.ts';
@@ -1416,6 +1417,7 @@ export function receiptFor(stored: WriteRequest, facts?: WriteHealthFacts, now =
   const row = { ...stored, state };
   let outcome = row.outcome && 'private_rows_kept' in row.outcome && !ownerWidened() ? (({ private_rows_kept: _kept, ...rest }) => rest)(row.outcome) : row.outcome;
   if (outcome && '_affected_withdrawal' in outcome) outcome = (({ _affected_withdrawal: _w, ...rest }) => rest)(outcome);
+  if (outcome && KEPT_FACTS_FIELD in outcome) outcome = withoutKeptFactIds(outcome);
   return {
     ...(outcome ?? {}),
     ...(outcome ? { outcome } : {}),

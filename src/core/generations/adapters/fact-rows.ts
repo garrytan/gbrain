@@ -19,7 +19,8 @@ import { readGenerationsConfig } from '../config.ts';
 import type { GenerationAdapter, GenerationKey, ItemRow } from '../contract.ts';
 import { factRowIdentity, fenceRowKey, FACT_FENCE_KIND, publishFenceGeneration, type FenceGenerationOutcome, type FenceItem, type FenceRead } from '../fence.ts';
 import { activateGeneration, generationKeyLock, itemSetHash, readLiveGeneration, recordHeld } from '../publish.ts';
-import { factsFenceHeld } from '../fence-evidence.ts';
+import { factsFenceHeld, fenceRefKey } from '../fence-evidence.ts';
+import { addedFactIds } from '../../facts/filed-facts.ts';
 import { openedFactRowSql } from '../../persistence/context.ts';
 
 export const CONSOLIDATION_KIND = 'consolidation';
@@ -64,11 +65,13 @@ export async function factPreimages(db: BrainEngine, sourceId: string, ids: read
  * page held, or whose claim the incoming fence states, retires (fence-evidence.ts); a row the fence never held is `kept`
  * active, since no fence edit withdrew it. #8194: a row `gbrain repair open-facts` opens in place (persistence/context.ts
  * openedFactRowSql) is neither retired nor kept: fence-guard moves it to world with its id.
+ * With `keepUnseen` (a file was written) a fact someone added that the file's previous version did not hold is no deletion:
+ * it is `unseen`, and the caller takes its row number so the unfenced-facts pass writes it back into the table.
  * Held: the caller expires nothing.
  */
 export async function projectFactFenceGeneration(tx: BrainEngine, input: { sourceId: string; slug: string; read: FenceRead; incoming: string;
-  rows: ReadonlyArray<{ row_num: number; fact: string; visibility?: string | null }>; writer: string; prior?: ReadonlySet<string> | null }):
-  Promise<FenceGenerationOutcome & { retiring: number; retireIds: number[]; kept: number[] }> {
+  rows: ReadonlyArray<{ row_num: number; fact: string; visibility?: string | null }>; writer: string; prior?: ReadonlySet<string> | null; keepUnseen?: boolean }):
+  Promise<FenceGenerationOutcome & { retiring: number; retireIds: number[]; kept: number[]; unseen: number[] }> {
   const candidates = (await tx.executeRaw<{ preimage: FactPreimage }>(`SELECT ${FACT_PREIMAGE_SQL} AS preimage FROM facts f
       WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.row_num IS NOT NULL
         AND (COALESCE(f.source,'') NOT LIKE 'cli:extract-conversation-facts%'
@@ -80,11 +83,14 @@ export async function projectFactFenceGeneration(tx: BrainEngine, input: { sourc
   const extractor = (row: FactPreimage) => (row.source ?? '').startsWith('cli:extract-conversation-facts');
   const { held } = await factsFenceHeld(tx, { sourceId: input.sourceId, slug: input.slug, rows: candidates.filter(row => !extractor(row)), prior: input.prior });
   const claims = new Set(input.rows.map(row => row.fact));
-  const retire = candidates.filter(row => extractor(row) || held.has(Number(row.id)) || claims.has(row.fact));
+  const missing = input.keepUnseen && input.prior ? candidates.filter(row => !extractor(row) && held.has(Number(row.id)) && !claims.has(row.fact)
+    && !input.prior!.has(fenceRefKey(row))).map(row => Number(row.id)) : [];
+  const unseen = missing.length ? await addedFactIds(tx, input.sourceId, input.slug, missing) : [];
+  const retire = candidates.filter(row => !unseen.includes(Number(row.id)) && (extractor(row) || held.has(Number(row.id)) || claims.has(row.fact)));
   const outcome = await publishFenceGeneration(tx, { kind: FACT_FENCE_KIND, sourceId: input.sourceId, slug: input.slug, read: input.read,
     items: factFenceItems(input.rows), retire: retire.map(factRetireItem), writer: input.writer });
-  return { ...outcome, retiring: retire.length, retireIds: retire.map(row => Number(row.id)),
-    kept: candidates.filter(row => !retire.includes(row)).map(row => Number(row.id)) };
+  return { ...outcome, unseen, retiring: retire.length, retireIds: retire.map(row => Number(row.id)),
+    kept: candidates.filter(row => !retire.includes(row) && !unseen.includes(Number(row.id))).map(row => Number(row.id)) };
 }
 
 /**

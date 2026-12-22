@@ -49,6 +49,7 @@ import { colonSlugWindowsRefusal, isWindowsColonTarget } from './native-file-tar
 import { CALLER_CONTENT_OPERATIONS, publishesDatabaseOnly } from './page-prepare.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { liveSearchable } from './searchable.ts';
+import { withKeptFacts } from './kept-facts.ts';
 import { copyWriteAdvisoryMarkers, withLiveDanglingLinks } from './page-advisories.ts';
 import { ADMISSION_SOURCE_SQL, cachedPreadmitBrain, dropPreadmitCache, preadmitReads, preadmitRecheckFailed } from './preadmit-cache.ts';
 import { pipelined } from '../page-state/transactions.ts';
@@ -368,7 +369,7 @@ export async function awaitPageMutation(
     ? Math.max(0, admitted.wireWaitMs - (performance.now() - admitted.arrived))
     : input.waitMs ?? ctx.writeWaitMs);
   const finishSettled = async (settledRow: WriteRequest, replayed = false): Promise<Record<string, unknown>> => {
-    const searchable = await withLiveSearchable(ctx, throwIfHeld(pendingAwareResponse(ctx, settledRow), false));
+    const searchable = await withKeptFacts(ctx, settledRow, await withLiveSearchable(ctx, throwIfHeld(pendingAwareResponse(ctx, settledRow), false)));
     if (!input.includeDanglingLinks) return searchable;
     return withLiveDanglingLinks(ctx, settledRow, searchable, { internal: admitted.isInternalPut, replayed });
   };

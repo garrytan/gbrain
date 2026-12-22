@@ -36,10 +36,12 @@ function mergeHiddenFactRowsIntoBody(
   extraReferenced?: ReadonlySet<number>,
   ownerRemoteWriter = false,
   existingDeleted = false,
+  goneRows?: ReadonlySet<number>,
 ): string {
   if (!existingBody) return incomingBody;
   const incomingFacts = parseFactsFenceFor(incomingBody, { slug });
   const existingFacts = parseAllFactsFencesFor(existingBody, { slug });
+  if (goneRows?.size) existingFacts.facts = existingFacts.facts.filter(f => !goneRows.has(f.rowNum));
   const location = { fence: 'facts' as const, section, rows: [], columns: [], line: null };
   if (repeated) {
     if (fenceRewriteWarnings(existingFacts).length) throw targetFenceRefusal({ ...location, reason: 'repeated_marker' }, slug, sourceId);
@@ -117,10 +119,11 @@ function mergeHiddenFactRowsIntoBody(
 /**
  * The remote write-back merge of both page columns against the stored page (mergeHiddenFactRowsIntoBody), in place. With
  * `restoreHeld` (GST-2891: the writer's fact reads were world-only) the world rows held from it are restored too.
+ * `goneRows` (automatic facts whose text this write removed, facts/page-save-facts.ts) are not restored.
  * Returns the private rows kept as stored (left out or reworded) and the reworded rows renumbered beside them (GST-3064).
  */
 export async function mergeHiddenFactRows(engine: BrainEngine, slug: string, parsed: { compiled_truth: string; timeline: string }, existing: Page,
-  restoreHeld?: boolean, ownerRemoteWriter = false): Promise<{ count: number; renumbered: number }> {
+  restoreHeld?: boolean, ownerRemoteWriter = false, goneRows?: ReadonlySet<number>): Promise<{ count: number; renumbered: number }> {
   const kept = { count: 0, renumbered: 0 };
   const existingDeleted = existing.deleted_at != null;
   const stored = fenceBody(existing);
@@ -145,7 +148,7 @@ export async function mergeHiddenFactRows(engine: BrainEngine, slug: string, par
   for (let i = 0; i < columns.length; i++) {
     const column = columns[i]!;
     parsed[column] = mergeHiddenFactRowsIntoBody(slug, existing.source_id, column === 'timeline' ? 'timeline' : 'body',
-      parsed[column], stored[column], repeatedCols[i]!, held, kept, rowCounter, legacy, pageReferenced, ownerRemoteWriter, existingDeleted);
+      parsed[column], stored[column], repeatedCols[i]!, held, kept, rowCounter, legacy, pageReferenced, ownerRemoteWriter, existingDeleted, goneRows);
   }
   if (legacy) {
     const seenRowNums = new Set<number>();

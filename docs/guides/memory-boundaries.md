@@ -96,6 +96,25 @@ adds a new `private` row with a different statement adds its replacement. `forge
 about a private page and a row more trusted than remote writes; for those, use the local CLI (`gbrain forget <id>`),
 which also writes a page as given.
 
+<a id="page-saves-and-filed-facts"></a>
+## Whole-page saves and the facts already on a page
+
+`put_page`, `put_pages` and `capture` replace a page's text, but facts can reach the page without the writer knowing:
+automatic extraction adds them, and so do `remember` and edits to the file.
+
+- **Automatic facts** go when the text they were extracted from goes. A page saved again without a `## Facts` table
+  drops the ones whose sentence or number is no longer in it. The next extraction adds the new ones.
+- **Facts someone added** are removed only by a writer that had them in front of it. When a save brings its own table
+  without them, gbrain puts them back on their old row numbers, and the reply says so in `facts_kept`. It gives each
+  fact's text, id and `forget` command, or only a message when the caller may not read the fact.
+
+A writer counts as having seen the page's facts when its table is empty (the section with no rows) or still has a row
+that automatic extraction, `remember` or a file edit put there, with the same `source`. If the only such row is the one
+you removed, it comes back with the notice. A row whose `source` label also appears in the sent table counts as that
+program's own and is replaced as before, unless `remember` or a file edit added it.
+
+To remove a fact for certain, use `gbrain forget <id>` (the `forget` tool) or delete its row in the page's file.
+
 <a id="large-pages"></a>
 ## Large pages
 
