@@ -121,7 +121,9 @@ export function readAuxiliaryPart(
   const budget = currentConversionBudget();
   const nodesLeft = budget?.remainingXmlNodes() ?? limits.maxXmlNodes;
   const textBytesLeft = limits.maxXmlTextBytes - (budget?.xmlTextBytes ?? 0);
-  const stopAt = opts.stopBefore ? raw.indexOf(`<${opts.stopBefore.child}`) : -1;
+  const stopAt = opts.stopBefore
+    ? raw.toString('latin1').search(new RegExp(`<(?:[\\w.-]+:)?${opts.stopBefore.child}[\\s/>]`))
+    : -1;
   const end = stopAt === -1 ? raw.length : stopAt;
   if (end > textBytesLeft * opts.budgetShare || countXmlElements(raw, end) > nodesLeft * opts.budgetShare) {
     return { status: 'over_budget' };

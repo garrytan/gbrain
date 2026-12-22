@@ -135,7 +135,11 @@ export function parseXlsxFormatCode(formatCode: string): XlsxNumberFormat {
   return sections;
 }
 
-/** The number format of each cell style index (the `s` attribute of a cell), from `xl/styles.xml`. */
+/**
+ * The number format of each cell style index (the `s` attribute of a cell), from `xl/styles.xml`.
+ * `applyNumberFormat="0"` is ignored on purpose: LibreOffice, openpyxl, SheetJS and ExcelJS all format such
+ * a cell by its own `numFmtId`.
+ */
 export function readXlsxCellFormats(stylesRoot: XmlElement): Array<XlsxNumberFormat | undefined> {
   const codes = new Map(BUILT_IN_FORMAT_CODES);
   const numFmts = findChild(stylesRoot, 'numFmts');

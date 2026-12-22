@@ -154,6 +154,14 @@ describe('XLSX dates, times, durations and percentages', () => {
     expect(markdown).toContain('| 46098 | 46098 | TRUE | #REF! | 2026-03-17 | =TODAY() | 2026-03-17 | 7 |');
   });
 
+  test('control: `applyNumberFormat="0"` does not turn a format off, as in other spreadsheet readers', async () => {
+    const bytes = buildSyntheticXlsx({
+      stylesXml: stylesXml([0, 14]).replace(/applyNumberFormat="1"/g, 'xfId="0" applyNumberFormat="0"'),
+      sheets: [{ name: 'Data', rowsXml: '<row r="1"><c s="1"><v>46098</v></c><c s="0"><v>46098</v></c></row>' }],
+    });
+    expect((await convert(bytes, 'data.xlsx')).markdown).toContain('| 2026-03-17 | 46098 |');
+  });
+
   test('the styles part is found through its relationship', async () => {
     expect(await cellsOf([[14, 46098]], { stylesPath: 'xl/custom/formats.xml' })).toEqual(['2026-03-17']);
   });
@@ -170,14 +178,18 @@ describe('XLSX dates, times, durations and percentages', () => {
     expect(result.markdown).toContain('| 12 |');
   });
 
-  test('named styles after the cell formats cost no XML budget', async () => {
-    const bytes = buildSyntheticXlsx({
-      stylesXml: stylesXml([0, 14], `<dxfs>${'<dxf/>'.repeat(5_000)}</dxfs>`),
-      sheets: [{ name: 'Data', rowsXml: '<row r="1"><c s="1"><v>46098</v></c></row>' }],
-    });
-    const result = await convert(bytes, 'data.xlsx', { maxXmlNodes: 1_000 });
-    expect(result.truncated).toBe(false);
-    expect(result.markdown).toContain('| 2026-03-17 |');
+  test('named styles after the cell formats cost no XML budget, with or without a namespace prefix', async () => {
+    const plain = stylesXml([0, 14], `<dxfs>${'<dxf/>'.repeat(5_000)}</dxfs>`);
+    const prefixed = plain.replace('xmlns=', 'xmlns:x=').replace(/<(\/?)(?=[a-zA-Z])/g, '<$1x:');
+    for (const styles of [plain, prefixed]) {
+      const bytes = buildSyntheticXlsx({
+        stylesXml: styles,
+        sheets: [{ name: 'Data', rowsXml: '<row r="1"><c s="1"><v>46098</v></c></row>' }],
+      });
+      const result = await convert(bytes, 'data.xlsx', { maxXmlNodes: 1_000 });
+      expect(result.truncated).toBe(false);
+      expect(result.markdown).toContain('| 2026-03-17 |');
+    }
   });
 
   test('a DOCTYPE in the styles part is refused', async () => {
@@ -211,6 +223,19 @@ describe('CSV delimiter', () => {
   test('control: a comma file whose quoted fields begin and end with semicolons', async () => {
     expect(await csv('"a;",";b"\n"c;",";d"\n')).toEqual(['| a; | ;b |', '| c; | ;d |']);
     expect(await csv('"a;b,c",1\n"d;e,f",2\n')).toEqual(['| a;b,c | 1 |', '| d;e,f | 2 |']);
+  });
+
+  test('a row shorter than the rest does not make either delimiter cut through quoted fields', async () => {
+    expect(await csv('Code,"Name; Label",Comment\nA,"Red; blue"\nB,"Green; gold",OK\n'))
+      .toEqual(['| Code | Name; Label | Comment |', '| A | Red; blue |  |', '| B | Green; gold | OK |']);
+    expect(await csv('Item;"Price, EUR";Notes\nA;"12,50";paid\nTotal;"28,25"\n'))
+      .toEqual(['| Item | Price, EUR | Notes |', '| A | 12,50 | paid |', '| Total | 28,25 |  |']);
+  });
+
+  test('a quoted field late in the file still decides', async () => {
+    const lines = await csv(`${'Doe, Jane;1,50\n'.repeat(101)}"Roe, Max; Jr";2,50\n`);
+    expect(lines[0]).toBe('| Doe, Jane | 1,50 |');
+    expect(lines.at(-1)).toBe('| Roe, Max; Jr | 2,50 |');
   });
 
   test('quoted semicolons, blank lines, a title line and a short total row', async () => {
@@ -311,6 +336,15 @@ describe('PPTX SmartArt', () => {
     expect(bodyLines(markdown)).toEqual([
       '## Slide 1: Unlinked', '- First', '- Second', '## Slide 2: Cycle', '- Build', '  - Measure',
     ]);
+  });
+
+  test('a namespace prefix named like the relationship attribute does not hide the diagram', async () => {
+    const frame = smartArtFrame('rIdD1').replace('dgm:relIds xmlns:dgm=', 'dm:relIds xmlns:dm=');
+    const { markdown, truncated } = await convert(buildSyntheticPptx({
+      slides: [{ id: 1, slideXml: slideXml('Steps', frame), diagrams: [{ relId: 'rIdD1', dataXml: dataModel(point('1', 'Plan')) }] }],
+    }), 'deck.pptx');
+    expect(truncated).toBe(false);
+    expect(bodyLines(markdown)).toEqual(['## Slide 1: Steps', '- Plan']);
   });
 
   test('a very deep diagram is walked without recursion', async () => {

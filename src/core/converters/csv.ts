@@ -107,13 +107,13 @@ function parseDelimitedRows(
 }
 
 const DELIMITER_SAMPLE_CHARS = 64 * 1024;
-const DELIMITER_SAMPLE_ROWS = 100;
 
 /**
  * Picks the field delimiter of a `.csv` file. Spreadsheet programs write `;` where the decimal
- * separator is a comma, so splitting such a file on commas cuts every amount in two. `;` is chosen only
- * when it divides the first records more regularly than the comma does. A tie goes to the one that never
- * cuts through a quoted field, else to `;` only when every unquoted comma sits between digits.
+ * separator is a comma, so splitting such a file on commas cuts every amount in two. A delimiter that
+ * divides most records without cutting through a quoted field beats one that cuts through any. Otherwise
+ * `;` is chosen only when it divides the records more regularly than the comma does, or as regularly while
+ * every unquoted comma sits between digits.
  */
 function detectCsvDelimiter(text: string): ',' | ';' {
   if (!text.includes(';')) return ',';
@@ -122,9 +122,8 @@ function detectCsvDelimiter(text: string): ',' | ';' {
 
   /** Share of records that have the most common field count, where that count is two or more. */
   const measure = (delimiter: string): { rows: string[][]; share: number; brokenQuotes: boolean } => {
-    const parsed = parseDelimitedRows(sample, delimiter, DELIMITER_SAMPLE_ROWS, Number.POSITIVE_INFINITY);
-    const lastIsPartial = clipped && !parsed.truncatedReason?.startsWith('max_rows');
-    const rows = (lastIsPartial ? parsed.rows.slice(0, -1) : parsed.rows)
+    const parsed = parseDelimitedRows(sample, delimiter, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY);
+    const rows = (clipped ? parsed.rows.slice(0, -1) : parsed.rows)
       .filter((row) => row.length > 1 || row[0]!.trim().length > 0);
     const counts = new Map<number, number>();
     for (const row of rows) if (row.length > 1) counts.set(row.length, (counts.get(row.length) ?? 0) + 1);
@@ -134,8 +133,9 @@ function detectCsvDelimiter(text: string): ',' | ';' {
 
   const semicolon = measure(';');
   const comma = measure(',');
+  if (comma.share > 0.5 && !comma.brokenQuotes && semicolon.brokenQuotes) return ',';
+  if (semicolon.share > 0.5 && !semicolon.brokenQuotes && comma.brokenQuotes) return ';';
   if (semicolon.share === 1 && comma.share === 1) {
-    if (semicolon.brokenQuotes !== comma.brokenQuotes) return comma.brokenQuotes ? ';' : ',';
     const unquoted = sample.replace(/"[^"]*"/g, '""');
     return /,/.test(unquoted) && !/(?<!\d),|,(?!\d)/.test(unquoted) ? ';' : ',';
   }

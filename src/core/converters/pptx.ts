@@ -152,7 +152,7 @@ function collectShapeTreeBlocks(
           x: originX + off.x,
           y: originY + off.y,
           order: counter.seq++,
-          diagramRelId: getAttr(diagram, 'dm') ?? '',
+          diagramRelId: getAttr(diagram, 'r:dm') ?? getAttr(diagram, 'dm') ?? '',
         });
       }
       if (!tbl) continue;
