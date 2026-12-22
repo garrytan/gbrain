@@ -207,6 +207,22 @@ for (const backend of testBackends()) describe(`a take graded only in the databa
     }, 60_000);
   }
 
+  const HIDDEN = { stored: 'a private bet', rewritten: 'a private bet, reworded' };
+  for (const [what, params, pageHolder] of [
+    ['adding a take next to it', ['takes_add', { claim: 'acme-example hires a CFO', kind: 'bet', holder: 'world' }], 'brain'],
+    ['updating the row whose number it has', ['takes_update', { row_num: 1, weight: 0.3 }], 'world'],
+  ] as const) test(`a remote caller who may not read a graded take doesn't learn about it by ${what}`, async () => {
+    const { slug, pageId } = await pageWithTake(`| 1 | ${HIDDEN.rewritten} | prediction | ${pageHolder} | 0.8 | 2026-01 | edited |`);
+    await engine.executeRaw("UPDATE takes SET claim = $2, holder = 'brain' WHERE page_id = $1", [pageId, HIDDEN.stored]);
+    await grade(pageId);
+    const before = await state(slug, pageId);
+    const { isError, body } = await call(params[0], { slug, ...params[1] }, true);
+    expect([isError, body.error]).toEqual([true, 'invalid_params']);
+    expect(body.message).toBe(`The takes section of ${slug} needs a repair on the brain host before this change. Nothing was written.`);
+    expect(JSON.stringify(body)).not.toMatch(/grade|private bet|brain-held/i);
+    expect(await state(slug, pageId)).toEqual(before);
+  }, 60_000);
+
   test('a take the page shows as graded without a date is refused too', async () => {
     const { slug, pageId } = await pageWithTake();
     const { page } = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
