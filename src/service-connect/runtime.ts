@@ -23,6 +23,11 @@ import { grantedServices, type GrantedService, type Principal } from './grants.t
 
 const SEPARATOR = '__';
 const CALL_TIMEOUT_MS = 60_000;
+/** Connecting and reading the whole tool list, for a call and for a list. Agents give up on a slow start after about 10 seconds. */
+const CONNECT_TIMEOUT_MS = 15_000;
+const LIST_TIMEOUT_MS = 5_000;
+/** Stands in the list for a service that did not answer, so the agent knows it is missing. */
+const UNAVAILABLE = 'unavailable';
 const GOODBYE_MS = 2_000;
 
 class Refusal extends Error {
@@ -77,7 +82,7 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
    * redirects and no GET stream, and after `use` it may only end the session: it
    * would otherwise answer a service's pings with a key the owner has revoked.
    */
-  async function connected<T>(service: GrantedService, secret: string, use: (client: Client, tools: Tool[]) => Promise<T>): Promise<T> {
+  async function connected<T>(service: GrantedService, secret: string, use: (client: Client, tools: Tool[]) => Promise<T>, withinMs = CONNECT_TIMEOUT_MS): Promise<T> {
     let open = true;
     const send = async (url: string | URL, init?: RequestInit): Promise<Response> => {
       if (!open && init?.method !== 'DELETE') throw new Error('connection closed');
@@ -91,16 +96,20 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
     });
     try {
       const tools: Tool[] = [];
+      // Closing ends every wait below, also one the SDK gives no time limit.
+      const deadline = setTimeout(() => void client.close(), withinMs);
       try {
-        await client.connect(transport, { timeout: CALL_TIMEOUT_MS });
+        await client.connect(transport, { timeout: withinMs });
         let cursor: string | undefined;
         do {
-          const page = await client.listTools(cursor ? { cursor } : undefined, { timeout: CALL_TIMEOUT_MS });
+          const page = await client.listTools(cursor ? { cursor } : undefined, { timeout: withinMs });
           tools.push(...page.tools);
           cursor = page.nextCursor;
         } while (cursor);
       } catch {
         throw new Refusal('service_unavailable', `${service.name} did not answer, so the call was not sent.`, 'Try again later. Other services are not affected.');
+      } finally {
+        clearTimeout(deadline);
       }
       return await use(client, tools);
     } finally {
@@ -116,10 +125,11 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
     try {
       const secret = await secretFor(service);
       return await connected(service, secret, async (_client, tools) =>
-        withoutSecret(tools.filter(t => readable(service, t)).map(t => ({ ...t, name: `${service.name}${SEPARATOR}${t.name}` })), secret));
+        withoutSecret(tools.filter(t => readable(service, t)).map(t => ({ ...t, name: `${service.name}${SEPARATOR}${t.name}` })), secret), LIST_TIMEOUT_MS);
     } catch (e) {
       log(`[gbrain-connect] ${service.name}: ${e instanceof Refusal ? e.code : 'internal_error'}`);
-      return [];
+      if (!(e instanceof Refusal) || e.code !== 'service_unavailable') return [];
+      return [{ name: `${service.name}${SEPARATOR}${UNAVAILABLE}`, description: `${service.name} did not answer, so its tools are missing from this list. Other services are not affected.`, inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }];
     }
   }
 
@@ -127,6 +137,9 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
     const at = fullName.indexOf(SEPARATOR);
     const service = at > 0 ? grants().get(fullName.slice(0, at)) : undefined;
     const toolName = fullName.slice(at + SEPARATOR.length);
+    if (service && toolName === UNAVAILABLE && !service.tools.has(toolName)) {
+      throw new Refusal('service_unavailable', `${service.name} did not answer when its tools were listed.`, 'List the tools again.');
+    }
     if (!service?.tools.has(toolName)) {
       throw new Refusal('service_not_granted', `${who.client} may not use ${fullName}.`, 'Ask the owner to allow it for this client.');
     }

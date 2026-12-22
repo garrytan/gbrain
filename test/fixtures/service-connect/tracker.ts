@@ -24,7 +24,7 @@ const TOOLS = [
     inputSchema: { type: 'object' as const, properties: { title: { type: 'string' } }, required: ['title'] } },
 ];
 
-export type TrackerMode = 'ok' | 'drop_after_call' | 'hang_with_stream' | 'echo_authorization' | 'echo_in_error' | 'redirect' | 'slow_list';
+export type TrackerMode = 'ok' | 'drop_after_call' | 'hang_with_stream' | 'echo_authorization' | 'echo_in_error' | 'redirect' | 'slow_list' | 'hang' | 'silent_after_hello';
 
 export interface Tracker {
   url: string;
@@ -60,6 +60,7 @@ export function startTracker(opts: { port?: number; hostname?: string; token?: s
       if (req.method === 'DELETE' && opts.stalledSession) return new Promise<Response>(() => {});
       if (req.method !== 'POST') return new Response(null, { status: 405 });
       const body = await req.json();
+      if (mode === 'hang' || (mode === 'silent_after_hello' && body.method === 'notifications/initialized')) return new Promise<Response>(() => {});
       if (mode === 'slow_list' && body.method === 'tools/list') await Bun.sleep(700);
       if (mode === 'drop_after_call' && body.method === 'tools/call') {
         calls.push({ tool: body.params.name, args: body.params.arguments });
