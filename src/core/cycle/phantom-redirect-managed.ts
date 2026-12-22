@@ -26,7 +26,6 @@ import { isWriteTargetContained } from '../path-confine.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { parseFactsFence } from '../facts-fence.ts';
-import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { serializePageToMarkdown, type ParseOpts } from '../markdown.ts';
 import { logPhantomEvent } from '../facts/phantom-audit.ts';
 import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
@@ -206,8 +205,8 @@ export async function redirectManagedPhantom(engine: BrainEngine, page: Page, ca
     'SELECT MAX(row_num) AS n FROM facts WHERE source_id = $1 AND source_markdown_slug = $2', [sourceId, canonical]);
   // #6385 R12: a fence that parses with warnings would lose its skipped rows, the phantom's with the deleted page and the canonical's in the re-render.
   const phantomFence = parseFactsFence(page.compiled_truth ?? '');
-  if (fenceRewriteWarnings(phantomFence).length > 0) return drift('phantom facts fence does not parse cleanly');
-  if (fenceRewriteWarnings(parseFactsFence(target.page.compiled_truth)).length > 0) return drift('canonical facts fence does not parse cleanly');
+  if (phantomFence.warnings.length > 0) return drift('phantom facts fence does not parse cleanly');
+  if (parseFactsFence(target.page.compiled_truth).warnings.length > 0) return drift('canonical facts fence does not parse cleanly');
   if (authority.binding) {
     const activePack = await loadOptionalActivePack(engine, sourceId, authority.writer.remote);
     const bindingTarget = {

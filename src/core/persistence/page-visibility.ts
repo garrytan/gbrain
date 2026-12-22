@@ -11,7 +11,7 @@ import type { AudiencePrincipal } from '../access/audience.ts';
 import { parseStoredActor, storedActorIdentity } from '../access/actor.ts';
 import { ACCESS_ID_RE, hasReaders, normalizePrincipal, normalizeReaders, readersAllow, NOBODY } from '../access/principals.ts';
 import { catalogueError } from '../error-catalogue.ts';
-import { authorizedSlug, type SqlEngine, type WriteAuthority, type WriteRequest } from './model.ts';
+import { authorizedSlug, type SqlEngine, type WriteAuthority } from './model.ts';
 import type { BrainEngine } from '../engine.ts';
 import { readConfigMap, type ConfigReader } from '../config-values.ts';
 import { noGrantFloorReads } from '../source-resolver.ts';
@@ -386,40 +386,6 @@ export async function storedWriterReadsHeld(engine: MemberEngine, authority: Wri
   if (audience !== undefined && !(Array.isArray(audience) && audience.length === 1)) return false;
   const bound = (await memberIdentityFor(engine, authority)).find(p => p.startsWith('member:')) ?? null;
   return (audience === undefined || audience[0] === bound) && await defaultSourceWriterIsOwner(engine, bound);
-}
-
-const PRESERVE_STORED_FACTS_VERBATIM_OPS = new Set([
-  'edit_page', 'append_page', 'restore_page', 'add_tag', 'remove_tag',
-  'add_timeline_entry', 'add_link', 'remove_link',
-]);
-
-export async function remoteFactsPreservationOptions(
-  engine: MemberEngine,
-  row: Pick<WriteRequest, 'operation' | 'authority'>,
-  isSegmented: boolean,
-  keepHiddenRows: boolean,
-): Promise<{
-  restoreHeldRows: boolean;
-  ownerRemoteWriter: boolean;
-  preserveStoredFactsVerbatim: boolean;
-  householdOwner: () => Promise<boolean>;
-}> {
-  const writerReadsHeld = await storedWriterReadsHeld(engine, row.authority);
-  const ownerSawRawFacts = row.authority.ownerRawFenceReads === 'all'
-    || (row.authority.ownerRawFenceReads === 'inline_only' && !isSegmented);
-  return {
-    restoreHeldRows: keepHiddenRows || !writerReadsHeld,
-    ownerRemoteWriter: writerReadsHeld
-      && ownerSawRawFacts
-      && row.authority.principal.kind !== 'local_stdio'
-      && !row.authority.actingFor
-      && !row.authority.restrictedNamespace
-      && !(row.authority.slugPrefixes && row.authority.slugPrefixes.length > 0)
-      && !keepHiddenRows,
-    preserveStoredFactsVerbatim: row.operation.startsWith('takes_')
-      || PRESERVE_STORED_FACTS_VERBATIM_OPS.has(row.operation),
-    householdOwner: async () => writerReadsHeld,
-  };
 }
 
 /**

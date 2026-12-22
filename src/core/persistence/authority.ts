@@ -92,7 +92,6 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
   };
   const owner = access?.remotePolicy?.ownerMember;
   if (owner && OWNER_PRIVATE_WRITES.has(operation) && hasScope(a.scopes, 'write') && ownerSpeaksForItself(ctx)) a.ownerWrite = `member:${owner}`;
-  if (access?.owner && access.ownerReads === true) a.ownerRawFenceReads = ctx.takesHoldersAllowList === undefined ? 'all' : 'inline_only';
   if (ctx.remote !== false && ownerWidened()) {
     a.ownerWidened = true;
     if (ctx.takesHoldersAllowList === undefined) a.ownerTakesKept = true;
