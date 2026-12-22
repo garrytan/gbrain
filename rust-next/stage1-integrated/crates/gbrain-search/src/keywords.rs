@@ -11,7 +11,7 @@ use crate::segment::{self, BLOCK, Buffer, Counted, Input, Postings, Segment, Tab
 use crate::{Hit, Pages, best_first, words};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -21,9 +21,11 @@ pub const SEGMENT_MOST: u64 = 16 << 20;
 /// This many files of about the same size are joined.
 const JOIN: usize = 8;
 const CACHE_BYTES: usize = 128 << 20;
-/// Words in more chunks than this are weighed by how many chunks hold them in the whole index. For rarer words only current chunks in the
-/// caller's own pages count, so a score can't tell a caller that a rare word occurs in a page it may not read.
+/// A word is weighed by the share of the caller's own chunks that hold it, so a score can't tell a caller that a rare word occurs in a page
+/// it may not read. For words in more chunks than this, the share in the whole index stands in.
 const RARE: u64 = 10_000;
+/// For more pages than this, their share of all pages stands in for their share of all chunks.
+const COUNT_PAGES: u64 = 1 << 16;
 /// If fewer than one page in this many may be returned, the search goes page by page.
 const FEW: u64 = 32;
 
@@ -33,59 +35,51 @@ const DELTA: f64 = 0.5;
 
 fn worth(often: u32, length: u32, average: f64) -> f64 {
     let often = f64::from(often);
-    often * (K1 + 1.0) / (often + K1 * (1.0 - B + B * (f64::from(length.max(1)) / average))) + DELTA
+    often * (K1 + 1.0) / (often + K1 * (1.0 - B + B * (f64::from(length) / average))) + DELTA
 }
 
 const LEAF: usize = 1 << 12;
 
+#[derive(Clone)]
 struct Leaf {
-    text_lsn: [AtomicU64; LEAF],
+    text_lsn: [u64; LEAF],
     /// Chunks in the upper 24 bits, words in the lower 40.
-    size: [AtomicU64; LEAF],
+    size: [u64; LEAF],
 }
 
-type Leaves = Arc<Vec<Option<Arc<Leaf>>>>;
-
-/// The newest version of every page, and its size.
-#[derive(Default)]
-struct Current {
-    leaves: RwLock<Leaves>,
-    chunks: AtomicU64,
-    words: AtomicU64,
+/// The newest version of every page, and its size. A search works on the state it started with: a put that meets one copies what it changes.
+#[derive(Clone, Default)]
+struct Versions {
+    leaves: Vec<Option<Arc<Leaf>>>,
+    pages: u64,
+    chunks: u64,
+    words: u64,
 }
 
-fn version(leaves: &Leaves, page: u32) -> u64 {
-    leaves.get(page as usize / LEAF).and_then(|l| l.as_ref()).map_or(0, |l| l.text_lsn[page as usize % LEAF].load(SeqCst))
-}
-
-impl Current {
-    fn leaves(&self) -> Leaves {
-        self.leaves.read().unwrap().clone()
+impl Versions {
+    /// The page's `text_lsn`, how many chunks it has, and how many words. Zeros if it isn't here.
+    fn get(&self, page: u32) -> (u64, u64, u64) {
+        let place = page as usize % LEAF;
+        let leaf = self.leaves.get(page as usize / LEAF).and_then(|l| l.as_ref());
+        leaf.map_or((0, 0, 0), |l| (l.text_lsn[place], l.size[place] >> 40, l.size[place] & ((1 << 40) - 1)))
     }
 
-    fn get(&self, page: u32) -> Option<(u64, usize)> {
-        let leaves = self.leaves();
-        let leaf = leaves.get(page as usize / LEAF)?.as_ref()?;
-        let lsn = leaf.text_lsn[page as usize % LEAF].load(SeqCst);
-        (lsn > 0).then(|| (lsn, (leaf.size[page as usize % LEAF].load(SeqCst) >> 40) as usize))
-    }
-
-    /// Only one caller at a time.
-    fn set(&self, page: u32, text_lsn: u64, chunks: u64, words: u64) {
-        let (at, place) = (page as usize / LEAF, page as usize % LEAF);
-        let mut leaves = self.leaves();
-        if leaves.get(at).is_none_or(|l| l.is_none()) {
-            let mut all = (*leaves).clone();
-            all.resize(all.len().max(at + 1), None);
-            all[at] = Some(Arc::new(Leaf { text_lsn: [const { AtomicU64::new(0) }; LEAF], size: [const { AtomicU64::new(0) }; LEAF] }));
-            leaves = Arc::new(all);
-            *self.leaves.write().unwrap() = leaves.clone();
+    /// How many chunks the pages in `within` have.
+    fn chunks_in(&self, within: &Pages) -> u64 {
+        if within.len() > COUNT_PAGES {
+            return (self.chunks as f64 * (within.len() as f64 / self.pages.max(1) as f64).min(1.0)) as u64;
         }
-        let leaf = leaves[at].as_ref().unwrap();
-        let old = leaf.size[place].swap(chunks << 40 | words, SeqCst);
-        leaf.text_lsn[place].store(text_lsn, SeqCst);
-        self.chunks.fetch_add(chunks.wrapping_sub(old >> 40), SeqCst);
-        self.words.fetch_add(words.wrapping_sub(old & ((1 << 40) - 1)), SeqCst);
+        within.iter().map(|p| self.get(p).1).sum()
+    }
+
+    fn set(&mut self, page: u32, text_lsn: u64, chunks: u64, words: u64) {
+        let (at, place, old) = (page as usize / LEAF, page as usize % LEAF, self.get(page));
+        self.leaves.resize(self.leaves.len().max(at + 1), None);
+        let leaf = Arc::make_mut(self.leaves[at].get_or_insert_with(|| Arc::new(Leaf { text_lsn: [0; LEAF], size: [0; LEAF] })));
+        (leaf.text_lsn[place], leaf.size[place]) = (text_lsn, chunks << 40 | words);
+        self.pages = self.pages + u64::from(text_lsn > 0) - u64::from(old.0 > 0);
+        self.chunks = self.chunks + chunks - old.1;
+        self.words = self.words + words - old.2;
     }
 }
 
@@ -148,7 +142,7 @@ pub struct Keywords {
     brain: u128,
     most: u64,
     parts: RwLock<Arc<Parts>>,
-    current: Current,
+    current: RwLock<Arc<Versions>>,
     cache: Cache,
     writer: Mutex<()>,
     /// Held by the one flush or purge that may run at a time.
@@ -193,7 +187,7 @@ impl Keywords {
             brain,
             most,
             parts: RwLock::new(Arc::new(Parts { segments, buffers: vec![Arc::default()] })),
-            current: Current::default(),
+            current: RwLock::default(),
             cache: Cache::default(),
             writer: Mutex::default(),
             upkeep: Mutex::new(Upkeep { last_id: highest, leftover: Vec::new() }),
@@ -228,7 +222,9 @@ impl Keywords {
                 }
             }
         }
-        sizes.into_iter().for_each(|(page, (lsn, chunks, words))| self.current.set(page, lsn, chunks, words));
+        let mut current = Versions::default();
+        sizes.into_iter().for_each(|(page, (lsn, chunks, words))| current.set(page, lsn, chunks, words));
+        *self.current.write().unwrap() = Arc::new(current);
     }
 
     fn parts(&self) -> Arc<Parts> {
@@ -249,18 +245,23 @@ impl Keywords {
         !self.damage.load(SeqCst)
     }
 
+    fn current(&self) -> Arc<Versions> {
+        self.current.read().unwrap().clone()
+    }
+
+    /// The page's `text_lsn` and how many chunks it has. None if it was never put, or purged.
     pub fn version(&self, page: u32) -> Option<(u64, usize)> {
-        self.current.get(page)
+        let (text_lsn, chunks, _) = self.current().get(page);
+        (text_lsn > 0).then_some((text_lsn, chunks as usize))
     }
 
     pub fn pages(&self) -> Pages {
-        let leaves = self.current.leaves();
-        let held = leaves.iter().enumerate().filter_map(|(at, l)| Some((at, l.as_ref()?)));
-        held.flat_map(|(at, l)| (0..LEAF).filter(|p| l.text_lsn[*p].load(SeqCst) > 0).map(move |p| (at * LEAF + p) as u32)).collect()
+        let current = self.current();
+        (0..(current.leaves.len() * LEAF) as u32).filter(|p| current.get(*p).0 > 0).collect()
     }
 
     pub fn len(&self) -> usize {
-        self.current.chunks.load(SeqCst) as usize
+        self.current().chunks as usize
     }
 
     pub fn is_empty(&self) -> bool {
@@ -276,7 +277,7 @@ impl Keywords {
     pub fn put(&self, page: u32, text_lsn: u64, chunks: &[(u32, &str)]) {
         let count = |(number, text): &(u32, &str)| {
             let (length, words) = words::count(text);
-            (*number, length, words)
+            (*number, length.max(1), words)
         };
         let mut ready: Vec<Counted> = chunks.iter().map(count).collect();
         let _one = self.writer.lock().unwrap();
@@ -292,15 +293,15 @@ impl Keywords {
                 return;
             }
         }
-        let parts = self.parts();
-        parts.buffers.last().unwrap().write().unwrap().put(page, text_lsn, &ready);
         let (mut count, mut words) = (ready.len() as u64, ready.iter().map(|c| u64::from(c.1)).sum::<u64>());
         if old.is_some() {
-            let size = self.current.leaves()[page as usize / LEAF].as_ref().unwrap().size[page as usize % LEAF].load(SeqCst);
-            count += size >> 40;
-            words += size & ((1 << 40) - 1);
+            let (_, chunks, more) = self.current().get(page);
+            (count, words) = (count + chunks, words + more);
         }
-        self.current.set(page, text_lsn, count, words);
+        let parts = self.parts();
+        let mut buffer = parts.buffers.last().unwrap().write().unwrap();
+        buffer.put(page, text_lsn, &ready);
+        Arc::make_mut(&mut self.current.write().unwrap()).set(page, text_lsn, count, words);
     }
 
     fn numbers(&self, page: u32, text_lsn: u64) -> HashSet<u32> {
@@ -346,9 +347,9 @@ impl Keywords {
 
     /// Writes `inputs` as new files, lists them in place of `old`, and drops the first `buffers` buffers. A crash leaves the old list or the new.
     fn swap(&self, inputs: &[Input], old: &[Arc<Segment>], buffers: usize, upkeep: &mut Upkeep) -> io::Result<()> {
-        let leaves = self.current.leaves();
+        let current = self.current();
         let before = upkeep.last_id;
-        let new = segment::write(&self.dir, inputs, |page, lsn| lsn > 0 && version(&leaves, page) == lsn, self.most, &mut upkeep.last_id);
+        let new = segment::write(&self.dir, inputs, |page, lsn| lsn > 0 && current.get(page).0 == lsn, self.most, &mut upkeep.last_id);
         let new = new.inspect_err(|_| upkeep.leftover.extend(before + 1..=upkeep.last_id))?;
         let gone: HashSet<u64> = old.iter().map(|s| s.id).collect();
         let mut segments: Vec<_> = self.parts().segments.iter().filter(|s| !gone.contains(&s.id)).cloned().collect();
@@ -387,9 +388,9 @@ impl Keywords {
             let some: Vec<_> = match full {
                 Some(n) => small.into_iter().filter(|s| step(s) <= n).collect(),
                 None => {
-                    let leaves = self.current.leaves();
+                    let current = self.current();
                     let stale = |s: &Segment| {
-                        let old = (0..s.table.page.len()).filter(|p| version(&leaves, s.table.page[*p]) != s.table.text_lsn[*p]);
+                        let old = (0..s.table.page.len()).filter(|p| current.get(s.table.page[*p]).0 != s.table.text_lsn[*p]);
                         old.map(|p| s.table.chunks_of(p).len() + 1).sum::<usize>() * 4 > s.table.chunks.len() + s.table.page.len()
                     };
                     parts.segments.iter().find(|s| stale(s)).cloned().into_iter().collect()
@@ -417,10 +418,9 @@ impl Keywords {
         let gone: HashSet<u32> = pages.iter().copied().collect();
         {
             let _one = self.writer.lock().unwrap();
-            for page in &gone {
-                if self.version(*page).is_some() {
-                    self.current.set(*page, 0, 0, 0);
-                }
+            {
+                let mut current = self.current.write().unwrap();
+                gone.iter().filter(|p| current.get(**p).0 > 0).collect::<Vec<_>>().into_iter().for_each(|p| Arc::make_mut(&mut current).set(*p, 0, 0, 0));
             }
             self.parts().buffers.iter().for_each(|b| b.write().unwrap().forget(&gone));
         }
@@ -442,25 +442,29 @@ impl Keywords {
         if words.is_empty() || count == 0 {
             return Ok(Vec::new());
         }
-        let parts = self.parts();
-        let leaves = self.current.leaves();
-        let buffers: Vec<_> = parts.buffers.iter().map(|b| b.read().unwrap()).collect();
-        let tables: Vec<&Table> = buffers.iter().map(|b| &b.table).chain(parts.segments.iter().map(|s| &s.table)).collect();
+        // All three as of one moment, so an edited page is found in its old version or its new one.
+        let (parts, current, buffers) = {
+            let parts = self.parts.read().unwrap();
+            let held: Vec<_> = parts.buffers.iter().map(|b| b.read().unwrap()).collect();
+            (parts.clone(), self.current(), held.iter().map(|b| b.holding(&words)).collect::<Vec<_>>())
+        };
+        let tables: Vec<&Table> = buffers.iter().map(|b| &b.0).chain(parts.segments.iter().map(|s| &s.table)).collect();
         let counts = |t: &Table, chunk: u32| {
             let place = t.chunks[chunk as usize].page as usize;
             let page = t.page[place];
-            version(&leaves, page) == t.text_lsn[place] && within.is_none_or(|w| w.contains(page))
+            current.get(page).0 == t.text_lsn[place] && within.is_none_or(|w| w.contains(page))
         };
 
-        let total = self.current.chunks.load(Relaxed).max(1);
-        let average = (self.current.words.load(Relaxed) as f64 / total as f64).max(1e-9);
+        let total = current.chunks.max(1);
+        let inside = within.map_or(total, |w| current.chunks_in(w));
+        let average = (current.words as f64 / total as f64).max(1e-9);
         let mut lists: Vec<Vec<Arc<Postings>>> = vec![Vec::with_capacity(words.len()); tables.len()];
         let mut weights = Vec::with_capacity(words.len());
-        for (hash, times) in &words {
+        for (word, (hash, times)) in words.iter().enumerate() {
             let mut holding = 0;
-            for (i, table) in tables.iter().enumerate() {
+            for i in 0..tables.len() {
                 let list = match i.checked_sub(buffers.len()) {
-                    None => Arc::new(buffers[i].terms.get(hash).map_or(Postings::default(), |l| Postings::new(l, &table.chunks))),
+                    None => buffers[i].1[word].clone(),
                     Some(s) => match self.cache.get(&parts.segments[s], *hash) {
                         Err(e) if e.kind() == ErrorKind::InvalidData => {
                             self.note(&e);
@@ -472,14 +476,15 @@ impl Keywords {
                 holding += u64::from(list.count);
                 lists[i].push(list);
             }
+            let mut of = total;
             if holding <= RARE {
-                holding = 0;
+                (holding, of) = (0, inside);
                 for (table, list) in tables.iter().zip(&lists) {
                     list.last().unwrap().each(|chunk, _| holding += u64::from(counts(table, chunk)));
                 }
             }
-            let holding = holding.min(total) as f64;
-            weights.push(f64::from(*times) * ((total as f64 - holding + 0.5) / (holding + 0.5) + 1.0).ln());
+            let (holding, of) = (holding as f64, of.max(holding) as f64);
+            weights.push(f64::from(*times) * ((of - holding + 0.5) / (holding + 0.5) + 1.0).ln());
         }
 
         let mut best = Best { hits: Vec::with_capacity(count * 2), count, least: f64::MIN };

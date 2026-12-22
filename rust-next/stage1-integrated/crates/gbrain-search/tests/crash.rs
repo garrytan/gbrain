@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Random, Recorder, Temp, all_bytes, holds};
+use common::{Random, Recorder, Temp, all_bytes, find};
 use gbrain_search::files::{Step, Watch};
 use gbrain_search::quantize::{Rotation, to_f16};
 use gbrain_search::{Indexes, words};
@@ -119,12 +119,10 @@ impl Expected {
     }
 
     fn check_purged(&self, dir: &Path, turn: &Rotation) {
-        let files = all_bytes(dir);
-        for (page, version) in self.purged.iter().flat_map(|(p, v)| v.iter().map(move |v| (p, v))) {
-            for (i, trace) in version.traces(turn).iter().enumerate() {
-                assert!(!holds(&files, trace), "purged page {page}, version {}, left trace {i} behind", version.lsn);
-            }
-        }
+        let versions = self.purged.iter().flat_map(|(page, versions)| versions.iter().map(move |v| (page, v)));
+        let (from, traces): (Vec<_>, Vec<_>) = versions.flat_map(|(page, v)| v.traces(turn).into_iter().enumerate().map(move |(i, t)| ((page, v.lsn, i), t))).unzip();
+        let left = find(&all_bytes(dir), &traces).map(|i| from[i]);
+        assert!(left.is_none(), "a purge left something behind (page, version, trace): {left:?}");
     }
 
     /// What the engine does at start: compare every page, put what differs, purge what shouldn't be there.

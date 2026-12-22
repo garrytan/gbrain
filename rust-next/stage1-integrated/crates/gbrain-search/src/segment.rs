@@ -12,6 +12,7 @@ use gbrain_contract::crc32c;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::ops::Range;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 const MAGIC: &[u8; 8] = b"GBKEY001";
@@ -176,6 +177,26 @@ impl Buffer {
             self.table.chunks.push(Chunk { page: self.table.page.len() as u32 - 1, number: *number, length: *length });
             words.iter().for_each(|(hash, often)| self.terms.entry(*hash).or_default().push((chunk, *often)));
         }
+    }
+
+    /// A copy of the chunks that hold any of these words, and each word's postings among them.
+    pub fn holding(&self, words: &[(u64, u32)]) -> (Table, Vec<Arc<Postings>>) {
+        let lists: Vec<&[(u32, u32)]> = words.iter().map(|(hash, _)| self.terms.get(hash).map_or(&[][..], |l| l)).collect();
+        let mut old: Vec<u32> = lists.iter().flat_map(|l| l.iter().map(|p| p.0)).collect();
+        old.sort_unstable();
+        old.dedup();
+        let mut table = Table::default();
+        for chunk in &old {
+            let c = self.table.chunks[*chunk as usize];
+            table.add_page(self.table.page[c.page as usize], self.table.text_lsn[c.page as usize]);
+            table.chunks.push(Chunk { page: table.page.len() as u32 - 1, ..c });
+        }
+        let new = |list: &[(u32, u32)]| {
+            let list: Vec<_> = list.iter().map(|(chunk, often)| (old.binary_search(chunk).unwrap() as u32, *often)).collect();
+            Arc::new(Postings::new(&list, &table.chunks))
+        };
+        let lists = lists.into_iter().map(new).collect();
+        (table, lists)
     }
 
     pub fn forget(&mut self, pages: &HashSet<u32>) {

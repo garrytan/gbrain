@@ -171,6 +171,14 @@ pub fn all_bytes(dir: &Path) -> Vec<Vec<u8>> {
     out
 }
 
+/// The first of `traces` that any of the files holds.
+pub fn find(files: &[Vec<u8>], traces: &[Vec<u8>]) -> Option<usize> {
+    let start = |b: &[u8]| usize::from(b[0]) << 8 | usize::from(b[1]);
+    let mut by_start = vec![Vec::new(); 1 << 16];
+    traces.iter().enumerate().for_each(|(i, t)| by_start[start(t)].push(i));
+    files.iter().flat_map(|f| (0..f.len().saturating_sub(1)).map(move |at| &f[at..])).find_map(|rest| by_start[start(rest)].iter().find(|i| rest.starts_with(&traces[**i])).copied())
+}
+
 pub fn holds(files: &[Vec<u8>], what: &[u8]) -> bool {
-    files.iter().any(|f| f.windows(what.len()).any(|w| w == what))
+    find(files, &[what.to_vec()]).is_some()
 }

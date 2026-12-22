@@ -11,16 +11,17 @@ type Model = BTreeMap<u32, (u64, Vec<(u32, String)>)>;
 /// The same formula over every current chunk, one after another.
 fn scan(model: &Model, query: &str, within: Option<&Pages>, count: usize) -> Vec<Hit> {
     let words = words::count(query).1;
-    let chunks: Vec<_> = model.iter().flat_map(|(p, (lsn, c))| c.iter().map(move |(n, t)| (*p, *lsn, *n, words::count(t)))).collect();
+    let chunks: Vec<_> = model.iter().flat_map(|(p, (lsn, c))| c.iter().map(move |(n, t)| (*p, *lsn, *n, (words::count(t).0.max(1), words::count(t).1)))).collect();
     let total = chunks.len().max(1) as f64;
     let average = (chunks.iter().map(|c| f64::from(c.3.0)).sum::<f64>() / total).max(1e-9);
     let inside = |p: u32| within.is_none_or(|w| w.contains(p));
+    let own = chunks.iter().filter(|c| inside(c.0)).count() as f64;
     let often = |c: &(u32, Vec<(u64, u32)>), h: u64| c.1.iter().find(|w| w.0 == h).map(|w| f64::from(w.1));
     let weights: Vec<f64> = words
         .iter()
         .map(|(h, times)| {
             let holding = chunks.iter().filter(|c| inside(c.0) && often(&c.3, *h).is_some()).count() as f64;
-            f64::from(*times) * ((total - holding + 0.5) / (holding + 0.5) + 1.0).ln()
+            f64::from(*times) * ((own - holding + 0.5) / (holding + 0.5) + 1.0).ln()
         })
         .collect();
     let mut hits = Vec::new();
@@ -28,7 +29,7 @@ fn scan(model: &Model, query: &str, within: Option<&Pages>, count: usize) -> Vec
         let parts: Vec<f64> = words
             .iter()
             .zip(&weights)
-            .filter_map(|((h, _), w)| often(c, *h).map(|n| w * (n * 2.2 / (n + 1.2 * (1.0 - 0.45 + 0.45 * (f64::from(c.0.max(1)) / average))) + 0.5)))
+            .filter_map(|((h, _), w)| often(c, *h).map(|n| w * (n * 2.2 / (n + 1.2 * (1.0 - 0.45 + 0.45 * (f64::from(c.0) / average))) + 0.5)))
             .collect();
         if !parts.is_empty() {
             hits.push(Hit { page: *page, text_lsn: *text_lsn, number: *number, score: parts.iter().fold(0.0, |a, b| a + b) });

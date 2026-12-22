@@ -718,33 +718,43 @@ impl Vectors {
     pub fn search_with(&self, query: &[f32], within: Option<&Pages>, count: usize, effort: Effort) -> io::Result<Vec<Hit>> {
         let query = self.rotation.unit(query).ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "not a query for this column"))?;
         let mut look = self.few(within).unwrap_or_else(|| self.promising(&query, within, count, effort));
-        look.sort_unstable_by_key(|(slot, _)| *slot);
-        look.dedup();
-
         let (mut bytes, mut v) = (vec![0; self.vector_bytes()], vec![0.0; self.rotation.width]);
-        let mut scored = Vec::with_capacity(look.len());
-        for (slot, page) in look {
-            self.read_vector(slot, &mut bytes, &mut v)?;
-            scored.push((dot(&query, &v), page, slot));
-        }
-        scored.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let mut hits: Vec<Hit> = Vec::new();
+        while !look.is_empty() {
+            look.sort_unstable();
+            look.dedup();
+            let mut scored = Vec::with_capacity(look.len());
+            for (slot, page) in look.drain(..) {
+                self.read_vector(slot, &mut bytes, &mut v)?;
+                scored.push((f64::from(dot(&query, &v)), page, slot));
+            }
+            scored.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
 
-        let mut hits: Vec<Hit> = Vec::with_capacity(count + 1);
-        for (score, page, slot) in scored {
-            // Past the last place, only equal scores can still matter.
-            if hits.len() >= count && hits[count - 1].score > f64::from(score) {
-                break;
+            let mut good: Vec<Hit> = Vec::with_capacity(count + 1);
+            for (score, page, slot) in scored {
+                // Past the last place, only equal scores can still matter.
+                if good.len() >= count && good[count - 1].score > score {
+                    break;
+                }
+                let pages = self.pages.read().unwrap();
+                let Some(held) = pages.get(&page) else { continue };
+                let Some(item) = held.items.iter().find(|i| i.slot == slot) else {
+                    // The page was put again while this search ran. Look at what it has now.
+                    look.extend(held.items.iter().map(|i| (i.slot, page)));
+                    continue;
+                };
+                // Read again: nothing can take the slot while `pages` is held.
+                self.read_vector(slot, &mut bytes, &mut v)?;
+                if crc32c(&bytes) == item.sum {
+                    good.push(Hit { page, text_lsn: held.text_lsn, number: item.number, score: f64::from(dot(&query, &v)) });
+                } else {
+                    self.damage.store(true, SeqCst);
+                }
             }
-            // The slot may have been given to another page while this search read it.
-            let Some((text_lsn, item)) = self.pages.read().unwrap().get(&page).and_then(|h| Some((h.text_lsn, *h.items.iter().find(|i| i.slot == slot)?))) else { continue };
-            self.vectors.read_at(&mut bytes, self.vector_at(slot))?;
-            if crc32c(&bytes) == item.sum {
-                hits.push(Hit { page, text_lsn, number: item.number, score: f64::from(score) });
-            } else if self.pages.read().unwrap().get(&page).is_some_and(|h| h.items.iter().any(|i| i.slot == slot)) {
-                self.damage.store(true, SeqCst);
-            }
+            hits.append(&mut good);
         }
         hits.sort_unstable_by(best_first);
+        hits.dedup_by_key(|h| (h.page, h.number));
         hits.truncate(count);
         Ok(hits)
     }
@@ -764,6 +774,13 @@ impl Vectors {
 
     fn promising(&self, query: &[f32], within: Option<&Pages>, count: usize, effort: Effort) -> Vec<(u32, u32)> {
         let model = self.model();
+        // One bit for each page, because every vector in a group asks.
+        let wanted = within.map(|w| {
+            let mut bits = vec![0_u64; w.max().map_or(0, |m| m as usize / 64 + 1)];
+            w.iter().for_each(|p| bits[p as usize / 64] |= 1 << (p % 64));
+            bits
+        });
+        let wanted = |page: u32| wanted.as_ref().is_none_or(|w| w.get(page as usize / 64).is_some_and(|bits| bits >> (page % 64) & 1 == 1));
         // The fewer pages count, the farther away the nearest of them are.
         let share = within.map_or(1.0, |w| (w.len() as f64 / self.pages.read().unwrap().len() as f64).clamp(1e-6, 1.0));
         let groups = ((effort.groups as f64 / share.sqrt()) as usize).min(model.groups.len());
@@ -772,7 +789,7 @@ impl Vectors {
         let mut least = f32::MIN;
         for (_, base, group) in model.nearest(query, groups) {
             let probe = Probe::new(query, &group.centre);
-            group.members.read().unwrap().estimate(&probe, base, |page| within.is_none_or(|w| w.contains(page)), |score, page, slot| {
+            group.members.read().unwrap().estimate(&probe, base, wanted, |score, page, slot| {
                 if score > least {
                     best.push((score, slot, page));
                     if best.len() == keep * 4 {
