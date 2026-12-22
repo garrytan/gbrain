@@ -142,39 +142,50 @@ function messageText(m: MsgRow): string {
 
 const noticesIn = (text: string | undefined): number => text?.match(NOTICE_LINE_RE)?.length ?? 0;
 
-/** Whether a result holds text to look in, and nothing in a form this reader doesn't know. */
+/** Whether the result of a gbrain read is text to look in, and nothing else. */
 function isReadableResult(content: unknown): boolean {
   if (typeof content === 'string') return !!content.trim() && !noticesIn(content);
-  return Array.isArray(content) && content.length > 0
-    && content.every((c) => (typeof c === 'string' ? isReadableResult(c) : c?.type === 'text' ? isReadableResult(c.text) : c?.type === 'knowledge' || c?.type === 'image'));
+  return Array.isArray(content) && content.length > 0 && content.every((c) => isReadableResult(c?.type === 'text' ? c.text : typeof c === 'string' ? c : null));
+}
+
+/** A label the library check can use: text, or none at all. */
+const isLabel = (v: unknown): boolean => v == null || (typeof v === 'string' && v !== '');
+
+/** Order in time, to the last digit the server gives: `Date.parse` stops at milliseconds. */
+function byTime(a: MsgRow, b: MsgRow): number {
+  const fraction = (m: MsgRow) => Number(`0.${/\.(\d+)/.exec(m.created_at!)?.[1] ?? 0}`);
+  return Date.parse(a.created_at!) - Date.parse(b.created_at!) || fraction(a) - fraction(b);
 }
 
 /** Whether the response leaves out what a gbrain read returned, or holds a step in a form or an order this reader can't follow. */
 function hidesToolResults(rows: readonly MsgRow[]): boolean {
-  const calls: Array<{ id: unknown; name: string }> = [];
-  const callIds = new Set<unknown>();
+  const unanswered: Array<{ id: unknown; name: string }> = [];
+  const called = new Map<unknown, string>();
   for (const m of rows) {
     if (!m || (m.sender !== 'assistant' && m.sender !== 'human') || Number.isNaN(Date.parse(m.created_at ?? ''))) return true;
     const blocks = Array.isArray(m.content) ? m.content : [];
-    if (m.sender === 'assistant' && m.text?.trim() && blocks.length === 0) return true;
-    if (m.sender === 'assistant' && noticesIn(m.text) > blocks.filter((b) => b?.type !== 'text').length) return true;
+    if (m.sender === 'assistant' && (blocks.length === 0 || noticesIn(m.text) > blocks.filter((b) => b?.type === 'tool_use' || b?.type === 'tool_result').length)) return true;
     for (const b of blocks) {
       if (!READABLE_BLOCKS.has(b?.type) && !(m.sender === 'human' && PERSON_BLOCKS.has(b?.type))) return true;
       if (m.sender === 'assistant' && b.type === 'text' && noticesIn(b.text)) return true;
       if (b.type === 'tool_use') {
-        if (typeof b.name !== 'string' || !b.name) return true;
-        if (b.id) callIds.add(b.id);
-        if (servesLibraryText(b.name, b.input)) calls.push({ id: b.id, name: b.name });
+        if (typeof b.name !== 'string' || !b.name || !isLabel(b.id)) return true;
+        const serves = servesLibraryText(b.name, b.input);
+        // Without an id, a result shows only the tool's name, and a shell's name doesn't say that it read gbrain.
+        if (serves && !b.id && !servesLibraryText(b.name, '')) return true;
+        if (b.id) called.set(b.id, b.name);
+        if (serves) unanswered.push({ id: b.id, name: b.name });
       } else if (b.type === 'tool_result') {
-        const open = calls.findIndex((c) => (c.id ? c.id === b.tool_use_id : c.name === b.name));
-        if (!b.name && !(b.tool_use_id && callIds.has(b.tool_use_id))) return true;
-        const serves = open >= 0 || (typeof b.name === 'string' && servesLibraryText(b.name, ''));
-        if (serves && !isReadableResult(b.content)) return true;
-        if (open >= 0) calls.splice(open, 1);
+        if (!isLabel(b.name) || !isLabel(b.tool_use_id)) return true;
+        const name = b.tool_use_id ? called.get(b.tool_use_id) : undefined;
+        if (!name && !b.name || name && b.name && name !== b.name) return true;
+        const open = unanswered.findIndex((c) => (c.id ? c.id === b.tool_use_id : c.name === b.name));
+        if ((open >= 0 || servesLibraryText(name ?? b.name as string, '')) && !isReadableResult(b.content)) return true;
+        if (open >= 0) unanswered.splice(open, 1);
       }
     }
   }
-  return calls.length > 0;
+  return unanswered.length > 0;
 }
 
 export const claudeProvider: ChatHistoryProvider = {
@@ -282,9 +293,7 @@ export const claudeProvider: ChatHistoryProvider = {
     // Normalize each message to the {uuid, sender, created_at, text, content} the
     // claude-export adapter parses (assemble text from content blocks).
     // Oldest first: the adapter withholds what comes after library text.
-    const ordered = rawMsgs.every((m) => !Number.isNaN(Date.parse(m?.created_at ?? '')))
-      ? [...rawMsgs].sort((a, b) => Date.parse(a.created_at!) - Date.parse(b.created_at!))
-      : rawMsgs;
+    const ordered = rawMsgs.every((m) => !Number.isNaN(Date.parse(m?.created_at ?? ''))) ? [...rawMsgs].sort(byTime) : rawMsgs;
     const chat_messages = ordered.map((m) => ({
       uuid: typeof m.uuid === 'string' ? m.uuid : '',
       sender: m.sender,

@@ -117,8 +117,9 @@ export function planConnectorFetch(input: {
 
   for (const stub of input.stubs) {
     if (input.full) { listed.push(stub); continue; }
-    if (stub.updatedAt && input.synced[stub.id] === stub.updatedAt) { skippedUnchanged++; continue; }
     const entry = input.failed[stub.id];
+    // A failure stands beside a saved copy when a later --full fetch of it failed: it still has to be tried again.
+    if (!entry && stub.updatedAt && input.synced[stub.id] === stub.updatedAt) { skippedUnchanged++; continue; }
     if (entry && entry.updatedAt === (stub.updatedAt ?? '') && isQuarantined(entry)) {
       if (isDue(entry, nowIso)) due.push({ stub, at: entry.nextRetryAt ?? '' });
       else waiting.push(stub.id);

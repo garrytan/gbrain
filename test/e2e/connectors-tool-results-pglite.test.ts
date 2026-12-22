@@ -10,13 +10,13 @@
  * 3. Real client and import against a made-up backend that hides tool blocks unless they are asked for, on PGLite.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { resetPgliteState } from '../helpers/reset-pglite.ts';
 import { runConnectorSync } from '../../src/core/connectors/sync.ts';
-import { CONNECTOR_SPOOL_BYTES, spoolDir } from '../../src/core/connectors/spool.ts';
+import { CONNECTOR_SPOOL_BYTES, spoolDir, writeSpool } from '../../src/core/connectors/spool.ts';
 import { saveCredential } from '../../src/core/connectors/credentials.ts';
 import { connectorSourceKey } from '../../src/core/connectors/config-keys.ts';
 import { TOOL_RESULTS_MISSING } from '../../src/core/connectors/failed-ledger.ts';
@@ -135,12 +135,15 @@ test('Claude: without the tool results a conversation is not saved on a brain wi
 test('Claude: messages sent out of order are read oldest first, and a result may stand in the next message of either side', async () => {
   const late = claudeConversation('c-late', [call('query'), result('query', EXCERPT)], [said(REPLY)]);
   late.chat_messages.reverse();
+  const close = claudeConversation('c-close', [said(REPLY)], [call('query'), result('query', EXCERPT)]);
+  close.chat_messages[1]!.created_at = '2026-11-20T10:02:00.001997Z';
+  close.chat_messages[2]!.created_at = '2026-11-20T10:02:00.001002Z';
   const split = claudeConversation('c-split', [call('query')], [result('query', EXCERPT)], [said(REPLY)]);
-  split.chat_messages[2]!.sender = 'human';
+  Object.assign(split.chat_messages[2]!, { sender: 'human', text: EXCERPT });
   await engine.setConfig(LIBRARIES_ATTACHED_KEY, 'true');
-  expect(await sync('claude', claudeBackend({ conversations: [late, split] }))).toMatchObject({ status: 'success', fetched: 2 });
+  expect(await sync('claude', claudeBackend({ conversations: [late, close, split] }))).toMatchObject({ status: 'success', fetched: 3 });
   const saved = await pages();
-  expect(saved).toHaveLength(2);
+  expect(saved).toHaveLength(3);
   for (const page of saved) {
     expect(page.body).toContain(ASKED);
     expect(page.body).toContain(LIBRARY_REPLY_WITHHELD);
@@ -159,6 +162,26 @@ test('Claude: a full sync that fails for a saved conversation is made good by th
   expect(await sync('claude', claudeBackend(backend), {}, START + 10_800_000)).toMatchObject({ fetched: 1, unresolved: 0 });
 });
 
+test('Claude: a failure an earlier release left beside a saved copy is tried again', async () => {
+  const conversations = [claudeConversation('c-1', [said(REPLY)])];
+  await sync('claude', claudeBackend({ conversations }));
+  await engine.setConfig(connectorSourceKey('claude', 'default', 'failed'), JSON.stringify({ 'c-1': { attempts: 1, updatedAt: at(9), orgId: 'org-1' } }));
+  expect(await sync('claude', claudeBackend({ conversations }), {}, START + 7_200_000)).toMatchObject({ fetched: 1, unresolved: 0 });
+});
+
+test('Claude: a library setting that cannot be read counts as a library, and the conversation stays unresolved when it comes back empty', async () => {
+  const whole = claudeConversation('c-1', [call('query'), said(REPLY)]);
+  const getConfig = engine.getConfig.bind(engine);
+  engine.getConfig = async (key) => { if (key === LIBRARIES_ATTACHED_KEY) throw new Error('no answer'); return getConfig(key); };
+  try {
+    expect(await sync('claude', claudeBackend({ conversations: [whole] }))).toMatchObject({ fetchErrors: 1, unresolved: 1 });
+  } finally {
+    engine.getConfig = getConfig;
+  }
+  expect(await sync('claude', claudeBackend({ conversations: [{ ...whole, chat_messages: [] }] }), {}, START + 7_200_000)).toMatchObject({ status: 'partial', unresolved: 1 });
+  expect(await pages()).toEqual([]);
+});
+
 test('Claude: tool steps in a form gbrain does not know are never saved on a brain with a library', async () => {
   const step = result('query', EXCERPT);
   const forms: Record<string, unknown> = {
@@ -173,6 +196,11 @@ test('Claude: tool steps in a form gbrain does not know are never saved on a bra
     'a text item without text': [call('query'), { ...step, content: [{ type: 'text', ref: 'r-1' }] }, said(REPLY)],
     'a differently worded notice': [said('```\nThis block is not supported in this view\n```'), said(REPLY)],
     'a notice in place of the result text': [call('query'), result('query', NOTICE), said(REPLY)],
+    'a notice in another kind of result': [call('query'), { ...step, content: [{ type: 'knowledge', text: 'This block is not supported on your current device yet.' }] }, said(REPLY)],
+    'only a picture as the result': [call('query'), { ...step, content: [{ type: 'image' }] }, said(REPLY)],
+    'numbers as ids, and no name on the result': [{ ...call('query'), id: 42 }, { ...step, tool_use_id: 42, name: undefined }, said(REPLY)],
+    'a result named for another tool than its call': [call('web_search'), step, said(REPLY)],
+    'a shell command that reads gbrain, without an id': [{ ...call('bash'), id: null, input: { command: 'gbrain query parks | head' } }, { ...result('bash', 'tents'), tool_use_id: null }, said(REPLY)],
     'an empty result': [call('query'), { ...step, content: [] }, said(REPLY)],
     'a result with no text in it': [call('query'), result('query', ' '), said(REPLY)],
     'two calls and one result': [{ ...call('query'), id: null }, { ...call('query'), id: null }, { ...result('query', 'No match'), tool_use_id: null }, said(REPLY)],
@@ -184,13 +212,16 @@ test('Claude: tool steps in a form gbrain does not know are never saved on a bra
   Object.assign(flat.chat_messages[1]!, { content: undefined, text: REPLY });
   const emptied = claudeConversation('c-emptied', []);
   Object.assign(emptied.chat_messages[1]!, { text: REPLY });
+  const silent = claudeConversation('c-silent', []);
+  const thought = claudeConversation('c-thought', [{ type: 'thinking', thinking: 'Parks.' }, said(REPLY)]);
+  Object.assign(thought.chat_messages[1]!, { text: `${NOTICE}\n\n${REPLY}` });
   const tool = claudeConversation('c-tool', [step], [said(REPLY)]);
   tool.chat_messages[1]!.sender = 'tool';
   const rendered = claudeConversation('c-rendered', [said(REPLY)]);
   Object.assign(rendered.chat_messages[1]!, { text: `${NOTICE}\n\n${REPLY}` });
   const undated = claudeConversation('c-undated', [call('query'), step], [said(REPLY)]);
   undated.chat_messages[2]!.created_at = '';
-  const all = [...conversations, flat, emptied, tool, rendered, undated];
+  const all = [...conversations, flat, emptied, silent, thought, tool, rendered, undated];
   await engine.setConfig(LIBRARIES_ATTACHED_KEY, 'true');
   const backend = async (raw: string) => {
     const id = /chat_conversations\/([^/?]+)/.exec(raw)?.[1];
@@ -235,13 +266,17 @@ test('Claude: a conversation that failed and comes back empty stays unresolved u
   expect((await pages()).filter((p) => p.body.includes(REPLY))).toHaveLength(1);
 });
 
-test('files an interrupted sync left behind are removed by the next one, and a running sync keeps its own', async () => {
+test('spool files an interrupted sync left behind are removed by the next one, and nothing else is', async () => {
   const dead = Bun.spawnSync(['true']).pid;
-  const running = `2026-11-19-b0.p${process.ppid}.json`;
-  mkdirSync(spoolDir('claude'), { recursive: true });
-  for (const name of [`2026-11-19-b0.p${dead}.json`, `2026-11-19-b1.p${dead}.json.tmp`, `2026-11-19-b2.json.tmp-${dead}`, '2026-11-19-b3.json', running]) writeFileSync(join(spoolDir('claude'), name), '[]');
+  const dir = spoolDir('claude');
+  const stamp = '2026-11-19T10-00-00-000Z';
+  const own = writeSpool('claude', [], `${stamp}-b9`);
+  const kept = [`${stamp}-b0.p${process.ppid}.json`, `${stamp}-b1.p${process.ppid}.json.tmp`, `${stamp}-b2.json.tmp-${process.ppid}`, `${stamp}-b3.json`, 'copy.json.bak', 'notes.json'];
+  const left = [`${stamp}-b4.p${dead}.json`, `${stamp}-b5.p${dead}.json.tmp`, `${stamp}-b6.json.tmp-${dead}`, `${stamp}-b7-2.json`, `${stamp}-b8.p${process.pid}.json`];
+  for (const name of [...kept, ...left]) writeFileSync(join(dir, name), '[]');
+  utimesSync(join(dir, `${stamp}-b7-2.json`), new Date(0), new Date(0));
   expect(await sync('claude', claudeBackend({ conversations: [] }))).toMatchObject({ status: 'nothing_new' });
-  expect(readdirSync(spoolDir('claude'))).toEqual([running]);
+  expect(readdirSync(dir).sort()).toEqual([...kept, basename(own)].sort());
 });
 
 test('ChatGPT: the reply after a library excerpt is withheld', async () => {

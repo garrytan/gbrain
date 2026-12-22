@@ -382,7 +382,7 @@ export async function runConnectorSync(
       let conv: Record<string, unknown>;
       try {
         conv = await provider.fetchConversation(client, stub.id, { signal: opts.signal, orgId: stub.orgId });
-        if (provider.hidesToolResults?.(conv) && (await engine.getConfig(LIBRARIES_ATTACHED_KEY) || await anyLibraryKnown(engine))) {
+        if (provider.hidesToolResults?.(conv) && await mayHaveLibrary(engine)) {
           throw Object.assign(new Error(`${opts.provider}: the response leaves out what a tool returned, so the conversation can't be checked for library text and was not saved`), { code: TOOL_RESULTS_MISSING });
         }
         fetched++;
@@ -427,7 +427,6 @@ export async function runConnectorSync(
      */
     function recordFailure(stub: ConversationStub, code: string | null): number {
       const { attempts } = recordFailedAttempt(failed, stub, now(), code);
-      delete synced[stub.id]; // a --full fetch of a saved revision that fails has to be tried again
       if (attempts >= QUARANTINE_ATTEMPTS) quarantined.push(stub.id);
       else if (!retryIds.has(stub.id)) blockingFailures++;
       return attempts;
@@ -545,6 +544,15 @@ export async function runConnectorSync(
         ? 'nothing_new'
         : 'success';
   return base;
+}
+
+/** Whether a library was ever attached here; yes when that can't be read. */
+async function mayHaveLibrary(engine: BrainEngine): Promise<boolean> {
+  try {
+    return !!await engine.getConfig(LIBRARIES_ATTACHED_KEY) || await anyLibraryKnown(engine);
+  } catch {
+    return true;
+  }
 }
 
 /** What the run left unarchived (failed or still publishing) and the command that shows it. */

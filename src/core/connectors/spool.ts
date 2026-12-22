@@ -11,7 +11,7 @@
  * multi-thousand-thread `--full` backfill memory-bounded and bank progress.
  */
 
-import { chmodSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isPidAlive } from '../autopilot-lock.ts';
 import { connectorsDir } from './credentials.ts';
@@ -21,6 +21,12 @@ import type { ConnectorProviderName } from './types.ts';
 export const CONNECTOR_SPOOL_BATCH = 200;
 /** A batch is ingested before it grows past this size: conversations carry their tool results, and the adapter refuses a file over 200 MB. */
 export const CONNECTOR_SPOOL_BYTES = 64 * 1024 * 1024;
+
+/** `<stamp>-b<n>.p<pid>.json` or its half-written `.tmp`; releases before this one put the pid on the `.tmp` only. */
+const SPOOL_FILE_RE = /^\d{4}-\d\d-\d\dT[\d-]+Z-b\d+(?:-\d+)?(?:\.p(\d+))?\.json(?:\.tmp(?:-(\d+))?)?$/;
+const DAY_MS = 86_400_000;
+/** What this process is reading or writing now. */
+const inUse = new Set<string>();
 
 export function spoolDir(provider: ConnectorProviderName): string {
   return join(connectorsDir(), 'spool', provider);
@@ -51,8 +57,15 @@ export function writeSpool(
   const dir = ensureSpoolDir(provider);
   const target = join(dir, `${stamp}.p${process.pid}.json`);
   const tmp = `${target}.tmp`;
-  writeFileSync(tmp, JSON.stringify(conversations), { mode: 0o600 });
-  renameSync(tmp, target);
+  inUse.add(target);
+  try {
+    writeFileSync(tmp, JSON.stringify(conversations), { mode: 0o600 });
+    renameSync(tmp, target);
+  } catch (e) {
+    removeSpool(target);
+    rmSync(tmp, { force: true });
+    throw e;
+  }
   try {
     chmodSync(target, 0o600);
   } catch {
@@ -63,6 +76,7 @@ export function writeSpool(
 
 /** Delete a single spool file (best-effort; called in the orchestrator finally). */
 export function removeSpool(path: string): void {
+  inUse.delete(path);
   try {
     rmSync(path);
   } catch {
@@ -70,7 +84,10 @@ export function removeSpool(path: string): void {
   }
 }
 
-/** Remove every spool file, finished or half written, except those of another process that still runs. */
+/**
+ * Remove what interrupted syncs left behind: spool files, finished or half written, whose process is gone. One from an
+ * earlier release names no process, so it goes once it is a day old. Any other file in the folder stays.
+ */
 export function pruneSpool(provider: ConnectorProviderName): void {
   const dir = spoolDir(provider);
   let names: string[] = [];
@@ -80,7 +97,13 @@ export function pruneSpool(provider: ConnectorProviderName): void {
     // dir missing → nothing to prune
   }
   for (const name of names) {
-    const owner = Number(/\.p(\d+)\.json(\.tmp)?$/.exec(name)?.[1] ?? 0);
-    if (!owner || owner === process.pid || !isPidAlive(owner)) removeSpool(join(dir, name));
+    const match = SPOOL_FILE_RE.exec(name);
+    if (!match || inUse.has(join(dir, name.replace(/\.tmp$/, '')))) continue;
+    const pid = Number(match[1] ?? match[2] ?? 0);
+    try {
+      if (pid ? pid === process.pid || !isPidAlive(pid) : statSync(join(dir, name)).mtimeMs < Date.now() - DAY_MS) rmSync(join(dir, name));
+    } catch {
+      // best-effort
+    }
   }
 }
