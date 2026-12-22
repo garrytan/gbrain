@@ -5,7 +5,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createGBrainContextEngine } from '../../src/core/context-engine.ts';
@@ -299,6 +299,25 @@ describe('the library prompt gate', () => {
     release();
     await first;
     expect(JSON.stringify(await quick('s', [[early[3]!, FOLLOW_UP]]))).not.toContain('canvas-tents');
+  });
+
+  test('a session still in use keeps its record past the expiry, and an unused one is dropped', async () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    let answer = new Set(['camp-news']);
+    let day = 0;
+    const at = () => T0 + day * DAY;
+    const gate = createLibraryPromptGate({ readSlugs: async () => answer, dir: () => dir, now: at });
+    await gate('active', [consulted('camp-news', 'canvas')]);
+    await gate('idle', [consulted('camp-news', 'canvas')]);
+    for (const folder of readdirSync(dir)) utimesSync(join(dir, folder), new Date(at()), new Date(at()));
+    day = 89;
+    const again = consulted('camp-news', 'canvas', 89 * DAY);
+    await gate('active', [again]);
+    day = 91;
+    await gate('other', [consulted('camp-news', 'canvas', 91 * DAY)]);
+    expect(readdirSync(dir)).toHaveLength(2);
+    answer = new Set();
+    expect(JSON.stringify(await gate('active', [[again[3]!, { ...FOLLOW_UP, timestamp: at() }]]))).not.toContain('canvas-tents');
   });
 
   test('an unusable gbrain home never blocks a conversation', async () => {

@@ -5,7 +5,7 @@
  * never blocked. Node-loadable (no bun:* imports): it ships in the OpenClaw plugin.
  */
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gbrainPath, loadConfig } from '../core/config.ts';
 import { getDirectPostgresEngine, isPostgres } from '../core/context/reflex.ts';
@@ -86,7 +86,10 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
   };
   const load = (sessionId: string): Map<string, UsedLibrary> => {
     try {
-      return readRecords(sessionDir(sessionId));
+      const folder = sessionDir(sessionId);
+      const records = readRecords(folder);
+      if (records.size > 0) markFolderUsed(folder, new Date(now()));
+      return records;
     } catch (err) {
       console.warn(`[gbrain-context] could not read which reference libraries this session used: ${(err as Error).message}`);
       return new Map();
@@ -160,6 +163,15 @@ function readRecords(folder: string): Map<string, UsedLibrary> {
     const lostAt = losses.get(slug);
     return [slug, { firstAt: first === UNKNOWN_START ? null : first, ...(lostAt === undefined ? {} : { lostAt }) }];
   }));
+}
+
+/** Expiry counts from a session's last use, not from its last new record. */
+function markFolderUsed(folder: string, at: Date): void {
+  try {
+    utimesSync(folder, at, at);
+  } catch (err) {
+    console.warn(`[gbrain-context] could not refresh which reference libraries this session used: ${(err as Error).message}`);
+  }
 }
 
 function pruneRecords(dir: string, olderThan: number): void {
