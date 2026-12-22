@@ -962,7 +962,7 @@ async function processPage(
   // A --since run can't finish a page with failed runs behind it, and saving its own progress would discard the sections already paid for.
   if (narrowed && !state.force && !await readWholePageProgress(state.engine, progressCtx) && await hasWholePageProgress(state.engine, progressCtx)) {
     state.result.pages_skipped_since++;
-    process.stderr.write(`[extract-conversation-facts] SKIP ${page.slug}: earlier runs saved sections of this unfinished page, which a --since run would discard; no model call ran. Continue it without --since: gbrain extract-conversation-facts --source-id ${state.sourceId} --slug ${page.slug}${state.retryPaused ? ' --retry-paused' : ''}\n`);
+    process.stderr.write(`[extract-conversation-facts] SKIP ${page.slug}: earlier runs saved sections of this unfinished page, which a --since run would discard; nothing was extracted. Continue it without --since: gbrain extract-conversation-facts --source-id ${state.sourceId} --slug ${page.slug}${state.retryPaused ? ' --retry-paused' : ''}\n`);
     return { newEndIso: null };
   }
 
