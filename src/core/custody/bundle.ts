@@ -1,0 +1,530 @@
+/**
+ * Backups of the store, and bringing them back.
+ *
+ * A bundle holds complete credential files, each still encrypted, inside its own encryption to the recovery key. Restored
+ * credentials stay apart and inactive until their origin is proved: anyone who copied a machine's record and key could
+ * have forged the bundle around them.
+ */
+import { existsSync, lstatSync, readFileSync, readdirSync, rmdirSync, statSync, unlinkSync } from 'node:fs';
+import { hostname, networkInterfaces } from 'node:os';
+import { basename, dirname, join } from 'node:path';
+import type { StorageBackend } from '../storage.ts';
+import { mkdirPrivate } from '../atomic-write.ts';
+import { applyChange, digestAt, writeState, type CustodyDirs, type PlannedFile } from './change.ts';
+import { checkContent } from './content.ts';
+import { checkDestination, resolveReal, type DestinationRules } from './destination.ts';
+import { DocumentError, readDocument, type CredentialDocument } from './document.ts';
+import {
+  confirmation, openVersion, prepareStore, previewHash, recordKeyFile, requireRecoveryKey, sealDocument, type GivenKey, type Notice,
+} from './entries.ts';
+import { authKeyOf, EnvelopeError, MAX_BUNDLE_BYTES, newId, openEnvelope, sealEnvelope, sealedDigest } from './envelope.ts';
+import { custodyError, invalid, isCustodyError } from './errors.ts';
+import { writeKeyFile, type OpenKey } from './keys.ts';
+import { writeOutput } from './output.ts';
+import { matchKeyOf, matchOf, neverReadable } from './recognition.ts';
+import {
+  currentPath, openStore, publishNewStore, readState, requireRoom, storeStatus, storedFiles, versionPath, whyUnprotected,
+  withStore, withStoreLock, type Session, type UnprotectedReason,
+} from './state.ts';
+import { BUNDLE_ID, CREDENTIAL_ID, VERSION_ID, type CustodyState, type IndexEntry, type Origin, type Receipt, type VersionRecord } from './types.ts';
+
+export type EntryRole = 'live' | 'current' | 'previous' | 'contested';
+export interface BundleEntry { id: string; version_id: string; role: EntryRole; from: Origin; sealed_b64: string }
+export interface BundleBody {
+  version: 1; bundle_id: string; recovery_id: string; created_at: string; origin_id: string; partial: boolean;
+  entries: BundleEntry[]; reconnect: { creds_sign_ins: number };
+}
+
+/** Tests lower this to reach the boundary with a small store. The writer and the reader always use the same number. */
+let bundleLimit = MAX_BUNDLE_BYTES;
+export function __setBundleLimitForTest(limit: number | null): void { bundleLimit = limit ?? MAX_BUNDLE_BYTES; }
+
+const now = (): string => new Date().toISOString();
+const ROLE_ORDER: Record<EntryRole, number> = { live: 0, current: 1, contested: 2, previous: 3 };
+export const isUnverified = (origin: Origin): boolean => origin.status === 'unverified';
+
+export interface BuiltBundle {
+  body: BundleBody; bytes: Buffer; sha256: string; versions: Record<string, string>;
+  omitted: Array<{ id: string; reason: string }>; excluded: Array<{ id: string; reason: string }>; unverified: string[];
+}
+
+/** Packs every stored version that is intact and not deliberately left out. Needs no recovery key. */
+export async function buildBundle(session: Session, signIns: number): Promise<BuiltBundle> {
+  const { dirs, state } = session;
+  const entries: BundleEntry[] = [];
+  const versions: Record<string, string> = {};
+  const omitted: BuiltBundle['omitted'] = [];
+  const excluded: BuiltBundle['excluded'] = [];
+  for (const { record, path, place } of storedFiles(dirs, state)) {
+    if (record.excluded) { if (place !== 'previous') excluded.push({ id: record.id, reason: 'backup_false' }); continue; }
+    try {
+      const { sealed } = await openVersion(session, session.machine.identity, record, path);
+      if (record.type === 'vault_ref' || record.type === 'harness_grant') excluded.push({ id: record.id, reason: record.type });
+      entries.push({ id: record.id, version_id: record.version_id, role: record.contested && record.role === 'previous' ? 'contested' : record.role, from: record.origin, sealed_b64: sealed.toString('base64') });
+      versions[record.version_id] = record.sealed_sha256;
+    } catch (error) {
+      if (!isCustodyError(error, 'custody_entry_damaged')) throw error;
+      omitted.push({ id: record.id, reason: 'damaged' });
+    }
+  }
+  entries.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : ROLE_ORDER[a.role] - ROLE_ORDER[b.role]);
+  const body: BundleBody = {
+    version: 1, bundle_id: newId('cb'), recovery_id: state.recovery.recovery_id, created_at: now(), origin_id: state.origin_id,
+    partial: omitted.length > 0, entries, reconnect: { creds_sign_ins: signIns },
+  };
+  const bytes = await sealEnvelope('bundle', Buffer.from(JSON.stringify(body), 'utf8'), session.authKey, [state.recovery.recipient]);
+  if (bytes.length > bundleLimit) {
+    throw custodyError('custody_store_full', 'The finished backup is larger than restore accepts, so it was not written or uploaded. The last good backup still counts.', { detail: { limit: 'bundle_bytes', size: bytes.length, maximum: bundleLimit } });
+  }
+  return { body, bytes, sha256: sealedDigest(bytes), versions, omitted, excluded, unverified: [...new Set(state.unverified.map(record => record.id))] };
+}
+
+/** Kept bundles that could not be opened here. A home without a store has only the folder. */
+export function keptBundles(dirs: CustodyDirs): Array<{ bundle_id: string; path: string }> {
+  const folder = join(dirs.home, 'custody-pending');
+  if (!existsSync(folder)) return [];
+  return readdirSync(folder).filter(name => /^cb_[0-9a-f]{16}\.age$/.test(name)).sort().map(name => ({ bundle_id: name.slice(0, -4), path: join(folder, name) }));
+}
+
+export interface StoreTarget { storage: StorageBackend; destination: string; remote: boolean }
+
+/** A name for a storage place that survives a changed login but not a changed bucket, folder or address. Holds no secret. */
+export function describeStorage(config: { backend: string; bucket?: string; endpoint?: string; projectUrl?: string; localPath?: string; region?: string }): { destination: string; remote: boolean } {
+  if (config.backend === 'local') {
+    if (!config.localPath) throw invalid('Local storage has no folder set, and its default is a shared temporary folder.', { next: 'Set storage.localPath in the gbrain configuration, or use backup --out.', detail: { field: 'storage' } });
+    return { destination: `local:${resolveReal(config.localPath)}`, remote: false };
+  }
+  const address = config.projectUrl ?? config.endpoint ?? `s3.${config.region ?? 'default'}.amazonaws.com`;
+  let host = address;
+  try { host = new URL(address.includes('://') ? address : `https://${address}`).host; } catch { /* kept as written */ }
+  const name = host.replace(/:\d+$/, '').replace(/^\[|\]$/g, '').toLowerCase();
+  const own = new Set(['localhost', hostname().toLowerCase(), ...Object.values(networkInterfaces()).flatMap(list => list ?? []).map(item => item.address.toLowerCase())]);
+  const here = own.has(name) || name.endsWith('.localhost') || /^127\./.test(name) || ['::1', '0.0.0.0', '::'].includes(name);
+  return { destination: `${config.backend}:${host}/${config.bucket ?? ''}`, remote: !here };
+}
+
+const PREFIX = 'gbrain-custody';
+const objectName = (body: BundleBody): string => `${PREFIX}/${body.recovery_id}/${body.origin_id}/${body.created_at.replace(/[:.]/g, '-')}-${body.bundle_id}.age`;
+const OBJECT = /^gbrain-custody\/(rk_[0-9a-f]{16})\/(om_[0-9a-f]{16})\/(\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z)-(cb_[0-9a-f]{16})\.age$/;
+
+export interface StoredBundle { object: string; recovery_id: string; origin_id: string; created_at: string; size: number | null }
+export async function listStoredBundles(target: StoreTarget): Promise<StoredBundle[]> {
+  let names: Array<{ key: string; size?: number }>;
+  try { names = target.storage.listWithMeta ? await target.storage.listWithMeta(PREFIX) : (await target.storage.list(PREFIX)).map(key => ({ key })); }
+  catch { throw custodyError('custody_storage_error', 'The storage could not be listed.', { detail: { step: 'list', destination: target.destination } }); }
+  return names.flatMap(({ key, size }) => {
+    const match = OBJECT.exec(key);
+    return match ? [{ object: key, recovery_id: match[1]!, origin_id: match[2]!, created_at: match[3]!.replace(/T(\d\d)-(\d\d)-(\d\d)-(\d{3})Z/, 'T$1:$2:$3.$4Z'), size: size ?? null }] : [];
+  }).sort((a, b) => a.created_at < b.created_at ? 1 : -1);
+}
+
+async function download(target: StoreTarget, object: string): Promise<Buffer> {
+  return target.storage.downloadBounded ? target.storage.downloadBounded(object, bundleLimit) : target.storage.download(object);
+}
+
+/** True only when the storage still lists this receipt's object and returns its exact bytes. */
+export async function receiptHolds(target: StoreTarget | null, receipt: Receipt): Promise<boolean> {
+  if (!target || !receipt.object || receipt.destination !== target.destination) return false;
+  try {
+    const bytes = await download(target, receipt.object);
+    return sealedDigest(bytes) === receipt.bundle_sha256 && (await listStoredBundles(target)).some(item => item.object === receipt.object);
+  } catch { return false; }
+}
+
+/** Checked again right before bytes are deleted because a backup is said to hold them. */
+export async function stillStored(target: StoreTarget | null, state: CustodyState, records: readonly VersionRecord[]): Promise<boolean> {
+  const checked = new Map<string, boolean>();
+  for (const record of records) {
+    let held = false;
+    for (const receipt of state.receipts) {
+      if (receipt.state !== 'uploaded' || receipt.recovery_id !== state.recovery.recovery_id || receipt.versions[record.version_id] !== record.sealed_sha256) continue;
+      if (!checked.has(receipt.bundle_id)) checked.set(receipt.bundle_id, await receiptHolds(target, receipt));
+      if (checked.get(receipt.bundle_id)) { held = true; break; }
+    }
+    if (!held) return false;
+  }
+  return true;
+}
+
+export interface BackupResult {
+  bundle_id: string; bundle_sha256: string; recovery_id: string; entries: number; destination: string; state: 'exported' | 'uploaded'; object: string | null;
+  verified: boolean; partial: boolean; omitted: BuiltBundle['omitted']; excluded: BuiltBundle['excluded']; blocked: string[]; pending_bundles: string[];
+  all_protected: boolean; not_protected: Array<{ id: string; reason: string }>; discoverable: boolean;
+}
+
+/** What a snapshot covers: compared again after the transfer, so nothing added meanwhile is missed. */
+const inventory = (state: CustodyState): string => JSON.stringify([state.recovery.recovery_id, ...[...state.credentials.flatMap(entry => [entry.current, ...entry.previous]), ...state.unverified].map(record => [record.id, record.version_id, record.sealed_sha256, record.excluded]).sort()]);
+
+export const notProtected = (state: CustodyState): Array<{ id: string; reason: UnprotectedReason }> => {
+  const rows = [...state.credentials.map(entry => entry.current), ...state.unverified].flatMap(record => {
+    const reason = whyUnprotected(state, record);
+    return reason && reason !== 'excluded' ? [{ id: record.id, reason }] : [];
+  });
+  return rows.filter((row, index) => rows.findIndex(other => other.id === row.id) === index);
+};
+
+/**
+ * One complete backup. The lock is held for the snapshot and for the record, never during a transfer. When something was
+ * added or changed meanwhile it starts again, up to three times, and then says what is not covered.
+ */
+export async function backupStore(dirs: CustodyDirs, to: { out: string; rules: DestinationRules } | { target: StoreTarget }, signIns: number): Promise<BackupResult> {
+  for (let attempt = 1; ; attempt++) {
+    const { built, snapshot } = await withStore(dirs, async session => {
+      const bundle = await buildBundle(session, signIns);
+      if ('out' in to) {
+        const out = checkDestination(to.out, 'backup', { ...to.rules, keyFiles: session.state.recovery.known_key_files.map(file => file.path) });
+        if (out.existing) throw custodyError('custody_destination_exists', 'A file already exists where the backup would go.');
+      }
+      return { built: bundle, snapshot: inventory(session.state) };
+    });
+    let destination: string, object: string | null = null, state: 'exported' | 'uploaded' = 'exported', discoverable = true;
+    if ('out' in to) {
+      const { path } = checkDestination(to.out, 'backup', { ...to.rules, keyFiles: readState(dirs).recovery.known_key_files.map(file => file.path) });
+      destination = `file:${path}`;
+      writeOutput(dirs, path, built.bytes);
+    } else {
+      ({ destination } = to.target);
+      object = objectName(built.body);
+      const failed = (step: string, message: string): never => { throw custodyError('custody_backup_unverified', message, { changed: 'unknown', detail: { step, destination, object, bundle_id: built.body.bundle_id } }); };
+      try { await to.target.storage.upload(object, built.bytes, 'application/octet-stream'); } catch { failed('upload', 'The upload failed, so it is not known whether the backup was stored.'); }
+      let back: Buffer | null = null;
+      try { back = await download(to.target, object); } catch { failed('download', 'The backup was uploaded but could not be read back.'); }
+      if (!back!.equals(built.bytes)) failed('compare', 'The storage returned different bytes from the ones uploaded.');
+      try { discoverable = (await listStoredBundles(to.target)).some(item => item.object === object); } catch { discoverable = false; }
+      if (to.target.remote && discoverable) state = 'uploaded';
+    }
+    let recorded: { state: CustodyState; complete: boolean };
+    try {
+      recorded = await withStore(dirs, async session => {
+        if (session.state.recovery.recovery_id !== built.body.recovery_id) throw custodyError('custody_recovery_mismatch', 'The recovery key was changed while the backup was running, so the backup was not recorded.', { changed: 'partial', detail: { given_recovery_id: built.body.recovery_id, expected_recovery_id: session.state.recovery.recovery_id } });
+        const receipt: Receipt = { destination, state, recovery_id: built.body.recovery_id, bundle_id: built.body.bundle_id, bundle_sha256: built.sha256, object, at: now(), versions: built.versions };
+        const next = { ...session.state, receipts: pruneReceipts([...session.state.receipts, receipt]) };
+        writeState(dirs, next);
+        return { state: next, complete: inventory(next) === snapshot };
+      });
+    } catch (error) {
+      if (isCustodyError(error, 'custody_lock_busy')) {
+        throw custodyError('custody_lock_busy', 'The backup was written, but another custody command held the lock, so it was not recorded.', { reason: 'after_transfer', changed: 'partial', next: 'Run gbrain custody backup --list to find the named object, then back up again once.', detail: { destination, object, bundle_id: built.body.bundle_id } });
+      }
+      throw error;
+    }
+    if (!recorded.complete && attempt < 3 && !('out' in to)) continue;
+    const omitted = [...built.omitted, ...(recorded.complete ? [] : changedIds(snapshot, inventory(recorded.state)).map(id => ({ id, reason: 'changed_during_backup' })))];
+    const open = notProtected(recorded.state);
+    return {
+      bundle_id: built.body.bundle_id, bundle_sha256: built.sha256, recovery_id: built.body.recovery_id, entries: built.body.entries.length, destination, state, object,
+      verified: true, partial: built.body.partial || !recorded.complete, omitted, excluded: built.excluded, blocked: [], pending_bundles: keptBundles(dirs).map(item => item.bundle_id),
+      all_protected: open.length === 0, not_protected: discoverable || !('target' in to) || !to.target.remote ? open : open.map(row => row.reason === 'custody_backup_location_unknown' ? { id: row.id, reason: 'custody_backup_not_discoverable' } : row), discoverable,
+    };
+  }
+}
+
+function changedIds(before: string, after: string): string[] {
+  const rows = (text: string) => new Set((JSON.parse(text) as unknown[]).slice(1).map(row => JSON.stringify(row)));
+  const old = rows(before);
+  return [...new Set([...rows(after)].filter(row => !old.has(row)).map(row => (JSON.parse(row) as string[])[0]!))];
+}
+
+/** Keeps every receipt that some stored version still relies on, and the newest twenty besides. */
+const pruneReceipts = (receipts: Receipt[]): Receipt[] => receipts.slice(-200);
+
+export interface OpenedEntry { entry: BundleEntry; document: CredentialDocument; digest: string }
+export interface OpenedBundle { body: BundleBody; sha256: string; entries: OpenedEntry[] }
+
+const isOrigin = (value: unknown): value is Origin => {
+  const origin = value as Origin;
+  return typeof origin === 'object' && origin !== null && ['local', 'unverified', 'own_receipt', 'bundle_hash', 'fingerprint', 'owner_checked'].includes(origin.status) && typeof origin.at === 'string';
+};
+
+function parseBody(text: string): BundleBody | null {
+  let body: BundleBody;
+  try { body = JSON.parse(text) as BundleBody; } catch { return null; }
+  if (typeof body !== 'object' || body === null || body.version !== 1 || !BUNDLE_ID.test(body.bundle_id) || !/^rk_[0-9a-f]{16}$/.test(body.recovery_id) || !/^om_[0-9a-f]{16}$/.test(body.origin_id)) return null;
+  if (typeof body.partial !== 'boolean' || typeof body.created_at !== 'string' || Number.isNaN(Date.parse(body.created_at)) || !Array.isArray(body.entries) || !Number.isSafeInteger(body.reconnect?.creds_sign_ins)) return null;
+  const versions = new Set<string>();
+  for (const entry of body.entries) {
+    if (typeof entry !== 'object' || entry === null || !CREDENTIAL_ID.test(entry.id) || !VERSION_ID.test(entry.version_id) || versions.has(entry.version_id) || !(entry.role in ROLE_ORDER) || !isOrigin(entry.from) || typeof entry.sealed_b64 !== 'string') return null;
+    versions.add(entry.version_id);
+  }
+  return body;
+}
+
+/** Opens a bundle and every credential inside it, and proves each one before anything is written. */
+export async function openBundle(bytes: Buffer, key: OpenKey, expectedRecoveryId: string | null = null): Promise<OpenedBundle> {
+  const broken = (): never => { throw custodyError('custody_damaged', 'This backup is cut short, altered, or was not written by a gbrain store with this recovery key.'); };
+  if (bytes.length > bundleLimit) return broken();
+  const authKey = authKeyOf(key.identity);
+  let body: BundleBody | null;
+  try { body = parseBody((await openEnvelope('bundle', bytes, authKey, key.identity)).toString('utf8')); }
+  catch (error) {
+    if (!(error instanceof EnvelopeError)) throw error;
+    if (error.reason === 'damaged') return broken();
+    throw custodyError('custody_wrong_recovery_key', `The key ${key.id} does not open this backup. A damaged file header can look the same.`, { detail: { tried_recovery_id: key.id, expected_recovery_id: expectedRecoveryId } });
+  }
+  if (!body || body.recovery_id !== key.id) return broken();
+  const entries: OpenedEntry[] = [];
+  for (const entry of body.entries) {
+    try {
+      const sealed = Buffer.from(entry.sealed_b64, 'base64');
+      const document = readDocument((await openEnvelope('credential', sealed, authKey, key.identity)).toString('utf8'), entry.id);
+      if (document.meta?.version_id !== entry.version_id || document.meta.size !== (document.value?.length ?? 0)) return broken();
+      entries.push({ entry, document, digest: sealedDigest(sealed) });
+    } catch (error) { if (error instanceof EnvelopeError || error instanceof DocumentError) return broken(); throw error; }
+  }
+  return { body, sha256: sealedDigest(bytes), entries };
+}
+
+export function readBundleFile(path: string): Buffer {
+  const missing = (): never => { throw invalid('The backup file cannot be read.', { detail: { field: 'file' } }); };
+  let size: number;
+  try { const stat = statSync(path); if (!stat.isFile()) return missing(); size = stat.size; } catch { return missing(); }
+  if (size > bundleLimit) throw custodyError('custody_damaged', 'The file is larger than any backup that gbrain writes.', { detail: { size, maximum: bundleLimit } });
+  return readFileSync(path);
+}
+export async function readStoredBundle(target: StoreTarget, object: string): Promise<{ bytes: Buffer; recoveryId: string }> {
+  const match = OBJECT.exec(object);
+  if (!match) throw invalid('That is not the name of a gbrain custody backup.', { next: 'Run gbrain custody backup --list and copy an object name from it.', detail: { field: 'from-storage' } });
+  try { return { bytes: await download(target, object), recoveryId: match[1]! }; }
+  catch { throw custodyError('custody_storage_error', 'The backup could not be downloaded.', { detail: { step: 'download', destination: target.destination, object } }); }
+}
+
+export interface RestoreInput {
+  bundle: OpenedBundle; given: GivenKey; only: readonly string[] | null; replace: boolean; acceptLoss: boolean; bundleSha256: string | null;
+  writeFiles: string | null; machineKeyPath: string | null; rules: DestinationRules;
+}
+export interface RestorePlan {
+  hash: string; bundle_id: string; origin_id: string; created_at: string; partial: boolean; entry_count: number; recovery_id: string;
+  new: string[]; existing: string[]; conflicts: Array<{ id: string; reason: string }>; replaced: string[]; active: string[]; unverified: string[];
+  files: Array<{ id: string; described_path: string | null }>; granted: string[]; notices: Notice[];
+}
+
+interface Group { id: string; items: OpenedEntry[]; verdict: 'new' | 'existing' | 'conflict' | 'replace'; reason: string | null; active: OpenedEntry[]; waiting: OpenedEntry[] }
+
+/** Whether a different file is already where this credential says its native file lives. */
+export function describedPathTaken(document: CredentialDocument): boolean {
+  const path = document.descriptor.path;
+  if (!path || !document.value) return false;
+  const full = path.startsWith('~/') ? join(process.env.HOME ?? '', path.slice(2)) : path;
+  try { return !lstatSync(full).isFile() || !readFileSync(full).equals(document.value); } catch (error) { return (error as NodeJS.ErrnoException).code !== 'ENOENT'; }
+}
+
+export function provenBy(input: Pick<RestoreInput, 'bundle' | 'bundleSha256'>, state: CustodyState | null): 'own_receipt' | 'bundle_hash' | null {
+  if (input.bundleSha256 !== null) {
+    if (!/^[0-9a-f]{64}$/.test(input.bundleSha256)) throw invalid('--bundle-sha256 takes the 64 characters that the backup command printed.', { detail: { field: 'bundle-sha256' } });
+    if (input.bundleSha256 !== input.bundle.sha256) throw invalid('That is not the hash of this backup, so nothing was imported.', { next: 'Use the hash that was saved when this backup was made, or leave the option out to import the credentials as unverified.', reason: 'origin_mismatch', detail: { field: 'bundle-sha256' } });
+    return 'bundle_hash';
+  }
+  return state?.receipts.some(receipt => receipt.bundle_sha256 === input.bundle.sha256 && receipt.bundle_id === input.bundle.body.bundle_id) ? 'own_receipt' : null;
+}
+
+async function planGroups(input: RestoreInput, session: Session | null): Promise<{ groups: Group[]; proof: 'own_receipt' | 'bundle_hash' | null }> {
+  const state = session?.state ?? null;
+  const proof = provenBy(input, state);
+  const sameKey = state?.recovery.recovery_id === input.given.key.id;
+  const groups: Group[] = [];
+  const wanted = input.only ? new Set(input.only) : null;
+  const ids = [...new Set(input.bundle.entries.map(item => item.entry.id))];
+  if (wanted) for (const id of wanted) if (!ids.includes(id)) throw custodyError('custody_not_found', 'This backup holds no credential with one of the names given to --only.');
+  const here = new Map<string, { record: VersionRecord; path: string }>();
+  if (state) for (const file of storedFiles(session!.dirs, state)) here.set(file.record.version_id, file);
+  for (const id of ids) {
+    if (wanted && !wanted.has(id)) continue;
+    const items = input.bundle.entries.filter(item => item.entry.id === id);
+    const active = proof ? items.filter(item => !isUnverified(item.entry.from)) : [];
+    const group: Group = { id, items, verdict: 'new', reason: null, active, waiting: items.filter(item => !active.includes(item)) };
+    groups.push(group);
+    let known = 0;
+    for (const item of items) {
+      const found = here.get(item.entry.version_id);
+      if (!found) continue;
+      const same = found.record.id === id && sameKey && (await openVersion(session!, session!.machine.identity, found.record, found.path).then(open => open.document.text === item.document.text, () => false));
+      if (!same) { group.verdict = 'conflict'; group.reason = 'version_id_in_use'; break; }
+      known++;
+    }
+    if (group.verdict === 'conflict') continue;
+    // The same name counts as already here only when the backup's newest version is the one in use here, not merely an older one.
+    const newest = here.get(items[0]!.entry.version_id)?.record;
+    const inUse = newest !== undefined && (newest.role === 'current' || isUnverified(newest.origin));
+    if (inUse && (known === items.length || !input.replace)) { group.verdict = 'existing'; continue; }
+    const taken = state && (state.credentials.some(entry => entry.id === id) || state.unverified.some(record => record.id === id));
+    if (taken) {
+      if (input.replace && proof === 'own_receipt' && sameKey && active.length > 0) group.verdict = 'replace';
+      else { group.verdict = 'conflict'; group.reason = 'name_in_use'; }
+      continue;
+    }
+    if (active.length > 0 && describedPathTaken(active[0]!.document)) { group.waiting = items; group.active = []; group.reason = 'described_path_in_use'; }
+  }
+  return { groups, proof };
+}
+
+const planHash = (input: RestoreInput, groups: Group[], proof: string | null, state: CustodyState | null): string => previewHash({
+  restore: input.bundle.sha256, only: input.only, replace: input.replace, acceptLoss: input.acceptLoss, proof, writeFiles: input.writeFiles,
+  groups: groups.map(group => [group.id, group.verdict, group.items.map(item => [item.entry.version_id, item.digest]), group.active.length]),
+  here: state ? groups.map(group => state.credentials.find(entry => entry.id === group.id)?.current.sealed_sha256 ?? null) : null, recovery: state?.recovery.recovery_id ?? null,
+});
+
+function planOf(input: RestoreInput, groups: Group[], proof: string | null, state: CustodyState | null): RestorePlan {
+  const by = (verdict: Group['verdict']) => groups.filter(group => group.verdict === verdict);
+  const arriving = [...by('new'), ...by('replace')];
+  const rclone = arriving.filter(group => group.items[0]!.document.descriptor.type === 'rclone_config').map(group => group.id);
+  const { body } = input.bundle;
+  return {
+    hash: planHash(input, groups, proof, state), bundle_id: body.bundle_id, origin_id: body.origin_id, created_at: body.created_at, partial: body.partial,
+    entry_count: body.entries.length, recovery_id: body.recovery_id, new: by('new').map(group => group.id), existing: by('existing').map(group => group.id),
+    conflicts: by('conflict').map(group => ({ id: group.id, reason: group.reason! })), replaced: by('replace').map(group => group.id),
+    active: arriving.filter(group => group.active.length > 0).map(group => group.id), unverified: arriving.filter(group => group.waiting.length > 0).map(group => group.id),
+    files: arriving.map(group => ({ id: group.id, described_path: group.items[0]!.document.descriptor.path })), granted: [],
+    notices: [
+      ...(body.partial ? [{ code: 'custody_bundle_partial', message: 'This backup was made with something left out by a fault.' }] : []),
+      ...(body.entries.length === 0 ? [{ code: 'custody_bundle_empty', message: 'This backup holds no credentials.' }] : []),
+      ...(rclone.length ? [{ code: 'custody_old_tokens', message: 'rclone renews its tokens, so the tokens in an older backup may no longer work. A grant for one of these covers every remote in the file.', ids: rclone }] : []),
+      ...(input.given.source === 'file' ? [{ code: 'custody_key_on_machine', message: 'The recovery key file is on this machine. It will be recorded when this is applied, and nothing counts as protected until it is gone.' }] : []),
+      ...(state && state.recovery.recovery_id !== body.recovery_id ? [{ code: 'custody_other_recovery_key', message: `This machine keeps its own recovery key ${state.recovery.recovery_id}. The restored credentials will be sealed to it, not to ${body.recovery_id}.` }] : []),
+    ],
+  };
+}
+
+function requireRestorableHome(dirs: CustodyDirs): 'fresh' | 'existing' {
+  const status = storeStatus(dirs);
+  if (status === 'damaged') readState(dirs);
+  return status === 'absent' ? 'fresh' : 'existing';
+}
+
+/** Reads only. A fresh home gets no key, folder or lock file from a preview. */
+export async function previewRestore(dirs: CustodyDirs, input: RestoreInput): Promise<RestorePlan> {
+  const session = requireRestorableHome(dirs) === 'fresh' ? null : await openStore(dirs);
+  if (session?.state.recovery.recovery_id === input.given.key.id) requireRecoveryKey(session.state, input.given.key);
+  const { groups, proof } = await planGroups(input, session);
+  return planOf(input, groups, proof, session?.state ?? null);
+}
+
+export interface RestoreResult {
+  active: string[]; machine_key: { id: string; path: string }; restored: string[]; existing: string[]; replaced: string[];
+  written: Array<{ id: string; path: string; described_path: string | null; mode: string }>; outstanding: string[]; unverified: string[]; recovery_id: string; bundle_recovery_id: string; confirmed: boolean; own: boolean;
+}
+
+/** Imports a bundle: everything is sealed again to this machine's keys, and one commit makes the whole set appear. */
+export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expect: string, stillHeld: (state: CustodyState, records: VersionRecord[]) => Promise<boolean>): Promise<RestoreResult> {
+  const folder = input.writeFiles === null ? null : checkDestination(input.writeFiles, 'folder', input.rules);
+  if (folder?.existing) throw custodyError('custody_destination_exists', 'The folder for --write-files already exists.');
+  const kind = requireRestorableHome(dirs);
+  let safeToReplace = false;
+  if (kind === 'existing' && input.replace) {
+    const state = readState(dirs);
+    const ids = new Set(input.bundle.body.entries.map(entry => entry.id));
+    const coming = new Set(input.bundle.body.entries.map(entry => entry.version_id));
+    const old = state.credentials.filter(entry => ids.has(entry.id)).flatMap(entry => [entry.current, ...entry.previous]).filter(record => !coming.has(record.version_id));
+    safeToReplace = old.every(record => whyUnprotected(state, record) === null) && await stillHeld(state, old);
+  }
+  const work = async (session: Session | null): Promise<RestoreResult> => {
+    if (session?.state.recovery.recovery_id === input.given.key.id) requireRecoveryKey(session.state, input.given.key);
+    const { groups, proof } = await planGroups(input, session);
+    const plan = planOf(input, groups, proof, session?.state ?? null);
+    if (plan.hash !== expect) throw custodyError('custody_preview_changed', 'The backup or this store is not what the preview showed.');
+    if (plan.conflicts.length > 0) throw custodyError('custody_restore_conflict', 'A name or version in this backup is already used here with different content.', { detail: { conflicts: plan.conflicts } });
+    if (plan.replaced.length > 0 && !safeToReplace && !input.acceptLoss) throw custodyError('custody_unprotected_loss', 'Replacing these credentials would delete a version with no proven backup.', { detail: { ids: plan.replaced } });
+    const fresh = session ? null : await prepareStore({ recovery: input.given.key, machineKeyPath: input.machineKeyPath, rules: input.rules, autoBackup: false });
+    const base = session?.state ?? fresh!.state;
+    const machine = session?.machine ?? fresh!.machine;
+    const authKey = session?.authKey ?? fresh!.authKey;
+    const matchKey = fresh?.matchKey ?? await matchKeyOf(base, machine.identity);
+    const at = now();
+    const credentials: IndexEntry[] = base.credentials.filter(entry => !plan.replaced.includes(entry.id));
+    const unverified: VersionRecord[] = [...base.unverified];
+    const files: PlannedFile[] = [];
+    const seen: Parameters<typeof neverReadable>[1][number][] = [];
+    for (const group of groups.filter(item => item.verdict === 'new' || item.verdict === 'replace')) {
+      const make = async (item: OpenedEntry, role: 'current' | 'previous', origin: Origin): Promise<{ record: VersionRecord; bytes: Buffer }> => {
+        const { document } = item;
+        const facts = document.value ? checkContent(document.descriptor.type, document.value, document.descriptor.remote) : null;
+        const sealed = await sealDocument(document, authKey, [base.machine_key.recipient, base.recovery.recipient], machine.identity);
+        if (document.value) seen.push({ path: document.descriptor.path ?? '', stat: null, size: document.value.length, match: matchOf(matchKey, document.value) });
+        return { bytes: sealed.bytes, record: {
+          id: group.id, version_id: item.entry.version_id, type: document.descriptor.type, size: document.meta!.size, created_at: document.meta!.created_at, updated_at: document.meta!.updated_at,
+          public_fingerprint: origin.status === 'unverified' ? null : facts?.fingerprint ?? null, ssh_passphrase_protected: facts ? facts.passphrase : null, sealed_sha256: sealed.digest, source_stat: null, source_path: null,
+          described_path: document.descriptor.path, role, contested: item.entry.role === 'contested', excluded: !document.descriptor.backup && document.value !== null, origin,
+        } };
+      };
+      const from = { bundle_id: input.bundle.body.bundle_id, bundle_sha256: input.bundle.sha256, source_origin_id: input.bundle.body.origin_id, bundle_created_at: input.bundle.body.created_at, at };
+      const old = base.credentials.find(entry => entry.id === group.id);
+      if (group.active.length > 0) {
+        const made = [];
+        for (const [index, item] of group.active.entries()) made.push(await make(item, index === 0 ? 'current' : 'previous', { status: proof!, ...from }));
+        credentials.push({ id: group.id, current: made[0]!.record, previous: made.slice(1).map(item => item.record) });
+        files.push({ target: currentPath(dirs, group.id), bytes: made[0]!.bytes, old: old?.current.sealed_sha256 ?? null });
+        for (const item of made.slice(1)) files.push({ target: versionPath(dirs, item.record.version_id), bytes: item.bytes, old: digestAt(versionPath(dirs, item.record.version_id)) });
+        const kept = new Set([...made.slice(1).map(item => item.record.version_id), ...group.waiting.map(item => item.entry.version_id)]);
+        for (const record of old?.previous ?? []) if (!kept.has(record.version_id)) files.push({ target: versionPath(dirs, record.version_id), bytes: null, old: digestAt(versionPath(dirs, record.version_id)) });
+      }
+      for (const [index, item] of group.waiting.entries()) {
+        if (base.unverified.some(record => record.version_id === item.entry.version_id)) continue;
+        // Whoever packed a copy that was already unverified proves nothing about it, so no hash of this bundle may ever approve it.
+        const made = await make(item, index === 0 && group.active.length === 0 ? 'current' : 'previous', { status: 'unverified', ...from, bundle_sha256: isUnverified(item.entry.from) ? null : from.bundle_sha256 });
+        unverified.push(made.record);
+        files.push({ target: versionPath(dirs, made.record.version_id), bytes: made.bytes, old: digestAt(versionPath(dirs, made.record.version_id)) });
+      }
+    }
+    credentials.sort((a, b) => a.id < b.id ? -1 : 1);
+    let next: CustodyState = recordKeyFile({ ...base, credentials, unverified, never_readable: neverReadable(base, seen), pending_bundles: base.pending_bundles.filter(item => item.bundle_id !== input.bundle.body.bundle_id) }, input.given);
+    let confirmed = Boolean(next.recovery.confirmed_at);
+    if (!session) {
+      ({ confirmed } = confirmation(next, input.given));
+      next = { ...next, recovery: { ...next.recovery, confirmed_at: confirmed ? at : null } };
+    }
+    requireRoom(next);
+    if (folder) mkdirPrivate(join(folder.path, 'files'), folder.path);
+    if (session) applyChange(dirs, 'restore', next, files.filter(file => file.bytes !== null || file.old !== null));
+    else {
+      writeKeyFile(fresh!.keyPath, machine.identity);
+      const prefix = join(dirs.custody, 'versions');
+      publishNewStore(dirs, next, {
+        versions: files.filter(file => dirname(file.target) === prefix).map(file => ({ versionId: basename(file.target, '.age'), bytes: file.bytes! })),
+        current: files.filter(file => dirname(file.target) === dirs.creds).map(file => ({ id: basename(file.target, '.yaml.age'), bytes: file.bytes!, digest: sealedDigest(file.bytes!) })),
+      });
+    }
+    return {
+      active: plan.active, machine_key: { id: base.machine_key.id, path: base.machine_key.path }, restored: [...plan.new, ...plan.replaced], existing: plan.existing, replaced: plan.replaced,
+      written: [], outstanding: [], unverified: plan.unverified, recovery_id: base.recovery.recovery_id, bundle_recovery_id: input.bundle.body.recovery_id, confirmed, own: proof === 'own_receipt',
+    };
+  };
+  let result: RestoreResult;
+  try { result = kind === 'existing' ? await withStore(dirs, work) : await withStoreLock(dirs, () => { if (requireRestorableHome(dirs) !== 'fresh') throw custodyError('custody_preview_changed', 'Another command created a store here after the preview.'); return work(null); }); }
+  catch (error) {
+    if (folder) for (const path of [join(folder.path, 'files'), folder.path]) try { rmdirSync(path); } catch { /* never created, or not empty */ }
+    throw error;
+  }
+  if (folder) {
+    const wanted = new Set([...result.restored, ...result.existing]);
+    for (const id of wanted) {
+      const item = input.bundle.entries.find(entry => entry.entry.id === id);
+      if (!item?.document.value) continue;
+      const path = join(folder.path, 'files', id);
+      try {
+        writeOutput(dirs, path, item.document.value);
+        result.written.push({ id, path, described_path: item.document.descriptor.path, mode: `0${(item.document.descriptor.mode ?? 0o600).toString(8)}` });
+      } catch { result.outstanding.push(id); }
+    }
+  }
+  const kept = join(dirs.home, 'custody-pending', `${input.bundle.body.bundle_id}.age`);
+  if (input.only === null && existsSync(kept) && sealedDigest(readFileSync(kept)) === input.bundle.sha256) unlinkSync(kept);
+  return result;
+}
+
+/** Restores a downloaded bundle into an empty temporary home, from the bundle and the key alone. Opened bytes stay in memory. */
+export async function proveRestore(bytes: Buffer, given: GivenKey, temporary: string, sourceRules: DestinationRules): Promise<{ complete: boolean; entries: number }> {
+  const dirs: CustodyDirs = { home: join(temporary, '.gbrain'), custody: join(temporary, '.gbrain', 'custody'), creds: join(temporary, '.gbrain', 'creds') };
+  const bundle = await openBundle(bytes, given.key);
+  const input: RestoreInput = { bundle, given: { ...given, path: null }, only: null, replace: false, acceptLoss: false, bundleSha256: bundle.sha256, writeFiles: null, machineKeyPath: join(temporary, 'key', 'machine.key'), rules: { ...sourceRules, gbrainHome: dirs.home, reserved: [], sourcesKnown: true } };
+  const plan = await previewRestore(dirs, input);
+  await applyRestore(dirs, input, plan.hash, async () => false);
+  const session = await openStore(dirs);
+  let opened = 0;
+  for (const { record, path } of storedFiles(dirs, session.state)) {
+    const { document } = await openVersion(session, session.machine.identity, record, path);
+    const source = bundle.entries.find(item => item.entry.version_id === record.version_id);
+    if (!source || source.document.text !== document.text) return { complete: false, entries: opened };
+    opened++;
+  }
+  return { complete: opened === bundle.entries.length && !bundle.body.partial, entries: opened };
+}
+

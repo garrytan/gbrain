@@ -1,0 +1,568 @@
+/**
+ * gbrain custody: encrypted credentials, one file each, with a machine key and an independent recovery key.
+ *
+ * No secret or key is ever accepted as an argument or printed, and no refusal repeats what was typed: an argument in the
+ * wrong place may be the secret itself. Options are parsed here, before any shared flag checker could print one.
+ */
+import { closeSync, constants, fstatSync, openSync, readFileSync, readlinkSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { setCliExitVerdict } from '../core/cli-force-exit.ts';
+import { applyAccept, previewAccept, type AcceptInput, type Proof } from '../core/custody/accept.ts';
+import {
+  applyRestore, backupStore, keptBundles, listStoredBundles, openBundle, previewRestore, readBundleFile, readStoredBundle, stillStored,
+  type BackupResult, type RestoreInput, type StoreTarget,
+} from '../core/custody/bundle.ts';
+import { writeState } from '../core/custody/change.ts';
+import { checkDestination } from '../core/custody/destination.ts';
+import { modeText } from '../core/custody/document.ts';
+import {
+  EXPLAIN_UNPROTECTED, initStore, initWithExistingKey, previewHash, previewRemove, putCredential, readCredential, readInputFile, removeCredential, replaceMachineKey,
+  requireId, rotateRecoveryKey, safetyNotices, summaryOf, type GivenKey, type Notice,
+} from '../core/custody/entries.ts';
+import { sealedDigest } from '../core/custody/envelope.ts';
+import { custodyError, invalid, isCustodyError } from '../core/custody/errors.ts';
+import { custodyFailure } from '../core/custody/failure.ts';
+import { examineStore, listCredentials, statusOf, storeSummary } from '../core/custody/inspect.ts';
+import { parseRecoveryKey, readRecoveryKeyFile } from '../core/custody/keys.ts';
+import { recordUse } from '../core/custody/log.ts';
+import { sweepOutputs, writeOutput } from '../core/custody/output.ts';
+import { configuredTarget, destinationRules, storageConfigured, type OpenEngine } from '../core/custody/places.ts';
+import { checkProtected, confirmRecovery } from '../core/custody/recovery.ts';
+import { startOver } from '../core/custody/start-over.ts';
+import { custodyDirs, readState, withStore } from '../core/custody/state.ts';
+import { CREDENTIAL_TYPES, type CredentialType } from '../core/custody/types.ts';
+import { ownerWriteAgentMarker, promptLineStderr, readStdinBounded } from '../core/interaction.ts';
+
+export interface CustodyDeps {
+  /** Opens the brain only to read its list of source folders. */
+  openEngine?: OpenEngine | null;
+  /** Replaces the configured storage in tests. Undefined reads the configuration. */
+  target?: StoreTarget | null;
+  /** True when a person is at this terminal. */
+  person?: boolean;
+  askHidden?: (prompt: string) => Promise<Buffer | null>;
+  ask?: (prompt: string) => Promise<string | null>;
+  stdin?: () => Promise<Buffer>;
+  stdout?: (text: string) => void;
+  stderr?: (text: string) => void;
+}
+
+const USAGE = `gbrain custody: encrypted credentials for this machine
+
+Look
+  gbrain custody list
+  gbrain custody status [<id>] [--require-protected]
+  gbrain custody doctor
+
+Set up
+  gbrain custody init --recovery-out <file> [--machine-key <path>]
+  gbrain custody init --use-existing <KEY> [--machine-key <path>]
+  gbrain custody init --start-over --recovery-out <file> [--machine-key <path>]
+  gbrain custody recovery confirm <KEY>
+  gbrain custody recovery rotate [<KEY>] --recovery-out <file>
+  gbrain custody machine-key new <KEY> [--machine-key <path>]
+
+Store and use
+  gbrain custody put <name> --type ssh_private_key|secret_file|rclone_config
+    (--from-file <path> | --stdin) [--remote <name>] [--filename <n>] [--mode <octal>] [--replace [--accept-loss]]
+  gbrain custody get <name> [<KEY>] --out <path> [--previous | --version <id>] [--exact-mode] [--replace]
+  gbrain custody remove (<name> [--version <id>] | --pending <bundle_id>) [--accept-loss] [--apply --expect <hash>]
+
+Back up and restore
+  gbrain custody backup [--out <file> | --to-storage]
+  gbrain custody backup --list
+  gbrain custody restore (<file> | --from-storage <object>) <KEY> [--bundle-sha256 <hash>] [--only a,b] [--replace [--accept-loss]]
+    [--write-files <new-folder>] [--machine-key <path>] [--apply --expect <hash>]
+  gbrain custody accept <id>... [--previous | --version <id>] [--bundle-sha256 <hash> | --fingerprint <fp> | --owner-checked]
+    [<KEY>] [--apply --expect <hash>]
+  gbrain custody auto-backup on|off
+
+<KEY> is --recovery-key-file <file> or --recovery-key-stdin. At a terminal, leave it out to be asked for it.
+Every command takes --json. Secrets and keys are never accepted as arguments and never printed.
+Guide: docs/guides/credential-custody.md`;
+
+type Kind = 'flag' | 'value';
+const KEY = { 'recovery-key-file': 'value', 'recovery-key-stdin': 'flag' } as const;
+const OUTPUT = { 'allow-git-destination': 'flag', 'allow-unchecked-destination': 'flag' } as const;
+const PREVIEW = { apply: 'flag', expect: 'value' } as const;
+const COMMANDS: Record<string, { options: Record<string, Kind>; positionals: [number, number] }> = {
+  list: { options: {}, positionals: [0, 0] },
+  status: { options: { 'require-protected': 'flag' }, positionals: [0, 1] },
+  doctor: { options: {}, positionals: [0, 0] },
+  init: { options: { ...KEY, ...OUTPUT, 'recovery-out': 'value', 'machine-key': 'value', 'start-over': 'flag', 'use-existing': 'flag' }, positionals: [0, 0] },
+  'recovery confirm': { options: { ...KEY }, positionals: [0, 0] },
+  'recovery rotate': { options: { ...KEY, ...OUTPUT, 'recovery-out': 'value' }, positionals: [0, 0] },
+  'machine-key new': { options: { ...KEY, ...OUTPUT, 'machine-key': 'value' }, positionals: [0, 0] },
+  put: { options: { type: 'value', 'from-file': 'value', stdin: 'flag', remote: 'value', filename: 'value', mode: 'value', replace: 'flag', 'accept-loss': 'flag' }, positionals: [1, 1] },
+  get: { options: { ...KEY, ...OUTPUT, out: 'value', previous: 'flag', version: 'value', 'exact-mode': 'flag', replace: 'flag' }, positionals: [1, 1] },
+  remove: { options: { ...PREVIEW, version: 'value', pending: 'value', 'accept-loss': 'flag' }, positionals: [0, 1] },
+  backup: { options: { out: 'value', 'to-storage': 'flag', list: 'flag' }, positionals: [0, 0] },
+  restore: { options: { ...KEY, ...OUTPUT, ...PREVIEW, 'from-storage': 'value', 'bundle-sha256': 'value', only: 'value', replace: 'flag', 'accept-loss': 'flag', 'write-files': 'value', 'machine-key': 'value' }, positionals: [0, 1] },
+  accept: { options: { ...KEY, ...PREVIEW, previous: 'flag', version: 'value', 'bundle-sha256': 'value', fingerprint: 'value', 'owner-checked': 'flag' }, positionals: [1, 1000] },
+  'auto-backup': { options: {}, positionals: [1, 1] },
+};
+
+/** Shapes that are almost certainly a secret typed in the wrong place. */
+const KEY_LIKE = /AGE-SECRET-KEY-|PRIVATE KEY|^(?:gh[pousr]_|sk-|xox[abp]-|AKIA|eyJ)/i;
+const exposed = (args: readonly string[]): string => args.some(arg => KEY_LIKE.test(arg)) ? ' Something that looks like a key was typed as an argument. It is now in your shell history, so treat it as exposed.' : '';
+
+export interface Parsed { command: string; positionals: string[]; json: boolean; help: boolean; has: (name: string) => boolean; value: (name: string) => string | null }
+
+/** Refuses anything it does not know, naming only options that exist. */
+export function parseCustodyArgs(args: readonly string[]): Parsed {
+  const json = args.some(arg => arg === '--json');
+  const refuse = (message: string, field: string): never => { throw invalid(`${message}${exposed(args)}`, { next: 'Run gbrain custody --help. Secrets are only read from a file or from standard input.', detail: { field } }); };
+  const words = [...args];
+  let command = '';
+  if (words[0] !== undefined && Object.keys(COMMANDS).some(name => name.split(' ')[0] === words[0])) {
+    command = words.shift()!;
+    if (command === 'recovery' || command === 'machine-key') {
+      const full = `${command} ${words[0]}`;
+      if (!(full in COMMANDS)) { if (words.some(word => word === '--help' || word === '-h')) return { command: '', positionals: [], json, help: true, has: () => false, value: () => null }; refuse(command === 'recovery' ? 'Use recovery confirm or recovery rotate.' : 'Use machine-key new.', 'command'); }
+      command = full; words.shift();
+    }
+  } else if (words.length === 0 || words.some(word => word === '--help' || word === '-h' || word === 'help')) return { command: '', positionals: [], json, help: true, has: () => false, value: () => null };
+  else refuse('That is not a gbrain custody command.', 'command');
+  const spec = COMMANDS[command]!;
+  const given = new Map<string, string | true>();
+  const positionals: string[] = [];
+  let help = false;
+  for (let index = 0; index < words.length; index++) {
+    const word = words[index]!;
+    if (word === '--json') continue;
+    if (word === '--help' || word === '-h') { help = true; continue; }
+    if (!word.startsWith('-') || word === '-') { positionals.push(word); continue; }
+    const equals = word.indexOf('=');
+    const name = word.slice(2, equals < 0 ? undefined : equals);
+    const kind = word.startsWith('--') && Object.hasOwn(spec.options, name) ? spec.options[name]! : null;
+    if (kind === null) { refuse(`gbrain custody ${command} was given an option it does not have.`, 'option'); continue; }
+    if (given.has(name)) refuse(`--${name} was given more than once.`, name);
+    if (kind === 'flag') { if (equals >= 0) refuse(`--${name} takes no value.`, name); given.set(name, true); continue; }
+    const value = equals >= 0 ? word.slice(equals + 1) : words[++index];
+    if (value === undefined || value === '' || equals < 0 && value.startsWith('--')) refuse(`--${name} needs a value.`, name);
+    given.set(name, value!);
+  }
+  if (!help && (positionals.length < spec.positionals[0] || positionals.length > spec.positionals[1])) {
+    refuse(positionals.length < spec.positionals[0] ? `gbrain custody ${command} needs a name.` : `gbrain custody ${command} was given an argument it does not take.`, 'argument');
+  }
+  return { command, positionals, json, help, has: name => given.has(name), value: name => { const value = given.get(name); return typeof value === 'string' ? value : null; } };
+}
+
+/** Input, output and errors are all a terminal and nothing marks the session as an agent or CI. No option overrides the mark. */
+function personAtTerminal(): boolean {
+  const ci = process.env.CI;
+  if (ownerWriteAgentMarker() !== null || (ci && ci !== '0' && ci.toLowerCase() !== 'false')) return false;
+  return process.stdin.isTTY === true && process.stdout.isTTY === true && process.stderr.isTTY === true;
+}
+
+/** Reads one line without echo. The terminal is restored however the read ends. */
+async function readHidden(prompt: string): Promise<Buffer | null> {
+  const input = process.stdin;
+  process.stderr.write(prompt);
+  input.setRawMode(true);
+  input.resume();
+  try {
+    return await new Promise<Buffer | null>(done => {
+      const bytes: number[] = [];
+      const onData = (chunk: Buffer | string): void => {
+        for (const byte of Buffer.from(chunk as Buffer)) {
+          if (byte === 0x0d || byte === 0x0a) return finish(Buffer.from(bytes));
+          if (byte === 0x03 || byte === 0x04) return finish(null);
+          if (byte === 0x7f || byte === 0x08) bytes.pop(); else bytes.push(byte);
+        }
+      };
+      const finish = (value: Buffer | null): void => { input.off('data', onData); done(value); };
+      input.on('data', onData);
+    });
+  } finally {
+    input.setRawMode(false);
+    input.pause();
+    process.stderr.write('\n');
+  }
+}
+
+async function readStdin(limit: number): Promise<Buffer> {
+  const read = await readStdinBounded({ raw: true, maxBytes: limit });
+  if (read.kind === 'empty') return Buffer.alloc(0);
+  if (read.kind !== 'data') throw invalid(`Standard input ended early, took too long or held more than ${limit} bytes.`, { detail: { field: 'stdin' } });
+  return read.raw!;
+}
+
+/** The file behind a redirected standard input, where the system reveals it. A pipe or terminal gives null. */
+function redirectedFile(): { isFile: boolean; path: string | null } {
+  try {
+    if (!fstatSync(0).isFile()) return { isFile: false, path: null };
+    try { return { isFile: true, path: readlinkSync('/proc/self/fd/0') }; } catch { return { isFile: true, path: null }; }
+  } catch { return { isFile: false, path: null }; }
+}
+
+interface Run {
+  parsed: Parsed; deps: CustodyDeps; person: boolean; key: () => Promise<GivenKey | null>; requireKey: () => Promise<GivenKey>;
+  target: () => Promise<StoreTarget | null>;
+}
+
+async function givenKey(parsed: Parsed, deps: CustodyDeps): Promise<GivenKey | null> {
+  const file = parsed.value('recovery-key-file');
+  const stdin = parsed.has('recovery-key-stdin');
+  if (file !== null && stdin) throw invalid('Give the recovery key once, by file or by standard input.', { detail: { field: 'recovery_key' } });
+  if (file !== null) return { key: await readRecoveryKeyFile(resolve(file)), source: 'file', path: checkedPath(file) };
+  if (!stdin) return null;
+  if (!deps.stdin && process.stdin.isTTY) throw custodyError('custody_stdin_tty', 'The recovery key would be read from this terminal, where it would show.');
+  const from = deps.stdin ? { isFile: false, path: null } : redirectedFile();
+  return { key: await parseRecoveryKey(await (deps.stdin ?? (() => readStdin(4096)))()), source: from.isFile ? 'file' : 'pipe', path: from.path };
+}
+const checkedPath = (path: string): string => { try { const fd = openSync(path, constants.O_RDONLY); closeSync(fd); } catch { /* read already succeeded */ } return resolve(path); };
+
+const keyRequired = (): never => { throw custodyError('custody_recovery_key_required', 'This command needs the recovery key.'); };
+
+async function signIns(): Promise<number> {
+  try { return (await (await import('../core/creds/vault.ts')).openVault().list()).length; } catch { return 0; }
+}
+
+type Result = Record<string, unknown> & { ok: boolean; notices?: Notice[] };
+interface Reply { result: Result; text: string[]; exit?: number }
+
+/** Uploads after a change when storage is set up. A failure never undoes the change; it leaves the credential unprotected. */
+async function autoUpload(run: Run): Promise<Notice[]> {
+  const dirs = custodyDirs();
+  if (!readState(dirs).auto_backup) return [];
+  let target: StoreTarget | null;
+  try { target = await run.target(); if (!target) return []; const done = await backupStore(dirs, { target }, await signIns()); return done.omitted.length ? [{ code: 'custody_backup_incomplete', message: 'The backup was uploaded, but something was left out.', ids: done.omitted.map(item => item.id) }] : []; }
+  catch (error) { return [{ code: 'custody_backup_failed', message: `The change is saved here, but the backup did not complete (${isCustodyError(error) ? error.custodyCode : 'custody_storage_error'}).` }]; }
+}
+
+const say = (notices: readonly Notice[]): string[] => notices.map(notice => `! ${notice.message}`);
+const unsafePlaces = (path: string): Notice[] => /^\/(?:run\/user|dev\/shm)\//.test(path) ? [] : [{ code: 'custody_key_in_home', message: 'A machine backup may copy this key file before you move it. Move it off this machine now.' }];
+const KEEP_KEY = 'Save the recovery key in two places away from this machine, and never inside a backup that also holds this folder.';
+const HOME_COPY = 'A copy of .gbrain alone opens nothing. A copy of your whole home folder also holds the machine key, so it can open the credentials.';
+
+const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
+  async list() {
+    const credentials = await listCredentials(custodyDirs());
+    return { result: { ok: true, credentials }, text: credentials.length === 0 ? ['No credentials are stored here.'] : credentials.map(row => `${row.id}  ${row.type ?? 'unknown'}  ${row.state}${row.reason ? ` (${row.reason})` : ''}  backup: ${row.backup}  protected: ${row.protected ? 'yes' : 'no'}${row.live === 'plaintext' ? '  live: plaintext' : ''}`) };
+  },
+
+  async status(run) {
+    const dirs = custodyDirs();
+    const id = run.parsed.positionals[0];
+    const scope = { scope: 'credentials_only', memory: 'not_checked' } as const;
+    if (run.parsed.has('require-protected')) {
+      if (id !== undefined) throw invalid('--require-protected checks every credential, so it takes no name.', { detail: { field: 'require-protected' } });
+      const check = await checkProtected(dirs, await run.target().catch(() => null));
+      if (!check.ok) throw custodyError('custody_not_protected', 'At least one credential is not protected. This checks credentials only, and not memory.', { detail: { ...scope, ...check, ok: false } });
+      return { result: { ...scope, ...check, ok: true }, text: ['Every credential is protected.', 'This checked credentials only. It did not check memory, and it does not say that this machine is safe to retire.'] };
+    }
+    if (id !== undefined) {
+      const row = await statusOf(dirs, requireId(id));
+      return { result: { ok: true, ...row }, text: [`${row.id}: ${row.type ?? 'unknown'}, ${row.state}`, ...row.versions.map(item => `  ${item.version_id}  ${item.role}  ${item.created_at}  origin: ${item.origin}  protected: ${item.protected ? 'yes' : 'no'}`)] };
+    }
+    const summary = await storeSummary(dirs, storageConfigured());
+    if (!summary.initialized) return { result: { ok: true, ...scope, ...summary }, text: ['Encrypted credentials are not set up here. Run gbrain custody init --recovery-out <file>.'] };
+    return {
+      result: { ok: true, ...scope, ...summary },
+      text: [
+        `Recovery key: ${summary.recovery_id}, ${summary.confirmed ? 'confirmed' : 'not confirmed'}${summary.recovery_key_on_machine ? ', and a copy is still on this machine' : ''}`, `Machine key: ${summary.machine_key?.id} (${summary.machine_key?.state}) at ${summary.machine_key?.path}`,
+        `Credentials: ${summary.credentials}, not protected: ${summary.unprotected}, damaged: ${summary.invalid}`, `Last backup: ${summary.last_backup?.at ?? 'none'}`,
+        ...(summary.storage_configured ? [] : ['No storage is set up. Use gbrain custody backup --out <file>, then move that file off this machine.']), ...say(summary.notices), 'This covers credentials only. Memory was not checked.',
+      ],
+    };
+  },
+
+  async doctor() {
+    const findings = await examineStore(custodyDirs());
+    return { result: { ok: findings.length === 0, findings }, text: findings.length === 0 ? ['No problems found.'] : findings.flatMap(item => [`${item.code}${item.id ? ` (${item.id})` : ''}`, `  fix: ${item.fix}`]), exit: findings.length === 0 ? 0 : 1 };
+  },
+
+  async init(run) {
+    const { parsed } = run;
+    const dirs = custodyDirs();
+    const out = parsed.value('recovery-out');
+    const machineKeyPath = parsed.value('machine-key');
+    const rules = await rulesFor(run);
+    if (parsed.has('use-existing')) {
+      if (out !== null || parsed.has('start-over')) throw invalid('--use-existing makes no recovery key, so it takes neither --recovery-out nor --start-over.', { detail: { field: 'use-existing' } });
+      const done = await initWithExistingKey(dirs, { given: await run.requireKey(), machineKeyPath, rules });
+      return { result: { ok: true, ...done }, text: [`Encrypted credentials are set up with recovery key ${done.recovery_id}.`, `Machine key: ${done.machine_key.path}`, HOME_COPY, ...(done.confirmed ? [] : ['The recovery key is not confirmed yet. Pipe it from the saved copy into gbrain custody recovery confirm --recovery-key-stdin.'])] };
+    }
+    if (out === null) throw invalid('init needs --recovery-out with a new file for the recovery key.', { detail: { field: 'recovery-out' } });
+    if (parsed.has('recovery-key-file') || parsed.has('recovery-key-stdin')) throw invalid('init makes a new recovery key. To use one you already have, add --use-existing.', { detail: { field: 'recovery_key' } });
+    const done = parsed.has('start-over') ? await startOver(dirs, { recoveryOut: out, machineKeyPath, rules }) : await initStore(dirs, { recoveryOut: out, machineKeyPath, rules });
+    const notices = unsafePlaces(done.recovery_out!);
+    return {
+      result: { ok: true, ...done, notices },
+      text: [
+        `Encrypted credentials are set up. Recovery key ${done.recovery_id} was written to ${done.recovery_out}.`, `Machine key: ${done.machine_key.path}`, ...('previous_folder' in done ? [`The old store was moved, unchanged, to ${done.previous_folder}. Automatic backup is ${done.auto_backup ? 'on' : 'off'}.`] : []),
+        KEEP_KEY, HOME_COPY, 'If your machine backup copies more than .gbrain, keep the machine key outside what it copies.', ...say(notices), 'Next: save the key, then run gbrain custody recovery confirm --recovery-key-stdin once for each saved copy.',
+      ],
+    };
+  },
+
+  async 'recovery confirm'(run) {
+    const given = await run.requireKey();
+    const done = await confirmRecovery(custodyDirs(), given, await run.target(), await rulesFor(run, false));
+    recordUse('recovery_confirm', []);
+    if (done.restore_failed) throw custodyError('custody_restore_unproven', 'The key is right, but the newest backup in storage did not restore with it.', { changed: 'partial', detail: { ...done } });
+    return { result: { ok: true, ...done }, text: [`The key matches ${done.recovery_id} and opened ${done.entries_opened} stored versions.`, done.confirmed ? 'The saved copy is confirmed.' : 'The saved copy is not confirmed yet.', ...(done.restore_proven ? ['A complete restore from storage succeeded with this key.'] : []), ...done.known_key_files.map(file => `  key file still here: ${file}`), ...say(done.notices), `To restore on a new machine you need this key, its id ${done.recovery_id}, the storage location and its login.`] };
+  },
+
+  async 'recovery rotate'(run) {
+    const out = run.parsed.value('recovery-out');
+    if (out === null) throw invalid('rotate needs --recovery-out with a new file for the new key.', { detail: { field: 'recovery-out' } });
+    const given = await run.key();
+    if (!given) await requireOwner(run, 'Seal every credential to a new recovery key? Older backups will still need the old one.');
+    const done = await rotateRecoveryKey(custodyDirs(), { given, recoveryOut: out, rules: await rulesFor(run) });
+    recordUse('recovery_rotate', []);
+    const notices = [...await autoUpload(run), ...unsafePlaces(resolve(out)), ...(done.damaged.length ? [{ code: 'custody_entry_damaged', message: 'Some stored versions are damaged and were left as they are.', ids: done.damaged }] : [])];
+    return { result: { ok: true, ...done, notices }, text: [`${done.entries} stored versions are sealed to the new recovery key ${done.recovery_id}.`, `Keep the old key ${done.previous_recovery_id}. Older backups still need it, and it still opens them.`, KEEP_KEY, ...say(notices)] };
+  },
+
+  async 'machine-key new'(run) {
+    const done = await replaceMachineKey(custodyDirs(), { given: await run.requireKey(), machineKeyPath: run.parsed.value('machine-key'), rules: await rulesFor(run) });
+    recordUse('machine_key_new', []);
+    return { result: { ok: true, ...done }, text: [`New machine key ${done.machine_key.id} at ${done.machine_key.path}. ${done.resealed} stored versions are sealed to it.`, ...(done.damaged.length ? [`Damaged and left as they are: ${done.damaged.join(', ')}. Keep the old key file for them.`] : []), 'If the old machine key leaked, run gbrain custody recovery rotate too, and replace the secrets themselves. Old copies of the files still open with the old key.'] };
+  },
+
+  async put(run) {
+    const { parsed } = run;
+    const id = requireId(parsed.positionals[0]!);
+    const type = parsed.value('type') as CredentialType | null;
+    if (type === null || !CREDENTIAL_TYPES.includes(type)) throw invalid('--type has to be ssh_private_key, secret_file or rclone_config.', { detail: { field: 'type' } });
+    const from = parsed.value('from-file');
+    if ((from === null) === !parsed.has('stdin')) throw invalid('Give the value once, with --from-file or --stdin.', { detail: { field: 'from-file' } });
+    if (parsed.has('accept-loss') && !parsed.has('replace')) throw invalid('--accept-loss only applies with --replace.', { detail: { field: 'accept-loss' } });
+    const modeGiven = parsed.value('mode');
+    if (modeGiven !== null && !/^0?[0-7]{3}$/.test(modeGiven)) throw invalid('--mode takes three octal digits, such as 0600.', { detail: { field: 'mode' } });
+    if (from === null && !run.deps.stdin && process.stdin.isTTY) throw custodyError('custody_stdin_tty', 'The value would be read from this terminal, where it would show.');
+    readState(custodyDirs());
+    const file = from === null ? null : readInputFile(resolve(from), type);
+    const bytes = file ? file.bytes : await (run.deps.stdin ?? (() => readStdin(1_048_577)))();
+    const dirs = custodyDirs();
+    const done = await putCredential(dirs, {
+      id, type, bytes, file, remote: parsed.value('remote'), filename: parsed.value('filename') ?? (file ? file.path.split('/').at(-1)! : null),
+      mode: modeGiven === null ? file?.mode ?? null : parseInt(modeGiven, 8), replace: parsed.has('replace'), acceptLoss: parsed.has('accept-loss'),
+    });
+    const uploaded = await autoUpload(run);
+    const state = readState(dirs);
+    const record = state.credentials.find(entry => entry.id === id)?.current;
+    const entry = record ? summaryOf(state, record) : done.entry;
+    const notices = [...uploaded, ...(record ? safetyNotices(state, record) : done.notices)];
+    return { result: { ok: true, entry, replaced: done.replaced, recovery_id: done.recovery_id, notices }, text: [`${done.replaced ? 'Replaced' : 'Stored'} ${id} (${entry.size} bytes), encrypted. Recovery key: ${done.recovery_id}.`, ...(file ? ['The source file was not changed. It is still readable as it is.'] : []), ...say(notices)] };
+  },
+
+  async get(run) {
+    const { parsed } = run;
+    const id = requireId(parsed.positionals[0]!);
+    const out = parsed.value('out');
+    if (out === null) throw invalid('get needs --out with a file path. A secret is never printed.', { detail: { field: 'out' } });
+    if (parsed.has('previous') && parsed.has('version')) throw invalid('Use --previous or --version, not both.', { detail: { field: 'version' } });
+    const dirs = custodyDirs();
+    const given = await run.key();
+    if (!given) await requireOwner(run, `Write the secret ${id} to a file?`);
+    const target = checkDestination(resolve(out), 'secret', await rulesFor(run));
+    if (target.existing && !parsed.has('replace')) throw custodyError('custody_destination_exists', 'A file already exists at the output path.');
+    const read = await readCredential(dirs, id, { version: parsed.value('version'), previous: parsed.has('previous') }, given?.key ?? null);
+    if (read.unverified && parsed.has('replace')) throw custodyError('custody_restore_conflict', 'This copy was restored and is not accepted yet, so it can never replace a file.', { next: `Write it to a new path to check it, then run gbrain custody accept ${id}.` });
+    const mode = parsed.has('exact-mode') ? read.mode : read.mode & 0o700;
+    recordUse('get', [id]);
+    writeOutput(dirs, target.path, read.value, { replace: parsed.has('replace'), mode });
+    const notices: Notice[] = read.unverified ? [{ code: 'custody_unverified', message: 'This copy was restored and its origin is not proved. Check it before you use it.', ids: [id] }] : [];
+    return { result: { ok: true, id, version_id: read.record.version_id, out: target.path, bytes: read.value.length, mode: modeText(mode), ...(read.unverified ? { origin: 'unverified' } : {}), notices }, text: [`Wrote ${read.value.length} bytes to ${target.path} (mode ${modeText(mode)}).`, ...say(notices)] };
+  },
+
+  async remove(run) {
+    const { parsed } = run;
+    const dirs = custodyDirs();
+    const pending = parsed.value('pending');
+    const id = parsed.positionals[0];
+    if ((pending === null) === (id === undefined)) throw invalid('Name one credential, or one kept backup with --pending.', { detail: { field: 'name' } });
+    const acceptLoss = parsed.has('accept-loss');
+    const expect = expected(parsed);
+    if (pending !== null) {
+      const kept = keptBundles(dirs).find(item => item.bundle_id === pending);
+      if (!kept) throw custodyError('custody_not_found', 'No kept backup has that id.', { next: 'Run gbrain custody status to see the kept backups.' });
+      const hash = previewHash({ pending, acceptLoss, digest: sealedDigest(readFileSync(kept.path)) });
+      if (expect === null) return { result: { ok: true, preview: true, hash, protected: false }, text: [`This would delete the kept backup ${pending}, which may be the only copy.`, ...applyHint(`remove --pending ${pending} --accept-loss`, hash)] };
+      if (!acceptLoss) throw custodyError('custody_unprotected_loss', 'This kept backup may be the only copy.', { detail: { bundle_id: pending } });
+      if (hash !== expect) throw custodyError('custody_preview_changed', 'The kept backup is not what the preview showed.');
+      (await import('node:fs')).unlinkSync(kept.path);
+      return { result: { ok: true, removed: [pending] }, text: [`Removed the kept backup ${pending}.`] };
+    }
+    const version = parsed.value('version');
+    if (expect === null) {
+      const plan = previewRemove(dirs, id!, version, acceptLoss);
+      return { result: { ok: true, preview: true, ...plan }, text: [`This would remove ${plan.versions.length} stored version${plan.versions.length === 1 ? '' : 's'} of ${id}. It never touches the program's own file.`, ...plan.versions.map(item => `  ${item.version_id}  ${item.role}  ${item.protected ? 'protected' : `not protected: ${EXPLAIN_UNPROTECTED[item.reason!]}`}`), ...(plan.protected ? applyHint(`remove ${id}${version ? ` --version ${version}` : ''}`, plan.hash) : ['Back up first. If the owner agrees to lose it, preview again with --accept-loss.'])] };
+    }
+    const removed = await removeCredential(dirs, id!, version, { acceptLoss, expect, stillStored: async (state, records) => stillStored(await run.target().catch(() => null), state, records) });
+    const notices = await autoUpload(run);
+    return { result: { ok: true, removed, notices }, text: [`Removed ${removed.length} stored version${removed.length === 1 ? '' : 's'} of ${id}. Backups that already hold it were not changed.`, ...say(notices)] };
+  },
+
+  async backup(run) {
+    const { parsed } = run;
+    const out = parsed.value('out');
+    if ([out !== null, parsed.has('to-storage'), parsed.has('list')].filter(Boolean).length > 1) throw invalid('Use one of --out, --to-storage or --list.', { detail: { field: 'out' } });
+    if (parsed.has('list')) {
+      const target = await run.target();
+      if (!target) throw noStorage();
+      const bundles = await listStoredBundles(target);
+      return { result: { ok: true, bundles }, text: bundles.length === 0 ? ['No backups are in storage.'] : bundles.map(item => `${item.created_at}  ${item.origin_id}  ${item.recovery_id}  ${item.object}`) };
+    }
+    const target = out === null ? await run.target() : null;
+    if (out === null && !target) throw noStorage();
+    const dirs = custodyDirs();
+    const done = await backupStore(dirs, out !== null ? { out: resolve(out), rules: await rulesFor(run, false) } : { target: target! }, await signIns());
+    return backupReply(done);
+  },
+
+  async restore(run) {
+    const { parsed } = run;
+    const object = parsed.value('from-storage');
+    const file = parsed.positionals[0];
+    if ((object === null) === (file === undefined)) throw invalid('Name one backup file, or one stored backup with --from-storage.', { detail: { field: 'file' } });
+    if (parsed.has('accept-loss') && !parsed.has('replace')) throw invalid('--accept-loss only applies with --replace.', { detail: { field: 'accept-loss' } });
+    const expect = expected(parsed);
+    const dirs = custodyDirs();
+    let bytes: Buffer, wanted: string | null = null;
+    if (object === null) bytes = readBundleFile(resolve(file!));
+    else {
+      const target = await run.target();
+      if (!target) throw noStorage();
+      ({ bytes, recoveryId: wanted } = await readStoredBundle(target, object));
+    }
+    const given = await run.requireKey();
+    const only = parsed.value('only')?.split(',').map(item => requireId(item.trim())) ?? null;
+    const input: RestoreInput = {
+      bundle: await openBundle(bytes, given.key, wanted), given, only, replace: parsed.has('replace'), acceptLoss: parsed.has('accept-loss'), bundleSha256: parsed.value('bundle-sha256'),
+      writeFiles: parsed.value('write-files') === null ? null : resolve(parsed.value('write-files')!), machineKeyPath: parsed.value('machine-key'), rules: await rulesFor(run),
+    };
+    if (expect === null) {
+      const plan = await previewRestore(dirs, input);
+      return {
+        result: { ok: true, preview: true, ...plan },
+        text: [
+          `Backup ${plan.bundle_id} from ${plan.created_at} holds ${plan.entry_count} stored version${plan.entry_count === 1 ? '' : 's'}.`, ...rows('new', plan.new), ...rows('already here', plan.existing), ...rows('would replace', plan.replaced),
+          ...plan.conflicts.map(item => `  conflict: ${item.id} (${item.reason})`), ...(plan.unverified.length ? [`These stay inactive until you accept them: ${plan.unverified.join(', ')}`] : []), ...say(plan.notices),
+          ...(plan.conflicts.length ? ['Nothing can be applied while a conflict is listed.'] : ['Nothing was written. To apply it, run the same command again with these added:', `  --apply --expect ${plan.hash}`]),
+        ],
+      };
+    }
+    const done = await applyRestore(dirs, input, expect, async (state, records) => stillStored(await run.target().catch(() => null), state, records));
+    recordUse('restore', done.restored);
+    const { own, ...shown } = done;
+    const notices: Notice[] = [
+      ...(own ? await autoUpload(run) : []),
+      ...(done.unverified.length ? [{ code: 'custody_unverified', message: 'These credentials are restored but inactive. Preview gbrain custody accept for each one, and prove where it came from.', ids: done.unverified }] : []),
+      ...(done.bundle_recovery_id !== done.recovery_id ? [{ code: 'custody_other_recovery_key', message: `This machine kept its own recovery key ${done.recovery_id}. The backup used ${done.bundle_recovery_id}.` }] : []),
+    ];
+    if (done.outstanding.length > 0) throw custodyError('custody_restore_partial', 'The credentials are restored, but some files were not written.', { changed: 'partial', next: done.outstanding.map(id => `Run gbrain custody get ${id} --out <new-file>.`).join(' '), detail: { ...shown, notices } });
+    return {
+      result: { ok: true, ...shown, notices },
+      text: [`Restored ${done.restored.length} credential${done.restored.length === 1 ? '' : 's'}${done.existing.length ? `, ${done.existing.length} already here` : ''}.`, `Machine key: ${done.machine_key.path}`, ...rows('active', done.active), ...done.written.map(item => `  wrote ${item.path}${item.described_path ? ` (its program reads ${item.described_path}, mode ${item.mode})` : ''}`), ...say(notices), ...(done.written.length ? ['Delete that folder when you have checked the files.'] : [])],
+    };
+  },
+
+  async accept(run) {
+    const { parsed } = run;
+    const chosen = ['bundle-sha256', 'fingerprint', 'owner-checked'].filter(name => parsed.has(name));
+    if (chosen.length > 1) throw invalid('Give one proof: --bundle-sha256, --fingerprint or --owner-checked.', { detail: { field: 'proof' } });
+    if (parsed.has('previous') && parsed.has('version')) throw invalid('Use --previous or --version, not both.', { detail: { field: 'version' } });
+    const hash = parsed.value('bundle-sha256');
+    if (hash !== null && !/^[0-9a-f]{64}$/.test(hash)) throw invalid('--bundle-sha256 takes the 64 characters that the backup command printed.', { detail: { field: 'bundle-sha256' } });
+    const fingerprint = parsed.value('fingerprint');
+    if (fingerprint !== null && !/^SHA256:[A-Za-z0-9+/]{43}$/.test(fingerprint)) throw invalid('--fingerprint takes SHA256: and 43 more characters.', { detail: { field: 'fingerprint' } });
+    const proof: Proof = hash !== null ? { kind: 'bundle_hash', sha256: hash } : fingerprint !== null ? { kind: 'fingerprint', fingerprint } : parsed.has('owner-checked') ? { kind: 'owner_checked' } : null;
+    const expect = expected(parsed);
+    const input: AcceptInput = { ids: parsed.positionals.map(requireId), version: parsed.value('version'), previous: parsed.has('previous'), proof, given: await run.key() };
+    const dirs = custodyDirs();
+    if (expect === null) {
+      const plan = await previewAccept(dirs, input);
+      return {
+        result: { ok: true, preview: true, ...plan },
+        text: [
+          ...plan.credentials.flatMap(row => [`${row.id}  ${row.type}, ${row.size} bytes, version ${row.version_id}`, `  its program reads: ${row.described_path ?? 'no file is named'}`, `  goes into backups: ${row.backup ? 'yes' : 'no'}`, ...(row.remote ? [`  rclone remote: ${row.remote}`] : []), ...(row.target ? [`  points at: ${row.target}`] : []), ...(row.description ? [`  description: ${row.description}`] : []), `  made ${row.created_at} on ${row.origin_id}, from backup ${row.bundle_id}`, ...(row.conflict ? [`  conflict: ${row.conflict}`] : [])]),
+          ...plan.left_unverified.map(item => `An older version stays unverified: ${item.id} ${item.version_id}. Accept it with --previous, or remove it with gbrain custody remove ${item.id} --version ${item.version_id} --accept-loss.`),
+          'Nothing was changed. To accept, run this again with one proof and these added:', `  --apply --expect ${plan.hash}`,
+          ...(proof ? [] : ['Adding a proof changes the hash, so preview once more with it first.']),
+        ],
+      };
+    }
+    const done = await applyAccept(dirs, input, expect);
+    recordUse('accept', done.accepted.map(item => item.id));
+    const notices = [...await autoUpload(run), ...(done.accepted.some(item => item.proof === 'owner_checked') ? [{ code: 'custody_owner_checked', message: 'Accepted because the owner said it was checked. gbrain could not confirm that.' }] : [])];
+    return { result: { ok: true, accepted: done.accepted.map(({ id, proof: how, version_id }) => ({ id, proof: how, version_id })), left_unverified: done.left_unverified, notices }, text: [...done.accepted.map(item => `Accepted ${item.id} (${item.proof}).${item.described_path ? ` To put it in place: gbrain custody get ${item.id} --out ${item.described_path}` : ''}`), ...(done.accepted.some(item => item.described_path) ? ['Programs read a file as soon as it is in place.'] : []), ...say(notices)] };
+  },
+
+  async 'auto-backup'(run) {
+    const choice = run.parsed.positionals[0];
+    if (choice !== 'on' && choice !== 'off') throw invalid('Use auto-backup on or auto-backup off.', { detail: { field: 'auto-backup' } });
+    const dirs = custodyDirs();
+    await withStore(dirs, async session => { writeState(dirs, { ...session.state, auto_backup: choice === 'on' }); });
+    return { result: { ok: true, auto_backup: choice === 'on' }, text: [choice === 'on' ? 'Automatic backup is on. It uploads only when storage is set up.' : 'Automatic backup is off. gbrain custody backup still works.'] };
+  },
+};
+
+const rows = (label: string, ids: readonly string[]): string[] => ids.length ? [`  ${label}: ${ids.join(', ')}`] : [];
+const applyHint = (command: string, hash: string): string[] => ['Nothing was changed. To apply it:', `  gbrain custody ${command} --apply --expect ${hash}`];
+const noStorage = (): Error => invalid('No storage is set up in the gbrain configuration.', { next: 'Use gbrain custody backup --out <file>, then move that file off this machine.', detail: { field: 'storage' } });
+
+function backupReply(done: BackupResult): Reply {
+  const result: Result = { ok: true, ...done };
+  if (!done.discoverable && done.state === 'exported' && done.object) throw custodyError('custody_backup_unverified', 'The backup was uploaded and reads back exactly, but listing the storage does not find it.', { changed: 'partial', next: 'Save the object name shown here with the recovery key. Then let this storage login list objects, and back up again once.', detail: { ...done, ok: false } });
+  if (done.omitted.length > 0 || done.pending_bundles.length > 0) throw custodyError('custody_backup_incomplete', done.omitted.length > 0 ? 'The backup is good, but something was left out.' : 'The backup is good, but a kept backup that could not be opened here is not part of it.', { changed: 'partial', detail: { ...done, ok: false } });
+  return {
+    result,
+    text: [`Backed up ${done.entries} stored version${done.entries === 1 ? '' : 's'} as ${done.bundle_id} to ${done.object ?? done.destination.replace(/^file:/, '')}.`, `SHA-256: ${done.bundle_sha256}`, `Save that hash with the recovery key ${done.recovery_id}. It proves later that a restored copy is this one.`, ...rows('left out on purpose', done.excluded.map(item => `${item.id} (${item.reason})`)),
+      ...(done.all_protected ? ['Every credential is protected.'] : [`Not protected yet: ${done.not_protected.map(item => `${item.id} (${item.reason})`).join(', ')}`]), ...(done.state === 'exported' ? ['Move this file off the machine. gbrain cannot see where it goes, so it never counts it as protection.'] : []), 'This worked as a backup of credentials. It does not mean that this machine can be destroyed.'],
+  };
+}
+
+function expected(parsed: Parsed): string | null {
+  const hash = parsed.value('expect');
+  if (parsed.has('apply') !== (hash !== null)) throw invalid('--apply and --expect go together. Preview first to get the hash.', { detail: { field: 'expect' } });
+  return hash;
+}
+
+const rulesFor = (run: Run, needSources = true) => destinationRules(custodyDirs(), needSources ? run.deps.openEngine ?? null : null, { git: run.parsed.has('allow-git-destination'), unchecked: !needSources || run.parsed.has('allow-unchecked-destination') });
+
+async function requireOwner(run: Run, question: string): Promise<void> {
+  const no = (message: string): never => { throw custodyError('custody_owner_needed', message); };
+  if (!run.person) no('This needs the owner at a terminal, or the recovery key.');
+  const answer = await (run.deps.ask ?? (prompt => promptLineStderr(prompt)))(`${question} Type yes: `);
+  if (answer?.trim().toLowerCase() !== 'yes') no('The owner did not say yes.');
+}
+
+export async function runCustody(args: string[], deps: CustodyDeps = {}): Promise<number> {
+  const out = deps.stdout ?? (text => { process.stdout.write(text); });
+  const err = deps.stderr ?? (text => { process.stderr.write(text); });
+  let json = args.includes('--json');
+  let exit = 0;
+  try {
+    const parsed = parseCustodyArgs(args);
+    ({ json } = parsed);
+    if (parsed.help) out(`${USAGE}\n`);
+    else {
+      const person = deps.person ?? personAtTerminal();
+      const key = async () => givenKey(parsed, deps);
+      const run: Run = {
+        parsed, deps, person, key, target: async () => deps.target !== undefined ? deps.target : configuredTarget(),
+        requireKey: async () => {
+          const given = await key();
+          if (given) return given;
+          if (!person) return keyRequired();
+          const typed = await (deps.askHidden ?? readHidden)('Recovery key (hidden): ');
+          return typed ? { key: await parseRecoveryKey(typed), source: 'prompt', path: null } : keyRequired();
+        },
+      };
+      sweepOutputs(custodyDirs());
+      const reply = await HANDLERS[parsed.command]!(run);
+      exit = reply.exit ?? 0;
+      out(json ? `${JSON.stringify(reply.result, null, 2)}\n` : `${reply.text.join('\n')}\n`);
+    }
+  } catch (caught) {
+    const failure = custodyFailure(caught);
+    exit = failure.exit;
+    if (json) out(`${JSON.stringify(failure.json, null, 2)}\n`); else err(`${failure.text}\n`);
+  }
+  setCliExitVerdict(exit);
+  return exit;
+}

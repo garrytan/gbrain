@@ -1,0 +1,118 @@
+/** Reading the store for `list`, `status` and the doctor. Takes no lock, needs no recovery key and changes nothing. */
+import { lstatSync } from 'node:fs';
+import { keptBundles, notProtected } from './bundle.ts';
+import type { CustodyDirs } from './change.ts';
+import { keyFileStatus, openVersion, summaryOf, type Notice } from './entries.ts';
+import { custodyError, isCustodyError } from './errors.ts';
+import { isInside } from './destination.ts';
+import { currentPath, keyFilesPresent, nearlyFull, openStore, readSealed, readState, storeStatus, strayFiles, usageOf, versionPath, whyUnprotected, type Session, type StoreUsage } from './state.ts';
+import type { CustodyState, VersionRecord } from './types.ts';
+
+export interface ListRow {
+  id: string; type: string | null; state: 'ready' | 'unverified' | 'invalid'; reason: string | null; description: string | null; source: string | null;
+  live: 'plaintext' | 'missing' | 'none'; sealed: boolean; backup: 'none' | 'stale' | 'exported' | 'uploaded'; protected: boolean; origin: string | null;
+}
+
+const liveState = (path: string | null): ListRow['live'] => {
+  if (path === null) return 'none';
+  try { lstatSync(path.startsWith('~/') ? `${process.env.HOME ?? ''}${path.slice(1)}` : path); return 'plaintext'; } catch { return 'missing'; }
+};
+
+async function rowOf(dirs: CustodyDirs, state: CustodyState, session: Session | null, record: VersionRecord, waiting: boolean): Promise<ListRow> {
+  const path = waiting ? versionPath(dirs, record.version_id) : currentPath(dirs, record.id);
+  const summary = summaryOf(state, record);
+  let reason: string | null = null, description: string | null = null;
+  if (!Buffer.isBuffer(readSealed(dirs, state, record, path))) reason = 'damaged';
+  else if (!session) reason = 'machine_key_missing';
+  else try { ({ description } = (await openVersion(session, session.machine.identity, record, path)).document.descriptor); } catch { reason = 'damaged'; }
+  return {
+    id: record.id, type: record.type, state: reason ? 'invalid' : waiting ? 'unverified' : 'ready', reason, description, source: record.described_path, live: liveState(record.described_path),
+    sealed: reason !== 'damaged', backup: summary.backup, protected: summary.protected && reason === null, origin: record.origin.status,
+  };
+}
+
+/** Works without the machine key, so an owner can still see what is stored. */
+async function sessionOrNull(dirs: CustodyDirs): Promise<Session | null> {
+  try { return await openStore(dirs); } catch (error) { if (isCustodyError(error, 'custody_machine_key_missing')) return null; throw error; }
+}
+
+export async function listCredentials(dirs: CustodyDirs): Promise<ListRow[]> {
+  if (storeStatus(dirs) === 'absent') return [];
+  const session = await sessionOrNull(dirs);
+  const state = session?.state ?? readState(dirs);
+  const rows: ListRow[] = [];
+  for (const entry of state.credentials) rows.push(await rowOf(dirs, state, session, entry.current, false));
+  for (const id of new Set(state.unverified.map(record => record.id))) rows.push(await rowOf(dirs, state, session, state.unverified.find(record => record.id === id && record.role === 'current') ?? state.unverified.find(record => record.id === id)!, true));
+  for (const stray of strayFiles(dirs, state)) if (stray.reason === 'unknown_copy') rows.push({ id: stray.id, type: null, state: 'invalid', reason: stray.reason, description: null, source: null, live: 'none', sealed: false, backup: 'none', protected: false, origin: null });
+  return rows.sort((a, b) => a.id < b.id ? -1 : 1);
+}
+
+export async function statusOf(dirs: CustodyDirs, id: string): Promise<ListRow & { versions: Array<{ version_id: string; role: string; created_at: string; origin: string; protected: boolean }> }> {
+  const state = readState(dirs);
+  const row = (await listCredentials(dirs)).find(item => item.id === id);
+  if (!row) throw custodyError('custody_not_found', 'No stored credential has that name.');
+  const entry = state.credentials.find(item => item.id === id);
+  const waiting = state.unverified.filter(record => record.id === id);
+  return { ...row, versions: [...(entry ? [entry.current, ...entry.previous] : []), ...waiting].map(record => ({ version_id: record.version_id, role: waiting.includes(record) ? 'unverified' : record.role, created_at: record.updated_at, origin: record.origin.status, protected: whyUnprotected(state, record) === null })) };
+}
+
+export interface StoreSummary {
+  initialized: boolean; recovery_id: string | null; confirmed: boolean; recovery_key_on_machine: boolean; credentials: number; invalid: number; unprotected: number; unverified: number; blocked: string[];
+  last_backup: { at: string; destination: string; state: string } | null; auto_backup: boolean | null; storage_configured: boolean; store_usage: StoreUsage | null; known_key_files: string[];
+  machine_key: { id: string; path: string; state: string } | null; drafts: string[]; pending_bundles: string[]; live_pending: unknown[]; keys_still_needed: unknown[]; managed_inventory: string | null; notices: Notice[];
+}
+
+export async function storeSummary(dirs: CustodyDirs, storageConfigured: boolean): Promise<StoreSummary> {
+  const pending = keptBundles(dirs).map(item => item.bundle_id);
+  if (storeStatus(dirs) === 'absent') {
+    return { initialized: false, recovery_id: null, confirmed: false, recovery_key_on_machine: false, credentials: 0, invalid: 0, unprotected: 0, unverified: 0, blocked: [], last_backup: null, auto_backup: null, storage_configured: storageConfigured, store_usage: null, known_key_files: [], machine_key: null, drafts: [], pending_bundles: pending, live_pending: [], keys_still_needed: [], managed_inventory: null, notices: [] };
+  }
+  const state = readState(dirs);
+  const rows = await listCredentials(dirs);
+  const files = keyFilesPresent(state);
+  const last = state.receipts.at(-1);
+  const full = nearlyFull(state);
+  return {
+    initialized: true, recovery_id: state.recovery.recovery_id, confirmed: state.recovery.confirmed_at !== null, recovery_key_on_machine: files.length > 0,
+    credentials: state.credentials.length, invalid: rows.filter(row => row.state === 'invalid').length, unprotected: notProtected(state).length, unverified: new Set(state.unverified.map(record => record.id)).size, blocked: [],
+    last_backup: last ? { at: last.at, destination: last.destination, state: last.state } : null, auto_backup: state.auto_backup, storage_configured: storageConfigured, store_usage: usageOf(state), known_key_files: files,
+    machine_key: { id: state.machine_key.id, path: state.machine_key.path, state: await keyFileStatus(state) }, drafts: state.drafts.map(draft => draft.draft_id), pending_bundles: pending,
+    live_pending: state.live_pending.map(item => ({ id: item.id, version_id: item.version_id, native_file: null, peer_paths: item.peer_paths })), keys_still_needed: state.keys_still_needed, managed_inventory: state.managed_inventory,
+    notices: [
+      ...(files.length ? [{ code: 'custody_key_on_machine', message: 'A recovery key file is still on this machine. Save the key in two other places first, then delete only that file.', detail: { files } }] : []),
+      ...(full ? [{ code: 'custody_store_nearly_full', message: `The store has used ${full.percent}% of its ${full.limit} limit. Preview gbrain custody remove for a credential the owner no longer needs.`, detail: full }] : []),
+      ...(pending.length ? [{ code: 'custody_pending_bundle', message: 'A restored backup could not be opened here and is kept unopened.', ids: pending }] : []),
+    ],
+  };
+}
+
+export interface Finding { code: string; id: string | null; path: string | null; line: number | null; fix: string; snippet: string | null }
+
+/** Everything an owner should fix, each with one safe step. */
+export async function examineStore(dirs: CustodyDirs): Promise<Finding[]> {
+  const finding = (code: string, fix: string, more: Partial<Finding> = {}): Finding => ({ code, id: null, path: null, line: null, fix, snippet: null, ...more });
+  if (storeStatus(dirs) === 'absent') return keptBundles(dirs).map(item => finding('custody_pending_bundle', `Import it with gbrain custody restore ${item.path} and its recovery key.`, { path: item.path }));
+  let state: CustodyState;
+  const found: Finding[] = [];
+  try { state = readState(dirs); await openStore(dirs); }
+  catch (error) {
+    if (!isCustodyError(error)) throw error;
+    found.push(finding(error.custodyCode, error.suggestion ?? '', { path: typeof error.facts.path === 'string' ? error.facts.path : null }));
+    if (!isCustodyError(error, 'custody_machine_key_missing')) return found;
+    state = readState(dirs);
+  }
+  for (const row of await listCredentials(dirs)) {
+    if (row.reason === 'damaged') found.push(finding('custody_entry_damaged', 'Keep this machine and every backup. Try the previous version or an older bundle.', { id: row.id }));
+    if (row.reason === 'unknown_copy') found.push(finding('custody_unknown_copy', 'This store does not know that encrypted file, so it is never used. Move it out of the folder once you know where it came from.', { id: row.id }));
+  }
+  for (const stray of strayFiles(dirs, state)) if (stray.reason === 'older_copy') found.push(finding('custody_older_copy', 'An older copy was put in place of the current one. Restore the current file, or read the older version with --previous.', { id: stray.id }));
+  for (const { id, reason } of notProtected(state)) {
+    const fix = reason === 'custody_unverified' ? `Preview gbrain custody accept ${id}.` : reason === 'custody_recovery_unconfirmed' ? 'Pipe the saved recovery key into gbrain custody recovery confirm --recovery-key-stdin.' : reason === 'custody_restore_unproven' ? 'Run gbrain custody recovery confirm with the saved key.' : 'Run gbrain custody backup.';
+    found.push(finding(reason, fix, { id }));
+  }
+  for (const path of keyFilesPresent(state)) found.push(finding(isInside(path, dirs.home) ? 'custody_key_in_gbrain_folder' : 'custody_key_on_machine', 'Save the recovery key in two places away from this machine, then delete this file.', { path }));
+  for (const item of keptBundles(dirs)) found.push(finding('custody_pending_bundle', `Import it with gbrain custody restore ${item.path} and its recovery key.`, { path: item.path }));
+  for (const draft of state.drafts) found.push(finding('custody_draft', 'An interrupted edit is kept as an encrypted draft.', { id: draft.id }));
+  if (state.managed_inventory === 'unknown') found.push(finding('custody_inventory_unknown', 'gbrain no longer knows which files hold credentials, because the older store could not be read. Keep that older folder and its key.'));
+  return found;
+}

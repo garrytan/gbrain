@@ -5,7 +5,7 @@ Every gbrain error carries a stable `code`. Read `code` first and fall back to `
 (older servers send only `error`); then follow `fix.next` as described in
 [AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md). Exit codes are in [exit codes](exit-codes.md).
 Offline, `gbrain errors <code>` prints the full row and `gbrain errors --changed` lists legacy pairs.
-For all 1034 codes with full `why`, `next step`, `verify`, and override details, see the
+For all 1063 codes with full `why`, `next step`, `verify`, and override details, see the
 [Error codes catalog](../reference/error-codes-catalog.md).
 
 **Say to your agent:** *"gbrain returned an error code I don't recognize. Look it up and tell me what to do."*
@@ -143,6 +143,35 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="cost_cap_exceeded"></a>[`cost_cap_exceeded`](../reference/error-codes-catalog.md#cost_cap_exceeded) | server | 1 | The run reached its cost cap before finishing. |
 | <a id="cost_preview_requires_yes"></a>[`cost_preview_requires_yes`](../reference/error-codes-catalog.md#cost_preview_requires_yes) | consent | 1 | Cost preview requires yes. |
 | <a id="cursor_stale"></a>[`cursor_stale`](../reference/error-codes-catalog.md#cursor_stale) | caller | 1 | The episode page cursor is no longer valid. |
+| <a id="custody_accept_partial"></a>[`custody_accept_partial`](../reference/error-codes-catalog.md#custody_accept_partial) | server | 1 | Some restored credentials were accepted and others stopped at a conflict. |
+| <a id="custody_already_initialized"></a>[`custody_already_initialized`](../reference/error-codes-catalog.md#custody_already_initialized) | caller | 2 | This gbrain home already has a credential store; nothing changed. |
+| <a id="custody_backup_incomplete"></a>[`custody_backup_incomplete`](../reference/error-codes-catalog.md#custody_backup_incomplete) | server | 1 | The backup is good but leaves something out. |
+| <a id="custody_backup_unverified"></a>[`custody_backup_unverified`](../reference/error-codes-catalog.md#custody_backup_unverified) | server | 1 | The upload failed, read back different, or can't be found by listing. |
+| <a id="custody_damaged"></a>[`custody_damaged`](../reference/error-codes-catalog.md#custody_damaged) | server | 1 | The backup is cut short, altered, or was not written by a gbrain store with this recovery key. Nothing was written. |
+| <a id="custody_destination_exists"></a>[`custody_destination_exists`](../reference/error-codes-catalog.md#custody_destination_exists) | caller | 2 | The output path already exists; nothing was written. |
+| <a id="custody_destination_unsafe"></a>[`custody_destination_unsafe`](../reference/error-codes-catalog.md#custody_destination_unsafe) | caller | 2 | The output path is not a safe place for a secret or a key; nothing was written. |
+| <a id="custody_entry_damaged"></a>[`custody_entry_damaged`](../reference/error-codes-catalog.md#custody_entry_damaged) | server | 1 | One encrypted credential file is missing or altered. Other credentials keep working. |
+| <a id="custody_exists"></a>[`custody_exists`](../reference/error-codes-catalog.md#custody_exists) | caller | 2 | A credential with this name already exists; nothing changed. |
+| <a id="custody_input_invalid"></a>[`custody_input_invalid`](../reference/error-codes-catalog.md#custody_input_invalid) | caller | 2 | A gbrain custody command got a bad name, type, flag, mode, size or content shape; nothing changed. |
+| <a id="custody_key_beside_backup"></a>[`custody_key_beside_backup`](../reference/error-codes-catalog.md#custody_key_beside_backup) | caller | 2 | The backup would be written beside a recovery key file; nothing was written. |
+| <a id="custody_lock_busy"></a>[`custody_lock_busy`](../reference/error-codes-catalog.md#custody_lock_busy) | retryable | 1 | Another custody command holds the lock. |
+| <a id="custody_machine_key_missing"></a>[`custody_machine_key_missing`](../reference/error-codes-catalog.md#custody_machine_key_missing) | server | 1 | This machine's own key is missing, unsafe or belongs to another store. Live credential files keep working. |
+| <a id="custody_not_found"></a>[`custody_not_found`](../reference/error-codes-catalog.md#custody_not_found) | caller | 1 | No stored credential, version or bundle has this name. |
+| <a id="custody_not_initialized"></a>[`custody_not_initialized`](../reference/error-codes-catalog.md#custody_not_initialized) | caller | 2 | This gbrain home has no encrypted credential store yet. |
+| <a id="custody_not_protected"></a>[`custody_not_protected`](../reference/error-codes-catalog.md#custody_not_protected) | server | 1 | At least one credential has no proven, restorable backup. |
+| <a id="custody_owner_needed"></a>[`custody_owner_needed`](../reference/error-codes-catalog.md#custody_owner_needed) | caller | 2 | The command needs the owner's yes at a terminal, or the recovery key; nothing changed. |
+| <a id="custody_preview_changed"></a>[`custody_preview_changed`](../reference/error-codes-catalog.md#custody_preview_changed) | caller | 1 | Something changed since the preview; nothing was applied. |
+| <a id="custody_recovery_key_required"></a>[`custody_recovery_key_required`](../reference/error-codes-catalog.md#custody_recovery_key_required) | caller | 2 | The command needs the recovery key and none was given. |
+| <a id="custody_recovery_mismatch"></a>[`custody_recovery_mismatch`](../reference/error-codes-catalog.md#custody_recovery_mismatch) | server | 1 | The given recovery key doesn't match this machine's recovery setting: it is the wrong key, or the setting was changed. |
+| <a id="custody_restore_conflict"></a>[`custody_restore_conflict`](../reference/error-codes-catalog.md#custody_restore_conflict) | caller | 1 | Something here already has that name, version or path; nothing was written. |
+| <a id="custody_restore_partial"></a>[`custody_restore_partial`](../reference/error-codes-catalog.md#custody_restore_partial) | server | 1 | The credentials were restored, but some output files were not written. |
+| <a id="custody_restore_unproven"></a>[`custody_restore_unproven`](../reference/error-codes-catalog.md#custody_restore_unproven) | server | 1 | The recovery key matches, but the stored backup did not restore. |
+| <a id="custody_state_unusable"></a>[`custody_state_unusable`](../reference/error-codes-catalog.md#custody_state_unusable) | server | 1 | The credential store's record is missing, damaged or not private. |
+| <a id="custody_stdin_tty"></a>[`custody_stdin_tty`](../reference/error-codes-catalog.md#custody_stdin_tty) | caller | 2 | A stdin option was used on a terminal; nothing was read. |
+| <a id="custody_storage_error"></a>[`custody_storage_error`](../reference/error-codes-catalog.md#custody_storage_error) | server | 1 | Storage or a disk failed during a custody command. |
+| <a id="custody_store_full"></a>[`custody_store_full`](../reference/error-codes-catalog.md#custody_store_full) | caller | 2 | The result would pass the store's limits; nothing was added. |
+| <a id="custody_unprotected_loss"></a>[`custody_unprotected_loss`](../reference/error-codes-catalog.md#custody_unprotected_loss) | consent | 3 | The command would replace or remove a credential version that has no proven backup; nothing changed. |
+| <a id="custody_wrong_recovery_key"></a>[`custody_wrong_recovery_key`](../reference/error-codes-catalog.md#custody_wrong_recovery_key) | caller | 1 | The key doesn't open this backup. A damaged file header can look the same. |
 | <a id="cycle_already_running"></a>[`cycle_already_running`](../reference/error-codes-catalog.md#cycle_already_running) | retryable | 1 | Another maintenance cycle holds the brain cycle lock, so this run skipped instead of waiting. |
 | <a id="cycle_failed"></a>[`cycle_failed`](../reference/error-codes-catalog.md#cycle_failed) | server | 1 | The maintenance (dream) cycle failed, or a phase threw and was contained so later phases could run. |
 | <a id="d_sel_too_small"></a>[`d_sel_too_small`](../reference/error-codes-catalog.md#d_sel_too_small) | caller | 1 | The selection split has too few tasks for meaningful validation. |

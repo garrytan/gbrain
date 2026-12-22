@@ -1,0 +1,110 @@
+/**
+ * The two private keys. Each is one line in one private file, written straight to its own place and never staged: the
+ * machine key outside every gbrain folder, the recovery key wherever the owner says. Nothing here prints or logs a key.
+ */
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join } from 'node:path';
+import { flushDirectory } from '../fs-durable.ts';
+import { isIdentity, machineKeyIdOf, newIdentity, recipientOf, recoveryIdOf } from './envelope.ts';
+import { custodyError, invalid } from './errors.ts';
+
+export interface OpenKey { identity: string; recipient: string; id: string }
+
+const MAX_KEY_FILE_BYTES = 4096;
+const octal = (mode: number): string => (mode & 0o777).toString(8).padStart(4, '0');
+
+export function machineKeyFolder(): string {
+  const config = process.env.XDG_CONFIG_HOME;
+  return join(config && isAbsolute(config) ? config : join(homedir(), '.config'), 'gbrain-machine-key');
+}
+
+export type KeyFileProblem =
+  | { problem: 'missing' } | { problem: 'not_regular' } | { problem: 'other_owner' } | { problem: 'unsafe_permissions'; mode: string };
+
+/** Reads a key file only when it is a regular private file of this user. The checks and the read share one descriptor. */
+export function readPrivateKeyFile(path: string): Buffer | KeyFileProblem {
+  let fd: number;
+  try {
+    if (lstatSync(path).isSymbolicLink()) return { problem: 'not_regular' };
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { problem: 'missing' };
+    if (code === 'ELOOP') return { problem: 'not_regular' };
+    if (code === 'EACCES') return { problem: 'other_owner' };
+    throw error;
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_KEY_FILE_BYTES) return { problem: 'not_regular' };
+    if (process.getuid && stat.uid !== process.getuid()) return { problem: 'other_owner' };
+    if (process.platform !== 'win32' && (stat.mode & 0o077) !== 0) return { problem: 'unsafe_permissions', mode: octal(stat.mode) };
+    return readFileSync(fd);
+  } finally { closeSync(fd); }
+}
+
+/** Trims only the whitespace around the key. A key with one wrong character fails its own checksum here. */
+async function parseKey(bytes: Buffer): Promise<{ identity: string; recipient: string } | null> {
+  const identity = bytes.toString('latin1').trim();
+  if (!isIdentity(identity)) return null;
+  try { return { identity, recipient: await recipientOf(identity) }; } catch { return null; }
+}
+
+export async function parseRecoveryKey(bytes: Buffer): Promise<OpenKey> {
+  const parsed = bytes.length <= MAX_KEY_FILE_BYTES ? await parseKey(bytes) : null;
+  if (!parsed) throw invalid('That is not a complete gbrain recovery key.', { next: 'Give the one saved line that starts with AGE-SECRET-KEY-PQ-1, exactly as it was saved.', detail: { field: 'recovery_key' } });
+  return { ...parsed, id: recoveryIdOf(parsed.recipient) };
+}
+
+export async function readRecoveryKeyFile(path: string): Promise<OpenKey> {
+  const read = readPrivateKeyFile(path);
+  if (Buffer.isBuffer(read)) return parseRecoveryKey(read);
+  const next = read.problem === 'unsafe_permissions' ? `Run chmod 600 on the key file (its mode is ${read.mode}, and it has to be 0600).` : 'Give a regular private file that this user owns, or pipe the key with --recovery-key-stdin.';
+  throw invalid(read.problem === 'unsafe_permissions' ? 'Other users can read the recovery key file.' : 'The recovery key file is missing or is not a private regular file of this user.', { next, reason: read.problem, detail: { field: 'recovery_key_file' } });
+}
+
+export async function openMachineKey(expected: { id: string; path: string }): Promise<OpenKey> {
+  const fail = (reason: string, message: string, next?: string): never => {
+    throw custodyError('custody_machine_key_missing', message, { reason, ...(next ? { next } : {}), detail: { path: expected.path, machine_key_id: expected.id } });
+  };
+  const read = readPrivateKeyFile(expected.path);
+  if (!Buffer.isBuffer(read)) {
+    if (read.problem === 'unsafe_permissions') return fail(read.problem, 'Other users can read this machine\'s key file.', `Run chmod 600 on the key file (its mode is ${read.mode}, and it has to be 0600).`);
+    return fail(read.problem, read.problem === 'missing' ? 'This machine\'s key file is missing.' : 'This machine\'s key file is not a private regular file of this user.');
+  }
+  const parsed = await parseKey(read);
+  if (!parsed || machineKeyIdOf(parsed.recipient) !== expected.id) return fail('mismatch', 'The file at the machine key\'s path is not this store\'s key.');
+  return { ...parsed, id: expected.id };
+}
+
+/** Creates `path` 0600 with exclusive creation, so a second command can never overwrite a key, and syncs it and its folder. */
+export function writeKeyFile(path: string, identity: string): void {
+  const folder = dirname(path);
+  const created = existsSync(folder) ? undefined : mkdirSync(folder, { recursive: true, mode: 0o700 });
+  let fd: number;
+  try { fd = openSync(path, 'wx', 0o600); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw custodyError('custody_destination_exists', 'A file already exists where the key would go.');
+    throw error;
+  }
+  try {
+    writeSync(fd, `${identity}\n`);
+    fsyncSync(fd);
+  } finally { closeSync(fd); }
+  if (readFileSync(path, 'latin1') !== `${identity}\n`) throw custodyError('custody_storage_error', 'The key file did not read back as written.');
+  flushDirectory(folder);
+  if (created) flushDirectory(dirname(created));
+}
+
+export async function newMachineKey(): Promise<OpenKey & { defaultPath: string }> {
+  const identity = await newIdentity();
+  const recipient = await recipientOf(identity);
+  const id = machineKeyIdOf(recipient);
+  return { identity, recipient, id, defaultPath: join(machineKeyFolder(), `${id}.key`) };
+}
+export async function newRecoveryKey(): Promise<OpenKey> {
+  const identity = await newIdentity();
+  const recipient = await recipientOf(identity);
+  return { identity, recipient, id: recoveryIdOf(recipient) };
+}

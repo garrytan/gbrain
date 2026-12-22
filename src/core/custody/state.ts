@@ -1,0 +1,279 @@
+/**
+ * The store: what `state.json` says, who may open it, and the lock and recovery that every writing command goes through.
+ *
+ * Reading needs no lock and never repairs anything. Writing takes the lock, finishes what an earlier crash left, and only
+ * then runs, so a command always starts from a whole set.
+ */
+import { randomBytes } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { gbrainPath } from '../config.ts';
+import { flushDirectory } from '../fs-durable.ts';
+import { acquireNativeLock } from '../persistence/native-lock.ts';
+import { digestAt, finishChange, locateSealed, reachedStep, statePath, sweepStaging, writeNewPrivateFile, writeState, type CustodyDirs } from './change.ts';
+import { EnvelopeError, isRecipient, machineKeyIdOf, openRaw, recoveryCheck, recoveryIdOf, sameHex } from './envelope.ts';
+import { custodyError } from './errors.ts';
+import { openMachineKey, type OpenKey } from './keys.ts';
+import { BUNDLE_ID, CREDENTIAL_ID, CREDENTIAL_TYPES, VERSION_ID, type CustodyState, type VersionRecord } from './types.ts';
+
+export const MAX_STORED_BYTES = 64 * 1024 * 1024;
+export const MAX_STORED_VERSIONS = 1000;
+export const MAX_CREDENTIALS = 1000;
+const LOCK_WAIT_MS = 10_000;
+
+export interface Session { dirs: CustodyDirs; state: CustodyState; machine: OpenKey; authKey: Buffer }
+
+export function custodyDirs(home: string = gbrainPath()): CustodyDirs {
+  return { home, custody: join(home, 'custody'), creds: join(home, 'creds') };
+}
+export const currentPath = (dirs: CustodyDirs, id: string): string => join(dirs.creds, `${id}.yaml.age`);
+export const versionPath = (dirs: CustodyDirs, versionId: string): string => join(dirs.custody, 'versions', `${versionId}.age`);
+export const pendingBundlePath = (dirs: CustodyDirs, bundleId: string): string => join(dirs.home, 'custody-pending', `${bundleId}.age`);
+
+/** Every stored version with the file that holds it now. */
+export function* storedFiles(dirs: CustodyDirs, state: CustodyState): Generator<{ record: VersionRecord; path: string; place: 'current' | 'previous' | 'unverified' }> {
+  for (const entry of state.credentials) {
+    yield { record: entry.current, path: currentPath(dirs, entry.id), place: 'current' };
+    for (const record of entry.previous) yield { record, path: versionPath(dirs, record.version_id), place: 'previous' };
+  }
+  for (const record of state.unverified) yield { record, path: versionPath(dirs, record.version_id), place: 'unverified' };
+}
+
+const listFolder = (path: string): string[] => {
+  try { return readdirSync(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
+};
+export const sealedFilesIn = (dirs: CustodyDirs): string[] => listFolder(dirs.creds).filter(name => name.endsWith('.yaml.age'));
+
+export const switchPath = (dirs: CustodyDirs): string => join(dirs.home, 'custody-switch.json');
+export interface SwitchRecord { version: 1; building: string; previous: string; credentials: string[]; credentials_to: string }
+
+/** Finishes the folder moves of `init --start-over`. Each is skipped when it was already made. Call only under the lock. */
+export function finishSwitch(dirs: CustodyDirs): void {
+  if (!existsSync(switchPath(dirs))) return;
+  let record: SwitchRecord;
+  try { record = JSON.parse(readFileSync(switchPath(dirs), 'utf8')) as SwitchRecord; } catch { return unusable('malformed', 'The record of an unfinished start-over cannot be read.'); }
+  const building = join(dirs.home, record.building);
+  const previous = join(dirs.home, record.previous);
+  if (!/^custody\.new-[0-9a-f]+$/.test(record.building) || !/^custody\.old-[\w-]+$/.test(record.previous) || !record.credentials.every(name => name === basename(name))) return unusable('malformed', 'The record of an unfinished start-over is damaged.');
+  if (existsSync(building)) {
+    reachedStep('switch_recorded');
+    if (!existsSync(previous)) { if (existsSync(dirs.custody)) renameSync(dirs.custody, previous); else mkdirSync(previous, { mode: 0o700 }); }
+    mkdirSync(record.credentials_to, { recursive: true, mode: 0o700 });
+    for (const name of record.credentials) if (existsSync(join(dirs.creds, name))) { renameSync(join(dirs.creds, name), join(record.credentials_to, name)); reachedStep('switch_credential'); }
+    flushDirectory(record.credentials_to); flushDirectory(dirname(record.credentials_to));
+    if (existsSync(dirs.creds)) flushDirectory(dirs.creds);
+    flushDirectory(dirs.home);
+    reachedStep('switch_moved');
+    renameSync(building, dirs.custody);
+    flushDirectory(dirs.home);
+  }
+  unlinkSync(switchPath(dirs));
+  flushDirectory(dirs.home);
+}
+
+/** What an earlier store left behind. Any of it means the store is damaged, never that this home is new. */
+export function storeStatus(dirs: CustodyDirs): 'absent' | 'present' | 'damaged' {
+  if (existsSync(switchPath(dirs))) return 'damaged';
+  if (existsSync(statePath(dirs))) return 'present';
+  if (existsSync(dirs.custody) || sealedFilesIn(dirs).length > 0
+    || listFolder(dirs.home).some(name => name.startsWith('custody.old-'))) return 'damaged';
+  return 'absent';
+}
+
+const unusable = (reason: string, message: string, next?: string): never => { throw custodyError('custody_state_unusable', message, { reason, ...(next ? { next } : {}) }); };
+
+const octal = (mode: number): string => (mode & 0o777).toString(8).padStart(4, '0');
+function requirePrivate(path: string, wanted: 0o600 | 0o700): void {
+  const stat = lstatSync(path);
+  if (wanted === 0o700 ? !stat.isDirectory() : !stat.isFile()) unusable('malformed', `The store's ${basename(path)} is not a regular ${wanted === 0o700 ? 'folder' : 'file'}.`);
+  if (process.getuid && stat.uid !== process.getuid()) unusable('unsafe_permissions', `Another user owns the store's ${basename(path)}.`, 'Have the owner of this gbrain home check who changed the file.');
+  if (process.platform !== 'win32' && (stat.mode & 0o077) !== 0) {
+    unusable('unsafe_permissions', `Other users can read the store's ${basename(path)}.`, `Run chmod ${wanted.toString(8)} ${path} (its mode is ${octal(stat.mode)}, and it has to be ${octal(wanted)}).`);
+  }
+}
+
+const HEX64 = /^[0-9a-f]{64}$/;
+function isVersionRecord(value: unknown): value is VersionRecord {
+  const record = value as VersionRecord;
+  return typeof record === 'object' && record !== null && CREDENTIAL_ID.test(record.id) && VERSION_ID.test(record.version_id)
+    && CREDENTIAL_TYPES.includes(record.type) && Number.isSafeInteger(record.size) && HEX64.test(record.sealed_sha256)
+    && typeof record.origin?.status === 'string' && typeof record.excluded === 'boolean' && typeof record.contested === 'boolean';
+}
+
+/** Checks the shape that later code relies on, so a damaged or hand-edited file stops here and not half-way through a write. */
+function isState(value: unknown): value is CustodyState {
+  const state = value as CustodyState;
+  if (typeof state !== 'object' || state === null || state.version !== 1) return false;
+  const lists = [state.credentials, state.unverified, state.drafts, state.accepting, state.pending_bundles, state.live_pending, state.keys_still_needed, state.receipts, state.never_readable, state.recovery?.restore_proofs, state.recovery?.known_key_files];
+  if (!lists.every(Array.isArray) || typeof state.machine_key?.path !== 'string' || typeof state.auto_backup !== 'boolean') return false;
+  if (!state.credentials.every(entry => CREDENTIAL_ID.test(entry.id) && entry.current?.id === entry.id && Array.isArray(entry.previous) && [entry.current, ...entry.previous].every(isVersionRecord))) return false;
+  if (!state.unverified.every(isVersionRecord) || !state.pending_bundles.every(bundle => BUNDLE_ID.test(bundle.bundle_id))) return false;
+  const ids = state.credentials.map(entry => entry.id);
+  const versions = [...state.credentials.flatMap(entry => [entry.current, ...entry.previous]), ...state.unverified].map(record => record.version_id);
+  return new Set(ids).size === ids.length && new Set(versions).size === versions.length;
+}
+
+/** Reads the record without any key. Throws when there is no store, or when it cannot be trusted. */
+export function readState(dirs: CustodyDirs): CustodyState {
+  const status = storeStatus(dirs);
+  if (status === 'absent') throw custodyError('custody_not_initialized', 'This gbrain home has no encrypted credential store yet.');
+  if (status === 'damaged') return unusable('missing', 'The store\'s record is missing, but some of its files are still here.');
+  requirePrivate(dirs.custody, 0o700);
+  requirePrivate(statePath(dirs), 0o600);
+  let parsed: unknown;
+  try { parsed = JSON.parse(readFileSync(statePath(dirs), 'utf8')); } catch { return unusable('malformed', 'The store\'s record cannot be read.'); }
+  if (!isState(parsed)) return unusable('malformed', 'The store\'s record does not have the expected shape.');
+  if (!isRecipient(parsed.recovery.recipient) || recoveryIdOf(parsed.recovery.recipient) !== parsed.recovery.recovery_id
+    || !isRecipient(parsed.machine_key.recipient) || machineKeyIdOf(parsed.machine_key.recipient) !== parsed.machine_key.id) {
+    return unusable('check_failed', 'A key setting in the store\'s record does not match its own id.');
+  }
+  return parsed;
+}
+
+/** Opens the store with this machine's key and proves the recovery setting before anything relies on it. */
+export async function openStore(dirs: CustodyDirs): Promise<Session> {
+  const state = readState(dirs);
+  const machine = await openMachineKey(state.machine_key);
+  let authKey: Buffer;
+  try { authKey = await openRaw(Buffer.from(state.recovery.auth_key_sealed_b64, 'base64'), machine.identity, 1); }
+  catch (error) { if (error instanceof EnvelopeError) return unusable('check_failed', 'The store\'s recovery setting cannot be opened with this machine\'s key.'); throw error; }
+  if (!sameHex(state.recovery.check, recoveryCheck(authKey, state.recovery.recipient))) return unusable('check_failed', 'The store\'s recovery setting was changed or is damaged.');
+  return { dirs, state, machine, authKey };
+}
+
+export async function withStoreLock<T>(dirs: CustodyDirs, work: () => Promise<T>): Promise<T> {
+  mkdirSync(dirs.home, { recursive: true, mode: 0o700 });
+  const lock = await acquireNativeLock(join(dirs.home, 'custody.lock'), { timeoutMs: LOCK_WAIT_MS });
+  if (!lock) throw custodyError('custody_lock_busy', 'Another custody command is still running after 10 seconds.');
+  try { finishSwitch(dirs); return await work(); } finally { await lock.release(); }
+}
+
+/** Finishes file moves that a crash interrupted. Needs no key. Call only under the lock. */
+export function finishInterrupted(dirs: CustodyDirs): CustodyState {
+  let state = readState(dirs);
+  if (state.applying) {
+    const finished = finishChange(dirs, state);
+    state = finished.state;
+    if (finished.foreign.length > 0) {
+      throw custodyError('custody_entry_damaged', 'An encrypted file was changed while an earlier command was unfinished. It was kept, not overwritten.', { reason: 'altered', changed: 'partial', detail: { files: finished.foreign.map(path => basename(path)) } });
+    }
+  }
+  sweepStaging(dirs, state);
+  return state;
+}
+
+/** Runs one writing command: lock, finish earlier work, open, run. */
+export async function withStore<T>(dirs: CustodyDirs, work: (session: Session) => Promise<T>): Promise<T> {
+  return withStoreLock(dirs, async () => {
+    finishInterrupted(dirs);
+    const session = await openStore(dirs);
+    if (session.state.accepting.length > 0) await (await import('./accept.ts')).finishAccepting(session);
+    return work(session);
+  });
+}
+
+/**
+ * Publishes a new store in one rename. Files for `creds/` go out staged and listed in `applying`, so a crash after the
+ * rename is finished by the next command and a crash before it leaves a home with no store.
+ */
+export function publishNewStore(dirs: CustodyDirs, state: CustodyState, files: { versions: ReadonlyArray<{ versionId: string; bytes: Buffer }>; current: ReadonlyArray<{ id: string; bytes: Buffer; digest: string }> }): CustodyState {
+  for (const name of listFolder(dirs.home)) if (/^custody\.new-[0-9a-f]+$/.test(name)) rmSync(join(dirs.home, name), { recursive: true, force: true });
+  for (const name of listFolder(dirs.creds)) if (/^\.staged-[0-9a-f]{16}$/.test(name)) rmSync(join(dirs.creds, name), { recursive: true, force: true });
+  const building = join(dirs.home, `custody.new-${randomBytes(8).toString('hex')}`);
+  const op = randomBytes(8).toString('hex');
+  try {
+    mkdirSync(join(building, 'versions'), { recursive: true, mode: 0o700 });
+    for (const file of files.versions) writeNewPrivateFile(join(building, 'versions', `${file.versionId}.age`), file.bytes);
+    flushDirectory(join(building, 'versions'));
+    reachedStep('new_versions');
+    const staging = join(dirs.creds, `.staged-${op}`);
+    if (files.current.length > 0) {
+      const madeCreds = !existsSync(dirs.creds);
+      mkdirSync(staging, { recursive: true, mode: 0o700 });
+      for (const file of files.current) writeNewPrivateFile(join(staging, `${file.id}.age`), file.bytes);
+      flushDirectory(staging); flushDirectory(dirs.creds);
+      if (madeCreds) flushDirectory(dirs.home);
+      reachedStep('new_staged');
+    }
+    const next: CustodyState = {
+      ...state,
+      applying: files.current.length === 0 ? null : {
+        op, kind: 'create', files: files.current.map(file => ({ staged: join(staging, `${file.id}.age`), target: currentPath(dirs, file.id), keep_as: null, old_sha256: null, new_sha256: file.digest })),
+      },
+    };
+    writeState({ ...dirs, custody: building }, next);
+    reachedStep('new_ready');
+    renameSync(building, dirs.custody);
+    flushDirectory(dirs.home);
+    reachedStep('new_published');
+    return finishChange(dirs, next).state;
+  } catch (error) {
+    rmSync(building, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+/** The recorded bytes of one version, or why they are not usable. A read never repairs and never uses another file instead. */
+export function readSealed(dirs: CustodyDirs, state: CustodyState, record: VersionRecord, path: string): Buffer | { damaged: 'missing' | 'altered' } {
+  const bytes = locateSealed(state, path, record.sealed_sha256);
+  if (bytes) return bytes;
+  let found: string | null = null;
+  try { found = digestAt(path); } catch { return { damaged: 'altered' }; }
+  return { damaged: found === null ? 'missing' : 'altered' };
+}
+
+/** Encrypted files that no record names: an older copy put back by hand, or one left from a removed credential. */
+export function strayFiles(dirs: CustodyDirs, state: CustodyState): Array<{ id: string; reason: 'older_copy' | 'unknown_copy' }> {
+  const known = new Map(state.credentials.map(entry => [entry.id, entry]));
+  const stray: Array<{ id: string; reason: 'older_copy' | 'unknown_copy' }> = [];
+  for (const name of sealedFilesIn(dirs)) {
+    const id = name.slice(0, -'.yaml.age'.length);
+    const entry = known.get(id);
+    if (!entry) { if (!state.applying?.files.some(file => basename(file.target) === name)) stray.push({ id, reason: 'unknown_copy' }); continue; }
+    let digest: string | null = null;
+    try { digest = digestAt(join(dirs.creds, name)); } catch { continue; }
+    if (digest !== entry.current.sealed_sha256 && entry.previous.some(record => record.sealed_sha256 === digest)) stray.push({ id, reason: 'older_copy' });
+  }
+  return stray;
+}
+
+export interface StoreUsage { bytes: number; versions: number; descriptors: number }
+export function usageOf(state: CustodyState): StoreUsage {
+  const versions = [...state.credentials.flatMap(entry => [entry.current, ...entry.previous]), ...state.unverified];
+  return { bytes: versions.reduce((sum, record) => sum + record.size, 0), versions: versions.length, descriptors: new Set(versions.map(record => record.id)).size };
+}
+
+/** Refuses a result that one restorable bundle could not hold. */
+export function requireRoom(next: CustodyState): void {
+  const usage = usageOf(next);
+  const over = usage.bytes > MAX_STORED_BYTES ? 'stored bytes' : usage.versions > MAX_STORED_VERSIONS ? 'stored versions' : usage.descriptors > MAX_CREDENTIALS ? 'credentials' : null;
+  if (over) throw custodyError('custody_store_full', `The store would pass its limit of ${over === 'stored bytes' ? `${MAX_STORED_BYTES} bytes` : `${MAX_STORED_VERSIONS} ${over}`}.`, { detail: { limit: over, usage } });
+}
+
+/** From 80% of a limit: which one, how full it is and the largest entries, so the owner can choose what to remove. */
+export function nearlyFull(state: CustodyState): { limit: string; percent: number; largest: Array<{ id: string; size: number }> } | null {
+  const usage = usageOf(state);
+  const [limit, share] = ([['bytes', usage.bytes / MAX_STORED_BYTES], ['versions', usage.versions / MAX_STORED_VERSIONS], ['descriptors', usage.descriptors / MAX_CREDENTIALS]] as const)
+    .reduce((most, next) => next[1] > most[1] ? next : most);
+  if (share <= 0.8) return null;
+  const sizes = state.credentials.map(entry => ({ id: entry.id, size: [entry.current, ...entry.previous].reduce((sum, record) => sum + record.size, 0) }));
+  return { limit, percent: Math.floor(share * 100), largest: sizes.sort((a, b) => b.size - a.size).slice(0, 5) };
+}
+
+export type UnprotectedReason = 'custody_not_backed_up' | 'custody_backup_location_unknown' | 'custody_backup_not_discoverable' | 'custody_restore_unproven' | 'custody_recovery_unconfirmed' | 'custody_unverified' | 'excluded';
+
+export const keyFilesPresent = (state: CustodyState): string[] =>
+  state.recovery.known_key_files.filter(file => file.recovery_id === state.recovery.recovery_id && existsSync(file.path)).map(file => file.path);
+
+/** Why this exact version is not protected yet, or null when it is. Uses local records only, and never a clock. */
+export function whyUnprotected(state: CustodyState, record: VersionRecord): UnprotectedReason | null {
+  if (record.excluded) return 'excluded';
+  if (state.unverified.includes(record) || record.origin.status === 'unverified') return 'custody_unverified';
+  const holding = state.receipts.filter(receipt => receipt.recovery_id === state.recovery.recovery_id && receipt.versions[record.version_id] === record.sealed_sha256);
+  if (holding.length === 0) return 'custody_not_backed_up';
+  const uploaded = holding.filter(receipt => receipt.state === 'uploaded');
+  if (uploaded.length === 0) return 'custody_backup_location_unknown';
+  if (!state.recovery.confirmed_at || keyFilesPresent(state).length > 0) return 'custody_recovery_unconfirmed';
+  const proven = uploaded.some(receipt => state.recovery.restore_proofs.some(proof => proof.recovery_id === state.recovery.recovery_id && proof.destination === receipt.destination));
+  return proven ? null : 'custody_restore_unproven';
+}

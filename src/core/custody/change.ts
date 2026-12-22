@@ -33,6 +33,7 @@ export interface PlannedFile {
 export type ChangeStep = (step: string) => void;
 let onStep: ChangeStep = () => {};
 export function __setChangeStepForTest(step: ChangeStep | null): void { onStep = step ?? (() => {}); }
+export const reachedStep: ChangeStep = step => onStep(step);
 
 export class ChangeConflictError extends Error {
   constructor(readonly path: string) { super('An encrypted file is not the one this store recorded.'); this.name = 'ChangeConflictError'; }

@@ -1,0 +1,181 @@
+/**
+ * Accepting a restored credential: the owner proves where it came from, and only then is it published to `creds/`.
+ *
+ * One commit records the proof for every id. Each id is then published on its own, never over anything, and the next
+ * writing command finishes what a crash left. An id whose surroundings changed since the preview stays inactive.
+ */
+import { lstatSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { applyChange, writeState, type CustodyDirs, type PlannedFile } from './change.ts';
+import { inspectSshKey } from './content.ts';
+import type { CredentialDocument } from './document.ts';
+import { openVersion, previewHash, requireId, requireRecoveryKey, type GivenKey } from './entries.ts';
+import { custodyError, invalid } from './errors.ts';
+import { currentPath, openStore, versionPath, withStore, type Session } from './state.ts';
+import type { CustodyState, Origin, SourceStat, VersionRecord } from './types.ts';
+
+export type Proof = { kind: 'bundle_hash'; sha256: string } | { kind: 'fingerprint'; fingerprint: string } | { kind: 'owner_checked' } | null;
+export interface AcceptInput { ids: readonly string[]; version: string | null; previous: boolean; proof: Proof; given: GivenKey | null }
+
+export interface AcceptRow {
+  id: string; version_id: string; type: string; size: number; described_path: string | null; remote: string | null; target: string | null; backup: boolean;
+  description: string | null; created_at: string; origin_id: string | null; bundle_id: string | null; conflict: string | null; existing_grant: null;
+}
+export interface AcceptPlan { hash: string; credentials: AcceptRow[]; left_unverified: Array<{ id: string; version_id: string }>; fingerprint_checked: Record<string, 'from_private_key' | 'from_public_part'> }
+
+/** Until the policy file exists there is nothing that could already grant an id. */
+const POLICY_MODE = 'not_in_use';
+
+const nativePath = (path: string): string => path.startsWith('~/') ? join(homedir(), path.slice(2)) : path;
+const statOf = (path: string | null): SourceStat | null => {
+  if (path === null) return null;
+  try {
+    const stat = lstatSync(nativePath(path), { bigint: true });
+    return { ino: String(stat.ino), size: Number(stat.size), mtime_ns: String(stat.mtimeNs), ctime_ns: String(stat.ctimeNs) };
+  } catch (error) { if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return null; throw error; }
+};
+const sameStat = (a: SourceStat | null, b: SourceStat | null): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+interface Chosen { shown: VersionRecord; document: CredentialDocument; covered: VersionRecord[]; proof: Origin['status']; conflict: string | null; fingerprint: 'from_private_key' | 'from_public_part' | null }
+
+/** The older copies of an id can only join the version that came from the same backup. */
+function idConflict(state: CustodyState, record: VersionRecord): string | null {
+  const entry = state.credentials.find(item => item.id === record.id);
+  return entry && entry.current.origin.bundle_id !== record.origin.bundle_id ? 'name_in_use' : null;
+}
+
+async function choose(session: Session, input: AcceptInput, id: string, applying: boolean): Promise<Chosen> {
+  const { state, dirs } = session;
+  const waiting = state.unverified.filter(record => record.id === requireId(id));
+  if (waiting.length === 0) throw custodyError('custody_not_found', 'No restored credential with that name is waiting to be accepted.', { detail: { id } });
+  const older = waiting.filter(record => record.role === 'previous');
+  let shown: VersionRecord | undefined;
+  if (input.version !== null) shown = waiting.find(record => record.version_id === input.version);
+  else if (input.previous) {
+    if (older.length > 1) throw invalid('There is more than one older version. Choose one with --version.', { detail: { field: 'previous', id, versions: older.map(record => record.version_id) } });
+    shown = older[0];
+  } else shown = waiting.find(record => record.role === 'current') ?? (waiting.length === 1 ? waiting[0] : undefined);
+  if (!shown) throw custodyError('custody_not_found', 'That version is not waiting to be accepted.', { detail: { id, versions: waiting.map(record => record.version_id) } });
+  const { document } = await openVersion(session, session.machine.identity, shown, versionPath(dirs, shown.version_id));
+
+  const receipt = (record: VersionRecord) => record.origin.bundle_sha256 !== null && state.receipts.some(item => item.bundle_sha256 === record.origin.bundle_sha256 && item.bundle_id === record.origin.bundle_id);
+  const sameBundle = (test: (record: VersionRecord) => boolean) => input.version === null && !input.previous ? waiting.filter(test) : [shown!];
+  let proof: Origin['status'] = 'unverified';
+  let covered: VersionRecord[] = [shown];
+  let fingerprint: Chosen['fingerprint'] = null;
+  if (input.proof?.kind === 'bundle_hash') {
+    const { sha256 } = input.proof;
+    if (shown.origin.bundle_sha256 !== sha256) throw invalid('That hash does not prove this credential.', { reason: 'origin_mismatch', next: 'Use the hash that was saved when its original backup was made, or prove it with --fingerprint or --owner-checked.', detail: { field: 'bundle-sha256', id } });
+    proof = 'bundle_hash'; covered = sameBundle(record => record.origin.bundle_sha256 === sha256);
+  } else if (input.proof?.kind === 'fingerprint') {
+    const facts = shown.type === 'ssh_private_key' ? inspectSshKey(document.value!) : null;
+    if (!facts?.fingerprint || facts.fingerprint !== input.proof.fingerprint) throw invalid('That fingerprint does not match this credential.', { reason: 'origin_mismatch', next: 'Get the fingerprint from the server or service that uses the key.', detail: { field: 'fingerprint', id } });
+    proof = 'fingerprint'; fingerprint = facts.derived ? 'from_private_key' : 'from_public_part';
+  } else if (input.proof?.kind === 'owner_checked') proof = 'owner_checked';
+  else if (receipt(shown)) { proof = 'own_receipt'; covered = sameBundle(receipt); }
+  else if (applying) throw invalid('Say how the origin was checked: --bundle-sha256, --fingerprint or --owner-checked.', { detail: { field: 'proof', id } });
+
+  let conflict = idConflict(state, shown);
+  const taken = statOf(document.descriptor.path);
+  if (!conflict && taken) {
+    if (!input.given) throw custodyError('custody_recovery_key_required', 'A file is already at the path that this credential describes, and comparing them needs the recovery key.', { detail: { id, described_path: document.descriptor.path } });
+    requireRecoveryKey(state, input.given.key);
+    let same = false;
+    try { same = readFileSync(nativePath(document.descriptor.path!)).equals(document.value ?? Buffer.alloc(0)); } catch { same = false; }
+    if (!same) conflict = 'described_path_in_use';
+  }
+  return { shown, document, covered, proof, conflict, fingerprint };
+}
+
+const rowOf = ({ shown, document: { descriptor }, conflict }: Chosen): AcceptRow => ({
+  id: shown.id, version_id: shown.version_id, type: shown.type, size: shown.size, described_path: descriptor.path, remote: descriptor.remote,
+  target: descriptor.vault ?? (descriptor.harness ? `${descriptor.harness}:${descriptor.grant}` : null), backup: descriptor.backup, description: descriptor.description,
+  created_at: shown.created_at, origin_id: shown.origin.source_origin_id, bundle_id: shown.origin.bundle_id, conflict, existing_grant: null,
+});
+
+async function plan(session: Session, input: AcceptInput, applying: boolean): Promise<{ chosen: Chosen[]; plan: AcceptPlan }> {
+  if (input.ids.length === 0 || new Set(input.ids).size !== input.ids.length) throw invalid('Name each restored credential once.', { detail: { field: 'name' } });
+  const chosen: Chosen[] = [];
+  for (const id of input.ids) chosen.push(await choose(session, input, id, applying));
+  const covered = new Set(chosen.flatMap(item => item.covered.map(record => record.version_id)));
+  const left = session.state.unverified.filter(record => input.ids.includes(record.id) && !covered.has(record.version_id)).map(record => ({ id: record.id, version_id: record.version_id }));
+  return {
+    chosen,
+    plan: {
+      hash: previewHash({ accept: chosen.map(item => [rowOf(item), item.shown.sealed_sha256, item.covered.map(record => record.version_id), item.proof, statOf(item.document.descriptor.path)]), policy: POLICY_MODE, recovery: session.state.recovery.recovery_id }),
+      credentials: chosen.map(rowOf), left_unverified: left,
+      fingerprint_checked: Object.fromEntries(chosen.flatMap(item => item.fingerprint ? [[item.shown.id, item.fingerprint]] : [])),
+    },
+  };
+}
+
+export async function previewAccept(dirs: CustodyDirs, input: AcceptInput): Promise<AcceptPlan> {
+  return (await plan(await openStore(dirs), input, false)).plan;
+}
+
+export interface Accepted { id: string; proof: Origin['status']; version_id: string; described_path: string | null }
+export async function applyAccept(dirs: CustodyDirs, input: AcceptInput, expect: string): Promise<{ accepted: Accepted[]; left_unverified: AcceptPlan['left_unverified'] }> {
+  return withStore(dirs, async session => {
+    const { chosen, plan: shown } = await plan(session, input, true);
+    if (shown.hash !== expect) throw custodyError('custody_preview_changed', 'The restored credentials, the proof or the files around them are not what the preview showed.');
+    const conflicts = chosen.filter(item => item.conflict);
+    if (conflicts.length > 0) throw custodyError('custody_restore_conflict', 'A different credential or file is already here.', { next: 'Compare the two, and move or rename one of them before accepting.', detail: { conflicts: conflicts.map(item => ({ id: item.shown.id, reason: item.conflict })) } });
+    const at = new Date().toISOString();
+    const accepting: CustodyState['accepting'] = chosen.flatMap(item => item.covered.map(record => ({
+      id: record.id, version_id: record.version_id, origin: { ...record.origin, status: item.proof, at }, policy_mode: POLICY_MODE, reviewed_grants: [],
+      described_path: item.document.descriptor.path, precheck_stat: statOf(item.document.descriptor.path),
+    })));
+    session.state = { ...session.state, accepting };
+    writeState(dirs, session.state);
+    const { published, held } = await publishAccepted(session);
+    const accepted = published.map(record => ({ id: record.id, proof: record.origin.status, version_id: record.version_id, described_path: record.described_path }));
+    if (held.length > 0) throwHeld(accepted.map(item => item.id), held);
+    return { accepted, left_unverified: shown.left_unverified };
+  });
+}
+
+function throwHeld(accepted: string[], held: Array<{ id: string; reason: string }>): never {
+  const detail = { accepted: [...new Set(accepted)], waiting: held };
+  if (accepted.length > 0) throw custodyError('custody_accept_partial', 'Some credentials were accepted. The others stay inactive, because something changed since they were checked.', { changed: 'partial', detail });
+  throw custodyError('custody_restore_conflict', 'Something changed since these credentials were checked, so they stay inactive.', { next: 'Preview gbrain custody accept again for the ids shown.', detail });
+}
+
+/** Publishes each recorded id on its own. What cannot be published is taken off the list, stays inactive and needs a new preview. */
+async function publishAccepted(session: Session): Promise<{ published: VersionRecord[]; held: Array<{ id: string; reason: string }> }> {
+  const { dirs } = session;
+  const published: VersionRecord[] = [];
+  const held: Array<{ id: string; reason: string }> = [];
+  for (const id of [...new Set(session.state.accepting.map(item => item.id))]) {
+    const state = session.state;
+    const rows = state.accepting.filter(item => item.id === id);
+    const rest = state.accepting.filter(item => item.id !== id);
+    const records = rows.flatMap(row => state.unverified.filter(record => record.version_id === row.version_id).map(record => ({ row, record })));
+    const reason = records.length !== rows.length ? 'changed' : idConflict(state, records[0]!.record)
+      ?? (rows.some(row => row.policy_mode !== POLICY_MODE) ? 'policy_changed' : rows.some(row => !sameStat(statOf(row.described_path), row.precheck_stat)) ? 'described_path_in_use' : null);
+    if (reason) { held.push({ id, reason }); session.state = { ...state, accepting: rest }; writeState(dirs, session.state); continue; }
+    const entry = state.credentials.find(item => item.id === id) ?? null;
+    const made: VersionRecord[] = [];
+    const files: PlannedFile[] = [];
+    for (const { row, record } of records) {
+      const { document, sealed } = await openVersion(session, session.machine.identity, record, versionPath(dirs, record.version_id));
+      const facts = record.type === 'ssh_private_key' && document.value ? inspectSshKey(document.value) : null;
+      const current = entry === null && made.length === 0;
+      made.push({ ...record, origin: row.origin, role: current ? 'current' : 'previous', public_fingerprint: facts?.fingerprint ?? null });
+      if (current) files.push({ target: currentPath(dirs, id), bytes: sealed, old: null }, { target: versionPath(dirs, record.version_id), bytes: null, old: record.sealed_sha256 });
+    }
+    const gone = new Set(made.map(record => record.version_id));
+    session.state = applyChange(dirs, 'accept', {
+      ...state, accepting: rest, unverified: state.unverified.filter(record => !gone.has(record.version_id)),
+      credentials: [...state.credentials.filter(item => item.id !== id), entry ? { ...entry, previous: [...entry.previous, ...made] } : { id, current: made[0]!, previous: made.slice(1) }].sort((a, b) => a.id < b.id ? -1 : 1),
+    }, files);
+    published.push(...made);
+  }
+  return { published, held };
+}
+
+/** Finishes what a crash left between the proof and the last publication, before another command does its own work. */
+export async function finishAccepting(session: Session): Promise<void> {
+  const { published, held } = await publishAccepted(session);
+  if (held.length > 0) throwHeld(published.map(record => record.id), held);
+}

@@ -316,3 +316,9 @@ function isUndefinedColumnError(err: unknown): boolean {
   if (e.code === '42703') return true;
   return typeof e.message === 'string' && /column .* does not exist/i.test(e.message);
 }
+
+/** The local folder of every registered source, archived ones too, for a check that keeps secrets out of all of them. */
+export async function loadSourcePaths(engine: BrainEngine): Promise<string[]> {
+  const rows = await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources');
+  return rows.flatMap(row => row.local_path ? [row.local_path] : []);
+}
