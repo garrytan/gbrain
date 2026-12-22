@@ -2,8 +2,8 @@
  * A Slack day that failed in a `--full` run, on the next ordinary sync.
  *
  * On an unmanaged brain whose source is recorded in Git, an unchanged day is left as it is, as in v0.60.881.0: its
- * file, HEAD and page do not change and Slack is not asked for its replies again. A held day is also read again in the
- * same run, as there. A managed brain and a database-only source keep retrying the day (#13154).
+ * file, HEAD and page do not change and Slack is not asked for its replies again. A held day is also read again as
+ * there. A managed brain and a database-only source keep retrying the day (#13154).
  *
  * PGLite here; PostgreSQL 16 through test/e2e/slack-failed-full-retry-postgres.test.ts.
  */
@@ -12,6 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { retryHeld } from '../src/commands/sources-retry-held.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { slackApi } from '../src/core/slack/client.ts';
@@ -84,7 +85,7 @@ async function importedDay(engine: BrainEngine, mode: Mode, daysAgo: number) {
   expect(await sync()).toEqual({ status: 'synced', failed: 0, replyReads: 1 });
   const page = async () => (await engine.executeRaw<{ source_path: string; compiled_truth: string }>(
     'SELECT source_path, compiled_truth FROM pages WHERE source_id=$1 AND deleted_at IS NULL', [id]))[0]!;
-  return { dir, sync, page, file: join(dir, (await page()).source_path), messages: fake.channels[0]!.messages };
+  return { id, dir, sync, page, file: join(dir, (await page()).source_path), messages: fake.channels[0]!.messages };
 }
 
 for (const [age, daysAgo] of [['inside the lookback', 2], ['older than the lookback', 20]] as const) {
@@ -133,6 +134,36 @@ for (const daysAgo of [2, 7]) {
     }
   }), 180_000);
 }
+
+test('unmanaged, recorded in Git: a held day whose requested retry fails is read again by the next ordinary sync, then left as it is', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const { id, sync, file } = await importedDay(engine, 'unmanaged-git', 20);
+    for (let i = 0; i < 3; i++) expect((await sync({ full: true, failReplies: true })).failed).toBe(1);
+    expect((await retryHeld(engine, id)).items).toHaveLength(1);
+    expect((await sync({ failReplies: true })).failed).toBe(1);
+    expect(await sync()).toMatchObject({ failed: 0, replyReads: 1 });
+    appendFileSync(file, LOCAL_LINES);
+    const bytes = readFileSync(file, 'utf8');
+    for (let i = 0; i < 3; i++) expect(await sync()).toEqual({ status: 'up_to_date', failed: 0, replyReads: 0 });
+    expect(readFileSync(file, 'utf8')).toBe(bytes);
+  }
+}), 180_000);
+
+test('unmanaged, recorded in Git: a held day removed in Slack and in the checkout is settled by its requested retry', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const { id, sync, page, file, messages } = await importedDay(engine, 'unmanaged-git', 8);
+    for (let i = 0; i < 3; i++) expect((await sync({ full: true, failReplies: true })).failed).toBe(1);
+    const bytes = readFileSync(file, 'utf8') + LOCAL_LINES;
+    rmSync(file);
+    messages.length = 0;
+    expect((await retryHeld(engine, id)).items).toHaveLength(1);
+    expect((await sync()).failed).toBe(0);
+    writeFileSync(file, bytes);
+    expect((await sync({ full: true })).status).toBe('up_to_date');
+    expect(readFileSync(file, 'utf8')).toBe(bytes);
+    expect(await page()).toBeUndefined();
+  }
+}), 180_000);
 
 for (const mode of ['managed-git', 'unmanaged-database'] as const) {
   for (const daysAgo of [2, 20]) {

@@ -286,9 +286,11 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     }
     const retriesFailedDays = !!managed || cfg.record !== 'git';
     const retryDays = new Set<string>((retriesFailedDays ? ch.retry_days ?? [] : []).filter(day => /^\d{4}-\d{2}-\d{2}$/.test(day) && holds.shouldAttempt(`${channelId}/${day}`)));
-    const dueHeldDays = () => holds.dueHeldKeys().filter(key => key.startsWith(`${channelId}/`)).map(key => key.slice(channelId.length + 1))
-      .filter(day => /^\d{4}-\d{2}-\d{2}$/.test(day));
-    const dueHeld = new Set(dueHeldDays());
+    const dueHeld = new Set<string>();
+    for (const key of retriesFailedDays ? holds.dueHeldKeys() : []) {
+      const day = key.startsWith(`${channelId}/`) ? key.slice(channelId.length + 1) : null;
+      if (day && /^\d{4}-\d{2}-\d{2}$/.test(day)) dueHeld.add(day);
+    }
     const syncRetryDays = () => {
       if (retryDays.size) ch.retry_days = [...retryDays].sort();
       else delete ch.retry_days;
@@ -306,7 +308,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       if (!holds.shouldAttempt(key) || slackDayStartMs(day, cfg.timezone) < from) continue;
       attemptedDays.add(day);
       const fp = slackDayFingerprint({ channel: info, messages, privateOnly: cfg.privateOnly });
-      if (!opts.full && ch.days[day]?.fp === fp && !(retriesFailedDays && (retryDays.has(day) || dueHeld.has(day)))) continue;
+      if (!opts.full && ch.days[day]?.fp === fp && !retryDays.has(day) && !dueHeld.has(day)) continue;
       track(day, await handle(key, () => publishDay(info, day, messages, fp), slugifyPath(slackPagePath(channelId, day))));
     }
     for (const day of Object.keys(ch.days)) {
@@ -315,13 +317,21 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       attemptedDays.add(day);
       track(day, await handle(`${channelId}/${day}`, () => deleteDay(channelId, day), slugifyPath(ch.days[day]!.path)));
     }
+    if (!retriesFailedDays) {
+      // Days held by an earlier run and now outside the window are read again on their own.
+      for (const key of holds.dueHeldKeys()) {
+        const day = key.startsWith(`${channelId}/`) ? key.slice(channelId.length + 1) : null;
+        if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day) || byDay.has(day)) continue;
+        await handle(key, () => rebuildDay(info, day), slugifyPath(slackPagePath(channelId, day)));
+      }
+    }
     // Held or previously failing days now outside the window are read again on their own without reopening older days to deletion.
     const deleteFloor = Math.max(from, runStart - cfg.lookbackDays * 86_400_000);
-    for (const day of retriesFailedDays ? [...new Set([...dueHeld, ...retryDays])].sort() : dueHeldDays()) {
-      if (retriesFailedDays ? attemptedDays.has(day) : byDay.has(day)) continue;
+    for (const day of [...new Set([...dueHeld, ...retryDays])].sort()) {
+      if (attemptedDays.has(day)) continue;
       const key = `${channelId}/${day}`;
       if (!holds.shouldAttempt(key)) { retryDays.delete(day); syncRetryDays(); continue; }
-      const allowDelete = attemptedDays.has(day) || slackDayStartMs(day, cfg.timezone) >= deleteFloor;
+      const allowDelete = slackDayStartMs(day, cfg.timezone) >= deleteFloor;
       track(day, await handle(key, () => rebuildDay(info, day, allowDelete), slugifyPath(slackPagePath(channelId, day))));
     }
     const horizon = closeCoverageWindow(ch, cfg.lookbackDays);
