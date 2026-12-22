@@ -1280,16 +1280,20 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
       expect(readFileSync(join(brainDir, 'people/repoint-example.md'), 'utf-8')).toContain(claim);
       expect((await engine.executeRaw("SELECT 1 FROM fact_purges WHERE source_id = $1 AND fact_hash = gbrain_fact_fingerprint($2)", [sourceId, claim])).length).toBe(0);
 
-      // 1c. Pre-existing already-redirected phantom whose moved fact STILL points at phantom.id in derivation_inputs is HELD (not scrubbed!)
+      // 1c. Blocker C (manual --yes directly on pre-existing legacy redirected phantom, WITHOUT deleting derivation_inputs first):
+      //     must repoint moved-fact edge to canonical BEFORE derived walk so --yes purges ONLY phantom and preserves canonical DB + file + empty fact_purges!
       const legacyCanonSlug = 'people/legacydir-example';
       const legacyStubSlug = 'legacydir';
-      const legacyClaim = 'Pre-existing redirected claim preserved';
+      const legacyClaim = 'Pre-existing redirected claim preserved across manual purge';
+      const legacyCanonBody = '# Legacy Dir Example\n\n' + fenceBlock(legacyClaim);
       await engine.putPage(legacyCanonSlug, {
-        title: 'Legacy Dir Example', type: 'person' as never, compiled_truth: '# Legacy Dir Example\n\n' + fenceBlock(legacyClaim), frontmatter: {}, timeline: '',
+        title: 'Legacy Dir Example', type: 'person' as never, compiled_truth: legacyCanonBody, frontmatter: {}, timeline: '',
       }, { sourceId });
+      writeFileSync(join(brainDir, 'people/legacydir-example.md'), '---\ntype: person\ntitle: Legacy Dir Example\n---\n\n' + legacyCanonBody);
       await engine.putPage(legacyStubSlug, {
         title: 'legacydir', type: 'person' as never, compiled_truth: '# legacydir\n', frontmatter: {}, timeline: '',
       }, { sourceId });
+      const legacyCanon = (await engine.getPage(legacyCanonSlug, { sourceId }))!;
       const legacyStub = (await engine.getPage(legacyStubSlug, { sourceId }))!;
       const [legacyFact] = await engine.executeRaw<{ id: number }>(
         `INSERT INTO facts (source_id, entity_slug, fact, source_markdown_slug, row_num, confidence, visibility, source)
@@ -1307,13 +1311,109 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
       );
       await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE id = $1", [legacyStub.id]);
 
-      const legacyPurge = await purgeDeletedPagesCoordinated(engine, 72, { automatic: true, allowBulkPurge: true });
-      expect(legacyPurge.slugs).not.toContain(legacyStubSlug);
-      expect(legacyPurge.blocked.some(b => b.slug === legacyStubSlug && b.code === 'phantom_redirect_residue_unreviewed')).toBe(true);
-      const [legacyFactAfter] = await engine.executeRaw<{ expired_at: string | null }>('SELECT expired_at FROM facts WHERE id = $1', [legacyFact.id]);
+      // Direct consented manual purge (--yes, automatic: false) with the stale edge STILL in place!
+      const legacyManualPurge = await purgeDeletedPagesCoordinated(engine, 72, { automatic: false, allowBulkPurge: true, only: p => p.source_id === sourceId && p.slug === legacyStubSlug });
+      expect(legacyManualPurge.slugs).toContain(legacyStubSlug);
+      const [legacyFactAfter] = await engine.executeRaw<{ row_num: number | null; expired_at: string | null }>('SELECT row_num, expired_at FROM facts WHERE id = $1', [legacyFact.id]);
       expect(legacyFactAfter.expired_at).toBeNull();
-      // Clean up legacy fixture so subsequent tests start cleanly
-      await engine.executeRaw('DELETE FROM derivation_inputs WHERE derived_id = $1::text', [legacyFact.id]);
+      expect(legacyFactAfter.row_num).toBe(1);
+      expect((await engine.getPage(legacyCanonSlug, { sourceId }))!.compiled_truth).toContain(legacyClaim);
+      expect(readFileSync(join(brainDir, 'people/legacydir-example.md'), 'utf-8')).toContain(legacyClaim);
+      expect((await engine.executeRaw('SELECT 1 FROM fact_purges WHERE source_id = $1 AND fact_hash = gbrain_fact_fingerprint($2)', [sourceId, legacyClaim])).length).toBe(0);
+      expect((await engine.executeRaw(
+        `SELECT 1 FROM derivation_inputs WHERE derived_table = 'facts' AND derived_id = $1::text AND input_table = 'pages' AND input_id = $2::text`,
+        [legacyFact.id, legacyCanon.id],
+      )).length).toBe(1);
+
+      // 1d. Blocker C (automatic purge on a clean pre-existing legacy redirected phantom):
+      //     repoints moved-fact edge to live canonical so clean older phantoms expire cleanly without scrubbing canonical or sticking held forever!
+      const legacyAutoCanonSlug = 'people/legauto-example';
+      const legacyAutoStubSlug = 'legauto';
+      const legacyAutoClaim = 'Clean legacy phantom claim survives automatic purge';
+      const legacyAutoBody = '# Legauto Example\n\n' + fenceBlock(legacyAutoClaim);
+      await engine.putPage(legacyAutoCanonSlug, {
+        title: 'Legauto Example', type: 'person' as never, compiled_truth: legacyAutoBody, frontmatter: {}, timeline: '',
+      }, { sourceId });
+      writeFileSync(join(brainDir, 'people/legauto-example.md'), '---\ntype: person\ntitle: Legauto Example\n---\n\n' + legacyAutoBody);
+      await engine.putPage(legacyAutoStubSlug, {
+        title: 'legauto', type: 'person' as never, compiled_truth: '# legauto\n', frontmatter: {}, timeline: '',
+      }, { sourceId });
+      const legacyAutoCanon = (await engine.getPage(legacyAutoCanonSlug, { sourceId }))!;
+      const legacyAutoStub = (await engine.getPage(legacyAutoStubSlug, { sourceId }))!;
+      const [legacyAutoFact] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO facts (source_id, entity_slug, fact, source_markdown_slug, row_num, confidence, visibility, source)
+         VALUES ($1, $2, $3, $2, 1, 0.9, 'private', 'manual') RETURNING id`,
+        [sourceId, legacyAutoCanonSlug, legacyAutoClaim],
+      );
+      await engine.executeRaw(
+        `INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
+         VALUES ('facts', $1::text, 'pages', $2::text, $3)`,
+        [legacyAutoFact.id, legacyAutoStub.id, sourceId],
+      );
+      await engine.executeRaw(
+        "INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ($1, $2, $3, 'rename')",
+        [sourceId, legacyAutoStubSlug, legacyAutoCanonSlug],
+      );
+      await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE id = $1", [legacyAutoStub.id]);
+
+      const legacyAutoPurge = await purgeDeletedPagesCoordinated(engine, 72, { automatic: true, allowBulkPurge: true });
+      expect(legacyAutoPurge.slugs).toContain(legacyAutoStubSlug);
+      const [legacyAutoFactAfter] = await engine.executeRaw<{ row_num: number | null; expired_at: string | null }>('SELECT row_num, expired_at FROM facts WHERE id = $1', [legacyAutoFact.id]);
+      expect(legacyAutoFactAfter.expired_at).toBeNull();
+      expect(legacyAutoFactAfter.row_num).toBe(1);
+      expect((await engine.getPage(legacyAutoCanonSlug, { sourceId }))!.compiled_truth).toContain(legacyAutoClaim);
+      expect(readFileSync(join(brainDir, 'people/legauto-example.md'), 'utf-8')).toContain(legacyAutoClaim);
+      expect((await engine.executeRaw('SELECT 1 FROM fact_purges WHERE source_id = $1 AND fact_hash = gbrain_fact_fingerprint($2)', [sourceId, legacyAutoClaim])).length).toBe(0);
+      expect((await engine.executeRaw(
+        `SELECT 1 FROM derivation_inputs WHERE derived_table = 'facts' AND derived_id = $1::text AND input_table = 'pages' AND input_id = $2::text`,
+        [legacyAutoFact.id, legacyAutoCanon.id],
+      )).length).toBe(1);
+
+      // 1e. Blocker C (unrepointable cross-page derivation edge where canonical cannot be identified or fact lives on a third live page):
+      //     stays HELD on automatic purge AND explicitly names the affected live page in hold reason, --dry-run preview, AND consent text!
+      const thirdCanonSlug = 'people/thirdparty-example';
+      const unrepStubSlug = 'unrepstub';
+      const thirdClaim = 'Derived fact on third-party live page must be disclosed';
+      await engine.putPage(thirdCanonSlug, {
+        title: 'Thirdparty Example', type: 'person' as never, compiled_truth: '# Thirdparty Example\n\n' + fenceBlock(thirdClaim), frontmatter: {}, timeline: '',
+      }, { sourceId });
+      await engine.putPage(unrepStubSlug, {
+        title: 'unrepstub', type: 'person' as never, compiled_truth: '# unrepstub\n', frontmatter: {}, timeline: '',
+      }, { sourceId });
+      const unrepStub = (await engine.getPage(unrepStubSlug, { sourceId }))!;
+      const [thirdFact] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO facts (source_id, entity_slug, fact, source_markdown_slug, row_num, confidence, visibility, source)
+         VALUES ($1, $2, $3, $2, 1, 0.9, 'private', 'manual') RETURNING id`,
+        [sourceId, thirdCanonSlug, thirdClaim],
+      );
+      await engine.executeRaw(
+        `INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
+         VALUES ('facts', $1::text, 'pages', $2::text, $3)`,
+        [thirdFact.id, unrepStub.id, sourceId],
+      );
+      // Alias points to a different/missing canonical so unrepStub -> thirdCanonSlug cannot be auto-repointed
+      await engine.executeRaw(
+        "INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ($1, $2, 'people/missing-canon-example', 'rename')",
+        [sourceId, unrepStubSlug],
+      );
+      await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE id = $1", [unrepStub.id]);
+
+      const unrepAutoPurge = await purgeDeletedPagesCoordinated(engine, 72, { automatic: true, allowBulkPurge: true });
+      expect(unrepAutoPurge.slugs).not.toContain(unrepStubSlug);
+      const unrepBlocked = unrepAutoPurge.blocked.find(b => b.slug === unrepStubSlug && b.code === 'phantom_redirect_residue_unreviewed');
+      expect(unrepBlocked).toBeDefined();
+      expect(unrepBlocked!.reason).toContain(thirdCanonSlug);
+      const unrepPreview = await selectPurgeCandidates(engine, 72);
+      expect(unrepPreview.phantom_derived_live_targets).toContain(thirdCanonSlug);
+      const unrepConsent = purgeConsentRequest(
+        unrepPreview.count, 72, false, [], false, 0, unrepPreview.sync_unreviewed, [],
+        unrepPreview.phantom_residue_unreviewed ?? 0, unrepPreview.phantom_derived_live_targets ?? [],
+      );
+      expect(unrepConsent.what).toContain(thirdCanonSlug);
+      expect(unrepConsent.risk).toContain(thirdCanonSlug);
+      expect(unrepConsent.user_message).toContain(thirdCanonSlug);
+      // Clean up unrepStub fixture so subsequent tests start cleanly
+      await engine.executeRaw('DELETE FROM derivation_inputs WHERE derived_id = $1::text', [thirdFact.id]);
       await purgeDeletedPagesCoordinated(engine, 72, { automatic: false, allowBulkPurge: true, only: p => p.source_id === sourceId });
     }
   }, 180_000);
@@ -1518,7 +1618,7 @@ for (const backend of backends) {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
 
   describe(`managed phantom redirect, destructive boundary races & retention purge hold (${backend})`, () => {
-    const pairs = ['yara', 'zain', 'alba', 'cyrus', 'daria', 'emil', 'farah', 'gavin', 'hana', 'ivan', 'juno', 'kora', 'liam', 'maya', 'nico', 'omar', 'pola'] as const;
+    const pairs = ['yara', 'zain', 'alba', 'cyrus', 'daria', 'emil', 'farah', 'gavin', 'hana', 'ivan', 'juno', 'kora', 'liam', 'maya', 'nico', 'omar', 'pola', 'quinn'] as const;
     const setup = ({ root: repoDir }: { root: string }) => {
       mkdirSync(join(repoDir, 'people'), { recursive: true });
       git(repoDir, 'init', '-q');
@@ -1526,6 +1626,9 @@ for (const backend of backends) {
         writeFileSync(join(repoDir, `people/${name}-example.md`), `---\ntype: person\ntitle: ${name}-example\n---\n\n# ${name}-example\n`);
         if (name === 'omar') {
           writeFileSync(join(repoDir, 'omar.md'), `---\ntype: person\ntitle: omar\n---\n\n# omar\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n| 1 | Managed redirect claim stays active after purge | fact | 0.9 | private | high | 2026-01-01 |  | manual |  |\n<!--- gbrain:facts:end -->\n`);
+        } else if (name === 'quinn') {
+          writeFileSync(join(repoDir, 'people/quinn-example.md'), `---\ntype: person\ntitle: quinn-example\n---\n\n# quinn-example\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n| 1 | Legacy managed phantom claim survives manual purge | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |\n<!--- gbrain:facts:end -->\n`);
+          writeFileSync(join(repoDir, 'quinn.md'), `---\ntype: person\ntitle: quinn\n---\n\n# quinn\n`);
         } else {
           writeFileSync(join(repoDir, `${name}.md`), `---\ntype: person\ntitle: ${name}\n---\n\n# ${name}\n`);
         }
@@ -1919,6 +2022,51 @@ for (const backend of backends) {
         expect(polaAutoPurge.blocked.some(b => b.slug === 'pola' && b.code === 'phantom_redirect_residue_unreviewed')).toBe(true);
         expect((await engine.executeRaw('SELECT 1 FROM raw_data WHERE page_id = $1', [polaStub.id])).length).toBe(1);
         expect(polaCanon.id).toBeGreaterThan(0);
+
+        // quinn (Blocker C managed): legacy already-redirected phantom tombstone with stale derivation_inputs edge to people/quinn-example's moved fact:
+        // direct manual --yes purge MUST repoint the edge before derived walk so quinn-example keeps its fact active in DB + file with 0 fact_purges!
+        const quinnStub = (await engine.getPage('quinn', { sourceId }))!;
+        const quinnCanon = (await engine.getPage('people/quinn-example', { sourceId }))!;
+        const quinnClaim = 'Legacy managed phantom claim survives manual purge';
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        let [quinnFact] = await engine.executeRaw<{ id: number }>(
+          `SELECT id FROM facts WHERE source_id = $1 AND source_markdown_slug = 'people/quinn-example' AND row_num = 1`,
+          [sourceId],
+        );
+        if (!quinnFact) {
+          [quinnFact] = await engine.executeRaw<{ id: number }>(
+            `INSERT INTO facts (source_id, entity_slug, source_markdown_slug, row_num, fact, kind, visibility, source)
+             VALUES ($1, 'people/quinn-example', 'people/quinn-example', 1, $2, 'fact', 'world', 'manual') RETURNING id`,
+            [sourceId, quinnClaim],
+          );
+        }
+        await engine.executeRaw(
+          `INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
+           VALUES ('facts', $1::text, 'pages', $2::text, $3)`,
+          [quinnFact.id, quinnStub.id, sourceId],
+        );
+        await engine.executeRaw(
+          "INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ($1, 'quinn', 'people/quinn-example', 'rename')",
+          [sourceId],
+        );
+        await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE id = $1", [quinnStub.id]);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+
+        const quinnManualPurge = await purgeDeletedPagesCoordinated(engine, 72, { automatic: false, allowBulkPurge: true, only: p => p.slug === 'quinn' });
+        expect(quinnManualPurge.slugs).toContain('quinn');
+        const [quinnFactAfter] = await engine.executeRaw<{ row_num: number | null; expired_at: string | null }>(
+          'SELECT row_num, expired_at FROM facts WHERE id = $1',
+          [quinnFact.id],
+        );
+        expect(quinnFactAfter.expired_at).toBeNull();
+        expect(quinnFactAfter.row_num).toBe(1);
+        expect((await engine.getPage('people/quinn-example', { sourceId }))!.compiled_truth).toContain(quinnClaim);
+        expect(readFileSync(join(repoDir, 'people/quinn-example.md'), 'utf-8')).toContain(quinnClaim);
+        expect((await engine.executeRaw('SELECT 1 FROM fact_purges WHERE source_id = $1 AND fact_hash = gbrain_fact_fingerprint($2)', [sourceId, quinnClaim])).length).toBe(0);
+        expect((await engine.executeRaw(
+          `SELECT 1 FROM derivation_inputs WHERE derived_table = 'facts' AND derived_id = $1::text AND input_table = 'pages' AND input_id = $2::text`,
+          [quinnFact.id, quinnCanon.id],
+        )).length).toBe(1);
 
         // 7. True concurrent PostgreSQL 16 transaction races (FOR KEY SHARE vs FOR UPDATE + fresh MVCC snapshot)
         //    at BOTH preparePhantomDelete validate(tx) AND managed automatic purge validate(tx)

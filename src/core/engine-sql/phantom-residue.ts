@@ -487,6 +487,186 @@ export async function clearPhantomTombstoneMarkersForPurgedSlugs(
   ]);
 }
 
+const FIND_LEGACY_PHANTOM_REPOINT_SQL = `
+SELECT c.id::bigint AS canonical_id, f.id::bigint AS fact_id
+FROM pages p
+JOIN derivation_inputs di
+  ON di.derived_table = 'facts'
+ AND di.input_table = 'pages'
+ AND di.input_id = p.id::text
+JOIN facts f
+  ON f.id = CASE WHEN di.derived_id ~ '^[0-9]{1,18}$' THEN di.derived_id::bigint ELSE NULL END
+ AND f.source_id = p.source_id
+JOIN pages c
+  ON c.source_id = p.source_id
+ AND c.slug = f.source_markdown_slug
+ AND c.id <> p.id
+ AND c.deleted_at IS NULL
+ AND c.slug LIKE '%/%'
+WHERE p.id = $1::int
+  AND p.deleted_at IS NOT NULL
+  AND p.slug NOT LIKE '%/%'
+  AND p.database_only_reason IS DISTINCT FROM 'origin_twin'
+  AND NOT pg_catalog.row_security_active('pages')
+  AND NOT pg_catalog.row_security_active('facts')
+  AND NOT pg_catalog.row_security_active('derivation_inputs')
+  AND NOT pg_catalog.row_security_active('slug_aliases')
+  AND NOT pg_catalog.row_security_active('persistence_requests')
+  AND NOT pg_catalog.row_security_active('access_rules')
+  AND NOT pg_catalog.row_security_active('access_pending_coverage')
+  AND NOT pg_catalog.row_security_active('op_checkpoints')
+  AND NOT (CASE WHEN gbrain_owner_only_marks_denied('r') THEN gbrain_owner_only_lineage() ELSE gbrain_owner_only_lineage('pages', p.id) END)
+  AND NOT gbrain_access_state_unreadable()
+  AND NOT gbrain_access_origin_restricted(p.id, p.source_id, p.type, p.frontmatter)
+  AND p.folder_rule_ids IS NULL
+  AND p.page_readers IS NULL
+  AND NOT (jsonb_typeof(p.frontmatter) = 'object' AND p.frontmatter ? 'readable_by')
+  AND NOT EXISTS (SELECT 1 FROM access_rules ar WHERE ar.source_id = p.source_id AND starts_with(p.slug, ar.prefix) AND (right(ar.prefix, 1) = '/' OR p.slug = ar.prefix))
+  AND NOT EXISTS (SELECT 1 FROM access_pending_coverage apc WHERE apc.source_id = p.source_id AND starts_with(p.slug, apc.prefix) AND (apc.prefix = '' OR right(apc.prefix, 1) = '/' OR p.slug = apc.prefix))
+  AND (COALESCE(p.frontmatter->>'visibility', 'world') <> 'private' OR c.frontmatter->>'visibility' = 'private')
+  AND NOT (jsonb_typeof(p.frontmatter) = 'object' AND (p.frontmatter ? 'private' OR p.frontmatter ? 'confidential' OR p.frontmatter ? 'sensitivity' OR p.frontmatter ? 'derived_from'))
+  AND (
+    EXISTS (
+      SELECT 1 FROM slug_aliases sa
+      WHERE sa.source_id = p.source_id
+        AND sa.alias_slug = p.slug
+        AND sa.canonical_slug = c.slug
+        AND sa.notes = 'rename'
+    )
+    OR EXISTS (
+      SELECT 1 FROM persistence_requests pr
+      WHERE pr.source_id = p.source_id
+        AND pr.operation = 'maintenance'
+        AND pr.state = 'committed'
+        AND pr.intent->>'kind' = 'managed_maintenance_phantom_delete'
+        AND pr.page_id = p.id
+        AND pr.intent->>'canonical_slug' = c.slug
+    )
+  )
+`;
+
+const LIST_LEGACY_PHANTOM_REPOINT_IDS_SQL = `
+SELECT DISTINCT p.id, p.source_id
+FROM pages p
+JOIN sources s ON s.id = p.source_id AND NOT s.archived
+JOIN derivation_inputs di
+  ON di.derived_table = 'facts'
+ AND di.input_table = 'pages'
+ AND di.input_id = p.id::text
+JOIN facts f
+  ON f.id = CASE WHEN di.derived_id ~ '^[0-9]{1,18}$' THEN di.derived_id::bigint ELSE NULL END
+ AND f.source_id = p.source_id
+JOIN pages c
+  ON c.source_id = p.source_id
+ AND c.slug = f.source_markdown_slug
+ AND c.id <> p.id
+ AND c.deleted_at IS NULL
+ AND c.slug LIKE '%/%'
+WHERE p.deleted_at IS NOT NULL
+  AND p.deleted_at < now() - ($1 || ' hours')::interval
+  AND p.slug NOT LIKE '%/%'
+  AND p.database_only_reason IS DISTINCT FROM 'origin_twin'
+  AND NOT pg_catalog.row_security_active('pages')
+  AND NOT pg_catalog.row_security_active('facts')
+  AND NOT pg_catalog.row_security_active('derivation_inputs')
+  AND NOT pg_catalog.row_security_active('slug_aliases')
+  AND NOT pg_catalog.row_security_active('persistence_requests')
+  AND NOT pg_catalog.row_security_active('access_rules')
+  AND NOT pg_catalog.row_security_active('access_pending_coverage')
+  AND NOT pg_catalog.row_security_active('op_checkpoints')
+  AND NOT (CASE WHEN gbrain_owner_only_marks_denied('r') THEN gbrain_owner_only_lineage() ELSE gbrain_owner_only_lineage('pages', p.id) END)
+  AND NOT gbrain_access_state_unreadable()
+  AND NOT gbrain_access_origin_restricted(p.id, p.source_id, p.type, p.frontmatter)
+  AND p.folder_rule_ids IS NULL
+  AND p.page_readers IS NULL
+  AND NOT (jsonb_typeof(p.frontmatter) = 'object' AND p.frontmatter ? 'readable_by')
+  AND NOT EXISTS (SELECT 1 FROM access_rules ar WHERE ar.source_id = p.source_id AND starts_with(p.slug, ar.prefix) AND (right(ar.prefix, 1) = '/' OR p.slug = ar.prefix))
+  AND NOT EXISTS (SELECT 1 FROM access_pending_coverage apc WHERE apc.source_id = p.source_id AND starts_with(p.slug, apc.prefix) AND (apc.prefix = '' OR right(apc.prefix, 1) = '/' OR p.slug = apc.prefix))
+  AND (COALESCE(p.frontmatter->>'visibility', 'world') <> 'private' OR c.frontmatter->>'visibility' = 'private')
+  AND NOT (jsonb_typeof(p.frontmatter) = 'object' AND (p.frontmatter ? 'private' OR p.frontmatter ? 'confidential' OR p.frontmatter ? 'sensitivity' OR p.frontmatter ? 'derived_from'))
+  AND (
+    EXISTS (
+      SELECT 1 FROM slug_aliases sa
+      WHERE sa.source_id = p.source_id
+        AND sa.alias_slug = p.slug
+        AND sa.canonical_slug = c.slug
+        AND sa.notes = 'rename'
+    )
+    OR EXISTS (
+      SELECT 1 FROM persistence_requests pr
+      WHERE pr.source_id = p.source_id
+        AND pr.operation = 'maintenance'
+        AND pr.state = 'committed'
+        AND pr.intent->>'kind' = 'managed_maintenance_phantom_delete'
+        AND pr.page_id = p.id
+        AND pr.intent->>'canonical_slug' = c.slug
+    )
+  )
+ORDER BY p.id ASC
+`;
+
+const PHANTOM_UNREPOINTABLE_DERIVED_LIVE_TARGETS_SQL = `
+SELECT DISTINCT p.id AS page_id, t.slug AS target_slug
+FROM pages p
+JOIN derivation_inputs di
+  ON di.derived_table = 'facts'
+ AND di.input_table = 'pages'
+ AND di.input_id = p.id::text
+JOIN facts f
+  ON f.id = CASE WHEN di.derived_id ~ '^[0-9]{1,18}$' THEN di.derived_id::bigint ELSE NULL END
+ AND f.source_id = p.source_id
+ AND f.expired_at IS NULL
+JOIN pages t
+  ON t.source_id = p.source_id
+ AND t.deleted_at IS NULL
+ AND t.id <> p.id
+ AND (t.slug = f.source_markdown_slug OR t.slug = f.entity_slug)
+WHERE p.id = ANY($1::int[])
+  AND p.deleted_at IS NOT NULL
+  AND p.slug NOT LIKE '%/%'
+  AND NOT (
+    t.slug = f.source_markdown_slug
+    AND t.slug LIKE '%/%'
+    AND NOT pg_catalog.row_security_active('pages')
+    AND NOT pg_catalog.row_security_active('facts')
+    AND NOT pg_catalog.row_security_active('derivation_inputs')
+    AND NOT pg_catalog.row_security_active('slug_aliases')
+    AND NOT pg_catalog.row_security_active('persistence_requests')
+    AND NOT pg_catalog.row_security_active('access_rules')
+    AND NOT pg_catalog.row_security_active('access_pending_coverage')
+    AND NOT pg_catalog.row_security_active('op_checkpoints')
+    AND NOT (CASE WHEN gbrain_owner_only_marks_denied('r') THEN gbrain_owner_only_lineage() ELSE gbrain_owner_only_lineage('pages', p.id) END)
+    AND NOT gbrain_access_state_unreadable()
+    AND NOT gbrain_access_origin_restricted(p.id, p.source_id, p.type, p.frontmatter)
+    AND p.folder_rule_ids IS NULL
+    AND p.page_readers IS NULL
+    AND NOT (jsonb_typeof(p.frontmatter) = 'object' AND p.frontmatter ? 'readable_by')
+    AND NOT EXISTS (SELECT 1 FROM access_rules ar WHERE ar.source_id = p.source_id AND starts_with(p.slug, ar.prefix) AND (right(ar.prefix, 1) = '/' OR p.slug = ar.prefix))
+    AND NOT EXISTS (SELECT 1 FROM access_pending_coverage apc WHERE apc.source_id = p.source_id AND starts_with(p.slug, apc.prefix) AND (apc.prefix = '' OR right(apc.prefix, 1) = '/' OR p.slug = apc.prefix))
+    AND (COALESCE(p.frontmatter->>'visibility', 'world') <> 'private' OR t.frontmatter->>'visibility' = 'private')
+    AND NOT (jsonb_typeof(p.frontmatter) = 'object' AND (p.frontmatter ? 'private' OR p.frontmatter ? 'confidential' OR p.frontmatter ? 'sensitivity' OR p.frontmatter ? 'derived_from'))
+    AND (
+      EXISTS (
+        SELECT 1 FROM slug_aliases sa
+        WHERE sa.source_id = p.source_id
+          AND sa.alias_slug = p.slug
+          AND sa.canonical_slug = t.slug
+          AND sa.notes = 'rename'
+      )
+      OR EXISTS (
+        SELECT 1 FROM persistence_requests pr
+        WHERE pr.source_id = p.source_id
+          AND pr.operation = 'maintenance'
+          AND pr.state = 'committed'
+          AND pr.intent->>'kind' = 'managed_maintenance_phantom_delete'
+          AND pr.page_id = p.id
+          AND pr.intent->>'canonical_slug' = t.slug
+      )
+    )
+  )
+ORDER BY p.id ASC, t.slug ASC
+`;
+
 /**
  * Repoint self-derivation edges for moved phantom facts from ('pages', phantomId)
  * to ('pages', canonicalId) inside the redirect commit transaction so purging the
@@ -502,6 +682,74 @@ export async function repointMovedFactDerivationInputs(
   const ids = movedFactIds.map(String);
   await exec.executeRaw(REPOINT_MOVED_FACT_DERIVATION_INPUTS_INSERT_SQL, [String(phantomId), String(canonicalId), ids]);
   await exec.executeRaw(REPOINT_MOVED_FACT_DERIVATION_INPUTS_DELETE_SQL, [String(phantomId), ids]);
+}
+
+/**
+ * Repoint legacy pre-fix derivation_inputs edges on a soft-deleted phantom tombstone
+ * for facts that were already moved to its live canonical page before this fix shipped.
+ * Runs inside the purge transaction BEFORE derived-row walks so neither automatic nor
+ * manual --yes purges scrub moved facts from the live canonical page.
+ */
+export async function repointLegacyPhantomDerivationInputs(
+  exec: Raw,
+  pageId: number,
+): Promise<number> {
+  const rows = await exec.executeRaw<{ canonical_id: number | string; fact_id: number | string }>(
+    FIND_LEGACY_PHANTOM_REPOINT_SQL,
+    [pageId],
+  );
+  if (!rows.length) return 0;
+  const byCanonical = new Map<number, number[]>();
+  for (const row of rows) {
+    const cid = Number(row.canonical_id);
+    const fid = Number(row.fact_id);
+    const list = byCanonical.get(cid) ?? [];
+    list.push(fid);
+    byCanonical.set(cid, list);
+  }
+  let count = 0;
+  for (const [canonicalId, factIds] of byCanonical) {
+    await repointMovedFactDerivationInputs(exec, pageId, canonicalId, factIds);
+    count += factIds.length;
+  }
+  return count;
+}
+
+/**
+ * List expired soft-deleted phantom tombstone IDs carrying repointable legacy moved-fact
+ * derivation_inputs edges, sorted ascending for deadlock-free locking.
+ */
+export async function listLegacyPhantomRepointIds(
+  exec: Raw,
+  olderThanHours: number,
+): Promise<Array<{ id: number; source_id: string }>> {
+  const hours = String(Math.max(0, Math.floor(olderThanHours)));
+  const rows = await exec.executeRaw<{ id: number | string; source_id: string }>(LIST_LEGACY_PHANTOM_REPOINT_IDS_SQL, [hours]);
+  return rows.map(r => ({ id: Number(r.id), source_id: r.source_id }));
+}
+
+/**
+ * Read-only lookup of live page slugs whose active facts still depend on the given
+ * phantom tombstone IDs through edges that cannot be safely auto-repointed, so holds,
+ * dry-run previews, and manual purge consent prompts explicitly disclose that loss.
+ */
+export async function readPhantomUnrepointableDerivedTargets(
+  exec: Raw,
+  pageIds: readonly number[],
+): Promise<Map<number, string[]>> {
+  const out = new Map<number, string[]>();
+  if (!pageIds.length) return out;
+  const rows = await exec.executeRaw<{ page_id: number | string; target_slug: string }>(
+    PHANTOM_UNREPOINTABLE_DERIVED_LIVE_TARGETS_SQL,
+    [[...new Set(pageIds)]],
+  );
+  for (const row of rows) {
+    const pid = Number(row.page_id);
+    const list = out.get(pid) ?? [];
+    if (!list.includes(row.target_slug)) list.push(row.target_slug);
+    out.set(pid, list);
+  }
+  return out;
 }
 
 /** True iff the page owns any unmoved row across all residue tables. */
@@ -546,11 +794,18 @@ export async function readPhantomResidueTombstones(
 export const PHANTOM_RESIDUE_HELD_CODE = 'phantom_redirect_residue_unreviewed';
 
 /** The blocked entry for a phantom-redirect tombstone with unmoved residue held by an automatic purge. */
-export const phantomResidueHeld = (row: { source_id: string; slug: string }, olderThanHours: number) => ({
+export const phantomResidueHeld = (
+  row: { source_id: string; slug: string },
+  olderThanHours: number,
+  derivedLiveTargets: readonly string[] = [],
+) => ({
   source_id: row.source_id,
   slug: row.slug,
   code: PHANTOM_RESIDUE_HELD_CODE,
   reason: `This root page was soft-deleted by a phantom redirect while still holding unmoved data (attachments, raw data, takes, tags, entity identities, or related records), so the automatic purge keeps it. `
+    + (derivedLiveTargets.length
+      ? `Purging this tombstone with --yes will also permanently remove derived facts from live page(s): ${derivedLiveTargets.join(', ')}. `
+      : '')
     + `Restore it with gbrain restore ${row.slug} --source-id ${row.source_id} --force (add --detach on an unmanaged brain whose markdown file was removed), `
     + `or review with gbrain pages purge-deleted --older-than ${olderThanHours}h --dry-run and purge with --yes; a purged page can only come back from a backup.`,
 });

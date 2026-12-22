@@ -46,7 +46,7 @@ import { faultPoint } from './fault-points.ts';
 import { writeOriginDeletedMarker } from './sync-markers.ts';
 import { withTrustKeep } from './context.ts';
 import { clearRebuildableCache } from './rebuildable-cache.ts';
-import { lockedPhantomTombstoneHasResidue, PHANTOM_RESIDUE_HELD_CODE } from '../engine-sql/phantom-residue.ts';
+import { lockedPhantomTombstoneHasResidue, PHANTOM_RESIDUE_HELD_CODE, repointLegacyPhantomDerivationInputs } from '../engine-sql/phantom-residue.ts';
 import { carryingNeedles, findRequestsCarrying, findRequestsForSlugs, JOURNAL_SWEEP_MATCH_CAP, recheckRequestsCarrying, redactRequestIntents, sweepRequestsCarrying, sweepRequestsForGroups,
   type IntentRedactionTarget, type JournalRecheck, type JournalSweep } from './intent-redaction.ts';
 import { dropPurgedFenceRows } from '../facts/purge-overlay.ts';
@@ -557,6 +557,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   const reasons = await pageChangeReasons(tx, sourceId, slug, page.id);
   const segmentClaims = await readSegmentClaims(tx, sourceId, slug, page.id);
   const factIds = factRows.map(f => Number(f.id)), takeIds = takeRows.map(t => Number(t.id));
+  if (page.deleted_at != null && !slug.includes('/')) await repointLegacyPhantomDerivationInputs(tx, Number(page.id));
   const refInputs = await readReferencedPageDerivationInputs(tx, sourceId, slug, page.id);
   if (refInputs.truncated) {
     throw opError('withdrawal_capacity', 'This page has too many derivation-referenced facts, takes, or timeline entries to walk in one pass.',
