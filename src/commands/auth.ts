@@ -19,7 +19,7 @@
  * postgres.js singleton. `test` only hits a remote URL and doesn't need
  * a local DB.
  */
-import { loadConfig, toEngineConfig } from '../core/config.ts';
+import { isThinClient, loadConfig, toEngineConfig } from '../core/config.ts';
 import { brainFlagText, selectedBrainId } from '../core/brain-resolver.ts';
 import { HOST_BRAIN_ID, loadRegistry } from '../core/brain-registry.ts';
 import { createEngine } from '../core/engine-factory.ts';
@@ -71,6 +71,10 @@ async function withConfiguredSql<T>(
   const config = loadConfig();
   if (!config) {
     console.error('No GBrain config found. Run `gbrain init` first, or set DATABASE_URL / GBRAIN_DATABASE_URL.');
+    process.exit(1);
+  }
+  if (isThinClient(config) && !config.database_url) {
+    console.error(`This computer uses the brain at ${config.remote_mcp!.mcp_url}, so its keys can't be changed from here. Nothing was changed. Run this on the machine that hosts that brain.`);
     process.exit(1);
   }
   const engineConfig = toEngineConfig(config);

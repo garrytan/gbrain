@@ -2,7 +2,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { finishCliTeardown, setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { isThinClient, loadConfig, toEngineConfig } from '../core/config.ts';
-import { resolveBrainId } from '../core/brain-resolver.ts';
+import { selectedBrainId } from '../core/brain-resolver.ts';
 import { loadMounts } from '../core/brain-registry.ts';
 import { persistenceConfigForBrain } from '../core/persistence/local-client.ts';
 import { readLocalWriter, withVerifiedLocalRegistration } from '../core/persistence/identity.ts';
@@ -87,7 +87,7 @@ export async function runGoogleAttachments(args: string[], connected?: BrainEngi
   let applyAttempted = false;
   try {
     const parsed = parseGoogleAttachmentsArgs(args);
-    const brain = resolveBrainId(parsed.brain ?? getCliOptions().brain);
+    const brain = selectedBrainId(parsed.brain ?? getCliOptions().brain);
     const config = persistenceConfigForBrain(brain === 'host' ? loadConfig() : null, brain, brain === 'host' ? [] : loadMounts());
     if (!connected && (!config || isThinClient(config))) {
       throw opError('permission_denied', 'Attachment repair requires the configured canonical host, not a remote token.',

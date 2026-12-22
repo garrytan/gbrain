@@ -4,7 +4,8 @@
  * 1. Protects: with a host brain and a mounted brain, every `gbrain auth` command that opens a brain opens the named
  *    one and says which on stderr; an unknown or disabled mount is refused; `gbrain connect --register` passes the
  *    named brain on; `gbrain bootstrap` harness, uninstall and verify and `gbrain google` connect, setup and status
- *    refuse one that is not host.
+ *    refuse one that is not host, and so do `gbrain mcp expose` and `gbrain skills` personal-source, follow-dir and
+ *    share. A directory whose own brain can't be used is refused, never sent to host.
  * 2. Fails when: a command opens a brain other than the named one.
  * 3. Existing coverage: brain-flag-routing.serial.test.ts (commands that open their engine through connectEngine),
  *    auth-*.test.ts (each subcommand on one brain).
@@ -12,7 +13,7 @@
  *    and through the token verifier the HTTP server uses.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createEngine } from '../src/core/engine-factory.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -126,6 +127,68 @@ describe('gbrain auth acts on the named brain', () => {
     expect([await keys(hostDb), await keys(teamDb)]).toEqual(before);
   }, 600_000);
 
+  test("a directory whose own brain can't be used refuses unless --brain names one", async () => {
+    const before = [await keys(hostDb), await keys(teamDb)];
+    const off = join(b.root, 'off-clone'), odd = join(b.root, 'odd'), pin = join(odd, '.gbrain-mount');
+    mkdirSync(off);
+    mkdirSync(odd);
+    const commands = [['auth', 'create', 'stray', '--scopes', 'read'], ['auth', 'local-writer', 'list'], ['access', 'member', 'add', 'stray'], ['google', 'setup', '--account', 'alice@example.com', '--services', 'gmail']];
+    const refuses = async (cwd: string, why: string, list = commands) => {
+      for (const args of list) {
+        const r = await auth(args, {}, cwd);
+        expect(r.exitCode, `${why}: ${args.join(' ')}`).not.toBe(0);
+        expect(r.stdout + r.stderr, args.join(' ')).toContain('No brain was chosen, and nothing was changed');
+        expect(r.stdout + r.stderr, args.join(' ')).toContain(why);
+      }
+    };
+    await refuses(off, 'brain example-off, which is disabled');
+    writeFileSync(pin, 'Not A Brain\n');
+    await refuses(odd, "doesn't hold a brain id");
+    writeFileSync(pin, 'example-team\n');
+    chmodSync(pin, 0o666);
+    await refuses(odd, 'can be changed by anyone', commands.slice(0, 1));
+    rmSync(pin);
+    symlinkSync(join(project, '.gbrain-mount'), pin);
+    await refuses(odd, 'is a link', commands.slice(0, 1));
+    expect([await keys(hostDb), await keys(teamDb)]).toEqual(before);
+    expect((await auth(['--brain', 'host', 'auth', 'list'], {}, odd)).exitCode).toBe(0);
+  }, 600_000);
+
+  test('a brain id wins over another brain with that alias', async () => {
+    const mounts = join(b.root, 'aliased-mounts.json');
+    writeFileSync(mounts, JSON.stringify({ version: 1, mounts: [
+      { id: 'example-other', alias: 'example-team', path: join(b.root, 'other-clone'), engine: 'pglite', database_path: join(b.root, 'other.pglite'), enabled: true },
+      { id: 'example-team', path: join(b.root, 'team-clone'), engine: 'pglite', database_path: teamDb, enabled: true },
+    ] }), { mode: 0o600 });
+    const r = await auth(['--brain', 'example-team', 'auth', 'local-writer', 'register', 'cli', '--dry-run'], { GBRAIN_MOUNTS_PATH: mounts });
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(existsSync(join(b.root, 'other.pglite'))).toBe(false);
+  }, 600_000);
+
+  test('a computer that uses a brain on another machine changes no local key', async () => {
+    const config = join(b.home, '.gbrain', 'config.json'), original = readFileSync(config, 'utf8');
+    const before = await keys(hostDb);
+    writeFileSync(config, JSON.stringify({ ...JSON.parse(original), remote_mcp: { issuer_url: 'https://brain.example', mcp_url: 'https://brain.example/mcp', oauth_client_id: 'example' } }));
+    try {
+      for (const args of [['create', 'stray', '--scopes', 'read'], ['revoke', 'member-alice-example']]) {
+        const r = await auth(['auth', ...args]);
+        expect(r.exitCode, args.join(' ')).toBe(1);
+        expect(r.stderr).toContain('uses the brain at https://brain.example/mcp');
+      }
+    } finally { writeFileSync(config, original); }
+    expect(await keys(hostDb)).toEqual(before);
+  }, 600_000);
+
+  test('mcp expose and the skills commands that use the brain refuse another one', async () => {
+    for (const args of [['mcp', 'expose', '--dry-run', '--no-tailscale', '--no-service'], ['skills', 'personal-source', '--enable', '--yes'], ['skills', 'follow-dir', '--sync'], ['skills', 'share', project, '--to', 'default', '--yes']]) {
+      const r = await auth(['--brain', 'example-team', ...args]);
+      expect(r.exitCode, args.join(' ')).not.toBe(0);
+      expect(r.stdout + r.stderr, args.join(' ')).toContain('this command selects brain example-team. Nothing was changed.');
+    }
+    const rows = await open(hostDb, (e) => e.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id'));
+    expect(rows.map((r) => r.id)).toEqual(['default']);
+  }, 600_000);
+
   test('access member disable, local-writer and connect --register act on the named brain, and bootstrap harness, uninstall and verify refuse one', async () => {
     const at = (...args: string[]) => auth(['--brain', 'example-team', ...args]);
     for (const args of [['access', 'member', 'add', 'bob-example'], ['access', 'member', 'disable', 'bob-example']]) {
@@ -178,6 +241,16 @@ describe('gbrain auth acts on the named brain', () => {
       await sql('DROP TRIGGER keep_token ON access_tokens');
       await sql('DROP TRIGGER keep_client ON oauth_clients');
     }
+    expect((await at('local-writer', 'register', 'cli')).exitCode).toBe(0);
+    const writer = JSON.parse((await at('local-writer', 'list')).stdout) as Record<string, { id: string }[]>;
+    const writerId = Object.values(writer).find(Array.isArray)![0]!.id;
+    await sql('CREATE TRIGGER keep_writer BEFORE UPDATE ON persistence_local_writers FOR EACH ROW EXECUTE FUNCTION keep_example()');
+    const kept = await at('local-writer', 'revoke', writerId);
+    await sql('DROP TRIGGER keep_writer ON persistence_local_writers');
+    expect(kept.exitCode, kept.stdout).toBe(1);
+    expect(JSON.parse(kept.stdout)).toEqual({ id: writerId, revoked: false });
+    expect(kept.stderr).toContain('was not revoked on brain example-team');
+    expect((await at('local-writer', 'revoke', writerId)).exitCode).toBe(0);
     for (const args of [['revoke', 'kept-example'], ['revoke-client', id]]) expect((await at(...args)).exitCode).toBe(0);
   }, 600_000);
 

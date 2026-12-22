@@ -4,7 +4,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { finishCliTeardown, setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { isThinClient, loadConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
-import { resolveBrainId } from '../core/brain-resolver.ts';
+import { resolveBrainId, selectedBrainId } from '../core/brain-resolver.ts';
 import { loadMounts } from '../core/brain-registry.ts';
 import { opError } from '../core/ops/contract.ts';
 import { readFix } from '../core/ops/op-fix.ts';
@@ -252,7 +252,8 @@ export async function runPersistenceAdminCli(group: Group, args: string[], conne
   let owned: BrainEngine | undefined;
   try {
     const parsed = parsePersistenceAdminArgs(group, args);
-    const brainId = resolveBrainId(parsed.brain ?? getCliOptions().brain);
+    const named = parsed.brain ?? getCliOptions().brain;
+    const brainId = group === 'local-writer' ? selectedBrainId(named) : resolveBrainId(named);
     const config = adminHostConfig(persistenceConfigForBrain(brainId === 'host' ? loadConfig() : null, brainId, brainId === 'host' ? [] : loadMounts()), brainId,
       'Writer administration', GROUP_ARGV[group].slice(1).join(' '));
     if (group === 'local-writer') console.error(`Brain: ${brainId}`);
@@ -291,6 +292,10 @@ export async function runPersistenceAdminCli(group: Group, args: string[], conne
       for (const warning of (result as { warnings?: Array<{ message: string }> }).warnings ?? []) process.stderr.write(`warning: ${warning.message}\n`);
     }
     await writeStdoutFinal(JSON.stringify(result, bigintToStringReplacer, 2) + '\n');
+    if (parsed.operation === 'local_writer_revoke' && (result as { revoked?: boolean }).revoked === false) {
+      console.error(`Local writer ${(result as { id: string }).id} was not revoked on brain ${brainId}: it isn't there, or it is still active.`);
+      setCliExitVerdict(1);
+    }
     // #6678: a credential repair that refused some parked pushes on their own is partial and exits 1.
     if ((parsed.operation === 'writer_git_durability' || parsed.operation === 'writer_retry_effects') && (result as { status?: unknown }).status === 'partial') setCliExitVerdict(1);
   } catch (error) {

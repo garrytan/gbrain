@@ -11,6 +11,7 @@ import { randomBytes } from 'node:crypto';
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, chmodSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve as resolvePath, sep } from 'node:path';
 import { exitCliError, usageError } from '../cli/cli-error.ts';
+import { hostOnlyRefusal } from '../core/brain-resolver.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
 import type { RegistryCode } from '../core/error-registry.ts';
@@ -398,6 +399,8 @@ export async function runSkillsLoop(args: string[], bridgeOpts?: { connectEngine
       return;
     }
     if (sub === 'personal-source' || sub === 'follow-dir' || sub === 'share') {
+      const refusal = hostOnlyRefusal('gbrain skills ' + sub);
+      if (refusal) exitCliError(usageError(refusal, 'Run it again with --brain host to use the host brain.'), CMD, { json });
       await runSkillSyncVerb(sub, pos, vals, flags, json, bridgeOpts);
       return;
     }
