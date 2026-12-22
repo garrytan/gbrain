@@ -9595,7 +9595,7 @@
         "kind": "variable",
         "name": "RECOVERY_VERSION",
         "signature": [
-          "2"
+          "3"
         ]
       },
       {
