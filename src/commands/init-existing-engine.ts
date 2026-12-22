@@ -43,12 +43,14 @@ export function reportKeptRustBrain(config: GBrainConfig, jsonOutput: boolean): 
 export async function admitPgliteInitPath(dir: string, explicit: boolean, jsonOutput: boolean): Promise<void> {
   const { consentToCreateDatastore, isConfiguredBrain, refuseRecreatingBrain } = await import('./doctor/missing-brain.ts');
   const canonical = dirname(pgliteLockDirFor(dir));
+  let replacing = false;
   try {
     refuseRecreatingBrain(canonical, 'init', true);
   } catch (error) {
     if (!(error instanceof OperationError)) throw error;
     if (!explicit) exitCliError(error, 'init', { json: jsonOutput, legacy: { status: 'error', reason: error.reason, message: error.message } });
     console.error(`[init] The brain that was at ${dir} is not there; creating a new, empty one. Notes from the old brain are not in it.`);
+    replacing = true;
   }
-  if (explicit || !isConfiguredBrain(canonical)) consentToCreateDatastore(dir);
+  if (replacing || !isConfiguredBrain(canonical)) consentToCreateDatastore(dir);
 }

@@ -182,11 +182,14 @@ export function refuseRecreatingBrain(dir: string, command: string, locked: bool
 /**
  * What `acquireLock` runs for every CLI command, whichever way it opens the brain: before it waits for the lock, and again
  * under it. A configured brain is recorded in this home as soon as it is seen, since a drive that goes during the wait
- * takes its marker along and the lock file recreates its folder; a datastore about to be built, once the lock is held.
+ * takes its marker along and the lock file recreates its folder; a datastore about to be built, once the lock is held and
+ * no earlier lock folder is in the way (`acquireLock` may refuse over one and try again, having built nothing).
  */
 export function guardDatastoreOpen(dir: string, command: string, locked: boolean): void {
   refuseRecreatingBrain(dir, command, locked);
-  if ((locked || !connectWouldCreate(dir)) && (isConfiguredBrain(dir) || consentedCreates.has(join(dir, '.gbrain-lock')))) recordOpened(dir);
+  const lockDir = join(dir, '.gbrain-lock');
+  const opening = !connectWouldCreate(dir) || (locked && !existsSync(lockDir));
+  if (opening && (isConfiguredBrain(dir) || consentedCreates.has(lockDir))) recordOpened(dir);
 }
 
 function refusalFor(found: MissingState, command = 'doctor'): OperationError {

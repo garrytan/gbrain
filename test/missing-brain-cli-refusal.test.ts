@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { statusReasonForError } from '../src/commands/serve-status.ts';
 import { opError } from '../src/core/ops/contract.ts';
+import { admitPgliteInitPath } from '../src/commands/init-existing-engine.ts';
 import { guardDatastoreOpen } from '../src/commands/doctor/missing-brain.ts';
 import { setProcessPgliteCreateGuard } from '../src/core/pglite-create-guard.ts';
 import { acquireLock, releaseLock } from '../src/core/pglite-lock.ts';
@@ -225,6 +226,23 @@ describe('#12353 the first run after an upgrade, when this home has no record of
       const holder = await acquireLock(path);
       setProcessPgliteCreateGuard(async (dir, locked) => guardDatastoreOpen(dir, 'put', locked));
       try {
+        const waiter = acquireLock(path, { timeoutMs: 20_000 });
+        renameSync(mountPoint, unmounted);
+        await releaseLock(holder);
+        const refusal = await waiter.then(async (lock) => { await releaseLock(lock); return null; }, (e: unknown) => e);
+        expect(refusal).toMatchObject({ code: 'brain_missing' });
+        expect(existsSync(path)).toBe(false);
+      } finally { setProcessPgliteCreateGuard(null); }
+    });
+  });
+
+  test('init --pglite on a brain that is there does not rebuild it when the drive goes during the wait for its lock', async () => {
+    const { h, mountPoint, path, unmounted } = await upgradedHome();
+    await withEnv({ HOME: h, GBRAIN_HOME: h }, async () => {
+      const holder = await acquireLock(path);
+      setProcessPgliteCreateGuard(async (dir, locked) => guardDatastoreOpen(dir, 'init', locked));
+      try {
+        await admitPgliteInitPath(path, true, false);
         const waiter = acquireLock(path, { timeoutMs: 20_000 });
         renameSync(mountPoint, unmounted);
         await releaseLock(holder);
