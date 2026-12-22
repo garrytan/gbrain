@@ -321,8 +321,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
     // Strike the superseded row in this page's fence, as the remember mutation does (#6686: in the section that holds it).
     if (supersedes && rowNum !== undefined && supersedes.source_markdown_slug === row.slug && supersedes.row_num != null) {
       const until = supersededValidUntil(supersedes, filed.valid_from ?? null);
-      refuseUnparsedRewrite(fenced, row.slug, row.source_id, () =>
-        fence.strike(Number(supersedes.row_num), rowNum, until ? formatFenceDate(until) : undefined));
+      fence.strike(Number(supersedes.row_num), rowNum, until ? formatFenceDate(until) : undefined);
     }
     entries.push({ fact: filed, originalSubject, duplicateId: null, rowNum, supersedes, gate });
   }
