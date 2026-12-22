@@ -161,9 +161,12 @@ for (const kind of testBackends()) {
         expect((await importFolder(engine, dir)).counts).toEqual({ imported: 1, skipped: 0, errors: 0 });
         expect(await inBoth('| Widget | 15 |')).toEqual([true, true]);
 
-        await operationsByName.put_page!.handler(ctx, await put(`${markdown}\n\n${REMARK}\n`));
-        expect((await importFolder(engine, dir)).counts).toEqual({ imported: 0, skipped: 1, errors: 0 });
-        expect(await inBoth(REMARK)).toEqual([true, true]);
+        for (const remote of [false, true]) {
+          const remark = `${REMARK} Written by a ${remote ? 'remote' : 'local'} caller.`;
+          await operationsByName.put_page!.handler({ ...ctx, remote }, await put(`${markdown}\n\n${remark}\n`));
+          expect((await importFolder(engine, dir)).counts).toEqual({ imported: 0, skipped: 1, errors: 0 });
+          expect(await inBoth(remark)).toEqual([true, true]);
+        }
       }, {
         databaseUrl: kind === 'postgres' ? process.env.DATABASE_URL : undefined,
         setup: ({ root }) => { fs.writeFileSync(path.join(root, '.gitignore'), '\n'); durableGitRepo(root, ['.gitignore']); },
