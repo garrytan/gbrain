@@ -9,7 +9,7 @@ import { readSegmentedBody } from '../page-body/ingest.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import type { BodyReplacement } from '../page-body/splice.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
-import { isQuotedPageType, MAX_COMPARED_CALLS, readToolCalls, summarizedToolCall } from '../search/transcript-quote.ts';
+import { isQuotedPageType, readToolCalls, summarizedToolCall } from '../search/transcript-quote.ts';
 import type { Page } from '../types.ts';
 import { authorizePageVisibility } from './page-visibility.ts';
 import type { WriteRequest } from './model.ts';
@@ -55,13 +55,14 @@ export async function assertToolCallsKept(engine: BrainEngine, row: WriteRequest
   sent: () => AsyncIterable<string>, stored: () => AsyncIterable<string> = () => storedBodyChunks(engine, page!)): Promise<void> {
   if (!row.authority.remote || !page || page.deleted_at || !isQuotedPageType(page.type)) return;
   const written = await readToolCalls(sent(), PAGE_MAX_BYTES);
-  if (written && !written.summaries.size) return;
-  const before = written && await readToolCalls(stored(), PAGE_MAX_BYTES);
-  const lost = before && written && summarizedToolCall(before, written);
-  if (before && !lost) return;
+  if (!written.summaries.size) return;
+  const before = await readToolCalls(stored(), PAGE_MAX_BYTES);
+  const over = written.over || before.over;
+  const lost = over ? null : summarizedToolCall(before, written);
+  if (!over && !lost) return;
   await authorizePageVisibility(engine, row.authority, row.slug);
   if (!lost) {
-    throw opError('invalid_params', `${tool}: this content has more tool calls and tool-call summaries than can be compared with ${row.slug} in one write (${MAX_COMPARED_CALLS} different ones), so nothing was written.`,
+    throw opError('invalid_params', `${tool}: this content has a tool-call summary, and it or ${row.slug} has too many different tool calls to check that no call is replaced by one, so nothing was written. Take the summaries out of the text, or split the page into smaller pages.`,
       'Take the summaries out of the text, or split the page into smaller pages.');
   }
   const call = lost.tools.length ? `the stored tool call ${lost.tools.map(name => `"${name}"`).join(', ')}` : 'a stored tool call that names no tool';

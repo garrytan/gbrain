@@ -43,13 +43,12 @@ const auth = { token: 'synthetic-token', clientId: 'agent-example', principal: {
 
 describe('a body of any size, read in chunks', () => {
   const chunks = async function* (text: string, size: number) { for (let at = 0; at < text.length; at += size) yield text.slice(at, at + size); };
-  const callsOf = async (...args: Parameters<typeof readToolCalls>) => (await readToolCalls(...args))!;
   const lostCall = (...args: Parameters<typeof summarizedToolCall>) => summarizedToolCall(...args) !== null;
   const xml = ['<function_calls>', '<invoke name="fetch">', '<parameter name="query">first line', '', 'second line</parameter>', '</invoke>', '</function_calls>'].join('\n');
   const page = paragraphs('**alice-example**: looking it up', `**bob-example**: ${CALL}`, xml, `**alice-example**: noted ${CALL} and done.`);
 
   test('a call replaced by any read of the page is found; one that stays is not', async () => {
-    const refuses = async (text: string, size = 7) => lostCall(await callsOf(chunks(page, 11), 1 << 20), await callsOf(chunks(text, size), 1 << 20));
+    const refuses = async (text: string, size = 7) => lostCall(await readToolCalls(chunks(page, 11), 1 << 20), await readToolCalls(chunks(text, size), 1 << 20));
     for (const size of [1, 64, 1 << 20]) expect(await refuses(neutralizeToolCalls(page), size)).toBe(true);
     for (let cut = 1; cut < page.length; cut++) expect({ cut, refused: await refuses(neutralizeToolCalls(page.slice(0, cut)) + neutralizeToolCalls(page.slice(cut)), 1 << 20) }).toEqual({ cut, refused: true });
     for (const summary of [SUMMARY, '[tool call: fetch, arguments omitted]', '[tool call, arguments omitted]']) expect(await refuses(paragraphs(summary, page, `Again ${summary}`))).toBe(false);
@@ -59,7 +58,7 @@ describe('a body of any size, read in chunks', () => {
 
   test('a summary inside a call\'s own arguments belongs to the call', async () => {
     const tool = (name: string, text: string) => `**bob-example**: ${JSON.stringify({ type: 'tool_use', id: `toolu_${name}`, name, input: { text } })}`;
-    const refuses = async (from: string, to: string) => lostCall(await callsOf(chunks(from, 11), 1 << 20), await callsOf(chunks(to, 7), 1 << 20));
+    const refuses = async (from: string, to: string) => lostCall(await readToolCalls(chunks(from, 11), 1 << 20), await readToolCalls(chunks(to, 7), 1 << 20));
     const quoting = paragraphs('Intro.', tool('bash', `echo ${SUMMARY}`), 'Done.');
     expect(await refuses(quoting, neutralizeToolCalls(quoting))).toBe(true);
     expect(await refuses(quoting, quoting)).toBe(false);
@@ -84,9 +83,9 @@ describe('a body of any size, read in chunks', () => {
     const spaced = shapes['XML with blank lines inside'];
     expect(await refuses(spaced, named(block(SUMMARY)))).toBe(true);
     expect(await refuses(spaced, named('nothing'))).toBe(false);
-    expect(summarizedToolCall(await callsOf(chunks(spaced, 11), 1 << 20), await callsOf(chunks(neutralizeToolCalls(spaced), 7), 1 << 20))).toEqual({ tools: ['bash'], insideCall: true });
+    expect(summarizedToolCall(await readToolCalls(chunks(spaced, 11), 1 << 20), await readToolCalls(chunks(neutralizeToolCalls(spaced), 7), 1 << 20))).toEqual({ tools: ['bash'], insideCall: true });
     const long = paragraphs('word '.repeat(2000), tool('bash', 'ls'), 'word '.repeat(2000));
-    expect(lostCall(await callsOf(chunks(long, 1000), 4096), await callsOf(chunks(neutralizeToolCalls(long), 900), 4096))).toBe(true);
+    expect(lostCall(await readToolCalls(chunks(long, 1000), 4096), await readToolCalls(chunks(neutralizeToolCalls(long), 900), 4096))).toBe(true);
   });
 
   test('a marker line is a read quote only with its own fence, wherever the text is cut', async () => {
@@ -102,7 +101,7 @@ describe('a body of any size, read in chunks', () => {
   });
 
   test('the known limits of the tool-call check', async () => {
-    const lost = async (stored: string, sent: string, cap = 1 << 20) => lostCall(await callsOf(chunks(stored, 64), cap), await callsOf(chunks(sent, 64), cap));
+    const lost = async (stored: string, sent: string, cap = 1 << 20) => lostCall(await readToolCalls(chunks(stored, 64), cap), await readToolCalls(chunks(sent, 64), cap));
     const straddling = (text: string) => `{\n  "type": "tool_use",\n  "name": "bash",\n\n  "input": {"text": "${text}"}\n}`;
     const before = 'word '.repeat(200);
     for (const [stored, cap] of [[`${before}\n\n${straddling(SUMMARY)}`, before.length + 44], [`${before}${straddling('ls')}`, before.length + 12]] as const) {
@@ -119,13 +118,15 @@ describe('a body of any size, read in chunks', () => {
   test('the tool-call check stays quick and bounded on hostile text', async () => {
     const calls = (n: number) => Array.from({ length: n }, (_, i) => JSON.stringify({ type: 'tool_use', id: `t${i}`, name: `n${i}`, input: {} })).join('\n\n');
     const summaries = (n: number) => Array.from({ length: n }, (_, i) => `[tool call: z${i}, arguments omitted]`).join('\n');
-    const [stored, sent] = [await callsOf(chunks(calls(20_000), 1 << 20), 1 << 24), await callsOf(chunks(summaries(20_000), 1 << 20), 1 << 24)];
+    const [stored, sent] = [await readToolCalls(chunks(calls(20_000), 1 << 20), 1 << 24), await readToolCalls(chunks(summaries(20_000), 1 << 20), 1 << 24)];
     const start = performance.now();
     expect(lostCall(stored, sent)).toBe(false);
     expect(performance.now() - start).toBeLessThan(2000);
-    expect(await readToolCalls(chunks(`${calls(12)}\n\n${SUMMARY}`, 64), 1 << 20, 10)).toBeNull();
-    expect(await readToolCalls(chunks(summaries(12), 64), 1 << 20, 10)).toBeNull();
-    expect((await readToolCalls(chunks(calls(12), 64), 1 << 20, 10))!.summaries.size).toBe(0);
+    const long = Array.from({ length: 4 }, (_, i) => `[tool call: ${`name${i}, `.repeat(100)}x, arguments omitted]`).join('\n');
+    for (const [text, most, over] of [[calls(12), 1000, true], [summaries(12), 1000, true], [long, 1500, true], [calls(12), 2000, false]] as const) {
+      const read = await readToolCalls(chunks(text, 64), 1 << 20, most);
+      expect({ most, over: read.over, held: read.calls.size + read.summaries.size <= 12, summaries: read.summaries.size > 0 }).toEqual({ most, over, held: true, summaries: text.startsWith('[') });
+    }
   });
 
   test('a quote that never closes is text, and one read in chunks is found exactly where the whole text loses it', async () => {

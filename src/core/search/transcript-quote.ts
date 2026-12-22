@@ -494,16 +494,20 @@ export function holdsSummarizedToolCalls(stored: string, text: string): boolean 
 export interface ToolCalls {
   calls: Map<string, { n: number; summary: string; inside: ReadonlyMap<string, number> }>;
   summaries: Map<string, number>;
+  /** The body has more of them than are held, so it cannot be compared. */
+  over: boolean;
 }
 
-/** The most distinct calls and summaries of one body that are held to compare it. */
-export const MAX_COMPARED_CALLS = 200_000;
+/** How much of one body's different calls and summaries is held to compare it: each counts its summaries' characters and 100 more. */
+const MAX_HELD_CHARS = 24_000_000;
 const NO_SUMMARIES: ReadonlyMap<string, number> = new Map();
 
-/** #13054: the tool calls and summaries of a body of any size, read in `chunks`; null for one with a summary and more than `most` different calls or summaries. One over `cap` characters is read in parts, cut at a blank line. */
-export async function readToolCalls(chunks: AsyncIterable<string>, cap: number, most = MAX_COMPARED_CALLS): Promise<ToolCalls | null> {
-  const found: ToolCalls = { calls: new Map(), summaries: new Map() };
-  const count = (text: string, into: Map<string, number>) => { for (const [summary] of text.matchAll(SUMMARY_RE)) if (into.size <= most || into.has(summary)) into.set(summary, (into.get(summary) ?? 0) + 1); };
+/** #13054: the tool calls and summaries of a body of any size, read in `chunks`, at most `most` of them held. One over `cap` characters is read in parts, cut at a blank line. */
+export async function readToolCalls(chunks: AsyncIterable<string>, cap: number, most = MAX_HELD_CHARS): Promise<ToolCalls> {
+  const found: ToolCalls = { calls: new Map(), summaries: new Map(), over: false };
+  let held = 0;
+  const holds = (chars: number) => { held += chars + 100; found.over ||= held > most; return !found.over; };
+  const count = (text: string, into: Map<string, number>) => { for (const [summary] of text.matchAll(SUMMARY_RE)) if (into.has(summary) || holds(summary.length) || !into.size) into.set(summary, (into.get(summary) ?? 0) + 1); };
   const add = (text: string, edits: Edit[]) => {
     for (const { start, end, text: summary } of edits) {
       const call = text.slice(start, end).trimEnd();
@@ -512,7 +516,7 @@ export async function readToolCalls(chunks: AsyncIterable<string>, cap: number, 
       if (seen) { seen.n++; continue; }
       const inside = new Map<string, number>();
       count(call, inside);
-      if (found.calls.size <= most) found.calls.set(key, { n: 1, summary, inside: inside.size ? inside : NO_SUMMARIES });
+      if (holds(summary.length)) found.calls.set(key, { n: 1, summary, inside: inside.size ? inside : NO_SUMMARIES });
     }
   };
   const read = (part: string) => {
@@ -535,7 +539,7 @@ export async function readToolCalls(chunks: AsyncIterable<string>, cap: number, 
     }
   }
   read(rest);
-  return found.summaries.size > 0 && Math.max(found.calls.size, found.summaries.size) > most ? null : found;
+  return found;
 }
 
 /**
