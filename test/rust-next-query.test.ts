@@ -89,7 +89,7 @@ describe('gbrain query', () => {
 
   test('a list is whole only if a checked set is all there after every cut', async () => {
     const item = (n: number, listed = true) => ({ ...row, citation: { ...row.citation, slug: `meetings/${n}`, revision: `r${n}` }, text: `Meeting ${n} `.repeat(20), ...(listed ? { listed } : {}) });
-    const ask = async (...args: string[]) => {
+    const ask = async (...args: string[]): Promise<Record<string, unknown>> => {
       const { out, err } = await gbrain(['query', 'list every meeting', '--json', '--timings', ...args], { GBRAIN_SEARCH_ARMS: 'keyword' });
       const { complete, list, finished } = JSON.parse(out)._meta.retrieval;
       expect(out).not.toContain('listed');
