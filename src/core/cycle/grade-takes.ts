@@ -619,6 +619,8 @@ function listGradeWindow(engine: BrainEngine, opts: { minAgeMonths: number; prom
   });
 }
 
+const MOVED_DURING_GRADING = 'the judged take moved or changed during grading; it is graded again next run';
+
 /**
  * Revalidate immediately before retrieval and before each judge dispatch so a page deleted, quarantined, or marked
  * needs_rederive mid-run never leaks (#10923). Reads the page's eligible takes oldest-first, as the window does, and
@@ -1053,7 +1055,7 @@ class GradeTakesPhase extends BaseCyclePhase {
             const [page] = await engine.executeRaw<{ slug: string; source_id: string }>(
               `SELECT p.slug, p.source_id FROM pages p JOIN takes t ON t.page_id=p.id
                 WHERE p.id=$1 AND p.deleted_at IS NULL AND t.row_num=$2 AND t.claim=$3`, [take.page_id, take.row_num, take.claim]);
-            if (!page) throw new Error('the judged take moved or changed during grading; it is graded again next run');
+            if (!page) throw new Error(MOVED_DURING_GRADING);
             const snapshot = await engine.readPageSnapshot(page.slug, { sourceId: page.source_id });
             // The resolution publishes against this exact revision, so the judged
             // claim must be the row this revision's fence holds.
@@ -1067,7 +1069,13 @@ class GradeTakesPhase extends BaseCyclePhase {
               evidence: resolution.source, resolved_by: resolution.resolvedBy,
               request_id: createHash('sha256').update(`grade_takes:${take.id}:${recordedSig}:${snapshot.revision}`).digest('hex').replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*/, '$1-$2-4$3-a$4-$5') } });
           } else {
-            await maintenanceTransaction(engine, tx => tx.resolveTake(take.page_id, take.row_num, resolution));
+            await maintenanceTransaction(engine, async tx => {
+              // #13283: the judged take itself, under the lock every numbering writer holds: its number can belong to another take by now.
+              await tx.executeRaw('SELECT 1 FROM pages WHERE id=$1 FOR NO KEY UPDATE', [take.page_id]);
+              if ((await tx.executeRaw(`SELECT 1 FROM takes WHERE page_id=$2 AND row_num=$3 AND NOT (id=$1 AND claim=$4 AND kind=$5 AND holder=$6 AND active) FOR UPDATE`,
+                [take.id, take.page_id, take.row_num, take.claim, take.kind, take.holder])).length) throw new Error(MOVED_DURING_GRADING);
+              await tx.resolveTake(take.page_id, take.row_num, resolution);
+            });
           }
           result.auto_applied += 1;
 
@@ -1077,9 +1085,9 @@ class GradeTakesPhase extends BaseCyclePhase {
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           result.warnings.push(`auto-apply failed on take ${take.id}: ${msg}`);
-          // Managed: drop the cached verdict so the next run grades the take
-          // again instead of skipping it as already applied.
-          if (managed) await engine.executeRaw(`DELETE FROM take_grade_cache
+          // Managed, or a take that moved or changed while it was judged: drop the cached verdict so the next run
+          // grades the take again instead of skipping it as already applied.
+          if (managed || msg === MOVED_DURING_GRADING || msg.includes('TAKE_ROW_NOT_FOUND')) await engine.executeRaw(`DELETE FROM take_grade_cache
             WHERE take_id=$1 AND prompt_version=$2 AND judge_model_id=$3 AND evidence_signature=$4`,
           [take.id, promptVersion, recordedJudgeModelId, recordedSig]);
         }

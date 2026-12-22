@@ -389,6 +389,13 @@ export const WAVE_CHECKS: readonly WaveCheckSpec[] = [
     run: async (engine, scope) => (await import('./checks/generations.ts')).generationHeldCheck(engine, scope.sourceIds),
   },
   {
+    id: 'takes_not_stored', resolution: 'operator', registration: 'wave',
+    hostOnly: 'Which number a takes section row gets is the page owner\'s decision, made in the page.',
+    count: d => Number(d.count ?? 0),
+    impact: 'Some takes section rows are not stored, because another stored take has their number',
+    run: async (engine, scope) => (await import('./checks/generations.ts')).takesNotStoredCheck(engine, scope.sourceIds),
+  },
+  {
     id: 'generation_pending', resolution: 'repair', registration: 'wave',
     hostOnly: 'Pending generation members and orphan candidates are host-side state of managed derived writers.',
     count: d => Number(d.pending ?? 0) + Number(d.orphans ?? 0),

@@ -102,8 +102,10 @@ async function phaseBBackfill(
     // backfill is `gbrain apply-migrations --migration 0.28.0`; one page's
     // index rebuilds with `gbrain takes rebuild <slug>`. The migration's job
     // is to get the table populated for upgrade-time doctor checks.
-    const { extractTakes, movedTakeLine } = await import('../../core/cycle/extract-takes.ts');
-    const result = await extractTakes(engine, { source: 'db', onMoved: move => console.error(movedTakeLine(move)) });
+    const { extractTakes } = await import('../../core/cycle/extract-takes.ts');
+    const { unstoredTakeLine } = await import('../../core/generations/fence-evidence.ts');
+    const result = await extractTakes(engine, { source: 'db' });
+    for (const row of result.takesNotStored ?? []) console.error(unstoredTakeLine(row.slug, row.source_id, row));
     for (const warning of result.warnings) if (warning.includes('TAKES_REEXTRACT_DEFERRED')) console.error(warning);
 
     // v0.32 EXP-4 producer seam (codex review #4). Holder grammar validation
@@ -126,7 +128,8 @@ async function phaseBBackfill(
 
     const holderInvalidCount = result.failedFiles?.length ?? 0;
     const detail = `extract-takes scanned ${result.pagesScanned} pages; ${result.pagesWithTakes} had fenced takes; upserted ${result.takesUpserted} rows`
-      + (result.takesKept ? `; kept ${result.takesKept} take(s) stored only in the database${result.takesMoved ? ` and renumbered ${result.takesMoved.length} of them` : ''}` : '')
+      + (result.takesKept ? `; kept ${result.takesKept} take(s) stored only in the database` : '')
+      + (result.takesNotStored ? `; ${result.takesNotStored.length} fenced row(s) not stored, because one of them has the number` : '')
       + (holderInvalidCount > 0 ? `; ${holderInvalidCount} holder warning(s) recorded to sync-failures.jsonl` : '');
     return { name: 'backfill', status: 'complete', detail };
   } catch (e) {
