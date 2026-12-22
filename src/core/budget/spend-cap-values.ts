@@ -108,3 +108,15 @@ export function unappliedSpendCap(key: string, raw: unknown): UnappliedCap | nul
   if (!cap || typeof text !== 'string' || text.trim() === '' || applies(cap, text)) return null;
   return { key, in_force: usd(cap.read(text)), expected: expected(cap) };
 }
+
+/** `config set`: a cap its reader would not apply is refused before the write, so the one set before stays. */
+export function assertSpendCapApplies(key: string, raw: string): void {
+  const refusal = spendCapRefusal(key, raw);
+  if (refusal) throw refusal;
+}
+
+/** `config get`: says on stderr what is in force instead of the stored value. */
+export function warnUnappliedSpendCap(key: string, raw: unknown): void {
+  const cap = unappliedSpendCap(key, raw);
+  if (cap) console.error(`[config] WARN: gbrain cannot apply this value; in force: ${cap.in_force}. Expected ${cap.expected}. Fix: gbrain config set ${key} <amount>`);
+}

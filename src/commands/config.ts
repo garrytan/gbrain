@@ -1014,8 +1014,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
     if (val !== null && val !== undefined) {
       const out = typeof val === 'string' ? val : JSON.stringify(rawFlag ? val : redactNestedConfig(val));
       console.log(rawFlag ? out : redactConfigValue(key, out));
-      const unapplied = (await import('../core/budget/spend-cap-values.ts')).unappliedSpendCap(key, val);
-      if (unapplied) console.error(`[config] WARN: gbrain cannot apply this value; in force: ${unapplied.in_force}. Expected ${unapplied.expected}. Fix: gbrain config set ${key} <amount>`);
+      (await import('../core/budget/spend-cap-values.ts')).warnUnappliedSpendCap(key, val);
       if (dbAuthoritative) {
         console.error(`[config] source: ${audienceDecl?.source === 'file' ? 'file mirror (overrides auto-stamped DB default)' : dbVal !== null && dbVal !== undefined ? 'db plane (authoritative for this key)' : 'file mirror (no DB row)'}${await writebackLanesNote(engine, key)}`);
         if (dbVal !== null && dbVal !== undefined && fileVal !== undefined && fileVal !== null && String(fileVal) !== String(dbVal)) {
@@ -1317,10 +1316,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       try { if (PHASE_CONFIG_KEYS.includes(key)) parsePhaseConfigValue(key, value); else assertCycleConfigValue(key, value); }
       catch (error) { (await import('../cli/cli-error.ts')).exitCliError(error, 'config'); }
     }
-
-    // #13511: a spending cap its reader would not apply as written is refused, and the one set before stays.
-    const capRefusal = (await import('../core/budget/spend-cap-values.ts')).spendCapRefusal(key, value);
-    if (capRefusal) (await import('../cli/cli-error.ts')).exitCliError(capRefusal, 'config');
+    await import('../core/budget/spend-cap-values.ts').then(m => m.assertSpendCapApplies(key, value)).catch(async (error: unknown) => (await import('../cli/cli-error.ts')).exitCliError(error, 'config')); // #13511
 
     // #5254: an unknown value would silently keep refusing unbound writes.
     const { UNBOUND_WRITE_KEY, parseUnboundWriteValue } = await import('../core/persistence/unbound-source.ts');
