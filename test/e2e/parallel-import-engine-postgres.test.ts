@@ -10,6 +10,7 @@ import { runImport } from '../../src/commands/import.ts';
 import { performSync } from '../../src/commands/sync.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import * as db from '../../src/core/db.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { runCli } from '../helpers/cli-spawn.ts';
@@ -198,6 +199,40 @@ describeDb('parallel import and sync beside another PostgreSQL brain', () => {
       await team.disconnect();
     }
   }), 180_000);
+
+  for (const [name, poolSize] of [['a named brain', 2], ['the main connection', undefined]] as const) {
+    test(`${name} reconnects to the database it reached first, not the one the PG variables name now`, () => asOwnComputer(async () => {
+      const address = new URL(teamUrl);
+      const teamName = address.pathname.slice(1);
+      address.pathname = '/';
+      const team = new PostgresEngine();
+      await withEnv({ PGDATABASE: teamName }, () => team.connect({ database_url: address.toString(), poolSize }));
+      try {
+        for (const engine of [own, team]) await engine.executeRaw('DELETE FROM pages');
+        await team.executeRaw("DELETE FROM config WHERE key LIKE 'sync.%'");
+        const imported = notes(join(root, 'notes'), 'imported', 4);
+        const repo = join(root, 'repo');
+        const synced = notes(repo, 'synced', 4);
+        git(repo, 'init', '-q');
+        commit(repo);
+        const lose = async () => {
+          await admin`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = ${teamName}`;
+          if (!poolSize) await db.disconnect();
+          await team.reconnect();
+        };
+        await withEnv({ PGDATABASE: new URL(ownUrl).pathname.slice(1), PGHOST: '127.0.0.1', PGPORT: '1' }, async () => {
+          await lose();
+          await runImport(team, [join(root, 'notes'), '--no-embed', '--workers', '1']);
+          await lose();
+          await performSync(team, { repoPath: repo, noPull: true, noEmbed: true, concurrency: 1 });
+        });
+        expect(await slugs(own)).toEqual([]);
+        expect(await slugs(team)).toEqual([...imported, ...synced]);
+      } finally {
+        await team.disconnect();
+      }
+    }), 180_000);
+  }
 
   test('gbrain import and gbrain sync with --brain, a folder pin and GBRAIN_BRAIN_ID', async () => {
     const team = await open(teamUrl);
