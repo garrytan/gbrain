@@ -31,8 +31,10 @@ import { leftovers, settleOutputs, writeOutput } from '../core/custody/output.ts
 import { requireOwnerOnly } from '../core/custody/owner-only.ts';
 import { forgetElsewhere, leftoverNotice, readableLeft, readableNotice } from '../core/custody/readable.ts';
 import { stopAsked, StoppedError, watchStops } from '../core/custody/stop.ts';
-import { configuredDestination, configuredTarget, destinationRules, inSourceFolder, refuseKeyInGbrain, storageConfigured, type OpenEngine } from '../core/custody/places.ts';
+import { configuredDestination, configuredTarget, destinationRules, inSourceFolder, knownSources, refuseKeyInGbrain, reservedPlaces, storageConfigured, type OpenEngine } from '../core/custody/places.ts';
+import { actionsOf, grantText, readPolicy } from '../core/custody/policy.ts';
 import { checkProtected, confirmRecovery } from '../core/custody/recovery.ts';
+import { resolveStored } from '../core/custody/resolver.ts';
 import { startOver } from '../core/custody/start-over.ts';
 import { allOldStores, custodyDirs, isFolder, readState, storeStatus, switchPath, withStore, withStoreLock } from '../core/custody/state.ts';
 import { shellPath, visible } from '../core/custody/shown.ts';
@@ -60,7 +62,7 @@ const USAGE = `gbrain custody: encrypted credentials for this machine
 Look
   gbrain custody list
   gbrain custody status [<id>] [--require-protected]
-  gbrain custody doctor
+  gbrain custody doctor [--grant <id> --principal <who>]   with both, prints a grant for the policy file
 
 Set up
   gbrain custody init --recovery-out <file> [--machine-key <path>]
@@ -72,7 +74,8 @@ Set up
 
 Store and use
   gbrain custody put <name> --type ssh_private_key|secret_file|rclone_config
-    (--from-file <path> | --stdin) [--remote <name>] [--filename <n>] [--mode <octal>] [--replace [--accept-loss]]
+    (--from-file <path> | --stdin) [--remote <name>] [--source <path>] [--filename <n>] [--mode <octal>] [--replace [--accept-loss]]
+    --source is the file that programs read. gbrain never changes it.
   gbrain custody get <name> [<KEY>] --out <path> [--previous | --version <id>] [--exact-mode] [--replace]
   gbrain custody remove (<name> [--version <id>] | --pending <bundle_id> | --old-set <name>) [--accept-loss] [--apply --expect <hash>]
   gbrain custody remove --leftover-notices  stop naming what a killed command left
@@ -83,7 +86,7 @@ Back up and restore
   gbrain custody restore (<file> | <copied .gbrain folder> | --from-storage <object>) <KEY> [--bundle-sha256 <hash>] [--only a,b]
     [--write-files <new-folder>] [--machine-key <path>] [--apply --expect <hash>]
   gbrain custody accept <id>... [--previous | --version <id>] [--bundle-sha256 <hash> | --fingerprint <fp> | --owner-checked]
-    [<KEY>] [--apply --expect <hash>]
+    [--allow-existing-grant] [<KEY>] [--apply --expect <hash>]
   gbrain custody auto-backup on|off
 
 <KEY> is --recovery-key-file <file> or --recovery-key-stdin. At a terminal, leave it out to be asked for it.
@@ -101,17 +104,17 @@ const PREVIEW = { apply: 'flag', expect: 'value' } as const;
 export const CUSTODY_COMMANDS: Record<string, { options: Record<string, Kind>; positionals: [number, number] }> = {
   list: { options: {}, positionals: [0, 0] },
   status: { options: { 'require-protected': 'flag' }, positionals: [0, 1] },
-  doctor: { options: {}, positionals: [0, 0] },
+  doctor: { options: { grant: 'value', principal: 'value' }, positionals: [0, 0] },
   init: { options: { ...KEY, ...OUTPUT, 'recovery-out': 'value', 'machine-key': 'value', 'start-over': 'flag', 'use-existing': 'flag' }, positionals: [0, 0] },
   'recovery confirm': { options: { ...KEY }, positionals: [0, 0] },
   'recovery rotate': { options: { ...KEY, ...OUTPUT, 'recovery-out': 'value' }, positionals: [0, 0] },
   'machine-key new': { options: { ...KEY, ...OUTPUT, 'machine-key': 'value' }, positionals: [0, 0] },
-  put: { options: { type: 'value', 'from-file': 'value', stdin: 'flag', remote: 'value', filename: 'value', mode: 'value', replace: 'flag', 'accept-loss': 'flag' }, positionals: [1, 1] },
+  put: { options: { type: 'value', 'from-file': 'value', stdin: 'flag', remote: 'value', source: 'value', filename: 'value', mode: 'value', replace: 'flag', 'accept-loss': 'flag' }, positionals: [1, 1] },
   get: { options: { ...KEY, ...OUTPUT, out: 'value', previous: 'flag', version: 'value', 'exact-mode': 'flag', replace: 'flag' }, positionals: [1, 1] },
   remove: { options: { ...PREVIEW, version: 'value', pending: 'value', 'old-set': 'value', 'leftover-notices': 'flag', 'accept-loss': 'flag' }, positionals: [0, 1] },
   backup: { options: { out: 'value', 'to-storage': 'flag', list: 'flag' }, positionals: [0, 0] },
   restore: { options: { ...KEY, ...OUTPUT, ...PREVIEW, 'from-storage': 'value', 'bundle-sha256': 'value', only: 'value', 'write-files': 'value', 'machine-key': 'value' }, positionals: [0, 1] },
-  accept: { options: { ...KEY, ...PREVIEW, previous: 'flag', version: 'value', 'bundle-sha256': 'value', fingerprint: 'value', 'owner-checked': 'flag' }, positionals: [1, 1000] },
+  accept: { options: { ...KEY, ...PREVIEW, previous: 'flag', version: 'value', 'bundle-sha256': 'value', fingerprint: 'value', 'owner-checked': 'flag', 'allow-existing-grant': 'flag' }, positionals: [1, 1000] },
   'auto-backup': { options: {}, positionals: [1, 1] },
 };
 
@@ -237,9 +240,36 @@ const olderVersions = (older: readonly Older[], source: string, written = false)
 ];
 const HOME_COPY = 'A copy of .gbrain alone opens nothing. A copy of your whole home folder also holds the machine key, so it can open the credentials.';
 
+/** The folders that hold pages. A file for programs may not be in one. */
+async function brainFolders({ deps }: Pick<Run, 'deps'>): Promise<{ known: string[]; notices: Notice[] }> {
+  const { credentials } = storeStatus(custodyDirs()) === 'present' ? readState(custodyDirs()) : { credentials: [] };
+  if (!credentials.some(entry => entry.current.described_path !== null)) return { known: [], notices: [] };
+  const known = await knownSources(deps.openEngine ?? null);
+  return known ? { known, notices: [] } : { known: [], notices: [{ code: 'custody_sources_unknown', message: 'gbrain could not read the list of brain folders just now, so it did not check whether a native file is inside one.' }] };
+}
+
+/** Prints what the owner can paste into the policy file. gbrain never writes that file. */
+async function printGrant(grant: string | null, principal: string | null): Promise<Reply> {
+  if (grant === null || principal === null) throw invalid('--grant and --principal go together.', { detail: { field: grant === null ? 'grant' : 'principal' } });
+  const id = requireId(grant), dirs = custodyDirs(), actions = actionsOf(principal);
+  if (!actions) throw invalid('--principal has to be mcp:oauth_client:<id>, mcp:legacy_token:<id>, mcp-stdio, sdk:<name>, harness:openclaw or harness:hermes.', { detail: { field: 'principal' } });
+  readState(dirs);
+  const found = (await resolveStored(dirs, [])).find(item => item.id === id);
+  if (!found) throw custodyError('custody_not_found', 'No credential with that name is in use here, or its encrypted file cannot be trusted.', { detail: { id } });
+  if (!found.descriptor) throw custodyError('custody_machine_key_missing', 'The machine key is needed to read what this credential describes.');
+  if ((found.descriptor.path ?? found.descriptor.vault ?? found.descriptor.harness) === null) throw invalid('This credential has no native file, so no program can use it and a grant would do nothing.', { reason: 'no_source', next: 'Store it under another name with --source and the path of the file that programs read, then grant that one.', detail: { field: 'grant', id } });
+  const { path, mode } = readPolicy(dirs.creds), snippet = grantText(principal, found.descriptor);
+  return {
+    result: { ok: true, id, principal, policy_mode: mode, policy_path: path, snippet },
+    text: [snippet, '', `Add this under grants: in ${shellPath(path)}. A new file starts with version: 1 and grants:. ${mode === 'owner-managed' ? 'Only you decide what goes in, and gbrain never writes that file.' : 'Only an administrator can change it.'}`,
+      ...(principal.startsWith('mcp:') ? ['The token also has to name credentials_list and credentials_status among its operations. The guide shows how to add them.'] : []), `It allows: ${actions.join(', ')}. Take out what the program does not need.`],
+  };
+}
+
 const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
   async list(run) {
-    const { storage, notices } = await placeNow(run), credentials = await listCredentials(custodyDirs(), storage);
+    const { storage, notices } = await placeNow(run), folders = await brainFolders(run), credentials = await listCredentials(custodyDirs(), storage, folders.known);
+    notices.push(...folders.notices);
     return { result: { ok: true, credentials, notices }, text: credentials.length === 0 ? ['No credentials are stored here.'] : credentials.map(row => `${row.id}  ${row.type ?? 'unknown'}  ${row.state}${row.reason ? ` (${row.reason})` : ''}  backup: ${row.backup}  protected: ${row.protected ? 'yes' : 'no'}${row.live === 'plaintext' ? '  live: plaintext' : ''}`).concat(say(notices)) };
   },
 
@@ -255,28 +285,31 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
       if (!check.ok) throw custodyError('custody_not_protected', 'At least one credential is not protected. This checks credentials only, and not memory.', { detail: { ...scope, ...check, ok: false } });
       return { result: { ...scope, ...check, ok: true }, text: ['Every credential is protected.', 'This checked credentials only. It did not check memory, and it does not say that this machine is safe to retire.'] };
     }
-    const { storage, notices } = await placeNow(run);
+    const { storage, notices } = await placeNow(run), folders = await brainFolders(run);
+    notices.push(...folders.notices);
     if (id !== undefined) {
-      const row = await statusOf(dirs, requireId(id), storage);
-      return { result: { ok: true, ...row, notices }, text: [`${row.id}: ${row.type ?? 'unknown'}, ${row.state}`, ...row.versions.map(item => `  ${item.version_id}  ${item.role}  ${item.created_at}  origin: ${item.origin}  protected: ${item.protected ? 'yes' : 'no'}`), ...say(notices)] };
+      const row = await statusOf(dirs, requireId(id), storage, folders.known);
+      return { result: { ok: true, ...row, notices }, text: [`${row.id}: ${row.type ?? 'unknown'}, ${row.state}${row.reason ? ` (${row.reason})` : ''}`, ...row.versions.map(item => `  ${item.version_id}  ${item.role}  ${item.created_at}  origin: ${item.origin}  protected: ${item.protected ? 'yes' : 'no'}`), ...say(notices)] };
     }
-    const summary = await storeSummary(dirs, storage, storageConfigured());
+    const summary = await storeSummary(dirs, storage, storageConfigured(), folders.known);
     summary.notices.push(...notices);
     if (!summary.initialized) return { result: { ok: true, ...scope, ...summary }, text: ['Encrypted credentials are not set up here. Run gbrain custody init --recovery-out <file>.'] };
     return {
       result: { ok: true, ...scope, ...summary },
       text: [
         `Recovery key: ${summary.recovery_id}, ${summary.confirmed ? 'confirmed' : 'not confirmed'}${summary.recovery_key_on_machine ? ', and a copy is still on this machine' : ''}`, `Machine key: ${summary.machine_key?.id} (${summary.machine_key?.state}) at ${summary.machine_key?.path}`,
-        `Credentials: ${summary.credentials}, not protected: ${summary.unprotected}, damaged: ${summary.invalid}`, `Last backup: ${summary.last_backup?.at ?? 'none'}`,
+        `Credentials: ${summary.credentials}, not protected: ${summary.unprotected}, not usable: ${summary.invalid}`, `Access for programs: the policy is ${summary.policy_mode}.`, `Last backup: ${summary.last_backup?.at ?? 'none'}`,
         ...(summary.storage_configured ? [] : ['No storage is set up. Use gbrain custody backup --out <file>, then move that file off this machine.']), ...say(summary.notices), 'This covers credentials only. Memory was not checked.',
       ],
     };
   },
 
   async doctor(run) {
-    const { storage, notices } = await placeNow(run), findings = await examineStore(custodyDirs(), storage);
+    const { grant, principal } = { grant: run.parsed.value('grant'), principal: run.parsed.value('principal') };
+    if (grant !== null || principal !== null) return printGrant(grant, principal);
+    const { storage, notices } = await placeNow(run), { mode: policy_mode } = readPolicy(custodyDirs().creds), findings = await examineStore(custodyDirs(), storage, (await brainFolders(run)).known);
     for (const { code, message } of notices) findings.push({ code, id: null, path: null, line: null, fix: message, snippet: null });
-    return { result: { ok: findings.length === 0, findings }, text: findings.length === 0 ? ['No problems found.'] : findings.flatMap(item => [`${item.code}${item.id ? ` (${item.id})` : ''}`, `  fix: ${item.fix}`]), exit: findings.length === 0 ? 0 : 1 };
+    return { result: { ok: findings.length === 0, policy_mode, findings }, text: findings.length === 0 ? ['No problems found.'] : findings.flatMap(item => [`${item.code}${item.id ? ` (${item.id})` : ''}${item.line === null ? '' : `, ${item.path} line ${item.line}`}`, `  fix: ${item.fix}`, ...(item.snippet ? [item.snippet] : [])]), exit: findings.length === 0 ? 0 : 1 };
   },
 
   async init(run) {
@@ -343,8 +376,9 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     readState(custodyDirs());
     const file = from === null ? null : readInputFile(resolve(from), type);
     const bytes = file ? file.bytes : await (run.deps.stdin ?? (() => readStdin(1_048_577)))();
-    const dirs = custodyDirs();
+    const dirs = custodyDirs(), source = parsed.value('source'), folders = await brainFolders(run);
     const done = await putCredential(dirs, {
+      source, reserved: state => reservedPlaces(dirs, state, folders.known),
       id, type, bytes, file, remote: parsed.value('remote'), filename: parsed.value('filename') ?? (file ? file.path.split('/').at(-1)! : null),
       mode: modeGiven === null ? file?.mode ?? null : parseInt(modeGiven, 8), replace: parsed.has('replace'), acceptLoss: parsed.has('accept-loss'), storage: await storageOf(run), heldElsewhere: heldElsewhere(run),
     });
@@ -506,14 +540,14 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     if (fingerprint !== null && !/^SHA256:[A-Za-z0-9+/]{43}$/.test(fingerprint)) throw invalid('--fingerprint takes SHA256: and 43 more characters.', { detail: { field: 'fingerprint' } });
     const proof: Proof = hash !== null ? { kind: 'bundle_hash', sha256: hash } : fingerprint !== null ? { kind: 'fingerprint', fingerprint } : parsed.has('owner-checked') ? { kind: 'owner_checked' } : null;
     const expect = expected(parsed);
-    const input: AcceptInput = { ids: parsed.positionals.map(requireId), version: parsed.value('version'), previous: parsed.has('previous'), proof, given: await run.key() };
+    const input: AcceptInput = { ids: parsed.positionals.map(requireId), version: parsed.value('version'), previous: parsed.has('previous'), proof, given: await run.key(), allowExistingGrant: parsed.has('allow-existing-grant') };
     const dirs = custodyDirs();
     if (expect === null) {
       const plan = await withKeyWhenNeeded(run, input, () => previewAccept(dirs, input));
       return {
         result: { ok: true, preview: true, ...plan },
         text: [
-          ...plan.credentials.flatMap(row => [`${row.id}  ${row.type}, ${row.size} bytes, version ${row.version_id}`, `  its program reads: ${row.described_path ?? 'no file is named'}`, `  goes into backups: ${row.backup ? 'yes' : 'no'}`, ...(row.stops_backup.length ? [`  accepting it also stops the backup of: ${row.stops_backup.join(', ')}`] : []), ...(row.remote ? [`  rclone remote: ${row.remote}`] : []), ...(row.target ? [`  points at: ${row.target}`] : []), ...(row.description ? [`  description: ${row.description}`] : []), `  made ${row.created_at}${row.bundle_id ? ` on ${row.origin_id}, from backup ${row.bundle_id}` : ', read from a folder'}`, row.becomes === 'current' ? '  after accepting: this is the version in use' : '  after accepting: an older version, and the one in use stays', ...(row.newer_waiting ? [`  a newer version is waiting too: ${row.newer_waiting}`] : []), ...(row.conflict ? [`  conflict: ${row.conflict}`] : [])]),
+          ...plan.credentials.flatMap(row => [`${row.id}  ${row.type}, ${row.size} bytes, version ${row.version_id}`, `  its program reads: ${row.described_path ?? 'no file is named'}`, `  goes into backups: ${row.backup ? 'yes' : 'no'}`, ...(row.stops_backup.length ? [`  accepting it also stops the backup of: ${row.stops_backup.join(', ')}`] : []), ...(row.remote ? [`  rclone remote: ${row.remote}`] : []), ...(row.target ? [`  points at: ${row.target}`] : []), ...(row.description ? [`  description: ${row.description}`] : []), `  made ${row.created_at}${row.bundle_id ? ` on ${row.origin_id}, from backup ${row.bundle_id}` : ', read from a folder'}`, row.becomes === 'current' ? '  after accepting: this is the version in use' : '  after accepting: an older version, and the one in use stays', ...(row.newer_waiting ? [`  a newer version is waiting too: ${row.newer_waiting}`] : []), ...(row.conflict ? [`  conflict: ${row.conflict}`] : []), ...(row.existing_grant ? [`  the policy already grants it, so accepting opens it at once to: ${row.existing_grant.join('; ')}`, ...(input.allowExistingGrant ? [] : ['  If that is right, preview again with --allow-existing-grant.'])] : [])]),
           ...plan.left_unverified.map(item => `Another version stays unverified: ${item.id} ${item.version_id}. Accept it by itself with --version ${item.version_id}, or remove it with gbrain custody remove ${item.id} --version ${item.version_id} --accept-loss.`),
           'Nothing was changed. To accept, the owner runs this again at a terminal, with one proof and these added, and types yes there:', `  --apply --expect ${plan.hash}`,
           ...(proof ? [] : ['Adding a proof changes the hash, so preview once more with it first.']),
@@ -594,7 +628,7 @@ async function activationYes(run: Run, lines: string[]): Promise<void> {
   if (!run.person) throw ownerAtTerminal();
   await requireYes(run, `${lines.join('\n')}\n`);
 }
-const rowLines = (row: AcceptRow): string[] => [`  ${row.id}: version ${row.version_id}, ${row.type}, ${row.size} bytes, ${row.described_path ? `for ${row.described_path}` : 'no file named'}, ${row.backup ? 'goes into backups' : 'stays out of backups'}, ${row.becomes === 'current' ? 'becomes the version in use' : 'joins as an older version'}`, ...(row.stops_backup.length ? [`  This also stops the backup of: ${row.stops_backup.join(', ')}`] : [])];
+const rowLines = (row: AcceptRow): string[] => [`  ${row.id}: version ${row.version_id}, ${row.type}, ${row.size} bytes, ${row.described_path ? `for ${row.described_path}` : 'no file named'}, ${row.backup ? 'goes into backups' : 'stays out of backups'}, ${row.becomes === 'current' ? 'becomes the version in use' : 'joins as an older version'}`, ...(row.existing_grant ? [`  This opens it at once to: ${row.existing_grant.join('; ')}`] : []), ...(row.stops_backup.length ? [`  This also stops the backup of: ${row.stops_backup.join(', ')}`] : [])];
 
 /** Comparing with a file that is already in place needs the recovery key. At a terminal it is asked for only then. */
 async function withKeyWhenNeeded<T>(run: Run, input: AcceptInput, work: () => Promise<T>): Promise<T> {

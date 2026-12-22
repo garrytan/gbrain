@@ -33,10 +33,11 @@ import { classifyPgAccessError } from '../pg-access-classify.ts';
 
 /**
  * Read operations that read no page: the caller's own identity, the brain's identity and health, search mode names,
- * and the read-scope operations that only manage the caller's own shared-skills enrollment and tool catalog.
+ * the read-scope operations that only manage the caller's own shared-skills enrollment and tool catalog, and the two that
+ * report the stored credentials the custody policy grants to this one connection.
  */
 export const REQUESTER_SCOPE_EXEMPT: ReadonlySet<string> = new Set(['whoami', 'get_brain_identity', 'get_status_snapshot', 'search_modes', 'get_health',
-  'join_brain', 'leave_brain', 'sync_brain_skills', 'request_tools']);
+  'join_brain', 'leave_brain', 'sync_brain_skills', 'request_tools', 'credentials_list', 'credentials_status']);
 /** Exempt only for a credential without admin scope, which sees only the jobs it owns (ops/jobs.ts agentOwnerFence). */
 export const OWN_JOB_OPS: ReadonlySet<string> = new Set(['get_job', 'wait_job']);
 export const REQUESTER_SCOPE_GRACE_DAYS = 14;

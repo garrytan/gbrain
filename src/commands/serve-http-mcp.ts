@@ -525,9 +525,11 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
   // cast, so reads return real objects and `params->>'op'` returns
   // 'tools/list'. Pre-existing string-shaped rows are normalized by
   // migration v41 in src/core/migrate.ts.
-  const safeParamsSummary = summarizeMcpParams(name, params);
+  // What a program asks about the owner's credentials is never logged, not even its size or a digest.
+  const loggedParams = op.publishGateKey === 'custody.policy' ? undefined : params;
+  const safeParamsSummary = summarizeMcpParams(name, loggedParams);
   // Wakeshift's session_key is a conversation credential: never logged, even under --log-full-params.
-  const fullParams = params && typeof params === 'object' && 'session_key' in params ? { ...params, session_key: '[redacted]' } : params;
+  const fullParams = loggedParams && typeof loggedParams === 'object' && 'session_key' in loggedParams ? { ...loggedParams, session_key: '[redacted]' } : loggedParams;
   const logParamsObj: unknown = logFullParams
     ? (fullParams || null)
     : (safeParamsSummary || null);
@@ -575,7 +577,7 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
   // the stall watchdog later kills) still leaves its op name and an argument
   // digest behind. The digest identifies the request without logging content.
   let argsDigest = 'none';
-  try { argsDigest = createHash('sha256').update(JSON.stringify(params ?? null)).digest('hex').slice(0, 16); } catch { /* unserializable */ }
+  try { argsDigest = createHash('sha256').update(JSON.stringify(loggedParams ?? null)).digest('hex').slice(0, 16); } catch { /* unserializable */ }
   process.stderr.write(`[gbrain-serve] dispatch op=${name} args_sha256=${argsDigest}\n`);
   // CX2-11 parity with stdio: the request-level `_meta.session_id` (a sibling
   // of `arguments`) becomes OperationContext.sessionId, so the hot-memory

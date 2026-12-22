@@ -27,6 +27,7 @@ import { machineKeyFolder, type OpenKey } from './keys.ts';
 import { Made } from './made.ts';
 import { isThere, withRestoreRecord, writeOutputs, writeSealed } from './output.ts';
 import { requireOwnerOnly } from './owner-only.ts';
+import { grantsOf, readPolicy } from './policy.ts';
 import { requireNoReadable } from './readable.ts';
 import { shellPath } from './shown.ts';
 import { holdStops, ignoreStops, noticeStops, throwIfStopped } from './stop.ts';
@@ -409,11 +410,18 @@ async function planGroups(input: RestoreInput, session: Session | null): Promise
   return { groups, proof };
 }
 
-const planHash = (input: RestoreInput, groups: Group[], proof: string | null, state: CustodyState | null): string => previewHash({
+const planHash = (input: RestoreInput, groups: Group[], proof: string | null, state: CustodyState | null, granted: readonly string[]): string => previewHash({
+  granted,
   restore: input.bundle.sha256, only: input.only, proof, writeFiles: input.writeFiles,
   groups: groups.map(group => [group.id, group.verdict, group.items.map(item => [item.entry.version_id, item.digests]), group.waiting.map(item => item.entry.version_id)]), missing: input.bundle.folder ?? null,
   here: state ? groups.map(group => state.credentials.find(entry => entry.id === group.id)?.current.sealed_sha256 ?? null) : null, recovery: state?.recovery.recovery_id ?? null,
 });
+
+/** Which of the arriving names a program could use as soon as the owner accepts them. */
+const grantedHere = (dirs: CustodyDirs, groups: readonly Group[]): string[] => {
+  const policy = readPolicy(dirs.creds);
+  return groups.filter(group => group.items.some(item => grantsOf(policy, item.document.descriptor).length > 0)).map(group => group.id);
+};
 
 /** The way back when an encrypted file here is damaged: nothing is repaired in place, and the old store is kept whole. */
 const wayBack = (ids: readonly string[]): string => [
@@ -435,19 +443,19 @@ const wayPast = (ids: readonly string[]): string => [
 
 const olderIn = (groups: Group[]): Older[] => groups.filter(group => group.verdict !== 'conflict' && group.items.length > 1).map(group => ({ id: group.id, version_ids: group.items.slice(1).map(item => item.entry.version_id), option: group.verdict === 'new' && group.items.length === 2 ? '--previous' : '--version' }));
 
-function planOf(input: RestoreInput, groups: Group[], proof: RestorePlan['origin_proof'], state: CustodyState | null): RestorePlan {
+function planOf(dirs: CustodyDirs, input: RestoreInput, groups: Group[], proof: RestorePlan['origin_proof'], state: CustodyState | null): RestorePlan {
   const by = (verdict: Group['verdict']) => groups.filter(group => group.verdict === verdict);
   const arriving = by('new');
   const damaged = by('conflict').filter(group => group.reason === 'damaged_here').map(group => group.id);
   const other = by('conflict').filter(group => group.reason === 'name_in_use').map(group => group.id);
   const rclone = arriving.filter(group => group.items[0]!.document.descriptor.type === 'rclone_config').map(group => group.id);
-  const { body } = input.bundle;
+  const { body } = input.bundle, granted = grantedHere(dirs, arriving);
   return {
-    hash: planHash(input, groups, proof, state), source: input.bundle.folder ? 'folder' : 'bundle', unreadable: input.bundle.folder?.unreadable ?? [], unreadable_total: input.bundle.folder?.unreadable_total ?? 0, missing: input.bundle.folder?.missing ?? [], record_read: input.bundle.folder?.record_read ?? null, bundle_id: body.bundle_id, origin_id: body.origin_id, created_at: body.created_at, partial: body.partial,
+    hash: planHash(input, groups, proof, state, granted), source: input.bundle.folder ? 'folder' : 'bundle', unreadable: input.bundle.folder?.unreadable ?? [], unreadable_total: input.bundle.folder?.unreadable_total ?? 0, missing: input.bundle.folder?.missing ?? [], record_read: input.bundle.folder?.record_read ?? null, bundle_id: body.bundle_id, origin_id: body.origin_id, created_at: body.created_at, partial: body.partial,
     omitted: body.omitted, excluded: body.excluded, entry_count: body.entries.length, recovery_id: body.recovery_id, new: by('new').map(group => group.id), existing: by('existing').map(group => group.id),
     older: olderIn(groups), conflicts: by('conflict').map(group => ({ id: group.id, reason: group.reason! })),
     origin_proof: proof, unverified: arriving.map(group => group.id),
-    files: arriving.map(group => ({ id: group.id, described_path: group.items[0]!.document.descriptor.path })), granted: [],
+    files: arriving.map(group => ({ id: group.id, described_path: group.items[0]!.document.descriptor.path })), granted,
     notices: [
       ...(input.bundle.folder ? [{ code: 'custody_from_folder', message: 'This reads the files alone, without the record beside them. Everything found waits for the owner to accept it.' }] : []),
       ...(input.bundle.folder && body.partial ? [{ code: 'custody_folder_partial', message: 'Something that belongs in this folder is missing or did not open. Keep every other backup until you have found it.' }] : []),
@@ -458,6 +466,7 @@ function planOf(input: RestoreInput, groups: Group[], proof: RestorePlan['origin
       ...(input.object && !input.bundle.folder && input.object !== objectName(body as BundleBody) ? [{ code: 'custody_object_mismatch', message: `This backup is not the one that its name in storage says. The backup itself says ${body.created_at} from ${body.origin_id}. Someone may have put an older backup there.` }] : []),
       ...(body.entries.length === 0 ? [{ code: 'custody_bundle_empty', message: 'This backup holds no credentials.' }] : []),
       ...(rclone.length ? [{ code: 'custody_old_tokens', message: 'rclone renews its tokens, so the tokens in an older backup may no longer work. A grant for one of these covers every remote in the file.', ids: rclone }] : []),
+      ...(granted.length ? [{ code: 'custody_already_granted', message: 'The policy on this machine already grants these to a program. They stay unavailable until the owner accepts them, and that needs --allow-existing-grant.', ids: granted }] : []),
       ...(input.given.source === 'file' ? [{ code: 'custody_key_on_machine', message: 'The recovery key file is on this machine. It will be recorded when this is applied, and nothing counts as protected until it is gone.' }] : []),
       ...(state && state.recovery.recovery_id !== body.recovery_id ? [{ code: 'custody_other_recovery_key', message: `This machine keeps its own recovery key ${state.recovery.recovery_id}. The restored credentials will be sealed to it, not to ${body.recovery_id}.` }] : []),
     ],
@@ -477,7 +486,7 @@ export async function previewRestore(dirs: CustodyDirs, input: RestoreInput): Pr
   const { groups, proof } = await planGroups(input, session);
   requireRoomToWrite(dirs, input, groups);
   if (session && input.writeFiles !== null) requireNoReadable(session.state);
-  return planOf(input, groups, proof, session?.state ?? null);
+  return planOf(dirs, input, groups, proof, session?.state ?? null);
 }
 /** Refused in the preview already, and again before anything is written. */
 const requireRoomToWrite = (dirs: CustodyDirs, input: RestoreInput, groups: Group[]): void => { const folder = exportFolder(dirs, input); if (folder) { requireUnnamed(folder.path, readableOf(groups).length); requireOwnerOnly(folder.path, 'out'); } };
@@ -519,7 +528,7 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
     if (session && folder) requireNoReadable(session.state);
     if (session?.state.recovery.recovery_id === input.given.key.id) requireRecoveryKey(session.state, input.given.key);
     const { groups, proof } = await planGroups(input, session);
-    const plan = planOf(input, groups, proof, session?.state ?? null);
+    const plan = planOf(dirs, input, groups, proof, session?.state ?? null);
     if (plan.hash !== expect) throw notAsPreviewed();
     const damaged = plan.conflicts.filter(item => item.reason === 'damaged_here').map(item => item.id);
     if (damaged.length > 0) throw custodyError('custody_restore_conflict', 'Some encrypted files here are damaged, so nothing was restored.', { reason: 'damaged_here', next: wayBack(damaged), detail: { conflicts: plan.conflicts } });

@@ -5,12 +5,13 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { applyChange, type PlannedFile } from './change.ts';
 import { checkContent, maxBytesOf } from './content.ts';
 import { isCovered, ownerAcceptsLoss, sealedAgain, type Cover } from './cover.ts';
-import { checkDestination, resolveReal, type DestinationRules } from './destination.ts';
+import { checkDestination, describedPath, nativePath, resolveReal, type DestinationRules } from './destination.ts';
 import { DocumentError, finishDocument, isSafeFilename, newDocumentText, readDocument, type CredentialDocument } from './document.ts';
 import { EnvelopeError, authKeyOf, newId, openEnvelope, recoveryCheck, sealEnvelope, sealRaw, sealedDigest } from './envelope.ts';
 import { custodyError, invalid, isCustodyError } from './errors.ts';
 import { requireOwnerOnly } from './owner-only.ts';
 import { filesHolding, openMachineKey, newMachineKey, newRecoveryKey, writeKeyFile, type OpenKey } from './keys.ts';
+import { readNative, repairNative, type ReservedPlaces } from './native.ts';
 import { withNewKey } from './output.ts';
 import { newMatchKey, neverReadable, openMatchKeys, sealMatchKeys, turnMatchKeys, type MatchKey } from './recognition.ts';
 import { shellPath } from './shown.ts';
@@ -238,12 +239,29 @@ export function requireRecoveryKey(state: CustodyState, key: OpenKey): void {
 
 export interface PutInput {
   id: string; type: CredentialType; bytes: Buffer; filename: string | null; mode: number | null; remote: string | null;
+  /** The file that programs read it from, as the owner named it. */
+  source: string | null;
+  /** Where that file may not be. */
+  reserved: (state: CustodyState) => ReservedPlaces;
   file: InputFile | null; replace: boolean; acceptLoss: boolean;
   /** The storage that the settings name now. */
   storage: string | null;
   /** Reads a backup of these versions back, because their files are about to go. */
   heldElsewhere: HeldElsewhere;
 }
+/** The encrypted copy and the file that programs read have to be the same. gbrain changes neither one to match the other. */
+function requireSameBytes(described: string, { type, remote, bytes }: PutInput, reserved: ReservedPlaces, replacing: boolean): { path: string; stat: BigIntStats } | null {
+  const native = readNative(described, type, remote, reserved);
+  if (native.state === 'missing') return null;
+  if (native.state === 'invalid') throw invalid('gbrain cannot use that native file.', { reason: native.reason, next: repairNative(native.reason, native.at), detail: { field: 'source' } });
+  const same = native.bytes.equals(bytes);
+  native.bytes.fill(0);
+  if (same) return native;
+  throw invalid(replacing ? 'The file that programs read still holds other bytes. Nothing was stored, so the encrypted copy and that file stay the same.' : 'The native file holds other bytes than the value given here.', {
+    reason: 'value_differs', next: `${replacing ? 'Put the new value into that file first' : 'Find out which one is right'}. Then store it with --from-file ${shellPath(described)}.`, detail: { field: 'source' },
+  });
+}
+
 export type HeldElsewhere = (state: CustodyState, records: readonly VersionRecord[]) => Promise<Cover | null>;
 
 export async function putCredential(dirs: CustodyDirs, input: PutInput): Promise<{ entry: EntrySummary; replaced: boolean; notices: Notice[]; recovery_id: string }> {
@@ -264,10 +282,13 @@ export async function putCredential(dirs: CustodyDirs, input: PutInput): Promise
     const base = existing ? (await openVersion(session, session.machine.identity, existing.current, currentPath(dirs, input.id))).document : null;
     if (base && input.remote !== null && input.remote !== base.descriptor.remote) throw invalid('This credential is stored for another remote, and a replacement keeps that one.', { next: 'Leave out --remote, or store the new file under another name.', detail: { field: 'remote' } });
     const facts = checkContent(input.type, input.bytes, base ? base.descriptor.remote : input.remote);
+    const described = base ? base.descriptor.path : input.source === null ? null : describedPath(input.source);
+    if (base && input.source !== null && (described === null || resolveReal(nativePath(describedPath(input.source))) !== resolveReal(nativePath(described)))) throw invalid(described === null ? 'This credential is stored without a native file, and a replacement keeps it that way.' : 'This credential is stored for another file, and a replacement keeps that one.', { next: 'Leave out --source, or store the new value under another name.', detail: { field: 'source' } });
+    const native = described === null ? null : requireSameBytes(described, { ...input, remote: base ? base.descriptor.remote : input.remote }, input.reserved(state), existing !== null);
     const at = now();
     let document: CredentialDocument;
     try {
-      document = finishDocument(base?.text ?? newDocumentText({ id: input.id, type: input.type, remote: input.remote, path: null }), { value: input.bytes, mode: input.mode }, {
+      document = finishDocument(base?.text ?? newDocumentText({ id: input.id, type: input.type, remote: input.remote, path: described }), { value: input.bytes, mode: input.mode }, {
         version_id: newId('cu'), filename: input.filename ?? base?.meta?.filename ?? null, size: input.bytes.length, created_at: existing?.current.created_at ?? at, updated_at: at,
       });
     } catch (error) {
@@ -291,7 +312,7 @@ export async function putCredential(dirs: CustodyDirs, input: PutInput): Promise
     const next: CustodyState = {
       ...state,
       credentials: [...state.credentials.filter(entry => entry.id !== input.id), { id: input.id, current: record, previous: existing ? [{ ...existing.current, role: 'previous' as const }] : [] }].sort((a, b) => a.id < b.id ? -1 : 1),
-      never_readable: neverReadable(state, matchKey!, [{ id: input.id, path: input.file?.path ?? null, stat: input.file?.stat ?? null, bytes: input.bytes }]),
+      never_readable: neverReadable(state, matchKey!, [{ id: input.id, path: input.file?.path ?? null, stat: input.file?.stat ?? null, bytes: input.bytes }, ...(native && native.path !== input.file?.path ? [{ id: input.id, path: native.path, stat: native.stat, bytes: input.bytes }] : [])]),
     };
     requireRoom(next);
     const files: PlannedFile[] = [

@@ -18,6 +18,7 @@
     "./engine": "./src/core/engine.ts",
     "./types": "./src/core/types.ts",
     "./operations": "./src/core/operations.ts",
+    "./credentials": "./src/core/custody/sdk.ts",
     "./minions": "./src/core/minions/index.ts",
     "./engine-factory": "./src/core/engine-factory.ts",
     "./engine-open": "./src/core/engine-open.ts",

@@ -217,6 +217,7 @@ export function createDefaultWriteAdvisory(
 export async function stdioVisibleTools<T extends OperationMeta>(
   engine: BrainEngine,
   surfacedOps: T[],
+  stdioMember?: string,
 ): Promise<T[]> {
   let scopes: readonly string[] = [];
   let scopedAllowedOps: readonly string[] | null = null;
@@ -241,7 +242,7 @@ export async function stdioVisibleTools<T extends OperationMeta>(
       gateDisabled = new Set(surfacedOps.filter(o => o.publishGateKey).map(o => o.name));
     } else {
       try {
-        gateDisabled = await disabledOpsForPublishGates(engine, tryLoadConfig(), { transport: 'stdio' });
+        gateDisabled = await disabledOpsForPublishGates(engine, tryLoadConfig(), { transport: 'stdio', stdioMember });
       } catch {
         gateDisabled = new Set(surfacedOps.filter(o => o.publishGateKey).map(o => o.name));
       }
@@ -465,7 +466,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
     if (statusMode && isEngineDegraded(engine)) {
       return resolveMcpInstructions(config, process.env, { tools: { callable: n => n === STATUS_TOOL_NAME, statusLine: statusInstructionLine(statusMode) } });
     }
-    const visibleOps = await stdioVisibleTools(engine, session.surfacedOps), listedOps = await listing.listed(visibleOps), listed = new Set(listedOps.map(op => op.name));
+    const visibleOps = await stdioVisibleTools(engine, session.surfacedOps, opts.stdioMember), listedOps = await listing.listed(visibleOps), listed = new Set(listedOps.map(op => op.name));
     return resolveMcpInstructions(config, process.env, {
       writeback: writebackOpts, ...await readInstructionContent(engine),
       tools: { callable: n => listed.has(n), readiness: await instructionReadiness(engine, config, 'stdio'), hiddenCallable: visibleOps.length - listedOps.length },
@@ -476,7 +477,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
   installCapabilitiesResource(server, async () => {
     if (statusMode && isEngineDegraded(engine)) return { transport: 'stdio', status_only: statusPayload(statusMode) };
     const scope = await resolveMcpStdioSourceScope(engine);
-    const available = (await stdioVisibleTools(engine, session.surfacedOps)).map(op => op.name);
+    const available = (await stdioVisibleTools(engine, session.surfacedOps, opts.stdioMember)).map(op => op.name);
     let scopes: readonly string[] = [];
     if (!isEngineDegraded(engine)) {
       try {
@@ -515,7 +516,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
   // tools/list without a serve restart (matches the HTTP transports).
   server.setRequestHandler(ListToolsRequestSchema, async () => trackStdioRpc(() => gate.list(async () => {
     if (statusMode && isEngineDegraded(engine)) return { tools: [STATUS_TOOL_DEF] };
-    const tools = await stdioVisibleTools(engine, session.surfacedOps).then(async v => buildVisibleToolDefs(v, await listing.listed(v), { strictParams }));
+    const tools = await stdioVisibleTools(engine, session.surfacedOps, opts.stdioMember).then(async v => buildVisibleToolDefs(v, await listing.listed(v), { strictParams }));
     listing.noteServed(tools.map(t => t.name));
     return { tools };
   })));

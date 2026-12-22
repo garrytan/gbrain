@@ -48,6 +48,8 @@ const REFUSED_OPS = [
   'volunteer_context', 'wanted_pages', 'storage_find', 'storage_get', 'storage_list',
   // GST-2988: originals of redacted secrets are the brain owner's, never an enforced member's
   'reveal_secret',
+  // what the owner stores encrypted, and that it exists, is the owner's alone
+  'credentials_list', 'credentials_status',
   // hidden operations: no CLI path reaches them (their CLI names are CLI-only commands or gbrain call)
   'advisor', 'code_blast', 'code_callees', 'code_callers', 'code_def', 'code_flow', 'code_refs', 'find_anomalies',
   'find_experts', 'find_orphans', 'get_recent_salience', 'sources_list', 'sources_resolve_path', 'sources_status', 'think',

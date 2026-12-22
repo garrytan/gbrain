@@ -1,7 +1,7 @@
 /** Where custody may write: every path is resolved through its real parent folders first, then checked against the refusal list. */
 import { closeSync, constants, existsSync, lstatSync, openSync, readdirSync, readSync, realpathSync, statSync, type Stats } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { custodyError } from './errors.ts';
 
 export interface DestinationRules {
@@ -61,6 +61,11 @@ const home = (): string => process.env.HOME || homedir();
 export const inHomeFolder = (path: string): boolean => isInside(resolveReal(path), home());
 /** Where a path that a credential describes is on this machine. */
 export const nativePath = (path: string): string => path.startsWith('~/') ? join(home(), path.slice(2)) : path;
+/** How a credential names its native file: below the home folder where it can, so that it fits another machine too. */
+export function describedPath(path: string): string {
+  const full = resolve(nativePath(path)), base = home();
+  return full !== base && isInside(full, base) ? `~/${relative(base, full)}` : full;
+}
 
 const KEY_TEXT = 'AGE-SECRET-KEY-', KEY_FILE_BYTES = 64 * 1024 * 1024;
 /** Whether a file has the start of a private `age` key anywhere in it, whoever it belongs to. It can be the last copy, so nothing may replace it. */

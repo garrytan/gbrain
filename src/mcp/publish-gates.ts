@@ -22,7 +22,7 @@ export {
 };
 
 export const PUBLISH_GATE_KEYS: ReadonlySet<PublishGateKey> = new Set(
-  OPERATION_MANIFEST.flatMap(op => (op.publishGateKey && op.publishGateKey !== 'mcp.publish_wakeshift' ? [op.publishGateKey] : [])),
+  OPERATION_MANIFEST.flatMap(op => (op.publishGateKey && op.publishGateKey !== 'mcp.publish_wakeshift' && op.publishGateKey !== 'custody.policy' ? [op.publishGateKey] : [])),
 );
 
 const STDIO_DEFAULT_ON: ReadonlySet<PublishGateKey> = new Set<PublishGateKey>(['mcp.publish_advisor']);
@@ -34,6 +34,7 @@ export async function readPublishGate(
   transport?: string,
 ): Promise<boolean> {
   if (key === 'mcp.publish_wakeshift') return wakeshiftPublished();
+  if (key === 'custody.policy') return false;
   let dbVal: string | null = null;
   let readFailed = false;
   try {
@@ -49,17 +50,29 @@ export async function readPublishGate(
   return !readFailed && transport === 'stdio' && STDIO_DEFAULT_ON.has(key);
 }
 
+/** The credential operations have no switch: they are listed for the one caller that could use them. Unknown callers see none. */
+async function credentialsListed(engine: BrainEngine, { transport, auth, stdioMember }: { transport?: string; auth?: AuthInfo; stdioMember?: string }): Promise<boolean> {
+  try {
+    if (auth ? !auth.allowedOperations?.some(name => name.startsWith('credentials_')) : transport !== 'stdio') return false;
+    const { mcpCaller } = await import('../core/custody/caller.ts');
+    const caller = await mcpCaller(engine, { auth, transport, stdioMember });
+    if (!caller.allowed || auth) return caller.allowed;
+    const { grantedTo, readPolicy } = await import('../core/custody/policy.ts');
+    return grantedTo(readPolicy(), caller.principal, 'metadata').length > 0;
+  } catch { return false; }
+}
+
 export async function disabledOpsForPublishGates(
   engine: BrainEngine,
   config: GBrainConfig | null | undefined,
-  opts: { transport?: string; auth?: AuthInfo; attest?: AuthInfo['attest'] | null; checkCaller?: boolean } = {},
+  opts: { transport?: string; auth?: AuthInfo; attest?: AuthInfo['attest'] | null; checkCaller?: boolean; stdioMember?: string } = {},
 ): Promise<ReadonlySet<string>> {
   const gated = OPERATION_MANIFEST.filter(op => op.publishGateKey);
   if (gated.length === 0) return new Set();
   const keys = [...new Set(gated.map(op => op.publishGateKey as PublishGateKey))];
   const resolved = new Map<PublishGateKey, boolean>();
   await Promise.all(keys.map(async (key) => {
-    resolved.set(key, await readPublishGate(engine, config, key, opts.transport));
+    resolved.set(key, key === 'custody.policy' ? await credentialsListed(engine, opts) : await readPublishGate(engine, config, key, opts.transport));
   }));
   const disabled = new Set<string>();
   const enforceEpisodeCaller = opts.transport === 'stdio' || opts.auth !== undefined || opts.checkCaller === true;
