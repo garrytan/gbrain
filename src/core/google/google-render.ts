@@ -18,7 +18,7 @@ import { emailCitation } from '../output/scaffold.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { speakerOwnerFromTurns, type SpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 import { BUILTIN_PATTERNS, cleanSpeaker, EMAIL_THREAD_SPEAKER_CLEAN } from '../conversation-parser/builtins.ts';
-import { DEFAULT_CONTACTS_DIR, isExcludedGmailMessage, isUnsentGmailDraft, type CalendarEventData, type ContactData, type GmailMessageMeta, type GmailThreadData } from './types.ts';
+import { DEFAULT_CONTACTS_DIR, GMAIL_NO_LINK_LINE, isExcludedGmailMessage, isUnsentGmailDraft, type CalendarEventData, type ContactData, type GmailMessageMeta, type GmailThreadData } from './types.ts';
 
 // ── Noise + signature rules (recipes/email-to-brain.md, now code) ───────────
 
@@ -270,7 +270,7 @@ export interface RenderedPage {
 }
 
 function threadSender(m: GmailMessageMeta): string {
-  const from = (m.from || m.fromAddress).replace(/[\r\n]+/g, ' ');
+  const from = (m.from || m.fromAddress).replace(/[\r\n\u2028\u2029]+/g, ' ');
   return m.labelIds.includes('SENT') ? from : from.replace(/^[\s→]+/u, '');
 }
 
@@ -351,7 +351,7 @@ export function renderThreadPage(thread: GmailThreadData, owner?: SpeakerOwnerSt
       messageId: m.id,
       subject: m.subject || subject,
       dateISO: m.dateIso.slice(0, 10),
-    }) : 'Gmail message link unavailable.';
+    }) : GMAIL_NO_LINK_LINE;
     const sent = m.labelIds.includes('SENT');
     body.push(
       neutralizeOutsideText(`## ${sent ? '→ ' : ''}${threadSender(m)} · ${m.dateIso.slice(0, 16).replace('T', ' ')}`),
@@ -387,7 +387,7 @@ export function withStoredReaders(markdown: string, pages: ReadonlyArray<{ front
 function withFrontmatterLine(markdown: string, key: string, value: string): string {
   const match = /^---\n([\s\S]*?)\n---(\n|$)/.exec(markdown);
   if (!match) return `---\n${key}: ${value}\n---\n${markdown}`;
-  const lines = match[1]!.split('\n').filter((line) => !new RegExp(`^${key}\\s*:`).test(line));
+  const lines = match[1]!.split('\n').filter((line) => !(line.startsWith(key) && /^\s*:/.test(line.slice(key.length))));
   return `---\n${[...lines, `${key}: ${value}`].join('\n')}\n---${markdown.slice(match[0].length - match[2]!.length)}`;
 }
 

@@ -14,7 +14,7 @@ import { slugifyPath } from '../sync.ts';
 import type { GoogleSyncDeps } from './sweep-shared.ts';
 import { isPrivateAddress, isPrivateThread, type PrivateSenders } from './ingest-tiers.ts';
 import { pageLabelIds } from './loops-exclusion.ts';
-import { GMAIL_OMITTED_MARKER, hasExcludedGmailPageLabel, isExcludedGmailMessage, type GmailThreadData } from './types.ts';
+import { GMAIL_NO_LINK_LINE, GMAIL_OMITTED_MARKER, hasExcludedGmailPageLabel, isExcludedGmailMessage, type GmailThreadData } from './types.ts';
 
 export interface SourceEmailPage {
   slug: string;
@@ -51,8 +51,8 @@ function holdsRemovedMessage(page: SourceEmailPage, thread: GmailThreadData): bo
   const fm = frontmatterOf(page);
   if (hasExcludedGmailPageLabel(pageLabelIds(fm))) return true;
   if (thread.messages.some((m) => m.omitted)) {
-    const saved = Array.isArray(fm.message_ids) ? fm.message_ids.map(String) : [String(fm.message_id)];
-    return (thread.excludedMessageIds ?? []).some((id) => saved.includes(id));
+    const saved = Array.isArray(fm.message_ids) ? fm.message_ids : null;
+    return (thread.excludedMessageIds ?? []).some((id) => !saved || saved.includes(id));
   }
   const visible = new Set(thread.messages.filter((m) => !isExcludedGmailMessage(m.labelIds)).map((m) => m.id));
   if (Array.isArray(fm.message_ids)) return fm.message_ids.some((id) => !visible.has(String(id)));
@@ -90,7 +90,9 @@ export async function savedMessageSections(deps: GoogleSyncDeps, pages: SourceEm
     for (const section of body.split(MESSAGE_START)) {
       const cite = section.split('\n', 3)[2] ?? '';
       const message = omitted.find((m) => cite.endsWith(`#inbox/${m.id})`));
-      if (message && !section.includes(GMAIL_OMITTED_MARKER)) sections.set(message.id, section.trimEnd());
+      // A section that swallowed the message after it is not used: that message may be the removed one.
+      const single = section.split('\n[Source: email "').length === 2 && !section.includes(GMAIL_NO_LINK_LINE);
+      if (message && single && !section.includes(GMAIL_OMITTED_MARKER)) sections.set(message.id, section.trimEnd());
     }
   }
   return sections;
