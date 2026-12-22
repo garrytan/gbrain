@@ -145,7 +145,7 @@ async function transcribeFile(
     }), () => null);
 
   if (!response.ok) {
-    const errorText = redactProviderKeys(await response.text(), { SENT_API_KEY: apiKey });
+    const errorText = redactProviderKeys(await response.text(), { SENT_SECRET: apiKey });
     throw new Error(`Transcription failed (${provider} ${response.status}): ${errorText}`);
   }
 
