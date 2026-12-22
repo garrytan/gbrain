@@ -25,7 +25,7 @@ export interface WriteAuthority {
   actingFor?: string[] | { system: string; external_id: string; member: string };
   /**
    * GST-363: the member a local_stdio writer's serve was started with (`gbrain serve --stdio-member`). Preparation and
-   * publication re-resolve it live (a disabled member reads as nobody); absent, they read config mcp.stdio_member.
+   * publication re-resolve it live (a member that is not enabled is refused); absent, they read config mcp.stdio_member.
    */
   stdioMember?: string;
   /** GST-359 D: the attested operation this write serves when it differs from the stored one (memory_write as remember). */

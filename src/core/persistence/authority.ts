@@ -13,6 +13,7 @@ import { canonicalSkillOperation } from './protocol.ts';
 import { authorizePageVisibility, excludesPrivateWritesAtAdmission } from './page-visibility.ts';
 import { currentCallerAccess, ownerWidened } from '../search/private-visibility.ts';
 import { parseStoredActor, storedActorIdentity } from '../access/actor.ts';
+import { requireStdioMember } from '../access/caller.ts';
 import { ownerSpeaksForItself, sameAttestedActor } from '../access/member-facts.ts';
 import { perCallWriteSource, storedPerCallWriteSource } from '../access/attest-sources.ts';
 import { pipelined, transactionMemo } from '../page-state/transactions.ts';
@@ -229,6 +230,11 @@ export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority,
     assertSkillWriteScopes(g?.scopes ?? [], op, a.remote);
     if (!g || !strings(g.sourceIds) || !(g.sourceIds.includes('*') || g.sourceIds.includes(a.sourceId)) ||
       !hasScope(g.scopes, 'write') || !operationAllowed(g.operations, op) || !prefixAllowed(g.slugPrefixes, slug)) deny('The current local writer grant excludes this request.');
+    // GST-7150: a stdio server's write needs the member it names to be enabled now, at submission and at publication. A
+    // local agent job (restrictedNamespace, not delegated) is the owner's own run, never a stdio connection.
+    if (lane === 'stdio' && !(a.restrictedNamespace && !a.delegated)) {
+      await transactionMemo(engine, `stdio-member:${a.stdioMember ?? ''}`, () => requireStdioMember(engine, a.stdioMember));
+    }
     return;
   }
   deny('Application authority is unavailable through submitted write requests.');
