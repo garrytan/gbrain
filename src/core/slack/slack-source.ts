@@ -286,11 +286,9 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     }
     const retriesFailedDays = !!managed || cfg.record !== 'git';
     const retryDays = new Set<string>((retriesFailedDays ? ch.retry_days ?? [] : []).filter(day => /^\d{4}-\d{2}-\d{2}$/.test(day) && holds.shouldAttempt(`${channelId}/${day}`)));
-    const dueHeld = new Set<string>();
-    for (const key of holds.dueHeldKeys()) {
-      const day = key.startsWith(`${channelId}/`) ? key.slice(channelId.length + 1) : null;
-      if (day && /^\d{4}-\d{2}-\d{2}$/.test(day)) dueHeld.add(day);
-    }
+    const dueHeldDays = () => holds.dueHeldKeys().filter(key => key.startsWith(`${channelId}/`)).map(key => key.slice(channelId.length + 1))
+      .filter(day => /^\d{4}-\d{2}-\d{2}$/.test(day));
+    const dueHeld = new Set(dueHeldDays());
     const syncRetryDays = () => {
       if (retryDays.size) ch.retry_days = [...retryDays].sort();
       else delete ch.retry_days;
@@ -319,11 +317,11 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     }
     // Held or previously failing days now outside the window are read again on their own without reopening older days to deletion.
     const deleteFloor = Math.max(from, runStart - cfg.lookbackDays * 86_400_000);
-    for (const day of [...new Set([...dueHeld, ...retryDays])].sort()) {
-      if (attemptedDays.has(day)) continue;
+    for (const day of retriesFailedDays ? [...new Set([...dueHeld, ...retryDays])].sort() : dueHeldDays()) {
+      if (retriesFailedDays ? attemptedDays.has(day) : byDay.has(day)) continue;
       const key = `${channelId}/${day}`;
       if (!holds.shouldAttempt(key)) { retryDays.delete(day); syncRetryDays(); continue; }
-      const allowDelete = slackDayStartMs(day, cfg.timezone) >= deleteFloor;
+      const allowDelete = attemptedDays.has(day) || slackDayStartMs(day, cfg.timezone) >= deleteFloor;
       track(day, await handle(key, () => rebuildDay(info, day, allowDelete), slugifyPath(slackPagePath(channelId, day))));
     }
     const horizon = closeCoverageWindow(ch, cfg.lookbackDays);

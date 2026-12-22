@@ -2,14 +2,14 @@
  * A Slack day that failed in a `--full` run, on the next ordinary sync.
  *
  * On an unmanaged brain whose source is recorded in Git, an unchanged day is left as it is, as in v0.60.881.0: its
- * file, HEAD and page do not change and Slack is not asked for its replies again. A managed brain and a database-only
- * source keep retrying the day (#13154).
+ * file, HEAD and page do not change and Slack is not asked for its replies again. A held day is also read again in the
+ * same run, as there. A managed brain and a database-only source keep retrying the day (#13154).
  *
  * PGLite here; PostgreSQL 16 through test/e2e/slack-failed-full-retry-postgres.test.ts.
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -113,6 +113,26 @@ test('unmanaged, recorded in Git: a day that failed in --full still takes a late
     expect(readFileSync(file, 'utf8')).toContain('Moved to room three.');
   }
 }), 180_000);
+
+for (const daysAgo of [2, 7]) {
+  test(`unmanaged, recorded in Git: a held day from ${daysAgo} days ago that is removed in Slack during a merge is settled in that run`, async () => withEnv(env, async () => {
+    for (const engine of engines) {
+      const { dir, sync, page, file, messages } = await importedDay(engine, 'unmanaged-git', daysAgo);
+      for (let i = 0; i < 3; i++) expect((await sync({ full: true, failReplies: true })).failed).toBe(1);
+      const bytes = readFileSync(file, 'utf8') + LOCAL_LINES;
+      messages.length = 0;
+      const merge = join(dir, '.git', 'MERGE_HEAD');
+      writeFileSync(merge, git(dir, 'rev-parse', 'HEAD'));
+      expect((await sync({ full: true })).failed).toBe(1);
+      expect(existsSync(file)).toBe(false);
+      rmSync(merge);
+      writeFileSync(file, bytes);
+      for (let i = 0; i < 3; i++) expect(await sync()).toEqual({ status: 'up_to_date', failed: 0, replyReads: 0 });
+      expect(readFileSync(file, 'utf8')).toBe(bytes);
+      expect(await page()).toBeUndefined();
+    }
+  }), 180_000);
+}
 
 for (const mode of ['managed-git', 'unmanaged-database'] as const) {
   for (const daysAgo of [2, 20]) {
