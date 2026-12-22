@@ -596,13 +596,14 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
       const good = new URL(s.url), at = good.host;
       [good.username, good.password] = [role, encodeURIComponent(secret)];
       const edited = (edit: (url: URL) => void) => { const url = new URL(s.url); edit(url); return url.toString(); };
+      const word = 'hush';
       const unreadable = [
         ...['pw@hush/x', 'pw@hush?x', 'pw@hush#x', '5432,HUSH/x', ',&HUSH?', '5432,HUSH/x@y', 'a@hush,b', 'hush/x', 'hush?x', 'hush#x', 'hush%'].map(password => `postgresql://u:${password}@${at}/d`),
-        `postgresql://u:hush@one.invalid,two.invalid:70000/hush`, 'postgresql://hush:hush', 'hush', '',
+        `postgresql://u:${word}@one.invalid,two.invalid:70000/hush`, 'postgresql://hush:hush', 'hush', '',
         `${s.url}?target_session_attrs=hush`, `${s.url}?sslmode=verify-ca&sslrootcert=/hush/ca.pem`,
       ];
       const refused = [
-        'postgresql://hush:hush@hush.invalid/hush', 'postgresql://hush:hush@127.0.0.1:1/hush', `${s.url}?hush=1`,
+        `postgresql://hush:${word}@hush.invalid/hush`, `postgresql://hush:${word}@127.0.0.1:1/hush`, `${s.url}?hush=1`,
         edited(url => { url.pathname = '/hush'; }), edited(url => { [url.username, url.password] = ['hush', 'hush']; }),
       ];
       // A process of its own, so that everything it prints counts, an error nobody caught included.
