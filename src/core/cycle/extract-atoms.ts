@@ -103,7 +103,7 @@ import type { BatchLaneDeps } from '../ai/batch/lane.ts';
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
 import { AtomPageStateError, canonicalPageInputs, MAX_DETERMINISTIC_FAILURES, PAGE_ATOMS_CURRENT_EXCLUSION_SQL, readAtomPageIdentity, renamedPrivateReofferSql, reuseUnchangedAtoms, scanStillCurrentSql, currentPageInput, writeAtomPageState, type AtomPageInput } from './extract-atoms-page-state.ts';
 import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
-import { atomGenerationOrigin, atomInputPin, checkHeldPageWithdrawals, heldAtomInputExclusionSql, isUserEditedExistingAtom, publishManagedAtomsWithRename, publishUnmanagedAtoms, resolveTranscriptAtomSlug, resolveTranscriptKeys, retireOnEmptyRescan, retireRenamedOriginAtoms, retireWithdrawnQuoteAtoms, transcriptRoot, withdrawnPublishHints } from './extract-atoms-generation.ts';
+import { atomGenerationOrigin, atomInputPin, checkHeldPageWithdrawals, heldAtomInputExclusionSql, isCompatibleAtomBinding, isUserEditedExistingAtom, pickFallbackAtomSlug, publishManagedAtomsWithRename, publishUnmanagedAtoms, resolveTranscriptAtomSlug, resolveTranscriptKeys, retireOnEmptyRescan, retireRenamedOriginAtoms, retireWithdrawnQuoteAtoms, transcriptRoot, withdrawnPublishHints } from './extract-atoms-generation.ts';
 import { currentHoldIds, heldForInput } from '../generations/publish.ts';
 import { ATOM_TYPES, ATOMS_RESPONSE_SCHEMA } from './extract-atoms-schema.ts';
 import { parseAtomsOutcome } from './extract-atoms-parse.ts';
@@ -1316,7 +1316,8 @@ export async function runPhaseExtractAtoms(
           outcome = await publishUnmanagedAtoms(engine, sourceId, item, unmanagedAtoms, provenanceLinks, { partial: truncated, runId, originLabel, embed: !batchRun.replayOnly, requestedVisibility: visibility, minFloorBase: Math.max(heldMinFloorBase ?? 0, typeof outcome.context.owned === 'number' ? outcome.context.owned : 0) || undefined });
         }
         if (outcome.state === 'held') { if (renamed.length || heldRet?.retired.length) await atomFiles?.write([], [...renamed, ...(heldRet?.retired ?? [])]); continue; }
-        await atomFiles?.write(unmanagedAtoms.map(atom => atom.slug), [...outcome.retired, ...renamed, ...(heldRet?.retired ?? [])]);
+        const publishedSlugs = new Set(unmanagedAtoms.map(atom => atom.slug));
+        await atomFiles?.write([...publishedSlugs], [...outcome.retired, ...renamed, ...(heldRet?.retired ?? [])].filter(s => !publishedSlugs.has(s)));
         if (outcome.mismatched?.length) continue;
         if (truncated) await recordPartialDisposition(engine, sourceId, item, maxInputChars);
         else if (item.kind === 'page') await stampAtomsScanHash(item, input.inputSha256);
@@ -1566,14 +1567,15 @@ async function resolvePageAtomSlug(
   undatedDate: string,
   pageAtomTitles: Map<string, Map<string, string[]>>,
 ): Promise<string> {
+  const pickFallbackSlug = () => pickFallbackAtomSlug(engine, sourceId, sourcePageSlug, salt => atomSlug(title, sourcePageSlug, salt, undatedDate));
   const slug = atomSlug(title, sourcePageSlug, sourcePageSlug, undatedDate);
   const directSnap = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
   if (directSnap) {
     const direct = directSnap.page;
-    if (isUserDeletedTombstone(direct)) return direct.type === 'atom' && isExtractorOwnedAtom(slug, direct.frontmatter) ? slug : atomSlug(title, sourcePageSlug, `extracted:${sourcePageSlug}`, undatedDate);
+    if (isUserDeletedTombstone(direct)) return direct.type === 'atom' && isExtractorOwnedAtom(slug, direct.frontmatter) ? slug : await pickFallbackSlug();
     if (direct.type !== 'atom' || !isCompatibleAtomBinding(direct.frontmatter, sourcePageSlug)) return slug;
     if (isExtractorOwnedAtom(slug, direct.frontmatter) && (direct.deleted_at || !await isUserEditedExistingAtom(engine, sourceId, sourcePageSlug, slug, directSnap))) return slug;
-    return atomSlug(title, sourcePageSlug, `extracted:${sourcePageSlug}`, undatedDate);
+    return await pickFallbackSlug();
   }
   const legacySlug = atomSlug(title, sourcePageSlug, undefined, undatedDate);
   const legacySnap = await engine.readPageSnapshot(legacySlug, { sourceId, includeDeleted: true });
@@ -1602,20 +1604,6 @@ async function resolvePageAtomSlug(
     if (!snap || !await isUserEditedExistingAtom(engine, sourceId, sourcePageSlug, variants[0]!, snap)) return variants[0]!;
   }
   return slug;
-}
-
-/**
- * Is an existing atom's stored binding compatible with an import from
- * `sourcePageSlug`? True when it is bound to THIS source page, or carries no
- * source binding at all (pre-binding era — adoption, not a clobber). A
- * `source_path`-bound row (a legacy transcript-origin atom) or a different
- * `source_slug` is a different origin. Shared by the legacy-slug adoption
- * (resolvePageAtomSlug) and the fail-closed guard (assertAtomImportBinding)
- * so the two can never disagree about what "compatible" means.
- */
-function isCompatibleAtomBinding(frontmatter: unknown, sourcePageSlug: string): boolean {
-  const fm = (frontmatter ?? {}) as Record<string, unknown>;
-  return fm.source_slug === sourcePageSlug || (fm.source_slug == null && fm.source_path == null);
 }
 
 /**

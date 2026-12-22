@@ -66,7 +66,7 @@ export function planGeneration(input: PlanInput): Plan {
   const protectedRecorded = new Set(
     input.additive || !input.autoRetireEligible
       ? []
-      : [...recorded].filter(key => !proposed.has(key) && (!input.autoRetireEligible!.has(key) || live!.items.get(key) !== rows.get(key)!.identityHash)),
+      : [...recorded].filter(key => !proposed.has(key) && (!input.autoRetireEligible!.has(key) || !matchesRecordedIdentity(live!.items.get(key), rows.get(key)))),
   );
   const ownedBefore = new Set([...recorded, ...adoptable]);
   const mismatched = !input.additive && input.retireExpect
@@ -137,7 +137,7 @@ function planApprovedRetirement(input: PlanInput, approved: readonly string[], e
     if (expect && expect[key] !== row.identityHash) return false;
     if (!requireEvidence) return recordedSet.has(key) || row.owned;
     if (input.autoRetireEligible && !input.autoRetireEligible.has(key)) return false;
-    if (recordedSet.has(key)) return row.owned && recordedMap.get(key) === row.identityHash;
+    if (recordedSet.has(key)) return row.owned && matchesRecordedIdentity(recordedMap.get(key), row);
     return row.owned && input.evidence.has(key);
   }).sort();
   const segmentedSkipped = requireEvidence ? matched.filter(key => input.rows.get(key)?.segmented) : [];
@@ -155,6 +155,11 @@ function planApprovedRetirement(input: PlanInput, approved: readonly string[], e
   if (!requireEvidence && retires.some(key => input.rows.get(key)?.segmented)) return { kind: 'held', reason: 'segmented_unsupported', context: { retires: retires.length } };
   if (!retires.length) return { kind: 'unchanged', protectedKeys, ...(mismatched.length ? { mismatched } : {}) };
   return { kind: 'publish', puts: [], kept: recorded.filter(key => !retireSet.has(key)).sort(), adopted: [], retires, carried: [], protectedKeys, ...(mismatched.length ? { mismatched } : {}) };
+}
+
+function matchesRecordedIdentity(recordedHash: string | undefined, row: ItemRow | undefined): boolean {
+  if (!recordedHash || !row) return false;
+  return row.identityHash === recordedHash || row.visibilityVariantHashes?.includes(recordedHash) === true;
 }
 
 function sameKeys(a: ReadonlySet<string>, b: ReadonlyMap<string, unknown>): boolean {

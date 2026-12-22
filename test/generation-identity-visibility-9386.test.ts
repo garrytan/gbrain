@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { serializeMarkdown } from '../src/core/markdown.ts';
+import { withWriteTrust } from '../src/core/persistence/context.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { resolveRepairScope, runRepair } from '../src/core/repair/core.ts';
 import { visibilityRepair } from '../src/core/repair/visibility.ts';
@@ -32,8 +33,13 @@ describe('#9386 atoms stamped by repair visibility stay adoptable', () => {
   test('a private-origin atom repaired to private matches its extractor version and stays private', async () => {
     await seed('notes/private-origin', 'note', { visibility: 'private' }, 'A private planning record.');
     const extractor = { source_slug: 'notes/private-origin', extracted_by: 'extract_atoms-v0.41.2.1' };
-    await seed('atoms/legacy-insight', 'atom', extractor, 'An insight distilled from the planning record.');
-    await engine.createVersion('atoms/legacy-insight', { sourceId: 'default' });
+    await engine.transaction(tx => withWriteTrust(tx, { tier: 'agent_written', origin: { channel: 'derive:atoms' } }, async () => {
+      const result = await importFromContent(tx, 'atoms/legacy-insight',
+        serializeMarkdown(extractor, 'An insight distilled from the planning record.', '', { type: 'atom', title: 'atoms/legacy-insight', tags: [] }),
+        { noEmbed: true, forceRechunk: true });
+      expect(['imported', 'skipped']).toContain(result.status);
+      await tx.createVersion('atoms/legacy-insight', { sourceId: 'default' });
+    }));
     await withEnv({ GBRAIN_HOME: home }, async () => {
       await runRepair({ engine, config: { engine: 'pglite', embedding_disabled: true }, logger: { info() {}, warn() {}, error() {} },
         dryRun: false, remote: false, sourceId: 'default' } as never, visibilityRepair, await resolveRepairScope(engine), { apply: true });

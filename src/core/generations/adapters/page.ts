@@ -42,6 +42,24 @@ export function pageIdentityHash(page: PageIdentityInput): string {
     frontmatter: normalizedFrontmatter(page.frontmatter), tags: [...page.tags].sort() })).digest('hex');
 }
 
+export function pageIdentityHashesIgnoringVisibility(page: PageIdentityInput): string[] {
+  const { visibility: _ignored, ...rest } = page.frontmatter ?? {};
+  return [...new Set([
+    pageIdentityHash(page),
+    pageIdentityHash({ ...page, frontmatter: rest }),
+    pageIdentityHash({ ...page, frontmatter: { ...rest, visibility: 'world' } }),
+    pageIdentityHash({ ...page, frontmatter: { ...rest, visibility: 'private' } }),
+  ])];
+}
+
+export function matchesRecordedIdentity(
+  recordedHash: string | undefined,
+  row: Pick<ItemRow, 'identityHash' | 'visibilityVariantHashes'> | undefined,
+): boolean {
+  if (!recordedHash || !row) return false;
+  return row.identityHash === recordedHash || row.visibilityVariantHashes?.includes(recordedHash) === true;
+}
+
 /** A proposed page item from the markdown the producer would import. */
 export function markdownItem(slug: string, content: string): ProposedItem {
   const parsed = parseMarkdown(content, slug);
@@ -66,7 +84,7 @@ export function pagePreimage(row: PageRowData): Preimage {
 }
 
 export function pageItemRow(row: PageRowData, owned: boolean): ItemRow {
-  return { key: row.slug, identityHash: pageIdentityHash(row), live: !row.deleted, owned, segmented: row.segmented, preimage: () => pagePreimage(row) };
+  return { key: row.slug, identityHash: pageIdentityHash(row), visibilityVariantHashes: pageIdentityHashesIgnoringVisibility(row), live: !row.deleted, owned, segmented: row.segmented, preimage: () => pagePreimage(row) };
 }
 
 export function preimageIdentity(preimage: Record<string, unknown>): string {

@@ -46,9 +46,17 @@ const ATOM_AUTO_RETIRE_BASE_WHERE = `p.source_id = $1 AND p.type = 'atom' AND p.
     AND NULLIF(btrim(COALESCE(p.frontmatter->>'imported_from', '')), '') IS NULL
     AND NOT (p.frontmatter ? 'readable_by')
     AND NOT (p.frontmatter ? 'pinned_question')
-    AND NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug)
+    AND NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND (f.source_markdown_slug = p.slug OR f.entity_slug = p.slug)
+      AND f.expired_at IS NULL
+      AND (f.trust_tier IN ('operator_curated', 'user_confirmed')
+        OR COALESCE(f.write_origin->>'channel', '') LIKE 'cli:%'
+        OR COALESCE(f.write_origin->>'channel', '') LIKE 'mcp:%'))
     AND NOT EXISTS (SELECT 1 FROM takes t WHERE t.page_id = p.id AND COALESCE(t.source, '') <> 'cli:takes-bootstrap-from-pages')
-    AND NOT EXISTS (SELECT 1 FROM timeline_entries te WHERE te.page_id = p.id)
+    AND NOT EXISTS (SELECT 1 FROM timeline_entries te WHERE te.page_id = p.id
+      AND te.event_page_id IS NULL
+      AND (te.trust_tier IN ('operator_curated', 'user_confirmed')
+        OR COALESCE(te.write_origin->>'channel', '') LIKE 'cli:%'
+        OR COALESCE(te.write_origin->>'channel', '') LIKE 'mcp:%'))
     AND NOT EXISTS (SELECT 1 FROM tags tg WHERE tg.page_id = p.id)`;
 
 const ATOM_AUTO_RETIRE_ELIGIBLE_SQL = `SELECT p.slug FROM pages p WHERE ${ATOM_AUTO_RETIRE_BASE_WHERE}`;

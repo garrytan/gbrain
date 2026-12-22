@@ -13,7 +13,7 @@ import { isExtractorOwnedAtom, isUserDeletedTombstone, readTranscriptGenerationO
 import type { Visibility } from '../search/private-visibility.ts';
 import { OperationError } from '../ops/contract.ts';
 import { ATOM_RETIRED_BY_EXTRACT, type DerivedRetiredBy } from '../persistence/derived-retirement-hold.ts';
-import { markdownItem, pageIdentityHash } from '../generations/adapters/page.ts';
+import { markdownItem, pageIdentityHashesIgnoringVisibility } from '../generations/adapters/page.ts';
 import type { GenerationKey, InputState } from '../generations/contract.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { publishGeneration } from '../generations/publish.ts';
@@ -165,8 +165,42 @@ export async function isUserEditedExistingAtom(
   if (!meta) return false;
   if (meta.channel !== null && meta.channel !== 'derive:atoms' && meta.channel !== 'trust_relower') return true;
   if (meta.channel === null && meta.had_extractor_version) return true;
-  if (meta.live_hash !== null && meta.live_hash !== pageIdentityHash({ ...snap.page, tags: snap.tags })) return true;
+  if (meta.live_hash !== null && !pageIdentityHashesIgnoringVisibility({ ...snap.page, tags: snap.tags }).includes(meta.live_hash)) return true;
   return false;
+}
+
+/** True when an existing atom is bound to `sourcePageSlug` or carries no source binding at all (pre-binding era). */
+export function isCompatibleAtomBinding(frontmatter: unknown, sourcePageSlug: string): boolean {
+  const fm = (frontmatter ?? {}) as Record<string, unknown>;
+  return fm.source_slug === sourcePageSlug || (fm.source_slug == null && fm.source_path == null);
+}
+
+/** Finds a free or extractor-writable fallback slug when the primary atom slug is protected (user-edited or tombstone). */
+export async function pickFallbackAtomSlug(
+  engine: BrainEngine,
+  sourceId: string,
+  sourcePageSlug: string,
+  mintSlug: (salt: string) => string,
+): Promise<string> {
+  for (let attempt = 1; attempt <= 32; attempt++) {
+    const salt = attempt === 1 ? `extracted:${sourcePageSlug}` : `extracted:${attempt}:${sourcePageSlug}`;
+    const candidate = mintSlug(salt);
+    const snap = await engine.readPageSnapshot(candidate, { sourceId, includeDeleted: true });
+    if (!snap) return candidate;
+    const existing = snap.page;
+    if (isUserDeletedTombstone(existing)) {
+      if (existing.type === 'atom' && isExtractorOwnedAtom(candidate, existing.frontmatter) && isCompatibleAtomBinding(existing.frontmatter, sourcePageSlug)) {
+        return candidate;
+      }
+      continue;
+    }
+    if (existing.type === 'atom' && isCompatibleAtomBinding(existing.frontmatter, sourcePageSlug)
+      && isExtractorOwnedAtom(candidate, existing.frontmatter)
+      && (existing.deleted_at || !await isUserEditedExistingAtom(engine, sourceId, sourcePageSlug, candidate, snap))) {
+      return candidate;
+    }
+  }
+  return mintSlug(`extracted:${Date.now()}:${sourcePageSlug}`);
 }
 
 /** Checks whether a held item can skip or must first retire proven withdrawn-quote atoms, preserving prior shrink-floor base. */

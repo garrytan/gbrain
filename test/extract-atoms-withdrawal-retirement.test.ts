@@ -12,7 +12,7 @@
  *      deferring unsettled pages cleanly to the next run.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -20,8 +20,11 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { configureGateway, resetGateway, type ChatResult } from '../src/core/ai/gateway.ts';
 import { countExtractAtomsBacklog, runPhaseExtractAtoms } from '../src/core/cycle/extract-atoms.ts';
 import { renderFactsTable } from '../src/core/facts-fence.ts';
+import { forgetFactInFence } from '../src/core/facts/forget.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { serializeMarkdown } from '../src/core/markdown.ts';
+import { extractManagedStaleLinks } from '../src/core/persistence/links-maintenance.ts';
+import { importAtRevision } from '../src/core/repair/label-write.ts';
 import { withTrustPromotion, withWriteTrust } from '../src/core/persistence/context.ts';
 import { sha256 } from '../src/core/persistence/digest.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
@@ -35,9 +38,9 @@ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const SOURCE_SLUG = 'notes/acme-example-launch-review';
-const WITHDRAWN_TOKEN = 'canarywithdrawn7136';
-const WITHDRAWN_TOKEN_2 = 'canarysecondretracted7136';
-const RETAINED_TOKEN = 'canaryretained7136';
+const WITHDRAWN_TOKEN = 'canarywithdrawnclaim';
+const WITHDRAWN_TOKEN_2 = 'canarysecondretractedclaim';
+const RETAINED_TOKEN = 'canaryretainedclaim';
 const WITHDRAWN_CLAIM = `Acme-example retracted target ${WITHDRAWN_TOKEN}`;
 const WITHDRAWN_CLAIM_2 = `Acme-example retracted target two ${WITHDRAWN_TOKEN_2}`;
 const RETAINED_CLAIM = `Acme-example active target ${RETAINED_TOKEN}`;
@@ -1310,6 +1313,462 @@ for (const engineKind of ENGINE_KINDS) {
         [srcBcb, handSlug],
       );
       expect(bcbAfter).toEqual({ deleted: false, body: bodyB });
+    }, 120_000);
+
+    test('real-path pre-ledger unrecorded gbrain atom (no table edits) retires via forgetFactInFence and stops remote readability', async () => {
+      const engine = getEngine();
+      try {
+        await setManaged(engine, false);
+        for (const variant of ['single-write-empty', 'single-write-full', 'twice-written-empty'] as const) {
+          const sourceId = `awr-real-${++seq}`;
+          await engine.executeRaw('INSERT INTO sources(id, name) VALUES($1, $1)', [sourceId]);
+          const sourceMd = serializeMarkdown(
+            { visibility: 'world' },
+            BASE_PROSE,
+            '',
+            { type: 'note', title: 'Launch review', tags: [] },
+          );
+          const imported = await importFromContent(engine, SOURCE_SLUG, sourceMd, { sourceId, noEmbed: true, forceRechunk: true });
+          expect(imported.status).not.toBe('error');
+          const rem1 = await dispatchToolCall(
+            engine,
+            'remember',
+            { fact: WITHDRAWN_CLAIM, entity: SOURCE_SLUG, visibility: 'world', provenance: 'owner session', content_origin: 'user_said' },
+            { remote: false, sourceId },
+          );
+          expect(rem1.isError).not.toBe(true);
+          const rem2 = await dispatchToolCall(
+            engine,
+            'remember',
+            { fact: RETAINED_CLAIM, entity: SOURCE_SLUG, visibility: 'world', provenance: 'owner session', content_origin: 'user_said' },
+            { remote: false, sourceId },
+          );
+          expect(rem2.isError).not.toBe(true);
+
+          // Create an unrecorded pre-ledger gbrain atom through the real pre-v265 extractor write path
+          // (withWriteTrust derive:atoms + importFromContent + derived_from link; no raw SQL edits to pages or derived_generations).
+          const [srcRow] = await engine.executeRaw<{ content_hash: string }>(
+            'SELECT content_hash FROM pages WHERE source_id = $1 AND slug = $2',
+            [sourceId, SOURCE_SLUG],
+          );
+          const atomSlug = `atoms/2026-01-01/pre-ledger-claim-${variant}`;
+          const writeLegacyAtom = async (body: string) => {
+            await engine.transaction(tx => withWriteTrust(
+              tx,
+              { tier: 'agent_written', origin: { channel: 'derive:atoms' } },
+              async () => {
+                const atomMd = serializeMarkdown(
+                  {
+                    atom_type: 'insight',
+                    source_slug: SOURCE_SLUG,
+                    source_hash: srcRow!.content_hash.slice(0, 16),
+                    source_quote: WITHDRAWN_TOKEN,
+                    source_quote_verified: true,
+                    extracted_by: 'extract_atoms-v0.49.0.0',
+                    visibility: 'world',
+                  },
+                  body,
+                  '',
+                  { type: 'atom', title: `Pre-ledger claim ${variant}`, tags: [] },
+                );
+                const r = await importFromContent(tx, atomSlug, atomMd, { sourceId, noEmbed: true, forceRechunk: true });
+                expect(r.status).not.toBe('error');
+                await tx.addLinksBatch([{ from_slug: SOURCE_SLUG, to_slug: atomSlug, link_type: 'derived_from', context: 'extracted atom', from_source_id: sourceId, to_source_id: sourceId }]);
+              },
+            ));
+          };
+
+          await writeLegacyAtom(`Older release extracted ${WITHDRAWN_TOKEN}.`);
+          if (variant === 'twice-written-empty') {
+            await engine.transaction(tx => withWriteTrust(
+              tx,
+              { tier: 'agent_written', origin: { channel: 'derive:atoms' } },
+              () => tx.createVersion(atomSlug, { sourceId }),
+            ));
+            await writeLegacyAtom(`Older release re-extracted ${WITHDRAWN_TOKEN}.`);
+          }
+
+          // Confirm zero derived_generations rows and zero extract_atoms_page_state rows exist naturally (never deleted by SQL).
+          const [genCount] = await engine.executeRaw<{ n: string }>(
+            'SELECT count(*)::text AS n FROM derived_generations WHERE source_id = $1',
+            [sourceId],
+          );
+          expect(Number(genCount?.n)).toBe(0);
+          const [stateCount] = await engine.executeRaw<{ n: string }>(
+            'SELECT count(*)::text AS n FROM extract_atoms_page_state WHERE source_incarnation = (SELECT incarnation FROM sources WHERE id = $1)',
+            [sourceId],
+          );
+          expect(Number(stateCount?.n)).toBe(0);
+          expect(await remoteReadsToken(engine, sourceId, atomSlug)).toBe(true);
+
+          // Real withdrawal through forgetFactInFence (populates fact_withdrawals via recordFactWithdrawal + strikes fence row).
+          const [factRow] = await engine.executeRaw<{ id: number }>(
+            'SELECT id FROM facts WHERE source_id = $1 AND entity_slug = $2 AND fact = $3 AND expired_at IS NULL',
+            [sourceId, SOURCE_SLUG, WITHDRAWN_CLAIM],
+          );
+          expect(factRow).toBeDefined();
+          const forgot = await forgetFactInFence(engine, factRow!.id, { sourceId, reason: 'withdrawn real path' });
+          expect(forgot.ok).toBe(true);
+
+          const mode = variant === 'single-write-full' ? 'full' : 'empty';
+          const rescan = await runExtract(engine, sourceId, stubModel(mode));
+          expect(rescan.status).toBe('ok');
+
+          expect(await remoteReadsToken(engine, sourceId, atomSlug), variant).toBe(false);
+          const [after] = await engine.executeRaw<{ deleted: boolean }>(
+            'SELECT deleted_at IS NOT NULL AS deleted FROM pages WHERE source_id = $1 AND slug = $2',
+            [sourceId, atomSlug],
+          );
+          expect(after?.deleted, variant).toBe(true);
+          expect(await countExtractAtomsBacklog(engine, sourceId), variant).toBe(0);
+        }
+      } finally {
+        await setManaged(engine, false);
+      }
+    }, 120_000);
+
+    test('machine-derived timeline projections and filed facts never block auto-retirement, while operator/user facts and timeline entries still protect', async () => {
+      const engine = getEngine();
+      try {
+        for (const managed of [false, true]) {
+          await setManaged(engine, managed);
+          const sourceId = await seedSource(engine, managed, TWO_WITHDRAWN_BODY);
+          const modelDated = async (): Promise<ChatResult> => {
+            const text = JSON.stringify([
+              {
+                title: 'Dated Machine Atom',
+                body: `- **2026-01-05** | Launch log — Verified release milestone citing ${WITHDRAWN_TOKEN}.`,
+                atom_type: 'insight',
+                source_quote: WITHDRAWN_TOKEN,
+              },
+              {
+                title: 'Operator Protected Fact Atom',
+                body: `Claim carrying ${WITHDRAWN_TOKEN_2}.`,
+                atom_type: 'insight',
+                source_quote: WITHDRAWN_TOKEN_2,
+              },
+              {
+                title: 'Operator Protected Timeline Atom',
+                body: `Second claim carrying ${WITHDRAWN_TOKEN_2}.`,
+                atom_type: 'insight',
+                source_quote: WITHDRAWN_TOKEN_2,
+              },
+            ]);
+            return { text, blocks: [{ type: 'text', text }], stopReason: 'end', usage: { input_tokens: 10, output_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'anthropic:claude-haiku-4-5', providerId: 'anthropic' };
+          };
+          expect((await runExtract(engine, sourceId, { chat: modelDated })).status).toBe('ok');
+          const atoms = await liveAtoms(engine, sourceId);
+          const datedAtom = atoms.find(a => a.body.includes(WITHDRAWN_TOKEN))!;
+          const opFactAtom = atoms.find(a => a.body.startsWith('Claim carrying'))!;
+          const opTlAtom = atoms.find(a => a.body.startsWith('Second claim carrying'))!;
+          expect(datedAtom && opFactAtom && opTlAtom).toBeTruthy();
+
+          // Real stale-link drain projects a timeline_entries row onto datedAtom from its dated bullet.
+          await extractManagedStaleLinks(engine, { sourceId, slugs: [datedAtom.slug], mentions: false, backlog: false });
+
+          // Also attach a machine-derived facts row on datedAtom, and operator/user-authored rows on the two protected atoms.
+          await withUnmanagedSql(engine, managed, async () => {
+            const [datedRow] = await engine.executeRaw<{ id: number }>(
+              'SELECT id FROM pages WHERE source_id = $1 AND slug = $2',
+              [sourceId, datedAtom.slug],
+            );
+            const [tlCheck] = await engine.executeRaw<{ n: string }>(
+              'SELECT count(*)::text AS n FROM timeline_entries WHERE page_id = $1 AND event_page_id IS NULL',
+              [datedRow!.id],
+            );
+            expect(Number(tlCheck?.n)).toBeGreaterThan(0);
+
+            await engine.transaction(tx => withWriteTrust(
+              tx,
+              { tier: 'agent_written', origin: { channel: 'derive:facts_fence' } },
+              () => tx.executeRaw(
+                `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source)
+                 VALUES ($1, $2, 'Machine derived projection', 'fact', 'world', 'derive:facts_fence')`,
+                [sourceId, datedAtom.slug],
+              ),
+            ));
+            await engine.transaction(tx => withWriteTrust(
+              tx,
+              { tier: 'operator_curated', origin: { channel: 'cli:remember' } },
+              () => tx.executeRaw(
+                `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source)
+                 VALUES ($1, $2, 'Owner confirmed note on atom', 'fact', 'world', 'cli:remember')`,
+                [sourceId, opFactAtom.slug],
+              ),
+            ));
+            const [opTlPage] = await engine.executeRaw<{ id: number }>(
+              'SELECT id FROM pages WHERE source_id = $1 AND slug = $2',
+              [sourceId, opTlAtom.slug],
+            );
+            await engine.transaction(tx => withWriteTrust(
+              tx,
+              { tier: 'operator_curated', origin: { channel: 'cli:timeline' } },
+              () => tx.executeRaw(
+                `INSERT INTO timeline_entries (page_id, date, source, summary, detail)
+                 VALUES ($1, '2026-01-06', 'owner', 'Owner timeline entry', '')`,
+                [opTlPage!.id],
+              ),
+            ));
+          });
+
+          await withdrawClaim(engine, sourceId, managed, WITHDRAWN_CLAIM);
+          await withdrawClaim(engine, sourceId, managed, WITHDRAWN_CLAIM_2);
+          expect((await runExtract(engine, sourceId, stubModel('empty'))).status).toBe('ok');
+
+          const rows = await engine.executeRaw<{ slug: string; deleted: boolean }>(
+            'SELECT slug, deleted_at IS NOT NULL AS deleted FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])',
+            [sourceId, [datedAtom.slug, opFactAtom.slug, opTlAtom.slug]],
+          );
+          const bySlug = new Map(rows.map(r => [r.slug, r.deleted]));
+          expect(bySlug.get(datedAtom.slug), `managed=${managed} datedAtom`).toBe(true);
+          expect(await remoteReadsToken(engine, sourceId, datedAtom.slug, WITHDRAWN_TOKEN), `managed=${managed} datedAtom remote`).toBe(false);
+          expect(bySlug.get(opFactAtom.slug), `managed=${managed} opFactAtom`).toBe(false);
+          expect(bySlug.get(opTlAtom.slug), `managed=${managed} opTlAtom`).toBe(false);
+          expect(await countExtractAtomsBacklog(engine, sourceId), `managed=${managed} backlog`).toBe(0);
+        }
+      } finally {
+        await setManaged(engine, false);
+      }
+    }, 120_000);
+
+    test('visibility repair (withTrustKeep / importAtRevision) does not block retirement on empty or full rescan, while a real body edit still protects', async () => {
+      const engine = getEngine();
+      try {
+        for (const mode of ['empty', 'full'] as const) {
+          await setManaged(engine, false);
+          const sourceId = await seedSource(engine, false, TWO_WITHDRAWN_BODY);
+          expect((await runExtract(engine, sourceId, stubModel('full', [WITHDRAWN_TOKEN, WITHDRAWN_TOKEN_2, RETAINED_TOKEN]))).status).toBe('ok');
+          const atoms = await liveAtoms(engine, sourceId);
+          const repaired = atoms.find(a => a.frontmatter.source_quote === WITHDRAWN_TOKEN)!;
+          const bodyEdited = atoms.find(a => a.frontmatter.source_quote === WITHDRAWN_TOKEN_2)!;
+          expect(repaired && bodyEdited).toBeTruthy();
+
+          // Stamp visibility via the real repair visibility path (importAtRevision -> withTrustKeep), changing content_hash
+          // while keeping write_origin = derive:atoms.
+          const repSnap = await engine.readPageSnapshot(repaired.slug, { sourceId });
+          expect(repSnap).not.toBeNull();
+          const repairedMd = serializeMarkdown(
+            { ...repSnap!.page.frontmatter, visibility: 'private' },
+            repSnap!.page.compiled_truth,
+            repSnap!.page.timeline ?? '',
+            { type: repSnap!.page.type, title: repSnap!.page.title, tags: repSnap!.tags },
+          );
+          const nextRev = await importAtRevision(
+            engine,
+            { source_id: sourceId, slug: repaired.slug },
+            repSnap!.revision,
+            repairedMd,
+            false,
+            'repair visibility',
+          );
+          expect(nextRev).not.toBeNull();
+
+          // Real body edit (keeps write_origin via withTrustKeep to isolate identity check from origin check).
+          const editSnap = await engine.readPageSnapshot(bodyEdited.slug, { sourceId });
+          expect(editSnap).not.toBeNull();
+          const editedBody = `Owner edited prose referencing ${WITHDRAWN_TOKEN_2}.`;
+          const editedMd = serializeMarkdown(
+            { ...editSnap!.page.frontmatter, visibility: 'private' },
+            editedBody,
+            editSnap!.page.timeline ?? '',
+            { type: editSnap!.page.type, title: editSnap!.page.title, tags: editSnap!.tags },
+          );
+          const editRev = await importAtRevision(
+            engine,
+            { source_id: sourceId, slug: bodyEdited.slug },
+            editSnap!.revision,
+            editedMd,
+            false,
+            'repair visibility',
+          );
+          expect(editRev).not.toBeNull();
+
+          await withdrawClaim(engine, sourceId, false, WITHDRAWN_CLAIM);
+          await withdrawClaim(engine, sourceId, false, WITHDRAWN_CLAIM_2);
+          expect((await runExtract(engine, sourceId, stubModel(mode, [WITHDRAWN_TOKEN, WITHDRAWN_TOKEN_2, RETAINED_TOKEN]))).status).toBe('ok');
+
+          const rows = await engine.executeRaw<{ slug: string; deleted: boolean; body: string }>(
+            'SELECT slug, deleted_at IS NOT NULL AS deleted, compiled_truth AS body FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])',
+            [sourceId, [repaired.slug, bodyEdited.slug]],
+          );
+          const bySlug = new Map(rows.map(r => [r.slug, r]));
+          expect(bySlug.get(repaired.slug)?.deleted, mode).toBe(true);
+          expect(await remoteReadsToken(engine, sourceId, repaired.slug, WITHDRAWN_TOKEN), mode).toBe(false);
+          expect(bySlug.get(bodyEdited.slug)?.deleted, mode).toBe(false);
+          expect(bySlug.get(bodyEdited.slug)?.body, mode).toBe(editedBody);
+          expect(await countExtractAtomsBacklog(engine, sourceId), mode).toBe(0);
+        }
+      } finally {
+        await setManaged(engine, false);
+      }
+    }, 120_000);
+
+    test('ordinary non-withdrawal rescan never adopts or retires an unattributed (NULL write_origin) B->C->B atom', async () => {
+      const engine = getEngine();
+      try {
+        for (const managed of [false, true]) {
+          await setManaged(engine, managed);
+          const sourceId = await seedSource(engine, managed);
+          const handSlug = `atoms/hand-ordinary-bcb-${managed ? 'm' : 'u'}`;
+          const fm = {
+            source_slug: SOURCE_SLUG,
+            extracted_by: 'extract_atoms-v0.41.2.1',
+            visibility: 'world',
+          };
+          const bodyB = 'Hand-authored atom version B without derive:atoms write_origin.';
+          const bodyC = 'Hand-authored atom version C without derive:atoms write_origin.';
+          await withUnmanagedSql(engine, managed, async () => {
+            await importFromContent(engine, handSlug, serializeMarkdown(fm, bodyB, '', { type: 'atom', title: 'Hand Ordinary BCB', tags: [] }), { noEmbed: true, forceRechunk: true, sourceId });
+            await engine.createVersion(handSlug, { sourceId });
+            await importFromContent(engine, handSlug, serializeMarkdown(fm, bodyC, '', { type: 'atom', title: 'Hand Ordinary BCB', tags: [] }), { noEmbed: true, forceRechunk: true, sourceId });
+            await engine.createVersion(handSlug, { sourceId });
+            await importFromContent(engine, handSlug, serializeMarkdown(fm, bodyB, '', { type: 'atom', title: 'Hand Ordinary BCB', tags: [] }), { noEmbed: true, forceRechunk: true, sourceId });
+          });
+
+          // Ordinary full rescan (no withdrawal!).
+          expect((await runExtract(engine, sourceId, stubModel('full'))).status).toBe('ok');
+          // Edit source prose and rescan again (ordinary content-change rescan, still no withdrawal).
+          await withUnmanagedSql(engine, managed, async () => {
+            await engine.putPage(SOURCE_SLUG, {
+              type: 'note',
+              title: 'Launch review',
+              compiled_truth: `${SOURCE_BODY}\n\nAdditional release note paragraph.`,
+              timeline: '',
+              frontmatter: { visibility: 'world' },
+            }, { sourceId });
+          });
+          expect((await runExtract(engine, sourceId, stubModel('full'))).status).toBe('ok');
+
+          const [kept] = await engine.executeRaw<{ deleted: boolean; body: string }>(
+            'SELECT deleted_at IS NOT NULL AS deleted, compiled_truth AS body FROM pages WHERE source_id = $1 AND slug = $2',
+            [sourceId, handSlug],
+          );
+          expect(kept, `managed=${managed}`).toEqual({ deleted: false, body: bodyB });
+        }
+      } finally {
+        await setManaged(engine, false);
+      }
+    }, 120_000);
+
+    test('multi-collision fallback slug skips user-edited primary AND user-edited extracted: fallback to mint a third distinct slug', async () => {
+      const engine = getEngine();
+      try {
+        for (const managed of [false, true]) {
+          await setManaged(engine, managed);
+          const sourceId = await seedSource(engine, managed, TWO_WITHDRAWN_BODY);
+          const emitTitle = (body: string) => async (): Promise<ChatResult> => {
+            const text = JSON.stringify([
+              { title: 'Shared Fallback Title', body, atom_type: 'insight', source_quote: RETAINED_TOKEN },
+            ]);
+            return { text, blocks: [{ type: 'text', text }], stopReason: 'end', usage: { input_tokens: 10, output_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'anthropic:claude-haiku-4-5', providerId: 'anthropic' };
+          };
+
+          // Run 1: mints primary slug (slug1).
+          expect((await runExtract(engine, sourceId, { chat: emitTitle(`v1 ${RETAINED_TOKEN}.`) })).status).toBe('ok');
+          const slug1 = (await liveAtoms(engine, sourceId))[0]!.slug;
+
+          // Owner edits slug1.
+          const ownerEdit1 = 'Owner edit one on primary slug.';
+          await withUnmanagedSql(engine, managed, async () => {
+            const snap = await engine.readPageSnapshot(slug1, { sourceId });
+            await importFromContent(engine, slug1, serializeMarkdown(snap!.page.frontmatter, ownerEdit1, '', { type: 'atom', title: 'Shared Fallback Title', tags: [] }), { sourceId, noEmbed: true, forceRechunk: true });
+          });
+
+          // Run 2 (trigger rescan via prose edit): must keep slug1 and land v2 on fallback slug2.
+          await withUnmanagedSql(engine, managed, () => engine.putPage(SOURCE_SLUG, {
+            type: 'note', title: 'Launch review', compiled_truth: `${TWO_WITHDRAWN_BODY}\n\nEdit round 2.`, timeline: '', frontmatter: { visibility: 'world' },
+          }, { sourceId }));
+          expect((await runExtract(engine, sourceId, { chat: emitTitle(`v2 ${RETAINED_TOKEN}.`) })).status).toBe('ok');
+          const afterRun2 = await liveAtoms(engine, sourceId);
+          const slug2 = afterRun2.find(a => a.slug !== slug1)!.slug;
+          expect(slug2).toBeDefined();
+
+          // Owner edits slug2 too!
+          const ownerEdit2 = 'Owner edit two on first fallback slug.';
+          await withUnmanagedSql(engine, managed, async () => {
+            const snap = await engine.readPageSnapshot(slug2, { sourceId });
+            await importFromContent(engine, slug2, serializeMarkdown(snap!.page.frontmatter, ownerEdit2, '', { type: 'atom', title: 'Shared Fallback Title', tags: [] }), { sourceId, noEmbed: true, forceRechunk: true });
+          });
+
+          // Run 3: must keep BOTH slug1 and slug2 intact and land v3 on a third distinct slug3.
+          await withUnmanagedSql(engine, managed, () => engine.putPage(SOURCE_SLUG, {
+            type: 'note', title: 'Launch review', compiled_truth: `${TWO_WITHDRAWN_BODY}\n\nEdit round 3.`, timeline: '', frontmatter: { visibility: 'world' },
+          }, { sourceId }));
+          expect((await runExtract(engine, sourceId, { chat: emitTitle(`v3 ${RETAINED_TOKEN}.`) })).status).toBe('ok');
+
+          const afterRun3 = await liveAtoms(engine, sourceId);
+          const bySlug = new Map(afterRun3.map(a => [a.slug, a.body]));
+          expect(bySlug.get(slug1), `managed=${managed} slug1`).toBe(ownerEdit1);
+          expect(bySlug.get(slug2), `managed=${managed} slug2`).toBe(ownerEdit2);
+          const slug3 = afterRun3.find(a => a.slug !== slug1 && a.slug !== slug2 && a.body.includes('v3'));
+          expect(slug3, `managed=${managed} slug3`).toBeDefined();
+        }
+      } finally {
+        await setManaged(engine, false);
+      }
+    }, 120_000);
+
+    test('opt-in write-through keeps republished atom file on disk when held retry reuses a withdrawn-retired slug', async () => {
+      const engine = getEngine();
+      const repoDir = join(scratch, `wt-repo-${++seq}`);
+      mkdirSync(repoDir, { recursive: true });
+      const prevWt = await engine.getConfig('cycle.extract_atoms.write_through').catch(() => null);
+      try {
+        await setManaged(engine, false);
+        await engine.setConfig('cycle.extract_atoms.write_through', 'true');
+        const sourceId = `awr-wt-${++seq}`;
+        await engine.executeRaw('INSERT INTO sources(id, name, local_path) VALUES($1, $1, $2)', [sourceId, repoDir]);
+        await engine.putPage(SOURCE_SLUG, {
+          type: 'note',
+          title: 'Launch review',
+          compiled_truth: TWO_WITHDRAWN_BODY,
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId });
+
+        // First extraction produces 3 withdrawn-quote atoms (shrink floor = 2): Reusable Title (withdrawn 1), Second (withdrawn 2), Third (withdrawn 2).
+        const initialChat = async (): Promise<ChatResult> => {
+          const text = JSON.stringify([
+            { title: 'Reusable Atom Title', body: `Initial claim citing ${WITHDRAWN_TOKEN}.`, atom_type: 'insight', source_quote: WITHDRAWN_TOKEN },
+            { title: 'Second Withdrawn Atom', body: `Second claim citing ${WITHDRAWN_TOKEN_2}.`, atom_type: 'insight', source_quote: WITHDRAWN_TOKEN_2 },
+            { title: 'Third Withdrawn Atom', body: `Third claim also citing ${WITHDRAWN_TOKEN_2}.`, atom_type: 'insight', source_quote: WITHDRAWN_TOKEN_2 },
+          ]);
+          return { text, blocks: [{ type: 'text', text }], stopReason: 'end', usage: { input_tokens: 10, output_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'anthropic:claude-haiku-4-5', providerId: 'anthropic' };
+        };
+        expect((await runExtract(engine, sourceId, { chat: initialChat })).status).toBe('ok');
+        const before = await liveAtoms(engine, sourceId);
+        const reused = before.find(a => a.frontmatter.source_quote === WITHDRAWN_TOKEN)!;
+        const retiredOnly = before.find(a => a.frontmatter.source_quote === WITHDRAWN_TOKEN_2)!;
+        expect(existsSync(join(repoDir, `${reused.slug}.md`))).toBe(true);
+        expect(existsSync(join(repoDir, `${retiredOnly.slug}.md`))).toBe(true);
+
+        // Withdraw both claims; rescan returns 1 atom (< shrink floor 2!) reusing the exact same slug as 'Reusable Atom Title'
+        // with clean retained content. First publish holds, heldRet retires reused + retiredOnly, retry republishes reused.
+        await withdrawClaim(engine, sourceId, false, WITHDRAWN_CLAIM);
+        await withdrawClaim(engine, sourceId, false, WITHDRAWN_CLAIM_2);
+        const republishChat = async (): Promise<ChatResult> => {
+          const text = JSON.stringify([
+            { title: 'Reusable Atom Title', body: `Republished safe claim citing ${RETAINED_TOKEN}.`, atom_type: 'insight', source_quote: RETAINED_TOKEN },
+          ]);
+          return { text, blocks: [{ type: 'text', text }], stopReason: 'end', usage: { input_tokens: 10, output_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'anthropic:claude-haiku-4-5', providerId: 'anthropic' };
+        };
+        expect((await runExtract(engine, sourceId, { chat: republishChat })).status).toBe('ok');
+
+        // Reused slug must be live in DB AND still present on disk with the republished safe content, while retiredOnly is removed.
+        const [reusedRow] = await engine.executeRaw<{ deleted: boolean; body: string }>(
+          'SELECT deleted_at IS NOT NULL AS deleted, compiled_truth AS body FROM pages WHERE source_id = $1 AND slug = $2',
+          [sourceId, reused.slug],
+        );
+        expect(reusedRow?.deleted).toBe(false);
+        expect(reusedRow?.body).toContain(RETAINED_TOKEN);
+        expect(existsSync(join(repoDir, `${reused.slug}.md`))).toBe(true);
+        expect(readFileSync(join(repoDir, `${reused.slug}.md`), 'utf8')).toContain(RETAINED_TOKEN);
+        expect(existsSync(join(repoDir, `${retiredOnly.slug}.md`))).toBe(false);
+      } finally {
+        if (prevWt === null) await engine.executeRaw("DELETE FROM config WHERE key = 'cycle.extract_atoms.write_through'");
+        else await engine.setConfig('cycle.extract_atoms.write_through', prevWt);
+        await setManaged(engine, false);
+      }
     }, 120_000);
   });
 }

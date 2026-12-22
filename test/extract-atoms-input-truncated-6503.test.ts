@@ -20,6 +20,7 @@
  * counter / the false completion, never the schema the fix adds.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { withWriteTrust } from '../src/core/persistence/context.ts';
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -77,12 +78,14 @@ const transcriptState = (engine: BrainEngine, sourceId: string, filePath: string
 
 /** An atom an earlier, larger-cap extraction derived from the item's tail: another source_hash, same origin. */
 async function seedTailAtom(engine: BrainEngine, sourceId: string, originKey: 'source_slug' | 'source_path', origin: string, slug: string, managed: boolean) {
-  await engine.putPage(slug, { type: 'atom', title: 'Hidden decision from the tail', compiled_truth: 'The tail decision was recorded by an earlier extraction.',
-    frontmatter: { atom_type: 'insight', [originKey]: origin, source_hash: 'earlier0000cap00', dream_generated: true, extracted_by: 'extract_atoms-v0.41.2.1',
-      ...(managed ? { managed_extraction: true } : {}) } }, { sourceId });
-  // GBRA-161: an atom from before the generation ledger is retired only on retained extractor evidence (a page version
-  // the extractor wrote, unedited since), which a real earlier extraction leaves behind.
-  await engine.createVersion(slug, { sourceId });
+  await engine.transaction(tx => withWriteTrust(tx, { tier: 'agent_written', origin: { channel: 'derive:atoms' } }, async () => {
+    await tx.putPage(slug, { type: 'atom', title: 'Hidden decision from the tail', compiled_truth: 'The tail decision was recorded by an earlier extraction.',
+      frontmatter: { atom_type: 'insight', [originKey]: origin, source_hash: 'earlier0000cap00', dream_generated: true, extracted_by: 'extract_atoms-v0.41.2.1',
+        ...(managed ? { managed_extraction: true } : {}) } }, { sourceId });
+    // GBRA-161: an atom from before the generation ledger is retired only on retained derive:atoms extractor
+    // evidence (a page version the extractor wrote, unedited since), which a real earlier extraction leaves behind.
+    await tx.createVersion(slug, { sourceId });
+  }));
 }
 
 describe('extract_atoms partial disposition for items cut at max_input_chars (#6503)', () => {

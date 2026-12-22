@@ -24,6 +24,7 @@
  */
 
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
+import { withWriteTrust } from '../src/core/persistence/context.ts';
 import { createHash } from 'crypto';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runPhaseWithStoredPageFixtures as runPhaseExtractAtoms } from './helpers/extract-atoms-page-fixtures.ts';
@@ -759,18 +760,20 @@ describe('case-insensitive same-page atom adoption (#5030)', () => {
     const slugB = `atoms/2026-09-02/${expectedAtomStem(titleB)}-${hashB}`;
     expect(slugA).not.toBe(slugB); // sanity: two genuinely distinct pre-existing rows
 
-    await engine.putPage(slugA, {
-      type: 'atom', title: titleA, compiled_truth: 'Duplicate atom A.', timeline: '',
-      frontmatter: { source_slug: sourceSlug, source_hash: 'eeee111122223333', atom_type: 'insight', extracted_by: 'extract_atoms-v0.41.2.1' },
-    });
-    await engine.putPage(slugB, {
-      type: 'atom', title: titleB, compiled_truth: 'Duplicate atom B.', timeline: '',
-      frontmatter: { source_slug: sourceSlug, source_hash: 'ffff444455556666', atom_type: 'insight', extracted_by: 'extract_atoms-v0.41.2.1' },
-    });
-    // GBRA-161: an atom from before the generation ledger is retired only on retained extractor evidence (a page
-    // version the extractor wrote, unedited since), so the seed keeps one like a real extraction would.
-    await engine.createVersion(slugA, { sourceId: 'default' });
-    await engine.createVersion(slugB, { sourceId: 'default' });
+    // GBRA-161: an atom from before the generation ledger is retired only on retained extractor evidence
+    // (a derive:atoms-stamped page version the extractor wrote, unedited since), so the seed writes with derive:atoms trust.
+    await engine.transaction(tx => withWriteTrust(tx, { tier: 'agent_written', origin: { channel: 'derive:atoms' } }, async () => {
+      await tx.putPage(slugA, {
+        type: 'atom', title: titleA, compiled_truth: 'Duplicate atom A.', timeline: '',
+        frontmatter: { source_slug: sourceSlug, source_hash: 'eeee111122223333', atom_type: 'insight', extracted_by: 'extract_atoms-v0.41.2.1' },
+      });
+      await tx.putPage(slugB, {
+        type: 'atom', title: titleB, compiled_truth: 'Duplicate atom B.', timeline: '',
+        frontmatter: { source_slug: sourceSlug, source_hash: 'ffff444455556666', atom_type: 'insight', extracted_by: 'extract_atoms-v0.41.2.1' },
+      });
+      await tx.createVersion(slugA, { sourceId: 'default' });
+      await tx.createVersion(slugB, { sourceId: 'default' });
+    }));
 
     // Re-extraction returns yet a THIRD case variant of the same title. Must
     // not throw, and must not silently adopt either pre-existing duplicate.

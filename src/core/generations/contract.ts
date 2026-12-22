@@ -24,7 +24,7 @@ export interface ProposedItem { key: string; content: string; identityHash: stri
 export interface Preimage { json: Record<string, unknown> | null; bytes: number }
 
 /** An item as stored now. `owned`: the row names this key's input as its origin (and is not imported or managed). */
-export interface ItemRow { key: string; identityHash: string; live: boolean; owned: boolean; segmented: boolean; preimage(): Preimage }
+export interface ItemRow { key: string; identityHash: string; visibilityVariantHashes?: readonly string[]; live: boolean; owned: boolean; segmented: boolean; preimage(): Preimage }
 
 /** The input a generation was derived from: a pin that changes whenever the input does, and its size in bytes. */
 export interface InputState { pin: string; size: number }

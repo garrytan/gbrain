@@ -21,6 +21,7 @@ import { join } from 'node:path';
 import type { ChatOpts, ChatResult } from '../../src/core/ai/gateway.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { runPhaseExtractAtoms } from '../../src/core/cycle/extract-atoms.ts';
+import { withWriteTrust } from '../../src/core/persistence/context.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import { managedBrain, pathologicalArms } from './harness.ts';
 
@@ -113,12 +114,14 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
       }, { databaseUrl, setup: async ({ engine }) => {
         await engine.putPage(NOTE, { type: 'note', title: 'Acme example upgrade', compiled_truth: said('upgrade'), timeline: '' }, { sourceId: 'default' });
         const hash = (await engine.getPage(NOTE, { sourceId: 'default' }))!.content_hash!.slice(0, 16);
-        for (const name of ['legacy-unedited', 'legacy-edited']) {
-          const slug = 'atoms/2026-01-01/' + name;
-          await engine.putPage(slug, { type: 'atom', title: name, compiled_truth: 'Extracted before the ledger existed.',
-            frontmatter: { atom_type: 'insight', source_slug: NOTE, source_hash: 'earlier0000hash0', managed_extraction: true, dream_generated: true, extracted_by: 'extract_atoms-v0.41.2.1' } }, { sourceId: 'default' });
-          await engine.createVersion(slug, { sourceId: 'default' });
-        }
+        await engine.transaction(tx => withWriteTrust(tx, { tier: 'agent_written', origin: { channel: 'derive:atoms' } }, async () => {
+          for (const name of ['legacy-unedited', 'legacy-edited']) {
+            const slug = 'atoms/2026-01-01/' + name;
+            await tx.putPage(slug, { type: 'atom', title: name, compiled_truth: 'Extracted before the ledger existed.',
+              frontmatter: { atom_type: 'insight', source_slug: NOTE, source_hash: 'earlier0000hash0', managed_extraction: true, dream_generated: true, extracted_by: 'extract_atoms-v0.41.2.1' } }, { sourceId: 'default' });
+            await tx.createVersion(slug, { sourceId: 'default' });
+          }
+        }));
         const edited = (await engine.getPage('atoms/2026-01-01/legacy-edited', { sourceId: 'default' }))!;
         await engine.putPage(edited.slug, { ...edited, compiled_truth: 'A person corrected this atom before the upgrade.' }, { sourceId: 'default' });
         expect(hash).toHaveLength(16);

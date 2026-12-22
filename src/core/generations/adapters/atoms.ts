@@ -36,9 +36,9 @@ import type { Visibility } from '../../search/private-visibility.ts';
 import { derivedGateInput } from '../../trust/derived-gate.ts';
 import { storedPageTier } from '../../trust/page-write.ts';
 import { deriveTrust, lowerDerivedPageIn } from '../../trust/taint.ts';
-import type { GenerationAdapter, GenerationKey, InputState, ProposedItem } from '../contract.ts';
+import type { GenerationAdapter, GenerationKey, InputState, ItemRow, ProposedItem } from '../contract.ts';
 import { readAtomAutoRetireEligible, readAtomWriteOriginEvidence, readLiveGenerationRow } from '../../engine-sql/derived-generations.ts';
-import { importPageItem, markdownItem, pageItemRow, pageVersionEvidence, preimageIdentity, preimageMarkdown, readPageRows } from './page.ts';
+import { importPageItem, markdownItem, matchesRecordedIdentity, pageItemRow, pageVersionEvidence, preimageIdentity, preimageMarkdown, readPageRows } from './page.ts';
 
 export const ATOM_KIND = 'atom';
 
@@ -199,9 +199,7 @@ export const atomGenerationAdapter: GenerationAdapter<AtomGenerationContext> = {
     const cleanSlugs = await readAtomAutoRetireEligible(engine.executeRaw.bind(engine), key.sourceId, rows.map(row => row.key));
     const cleanRows = rows.filter(row => cleanSlugs.has(row.key));
     if (!cleanRows.length) return new Set();
-    const versionPredicate = opts?.includeWriteOrigin
-      ? "v.frontmatter->>'extracted_by' LIKE 'extract\\_atoms%' AND v.write_origin->>'channel' = 'derive:atoms'"
-      : "v.frontmatter->>'extracted_by' LIKE 'extract\\_atoms%' AND (v.write_origin->>'channel' = 'derive:atoms' OR (v.write_origin IS NULL AND NOT EXISTS (SELECT 1 FROM page_versions v2 WHERE v2.page_id = v.page_id AND v2.write_origin->>'channel' = 'derive:atoms')))";
+    const versionPredicate = "v.frontmatter->>'extracted_by' LIKE 'extract\\_atoms%' AND v.write_origin->>'channel' = 'derive:atoms'";
     const versions = await pageVersionEvidence(engine, key.sourceId, cleanRows, versionPredicate);
     const afterVersions = cleanRows.filter(row => !versions.has(row.key));
     const receipts = await receiptEvidence(engine, key.sourceId, afterVersions);
@@ -285,15 +283,15 @@ export const atomGenerationAdapter: GenerationAdapter<AtomGenerationContext> = {
  * Rows whose committed managed atom write receipt holds content at the row's identity: the extractor wrote it and it is
  * unedited since. A receipt an activation admitted that never happened is no evidence (its atom is an orphan candidate).
  */
-async function receiptEvidence(engine: BrainEngine, sourceId: string, rows: readonly { key: string; identityHash: string }[]): Promise<Set<string>> {
+async function receiptEvidence(engine: BrainEngine, sourceId: string, rows: readonly ItemRow[]): Promise<Set<string>> {
   if (!rows.length) return new Set();
   const receipts = await engine.executeRaw<{ slug: string; content: string }>(
     `SELECT r.slug, r.intent->>'content' AS content FROM persistence_requests r
       WHERE r.source_id=$1 AND r.slug=ANY($2::text[]) AND r.state='committed' AND r.intent->>'kind'='managed_atom_page' AND r.intent ? 'content'
         AND (r.intent->>'activationId' IS NULL OR EXISTS (SELECT 1 FROM derived_generation_activations a WHERE a.id=r.intent->>'activationId' AND a.state='activated'))`,
     [sourceId, rows.map(row => row.key)]);
-  const wanted = new Map(rows.map(row => [row.key, row.identityHash]));
-  return new Set(receipts.filter(receipt => markdownItem(receipt.slug, receipt.content).identityHash === wanted.get(receipt.slug)).map(receipt => receipt.slug));
+  const bySlug = new Map(rows.map(row => [row.key, row]));
+  return new Set(receipts.filter(receipt => matchesRecordedIdentity(markdownItem(receipt.slug, receipt.content).identityHash, bySlug.get(receipt.slug))).map(receipt => receipt.slug));
 }
 
 /** True when at least one candidate slug is a live unedited recorded or provenance-verified inline atom of `key`. */
@@ -307,7 +305,7 @@ export async function hasRetirableAtomCandidate(engine: BrainEngine, key: Genera
   const recorded = new Map(live?.items.map(item => [item.item_key, item.identity_hash]) ?? []);
   if (slugs.some(slug => {
     const row = rows.get(slug);
-    return Boolean(row?.live && row.owned && !row.segmented && eligible.has(slug) && recorded.get(slug) === row.identityHash);
+    return Boolean(row?.live && row.owned && !row.segmented && eligible.has(slug) && matchesRecordedIdentity(recorded.get(slug), row));
   })) return true;
   const unrecorded = slugs.map(slug => rows.get(slug)).filter((row): row is NonNullable<typeof row> =>
     Boolean(row?.live && row.owned && !row.segmented && eligible.has(row.key) && !recorded.has(row.key)));

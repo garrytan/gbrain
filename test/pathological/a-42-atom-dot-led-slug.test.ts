@@ -15,6 +15,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { configureGateway, resetGateway, type ChatResult } from '../../src/core/ai/gateway.ts';
 import { runPhaseExtractAtoms } from '../../src/core/cycle/extract-atoms.ts';
 import { isOpPageSlug, validatePageSlug } from '../../src/core/ops/context.ts';
+import { withWriteTrust } from '../../src/core/persistence/context.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { managedBrain } from '../helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from '../helpers/test-backends.ts';
@@ -69,9 +70,11 @@ for (const backend of testBackends()) {
         expect(atoms.every(atom => isOpPageSlug(atom.slug))).toBe(true);
       }, { databaseUrl, setup: async ({ engine }) => {
         await seedSource({ engine });
-        await engine.putPage('atoms/2026-10-16/.example-domains-grew-10-in-q3-5fba9d3d', { type: 'atom', title: DOT_LED.title, compiled_truth: DOT_LED.body,
-          frontmatter: { atom_type: 'insight', source_slug: SOURCE_PAGE, source_hash: 'stale-hash-0000', dream_generated: true, extracted_by: 'extract_atoms-v0.41.2.1' } }, { sourceId: 'default' });
-        await engine.createVersion('atoms/2026-10-16/.example-domains-grew-10-in-q3-5fba9d3d', { sourceId: 'default' });
+        await engine.transaction(tx => withWriteTrust(tx, { tier: 'agent_written', origin: { channel: 'derive:atoms' } }, async () => {
+          await tx.putPage('atoms/2026-10-16/.example-domains-grew-10-in-q3-5fba9d3d', { type: 'atom', title: DOT_LED.title, compiled_truth: DOT_LED.body,
+            frontmatter: { atom_type: 'insight', source_slug: SOURCE_PAGE, source_hash: 'stale-hash-0000', dream_generated: true, extracted_by: 'extract_atoms-v0.41.2.1' } }, { sourceId: 'default' });
+          await tx.createVersion('atoms/2026-10-16/.example-domains-grew-10-in-q3-5fba9d3d', { sourceId: 'default' });
+        }));
       } });
     }, 120_000);
   });
