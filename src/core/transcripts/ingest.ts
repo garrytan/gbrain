@@ -369,9 +369,9 @@ export async function runTranscriptsIngest(
           outcome.redactions = redacted.redactionCount;
           pageCeiling ??= opts.dryRun ? Math.floor(PAGE_MAX_BYTES * PAGE_CEILING_FILL) : await transcriptPageCeiling(engine);
           const stored = opts.dryRun
-            ? { layout: 'single' as const, partTargetBytes: pageCeiling, existingSlug: null, titleOverCap: false, unmarked: false }
+            ? { layout: 'single' as const, partTargetBytes: pageCeiling, existingSlug: null, savedSlug: null, titleOverCap: false, unmarked: false }
             : await storedTranscriptLayout(engine, opts.sourceId ?? 'default', session.meta, pageCeiling, opts.provider);
-          const saved = stored.existingSlug ? await readSavedTurns(engine, opts.sourceId ?? 'default', stored.existingSlug, transcriptPartId(session.meta, 1, opts.provider).slice(0, -1)) : null;
+          const saved = stored.savedSlug ? await readSavedTurns(engine, opts.sourceId ?? 'default', stored.savedSlug, transcriptPartId(session.meta, 1, opts.provider).slice(0, -1)) : null;
           const kept = saved && keepSavedTurns(saved, session, redacted, redact);
           if (kept) {
             redacted = kept.redacted;
@@ -726,7 +726,7 @@ export async function transcriptPageCeiling(engine: BrainEngine): Promise<number
  * (or the ceiling, when that is lower) and the current ceiling.
  */
 async function storedTranscriptLayout(engine: BrainEngine, sourceId: string, meta: ParsedSession['meta'], pageCeiling: number, provider?: string):
-  Promise<{ layout: TranscriptLayout; partTargetBytes: number; existingSlug: string | null; titleOverCap: boolean; unmarked: boolean }> {
+  Promise<{ layout: TranscriptLayout; partTargetBytes: number; existingSlug: string | null; savedSlug: string | null; titleOverCap: boolean; unmarked: boolean }> {
   const [first, second] = [transcriptPartId(meta, 1, provider), transcriptPartId(meta, 2, provider)];
   const rows = await engine.executeRaw<{ slug: string; title: string; fid: string; ti: unknown; trusted: boolean; marked: boolean }>(
     `SELECT p.slug, p.title, p.frontmatter->>'id' AS fid, p.frontmatter->'transcript_import' AS ti,
@@ -747,12 +747,14 @@ async function storedTranscriptLayout(engine: BrainEngine, sourceId: string, met
   const one = importMeta(partOne);
   const split = partTwo !== undefined || (one !== null && !(Number(one.of) <= 1));
   const titleOverCap = [...(partOne?.title ?? '')].length > TRANSCRIPT_TITLE_MAX_CHARS;
+  // With part 1 deleted, the other parts still hold turns.
+  const savedSlug = partOne?.slug ?? rows.find(row => row.fid === second && row.slug.endsWith('-p2'))?.slug.slice(0, -'-p2'.length) ?? null;
   const unmarked = partOne !== undefined && partOne.marked !== true;
-  if (!split) return { layout: 'single', partTargetBytes: pageCeiling, existingSlug: partOne?.slug ?? null, titleOverCap, unmarked };
+  if (!split) return { layout: 'single', partTargetBytes: pageCeiling, existingSlug: partOne?.slug ?? null, savedSlug, titleOverCap, unmarked };
   const floor = Math.min(PART_TARGET_BYTES, pageCeiling);
   const pinned = [one?.part_bytes, importMeta(partTwo)?.part_bytes]
     .find(v => Number.isSafeInteger(v) && (v as number) >= floor && (v as number) <= pageCeiling) as number | undefined;
-  return { layout: 'split', partTargetBytes: pinned ?? floor, existingSlug: partOne?.slug ?? null, titleOverCap, unmarked };
+  return { layout: 'split', partTargetBytes: pinned ?? floor, existingSlug: partOne?.slug ?? null, savedSlug, titleOverCap, unmarked };
 }
 
 /** Fold one file's adapter diagnostics into its outcome and the run result (drift, skipped lines, truncation). */

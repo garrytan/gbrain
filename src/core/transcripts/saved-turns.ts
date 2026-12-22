@@ -4,13 +4,14 @@
  * shorter file does not say that the user removed anything. Every path that writes a session's page passes its messages
  * through `keepSavedTurns` first: the import (ingest.ts) and the conversation archive (archive.ts), whatever the tool.
  *
- * The saved turns are read back from the page's own message anchors and lined up with the file's messages by speaker and
- * text, in order. Times only settle ties, because some tools (Grok) restamp a message when the chat goes on. What has no
- * counterpart in the file goes back between its neighbours. Three things are not kept:
+ * The saved turns are read back from the page's own message anchors and lined up with the file's messages by speaker,
+ * text and minute, in order. A file without message times (Grok restamps its chat) lines up by text alone, so there a
+ * few short equal turns prove nothing. When it is not certain that two turns are one, both stay. What has no counterpart
+ * in the file goes back between its neighbours. Three things are not kept:
  *   - a message the adapter names as taken back or as no message at all (`setFilteredMessages`);
  *   - the start of a message the file now holds in full;
  *   - text the redaction rules now remove: the saved turns pass through the same redaction as the file's.
- * A turn the file holds in a shorter or less redacted form keeps the saved text.
+ * A secret the page shows as a redaction mark stays redacted when the turn that gave it away is no longer in the file.
  */
 import type { BrainEngine } from '../engine.ts';
 import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
@@ -71,98 +72,150 @@ export async function readSavedTurns(engine: BrainEngine, sourceId: string, base
   if (!parts.length) return null;
   const pages: string[][] = [];
   for (const row of parts) {
-    if (!row.segmented) { pages.push((await inlineRegions(engine, Number(row.id))).truth.split('\n')); continue; }
-    const lines: string[] = [];
-    for await (const block of bodyLines(engine, { id: Number(row.id), slug: row.slug, source_id: sourceId }, { regions: ['truth'] })) for (const line of block) lines.push(line);
-    pages.push(lines);
+    const [lines, timeline]: [string[], string[]] = [[], []];
+    if (row.segmented) {
+      const page = { id: Number(row.id), slug: row.slug, source_id: sourceId };
+      for await (const block of bodyLines(engine, page, { regions: ['truth'] })) for (const line of block) lines.push(line);
+      for await (const block of bodyLines(engine, page, { regions: ['timeline'] })) for (const line of block) timeline.push(line);
+    } else {
+      const regions = await inlineRegions(engine, Number(row.id));
+      lines.push(...regions.truth.split('\n'));
+      timeline.push(...regions.timeline.split('\n'));
+    }
+    // A `## Timeline` line in the text put the turns after it into the page's timeline.
+    pages.push(timeline.some(line => MESSAGE_ANCHOR_RE.test(line)) ? [...lines, ...timeline] : lines);
   }
   return { turns: parseSavedTurns(pages), ownerKnown: parts.every(row => row.owner_known === true), parts: partOf(parts[parts.length - 1]!) };
 }
 
 // ── Lining up the saved turns with the file's ────────────────────────────────
 
-interface Line { label: string; minute: number; key: string; marks: number }
+/** `free`: the file gives the message no time of its own. `chars`: its text without redaction marks. */
+interface Line { label: string; minute: number; free: boolean; key: string; chars: number }
 
-const MARK_RE = /<REDACTED:[A-Za-z0-9_.-]+>/g;
-/** A literal this long tells two redacted texts apart without the time. */
-const MARKED_LITERAL_CHARS = 20;
+const MARK_RE = /<REDACTED:([A-Za-z0-9_.-]+)>/g;
+/** Rules that know a secret by the words around it, so the same secret can pass elsewhere once those words are gone. */
+const CONTEXT_RULES = new Set(['bearer', 'basic_auth', 'labeled_credential', 'high_entropy_assignment', 'db_url_credentials', 'url_credentials']);
+const namesContextRule = (text: string) => [...text.matchAll(MARK_RE)].some(m => CONTEXT_RULES.has(m[1]!));
+/** Whether a page with these messages can be the only place that knows one of their secrets (`keepMarks`). */
+export const holdsContextMarks = (messages: readonly TranscriptMessage[]) => messages.some(m => namesContextRule(m.text));
+const MIN_SECRET_CHARS = 6;
+/** Equal text this long, in one turn or in several in a row, is the same also where no time proves it. */
+const TELLING_CHARS = 20;
 /** Above this many comparisons a stretch is lined up by its next equal turn only. */
 const MAX_CELLS = 4_000_000;
 /** A saved message shorter than this was never cut into continuation blocks. */
 const CONTINUED_MIN_CHARS = 10_000;
 
-const lineOf = (label: string, timestamp: string, text: string): Line =>
-  ({ label, minute: Math.floor(Date.parse(timestamp) / 60_000), key: neutralizeOutsideText(text).replace(/\s+/g, ''), marks: text.match(MARK_RE)?.length ?? 0 });
+const minuteOf = (timestamp: string) => Math.floor(Date.parse(timestamp) / 60_000);
+function lineOf(label: string, timestamp: string, text: string, free = false): Line {
+  const key = neutralizeOutsideText(text).replace(/\s+/g, '').replace(MARK_RE, '<REDACTED>');
+  return { label, minute: minuteOf(timestamp), free, key, chars: key.replaceAll('<REDACTED>', '').length };
+}
 
-/** Whether `text` is `marked` with something in place of each of its redaction marks. */
-function fillsMarks(marked: string, text: string): boolean {
+/** What `text` has where `marked` has each of its marks (up to the next space at most), or null. `whole`: nothing may follow. */
+function markFillers(marked: string, text: string, whole: boolean): Array<{ rule: string; value: string }> | null {
   const pieces = marked.split(MARK_RE);
-  const last = pieces.pop()!;
-  if (!text.startsWith(pieces[0]!) || !text.endsWith(last)) return false;
+  if (!text.startsWith(pieces[0]!)) return null;
   let at = pieces[0]!.length;
-  for (const piece of pieces.slice(1)) {
-    const found = text.indexOf(piece, at);
-    if (found < 0) return false;
-    at = found + piece.length;
+  const out: Array<{ rule: string; value: string }> = [];
+  for (let k = 1; k < pieces.length; k += 2) {
+    const next = pieces[k + 1]!;
+    const token = /^\S+/.exec(text.slice(at, at + 4_096))?.[0] ?? '';
+    const end = next === '' ? at + token.length : text.lastIndexOf(next, at + token.length);
+    if (end <= at || !text.startsWith(next, end)) return null;
+    out.push({ rule: pieces[k]!, value: text.slice(at, end) });
+    at = end + next.length;
   }
-  return at <= text.length - last.length;
+  return whole && at !== text.length ? null : out;
 }
 
-/** How surely a saved turn is this message of the file: 0 it is not. */
-function likeness(saved: Line, now: Line): number {
-  if (saved.label !== now.label) return 0;
-  const sameMinute = saved.minute === now.minute;
-  if (saved.key === now.key) return sameMinute ? 11 : 10;
-  if (saved.marks || now.marks) {
-    const [more, less] = saved.marks > now.marks ? [saved, now] : [now, saved];
-    if ((sameMinute || more.key.replace(MARK_RE, '').length >= MARKED_LITERAL_CHARS) && fillsMarks(more.key, less.key)) return 9;
+/**
+ * The file's messages with every secret that the page already shows as a redaction mark redacted again. The page may be the
+ * only place left that knows it was one: the turn with the words that gave it away can be gone from the file.
+ */
+function keepMarks(saved: readonly SavedTurn[], messages: readonly TranscriptMessage[], times: readonly string[], dated: boolean): { messages: TranscriptMessage[]; masked: number } {
+  const marked = new Map<string, Array<{ minute: number; text: string; literal: boolean }>>();
+  for (const turn of saved) {
+    if (!namesContextRule(turn.text)) continue;
+    const text = neutralizeOutsideText(turn.text);
+    marked.set(turn.label, [...(marked.get(turn.label) ?? []), { minute: minuteOf(turn.timestamp), text, literal: text.replace(MARK_RE, '').trim() !== '' }]);
   }
-  return 0;
+  let masked = 0;
+  const out = messages.map((m, i) => {
+    const own = marked.get(speakerLabel(m));
+    if (!own) return m;
+    const before = neutralizeOutsideText(m.text);
+    let text = before;
+    for (const turn of own) {
+      const sameMinute = dated && turn.minute === minuteOf(times[i]!);
+      if (dated && !sameMinute && m.timestamp) continue;
+      const fillers = markFillers(turn.text, text, false);
+      const secret = (f: { rule: string; value: string }) => CONTEXT_RULES.has(f.rule) && f.value.length >= MIN_SECRET_CHARS
+        && ((sameMinute && turn.literal) || (!/^https?:/.test(f.value) && (/\d/.test(f.value) || f.value.length >= 16)));
+      if (!fillers?.every(f => f.value.startsWith('<REDACTED:') || secret(f))) continue;
+      for (const f of fillers) if (!f.value.startsWith('<REDACTED:')) text = text.replaceAll(f.value, `<REDACTED:${f.rule}>`);
+    }
+    if (text === before) return m;
+    masked++;
+    return { ...m, text };
+  });
+  return { messages: out, masked };
 }
 
-/** The pairs of the best common order of `a[a0..a1)` and `b[b0..b1)`. */
-function alignStretch(a: readonly Line[], b: readonly Line[], a0: number, a1: number, b0: number, b1: number, pairs: Array<[number, number]>): void {
+/** How surely a saved turn is this message of the file: 0 it is not, 10 the same words, 11 at the same time too. */
+function likeness(saved: Line, now: Line, dated: boolean): number {
+  if (saved.label !== now.label || saved.key !== now.key) return 0;
+  return saved.minute === now.minute ? 11 : !dated || now.free ? 10 : 0;
+}
+
+/** The pairs of the best common order of `a[a0..a1)` and `b[b0..b1)`, the latest where several are equally good. */
+function alignStretch(a: readonly Line[], b: readonly Line[], dated: boolean, a0: number, a1: number, b0: number, b1: number, pairs: Array<[number, number]>): void {
   const n = a1 - a0;
   const m = b1 - b0;
   if (!n || !m) return;
   if (n * m > MAX_CELLS) {
-    let from = b0;
-    for (let i = a0; i < a1; i++) {
+    const found: Array<[number, number]> = [];
+    let from = b1 - 1;
+    for (let i = a1 - 1; i >= a0; i--) {
       let j = from;
-      while (j < b1 && likeness(a[i]!, b[j]!) < 10) j++;
-      if (j < b1) { pairs.push([i, j]); from = j + 1; }
+      while (j >= b0 && !likeness(a[i]!, b[j]!, dated)) j--;
+      if (j >= b0) { found.push([i, j]); from = j - 1; }
     }
+    pairs.push(...found.reverse());
     return;
   }
   const width = m + 1;
   const best = new Float64Array((n + 1) * width);
   for (let i = n - 1; i >= 0; i--) {
     for (let j = m - 1; j >= 0; j--) {
-      const score = likeness(a[a0 + i]!, b[b0 + j]!);
+      const score = likeness(a[a0 + i]!, b[b0 + j]!, dated);
       best[i * width + j] = Math.max(best[(i + 1) * width + j]!, best[i * width + j + 1]!, score ? score + best[(i + 1) * width + j + 1]! : 0);
     }
   }
   for (let i = 0, j = 0; i < n && j < m;) {
-    const score = likeness(a[a0 + i]!, b[b0 + j]!);
-    if (score && best[i * width + j] === score + best[(i + 1) * width + j + 1]!) pairs.push([a0 + i++, b0 + j++]);
-    else if (best[i * width + j] === best[(i + 1) * width + j]) i++;
-    else j++;
+    if (best[i * width + j] === best[(i + 1) * width + j]) i++;
+    else if (best[i * width + j] === best[i * width + j + 1]) j++;
+    else pairs.push([a0 + i++, b0 + j++]);
   }
 }
 
-/** Which saved turn is which message of the file, in order. In a long chat, turns said once on both sides (at the same time, where the file has times) anchor the rest. */
-function align(saved: readonly Line[], now: readonly Line[], dated: boolean): Array<[number, number]> {
+/** The candidate pairs in one order. In a long chat, turns said once on both sides (at the same time, where the file has times) anchor the rest. */
+function commonOrder(saved: readonly Line[], now: readonly Line[], dated: boolean): Array<[number, number]> {
   const pairs: Array<[number, number]> = [];
   let start = 0;
-  while (start < saved.length && start < now.length && likeness(saved[start]!, now[start]!) >= 10) { pairs.push([start, start]); start++; }
-  if ((saved.length - start) * (now.length - start) <= MAX_CELLS) { alignStretch(saved, now, start, saved.length, start, now.length, pairs); return pairs; }
+  while (start < saved.length && start < now.length && likeness(saved[start]!, now[start]!, dated)) start++;
+  // One or two equal first turns can as well be new ones after a shortened start.
+  if (start < 3) start = 0;
+  for (let k = 0; k < start; k++) pairs.push([k, k]);
+  if ((saved.length - start) * (now.length - start) <= MAX_CELLS) { alignStretch(saved, now, dated, start, saved.length, start, now.length, pairs); return pairs; }
   const once = (lines: readonly Line[]) => {
     const at = new Map<string, number>();
     for (let i = start; i < lines.length; i++) { const id = `${lines[i]!.label}\u0000${lines[i]!.key}`; at.set(id, at.has(id) ? -1 : i); }
     return at;
   };
   const inNow = once(now);
-  const candidates = [...once(saved)].flatMap(([id, i]): Array<[number, number]> => { const j = inNow.get(id); return i >= 0 && j !== undefined && j >= 0 && (!dated || saved[i]!.minute === now[j]!.minute) ? [[i, j]] : []; });
+  const candidates = [...once(saved)].flatMap(([id, i]): Array<[number, number]> => { const j = inNow.get(id); return i >= 0 && j !== undefined && j >= 0 && likeness(saved[i]!, now[j]!, dated) ? [[i, j]] : []; });
   // The longest run of anchors in one order on both sides (patience sorting over the file's positions).
   const tails: number[] = [];
   const previous = candidates.map(() => -1);
@@ -177,52 +230,103 @@ function align(saved: readonly Line[], now: readonly Line[], dated: boolean): Ar
   for (let k = tails[tails.length - 1] ?? -1; k >= 0; k = previous[k]!) anchors.unshift(candidates[k]!);
   let [i, j] = [start, start];
   for (const [ai, aj] of [...anchors, [saved.length, now.length] as [number, number]]) {
-    alignStretch(saved, now, i, ai, j, aj, pairs);
+    alignStretch(saved, now, dated, i, ai, j, aj, pairs);
     if (ai < saved.length) pairs.push([ai, aj]);
     [i, j] = [ai + 1, aj + 1];
   }
   return pairs;
 }
 
-interface Kept { turn: SavedTurn }
-interface Merge { entries: Array<{ now: number; text?: string } | Kept>; kept: number; restored: number; removed: number; added: number }
+/** Which saved turn is which message of the file, in order. */
+function align(saved: readonly Line[], now: readonly Line[], texts: { saved: (i: number) => string; now: (j: number) => string }, dated: boolean): Array<[number, number]> {
+  const words = (i: number, j: number) => saved[i]!.label === now[j]!.label && saved[i]!.key === now[j]!.key;
+  // The file begins with everything the page has: nothing was cut, whatever times an earlier version wrote.
+  if (saved.length <= now.length && (!dated || saved.length > 2) && saved.every((_, i) => words(i, i))) return saved.map((_, i) => [i, i]);
+  const pairs: Array<[number, number]> = [];
+  const found = commonOrder(saved, now, dated);
+  // Nothing in the file is new, and it ends where the page ends: importing it once more adds nothing.
+  if (found.length === now.length && found[found.length - 1]![0] === saved.length - 1) pairs.push(...found.splice(0));
+  for (let from = 0, to = 0; from < found.length; from = to) {
+    to = from + 1;
+    while (to < found.length && found[to]![0] === found[to - 1]![0] + 1 && found[to]![1] === found[to - 1]![1] + 1) to++;
+    const run = found.slice(from, to);
+    const atStart = run[0]![0] === 0 && run[0]![1] === 0;
+    if ((atStart && run.length >= saved.length - 1) || run.reduce((n, [i]) => n + saved[i]!.chars, 0) >= TELLING_CHARS
+      || (dated && run.some(([i, j]) => likeness(saved[i]!, now[j]!, dated) === 11))) pairs.push(...run);
+  }
+  // Between two turns both sides have, as many turns on each side with the same words are the same turns, also when their
+  // times moved or a redaction rule of then no longer applies.
+  const out: Array<[number, number]> = [];
+  let [i, j] = [0, 0];
+  for (const [pi, pj] of [...pairs, [saved.length, now.length] as [number, number]]) {
+    const inner = i > 0 && pi < saved.length;
+    const one = (k: number) => {
+      const [was, is] = [saved[i + k]!, now[j + k]!];
+      if (was.label !== is.label || (!inner && !(dated && was.minute === is.minute && was.chars >= TELLING_CHARS))) return false;
+      if (was.key === is.key) return true;
+      const around = was.key.split('<REDACTED>');
+      if (around.length < 2) return false;
+      return markFillers(texts.saved(i + k), texts.now(j + k), true) !== null
+        || (was.chars >= TELLING_CHARS && is.key.length >= was.chars && is.key.startsWith(around[0]!) && is.key.endsWith(around[around.length - 1]!));
+    };
+    const rows = Array.from({ length: pi - i }, (_, k) => k);
+    if (rows.length && rows.length === pj - j && rows.every(one)) out.push(...rows.map((k): [number, number] => [i + k, j + k]));
+    if (pi < saved.length) out.push([pi, pj]);
+    [i, j] = [pi + 1, pj + 1];
+  }
+  return out;
+}
 
-function merge(saved: readonly SavedTurn[], messages: readonly TranscriptMessage[], filtered: readonly TranscriptMessage[], dated: boolean): Merge {
+interface Kept { turn: SavedTurn }
+interface Merge {
+  entries: Array<{ now: number; text?: string } | Kept>;
+  kept: number;
+  /** Messages written with the page's redaction instead of the file's text. */
+  restored: number;
+  removed: number;
+  added: number;
+  /** Saved turns the file now holds with more text. */
+  grown: number;
+}
+
+function merge(saved: readonly SavedTurn[], messages: readonly TranscriptMessage[], times: readonly string[], filtered: readonly TranscriptMessage[], dated: boolean): Merge {
   const old = saved.map(turn => lineOf(turn.label, turn.timestamp, turn.text));
-  let last = '';
-  const now = messages.map(m => lineOf(speakerLabel(m), last = m.timestamp || last, m.text));
-  const pairs = align(old, now, dated);
-  const out: Merge = { entries: [], kept: 0, restored: 0, removed: 0, added: messages.length - pairs.length };
+  const now = messages.map((m, i) => lineOf(speakerLabel(m), times[i]!, m.text, !m.timestamp));
+  const pairs = align(old, now, { saved: i => neutralizeOutsideText(saved[i]!.text), now: j => neutralizeOutsideText(messages[j]!.text).trimEnd() }, dated);
+  const out: Merge = { entries: [], kept: 0, restored: 0, removed: 0, added: messages.length - pairs.length, grown: 0 };
   const gone = filtered.map(m => lineOf(speakerLabel(m), m.timestamp, m.text));
+  // A message without a time was saved under the chat's first one.
   const takenBack = (line: Line) => {
-    const at = gone.findIndex(g => (g.minute === line.minute || Number.isNaN(g.minute)) && likeness(line, g) >= 9);
+    const at = gone.findIndex(g => g.label === line.label && g.key === line.key && (Number.isNaN(g.minute) ? old[0]!.minute : g.minute) === line.minute);
     if (at < 0) return false;
     gone.splice(at, 1);
     out.removed++;
     return true;
   };
   const pair = (s: number, n: number) => {
-    const [was, is] = [old[s]!, now[n]!];
-    const fuller = was.key !== is.key && (was.marks !== is.marks ? was.marks > is.marks : was.key.length > is.key.length);
+    const fuller = old[s]!.key !== now[n]!.key;
     if (fuller) out.restored++;
     out.entries.push({ now: n, ...(fuller ? { text: saved[s]!.text } : {}) });
   };
   let i = 0;
   let j = 0;
   for (const [pi, pj] of [...pairs, [saved.length, messages.length] as [number, number]]) {
+    const follows = i;
     const missing: number[] = [];
     for (; i < pi; i++) if (!takenBack(old[i]!)) missing.push(i);
-    // The one saved turn missing here, or the last one saved, and the next message can be one turn at two lengths.
+    // A message still being written was saved with its text so far.
     const at = missing[missing.length - 1];
     const next = j < pj ? now[j]! : undefined;
-    if (at !== undefined && next && old[at]!.label === next.label && old[at]!.minute === next.minute && old[at]!.key && next.key
-      && ((missing.length === 1 && old[at]!.key.startsWith(next.key)) || ((missing.length === 1 || at === saved.length - 1) && next.key.startsWith(old[at]!.key)))) {
-      missing.pop();
-      for (const k of missing) out.entries.push({ turn: saved[k]! });
-      out.kept += missing.length;
-      out.added--;
-      pair(at, j++);
-      missing.length = 0;
+    if (at !== undefined && next && old[at]!.label === next.label && old[at]!.key && next.key.startsWith(old[at]!.key)) {
+      const [last, long, sameMinute] = [at === saved.length - 1, old[at]!.chars >= TELLING_CHARS, !dated || old[at]!.minute === next.minute];
+      if ((long && sameMinute && (last || missing.length === 1)) || (last && at === follows && (long || sameMinute))) {
+        for (const k of missing.slice(0, -1)) out.entries.push({ turn: saved[k]! });
+        out.kept += missing.length - 1;
+        out.added--;
+        if (old[at]!.key !== next.key) out.grown++;
+        out.entries.push({ now: j++ });
+        missing.length = 0;
+      }
     }
     out.kept += missing.length;
     // Between two turns both sides have, a message goes first only when the file dates it before the saved one.
@@ -237,7 +341,7 @@ function merge(saved: readonly SavedTurn[], messages: readonly TranscriptMessage
   return out;
 }
 
-/** A message too long for its page was saved as blocks that repeat its anchor: joined again when the file holds the whole. */
+/** A message too long for its page was saved as blocks that repeat its anchor: joined again when the file holds the whole, or names it as taken back. */
 function joinContinued(saved: readonly SavedTurn[], messages: readonly TranscriptMessage[]): SavedTurn[] {
   if (!saved.some(turn => turn.text.length >= CONTINUED_MIN_CHARS)) return [...saved];
   const strip = (text: string) => neutralizeOutsideText(text).replace(/\s+/g, '');
@@ -267,7 +371,7 @@ export interface KeptSession {
   origin: number[];
   /** Turns only the page still had. */
   kept: number;
-  /** Turns of the file the page did not have. */
+  /** Turns of the file the page did not have, or not in full. */
   added: number;
   /** Saved turns the adapter names as taken back. */
   removed: number;
@@ -281,35 +385,45 @@ export interface KeptSession {
 export function keepSavedTurns(saved: SavedTurns, session: ParsedSession, redacted: RedactedSession, redact: (session: ParsedSession) => RedactedSession, only?: readonly number[]): KeptSession | null {
   const pick = (r: RedactedSession, from = 0) => (only ?? r.session.messages.slice(from).map((_, i) => i)).map(i => r.session.messages[from + i]!);
   const dated = (session.meta.raw as { timestamp_source?: unknown } | undefined)?.timestamp_source === undefined;
+  // As the renderer dates them: a message without a time carries the one before it.
+  const timesOf = (messages: readonly TranscriptMessage[]) => {
+    let last = (only ? undefined : session.meta.startedAt) || messages.find(m => m.timestamp)?.timestamp || '';
+    return messages.map(m => last = m.timestamp || last);
+  };
   const mine = pick(redacted);
+  const times = timesOf(mine);
   const turns = joinContinued(saved.turns, mine);
-  const first = merge(turns, mine, [], dated);
-  if (!first.kept && !first.restored) return null;
+  const safe = keepMarks(turns, mine, times, dated);
+  const first = merge(turns, safe.messages, times, [], dated);
+  if (!first.kept && !first.restored && !safe.masked) return null;
   // One redaction over the saved turns, what was taken back and the file: a secret any of them names is removed from all.
   const roles = new Map<string, TranscriptMessage['role']>();
   for (const m of session.messages) { const label = speakerLabel(m); roles.set(label, roles.get(label) === 'assistant' ? 'assistant' : m.role); }
+  const roleOf = (label: string) => roles.get(label) ?? (label === 'User' ? 'user' : 'assistant');
   const stop: TranscriptMessage = { role: 'assistant', timestamp: '', text: '' };
   const removed = filteredMessages(session);
   const lead: TranscriptMessage[] = [
-    ...turns.map((turn): TranscriptMessage => ({ role: roles.get(turn.label) ?? (turn.label === 'User' ? 'user' : 'assistant'), speaker: turn.label, timestamp: turn.timestamp, text: turn.text })), stop,
+    ...turns.map((turn): TranscriptMessage => ({ role: roleOf(turn.label), speaker: turn.label, timestamp: turn.timestamp, text: turn.text })), stop,
     ...removed.flatMap(m => [m, stop]),
   ];
   const joined: ParsedSession = { meta: session.meta, messages: [...lead, ...session.messages] };
   setScanOnlyTurns(joined, scanOnlyTurns(session) ?? new Map());
   const all = redact(joined);
-  const now = pick(all, lead.length);
-  const old = turns.map((turn, i): SavedTurn => ({ ...turn, text: all.session.messages[i]!.text }));
-  const filtered = removed.map((_, i) => all.session.messages[turns.length + 1 + 2 * i]!);
-  const merged = merge(old, now, filtered, dated);
-  if (!merged.kept && !merged.restored) return null;
-  const index = new Map(turns.map((turn, i) => [old[i]!, i]));
+  const redactedTurns = turns.map((turn, i): SavedTurn => ({ ...turn, text: all.session.messages[i]!.text }));
+  const file = keepMarks(redactedTurns, pick(all, lead.length), times, dated);
+  const taken = removed.map((_, i) => all.session.messages[turns.length + 1 + 2 * i]!);
+  const filtered = keepMarks(redactedTurns, taken, taken.map(m => m.timestamp || saved.turns[0]!.timestamp), dated).messages;
+  const now = file.messages;
+  const merged = merge(joinContinued(redactedTurns, [...now, ...filtered]), now, times, filtered, dated);
+  if (!merged.kept && !merged.restored && !file.masked) return null;
   const messages: TranscriptMessage[] = [];
   const origin: number[] = [];
   const flags: boolean[] = [];
   for (const entry of merged.entries) {
     if ('turn' in entry) {
-      const { speaker, ...m } = all.session.messages[index.get(entry.turn)!]!;
-      messages.push(speaker === (m.role === 'user' ? 'User' : 'Assistant') ? m : { ...m, speaker });
+      const { label, timestamp, text } = entry.turn;
+      const role = roleOf(label);
+      messages.push({ role, timestamp, text, ...(label === (role === 'user' ? 'User' : 'Assistant') ? {} : { speaker: label }) });
       origin.push(-1);
     } else {
       messages.push(entry.text === undefined ? now[entry.now]! : { ...now[entry.now]!, text: entry.text });
@@ -324,6 +438,6 @@ export function keepSavedTurns(saved: SavedTurns, session: ParsedSession, redact
       redactionCount: redacted.redactionCount, imperativesFlagged: flags.filter(Boolean).length, imperativeFlags: flags,
       ...(all.echoValues ? { echoValues: all.echoValues } : {}),
     },
-    origin, kept: merged.kept, added: merged.added, removed: merged.removed,
+    origin, kept: merged.kept, added: merged.added + merged.grown, removed: merged.removed,
   };
 }

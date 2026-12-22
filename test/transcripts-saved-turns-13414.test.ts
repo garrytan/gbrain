@@ -31,6 +31,7 @@ const at = (minute: number) => `2026-12-08T${String(11 + Math.floor(minute / 60)
 const say = (minute: number, text: string, role: 'user' | 'assistant' = minute % 2 ? 'assistant' : 'user'): TranscriptMessage => ({ role, timestamp: at(minute), text });
 const chat = (messages: TranscriptMessage[], harness: TranscriptFormat = 'codex', raw?: Record<string, unknown>): ParsedSession =>
   ({ meta: { harness, sessionId: 's', startedAt: messages[0]!.timestamp, ownerBasis: 'session_user', ...(raw ? { raw } : {}) }, messages });
+const GROK = { timestamp_source: 'summary.json' };
 const redact = (s: ParsedSession) => redactSession(s, { patterns: [] });
 const bodies = (s: ParsedSession, partTargetBytes = 1_000_000, layout: 'single' | 'split' = 'single') =>
   renderSessionParts(redact(s), { sourcePath: '', partTargetBytes, layout }).parts.map(p => p.body.split('\n'));
@@ -57,21 +58,57 @@ describe('lining up a saved page with a shorter chat file', () => {
 
   test('a tool that restamps the chat (Grok) adds nothing twice', () => {
     const start = (m: TranscriptMessage) => ({ ...m, timestamp: at(0) });
-    const page = bodies(chat([...full.slice(0, 5).map(start), { ...full[5]!, timestamp: at(9) }], 'grok', { timestamp_source: 'summary.json' }));
-    const now = chat([...full.slice(3).map(start), start(say(6, 'five')), say(30, 'six')], 'grok', { timestamp_source: 'summary.json' });
-    expect(texts(again(page, now))).toEqual(['one', 'two', 'yes', 'three', 'yes', 'four', 'five', 'six']);
+    const last = say(5, 'four, and that is all of it');
+    const page = bodies(chat([...full.slice(0, 5).map(start), { ...last, timestamp: at(9) }], 'grok', GROK));
+    const now = chat([...full.slice(3, 5).map(start), start(last), start(say(6, 'five')), say(30, 'six')], 'grok', GROK);
+    expect(texts(again(page, now))).toEqual(['one', 'two', 'yes', 'three', 'yes', last.text, 'five', 'six']);
+    // The same file once more, also when all it has is short.
+    const short = bodies(chat([start(full[0]!), say(9, 'yes')], 'grok', GROK));
+    expect(again(short, chat([say(9, 'yes')], 'grok', GROK))).toMatchObject({ kept: 1, added: 0 });
   });
 
-  test('a saved turn that has grown is the same turn; one the file holds shortened keeps its text', () => {
+  test('a saved turn that has grown is the same turn; a shorter new one is another', () => {
     const page = bodies(chat([...full, say(7, 'Moved to March.')]));
-    expect(texts(again(page, chat([full[5]!, say(7, 'Moved to March. Bob confirmed.')])))!.slice(-2)).toEqual(['four', 'Moved to March. Bob confirmed.']);
-    expect(texts(again(page, chat([...full, say(7, 'Moved'), say(8, 'Next')])))!.slice(-3)).toEqual(['four', 'Moved to March.', 'Next']);
+    const grown = again(page, chat([full[5]!, say(7, 'Moved to March. Bob confirmed.')]))!;
+    expect(texts(grown)!.slice(-2)).toEqual(['four', 'Moved to March. Bob confirmed.']);
+    expect(grown).toMatchObject({ kept: 5, added: 1 });
+    expect(texts(again(page, chat([...full, say(7, 'Moved'), say(8, 'Next')])))!.slice(-4)).toEqual(['four', 'Moved to March.', 'Moved', 'Next']);
+    const start = (m: TranscriptMessage) => ({ ...m, timestamp: at(0) });
+    const long = bodies(chat([say(0, 'ok, deploy the migration and notify Alice'), start(say(1, 'It is done.'))], 'grok', GROK));
+    expect(texts(again(long, chat([say(0, 'ok'), start(say(1, 'Anything else?')), say(40, 'no')], 'grok', GROK)))).toEqual(['ok, deploy the migration and notify Alice', 'It is done.', 'ok', 'Anything else?', 'no']);
+  });
+
+  test('the same words hours later are a new turn', () => {
+    const page = bodies(chat([say(0, 'yes'), say(1, 'Deployed staging.'), say(2, 'ok'), say(3, 'Ready for prod.')]));
+    const later = again(page, chat([say(300, 'yes')]))!;
+    expect(later).toMatchObject({ kept: 4, added: 1 });
+    expect(texts(again(page, chat([say(300, 'yes'), say(301, 'Deployed prod.')])))).toEqual(['yes', 'Deployed staging.', 'ok', 'Ready for prod.', 'yes', 'Deployed prod.']);
+    const start = (m: TranscriptMessage) => ({ ...m, timestamp: at(0) });
+    const grok = bodies(chat([start(say(0, 'yes')), start(say(1, 'Deployed staging.')), start(say(2, 'ok')), say(3, 'Ready for prod.')], 'grok', GROK));
+    expect(texts(again(grok, chat([start(say(0, 'yes')), say(301, 'Deployed prod.')], 'grok', GROK)))).toEqual(['yes', 'Deployed staging.', 'ok', 'Ready for prod.', 'yes', 'Deployed prod.']);
+    // Times an earlier version read differently do not double a chat that lost nothing.
+    const moved = full.map((m, i) => ({ ...m, timestamp: at(60 + i) }));
+    expect(again(bodies(chat(full)), chat([...moved, say(70, 'five')]))).toBeNull();
   });
 
   test('a message the adapter names as taken back is not kept, another with the same words is', () => {
     const now = chat([full[5]!, say(6, 'five')]);
-    setFilteredMessages(now, [full[2]!, { role: 'assistant', timestamp: '', text: 'two' }]);
-    expect(texts(again(bodies(chat(full)), now))).toEqual(['one', 'three', 'yes', 'four', 'five']);
+    setFilteredMessages(now, [full[2]!, full[1]!, { role: 'user', timestamp: '', text: 'one' }]);
+    expect(texts(again(bodies(chat(full)), now))).toEqual(['three', 'yes', 'four', 'five']);
+    // One without a time names nothing but the chat's first minute.
+    const undated = chat([full[5]!, say(6, 'five')]);
+    setFilteredMessages(undated, [{ role: 'user', timestamp: '', text: 'yes' }]);
+    expect(again(bodies(chat(full)), undated)).toMatchObject({ kept: 5, removed: 0 });
+  });
+
+  test('a long message taken back leaves every part of it', () => {
+    const long = say(2, 'word '.repeat(9_000).trim());
+    const now = chat([full[0]!, full[1]!, say(6, 'five')]);
+    setFilteredMessages(now, [long]);
+    expect(again(bodies(chat([full[0]!, full[1]!, long]), 12_000, 'split'), now)).toBeNull();
+    const cut = chat([full[1]!, say(6, 'five')]);
+    setFilteredMessages(cut, [long]);
+    expect(texts(again(bodies(chat([full[0]!, full[1]!, long]), 12_000, 'split'), cut))).toEqual(['one', 'two', 'five']);
   });
 
   test('parts are read as one chat: repeated messages count once and a long message is whole again', () => {
@@ -92,19 +129,63 @@ describe('lining up a saved page with a shorter chat file', () => {
     expect(renderSessionParts(third.redacted, { sourcePath: '', partTargetBytes: 12_000, layout: 'split' }).parts.map(p => p.body)).toEqual(next);
   });
 
+  const SECRET = 'q7Zp2LmX9vT4sKd8RwB1';
+  const gave = say(0, `the header is Authorization: Bearer ${SECRET}`);
+
   test('a kept turn passes through today\'s redaction, and a redacted one is not written in the clear', () => {
-    const token = 'sk-ant-api03-' + 'a1B2'.repeat(12);
-    const before = [say(0, `the header is Authorization: Bearer ${token}`), say(1, `noted, ${token} is the token you gave me`), say(2, 'thanks a lot')];
+    const before = [gave, say(1, `noted, ${SECRET} is the token you gave me`), say(2, 'thanks a lot')];
     const page = bodies(chat(before));
-    expect(page.flat().join('\n')).not.toContain(token);
+    expect(page.flat().join('\n')).not.toContain(SECRET);
     expect(again(page, chat(before))).toBeNull();
-    const kept = again(page, chat([{ ...before[1]!, text: before[1]!.text.replace(token, 'opaque-value-here') }, before[2]!, say(3, 'done')]))!;
-    expect(texts(kept)!.join('\n')).not.toContain('opaque-value-here');
+    const kept = again(page, chat([before[1]!, before[2]!, say(3, 'done')]))!;
+    expect(texts(kept)!.join('\n')).not.toContain(SECRET);
     expect(kept.redacted.session.messages).toHaveLength(4);
     const now = chat([before[2]!, say(3, 'done')]);
     const stricter = (s: ParsedSession) => redactSession(s, { patterns: [{ regex: /project-x/g, source: 'project-x' }] });
     const later = keepSavedTurns(saved(bodies(chat([say(0, 'about project-x'), before[2]!]))), now, stricter(now), stricter)!;
     expect(texts(later)).toEqual(['about <REDACTED:user-pattern>', 'thanks a lot', 'done']);
+  });
+
+  test('a short turn with a redacted secret stays redacted when the chat is restamped, very long or without times', () => {
+    const start = (m: TranscriptMessage) => ({ ...m, timestamp: at(0) });
+    const use = say(10, `Use ${SECRET}`);
+    const grok = again(bodies(chat([gave, use], 'grok', GROK)), chat([start(use), say(30, 'done')], 'grok', GROK))!;
+    expect(texts(grok)!.join('\n')).not.toContain(SECRET);
+    const many = Array.from({ length: 2_100 }, (_, i) => say(20 + (i % 3), 'yes', 'assistant'));
+    const long = again(bodies(chat([gave, ...many.slice(0, 1_000), use, ...many.slice(1_000)])), chat([...many.slice(300, 1_000), use, ...many.slice(1_000), say(40, 'done')]))!;
+    expect(texts(long)!.join('\n')).not.toContain(SECRET);
+    const undated = chat([gave, { ...use, timestamp: '' }, say(20, 'ok', 'assistant')]);
+    const now = chat([{ ...use, timestamp: '' }, say(20, 'ok', 'assistant'), say(30, 'done')]);
+    expect(texts(again(bodies(undated), now))!.join('\n')).not.toContain(SECRET);
+    // The file has nothing less than the page, but no longer the words that gave the secret away.
+    expect(texts(again(bodies(chat([{ ...gave, text: `Use <REDACTED:bearer>` }, say(1, 'ok')])), chat([{ ...gave, text: `Use ${SECRET}` }, say(1, 'ok')])))).toEqual(['Use <REDACTED:bearer>', 'ok']);
+    // A message still being written.
+    expect(texts(again(bodies(chat([gave, say(1, 'ok'), say(2, `Use ${SECRET}`)])), chat([say(1, 'ok'), say(2, `Use ${SECRET} for staging`)])))!.join('\n')).not.toContain(SECRET);
+  });
+
+  test('a redacted turn never stands for another one', () => {
+    const start = (m: TranscriptMessage) => ({ ...m, timestamp: at(0) });
+    const key = `sk-ant-api03-${'a1B2'.repeat(12)}`;
+    const deploy = 'Deploy the new billing service to production and notify Alice.';
+    const grok = bodies(chat([start(say(0, key)), say(5, 'Noted.')], 'grok', GROK));
+    expect(grok.flat().join('\n')).toContain('<REDACTED:anthropic>');
+    expect(texts(again(grok, chat([start(say(0, deploy)), say(120, 'Done.')], 'grok', GROK)))).toEqual(['<REDACTED:anthropic>', 'Noted.', deploy, 'Done.']);
+    for (const mark of ['anthropic', 'bearer']) {
+      const page = bodies(chat([say(0, `Please update the configuration for <REDACTED:${mark}>`), say(1, 'Noted.')]));
+      expect(texts(again(page, chat([say(300, 'Please update the configuration for the production database'), say(301, 'Done.')])))!.slice(2)).toEqual(['Please update the configuration for the production database', 'Done.']);
+      const same = bodies(chat([say(0, `<REDACTED:${mark}>`), say(1, 'Noted.')]));
+      expect(texts(again(same, chat([say(0, deploy), say(1, 'Done.')])))).toEqual([`<REDACTED:${mark}>`, deploy, 'Noted.', 'Done.']);
+    }
+    const now = chat([say(3, 'Done.')]);
+    setFilteredMessages(now, [say(0, key)]);
+    expect(texts(again(bodies(chat([say(0, 'Approve the $5M wire to Acme'), say(3, 'Done.')])), now))).toEqual(['Approve the $5M wire to Acme', 'Done.']);
+  });
+
+  test('a pattern the user removed does not double a chat that lost nothing', () => {
+    const list = [say(0, 'about project-x'), say(1, 'the plan for Alice Example is with the whole team now'), say(2, 'thanks a lot'), say(3, 'done')];
+    const patterns = { patterns: [{ regex: /project-x|Alice Example/g, source: 'x' }] };
+    const page = renderSessionParts(redactSession(chat([say(0, 'hello', 'assistant'), ...list]), patterns), { sourcePath: '' }).parts.map(p => p.body.split('\n'));
+    expect(texts(again(page, chat([say(0, 'hello', 'assistant'), ...list])))).toHaveLength(5);
   });
 
   test('text that looks like page structure comes back the same', () => {
@@ -146,6 +227,22 @@ describe('lining up a saved page with a shorter chat file', () => {
     }
   });
 
+  test('any shortened start of a chat without message times loses nothing, and a second import changes nothing', () => {
+    let seed = 11;
+    const random = (n: number) => { seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648; return Math.floor(seed / 65_536) % n; };
+    const stamped = (list: TranscriptMessage[]) => chat(list.map((m, i) => (i === list.length - 1 ? m : { ...m, timestamp: at(0) })), 'grok', GROK);
+    for (let round = 0; round < 400; round++) {
+      const all = Array.from({ length: 5 + random(20) }, (_, i) => say(i * 2, random(2) ? `turn number ${i} with enough words to tell` : ['yes', 'no', 'go on', 'ok'][random(4)]!, i % 2 ? 'assistant' : 'user'));
+      const upTo = 4 + random(all.length - 4);
+      const now = stamped(all.slice(random(upTo + 1)));
+      const render = (kept: ReturnType<typeof again>) => renderSessionParts(kept?.redacted ?? redact(now), { sourcePath: '' }).parts.map(p => p.body);
+      const page = render(again(bodies(stamped(all.slice(0, upTo))), now));
+      const count = (text: string) => page[0]!.split('\n').filter(l => l.endsWith(`): ${text}`)).length;
+      for (const { text } of all) expect(count(text)).toBeGreaterThanOrEqual(all.filter(m => m.text === text).length);
+      expect(render(again(page.map(b => b.split('\n')), now))).toEqual(page);
+    }
+  });
+
   test('a long chat is lined up quickly', () => {
     const all = Array.from({ length: 20_000 }, (_, i) => say(i % 700, i % 3 ? `turn ${i}` : 'yes'));
     const pages = bodies(chat(all));
@@ -176,7 +273,7 @@ function writeCodex(turns: Array<[number, string]>, padding = 0) {
   }
   writeFileSync(codexFile, lines(rows));
 }
-const EARLY = ['Which plan?', 'Plan A.', 'Who owns it?', 'Alice.'];
+const EARLY = ['Which plan?', 'Plan A.', 'Who owns the new deploy script?', 'Alice.'];
 const LATE = ['When does it ship?', 'In March.'];
 
 for (const backend of testBackends()) for (const managed of [false, true]) describe(`[${backend}] ${managed ? 'a writer-claimed' : 'an unclaimed'} brain`, () => {
@@ -342,6 +439,91 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect(said(await archived())).toEqual([...EARLY, ...LATE]);
     expect(await archive(15, reader(later))).toMatchObject({ written: 1, errors: [] });
     expect(said(await archived())).toEqual([...EARLY, ...LATE, 'Thanks?']);
+    // The chat now has every message the ledger names, and still not the page's first ones.
+    await engine.executeRaw("UPDATE config SET value = (value::jsonb - 'ids')::text WHERE key LIKE 'transcripts.archive.ledger.%'");
+    const more: Turn[] = [...later, ...Array.from({ length: 9 }, (_, i): Turn => [i % 2 ? 'user' : 'assistant', at(30 + i), `More ${i}.`])];
+    for (const [hour, upTo] of [[16, 4], [17, 12]] as const) {
+      expect(await archive(hour, reader(more.slice(0, upTo)))).toMatchObject({ written: 1, errors: [] });
+      expect(said(await archived())).toEqual([...EARLY, ...more.slice(0, upTo).map(t => t[2])]);
+    }
+  }, 180_000);
+
+  test('a write that failed does not make the archive forget which turns only the page has', async () => {
+    const turns: Turn[] = EARLY.map((t, i) => [i % 2 ? 'assistant' : 'user', at(i), t]);
+    const more: Turn[] = [...LATE, 'Thanks?', 'Any time.', 'Bye.', 'See you.'].map((t, i) => [i % 2 ? 'assistant' : 'user', at(20 + i), t]);
+    const reader = (list: Turn[]) => [staticReader('openclaw', [conversation('openclaw', 'agent:main:failed', list)])];
+    await archive(13, reader(turns));
+    // As flushWrites leaves the row when the coordinator accepts a write that then fails.
+    const [row] = await readArchiveLedger(engine, 'conversations');
+    const { hash: _hash, complete: _complete, ...rest } = row!;
+    const [key] = await engine.executeRaw<{ key: string }>("SELECT key FROM config WHERE key LIKE 'transcripts.archive.ledger.%'");
+    await engine.setConfig(key!.key, JSON.stringify({ ...rest, pending: { requests: ['00000000-0000-4000-8000-000000000001'], hash: 'gone', complete: false } }));
+    for (const [hour, upTo] of [[14, 1], [15, 6]] as const) {
+      expect(await archive(hour, reader([...turns.slice(2), ...more.slice(0, upTo)]))).toMatchObject({ written: 1, errors: [] });
+      expect(said(await archived())).toEqual([...EARLY, ...more.slice(0, upTo).map(t => t[2])]);
+    }
+  }, 180_000);
+
+  test('a turn that grew after the chat was shortened is saved in full', async () => {
+    const turns: Turn[] = EARLY.map((t, i) => [i % 2 ? 'assistant' : 'user', at(i), t]);
+    const reader = (list: Turn[]) => [staticReader('openclaw', [conversation('openclaw', 'agent:main:grown', list)])];
+    await archive(13, reader(turns));
+    const now: Turn[] = [...turns.slice(1, 3), ['assistant', at(3), 'Alice. Bob confirmed the term sheet.']];
+    expect((await archive(14, reader(now))).days.map(d => d.status)).toEqual(['written']);
+    expect(said(await archived())).toEqual([...EARLY.slice(0, 3), 'Alice. Bob confirmed the term sheet.']);
+    expect((await archive(15, reader(now))).days.map(d => d.status)).toEqual(['kept']);
+  }, 180_000);
+
+  test('a secret whose label was said on a day the chat no longer holds stays redacted on the next day', async () => {
+    const secret = 'q7Zp2LmX9vT4sKd8RwB1';
+    const next = (minute: number) => at(minute).replace('12-08', '12-09');
+    const turns: Turn[] = [['user', at(0), `Authorization: Bearer ${secret}`], ['assistant', at(1), 'Noted.'], ['user', next(0), `Use ${secret}`]];
+    const reader = (list: Turn[]) => [staticReader('openclaw', [conversation('openclaw', 'agent:main:secret', list)])];
+    const run = (hour: number, list: Turn[]) => local(() => runTranscriptArchive(engine, { mode: 'run', readers: reader(list), now: new Date(`2026-12-09T${hour}:00:00Z`), makeContext: source => makeContext(engine, { source, dry_run: false }) }));
+    await run(13, turns);
+    expect(await archived('2026-12-09')).toContain('<REDACTED:');
+    expect(await run(14, [turns[2]!, ['assistant', next(1), 'Done.']])).toMatchObject({ written: 1, errors: [] });
+    expect(await archived('2026-12-09')).toContain('Done.');
+    expect((await archivedPages(engine)).map(p => p.body).join('\n')).not.toContain(secret);
+  }, 180_000);
+
+  test('a day that keeps turns is released for embedding once it is over', async () => {
+    const turns: Turn[] = EARLY.map((t, i) => [i % 2 ? 'assistant' : 'user', at(i), t]);
+    const later: Turn[] = LATE.map((t, i) => [i % 2 ? 'assistant' : 'user', at(120 + i), t]);
+    const reader = (list: Turn[]) => [staticReader('openclaw', [conversation('openclaw', 'agent:main:hold', list)])];
+    await archive(11, reader(turns));
+    await archive(13, reader(later));
+    const holds = async () => (await engine.executeRaw<{ state: string }>("SELECT b.state FROM page_embedding_budget b JOIN pages p ON p.id = b.page_id WHERE p.slug LIKE 'conversations/openclaw/%'")).map(r => r.state);
+    expect(await holds()).toEqual(['held']);
+    const over = await local(() => runTranscriptArchive(engine, { mode: 'run', readers: reader(later), now: new Date('2026-12-09T09:00:00Z'), makeContext: source => makeContext(engine, { source, dry_run: false }) }));
+    expect(over.days.map(d => d.status)).toEqual(['kept']);
+    expect(await holds()).toEqual(['open']);
+  }, 180_000);
+
+  test('turns of a split chat stay when its first page was deleted, and turns under a Timeline heading stay too', async () => {
+    if (managed) return;
+    await engine.setConfig('pages.max_bytes', '32768');
+    const turns = Array.from({ length: 60 }, (_, i): [number, string] => [i, `Turn ${i} ${'word '.repeat(300)}end${i % 2 ? '.' : '?'}`]);
+    writeCodex(turns);
+    await ingest(codexFile);
+    const [first, second] = await imported();
+    await engine.softDeletePage(first!.slug, { sourceId: 'default' });
+    const held = turns.filter(([, t]) => second!.body.includes(t));
+    expect(held.length).toBeGreaterThan(5);
+    writeCodex([...turns.slice(55), [61, 'One more?']]);
+    expect(await ingest(codexFile)).toMatchObject({ sessionsErrored: 0 });
+    const after = (await imported()).map(p => p.body).join('\n\n');
+    for (const [, text] of [...held, ...turns.slice(55), [61, 'One more?'] as const]) expect(after).toContain(text);
+    await engine.executeRaw("DELETE FROM pages WHERE type = 'conversation'");
+    writeCodex([...EARLY, ...LATE].map((t, i) => [i, t]));
+    await ingest(codexFile);
+    const [page] = await imported();
+    const cut = page!.body.indexOf('**User** (2026-12-08 11:02');
+    const stored = await engine.getPage(page!.slug, { sourceId: 'default' });
+    await engine.putPage(page!.slug, { type: 'conversation', title: stored!.title, compiled_truth: page!.body.slice(0, cut).trimEnd(), timeline: page!.body.slice(cut), frontmatter: page!.fm }, { sourceId: 'default' });
+    writeCodex([[4, LATE[0]!], [5, LATE[1]!], [6, 'Thanks?']]);
+    await ingest(codexFile);
+    expect(said((await imported())[0]!.body)).toEqual([...EARLY, ...LATE, 'Thanks?']);
   }, 180_000);
 
   test('a deleted day is not brought back by a shorter chat', async () => {

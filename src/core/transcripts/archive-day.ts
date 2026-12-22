@@ -23,7 +23,7 @@ import type { ArchiveLedgerEntry } from './archive.ts';
 import type { ParsedSession, TranscriptFormat, TranscriptMessage } from './types.ts';
 import { transcriptFullId, transcriptSlugId } from './types.ts';
 import { renderPartContent, renderSessionParts, type ImportRedactionPattern, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
-import { keepSavedTurns, readSavedTurns } from './saved-turns.ts';
+import { holdsContextMarks, keepSavedTurns, readSavedTurns } from './saved-turns.ts';
 import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
 import { TRANSCRIPT_LANE_SCAN_OPTS, redactFindings, type EchoDictionary } from '../secret-scan.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
@@ -222,6 +222,8 @@ export interface SavedDay {
   input: ArchiveDayInput;
   /** The messages the day holds once it is written. */
   ids: string[];
+  /** The ledger's `reread` for the day once it is written. */
+  reread: boolean;
   /** Part pages the day has now. */
   parts: number;
   /** 'waiting': a write of the day is not published yet, so its page is not the newest. 'kept': the chat has nothing its page lacks, or no page of the day is live. */
@@ -230,17 +232,18 @@ export interface SavedDay {
 
 /**
  * The day to write: the chat's messages (`own` their ids), with the turns of the day's page that the chat no longer holds
- * (saved-turns.ts). The page is read when the ledger names a message or a count the chat falls short of, or has no ids.
+ * (saved-turns.ts). The page is read unless the ledger shows that the chat alone gives the same day: it names every message
+ * (`ids`), the chat has them all, and the page knows nothing more (`reread`).
  */
 export async function keepSavedDay(engine: BrainEngine, before: ArchiveLedgerEntry | undefined, input: ArchiveDayInput, session: ParsedSession, own: string[],
   redact: (session: ParsedSession) => RedactedSession): Promise<SavedDay> {
-  const write: SavedDay = { before, input, ids: own, parts: before?.parts ?? 0, state: 'write' };
+  const write: SavedDay = { before, input, ids: own, reread: holdsContextMarks(input.slice.messages), parts: before?.parts ?? 0, state: 'write' };
   if (!before) return write;
   const filtered = new Set(session.filteredMessageIds);
   const gone = before.ids?.filter(id => !own.includes(id) && !filtered.has(id)) ?? [];
   const fewer = (before.messages ?? 0) > input.slice.messages.length;
   const lost = before.ids ? gone.length > 0 : fewer;
-  if (!lost && !fewer && before.ids) return write;
+  if (before.ids && !before.reread && !gone.length && !fewer && (before.hash || before.pending)) return write;
   if (before.pending) {
     const states = await pendingStates(engine, before.pending);
     if (states.some(s => !isTerminalWriteState(s))) return { ...write, state: 'waiting' };
@@ -255,7 +258,7 @@ export async function keepSavedDay(engine: BrainEngine, before: ArchiveLedgerEnt
   const { messages } = merged.redacted.session;
   return {
     // After a refused write the ledger names messages that may never have been saved.
-    before, ids: before.hash && merged.kept ? [...gone, ...own] : own, parts, state: merged.added || merged.removed ? 'write' : 'kept',
+    before, ids: before.hash && merged.kept ? [...gone, ...own] : own, reread: merged.kept > 0 || holdsContextMarks(messages), parts, state: merged.added || merged.removed ? 'write' : 'kept',
     input: { ...input, redacted: merged.redacted, slice: { day: input.day, messages, indexes: messages.map((_, i) => i) } },
   };
 }

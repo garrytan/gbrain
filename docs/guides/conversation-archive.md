@@ -339,8 +339,11 @@ prints `kept: N saved turn(s) that the chat files no longer hold`.
 - A turn is removed only when the chat file shows that you took it back (`/rewind` in Gemini CLI), or
   when you delete the page.
 - When you edit a message or ask for a new answer inside a chat, the page can show both versions, the older one first.
-- A turn that an older gbrain version saved in another form, for example with a tool call written differently, can
-  appear twice.
+- When gbrain cannot tell whether two turns are the same one, it keeps both. A turn can then appear twice, for example
+  one that an older gbrain version saved in another form, or a short answer in a Grok chat, whose file has no message
+  times. Two identical, very long messages in a row can become one.
+- A secret that the page shows as `<REDACTED:...>` stays redacted when the turn that gave it away is no longer in the
+  file. A short word in the same place can be redacted with it.
 - Turns that an earlier version already removed come back only if the tool still has them. gbrain cannot rebuild them
   from a shortened file.
 
