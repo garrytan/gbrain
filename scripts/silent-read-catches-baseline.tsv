@@ -402,7 +402,6 @@ src/commands/init.ts#countMarkdownFiles	catch_empty	1
 src/commands/init.ts#reportModStatus	catch_empty	1
 src/commands/init.ts#resolveAIOptions	catch_empty	1
 src/commands/init.ts#writeNewInstallRerankerDefault	catch_empty	1
-src/commands/integrations.ts#classifyForRefresh	catch_empty	1
 src/commands/integrations.ts#readHeartbeat	catch_empty	2
 src/commands/integrations.ts#secretEnv	catch_empty	1
 src/commands/jobs-watch.ts#readSnapshot	capability_refusal_swallowed	2

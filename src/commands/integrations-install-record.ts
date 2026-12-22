@@ -97,7 +97,7 @@ export function regularFileHash(path: string): string | undefined {
   try {
     if (!lstatSync(path).isFile()) return undefined;
     return createHash('sha256').update(readFileSync(path)).digest('hex');
-  } catch {
+  } catch { // silent-read-ok: no hash matches nothing, so the file counts as the operator's and is kept
     return undefined;
   }
 }
