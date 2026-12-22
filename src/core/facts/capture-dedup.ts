@@ -239,6 +239,8 @@ export interface CollapseReadScope {
   excludePrivate?: boolean;
   beforeDate?: string;
   beforeDateInclusive?: boolean;
+  /** One row per claim even when dated events state it on different days (query's facts block, which counts the restatements in that row). */
+  mergeEventDates?: boolean;
 }
 
 /** Title + aliases of each live entity page, keyed by slug. */
@@ -435,6 +437,7 @@ export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainE
     ? await entityNames(engine, sourceId, multiEntity.flatMap(group => group.flatMap(r => r.entity_slug ? [r.entity_slug] : [])), scope)
         .catch(err => { if (scope?.beforeDate) rethrowCapabilityRefusal(err); return new Map<string, string[]>(); })
     : new Map<string, string[]>();
+  const comparable = (row: R) => scope?.mergeEventDates ? { fact: row.fact } : row;
   const clusterOf = new Map<R, R[]>();
   for (const group of byFingerprint.values()) {
     const named = group.some(r => r.entity_slug && claimNamesEntity(r.fact, names.get(r.entity_slug) ?? []));
@@ -448,7 +451,7 @@ export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainE
     for (const bucket of clusters.values()) {
       const subclusters: R[][] = [];
       for (const row of bucket) {
-        const match = subclusters.find(sc => sc.every(m => isSafeExactDuplicateMatch(row, m)));
+        const match = subclusters.find(sc => sc.every(m => isSafeExactDuplicateMatch(comparable(row), comparable(m))));
         if (match) match.push(row);
         else subclusters.push([row]);
       }
