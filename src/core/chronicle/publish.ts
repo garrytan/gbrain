@@ -54,7 +54,8 @@ import type { InputState, ProposedItem } from '../generations/contract.ts';
 import { originGone, type EmptySourceProof } from '../generations/proofs.ts';
 import { generationFenced, generationKeyLock, publishGeneration, readLiveGeneration, type PublishOutcome, type PublishRequest } from '../generations/publish.ts';
 import { planManagedGeneration, recordActivation, type ActivationIntent } from '../generations/managed.ts';
-import { pageIdentityHash } from '../generations/adapters/page.ts';
+import { pageIdentityHash, readPageRows } from '../generations/adapters/page.ts';
+
 import { CHRONICLE_EXTRACTOR_VERSION } from './contract.ts';
 import { lockGenerationKey } from '../engine-sql/fence-holds.ts';
 import { clearHeldGenerationRow, heldGenerationStillActive, listLiveRecordedGenerationItems, syncChroniclePageStateEvents } from '../engine-sql/generation-holds.ts';
@@ -201,6 +202,36 @@ async function writtenEvents(engine: BrainEngine, sourceId: string, items: Reado
  * revision, rechecks the pin and every member, retires the dropped events with their projection rows and flips the
  * ledger in one transaction. null: nothing to publish.
  */
+const FENCED_ACTIVATION_ERROR_CODES = new Set([
+  'generation_fenced', 'generation_live_conflict', 'revision_conflict', 'page_identity_changed', 'page_not_found',
+]);
+
+async function awaitPriorChronicleActivation(
+  engine: BrainEngine,
+  maintenance: MaintenanceAuthority,
+  priorAct: WriteRequest,
+  key: PublishRequest<ChronicleGenerationContext>['key'],
+  activationId: string,
+  expectedGeneration: number,
+  retired: string[],
+): Promise<PublishOutcome | 'retry'> {
+  try {
+    const outcome = await awaitExistingMaintenanceRequest(engine, maintenance, priorAct);
+    const gen = Number((outcome as { generation?: unknown } | null)?.generation ?? expectedGeneration + 1);
+    return { state: 'published', generationId: 0, generation: gen, puts: [], kept: [], adopted: [], retired, protected: [] };
+  } catch (error) {
+    if ((error instanceof OperationError && error.code === 'write_pending') || isSupersession(error)) throw error;
+    const refreshed = await getWriteRequest(engine, maintenance.writer.principal, activationId);
+    if (refreshed && isTerminal(refreshed) && refreshed.state !== 'committed') {
+      if (refreshed.error_code && FENCED_ACTIVATION_ERROR_CODES.has(refreshed.error_code)) {
+        throw generationFenced('stale_generation', key, refreshed.error_message ?? `prior activation failed with ${refreshed.error_code}`);
+      }
+      return 'retry';
+    }
+    throw error;
+  }
+}
+
 async function publishManagedChronicle(engine: BrainEngine, maintenance: MaintenanceAuthority, request: PublishRequest<ChronicleGenerationContext>,
   pin: ChronicleDepthPin | null, members: Map<string, { event: BuiltChronicleEvent; verdict: Extract<TargetVerdict, { write: true }>; markdown: string }>,
   decisionRequestId: string | null, scopeOverride?: string | null, ownedOverride?: ReadonlySet<string>): Promise<PublishOutcome | null> {
@@ -242,23 +273,13 @@ async function publishManagedChronicle(engine: BrainEngine, maintenance: Mainten
           return { state: 'published', generationId: 0, generation: gen, puts: [], kept: [], adopted: [], retired, protected: [] };
         }
         if (!isTerminal(priorAct)) {
-          try {
-            const outcome = await awaitExistingMaintenanceRequest(engine, maintenance, priorAct);
-            const gen = Number((outcome as { generation?: unknown } | null)?.generation ?? plan.intent.expectedGeneration + 1);
-            return { state: 'published', generationId: 0, generation: gen, puts: [], kept: [], adopted: [], retired, protected: [] };
-          } catch (error) {
-            if ((error instanceof OperationError && error.code === 'write_pending') || isSupersession(error)) throw error;
-            const refreshed = await getWriteRequest(engine, maintenance.writer.principal, plan.intent.activationId);
-            if (refreshed && isTerminal(refreshed) && refreshed.state !== 'committed') {
-              if (refreshed.error_code && ['generation_fenced', 'generation_live_conflict', 'revision_conflict', 'page_identity_changed', 'page_not_found'].includes(refreshed.error_code)) {
-                throw generationFenced('stale_generation', pinnedRequest.key, refreshed.error_message ?? `prior activation failed with ${refreshed.error_code}`);
-              }
-              continue;
-            }
-            throw error;
-          }
+          const awaited = await awaitPriorChronicleActivation(
+            engine, maintenance, priorAct, pinnedRequest.key, plan.intent.activationId, plan.intent.expectedGeneration, retired,
+          );
+          if (awaited !== 'retry') return awaited;
+          continue;
         }
-        if (priorAct.error_code && ['generation_fenced', 'generation_live_conflict', 'revision_conflict', 'page_identity_changed', 'page_not_found'].includes(priorAct.error_code)) {
+        if (priorAct.error_code && FENCED_ACTIVATION_ERROR_CODES.has(priorAct.error_code)) {
           throw generationFenced('stale_generation', pinnedRequest.key, priorAct.error_message ?? `prior activation failed with ${priorAct.error_code}`);
         }
         continue;
@@ -497,19 +518,19 @@ export async function releaseChronicleHold(
   const key = { kind: CHRONICLE_EVENT_KIND, sourceId: opts.sourceId, ownerKey: opts.ownerKey };
   const owned = await ownedEventHashes(engine, opts.sourceId, pin.pageId);
   const recorded = await listLiveRecordedGenerationItems(engine.executeRaw.bind(engine), key);
+  const existingRows = new Map(
+    (parsed.entries.length
+      ? await readPageRows(engine, opts.sourceId, 'p.slug = ANY($2::text[]) AND p.deleted_at IS NULL', [parsed.entries.map(e => e.item.key)])
+      : []
+    ).map(row => [row.slug, row]),
+  );
   const items: ProposedItem[] = [];
   const members = new Map<string, { event: BuiltChronicleEvent; verdict: Extract<TargetVerdict, { write: true }>; markdown: string }>();
   for (const { item, event } of parsed.entries) {
     const existing = await engine.readPageSnapshot(item.key, { sourceId: opts.sourceId, includeDeleted: true });
-    if (existing && !existing.page.deleted_at && existing.page.type === 'event' && existing.page.content_hash) {
-      const existingIdentity = pageIdentityHash({
-        type: existing.page.type,
-        title: existing.page.title,
-        compiled_truth: existing.page.compiled_truth,
-        timeline: existing.page.timeline,
-        frontmatter: existing.page.frontmatter,
-        tags: existing.tags,
-      });
+    const existingRow = existingRows.get(item.key);
+    if (existing && !existing.page.deleted_at && existing.page.type === 'event' && existing.page.content_hash && existingRow && !existingRow.deleted) {
+      const existingIdentity = pageIdentityHash(existingRow);
       const recordedIdentity = recorded.get(item.key);
       const fm = existing.page.frontmatter ?? {};
       const isChronicleOrigin = String(fm.captured_via ?? '').startsWith('life-chronicle:')
@@ -580,39 +601,46 @@ export async function releaseChronicleHold(
   }
 
   if (outcome?.state === 'held') return refused(`still held (${outcome.reason})`);
-  const carriedOwnedItems: Array<Pick<ProposedItem, 'key'>> = [];
-  if (opts.partial) {
-    const proposedSlugs = new Set(items.map(item => item.key));
-    for (const [slug, recordedIdentity] of recorded.entries()) {
-      if (proposedSlugs.has(slug)) continue;
-      const liveSnap = await engine.readPageSnapshot(slug, { sourceId: opts.sourceId, includeDeleted: true });
-      if (!liveSnap || liveSnap.page.deleted_at || liveSnap.page.type !== 'event' || !liveSnap.page.content_hash) continue;
-      const liveIdentity = pageIdentityHash({
-        type: liveSnap.page.type,
-        title: liveSnap.page.title,
-        compiled_truth: liveSnap.page.compiled_truth,
-        timeline: liveSnap.page.timeline,
-        frontmatter: liveSnap.page.frontmatter,
-        tags: liveSnap.tags,
-      });
-      if (liveIdentity === recordedIdentity || ownsEventPage(liveSnap.page, owned, liveSnap.tags)) {
-        carriedOwnedItems.push({ key: slug });
+  // Managed published releases already synced chronicle_page_state atomically under locks in prepareGenerationActivation.
+  if (!(opts.managed && outcome?.state === 'published')) {
+    const carriedOwnedItems: Array<Pick<ProposedItem, 'key'>> = [];
+    if (opts.partial) {
+      const proposedSlugs = new Set(items.map(item => item.key));
+      const carriedSlugs = [...recorded.keys()].filter(slug => !proposedSlugs.has(slug));
+      const carriedRows = new Map(
+        (carriedSlugs.length
+          ? await readPageRows(engine, opts.sourceId, 'p.slug = ANY($2::text[]) AND p.deleted_at IS NULL', [carriedSlugs])
+          : []
+        ).map(row => [row.slug, row]),
+      );
+      for (const slug of carriedSlugs) {
+        const recordedIdentity = recorded.get(slug)!;
+        const liveRow = carriedRows.get(slug);
+        if (!liveRow || liveRow.deleted || liveRow.type !== 'event') continue;
+        if (pageIdentityHash(liveRow) === recordedIdentity) {
+          carriedOwnedItems.push({ key: slug });
+          continue;
+        }
+        const liveSnap = await engine.readPageSnapshot(slug, { sourceId: opts.sourceId, includeDeleted: true });
+        if (liveSnap && !liveSnap.page.deleted_at && liveSnap.page.type === 'event' && ownsEventPage(liveSnap.page, owned, liveSnap.tags)) {
+          carriedOwnedItems.push({ key: slug });
+        }
       }
     }
+    const syncedItems: Array<Pick<ProposedItem, 'key'>> = opts.partial
+      ? [...carriedOwnedItems, ...items]
+      : items;
+    const written = await writtenEvents(engine, opts.sourceId, syncedItems);
+    await syncChroniclePageStateEvents(engine.executeRaw.bind(engine), {
+      sourceId: opts.sourceId,
+      pageId: pin.pageId,
+      slug: pin.slug,
+      contentHash: pin.contentHash,
+      extractorVersion: CHRONICLE_EXTRACTOR_VERSION,
+      eventSlugs: written.map(e => e.slug),
+      eventHashes: written.map(e => e.hash),
+    });
   }
-  const syncedItems: Array<Pick<ProposedItem, 'key'>> = opts.partial
-    ? [...carriedOwnedItems, ...items]
-    : items;
-  const written = await writtenEvents(engine, opts.sourceId, syncedItems);
-  await syncChroniclePageStateEvents(engine.executeRaw.bind(engine), {
-    sourceId: opts.sourceId,
-    pageId: pin.pageId,
-    slug: pin.slug,
-    contentHash: pin.contentHash,
-    extractorVersion: CHRONICLE_EXTRACTOR_VERSION,
-    eventSlugs: written.map(e => e.slug),
-    eventHashes: written.map(e => e.hash),
-  });
   return {
     applied: true,
     outcome: 'released',
