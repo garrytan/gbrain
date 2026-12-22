@@ -158,6 +158,27 @@ describe('canonical diff', () => {
     }
   });
 
+  test('the check for room before the final rewrite does not count what deleted rows took', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pg17-bundle-'));
+    const [path, keys] = [join(dir, 'import.sqlite'), Array.from({ length: 100 }, (_, i) => [String(i).padStart(3, '0')])];
+    const bundle = ImportBundle.open(path);
+    try {
+      await bundle.begin({ source: { systemIdentifier: '1', database: 'd', brainId: 'b', schemaVersion: 1, serverVersion: 170000 }, slot: 's', publication: 's', relations: [GROUPS] });
+      await bundle.opened('0/1');
+      await bundle.writeBase('access_groups', keys.map(key => ({ key, values: [key[0]!, 'x'.repeat(50_000)] })), { through: null, snapshot: '1:1:' });
+      await bundle.apply(keys.slice(10).map(key => ({ kind: 'delete' as const, relation: 'access_groups', key })), '0/2');
+      await bundle.complete({ sequences: [], floors: {}, notCopied: [] });
+      const [full, refused] = [statSync(path).size, await bundle.seal(() => 0).catch(e => e as Error)];
+      const needed = Number(/needs (\d+) bytes free/.exec(refused!.message)![1]);
+      await bundle.seal();
+      const rewritten = statSync(path).size;
+      expect({ tooLittle: needed < 2 * rewritten, tooMuch: needed > 2.2 * rewritten, full: full > 5 * rewritten }).toEqual({ tooLittle: false, tooMuch: false, full: true });
+    } finally {
+      bundle.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('equal rows are not called the same when either side names data that is not copied', async () => {
     for (const [expected, actual] of [[['table other.t'], undefined], [undefined, ['table other.t']]] as const) {
       const { verdict, notCopied } = await canonicalDiff(side(base(), { notCopied: expected }), side(base(), { notCopied: actual }));

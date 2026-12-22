@@ -93,9 +93,9 @@ export class Pg17SourceReader {
     const sql = connect(databaseUrl);
     try {
       const state = await destination.state();
-      if (state) await checkSameSource(sql, state.plan);
       const plan = state?.plan ?? await newPlan(sql);
       const reader = new Pg17SourceReader(sql, destination, plan, options);
+      if (state) await reader.checkSource(state);
       if (state?.phase === 'complete') { await reader.finish(); return reader; }
       if (state?.phase === 'open') {
         await reader.keepingSlot(async () => {
@@ -227,6 +227,7 @@ export class Pg17SourceReader {
    */
   async finish(): Promise<void> {
     const state = await this.destination.state();
+    if (state?.sealed) return;
     await this.keepingSlot(async () => {
       if (state?.phase !== 'complete') {
         await this.waitForOpenTransactions();
@@ -247,11 +248,11 @@ export class Pg17SourceReader {
   /** Gives the import up: drops the slot and the publication, so the source stops keeping WAL for it. Works on a source `open` refuses. */
   static async discard(databaseUrl: string, destination: ImportDestination, options: ReaderOptions = {}): Promise<void> {
     const state = await destination.state();
-    if (!state) return;
+    if (!state || state.sealed) return;
     const sql = connect(databaseUrl);
     try {
-      await checkSameSource(sql, state.plan);
       const reader = new Pg17SourceReader(sql, destination, state.plan, options);
+      await reader.checkSource(state);
       await reader.keepingSlot(() => reader.dropSlot());
     } finally {
       await sql.end({ timeout: 5 });
@@ -271,20 +272,19 @@ export class Pg17SourceReader {
 
   /** What of this import exists on the source now. */
   private async leftovers(): Promise<SourceLeftovers> {
-    const { slot, publication } = this.plan;
-    let found = { slot: true, publication: true }, verified = false;
     try {
       const [row] = await this.sql.unsafe<{ slot: boolean; publication: boolean }[]>(`SELECT EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = $1) AS slot,
-        EXISTS (SELECT 1 FROM pg_publication WHERE pubname = $2) AS publication`, [slot, publication]);
-      [found, verified] = [row!, true];
-    } catch { /* silent-read-ok: the source does not answer, so both are reported as possibly there and unverified */ }
-    return {
-      slot: found.slot ? slot : null, publication: found.publication ? publication : null, verified,
-      remove: [
-        ...(found.slot ? [`SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = ${literal(slot)};`] : []),
-        ...(found.publication ? [`DROP PUBLICATION IF EXISTS ${quoteIdent(publication)};`] : []),
-      ],
-    };
+        EXISTS (SELECT 1 FROM pg_publication WHERE pubname = $2) AS publication`, [this.plan.slot, this.plan.publication]);
+      return leftoversOf(this.plan, row);
+    } catch { return leftoversOf(this.plan); /* silent-read-ok: the source does not answer, so both are reported as possibly there and unverified */ }
+  }
+
+  /** Refuses another database. When nobody can tell which one this is, the error names what the import may have left. */
+  private async checkSource(state: ImportState): Promise<void> {
+    try { await checkSameSource(this.sql, this.plan); } catch (error) {
+      if (state.sealed || sqlState(error) === 'different_source') throw error;
+      throw withLeftovers(error, await this.leftovers());
+    }
   }
 
   /** Runs a step that leaves the slot in place when it fails, and makes the error say so. */
@@ -471,13 +471,31 @@ function toOps(layout: Layout, change: WireChange, predates: (key: readonly stri
   return [{ kind: 'insert', relation: name, key, values: row as (string | null)[] }];
 }
 
+/** What of an import is on the source. Without `found` nobody could look, so both may be. */
+function leftoversOf({ slot, publication }: ImportPlan, found?: { slot: boolean; publication: boolean }): SourceLeftovers {
+  const { slot: hasSlot, publication: hasPublication } = found ?? { slot: true, publication: true };
+  return {
+    slot: hasSlot ? slot : null, publication: hasPublication ? publication : null, verified: found !== undefined,
+    remove: [
+      ...(hasSlot ? [`SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = ${literal(slot)};`] : []),
+      ...(hasPublication ? [`DROP PUBLICATION IF EXISTS ${quoteIdent(publication)};`] : []),
+    ],
+  };
+}
+
+/** The error without the driver's copy of the statement's parameters, which can hold a row's key. */
+function withoutParameters(error: unknown): unknown {
+  if (!(error instanceof Error) || !('parameters' in error)) return error;
+  return Object.assign(new Error(error.message), { name: error.name, stack: error.stack, code: sqlState(error) });
+}
+
 /** Adds what is left on the source, and how to remove it, to an error that ends a step. */
 function withLeftovers(error: unknown, remains: SourceLeftovers, note?: string): ImportError {
   const [code, message] = error instanceof ImportError ? [error.code, error.message.slice(error.code.length + 2)] : ['interrupted' as const, (error as Error).message];
   const lines = [message, ...(note ? [note] : [])];
   const names = [remains.slot && `replication slot ${remains.slot}, which keeps WAL until it is dropped`, remains.publication && `publication ${remains.publication}`].filter(Boolean);
-  if (names.length) lines.push(`The source ${remains.verified ? 'still has' : 'does not answer and may still have'} ${names.join(', and ')}. To give the import up, discard it or run:`, ...remains.remove.map(statement => `  ${statement}`));
-  return new ImportError(code, lines.join('\n'), { cause: error, ...(names.length ? { remains } : {}) });
+  if (names.length) lines.push(`The source ${remains.verified ? 'still has' : 'could not be asked and may still have'} ${names.join(', and ')}. To give the import up, discard it or run:`, ...remains.remove.map(statement => `  ${statement}`));
+  return new ImportError(code, lines.join('\n'), { cause: withoutParameters(error), ...(names.length ? { remains } : {}) });
 }
 
 const READ = 'ISOLATION LEVEL REPEATABLE READ READ ONLY';
@@ -523,11 +541,16 @@ async function transaction<T>(sql: postgres.Sql, mode: string, fn: (tx: Tx) => P
 }
 
 function connect(databaseUrl: string): postgres.Sql {
-  try { new URL(databaseUrl); } catch { throw new ImportError('invalid_url', 'the database URL cannot be read; special characters in its password must be percent-encoded'); }
-  return postgres(databaseUrl, withPgTls(databaseUrl, {
-    max: 1, prepare: false, connect_timeout: 30, idle_timeout: 0, max_lifetime: null, onnotice: () => {},
-    connection: { application_name: 'gbrain-import' },
-  }));
+  try {
+    return postgres(databaseUrl, withPgTls(databaseUrl, {
+      max: 1, prepare: false, connect_timeout: 30, idle_timeout: 0, max_lifetime: null, onnotice: () => {},
+      connection: { application_name: 'gbrain-import' },
+    }));
+  } catch (error) {
+    // These carry the whole URL, password included.
+    if (error instanceof TypeError || error instanceof URIError) throw new ImportError('invalid_url', 'the database URL cannot be read; special characters in its password must be percent-encoded');
+    throw error;
+  }
 }
 
 async function readIdentity(sql: postgres.Sql): Promise<{ systemIdentifier: string; database: string }> {
@@ -674,8 +697,9 @@ export async function withPostgresSide<T>(databaseUrl: string, fn: (side: DiffSi
 
 async function* orderedRows(tx: Tx, relation: ImportRelation): AsyncGenerator<{ key: string[]; values: (string | null)[] }> {
   const keyAt = relation.key.map(k => columnIndex(relation, k));
-  await tx.unsafe(`DECLARE side NO SCROLL CURSOR FOR SELECT ${columnTexts(relation)} FROM ${tableName(relation.relation)}${where(relation.relation)}
-    ORDER BY ${relation.key.map(k => `${quoteIdent(k)}::text COLLATE "C"`).join(', ')}`);
+  // As in `copyBase`, the sort works on stored rows, so large values stay out of it: a sort of their texts can fill the source's disk.
+  await tx.unsafe(`DECLARE side NO SCROLL CURSOR FOR SELECT ${columnTexts(relation)} FROM (SELECT ${relation.columns.map(c => quoteIdent(c.name)).join(', ')} FROM ${tableName(relation.relation)}${where(relation.relation)}
+    ORDER BY ${relation.key.map(k => `${quoteIdent(k)}::text COLLATE "C"`).join(', ')}) AS ordered`);
   try {
     for (;;) {
       const batch = await tx.unsafe('FETCH 500 FROM side').values() as unknown as (string | null)[][];

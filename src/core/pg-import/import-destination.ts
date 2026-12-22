@@ -62,6 +62,8 @@ export interface ImportEnd {
 export interface ImportState {
   /** `starting`: the slot may or may not exist and nothing was read. `open`: resumable. `complete`: nothing left to read. */
   phase: 'starting' | 'open' | 'complete';
+  /** Complete, and nothing of the import is left on the source. */
+  sealed: boolean;
   plan: ImportPlan;
   /** Every source transaction that ended at or before this position is stored. */
   cursor: string;

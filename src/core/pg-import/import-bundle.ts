@@ -84,7 +84,7 @@ export class ImportBundle implements ImportDestination {
       progress.get(r.relation)!.rereads.push({ key: JSON.parse(r.key) as string[], snapshot: r.snapshot });
     }
     return {
-      phase, cursor: this.meta('cursor') ?? '0/0', progress: progress satisfies Map<string, CopyProgress>,
+      phase, sealed: this.sealed, cursor: this.meta('cursor') ?? '0/0', progress: progress satisfies Map<string, CopyProgress>,
       plan: { ...JSON.parse(this.meta('plan')!) as Omit<ImportPlan, 'relations'>, relations: [...this.relations.values()] },
     };
   }
@@ -140,11 +140,11 @@ export class ImportBundle implements ImportDestination {
     this.setMeta('sealed', '1');
   }
 
-  /** The rewrite puts the new file in SQLite's temporary directory, and every old page in the journal beside the bundle. */
+  /** The rewrite puts the new file in SQLite's temporary directory, and every old page in use in the journal beside the bundle. */
   private checkSpace(freeBytes: (dir: string) => number): void {
     const { pages, free, size } = this.db.query('SELECT page_count AS pages, freelist_count AS free, page_size AS size FROM pragma_page_count, pragma_freelist_count, pragma_page_size').get() as { pages: number; free: number; size: number };
     const [temporary, beside] = [sqliteTemporaryDirectory(), dirname(this.path)];
-    const [rewritten, journal] = [(pages - free) * size, pages * (size + 8)];
+    const [rewritten, journal] = [(pages - free) * size, (pages - free + Math.ceil(free / (size / 4 - 2))) * (size + 8)];
     const needs = statSync(temporary).dev === statSync(beside).dev ? [{ dir: beside, bytes: rewritten + journal }] : [{ dir: temporary, bytes: rewritten }, { dir: beside, bytes: journal }];
     const short = needs.map(({ dir, bytes }) => ({ dir, bytes, missing: bytes - freeBytes(dir) })).filter(n => n.missing > 0);
     if (!short.length) return;

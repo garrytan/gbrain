@@ -567,10 +567,13 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
     test('a database URL it cannot read and a version that is not a number, without repeating either', async () => {
       const s = await source();
       const bundle = openBundle(s.bundlePath);
-      for (const attempt of [() => Pg17SourceReader.open('postgresql://u:pass#word@127.0.0.1:x/d', bundle), () => withPostgresSide('postgresql://u:pass#word@127.0.0.1:x/d', async () => null)]) {
-        const error = await attempt().then(() => null, (e: Error) => e);
-        expect(error).toMatchObject(refusal('invalid_url'));
-        expect(inspect(error, { depth: 9, showHidden: true })).not.toContain('pass#word');
+      for (const [password, port] of [['hush#word', 'x'], ['hush@word:x,y', '1']]) {
+        const bad = `postgresql://u:${password}@127.0.0.1:${port}/d`;
+        for (const attempt of [() => Pg17SourceReader.open(bad, bundle), () => withPostgresSide(bad, async () => null)]) {
+          const error = await attempt().then(() => null, (e: Error) => e);
+          expect(error).toMatchObject(refusal('invalid_url'));
+          expect(inspect(error, { depth: 9, showHidden: true })).not.toContain('hush');
+        }
       }
       await s.engine.executeRaw("UPDATE config SET value = 'private-setting' WHERE key = 'version'");
       const error = await Pg17SourceReader.open(s.url, bundle).then(() => null, (e: Error) => e);
@@ -703,6 +706,15 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
     });
   });
 
+  test('a database URL that names more than one host is used', async () => {
+    const { url, engine, bundlePath } = await source();
+    const { host } = new URL(url);
+    const reader = await openReader(url.replace(host, `${host},${host}`), openBundle(bundlePath));
+    await reader.copyBase();
+    await reader.finish();
+    await expectNothingLeft(engine);
+  });
+
   describe('a role without superuser rights', () => {
     /** Creates a login role on a fresh source. `owner` owns every table and free sequence of the schema. */
     async function withRole(attributes: string, grants: (role: string, database: string) => string[], owner?: 'self' | 'group') {
@@ -767,6 +779,20 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
       await expectNothingLeft(s.engine);
     });
 
+    test('hears no private key in the error of a resumed copy that cannot read on', async () => {
+      const { roleUrl, admin, bundlePath } = await withRole('REPLICATION', create, 'self');
+      await admin.unsafe(`INSERT INTO oauth_clients (client_id, client_name) VALUES ('!private-key', 'x')`);
+      const bundle = openBundle(bundlePath);
+      const stopped = await openReader(roleUrl, bundle, { batchRows: 1, onEvent: event => { if (event.kind === 'base_batch' && event.relation === 'oauth_clients') throw new Error('the process ran into trouble'); } });
+      await expect(stopped.copyBase()).rejects.toMatchObject(refusal('interrupted'));
+      expect([...bundle.rows('oauth_clients')].map(r => r.key)).toEqual([['!private-key']]);
+      const reader = await openReader(roleUrl, bundle);
+      await admin.unsafe('ALTER TABLE oauth_clients ENABLE ROW LEVEL SECURITY; ALTER TABLE oauth_clients FORCE ROW LEVEL SECURITY');
+      const error = await reader.copyBase().then(() => null, (e: Error) => e);
+      expect(error).toMatchObject({ ...refusal('interrupted'), cause: { code: '42501' } });
+      expect(inspect(error, { depth: 9, showHidden: true })).not.toContain('private-key');
+    });
+
     test('cannot take over an import another role started, and hears it before anything is read', async () => {
       const s = await withRole('REPLICATION BYPASSRLS', read);
       const bundle = openBundle(s.bundlePath);
@@ -829,7 +855,7 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
       }
     });
 
-    test('the same names and statements, when a killed start is resumed by a role that lost its rights', async () => {
+    test.each(['may', 'may not'])('the same names and statements, when a killed start is resumed by a role that lost its rights and %s ask which server this is', async asks => {
       const s = await source();
       expect(await (await child(s, ['slot_created', '1'])).ended).toMatchObject({ signal: 'SIGKILL' });
       const bundle = openBundle(s.bundlePath);
@@ -840,9 +866,9 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
         await admin.unsafe(`CREATE ROLE ${role} LOGIN PASSWORD 'synthetic' NOREPLICATION IN ROLE pg_read_all_data`);
         const url = new URL(s.url);
         [url.username, url.password] = [role, 'synthetic'];
-        await s.engine.executeRaw(`GRANT EXECUTE ON FUNCTION pg_control_system() TO ${role}`);
+        await s.engine.executeRaw(asks === 'may' ? `GRANT EXECUTE ON FUNCTION pg_control_system() TO ${role}` : 'REVOKE EXECUTE ON FUNCTION pg_control_system() FROM PUBLIC');
         const error = await Pg17SourceReader.open(url.toString(), bundle).then(() => null, (e: ImportError) => e);
-        expect(error).toMatchObject(refusal('missing_rights'));
+        expect(error).toMatchObject(refusal(asks === 'may' ? 'missing_rights' : 'interrupted'));
         await expectNamedAndRemovable(s, error);
       } finally {
         await s.engine.executeRaw(`DROP OWNED BY ${role}`);
@@ -861,6 +887,24 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
       await openReader(s.url, bundle);
       await expectNothingLeft(s.engine);
       expect(summary(await compare(s.url, bundle))).toEqual(SAME);
+    });
+
+    test('the slot of another import that goes on from a copy of a bundle, when the finished one is opened or discarded', async () => {
+      const s = await source();
+      expect(await (await child(s, ['slot_created', '1'])).ended).toMatchObject({ signal: 'SIGKILL' });
+      const copy = `${s.bundlePath}-copy`;
+      copyFileSync(s.bundlePath, copy);
+      const finished = openBundle(s.bundlePath);
+      const first = await openReader(s.url, finished);
+      await first.copyBase();
+      await first.finish();
+      const other = await openReader(s.url, openBundle(copy));
+      await other.copyBase();
+      await openReader(s.url, finished);
+      await Pg17SourceReader.discard(s.url, finished);
+      await s.load.run(5);
+      await other.finish();
+      await expectNothingLeft(s.engine);
     });
 
     test('the same names and statements, when a later step is refused', async () => {
@@ -906,6 +950,22 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
       return canonicalDiff(side, actual);
     });
     expect(report.first).toMatchObject({ relation: 'context_volunteer_events', kind: 'missing_row' });
+  });
+
+  test('a comparison of a table with many vectors keeps their text out of the sort on the source', async () => {
+    const { url, engine, load, bundlePath } = await source();
+    await load.sql.unsafe(`INSERT INTO content_chunks(page_id, chunk_index, chunk_text, chunk_source, embedding)
+      SELECT (SELECT min(id) FROM pages WHERE slug LIKE 'load/%'), n, 'Chunk ' || n, 'compiled_truth', $1::text::vector FROM generate_series(1000, 3999) n`, [vectorText(1024, 1)]);
+    const bundle = openBundle(bundlePath);
+    const reader = await openReader(url, bundle);
+    await reader.copyBase();
+    await reader.finish();
+    // Room for the 500 rows one FETCH returns, but not for the text of all 3,000 vectors.
+    expect(3000 * vectorText(1024, 1).length).toBeGreaterThan(20_000_000);
+    const [{ database }] = await engine.executeRaw<{ database: string }>('SELECT current_database() AS database') as [{ database: string }];
+    await engine.executeRaw(`ALTER DATABASE ${database} SET work_mem = '64kB'`);
+    await engine.executeRaw(`ALTER DATABASE ${database} SET temp_file_limit = '10MB'`);
+    expect(summary(await compare(url, bundle))).toEqual(SAME);
   });
 
   test('data the import leaves out is named in the bundle and keeps a comparison from saying the same', async () => {
