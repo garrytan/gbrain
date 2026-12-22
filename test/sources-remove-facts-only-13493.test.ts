@@ -143,6 +143,28 @@ for (const backend of backends) describe(`[${backend}] sources_remove on a sourc
     expect(await count('sources')).toBe(0);
   });
 
+  test('contact facts on people\'s pages need the confirmation', async () => {
+    await engine().executeRaw(`UPDATE sources SET config = '{"kind":"apple-contacts"}'::jsonb WHERE id = $1`, [SOURCE]);
+    const { id } = await engine().insertFact({ fact: 'Works at widget-co.', kind: 'fact', entity_slug: 'people/bob-example', source: `apple-contacts:${SOURCE}`, visibility: 'world' }, { source_id: 'default' });
+    try {
+      const { body } = await call(false);
+      expect(body).toMatchObject({ code: 'confirmation_required' });
+      expect(body.message).toContain("1 contact facts on people's pages");
+      const [fact] = await engine().executeRaw<{ active: boolean }>('SELECT expired_at IS NULL AS active FROM facts WHERE id = $1', [id]);
+      expect([await count('sources'), fact!.active]).toEqual([1, true]);
+    } finally { await engine().executeRaw('DELETE FROM facts WHERE id = $1', [id]); }
+  });
+
+  test('an empty source on a brain with an older client table is still removed', async () => {
+    let gone: boolean | undefined;
+    await engine().transaction(async tx => {
+      await tx.executeRaw('ALTER TABLE oauth_clients RENAME COLUMN deleted_at TO deleted_at_away_13493');
+      gone = (await removeSource(tx, { id: SOURCE, remote: false })).dryRun === false;
+      throw new Error('roll back');
+    }).catch((error: Error) => { if (error.message !== 'roll back') throw error; });
+    expect(gone).toBe(true);
+  });
+
   test('attachments count wherever the files table is on the search path', async () => {
     await addFile();
     let counted: number | undefined;
@@ -156,14 +178,15 @@ for (const backend of backends) describe(`[${backend}] sources_remove on a sourc
     expect(counted).toBe(1);
   });
 
-  test('a managed brain\'s preview counts facts, and its removal still asks first', async () => {
+  test('a managed brain\'s preview counts pages and facts, and its removal still asks first', async () => {
+    await engine().putPage('notes/widget-co', { type: 'note', title: 'Widget Co', compiled_truth: 'Notes.' }, { sourceId: SOURCE });
     await addFacts();
     const home = mkdtempSync(join(tmpdir(), 'sources-remove-13493-'));
     try {
       await withEnv({ GBRAIN_HOME: home }, async () => {
         await registerLocalWriter(engine(), 'cli');
         await engine().executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
-        expect((await call(false, { dry_run: true })).body).toMatchObject({ dryRun: true, facts_deleted: 2 });
+        expect((await call(false, { dry_run: true })).body).toMatchObject({ dryRun: true, pages_deleted: 1, facts_deleted: 2 });
         expect((await call(false)).body).toMatchObject({ fix: { next: 'ask_user', consent: ['destructive'] } });
       });
     } finally { rmSync(home, { recursive: true, force: true }); }

@@ -1002,14 +1002,27 @@ export interface RemoveResult {
   dryRun: boolean;
 }
 
-/** What a removal deletes, from the impact preview of `gbrain sources remove`; a source that is gone was replaced or removed meanwhile, so it is never read as empty. */
+/**
+ * What the source row's delete takes with it. A source that is gone was replaced or removed meanwhile, so it is never read
+ * as empty. Tables an older schema lacks are looked up first: a failed query would abort the removal's transaction.
+ */
 async function countRemoval(engine: BrainEngine, id: string): Promise<{ pages: number; counts: Pick<RemoveResult, 'facts_deleted' | 'files_deleted'>; holds: string | null }> {
-  const { assessDestructiveImpact } = await import('./destructive-guard.ts');
-  const impact = await assessDestructiveImpact(engine, id);
-  if (!impact) throw new SourceOpError('not_found', `Source "${id}" not found.`);
-  const { pageCount: pages, factCount: facts, fileCount: files } = impact;
+  const [has] = await engine.executeRaw<{ source: boolean; facts: boolean; files: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM sources WHERE id = $1) AS source, to_regclass('facts') IS NOT NULL AS facts, to_regclass('files') IS NOT NULL AS files`, [id]);
+  if (!has?.source) throw new SourceOpError('not_found', `Source "${id}" not found.`);
+  const count = async (table: 'pages' | 'facts' | 'files') =>
+    (await engine.executeRaw<{ n: number }>(`SELECT COUNT(*)::int AS n FROM ${table} WHERE source_id = $1`, [id]))[0]?.n ?? 0;
+  const pages = await count('pages'), facts = has.facts ? await count('facts') : 0, files = has.files ? await count('files') : 0;
   return { pages, counts: { ...(facts ? { facts_deleted: facts } : {}), ...(files ? { files_deleted: files } : {}) },
     holds: [pages && `${pages} pages`, facts && `${facts} facts`, files && `${files} files`].filter(Boolean).join(', ') || null };
+}
+
+/** What the removal takes out besides the source row's own data: files in its folder in the brain repository, and contact facts on people's pages. */
+async function countRemovalElsewhere(engine: BrainEngine, id: string, keepStorage: boolean | undefined): Promise<string | null> {
+  const files = keepStorage ? 0 : await (await import('./owned-folder/remove.ts')).previewOwnedRemoval(engine, id);
+  const [src] = await engine.executeRaw<{ kind: string | null }>("SELECT config->>'kind' AS kind FROM sources WHERE id = $1", [id]);
+  const facts = src?.kind === 'apple-contacts' ? await (await import('./apple-contacts/person-facts.ts')).countPersonFacts(engine, id) : 0;
+  return [files && `${files} files in its folder`, facts && `${facts} contact facts on people's pages`].filter(Boolean).join(', ') || null;
 }
 
 /**
@@ -1041,9 +1054,10 @@ export async function removeSource(
     const result=await runManagedSourceLifecycle(engine,{operation:'remove',sourceId:opts.id,confirmDestructive:opts.confirmDestructive||opts.yes,
       dryRun:opts.dryRun,requestId:opts.requestId,expectedIncarnation:opts.expectedIncarnation});
     if(!opts.dryRun)(await import('./persistence/managed-sources.ts')).assertTopologyCommitted(result);
-    return {id:opts.id,pages_deleted:Number(result.pages_deleted??0),clone_removed:false,
+    const preview=opts.dryRun?await countRemoval(engine,opts.id):null;
+    return {id:opts.id,pages_deleted:preview?.pages??Number(result.pages_deleted??0),clone_removed:false,
       clone_path:typeof result.local_path==='string'?result.local_path:typeof result.path==='string'?result.path:null,
-      ...(opts.dryRun?(await countRemoval(engine,opts.id)).counts:{}),dryRun:opts.dryRun===true};
+      ...preview?.counts,dryRun:opts.dryRun===true};
   }
 
   const src = await fetchSourceRow(engine, opts.id);
@@ -1080,11 +1094,11 @@ export async function removeSource(
   }
 
   const confirmed = opts.confirmDestructive === true || opts.yes === true;
-  const refuseUnconfirmed = (stored: string | null, folderFiles = 0) => {
-    const all = [stored, folderFiles && !opts.keepStorage && `${folderFiles} files in its folder`].filter(Boolean).join(', ');
-    if (!confirmed && all) throw new SourceRemovalUnconfirmedError(opts.id, all);
+  const refuseUnconfirmed = (...parts: Array<string | null>) => {
+    const all = parts.filter(Boolean).join(', ');
+    if (all) throw new SourceRemovalUnconfirmedError(opts.id, all);
   };
-  refuseUnconfirmed(holds, ownedFiles);
+  if (!confirmed) refuseUnconfirmed(holds, await countRemovalElsewhere(engine, opts.id, opts.keepStorage));
 
   const remoteUrl = getRemoteUrl(src.config);
   const ghCfg = (typeof src.config === 'string' ? JSON.parse(src.config) : (src.config ?? {})) as Record<string, unknown>;
@@ -1118,9 +1132,9 @@ export async function removeSource(
     engine,
     { sourceId: opts.id, operation: 'remove', holder: 'unmanaged:sources-ops' },
     async (claim) => {
-      const { previewOwnedRemoval, removeOwnedFolderThen } = await import('./owned-folder/remove.ts');
-      // Counted again before the folder cleanup, so a refusal leaves the folder as it was.
-      if (!confirmed) refuseUnconfirmed((await countRemoval(engine, opts.id)).holds, await previewOwnedRemoval(engine, opts.id));
+      const { removeOwnedFolderThen } = await import('./owned-folder/remove.ts');
+      // Counted again before the cleanup, so a refusal leaves the folder and people's pages as they were.
+      if (!confirmed) refuseUnconfirmed((await countRemoval(engine, opts.id)).holds, await countRemovalElsewhere(engine, opts.id, opts.keepStorage));
       return removeOwnedFolderThen(engine, opts.id, { keep: opts.keepStorage, existingClaim: claim }, async (activeClaim) => {
         if (confirmed) return deleteSourceRow(engine, opts.id, { claim: activeClaim });
         // Unconfirmed, only an empty source goes: the row lock makes a write into it finish first or fail, so the count is final.
