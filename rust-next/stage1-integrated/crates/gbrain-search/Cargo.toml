@@ -13,3 +13,4 @@ gbrain-contract = { workspace = true }
 gbrain-wal = { workspace = true }
 roaring = { workspace = true }
 rustix = { workspace = true }
+unicode-normalization = { workspace = true }

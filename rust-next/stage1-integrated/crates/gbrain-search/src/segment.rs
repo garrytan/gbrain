@@ -15,7 +15,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-const MAGIC: &[u8; 8] = b"GBKEY001";
+const MAGIC: &[u8; 8] = b"GBKEY002";
 const HEAD: usize = 44;
 const TERM: usize = 24;
 const TERMS_IN_FENCE: usize = 128;

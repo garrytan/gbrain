@@ -158,6 +158,20 @@ fn an_older_put_changes_nothing_and_a_repeat_adds_nothing() {
 }
 
 #[test]
+fn an_accent_is_found_however_it_was_typed() {
+    let temp = Temp::new();
+    let index = Keywords::open(&Dir::open(&temp.0, None).unwrap(), 1).unwrap();
+    let (one, two) = ("Zo\u{eb} Example", "Zoe\u{308} Example");
+    index.put(1, 1, &[(0, one)]);
+    index.put(2, 1, &[(0, two)]);
+    index.put(3, 1, &[(0, "Zoe Example")]);
+    for query in ["Zo\u{eb}", "zoe\u{308}", "ZOE\u{308}"] {
+        let found: Pages = index.search(query, None, 5).unwrap().iter().map(|h| h.page).collect();
+        assert_eq!(found, [1, 2].into(), "{query}");
+    }
+}
+
+#[test]
 fn a_joined_file_never_brings_back_an_older_version() {
     // Files are joined out of order: the large one with the newest text stays, small older ones around it are joined after it.
     let temp = Temp::new();
