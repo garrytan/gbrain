@@ -2185,7 +2185,7 @@
           "completeSyncedRefresh: (refreshId: string) => Promise<boolean>",
           "completeWriteRow: (completion: WriteCompletion) => Promise<CompletedWriteRow | null>",
           "computeFactFingerprints: (texts: string[]) => Promise<string[]>",
-          "connect: (config: EngineConfig & { poolSize?: number; parentConnectionManager?: ConnectionManager; }) => Promise<void>",
+          "connect: (config: EngineConfig & { poolSize?: number; parentConnectionManager?: ConnectionManager; workerOf?: BrainEngine; }) => Promise<void>",
           "connectedDatabaseUrl: string | undefined",
           "connectionManager: ConnectionManager | null",
           "consolidateFact: (id: number, takeId: number) => Promise<void>",
