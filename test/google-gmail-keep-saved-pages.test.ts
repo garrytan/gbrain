@@ -12,6 +12,9 @@ import { upsertOpenLoop } from '../src/core/loops/loops-store.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { __setChatTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { runLoopsCatchup } from '../src/core/google/loop-catchup.ts';
+import type { GoogleSourceState } from '../src/core/google/types.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -245,6 +248,27 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     expect(page.slug).toBe(slug);
     expect(page.visibility).toBe('private');
     await box.expectAdditions(slug, true);
+  }), 120_000);
+
+  if (mode === 'managed') test('the open-loop catch-up does not read a kept page', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [m1({ labels: ['INBOX', 'STARRED'] })], { tiers: true });
+    await box.sync();
+    const { slug } = await box.only();
+    await box.sync([m1()]);
+    expect((await box.only()).slug).toBe(slug);
+    await engine.setConfig('loops.extraction_enabled', 'true');
+    configureGateway({ chat_model: 'openai:gpt-4o-mini', env: { OPENAI_API_KEY: 'test' } } as never);
+    __setChatTransportForTests(async () => { throw new Error('the model was asked'); });
+    try {
+      const report = await runLoopsCatchup({ engine, sourceId: box.id, state: {} as GoogleSourceState, log: () => {}, myAddresses: new Set([OWNER]), inFlight: new Set(),
+        fetchThread: async (threadId) => ({ threadId, account: OWNER, messages: [{ id: M1, threadId, from: ALICE, fromAddress: 'alice-example@example.invalid', to: [OWNER], cc: [], subject: 'Garden plan',
+          dateIso: new Date(NOW - 6 * DAY).toISOString(), internalDateMs: NOW - 6 * DAY, labelIds: ['INBOX'], listUnsubscribe: false, calendarMethod: null, bodyText: 'Can you confirm?' }] }) });
+      expect(report).toMatchObject({ enqueued: 0, skipped_reason: null });
+    } finally {
+      __setChatTransportForTests(null);
+      resetGateway();
+      await engine.setConfig('loops.extraction_enabled', 'false');
+    }
   }), 120_000);
 
   test('a page that names a listed sender leaves when gbrain.io left that message out of the conversation', () => each(mode, async (engine) => {

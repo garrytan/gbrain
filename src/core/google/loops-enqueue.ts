@@ -5,7 +5,7 @@
  */
 import type { GmailThreadData } from './types.ts';
 import type { ThreadLoopVerdict } from './loop-detect.ts';
-import { pendingLoopsExtractDepth, type LoopsEnqueueReport } from './loop-catchup.ts';
+import { loopsExtractRevision, pendingLoopsExtractDepth, recordLoopsExtractOutcome, type LoopsEnqueueReport } from './loop-catchup.ts';
 import type { GoogleSyncDeps } from './sweep-shared.ts';
 import type { GmailClient } from './google-clients.ts';
 import { excludedLabelTokens, NO_EXCLUSION, resolveExcludedLabels, storeLoopsExclusion, type LoopsExclusionPolicy } from './loops-exclusion.ts';
@@ -152,8 +152,12 @@ export async function enqueueLoopsExtraction(deps: GoogleSyncDeps): Promise<Loop
   }
 }
 
-/** Removes the queued `loops_extract` jobs of pages whose thread no longer qualifies for a page, so the model does not read them. */
+/** Removes the queued `loops_extract` jobs of pages whose thread no longer qualifies for a page, and settles their current revision so the catch-up queues none: the model does not read them. */
 export async function dropQueuedLoopsExtraction(deps: GoogleSyncDeps, slugs: string[]): Promise<void> {
+  if (deps.managed) for (const slug of slugs) {
+    const rev = await loopsExtractRevision(deps.engine, deps.sourceId, slug, null);
+    if (rev !== null) await recordLoopsExtractOutcome(deps.engine, deps.sourceId, slug, { rev, outcome: 'skipped:thread_has_no_page', catchup: true });
+  }
   const { LOOPS_EXTRACT_JOB } = await import('./loops-extract.ts');
   const jobs = await deps.engine.executeRaw<{ id: number }>(
     `SELECT id FROM minion_jobs WHERE name = $1 AND status IN ('waiting', 'delayed', 'active') AND data->>'sourceId' = $2 AND data->>'slug' = ANY($3::text[])`,
