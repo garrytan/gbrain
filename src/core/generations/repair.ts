@@ -419,9 +419,8 @@ async function applyEntry(ctx: OperationContext, adapter: GenerationAdapter<unkn
     }
     if (outcome.state === 'held') return { applied: false, outcome: 'refused', reason: `${approved.owner_key}: still held (${outcome.reason})` };
     if (outcome.state === 'unchanged') return { applied: true, outcome: 'released', detail: { generation: outcome.generation, ...keptEdited(outcome.edited) } };
-    const fileHolds = adapter.publishesInPlace ? await removeReleasedFiles(ctx.engine, key.sourceId, outcome.retired) : [];
-    return { applied: true, outcome: 'released', detail: { generation: outcome.generation, retired: outcome.retired.length, ...keptEdited(outcome.edited),
-      ...(fileHolds.length ? { file_holds: fileHolds } : {}) } };
+    const files = adapter.publishesInPlace ? await removeReleasedFiles(ctx.engine, key.sourceId, outcome.retired) : {};
+    return { applied: true, outcome: 'released', detail: { generation: outcome.generation, retired: outcome.retired.length, ...keptEdited(outcome.edited), ...files } };
   }
   if (adapter.fence) {
     const restored = await applyFenceRestore(ctx, key, approved);
@@ -520,12 +519,17 @@ async function retireUnmatched(engine: BrainEngine, adapter: GenerationAdapter<u
   return { applied: true, outcome: 'retired', detail: { generation: outcome.generation, retired_by: SYNTHESIS_CLEANUP_RETIRED_BY, ...(file.held ? { file_held: file.held } : {}) } };
 }
 
-/** Removes the files of the pages a release retired (`removeReleasedPageFile`); returns the `file_database_drift` entry of each one that stays. */
-async function removeReleasedFiles(engine: BrainEngine, sourceId: string, retired: readonly string[]): Promise<string[]> {
+/** Takes the files of the pages a release retired out of the checkout (`removeReleasedPageFile`): the folders they went to, and an entry for each file that stays. */
+async function removeReleasedFiles(engine: BrainEngine, sourceId: string, retired: readonly string[]): Promise<{ files_moved_to?: string[]; file_holds?: string[] }> {
   const { removeReleasedPageFile } = await import('../cycle/derived-write-through.ts');
+  const folders = new Set<string>();
   const held: string[] = [];
-  for (const slug of retired) { const file = await removeReleasedPageFile(engine, slug, sourceId); if (file.held) held.push(file.held); }
-  return held;
+  for (const slug of retired) {
+    const file = await removeReleasedPageFile(engine, slug, sourceId);
+    if (file.movedTo) folders.add(file.movedTo);
+    if (file.held) held.push(file.held);
+  }
+  return { ...(folders.size ? { files_moved_to: [...folders] } : {}), ...(held.length ? { file_holds: held } : {}) };
 }
 
 /** The pages a release left live because they no longer say what gbrain recorded, or it has no record of them. */

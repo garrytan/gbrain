@@ -142,8 +142,9 @@ the plan approved on Oct 21: replace only on a complete, non-empty result, alway
   per run window and holds the rest (`valve`).
 - `--mode release-held` (unmanaged brains, `transcript:` keys) activates a held result whose pages are still live as
   the result has them, in the database and in their files (`changed_since_preview` otherwise, nothing retired), and
-  removes the retired pages' files where a file says exactly what its page did and its bytes are in HEAD or are what
-  gbrain renders from the page.
+  takes the retired pages' files out of a Git checkout where a file says exactly what its page did and HEAD and the
+  index hold its bytes. No file is deleted: it moves into `gbrain-released` in the Git directory (`files_moved_to`),
+  which gbrain never empties. A file outside Git stays (`file_holds`).
 - A release of an atom or synthesis result (`releaseKeepsEdited`) retires or overwrites only items that still have the
   identity the live generation recorded. Every other live item stays and is named (`kept_edited`), one without a record
   included: on a brain from before the ledger, the earlier atoms stay, also where the

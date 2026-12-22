@@ -7,7 +7,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { generationHeldCheck } from '../src/commands/doctor/checks/generations.ts';
@@ -20,7 +20,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { atomGenerationAdapter, readAtomInput } from '../src/core/generations/adapters/atoms.ts';
 import { markdownItem } from '../src/core/generations/adapters/page.ts';
 import type { GenerationAdapter } from '../src/core/generations/contract.ts';
-import { publishGeneration } from '../src/core/generations/publish.ts';
+import { generationKeyLock, publishGeneration } from '../src/core/generations/publish.ts';
 import { loadApprovedSet } from '../src/core/persistence/preview-approval.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { serializeMarkdown } from '../src/core/markdown.ts';
@@ -237,14 +237,20 @@ for (const backend of testBackends()) {
       expect(await pageState(engine, FOLDER)).toEqual(synthesisAfter('live with the note'));
     }), 180_000);
 
-    for (const git of [true, false]) test(`the files the dream cycle wrote itself go too, ${git ? 'in a Git checkout' : 'outside Git'}`, () => unmanaged(databaseUrl, async (engine, home) => {
+    for (const git of [true, false]) test(`the files the dream cycle wrote itself ${git ? 'go too' : 'stay and are named outside Git'}`, () => unmanaged(databaseUrl, async (engine, home) => {
       const root = join(home, 'brain');
       const { sync } = await heldSynthesis(engine, { root, dream: true, git });
       const applied = await release(engine, 'synthesis', (await release(engine, 'synthesis')).preview_hash!);
-      expect(applied.outcome_items).toEqual(released({ retired: 4 }));
+      if (!git) {
+        expect(applied.outcome_items).toEqual(released({ retired: 4, file_holds: OLD.map(slug => expect.stringContaining(`${slug}.md stays: it is not in a Git checkout`)) }));
+        expect([NEW, ...OLD].map(slug => existsSync(join(root, `${slug}.md`)))).toEqual([true, true, true, true, true]);
+        return;
+      }
+      const folder = join(root, '.git/gbrain-released');
+      expect(applied.outcome_items).toEqual(released({ retired: 4, files_moved_to: [folder] }));
       expect(applied.outcome_items![0]!.detail).not.toHaveProperty('file_holds');
       expect([NEW, ...OLD].map(slug => existsSync(join(root, `${slug}.md`)))).toEqual([true, false, false, false, false]);
-      if (!git) return;
+      expect(readdirSync(folder)).toHaveLength(4);
       expect(execFileSync('git', ['-C', root, 'status', '--porcelain'], { encoding: 'utf8' })).toBe('');
       await sync();
       expect(await pageState(engine, FOLDER)).toEqual(synthesisAfter('retired'));
@@ -274,7 +280,7 @@ for (const backend of testBackends()) {
 
     test('a file an editor saves at the moment it is removed stays, with that save', () => unmanaged(databaseUrl, async (engine, home) => {
       const root = join(home, 'brain');
-      await heldSynthesis(engine, { root });
+      const { sync } = await heldSynthesis(engine, { root });
       const file = join(root, `${OLD[0]}.md`);
       const saved = serializeMarkdown(dreamFrontmatter, NOTE, '', { type: 'note', title: 'Storage plan', tags: [] });
       const preview = await release(engine, 'synthesis');
@@ -282,7 +288,34 @@ for (const backend of testBackends()) {
       const applied = await release(engine, 'synthesis', preview.preview_hash!);
       expect(applied.outcome_items).toEqual(released({ retired: 4, file_holds: [expect.stringContaining(OLD[0]!)] }));
       expect(readFileSync(file, 'utf8')).toBe(saved);
-      expect(readdirSync(dirname(file)).filter(name => name.includes('.gbrain-'))).toEqual([]);
+      expect(execFileSync('git', ['-C', root, 'log', '-p', '--all', '--format=%s'], { encoding: 'utf8' })).not.toContain(NOTE);
+      await sync();
+      expect((await pageState(engine, FOLDER))[OLD[0]!]).toBe('live with the note');
+    }), 180_000);
+
+    test('what an editor writes into a file it still has open is not lost', () => unmanaged(databaseUrl, async (engine, home) => {
+      const root = join(home, 'brain');
+      await heldSynthesis(engine, { root });
+      const folder = join(root, '.git/gbrain-released');
+      const open = openSync(join(root, `${OLD[0]}.md`), 'a');
+      try {
+        expect((await release(engine, 'synthesis', (await release(engine, 'synthesis')).preview_hash!)).outcome_items).toEqual(released({ retired: 4, files_moved_to: [folder] }));
+        writeSync(open, NOTE);
+      } finally { closeSync(open); }
+      expect(readdirSync(folder).filter(name => readFileSync(join(folder, name), 'utf8').includes(NOTE))).toHaveLength(1);
+    }), 180_000);
+
+    test('a file with an edit that is only staged stays, and so does the staged edit', () => unmanaged(databaseUrl, async (engine, home) => {
+      const root = join(home, 'brain');
+      await heldSynthesis(engine, { root });
+      const file = join(root, `${OLD[0]}.md`), before = readFileSync(file, 'utf8');
+      writeFileSync(file, `${before}\n${NOTE}\n`);
+      execFileSync('git', ['-C', root, 'add', file]);
+      writeFileSync(file, before);
+      const applied = await release(engine, 'synthesis', (await release(engine, 'synthesis')).preview_hash!);
+      expect(applied.outcome_items).toEqual(released({ retired: 4, file_holds: [expect.stringContaining(OLD[0]!)] }));
+      expect(readFileSync(file, 'utf8')).toBe(before);
+      expect(execFileSync('git', ['-C', root, 'show', `:${OLD[0]}.md`], { encoding: 'utf8' })).toContain(NOTE);
     }), 180_000);
 
     test('an approval of a release is not found under the name an older gbrain reads', () => unmanaged(databaseUrl, async engine => {
@@ -293,13 +326,14 @@ for (const backend of testBackends()) {
       await expect(load('generations')).rejects.toMatchObject({ code: 'preview_changed' });
     }), 180_000);
 
-    for (const change of ['edited', 'stripped of a field', 'removed', 'removed, and was written by the dream cycle'] as const) {
+    for (const change of ['edited', 'stripped of a field', 'removed', 'removed, and was written by the dream cycle', 'removed in Git, and was written by the dream cycle'] as const) {
       test(`nothing is retired when the new page's file was ${change} and not synced`, () => unmanaged(databaseUrl, async (engine, home) => {
         const root = join(home, 'brain');
         await heldSynthesis(engine, { root, dream: change.endsWith('dream cycle') });
         const preview = await release(engine, 'synthesis');
         if (change === 'stripped of a field') writeFileSync(join(root, `${NEW}.md`), readFileSync(join(root, `${NEW}.md`), 'utf8').replace(/^dream_generated:.*\n/m, ''));
         else if (change === 'edited') writeFileSync(join(root, `${NEW}.md`), serializeMarkdown(dreamFrontmatter, 'Something else entirely.', '', { type: 'note', title: 'Storage plan', tags: [] }));
+        else if (change.startsWith('removed in Git')) execFileSync('git', ['-C', root, 'rm', '-q', `${NEW}.md`]);
         else rmSync(join(root, `${NEW}.md`));
         expect((await release(engine, 'synthesis', preview.preview_hash!)).outcome_items).toEqual(changedSince(NEW));
         expect(await pageState(engine, FOLDER)).toEqual(Object.fromEntries([...OLD, NEW].map(slug => [slug, 'live'])));
@@ -520,6 +554,24 @@ for (const backend of testBackends()) {
       expect((await publish([MERGED], input)).state).toBe('held');
       expect((await release(engine, 'atom', (await release(engine, 'atom')).preview_hash!)).outcome_items).toEqual(released({ retired: 6 }));
       expect((await engine.getPage(MERGED, { sourceId: S }))!.frontmatter.source_hash).toBe(input.pin.slice(0, 16));
+    }), 180_000);
+
+    test.skipIf(backend !== 'postgres')('managed: a hold is recorded only once a release of that key has finished reading it', () => atomBrain(true, databaseUrl, async ({ engine, publish }) => {
+      expect((await publish(firstAtoms)).state).toBe('admitted');
+      const locked = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      const reading = engine.transaction(async tx => {
+        await tx.executeRaw('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [generationKeyLock(atomKey)]);
+        locked.resolve();
+        await finish.promise;
+      });
+      await locked.promise;
+      const holding = publish([atomItem(MERGED, atomsMerged)]);
+      await waitFor(async () => (await engine.executeRaw("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event='advisory'")).length > 0);
+      expect(await isHeld(engine)).toBe(false);
+      finish.resolve();
+      await reading;
+      expect((await holding).state).toBe('held');
     }), 180_000);
 
     test.skipIf(backend !== 'postgres')('an edit in progress when the release starts is waited for and kept', () => unmanaged(databaseUrl, async engine => {

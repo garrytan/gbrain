@@ -110,7 +110,11 @@ export async function planManagedGeneration<C>(engine: BrainEngine, adapter: Gen
   }
   if (request.input && input?.pin !== request.input.pin) throw generationFenced('pin_moved', request.key, 'its input changed after the producer read it');
   if (plan.kind === 'held') {
-    const outcome = await engine.transaction(tx => recordHeld(tx, request.key, config, effectivePlanned as PublishRequest<unknown>, setHash, plan.reason, plan.context));
+    // Under the key lock an activation takes: a release that reads the hold as complete never consumes one turned partial meanwhile.
+    const outcome = await engine.transaction(async tx => {
+      await tx.executeRaw('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [generationKeyLock(request.key)]);
+      return recordHeld(tx, request.key, config, effectivePlanned as PublishRequest<unknown>, setHash, plan.reason, plan.context);
+    });
     return { kind: 'held', outcome: outcome as Extract<PublishOutcome, { state: 'held' }> };
   }
   if (plan.kind === 'unchanged' && (!proposal.length || adapter.publishesInPlace)) return { kind: 'unchanged', edited };

@@ -857,6 +857,27 @@ export function commitPathsLocked(repo: string, rel: string[], message: string, 
   }
 }
 
+/**
+ * #13265: commits the removal of `file` from Git, under the checkout's commit lock, and leaves it on disk. Only while the
+ * last commit and the index both hold exactly `bytes`; null, and nothing changes, when one of them doesn't.
+ */
+export function untrackFileLocked(repo: string, file: string, bytes: string, message: string, lockWaitMs: number): string | null {
+  const root = checkoutRoot(repo);
+  assertManagedFilesystemWrite(root);
+  assertNoOperationInProgress(root);
+  const [path] = scopePaths(root, [file], root) as [string];
+  const own = relative(realpathSync(root), realpathSync(repo)).split('\\').join('/');
+  const lock = acquireCommitLock(root, lockWaitMs);
+  try {
+    const blob = (rev: string) => git(root, ['rev-parse', '--verify', '--quiet', `${rev}:${path}`]).stdout.trim();
+    const head = blob('HEAD');
+    if (!head || blob(':0') !== head || git(root, ['cat-file', 'blob', head]).stdout !== bytes) return null;
+    return commitPaths(root, [path], message, { roots: [relativeEscapesRoot(own) ? '' : own], lockPath: lock.lockPath, markHeld: false, untrack: 'any' }).sha;
+  } finally {
+    lock.release();
+  }
+}
+
 // ── In-memory integrate ─────────────────────────────────────────────────────
 
 interface MergeTree {
