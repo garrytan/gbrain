@@ -244,9 +244,9 @@ export async function replayRevisionEffects(
         run: (tx) =>
           withDerivedLinkLockTimeout(tx, REPLAY_LOCK_TIMEOUT_MS, async () => {
             // The job row is the only lock replay waits for, so it comes before the source and page: purge recovery holds a
-            // job while it updates the source, and would deadlock with a replay that held the source and waited for the job.
-            if (!opts.executor) await queueReplayProjectionJobTxSql(tx, receipt.source_id, targetPageId!, 'replay_revision_effects');
-            const current = await lockReplayTargetTxSql(tx, {
+            // job while it updates the source, and would deadlock with a replay that share-locked the source and waited for the job.
+            const queued = opts.executor ? true : await queueReplayProjectionJobTxSql(tx, receipt.source_id, targetPageId!, 'replay_revision_effects');
+            const current = queued && await lockReplayTargetTxSql(tx, {
               sourceId: receipt.source_id,
               sourceIncarnation: receipt.source_incarnation,
               lastCommit: receipt.checkpoint_coverage.git_published_rev,

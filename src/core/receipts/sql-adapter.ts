@@ -708,7 +708,7 @@ interface ReceiptTarget {
 
 /**
  * One target per requested path. The pages whose stored source_path is exactly that path answer for it, live before
- * tombstones. When no page is or was at the path, a request without `.md` names a slug, and `<slug>.md` answers only for a
+ * tombstones. When no page is or was at the path, a request without `.md` names a slug, and exactly `<slug>.md` names a
  * page with no stored path, so a page elsewhere never stands in for the file that was asked about. A purge records only a
  * slug, so it answers for that slug or exactly `<slug>.md`, and never while a page row still holds the slug.
  */
@@ -723,10 +723,11 @@ function resolveRequestedTargets(requestedPaths: string[], pageRows: PageReceipt
     const slug = pathToSlug(path);
     const isFile = path.endsWith('.md');
     const name = normalizeSlug(path.replace(/\.md$/, ''));
+    const namesSlug = !isFile || path === `${name}.md`;
     const holder = bySlug.get(name);
-    const named = isFile && holder?.source_path ? undefined : holder;
+    const named = !namesSlug || (isFile && holder?.source_path) ? undefined : holder;
     const rows = byPath.get(path) ?? (named ? [named] : []);
-    const purgeSlug = holder || (isFile && path !== `${name}.md`) ? null : name;
+    const purgeSlug = holder || !namesSlug ? null : name;
     const live = rows.find((r) => !r.deleted_at);
     return { path, slug, live, deleted: live ? [] : rows, purgeSlug };
   });

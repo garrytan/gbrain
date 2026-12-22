@@ -398,6 +398,12 @@ export async function proveReceiptDescribesReturnedRow(engine: BrainEngine, pref
   expect((await receipt(neighbor, ['elsewhere.md'])).paths[0]!.status).toBe('absent');
   expect((await receipt(neighbor, ['elsewhere'])).paths[0]!.status).toBe('indexed');
 
+  const fileless = await addSource('fileless');
+  await addPage(fileless, 'notes/readme', null);
+  const statuses = async (...asked: string[]) => (await receipt(fileless, asked)).paths.map((p) => p.status);
+  expect(await statuses('notes/readme.md', 'notes/readme', 'Notes/README')).toEqual(['indexed', 'indexed', 'indexed']);
+  expect(await statuses('Notes/README.md', 'notes/readme.MD', ' notes/readme.md')).toEqual(['absent', 'absent', 'absent']);
+
   const effects = await addSource('effects');
   await addPage(effects, 'custom', 'x.md');
   await addPage(effects, 'x', 'elsewhere.md');

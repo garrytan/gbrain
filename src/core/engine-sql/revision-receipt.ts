@@ -588,15 +588,19 @@ export async function lockReplayTargetTxSql(tx: WorkLeaseSqlExec, target: Replay
 }
 
 /**
- * Durably enqueue a projection rebuild for a page `lockReplayTargetTxSql` checks in the same transaction, without clobbering active
- * segmented_projecting:* or chunk_replacement_continuing:* leases.
+ * Durably enqueue a projection rebuild for a page `lockReplayTargetTxSql` checks in the same transaction, without
+ * clobbering active segmented_projecting:* or chunk_replacement_continuing:* leases. False when a writer holds the source
+ * exclusively: a new job row's foreign key would wait for that writer while it may be waiting for the same job. The hold
+ * taken here lets a job's holder still update the source.
  */
 export async function queueReplayProjectionJobTxSql(
   tx: WorkLeaseSqlExec,
   sourceId: string,
   pageId: number,
   reason: string,
-): Promise<void> {
+): Promise<boolean> {
+  const source = await tx.executeRaw(`SELECT 1 AS ok FROM sources WHERE id = $1 FOR KEY SHARE SKIP LOCKED`, [sourceId]);
+  if (source.length === 0) return false;
   await tx.executeRaw(
     `INSERT INTO page_projection_jobs (source_incarnation, slug, revision, reason)
      SELECT s.incarnation, p.slug, p.knowledge_revision, $3
@@ -610,6 +614,7 @@ export async function queueReplayProjectionJobTxSql(
          AND page_projection_jobs.reason NOT LIKE 'chunk_replacement_continuing:%'`,
     [sourceId, pageId, reason],
   );
+  return true;
 }
 
 export async function hasSourceOpenLoopsSql(engine: BrainEngine, sourceId: string): Promise<boolean> {
