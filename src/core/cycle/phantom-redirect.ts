@@ -54,7 +54,7 @@ import {
   type ParsedFact,
 } from '../facts-fence.ts';
 import { locateOutsideCode } from '../fence-scan.ts';
-import { assertFenceRewritable } from '../fence-shared.ts';
+import { assertFenceRewritable, FenceRewriteRefusal, fenceRewriteWarnings } from '../fence-shared.ts';
 import { parseMarkdown, resolveSourceLocalFilePath, splitBody, serializeMarkdown } from '../markdown.ts';
 import { tryAcquireDbLock, syncLockId, type DbLockHandle } from '../db-lock.ts';
 import { isAborted } from '../abort-check.ts';
@@ -862,7 +862,7 @@ export async function tryRedirectPhantom(
 
   // Only parsed rows move and the phantom is then deleted, so a phantom fence
   // the parser skipped rows of would lose them: leave it for a person.
-  if (parseFactsFence(page.compiled_truth ?? '').warnings.length > 0) {
+  if (fenceRewriteWarnings(parseFactsFence(page.compiled_truth ?? '')).length > 0) {
     logPhantomEvent({
       phantom_slug: page.slug,
       outcome: 'drift',

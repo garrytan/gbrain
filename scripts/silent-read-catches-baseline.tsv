@@ -168,7 +168,6 @@ src/commands/doctor/checks/foreign-writers.ts#reflogs>walk	catch_empty	1
 src/commands/doctor/checks/foreign-writers.ts#repositories	capability_refusal_swallowed	1
 src/commands/doctor/checks/foreign-writers.ts#repositories	catch_empty	2
 src/commands/doctor/checks/frontmatter-keys.ts#staleFrontmatterKeysCheck	capability_refusal_swallowed	1
-src/commands/doctor/checks/generations.ts#generationHeldCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/generations.ts#generationRetirementsCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/git-convergence.ts#markReadOnlyMirrors	capability_refusal_swallowed	1
 src/commands/doctor/checks/git-convergence.ts#markReadOnlyMirrors	promise_catch_empty	1
@@ -1841,7 +1840,6 @@ src/core/skillpack/bundle.ts#walkScaffoldFiles	catch_empty	1
 src/core/skillpack/copy.ts#walk	catch_empty	1
 src/core/skillpack/file-lock.ts#tryAcquire>release	catch_empty	1
 src/core/skillpack/harness-bridge.ts#runHarnessReference>slugMode	catch_empty	1
-src/core/skillpack/harvest.ts#rollbackHarvest	catch_empty	2
 src/core/skillpack/installer.ts#applyUninstall	catch_empty	1
 src/core/skillpack/installer.ts#diffSkill	catch_empty	1
 src/core/skillpack/installer.ts#planInstall<anon@1>	catch_empty	1
@@ -1946,7 +1944,6 @@ src/core/trust/backfill.ts#runTrustBackfill	promise_catch_empty	1
 src/core/trust/marker-repair.ts#fixedReleaseRun	catch_empty	1
 src/core/trust/privacy-hold-reply.ts#hiddenHoldRefs	capability_refusal_swallowed	1
 src/core/url-source-origin.ts#recordSourceOrigin	capability_refusal_swallowed	1
-src/core/vector-index.ts#checkActiveBuild	capability_refusal_swallowed	1
 src/core/vector-index.ts#dropZombieIndexes	capability_refusal_swallowed	2
 src/core/vector-index.ts#monitorBuild	capability_refusal_swallowed	1
 src/core/vector-index.ts#monitorBuild	catch_empty	1

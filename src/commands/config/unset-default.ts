@@ -47,5 +47,5 @@ const DEFAULT_ON_UNSET_NOTES: Readonly<Record<string, string>> = {
 };
 
 export function defaultOnUnsetNote(key: string): string {
-  return DEFAULT_ON_UNSET_NOTES[key] ?? '';
+  return Object.hasOwn(DEFAULT_ON_UNSET_NOTES, key) ? DEFAULT_ON_UNSET_NOTES[key]! : '';
 }
