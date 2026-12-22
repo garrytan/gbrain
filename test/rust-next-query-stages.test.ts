@@ -1,22 +1,16 @@
-import { afterEach, expect, test } from 'bun:test';
+import { expect, test } from 'bun:test';
 import type { GBrainConfig } from '../src/core/config.ts';
-import { offsetsOf, rerankOf, stagesOf } from '../src/core/rust-next/query.ts';
+import { offsetsOf, rerankOf, stagesOf } from '../src/cli/rust-next/query.ts';
 
 const config = (more: object = {}) => ({ engine: 'rust-next', ...more }) as unknown as GBrainConfig;
-const before = process.env.GBRAIN_SEARCH_STAGES;
-afterEach(() => { if (before === undefined) delete process.env.GBRAIN_SEARCH_STAGES; else process.env.GBRAIN_SEARCH_STAGES = before; });
 
 test('all stages run unless some are listed, and a wrong name is an error', () => {
-  delete process.env.GBRAIN_SEARCH_STAGES;
-  expect(stagesOf(config())).toBeUndefined();
-  expect(stagesOf(config({ search_stages: ['links', 'time'] }))).toEqual(['links', 'time']);
-  process.env.GBRAIN_SEARCH_STAGES = 'names, beliefs';
-  expect(stagesOf(config({ search_stages: ['links'] }))).toEqual(['names', 'beliefs']);
-  process.env.GBRAIN_SEARCH_STAGES = 'none';
-  expect(stagesOf(config())).toEqual([]);
+  expect(stagesOf(config(), {})).toBeUndefined();
+  expect(stagesOf(config({ search_stages: ['links', 'time'] }), {})).toEqual(['links', 'time']);
+  expect(stagesOf(config({ search_stages: ['links'] }), { GBRAIN_SEARCH_STAGES: 'names, beliefs' })).toEqual(['names', 'beliefs']);
+  expect(stagesOf(config(), { GBRAIN_SEARCH_STAGES: 'none' })).toEqual([]);
   for (const wrong of ['link', 'none,links', 'links;time']) {
-    process.env.GBRAIN_SEARCH_STAGES = wrong;
-    expect(() => stagesOf(config())).toThrow('search_stages');
+    expect(() => stagesOf(config(), { GBRAIN_SEARCH_STAGES: wrong })).toThrow('search_stages');
   }
 });
 
@@ -34,15 +28,9 @@ test('the offsets give the same local day as the time zone itself', () => {
 });
 
 test('a reranker is off until a model on this machine is named, and a wrong name is refused', () => {
-  const given = process.env.GBRAIN_SEARCH_RERANK;
-  delete process.env.GBRAIN_SEARCH_RERANK;
-  try {
-    expect(rerankOf({ engine: 'rust-next' } as never)).toBeUndefined();
-    expect(rerankOf({ search_rerank: 'none' } as never)).toBeUndefined();
-    const config = { search_rerank: 'llama-server-reranker:tiny', provider_base_urls: { 'llama-server-reranker': 'http://127.0.0.1:9000/v1/' } };
-    expect(rerankOf(config as never)).toMatchObject({ url: 'http://127.0.0.1:9000/v1/rerank', name: 'tiny' });
-    for (const name of ['tiny', 'llama-server-reranker:', 'voyage:rerank-2.5']) expect(() => rerankOf({ search_rerank: name } as never)).toThrow('search_rerank must be');
-  } finally {
-    if (given !== undefined) process.env.GBRAIN_SEARCH_RERANK = given;
-  }
+  expect(rerankOf({ engine: 'rust-next' } as never, {})).toBeUndefined();
+  expect(rerankOf({ search_rerank: 'none' } as never, {})).toBeUndefined();
+  const config = { search_rerank: 'llama-server-reranker:tiny', provider_base_urls: { 'llama-server-reranker': 'http://127.0.0.1:9000/v1/' } };
+  expect(rerankOf(config as never, {})).toMatchObject({ url: 'http://127.0.0.1:9000/v1/rerank', name: 'tiny' });
+  for (const name of ['tiny', 'llama-server-reranker:', 'voyage:rerank-2.5']) expect(() => rerankOf({ search_rerank: name } as never, {})).toThrow('search_rerank must be');
 });

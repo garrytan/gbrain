@@ -7,14 +7,14 @@ import { createServer } from 'node:http';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import type { GBrainConfig } from '../config.ts';
-import { opError, OperationError } from '../ops/contract.ts';
-import { redirectStdoutLoggingToStderr } from '../console-prefix.ts';
-import { parseStdioMemberFlag } from '../stdio-member-flag.ts';
+import type { GBrainConfig } from '../../core/config.ts';
+import { opError, OperationError } from '../../core/ops/contract.ts';
+import { redirectStdoutLoggingToStderr } from '../../core/console-prefix.ts';
+import { parseStdioMemberFlag } from '../../core/stdio-member-flag.ts';
 import { exitAfterStdoutDrains, installStdioShutdownTriggers, mcpStdioTransport, probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs } from '../../mcp/stdio-lifecycle.ts';
 import { VERSION } from '../../version.ts';
 import { hold, rustNextConfig } from './client.ts';
-import { rustNextRefusal } from './refusal.ts';
+import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { armsOf, noticesOf, runRustNextQuery, type Caller } from './query.ts';
 
 const INSTRUCTIONS = 'Ask `query` before answering from memory. Every result cites its page and revision. A block that starts with [gbrain degraded: means that results may be missing: say so instead of saying there is nothing. After a question for a list, the list_coverage notice says whether this is all of it.';
@@ -60,7 +60,7 @@ const sha256 = (s: string) => createHash('sha256').update(s).digest();
 function tokens(config: GBrainConfig): Array<{ hash: Buffer; member: string }> {
   const given = (config as { http_tokens?: unknown }).http_tokens;
   const list = (Array.isArray(given) ? given : []) as Array<{ sha256?: unknown; member?: unknown }>;
-  if (list.length === 0) throw opError('config_error', '`gbrain serve --http` needs http_tokens on a rust-next brain.', 'Add {"sha256": "<of the token>", "member": "<id>"} to http_tokens in config.json.');
+  if (list.length === 0) throw opError('config_error', '`gbrain serve --http` needs http_tokens on a rust-next brain.', 'Add one entry for each token to http_tokens in config.json: its SHA-256 in sha256, and a member\'s id in member.');
   return list.map(t => {
     if (typeof t.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(t.sha256) || typeof t.member !== 'string' || !t.member) throw opError('config_error', 'An entry of http_tokens isn\'t {"sha256", "member"}.', 'Correct http_tokens in config.json.');
     return { hash: Buffer.from(t.sha256, 'hex'), member: t.member };
@@ -106,8 +106,8 @@ export async function runRustNextServe(config: GBrainConfig, args: string[]): Pr
   }
   const member = parseStdioMemberFlag(args);
   armsOf(config);
-  const { configureGateway } = await import('../ai/gateway.ts');
-  configureGateway((await import('../ai/build-gateway-config.ts')).buildGatewayConfig(config));
+  const { configureGateway } = await import('../../core/ai/gateway.ts');
+  configureGateway((await import('../../core/ai/build-gateway-config.ts')).buildGatewayConfig(config));
   const release = await hold(rustNextConfig(config));
 
   if (values.has('--http')) {

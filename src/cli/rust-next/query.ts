@@ -1,12 +1,12 @@
 /** The `query` operation on the opt-in Rust engine: the question's embedding goes in, permitted results with citations come out. */
 import { createHash } from 'node:crypto';
-import type { GBrainConfig } from '../config.ts';
-import { dayInZone, isValidTimeZone } from '../effective-date.ts';
-import { opError } from '../ops/contract.ts';
-import { noticeBlock } from '../agent-output.ts';
-import { degradedStampFor, degradedStampLine } from '../degraded-stamp.ts';
-import type { SearchTimingsMeta } from '../search/stage-timings.ts';
-import type { SearchResult } from '../types.ts';
+import type { GBrainConfig } from '../../core/config.ts';
+import { dayInZone, isValidTimeZone } from '../../core/effective-date.ts';
+import { opError } from '../../core/ops/contract.ts';
+import { noticeBlock } from '../../core/agent-output.ts';
+import { degradedStampFor, degradedStampLine } from '../../core/degraded-stamp.ts';
+import type { SearchTimingsMeta } from '../../core/search/stage-timings.ts';
+import type { SearchResult } from '../../core/types.ts';
 import { ask, rustNextConfig } from './client.ts';
 
 /** Who asks, as the host has verified it: the command line on the brain's own machine, a member, or nobody. Never from a request's text. */
@@ -50,8 +50,8 @@ export function armsOf(config: GBrainConfig): Arms {
 }
 
 /** The stages after search. All run unless `search_stages` in config.json or GBRAIN_SEARCH_STAGES lists the ones that may; `none` is none. */
-export function stagesOf(config: GBrainConfig): string[] | undefined {
-  const given = process.env.GBRAIN_SEARCH_STAGES || (config as { search_stages?: string | string[] }).search_stages;
+export function stagesOf(config: GBrainConfig, env: Record<string, string | undefined> = process.env): string[] | undefined {
+  const given = env.GBRAIN_SEARCH_STAGES || (config as { search_stages?: string | string[] }).search_stages;
   if (given === undefined) return undefined;
   const names = (Array.isArray(given) ? given : given.split(',')).map(n => n.trim()).filter(Boolean);
   const unknown = names.find(n => !STAGES.includes(n) && n !== 'none');
@@ -62,11 +62,11 @@ export function stagesOf(config: GBrainConfig): string[] | undefined {
 const RERANKER = 'llama-server-reranker:';
 
 /** `search_rerank` in config.json or GBRAIN_SEARCH_RERANK names a model that this machine serves, and it reads the first results again. Off if unset. */
-export function rerankOf(config: GBrainConfig): { url: string; name: string; wait_ms: number } | undefined {
-  const given = process.env.GBRAIN_SEARCH_RERANK || (config as { search_rerank?: string }).search_rerank;
+export function rerankOf(config: GBrainConfig, env: Record<string, string | undefined> = process.env): { url: string; name: string; wait_ms: number } | undefined {
+  const given = env.GBRAIN_SEARCH_RERANK || (config as { search_rerank?: string }).search_rerank;
   if (given === undefined || given === 'none') return undefined;
   if (typeof given !== 'string' || !given.startsWith(RERANKER) || given === RERANKER) throw opError('config_error', `search_rerank must be none, or ${RERANKER} and the name of a model.`, 'Correct search_rerank in config.json, or GBRAIN_SEARCH_RERANK.');
-  const base = process.env.LLAMA_SERVER_RERANKER_BASE_URL || config.provider_base_urls?.['llama-server-reranker'] || 'http://127.0.0.1:8081/v1';
+  const base = env.LLAMA_SERVER_RERANKER_BASE_URL || config.provider_base_urls?.['llama-server-reranker'] || 'http://127.0.0.1:8081/v1';
   return { url: `${base.replace(/\/+$/, '')}/rerank`, name: given.slice(RERANKER.length), wait_ms: RERANK_MS };
 }
 
@@ -140,7 +140,7 @@ async function embedded(config: GBrainConfig, text: string): Promise<Embedded> {
   if (!model || !dimensions) return { column: '', missing: 'no_provider' };
   const column = columnOf(model, dimensions);
   try {
-    const { embedQuery } = await import('../embedding.ts');
+    const { embedQuery } = await import('../../core/embedding.ts');
     const vector = await embedQuery(text, { embeddingModel: model, dimensions, abortSignal: AbortSignal.timeout(EMBED_MS) });
     const sha256 = (data: string | Uint8Array) => createHash('sha256').update(data).digest('hex');
     return { vector: [...vector], column, receipt: { model, dimensions: vector.length, input_sha256: sha256(text), f32_sha256: sha256(new Uint8Array(vector.buffer, vector.byteOffset, vector.byteLength)) } };
@@ -233,12 +233,12 @@ export async function runRustNextQuery(config: GBrainConfig, caller: Caller, par
   const found = rows;
   let budget: object | undefined;
   if (p.budget > 0) {
-    const { enforceTokenBudget } = await import('../search/token-budget.ts');
+    const { enforceTokenBudget } = await import('../../core/search/token-budget.ts');
     const packed = enforceTokenBudget(rows as unknown as SearchResult[], p.budget);
     budget = packed.meta;
     rows = packed.results as unknown as QueryRow[];
   }
-  if (p.snippet > 0) rows = (await import('../search/snippet-cap.ts')).applySnippetCap(rows, p.snippet);
+  if (p.snippet > 0) rows = (await import('../../core/search/snippet-cap.ts')).applySnippetCap(rows, p.snippet);
   const list = afterCuts(answer, found, rows, r => listed.has(r.citation), (budget as { truncated?: boolean } | undefined)?.truncated === true);
   const status = (arm: 'vector' | 'keyword') => (answer.asked !== 'hybrid' && answer.asked !== arm ? 'off' : answer.mode === 'hybrid' || answer.mode === arm ? 'ok' : 'failed');
   const gave = (arm: Vote['arm']) => rows.filter(r => (r.votes as Vote[]).some(v => v.arm === arm)).length;

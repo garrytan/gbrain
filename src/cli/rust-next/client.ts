@@ -2,12 +2,12 @@
  * The opt-in Rust engine of a config with `"engine": "rust-next"`. It is a program of its own that serves one brain on a private Unix
  * socket in the brain's folder. This is the client: it starts the program if none runs, and never decides who the caller is.
  */
-import { spawn } from 'node:child_process';
 import { existsSync, openSync, readFileSync, closeSync } from 'node:fs';
 import { createConnection, type Socket } from 'node:net';
 import { isAbsolute, join } from 'node:path';
-import type { GBrainConfig } from '../config.ts';
-import { opError } from '../ops/contract.ts';
+import type { GBrainConfig } from '../../core/config.ts';
+import { opError } from '../../core/ops/contract.ts';
+import { spawn } from '../../core/spawn.ts';
 
 /** Unix limits a socket's path: 104 bytes on macOS, 108 on Linux. */
 const SOCKET_PATH_MOST = 103;
@@ -43,6 +43,7 @@ function lastError(log: string): { code?: string; message?: string } | null {
   try {
     const last = readFileSync(log, 'utf8').trimEnd().split('\n').at(-1) ?? '';
     return (JSON.parse(last) as { error?: { code?: string; message?: string } }).error ?? null;
+  // silent-read-ok: a program that wrote no error of its own is named with the log's path instead.
   } catch { return null; }
 }
 
