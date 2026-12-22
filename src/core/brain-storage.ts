@@ -5,9 +5,10 @@ import { opError, type OperationError } from './ops/contract.ts';
 
 let openedBrain: string | null = null;
 
-/** The CLI records which brain this process opened, so a running server keeps its answer when folders change later. */
-export function setOpenedBrain(brainId: string): void {
-  openedBrain = brainId;
+/** Resolves the brain this process opens and records it, so a running server keeps its answer when folders change later. */
+export function resolveOpenedBrain(flag: string | null | undefined): string {
+  openedBrain = resolveBrainId(flag);
+  return openedBrain;
 }
 
 /**
