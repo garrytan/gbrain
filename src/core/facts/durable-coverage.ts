@@ -22,6 +22,7 @@ import {
   discoverDueDerivedPagesSql,
   FACTS_DURABLE_SINCE_KEY,
   classifyDerivedCoverageForDeadRetrySql,
+  grantShutdownRetrySql,
   hasBlockedDerivedCoverageForStrandedRetrySql,
   hasLiveFactsWorkForRevisionSql,
   isDerivedCoverageBlockedForDeadRetrySql,
@@ -37,6 +38,8 @@ import {
   releaseDerivedCoverageLeaseSql,
   renewDerivedCoverageLeaseSql,
   resetHeldDerivedCoverageForRetrySql,
+  SHUTDOWN_POST_DISPATCH,
+  SHUTDOWN_RETRY,
   type DerivedCoverageOutcome,
   type DerivedCoverageRow,
   type DerivedCoverageWritePolicy,
@@ -339,6 +342,24 @@ export async function markUnmanagedInProcessFactsPending(
   return { unmanaged: { pageId, revision: snap.revision, segmented }, skipReason: null, policyHash: effectivePolicyHash };
 }
 
+/**
+ * #13122: how a post-dispatch interruption is recorded. The first one this process's own shutdown caused is retried once
+ * (claimAndReconcileFactsAttempt); a request timeout, a lost lock or a second interruption keeps the conservative hold.
+ */
+export function postDispatchAbortCode(claimed: DerivedCoverageRow | null, ownShutdown: boolean): string {
+  return ownShutdown && claimed !== null && claimed.last_error_code !== SHUTDOWN_RETRY ? SHUTDOWN_POST_DISPATCH : 'aborted_post_dispatch';
+}
+
+/** An AbortError, or an error a provider client wrapped around one. */
+export function hasAbortErrorCause(err: unknown): boolean {
+  let cur: unknown = err;
+  for (let i = 0; i < 6 && cur; i++) {
+    if (cur instanceof Error && cur.name === 'AbortError') return true;
+    cur = (cur as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
 export type FactsClaimAction =
   | { action: 'proceed'; attemptId: string; row: DerivedCoverageRow }
   | { action: 'skip_page_missing' }
@@ -392,27 +413,36 @@ export async function claimAndReconcileFactsAttempt(
     return { action: 'held_ambiguous' };
   }
 
+  let row = claim.row;
   if (claim.expiredAfterDispatch) {
-    const authorityRequestId = claim.row.authority_request_id ?? params.authorityRequestId ?? null;
-    const probe = await probeCutCFactsReceiptsSql(engine, {
-      pageId: params.pageId,
-      sourceId: params.sourceId,
-      slug: params.slug,
-      readRevision: params.readRevision,
-      dispatchedAt: claim.expiredAfterDispatch.previousDispatchedAt,
-      bodySha256: params.segmented ? null : params.bodySha256,
-      bodySha256Candidates: params.segmented ? null : (params.bodySha256Candidates ?? null),
-      providerBatchRef: claim.expiredAfterDispatch.previousProviderBatchRef,
-      authorityRequestId,
-      segmented: params.segmented,
-    });
-
-    let probeLanded = probe.landed;
-    if (!probeLanded && probe.needsBatchChainVerification && authorityRequestId) {
-      const { inspectManagedFactsBatchRefusals } = await import('../persistence/facts-maintenance.ts');
-      const chain = await inspectManagedFactsBatchRefusals(engine, authorityRequestId).catch(() => null);
-      if (chain?.resolved === true) probeLanded = true;
-    }
+    const { previousDispatchedAt, previousProviderBatchRef } = claim.expiredAfterDispatch;
+    const probeFor = async (authorityRequestId: string | null) => {
+      const probe = await probeCutCFactsReceiptsSql(engine, {
+        pageId: params.pageId,
+        sourceId: params.sourceId,
+        slug: params.slug,
+        readRevision: params.readRevision,
+        dispatchedAt: previousDispatchedAt,
+        bodySha256: params.segmented ? null : params.bodySha256,
+        bodySha256Candidates: params.segmented ? null : (params.bodySha256Candidates ?? null),
+        providerBatchRef: previousProviderBatchRef,
+        authorityRequestId,
+        segmented: params.segmented,
+      });
+      if (!probe.landed && probe.needsBatchChainVerification && authorityRequestId) {
+        const { inspectManagedFactsBatchRefusals } = await import('../persistence/facts-maintenance.ts');
+        const chain = await inspectManagedFactsBatchRefusals(engine, authorityRequestId).catch(() => null);
+        if (chain?.resolved === true) return { ...probe, landed: true };
+      }
+      return probe;
+    };
+    // The interrupted attempt may have published under the row's request id or under this job's.
+    const rowRequestId = row.authority_request_id;
+    const jobRequestId = params.authorityRequestId ?? null;
+    let probe = await probeFor(rowRequestId ?? jobRequestId);
+    const firstIsPartial = probe.needsBatchChainVerification === true;
+    if (!probe.landed && !probe.inProgress && rowRequestId && jobRequestId && rowRequestId !== jobRequestId) probe = await probeFor(jobRequestId);
+    const probeLanded = probe.landed;
 
     if (probeLanded) {
       const settled = await recordDerivedCoverageOutcomeSql(engine, {
@@ -449,23 +479,29 @@ export async function claimAndReconcileFactsAttempt(
       };
     }
 
-    const held = await recordDerivedCoverageOutcomeSql(engine, {
-      pageId: params.pageId,
-      pipeline: 'facts_backstop',
-      readRevision: params.readRevision,
-      attemptId: claim.attemptId,
-      outcome: 'ambiguous_held',
-      policyHash: params.policyHash,
-      errorCode: probe.terminalFailure ? 'remote_batch_item_not_applied' : 'post_dispatch_unknown',
-      budgetDelta: 1,
-      preserveDispatchedAt: true,
-      clearProviderBatchRef: true,
-    });
-    if (!held.applied) return { action: 'skip_revision_changed' };
-    return { action: 'held_ambiguous' };
+    const nothingLanded = probe.source === 'none' && !firstIsPartial;
+    const granted = nothingLanded ? await grantShutdownRetrySql(engine, params.pageId, claim.attemptId) : null;
+    if (granted) {
+      row = granted;
+    } else {
+      const held = await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: params.pageId,
+        pipeline: 'facts_backstop',
+        readRevision: params.readRevision,
+        attemptId: claim.attemptId,
+        outcome: 'ambiguous_held',
+        policyHash: params.policyHash,
+        errorCode: probe.terminalFailure ? 'remote_batch_item_not_applied' : 'post_dispatch_unknown',
+        budgetDelta: 1,
+        preserveDispatchedAt: true,
+        clearProviderBatchRef: true,
+      });
+      if (!held.applied) return { action: 'skip_revision_changed' };
+      return { action: 'held_ambiguous' };
+    }
   }
 
-  if (claim.row.last_attempted_revision === params.readRevision && claim.row.failure_budget_spent >= maxFailureBudget) {
+  if (row.last_attempted_revision === params.readRevision && row.failure_budget_spent >= maxFailureBudget) {
     const exhausted = await recordDerivedCoverageOutcomeSql(engine, {
       pageId: params.pageId,
       pipeline: 'facts_backstop',
@@ -473,14 +509,14 @@ export async function claimAndReconcileFactsAttempt(
       attemptId: claim.attemptId,
       outcome: 'budget_exhausted',
       policyHash: params.policyHash,
-      errorCode: claim.row.last_error_code ?? 'failure_budget_exhausted',
+      errorCode: row.last_error_code ?? 'failure_budget_exhausted',
       budgetDelta: 0,
     });
     if (!exhausted.applied) return { action: 'skip_revision_changed' };
     return { action: 'held_budget_exhausted' };
   }
 
-  return { action: 'proceed', attemptId: claim.attemptId, row: claim.row };
+  return { action: 'proceed', attemptId: claim.attemptId, row };
 }
 
 export async function markFactsDispatched(
@@ -660,6 +696,7 @@ export async function runInProcessQueuedExtractionWithCoverage(
 
   if (claim && claim.action !== 'proceed') return;
   const attemptId = claim?.action === 'proceed' ? claim.attemptId : null;
+  const claimedRow = claim?.action === 'proceed' ? claim.row : null;
   let leaseTimer: ReturnType<typeof setInterval> | null = null;
   const leaseScope: LeaseScopeFence = { readRevision, policyHash: params.policyHash };
   if (attemptId) {
@@ -694,7 +731,7 @@ export async function runInProcessQueuedExtractionWithCoverage(
         readRevision,
         policyHash: params.policyHash,
         outcome: llmDispatched ? 'failed' : 'deferred',
-        errorCode: llmDispatched ? 'aborted_post_dispatch' : 'aborted',
+        errorCode: llmDispatched ? postDispatchAbortCode(claimedRow, true) : 'aborted',
         retryDelayMs: llmDispatched ? 60_000 : 5_000,
         budgetDelta: llmDispatched ? 1 : 0,
         preserveDispatchedAt: llmDispatched,
@@ -757,14 +794,15 @@ export async function runInProcessQueuedExtractionWithCoverage(
       }
       return;
     }
-    const aborted = params.signal?.aborted === true || (err instanceof Error && err.name === 'AbortError');
+    const ownShutdown = params.signal?.aborted === true;
+    const aborted = ownShutdown || hasAbortErrorCause(err);
     await recordFactsCoverageOutcome(engine, {
       pageId: params.unmanaged.pageId,
       attemptId,
       readRevision,
       policyHash: params.policyHash,
       outcome: aborted && !llmDispatched ? 'deferred' : 'failed',
-      errorCode: aborted ? (llmDispatched ? 'aborted_post_dispatch' : 'aborted') : (err instanceof Error ? err.name : 'inproc_error'),
+      errorCode: aborted ? (llmDispatched ? postDispatchAbortCode(claimedRow, ownShutdown) : 'aborted') : (err instanceof Error ? err.name : 'inproc_error'),
       retryDelayMs: aborted && !llmDispatched ? 5_000 : 60_000,
       budgetDelta: llmDispatched ? 1 : 0,
       preserveDispatchedAt: aborted && llmDispatched,
@@ -912,7 +950,7 @@ async function handleTerminalSkipInReconcile(
       retryDelayMs: 60_000,
       budgetDelta: 0,
       preserveDispatchedAt: true,
-      clearAuthority: true,
+      clearAuthority: probe.source !== 'managed_facts_completion',
       allowReconcileCutCParking: true,
     });
     return;

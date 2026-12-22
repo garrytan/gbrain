@@ -138,6 +138,12 @@ export interface FactsBackstopCtx {
   source: FactsBackstopSource;
   /** Execution mode — D8. Default 'queue' (fire-and-forget). */
   mode?: 'queue' | 'inline';
+  /**
+   * #13122: queue mode submits a durable facts-absorb job in every process, not only a one-shot CLI. For work its caller
+   * has already acknowledged (a sync whose bookmark advanced, a connector whose cursor moved): nothing else owes it
+   * again, and the in-process queue loses it when a long-lived process (serve, autopilot) stops mid-call.
+   */
+  durable?: boolean;
   /** Notability filter — D4. Default 'all'; sync uses 'high-only'; the
    * ambient-writeback lane uses 'medium-and-up' in salient mode; page-write
    * jobs carry `facts.page_write_notability_filter` (notability-filter.ts). */
@@ -472,7 +478,8 @@ export async function runFactsBackstop(
     // the in-process queue if durable submission fails (old schema, no
     // minions infra), preserving prior behavior + absorb-log visibility.
     const { isShortLivedCliProcess } = await import('./cli-process-mode.ts');
-    if (isShortLivedCliProcess()) {
+    const shortLived = isShortLivedCliProcess();
+    if (shortLived || ctx.durable) {
       try {
         const { MinionQueue } = await import('../minions/queue.ts');
         const { createHash } = await import('node:crypto');
@@ -528,6 +535,7 @@ export async function runFactsBackstop(
             notabilityFilter: ctx.notabilityFilter ?? 'all',
             visibility: resolvedVis,
             ...(ctx.model ? { model: ctx.model } : {}),
+            ...(ctx.remote === true ? { remote_write: true } : {}),
           },
           {
             queue: 'default',
@@ -544,6 +552,7 @@ export async function runFactsBackstop(
             backoff_delay: 60_000,
           },
         );
+        if (!shortLived) (await import('./drain-signal.ts')).signalFactsJobQueued();
         return { mode: 'queue', enqueued: true, queueDepth: 0 };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);

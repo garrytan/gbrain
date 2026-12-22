@@ -8,6 +8,7 @@
  * path end to end (start serve, write after startup, restart with a backlog).
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,6 +22,7 @@ import { MinionQueue } from '../src/core/minions/queue.ts';
 import { runServe, type ServeOptions } from '../src/commands/serve.ts';
 import { _resetStdoutRedirectForTests } from '../src/core/console-prefix.ts';
 import { FACTS_DRAIN_MAX_GAP_MS, FACTS_DRAIN_TICK_MS, startFactsDrainScheduler } from '../src/core/facts/drain-scheduler.ts';
+import { signalFactsJobQueued } from '../src/core/facts/drain-signal.ts';
 import type { FactsDrainRunResult } from '../src/core/facts/drain.ts';
 import { __resetFactsDrainNoticesForTests } from '../src/core/facts/drain.ts';
 import type { ChatResult } from '../src/core/ai/gateway.ts';
@@ -176,6 +178,56 @@ describe('stdio serve wiring', () => {
       expect(await h.exited).toBe(0);
     });
     expect(calls).toBe(0);
+  });
+});
+
+describe('#13122: a job queued in this process is drained soon', () => {
+  const wait = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+  const start = (over: Partial<Parameters<typeof startFactsDrainScheduler>[1]> = {}, kind = 'pglite') => {
+    const runs: unknown[] = [];
+    const lock = new AsyncLocalStorage<string>();
+    const s = startFactsDrainScheduler({ kind } as BrainEngine, {
+      owner: 'serve', nudgeMs: 5, ...intervalStub(), lastActivityAt: () => Number.MAX_SAFE_INTEGER,
+      run: async () => { runs.push(lock.getStore() ?? null); return fakeResult('serve'); }, ...over,
+    });
+    return { s, runs, lock };
+  };
+
+  test('a burst of signals starts one run, outside the async context of the sync that queued the jobs', async () => {
+    const { s, runs, lock } = start();
+    lock.run('worktree-lock', () => { signalFactsJobQueued(); signalFactsJobQueued(); });
+    await wait(60);
+    expect(runs).toEqual([null]);
+    signalFactsJobQueued();
+    await wait(60);
+    expect(runs).toEqual([null, null]);
+    await s.stop();
+  });
+
+  test('a vetoed nudge waits for the veto to clear', async () => {
+    let syncRunning = true;
+    const { s, runs } = start({ canRun: () => !syncRunning });
+    signalFactsJobQueued();
+    await wait(40);
+    expect(runs).toEqual([]);
+    syncRunning = false;
+    await wait(60);
+    expect(runs).toEqual([null]);
+    await s.stop();
+  });
+
+  test('stop cancels a pending nudge; Postgres and GBRAIN_SWEEP=0 never run one', async () => {
+    const stopped = start();
+    signalFactsJobQueued();
+    await stopped.s.stop();
+    signalFactsJobQueued();
+    const pg = start({}, 'postgres');
+    const off = start({ env: { GBRAIN_SWEEP: '0' } });
+    signalFactsJobQueued();
+    await wait(60);
+    expect([stopped.runs, pg.runs, off.runs]).toEqual([[], [], []]);
+    await pg.s.stop();
+    await off.s.stop();
   });
 });
 

@@ -121,6 +121,13 @@ export function isHeldOutcome(o: DerivedCoverageOutcome | null): boolean {
   return o !== null && HELD_OUTCOMES.has(o);
 }
 
+/** The revision a page's job was queued at, kept across non-body writes so `gbrain jobs retry` still matches the row (unmanaged rows; managed ones match by request id). */
+function carriedClaimedRevision(existing: DerivedCoverageRow, readRevision: string): Pick<DerivedCoverageWritePolicy, 'claimed_revision'> {
+  if (isContentCoveredOutcome(existing.outcome) || existing.write_policy?.authority_revision) return {};
+  const original = existing.write_policy?.claimed_revision ?? existing.last_attempted_revision ?? existing.write_policy?.pending_revision;
+  return original && original !== readRevision ? { claimed_revision: original } : {};
+}
+
 export function policyScopeRevision(wp: DerivedCoverageWritePolicy | null | undefined): string | null {
   return wp?.authority_revision ?? wp?.pending_revision ?? null;
 }
@@ -444,6 +451,7 @@ export function transitionAdvanceNonBodyWrite(
   const updatedPolicy = (existing.write_policy && (existing.write_policy.authority_revision || existing.write_policy.pending_revision)) || stampUnmanagedPendingRev
     ? {
       ...(existing.write_policy ?? {}),
+      ...(preserveAttemptRev ? {} : carriedClaimedRevision(existing, input.readRevision)),
       ...(existing.write_policy?.authority_revision ? { authority_revision: input.readRevision } : {}),
       ...((existing.write_policy?.pending_revision || stampUnmanagedPendingRev) ? { pending_revision: input.readRevision } : {}),
     }
@@ -538,6 +546,7 @@ export function transitionAdvanceFactsFenceRewrite(
     || shouldUpdateGen
       ? {
         ...(existing.write_policy ?? {}),
+        ...(preserveAttemptRev ? {} : carriedClaimedRevision(existing, input.readRevision)),
         ...(existing.write_policy?.authority_revision ? { authority_revision: input.readRevision } : {}),
         ...((existing.write_policy?.pending_revision || stampUnmanagedPendingRev) ? { pending_revision: input.readRevision } : {}),
         ...(shouldUpdateGen && input.bodyGeneration != null ? { authority_body_generation: input.bodyGeneration } : {}),
@@ -799,8 +808,12 @@ export function transitionClaimLease(
 
     const scopeChanged = !sameVer || !samePolicy || !sameAttemptScope;
     const needsCutCReconcile = !scopeChanged && (existing.dispatched_at !== null || existing.provider_batch_ref !== null);
+    const keepsClaimedRevision = sameVer && samePolicy && sameExtractableContent;
+    const claimedRevision = !scopeChanged && existing.last_attempted_revision !== null && existing.last_attempted_revision !== input.readRevision
+      ? { claimed_revision: existing.write_policy?.claimed_revision ?? existing.last_attempted_revision }
+      : {};
     const basePolicyWithoutClaimed: DerivedCoverageWritePolicy | null =
-      existing.write_policy && scopeChanged && 'claimed_revision' in existing.write_policy
+      existing.write_policy && scopeChanged && !keepsClaimedRevision && 'claimed_revision' in existing.write_policy
         ? (({ claimed_revision: _drop, ...rest }) => rest)(existing.write_policy)
         : existing.write_policy;
     const unmanagedPendingPolicy = !basePolicyWithoutClaimed?.authority_revision
@@ -810,6 +823,7 @@ export function transitionClaimLease(
       extractableHash !== null || input.bodyGeneration != null || !basePolicyWithoutClaimed?.authority_revision
         ? {
           ...(basePolicyWithoutClaimed ?? {}),
+          ...claimedRevision,
           ...unmanagedPendingPolicy,
           ...(extractableHash !== null ? { authority_extractable_hash: extractableHash } : {}),
           ...(input.bodyGeneration != null ? { authority_body_generation: input.bodyGeneration } : {}),
@@ -1209,6 +1223,42 @@ function matchesLeaseScope(
     }
   }
   return true;
+}
+
+/** A paid call our own shutdown interrupted (post-dispatch, no receipt possible yet): eligible for one retry. */
+export const SHUTDOWN_POST_DISPATCH = 'shutdown_post_dispatch';
+/** That retry is under way: another interruption of any kind is held, like any other unexplained drop. */
+export const SHUTDOWN_RETRY = 'shutdown_retry';
+
+/**
+ * #13122: turns the claimed Cut C row of a call our own shutdown interrupted into a fresh attempt. The caller has found no
+ * receipt. The failure budget the interruption spent stays spent, and the marker is used up here, before the call is sent.
+ */
+export function transitionGrantShutdownRetry(
+  page: LockedPageSnapshot | null,
+  existing: DerivedCoverageRow | null,
+  attemptId: string,
+  clock: TransitionClock,
+): TransitionDecision<DerivedCoverageRow | null> {
+  if (
+    !page
+    || page.deletedAt !== null
+    || !existing
+    || existing.in_flight_attempt_id !== attemptId
+    || !isLiveLease(existing, clock.nowMs)
+    || existing.last_error_code !== SHUTDOWN_POST_DISPATCH
+    || existing.provider_batch_ref !== null
+  ) {
+    return { write: null, result: null };
+  }
+  const next: DerivedCoverageRow = {
+    ...existing,
+    outcome: 'pending',
+    dispatched_at: null,
+    last_error_code: SHUTDOWN_RETRY,
+    updated_at: clock.nowIso,
+  };
+  return { write: next, result: next };
 }
 
 export function transitionMarkDispatched(

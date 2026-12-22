@@ -93,7 +93,6 @@ function isBenignDeferralError(err: unknown): boolean {
       e.name === 'BudgetExhausted'
       || e.name === 'RateLeaseUnavailableError'
       || e.name === 'SpendGroupPressureError'
-      || e.name === 'AbortError'
       || (e as { code?: unknown }).code === 'budget_exhausted'
     );
   });
@@ -160,10 +159,13 @@ async function recordFactsAbsorbCatchCoverage(
     llmDispatched: boolean;
     extractionCompleted: boolean;
     aborted: boolean;
+    postDispatchAbortCode: string;
     priorConsecutiveFailures: number;
   },
 ): Promise<void> {
-  const { err, pageId, attemptId, readRevision, policyHash, segmented, llmDispatched, extractionCompleted, aborted, priorConsecutiveFailures } = opts;
+  const { err, pageId, attemptId, readRevision, policyHash, segmented, llmDispatched, extractionCompleted, postDispatchAbortCode, priorConsecutiveFailures } = opts;
+  const { hasAbortErrorCause } = await import('../../facts/durable-coverage.ts');
+  const aborted = opts.aborted || hasAbortErrorCause(err);
   if (extractionCompleted && llmDispatched) {
     await recordCoverageSafe({
       pageId, attemptId, readRevision, policyHash, outcome: 'uncertain_reconciling',
@@ -189,11 +191,7 @@ async function recordFactsAbsorbCatchCoverage(
       errorCode: isWriteRefused ? 'write_refused' : 'unrecoverable',
       budgetDelta: 1,
     }).catch(() => undefined);
-  } else if (
-    !aborted
-    && !(err instanceof Error && err.name === 'AbortError')
-    && isBenignDeferralError(err)
-  ) {
+  } else if (!aborted && isBenignDeferralError(err)) {
     const deferCode = findErrorInChain(err, e => e instanceof Error && (e.name === 'BudgetExhausted' || (e as { code?: unknown }).code === 'budget_exhausted'))
       ? 'budget_exhausted_defer'
       : 'deferred';
@@ -202,14 +200,14 @@ async function recordFactsAbsorbCatchCoverage(
       errorCode: deferCode, retryDelayMs: 5_000,
       preserveDispatchedAt: false,
     }).catch(() => undefined);
-  } else if (!llmDispatched && (aborted || (err instanceof Error && err.name === 'AbortError'))) {
+  } else if (!llmDispatched && aborted) {
     await recordCoverageSafe({
       pageId, attemptId, readRevision, policyHash, outcome: 'deferred',
       errorCode: 'aborted', retryDelayMs: 5_000,
       preserveDispatchedAt: false,
     }).catch(() => undefined);
   } else {
-    const isPostDispatchAbort = llmDispatched && (aborted || (err instanceof Error && err.name === 'AbortError'));
+    const isPostDispatchAbort = llmDispatched && aborted;
     const revConflictErr = !isPostDispatchAbort
       ? findMatchingErrorInChain(err, e => (e as { code?: unknown } | null)?.code === 'revision_conflict')
       : null;
@@ -227,7 +225,7 @@ async function recordFactsAbsorbCatchCoverage(
     const retryDelayMs = Math.min(3_600_000, 60_000 * Math.pow(2, Math.min(priorConsecutiveFailures, 6)));
     await recordCoverageSafe({
       pageId, attemptId, readRevision, policyHash, outcome: 'failed',
-      errorCode: isPostDispatchAbort ? 'aborted_post_dispatch' : String(errCode),
+      errorCode: isPostDispatchAbort ? postDispatchAbortCode : String(errCode),
       retryDelayMs, budgetDelta: 1,
       preserveDispatchedAt: preserveDispatched,
       ...(isUncommittedRevisionConflict || (segmented && revConflictErr !== null) ? { clearDispatchedOnRevisionConflict: true } : {}),
@@ -264,6 +262,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
       isMissingDerivedCoverageSchemaError,
       markFactsDispatched,
       normalizeFactsOriginKind,
+      postDispatchAbortCode,
       recordFactsCoverageOutcome,
       releaseFactsLease,
       renewFactsLease,
@@ -278,6 +277,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
     const policyHash = computeFactsPolicyHash({ notabilityFilter, visibility, originKind: source, page });
 
     let attemptId: string | null = null;
+    let claimedRow: Parameters<typeof postDispatchAbortCode>[0] = null;
     let priorConsecutiveFailures = 0;
     let llmDispatched = false;
     let extractionCompleted = false;
@@ -327,6 +327,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           throw new UnrecoverableError(`${code}: durable facts coverage for ${slug} is held; inspect and run gbrain jobs retry ${job.id}`);
         }
         attemptId = claim.attemptId;
+        claimedRow = claim.row;
         priorConsecutiveFailures = claim.row.consecutive_failures;
         const leaseScope = { readRevision, policyHash };
         leaseTimer = setInterval(() => {
@@ -464,7 +465,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           const retryDelayMs = Math.min(3_600_000, 60_000 * Math.pow(2, Math.min(priorConsecutiveFailures, 6)));
           await recordCoverageSafe({
             pageId, attemptId, readRevision, policyHash, outcome: 'failed',
-            errorCode: 'aborted_post_dispatch', retryDelayMs, budgetDelta: 1, preserveDispatchedAt: true,
+            errorCode: postDispatchAbortCode(claimedRow, job.shutdownSignal?.aborted === true), retryDelayMs, budgetDelta: 1, preserveDispatchedAt: true,
           });
         } else {
           await recordCoverageSafe({ pageId, attemptId, readRevision, policyHash, outcome: 'deferred', errorCode: 'aborted', retryDelayMs: 5_000 });
@@ -519,7 +520,8 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
       if (!coverageRecorded) {
         await recordFactsAbsorbCatchCoverage(recordCoverageSafe, {
           err, pageId, attemptId, readRevision, policyHash, segmented, llmDispatched, extractionCompleted,
-          aborted: job.signal?.aborted === true, priorConsecutiveFailures,
+          aborted: job.signal?.aborted === true, postDispatchAbortCode: postDispatchAbortCode(claimedRow, job.signal?.aborted === true && job.shutdownSignal?.aborted === true),
+          priorConsecutiveFailures,
         });
       }
       throw err;

@@ -665,11 +665,12 @@ export async function probeCutCFactsReceiptsSql(
              AND intent->>'originalRequestId' IS NULL
              AND intent->'origin'->>'pageId' = $3::text
              AND intent->'origin'->>'slug' = $4::text
+             AND intent->'origin'->>'revision' = $6::text
            )
          )
        ORDER BY sequence ASC
        LIMIT 20
-    `, [params.sourceId, params.dispatchedAt, String(params.pageId), params.slug, params.authorityRequestId ?? null]);
+    `, [params.sourceId, params.dispatchedAt, String(params.pageId), params.slug, params.authorityRequestId ?? null, params.readRevision]);
     if (completions.length > 0) {
       const inProgressRow = completions.find((r) =>
         r.state === 'queued'
