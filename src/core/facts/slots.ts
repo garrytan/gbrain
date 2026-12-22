@@ -252,7 +252,6 @@ const LEADING_NAME_RE = new RegExp(
 const SOFTWARE_NAME_RE = /^(?:the\s+)?(?:google\s+(?:workspace|cloud|docs|drive|meet|chat|sheets|calendar|photos)|microsoft|office\s+365|teams|slack|notion|discord|zoom|signal|telegram|whatsapp|imessage|gmail|outlook|linear|jira|confluence|asana|trello|airtable|figma|obsidian|dropbox|sharepoint|docusign|hubspot|salesforce|shopify|wordpress|webflow|github|gitlab|kubernetes|docker|postgres(?:ql)?|mysql|sqlite|mongodb|redis|kafka|snowflake|databricks|bigquery|aws|azure|gcp|vercel|netlify|cloudflare|heroku|python|rust|golang|typescript|javascript|react|node|bun|linux|ubuntu|windows|macos|mac|iphone|ipad|android|chrome|firefox|safari|chatgpt|claude|gemini|copilot|cursor|linkedin|twitter|facebook|instagram|tiktok|reddit|youtube|bluesky|mastodon|substack|spotify|netflix|strava|duolingo)\b|\s(?:workspace|cloud|suite|platform|api|sdk|app|os|db|sql|database|framework|server)$/iu;
 /** Apps a person signs up to by "joining" them, so "joined Slack" is a job only when the sentence says so. */
 const SIGN_UP_NAME_RE = /^(?:microsoft\s+teams|google\s+(?:meet|chat)|slack|discord|zoom|teams|signal|telegram|whatsapp|imessage|linkedin|twitter|facebook|instagram|tiktok|reddit|youtube|bluesky|mastodon|substack|strava|duolingo)\b/iu;
-const HIRED_TAIL_RE = /^(?:as\b|(?:full|part)[- ]time\b|to\s+(?:lead|head|run|manage|oversee)\s+(?:(?:its|their|the)\s+)?(.+)$)/iu;
 const NON_PLACE_NAME_RE = /^(?:the\s+)?(?:series\s+[a-z]|seed|beta|ga|(?:first|business|economy)\s+class|(?:building|room|floor|suite|desk|table|row|seat|gate|chapter|level|section|zone)\s+[\p{L}\p{N}]+)$/iu;
 const BUSINESS_FUNCTION_RE = /^(?:operations|ops|engineering|product|security|finance|accounting|marketing|sales|infrastructure|infra|support|customer\s+(?:support|success)|communications|comms|hr|people|people\s+ops|human\s+resources|logistics|design|legal|data|growth|research|analytics|billing|payroll|compliance|recruiting|partnerships|strategy|business\s+development|management)$/iu;
 const PREMISES_RE = /(?:^|\s)(?:hq|headquarters|office|campus|branch|site|building|tower|desk)$/iu;
@@ -266,11 +265,13 @@ const DIGIT_LED_ORG_RE = /^(?!\d[\d:.,]*(?:[AP]M|[HKX])\b)\d+[\p{L}\p{N}&-]*\p{L
 const NOT_A_JOB_RE = /^(?:expected|intended|designed|planned|advertised|usual|normal|before|well|if|though|part(?=\s+of\b)|one(?=\s+of\b|\s*$)|(?:long|much|hard|fast)(?=\s+as\b|\s*$))(?![\p{L}\p{N}-])/iu;
 const NOT_AN_EMPLOYER_RE = /^(?:home|nights?|weekends?|least|once|fun|free|tips|(?:the\s+)?moment|(?:an?|the|his|her|their)\s+(?:[\p{L}-]+\s+)?(?:desk|pace|speed|intersection|table)|(?:\d+|an?|one|two|three|four|five|six|seven|eight|nine|ten|twelve|many|long|a\s+few|several)\s+(?:minute|min|hour|day|week)s?)(?![\p{L}\p{N}-])/iu;
 const TIME_TAIL_RE = new RegExp(
-  String.raw`^[\s,]*(?:(?:in|on|since|from|by|around|until|as\s+of|starting|effective|early|late|earlier|mid|back|the|at\s+the\s+(?:start|end|beginning)\s+of)[\s-]+){0,3}(?:(?:\d{1,2}\s+)?${TIME_WORD_PAT}(?:\s+\d{1,2}(?:st|nd|rd|th)?)?(?:,?\s+\d{4})?|\d{4}(?:-\d{2}(?:-\d{2})?)?|q[1-4]|(?:last|this|next)\s+(?:${TIME_UNIT_PAT}|${TIME_WORD_PAT})|(?:\d+|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|several|(?:a\s+)?(?:few|couple)(?:\s+of)?)\s+${TIME_UNIT_PAT}s?\s+ago|(?:the\s+)?${TIME_UNIT_PAT}|yesterday|today|recently|again|now|already|officially|permanently|earlier)(?![\p{L}\p{N}-])`,
+  String.raw`^[\s,]*(?:(?:in|on|since|from|by|around|until|as\s+of|starting|effective|early|late|earlier|mid|back|the|at\s+the\s+(?:start|end|beginning)\s+of)[\s-]+){0,3}(?:(?:\d{1,2}\s+)?${TIME_WORD_PAT}(?:\s+\d{1,2}(?:st|nd|rd|th)?)?(?:,?\s+\d{4})?|\d{4}(?:-\d{2}(?:-\d{2})?)?|q[1-4]|(?:last|this|next)\s+(?:\p{L}+\s+)?(?:${TIME_UNIT_PAT}|${TIME_WORD_PAT}|cycle)|(?:\d+|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|several|(?:a\s+)?(?:few|couple)(?:\s+of)?)\s+${TIME_UNIT_PAT}s?(?:\s+(?:ago|later|earlier|before|after))?|(?:the\s+)?${TIME_UNIT_PAT}|yesterday|today|recently|again|now|already|officially|permanently|earlier)(?![\p{L}\p{N}-])`,
   'iu',
 );
 /** An occasion shared with someone: "joined Carol for dinner", "joined the Platform team for lunch". */
 const OCCASION_RE = /\b(?:(?:for|at|during|over|after|before)\s+(?:(?:an?|the|his|her|their|our|some)\s+)?(?:[\p{L}-]+\s+)?(?:lunch|dinner|breakfast|brunch|drinks|coffee|tea|supper)|(?:for|at|during|on)\s+(?:(?:an?|the|his|her|their|our)\s+)?(?:[\p{L}-]+\s+)?(?:walk|hike|run|ride|swim|game|match|show|concert|party|wedding|meeting|call|standup|webinar|podcast|interview|panel|keynote|talk|conference|event|offsite|retreat|weekend|evening|lake|beach|park|stage|trip|vacation|holiday)|(?:minutes|hours)\s+late)(?=\s*(?:$|[^\p{L}\p{N}\s-]|(?:at|in|on|with|and|last|this|next|by|before|after)\b))|\bwhile\s+visiting\b|\bto\s+(?:run\s+(?:an?\s+)?(?:marathon|race|relay|errands?|\d+k)|watch|play|celebrate|discuss|attend|eat|chat)\b/iu;
+/** Where a sentence goes on to another action: "and met Carol for dinner", "and Bob joined Carol for lunch", not "and Bob for dinner". */
+const NEXT_ACTION_RE = /\s(?:and|but)\s+(?=(?:(?-i:\p{Lu})[\p{L}'’-]*\s+){0,2}(?:\p{Ll}+ed|met|went|took|began|had|got|left|made|gave|is|was|has)\b)/iu;
 const OUTSIDER_ROLE_RE = /^as\s+(?:(?:an?|the|one\s+of)\s+)?(?:[\p{L}-]+\s+){0,3}(?:guest|(?:co-?)?host|speaker|panell?ist|moderator|volunteer|advis[eo]r|investor|mentor|judge|observer|customer|client|witness|sponsor|member(?!\s+of\s+(?:the\s+)?(?:technical\s+)?staff))(?=\s*(?:$|[,(]|(?:at|in|on|for|of|to|with)\b))/iu;
 const TEMPORARY_STAY_RE = /\bfor\s+(?:(?:the|an?|his|her|their|one|two|\d+)\s+)?(?:[\p{L}-]+\s+)?(?:weekend|weeks?|days?|nights?|month|summer|winter|spring|fall|season|holidays?|vacation|trip|visit|conference|event|meeting|review|retreat|offsite|wedding|christmas|thanksgiving|easter)(?=\s*(?:$|[^\p{L}\p{N}\s'’-]|(?:in|with|and|to|at|by|on)\b))/iu;
 const OTHER_PLAN_KIND_RE = /\b(?:meal|diet|workout|training|exercise|payment|floor|backup|lesson|travel|phone|health|dental|insurance|retirement|pension|contingency|project|care|treatment|release|rollout|migration|accelerator|meeting|marketing|marathon)$/iu;
@@ -306,7 +307,7 @@ function namesRecordedValue(name: string, stint: readonly SlotRow[]): boolean {
   });
 }
 
-function employerCueIsUnrelated(clause: string, sentence: string, stint: readonly SlotRow[]): boolean {
+function employerCueIsUnrelated(clause: string, action: string, stint: readonly SlotRow[]): boolean {
   const left = /^left\s+(.+?)\s+(to\s+join|for)\s+(.+)$/iu.exec(clause);
   if (left) {
     // "left Berlin for Lisbon" and "left Acme for Globex" read alike: only leaving the employer on record is a change.
@@ -320,14 +321,14 @@ function employerCueIsUnrelated(clause: string, sentence: string, stint: readonl
   if (joined) {
     const name = leadingName(joined[1]!);
     const rest = withoutTime(joined[1]!.slice(name.length));
-    if (CALENDAR_NAME_RE.test(name) || PERSONAL_TITLE_RE.test(name) || OCCASION_RE.test(sentence) || OUTSIDER_ROLE_RE.test(rest.replace(/^[,\s]+/, ''))) return true;
+    if (CALENDAR_NAME_RE.test(name) || PERSONAL_TITLE_RE.test(name) || OCCASION_RE.test(action) || OUTSIDER_ROLE_RE.test(rest.replace(/^[,\s]+/, ''))) return true;
     const owned = /['’]s?\s+(.+)$/u.exec(name)?.[1];
     if (owned && SOFTWARE_NAME_RE.test(owned)) return true;
     // "joined Globex in Berlin" and "joined Carol in Lisbon" read alike.
     if (!ORG_SUFFIX_RE.test(name.split(/\s/).at(-1)!) && /^in\s+(?-i:\p{Lu})/iu.test(rest) && !withoutTime(rest.slice(3 + leadingName(rest.slice(3)).length))) return true;
     if (!SIGN_UP_NAME_RE.test(name)) return false;
-    const hired = HIRED_TAIL_RE.exec(rest);
-    return !hired || (hired[1] !== undefined && !BUSINESS_FUNCTION_RE.test(hired[1].replace(/\s(?:team|department|org|organization)$/iu, '')));
+    const work = rest.replace(/^to\s+(?:lead|head|run|manage|oversee)\s+(?:(?:its|their|the)\s+)?/iu, '');
+    return !/\bas\b|\b(?:full|part)[- ]time\b/iu.test(rest) && !JOB_TITLE_RE.test(work) && !BUSINESS_FUNCTION_RE.test(work.replace(/\s(?:in|at)\s+(?-i:\p{Lu}).*$|\s(?:team|department|org|organization)$/iu, ''));
   }
   const works = /^(?:(?:is|was)\s+now\s+working|now\s+works?)\s+(?:at|for)\s+(.+)$/iu.exec(clause);
   if (!works) return false;
@@ -353,7 +354,7 @@ function roleCueIsUnrelated(clause: string): boolean {
   const works = /^now\s+works?\s+as\s+(.+)$/iu.exec(clause);
   if (works) return NOT_A_JOB_RE.test(works[1]!);
   const said = clause.replace(/\s(?:after|because|since|following|thanks\s+to|despite)\s.*$/iu, '');
-  return LEISURE_ROLE_RE.test(said) || HONOR_RE.test(said.replace(/\s(?:at|with)\s+(?-i:\p{Lu})[^,]*?(?=\s+for\s|$)/iu, ''));
+  return LEISURE_ROLE_RE.test(said) || HONOR_RE.test(said.replace(/\s(?:at|of|with)\s+(?-i:\p{Lu})[^,]*?(?=\s+for\s|$)/iu, ''));
 }
 
 function planCueIsUnrelated(cue: string, tail: string): boolean {
@@ -367,15 +368,15 @@ function cueIsUnrelated(fact: string, cue: RegExpExecArray, dim: string, stint: 
   const base = slotBaseDimension(dim);
   const { subjectPart, afterClause: clause } = extractClauseParts(fact, cue.index, cue.index + cue[0].length);
   const { start, text } = sentenceAround(fact, cue.index);
-  const sentence = text.slice(cue.index - start);
+  const action = text.slice(cue.index - start).split(NEXT_ACTION_RE)[0]!;
   const tail = extractClauseParts(fact, cue.index + cue[0].length).afterClause;
   switch (base) {
-    case 'employer': return employerCueIsUnrelated(clause.trim(), sentence, stint);
+    case 'employer': return employerCueIsUnrelated(clause.trim(), action, stint);
     case 'location': return locationCueIsUnrelated(subjectPart, clause.trim(), stint);
     case 'role': return roleCueIsUnrelated(clause.trim());
     case 'plan': return planCueIsUnrelated(cue[0], tail);
     case 'status': return !/\bstatus\s+to\b/iu.test(cue[0]) && !PHRASE_END_RE.test(withoutTime(tail)) && !/^\s*(?:status|stage|phase|round|funding|financing|use|development|testing|trials?|beta|production|service|operation|customers?|clients?|projects?|\d+)\b/iu.test(tail);
-    case 'team': return HOBBY_TEAM_RE.test(cue[0]) || /\band\s+(?:the|his|her|their)\s/iu.test(cue[0]) || OCCASION_RE.test(sentence)
+    case 'team': return HOBBY_TEAM_RE.test(cue[0]) || /\band\s+(?:the|his|her|their)\s/iu.test(cue[0]) || OCCASION_RE.test(action)
       || OUTSIDER_ROLE_RE.test(withoutTime(tail)) || !PHRASE_END_RE.test(withoutTime(tail));
     case 'manager': {
       const object = /^(?:now\s+reports?\s+to|new\s+manager\s+is)\s+(.+)$/iu.exec(clause.trim())?.[1];

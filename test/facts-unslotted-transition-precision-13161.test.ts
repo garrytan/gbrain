@@ -274,6 +274,12 @@ const CHANGES: Array<[Saved, string[]]> = [
     'Alice Example joined Globex to run an engineering team.',
     'Alice Example joined Globex after a long interview process.',
     'Alice Example now works at Weekend Health.',
+    'Alice Example joined Slack to serve as CTO.',
+    'Alice Example joined Slack to become CTO.',
+    'Alice Example joined LinkedIn to lead engineering in Berlin.',
+    'Alice Example joined Globex as CTO and met Carol for dinner.',
+    'Alice Example joined Globex and Bob joined Carol for lunch.',
+    'Alice Example joined Globex and went on vacation.',
   ]],
   [ROLE, [
     'Alice Example was promoted to CRO.',
@@ -309,6 +315,7 @@ const CHANGES: Array<[Saved, string[]]> = [
     'Alice Example became manager of the gym.',
     'Alice Example now works as a band teacher.',
     'Alice Example was promoted to CEO for the event division.',
+    'Alice Example was named CEO of Best Buy.',
   ]],
   [LIVES, [
     'Alice Example moved to Lisbon.',
@@ -389,6 +396,8 @@ const CHANGES: Array<[Saved, string[]]> = [
     'Acme Example switched to a yearly plan.',
     'Acme Example switched to the Teams plan.',
     'Acme Example upgraded to Pro seats.',
+    'Acme Example downgraded to Pro two weeks later.',
+    'Acme Example upgraded to Pro last billing cycle.',
   ]],
   [STATUS, [
     'Acme Example moved to Series B.',
@@ -439,6 +448,7 @@ const CHANGES: Array<[Saved, string[]]> = [
     'Alice Example transferred to the Core team reporting to Carol.',
     'Alice Example joined the Platform team part-time.',
     'Alice Example joined the Conference team.',
+    'Alice Example transferred to the Platform team and met Carol for lunch.',
   ]],
   [VENDOR, [
     'Acme Example switched its main provider to Adyen.',
@@ -467,21 +477,53 @@ const CHANGES: Array<[Saved, string[]]> = [
 const CHANGES_KEPT: Array<[Saved, string[]]> = [
   [BASED, [
     'Acme Example moved to Lisbon.',
+    'Acme Example moved its headquarters to Lisbon for the summer.',
   ]],
   [VENDOR, [
     'Acme Example now uses Adyen.',
+    'Acme Example now uses Adyen for all payments.',
   ]],
   [WORKS, [
     'Alice Example joined Globex in Berlin.',
     'Alice Example joined Dr. Pepper.',
     'Alice Example joined Monday.com.',
     'Initech shut down, and she joined Globex.',
+    'Alice Example joined LinkedIn after five years at Hooli.',
+    'Alice Example joined Spotify in Stockholm.',
+    'Alice Example joined Zoom last year.',
+    'Alice Example now works at home for Globex.',
+    'Alice Example now works at 10x Genomics.',
   ]],
   [LEAD, [
     'Acme Example took over as project lead.',
   ]],
   [OPS_LEAD, [
     'Acme Example announced Bob Example now leads operations.',
+  ]],
+  [LIVES, [
+    'Alice Example moved to Lisbon for the summer.',
+    'Alice Example moved to Lisbon for the season.',
+    'Alice Example moved to Zoom Town.',
+    'Alice Example moved to Table Mountain.',
+    'Alice Example moved to Linear Park.',
+    'Alice Example moved to March.',
+    'Alice Example moved from Berlin to Lisbon for the winter.',
+    'Alice Example moved to Lisbon as CTO.',
+  ]],
+  [PLAN, [
+    'Acme Example switched to the Slack Pro plan.',
+    'Acme Example switched to the Notion Business plan.',
+    'Acme Example switched to the Family Health plan.',
+  ]],
+  [STATUS, [
+    'Acme Example transitioned to retired hardware.',
+  ]],
+  [TEAM, [
+    'Alice Example moved to the Platform team lead role.',
+  ]],
+  [BOSS, [
+    'Alice Example now reports to April.',
+    'Alice Example now reports to May.',
   ]],
 ];
 
