@@ -429,18 +429,29 @@ async function storedPage(engine: BrainEngine, sourceId: string, slug: string) {
   return row ? { ...row, frontmatter: typeof row.frontmatter === 'string' ? JSON.parse(row.frontmatter) : row.frontmatter } : null;
 }
 
-/** The page targets of each write-checked operation. */
-function writeTargets(opName: string, p: Record<string, unknown>): string[] {
-  const s = (v: unknown) => (typeof v === 'string' ? [v] : []);
-  return opName === 'add_link' || opName === 'remove_link' ? [...s(p.from), ...s(p.to)] : s(p.slug);
+const LINK_ENDS_WHY = 'Both ends of a link must be pages this member may read. A page that does not exist gets this same answer; check the slugs with gbrain find.';
+
+/**
+ * Whether the member reads one end of an add_link or remove_link. Both operations follow an old slug (slug_aliases) to
+ * the page it names now, so the slug as given and every page it leads to must be readable. A missing page is not, which
+ * keeps its refusal identical to a hidden one's.
+ */
+async function linkEndReadable(engine: BrainEngine, ea: EnforcedAccess, sourceId: string, slug: string): Promise<boolean> {
+  if (await memberPageView(engine, ea, sourceId, slug) === 'hidden') return false;
+  const { resolveLinksFenceTargets } = await import('../core/engine-sql/links-fence-targets.ts');
+  const resolved = await resolveLinksFenceTargets(engine, sourceId, [slug, slug.toLowerCase(), normalizeSlug(slug)]);
+  for (const target of new Set([...resolved.values()].map(t => t.slug))) {
+    if (await memberPageView(engine, ea, sourceId, target) !== 'readable') return false;
+  }
+  return resolved.size > 0;
 }
 
 /**
  * The checks a write-checked operation passes before it runs as a trusted local write: its source and every target page
- * readable by the member, and no label change. remember: one fact on --entity, the exact slug of a page the member reads,
- * nothing inferred and no visibility or share label (params.infer_entity is set to false). A put_page or edit_page is
- * sent with keep_hidden_rows (GST-2891): the member read the page without its held rows, so the put keeps them and the
- * edit diff leaves them out, as for a remote writer.
+ * readable by the member (link ends after an old slug is followed), and no label change. remember: one fact on
+ * --entity, the exact slug of a page the member reads, nothing inferred and no visibility or share label
+ * (params.infer_entity is set to false). A put_page or edit_page is sent with keep_hidden_rows (GST-2891): the member
+ * read the page without its held rows, so the put keeps them and the edit diff leaves them out, as for a remote writer.
  */
 /** True when an edit_page or append_page payload contains access/privacy label syntax disallowed under enforced member mode. */
 export function enforcedEditTouchesLabel(opName: 'edit_page' | 'append_page', params: Record<string, unknown>): boolean {
@@ -463,10 +474,14 @@ export async function checkEnforcedWrite(engine: BrainEngine, command: string, o
     if (!await ownEnforcedReceipt(params.request_id)) params.request_id = (await import('node:crypto')).randomUUID();
     return;
   }
-  for (const slug of writeTargets(opName, params)) {
-    if (await memberPageView(engine, ea, source, slug) === 'hidden') return refuseEnforced(command, 'target_not_readable', { engine });
+  if (opName === 'add_link' || opName === 'remove_link') {
+    for (const end of [params.from, params.to]) {
+      if (!await linkEndReadable(engine, ea, source, String(end ?? ''))) return refuseEnforced(command, 'target_not_readable', { engine, why: LINK_ENDS_WHY });
+    }
+    return;
   }
   const slug = String(params.slug ?? '');
+  if (slug && await memberPageView(engine, ea, source, slug) === 'hidden') return refuseEnforced(command, 'target_not_readable', { engine });
   if (opName === 'put_page') {
     const content = typeof params.content === 'string' ? params.content : '';
     if (await pageLabels(await storedPage(engine, source, slug)) !== await markdownLabels(content, slug)) return refuseEnforced(command, 'label_change', { engine });
