@@ -29,7 +29,8 @@ import { TAG_MAX_BYTES } from './tag-limit.ts';
 import { classifyImportHold, contentSizeHold, parseMarkdown, type ContentHold, type ParseOpts, type ParsedMarkdown } from './markdown.ts';
 import { isCodeFilePath } from './sync.ts';
 import { contentHash } from './utils.ts';
-import { opError, type OperationError } from './ops/contract.ts';
+import { opError, OperationError } from './ops/contract.ts';
+import { normalizeAtomFrontmatterForComparison, validateAtomFrontmatterForScreen } from './atoms/codec.ts';
 import type { Action } from './agent-output.ts';
 import { fenceFixText, fenceLocationFromMessage, fenceRefusal } from './fence-repair/refusal.ts';
 import type { FenceMessageLocation } from './fence-repair/reasons.ts';
@@ -355,7 +356,7 @@ export function assessImportSanity(page: Pick<ParsedMarkdown, 'compiled_truth' |
  * with its location-only `fence`.
  */
 export interface ContentRefusal extends Omit<ContentHold, 'code' | 'reason'> {
-  code: ContentHold['code'] | 'content_rejected' | 'invalid_fence' | 'purged_content' | 'write_gate_rejected' | 'visibility_noncanonical' | 'readers_noncanonical';
+  code: ContentHold['code'] | 'content_rejected' | 'invalid_fence' | 'purged_content' | 'write_gate_rejected' | 'visibility_noncanonical' | 'readers_noncanonical' | 'invalid_atom_frontmatter' | 'atom_id_conflict';
   reason?: ContentHold['reason'] | FenceReason;
   fence?: FenceMessageLocation;
   /** #6188 (D18): every issue that blocks the write, location and class only. */
@@ -426,6 +427,8 @@ export interface ImportScreenInput {
    * `readers_noncanonical`), and derived writes of a stored page never refuse, so they leave it unset.
    */
   holdNoncanonicalPrivate?: boolean;
+  /** Allow omitted `type` on `schema: atom/v2` updates until stored-type alignment runs. */
+  allowImplicitAtomType?: boolean;
 }
 
 export type ImportScreenResult =
@@ -448,7 +451,23 @@ export function screenImportContent(input: ImportScreenInput): ImportScreenResul
   const hold = classifyImportHold(parsed, { expectedSlug: input.expectedSlug, slugExempt: input.slugExempt, slugConflictMessage: input.slugConflictMessage, createsPage: input.createsPage })
     ?? (input.holdNoncanonicalPrivate ? noncanonicalPrivateHold(input.content, parsed.frontmatter) ?? noncanonicalReadersHold(input.content, parsed.frontmatter) : null);
   if (hold) return { status: 'refused', refusal: hold };
-  const purgedAs = input.purgedPages?.size ? input.purgedPages.get(contentHash(parsed)) : undefined;
+  if (parsed.type === 'atom' || parsed.frontmatter.schema === 'atom/v2') {
+    try {
+      validateAtomFrontmatterForScreen(parsed, { allowImplicitTypeUpdate: input.allowImplicitAtomType === true || input.createsPage === false });
+    } catch (error) {
+      if (error instanceof OperationError && (error.canonical ?? error.code) === 'invalid_atom_frontmatter') {
+        return { status: 'refused', refusal: { code: 'invalid_atom_frontmatter', message: error.message } };
+      }
+      throw error;
+    }
+  }
+  let purgedAs = input.purgedPages?.size ? input.purgedPages.get(contentHash(parsed)) : undefined;
+  if (purgedAs === undefined && input.purgedPages?.size && (parsed.type === 'atom' || parsed.frontmatter.schema === 'atom/v2')) {
+    const mirroredFm = normalizeAtomFrontmatterForComparison(parsed, parsed.type);
+    if (mirroredFm !== parsed.frontmatter) {
+      purgedAs = input.purgedPages.get(contentHash({ ...parsed, frontmatter: mirroredFm }));
+    }
+  }
   if (purgedAs !== undefined) return { status: 'refused', refusal: { code: 'purged_content',
     message: `${input.path} carries the content of page ${purgedAs}, which the owner purged; it was not imported.` } };
   let fences: FenceScreen | undefined;
@@ -487,8 +506,11 @@ export const PAGE_OVER_LIMIT_SUGGESTION = `The content is over the ${MAX_FILE_SI
  */
 export function contentRefusalError(refusal: ContentRefusal, suggestion: string, opts: { legacy_error?: string; fix?: Action } = {}): OperationError {
   const where = [refusal.key ? `key ${refusal.key}` : '', refusal.line !== undefined ? `line ${refusal.line}` : ''].filter(Boolean).join(', ');
+  const effectiveOpts = refusal.code === 'invalid_atom_frontmatter' || refusal.code === 'atom_id_conflict'
+    ? (opts.fix ? { fix: opts.fix } : {})
+    : opts;
   const error = opError(refusal.code, refusal.message, suggestion, {
-    ...(refusal.reason ? { reason: refusal.reason } : {}), ...(where ? { detail: where } : {}), ...opts,
+    ...(refusal.reason ? { reason: refusal.reason } : {}), ...(where ? { detail: where } : {}), ...effectiveOpts,
   });
   if (refusal.fence) error.fence = { ...refusal.fence };
   if (refusal.fence_issues?.length) error.fenceIssues = refusal.fence_issues.map(issue => ({ ...issue }));
@@ -529,11 +551,13 @@ export function contentRefusalFromReceipt(code: string | null | undefined, messa
     : typed === 'slug_too_long' ? 'The page slug is over 255 characters, so the write refuses on every retry. Shorten the path (or the slug), then submit with a new request_id.'
     : typed === 'visibility_noncanonical' ? 'The content asks for visibility: private in a spelling page privacy does not read, so it refuses on every retry. Write visibility: private on its own frontmatter line (lowercase key and value), then submit with a new request_id.'
     : typed === 'readers_noncanonical' ? 'The content names its readers with a key page access does not read, so it refuses on every retry. Write the key as readable_by (lowercase, with an underscore) on its own frontmatter line, then submit with a new request_id. ' + READERS_FIX_EFFECT
+    : typed === 'invalid_atom_frontmatter' ? 'Fix the invalid atom frontmatter field named in the message (keep visibility and readable_by at the top level and use type: atom for schema: atom/v2), then submit with a new request_id.'
+    : typed === 'atom_id_conflict' ? 'Another live atom page in this source already owns that atom_id. Update the existing atom page or assign a distinct atom_id, then submit with a new request_id.'
     : PAGE_OVER_LIMIT_SUGGESTION;
   return { code: typed, ...(reason ? { reason } : {}), ...(key ? { key } : {}), ...(line !== undefined ? { line } : {}), suggestion };
 }
 
-const CONTENT_REFUSAL_CODES = new Set(['invalid_frontmatter', 'frontmatter_slug_conflict', 'file_too_large', 'content_rejected', 'purged_content', 'write_gate_rejected', 'visibility_noncanonical', 'readers_noncanonical', 'tag_too_long', 'slug_too_long']);
+const CONTENT_REFUSAL_CODES = new Set(['invalid_frontmatter', 'frontmatter_slug_conflict', 'file_too_large', 'content_rejected', 'purged_content', 'write_gate_rejected', 'visibility_noncanonical', 'readers_noncanonical', 'tag_too_long', 'slug_too_long', 'invalid_atom_frontmatter', 'atom_id_conflict']);
 const TAG_TOO_LONG_MESSAGE = /^Tag \d+ of \d+ is \d+ bytes; a tag can be at most \d+ bytes, so the page was not written\./;
 const SLUG_TOO_LONG_MESSAGE = /^The page slug is \d+ characters; a slug can be at most 255, so the page was not written\./;
 const LEGACY_CONTENT_MESSAGES: Array<[code: string, pattern: RegExp]> = [

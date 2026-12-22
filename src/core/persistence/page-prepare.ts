@@ -38,6 +38,7 @@ import { recordedPathFromFileUri, scannerSlugRootMode, scannerSourcePath } from 
 import { engineMutationPrecondition, parseMutationPrecondition } from './preconditions.ts';
 import { assertPurgeParams } from './purge-params.ts';
 import { authorizeWrite, slugDisclosable } from './authority.ts';
+import { assertAtomFrontmatterIdAvailable, assertStoredAtomRestorable, normalizeAtomFrontmatterForComparison } from '../atoms/index.ts';
 import { admitPolicyFrontmatter } from '../policy/admission.ts';
 import { admitRuleFrontmatter } from '../rules/admission.ts';
 import { isTeamRuleSlug } from '../rules/record.ts';
@@ -297,7 +298,7 @@ export async function fileSnapshotDifference(engine: BrainEngine, slug: string, 
     const parsed = parseMarkdown(content, slug, { activePack });
     const type = importedFileType(parsed, snapshot.page, inferred);
     // Withdrawal overlays intentionally precede physical mirroring.
-    const actual = canonical({ ...parsed, frontmatter: withoutSafetyAssessments(parsed.frontmatter), type, ...await overlayCanonicalBodies(engine.executeRaw.bind(engine),
+    const actual = canonical({ ...parsed, frontmatter: withoutSafetyAssessments(normalizeAtomFrontmatterForComparison(parsed, type)), type, ...await overlayCanonicalBodies(engine.executeRaw.bind(engine),
       stripMirroredRows(parsed.compiled_truth, strippedRows), stripMirroredRows(parsed.timeline ?? '', strippedRows), snapshot.withdrawals, { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals }) }, parsed.tags);
     return expected.map(page => canonicalDifference(actual, page)).reduce((closer, keys) => keys.length < closer.length ? keys : closer);
   };
@@ -447,7 +448,7 @@ export async function segmentedFileMatches(engine: BrainEngine, slug: string, by
     const same = (fileDigests: RegionDigests, storedDigests: RegionDigests) => {
       const parsed = { ...file.parsed, compiled_truth: fileDigests.truth, timeline: fileDigests.timeline };
       const type = importedFileType(parsed, snapshot.page, inferred);
-      return digest(canonical({ ...parsed, frontmatter: withoutSafetyAssessments(parsed.frontmatter), type }, parsed.tags))
+      return digest(canonical({ ...parsed, frontmatter: withoutSafetyAssessments(normalizeAtomFrontmatterForComparison(parsed, type)), type }, parsed.tags))
         === digest(canonical({ ...withoutBody(snapshot.page), frontmatter: withoutSafetyAssessments(snapshot.page.frontmatter ?? {}), compiled_truth: storedDigests.truth, timeline: storedDigests.timeline }, snapshot.tags));
     };
     if (!file.factsFence || !needsOverlay) {
@@ -968,7 +969,7 @@ async function prepareUnreadRestore(engine: BrainEngine, row: WriteRequest, snap
     && !await hasStaleChunks(engine, pageId, generation, live.map(row => Number(row.occurrenceId)));
   const prepared: PreparedMutation = { observedRevision: snapshot.revision, noop, file, ...await pageDatabaseOnlyPublication(engine, row, file),
     ...(core ? { exclusiveSources: core.exclusiveSources } : {}), ...(trust ? { trust } : {}),
-    validate: async tx => { await core?.validate(tx); },
+    validate: async tx => { await core?.validate(tx); if (!noop) { assertStoredAtomRestorable(snapshot.page.type, snapshot.page.frontmatter); await assertAtomFrontmatterIdAvailable(tx, row.source_id, row.slug, snapshot.page.type, snapshot.page.frontmatter, { disclosable: s => slugDisclosable(tx, row.authority, s) }); } },
     apply: async tx => {
       if (noop) return { ...pageNoopAdvisories(row), status: 'skipped', slug: row.slug, source_id: row.source_id, noop: true, chunks: 0, chunk_skip_reason: 'write_skipped' };
       await tx.createVersion(row.slug, source);
@@ -993,7 +994,7 @@ async function prepareGuestRestore(engine: BrainEngine, row: WriteRequest, snaps
   const source = { sourceId: row.source_id };
   const noop = snapshot.page.deleted_at == null;
   return { observedRevision: snapshot.revision, noop, ...await pageDatabaseOnlyPublication(engine, row, undefined),
-    validate: async () => {},
+    validate: async tx => { if (!noop) { assertStoredAtomRestorable(snapshot.page.type, snapshot.page.frontmatter); await assertAtomFrontmatterIdAvailable(tx, row.source_id, row.slug, snapshot.page.type, snapshot.page.frontmatter, { disclosable: s => slugDisclosable(tx, row.authority, s) }); } },
     apply: async tx => {
       if (noop) return { ...pageNoopAdvisories(row), status: 'skipped', slug: row.slug, source_id: row.source_id, noop: true, chunks: 0, chunk_skip_reason: 'write_skipped' };
       await tx.createVersion(row.slug, source);
@@ -1376,7 +1377,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   const pinMode = sourcePath && mintMode && scannerSourcePath(file!.root, file!.root) && !await readSlugRootMode(engine, row.source_id) ? mintMode : undefined;
   const publication: PreparedMutation = { observedRevision, noop, additionalPageKeys:links?.pageKeys, file, ...databaseOnly,
     ...(p.defer_embedding === true && !row.authority.remote ? { deferEmbedding: true } : {}), ...(core ? { exclusiveSources: core.exclusiveSources } : {}), ...(trust ? { trust } : {}), ...(ready.afterCommit ? { afterCommit: ready.afterCommit } : {}),
-    validate: async tx => { await ready.validate(tx); await core?.validate(tx); if ((!noop || heldLabels !== null) && snapshot) assertNotLoweringTrust(row, trust, await storedPageTier(tx, row.source_id, row.slug)); await assertLabelGuardUnchanged(tx, row, trust, snapshot?.page ?? null, storedTier, incoming, labelGuard); await assertRebuildMembersUnchanged(tx, row, p); },
+    validate: async tx => { if (!targetDeleted) await assertAtomFrontmatterIdAvailable(tx, row.source_id, row.slug, ready.parsedPage.type, ready.parsedPage.frontmatter, { disclosable: s => slugDisclosable(tx, row.authority, s) }); await ready.validate(tx, targetDeleted ? { skipLiveAtomIdCheck: true } : undefined); await core?.validate(tx); if ((!noop || heldLabels !== null) && snapshot) assertNotLoweringTrust(row, trust, await storedPageTier(tx, row.source_id, row.slug)); await assertLabelGuardUnchanged(tx, row, trust, snapshot?.page ?? null, storedTier, incoming, labelGuard); await assertRebuildMembersUnchanged(tx, row, p); },
     apply: async (tx, preimage) => {
     let autoLinks: Awaited<ReturnType<NonNullable<typeof links>['apply']>> | undefined;
     let removedTimeline: TimelineRowsRemoved | null = null, lowered: { proposal_ref: string } | null = null, priorAck: PriorAcknowledgedReceipt | null = null;

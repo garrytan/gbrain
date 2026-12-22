@@ -5,7 +5,7 @@ Every gbrain error carries a stable `code`. Read `code` first and fall back to `
 (older servers send only `error`); then follow `fix.next` as described in
 [AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md). Exit codes are in [exit codes](exit-codes.md).
 Offline, `gbrain errors <code>` prints the full row and `gbrain errors --changed` lists legacy pairs.
-For all 1034 codes with full `why`, `next step`, `verify`, and override details, see the
+For all 1036 codes with full `why`, `next step`, `verify`, and override details, see the
 [Error codes catalog](../reference/error-codes-catalog.md).
 
 **Say to your agent:** *"gbrain returned an error code I don't recognize. Look it up and tell me what to do."*
@@ -91,6 +91,7 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="atom_drain_incomplete"></a>[`atom_drain_incomplete`](../reference/error-codes-catalog.md#atom_drain_incomplete) | retryable | 11 | An atom drain (`gbrain dream --drain`) stopped with atoms still to extract, or with its backlog count unknown; the batches it finished stay committed and running it again continues. |
 | <a id="atom_drain_no_progress"></a>[`atom_drain_no_progress`](../reference/error-codes-catalog.md#atom_drain_no_progress) | host_only | 1 | An atom drain batch extracted nothing and the backlog count did not fall, so the drain stopped instead of spending in a loop; batches it finished earlier stay committed. |
 | <a id="atom_drain_provider_failure"></a>[`atom_drain_provider_failure`](../reference/error-codes-catalog.md#atom_drain_provider_failure) | host_only | 1 | Every item an atom drain batch attempted failed at the model provider, so the drain stopped; batches it finished earlier stay committed. An item whose atom write did not commit never reached the provider and is not counted here (#7514): its record names the request id and refusal code, and it is held after 3 such failures (held_failed). |
+| <a id="atom_id_conflict"></a>[`atom_id_conflict`](../reference/error-codes-catalog.md#atom_id_conflict) | caller | 2 | Another live atom page in this source already uses that stable atom_id, so nothing was written. |
 | <a id="autopilot_job_owned_by_other_brain"></a>[`autopilot_job_owned_by_other_brain`](../reference/error-codes-catalog.md#autopilot_job_owned_by_other_brain) | caller | 1 | The autopilot job is bound to a different brain. |
 | <a id="autopilot_no_repo"></a>[`autopilot_no_repo`](../reference/error-codes-catalog.md#autopilot_no_repo) | caller | 1 | gbrain autopilot --install found no absolute repo directory (sync.repo_path and the default source's local_path are unset or relative), so it installed nothing. |
 | <a id="autopilot_pglite_daemon"></a>[`autopilot_pglite_daemon`](../reference/error-codes-catalog.md#autopilot_pglite_daemon) | caller | 1 | gbrain autopilot --install refused on a PGLite brain: a daemon would hold the single-writer lock all day and block every other gbrain process. |
@@ -232,6 +233,7 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="internal"></a>[`internal`](../reference/error-codes-catalog.md#internal) | server | 1 | A memory verb failed on the server; this is not a caller mistake. |
 | <a id="internal_error"></a>[`internal_error`](../reference/error-codes-catalog.md#internal_error) | server | 1 | The server failed while running the operation; this is not a caller mistake. |
 | <a id="interrupted"></a>[`interrupted`](../reference/error-codes-catalog.md#interrupted) | server | 130 | The operation was interrupted by a signal before it finished. |
+| <a id="invalid_atom_frontmatter"></a>[`invalid_atom_frontmatter`](../reference/error-codes-catalog.md#invalid_atom_frontmatter) | caller | 2 | An atom's structured frontmatter failed validation, so nothing was written. |
 | <a id="invalid_connector_text"></a>[`invalid_connector_text`](../reference/error-codes-catalog.md#invalid_connector_text) | caller | 1 | Invalid connector text. |
 | <a id="invalid_frontmatter"></a>[`invalid_frontmatter`](../reference/error-codes-catalog.md#invalid_frontmatter) | caller | 1 | The file's YAML frontmatter cannot be read without guessing, so it was not imported. |
 | <a id="invalid_params"></a>[`invalid_params`](../reference/error-codes-catalog.md#invalid_params) | caller | 2 | A parameter is missing, has the wrong type, or has an invalid value. |

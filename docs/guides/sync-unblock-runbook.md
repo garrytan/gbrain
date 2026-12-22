@@ -164,6 +164,8 @@ Every hold and error has three fields, from one table
 | `slug_too_long` | page | none | yes | always: only a move or rename of the file clears it |
 | `visibility_noncanonical` | page | none | yes | always: only an edit to the file clears it |
 | `readers_noncanonical` | page | none | yes | always: only an edit to the file clears it |
+| `invalid_atom_frontmatter` | page | none | yes | always: only an edit to the file clears it |
+| `atom_id_conflict` | page | none | yes | always: two live atom pages declare the same atom_id |
 | `content_null_bytes` | page | none | yes | always: only an edit to the file or its removal clears it |
 | `content_filter_owned` | page | none | yes | always: sync never runs the filter that would turn the file into text |
 | `git_object_missing` | page | none | yes | always: only restoring the Git object clears it |

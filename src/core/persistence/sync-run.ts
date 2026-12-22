@@ -698,8 +698,8 @@ async function holdFailedFenceRequest(engine: BrainEngine, cursor: Cursor, key: 
   const observedAt = run.observedAt ?? new Date().toISOString();
   if (!stalled && !fence && !fault && page && fileChangedAfterAdmission(done)) return deferChangedEntry(engine, { cursor, key, pending, assertActive, observedAt, waitMs, base });
   // Wave B: a file the streamed preparation refuses (a fence, a frontmatter problem) is held with the refusal's code.
-  const streamed = !stalled && !fence && !fault && pending.intent.body_ref && isContentRefusal(done.error_code, null)
-    ? streamedRefusalHold(entry, pending.slug, pending.pageId, done, pending.intent.blobOid) : null;
+  const streamed = !stalled && !fence && !fault && ((pending.intent.body_ref && isContentRefusal(done.error_code, null)) || (page && (done.error_code === 'invalid_atom_frontmatter' || done.error_code === 'atom_id_conflict')))
+    ? streamedRefusalHold(entry, pending.slug, pending.pageId, done, pending.intent.blobOid, pending.intent.content ?? null) : null;
   if (!stalled && !fence && !fault && !streamed) return null;
   const hold = stalled ? preparationStalledHold(entry, pending.slug, pending.pageId, done, pending.intent.content ?? null, pending.intent.blobOid, resumeArgsOf(cursor, run))
     : fence ? prepareTimeFenceHold(entry, pending.slug, pending.pageId, fence, pending.intent.content!, pending.intent.blobOid) : fault ?? streamed!;

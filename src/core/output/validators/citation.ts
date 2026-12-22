@@ -23,12 +23,32 @@
  * pages" as the downstream invariant.
  */
 
+import { CIT_V1_CANDIDATE_RE, isValidCitationId } from '../../atoms/locators.ts';
 import type { PageValidator, PageValidationContext, ValidationFinding } from '../writer.ts';
 
 // `[Source: ...]` must carry non-whitespace content — a bare `[Source:]`
 // or `[Source:   ]` is decorative and does not satisfy the citation check.
 // The URL form `](https://...)` already requires a non-empty scheme+host.
 const CITATION_RE = /\[Source:\s*\S[^\]]*\]|\]\(\s*https?:\/\/[^)]+\)/i;
+const CIT_V1_SCAN_RE = new RegExp(CIT_V1_CANDIDATE_RE.source, 'g');
+
+function trimTrailingCitPunct(raw: string): string {
+  let end = raw.length;
+  while (end > 0) {
+    const ch = raw.charCodeAt(end - 1);
+    if (ch === 46 || ch === 44 || ch === 59 || ch === 58 || ch === 33 || ch === 63) end--;
+    else break;
+  }
+  return end === raw.length ? raw : raw.slice(0, end);
+}
+
+function hasValidCitV1Marker(text: string): boolean {
+  for (const m of text.matchAll(CIT_V1_SCAN_RE)) {
+    const token = trimTrailingCitPunct(m[1] ?? '');
+    if (token && isValidCitationId(token)) return true;
+  }
+  return false;
+}
 
 export const citationValidator: PageValidator = {
   id: 'citation',
@@ -39,7 +59,7 @@ export const citationValidator: PageValidator = {
 
     for (const p of paragraphs) {
       if (!looksFactual(p.stripped)) continue;
-      if (CITATION_RE.test(p.stripped)) continue;
+      if (CITATION_RE.test(p.stripped) || hasValidCitV1Marker(p.stripped)) continue;
       findings.push({
         slug: ctx.slug,
         validator: 'citation',

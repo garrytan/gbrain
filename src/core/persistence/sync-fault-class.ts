@@ -122,6 +122,10 @@ export const SYNC_FAULT_TABLE: ReadonlyArray<SyncFaultRule> = [
   // The file's frontmatter names its readers with a key page access does not read (`Readable_By`, `readable-by`); only an edit to the file clears it.
   { code: 'readers_noncanonical', class: 'page', safe_actions: ['none'], needs_human: true, escalate: 'always: only an edit to the file clears it',
     human_reason: 'The file names its readers with a key page access does not read, so the page would be readable by every member; write the key as readable_by (lowercase, with an underscore) on its own frontmatter line and commit.' },
+  { code: 'invalid_atom_frontmatter', class: 'page', safe_actions: ['none'], needs_human: true, escalate: 'always: only an edit to the file clears it',
+    human_reason: 'The atom file carries invalid atom/v2 frontmatter or forbidden nested rights.visibility / rights.readable_by; fix the named frontmatter field (keep read access on top-level visibility and readable_by and use type: atom for schema: atom/v2) and commit.' },
+  { code: 'atom_id_conflict', class: 'page', safe_actions: ['none'], needs_human: true, escalate: 'always: two live atom pages declare the same atom_id',
+    human_reason: 'Another live atom page in this source already owns the same atom_id; give this file a distinct atom_id or remove the duplicate atom and commit, then sync.' },
   // GBRA-133 S-39: the file's text holds NUL bytes (a UTF-16 save, a binary file, a padded file); only an edit or its removal clears it.
   { code: 'content_null_bytes', class: 'page', safe_actions: ['none'], needs_human: true, escalate: 'always: only an edit to the file or its removal clears it',
     human_reason: 'The file holds NUL bytes, which page text cannot store; save a UTF-16 file as UTF-8, remove the NUL bytes, or remove a binary file (or exclude it with sync.exclude), and commit.' },

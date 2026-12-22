@@ -669,7 +669,7 @@ export async function holdBasisMoved(engine: Pick<BrainEngine, 'executeRaw'>, so
 export const FILE_DRIFT_VERSION = 3;
 
 /** Hold codes every sync re-screens, whatever else changed (holdRescreenDue). GST-2843: re-holding one is never progress (sync-pass-status.ts passBanked). */
-export const EVERY_PASS_RESCREEN_CODES: readonly string[] = ['frontmatter_slug_conflict', 'rename_held', 'parser_regression', 'content_rejected', 'write_gate_rejected', 'purged_content', 'legacy_slug_conflict', 'origin_conflict', 'page_identity_changed', 'git_object_missing'];
+export const EVERY_PASS_RESCREEN_CODES: readonly string[] = ['frontmatter_slug_conflict', 'rename_held', 'parser_regression', 'content_rejected', 'write_gate_rejected', 'purged_content', 'legacy_slug_conflict', 'origin_conflict', 'page_identity_changed', 'git_object_missing', 'atom_id_conflict'];
 
 export function holdRescreenDue(record: Pick<GitHoldRecord, 'code' | 'meta'>, retried: boolean): boolean {
   return retried || (record.code === 'file_too_large' && record.meta.streamed?.gbrain_version !== VERSION) || EVERY_PASS_RESCREEN_CODES.includes(record.code)
@@ -1110,6 +1110,12 @@ export function gitHoldFix(record: Pick<GitHoldRecord, 'source_id' | 'path' | 'c
       return contentHoldFix(record);
     case 'absent_from_worktree': return classicFileHoldFix(record);
     case 'unsupported_path': return unsupportedPathHoldFix(record);
+    case 'invalid_atom_frontmatter': case 'atom_id_conflict':
+      return { argv: ['gbrain', 'sources', 'status', source, '--json'], consent: [], actor: 'user', requires_exclusive: false, docs: `docs/guides/write-refusals.md#${record.code}`,
+        user_message: record.code === 'atom_id_conflict'
+          ? `${record.path} declares an atom_id already owned by another live atom in ${source}; give each live atom a distinct atom_id or remove the duplicate, commit, then run gbrain sync --source ${source} --no-pull.`
+          : `${record.path} failed atom frontmatter validation; fix the named frontmatter field (keep visibility and readable_by at the top level and use type: atom for schema: atom/v2), commit, then run gbrain sync --source ${source} --no-pull.`,
+        why: record.code === 'atom_id_conflict' ? 'Only a person can decide which atom keeps the conflicting atom_id.' : 'Atom frontmatter schema and ACL boundaries are corrected in the source file.' };
     default:
       return record.meta.reason === 'needs_interpretation'
         ? repair(true, `Reading ${record.path} needs an interpretation (folded lines, a duplicate key or an unclosed list); the preview shows the exact proposal for approval.`)

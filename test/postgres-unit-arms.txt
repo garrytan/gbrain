@@ -58,6 +58,7 @@ test/agent-noise-scrubber-extraction.test.ts
 test/agent-policy.test.ts
 test/alias-source-cascade-5094.test.ts
 test/atom-retirement-keeps-trust-9456.test.ts
+test/atoms-v2-codec.test.ts
 test/attribution-backfill-history.test.ts
 test/auth-create-member-scopes.test.ts
 test/backlinks-type-exists-gbra449.test.ts

@@ -17,6 +17,7 @@ import { inferTypeAndSubtypeFromPack, parseMarkdown, resolveParsedSubtype, type 
 import { sanitizeText } from '../batch-rows.ts';
 import { parseFactsFenceFor } from '../facts-fence.ts';
 import { contentHash } from '../utils.ts';
+import { normalizeAtomFrontmatterForComparison } from '../atoms/codec.ts';
 import type { WriteRequest } from './model.ts';
 
 /** Only content-bearing writes (content, fact or claim) can carry purged text; every other completion skips the probe. */
@@ -64,8 +65,12 @@ export async function intentCarriesPurgedContent(tx: BrainEngine, row: Pick<Writ
       tags: [...parsed.tags].sort(),
     };
     hashes.add(contentHash(sanitized));
+    const mirroredFm = normalizeAtomFrontmatterForComparison(sanitized, sanitized.type);
+    if (mirroredFm !== sanitized.frontmatter) hashes.add(contentHash({ ...sanitized, frontmatter: mirroredFm }));
     resolveParsedSubtype(sanitized, null);
     hashes.add(contentHash(sanitized));
+    const mirroredSubFm = normalizeAtomFrontmatterForComparison(sanitized, sanitized.type);
+    if (mirroredSubFm !== sanitized.frontmatter) hashes.add(contentHash({ ...sanitized, frontmatter: mirroredSubFm }));
     if (has.activePack && !Object.prototype.hasOwnProperty.call(parsed.frontmatter, 'subtype')) {
       const slugInferred = inferTypeAndSubtypeFromPack(row.slug, has.activePack, parsed.frontmatter);
       if (slugInferred.type === parsed.type && slugInferred.subtype && slugInferred.subtype !== sanitized.frontmatter.subtype) {

@@ -16,6 +16,8 @@ import { lstat, mkdtemp, open, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
+import { assertAtomFrontmatterIdAvailable } from '../atoms/index.ts';
+import { slugDisclosable } from './authority.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { FRONTMATTER_HEAD_MAX_BYTES, readPageBodyPolicy } from '../page-body/limits.ts';
 import { importStreamedMarkdownFile, type StreamedPreparedImport } from '../page-body/streamed-import.ts';
@@ -185,6 +187,7 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
   const mutation: PreparedMutation = { observedRevision: prepared.observedRevision, noop: prepared.noop, ...(pageTrust ? { trust: pageTrust } : {}),
     ...await pageDatabaseOnlyPublication(engine, row, undefined),
     ...(prepared.afterCommit ? { afterCommit: prepared.afterCommit } : {}),
+    validate: async tx => { if (!prepared.noop) await assertAtomFrontmatterIdAvailable(tx, row.source_id, row.slug, prepared.type, prepared.frontmatter, { disclosable: s => slugDisclosable(tx, row.authority, s) }); },
     apply: async (tx, preimage) => {
       await prepared.apply(tx, preimage);
       const final = await tx.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });

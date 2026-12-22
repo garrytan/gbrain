@@ -11,6 +11,7 @@
  * any content.
  */
 import { normalizeSlug } from '../utils.ts';
+import { refuseBatchAtomIdConflicts } from '../atoms/index.ts';
 import { scanText } from '../secret-scan.ts';
 import { stripNul } from '../batch-rows.ts';
 import { randomUUID } from 'node:crypto';
@@ -336,6 +337,7 @@ export async function submitPageBatch(ctx: OperationContext, params: Record<stri
       `To check the original batch, call put_pages with only request_id ${batchId}. To write a different set of pages, use a new request_id.`);
   }
   const repeats = findRepeats(pages);
+  refuseBatchAtomIdConflicts(pages, repeats);
   const prepared = await prepareAll(ctx, batchId, sourceId, pages, repeats, isUnsourcedLocalPut(ctx, params));
   // A grant that may not write here refuses every page alike: answer the call with that one error.
   const attempted = prepared.filter(entry => entry !== undefined);
