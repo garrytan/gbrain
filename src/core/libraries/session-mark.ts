@@ -148,7 +148,7 @@ function parsedArguments(payload: unknown): unknown {
   }
 }
 
-function servesLibraryText(name: string | null, payload: unknown): boolean {
+export function servesLibraryText(name: string | null, payload: unknown): boolean {
   if (!name) return false;
   if (SHELL_TOOL_RE.test(name)) return LIBRARY_COMMAND_RE.test(commandText(payload));
   return LIBRARY_SERVING_TOOL_RE.test(name);

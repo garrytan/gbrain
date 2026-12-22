@@ -5,18 +5,21 @@
  * provider's native export (a top-level JSON array), then hands the path to
  * `runTranscriptsIngest`. The spool holds UNREDACTED text, so it is written
  * 0600 under the 0700 connectors dir and pruned immediately after ingest
- * (`finally` in the orchestrator), not left lying around. Batched writes keep a
+ * (`finally` in the orchestrator), not left lying around. A file name carries
+ * the writer's process id, so what an interrupted sync left behind is removed
+ * by the next one without touching a sync that still runs. Batched writes keep a
  * multi-thousand-thread `--full` backfill memory-bounded and bank progress.
  */
 
 import { chmodSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isPidAlive } from '../autopilot-lock.ts';
 import { connectorsDir } from './credentials.ts';
 import type { ConnectorProviderName } from './types.ts';
 
 /** Batch size for spool-then-ingest chunking (memory bound on `--full`). */
 export const CONNECTOR_SPOOL_BATCH = 200;
-/** A batch is ingested early at this size: conversations carry their tool results, and the adapter refuses a file over 200 MB. */
+/** A batch is ingested before it grows past this size: conversations carry their tool results, and the adapter refuses a file over 200 MB. */
 export const CONNECTOR_SPOOL_BYTES = 64 * 1024 * 1024;
 
 export function spoolDir(provider: ConnectorProviderName): string {
@@ -46,8 +49,8 @@ export function writeSpool(
   stamp: string,
 ): string {
   const dir = ensureSpoolDir(provider);
-  const target = join(dir, `${stamp}.json`);
-  const tmp = `${target}.tmp-${process.pid}`;
+  const target = join(dir, `${stamp}.p${process.pid}.json`);
+  const tmp = `${target}.tmp`;
   writeFileSync(tmp, JSON.stringify(conversations), { mode: 0o600 });
   renameSync(tmp, target);
   try {
@@ -67,28 +70,17 @@ export function removeSpool(path: string): void {
   }
 }
 
-/**
- * Prune the provider's spool dir to the newest `keep` files (default 0 = clear
- * all). Filenames are the caller's monotonic stamps, so lexical sort == age.
- */
-export function pruneSpool(provider: ConnectorProviderName, keep = 0): number {
-  let removed = 0;
+/** Remove every spool file, finished or half written, except those of another process that still runs. */
+export function pruneSpool(provider: ConnectorProviderName): void {
+  const dir = spoolDir(provider);
+  let names: string[] = [];
   try {
-    const dir = spoolDir(provider);
-    const files = readdirSync(dir)
-      .filter((f) => f.endsWith('.json'))
-      .sort();
-    const doomed = keep > 0 ? files.slice(0, Math.max(0, files.length - keep)) : files;
-    for (const f of doomed) {
-      try {
-        rmSync(join(dir, f));
-        removed++;
-      } catch {
-        // best-effort
-      }
-    }
+    names = readdirSync(dir);
   } catch {
     // dir missing → nothing to prune
   }
-  return removed;
+  for (const name of names) {
+    const owner = Number(/\.p(\d+)\.json(\.tmp)?$/.exec(name)?.[1] ?? 0);
+    if (!owner || owner === process.pid || !isPidAlive(owner)) removeSpool(join(dir, name));
+  }
 }

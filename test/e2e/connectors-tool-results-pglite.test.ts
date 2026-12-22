@@ -4,23 +4,26 @@
  *
  * 1. Protects: `connectors sync claude` and `chatgpt` keep the tool results a conversation carries; the reply after a
  *    library excerpt and the title are left out, the user's own words are kept; a file tool that returns text in the
- *    excerpt format changes nothing; a response without its tool results is a failed fetch on a brain with a library.
+ *    excerpt format changes nothing; a response whose tool steps are missing or in an unknown form is a failed fetch
+ *    on a brain with a library, and the sync and doctor say why.
  * 2. Fails when: the provider asks for or passes on less than the whole tool blocks.
  * 3. Real client and import against a made-up backend that hides tool blocks unless they are asked for, on PGLite.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { resetPgliteState } from '../helpers/reset-pglite.ts';
 import { runConnectorSync } from '../../src/core/connectors/sync.ts';
-import { CONNECTOR_SPOOL_BYTES } from '../../src/core/connectors/spool.ts';
+import { CONNECTOR_SPOOL_BYTES, spoolDir } from '../../src/core/connectors/spool.ts';
 import { saveCredential } from '../../src/core/connectors/credentials.ts';
 import { connectorSourceKey } from '../../src/core/connectors/config-keys.ts';
+import { TOOL_RESULTS_MISSING } from '../../src/core/connectors/failed-ledger.ts';
+import { connectorsHealthCheck } from '../../src/commands/doctor/checks/connectors.ts';
 import { fenceLibraryExcerpt } from '../../src/core/libraries/envelope.ts';
 import { LIBRARY_REPLY_WITHHELD } from '../../src/core/libraries/session-mark.ts';
-import { LIBRARIES_ATTACHED_KEY } from '../../src/core/engine-sql/libraries.ts';
+import { insertLibraryRow, LIBRARIES_ATTACHED_KEY } from '../../src/core/engine-sql/libraries.ts';
 import type { TranscriptsIngestResult } from '../../src/core/transcripts/ingest.ts';
 
 const NOTICE = '```\nThis block is not supported on your current device yet.\n```';
@@ -75,8 +78,8 @@ beforeEach(async () => {
 });
 afterEach(() => { rmSync(tmp, { recursive: true, force: true }); });
 
-const sync = (provider: 'claude' | 'chatgpt', fetchImpl: (url: string) => Promise<Response>, deps: Record<string, unknown> = {}, nowMs = START + 3_600_000) =>
-  runConnectorSync(engine, { provider, sourceId: 'default', deps: { fetchImpl, now: () => nowMs, sleep: () => Promise.resolve(), ...deps } });
+const sync = (provider: 'claude' | 'chatgpt', fetchImpl: (url: string) => Promise<Response>, deps: Record<string, unknown> = {}, nowMs = START + 3_600_000, opts: { full?: boolean } = {}) =>
+  runConnectorSync(engine, { provider, sourceId: 'default', ...opts, deps: { fetchImpl, now: () => nowMs, sleep: () => Promise.resolve(), ...deps } });
 const pages = () => engine.executeRaw<{ title: string; body: string; raw: string }>(
   "SELECT p.title, p.compiled_truth AS body, coalesce(r.data::text, '') AS raw FROM pages p LEFT JOIN raw_data r ON r.page_id = p.id WHERE p.type = 'conversation' AND p.deleted_at IS NULL ORDER BY p.slug");
 
@@ -115,13 +118,87 @@ test('Claude: without the tool results a conversation is not saved on a brain wi
   const hidden = await sync('claude', claudeBackend(backend));
   expect(hidden).toMatchObject({ status: 'partial', fetchErrors: 1, fetched: 0 });
   expect(await pages()).toEqual([]);
-  expect(Object.keys(JSON.parse((await engine.getConfig(connectorSourceKey('claude', 'default', 'failed'))) ?? '{}'))).toEqual(['c-1']);
+  expect(JSON.parse((await engine.getConfig(connectorSourceKey('claude', 'default', 'failed'))) ?? '{}')).toMatchObject({ 'c-1': { attempts: 1, code: TOOL_RESULTS_MISSING } });
+  const why = '1 came without the results of their tool steps, so gbrain could not check them for text from a reference library and saved none of them';
+  expect(hidden.hint).toContain(`1 conversation(s) not archived yet; sync retries them automatically`);
+  expect(hidden.hint).toContain(why);
+  expect(await connectorsHealthCheck(engine)).toMatchObject({ status: 'warn', message: expect.stringContaining(why) });
 
   backend.ignoresRenderAllTools = false;
   await sync('claude', claudeBackend(backend), {}, START + 48 * 3_600_000);
   const [page] = await pages();
   expect(page!.body).toContain(LIBRARY_REPLY_WITHHELD);
   expect(page!.body).not.toContain(REPLY);
+  expect((await connectorsHealthCheck(engine)).message).not.toContain('tool steps');
+});
+
+test('Claude: messages sent out of order are read oldest first, and a result may stand in the next message of either side', async () => {
+  const late = claudeConversation('c-late', [call('query'), result('query', EXCERPT)], [said(REPLY)]);
+  late.chat_messages.reverse();
+  const split = claudeConversation('c-split', [call('query')], [result('query', EXCERPT)], [said(REPLY)]);
+  split.chat_messages[2]!.sender = 'human';
+  await engine.setConfig(LIBRARIES_ATTACHED_KEY, 'true');
+  expect(await sync('claude', claudeBackend({ conversations: [late, split] }))).toMatchObject({ status: 'success', fetched: 2 });
+  const saved = await pages();
+  expect(saved).toHaveLength(2);
+  for (const page of saved) {
+    expect(page.body).toContain(ASKED);
+    expect(page.body).toContain(LIBRARY_REPLY_WITHHELD);
+    expect(JSON.stringify(page)).not.toContain('tents');
+  }
+});
+
+test('Claude: a full sync that fails for a saved conversation is made good by the next normal sync', async () => {
+  const backend: Backend = { conversations: [claudeConversation('c-1', [call('query'), result('query', 'No match'), said(REPLY)])] };
+  await engine.setConfig(LIBRARIES_ATTACHED_KEY, 'true');
+  await sync('claude', claudeBackend(backend));
+  backend.ignoresRenderAllTools = true;
+  expect(await sync('claude', claudeBackend(backend), {}, START + 7_200_000, { full: true })).toMatchObject({ unresolved: 1 });
+  expect((await pages())[0]!.body).toContain(REPLY);
+  backend.ignoresRenderAllTools = false;
+  expect(await sync('claude', claudeBackend(backend), {}, START + 10_800_000)).toMatchObject({ fetched: 1, unresolved: 0 });
+});
+
+test('Claude: tool steps in a form gbrain does not know are never saved on a brain with a library', async () => {
+  const step = result('query', EXCERPT);
+  const forms: Record<string, unknown> = {
+    'a new block type': [{ type: 'mcp_step', tool: 'query', output: EXCERPT }, said(REPLY)],
+    'a gbrain read as another kind of call': [{ ...call('query'), type: 'mcp_tool_use' }, said(REPLY)],
+    'a new block type with nothing in it': [{ type: 'tool_step_ref', ref: 'r-1' }, said(REPLY)],
+    'a block that is not an object': [null, said(REPLY)],
+    'a call without a name': [{ type: 'tool_use', id: 't1', tool: 'query' }, step, said(REPLY)],
+    'a result that names no tool': [{ type: 'tool_result', content: [said(EXCERPT)] }, said(REPLY)],
+    'a result that points somewhere else': [call('query'), { ...step, content: [{ type: 'content_ref', ref: 'r-1' }] }, said(REPLY)],
+    'a result that is an object': [call('query'), { ...step, content: { ref: 'r-1' } }, said(REPLY)],
+    'a text item without text': [call('query'), { ...step, content: [{ type: 'text', ref: 'r-1' }] }, said(REPLY)],
+    'a differently worded notice': [said('```\nThis block is not supported in this view\n```'), said(REPLY)],
+    'a notice in place of the result text': [call('query'), result('query', NOTICE), said(REPLY)],
+    'an empty result': [call('query'), { ...step, content: [] }, said(REPLY)],
+    'a result with no text in it': [call('query'), result('query', ' '), said(REPLY)],
+    'two calls and one result': [{ ...call('query'), id: null }, { ...call('query'), id: null }, { ...result('query', 'No match'), tool_use_id: null }, said(REPLY)],
+    'a result for a call that is not there': [{ ...step, name: undefined, tool_use_id: 't9' }, said(REPLY)],
+    'a shell command that reads gbrain, without its result': [{ ...call('bash'), input: { command: 'gbrain query parks' } }, said(REPLY)],
+  };
+  const conversations = Object.values(forms).map((content, i) => claudeConversation(`c-${i}`, content as Block[]));
+  const flat = claudeConversation('c-flat', []);
+  Object.assign(flat.chat_messages[1]!, { content: undefined, text: REPLY });
+  const emptied = claudeConversation('c-emptied', []);
+  Object.assign(emptied.chat_messages[1]!, { text: REPLY });
+  const tool = claudeConversation('c-tool', [step], [said(REPLY)]);
+  tool.chat_messages[1]!.sender = 'tool';
+  const rendered = claudeConversation('c-rendered', [said(REPLY)]);
+  Object.assign(rendered.chat_messages[1]!, { text: `${NOTICE}\n\n${REPLY}` });
+  const undated = claudeConversation('c-undated', [call('query'), step], [said(REPLY)]);
+  undated.chat_messages[2]!.created_at = '';
+  const all = [...conversations, flat, emptied, tool, rendered, undated];
+  await engine.setConfig(LIBRARIES_ATTACHED_KEY, 'true');
+  const backend = async (raw: string) => {
+    const id = /chat_conversations\/([^/?]+)/.exec(raw)?.[1];
+    return id ? Response.json(all.find((c) => c.uuid === id)) : claudeBackend({ conversations: all })(raw);
+  };
+  const r = await sync('claude', backend);
+  expect(r).toMatchObject({ status: 'partial', fetched: 0, fetchErrors: all.length, unresolved: all.length });
+  expect(await pages()).toEqual([]);
 });
 
 test('Claude: a gbrain read whose result is missing counts as hidden; without a library the conversation is saved', async () => {
@@ -132,6 +209,39 @@ test('Claude: a gbrain read whose result is missing counts as hidden; without a 
   await engine.unsetConfig(LIBRARIES_ATTACHED_KEY);
   await sync('claude', claudeBackend({ conversations }), {}, START + 48 * 3_600_000);
   expect((await pages()).map((p) => p.body.includes(REPLY))).toEqual([true, true]);
+});
+
+test('Claude: an attached library counts also when the setting that records it was cleared', async () => {
+  await insertLibraryRow(engine, {
+    libraryId: 'lib-1', librarySlug: 'sf-call-1906', title: 'Example library', backend: 'local', endpoint: null, region: null, bucket: null,
+    prefix: '', localPath: null, credentialRef: null, adapterId: 'newspaper-ocr', manifestPath: null, metadataJson: {},
+  });
+  await engine.unsetConfig(LIBRARIES_ATTACHED_KEY);
+  const conversations = [claudeConversation('c-1', [call('query'), said(REPLY)])];
+  expect(await sync('claude', claudeBackend({ conversations }))).toMatchObject({ fetched: 0, fetchErrors: 1, unresolved: 1 });
+  expect(await pages()).toEqual([]);
+});
+
+test('Claude: a conversation that failed and comes back empty stays unresolved until its messages are back', async () => {
+  const whole = claudeConversation('c-1', [call('query'), result('query', 'No match'), said(REPLY)]);
+  const other = claudeConversation('c-2', [said('Hello.')]);
+  const backend: Backend = { conversations: [whole], ignoresRenderAllTools: true };
+  await engine.setConfig(LIBRARIES_ATTACHED_KEY, 'true');
+  await sync('claude', claudeBackend(backend));
+  Object.assign(backend, { conversations: [{ ...whole, chat_messages: [] }, other], ignoresRenderAllTools: false });
+  expect(await sync('claude', claudeBackend(backend), {}, START + 7_200_000)).toMatchObject({ status: 'partial', unresolved: 1, hint: expect.stringContaining('1 came without the results') });
+  backend.conversations = [whole, other];
+  expect(await sync('claude', claudeBackend(backend), {}, START + 10_800_000)).toMatchObject({ fetched: 1, unresolved: 0 });
+  expect((await pages()).filter((p) => p.body.includes(REPLY))).toHaveLength(1);
+});
+
+test('files an interrupted sync left behind are removed by the next one, and a running sync keeps its own', async () => {
+  const dead = Bun.spawnSync(['true']).pid;
+  const running = `2026-11-19-b0.p${process.ppid}.json`;
+  mkdirSync(spoolDir('claude'), { recursive: true });
+  for (const name of [`2026-11-19-b0.p${dead}.json`, `2026-11-19-b1.p${dead}.json.tmp`, `2026-11-19-b2.json.tmp-${dead}`, '2026-11-19-b3.json', running]) writeFileSync(join(spoolDir('claude'), name), '[]');
+  expect(await sync('claude', claudeBackend({ conversations: [] }))).toMatchObject({ status: 'nothing_new' });
+  expect(readdirSync(spoolDir('claude'))).toEqual([running]);
 });
 
 test('ChatGPT: the reply after a library excerpt is withheld', async () => {
@@ -152,7 +262,7 @@ test('ChatGPT: the reply after a library excerpt is withheld', async () => {
 });
 
 test('large tool results are read in more than one file, and every conversation is counted once', async () => {
-  const big = 'x'.repeat(Math.ceil(CONNECTOR_SPOOL_BYTES * 0.6));
+  const big = '\u4e00'.repeat(Math.ceil(CONNECTOR_SPOOL_BYTES * 0.4 / 3)); // three bytes a character
   const conversations = ['c-1', 'c-2', 'c-3'].map((id) => claudeConversation(id, [call('view'), result('view', big), said(REPLY)]));
   const files: Array<{ path: string; ids: string[] }> = [];
   const runIngest = async (_engine: unknown, opts: { paths: string[] }): Promise<TranscriptsIngestResult> => {

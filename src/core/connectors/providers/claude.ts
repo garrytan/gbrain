@@ -28,7 +28,7 @@
 import type { HostSpecTarget } from '../../bootstrap/host-specs.ts';
 import { ConnectorRunLimitError, probeFailure } from '../client.ts';
 import type { ConnectorClient } from '../client.ts';
-import { LIBRARY_SERVING_TOOL_RE } from '../../libraries/session-mark.ts';
+import { servesLibraryText } from '../../libraries/session-mark.ts';
 import { toIso } from './chatgpt.ts';
 import type {
   ChatHistoryProvider,
@@ -89,11 +89,15 @@ interface MsgRow {
   sender?: string;
   created_at?: string;
   text?: string;
-  content?: Array<{ type?: string; text?: string; id?: unknown; name?: unknown; tool_use_id?: unknown; content?: unknown }>;
+  content?: Array<{ type?: string; text?: string; id?: unknown; name?: unknown; input?: unknown; tool_use_id?: unknown; content?: unknown }>;
 }
 
+/** The forms this reader knows. Anything else could be a tool step it can't read. */
+const READABLE_BLOCKS: ReadonlySet<unknown> = new Set(['text', 'thinking', 'redacted_thinking', 'tool_use', 'tool_result', 'flag']);
+const PERSON_BLOCKS: ReadonlySet<unknown> = new Set(['image', 'document', 'file', 'voice_note']);
 /** What claude.ai shows, usually in a code fence, for a block it doesn't send. */
-const HIDDEN_BLOCK_RE = /^(?:```[^\n]*\n)?\s*This block is not supported on your current device yet\.\s*(?:```)?$/;
+const NOTICE = 'This block is not supported';
+const NOTICE_LINE_RE = new RegExp(`^\\s*${NOTICE}\\b`, 'gm');
 
 /** Every chat-capable org (an org that declares no capabilities counts), the first CLAUDE_MAX_ORGS of them. */
 async function resolveOrgs(client: ConnectorClient, signal?: AbortSignal): Promise<{ ids: string[]; dropped: number }> {
@@ -136,13 +140,41 @@ function messageText(m: MsgRow): string {
   return '';
 }
 
-/** Whether a reply can follow a gbrain read whose result the response leaves out. */
+const noticesIn = (text: string | undefined): number => text?.match(NOTICE_LINE_RE)?.length ?? 0;
+
+/** Whether a result holds text to look in, and nothing in a form this reader doesn't know. */
+function isReadableResult(content: unknown): boolean {
+  if (typeof content === 'string') return !!content.trim() && !noticesIn(content);
+  return Array.isArray(content) && content.length > 0
+    && content.every((c) => (typeof c === 'string' ? isReadableResult(c) : c?.type === 'text' ? isReadableResult(c.text) : c?.type === 'knowledge' || c?.type === 'image'));
+}
+
+/** Whether the response leaves out what a gbrain read returned, or holds a step in a form or an order this reader can't follow. */
 function hidesToolResults(rows: readonly MsgRow[]): boolean {
-  const blocks = rows.filter((m) => m?.sender === 'assistant' && Array.isArray(m.content)).flatMap((m) => m.content!).filter(Boolean);
-  if (blocks.some((b) => b.type === 'text' && HIDDEN_BLOCK_RE.test(b.text?.trim() ?? ''))) return true;
-  const results = blocks.filter((b) => b.type === 'tool_result');
-  return blocks.some((b) => b.type === 'tool_use' && typeof b.name === 'string' && LIBRARY_SERVING_TOOL_RE.test(b.name)
-    && !results.some((r) => r.content != null && (b.id ? r.tool_use_id === b.id : r.name === b.name)));
+  const calls: Array<{ id: unknown; name: string }> = [];
+  const callIds = new Set<unknown>();
+  for (const m of rows) {
+    if (!m || (m.sender !== 'assistant' && m.sender !== 'human') || Number.isNaN(Date.parse(m.created_at ?? ''))) return true;
+    const blocks = Array.isArray(m.content) ? m.content : [];
+    if (m.sender === 'assistant' && m.text?.trim() && blocks.length === 0) return true;
+    if (m.sender === 'assistant' && noticesIn(m.text) > blocks.filter((b) => b?.type !== 'text').length) return true;
+    for (const b of blocks) {
+      if (!READABLE_BLOCKS.has(b?.type) && !(m.sender === 'human' && PERSON_BLOCKS.has(b?.type))) return true;
+      if (m.sender === 'assistant' && b.type === 'text' && noticesIn(b.text)) return true;
+      if (b.type === 'tool_use') {
+        if (typeof b.name !== 'string' || !b.name) return true;
+        if (b.id) callIds.add(b.id);
+        if (servesLibraryText(b.name, b.input)) calls.push({ id: b.id, name: b.name });
+      } else if (b.type === 'tool_result') {
+        const open = calls.findIndex((c) => (c.id ? c.id === b.tool_use_id : c.name === b.name));
+        if (!b.name && !(b.tool_use_id && callIds.has(b.tool_use_id))) return true;
+        const serves = open >= 0 || (typeof b.name === 'string' && servesLibraryText(b.name, ''));
+        if (serves && !isReadableResult(b.content)) return true;
+        if (open >= 0) calls.splice(open, 1);
+      }
+    }
+  }
+  return calls.length > 0;
 }
 
 export const claudeProvider: ChatHistoryProvider = {
@@ -249,7 +281,11 @@ export const claudeProvider: ChatHistoryProvider = {
     }
     // Normalize each message to the {uuid, sender, created_at, text, content} the
     // claude-export adapter parses (assemble text from content blocks).
-    const chat_messages = rawMsgs.map((m) => ({
+    // Oldest first: the adapter withholds what comes after library text.
+    const ordered = rawMsgs.every((m) => !Number.isNaN(Date.parse(m?.created_at ?? '')))
+      ? [...rawMsgs].sort((a, b) => Date.parse(a.created_at!) - Date.parse(b.created_at!))
+      : rawMsgs;
+    const chat_messages = ordered.map((m) => ({
       uuid: typeof m.uuid === 'string' ? m.uuid : '',
       sender: m.sender,
       created_at: typeof m.created_at === 'string' ? m.created_at : '',

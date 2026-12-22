@@ -49,11 +49,11 @@ import {
 } from './client.ts';
 import type { ConnectorFetch } from './client.ts';
 import { getConnectorProvider } from './registry.ts';
-import { LIBRARIES_ATTACHED_KEY } from '../engine-sql/libraries.ts';
+import { anyLibraryKnown, LIBRARIES_ATTACHED_KEY } from '../engine-sql/libraries.ts';
 import { resolveCredential } from './credentials.ts';
 import { CONNECTOR_SPOOL_BATCH, CONNECTOR_SPOOL_BYTES, pruneSpool, removeSpool, writeSpool } from './spool.ts';
 import type { ChatHistoryProvider, ConnectorProviderName, ConversationStub, ProbeResult } from './types.ts';
-import { QUARANTINE_ATTEMPTS, fullSyncArgv, planConnectorFetch, readFailedLedger, recordFailedAttempt } from './failed-ledger.ts';
+import { QUARANTINE_ATTEMPTS, TOOL_RESULTS_MISSING, fullSyncArgv, planConnectorFetch, readFailedLedger, recordFailedAttempt, toolResultsNote } from './failed-ledger.ts';
 import {
   authErrorAtKey,
   connectorSourceKey,
@@ -270,6 +270,9 @@ export async function runConnectorSync(
     return { ...base, status: 'auth_required', hint: provider.sessionInstructions() };
   }
 
+  // Batches are removed inline; this clears what an interrupted sync left behind.
+  if (!opts.dryRun) pruneSpool(opts.provider);
+
   const client = buildClient(provider, resolved.cred, opts, deps);
 
   // Probe first: a dead credential must not burn a full list+fetch.
@@ -376,15 +379,12 @@ export async function runConnectorSync(
     let spools = 0;
     for (const stub of batch) {
       if (opts.signal?.aborted) break;
-      if (convBytes >= CONNECTOR_SPOOL_BYTES) await ingestBatch();
+      let conv: Record<string, unknown>;
       try {
-        const conv = await provider.fetchConversation(client, stub.id, { signal: opts.signal, orgId: stub.orgId });
-        if (provider.hidesToolResults?.(conv) && await engine.getConfig(LIBRARIES_ATTACHED_KEY)) {
-          throw new Error(`${opts.provider}: the response leaves out what a tool returned, so text from an attached library can't be kept out of this conversation; it was not imported`);
+        conv = await provider.fetchConversation(client, stub.id, { signal: opts.signal, orgId: stub.orgId });
+        if (provider.hidesToolResults?.(conv) && (await engine.getConfig(LIBRARIES_ATTACHED_KEY) || await anyLibraryKnown(engine))) {
+          throw Object.assign(new Error(`${opts.provider}: the response leaves out what a tool returned, so the conversation can't be checked for library text and was not saved`), { code: TOOL_RESULTS_MISSING });
         }
-        convs.push(conv);
-        convStubs.push(stub);
-        convBytes += JSON.stringify(conv).length;
         fetched++;
         consecutiveFetchFailures = 0;
         opts.onProgress?.({ phase: 'fetch', listed: stubs.length, fetched, imported: importedTotal });
@@ -401,7 +401,7 @@ export async function runConnectorSync(
           return { ...base, status: term, listed: stubs.length, fetched, fetchErrors, spoolPaths, hint: terminalHint(term, provider) };
         }
         fetchErrors++;
-        const attempts = recordFailure(stub, null);
+        const attempts = recordFailure(stub, (e as { code?: unknown } | null)?.code === TOOL_RESULTS_MISSING ? TOOL_RESULTS_MISSING : null);
         log(`[connector] fetch error for ${stub.id} (attempt ${attempts}): ${e instanceof Error ? e.message : String(e)}`);
         const providerWide = e instanceof ConnectorNetworkError || (e instanceof ConnectorHttpError && e.status >= 500);
         consecutiveFetchFailures = providerWide ? consecutiveFetchFailures + 1 : 0;
@@ -409,7 +409,13 @@ export async function runConnectorSync(
           base.stopReason = 'consecutive_fetch_failures';
           break;
         }
+        continue;
       }
+      const bytes = Buffer.byteLength(JSON.stringify(conv));
+      if (convs.length && convBytes + bytes > CONNECTOR_SPOOL_BYTES) await ingestBatch();
+      convs.push(conv);
+      convStubs.push(stub);
+      convBytes += bytes;
     }
     if (convs.length) await ingestBatch();
     await saveLedgers();
@@ -421,6 +427,7 @@ export async function runConnectorSync(
      */
     function recordFailure(stub: ConversationStub, code: string | null): number {
       const { attempts } = recordFailedAttempt(failed, stub, now(), code);
+      delete synced[stub.id]; // a --full fetch of a saved revision that fails has to be tried again
       if (attempts >= QUARANTINE_ATTEMPTS) quarantined.push(stub.id);
       else if (!retryIds.has(stub.id)) blockingFailures++;
       return attempts;
@@ -446,14 +453,17 @@ export async function runConnectorSync(
         if (!r.cleanScan) allBatchesClean = false;
         // A file-level problem (unreadable spool, drift, dropped lines) fails
         // the whole batch; otherwise each conversation stands on its own
-        // session outcome. A conversation with no session had nothing to import.
+        // session outcome. A conversation with no session had nothing to import,
+        // unless an earlier failure recorded a code: then it had messages, and
+        // coming back without them doesn't settle it.
         const fileFailed = r.files.some(f => f.error || f.drift || f.truncated || f.skippedLines > 0);
         const sessions = new Map(r.files.flatMap(f => f.sessions).map(s => [s.sessionId, s]));
         for (const stub of convStubs) {
           const session = sessions.get(stub.id);
-          if (fileFailed || session?.error) {
+          const emptied = !session && !!failed[stub.id]?.code;
+          if (fileFailed || emptied || session?.error) {
             const attempts = recordFailure(stub, session?.code ?? null);
-            log(`[connector] ingest error for ${stub.id} (attempt ${attempts}): ${session?.error ?? 'spool file failed to ingest'}`);
+            log(`[connector] ingest error for ${stub.id} (attempt ${attempts}): ${session?.error ?? (fileFailed ? 'spool file failed to ingest' : 'the conversation came back without its messages')}`);
             continue;
           }
           // An accepted write still publishing is neither synced nor a failure: the next run waits on the same
@@ -526,11 +536,8 @@ export async function runConnectorSync(
   // Embed kickoff (engine-branched; below-threshold is a no-op).
   base.embedKickoff = await maybeKickoffEmbed(engine, sourceId, importedTotal, opts, deps, log);
 
-  // Prune the spool dir (belt-and-suspenders; batches already removed inline).
-  pruneSpool(opts.provider, 0);
-
   base.unresolved = Object.keys(failed).length;
-  base.hint = unresolvedHint(base, opts.provider, sourceId) ?? base.hint;
+  base.hint = unresolvedHint(base, opts.provider, sourceId, toolResultsNote(Object.values(failed))) ?? base.hint;
   base.status =
     fetchErrors > 0 || capped || !allBatchesClean || listErrored || aborted || base.stopReason || base.unresolved > 0 || base.pending.length > 0
       ? 'partial'
@@ -541,7 +548,7 @@ export async function runConnectorSync(
 }
 
 /** What the run left unarchived (failed or still publishing) and the command that shows it. */
-function unresolvedHint(base: ConnectorSyncResult, provider: ConnectorProviderName, sourceId: string): string | undefined {
+function unresolvedHint(base: ConnectorSyncResult, provider: ConnectorProviderName, sourceId: string, toolResults: string): string | undefined {
   const parts: string[] = [];
   if (base.stopReason === 'consecutive_fetch_failures') {
     parts.push(`Stopped after ${CONSECUTIVE_FETCH_FAILURE_LIMIT} conversation fetches failed in a row; the provider may be ` +
@@ -555,6 +562,7 @@ function unresolvedHint(base: ConnectorSyncResult, provider: ConnectorProviderNa
     parts.push(
       `${base.unresolved} conversation(s) not archived yet; sync retries them automatically ` +
       `(\`gbrain connectors status ${provider} --json\` lists them).` +
+      (toolResults ? ` ${toolResults}.` : '') +
       (base.held.length
         ? ` ${base.held.length} recorded before their organization was tracked need one full re-sync, which ` +
           `re-downloads the whole history: ask the user, then run \`${fullSyncArgv(provider, sourceId).join(' ')}\`.`
