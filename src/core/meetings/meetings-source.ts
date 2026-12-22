@@ -61,8 +61,12 @@ export interface MeetingsState extends Record<string, unknown> {
   committed_to: string | null;
   /** The window in progress: bounds fixed at its start, and the meetings already published from it. */
   window: { from: string; to: string; done: string[] } | null;
-  /** Meetings published in the lookback horizon, for deletion detection: id → page path and start time. */
-  seen: Record<string, { path: string; started_at: string }>;
+  /**
+   * Meetings published in the lookback horizon, for deletion detection: id → page path and start time. One found
+   * deleted upstream is `deleting`, and stays past the horizon until its page and file are gone (`kept_blob`: what is
+   * committed of a file kept for a local edit).
+   */
+  seen: Record<string, { path: string; started_at: string; deleting?: true; kept_blob?: string }>;
   /** Meetings the provider was still processing: fetched directly every run until final or gone. */
   pending: Record<string, { started_at: string }>;
   /** Unmanaged account pin (managed brains pin in the connector state row). */
@@ -215,7 +219,12 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
       if (listed.stubs.has(key) || state.pending[key]) continue;
       await handle(key, async () => {
         const record = await provider!.fetchMeeting(key, { transcript: cfg.transcript === 'full', signal });
-        if (!record) { holds.drop(key); return; }
+        if (!record) {
+          const path = await existingPath(engine, sourceId, key);
+          if (path) state.seen[key] = { path, started_at: state.seen[key]?.started_at ?? window.from, deleting: true };
+          holds.drop(key);
+          return;
+        }
         if (!record.isFinal) { state.pending[key] = { started_at: record.startedAt }; summary.deferred++; return; }
         await publishMeeting(ctx, record);
         state.seen[key] = { path: (await existingPath(engine, sourceId, key)) ?? meetingPagePath(record), started_at: record.startedAt };
@@ -224,18 +233,22 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
 
     if (listed.stable) {
       for (const [id, entry] of Object.entries(state.seen)) {
-        if (entry.started_at < window.from || entry.started_at >= window.to || listed.stubs.has(id) || state.pending[id]) continue;
+        if (listed.stubs.has(id) || state.pending[id]) continue;
+        if (!entry.deleting && (entry.started_at < window.from || entry.started_at >= window.to)) continue;
         await handle(id, async () => {
-          if (await provider!.fetchMeeting(id, { transcript: false, signal })) return;
-          await deleteMeeting(ctx, id, entry.path);
-          delete state.seen[id];
+          // A page already out of the brain only has its kept file left to remove; the provider is not asked again.
+          const settled = entry.deleting && !await existingPath(engine, sourceId, id);
+          if (!settled && await provider!.fetchMeeting(id, { transcript: false, signal })) { delete entry.deleting; return; }
+          entry.deleting = true;
+          const kept = await deleteConnectorPage(ctx, entry.path, `meetings(${sourceId}): ${id} deleted upstream`, 'the meeting was deleted upstream', { keptBlob: entry.kept_blob });
+          if (kept === null) delete state.seen[id]; else entry.kept_blob ??= kept;
           holds.drop(id);
         }, null);
       }
       const unfinished = ordered.some(stub => !done.has(stub.id) && !state.pending[stub.id] && !holds.isHeld(stub.id));
       if (!unfinished) {
         const horizon = closeCoverageWindow(state, cfg.lookbackDays);
-        for (const [id, entry] of Object.entries(state.seen)) if (Date.parse(entry.started_at) < horizon) delete state.seen[id];
+        for (const [id, entry] of Object.entries(state.seen)) if (!entry.deleting && Date.parse(entry.started_at) < horizon) delete state.seen[id];
       } else summary.status = 'partial';
     } else {
       summary.status = 'partial';
@@ -308,10 +321,6 @@ export async function publishMeeting(ctx: PublishCtx, record: MeetingRecord): Pr
     privateMessage: `meetings(${ctx.sourceId}): ${record.id} is private; database only`,
     retireReason: 'the meeting changed upstream',
   });
-}
-
-async function deleteMeeting(ctx: PublishCtx, meetingId: string, relPath: string): Promise<void> {
-  await deleteConnectorPage(ctx, relPath, `meetings(${ctx.sourceId}): ${meetingId} deleted upstream`, 'the meeting was deleted upstream');
 }
 
 /** Facts and embeddings for the pages this run published (the connector path has no sync finalize). */
