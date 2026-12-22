@@ -24,23 +24,24 @@ export interface RetireFactsResult { retired: number; pages: string[]; failed: n
 /** The backstop session id a connector page's facts are extracted under. */
 export const connectorFactsSession = (sourceId: string, slug: string) => `connector:${sourceId}:${slug}`;
 
-interface FactRow { id: number; row_num: number | null; source_markdown_slug: string | null; entity_slug: string | null }
+interface FactRow { id: number; row_num: number | null; source_markdown_slug: string | null; entity_slug: string | null; fact: string }
 
-/** The facts extracted from a page: $1 source, $2 session, $3 slug, $4 slug as a LIKE prefix. */
-const EXTRACTED_FROM_PAGE_SQL = 'source_id=$1 AND (source_session=$2 OR context=$3 OR context LIKE $4)';
-const extractedFromPageParams = (sourceId: string, slug: string) =>
-  [sourceId, connectorFactsSession(sourceId, slug), slug, `${slug.replace(/[\\%_]/g, m => `\\${m}`)} %`];
+/** The facts extracted from a page: its unexpired ones, or every one, expired included. */
+function factsExtractedFromPage(engine: BrainEngine, sourceId: string, slug: string, which: 'active' | 'all'): Promise<FactRow[]> {
+  const pattern = `${slug.replace(/[\\%_]/g, m => `\\${m}`)} %`;
+  return engine.executeRaw<FactRow>(`SELECT id,row_num,source_markdown_slug,entity_slug,fact FROM facts
+    WHERE source_id=$1 AND (expired_at IS NULL OR $5) AND (source_session=$2 OR context=$3 OR context LIKE $4)
+    ORDER BY id`, [sourceId, connectorFactsSession(sourceId, slug), slug, pattern, which === 'all']);
+}
 
 /** The fence rows on the page itself that hold facts extracted from it, active or expired. */
-export async function factRowsExtractedFromPage(engine: BrainEngine, sourceId: string, slug: string): Promise<Array<{ row_num: number; fact: string }>> {
-  return engine.executeRaw<{ row_num: number; fact: string }>(`SELECT row_num,fact FROM facts
-    WHERE ${EXTRACTED_FROM_PAGE_SQL} AND source_markdown_slug=$3 AND row_num IS NOT NULL`, extractedFromPageParams(sourceId, slug));
+export async function factRowsExtractedFromPage(engine: BrainEngine, sourceId: string, slug: string): Promise<Map<number, string>> {
+  const rows = await factsExtractedFromPage(engine, sourceId, slug, 'all');
+  return new Map(rows.flatMap(row => row.source_markdown_slug === slug && row.row_num !== null ? [[Number(row.row_num), row.fact] as const] : []));
 }
 
 export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId: string; slug: string; reason: string; managed: boolean; ctx?: OperationContext }): Promise<RetireFactsResult> {
-  const rows = await engine.executeRaw<FactRow>(`SELECT id,row_num,source_markdown_slug,entity_slug FROM facts
-    WHERE ${EXTRACTED_FROM_PAGE_SQL} AND expired_at IS NULL
-    ORDER BY id`, extractedFromPageParams(input.sourceId, input.slug));
+  const rows = await factsExtractedFromPage(engine, input.sourceId, input.slug, 'active');
   const result: RetireFactsResult = { retired: 0, pages: [], failed: 0 };
   if (!rows.length) return result;
   if (!input.managed) {

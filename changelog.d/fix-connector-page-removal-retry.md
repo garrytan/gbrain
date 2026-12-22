@@ -6,7 +6,7 @@ important: regression
 ### Fixed
 - On a Git-recorded meetings or Slack source without the managed writer, rows gbrain strikes or extracts in a page's own facts table no longer count as your uncommitted edits. They made sync keep the file of a deleted item and refuse later upstream corrections. Any other uncommitted change, a facts row changed by hand included, is still kept.
 - A deletion whose commit fails is remembered and retried on every sync until the file is gone, past the lookback window too. A file already missing from the checkout is now removed from the latest commit as well, for deleted items and for pages that became private.
-- When a deleted item's file is kept for your uncommitted edits, sync finishes the removal after you discard them. If you commit them, the file stays.
+- When a deleted item's file is kept for your uncommitted edits, sync finishes the removal after you discard them. If you commit them, the file stays. An item that returns upstream meanwhile is imported again, and its file is not removed.
 
 ### Check your checkout
 Sync cannot find files that an earlier version already left behind. To look for them, run these in the brain checkout and review each result before you delete anything, because both can list unrelated files too:

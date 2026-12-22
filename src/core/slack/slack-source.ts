@@ -226,6 +226,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       commitMessage: `slack(${sourceId}): #${info.name.replace(/\s+/g, ' ').slice(0, 60)} ${day}\n\nslack_channel_id: ${info.id}\nslack_team_id: ${account.teamId}`,
       privateMessage: `slack(${sourceId}): ${info.id} ${day} is private; database only`,
       retireReason: 'the Slack day changed upstream',
+      keptBlob: state.channels[info.id]!.days[day]?.kept_blob,
     });
     state.channels[info.id]!.days[day] = { path: relPath, fp };
   };
@@ -311,7 +312,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       if (!holds.shouldAttempt(key) || slackDayStartMs(day, cfg.timezone) < from) continue;
       attemptedDays.add(day);
       const fp = slackDayFingerprint({ channel: info, messages, privateOnly: cfg.privateOnly });
-      if (!opts.full && ch.days[day]?.fp === fp && !retryDays.has(day) && !dueHeld.has(day)) continue;
+      if (!opts.full && ch.days[day]?.fp === fp && !ch.days[day]!.deleting && !retryDays.has(day) && !dueHeld.has(day)) continue;
       track(day, await handle(key, () => publishDay(info, day, messages, fp), slugifyPath(slackPagePath(channelId, day))));
     }
     for (const day of Object.keys(ch.days)) {
@@ -320,13 +321,12 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       attemptedDays.add(day);
       track(day, await handle(`${channelId}/${day}`, () => deleteDay(channelId, day), slugifyPath(ch.days[day]!.path)));
     }
-    // A removal decided while its day was in the window is finished however old the day is now. A day that is back
-    // upstream is published instead, and one whose page already left the brain only has its kept file left to remove.
+    // A removal decided while its day was in the window is finished however old the day is now, unless its messages are
+    // back upstream: then the day is published again.
     for (const [day, entry] of Object.entries(ch.days)) {
-      if (!entry.deleting || attemptedDays.has(day)) continue;
+      if (!entry.deleting || attemptedDays.has(day) || (byDay.has(day) && !holds.shouldAttempt(`${channelId}/${day}`))) continue;
       attemptedDays.add(day);
-      const slug = slugifyPath(entry.path);
-      track(day, await handle(`${channelId}/${day}`, async () => await pageExists(slug) || byDay.has(day) ? rebuildDay(info, day) : deleteDay(channelId, day), slug));
+      track(day, await handle(`${channelId}/${day}`, () => rebuildDay(info, day), slugifyPath(entry.path)));
     }
     // Held or previously failing days now outside the window are read again on their own without reopening older days to deletion.
     const deleteFloor = Math.max(from, runStart - cfg.lookbackDays * 86_400_000);

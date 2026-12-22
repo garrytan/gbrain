@@ -289,6 +289,26 @@ const { ['m-held-a']: _forgotten, ...seen } = (await state(f.id)).seen;
       await f.expectGone();
     });
 
+    for (const [when, days, renamed] of [['inside', 1, false], ['outside', 30, true]] as const) {
+      test(`a meeting back upstream ${when} the lookback, after its file was kept, is published again and never removed`, async () => {
+        const f = await fenced(`m-return-${when}`);
+        const [meeting] = f.meetings.splice(0, 1);
+        appendFileSync(f.file, NOTE);
+        expect((await f.sync(NOW + HOUR)).deleted).toBe(1);
+        f.meetings.push(renamed ? { ...meeting!, title: 'Renamed while away' } : meeting!);
+        for (const hours of [0, 1]) await f.sync(NOW + days * DAY + hours * HOUR);
+        expect(readFileSync(f.file, 'utf8')).toContain(NOTE);
+        expect((await livePages(f.id)).length).toBe(1);
+        git('checkout', '--', f.file);
+        for (const hours of [2, 3]) expect((await f.sync(NOW + days * DAY + hours * HOUR)).deleted).toBe(0);
+        expect((await livePages(f.id)).map((p) => p.source_path)).toContain(f.page.source_path);
+        expect((await livePages(f.id)).length).toBe(2);
+        expect(readFileSync(f.file, 'utf8')).toContain('Alpha v1.');
+        expect(git('status', '--porcelain', '--', f.file)).toBe('');
+        expect((await state(f.id)).seen[`${f.id}-a`]?.deleting).toBeUndefined();
+      });
+    }
+
     test('an operator who commits the kept file keeps it', async () => {
       const f = await fenced('m-commit');
       f.meetings.shift();
@@ -296,6 +316,18 @@ const { ['m-held-a']: _forgotten, ...seen } = (await state(f.id)).seen;
       await f.sync(NOW + HOUR);
       git('commit', '-q', '-m', 'notes: keep mine', '--', f.file);
       for (const hours of [2, 3]) await f.sync(NOW + hours * HOUR);
+      expect(readFileSync(f.file, 'utf8')).toContain(NOTE);
+      expect(inHead(f.file)).toBe(true);
+    });
+
+    test('an operator who folds the kept edit into the connector commit keeps it', async () => {
+      const f = await fenced('m-amend', false);
+      git('commit', '-q', '-m', 'meetings(m-amend): alpha', '--', f.file);
+      f.meetings.shift();
+      appendFileSync(f.file, NOTE);
+      await f.sync(NOW + HOUR);
+      git('commit', '-q', '--amend', '--no-edit', '--', f.file);
+      for (const days of [1, 30]) await f.sync(NOW + days * DAY);
       expect(readFileSync(f.file, 'utf8')).toContain(NOTE);
       expect(inHead(f.file)).toBe(true);
     });
@@ -394,6 +426,26 @@ const { ['m-held-a']: _forgotten, ...seen } = (await state(f.id)).seen;
       expect(existsSync(s.file)).toBe(false);
       expect(inHead(s.file)).toBe(false);
     });
+
+    for (const [when, days] of [['inside', 1], ['outside', 40]] as const) {
+      test(`a Slack day back upstream ${when} the lookback, after its file was kept, is published again and never removed`, async () => {
+        const s = await slackSource(`s-return-${when}`);
+        const messages = s.channel.messages;
+        appendFileSync(s.file, NOTE);
+        s.channel.messages = [];
+        await s.sync(NOW + HOUR);
+        expect(await livePages(s.id)).toEqual([]);
+        s.channel.messages = messages;
+        await s.sync(NOW + days * DAY);
+        expect(readFileSync(s.file, 'utf8')).toContain(NOTE);
+        git('checkout', '--', s.file);
+        for (const hours of [1, 2]) expect((await s.sync(NOW + days * DAY + hours * HOUR)).deleted).toBe(0);
+        expect((await livePages(s.id)).map((p) => p.source_path)).toEqual([s.page.source_path]);
+        expect(readFileSync(s.file, 'utf8')).toContain('Launch notes.');
+        expect(inHead(s.file)).toBe(true);
+        for (const day of Object.values((await state(s.id)).channels.CGENERAL01.days) as Array<{ deleting?: true }>) expect(day.deleting).toBeUndefined();
+      });
+    }
 
     test('a page that became private leaves the latest commit after a failed commit', async () => {
       const s = await slackSource('s-private');

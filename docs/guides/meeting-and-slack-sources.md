@@ -111,8 +111,10 @@ they never block an update or a deletion. A facts row you change by hand is.
 
 A deletion that Git refuses (a failing hook, a lock, a rebase in progress) is
 retried on every sync, however old the item is by then, until the file has left
-the checkout and the latest commit. As with any deletion, earlier commits still
-hold it.
+the checkout and the latest commit. An item that is back upstream before then is
+imported again and its file is not removed; a file kept for your edits is
+replaced only after you discard them. As with any deletion, earlier commits
+still hold a removed file.
 
 ## What is imported
 
