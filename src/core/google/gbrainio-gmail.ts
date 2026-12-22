@@ -25,7 +25,7 @@ import { promisify } from 'node:util';
 import { CredentialError } from '../creds/errors.ts';
 import { execFile } from '../spawn.ts';
 import { GoogleCursorExpiredError, type GmailListOptions } from './google-clients.ts';
-import { fitThreadBodies, trimQuotedReply, withoutQuoteMarks } from './google-render.ts';
+import { fitThreadBodies, trimQuotedReply } from './google-render.ts';
 import {
   bareAddress,
   isExcludedGmailMessage,
@@ -316,7 +316,7 @@ export class GbrainioGmailReader {
       }
       if (isExcludedGmailMessage(labelIds)) { excludedMessageCount++; continue; }
       const fromRaw = str(row.from);
-      let bodyText = trimQuotedReply(withoutQuoteMarks(str(row.body)));
+      let bodyText = trimQuotedReply(str(row.body));
       const omitted = row.omitted === true;
       if (omitted && !bodyText) bodyText = '_message omitted by gbrain.io (conversation cut to fit)_';
       const attachments = Array.isArray(row.attachments) ? (row.attachments as Array<Record<string, unknown>>) : null;

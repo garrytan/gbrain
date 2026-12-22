@@ -39,7 +39,7 @@ import {
   type GmailMessageMeta,
   type GmailThreadData,
 } from './types.ts';
-import { fitThreadBodies, htmlToText, trimQuotedReply, withoutQuoteMarks } from './google-render.ts';
+import { fitThreadBodies, messageBody, type BodyPiece } from './google-render.ts';
 import { GMAIL_MIME_LIMITS, gmailPartHeader, inspectGmailAttachments, walkGmailMime, type GmailMimePart } from './attachment-receipts.ts';
 import { calendarBaseUrl, gmailBaseUrl, peopleBaseUrl } from './base-url.ts';
 
@@ -409,8 +409,6 @@ function decodeB64Url(data: string): string {
   }
 }
 
-interface BodyPiece { text: string; isHtml: boolean }
-
 /** A text part's own body. Blank ones carry nothing, so they never win over a sibling that does. */
 function bodyPiece(p: GmailMimePart): BodyPiece[] {
   if ((p.mimeType !== 'text/plain' && p.mimeType !== 'text/html') || !p.body?.data) return [];
@@ -425,11 +423,10 @@ function bodyPiece(p: GmailMimePart): BodyPiece[] {
  * A message's own text, attachments and attached messages left out. Text split
  * around inline attachments arrives as several parts, all kept in order
  * (#13077); the children of a multipart/alternative are versions of one text,
- * so one is taken, plain over HTML. HTML is returned raw for the caller to
- * strip, joined first so a quote block can span an attachment.
+ * so one is taken, plain over HTML. HTML is returned raw for `messageBody`.
  */
-export function extractBody(part: RawGmailPart | undefined): { text: string; isHtml: boolean } {
-  if (!part) return { text: '', isHtml: false };
+export function extractBody(part: RawGmailPart | undefined): BodyPiece[] {
+  if (!part) return [];
   const below = new Map<string, BodyPiece[][]>();
   let pieces: BodyPiece[] = [];
   // Children come after their parent in the walk, so reversed they are resolved first and the root last.
@@ -442,13 +439,9 @@ export function extractBody(part: RawGmailPart | undefined): { text: string; isH
     const parent = path.slice(0, Math.max(0, path.lastIndexOf('.')));
     below.set(parent, [pieces, ...(below.get(parent) ?? [])]);
   }
-  if (pieces.length > 0) {
-    const isHtml = pieces.some((x) => x.isHtml);
-    return { text: pieces.map((x) => isHtml && !x.isHtml ? x.text.replace(/</g, '&lt;').replace(/>/g, '&gt;') : x.text).join('\n'), isHtml };
-  }
+  if (pieces.length > 0) return pieces;
   // Single-part messages sometimes carry data at the top level with no mimeType match.
-  if (!part.mimeType && !part.filename && part.body?.data) return { text: decodeB64Url(part.body.data), isHtml: false };
-  return { text: '', isHtml: false };
+  return !part.mimeType && !part.filename && part.body?.data ? [{ text: decodeB64Url(part.body.data), isHtml: false }] : [];
 }
 
 /**
@@ -623,8 +616,7 @@ export class GmailClient extends GoogleApiClient {
     const messages: GmailMessageMeta[] = rawMessages.map((m, index) => {
       const messageId = typeof m.id === 'string' && m.id ? m.id : `missing:${threadId}:${index}`;
       const fromRaw = header(m, 'From');
-      const { text: rawText, isHtml } = opts.metadataOnly ? { text: '', isHtml: false } : extractBody(m.payload);
-      const bodyText = trimQuotedReply(isHtml ? htmlToText(rawText, true) : withoutQuoteMarks(rawText));
+      const bodyText = opts.metadataOnly ? '' : messageBody(extractBody(m.payload));
       const internalDateMs = Number(m.internalDate ?? 0);
       const attachmentInspection = inspectGmailAttachments(m.payload, account, messageId, receiptBudget);
       receiptBudget -= Buffer.byteLength(JSON.stringify(attachmentInspection));
