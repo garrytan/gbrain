@@ -211,6 +211,19 @@ describe('the preview table', () => {
     }
   });
 
+  test('a help word lets no command through, whether or not it knows the flag', () => {
+    const open: string[] = [];
+    for (const command of Object.keys(CLI_FLAG_REGISTRY).filter(c => c !== 'call')) { // call refuses the flag itself
+      for (const tail of [['--help'], ['-h'], ['help'], ['#', '-h']]) {
+        const args = ['made-up-subcommand', '--dry-run', ...tail];
+        if (!previewsDryRun(command, args) && !dryRunRefusal(command, args)) open.push(`${command} ${args.join(' ')}`);
+      }
+    }
+    expect(open).toEqual([]);
+    expect(refused('secrets key export 0000000000000000 --out notes.txt --dry-run -h')?.message).toContain('nothing was run or changed');
+    expect(refused('secrets key export -h')).toBeNull();
+  });
+
   test('the shared validator agrees, and the refusal repeats no argument', () => {
     expect(validateCommandFlags('auth', ['revoke', 'ci-example', '--dry-run'])).toBe('--dry-run');
     expect(validateCommandFlags('auth', ['rescope', '--client', 'x', '--dry-run'])).toBeNull();
@@ -295,6 +308,11 @@ describe('the reported commands change nothing', () => {
     mkdirSync(dirname(vault), { recursive: true });
     writeFileSync(vault, '{}');
     for (const tail of [['--dry-run', '--help'], ['--dry-run', '#', '--help'], ['--help', '--dry-run']]) await refuses('connectors', 'logout', 'chatgpt', ...tail);
+    const out = join(home, 'notes.txt');
+    writeFileSync(out, 'kept');
+    await refuses('secrets', 'key', 'export', '0000000000000000', '--out', out, '--passphrase-stdin', '--dry-run', '-h');
+    expect(readFileSync(out, 'utf8')).toBe('kept');
+    rmSync(out);
     await refuses('connectors', 'auth', 'chatgpt', '--token', '--help', '--force', '--dry-run');
     await refuses('auth', 'revoke', 'ci-example', '--dry-run', '--help');
     expect(await tokens()).not.toContain('REVOKED');

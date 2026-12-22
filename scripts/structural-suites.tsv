@@ -86,7 +86,7 @@ test/claude-cli-recipe.test.ts	claude-cli LanguageModel — tool use	17	readFile
 test/claude-cli-recipe.test.ts	claude-cli recipe registration	2	readFileSync
 test/cli-dry-run-policy.test.ts	the preview table	9	readFileSync
 test/cli-dry-run-policy.test.ts	the reported commands change nothing	7	readFileSync
-test/cli-dry-run-policy.test.ts	zsh hands the comment of a pasted line over as arguments	7	readFileSync
+test/cli-dry-run-policy.test.ts	zsh hands the comment of a pasted line over as arguments	8	readFileSync
 test/cli-flag-equals.test.ts	#7619 refusals that keep consent, scope and targets right	28	readFileSync,source-surface-helper
 test/cli-flag-equals.test.ts	#7619 split rules	22	readFileSync,source-surface-helper
 test/cli-force-exit-teardown-arming.test.ts	cli.ts — disconnect hard-deadline armed at teardown entry, not before the op body	1	readFileSync,source-surface-helper

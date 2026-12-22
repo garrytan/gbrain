@@ -11,7 +11,7 @@
  *
  * Shared operations are not here: core/ops/dry-run.ts already guards every one
  * of them. A command whose registry row has no `--dry-run` keeps its
- * unknown-flag refusal.
+ * unknown-flag refusal, and refuses here when the line also has a help word.
  */
 import { opError, type OperationError } from '../core/ops/contract.ts';
 import { CLI_FLAG_REGISTRY } from '../core/cli-flag-registry.generated.ts';
@@ -218,7 +218,8 @@ export function dryRunRefusal(command: string, typedArgs: readonly string[]): Op
     return opError('invalid_params', `${asked} does not read ${token}, so nothing was run.`,
       `The flag is spelled --dry-run. Use that spelling where the command has a preview: gbrain ${command} --help.`);
   }
-  if (!dashboard && !legal!.includes('--dry-run')) return null;
+  // The unknown-flag check refuses it, but a line with a help word can reach the command's own handler first.
+  if (!dashboard && !legal!.includes('--dry-run') && !typedArgs.some(a => a === '--help' || a === '-h' || a === 'help')) return null;
   if (previewsDryRun(command, args)) {
     if (!args.some(a => a !== '--dry-run' && a.split('=')[0] === '--dry-run')) return null;
     return opError('invalid_params', `${asked} reads --dry-run as a switch, which takes no value (--dry-run=…), so nothing was run or changed.`, 'Write --dry-run on its own.');
