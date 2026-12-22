@@ -30,6 +30,7 @@ import { CALENDAR_HORIZON_DAYS, CalendarSyncWindow, planCalendarPage, staleCalen
 import { CalendarClient, calendarUnreadableStatus, CONTACT_PERSON_FIELDS, GoogleCursorExpiredError, GoogleSyncTokenRejectedError, PeopleClient } from './google-clients.ts';
 import { calendarRelPath, contactIdSlug, personSlugFromContact, renderCalendarEventPage, renderPersonPage } from './google-render.ts';
 import { contactHoldKey, DEFAULT_CALENDAR_ID, eventHoldKey, type CalendarEventData, type ContactData, type GoogleSourceState } from './types.ts';
+import { pathWithAdditions } from './hidden-pages.ts';
 import { deletePageByRelPath, importRendered, markPartial, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
 import { readIdentityReviews } from '../apple-contacts/identity-match.ts';
 import { identityLinksOn, linkGoogleContacts, unlinkGoogleContactPage, type ContactLinkCounts } from './contact-identity.ts';
@@ -286,16 +287,24 @@ async function applyContact(deps: GoogleSyncDeps, c: ContactData,
   // The id-keyed lookup, ownership, collision and staged-rename rules are shared with the apple-contacts source
   // (contact-page-apply.ts); the id lookup mirrors the calendar sweep's event_id keying.
   let existing: string | null = null;
+  let kept: string | null = null;
   await applyContactPage(c.resourceName, !!c.deleted, {
-    existingPath: async () => (existing = await contactPageRelPathByContactId(deps, c.resourceName)),
+    existingPath: async () => {
+      existing = await contactPageRelPathByContactId(deps, c.resourceName);
+      kept = await pathWithAdditions(deps.engine, deps.sourceId, existing);
+      return existing;
+    },
     owner: (relPath) => contactOwner(deps, relPath),
     baseSlug: () => personSlugFromContact(c, false, contactsDir),
     tombstoneSlugs: () => [personSlugFromContact(c, false, contactsDir), personSlugFromContact(c, true, contactsDir), contactIdSlug(c.resourceName, contactsDir)],
-    render: (collides) => renderPersonPage(
-      { ...c, groups: c.groups.map((g) => ({ id: g.id, name: sweep.groupNames[g.id] ?? null })) },
-      collides,
-      contactsDir,
-    ),
+    render: (collides) => {
+      const page = renderPersonPage(
+        { ...c, groups: c.groups.map((g) => ({ id: g.id, name: sweep.groupNames[g.id] ?? null })) },
+        collides,
+        contactsDir,
+      );
+      return page && kept ? { ...page, relPath: kept } : page;
+    },
     write: async (relPath, markdown) => {
       const affectedBefore = sweep.summary.pagesAffected.length;
       let landed = await importRendered(deps, relPath, markdown, sweep.activePack, sweep.summary, sweep.countedSlugs);
@@ -580,11 +589,13 @@ async function applyEvent(deps: GoogleSyncDeps, ev: CalendarEventData, range: Ca
   // Nothing is written or removed for an event that already ended before
   // the window, so skip the page lookup.
   if (side === 'before') return;
-  const change = planCalendarPage(side, page?.relPath ?? null, await calendarPageRelPathByEventId(deps, ev.id), calendarRelPath(ev));
+  const current = await calendarPageRelPathByEventId(deps, ev.id);
+  const target = page && (await pathWithAdditions(deps.engine, deps.sourceId, current) ?? page.relPath);
+  const change = planCalendarPage(side, target, current, calendarRelPath(ev));
   if (change.kind === 'remove') await deletePageByRelPath(deps, change.relPath, ctx.summary);
-  if (change.kind !== 'write' || !page) return;
+  if (change.kind !== 'write' || !page || !target) return;
   const legacyPage = /^\d{4}-\d{2}-\d{2}/.test(ev.startIso) ? renderCalendarEventPage(ev, { includeEventDate: false }) : null;
-  const landed = await importRendered(deps, page.relPath, page.markdown, ctx.activePack, ctx.summary, ctx.countedSlugs, {}, legacyPage?.markdown);
+  const landed = await importRendered(deps, target, page.markdown, ctx.activePack, ctx.summary, ctx.countedSlugs, {}, legacyPage?.markdown);
   if (change.retireAfter && landed !== null && landed !== slugifyPath(change.retireAfter) && await storedSlug(deps, landed) !== null) {
     await deletePageByRelPath(deps, change.retireAfter, ctx.summary);
   }

@@ -19,6 +19,7 @@ import { stableJson } from '../persistence/digest.ts';
 import { RECONCILE_SAFETY_KEYS } from '../persistence/reconcile-safety.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { materializeSegmentedBody } from '../page-body/ingest.ts';
+import { extractTimelineFromContent } from '../timeline-extract.ts';
 import { gmailRedactionOn, redactMailSecrets } from './gmail-redact.ts';
 
 const HEADING = '## Notes added to this page';
@@ -31,8 +32,10 @@ const renderedSql = (alias: string) => `COALESCE(starts_with(${alias}.write_orig
 
 /** SQL: a version `v` shows the same messages as the page `p`. */
 const sameMailSql = (v: string, p: string) => ['message_ids', 'message_id', 'message_count'].map((key) => `${v}.frontmatter->'${key}' IS NOT DISTINCT FROM ${p}.frontmatter->'${key}'`).join(' AND ');
+/** SQL: the version `v` holds what the page `p` holds. */
+const sameTextSql = (v: string, p: string) => ['compiled_truth', 'timeline', 'title', 'frontmatter', 'body_generation'].map((key) => `${v}.${key} IS NOT DISTINCT FROM ${p}.${key}`).join(' AND ');
 /** SQL: no writer is recorded for the text of `p`, and its whole history has no other text for the same messages: it is as gbrain rendered it before origins were recorded. */
-export const untouchedRenderSql = (p: string) => `(${p}.write_origin IS NULL AND ${p}.version_history_gap_at IS NULL AND NOT EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = ${p}.id AND ${sameMailSql('pv', p)}))`;
+export const untouchedRenderSql = (p: string) => `(${p}.write_origin IS NULL AND ${p}.version_history_gap_at IS NULL AND NOT EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = ${p}.id AND ${sameMailSql('pv', p)} AND NOT (${sameTextSql('pv', p)})))`;
 
 type Text = Pick<Page, 'compiled_truth' | 'timeline' | 'title'> & { frontmatter: Record<string, unknown> };
 type Rendered = Pick<ParsedMarkdown, 'compiled_truth' | 'timeline' | 'title' | 'frontmatter'>;
@@ -46,8 +49,18 @@ function split(body: string): { mail: string; section: string } {
 /** A page's mail alone, for a model that is to read only that. */
 export const withoutOwnText = (body: string): string => body.replace(SECTION_RE, '').trimEnd();
 
-/** A dated entry (its row carries it into the render), the heading of the timeline, or gbrain's own mark. */
-const DATED_RE = /^(?:## Timeline$|<!--\s*(?:timeline|gbrain:).*-->$|-\s+\*\*\d{4}-\d{2}-\d{2}\*\*|###\s+\d{4}-\d{2}-\d{2}\b)/;
+/** The heading of the timeline, or a line gbrain writes there itself. */
+const MARK_RE = /^(?:## Timeline$|<!--\s*(?:timeline|gbrain:).*-->$|-\s+\*\*\d{4}-\d{2}-\d{2}\*\*\s*\|\s*Referenced in\s+\[)/i;
+const ENTRY_RE = /^(?:-\s+\*\*|###\s+)\d{4}-\d{2}-\d{2}/;
+
+/** The lines of `timeline` the next render lacks. An entry's row carries it there; a dated line that is no stored entry has none. */
+async function withoutEntries(engine: BrainEngine, pageId: number, timeline: string): Promise<string> {
+  if (!timeline) return '';
+  const rows = await engine.executeRaw<{ date: string; summary: string }>("SELECT to_char(date, 'YYYY-MM-DD') AS date, summary FROM timeline_entries WHERE page_id = $1", [pageId]);
+  const stored = new Set(rows.map((r) => `${r.date} ${r.summary}`));
+  return timeline.split('\n').filter((line) => !MARK_RE.test(line.trim())
+    && !(ENTRY_RE.test(line.trim()) && extractTimelineFromContent(line.trim(), '').some((e) => stored.has(`${e.date} ${e.summary}`)))).join('\n').trim();
+}
 
 /** The parts of `text` whose lines are in none of `known`, counting a line that is there twice twice. */
 function added(text: string, ...known: string[]): string[] {
@@ -106,8 +119,7 @@ export async function ownTextOf(engine: BrainEngine, page: Page | null, render: 
     const text = { ...page, frontmatter: (page.frontmatter ?? {}) as Record<string, unknown> };
     const known = last?.text ?? render;
     found.push(...added(mail, split(known.compiled_truth).mail, ...(last?.sure ? [] : [split(render.compiled_truth).mail])), addedFields(text, known, render).join('\n'));
-    const timeline = added(page.timeline ?? '', known.timeline ?? '', render.timeline ?? '').join('\n\n');
-    found.push(timeline.split('\n').filter((line) => !DATED_RE.test(line.trim())).join('\n').trim());
+    found.push(await withoutEntries(engine, Number(page.id), added(page.timeline ?? '', known.timeline ?? '', render.timeline ?? '').join('\n\n')));
   }
   const kept = [section.trim(), ...found].filter(Boolean).join('\n\n').split('\n').filter((line) => line.trim() !== BEGIN && line.trim() !== END).join('\n').trim();
   return { text: kept && await gmailRedactionOn(engine) ? redactMailSecrets(kept) : kept, mixed: last === null && found.some(Boolean) };

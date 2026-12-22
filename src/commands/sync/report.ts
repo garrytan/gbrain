@@ -106,6 +106,9 @@ export function printSyncResult(result: SyncResult, sink: NodeJS.WriteStream = p
       `(${u.added} untracked/added, ${u.modified} modified, ${u.deleted} deleted) — ` +
       `commit them or run 'gbrain sync --working-tree'.`,
     );
+  for (const { source_id, slug } of result.kept_for_additions ?? []) {
+    write(`  NOTE: ${slug} was removed from Google, but you had added something to it. It stays stored and hidden, its text included, until you erase it: gbrain delete ${slug} --source-id ${source_id} --purge. To bring it back: gbrain restore ${slug} --source-id ${source_id}.`);
+  }
   if (result.removed_mail_in_history?.length) {
     write(`  NOTE: ${result.removed_mail_in_history.length} email page(s) keep a message that was removed from Gmail in their version history, which only you can read, on the command line: ${result.removed_mail_in_history.join(', ')}. `
       + "'gbrain pages prune-history <slug> --keep 0' previews clearing it (gbrain restore a hidden page first).");
@@ -128,7 +131,7 @@ export function printSyncResult(result: SyncResult, sink: NodeJS.WriteStream = p
     case 'synced':
       // Connector sources have no commit range.
       write(result.toCommit ? `Synced ${result.fromCommit?.slice(0, 8) ?? '<initial>'}..${result.toCommit.slice(0, 8)}:` : 'Synced:');
-      write(`  +${result.added} added, ~${result.modified} modified, -${result.deleted} ${result.deletes_permanent ? 'deleted for good' : 'soft-deleted (recoverable 72h by default)'}, R${result.renamed} renamed`);
+      write(`  +${result.added} added, ~${result.modified} modified, -${result.deleted} ${result.deletes_permanent || (result.deleted > 0 && result.deleted_for_good === result.deleted) ? 'deleted for good' : `soft-deleted (recoverable 72h by default${result.deleted_for_good ? `; ${result.deleted_for_good} of them deleted for good` : ''})`}, R${result.renamed} renamed`);
       write(`  ${result.chunksCreated} chunks created${result.embedded > 0 ? `, ${result.embedded} pages embedded` : ''}`);
       if (result.uncommitted) writeUncommittedNote(result.uncommitted);
       break;

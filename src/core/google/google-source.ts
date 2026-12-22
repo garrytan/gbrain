@@ -60,7 +60,7 @@ import { applyTierFrontmatter, classifyThreadTier, entryHash, isPrivateThread, t
 import { renderThreadPage, threadRelPath } from './google-render.ts';
 import { gmailRedactionOn, redactThreadBodies } from './gmail-redact.ts';
 import { googleHiddenPageSql } from '../engine-sql/google-hidden.ts';
-import { closeForRemovedMail, holdHiddenGmailPages, mayShowRemovedMail, releaseHiddenGmailPages, showsRemovedMail, threadPagePath, threadPages, withThreadAccess, type ThreadPage } from './hidden-pages.ts';
+import { closeForRemovedMail, holdHiddenGmailPages, mayShowRemovedMail, showsRemovedMail, threadPagePath, threadPages, withThreadAccess, type ThreadPage } from './hidden-pages.ts';
 import { OperationError } from '../ops/contract.ts';
 import {
   ALL_GOOGLE_SERVICES,
@@ -222,23 +222,22 @@ async function forgetRefusedPurgedThreads(deps: GoogleSyncDeps, managed: Managed
 const BACKFILL_BATCH_THREADS = 25;
 
 /**
- * Hides saved pages of a thread that its mail no longer goes to. While mail of the thread is still in Gmail, what is hidden
- * is what the page would show today plus what a person added, so a message that left Gmail, or text redaction now covers,
- * is written out first, with the limits of every page in `saved`. A page that shows a removed message and holds nothing a person added, or whose thread left Gmail
- * entirely, is purged a retention window later.
+ * Takes away saved pages of a thread that its mail no longer goes to. While mail of the thread is still in Gmail, what is
+ * hidden is what the page would show today plus what a person added, so a message that left Gmail, or text redaction now
+ * covers, is written out first, with the limits of every page in `saved`. A page is given up (`hidePages` without `keep`)
+ * when its thread left Gmail entirely, or when it shows a removed message and holds nothing a person added.
  */
-async function hideThreadPages(deps: GoogleSyncDeps, thread: GmailThreadData, fetched: GmailThreadData, pages: ThreadPage[], saved: ThreadPage[], activePack: ActivePack, summary: GoogleSyncSummary): Promise<number> {
+async function hideThreadPages(deps: GoogleSyncDeps, thread: GmailThreadData, fetched: GmailThreadData, pages: ThreadPage[], saved: ThreadPage[], activePack: ActivePack, summary: GoogleSyncSummary): Promise<void> {
   const live = pages.filter((p) => p.state === 'live');
   const hidden = pages.filter((p) => p.state === 'hidden');
   const left = (p: ThreadPage) => thread.messages.length === 0 || (!p.added && showsRemovedMail(p, thread));
-  await releaseHiddenGmailPages(deps.engine, deps.sourceId, hidden.filter(left).map((p) => p.slug));
   await holdHiddenGmailPages(deps.engine, deps.sourceId, hidden.filter((p) => !left(p)).map((p) => p.slug));
   const redacted = thread.messages.some((m, i) => m.bodyText !== fetched.messages[i]?.bodyText);
   for (const p of [...live, ...hidden]) {
     if (left(p) || !(redacted || mayShowRemovedMail(p, thread)) || !await rewriteForHiding(deps, thread, p, saved, activePack, summary)) continue;
     noteRemovedMail(summary, p, thread);
   }
-  return hidePages(deps, live.map((p) => ({ ...p, mailInGmail: !left(p) })));
+  await hidePages(deps, live.map((p) => ({ ...p, keep: !left(p) })), summary, hidden.filter(left));
 }
 
 function noteRemovedMail(summary: GoogleSyncSummary, page: ThreadPage | undefined, thread: GmailThreadData): void {
@@ -289,7 +288,7 @@ async function processThread(
     const saved = await threadPages(deps.engine, deps.sourceId, thread.threadId);
     const stalePages = saved.filter((p) => p.state === 'live');
     if (stalePages.length > 0) await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, stalePages.map((p) => p.slug), null);
-    summary.deleted += await hideThreadPages(deps, thread, fetched, saved, saved, activePack, summary);
+    await hideThreadPages(deps, thread, fetched, saved, saved, activePack, summary);
     seen.excludedSettled = true;
     const hadGraceHold = Boolean(deps.loopState?.loop_grace_holds?.[thread.threadId]);
     deps.processedThreads.add(thread.threadId);
@@ -359,7 +358,7 @@ async function processThread(
       const outcome = deps.managed.writeOutcome(importOut.pendingWriteId);
       if (outcome === 'committed') {
         await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, movedPages.map((p) => p.slug), slug);
-        summary.deleted += await hideThreadPages(deps, thread, fetched, movedPages, saved, activePack, summary);
+        await hideThreadPages(deps, thread, fetched, movedPages, saved, activePack, summary);
         seen.deletedSlugs = new Set(movedPages.map((p) => p.slug));
       } else {
         seen.movedPending = true;
@@ -372,7 +371,7 @@ async function processThread(
       }
     } else {
       await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, movedPages.map((p) => p.slug), slug);
-      summary.deleted += await hideThreadPages(deps, thread, fetched, movedPages, saved, activePack, summary);
+      await hideThreadPages(deps, thread, fetched, movedPages, saved, activePack, summary);
       seen.deletedSlugs = new Set(movedPages.map((p) => p.slug));
     }
   }
@@ -869,7 +868,7 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
     rewritten++;
     if (moved.length > 0) {
       await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, moved.map((p) => p.slug), seen.slug);
-      g.summary.deleted += await hidePages(deps, moved.map((p) => ({ ...p, mailInGmail: true })));
+      await hidePages(deps, moved.map((p) => ({ ...p, keep: true })), g.summary);
     }
   }
   if (rewritten > 0) {
@@ -1058,8 +1057,7 @@ async function reconcileGmailDeletes(
     deps.log(`[google] mass-delete guard refused ${stale.length} deletes for source ${deps.sourceId}`);
     return;
   }
-  await releaseHiddenGmailPages(deps.engine, deps.sourceId, stale.filter((p) => !p.live).map((p) => p.slug));
-  summary.deleted += await hidePages(deps, stale.filter((p) => p.live));
+  await hidePages(deps, stale.filter((p) => p.live), summary, stale.filter((p) => !p.live));
 }
 
 // ── Extract + embed (mirrors github-source's size-gated tail) ───────────────
@@ -1475,6 +1473,8 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
       ...(stoppedOnUsageLimit && !holds.summary().held ? { stopped_on: 'usage_limit' as const } : {}),
       ...(summary.status === 'partial' && summary.partialCauses?.length ? { partial_causes: summary.partialCauses } : {}),
       ...(loopsEnqueue ? { loops_enqueue: loopsEnqueue } : {}),
+      ...(summary.erased ? { deleted_for_good: summary.erased } : {}),
+      ...(summary.keptForAdditions ? { kept_for_additions: [...new Set(summary.keptForAdditions)].map((slug) => ({ source_id: sourceId, slug })) } : {}),
       ...(summary.removedMailInHistory ? { removed_mail_in_history: [...new Set(summary.removedMailInHistory)] } : {}),
       ...(summary.removedMailOnPage ? { removed_mail_on_page: summary.removedMailOnPage } : {}),
       ...connectorHoldsResult(sourceId, holds.summary()),

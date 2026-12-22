@@ -192,7 +192,7 @@ interface ConnectorIntent extends Record<string, unknown> {
   sourcePath: string | null;
   content?: string;
   googleReceipts?: GoogleReceipts;
-  googlePageId?: number; mailInGmail?: true; hide?: true;
+  googlePageId?: number; keep?: true; hide?: true;
   noEmbed: boolean;
   noSchemaPack: boolean;
   /** #9552: a Slack or meetings import queues no automatic fact extraction (`--no-extract`, or past the run's limit). Not part of the request identity. */
@@ -776,9 +776,9 @@ export class ManagedConnectorSync {
     if (done.pending) return { slug, chunks: 0, status: 'imported', created: done.created, pending: true, writeId: done.row.id };
     return { slug, chunks: Number(done.row.outcome?.chunks ?? 0), status: done.row.outcome?.noop ? 'skipped' : 'imported', created: done.row.outcome?.status === 'created' };
   }
-  async delete(slug: string, sourcePath: string | null, mailInGmail = false): Promise<boolean> {
+  async delete(slug: string, sourcePath: string | null, keep = false): Promise<boolean> {
     slug = slugifyPath(`${slug}.md`);
-    const done = await this.submit('connector_v2_delete', slug, sourcePath, mailInGmail ? { mailInGmail } : {});
+    const done = await this.submit('connector_v2_delete', slug, sourcePath, keep ? { keep } : {});
     if (!done.row) return false;
     return done.pending || done.row.outcome?.noop !== true;
   }
@@ -1378,7 +1378,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   }
   const deleteFile = p.kind === 'connector_v2_delete' ? await prepareFileTarget(engine, row, snapshot, null) : undefined;
   const hidePage = async (tx: BrainEngine) => { await tx.createVersion(row.slug, { sourceId: row.source_id }); await tx.softDeletePage(row.slug, { sourceId: row.source_id });
-    if (p.connector === 'google') await recordHiddenGooglePages(tx, row.source_id, [row.slug], p.mailInGmail === true || p.hide === true); };
+    if (p.connector === 'google') await recordHiddenGooglePages(tx, row.source_id, [row.slug], p.keep === true || p.hide === true); };
   if (p.kind === 'connector_v2_delete') return { observedRevision: snapshot?.revision ?? null, sourceExclusive: true, validate,
     file: deleteFile, ...databaseOnlyPublication(row, deleteFile),
     noop: !snapshot || snapshot.page.deleted_at != null, apply: async tx => {

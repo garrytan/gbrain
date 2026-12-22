@@ -25,7 +25,7 @@ import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
-import { recordHiddenGooglePages, type RemovedMailOnPage } from './hidden-pages.ts';
+import { pagesKeptForAdditions, pagesWithoutAdditions, recordHiddenGooglePages, releaseHiddenGmailPages, type RemovedMailOnPage } from './hidden-pages.ts';
 import { settleGmailHistory } from './gmail-history.ts';
 import { markRendered, ownTextOf, withOwnText } from './own-text.ts';
 import { parseMarkdown, serializePageToMarkdown, type ParseOpts } from '../markdown.ts';
@@ -148,6 +148,10 @@ export interface GoogleSyncSummary {
   partialItemCauses?: number;
   /** Threads per ingest tier, when the source sorts threads into tiers (ingest-tiers.ts). */
   ingestTiers?: Record<string, number>;
+  /** The pages among `deleted` that are erased, not hidden. */
+  erased?: number;
+  /** Pages whose item is gone upstream, hidden and kept because a person added something to them. */
+  keptForAdditions?: string[];
   /** Pages whose version history still holds a message this sweep saw had left Gmail (gmail-history.ts). */
   removedMailInHistory?: string[];
   /** Pages that still show part of a removed message (hidden-pages.ts closeForRemovedMail). */
@@ -372,7 +376,7 @@ export async function importRendered(
       if (edited()) throw drift();
       await markRendered(tx, deps.sourceId, done.slug);
       await settleGmailHistory(tx, deps.sourceId, done.slug);
-      if (out?.hide) await hideInTransaction(tx, deps.sourceId, [{ slug: done.slug, mailInGmail: true }]);
+      if (out?.hide) await hideInTransaction(tx, deps.sourceId, [{ slug: done.slug, keep: true }]);
       return done;
     });
     // An edit saved while the transaction ran stays in the file, and the next sync holds it.
@@ -394,36 +398,62 @@ export async function importRendered(
   }
 }
 
-/** A page a sweep takes away. `mailInGmail`: its mail is still in Gmail, so the automatic purge keeps it (hidden-pages.ts). */
-export interface HiddenPage { slug: string; source_path: string | null; mailInGmail?: boolean }
+/** A page a sweep takes away. `keep`: its item is still there upstream, so it is hidden and never purged by itself (hidden-pages.ts). */
+export interface HiddenPage { slug: string; source_path: string | null; keep?: boolean }
 
 const HIDE_BATCH = 200;
 
-async function hideInTransaction(tx: BrainEngine, sourceId: string, pages: ReadonlyArray<Pick<HiddenPage, 'slug' | 'mailInGmail'>>): Promise<number> {
+async function hideInTransaction(tx: BrainEngine, sourceId: string, pages: ReadonlyArray<Pick<HiddenPage, 'slug' | 'keep'>>): Promise<number> {
   const slugs = await tx.softDeletePages(pages.map((p) => p.slug), { sourceId });
-  for (const inGmail of [true, false]) await recordHiddenGooglePages(tx, sourceId, pages.filter((p) => !!p.mailInGmail === inGmail).map((p) => p.slug), inGmail);
+  for (const keep of [true, false]) await recordHiddenGooglePages(tx, sourceId, pages.filter((p) => !!p.keep === keep).map((p) => p.slug), keep);
   return slugs.length;
 }
 
-/** Soft-deletes the pages and removes their files; `gbrain restore` brings both back. Returns how many were live. */
-export async function hidePages(deps: Pick<GoogleSyncDeps, 'engine' | 'sourceId' | 'managed' | 'cfg'>, pages: readonly HiddenPage[]): Promise<number> {
-  let hidden = 0;
+type HideDeps = Pick<GoogleSyncDeps, 'engine' | 'sourceId' | 'managed' | 'cfg'>;
+type HideSummary = Pick<GoogleSyncSummary, 'deleted' | 'erased' | 'keptForAdditions'>;
+
+/** Takes the pages away (hidden-pages.ts says how) and removes their files, and adds what it did to `summary`. A page that is hidden already is given up when its item is gone. */
+export async function hidePages(deps: HideDeps, pages: readonly HiddenPage[], summary: HideSummary, hidden: readonly HiddenPage[] = []): Promise<void> {
+  const gone = [...pages, ...hidden].filter((p) => !p.keep).map((p) => p.slug);
+  const [clock] = gone.length > 0 ? await deps.engine.executeRaw<{ at: string }>('SELECT clock_timestamp()::text AS at') : [];
   if (deps.managed) {
-    for (const page of pages) if (await deps.managed.delete(page.slug, page.source_path, page.mailInGmail)) hidden++;
-    return hidden;
+    for (const page of pages) if (await deps.managed.delete(page.slug, page.source_path, page.keep)) summary.deleted++;
+    await releaseHiddenGmailPages(deps.engine, deps.sourceId, hidden.map((p) => p.slug));
+  } else {
+    const all = [...pages, ...hidden];
+    for (let i = 0; i < all.length; i += HIDE_BATCH) await takeAway(deps, all.slice(i, i + HIDE_BATCH), new Set(hidden.map((p) => p.slug)), summary);
   }
-  for (let i = 0; i < pages.length; i += HIDE_BATCH) {
-    const batch = pages.slice(i, i + HIDE_BATCH);
-    hidden += await maintenanceTransaction(deps.engine, (tx) => hideInTransaction(tx, deps.sourceId, batch));
-    for (const p of batch) {
-      if (!p.source_path) continue;
-      const file = join(deps.cfg.dir, p.source_path);
-      if (!isWriteTargetContained(file, deps.cfg.dir)) continue;
-      if ((await replaceableFile(deps.engine, deps.sourceId, p.slug, file, withStoredAdditions)).ok) removePageFile(deps, p.source_path);
-      else console.error(`[google] ${p.slug} is hidden, but ${p.source_path} is kept: it holds an edit the database does not have.`);
-    }
+  const kept = clock ? await pagesKeptForAdditions(deps.engine, deps.sourceId, gone, clock.at) : [];
+  if (kept.length > 0) (summary.keptForAdditions ??= []).push(...kept);
+}
+
+async function takeAway(deps: HideDeps, batch: readonly HiddenPage[], hidden: ReadonlySet<string>, summary: HideSummary): Promise<void> {
+  const fileOf = (p: HiddenPage) => {
+    const file = p.source_path ? join(deps.cfg.dir, p.source_path) : null;
+    return file && isWriteTargetContained(file, deps.cfg.dir) ? file : null;
+  };
+  const guards = new Map<string, Awaited<ReturnType<typeof replaceableFile>>>();
+  for (const p of batch) {
+    const file = fileOf(p);
+    if (file) guards.set(p.slug, await replaceableFile(deps.engine, deps.sourceId, p.slug, file, withStoredAdditions));
   }
-  return hidden;
+  const gone = batch.filter((p) => !p.keep && guards.get(p.slug)?.ok !== false).map((p) => p.slug);
+  const [soft, erased] = await maintenanceTransaction(deps.engine, async (tx) => {
+    const erase = await tx.deletePages(await pagesWithoutAdditions(tx, deps.sourceId, gone), { sourceId: deps.sourceId });
+    const rest = batch.filter((p) => !erase.includes(p.slug));
+    const count = await hideInTransaction(tx, deps.sourceId, rest.filter((p) => !hidden.has(p.slug)));
+    await releaseHiddenGmailPages(tx, deps.sourceId, rest.filter((p) => hidden.has(p.slug)).map((p) => p.slug));
+    return [count, erase.filter((slug) => !hidden.has(slug)).length] as const;
+  });
+  summary.deleted += soft + erased;
+  summary.erased = (summary.erased ?? 0) + erased;
+  for (const p of batch) {
+    const file = fileOf(p);
+    const guard = guards.get(p.slug);
+    if (!file || !guard) continue;
+    if (guard.ok && (guard.expectedFileBytes === null || !existsSync(file) || readFileSync(file, 'utf8') === guard.expectedFileBytes)) removePageFile(deps, p.source_path!);
+    else console.error(`[google] ${p.slug} is ${guard.ok ? 'gone' : 'hidden'}, but ${p.source_path} is kept: it holds an edit the database does not have.`);
+  }
 }
 
 function removePageFile(deps: Pick<GoogleSyncDeps, 'cfg'>, relPath: string): void {
@@ -442,6 +472,6 @@ export async function deletePageByRelPath(
     `SELECT slug FROM pages WHERE source_id = $1 AND source_path = $2 AND deleted_at IS NULL`,
     [deps.sourceId, relPath],
   );
-  summary.deleted += await hidePages(deps, rows.map((row) => ({ slug: row.slug, source_path: relPath })));
+  await hidePages(deps, rows.map((row) => ({ slug: row.slug, source_path: relPath })), summary);
   if (!deps.managed && rows.length === 0) removePageFile(deps, relPath);
 }

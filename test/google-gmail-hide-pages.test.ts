@@ -6,7 +6,7 @@ import { readPageAtTime, remoteMayRead } from '../src/core/belief/page-at-time.t
 import { markRendered } from '../src/core/google/own-text.ts';
 import { EXACT_AUTHOR_MARK } from '../src/core/persistence/content-author-schema.ts';
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import { gbrainioRunner, type GbrainioRunResult } from '../src/core/google/gbrainio-gmail.ts';
@@ -325,12 +325,67 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     await box.sync([promo(), PEER]);
     for (let i = 0; i < 2; i++) { await age(engine, box.id); await cleanup(engine, box); }
     expect((await box.rows()).map((r) => r.slug)).toEqual([slug]);
-    await box.sync(left, full);
-    await cleanup(engine, box);
+    const lines: string[] = [];
+    printSyncResult(await box.sync(left, full) as never, { write: (line: string) => lines.push(line) } as never);
+    expect(lines.join('')).toContain(`gbrain delete ${slug} --source-id ${box.id} --purge`);
+    for (let i = 0; i < 2; i++) { await age(engine, box.id); await cleanup(engine, box); }
     expect((await box.rows()).map((r) => r.slug)).toEqual([slug]);
+    for (const who of [undefined, bob, grantee(box.id)]) expect(await shows(box, slug, 'Marigolds', who)).toEqual([]);
+    expect(await box.sync(left, full)).not.toHaveProperty('kept_for_additions');
+    await box.op('restore_page', { slug, ...(mode === 'unmanaged' ? { detach: true } : {}) });
+    await box.expectAdditions(slug, mode === 'managed');
+    await box.op('delete_page', { slug });
     await age(engine, box.id);
     await cleanup(engine, box);
     expect(await box.rows()).toEqual([]);
+  }), 120_000);
+
+  for (const [name, left, full] of LEFT) for (const before of ['live', 'hidden'] as const) test(`a ${before} page with nothing added goes away for good when its mail left Gmail (${name})`, () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [starred(), PEER], { tiers: true });
+    await box.sync();
+    const page = await box.only();
+    if (before === 'hidden') await box.sync([promo(), PEER]);
+    const result = await box.sync(left, full);
+    expect(result).not.toHaveProperty('kept_for_additions');
+    expect(result.deleted_for_good ?? 0).toBe(mode === 'unmanaged' && before === 'live' ? 1 : 0);
+    expect(await box.live()).toEqual([]);
+    expect(box.fileText(page)).toBeNull();
+    expect(await box.rows()).toHaveLength(mode === 'unmanaged' ? 0 : 1);
+    await age(engine, box.id);
+    await cleanup(engine, box);
+    expect(await box.rows()).toEqual([]);
+  }), 120_000);
+
+  test('something added while a sync takes the page away keeps it', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [starred(), PEER], { tiers: true });
+    await box.sync();
+    const { slug } = await box.only();
+    const read = engine.executeRaw;
+    let added = false;
+    engine.executeRaw = async function (this: BrainEngine, ...args: Parameters<BrainEngine['executeRaw']>) {
+      const rows = await read.apply(engine, args);
+      if (!added && /AS state/.test(String(args[0]))) { added = true; await box.op('add_tag', { slug, tag: 'keep-me' }); }
+      return rows;
+    } as BrainEngine['executeRaw'];
+    try { await box.sync([starred({ labels: ['TRASH', 'STARRED'] }), PEER]); } finally { engine.executeRaw = read; }
+    expect(added).toBe(true);
+    await age(engine, box.id);
+    await cleanup(engine, box);
+    expect((await box.rows()).map((r) => r.slug)).toEqual([slug]);
+    expect(await engine.getTags(slug, { sourceId: box.id })).toContain('keep-me');
+  }), 120_000);
+
+  test('a page whose file has an edit gbrain has not read yet is hidden, not erased', () => each(mode, async (engine) => {
+    if (mode === 'managed') return;
+    const box = await mailbox(engine, mode, [starred(), PEER], { tiers: true });
+    await box.sync();
+    const page = await box.only();
+    const file = join(box.dir, page.source_path!);
+    writeFileSync(file, `${readFileSync(file, 'utf8')}\nWritten in the file.\n`);
+    await box.sync([starred({ labels: ['TRASH', 'STARRED'] }), PEER]);
+    expect((await box.rows()).map((r) => r.slug)).toEqual([page.slug]);
+    expect(await box.live()).toEqual([]);
+    expect(box.fileText(page)).toContain('Written in the file.');
   }), 120_000);
 
   test('a purge the owner asks for removes a hidden page whose mail is still in Gmail', () => each(mode, async (engine) => {
@@ -564,6 +619,49 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
       expect(await leaks()).toEqual([]);
     }
   }), 120_000);
+
+  for (const gate of ['a list of readers', 'an access rule', 'two access rules']) test(`mail the owner may not read stays closed to the owner on another page of its thread (${gate})`, () => each(mode, async (engine) => {
+    await addMember(engine, 'alice-example');
+    await addMember(engine, 'bob-example');
+    await setOwner(engine, 'alice-example');
+    try {
+      const [a, b, c] = [m1({ to: OWNER, subject: 'Salary talk' }), m2({ to: OWNER }), m2({ id: M3, to: OWNER, ms: NOW - 3_600_000, body: 'Lilies go last.' })];
+      const box = await mailbox(engine, mode, [a, b, PEER]);
+      await box.sync();
+      const open = (await box.only()).slug;
+      await box.sync([b, PEER]);
+      const closed = (await box.only()).slug;
+      expect(closed).not.toBe(open);
+      if (gate === 'a list of readers') expect(await repairApply(engine, ['visibility', '--source', box.id, '--slug', closed, '--readers', 'bob-example', '--allow-without-owner'])).toMatchObject({ applied: 1 });
+      else {
+        await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT DO NOTHING', [box.id]);
+        for (const [slug, reader] of [[closed, 'member:bob-example'], ...gate === 'two access rules' ? [[open, 'member:alice-example']] : []]) {
+          await engine.executeRaw('INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, $2, $3, ARRAY[$4], 1)', [box.id, `for-${reader.slice(7)}`, slug, reader]);
+        }
+        await direct(engine, () => engine.executeRaw('UPDATE pages SET folder_rule_ids = gbrain_access_folder_rules(source_id, slug) WHERE source_id = $1', [box.id]));
+      }
+      await engine.setConfig('access.restrictions_present', '1');
+      await box.sync([b, c, PEER]);
+      const reads = async (member: string) => {
+        const who = await remoteCallerAccess(engine, undefined, [box.id], 'stdio', null, member, true);
+        return withCallerAccess(who, async () => (await Promise.all([open, closed].map((slug) => operationsByName.get_page!.handler(box.ctx(true), { slug, source_id: box.id }).then((r) => JSON.stringify(r).includes('Lilies'), () => false)))).includes(true));
+      };
+      expect([await reads('alice-example'), await reads('bob-example')]).toEqual([false, gate !== 'two access rules']);
+      await box.sync([{ ...b, labels: ['TRASH'] }, { ...c, labels: ['TRASH'] }, PEER]);
+      await box.op('restore_page', { slug: open, ...(mode === 'managed' ? {} : { detach: true }) });
+      await box.op('add_tag', { slug: open, tag: 'keep-me' });
+      const lines: string[] = [];
+      for (const mail of [[b, c, PEER], [b, c, m2({ id: '18ffb0000000000c', to: OWNER, ms: NOW - 60_000, body: 'Lilies again.' }), PEER]]) {
+        printSyncResult(await box.sync(mail) as never, { write: (line: string) => lines.push(line) } as never);
+        expect((await box.only()).compiled_truth).toContain('Lilies');
+        expect(await reads('alice-example')).toBe(false);
+      }
+      expect(lines.join('')).not.toContain('everyone but you');
+    } finally {
+      await engine.unsetConfig('access.owner_member');
+      for (const table of ['access_member_groups', 'access_members']) await engine.executeRaw(`DELETE FROM ${table}`).catch(() => {});
+    }
+  }), 180_000);
 
   test('mail that comes back while a purge runs keeps its page', () => each(mode, async (engine) => {
     const box = await mailbox(engine, mode, [starred(), PEER], { tiers: true });
@@ -840,9 +938,9 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     const page = (await engine.getPage(slug, { sourceId: box.id }))!;
     const body = page.compiled_truth.replace('Foxgloves go by the wall.', 'Foxgloves go by the wall.\n\nMy note: ask about the wall first.').replace('\n## ', '\nRead this before you call.\n\n## ');
     await box.op('put_page', { slug, content: serializePageToMarkdown({ ...page, title: 'The wall question', frontmatter: { ...page.frontmatter, project: 'north garden' }, compiled_truth: `${body}\n\n## Plan\n\n- order bricks\n- order bricks`,
-      timeline: `${page.timeline}\nStill open after the call.`.trim() }, await engine.getTags(slug, { sourceId: box.id })) }, remote);
+      timeline: `${page.timeline}\nStill open after the call.\n- **2026-05-02** Ask about the hedge\n\n### 2026-05-03 The hedge was cut`.trim() }, await engine.getTags(slug, { sourceId: box.id })) }, remote);
   };
-  const OWN = ['Read this before you call.', 'My note: ask about the wall first.', '## Plan', '- order bricks', 'title: The wall question', 'project: north garden'];
+  const OWN = ['Read this before you call.', 'My note: ask about the wall first.', '## Plan', '- order bricks', 'title: The wall question', 'project: north garden', '- **2026-05-02** Ask about the hedge', '### 2026-05-03 The hedge was cut'];
   const count = (text: string, part: string) => text.split(part).length - 1;
 
   test('text a person saved on the page stays through every later sync', () => each(mode, async (engine) => {
@@ -1278,8 +1376,10 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     const item = (id: string, text = 'Marigolds') => kind === 'contact'
       ? { resourceName: `people/${id}`, names: [{ displayName: 'Dana Example' }], emailAddresses: [{ value: `${id}@example.invalid` }], organizations: [{ name: text }] }
       : { id, status: 'confirmed', summary: 'Garden planning', description: text, start: { dateTime: start }, end: { dateTime: new Date(NOW + 2 * DAY + 3_600_000).toISOString() }, organizer: { email: OWNER }, attendees: [] };
+    const moved = (id: string, text: string) => kind === 'contact' ? { ...item(id, text), names: [{ displayName: 'Dana Newname' }] }
+      : { ...item(id, text), summary: 'Garden visit', start: { dateTime: new Date(NOW + 4 * DAY).toISOString() }, end: { dateTime: new Date(NOW + 4 * DAY + 3_600_000).toISOString() } };
     const gone = (id: string) => kind === 'contact' ? { resourceName: `people/${id}`, metadata: { deleted: true } } : { id, status: 'cancelled' };
-    return { ...f, ...pageTools(engine, mode, f, 'slug LIKE $2', kind === 'contact' ? 'people/%' : 'calendar/%'), sync, item, gone };
+    return { ...f, ...pageTools(engine, mode, f, 'slug LIKE $2', kind === 'contact' ? 'people/%' : 'calendar/%'), sync, item, moved, gone };
   };
 
   for (const kind of ['contact', 'event'] as const) {
@@ -1305,17 +1405,45 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
       expect((await box.rows()).map((row) => row.slug)).not.toContain(page.slug);
     }), 120_000);
 
-    test(`a removed ${kind} that stays away is purged after the retention window`, () => each(mode, async (engine) => {
+    for (const added of [true, false]) test(`a removed ${kind} that stays away ${added && kind === 'event' ? 'is kept with what was added to it' : added || mode === 'managed' ? 'is purged after the retention window' : 'is erased at once'} (${added ? 'with' : 'without'} additions)`, () => each(mode, async (engine) => {
       const box = await directory(engine, kind);
       await box.sync([box.item('one')]);
-      await box.addToPage((await box.only()).slug);
-      await box.sync([box.gone('one')]);
+      const { slug } = await box.only();
+      if (added) await box.addToPage(slug);
+      const result = await box.sync([box.gone('one')]);
+      if (added && kind === 'event') expect(result.kept_for_additions).toEqual([{ source_id: box.id, slug }]);
+      else expect(result).not.toHaveProperty('kept_for_additions');
       await cleanup(engine, box);
-      expect(await box.rows()).toHaveLength(1);
+      expect(await box.rows()).toHaveLength(added || mode === 'managed' ? 1 : 0);
       await age(engine, box.id);
       await cleanup(engine, box);
-      expect(await box.rows()).toEqual([]);
+      expect(await box.rows()).toHaveLength(added && kind === 'event' ? 1 : 0);
     }), 120_000);
+
+    test(`a page keeps its address and additions when the ${kind} ${kind === 'event' ? 'moves to another day' : 'gets another name'}`, () => each(mode, async (engine) => {
+      for (const added of ['facts', 'text', 'nothing']) {
+        const box = await directory(engine, kind);
+        await box.sync([box.item('one')]);
+        const { slug } = await box.only();
+        if (added === 'facts') await box.addToPage(slug);
+        if (added === 'text') {
+          const page = (await engine.getPage(slug, { sourceId: box.id }))!;
+          await box.op('put_page', { slug, content: serializePageToMarkdown({ ...page, compiled_truth: `${page.compiled_truth}\n\nMet at the plant fair.` }, []) });
+        }
+        for (const text of ['Tulips', 'Lilies']) {
+          await box.sync([box.moved('one', text)]);
+          const page = await box.only();
+          expect(page.slug === slug).toBe(added !== 'nothing');
+          expect(page.compiled_truth).toContain(text);
+          expect(box.fileText(page)).toContain(text);
+          if (added === 'facts') await box.expectAdditions(slug);
+          if (added === 'text') expect(count(page.compiled_truth, 'Met at the plant fair.')).toBe(1);
+        }
+        await age(engine, box.id);
+        await cleanup(engine, box);
+        expect(await box.rows()).toHaveLength(1);
+      }
+    }), 180_000);
 
     test(`a closed page of a ${kind} keeps its readers when it changes, and when it was removed in between`, () => each(mode, async (engine) => {
       const box = await directory(engine, kind);

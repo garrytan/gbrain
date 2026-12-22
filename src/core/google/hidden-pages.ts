@@ -1,13 +1,16 @@
 /**
  * The saved pages of one Gmail thread, and the record of the ones a sync hid.
  *
- * Gmail sync never erases a page it takes away: it soft-deletes it, so `gbrain restore` works and the page comes back
- * with its additions when the thread gets a page again. A soft-deleted page is normally purged after the retention
- * window. A page whose mail is still in Gmail has nothing to erase, so its record (`op_checkpoints`, one row per page,
- * open while the page keeps the recorded `deleted_at`) keeps the automatic purge off it. `removed_at` is when its mail
- * left Gmail: the page is purged a retention window after that, unless the mail comes back first. While the record is
- * open the page reads as missing over MCP, `include_deleted` or not, except to the owner. The contacts and calendar
- * sweeps hide their pages the same way, always with `removed_at`.
+ * A Google sync takes a page away in one of three ways.
+ * - Its item is still there upstream (mail in Gmail, no page any more): the page is soft-deleted and kept, and comes back
+ *   with its additions when the thread gets a page again.
+ * - Its item is gone and a person added something to it: soft-deleted and kept (`gone_at`) until the owner restores or
+ *   purges it. A contact page is purged a retention window later all the same (`removed_at`).
+ * - Its item is gone and nothing was added: erased at once without the managed writer, and purged a retention window
+ *   later with it (`removed_at`), unless the item comes back first.
+ *
+ * The record is one `op_checkpoints` row per page, open while the page keeps the recorded `deleted_at`. While it is open
+ * the automatic purge leaves the page alone, and it reads as missing over MCP, `include_deleted` or not, except to the owner.
  */
 import type { BrainEngine } from '../engine.ts';
 import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
@@ -46,30 +49,58 @@ async function keepFromOlderPurge(exec: Pick<BrainEngine, 'executeRaw'>, sourceI
       WHERE op_checkpoints.completed_keys->0->>'deleted_at' IS DISTINCT FROM EXCLUDED.completed_keys->0->>'deleted_at'`, [sourceId, slugs]);
 }
 
-/** Records the pages a Google sync soft-deleted in this transaction (`deleted_at = now()`), contacts and calendar events included. */
-export async function recordHiddenGooglePages(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: string[], mailInGmail: boolean): Promise<void> {
+/** SQL: the page `p` holds something its connector does not write: a fact, a take, a dated entry, a tag or a link, or text another writer saved. */
+const ADDED_SQL = `((p.content_author IS DISTINCT FROM 'connector:google' AND NOT ${untouchedRenderSql('p')})
+  OR CASE WHEN p.body_storage = 'segmented' THEN p.body_flags->>'has_protected' IS DISTINCT FROM 'false' ELSE strpos(p.compiled_truth, '${FACTS_FENCE_BEGIN}') > 0 OR strpos(p.compiled_truth, '${TAKES_FENCE_BEGIN}') > 0 END
+  OR btrim(COALESCE(p.timeline, p.timeline_lead, '')) <> ''
+  OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug)
+  OR EXISTS (SELECT 1 FROM takes tk WHERE tk.page_id = p.id) OR EXISTS (SELECT 1 FROM timeline_entries te WHERE te.page_id = p.id)
+  OR EXISTS (SELECT 1 FROM tags t WHERE t.page_id = p.id AND t.tag_source IS DISTINCT FROM 'frontmatter')
+  OR EXISTS (SELECT 1 FROM links l WHERE p.id IN (l.from_page_id, l.to_page_id) AND l.link_source = 'manual'))`;
+
+/** SQL: how the record of the hidden page `p` says that its item is gone upstream: `gone_at` keeps a page that holds something a person added until the owner purges it, `removed_at` lets the purge have it. */
+// A contact has `removed_at` either way: its address is a name, and the next contact of that name could take a kept page over (#13087).
+const GONE_SQL = `jsonb_build_object(CASE WHEN ${ADDED_SQL} AND p.frontmatter->>'google_contact_id' IS NULL THEN 'gone_at' ELSE 'removed_at' END, now())`;
+
+/** Records the pages a Google sync soft-deleted in this transaction (`deleted_at = now()`), contacts and calendar events included. `keep`: the item is still there upstream. */
+export async function recordHiddenGooglePages(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: string[], keep: boolean): Promise<void> {
   if (slugs.length === 0) return;
   await tx.executeRaw(`INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
     SELECT '${GOOGLE_HIDDEN_OP}', p.id::text, jsonb_build_array(jsonb_build_object('source_id', p.source_id, 'slug', p.slug, 'deleted_at', p.deleted_at)
-        || CASE WHEN $3::boolean THEN '{}'::jsonb ELSE jsonb_build_object('removed_at', now()) END), ${KEPT_UNTIL}
+        || CASE WHEN $3::boolean THEN '{}'::jsonb ELSE ${GONE_SQL} END), ${KEPT_UNTIL}
       FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.deleted_at = now()
-    ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = EXCLUDED.updated_at`, [sourceId, slugs, mailInGmail]);
+    ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = EXCLUDED.updated_at`, [sourceId, slugs, keep]);
   await keepFromOlderPurge(tx, sourceId, slugs);
 }
 
-/** The mail of these hidden pages has left Gmail: they are purged a retention window after it was first seen gone. */
+/** The mail of these hidden pages has left Gmail: they are purged a retention window after it was first seen gone, unless they hold something a person added. */
 export async function releaseHiddenGmailPages(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: string[]): Promise<void> {
   if (slugs.length === 0) return;
-  await engine.executeRaw(`UPDATE op_checkpoints ghp SET completed_keys = jsonb_set(ghp.completed_keys, '{0,removed_at}', to_jsonb(now())), updated_at = ${KEPT_UNTIL}
-     FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND ${googleHiddenRecordSql('p')} AND ghp.completed_keys->0->>'removed_at' IS NULL`, [sourceId, slugs]);
+  await engine.executeRaw(`UPDATE op_checkpoints ghp SET completed_keys = jsonb_build_array(ghp.completed_keys->0 || ${GONE_SQL}), updated_at = ${KEPT_UNTIL}
+     FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND ${googleHiddenRecordSql('p')} AND COALESCE(ghp.completed_keys->0->>'removed_at', ghp.completed_keys->0->>'gone_at') IS NULL`, [sourceId, slugs]);
 }
 
 /** The mail of these hidden pages is in Gmail (again): the automatic purge leaves them alone. */
 export async function holdHiddenGmailPages(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: string[]): Promise<void> {
   if (slugs.length === 0) return;
-  await engine.executeRaw(`UPDATE op_checkpoints ghp SET completed_keys = ghp.completed_keys #- '{0,removed_at}', updated_at = ${KEPT_UNTIL}
-     FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND ${googleHiddenRecordSql('p')} AND ghp.completed_keys->0->>'removed_at' IS NOT NULL`, [sourceId, slugs]);
+  await engine.executeRaw(`UPDATE op_checkpoints ghp SET completed_keys = ghp.completed_keys #- '{0,removed_at}' #- '{0,gone_at}', updated_at = ${KEPT_UNTIL}
+     FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND ${googleHiddenRecordSql('p')} AND COALESCE(ghp.completed_keys->0->>'removed_at', ghp.completed_keys->0->>'gone_at') IS NOT NULL`, [sourceId, slugs]);
   await keepFromOlderPurge(engine, sourceId, slugs);
+}
+
+/** Which of these pages a sync gives up for good: nothing a person added, so their item gone upstream leaves nothing to keep. Locks the rows. */
+export async function pagesWithoutAdditions(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: string[]): Promise<string[]> {
+  if (slugs.length === 0) return [];
+  const rows = await tx.executeRaw<{ slug: string; added: boolean }>(`SELECT p.slug, ${ADDED_SQL} AS added FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) FOR UPDATE OF p`, [sourceId, slugs]);
+  return rows.filter((row) => !row.added).map((row) => row.slug);
+}
+
+/** The pages among `slugs` kept since `since` for what a person added, though their item is gone upstream. */
+export async function pagesKeptForAdditions(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: string[], since: string): Promise<string[]> {
+  if (slugs.length === 0) return [];
+  const rows = await engine.executeRaw<{ slug: string }>(`SELECT p.slug FROM pages p JOIN op_checkpoints ghp ON ${googleHiddenRecordSql('p')}
+    WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND (ghp.completed_keys->0->>'gone_at')::timestamptz >= $3::text::timestamptz ORDER BY p.slug`, [sourceId, slugs, since]);
+  return rows.map((row) => row.slug);
 }
 
 /** The pages among `ids` a Gmail sync hid. */
@@ -100,23 +131,24 @@ export interface ThreadPage {
   rules: string[];
 }
 
+/** The path of a live event or contact page that holds something a person added, so that it stays there when a move or a rename would give it another one. */
+export async function pathWithAdditions(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, path: string | null): Promise<string | null> {
+  if (path === null) return null;
+  const [row] = await engine.executeRaw<{ added: boolean }>(`SELECT ${ADDED_SQL} AS added FROM pages p WHERE p.source_id = $1 AND p.source_path = $2 AND p.deleted_at IS NULL`, [sourceId, path]);
+  return row?.added ? path : null;
+}
+
 /** Every stored page of one thread: live ones first, then hidden ones, newest first. */
 export async function threadPages(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, threadId: string): Promise<ThreadPage[]> {
   return engine.executeRaw<ThreadPage & Record<string, unknown>>(
     `SELECT q.slug, q.source_path, q.type, q.frontmatter, q.state, q.added, q.rules FROM (
       SELECT p.id, p.slug, p.source_path, p.type, p.frontmatter,
         CASE WHEN p.deleted_at IS NULL THEN 'live' WHEN ${googleHiddenPageSql('p')} THEN 'hidden' ELSE 'deleted' END AS state,
-        ((p.content_author IS DISTINCT FROM 'connector:google' AND NOT ${untouchedRenderSql('p')})
-          OR CASE WHEN p.body_storage = 'segmented' THEN p.body_flags->>'has_protected' IS DISTINCT FROM 'false' ELSE strpos(p.compiled_truth, $3) > 0 OR strpos(p.compiled_truth, $4) > 0 END
-          OR btrim(COALESCE(p.timeline, p.timeline_lead, '')) <> ''
-          OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug)
-          OR EXISTS (SELECT 1 FROM takes tk WHERE tk.page_id = p.id) OR EXISTS (SELECT 1 FROM timeline_entries te WHERE te.page_id = p.id)
-          OR EXISTS (SELECT 1 FROM tags t WHERE t.page_id = p.id AND t.tag_source IS DISTINCT FROM 'frontmatter')
-          OR EXISTS (SELECT 1 FROM links l WHERE p.id IN (l.from_page_id, l.to_page_id) AND l.link_source = 'manual')) AS added,
+        ${ADDED_SQL} AS added,
         ARRAY(SELECT r.prefix FROM (SELECT prefix FROM access_rules WHERE source_id = $1 UNION ALL SELECT prefix FROM access_pending_coverage WHERE source_id = $1) r WHERE ${ruleCoversSql('p.slug', 'r.prefix')}) AS rules
         FROM pages p WHERE p.source_id = $1 AND p.type = 'email' AND p.frontmatter @> jsonb_build_object('thread_id', $2::text)) q
       ORDER BY CASE q.state WHEN 'live' THEN 0 WHEN 'hidden' THEN 1 ELSE 2 END, q.id DESC`,
-    [sourceId, threadId, FACTS_FENCE_BEGIN, TAKES_FENCE_BEGIN]);
+    [sourceId, threadId]);
 }
 
 /**
@@ -166,7 +198,8 @@ export function addressNamesRemovedMail(path: string, thread: GmailThreadData): 
 }
 
 /**
- * Closes a page that still shows part of a removed message, so only the brain's owner can read it. A brain with one user
+ * Closes a page that still shows part of a removed message, so only the brain's owner can read it, and only when the
+ * limits already in `markdown` (`withThreadAccess`) let the owner read it. A brain with one user
  * (no owner set, no members, `access.serves` not `several`) has no other reader, so the page is named and stays open,
  * unless it holds the message itself.
  * With members and no owner set, the owner's own agent can't be told apart, and the page is closed to every reader over MCP.
@@ -182,7 +215,7 @@ export async function closeForRemovedMail(engine: BrainEngine, sourceId: string,
   const mark = page ? frontmatterOf(page)[ADDRESS_MARK] : undefined;
   const marked = inAddress ? withFrontmatterLine(markdown, ADDRESS_MARK, alone ? 'open' : 'closed') : markdown;
   if (!inText && (mark === 'closed' || (alone && mark === 'open'))) return { markdown: marked };
-  const readers = page ? normalizeReaders(page.frontmatter) : null;
+  const readers = normalizeReaders(parseMarkdown(markdown, path).frontmatter);
   const found = { source_id: sourceId, slug: path.slice(0, -'.md'.length), where: own.mixed ? 'message' as const : inText ? 'text' as const : 'address' as const, readers };
   if (alone || readers?.[0] === NOBODY) return { markdown: marked, found: { ...found, closed: !alone, owner: null } };
   const groups = owner ? await memberIdentity(engine, owner).then((m) => m.identity, () => []) : [];
