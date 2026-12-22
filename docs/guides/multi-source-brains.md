@@ -868,10 +868,12 @@ cron, `--json` emits a machine report, `--all` hardens every source with a
 remote (same-account only).
 `--no-harden` on `sources add` opts out of auto-harden.
 
-Hardening writes your crontab only after reading all of it, and replaces only
-its own line. It changes nothing in the crontab, says why, and exits non-zero
-when `crontab -l` fails, when you edited that line, or when it belongs to a brain
-with another `GBRAIN_HOME` that has a source with the same id. Two brains under one
+Hardening replaces only its own crontab line. It reads the whole table first
+or creates one if `crontab -l` explicitly reports that you have none.
+If the read fails, you edited the line, or the line belongs to a source with
+the same id in another `GBRAIN_HOME`, the crontab stays unchanged.
+`gbrain sources harden` explains why and exits non-zero. Automatic hardening
+during `sources add` prints a warning instead of failing the add. Two brains under one
 `GBRAIN_HOME` share the pull script of a source id, so give their sources different
 ids. It recognizes a line by GBrain's
 comment or by the full path of the pull script; a line without either, such as
