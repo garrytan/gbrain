@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null\_--tsconfig-override=/dev/null\c --config=
 /**
  * gbrain CLI entry point (`bun src/cli.ts`, the `gbrain` bin, the compiled
  * binary). Runs the process-level setup, then answers the engine-free fast

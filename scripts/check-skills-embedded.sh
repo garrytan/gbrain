@@ -22,7 +22,7 @@ cp "$REPO_ROOT/package.json" "$BUILD_DIR/package.json"
 cp "$REPO_ROOT/scripts/skills-embedded-smoketest.ts" "$BUILD_DIR/scripts/skills-embedded-smoketest.ts"
 ln -s "$REPO_ROOT/node_modules" "$BUILD_DIR/node_modules"
 
-if ! (cd "$BUILD_DIR" && bun build --compile --no-compile-autoload-bunfig --outfile "$OUT_BIN" scripts/skills-embedded-smoketest.ts >"$BUILD_DIR/compile.log" 2>&1); then
+if ! (cd "$BUILD_DIR" && bun build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --outfile "$OUT_BIN" scripts/skills-embedded-smoketest.ts >"$BUILD_DIR/compile.log" 2>&1); then
   if grep -qiE 'not (found|available)|permission denied|Could not download|ETIMEDOUT|network' "$BUILD_DIR/compile.log"; then
     echo "[check-skills-embedded] SKIP: bun build --compile unavailable in this sandbox." >&2
     echo "GBRAIN_CHECK_SKIPPED: bun build --compile unavailable"

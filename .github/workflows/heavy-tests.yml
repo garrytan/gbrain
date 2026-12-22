@@ -616,7 +616,7 @@ jobs:
       # keyless and paid runs each pay the 2-4 min compile.
       - name: Build gbrain (compile once for both door runs)
         run: |
-          bun build --compile --no-compile-autoload-bunfig --outfile "$RUNNER_TEMP/gbrain-door-bin" src/cli.ts
+          bun build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --define GBRAIN_DOTENV_AUTOLOAD_OFF=true --outfile "$RUNNER_TEMP/gbrain-door-bin" src/cli.ts
           echo "GBRAIN_COMPILED_BIN=$RUNNER_TEMP/gbrain-door-bin" >> "$GITHUB_ENV"
 
       # SECRETLESS provisioning: the npm registry verifies the per-platform
@@ -840,7 +840,7 @@ jobs:
 
       - name: Build gbrain (compile once for the doors)
         run: |
-          bun build --compile --no-compile-autoload-bunfig --outfile "$RUNNER_TEMP/gbrain-door-bin" src/cli.ts
+          bun build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --define GBRAIN_DOTENV_AUTOLOAD_OFF=true --outfile "$RUNNER_TEMP/gbrain-door-bin" src/cli.ts
           echo "GBRAIN_COMPILED_BIN=$RUNNER_TEMP/gbrain-door-bin" >> "$GITHUB_ENV"
 
       - name: Install codex + claude (pinned npm versions, refuse on drift)
@@ -953,7 +953,7 @@ jobs:
 
       - name: Build gbrain (compile once per lane)
         run: |
-          bun build --compile --no-compile-autoload-bunfig --outfile "$RUNNER_TEMP/gbrain-door-bin" src/cli.ts
+          bun build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --define GBRAIN_DOTENV_AUTOLOAD_OFF=true --outfile "$RUNNER_TEMP/gbrain-door-bin" src/cli.ts
           echo "GBRAIN_COMPILED_BIN=$RUNNER_TEMP/gbrain-door-bin" >> "$GITHUB_ENV"
 
       # SECRETLESS provisioning, pack-verify-install: `npm pack` DOWNLOADS
@@ -1185,7 +1185,7 @@ jobs:
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
       - name: Build gbrain
         run: |
-          bun build --compile --no-compile-autoload-bunfig --outfile "$RUNNER_TEMP/gbrain-door-bin" src/cli.ts
+          bun build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --define GBRAIN_DOTENV_AUTOLOAD_OFF=true --outfile "$RUNNER_TEMP/gbrain-door-bin" src/cli.ts
           echo "GBRAIN_COMPILED_BIN=$RUNNER_TEMP/gbrain-door-bin" >> "$GITHUB_ENV"
       - name: Install opencode@latest (unpinned — the whole point)
         timeout-minutes: 10

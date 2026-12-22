@@ -380,7 +380,7 @@ scanning" for details.
 ## Building
 
 ```bash
-bun build --compile --no-compile-autoload-bunfig --outfile bin/gbrain src/cli.ts
+bun build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --define GBRAIN_DOTENV_AUTOLOAD_OFF=true --outfile bin/gbrain src/cli.ts
 ```
 
 ## Adding a new operation

@@ -55,7 +55,7 @@ export function scheduleNames(suffix: string | null): ScheduleNames {
 const sq = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 
 export interface ScheduleWrapperParams {
-  /** From resolveServeGbrainCommand: `[gbrain]` or `[bun, cli.ts]`. */
+  /** From resolveServeGbrainCommand: `[gbrain]` or `[bun, ...start flags, cli.ts]`. */
   gbrainCommand: string[];
   /** `<gbrain home>/env`, sourced for keys (set -a). */
   gbrainEnvFile: string;

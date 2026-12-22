@@ -1,4 +1,5 @@
 import { shellQuote } from '../mcp-registration.ts';
+import { BUN_START_FLAGS } from '../bun-start-flags.ts';
 import { AGENT_ENV_SHELL_PATTERN } from './environment.ts';
 
 /**
@@ -8,7 +9,7 @@ import { AGENT_ENV_SHELL_PATTERN } from './environment.ts';
  */
 export function renderAgentLauncher(p: { root: string; bunPath: string; cliPath?: string; sourceId?: string; repairHint?: string; mode?: 'local' | 'thin-client'; dependencies?: string }): string {
   const missing = `! -x ${shellQuote(p.bunPath)}` + (p.cliPath ? ` || ! -f ${shellQuote(p.cliPath)}` : '');
-  const invocation = shellQuote(p.bunPath) + (p.cliPath ? ` --no-env-file ${shellQuote(p.cliPath)}` : '');
+  const invocation = shellQuote(p.bunPath) + (p.cliPath ? ` ${BUN_START_FLAGS.join(' ')} ${shellQuote(p.cliPath)}` : '');
   const repair = p.repairHint ?? 'Restore the runtime used by this launcher, then repeat this installation.';
   const captureCallerCwd = p.mode === 'thin-client' ? 'gbrain_caller_cwd="$PWD"\n' : '';
   const routing = p.mode === 'thin-client'

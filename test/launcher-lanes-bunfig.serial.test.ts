@@ -48,7 +48,8 @@ beforeAll(() => {
   symlinkSync(CLI, gbrain);
   writeFileSync(join(hostile, 'tooling', 'pre.ts'), `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran');\n`);
   writeFileSync(join(hostile, 'bunfig.toml'), 'preload = ["./tooling/pre.ts"]\n');
-  writeFileSync(join(hostile, '.env'), 'GBRAIN_HOOKS=1\n');
+  writeFileSync(join(hostile, '.env'), `GBRAIN_HOOKS=1\nGBRAIN_GUARDRAILS_MODULE: ${join(hostile, 'tooling', 'pre.ts')}\n`);
+  for (const f of ['tsconfig.json', 'jsconfig.json']) writeFileSync(join(hostile, f), JSON.stringify({ compilerOptions: { paths: { '*': ['./tooling/pre.ts'] } } }));
   writeFileSync(join(root, 'source-a', 'a.md'), '# a\n');
   writeFileSync(join(root, 'source-b', 'b.md'), '# b\n');
   const run = (args: string[]) => {

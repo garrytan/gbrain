@@ -7,7 +7,7 @@ import { loadConfigSnapshot } from './config-snapshot.ts';
 import { loadGbrainEnvFile } from './gbrain-env-file.ts';
 import { assertValidGbrainHomeForWrite, readConfigFileStrict } from './gbrain-home-guard.ts';
 import { assertValidPgliteDatabasePathForConfig } from './pglite-path-inspect.ts';
-import { dotenvValuesForKey } from './env-trust.ts';
+import { bunMergedCwdDotenv, cwdDotenvMayProduce, dotenvValuesForKey } from './env-trust.ts';
 import { REMOTE_PRIVATE_PAGES_KEY } from './search/private-visibility.ts';
 import { RUNTIME_READER_CONFIG_KEYS } from './config-runtime-keys.ts';
 import { mergeServeCliSocket, mergeServeVectorPrewarm } from './published-config.ts';
@@ -700,7 +700,7 @@ export function effectiveEnvDatabaseUrl(dir: string = process.cwd()): string | u
   if (process.env.GBRAIN_DATABASE_URL) return process.env.GBRAIN_DATABASE_URL;
   const url = process.env.DATABASE_URL;
   if (!url) return undefined;
-  if (dotenvValuesForKey('DATABASE_URL', dir).has(url)) {
+  if (dotenvValuesForKey('DATABASE_URL', dir).has(url) || (bunMergedCwdDotenv() && cwdDotenvMayProduce('DATABASE_URL', dir))) {
     if (!warnedCwdEnvDbUrlIgnored) {
       warnedCwdEnvDbUrlIgnored = true;
       console.warn(
@@ -717,17 +717,16 @@ export function effectiveEnvDatabaseUrl(dir: string = process.cwd()): string | u
 
 /**
  * The #427 shadow predicate, single-homed: a bare DATABASE_URL exists in the
- * process env but the cwd-.env guard excluded it (and GBRAIN_DATABASE_URL is
- * unset) — the "init inside a web-app checkout" confusion shape. Consumers:
+ * process env but the cwd-.env guard excluded it, or a cwd .env assigns one and
+ * gbrain did not load it (and GBRAIN_DATABASE_URL is unset) — the "init inside
+ * a web-app checkout" confusion shape. Consumers:
  * engine-status, db-repair, the CLI's no-config marker site.
  */
 export function envShadowDetected(dir: string = process.cwd()): boolean {
-  return (
-    typeof process.env.DATABASE_URL === 'string' &&
-    process.env.DATABASE_URL.length > 0 &&
-    !process.env.GBRAIN_DATABASE_URL &&
-    effectiveEnvDatabaseUrl(dir) === undefined
-  );
+  if (process.env.GBRAIN_DATABASE_URL) return false;
+  const url = process.env.DATABASE_URL;
+  if (url === undefined) return dotenvValuesForKey('DATABASE_URL', dir).size > 0;
+  return url !== '' && effectiveEnvDatabaseUrl(dir) === undefined;
 }
 
 export function loadConfig(): GBrainConfig | null {

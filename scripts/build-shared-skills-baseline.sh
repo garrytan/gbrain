@@ -14,5 +14,5 @@ git -C "$root" archive "$revision" | tar -x -C "$scratch"
 mkdir -p "$(dirname "$output")"
 cd "$scratch"
 bun install --frozen-lockfile --ignore-scripts
-bun build --compile --no-compile-autoload-bunfig --outfile "$output" src/cli.ts
+bun build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --define GBRAIN_DOTENV_AUTOLOAD_OFF=true --outfile "$output" src/cli.ts
 printf 'Built shared-skills compatibility baseline from %s\n' "$revision"

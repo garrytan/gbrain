@@ -1,4 +1,5 @@
 import type { BrainEngine } from '../core/engine.ts';
+import { BUN_START_FLAGS } from '../core/bun-start-flags.ts';
 import { execFileSync, spawnSync } from '../core/spawn.ts';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, realpathSync } from 'fs';
 import { basename, join, dirname, resolve, win32 } from 'path';
@@ -485,7 +486,7 @@ function installedGbrain(method: string): [string, ...string[]] {
   if (method === 'binary') return [process.execPath && existsSync(process.execPath) ? process.execPath : 'gbrain'];
   const root = method === 'bun' ? join(resolveBunGlobalRoot(), 'node_modules', 'gbrain') : method === 'bun-link' ? detectBunLink()?.repoRoot : undefined;
   const entry = root ? join(root, 'src', 'cli.ts') : undefined;
-  return entry && existsSync(entry) ? [process.execPath, entry] : ['gbrain'];
+  return entry && existsSync(entry) ? [process.execPath, ...BUN_START_FLAGS, entry] : ['gbrain'];
 }
 
 /**

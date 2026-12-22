@@ -229,7 +229,7 @@ jobs:
         if: matrix.target == 'linux-x64-glibc' || matrix.target == 'darwin-arm64'
         timeout-minutes: 8
         run: |
-          bun build --compile --no-compile-autoload-bunfig --outfile bin/gbrain-native-validation src/cli.ts
+          bun build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --define GBRAIN_DOTENV_AUTOLOAD_OFF=true --outfile bin/gbrain-native-validation src/cli.ts
           if [ "${{ runner.os }}" = "macOS" ] && [ "${{ matrix.bun }}" = "1.4.4" ]; then
             codesign --verify --strict --verbose=2 bin/gbrain-native-validation
           fi
