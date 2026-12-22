@@ -5,7 +5,7 @@ Every gbrain error carries a stable `code`. Read `code` first and fall back to `
 (older servers send only `error`); then follow `fix.next` as described in
 [AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md). Exit codes are in [exit codes](exit-codes.md).
 Offline, `gbrain errors <code>` prints the full row and `gbrain errors --changed` lists legacy pairs.
-For all 1064 codes with full `why`, `next step`, `verify`, and override details, see the
+For all 1068 codes with full `why`, `next step`, `verify`, and override details, see the
 [Error codes catalog](../reference/error-codes-catalog.md).
 
 **Say to your agent:** *"gbrain returned an error code I don't recognize. Look it up and tell me what to do."*
@@ -142,9 +142,12 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="corpus_window_dead_lettered"></a>[`corpus_window_dead_lettered`](../reference/error-codes-catalog.md#corpus_window_dead_lettered) | consent | 1 | A corpus window failed after its model call on every allowed attempt, so the sweep stopped paying for it; its file stays pending until an operator retries it. |
 | <a id="cost_cap_exceeded"></a>[`cost_cap_exceeded`](../reference/error-codes-catalog.md#cost_cap_exceeded) | server | 1 | The run reached its cost cap before finishing. |
 | <a id="cost_preview_requires_yes"></a>[`cost_preview_requires_yes`](../reference/error-codes-catalog.md#cost_preview_requires_yes) | consent | 1 | Cost preview requires yes. |
+| <a id="credential_not_ready"></a>[`credential_not_ready`](../reference/error-codes-catalog.md#credential_not_ready) | caller | 1 | The credential is granted to this program but can't be used now: it is missing, invalid or expired. |
+| <a id="credential_unavailable"></a>[`credential_unavailable`](../reference/error-codes-catalog.md#credential_unavailable) | caller | 1 | No credential with this id is available to the program that asked. |
 | <a id="cursor_stale"></a>[`cursor_stale`](../reference/error-codes-catalog.md#cursor_stale) | caller | 1 | The episode page cursor is no longer valid. |
 | <a id="custody_accept_partial"></a>[`custody_accept_partial`](../reference/error-codes-catalog.md#custody_accept_partial) | server | 1 | Some restored credentials were accepted and others stopped at a conflict. |
 | <a id="custody_already_initialized"></a>[`custody_already_initialized`](../reference/error-codes-catalog.md#custody_already_initialized) | caller | 2 | This gbrain home already has a credential store; nothing changed. |
+| <a id="custody_audit_unavailable"></a>[`custody_audit_unavailable`](../reference/error-codes-catalog.md#custody_audit_unavailable) | server | 1 | The local audit log can't be written, so the request was refused. |
 | <a id="custody_backup_incomplete"></a>[`custody_backup_incomplete`](../reference/error-codes-catalog.md#custody_backup_incomplete) | server | 1 | The backup is good but leaves something out. |
 | <a id="custody_backup_unverified"></a>[`custody_backup_unverified`](../reference/error-codes-catalog.md#custody_backup_unverified) | server | 1 | The upload failed, read back different, or can't be found by listing. |
 | <a id="custody_damaged"></a>[`custody_damaged`](../reference/error-codes-catalog.md#custody_damaged) | server | 1 | The backup is cut short, altered, or was not written by a gbrain store with this recovery key. Nothing was written. |
@@ -160,6 +163,7 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="custody_not_initialized"></a>[`custody_not_initialized`](../reference/error-codes-catalog.md#custody_not_initialized) | caller | 2 | This gbrain home has no encrypted credential store yet. |
 | <a id="custody_not_protected"></a>[`custody_not_protected`](../reference/error-codes-catalog.md#custody_not_protected) | server | 1 | At least one credential has no proven, restorable backup. |
 | <a id="custody_owner_needed"></a>[`custody_owner_needed`](../reference/error-codes-catalog.md#custody_owner_needed) | caller | 2 | The command needs the owner's yes at a terminal; nothing changed. The recovery key also counts, except where a restored credential would be put to use. |
+| <a id="custody_policy_invalid"></a>[`custody_policy_invalid`](../reference/error-codes-catalog.md#custody_policy_invalid) | caller | 1 | The custody policy file is missing where one is needed, unsafe or wrong, so every program is refused; the owner's own commands still work. |
 | <a id="custody_preview_changed"></a>[`custody_preview_changed`](../reference/error-codes-catalog.md#custody_preview_changed) | caller | 1 | Something changed since the preview; nothing was applied. |
 | <a id="custody_recovery_key_required"></a>[`custody_recovery_key_required`](../reference/error-codes-catalog.md#custody_recovery_key_required) | caller | 2 | The command needs the recovery key and none was given. |
 | <a id="custody_recovery_mismatch"></a>[`custody_recovery_mismatch`](../reference/error-codes-catalog.md#custody_recovery_mismatch) | server | 1 | The given recovery key doesn't match this machine's recovery setting: it is the wrong key, or the setting was changed. |

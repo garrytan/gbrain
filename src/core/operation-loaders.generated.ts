@@ -18,6 +18,7 @@ const load_code_intel = () => import('./ops/code-intel.ts') as Promise<Record<st
 const load_connectors = () => import('./ops/connectors.ts') as Promise<Record<string, unknown>>;
 const load_continuity = () => import('./ops/continuity.ts') as Promise<Record<string, unknown>>;
 const load_correct = () => import('./ops/correct.ts') as Promise<Record<string, unknown>>;
+const load_credentials = () => import('./ops/credentials.ts') as Promise<Record<string, unknown>>;
 const load_embedding_migration = () => import('./ops/embedding-migration.ts') as Promise<Record<string, unknown>>;
 const load_entity_identity = () => import('./ops/entity-identity.ts') as Promise<Record<string, unknown>>;
 const load_episodes = () => import('./ops/episodes.ts') as Promise<Record<string, unknown>>;
@@ -174,6 +175,8 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "storage_register": [load_storage_manifest, "storageManifestOperations"],
   "storage_update": [load_storage_manifest, "storageManifestOperations"],
   "reveal_secret": [load_secrets, "secretsOperations"],
+  "credentials_list": [load_credentials, "credentialsOperations"],
+  "credentials_status": [load_credentials, "credentialsOperations"],
   "check_claims": [load_claims, "claimsOperations"],
   "correct": [load_correct, "correctOperations"],
   "correct_explain": [load_correct, "correctOperations"],

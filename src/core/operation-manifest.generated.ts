@@ -4551,6 +4551,40 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "destructive": false
   },
   {
+    "name": "credentials_list",
+    "description": "List the owner's stored credentials (SSH keys, secret files) that this connection was granted, each with its id, type and whether it is ready. Never returns a value or where one is kept.",
+    "params": {},
+    "scope": "read",
+    "mutating": false,
+    "publishGateKey": "custody.policy",
+    "area": "secrets",
+    "outputRedaction": {
+      "exempt": "returns only ids, types and a ready flag of credentials that the owner granted to this connection"
+    },
+    "effect": "read",
+    "destructive": false
+  },
+  {
+    "name": "credentials_status",
+    "description": "Say whether one stored credential that this connection was granted is ready to use. Never returns its value or where it is kept.",
+    "params": {
+      "id": {
+        "type": "string",
+        "required": true,
+        "description": "Credential id, as credentials_list shows it."
+      }
+    },
+    "scope": "read",
+    "mutating": false,
+    "publishGateKey": "custody.policy",
+    "area": "secrets",
+    "outputRedaction": {
+      "exempt": "returns only the id, type and a ready flag of a credential that the owner granted to this connection"
+    },
+    "effect": "read",
+    "destructive": false
+  },
+  {
     "name": "check_claims",
     "mutating": false,
     "idempotent": true,
