@@ -537,7 +537,7 @@ function validLocalIpcDataDir(cfg: IpcPathConfig): string | null {
 
 export function resolveSocketPathForConfig(cfg: IpcPathConfig | null | undefined, kind: 'resolve' | 'persistence' | 'read' = 'resolve', sourceId?: string): string | null {
   if (!cfg) return null;
-  if (cfg.engine === 'pglite' || cfg.engine === 'rust') {
+  if (cfg.engine === 'pglite') {
     const dir = validLocalIpcDataDir(cfg);
     return dir && kind !== 'read' ? localIpcSocketPath(join(dir, `.gbrain-${kind}.sock`)) : null;
   }

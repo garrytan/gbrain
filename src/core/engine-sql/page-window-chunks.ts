@@ -1,10 +1,9 @@
 /**
- * The two chunk reads of `get_page` (src/core/ops/get-page-body.ts) that ran through `executeRaw`, as typed members:
- * the chunk a `body: 'window'` read with `around_chunk_id` centers on (`aroundChunk`), and the chunk and embedding
- * counts of a `body: 'none'` read of an unsegmented page (`noneResult`). SQL once for both SQL engines, so the Rust
- * store serves the same members (rust/docs/store/page-window-chunks.md). Each statement keeps the text its caller
- * ran, in both forms of the chunk generation probe: `chunkManifest` is chunkManifestReads (false only for a Postgres
- * role that may not read page_body_manifest and sees no segmented chunk).
+ * The two chunk reads of `get_page` (src/core/ops/get-page-body.ts) that ran through `executeRaw`, as typed
+ * members: the chunk a `body: 'window'` read with `around_chunk_id` centers on (`aroundChunk`), and the chunk and
+ * embedding counts of a `body: 'none'` read of an unsegmented page (`noneResult`). Each statement keeps the text
+ * its caller ran, in both forms of the chunk generation probe: `chunkManifest` is chunkManifestReads (false only
+ * for a Postgres role that may not read page_body_manifest and sees no segmented chunk).
  */
 import type { BrainEngine } from '../engine.ts';
 

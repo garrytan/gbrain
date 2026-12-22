@@ -6,7 +6,6 @@
  */
 import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { countStaleFactEmbeddings } from '../../src/core/facts/embedding-identity.ts';
 import { parityArms, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -17,16 +16,11 @@ const MODEL = 'fixture:embedding-model';
 const DIMS = 1536;
 
 async function withdraw(engine: BrainEngine, backend: ParityBackend, claim: string, subject: string): Promise<void> {
-  if (backend === 'rust') await (engine as RustEngine).openStore('insertFacts').brain.insertFactWithdrawal('default', 'world', claim, subject, null);
-  else await engine.insertFactWithdrawal('default', 'world', claim, subject, null);
+  await engine.insertFactWithdrawal('default', 'world', claim, subject, null);
 }
 
 /** The facts the embedding backfill would send for the default source (countStaleFactEmbeddings). */
 async function stale(engine: BrainEngine, backend: ParityBackend): Promise<number> {
-  if (backend === 'rust') {
-    const counted = await (engine as RustEngine).openStore('insertFacts').brain.countStaleFactEmbeddings({ sourceId: 'default', model: MODEL, dims: DIMS });
-    return Number((counted as { count: number }).count);
-  }
   return (await countStaleFactEmbeddings(engine, MODEL, DIMS, 'default')).count;
 }
 

@@ -2,8 +2,7 @@
  * The retention purge's bookkeeping statements as typed members (persistence/derived-origin-hold.ts readOwedPurges,
  * pruneOwedPurges and pruneDerivedOriginParks; persistence/purge-parks.ts prunePurgeParks, recordPurgeFailure and
  * notePurgeSourceWriter; persistence/purge-deleted.ts selectPurgeCandidates, readRederiveHeldConcepts and purgeExpired).
- * Each text is the one its caller sends through `executeRaw`, and the Rust store serves the same members
- * (src/core/rust-engine/store-members/retention-purge.ts).
+ * Each text is the one its caller sends through `executeRaw`.
  *
  * The records are `op_checkpoints` rows: the derived-origin park (op `derived-origin-park`) and owed-purge record
  * (op `owed-page-purge`) keyed by page id, and the managed purge's failure park (op `purge-deleted-park`) keyed by

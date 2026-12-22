@@ -6,7 +6,10 @@
  */
 import { configPath, isThinClient, type GBrainConfig } from '../core/config.ts';
 import type { readInitConfigState } from '../core/agent-install/init-state.ts';
-import { setInitJsonResult } from './init-json.ts';
+import { exitCliError } from '../cli/cli-error.ts';
+import type { RegistryCode } from '../core/error-registry.ts';
+import { RETIRED_RUST_ENGINE_MESSAGE, rustEngineRetired } from '../core/retired-rust-engine.ts';
+import { initJsonError } from './init-json.ts';
 
 /** The engines whose brain lives on this machine; a postgres config keeps its own preservation path in init.ts. */
 const LOCAL_ENGINES: readonly string[] = ['rust', 'pglite'];
@@ -17,12 +20,12 @@ export function keptEngineConfig(state: ReturnType<typeof readInitConfigState>, 
   return LOCAL_ENGINES.includes(state.config.engine) ? state.config : null;
 }
 
-/** A configured Rust brain is reported and left alone: init never opens the Rust store or rewrites its config. */
-export function reportKeptRustBrain(config: GBrainConfig, jsonOutput: boolean): void {
-  if (jsonOutput) {
-    setInitJsonResult({ status: 'success', engine: 'rust', path: config.database_path, mode: 'existing', config_unchanged: true });
-    return;
-  }
-  console.log(`Existing rust brain at ${config.database_path ?? '(default location)'} kept; ${configPath()} is unchanged.`);
-  console.log('To switch engines, pass --pglite, --supabase or --url.');
+/**
+ * A config that names the retired first Rust engine: init opens nothing, writes nothing and keeps the config, so the brain's
+ * folder stays findable for the export script. An explicit engine flag sets up a new brain instead.
+ */
+export function refuseKeptRustBrain(jsonOutput: boolean): never {
+  const err = rustEngineRetired(`${RETIRED_RUST_ENGINE_MESSAGE} ${configPath()} names that engine and was left unchanged; nothing was opened or created. To set up a new brain here, pass --pglite, --supabase or --url.`);
+  if (jsonOutput) process.exit(initJsonError({ status: 'error', reason: err.code, message: err.message }, err.code as RegistryCode, err.message, err.suggestion ?? ''));
+  return exitCliError(err, 'init', { json: false });
 }

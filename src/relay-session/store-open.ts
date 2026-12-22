@@ -1,10 +1,9 @@
 /**
  * Hardened standalone SQLite opener & ordered migration for relay-v2.sqlite.
  *
- * Uses bun:sqlite prepare()/run() ONLY (zero BrainEngine/Postgres/PGLite/Rust
- * coupling, raw-SQL ratchet = 0). Enforces path + (dev, ino) alias refusal
- * against Relay v1's relay.sqlite AND rejects any DB already containing Relay
- * v1 tables before modifying a single byte.
+ * Uses bun:sqlite prepare()/run() ONLY. Enforces path + (dev, ino) alias refusal against Relay
+ * v1's relay.sqlite AND rejects any DB already containing Relay v1 tables before modifying a
+ * single byte.
  */
 import { Database } from 'bun:sqlite';
 import { lstatSync, statSync } from 'node:fs';

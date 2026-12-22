@@ -6,26 +6,16 @@
 import { expect } from 'bun:test';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 const { parityTest } = parityArms(testBackends());
 parityTest('named sync statements keep the production managed-mode hold', {
   methods: ['runSyncStatement'],
-}, async (engine, backend) => {
-  if (backend === 'rust') {
-    try { await engine.runSyncStatement('checkpoint_keys', ['p', 'a']); }
-    catch (error) { expect(error).toMatchObject({ code: 'engine_capability_missing' }); throw error; }
-    throw new Error('expected managed persistence refusal');
-  }
+}, async (engine) => {
   expect(await engine.runSyncStatement('checkpoint_keys', ['p', 'a'])).toEqual([]);
   return [];
 });
 parityTest('named sync cursor updates compare JSON atomically and isolate prefixes', {
   methods: ['runSyncStatement', 'readOpCheckpointRecord'],
-}, async (engine, backend) => {
-  if (backend === 'rust') {
-    const rust = engine as unknown as RustEngine;
-    Object.defineProperty(rust, 'capabilities', { value: new Set([...rust.capabilities, 'managed_persistence']), configurable: true });
-  }
+}, async (engine) => {
   const op = 'parity-named-sync';
   const first = [{ source_id: 'default', nested: { keys: [1, true, null] } }];
   const next = [{ source_id: 'default', count: 3 }];

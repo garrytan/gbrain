@@ -4,8 +4,6 @@
  * PGLite and Postgres run these exact statements. Each variant is one constant; the connector kind list is the constant
  * CONNECTOR_KIND_LIST_SQL, and the named claim read binds its ids through sqlFragment.
  *
- * The Rust engine answers each member from its store or, where the store keeps no writer of the relation, with the
- * empty value (rust/docs/store/cli-reads-doctor-facts-trust.md).
  */
 import { CONNECTOR_KIND_LIST_SQL } from '../persistence/connector-kinds.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';

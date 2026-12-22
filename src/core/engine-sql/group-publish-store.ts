@@ -6,11 +6,7 @@
  * fragments (`GROUP_KEY_SQL`, `BACKOFF_ELAPSED`, `RELEASED_DEFERRED`, the protocol predicate, the receipt-byte fragments) are
  * written out as literal text, and test/persistence-journal-statements.test.ts pins them against the callers' constants.
  *
- * Row locks stay in the SQL text. The Rust store answers the same calls from its request, counter and source records
- * (rust/crates/gbrain-store/src/persistence/group_publish_store.rs), where each lock is a stated guarantee instead: an
- * explicit transaction is Serialized (it holds the store's writer, so no other commit interleaves with what it read), and under
- * optimistic transactions the rows read are in the transaction's read set, so a racing change aborts the commit with
- * `write_conflict`. The callers' compare-and-set checks (execution token, state) stay as they are.
+ * Row locks stay in the SQL text. The callers' compare-and-set checks (execution token, state) stay as they are.
  */
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';

@@ -5,28 +5,16 @@
  */
 import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { RustEngine } from '../../src/core/rust-engine.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 const { parityTest } = parityArms(testBackends());
 const id = 'c0000000-0000-4000-8000-000000000001';
-async function refusal(run: () => Promise<unknown>): Promise<never> {
-  try { await run(); } catch (error) { expect(error).toMatchObject({ code: 'engine_capability_missing' }); throw error; }
-  throw new Error('expected engine_capability_missing');
-}
 async function fixtureStore(engine: BrainEngine, backend: string) {
-  if (backend === 'rust') {
-    const rust = engine as RustEngine;
-    const held = await rust.persistenceUpkeepStore();
-    await expect(held.nextScanSlug('default', null)).rejects.toMatchObject({ code: 'engine_capability_missing' });
-    Object.defineProperty(rust, 'capabilities', { value: new Set([...rust.capabilities, 'managed_persistence']), configurable: true });
-  }
   return engine.persistenceUpkeepStore();
 }
 parityTest('journal upkeep missing targets have no effects or invented receipts', {
   methods: ['persistenceUpkeepStore'],
 }, async (engine, backend) => {
-  if (backend === 'rust') return refusal(async () => (await engine.persistenceUpkeepStore()).nextScanSlug('default', null));
   const store = await fixtureStore(engine, backend);
   const rows = {
     receipt: await store.lockCompactionReceipt(id, null), unfinished: await store.hasUnfinishedEffect(id),

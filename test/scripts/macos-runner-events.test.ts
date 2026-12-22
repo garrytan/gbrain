@@ -461,8 +461,7 @@ describe('scripts/ci-macos-scope.sh', () => {
   });
 
   test('skips a test helper that no macOS suite reaches (GST-4399): the blanket test/helpers/ rule ran the cells for most dispatches', () => {
-    expect(scope(['test/helpers/shadow-follow-scenarios.ts'])).toBe('skip');
-    expect(scope(['test/helpers/tx-sibling-savepoint.ts', 'test/helpers/seed-evidence.ts'])).toBe('skip');
+    expect(scope(['test/helpers/tx-sibling-savepoint.ts'])).toBe('skip');
     expect(scope(['test/helpers/with-env.ts'])).toBe('run');
     expect(scope(['test/helpers/git-hermetic-preload.ts'])).toBe('run');
   });

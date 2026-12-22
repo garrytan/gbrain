@@ -1,13 +1,11 @@
 /** Contract: token lifetime totals count explicit fixture requests and filter token names. */
 import {expect} from 'bun:test';
 import type {BrainEngine} from '../../src/core/engine.ts';
-import type {RustEngine} from '../../src/core/rust-engine.ts';
 import {parityArms} from './harness.ts';
 import {testBackends} from '../helpers/test-backends.ts';
 const {parityTest}=parityArms(testBackends());
 async function seed(engine:BrainEngine,backend:string,token:string,at:string){
-  if(backend==='rust') await (engine as RustEngine).openStore('readMcpLifetimeUsage').brain.logMcpRequest({token_name:token,operation:'fixture',status:'success',created_at:at});
-  else await engine.executeRaw('INSERT INTO mcp_request_log(token_name,operation,status,created_at) VALUES ($1,$2,$3,$4)',[token,'fixture','success',at]);
+  await engine.executeRaw('INSERT INTO mcp_request_log(token_name,operation,status,created_at) VALUES ($1,$2,$3,$4)',[token,'fixture','success',at]);
 }
 parityTest('lifetime usage returns no rows for missing tokens or empty filters',{methods:['readMcpLifetimeUsage']},async engine=>{
   expect(await engine.readMcpLifetimeUsage([])).toEqual([]);

@@ -5,7 +5,6 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: on PGLite and (with DATABASE_URL) Postgres the preview names the same classes, the apply with its hash
  *    moves the same pages and keeps their ids, the collision stays where it was, and a second apply moves nothing.
- *    On the Rust arm (GBRAIN_TEST_RUST_ARM=1) the case stops on the typed refusal below.
  *  - Regression: PR 9944 left such pages with no way to move; a repair that moved the row on one engine only, or lost
  *    the page id, would answer differently here.
  *  - Why existing coverage misses it: test/repair-slug-spelling.test.ts runs PGLite only.
@@ -32,8 +31,6 @@ const parityTest: typeof arms.parityTest = (name, opts, scenario) => arms.parity
   try { return await scenario(engine, ...rest); } finally { await disposePersistenceConsumer(engine); }
 });
 
-const RUST_RAW_SQL_STOP = "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.";
-
 async function repairJson(engine: BrainEngine, args: string[]) {
   const { runRepairCommand } = await import('../../src/commands/repair.ts');
   let printed = '';
@@ -45,7 +42,7 @@ async function repairJson(engine: BrainEngine, args: string[]) {
 }
 
 describe('engine parity: repair slug-spelling', () => {
-  parityTest('a page stored under an older spelling moves to its normal slug with its id kept, a collision stays, and a second apply moves nothing', { methods: ['putPage', 'readPageSnapshot'], requires: 'raw_sql' }, async (engine, backend) => {
+  parityTest('a page stored under an older spelling moves to its normal slug with its id kept, a collision stays, and a second apply moves nothing', { methods: ['putPage', 'readPageSnapshot'], requires: 'raw_sql' }, async (engine) => {
     const home = mkdtempSync(join(tmpdir(), 'gbrain-parity-slug-spelling-'));
     try {
       return await withEnv({ GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home, GBRAIN_INTERACTIVE: '0', CI: '1' }, async () => {
@@ -59,7 +56,6 @@ describe('engine parity: repair slug-spelling', () => {
           await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', ['notes/pm-cafe\u0301', 'notes/pm-cafe']);
           await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', ['Notes/Pm-Two', 'notes/pm-two']);
         } catch (e) {
-          if (backend === 'rust') expect((e as Error).message).toBe(RUST_RAW_SQL_STOP);
           throw e;
         }
         await put('notes/pm-two', 'Two normal');

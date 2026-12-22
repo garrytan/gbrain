@@ -6,10 +6,9 @@ import { trustedSql } from './fragment.ts';
 import type { SourceWriteRow } from '../engine.ts';
 import { sqlFragment } from './fragment.ts';
 /**
- * The reads `remember` and `forget` (src/core/persistence/memory-mutations.ts) ran through `executeRaw` before they had
- * typed members. Each function keeps the statement text its call site ran, so PGLite and Postgres answer exactly as
- * before (test/memory-mutation-reads-sql-pin.test.ts pins the Postgres text); a Rust brain answers from its store
- * (rust/crates/gbrain-store/src/facts/memory_reads.rs).
+ * The reads `remember` and `forget` (src/core/persistence/memory-mutations.ts) ran through `executeRaw` before they
+ * had typed members. Each function keeps the statement text its call site ran, so PGLite and Postgres answer exactly
+ * as before (test/memory-mutation-reads-sql-pin.test.ts pins the Postgres text).
  *
  * - `readSourceWriteRow`: the source row a memory write admits against (incarnation, archived, checkout, kind, role).
  * - `readSourceLocalPath`: a source's checkout path, for the missing-entity-page notice.

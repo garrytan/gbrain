@@ -15,7 +15,7 @@ import type { ColumnTransform, Inventory, InventoryClass, InventoryEntry, LossKi
 type EngineKind = 'pglite' | 'postgres';
 type InventoryEngines = InventoryEntry['engines'];
 
-// The Rust engine stores no relation yet, so every row says rust: false; a row that names its engines names all three.
+// A row that names its engines names all three.
 const BOTH: InventoryEngines = { pglite: true, postgres: true, rust: false };
 
 function entry(relation: string, cls: InventoryClass, lossKind: LossKind, reason: string,

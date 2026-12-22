@@ -752,11 +752,9 @@ export interface HydratePromotionsOpts {
 }
 
 /**
- * Hydrate promoted canonical terminal pages via `engine.resolveFrozenHits`
- * (shared across Postgres, PGLite, RustEngine, and owner-ipc), enforcing all
- * caller `SearchOpts` filters, negative query operators, provenance demotion,
- * and unverified extraction stamping. Fail-open on read errors; rethrows
- * capability refusals.
+ * Hydrate promoted canonical terminal pages via `engine.resolveFrozenHits`, enforcing all caller
+ * `SearchOpts` filters, negative query operators, provenance demotion, and unverified extraction
+ * stamping. Fail-open on read errors; rethrows capability refusals.
  */
 export async function hydrateAndInsertPromotions(
   engine: BrainEngine,

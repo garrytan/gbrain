@@ -1,9 +1,8 @@
 /**
  * The reads withdrawal discovery makes (discoverWithdrawalTargets, src/core/facts/withdrawal-discovery.ts) to find
  * every page that carries a withdrawn claim. They ran through `executeRaw` before they had one typed member,
- * `readWithdrawalDiscovery`; each kind keeps the statement text and parameter order its call site ran, so PGLite and
- * Postgres answer exactly as before (test/withdrawal-discovery-reads-sql-pin.test.ts pins the text). A Rust brain
- * does not serve the member yet: it is held as raw_sql there.
+ * `readWithdrawalDiscovery`; each kind keeps the statement text and parameter order its call site ran, so PGLite
+ * and Postgres answer exactly as before (test/withdrawal-discovery-reads-sql-pin.test.ts pins the text).
  *
  * - `claim_keys`: each claim's ledger subject and normalized text (its own text, else a source fact's with its fingerprint).
  * - `claim_matches`: the fence and chunk rows whose claim fingerprints equal a key's, with whether the row was ambiguous.

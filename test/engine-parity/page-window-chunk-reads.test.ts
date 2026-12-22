@@ -4,7 +4,7 @@
  * unsegmented page (`noneResult`).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: on every engine arm (PGLite always; Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1),
+ *  - Contract: on every engine arm (PGLite always; Postgres with DATABASE_URL),
  *    a live sealed inline chunk returns its text and stored span, an unrelated chunk is absent, and the page reports its
  *    live chunk count plus how many chunks have vectors. get_page composes these same typed reads for `body: 'window'`
  *    and `body: 'none'`.

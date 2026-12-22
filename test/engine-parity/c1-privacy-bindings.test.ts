@@ -1,6 +1,5 @@
 import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { labelGuardTier } from '../../src/core/trust/page-write.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -9,10 +8,6 @@ const { parityTest } = parityArms(testBackends());
 const grant = { source_grant: 'default', source_id: null, federated_read: null, allowed_operations: null, takes_holders: null };
 
 async function seedLabelGuard(engine: BrainEngine, backend: string, id: number): Promise<void> {
-  if (backend === 'rust') {
-    await (engine as RustEngine).openStore('readLabelGuardTiers').brain.writePageLabelGuard(id, 'operator_curated');
-    return;
-  }
   await engine.executeRaw('INSERT INTO page_label_guards(page_id, tier) VALUES ($1, $2)', [id, 'operator_curated']);
 }
 

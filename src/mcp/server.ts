@@ -636,14 +636,14 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
     if (isShuttingDown()) return;
     // Retrieval Reflex (#1981, D9=C): the resolve/turn_context/context_pack (+ delegated sync/sweep) IPC listener. Wiring
     // shared with `serve --http` via bindResolveIpcForServe (#4474) — best-effort; failure to bind never blocks the MCP server.
-    const [{ servePersistenceIpcProvider, residentPersistenceConfig }, { bindResolveIpcForServe }] = await Promise.all([import('../core/persistence/provider.ts'), import('./resolve-ipc-binding.ts')]);
+    const [{ createPersistenceIpcProvider, residentPersistenceConfig }, { bindResolveIpcForServe }] = await Promise.all([import('../core/persistence/provider.ts'), import('./resolve-ipc-binding.ts')]);
     if (isShuttingDown()) return;
     bootPhase('source_scope');
     const { sourceId: ipcSourceId } = await resolveMcpStdioSourceScope(engine);
     if (isShuttingDown()) return;
     bootPhase('persistence_consumer');
     const lean = readOnlyServeSkipsResidentDuties(!!session.readOnly, engine.kind);
-    const persistence = lean ? undefined : await servePersistenceIpcProvider(engine, residentPersistenceConfig(config) ?? { engine: engine.kind });
+    const persistence = lean ? undefined : await createPersistenceIpcProvider(engine, residentPersistenceConfig(config) ?? { engine: engine.kind });
     if (isShuttingDown()) return;
     bootPhase('resolve_ipc_bind');
     const firstSessionLane = await stdioFirstSessionLane(engine, { readOnly: lean || !!session.readOnly, stdioMember: opts.stdioMember });

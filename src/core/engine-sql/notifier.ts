@@ -66,7 +66,7 @@ const optStr = (v: unknown): string | null => v === null || v === undefined ? nu
 /** notifier/status.ts's reading of a boolean column. */
 const truthy = (v: unknown): boolean => v === true || v === 't' || v === 1;
 
-/** A status row with its timestamps as ISO strings and its counts as numbers (the Rust store's member maps its rows here too). */
+/** A status row with its timestamps as ISO strings and its counts as numbers. */
 export function toNotifierStatusRow(row: Record<string, unknown>): NotifierStatusRow {
   return {
     id: String(row.id), last_commit: optStr(row.last_commit), state: row.state ? row.state as NotifierState : null, reason: optStr(row.reason),

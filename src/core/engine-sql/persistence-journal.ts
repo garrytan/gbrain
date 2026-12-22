@@ -1,5 +1,5 @@
 /**
- * Write-journal statements: one SQL implementation for both engines (Rust engine persistence, slice 1).
+ * Write-journal statements: one SQL implementation for both engines.
  *
  * These are the statements `src/core/persistence/journal.ts`, `limits.ts` and `held-reads.ts` sent through
  * `executeRaw`: the journal limit read, the two hold reads, the request reads, the counter lock, the admission
@@ -380,7 +380,7 @@ export async function completeWriteRow(exec: SqlExecutor, c: WriteCompletion): P
   return done ?? null;
 }
 
-/** Whether a locked request may still be cancelled under the caller's expectation (the same test the Rust store runs). */
+/** Whether a locked request may still be cancelled under the caller's expectation. */
 function cancellable(row: WriteRequest, c: WriteCancellation): boolean {
   return !['committed', 'conflict', 'failed', 'cancelled'].includes(row.state) && row.state === c.expectState
     && (row.execution_token ?? null) === c.expectExecutionToken && !row.publication_started && row.recovery == null;

@@ -1,5 +1,5 @@
 /**
- * Effect scans: one SQL implementation for both engines (Rust engine persistence, write journal lane).
+ * Effect scans: one SQL implementation for both engines.
  *
  * The reads the effect worker's pass (persistence/effects.ts `runEffectPass`) sent through `executeRaw` before it claims
  * effects: the requests whose parked mirror targets only wait on the segmented writer gate

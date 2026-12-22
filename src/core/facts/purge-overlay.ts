@@ -136,10 +136,9 @@ function sourceHasPurges(engine: BrainEngine, sourceId: string): Promise<{ facts
 type FenceFactRow = { rowNum: number; claim: string; visibility: string };
 
 /**
- * The fence rows a fact tombstone names: same visibility and fingerprint, subject '*' or `subject` (without a subject,
- * any subject's tombstone applies). One statement per bounded batch on an engine with raw SQL; an engine without it (Rust) answers a
- * page's rows with one typed `isFactPurged` probe each, the same predicate with the subject bound, from its fact purge
- * ledger. The Rust engine has no subjectless caller to serve, so that case keeps the statement.
+ * The fence rows a fact tombstone names: same visibility and fingerprint, subject '*' or `subject` (without a subject, any
+ * subject's tombstone applies). One statement per bounded batch on an engine with raw SQL; an engine without it answers a page's
+ * rows with one typed `isFactPurged` probe each, the same predicate with the subject bound, from its fact purge ledger.
  */
 async function purgedFenceRows(engine: BrainEngine, sourceId: string, facts: readonly FenceFactRow[], subject: string | undefined): Promise<Set<number>> {
   const drop = new Set<number>();

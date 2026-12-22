@@ -1,9 +1,7 @@
 /**
- * decide storage: receipts, the spend ledger, calibrations and internal state,
- * read and written through the BrainEngine decide-store members (SQL once in
- * engine-sql/decide-store.ts, a record store on the Rust engine), so a brain that
- * is not SQL serves them too. This file keeps the buffering, the caches and the
- * share maths; it holds no SQL.
+ * decide storage: receipts, the spend ledger, calibrations and internal state, read and written
+ * through the BrainEngine decide-store members, so a brain that is not SQL serves them too. This
+ * file keeps the buffering, the caches and the share maths; it holds no SQL.
  *
  * Receipts and spend rows are buffered per process and flushed
  * fire-and-forget off the hot path (threshold or 5 s unref'd timer). The

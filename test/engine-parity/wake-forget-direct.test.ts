@@ -3,8 +3,7 @@
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: openWakeWatch, hasWakeTermsAcceptance, recordWakeTermsAcceptance, forgetWakeMember and
- *    forgetWakeCredential answer the same on every engine arm (PGLite always; Postgres with DATABASE_URL; the Rust arm
- *    with GBRAIN_TEST_RUST_ARM=1).
+ *    forgetWakeCredential answer the same on every engine arm (PGLite always; Postgres with DATABASE_URL).
  *  - Regression: an engine that answers one of these differently keeps two rows for one Wakeshift subscription, asks a
  *    principal to accept terms it accepted, leaves a removed principal's watch open, keeps its acceptance, or queues a
  *    forget of a user a bound member still watches under.

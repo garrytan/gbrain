@@ -49,8 +49,8 @@ export type PurgeProbe =
 
 /**
  * What one probe searches: the table, the probed columns (as the select names them, and bare), whether the table is
- * scoped by its own source_id, whether its columns are bytea, and the needles (at most 32, empty ones dropped). Null when
- * it has nothing to search. The Rust engine reads this shape; purgeProbeSelect builds the SQL from it.
+ * scoped by its own source_id, whether its columns are bytea, and the needles (at most 32, empty ones dropped). Null
+ * when it has nothing to search. PurgeProbeSelect builds the SQL from it.
  */
 export interface PurgeProbeShape {
   kind: PurgeProbe['kind'];

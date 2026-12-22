@@ -65,8 +65,8 @@ export function isTitleStub(name: string): boolean {
 
 /**
  * A lookup read failed: the arm contributes nothing, and `degraded` says so (a miss is then not proof the entity is
- * absent). The Rust engine's typed capability refusal is not a database failure and ends the call; the raw error text is
- * printed nowhere: stderr names the failure class only, and the wire carries the same class.
+ * absent). The raw error text is printed nowhere: stderr names the failure class only, and the wire carries the same
+ * class.
  */
 export function lookupReadFailed(err: unknown, degraded: DegradedStageEntry[] | undefined): void {
   rethrowCapabilityRefusal(err);

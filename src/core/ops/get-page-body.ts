@@ -999,7 +999,7 @@ export async function hasVisibleSoftDeletedPage(
     if (!readable) return null;
     if (await isPageHiddenByRederive(ctx.engine, deletedPage, { includeDeleted: true })) return null;
     return deletedPage.source_id;
-  // silent-read-ok: optional tombstone hint probe must fail closed on any error (including Rust capability refusals) so it never leaks below-trust tombstones or masks page_not_found
+  // silent-read-ok: optional tombstone hint probe must fail closed on any error so it never leaks below-trust tombstones or masks page_not_found
   } catch {
     return null;
   }

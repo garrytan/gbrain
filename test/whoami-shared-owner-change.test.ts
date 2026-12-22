@@ -7,13 +7,13 @@
  *    live owner reads leave the request config snapshot in place, so whoami's other settings come from one snapshot.
  * 2. Fails when: brainShared answers from a holder read whose owner changed before it returned, or retries without
  *    bound.
- * 3. Existing coverage: rust-cli-parity.serial.test.ts (whoami's shared on PGLite and Rust brains at rest).
- * 4. No production seam: brainShared against a scripted two-member engine, then against real PGLite and Rust brains
+ * 3. Existing coverage: none races an owner change against the holder read.
+ * 4. No production seam: brainShared against a scripted two-member engine, then against a real PGLite brain
  *    whose owner setting is changed from inside the holder read, also inside a request config snapshot as CLI and MCP
- *    reads run (the Rust cases need `bun run rust:build`).
+ *    reads run.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { addMember } from '../src/core/access/members.ts';
@@ -21,17 +21,7 @@ import { BRAIN_SHARED_ATTEMPTS, brainShared } from '../src/core/access/serves.ts
 import { withRequestConfigSnapshot } from '../src/core/config-snapshot.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
-import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
-import { openRustEngine } from '../src/core/rust-engine.ts';
-import { openRustStore } from '../src/core/rust-engine/store.ts';
 
-const TARGET = detectAddonTarget();
-const BUILT = join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
-const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
-if (!HAVE_ADDON && process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1') {
-  throw new Error(`GBRAIN_TEST_REQUIRE_RUST_ADDON=1 but ${BUILT} does not exist; run bun run rust:build`);
-}
 const OWNER_KEY = 'access.owner_member';
 
 /** Two enabled members, alice-example and bob-example; `owners` is what each owner read returns, in order. */
@@ -79,36 +69,22 @@ const dirs: string[] = [];
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 
 /** A brain whose only member is alice-example, its owner: not shared. */
-async function brain(kind: 'pglite' | 'rust', engine: PGLiteEngine | null): Promise<BrainEngine> {
+async function brain(): Promise<BrainEngine> {
   const dir = mkdtempSync(join(tmpdir(), 'whoami-shared-'));
   dirs.push(dir);
-  const path = join(dir, 'brain');
-  if (kind === 'pglite') {
-    const pglite = engine!;
-    await pglite.connect({ engine: 'pglite', database_path: path } as never);
-    await pglite.initSchema();
-    await addMember(pglite, 'alice-example');
-    return pglite;
-  }
-  const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
-  const store = await openRustStore(addon, path);
-  try {
-    await store.brain.insertAccessMember({ id: 'alice-example' });
-  } finally {
-    await store.close();
-  }
-  const rust = openRustEngine({ addon, databasePath: path });
-  await rust.connect({ engine: 'pglite', database_path: path } as never);
-  return rust;
+  const pglite = new PGLiteEngine();
+  await pglite.connect({ engine: 'pglite', database_path: join(dir, 'brain') });
+  await pglite.initSchema();
+  await addMember(pglite, 'alice-example');
+  return pglite;
 }
 
 /**
- * Clear the owner the way another process does: past this process's request config snapshot. On PGLite that is a raw
- * config-table write (an engine setConfig would also update this request's snapshot); the Rust store keeps no snapshot.
+ * Clear the owner the way another process does: a raw config-table write, past this process's request config snapshot
+ * (an engine setConfig would also update this request's snapshot).
  */
-async function clearOwnerElsewhere(kind: 'pglite' | 'rust', engine: BrainEngine): Promise<void> {
-  if (kind === 'pglite') await engine.executeRaw('DELETE FROM config WHERE key = $1', [OWNER_KEY]);
-  else await engine.setConfig(OWNER_KEY, '');
+async function clearOwnerElsewhere(engine: BrainEngine): Promise<void> {
+  await engine.executeRaw('DELETE FROM config WHERE key = $1', [OWNER_KEY]);
 }
 
 /** The engine with its holder read wrapped: `during` runs inside the first holder read, before the read itself. */
@@ -137,59 +113,56 @@ function ownerAlwaysChanging(engine: BrainEngine): BrainEngine {
 }
 
 // whoami's own line is `brainShared(ctx.engine).catch(() => null)`, so each check below is what whoami prints.
-for (const kind of ['pglite', 'rust'] as const) {
-  describe.skipIf(kind === 'rust' && !HAVE_ADDON)(`whoami shared on a real ${kind} brain while the owner changes`, () => {
-    let engine: BrainEngine;
-    beforeAll(async () => {
-      engine = await brain(kind, kind === 'pglite' ? new PGLiteEngine() : null);
-    }, 60_000);
-    afterAll(async () => { await engine?.disconnect(); });
-    beforeEach(async () => { await engine.setConfig(OWNER_KEY, 'alice-example'); });
+describe('whoami shared on a real brain while the owner changes', () => {
+  let engine: BrainEngine;
+  beforeAll(async () => {
+    engine = await brain();
+  }, 60_000);
+  afterAll(async () => { await engine?.disconnect(); });
+  beforeEach(async () => { await engine.setConfig(OWNER_KEY, 'alice-example'); });
 
-    test('the owner cleared inside the holder read is read again, and shared is answered for the new owner', async () => {
-      expect(await brainShared(engine).catch(() => null)).toBe(false);
-      // With no owner, alice-example counts as a holder, so the brain is shared once the owner is cleared.
-      const racing = duringHolderRead(engine, () => clearOwnerElsewhere(kind, engine));
-      expect(await brainShared(racing).catch(() => null)).toBe(true);
-    });
-
-    test('inside a request config snapshot, as CLI and MCP reads run, the owner is still read live', async () => {
-      // The snapshot wraps the engine object itself, so the holder-read hook is a method patch, not a proxy.
-      const holders = engine.hasNonOwnerAccessHolder.bind(engine);
-      let first = true;
-      engine.hasNonOwnerAccessHolder = async (owner: string) => {
-        if (first) { first = false; await clearOwnerElsewhere(kind, engine); }
-        return holders(owner);
-      };
-      try {
-        const shared = await withRequestConfigSnapshot(engine, () => brainShared(engine).catch(() => null));
-        expect(shared).toBe(true);
-      } finally {
-        engine.hasNonOwnerAccessHolder = holders;
-      }
-    });
-
-    // Only PGLite answers getConfig from the request snapshot; the Rust store keeps none, so the case is PGLite's alone.
-    if (kind === 'pglite') test('the live owner read keeps the request snapshot that the rest of whoami reads', async () => {
-      // whoami reads other settings after shared (access.members_read_lineage among them); they must come from the
-      // snapshot the request started with, not from a fresh one that the owner read left behind.
-      const KEY = 'access.members_read_lineage';
-      await engine.setConfig(KEY, 'false');
-      try {
-        const seen = await withRequestConfigSnapshot(engine, async () => {
-          const before = await engine.getConfig(KEY);
-          await engine.executeRaw('UPDATE config SET value = $1 WHERE key = $2', ['true', KEY]);
-          await brainShared(engine).catch(() => null);
-          return [before, await engine.getConfig(KEY)];
-        });
-        expect(seen).toEqual(['false', 'false']);
-      } finally {
-        await engine.unsetConfig(KEY);
-      }
-    });
-
-    test('an owner that keeps changing makes whoami report null', async () => {
-      expect(await brainShared(ownerAlwaysChanging(engine)).catch(() => null)).toBeNull();
-    });
+  test('the owner cleared inside the holder read is read again, and shared is answered for the new owner', async () => {
+    expect(await brainShared(engine).catch(() => null)).toBe(false);
+    // With no owner, alice-example counts as a holder, so the brain is shared once the owner is cleared.
+    const racing = duringHolderRead(engine, () => clearOwnerElsewhere(engine));
+    expect(await brainShared(racing).catch(() => null)).toBe(true);
   });
-}
+
+  test('inside a request config snapshot, as CLI and MCP reads run, the owner is still read live', async () => {
+    // The snapshot wraps the engine object itself, so the holder-read hook is a method patch, not a proxy.
+    const holders = engine.hasNonOwnerAccessHolder.bind(engine);
+    let first = true;
+    engine.hasNonOwnerAccessHolder = async (owner: string) => {
+      if (first) { first = false; await clearOwnerElsewhere(engine); }
+      return holders(owner);
+    };
+    try {
+      const shared = await withRequestConfigSnapshot(engine, () => brainShared(engine).catch(() => null));
+      expect(shared).toBe(true);
+    } finally {
+      engine.hasNonOwnerAccessHolder = holders;
+    }
+  });
+
+  test('the live owner read keeps the request snapshot that the rest of whoami reads', async () => {
+    // whoami reads other settings after shared (access.members_read_lineage among them); they must come from the
+    // snapshot the request started with, not from a fresh one that the owner read left behind.
+    const KEY = 'access.members_read_lineage';
+    await engine.setConfig(KEY, 'false');
+    try {
+      const seen = await withRequestConfigSnapshot(engine, async () => {
+        const before = await engine.getConfig(KEY);
+        await engine.executeRaw('UPDATE config SET value = $1 WHERE key = $2', ['true', KEY]);
+        await brainShared(engine).catch(() => null);
+        return [before, await engine.getConfig(KEY)];
+      });
+      expect(seen).toEqual(['false', 'false']);
+    } finally {
+      await engine.unsetConfig(KEY);
+    }
+  });
+
+  test('an owner that keeps changing makes whoami report null', async () => {
+    expect(await brainShared(ownerAlwaysChanging(engine)).catch(() => null)).toBeNull();
+  });
+});

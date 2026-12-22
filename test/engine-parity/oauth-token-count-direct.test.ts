@@ -1,13 +1,11 @@
 /** Contract: access-token counts select only access rows in the requested expiry window. */
 import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 const { parityTest } = parityArms(testBackends());
 async function seed(engine: BrainEngine, backend: string) {
-  if (backend === 'rust') await (engine as RustEngine).openStore('countOauthAccessTokens').brain.insertOauthClient({ client_id: 'count-client', client_name: 'Count fixture' });
-  else await engine.executeRaw('INSERT INTO oauth_clients(client_id,client_name) VALUES($1,$2)', ['count-client', 'Count fixture']);
+  await engine.executeRaw('INSERT INTO oauth_clients(client_id,client_name) VALUES($1,$2)', ['count-client', 'Count fixture']);
   await engine.issueOauthTokens([
     { token_hash: 'count-before', token_type: 'access', client_id: 'count-client', scopes: ['read'], expires_at: 100, resource: null, created_at: 10 },
     { token_hash: 'count-in', token_type: 'access', client_id: 'count-client', scopes: ['read'], expires_at: 200, resource: null, created_at: 20 },

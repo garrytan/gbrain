@@ -4,8 +4,7 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: config reads/writes, brain stats/health counters and the
  *    ingest log return the same observable result on every engine arm
- *    (PGLite always; Postgres with DATABASE_URL; a Rust arm later through
- *    test/engine-parity/harness.ts).
+ *    (PGLite always; Postgres with DATABASE_URL).
  *  - Regression: an engine that drifts on config upsert/unset/prefix-listing
  *    (LIKE escaping), on counter arithmetic in getStats/getHealth, or on
  *    ingest-log scoping — the surfaces `gbrain stats`, `doctor` and every

@@ -17,7 +17,6 @@ import { factKey, heldKey, lifetimeRef, ontologyKey, pageKey, takeKey } from '..
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { testBackends } from './helpers/test-backends.ts';
-import { openRustBrain, removeBrainDir, rustArmRequested } from './engine-parity/rust-arm.ts';
 
 const query = (extra: Partial<BeliefHistoryRowQuery> = {}): BeliefHistoryRowQuery => ({
   sourceId: 'default', slug: null, subjectKey: null, afterId: 0, limit: 100,
@@ -70,16 +69,12 @@ async function take(engine: BrainEngine, pageId: number, holder: string, rowNum:
   return Number(row!.id);
 }
 
-const arms = [...testBackends(), ...(rustArmRequested() ? ['rust' as const] : [])];
+const arms = [...testBackends()];
 for (const backend of arms) describe(`typed belief privacy [${backend}]`, () => {
   let engine: BrainEngine;
   let close: () => Promise<void>;
   beforeAll(async () => {
-    if (backend === 'rust') {
-      const opened = await openRustBrain();
-      engine = opened.engine;
-      close = async () => { await engine.disconnect(); removeBrainDir(opened.dir); };
-    } else if (backend === 'postgres') {
+    if (backend === 'postgres') {
       const opened = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
       engine = opened.engine; close = opened.close;
     } else {
@@ -91,7 +86,6 @@ for (const backend of arms) describe(`typed belief privacy [${backend}]`, () => 
   });
   afterAll(async () => { await close?.(); });
   beforeEach(async () => {
-    if (backend === 'rust') return;
     await resetPgliteState(engine as PGLiteEngine);
     await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('upstream', 'Fixture upstream')`);
   });
@@ -101,7 +95,6 @@ for (const backend of arms) describe(`typed belief privacy [${backend}]`, () => 
   }
 
   test('readBeliefHistoryRows applies page cutoffs before ordering and limit, and only clean rederivation reopens', async () => {
-    if (backend === 'rust') return refuses('readBeliefHistoryRows', () => engine.readBeliefHistoryRows(query()));
     const life = await lifetime(engine);
     await events(engine, life, [
       { label: 'old-page' },
@@ -127,7 +120,6 @@ for (const backend of arms) describe(`typed belief privacy [${backend}]`, () => 
   });
 
   test('readBeliefHistoryRows isolates reused lifetimes and source incarnations, including stamped events', async () => {
-    if (backend === 'rust') return refuses('readBeliefHistoryRows', () => engine.readBeliefHistoryRows(query()));
     const life = await lifetime(engine);
     await events(engine, life, [{ event_type: 'derived.hidden', value: null }]);
     await engine.executeRaw(`UPDATE belief_page_lifetimes SET ended_at = clock_timestamp() WHERE page_lifetime = $1::uuid`, [life]);
@@ -139,7 +131,6 @@ for (const backend of arms) describe(`typed belief privacy [${backend}]`, () => 
   });
 
   test('readBeliefHistoryRows suppresses current marked pages even without a derived.hidden event', async () => {
-    if (backend === 'rust') return refuses('readBeliefHistoryRows', () => engine.readBeliefHistoryRows(query()));
     const id = await page(engine), life = await lifetime(engine, 'notes/derived', id);
     const controlId = await page(engine, 'notes/control'), control = await lifetime(engine, 'notes/control', controlId);
     await events(engine, life, [{ label: 'hidden' }]);
@@ -152,7 +143,6 @@ for (const backend of arms) describe(`typed belief privacy [${backend}]`, () => 
 
   test('listVisibleBeliefLifetimes rejects a live cross-source marked page but keeps its unmarked sibling', async () => {
     const probe = 'e0000000-0000-4000-8000-000000000001';
-    if (backend === 'rust') return refuses('listVisibleBeliefLifetimes', () => engine.listVisibleBeliefLifetimes([probe]));
     const id = await page(engine), life = await lifetime(engine, 'notes/derived', id);
     const controlId = await page(engine, 'notes/control'), control = await lifetime(engine, 'notes/control', controlId);
     expect((await engine.listVisibleBeliefLifetimes([life, control])).sort()).toEqual([life, control].sort());
@@ -162,7 +152,6 @@ for (const backend of arms) describe(`typed belief privacy [${backend}]`, () => 
   });
 
   test('readBeliefHistoryRows matches fact visibility, dimension/value, and historical held keys, not just text', async () => {
-    if (backend === 'rust') return refuses('readBeliefHistoryRows', () => engine.readBeliefHistoryRows(query()));
     const id = await page(engine), life = await lifetime(engine, 'notes/derived', id);
     const hidden = await fact(engine, 'private'); await fact(engine);
     const dimensioned = await fact(engine, 'world', { dimension: 'status', valueHash: 'hidden-value' });
@@ -186,7 +175,6 @@ for (const backend of arms) describe(`typed belief privacy [${backend}]`, () => 
   });
 
   test('readBeliefHistoryRows scopes take marks to holder and kind, with historical identity fallback', async () => {
-    if (backend === 'rust') return refuses('readBeliefHistoryRows', () => engine.readBeliefHistoryRows(query()));
     const id = await page(engine), life = await lifetime(engine, 'notes/derived', id);
     const hidden = await take(engine, id, 'alice-example', 1); await take(engine, id, 'world', 2);
     const [{ fp }] = await engine.executeRaw<{ fp: string }>(`SELECT gbrain_fact_fingerprint('Shared fixture claim') AS fp`);
@@ -207,7 +195,6 @@ for (const backend of arms) describe(`typed belief privacy [${backend}]`, () => 
   });
 
   test('readBeliefStateRows retains marked rows and projects direct flags without inheriting page flags', async () => {
-    if (backend === 'rust') return refuses('readBeliefStateRows', () => engine.readBeliefStateRows(stateInput()));
     const id = await page(engine), controlId = await page(engine, 'notes/control');
     const marked = await fact(engine, 'private'), clean = await fact(engine);
     const markedTake = await take(engine, id, 'alice-example', 1), cleanTake = await take(engine, id, 'world', 2);
@@ -223,7 +210,6 @@ for (const backend of arms) describe(`typed belief privacy [${backend}]`, () => 
   });
 
   test('readBeliefFactsById retains marked rows and projects only their own mark', async () => {
-    if (backend === 'rust') return refuses('readBeliefFactsById', () => engine.readBeliefFactsById([1]));
     const id = await page(engine), marked = await fact(engine, 'private'), clean = await fact(engine);
     await mark(engine, 'pages', id); await mark(engine, 'facts', marked);
     const rows = await engine.readBeliefFactsById([marked, clean]);

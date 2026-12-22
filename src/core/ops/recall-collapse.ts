@@ -218,7 +218,6 @@ async function loadPromotableChunk(
     const result: ChunkLoadResult = best ? { kind: 'chunk', chunk: best } : { kind: 'empty' };
     cache.set(page.id, result);
     return result;
-  // capability-refusal-ok: optional superseder chunk fetch degrades fail-closed while distinguishing RustEngine capability refusal from empty/unsealed targets
   } catch (err) {
     pushStageOnce(stages, { stage: 'supersede_check_failed', reason: isTimeoutError(err) ? 'timeout' : 'provider_error' });
     const result: ChunkLoadResult = isEngineCapabilityRefusal(err) ? { kind: 'capability_refused' } : { kind: 'error' };

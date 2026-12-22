@@ -368,10 +368,7 @@ export async function compileView(input: CompileViewInput): Promise<CompileViewR
     }))
     .sort((a, b) => (b.score - a.score) || (a.c.page.slug < b.c.page.slug ? -1 : a.c.page.slug > b.c.page.slug ? 1 : 0));
 
-  // Bodies + sanitized visible excerpts first (D1: enforce excludePrivate: true
-  // on the second read so flip-to-private aborts and Rust fails closed on
-  // withdrawal_overlay, and pass ONLY the already-cleaned visible excerpt into
-  // loadRelationshipNotes). A missing page (raced deletion or flip-to-private)
+  // Bodies + sanitized visible excerpts first. A missing page (raced deletion or flip-to-private)
   // is a read error; a scan hit drops the entry and records the finding.
   const prepared: Array<{ page: Page; excerpt: string }> = [];
   for (const { c } of scored) {

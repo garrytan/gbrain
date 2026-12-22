@@ -77,8 +77,6 @@ function isInterruptedLinkReadError(candidate: unknown, includeStatementTimeout:
     || err?.code === 'owner_ipc_protocol'
     || err?.code === 'owner_ipc_peer_refused'
     || err?.code === 'engine_closed'
-    || err?.code === 'rust_store_locked'
-    || err?.code === 'rust_store_unreadable'
     || err?.code === 'internal_error'
     || err?.code === 'pglite_busy'
     || err?.code === 'pglite_closing'

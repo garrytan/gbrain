@@ -313,8 +313,7 @@ export function aggregateDeciderReliability(input: AggregateReliabilityInput): D
 }
 
 /**
- * Read decider reliability over the requested window using ONLY existing
- * decide-store aggregates (zero new SQL, zero Rust store changes).
+ * Read decider reliability over the requested window using ONLY existing decide-store aggregates.
  */
 export async function readDeciderReliability(
   engine: BrainEngine,

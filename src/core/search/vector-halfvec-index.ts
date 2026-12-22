@@ -14,8 +14,7 @@
  * directly and serves Stage-1 halfvec cosine scores (approximate to ~1e-3 vs
  * exact fp32). `exactSql` and `scopeScanSql` stay on canonical fp32.
  *
- * Any unsupported environment (PGLite, Rust, pgvector < 0.7, missing/INVALID/
- * dimension-mismatched/partial index) falls back silently to canonical fp32 search.
+ * Any unsupported environment falls back silently to canonical fp32 search.
  */
 import type { GBrainConfig } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';

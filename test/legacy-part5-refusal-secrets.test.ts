@@ -12,13 +12,10 @@ import { allowedMatcher, entryRow, insertBackupRows, insertBackupSecretOccurrenc
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
-import { openRustBrain, removeBrainDir, rustArmRequested, type RustBrainDir } from './engine-parity/rust-arm.ts';
 
 const sql: BrainEngine[] = [];
 const home = mkdtempSync(join(tmpdir(), 'gbrain-part5-secret-refusal-'));
 let closePostgres: (() => Promise<void>) | undefined;
-let rust: RustBrainDir | undefined;
-const runRust = rustArmRequested();
 
 beforeAll(async () => {
   const lite = new PGLiteEngine();
@@ -30,26 +27,13 @@ beforeAll(async () => {
     sql.push(pg.engine);
     closePostgres = pg.close;
   }
-  if (runRust) rust = await openRustBrain();
 }, 120_000);
 
 afterAll(async () => {
   for (const engine of sql) await engine.disconnect();
   await closePostgres?.();
-  if (rust) {
-    await rust.engine.disconnect();
-    removeBrainDir(rust.dir);
-  }
   rmSync(home, { recursive: true, force: true });
 });
-
-const refusal = async (run: () => Promise<unknown>, member: string) => {
-  await expect(Promise.resolve().then(run)).rejects.toMatchObject({
-    code: 'engine_capability_missing',
-    reason: 'raw_sql',
-    detail: `member=${member} capability=raw_sql outcome=none written=nothing`,
-  });
-};
 
 const backupOccurrence = (entryId: string) => ({ entry_id: entryId, source_id: 'default', page_id: null, slug: null, field: 'fixture', origin: 'archive' as const,
   commit_sha: 'fixture-commit', path: 'fixture', line: 1, pre_field_sha256: null, created_by: 'fixture', created_at: '2020-01-01T00:00:00.000Z' });
@@ -60,7 +44,7 @@ const backupEntry = (id: string): BackupEntryRow => ({
 });
 
 describe('Part 5 secret legacy SQL refusal boundary', () => {
-  test('each direct secret-store product helper preserves SQL behavior and the actual Rust engine names its first historical boundary', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+  test('each direct secret-store product helper preserves its SQL behavior', async () => withEnv({ GBRAIN_HOME: home }, async () => {
     for (const engine of sql) {
       const suffix = engine.kind;
       const sealed = await seal(engine, { sourceId: 'default', rule: 'fixture', value: `sealed-${suffix}` });
@@ -140,33 +124,5 @@ describe('Part 5 secret legacy SQL refusal boundary', () => {
       expect(await countPageVersionRows(engine, Number(page!.id))).toEqual([{ n: 0 }]);
     }
 
-    if (!runRust) return;
-    const engine = rust!.engine;
-    await refusal(() => seal(engine, { sourceId: 'default', rule: 'fixture', value: 'sealed-rust' }), 'findSecretEntryByMac');
-    await refusal(() => sealWithId(engine, { id: 'ss_abcdefabcdef', sourceId: 'default', rule: 'fixture', value: 'spooled-rust' }), 'secretEntryExists');
-    await refusal(() => recordOccurrence(engine, { entryId: 'ss_abcdefabcdef', sourceId: 'default', field: 'fixture', origin: 'repair' }), 'insertSecretOccurrence');
-    await refusal(() => entryRow(engine, 'ss_abcdefabcdef'), 'readSecretEntry');
-    await refusal(() => occurrencesOf(engine, 'ss_abcdefabcdef'), 'listSecretOccurrences');
-    await refusal(() => listEntries(engine, {}), 'listSecretEntrySummaries');
-    await refusal(() => allowedMatcher(engine, 'default'), 'listAllowedSecretMacs');
-    await refusal(() => insertBackupRows(engine, [], []), 'insertBackupSecretEntry');
-    await refusal(() => purgeSecretsForSlugs(engine, 'default', ['missing-rust']), 'deleteUnreferencedSecretEntry');
-    await refusal(() => previewRestore(engine, 'ss_abcdefabcdef'), 'readRestorePageHit');
-    await refusal(() => applyRestore(engine, 'ss_abcdefabcdef', 'fixture', 'fixture'), 'markSecretEntryAllowed');
-    await refusal(() => insertSecretEntry(engine, { id: 'ss_001122334455', sourceId: 'default', rule: 'fixture', ciphertext: '', nonce: '', tag: '', keyId: '', keyHost: '', valueMac: '' }, 'source_value'), 'insertSecretEntry');
-    await refusal(() => readBackupEntryHold(engine, 'ss_001122334455', 'default', 'a'.repeat(64)), 'readBackupEntryHold');
-    await refusal(() => insertBackupSecretOccurrence(engine, backupOccurrence('ss_001122334455'), null), 'insertBackupSecretOccurrence');
-    await refusal(() => listSecretHoldingPages(engine, 'default', [], 'ss_001122334455'), 'listSecretHoldingPages');
-    await refusal(() => readPageRedactionRow(engine, 'default', 'missing'), 'readPageRedactionRow');
-    await refusal(() => listTimelineDedupRows(engine, 0), 'listTimelineDedupRows');
-    await refusal(() => readRawDataValue(engine, 0), 'readRawDataValue');
-    await refusal(() => listChunkTextsForRedaction(engine, 0), 'listChunkTextsForRedaction');
-    await refusal(() => deleteChunksByIds(engine, []), 'deleteChunksByIds');
-    await refusal(() => setRedactedPageFields(engine, {} as never, null, {}, '', ''), 'setRedactedPageFields');
-    await refusal(() => setRedactedRowText(engine, { store: 'facts', column: 'fact' }, 0, ''), 'setRedactedRowText');
-    await refusal(() => listVersionBodiesForRedaction(engine, 0), 'listVersionBodiesForRedaction');
-    await refusal(() => setRetainedVersionBody(engine, 0, null, {}), 'setRetainedVersionBody');
-    await refusal(() => countPageVersionRows(engine, 0), 'countPageVersionRows');
-    expect(await engine.openStore('part5RefusalProbe').brain.findSecretEntryByMac('default', '0'.repeat(64))).toBeNull();
   }));
 });

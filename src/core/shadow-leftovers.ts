@@ -2,13 +2,13 @@
  * What shadow mode of the first Rust engine leaves in a Postgres brain's database, how to see it and how to remove it.
  *
  * `gbrain engine shadow start` puts two kinds of statement-level trigger on brain tables. The writer hook
- * (`gbrain_writer_note`, src/shadow/writer-hooks.ts) notes which connections write. The write capture
- * (`gbrain_shadow_capture_*`, src/shadow/capture-hooks.ts) copies old rows, page text included, into
+ * (`gbrain_writer_note`) notes which connections write. The write capture
+ * (`gbrain_shadow_capture_*`) copies old rows, page text included, into
  * `engine_shadow_row_images`. Neither expires: a shadow that died, or a brain whose gbrain no longer has shadow mode, keeps
  * writing them, and nothing trims the copies. `gbrain engine shadow stop` removes them through this module, and doctor's
  * `shadow_leftovers` check reports them through `readShadowLeftovers`, which only reads.
  *
- * This module imports nothing from src/shadow/, so it can outlive it. The writer hook's function (`gbrain_note_writer`)
+ * The code that installed them is gone; the tag `archive/legacy-rust-engine` keeps it. The writer hook's function (`gbrain_note_writer`)
  * and tables (`engine_writer_*`) come from a schema migration; with no trigger calling it the function does nothing, so
  * they stay.
  */

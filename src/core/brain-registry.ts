@@ -30,6 +30,7 @@ import { GBrainError } from './types.ts';
 import { recordSchemaVersionIfKnown } from './migrate-pending.ts';
 import { assertValidPgliteDatabasePath } from './pglite-path-guard.ts';
 import type { EngineKind } from './sql-engine-kind.ts';
+import { RETIRED_RUST_ENGINE_MESSAGE, rustEngineRetired } from './retired-rust-engine.ts';
 
 function isSingleWriterEngineKind(kind: EngineKind | undefined): boolean {
   if (!kind) return false;
@@ -298,6 +299,7 @@ export function loadMounts(mountsPath?: string): MountEntry[] {
     }
     seenPaths.set(resolvedPath, id);
 
+    if ((entry.engine as string) === 'rust') throw rustEngineRetired(`mounts[${i}] "${id}" names the first Rust engine. ${RETIRED_RUST_ENGINE_MESSAGE}`);
     if (entry.engine !== 'postgres' && entry.engine !== 'pglite') {
       throw new GBrainError(
         `mounts[${i}] "${id}": engine must be "postgres" or "pglite"`,

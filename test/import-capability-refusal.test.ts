@@ -19,7 +19,6 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runImport } from '../src/commands/import.ts';
 import { loadSyncFailures } from '../src/core/sync-failure-ledger.ts';
 import { isEngineCapabilityRefusal } from '../src/core/engine-capability-refusal.ts';
-import { rustStandIn } from './helpers/rust-stand-in.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -58,13 +57,6 @@ async function runCaptured(view: BrainEngine) {
   if ('e' in out) error = out.e;
   return { stdout: lines.join('\n'), error, ledger, returned: out.r };
 }
-
-test('a capability refusal on a file ends the import with that refusal, no partial result and no ledger row', async () => {
-  const { stdout, error, ledger } = await runCaptured(rustStandIn(engine));
-  expect(isEngineCapabilityRefusal(error), `rejected with ${String(error)}`).toBe(true);
-  expect(ledger).toBe(0);
-  expect(stdout).not.toContain('"status":"partial"');
-});
 
 test('any other per-file failure still ends the run partial with its failures and ledger rows', async () => {
   const boom = new Proxy(engine, { get(target, key) {

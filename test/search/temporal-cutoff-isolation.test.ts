@@ -58,9 +58,7 @@ import { applySlotEnds } from '../../src/core/search/slot-ends.ts';
 import { __resetProjectionReadinessCacheForTests } from '../../src/core/search/projection-readiness.ts';
 import { writeGitHold, GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP } from '../../src/core/persistence/sync-holds.ts';
 import { writeCoverage } from '../../src/core/notifier/store.ts';
-import { STORE_MEMBERS } from '../../src/core/rust-engine/store-members/index.ts';
 import { rankOrFallbackByRarity } from '../../src/core/search/keyword-or-rarity.ts';
-import { dateMicros } from '../../src/core/rust-engine/store-members/common.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { searchCtx, seedPage } from '../helpers/keyword-paging-fixture.ts';
@@ -2109,7 +2107,7 @@ for (const kind of testBackends()) {
       }
     });
 
-    test('v3 Step 11 outside-voice #4: live SQL round-half-to-even matches toEpochMicros and Rust dateMicros', async () => {
+    test('v3 Step 11 outside-voice #4: live SQL round-half-to-even matches toEpochMicros', async () => {
       const cases = [
         '2025-01-01T00:00:00.1234565Z',
         '2025-01-01T00:00:00.1234575Z',
@@ -2127,7 +2125,6 @@ for (const kind of testBackends()) {
           [ts],
         );
         expect(toEpochMicros(ts)?.toString(), `toEpochMicros(${ts})`).toBe(row.us);
-        expect(dateMicros('searchKeyword', ts), `dateMicros(${ts})`).toBe(row.us);
       }
     });
 
@@ -2528,8 +2525,8 @@ for (const kind of testBackends()) {
   });
 }
 
-describe('date-bounds & Rust store-member temporal fail-closed contracts', () => {
-  test('toEpochMicros, isTimezoneLessIso, resolveDateBoundary, cutoffTimestampMs, and dateMicros enforce exact parity', () => {
+describe('date-bounds temporal fail-closed contracts', () => {
+  test('toEpochMicros, isTimezoneLessIso, resolveDateBoundary, and cutoffTimestampMs enforce exact parity', () => {
     expect(toEpochMicros('2026-04-01 00:00:00+00')).toBe(toEpochMicros('2026-04-01T00:00:00Z'));
     expect(toEpochMicros('2026-04-01 00:00:00-05')).toBe(toEpochMicros('2026-04-01T05:00:00Z'));
     expect(toEpochMicros('2026-04-01 00:00:00.000500+00')).toBe(toEpochMicros('2026-04-01T00:00:00Z')! + 500n);
@@ -2545,24 +2542,16 @@ describe('date-bounds & Rust store-member temporal fail-closed contracts', () =>
     // Specialist #2: pre-1970 sub-ms exclusive cutoff floor-divides cleanly.
     expect(cutoffTimestampMs({ beforeDate: '1969-12-31T23:59:59.999500Z', beforeDateInclusive: false })).toBe(-1);
     expect(cutoffTimestampMs({ beforeDate: '1970-01-01T00:00:00.000000Z', beforeDateInclusive: false })).toBe(-1);
-    // Red-team #4 + Pass 2 parity: sub-ms past 24:00:00, lowercase t, year 0000, and 7-9 digit half-away-from-zero rounding align across TS and Rust.
+    // Red-team #4 + Pass 2 parity: sub-ms past 24:00:00, lowercase t, year 0000, and 7-9 digit half-away-from-zero rounding align.
     expect(() => resolveDateBoundary('2026-01-01T24:00:00.000001Z', 'until')).toThrow();
     expect(resolveDateBoundary('2026-01-01T24:00:00.000000Z', 'until')).toBe('2026-01-01T24:00:00.000000Z');
     const roundedMicros = BigInt(Date.parse('2026-01-15T12:00:01Z')) * 1000n;
     expect(toEpochMicros('2026-01-15T12:00:00.9999999Z')).toBe(roundedMicros);
-    expect(dateMicros('searchKeyword', '2026-01-15T12:00:00.9999999Z')).toBe(roundedMicros.toString());
-    expect(dateMicros('searchKeyword', '2026-01-01T12:00:00.123456789Z')).toBe(
-      (BigInt(Date.parse('2026-01-01T12:00:00Z')) * 1000n + 123457n).toString(),
-    );
-    expect(dateMicros('searchKeyword', '2025-12-31t12:00:00z')).toBe(
-      (BigInt(Date.parse('2025-12-31T12:00:00Z')) * 1000n).toString(),
-    );
+    expect(toEpochMicros('2026-01-01T12:00:00.123456789Z')).toBe(BigInt(Date.parse('2026-01-01T12:00:00Z')) * 1000n + 123457n);
     expect(toEpochMicros('0000-01-01T00:00:00Z')).toBeNull();
-    expect(() => dateMicros('searchKeyword', '0000-01-01T00:00:00Z')).toThrow();
-    expect(() => dateMicros('searchKeyword', '2026-01-01T24:00:00.000001Z')).toThrow();
   });
 
-  test('v4 Pass 1 specialist #1: STORE_MEMBERS.searchKeyword refuses date-bounded rarity probes only when readTermPages runs and rankOrFallbackByRarity rethrows capability refusals', async () => {
+  test('v4 Pass 1 specialist #1: rankOrFallbackByRarity rethrows capability refusals', async () => {
     const capErr = capabilityMissing('keyword_search', 'searchKeyword (date-bounded OR fallback rarity)');
     await expect(rankOrFallbackByRarity({
       query: 'alpha beta',
@@ -2573,105 +2562,25 @@ describe('date-bounds & Rust store-member temporal fail-closed contracts', () =>
       readTermPages: async () => { throw capErr; },
     })).rejects.toBe(capErr);
 
-    const stubBrain = {
-      getAllConfig: async () => [],
-      getConfig: async () => null,
-      listAllSources: async () => [{ id: 'default', archived: false }],
-      searchKeywordArm: async () => [],
-      searchKeywordPages: async () => [],
-      keywordRareTermPages: async () => { throw new Error('should not invoke unscoped keywordRareTermPages'); },
-    } as never;
-
-    await expect(STORE_MEMBERS.searchKeyword(stubBrain, 'alpha beta', {
-      orFallback: true,
-      beforeDate: CUTOFF_BOUNDS.beforeDate,
-    })).rejects.toMatchObject({ code: 'engine_capability_missing' });
-    await expect(STORE_MEMBERS.searchKeyword(stubBrain, 'alpha beta', {
-      orFallback: true,
-      orFill: true,
-      afterDate: '2025-01-01T00:00:00.000Z',
-    })).rejects.toMatchObject({ code: 'engine_capability_missing' });
-    // offset > 0 skips rarity probes in rankOrFallbackByRarity, so date-bounded OR retry should not spuriously refuse.
-    await expect(STORE_MEMBERS.searchKeyword(stubBrain, 'alpha beta', {
-      orFallback: true,
-      offset: 5,
-      beforeDate: CUTOFF_BOUNDS.beforeDate,
-    })).resolves.toEqual([]);
-
-    // v4 Pass 2 specialist #1 (CRITICAL): Rust keyword/title/page store-members compute stale from unbounded latest_entry_micros;
-    // must fail closed when beforeDate is set and any returned row has stale === true, while preserving exact stale === false rows.
-    const staleRow = {
-      page_id: 1, slug: 'notes/a', title: 'A', type: 'note', source_id: 'default',
-      chunk_id: 1, chunk_index: 0, chunk_text: 'alpha', chunk_source: 'compiled_truth', score: 1, stale: true,
-    };
-    const freshRow = { ...staleRow, stale: false };
-    const staleBrainBase = {
-      getAllConfig: async () => [],
-      getConfig: async () => null,
-      listAllSources: async () => [{ id: 'default', archived: false }],
-      searchKeywordArm: async () => [staleRow],
-      searchKeywordChunks: async () => [staleRow],
-      searchKeywordPages: async () => [staleRow],
-      searchTitlesAttempts: async () => [{ rows: [staleRow], cut: false }],
-    };
-    const staleBrain = staleBrainBase as never;
-    const freshBrain = {
-      ...staleBrainBase,
-      searchKeywordArm: async () => [freshRow],
-      searchKeywordChunks: async () => [freshRow],
-      searchKeywordPages: async () => [freshRow],
-      searchTitlesAttempts: async () => [{ rows: [freshRow], cut: false }],
-    } as never;
-    const beforeOpts = { beforeDate: CUTOFF_BOUNDS.beforeDate, beforeDateInclusive: false };
-    await expect(STORE_MEMBERS.searchKeyword(staleBrain, 'alpha', beforeOpts)).rejects.toMatchObject({ code: 'engine_capability_missing' });
-    await expect(STORE_MEMBERS.searchKeywordChunks(staleBrain, 'alpha', beforeOpts)).rejects.toMatchObject({ code: 'engine_capability_missing' });
-    await expect(STORE_MEMBERS.searchKeywordPages(staleBrain, 'alpha', beforeOpts, { limit: 5, offset: 0 })).rejects.toMatchObject({ code: 'engine_capability_missing' });
-    await expect(STORE_MEMBERS.searchTitles(staleBrain, 'A', beforeOpts)).rejects.toMatchObject({ code: 'engine_capability_missing' });
-    // Exact stale === false rows under beforeDate stay admitted without refusing.
-    expect((await STORE_MEMBERS.searchKeyword(freshBrain, 'alpha', beforeOpts))[0]?.stale).toBe(false);
-    expect((await STORE_MEMBERS.searchKeywordChunks(freshBrain, 'alpha', beforeOpts))[0]?.stale).toBe(false);
-    expect((await STORE_MEMBERS.searchKeywordPages(freshBrain, 'alpha', beforeOpts, { limit: 5, offset: 0 }))[0]?.stale).toBe(false);
-    expect((await STORE_MEMBERS.searchTitles(freshBrain, 'A', beforeOpts))[0]?.stale).toBe(false);
   });
 
-  test('Pass 1 specialist #2: --since-only never passes beforeDate to Rust getEffectiveDates and fails closed on missing rows', async () => {
-    const rustMock = {
+  test('Pass 1 specialist #2: --since-only never passes beforeDate to getEffectiveDates and fails closed on missing rows', async () => {
+    const noCutoffMock = {
       getEffectiveDates: async (_refs: unknown, opts?: { beforeDate?: string }) => {
         if (opts?.beforeDate) throw capabilityMissing('pages', 'getEffectiveDates (option beforeDate)');
         return new Map([['default::people/alice', new Date('2026-01-01T00:00:00.000Z')]]);
       },
     } as unknown as BrainEngine;
     await expect(pageSatisfiesDateBoundsExact(
-      rustMock,
+      noCutoffMock,
       { slug: 'people/alice', source_id: 'default', effective_date: new Date('2026-01-01T00:00:00.000Z') },
       { afterDate: '2026-01-01T00:00:00.000Z', afterDateInclusive: true },
     )).resolves.toBe(true);
     await expect(filterRowsByDateBounds(
-      rustMock,
+      noCutoffMock,
       [{ slug: 'people/alice', source_id: 'default' }, { slug: 'people/missing', source_id: 'default' }],
       { afterDate: '2026-01-01T00:00:00.000Z', afterDateInclusive: true },
     )).resolves.toEqual([{ slug: 'people/alice', source_id: 'default' }]);
-
-    // Rust STORE_MEMBERS.getEffectiveDates honors afterDate at microsecond precision without refusing, while still refusing beforeDate.
-    const stubBrain = {
-      getEffectiveDates: async () => [
-        { slug: 'notes/before', source_id: 'default', ts: '2025-12-31T23:59:59.999999Z' },
-        { slug: 'notes/exact', source_id: 'default', ts: '2026-01-01T00:00:00.000000Z' },
-        { slug: 'notes/after', source_id: 'default', ts: '2026-01-01T00:00:00.000001Z' },
-      ],
-    } as never;
-    const inclusive = await STORE_MEMBERS.getEffectiveDates(
-      stubBrain,
-      [{ slug: 'notes/before', source_id: 'default' }, { slug: 'notes/exact', source_id: 'default' }, { slug: 'notes/after', source_id: 'default' }],
-      { afterDate: '2026-01-01T00:00:00.000000Z', afterDateInclusive: true },
-    );
-    expect([...inclusive.keys()].sort()).toEqual(['default::notes/after', 'default::notes/exact']);
-    const exclusive = await STORE_MEMBERS.getEffectiveDates(
-      stubBrain,
-      [{ slug: 'notes/before', source_id: 'default' }, { slug: 'notes/exact', source_id: 'default' }, { slug: 'notes/after', source_id: 'default' }],
-      { afterDate: '2026-01-01T00:00:00.000000Z', afterDateInclusive: false },
-    );
-    expect([...exclusive.keys()]).toEqual(['default::notes/after']);
   });
 
   test('Pass 1 red-team #2 & #6: hybridSearch propagates searchVector capability/datetime errors across salvage arms, and filter-hint/explain_target rethrow capability refusals', async () => {
@@ -2735,52 +2644,6 @@ describe('date-bounds & Rust store-member temporal fail-closed contracts', () =>
     })).rejects.toThrow(/Invalid beforeDate cutoff/);
   });
 
-  test('Rust store-members refuse beforeDate fail-closed with engine_capability_missing', async () => {
-    const brain = {} as never;
-    const cutoff = { beforeDate: '2026-01-02T00:00:00.000Z', beforeDateInclusive: false };
-    const checks: Array<[string, () => Promise<unknown>]> = [
-      ['getEffectiveDates', () => STORE_MEMBERS.getEffectiveDates(brain, [{ slug: 'notes/a', source_id: 'default' }], cutoff)],
-      ['probePageTypes', () => STORE_MEMBERS.probePageTypes(brain, [['note']], cutoff)],
-      ['pagesLinkingTo', () => STORE_MEMBERS.pagesLinkingTo(brain, [1], [2], cutoff)],
-      ['supersedingPageSlugs', () => STORE_MEMBERS.supersedingPageSlugs(brain, [1], cutoff)],
-      ['getBacklinkCounts', () => STORE_MEMBERS.getBacklinkCounts(brain, [1], cutoff)],
-      ['getAdjacencyBoosts', () => STORE_MEMBERS.getAdjacencyBoosts(brain, [1], cutoff)],
-      ['getSalienceScores', () => STORE_MEMBERS.getSalienceScores(brain, [{ slug: 'notes/a', source_id: 'default' }], cutoff)],
-      ['resolveAliases', () => STORE_MEMBERS.resolveAliases(brain, ['acme'], cutoff)],
-      ['readProjectionReadiness', () => STORE_MEMBERS.readProjectionReadiness(brain, cutoff)],
-      ['probeTargetRows', () => STORE_MEMBERS.probeTargetRows(brain, 'notes/a', cutoff)],
-      ['aliasCanonicalRefs', () => STORE_MEMBERS.aliasCanonicalRefs(brain, [{ slug: 'notes/a', source_id: 'default' }], cutoff)],
-      ['countPendingProjectionPages', () => STORE_MEMBERS.countPendingProjectionPages(brain, cutoff, { all: true, types: [], patterns: [], pageIds: [1], exactTopPageId: null, imageArm: false })],
-      ['projectionRebuildProgress', () => STORE_MEMBERS.projectionRebuildProgress(brain, cutoff)],
-      ['relationalFanout', () => STORE_MEMBERS.relationalFanout(brain, ['people/a'], cutoff)],
-      ['relationalChainHop', () => STORE_MEMBERS.relationalChainHop(brain, [1], { ...cutoff, linkTypes: ['works_at'], toward: 'object', subjectTypes: ['person'], objectTypes: ['company'], degreeLinkTypes: ['works_at'], neighborCap: 10 })],
-      ['resolveChainAnchorRows', () => STORE_MEMBERS.resolveChainAnchorRows(brain, 'people/a', cutoff)],
-      ['slugsEndingIn', () => STORE_MEMBERS.slugsEndingIn(brain, 'default', 'orbitco', cutoff)],
-      ['searchTakes', () => STORE_MEMBERS.searchTakes(brain, 'quantum', cutoff)],
-      ['searchTakesVector', () => STORE_MEMBERS.searchTakesVector(brain, new Float32Array(4), cutoff)],
-    ];
-    for (const [name, fn] of checks) {
-      await expect(fn(), `Rust store-member ${name} must fail closed on beforeDate`).rejects.toMatchObject({ code: 'engine_capability_missing' });
-    }
-
-    // adversarial-native #3: beforeDateInclusive without beforeDate must be ignored (no capability refusal).
-    const noopBrain = {
-      getEffectiveDates: async () => [],
-      getBacklinkCounts: async () => [],
-      getAdjacencyBoosts: async () => [],
-      supersedingPageSlugs: async () => [],
-      resolveAliases: async () => [],
-      getSalienceScores: async () => [],
-    } as never;
-    const noCutoff = { beforeDateInclusive: true };
-    await expect(STORE_MEMBERS.getEffectiveDates(noopBrain, [{ slug: 'notes/a', source_id: 'default' }], noCutoff)).resolves.toBeInstanceOf(Map);
-    await expect(STORE_MEMBERS.getBacklinkCounts(noopBrain, [1], noCutoff)).resolves.toBeInstanceOf(Map);
-    await expect(STORE_MEMBERS.getAdjacencyBoosts(noopBrain, [1], noCutoff)).resolves.toBeInstanceOf(Map);
-    await expect(STORE_MEMBERS.supersedingPageSlugs(noopBrain, [1], noCutoff)).resolves.toBeInstanceOf(Map);
-    await expect(STORE_MEMBERS.resolveAliases(noopBrain, ['acme'], noCutoff)).resolves.toBeInstanceOf(Map);
-    await expect(STORE_MEMBERS.getSalienceScores(noopBrain, [{ slug: 'notes/a', source_id: 'default' }], noCutoff)).resolves.toBeInstanceOf(Map);
-  });
-
   test('Pass 2 #10: fail-soft catch blocks rethrow CapabilityRefusalError instead of swallowing', async () => {
     const capErr = () => Promise.reject(capabilityMissing('raw_sql', 'test'));
     const stubRow = {
@@ -2831,11 +2694,11 @@ describe('date-bounds & Rust store-member temporal fail-closed contracts', () =>
     } as unknown as BrainEngine, false), { sourceId: 'default', ...cutoff }, false, ['playbook'])).rejects.toMatchObject({ code: 'engine_capability_missing' });
   });
 
-  test('Rust-shaped engine (lacks raw_sql): unfiltered calls preserve parity while cutoff-bearing calls fail closed', async () => {
+  test('an engine that lacks raw_sql: unfiltered calls preserve parity while cutoff-bearing calls fail closed', async () => {
     const capErr = () => Promise.reject(capabilityMissing('raw_sql', 'test'));
-    const rustCaps = new Set(['pages', 'keyword_search', 'vector_search', 'links', 'graph', 'facts', 'salience']);
-    const rustEngine = {
-      capabilities: rustCaps,
+    const caps = new Set(['pages', 'keyword_search', 'vector_search', 'links', 'graph', 'facts', 'salience']);
+    const noSqlEngine = {
+      capabilities: caps,
       listAllSources: async () => [{ id: 'default' }],
       getConfig: async () => null,
       getAllConfig: async () => ({}),
@@ -2870,26 +2733,26 @@ describe('date-bounds & Rust store-member temporal fail-closed contracts', () =>
     } as import('../../src/core/types.ts').SearchResult;
     const cutoff = { beforeDate: '2026-01-02T00:00:00.000Z', beforeDateInclusive: false };
 
-    // Unfiltered calls on Rust-shaped engine succeed without triggering raw_sql refusals.
-    const entities = await resolveQueryEntities(rustEngine, 'Zorbit', { sourceId: 'default', excludePrivate: true });
+    // Unfiltered calls on such an engine succeed without triggering raw_sql refusals.
+    const entities = await resolveQueryEntities(noSqlEngine, 'Zorbit', { sourceId: 'default', excludePrivate: true });
     expect(entities.length).toBe(1);
-    const fanout = await withAliasFanOut(rustEngine, [stubRow], 'Zorbit', { sourceId: 'default', excludePrivate: true }, {}, () => []);
+    const fanout = await withAliasFanOut(noSqlEngine, [stubRow], 'Zorbit', { sourceId: 'default', excludePrivate: true }, {}, () => []);
     expect(fanout.results.length).toBe(1);
-    expect(await reconcileTypeFilter(searchCtx(rustEngine, false), { sourceId: 'default' }, true, ['playbook'])).toEqual({ types: ['playbook'] });
-    expect((await matchingSavedFacts(searchCtx(rustEngine, false), { sourceId: 'default' }, 'Zorbit headquarters Seattle')).facts).toEqual([]);
-    expect(await entitySavedFacts(rustEngine, entities[0]!, { remote: false, excludePrivate: true })).toEqual([]);
+    expect(await reconcileTypeFilter(searchCtx(noSqlEngine, false), { sourceId: 'default' }, true, ['playbook'])).toEqual({ types: ['playbook'] });
+    expect((await matchingSavedFacts(searchCtx(noSqlEngine, false), { sourceId: 'default' }, 'Zorbit headquarters Seattle')).facts).toEqual([]);
+    expect(await entitySavedFacts(noSqlEngine, entities[0]!, { remote: false, excludePrivate: true })).toEqual([]);
 
     // Same calls WITH beforeDate cutoff fail closed with engine_capability_missing.
-    await expect(resolveQueryEntities(rustEngine, 'Zorbit', { sourceId: 'default', excludePrivate: true, ...cutoff })).rejects.toMatchObject({ code: 'engine_capability_missing' });
-    await expect(withAliasFanOut(rustEngine, [stubRow], 'Zorbit', { sourceId: 'default', excludePrivate: true, ...cutoff }, cutoff, () => [])).rejects.toMatchObject({ code: 'engine_capability_missing' });
-    await expect(reconcileTypeFilter(searchCtx(rustEngine, false), { sourceId: 'default', ...cutoff }, true, ['playbook'])).rejects.toMatchObject({ code: 'engine_capability_missing' });
-    await expect(matchingSavedFacts(searchCtx(rustEngine, false), { sourceId: 'default', ...cutoff }, 'Zorbit headquarters Seattle')).rejects.toMatchObject({ code: 'engine_capability_missing' });
-    await expect(entitySavedFacts(rustEngine, entities[0]!, { remote: false, excludePrivate: true, ...cutoff })).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(resolveQueryEntities(noSqlEngine, 'Zorbit', { sourceId: 'default', excludePrivate: true, ...cutoff })).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(withAliasFanOut(noSqlEngine, [stubRow], 'Zorbit', { sourceId: 'default', excludePrivate: true, ...cutoff }, cutoff, () => [])).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(reconcileTypeFilter(searchCtx(noSqlEngine, false), { sourceId: 'default', ...cutoff }, true, ['playbook'])).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(matchingSavedFacts(searchCtx(noSqlEngine, false), { sourceId: 'default', ...cutoff }, 'Zorbit headquarters Seattle')).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(entitySavedFacts(noSqlEngine, entities[0]!, { remote: false, excludePrivate: true, ...cutoff })).rejects.toMatchObject({ code: 'engine_capability_missing' });
   });
 
-  test('B1: expandStructuralNeighbors preserves exact caller dedupOpts on unfiltered Rust-shaped two-pass queries and fails closed with beforeDate', async () => {
+  test('B1: expandStructuralNeighbors preserves exact caller dedupOpts on unfiltered two-pass queries and fails closed with beforeDate', async () => {
     let rawSqlCalls = 0;
-    const rustEngine = {
+    const noSqlEngine = {
       capabilities: new Set(['pages', 'keyword_search', 'vector_search', 'links', 'graph', 'facts', 'salience']),
       executeRaw: async () => { rawSqlCalls++; throw capabilityMissing('raw_sql', 'executeRaw'); },
     } as unknown as BrainEngine;
@@ -2899,7 +2762,7 @@ describe('date-bounds & Rust store-member temporal fail-closed contracts', () =>
       chunk_text: 'fn a', chunk_source: 'compiled_truth', chunk_id: 1, chunk_index: 0, score: 1, stale: false,
     }] as import('../../src/core/types.ts').SearchResult[];
     const req = {
-      engine: rustEngine,
+      engine: noSqlEngine,
       opts: { walkDepth: 1, nearSymbol: 'mod.fn', dedupOpts: callerDedup },
       searchOpts: {},
       limit: 10,
@@ -2912,12 +2775,12 @@ describe('date-bounds & Rust store-member temporal fail-closed contracts', () =>
     expect((out as Record<string, unknown> | undefined)?.fused).toBeUndefined();
     expect((out as Record<string, unknown> | undefined)?.dedupOpts).toBeUndefined();
 
-    // With beforeDate cutoff, a Rust-shaped engine must fail closed instead of swallowing capability refusal.
+    // With beforeDate cutoff, an engine without raw SQL must fail closed instead of swallowing capability refusal.
     const cutoffReq = { ...req, searchOpts: { beforeDate: '2026-01-02T00:00:00.000Z', beforeDateInclusive: false } } as unknown as Parameters<typeof expandStructuralNeighbors>[0];
     await expect(expandStructuralNeighbors(cutoffReq, fused)).rejects.toMatchObject({ code: 'engine_capability_missing' });
   });
 
-  test('B4: empty/whitespace since and until omit beforeDateInclusive/afterDateInclusive and never crash unfiltered Rust store-members', async () => {
+  test('B4: empty/whitespace since and until omit beforeDateInclusive/afterDateInclusive', async () => {
     for (const input of [{ until: '' }, { until: '   ' }, { since: '' }, { since: '   ' }, { since: '  ', until: '  ' }]) {
       const bounds = resolveSearchDateBounds(input);
       expect(bounds.beforeDate).toBeUndefined();
@@ -2931,55 +2794,18 @@ describe('date-bounds & Rust store-member temporal fail-closed contracts', () =>
       beforeDate: '9999-12-31T23:59:59.999999Z',
       beforeDateInclusive: true,
     });
-
-    // Passing empty-string date bounds into Rust STORE_MEMBERS must never trigger option beforeDateInclusive/afterDateInclusive refusal.
-    const stubBrain = {
-      getConfig: async () => null,
-      storedSeedId: async () => null,
-      getEffectiveDates: async () => [],
-      supersedingPageSlugs: async () => [],
-      getBacklinkCounts: async () => [],
-      getAdjacencyBoosts: async () => [],
-      getSalienceScores: async () => [],
-      resolveAliases: async () => [],
-      probeTargetRows: async () => [],
-      aliasCanonicalRefs: async () => [],
-      getContentFlagsByPageIds: async () => [],
-      getUnverifiedExtractionPageIds: async () => [],
-      probePageTypes: async () => ({ present: [true], available: null }),
-      readProjectionReadiness: async () => ({ status: 'ready' }),
-      searchTakes: async () => [],
-      searchTakesVector: async () => [],
-    } as never;
-    const emptyBounds = resolveSearchDateBounds({ since: '', until: '' });
-    const whitespaceBounds = resolveSearchDateBounds({ since: '   ', until: '   ' });
-    for (const bounds of [emptyBounds, whitespaceBounds]) {
-      await expect(STORE_MEMBERS.getEffectiveDates(stubBrain, [{ slug: 'notes/a', source_id: 'default' }], bounds)).resolves.toBeInstanceOf(Map);
-      await expect(STORE_MEMBERS.supersedingPageSlugs(stubBrain, [1], bounds)).resolves.toBeInstanceOf(Map);
-      await expect(STORE_MEMBERS.getBacklinkCounts(stubBrain, [1], bounds)).resolves.toBeInstanceOf(Map);
-      await expect(STORE_MEMBERS.getAdjacencyBoosts(stubBrain, [1], bounds)).resolves.toBeInstanceOf(Map);
-      await expect(STORE_MEMBERS.getSalienceScores(stubBrain, [{ slug: 'notes/a', source_id: 'default' }], bounds)).resolves.toBeInstanceOf(Map);
-      await expect(STORE_MEMBERS.resolveAliases(stubBrain, ['acme'], bounds)).resolves.toBeInstanceOf(Map);
-      await expect(STORE_MEMBERS.probeTargetRows(stubBrain, 'notes/a', bounds)).resolves.toBeInstanceOf(Array);
-      await expect(STORE_MEMBERS.aliasCanonicalRefs(stubBrain, [{ slug: 'notes/a', source_id: 'default' }], bounds)).resolves.toBeInstanceOf(Array);
-      await expect(STORE_MEMBERS.getContentFlagsByPageIds(stubBrain, [1], bounds)).resolves.toBeInstanceOf(Map);
-      await expect(STORE_MEMBERS.getUnverifiedExtractionPageIds(stubBrain, [1], bounds)).resolves.toBeInstanceOf(Map);
-      await expect(STORE_MEMBERS.probePageTypes(stubBrain, [['note']], bounds)).resolves.toBeDefined();
-      await expect(STORE_MEMBERS.searchTakes(stubBrain, 'quantum', bounds)).resolves.toBeInstanceOf(Array);
-      await expect(STORE_MEMBERS.searchTakesVector(stubBrain, new Float32Array(4), bounds)).resolves.toBeInstanceOf(Array);
-    }
   });
 
-  test('p4 shadow + adversarial fixes: unfiltered Rust collapseResults, collapseFactReads, collapseHotFacts, and hybrid best-effort stages stay non-fatal while cutoff calls fail closed', async () => {
+  test('p4 shadow + adversarial fixes: unfiltered collapseResults, collapseFactReads, collapseHotFacts, and hybrid best-effort stages stay non-fatal while cutoff calls fail closed', async () => {
     const capErr = () => Promise.reject(capabilityMissing('raw_sql', 'test'));
-    const rustCaps = new Set(['pages', 'keyword_search', 'vector_search', 'links', 'graph', 'facts', 'salience']);
+    const caps = new Set(['pages', 'keyword_search', 'vector_search', 'links', 'graph', 'facts', 'salience']);
     let seenSlugsPolicy: unknown = 'uncalled';
     const stubRow = {
       page_id: 1, slug: 'notes/stub', title: 'Stub', type: 'note', source_id: 'default',
       chunk_text: 'See canonical target.', chunk_source: 'compiled_truth' as const, chunk_id: 1, chunk_index: 0, score: 1, stale: false,
     } as import('../../src/core/types.ts').SearchResult;
-    const rustStub = {
-      capabilities: rustCaps,
+    const noSqlStub = {
+      capabilities: caps,
       executeRaw: capErr,
       getContentFlagsByPageIds: capErr,
       getUnverifiedExtractionPageIds: capErr,
@@ -2999,14 +2825,14 @@ describe('date-bounds & Rust store-member temporal fail-closed contracts', () =>
       getPage: async () => null,
     } as unknown as BrainEngine;
 
-    // 1. collapseResults with excludePrivate on unfiltered Rust engine omits policy on slugsEndingIn and does not throw;
+    // 1. collapseResults with excludePrivate on an engine without raw SQL, unfiltered, omits policy on slugsEndingIn and does not throw;
     //    cutoff-bearing call still passes policy and fails closed.
-    await expect(collapseResults(rustStub, [{ ...stubRow }], { excludePrivate: true })).resolves.toBeInstanceOf(Array);
+    await expect(collapseResults(noSqlStub, [{ ...stubRow }], { excludePrivate: true })).resolves.toBeInstanceOf(Array);
     expect(seenSlugsPolicy).toBeUndefined();
-    await expect(collapseResults(rustStub, [{ ...stubRow }], { excludePrivate: true, beforeDate: '2026-01-02T00:00:00.000Z' }))
+    await expect(collapseResults(noSqlStub, [{ ...stubRow }], { excludePrivate: true, beforeDate: '2026-01-02T00:00:00.000Z' }))
       .rejects.toMatchObject({ code: 'engine_capability_missing' });
 
-    // 2. collapseFactReads and collapseHotFacts on unfiltered Rust engine skip raw SQL instead of crashing;
+    // 2. collapseFactReads and collapseHotFacts on an engine without raw SQL, unfiltered, skip raw SQL instead of crashing;
     //    cutoff-bearing calls still fail closed.
     const { collapseFactReads, collapseHotFacts } = await import('../../src/core/facts/capture-dedup.ts');
     const nowDate = new Date('2026-01-01T00:00:00.000Z');
@@ -3014,22 +2840,22 @@ describe('date-bounds & Rust store-member temporal fail-closed contracts', () =>
       { id: 1, fact: 'Alice leads eng', entity_slug: 'people/alice', attributed_to: null, source_id: 'default', visibility: 'world', created_at: nowDate },
       { id: 2, fact: 'Alice leads eng', entity_slug: 'people/alice', attributed_to: null, source_id: 'default', visibility: 'world', created_at: nowDate },
     ];
-    await expect(collapseFactReads(rustStub, unfpFacts)).resolves.toEqual(unfpFacts);
-    await expect(collapseFactReads(rustStub, unfpFacts, { beforeDate: '2026-01-02T00:00:00.000Z' }))
+    await expect(collapseFactReads(noSqlStub, unfpFacts)).resolves.toEqual(unfpFacts);
+    await expect(collapseFactReads(noSqlStub, unfpFacts, { beforeDate: '2026-01-02T00:00:00.000Z' }))
       .rejects.toMatchObject({ code: 'engine_capability_missing' });
 
     const sharedFpFacts = [
       { id: 1, fact: 'Alice works at Acme', entity_slug: 'people/alice', attributed_to: null, created_at: nowDate, fact_fingerprint: 'fp-1' },
       { id: 2, fact: 'Alice works at Acme', entity_slug: 'companies/acme', attributed_to: null, created_at: nowDate, fact_fingerprint: 'fp-1' },
     ];
-    await expect(collapseHotFacts(rustStub, 'default', sharedFpFacts)).resolves.toBeInstanceOf(Array);
-    await expect(collapseHotFacts(rustStub, 'default', sharedFpFacts, undefined, { beforeDate: '2026-01-02T00:00:00.000Z' }))
+    await expect(collapseHotFacts(noSqlStub, 'default', sharedFpFacts)).resolves.toBeInstanceOf(Array);
+    await expect(collapseHotFacts(noSqlStub, 'default', sharedFpFacts, undefined, { beforeDate: '2026-01-02T00:00:00.000Z' }))
       .rejects.toMatchObject({ code: 'engine_capability_missing' });
 
     // 3. Unfiltered best-effort hybrid stages degrade instead of crashing on capability refusal.
-    await expect(stampContentFlags(rustStub, [{ ...stubRow }], { minTrust: 'operator_curated' })).resolves.toBeUndefined();
-    await expect(stampUnverifiedExtractions(rustStub, [{ ...stubRow }], { minTrust: 'operator_curated' })).resolves.toBeUndefined();
-    await expect(runPostFusionStages(rustStub, [{ ...stubRow }], { applyBacklinks: true, salience: 'strong', recency: 'on', graphSignalsEnabled: true }))
+    await expect(stampContentFlags(noSqlStub, [{ ...stubRow }], { minTrust: 'operator_curated' })).resolves.toBeUndefined();
+    await expect(stampUnverifiedExtractions(noSqlStub, [{ ...stubRow }], { minTrust: 'operator_curated' })).resolves.toBeUndefined();
+    await expect(runPostFusionStages(noSqlStub, [{ ...stubRow }], { applyBacklinks: true, salience: 'strong', recency: 'on', graphSignalsEnabled: true }))
       .resolves.toBeUndefined();
 
     // 4. Remote PGLite owner-IPC client: hello.capabilities includes 'raw_sql' (lacksRawSql === false),
@@ -3096,7 +2922,7 @@ describe('date-bounds & Rust store-member temporal fail-closed contracts', () =>
     await expect(collapseResults(ipcSegStub, [{ ...stubRow }], { excludePrivate: true, beforeDate: '2026-01-02T00:00:00.000Z' }))
       .rejects.toMatchObject({ code: 'engine_capability_missing' });
 
-    // 6. applyIdentityBoosts -> applyAliasMentionBoost: unfiltered Rust member caller or remote client
+    // 6. applyIdentityBoosts -> applyAliasMentionBoost: an unfiltered member caller or remote client
     //    whose resolveAliases refuses degrades cleanly, while beforeDate fails closed.
     const { applyIdentityBoosts } = await import('../../src/core/search/hybrid/request.ts');
     const idStubEngine = {
@@ -3166,7 +2992,7 @@ describe('date-bounds & Rust store-member temporal fail-closed contracts', () =>
     // 8. p8/outside-voice#4: unfiltered exact_lookup === 'slug' skips unnecessary slugsEndingIn lookup.
     let bareCalls = 0;
     const exactSlugStub = {
-      ...rustStub,
+      ...noSqlStub,
       slugsEndingIn: async () => { bareCalls += 1; return ['notes/target']; },
     } as unknown as BrainEngine;
     await collapseResults(exactSlugStub, [{ ...stubRow, exact_lookup: 'slug' }], {});

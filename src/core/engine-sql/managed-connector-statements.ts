@@ -1,10 +1,8 @@
 import type { BrainEngine } from '../engine.ts';
 
 /**
- * The managed connector sync's statements (row 74): the reads and writes a GitHub connector sync sends while it starts and
- * loads (connector-sync.ts `beginConnectorSync` / `load`, connector-state.ts, git-door.ts `sourceCanonicalGit`). They join
- * `SYNC_STATEMENTS` (managed-sync-store.ts), so callers send them with `syncRows` and the Rust member `runSyncStatement`
- * answers them by name (rust/crates/gbrain-store/src/persistence/managed_connector_store.rs).
+ * The managed connector sync's statements (row 74): the reads and writes a GitHub connector sync sends while it starts
+ * and loads (connector-sync.ts `beginConnectorSync` / `load`, connector-state.ts, git-door.ts `sourceCanonicalGit`).
  *
  * Each text is the text its caller sent before it moved here, byte for byte: PGLite and Postgres run it unchanged, and the
  * connector's per-call memo (connector-sync.ts `CALL_STABLE_READS`, #9990) is built from these texts.
@@ -93,14 +91,12 @@ export const CONNECTOR_SYNC_STATEMENTS = {
 } as const;
 
 export type ConnectorStatementName = keyof typeof CONNECTOR_SYNC_STATEMENTS;
-export type ConnectorExec = Pick<BrainEngine, 'executeRaw'> & Partial<Pick<BrainEngine, 'kind' | 'runSyncStatement'>>;
+export type ConnectorExec = Pick<BrainEngine, 'executeRaw'>;
 
 /**
  * `syncRows` (managed-sync-store.ts) for a connector statement, kept here so a module in the schema-migration import closure
- * (connector-state.ts) reaches it without the whole statement table: a Rust brain answers it by name, every other engine and
- * every `executeRaw`-only view runs its text.
+ * (connector-state.ts) reaches it without the whole statement table.
  */
 export function connectorRows<R = Record<string, unknown>>(exec: ConnectorExec, name: ConnectorStatementName, params: readonly unknown[]): Promise<R[]> {
-  return exec.kind === 'rust' && typeof exec.runSyncStatement === 'function'
-    ? exec.runSyncStatement<R>(name, params) : exec.executeRaw<R>(CONNECTOR_SYNC_STATEMENTS[name].sql, [...params]);
+  return exec.executeRaw<R>(CONNECTOR_SYNC_STATEMENTS[name].sql, [...params]);
 }

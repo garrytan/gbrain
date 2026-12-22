@@ -4,7 +4,7 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: deletePurgedPageGateReceipts, deletePurgedPageFiles, listPageTimelineReceipts, listPageSegmentShas,
  *    countPageManifestRows, deletePageStagings and sweepPageTextsForClaims answer the same on every engine arm (PGLite
- *    always; Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1).
+ *    always; Postgres with DATABASE_URL).
  *  - Regression: an engine that answers one of these differently changes which receipts, file records, stagings and claim
  *    texts a page purge removes, and which journal receipts it redacts.
  *  - Seam: the engine members, called with the arm's engine (or its transaction). Rows are seeded through typed members,
@@ -16,7 +16,6 @@ import { describe, expect } from 'bun:test';
 import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { hexOf, publishSegmentedPage, segmentText } from '../helpers/page-body-fixtures.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -32,7 +31,7 @@ const note = (title: string, body: string) => ({ type: 'note' as const, title, c
 
 async function journal(engine: BrainEngine, backend: string, requestId: string, operation: string, slug: string, opts: { intent?: unknown; outcome?: unknown; sourceId?: string } = {}): Promise<string> {
   const sourceId = opts.sourceId ?? SRC;
-  const native = backend === 'rust' ? (engine as RustEngine).openStore('listPageTimelineReceipts').brain : engine;
+  const native = engine;
   const source = native === engine ? await engine.readSourceMembership(sourceId) : await native.readSourceState(sourceId);
   await native.lockPersistenceCounters(KEYS);
   const row = await native.insertWriteRequest({
@@ -42,8 +41,7 @@ async function journal(engine: BrainEngine, backend: string, requestId: string, 
     clientRequestId: null, state: 'queued', deferredRefreshId: null,
   });
   if (opts.outcome !== undefined) {
-    if (backend === 'rust') await native.stampWriteClaim({ id: row.id, token: TOKEN, leaseMs: 60_000, phaseJson: JSON.stringify({ phase: 'parity' }) });
-    else await native.stampWriteClaim(row.id, TOKEN, 60_000, JSON.stringify({ phase: 'parity' }));
+    await native.stampWriteClaim(row.id, TOKEN, 60_000, JSON.stringify({ phase: 'parity' }));
     await native.completeWriteRow({
       id: row.id, state: 'committed', outcome: opts.outcome, errorCode: null, errorMessage: null, consumerVersion: 'parity', consumerHostId: null, errorDetail: null,
       resultBytes: 1200, counterKeys: KEYS, intentBytes: 100, retainedBytes: 1500, terminalReservation: 4096, probePurges: false,
@@ -101,7 +99,7 @@ describe('engine parity: page purge sweep members, called directly', () => {
     await createSource(engine, backend, OTHER);
     const doomed = (await engine.putPage(SLUG, note('Doomed', 'The harbor ledger starts here.'))).id;
     const keeper = (await engine.putPage('notes/keeper', note('Keeper', 'Keeper notes.'))).id;
-    const native = backend === 'rust' ? (engine as RustEngine).openStore('deletePurgedPageGateReceipts').brain : engine;
+    const native = engine;
     const receipt = (table: string, id: string) => native.upsertWriteGateReceipt({ target_table: table as never, target_id: id, source_id: SRC, content_hash: `h-${table}-${id}`,
       tier: 'agent_written', detector_version: 1, verdict: 'flag', reason_families: ['standing_instruction'], reasons: ['r'], detector_error: false, request_id: null });
     const targets: Array<[string, string]> = [['pages', String(doomed)], ['pages', String(keeper)], ['facts', '9001'], ['facts', '9002'], ['takes', '9101'], ['takes', '9102'], ['write_gate_holds', '9201'], ['write_gate_holds', '9202']];

@@ -52,9 +52,9 @@ export function assertPurgeAge(olderThanHours: number): void {
 }
 
 /**
- * A read whose trust floor (`minTrust`, a policy `floor`) names no trust tier. Every engine refuses it with this error,
- * code `invalid_argument`, before it builds a statement (an empty tier list is not valid SQL: `trust_tier IN ()`).
- * The message is the Rust store's.
+ * A read whose trust floor (`minTrust`, a policy `floor`) names no trust tier. Every engine refuses it with this
+ * error, code `invalid_argument`, before it builds a statement (an empty tier list is not valid SQL: `trust_tier IN
+ * ()`).
  */
 export class TrustFloorError extends Error {
   readonly code = 'invalid_argument';
@@ -65,9 +65,9 @@ export class TrustFloorError extends Error {
 }
 
 /**
- * True for an engine's refusal of a call on a transaction a panic or a failed undo left rollback-only (`invalid_state`,
- * message `the transaction is aborted: ...`; rust/docs/store/transactions.md). A member that maps its own
- * `invalid_state` refusal passes this one through unchanged, and a caller that tolerates a failed read rethrows it.
+ * True for an engine's refusal of a call on a transaction a panic or a failed undo left rollback-only. A member that
+ * maps its own `invalid_state` refusal passes this one through unchanged, and a caller that tolerates a failed read
+ * rethrows it.
  */
 export function isAbortedTransaction(error: unknown): boolean {
   return error instanceof Error && (error as { code?: unknown }).code === 'invalid_state' && error.message.startsWith('the transaction is aborted:');

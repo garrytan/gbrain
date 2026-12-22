@@ -1,11 +1,10 @@
 /**
  * The writes a fact purge makes to a segmented page, and its read of saved inline version bodies, that ran through
  * `executeRaw` at their call sites: the generation flip's staging lock and its delete of chunk rows a dead preparation
- * staged (persistence/segmented-apply.ts applySegmentedBody), the delete of the derivation rows a rewritten segment may
- * hold (page-body/segment-derive.ts deleteRewrittenDerivations), and the purge's keyset read of inline versions
- * (facts/purge.ts rewriteVersionBodies). The statements are the call sites' text, byte for byte, so PGLite and Postgres
- * run what they ran; a store that is not SQL serves the same members (rust/crates/gbrain-store/src/segmented_purge.rs).
- * test/segmented-purge-writes-sql-pin.test.ts pins the text.
+ * staged (persistence/segmented-apply.ts applySegmentedBody), the delete of the derivation rows a rewritten segment
+ * may hold (page-body/segment-derive.ts deleteRewrittenDerivations), and the purge's keyset read of inline versions
+ * (facts/purge.ts rewriteVersionBodies). The statements are the call sites' text, byte for byte, so PGLite and
+ * Postgres run what they ran.
  */
 import type { BrainEngine } from '../engine.ts';
 

@@ -5,12 +5,8 @@
  * (source-lifecycle.ts), and the moved-checkout reads (physical-root.ts). Each method sends the text its caller has
  * always sent, moved unchanged.
  *
- * Row locks (`FOR UPDATE`, `FOR SHARE`) stay in the SQL text here. The Rust store answers the same calls from its
- * records (rust/crates/gbrain-store/src/persistence/topology_store.rs), where each lock is a stated guarantee instead:
- * an explicit transaction is Serialized (it holds the store's writer, so no other commit interleaves with what it read),
- * and under optimistic transactions the rows read are in the transaction's read set, so a racing change aborts the
- * commit with `write_conflict`. The compare-and-set checks the callers already make on owner epoch, topology generation,
- * incarnation and state are kept as they are.
+ * Row locks (`FOR UPDATE`, `FOR SHARE`) stay in the SQL text here. The compare-and-set checks the callers already make
+ * on owner epoch, topology generation, incarnation and state are kept as they are.
  */
 import type { BrainEngine } from '../engine.ts';
 import type { WriteRequest } from '../persistence/model.ts';
@@ -170,9 +166,8 @@ export interface TopologyStore extends ContentReceiptStore {
 
   // Owner activity (persistence/owner-activity.ts).
   /**
-   * When the owner of each worktree was last active: its liveness (a consumer heartbeat within `lapsedMs`; this engine
-   * keeps none on Rust and PGLite), the newest evidence of activity, the oldest open write and the store's clock. One
-   * row per listed worktree that has an owner.
+   * When the owner of each worktree was last active: its liveness, the newest evidence of activity, the oldest open
+   * write and the store's clock. One row per listed worktree that has an owner.
    */
   ownerActivity(ids: readonly string[], lapsedMs: number, opts?: { signal?: AbortSignal }): Promise<OwnerActivityRow[]>;
   /**

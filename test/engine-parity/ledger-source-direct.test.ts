@@ -8,7 +8,6 @@
 import { expect } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import type { LedgerSource } from '../../src/core/engine-sql/belief.ts';
 import type { BeliefEventInsertRow } from '../../src/core/engine-sql/belief-ledger.ts';
 import { COVERAGE_KEY } from '../../src/core/belief/keys.ts';
@@ -31,9 +30,7 @@ function view(row: LedgerSource | null) {
 const plain = { incarnation: 'source-incarnation', purgeEpoch: 0, coverage: null, purgesPossible: false };
 
 async function coverage(engine: BrainEngine, backend: ParityBackend, eventType: string) {
-  const source = backend === 'rust'
-    ? await (engine as unknown as RustEngine).openStore('readLedgerSource').brain.readLedgerSource('default')
-    : await actual(engine.readLedgerSource('default'));
+  const source = await actual(engine.readLedgerSource('default'));
   const row: BeliefEventInsertRow = {
     event_key: randomUUID().replaceAll('-', ''), source_id: 'default', source_incarnation: source!.incarnation,
     page_lifetime: null, slug: '', subject_kind: 'coverage', subject_key: COVERAGE_KEY, event_type: eventType,
@@ -42,15 +39,11 @@ async function coverage(engine: BrainEngine, backend: ParityBackend, eventType: 
     value: '{}', value_hash: null, prior_hash: null, state_hash: 'fixture', cause: '{}', claim_fp: null,
     purged: false, redacted_fields: null,
   };
-  const inserted = backend === 'rust'
-    ? await (engine as unknown as RustEngine).openStore('readLedgerSource').brain.insertBeliefEvents([row])
-    : await engine.insertBeliefEvents([row]);
+  const inserted = await engine.insertBeliefEvents([row]);
   expect(inserted).toBe(1);
 }
 async function mode(engine: BrainEngine, backend: ParityBackend, enabled: boolean) {
-  if (backend === 'rust') {
-    await (engine as unknown as RustEngine).openStore('readLedgerSource').brain.setBrainEnabled(enabled);
-  } else await engine.executeRaw('UPDATE persistence_brain SET enabled=$1 WHERE singleton=1', [enabled]);
+  await engine.executeRaw('UPDATE persistence_brain SET enabled=$1 WHERE singleton=1', [enabled]);
 }
 
 parityTest('ledger source returns plain and explicit batch-false data and null for unknown sources', {

@@ -16,7 +16,6 @@ import { rows } from './search-reads.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 
-/** Bytewise order, the order a Rust store sorts strings in. */
 const byteCmp = (a: string | null, b: string | null): number => Buffer.compare(Buffer.from(a ?? ''), Buffer.from(b ?? ''));
 
 /** A live page whose lower-cased title is one of the asked titles: `t` is `lower(title)`. */

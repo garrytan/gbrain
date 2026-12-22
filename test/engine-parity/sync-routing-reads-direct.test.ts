@@ -6,7 +6,6 @@
 import { expect } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { createSource, parityArms, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
@@ -15,10 +14,6 @@ const { parityTest } = parityArms(testBackends());
 const page = (title: string, extra: Record<string, unknown> = {}) => ({ type: 'note' as const, title, compiled_truth: `${title} body`, ...extra });
 
 async function writeTombstones(engine: BrainEngine, backend: ParityBackend, sourceId: string, pairs: Array<[string, string]>): Promise<void> {
-  if (backend === 'rust') {
-    await (engine as RustEngine).openStore('readReasonPurgeTombstones').brain.writeReasonPurgeTombstones(sourceId, pairs.map(([commit_sha, path]) => ({ commit_sha, path })));
-    return;
-  }
   for (const [commit, path] of pairs) await engine.executeRaw('INSERT INTO reason_purge_tombstones(source_id, commit_sha, path) VALUES ($1,$2,$3)', [sourceId, commit, path]);
 }
 
@@ -78,12 +73,6 @@ parityTest(
 async function bindSource(engine: BrainEngine, backend: ParityBackend, sourceId: string): Promise<void> {
   const incarnation = (await engine.readSyncDispatchRow(sourceId))!.incarnation!;
   const worktreeId = randomUUID();
-  if (backend === 'rust') {
-    const { brain } = (engine as RustEngine).openStore('isSourceClaimed');
-    await brain.insertWorktree({ id: worktreeId, ownerHostId: null });
-    await brain.insertSourceBinding({ sourceId, incarnation, worktreeId, relativePath: '', topologyGeneration: 1 });
-    return;
-  }
   await engine.executeRaw('INSERT INTO persistence_worktrees(id) VALUES ($1::uuid)', [worktreeId]);
   await engine.executeRaw('INSERT INTO persistence_source_bindings(source_id, source_incarnation, worktree_id) VALUES ($1, $2::uuid, $3::uuid)', [sourceId, incarnation, worktreeId]);
 }

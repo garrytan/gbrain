@@ -1,8 +1,6 @@
 /**
  * GST-5715 Part 1A: deterministic, zero-LLM three-way (DB, HEAD, disk) fence and total precedence-ordered drift classifier.
  *
- * Classifies canonical file drift strictly without synchronous `spawnSync` calls on the hot path, without DB migrations,
- * and without touching Rust store code (explicitly gated on `!lacksRawSql(engine)`).
  */
 import { createHash } from 'node:crypto';
 import { lstat, open, realpath } from 'node:fs/promises';

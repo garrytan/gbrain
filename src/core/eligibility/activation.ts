@@ -145,8 +145,8 @@ export async function pageActivationVerdicts(engine: PageExec, keys: readonly Pa
   Promise<Map<string, ActivationVerdict & { origin: unknown; guest?: GuestStamp }>> {
   const out = new Map<string, ActivationVerdict & { origin: unknown; guest?: GuestStamp }>();
   if (keys.length === 0) return out;
-  // The typed member every engine serves (engine-sql/cli-reads-import.ts on PGLite and Postgres, the Rust store), with
-  // the same guest_sources fallback withGuestSourceSql gave the inline statement this replaced.
+  // The typed member every engine serves, with the same guest_sources fallback withGuestSourceSql gave the inline
+  // statement this replaced.
   const rows = await engine.readPageTrustRows({ keys: keys.map(k => ({ source_id: k.source_id, slug: k.slug })) });
   // GBRA-504: a page in a guest source carries its guest mark (one batched read), or reads unattributed.
   const marks = rows.some(r => r.guest === true) ? await loadGuestMarks(engine, rows.filter(r => r.guest === true).map(r => Number(r.id))) : null;

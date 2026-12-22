@@ -145,7 +145,6 @@ import { logBriefDeliveryFireAndForget, logTurnContextDeliveryFireAndForget } fr
 import { persistenceSocketPathForConfig, startPersistenceIpcServer, type PersistenceIpcProvider, type PersistenceIpcBinding } from '../core/persistence/ipc.ts';
 import { residentPersistenceConfig } from '../core/persistence/local-client.ts';
 import { findIpcPathTooLong, ipcPathTooLongMessage } from '../core/context/ipc-path-too-long.ts';
-import { rustOwnerServesPersistence } from '../core/rust-engine/owner-ipc/client.ts';
 
 export interface ResolveIpcBinding {
   /** The bound listener for this serve's own resolve socket, or null while it is not bound (best-effort). */
@@ -170,7 +169,6 @@ function isRemotePostgresEngine(
       // so a mounted remote engine never outlasts a local-host hook's client timeout.
       return cfg?.engine ? isRemotePostgresConfig(cfg) : isRemotePostgresUrl(engine.connectedDatabaseUrl ?? cfg?.database_url);
     case 'pglite':
-    case 'rust':
       return false;
     default: {
       const unreachable: never = engine.kind;
@@ -371,10 +369,7 @@ export async function bindResolveIpcForServe(
       if (problem) process.stderr.write(`[resolve-ipc] ${ipcPathTooLongMessage(problem)}\n`);
       return problem !== null;
     };
-    // A Rust brain's serve owner publishes the same socket in its store directory (rust-engine/owner-ipc/), but only
-    // once its engine reports persistence_journal: the provider runs SQL, which the Rust engine does not have yet.
-    const rustOwner = (owner?.engine as string | undefined) === 'rust' && rustOwnerServesPersistence(engine.capabilities);
-    if (persistenceProvider && (owner?.engine === 'pglite' || rustOwner)) {
+    if (persistenceProvider && owner?.engine === 'pglite') {
       const persistenceSocket = persistenceSocketPathForConfig(owner);
       if (persistenceSocket && !tooLong(persistenceSocket)) {
         try { persistence = await startPersistenceIpcServer(persistenceSocket, persistenceProvider); }

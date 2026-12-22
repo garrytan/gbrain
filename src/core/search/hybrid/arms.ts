@@ -94,7 +94,7 @@ export async function runLexicalArms(
       : await Promise.all([
           req.timer.overlap('keyword_arm', trackSearchArm('keyword', () => engine.searchKeyword(lexicalQuery, kwOpts))).catch((err: unknown) => {
             if (isDatetimeInputError(err)) throw err;
-            // An engine that refuses an option (the Rust engine's engine_capability_missing) must not read as an empty arm.
+            // An engine that refuses an option must not read as an empty arm.
             rethrowCapabilityRefusal(err);
             if (isKeywordSkippedAfterTimeout(err)) {
               pushDegraded(degraded, 'keyword_arm_failed', 'skipped_after_timeout');

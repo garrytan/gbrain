@@ -1,13 +1,11 @@
 /** Contract: client reads use name/id byte order and preserve exact client lookup. */
 import {expect} from 'bun:test';
 import type {BrainEngine} from '../../src/core/engine.ts';
-import type {RustEngine} from '../../src/core/rust-engine.ts';
 import {parityArms} from './harness.ts';
 import {testBackends} from '../helpers/test-backends.ts';
 const {parityTest}=parityArms(testBackends());
 async function seed(engine:BrainEngine,backend:string,id:string,name:string){
- if(backend==='rust')await (engine as RustEngine).openStore('listOauthClients').brain.insertOauthClient({client_id:id,client_name:name});
- else await engine.executeRaw('INSERT INTO oauth_clients(client_id,client_name) VALUES($1,$2)',[id,name]);
+ await engine.executeRaw('INSERT INTO oauth_clients(client_id,client_name) VALUES($1,$2)',[id,name]);
 }
 parityTest('client reads return empty and null for a fresh store',{methods:['listOauthClients','readOauthClientForUpdate']},async engine=>{
  expect(await engine.listOauthClients()).toEqual([]);expect(await engine.readOauthClientForUpdate('missing')).toBeNull();return [];

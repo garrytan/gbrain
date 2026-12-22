@@ -1,13 +1,12 @@
 /**
- * The `oauth_clients` table, every column of it, as typed members (rust/docs/store/oauth-clients.md): the insert of a
- * client row, the read of one whole row, and the constraint errors both of them raise. SQL once for both engines, so a
- * store that is not SQL serves the same members.
+ * The `oauth_clients` table, every column of it, as typed members: the insert of a client row, the read of one whole
+ * row, and the constraint errors both of them raise.
  *
- * A column left out of an insert takes the table's default; `null` is NULL where the column allows it. A row that breaks
- * a CHECK of the table (`oauth_clients_complete_agent_grant` in src/core/grants/schema.ts first among them) is refused
- * with SQLSTATE 23514 and the constraint name on `constraint` (PGLite) and `constraint_name` (postgres.js); a repeated
- * client id is 23505 (`oauth_clients_pkey`); a `source_id` no source has is 23503 (`oauth_clients_source_id_fkey`). The
- * Rust engine raises the same (store-members/jobs-oauth-clients.ts), so a caller branches on one error shape.
+ * A column left out of an insert takes the table's default; `null` is NULL where the column allows it. A row that
+ * breaks a CHECK of the table (`oauth_clients_complete_agent_grant` in src/core/grants/schema.ts first among them) is
+ * refused with SQLSTATE 23514 and the constraint name on `constraint` (PGLite) and `constraint_name` (postgres.js); a
+ * repeated client id is 23505 (`oauth_clients_pkey`); a `source_id` no source has is 23503
+ * (`oauth_clients_source_id_fkey`).
  */
 import type { BrainEngine } from '../engine.ts';
 

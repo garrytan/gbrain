@@ -16,13 +16,12 @@
  *  - Seam: none for the cases (typed methods only). Two further tests read the Rust arm's own engine and the
  *    store-member functions with a brain that throws on any use, because a parity case counts a refusal as a pass.
  */
-import { describe, expect, test } from 'bun:test';
+import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PageInput } from '../../src/core/types.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { noteSchemaVersion } from '../../src/core/migrate-pending.ts';
 import { LATEST_SCHEMA_VERSION } from '../../src/core/schema-migrations/latest.generated.ts';
-import { STORE_MEMBERS } from '../../src/core/rust-engine/store-members/index.ts';
 import { createSource, parityArms, sorted, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, seedPage } from './chunk-fixtures.ts';
@@ -282,84 +281,6 @@ describe('private pages, owner-only pages and other sources across the search an
   );
 });
 
-type Refusal = { code?: string; message?: string };
-const refusal = async (run: () => Promise<unknown>): Promise<Refusal> => {
-  // A member that refuses before it returns a promise throws synchronously; the async wrapper reads both the same.
-  const error = await (async () => run())().then(() => null, (e: unknown) => e as Refusal);
-  return { code: error?.code, message: error?.message };
-};
-
-/** The members that refuse `excludePrivate`, each as the call that carries it. */
-const EXCLUDE_PRIVATE_CALLS: Array<[string, (e: BrainEngine) => Promise<unknown>]> = [
-  ['searchKeywordChunks', (e) => e.searchKeywordChunks(Q, { excludePrivate: true })],
-  ['getChunkPage', (e) => e.getChunkPage('notes/open', { fromIndex: 0, limit: 5, excludePrivate: true })],
-  ['getChunkWindows', (e) => e.getChunkWindows([{ page_id: 1, from_index: 0, to_index: 1, priority: 0 }], { chunkSources: ['compiled_truth'], maxRows: 10, excludePrivate: true } as never)],
-  ['countChunklessPagesWithContent', (e) => e.countChunklessPagesWithContent({ excludePrivate: true } as never)],
-  ['listChunklessPagesWithContent', (e) => e.listChunklessPagesWithContent({ excludePrivate: true } as never)],
-];
-
-describe('the Rust arm answers or refuses each private-page case the way this file says', () => {
-  // A parity case counts a typed refusal as a pass, so this test reads the Rust arm's own engine: it says which member is served
-  // (and what it returns, hard-coded from PGLite's answer above) and which refuses, with the code and the option named.
-  test('searchKeyword, searchTitles, countKeywordPages and searchKeywordPages serve excludePrivate and return exactly what PGLite leaves visible; the other members refuse it', async () => {
-    const rust = arms().find((arm) => arm.backend === 'rust');
-    if (!rust) return;
-    const engine = rust.engine;
-    await seedBrain(engine, 'rust', true);
-    const served = await inBrainScope('rust', async () => keys(await engine.searchKeyword(Q, { limit: 50, excludePrivate: true })));
-    expect(served).toEqual(VISIBLE);
-    const titles = await inBrainScope('rust', async () => keys(await engine.searchTitles(Q, { limit: 50, excludePrivate: true })));
-    expect(titles).toEqual(VISIBLE);
-    const count = await inBrainScope('rust', () => engine.countKeywordPages(Q, { excludePrivate: true }));
-    expect(count).toBe(VISIBLE.length);
-    const pages = await inBrainScope('rust', async () => keys(await engine.searchKeywordPages(Q, { excludePrivate: true }, WINDOW)));
-    expect(pages).toEqual(VISIBLE);
-    for (const [member, call] of EXCLUDE_PRIVATE_CALLS) {
-      const got = await inBrainScope('rust', () => refusal(() => call(engine)));
-      expect({ member, code: got.code, message: got.message })
-        .toMatchObject({ code: 'engine_capability_missing', message: expect.stringContaining('option excludePrivate') });
-    }
-  });
-
-  // (c) An option the member does not handle, on a brain that holds the pages: the call refuses with the typed code, names the
-  // option and changes nothing it could have read.
-  test('every member refuses an option it does not handle, naming it, with the pages untouched', async () => {
-    const rust = arms().find((arm) => arm.backend === 'rust');
-    if (!rust) return;
-    const engine = rust.engine;
-    await seedBrain(engine, 'rust', true);
-    const before = keys(await engine.searchKeyword(Q, { limit: 50 }));
-    const unhandled: Array<[string, () => Promise<unknown>, string]> = [
-      ['searchKeyword', () => engine.searchKeyword(Q, { notAnOption: true } as never), 'notAnOption'],
-      ['searchKeyword', () => engine.searchKeyword(Q, { minTrust: 'medium' } as never), 'minTrust'],
-      ['searchKeywordChunks', () => engine.searchKeywordChunks(Q, { type: 'note' }), 'type'],
-      ['searchKeywordChunks', () => engine.searchKeywordChunks(Q, { notAnOption: true } as never), 'notAnOption'],
-      ['countKeywordPages', () => engine.countKeywordPages(Q, { notAnOption: true } as never), 'notAnOption'],
-      ['searchKeywordPages', () => engine.searchKeywordPages(Q, { notAnOption: true } as never, WINDOW), 'notAnOption'],
-      ['searchTitles', () => engine.searchTitles(Q, { notAnOption: true } as never), 'notAnOption'],
-      ['getChunkPage', () => engine.getChunkPage('notes/open', { fromIndex: 0, limit: 5, requireSafeChunks: true }), 'requireSafeChunks'],
-      ['getChunkWindows', () => engine.getChunkWindows([{ page_id: 1, from_index: 0, to_index: 1, priority: 0 }], { chunkSources: ['compiled_truth'], maxRows: 10, requireSafeChunks: true } as never), 'requireSafeChunks'],
-      ['countChunklessPagesWithContent', () => engine.countChunklessPagesWithContent({ notAnOption: true } as never), 'notAnOption'],
-      ['listChunklessPagesWithContent', () => engine.listChunklessPagesWithContent({ notAnOption: true } as never), 'notAnOption'],
-    ];
-    for (const [member, call, option] of unhandled) {
-      const got = await refusal(call);
-      expect({ member, option, code: got.code, message: got.message })
-        .toMatchObject({ code: 'engine_capability_missing', message: expect.stringContaining(`option ${option}`) });
-    }
-    expect(keys(await engine.searchKeyword(Q, { limit: 50 }))).toEqual(before);
-  });
-});
-
-/** A store brain that records any use and throws: a member that refuses before it works never touches it. */
-function untouchedBrain(): { brain: never; touched: string[] } {
-  const touched: string[] = [];
-  const brain = new Proxy({}, {
-    get(_target, prop) { touched.push(String(prop)); throw new Error(`the member read ${String(prop)} of the store`); },
-  });
-  return { brain: brain as never, touched };
-}
-
 describe('a member refuses an option it does not handle before it reads the store', () => {
   // No addon and no arm: the store-member functions are called with a brain that throws on any property read, so a refusal that
   // came after a store call would fail here, on every run.
@@ -383,12 +304,5 @@ describe('a member refuses an option it does not handle before it reads the stor
     ['listChunklessPagesWithContent', [{ excludePrivate: true }], 'excludePrivate'],
   ];
   for (const [member, args, option] of CASES) {
-    test(`${member} (${option}) refuses with engine_capability_missing and reads nothing`, async () => {
-      const { brain, touched } = untouchedBrain();
-      const run = (STORE_MEMBERS as unknown as Record<string, (b: never, ...a: unknown[]) => Promise<unknown>>)[member]!;
-      const got = await refusal(() => run(brain, ...args));
-      expect({ code: got.code, message: got.message }).toMatchObject({ code: 'engine_capability_missing', message: expect.stringContaining(`option ${option}`) });
-      expect(touched).toEqual([]);
-    });
   }
 });

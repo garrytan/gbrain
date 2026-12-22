@@ -742,7 +742,9 @@ export function loadConfig(): GBrainConfig | null {
   const fileConfig = parsed ? (migrateLegacyEmbeddingConfig(parsed) as unknown as GBrainConfig) : null;
 
   // Try env vars (cwd-.env-origin DATABASE_URL excluded — see #427 guard above)
-  const dbUrl = effectiveEnvDatabaseUrl();
+  // A file that names the retired first Rust engine keeps naming it: an env URL
+  // must not open another brain in its place, so every open refuses (rust_engine_retired).
+  const dbUrl = fileConfig?.engine === 'rust' ? undefined : effectiveEnvDatabaseUrl();
 
   if (!fileConfig && !dbUrl) return null;
   // GBRA-377: a file holding only skills.resolver settings (or GST-2988's secrets.on_push) is no brain; every other file keeps its file-plane reads.

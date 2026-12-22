@@ -48,10 +48,8 @@ export async function listStaleFactEmbeddingBatch(exec: SqlExecutor, q: Embeddin
   return exec.executeRaw(STALE_FACT_EMBEDDING_BATCH_SQL, [q.sourceId, [...AUDIT_ROW_SOURCES], q.model, q.dims, q.afterId, q.lastId, q.limit]);
 }
 /**
- * The master install statement per row, in one transaction (a savepoint inside the caller's) that first re-checks what
- * the Rust member checks inside its write: the configuration still records `expect`, embeddings are not turned off,
- * and the source keeps its incarnation. A direct caller without the CLI's outer checks then cannot stamp a stale model,
- * and a row the store refuses rolls back the rows before it.
+ * A direct caller without the CLI's outer checks then cannot stamp a stale model, and a row the store refuses rolls
+ * back the rows before it.
  */
 export async function installFactEmbeddings(exec: SqlExecutor, q: FactEmbeddingInstall): Promise<{ installed: number }> {
   return exec.transaction(async tx => {

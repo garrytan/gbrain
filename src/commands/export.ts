@@ -140,23 +140,16 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
                 && DERIVE_PHASE_DB_ONLY_DEFAULTS.some(prefix => key.slug.startsWith(prefix)),
             );
             if (derivedCandidates.length > 0) {
-              if (tx.kind === 'rust') {
-                for (const key of derivedCandidates) {
-                  const recorded = await tx.getPage(key.slug, { sourceId: key.source_id });
-                  if (recorded && isNeverFiledDerivedPage(key.slug, recorded)) neverFiledDerivedIds.add(key.id);
-                }
-              } else {
-                const rows = await tx.executeRaw<{ id: string }>(
-                  `SELECT id::text FROM pages
-                    WHERE id = ANY($1::bigint[])
-                      AND deleted_at IS NULL
-                      AND COALESCE(source_path, '') = ''
-                      AND COALESCE(source_uri, '') = ''
-                      AND COALESCE(withheld_source_path, '') = ''`,
-                  [derivedCandidates.map(key => key.id)],
-                );
-                for (const row of rows) neverFiledDerivedIds.add(String(row.id));
-              }
+              const rows = await tx.executeRaw<{ id: string }>(
+                `SELECT id::text FROM pages
+                  WHERE id = ANY($1::bigint[])
+                    AND deleted_at IS NULL
+                    AND COALESCE(source_path, '') = ''
+                    AND COALESCE(source_uri, '') = ''
+                    AND COALESCE(withheld_source_path, '') = ''`,
+                [derivedCandidates.map(key => key.id)],
+              );
+              for (const row of rows) neverFiledDerivedIds.add(String(row.id));
             }
           }
           for (const key of sourceKeys) {

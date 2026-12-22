@@ -4,8 +4,7 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: page version snapshots (create / list / revert), raw sidecar
  *    data and file metadata rows behave identically on every engine arm
- *    (PGLite always; Postgres with DATABASE_URL; a Rust arm later through
- *    test/engine-parity/harness.ts).
+ *    (PGLite always; Postgres with DATABASE_URL).
  *  - Regression: an engine that snapshots the wrong fields, orders history
  *    differently, reverts the wrong source's row, or drifts on
  *    (source, storage_path) upsert identity — page history, `gbrain

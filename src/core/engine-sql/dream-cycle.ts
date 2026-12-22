@@ -1,9 +1,8 @@
 /**
- * Dream-cycle statements: the retriage pre-cancel job status re-check and the config map the dream breaker and the
- * write deferrals share. Each function runs the statement its caller runs through `executeRaw` on master, with the
- * same text and parameters (commands/dream-retriage.ts, cycle/dream-breaker.ts, cycle/dream-write-deferral.ts), on
- * the engine's own `executeRaw`; only its home moved. SQL once for both engines, so a store that is not SQL serves
- * the same members.
+ * Dream-cycle statements: the retriage pre-cancel job status re-check and the config map the dream breaker and
+ * the write deferrals share. Each function runs the statement its caller runs through `executeRaw` on master,
+ * with the same text and parameters (commands/dream-retriage.ts, cycle/dream-breaker.ts,
+ * cycle/dream-write-deferral.ts), on the engine's own `executeRaw`; only its home moved.
  */
 import type { EngineRawRead } from './cli-reads-ops.ts';
 

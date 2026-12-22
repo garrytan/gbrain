@@ -1,7 +1,7 @@
 import { sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import type { ProjectionScanCursor } from '../page-state/projection-window.ts';
 /**
- * Housekeeping statements: one SQL implementation for both engines (Rust engine persistence, write journal lane).
+ * Housekeeping statements: one SQL implementation for both engines.
  *
  * The statements the consumer's housekeeping sent through `executeRaw` after a write: the host's housekeeping turn
  * (`housekeeping-turn.ts`), the receipt budget and compaction listing (`compaction-pass.ts`, `journal.ts`), the

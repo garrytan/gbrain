@@ -36,7 +36,6 @@ test/autopilot-tick-health-7236.test.ts	#7236 autopilot tick health read (${kind
 test/backup-cli.serial.test.ts	runBackupCli — PGLite lock fallback	3	readFileSync,source-surface-helper
 test/backup-invalidation.serial.test.ts	bootstrap repo — recordRepoInReceipt contract (source-text pin)	2	readFileSync
 test/backup-private-path-text-5312.test.ts	(file-level)	3	readFileSync
-test/backup-restore-sql-steps.test.ts	every SQL write of the PGLite restore has a Rust disposition	3	readFileSync
 test/behavior-change-notice-6712-block.test.ts	#6712 PR 4b BEHAVIOR_CHANGES block	4	readFileSync
 test/book-mirror.test.ts	gbrain book-mirror — source file invariants	3	readFileSync
 test/bootstrap-codex-door.test.ts	Codex door — rendered AGENTS.md pull protocol (Gate 3)	2	readFileSync
@@ -172,8 +171,6 @@ test/embedding-dim-check-facts.test.ts	postgres-engine fact insert cast (T6, cod
 test/enforced-member-classes.test.ts	enforced member allow-list	6	readFileSync
 test/engine-status-brain-ref-safety.test.ts	the PGLite lock is unchanged	3	readFileSync
 test/engine-status-brain-ref-safety.test.ts	the brain_ref write is best-effort and off the critical path	4	readFileSync
-test/engine-swap-cli.test.ts	engine_swap_refused recovery table	1	readFileSync
-test/engine-swap-cli.test.ts	the swap report names each write type criterion 5 does not compare	10	readFileSync
 test/env-trust-protected-keys.test.ts	CWD_DOTENV_PROTECTED_KEYS covers every suspicious GBRAIN_* env read in src/	3	readFileSync
 test/episodes-schema.test.ts	engineering-event/v1 JSON Schema and portable guide	3	readFileSync
 test/error-catalogue.test.ts	error code registry (agent contract v1)	6	readFileSync
@@ -351,8 +348,6 @@ test/resolver.test.ts	Skill example-name validator (D13)	4	readFileSync
 test/retrieval-reflex-recipe-routing.test.ts	retrieval-reflex recipe routing is MECE with the query skill (#4292)	5	readFileSync
 test/run-e2e-seed-env.test.ts	(file-level)	1	readFileSync
 test/runtime-version.test.ts	stated Bun floor	2	readFileSync
-test/rust-engine-status.test.ts	currentFacts	3	readFileSync
-test/rust-engine-store-boundaries.test.ts	check-store-boundaries.mjs	74	readFileSync
 test/schema-bootstrap-coverage.test.ts	(file-level)	15	source-surface-helper
 test/schema-pack-unify-types-handler.test.ts	#1575 unify-types worker dry-run default	1	source-surface-helper
 test/schema-pack/suggest.test.ts	runSuggest — source-text contract (structural)	1	readFileSync
@@ -442,9 +437,6 @@ test/scripts/release-restamp.test.ts	release:unstamp and merge: direct	7	readFil
 test/scripts/require-executed-tests.test.ts	require-executed-tests	9	readFileSync
 test/scripts/run-verify-parallel.test.ts	guard registration ⇒ execution coverage	1	readFileSync
 test/scripts/run-verify-parallel.test.ts	run-verify-parallel.sh — no-timeout-binary fallback rc capture (regression)	8	readFileSync
-test/scripts/rust-ci-evidence.test.ts	(file-level)	11	readFileSync
-test/scripts/rust-engine-tree-profile.test.ts	rust-engine.yml narrowed Cargo triggers and version-only package.json scope	3	readFileSync
-test/scripts/rust-engine-tree-profile.test.ts	rust-engine.yml/addon run_profile and rust-engine-tree artifact	3	readFileSync
 test/scripts/rust-next-workflow.test.ts	rust-next.yml path scoping and durability jobs	3	readFileSync
 test/scripts/scale-trend.test.ts	(file-level)	6	readFileSync
 test/scripts/semgrep-workflow.test.ts	.github/workflows/semgrep.yml contract	3	readFileSync
@@ -479,17 +471,6 @@ test/setup-voice-hint-block.test.ts	voice-hint Pass 2 hardening: concurrency, do
 test/setup-voice-hint-block.test.ts	voice-hint dual activation gate & lifecycle	13	readFileSync
 test/setup-voice-hint-block.test.ts	voice-hint eval corpus & plain-language guide hygiene	2	readFileSync
 test/setup-voice-hint-block.test.ts	voice-hint managed block — plain-install invariance	2	readFileSync
-test/shadow-adapter-identity.test.ts	parallel branches	6	readFileSync
-test/shadow-drill.test.ts	the probe of the opened copy	7	readFileSync
-test/shadow-drill.test.ts	the stop word list is the Rust engine list (review round 2)	2	readFileSync
-test/shadow-follow-units.test.ts	fingerprint probe v2: per-code-point answers	7	readFileSync
-test/shadow-follow-units.test.ts	follow child	16	readFileSync
-test/shadow-replay.test.ts	comparison	2	readFileSync
-test/shadow-replay.test.ts	replay child (in-memory arms)	4	readFileSync
-test/shadow-replay.test.ts	review fixes (ship final review of the queued head)	4	readFileSync
-test/shadow-replay.test.ts	review fixes (ship pass 2)	3	readFileSync
-test/shadow-replay.test.ts	the per-brain hash key (review of 3e7a623341)	3	readFileSync
-test/shadow-write-order-switch.test.ts	the in-transaction sampling switch is for tests only	1	readFileSync
 test/shared-skills-adoption-keeps-files.test.ts	re-adoption after a reviewed SKILL.md edit (${name})	12	readFileSync
 test/shared-skills-case-collisions.test.ts	two skills cannot publish paths that collide by letter case (${name})	7	readFileSync
 test/shared-skills-catalog.test.ts	(file-level)	24	readFileSync

@@ -1019,15 +1019,11 @@ export async function dispatchToolCall(
   params: Record<string, unknown> | undefined,
   opts: DispatchOpts = {},
 ): Promise<ToolResult> {
-  // #6721: a read op answers every config read from one snapshot of the table
-  // (config-snapshot.ts); a write reads config live, so it sees its own writes.
-  // GBRA-156: and reads the brain identity and each local writer's credential once for its pre-submission checks.
-  // GBRA-156: a remote read sees private pages only in the sources its grant names under private_pages: granted_sources; GBRA-575: private facts under private_facts, only on a credential's own read (no audience, actor, scope read or enforced member).
-  // Writes, local callers and every path outside this call keep the empty set, so they hide or see exactly what they did.
-  // context_pack and delta stay world-only for every caller unless a trusted local one passes include_private, so no grant widens them.
-  // GBRA-498: a room declaration only marks the answer; its argument is taken out here, before any validation,
-  // handler, cache, retry call or stored write intent sees it, and a trusted local caller's is ignored.
-  // An engine without `access_control` (the Rust engine) answers only the trusted local caller (mcp/engine-access-refusal.ts).
+  // #6721: a read op answers every config read from one snapshot of the table (config-snapshot.ts); a write reads config live, so it sees its own writes. GBRA-156: and reads the brain identity and each local writer's credential once for its
+  // pre-submission checks. GBRA-156: a remote read sees private pages only in the sources its grant names under private_pages: granted_sources; GBRA-575: private facts under private_facts, only on a credential's own read (no audience, actor, scope
+  // read or enforced member). Writes, local callers and every path outside this call keep the empty set, so they hide or see exactly what they did. context_pack and delta stay world-only for every caller unless a trusted local one passes
+  // include_private, so no grant widens them. GBRA-498: a room declaration only marks the answer; its argument is taken out here, before any validation, handler, cache, retry call or stored write intent sees it, and a trusted local caller's is
+  // ignored. An engine without `access_control` answers only the trusted local caller (mcp/engine-access-refusal.ts).
   const accessRefusal = remoteAccessRefusal(engine, name, opts.scopedGrant ? true : opts.remote); if (accessRefusal) return opts.scopedGrant ? scopeRefusalForEngine(opts.scopedGrant, name) : errorResult(accessRefusal, opts, { op: name });
   if (opts.scopedGrant) return dispatchScopedToolCall(engine, name, params, opts, dispatchToolCall);
   const roomRead = currentScopedGrant() ? { args: params, declaration: null } : readRoomDeclaration(opts.remote === false ? undefined : opts.room, params);

@@ -103,7 +103,7 @@ export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
   'progressive_batch_audit_health', 'provenance_stamp_drift', 'provider_consent', 'quarantined_changes',
   'quarantined_pages', 'queue_health', 'raw_provenance', 'rename_identity_downgrades', 'reranker_health',
   'resolver_health', 'retrieval_feedback_health', 'retrieval_reflex_health', 'revision_backfill', 'rules_regression',
-  'rust_engine_addon', 'safe_index_pending', 'salience_health', 'schema_columns', 'schema_function_bodies',
+  'safe_index_pending', 'salience_health', 'schema_columns', 'schema_function_bodies',
   'schema_pack_active', 'schema_pack_consistency', 'schema_pack_source_drift', 'scraper_junk_pages', 'search_mode',
   'segmented_storage', 'self_capture', 'self_upgrade_health', 'serve_build_drift',
   'session_lane_budget', 'shadow_leftovers', 'shared_skills_sources', 'skill_brain_first', 'skill_conformance', 'skill_currency',

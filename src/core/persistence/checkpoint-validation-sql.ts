@@ -12,9 +12,7 @@ const SYNC_PAGE_KINDS = "r.intent->>'kind' IN ('managed_sync_import','managed_sy
  * #6712 retired the knock-on exemption ($6): no page is cancelled for another page's failure any more, and the cursor
  * converts a legacy knock-on it meets in place (sync-run.ts `refreezeInPlace`).
  *
- * KNOWN RED 7: "first" is fixed, not the order a scan meets the rows. Each probe takes its rows in sequence order and the
- * pick is by probe, then sequence: the lowest-sequence recovery row, else the lowest-sequence open page receipt, else
- * the lowest-sequence unsettled one, as the Rust engine answers (checkpoint_validation.rs). Probe 1 reads its order from
+ * KNOWN RED 7: "first" is fixed, not the order a scan meets the rows. Probe 1 reads its order from
  * `persistence_requests_recovery(worktree_id,sequence)`; probes 2 and 3 are fenced (`OFFSET 0`) so each is planned on
  * its partial run index and then sorted, never by walking the table's sequence index.
  */
@@ -37,9 +35,8 @@ export const incompleteSyncReceiptSql = (limit: number) => `SELECT id, request_i
 export const INCOMPLETE_SYNC_RECEIPT_SQL = incompleteSyncReceiptSql(1);
 
 /**
- * The pass stamp's validation statement (`readOpenPassWork`): `$1` the worktree, `$2` the stamp's own request id. KNOWN RED 7:
- * the lowest-sequence recovery row, else the lowest-sequence open managed-sync request, as the Rust engine answers; both
- * probes read their order from `persistence_requests_recovery` and `persistence_requests_pending` (worktree_id,sequence).
+ * The pass stamp's validation statement (`readOpenPassWork`): `$1` the worktree, `$2` the stamp's own request id. Both probes
+ * read their order from `persistence_requests_recovery` and `persistence_requests_pending` (worktree_id,sequence).
  */
 export const OPEN_PASS_WORK_SQL = `SELECT request_id FROM ((SELECT 1 AS probe, r.sequence, r.request_id::text AS request_id FROM persistence_requests r
     WHERE r.worktree_id=$1::uuid AND r.recovery IS NOT NULL ORDER BY r.sequence LIMIT 1)

@@ -15,7 +15,7 @@ import {
   buildRelationshipState, edgeMatchesTemporal, parseDuring, parseStrictUtcMicros, relationSemantics, setPackRelationSemantics, statusAt, strictUtcCutoffDay,
   type AssertionEvidence, type EdgeStatusFilter, type TransitionEvidence, type TransitionProducer,
 } from '../../src/core/link-validity.ts';
-import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
+import { capabilityMissing } from '../../src/core/engine-capability-errors.ts';
 import { refreshRelationships } from '../../src/core/link-relationships.ts';
 import { buildRelationalArm, searchTakesWithTemporalBounds, traversePathsWithTemporalBounds } from '../../src/core/search/relational-recall.ts';
 import { runGather } from '../../src/core/think/gather.ts';
@@ -245,20 +245,20 @@ export async function scenarioB2EntityResolverCutoffAndPrivacy(engine: BrainEngi
     .toEqual({ slug: 'companies/acme-live', source: 'exact_page' });
   expect(await resolveWithOpts(engine, src, 'companies/acme-live', { until: '9999-12-31' }))
     .toEqual({ slug: 'companies/acme-live', source: 'exact_page' });
-  // Rust fail-closed across all B2 entry points (specialist-batched#6)
-  const rustLikeEngine = {
+  // An engine without raw SQL fails closed across all B2 entry points (specialist-batched#6)
+  const noSqlEngine = {
     capabilities: new Set(['pages', 'links']),
     executeRaw: async () => { throw capabilityMissing('raw_sql', 'executeRaw'); },
   } as unknown as BrainEngine;
   for (const fn of [
-    () => resolveWithOpts(rustLikeEngine, src, 'Carol', { beforeDate: CUTOFF }),
-    () => entitiesResolve.findPrefixCandidates(rustLikeEngine, src, 'carol', { beforeDate: CUTOFF, beforeDateInclusive: true }),
-    () => followRet(rustLikeEngine, src, 'companies/acme-live', 'none', { liveReadPolicy: true }),
-    () => entitiesResolve.entityReferenceCandidates(rustLikeEngine, src, 'Carol', { beforeDate: CUTOFF, beforeDateInclusive: true }),
+    () => resolveWithOpts(noSqlEngine, src, 'Carol', { beforeDate: CUTOFF }),
+    () => entitiesResolve.findPrefixCandidates(noSqlEngine, src, 'carol', { beforeDate: CUTOFF, beforeDateInclusive: true }),
+    () => followRet(noSqlEngine, src, 'companies/acme-live', 'none', { liveReadPolicy: true }),
+    () => entitiesResolve.entityReferenceCandidates(noSqlEngine, src, 'Carol', { beforeDate: CUTOFF, beforeDateInclusive: true }),
   ]) {
-    let rustErr: unknown;
-    try { await fn(); } catch (e) { rustErr = e; }
-    expect(isEngineCapabilityRefusal(rustErr)).toBe(true);
+    let refusal: unknown;
+    try { await fn(); } catch (e) { refusal = e; }
+    expect(isEngineCapabilityRefusal(refusal)).toBe(true);
   }
   const throwingExecEngine = {
     executeRaw: async () => { throw capabilityMissing('raw_sql', 'executeRaw'); },
@@ -825,7 +825,7 @@ export async function scenarioRelationalRecallFindings4And5(engine: BrainEngine)
   });
   expect(plusZeroArm.map(r => r.slug)).toContain('people/alice-example');
   expect(plusZeroArm.map(r => r.slug)).not.toContain('people/bob-post');
-  // specialist-batched#11: planner: true (multi-hop chain), orientOneHop: true, connects, afterDate, and planChain Rust fail-closed
+  // specialist-batched#11: planner: true (multi-hop chain), orientOneHop: true, connects, afterDate, and planChain An engine without raw SQL fails closed
   await seedPage(engine, 'people/elena-pre', { sourceId: src, type: 'person', title: 'Elena Pre', effectiveDate: PRE_DATE });
   await seedPage(engine, 'people/elena-post', { sourceId: src, type: 'person', title: 'Elena Post', effectiveDate: POST_DATE });
   await seedPage(engine, 'companies/startup-pre', { sourceId: src, type: 'company', title: 'Startup Pre', effectiveDate: PRE_DATE });
@@ -988,22 +988,22 @@ export async function scenarioRelationalRecallFindings4And5(engine: BrainEngine)
   const bfsPaths = await traversePathsWithTemporalBounds(engine, 'g4/anchor', { sourceId: bfsSrc, depth: 3, beforeDate: CUTOFF, beforeDateInclusive: true });
   expect(bfsPaths.some(p => p.to_slug === 'g4/target-z' || p.from_slug === 'g4/target-z')).toBe(true);
   expect(bfsPaths.some(p => p.link_type === 'amends' && p.to_slug === 'g4/amend-target')).toBe(true);
-  // Rust fail-closed on cutoff (single-hop AND planChain) + outside-voice#9 observable unbounded errored meta
-  const rustLikeEngine = {
+  // An engine without raw SQL fails closed on cutoff (single-hop AND planChain) + outside-voice#9 observable unbounded errored meta
+  const noSqlEngine = {
     capabilities: new Set(['pages', 'links']),
     executeRaw: async () => { throw capabilityMissing('raw_sql', 'executeRaw'); },
   } as unknown as BrainEngine;
   let unboundedMeta: { errored: boolean } | undefined;
-  await buildRelationalArm(rustLikeEngine, 'Who works at widget-co?', { sourceId: src, onMeta: m => { unboundedMeta = m; } });
+  await buildRelationalArm(noSqlEngine, 'Who works at widget-co?', { sourceId: src, onMeta: m => { unboundedMeta = m; } });
   expect(unboundedMeta?.errored).toBe(true);
   for (const q of ['Who works at widget-co?', 'Who founded the companies that Clara Pre invested in?']) {
-    let rustErr: unknown;
+    let refusal: unknown;
     try {
-      await buildRelationalArm(rustLikeEngine, q, { ...rrOpts, planner: true });
+      await buildRelationalArm(noSqlEngine, q, { ...rrOpts, planner: true });
     } catch (e) {
-      rustErr = e;
+      refusal = e;
     }
-    expect(isEngineCapabilityRefusal(rustErr)).toBe(true);
+    expect(isEngineCapabilityRefusal(refusal)).toBe(true);
   }
 }
 
@@ -1107,7 +1107,7 @@ export async function scenarioThinkGatherUntilPropagation(engine: BrainEngine): 
     await runGather(engine, { question: 'quasar', anchor: 'notes/g-b', sourceId: src, beforeDate: 'bad-date', remote: false });
   } catch (e) { badDateErr = e; }
   expect(badDateErr).toBeInstanceOf(Error);
-  // red-team#3 & specialist-batched#9: pre-LIMIT takes SQL blocks undated post-cutoff takes, prevents 35-take starvation, preserves enduring takes, supports vector + Rust refusal
+  // red-team#3 & specialist-batched#9: pre-LIMIT takes SQL blocks undated post-cutoff takes, prevents 35-take starvation, preserves enduring takes, supports vector + the refusal
   const takeTestPageId = await imp('notes/takes-pre-page', 'Takes Pre Page', 'nebula verdict timeline', PRE_DATE);
   await engine.addTakesBatch([
     { page_id: takeTestPageId, row_num: 1, claim: 'nebula enduring active take pre-cutoff', kind: 'take', holder: 'world', weight: 0.9, since_date: '2025-06-01' },

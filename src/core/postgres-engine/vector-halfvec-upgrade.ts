@@ -17,9 +17,6 @@
  *   `advancePendingHalfvecIndexBuild` builds `idx_chunks_embedding_halfvec` CONCURRENTLY
  *   under `pg_try_advisory_lock(289839)` after fail-closed disk and /dev/shm DSM
  *   headroom guards, with bounded 3-attempt retry of interrupted INVALID builds.
- * - Explicit opt-out (`search.vector_halfvec_index = false` or
- *   `GBRAIN_VECTOR_HALFVEC_INDEX=0`), PGLite, Rust, pgvector < 0.7.0, and
- *   dims > 4,000 skip cleanly with zero DDL.
  */
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';

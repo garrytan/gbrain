@@ -5,8 +5,7 @@
  *
  * A page's facts are `PAGE_FACTS`: those filed on it (`source_markdown_slug` is its slug) and those extracted from it
  * and filed on none (#8859, `extractedFromPageSql`). The outcome markers of the extraction checkpoints are never claims
- * (`outcomeMarkerSql`). Statements keep the caller's own hand-numbered placeholders (`P`). A Rust brain answers the same
- * rows from its records (src/core/rust-engine/store-members/page-purge.ts); where a statement has no order of its own
+ * (`outcomeMarkerSql`). Statements keep the caller's own hand-numbered placeholders (`P`). Where a statement has no order of its own
  * (`DISTINCT`, `UNION`), the function sorts so every engine lists the same order.
  */
 import type { BrainEngine } from '../engine.ts';

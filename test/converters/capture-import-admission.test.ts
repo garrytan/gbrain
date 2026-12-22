@@ -3,27 +3,16 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { resetPgliteState } from '../helpers/reset-pglite.ts';
 import { runCapture } from '../../src/commands/capture.ts';
 import { runImport } from '../../src/commands/import.ts';
-import { defaultDocumentConverterRegistry } from '../../src/core/converters/index.ts';
 import { admitConvertedDocumentFile } from '../../src/commands/import-admission.ts';
-import { importFromContent } from '../../src/core/import-file.ts';
 import { claimWorktree } from '../../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
-import { serveOwnerEngine } from '../../src/core/rust-engine/owner-ipc/server.ts';
-import { connectOwner, installOwnerClient } from '../../src/core/rust-engine/owner-ipc/client.ts';
-import { ownerWholeOperations } from '../../src/core/rust-engine/owner-ipc/owner-ops.ts';
-import { forwardWholeOperation } from '../../src/core/rust-engine/owner-ipc/whole-op.ts';
-import type { ImportResult } from '../../src/core/import-file.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import {
-  buildSyntheticDocx,
-  buildSyntheticPptx,
-  buildSyntheticXlsx,
-  buildSyntheticZip,
+  buildSyntheticDocx, buildSyntheticXlsx, buildSyntheticZip,
 } from '../helpers/synthetic-documents.ts';
 
 let engine: PGLiteEngine;
@@ -325,73 +314,3 @@ describe('Pillar 3 — gbrain capture --file including >24 MiB local .docx & adv
   }, 30_000);
 });
 
-describe('Pillar 4 — Rust Owner IPC parity on converted serialized Markdown', () => {
-  test('ownerWholeOperations().importFromContent produces byte-identical page state to direct PGLite importFromContent', async () => {
-    const ipcDir = fs.mkdtempSync(path.join(tmpRoot, 'owner-ipc-parity-'));
-    const sockPath = path.join(ipcDir, 'owner.sock');
-
-    const pptxBytes = buildSyntheticPptx({
-      title: 'Parity Deck',
-      slides: [{
-        id: 1,
-        slideXml: '<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Owner IPC Parity Content</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
-      }],
-    });
-    const { serialized } = await defaultDocumentConverterRegistry.convertAndSerialize(pptxBytes, {
-      filename: 'parity-deck.pptx',
-    });
-
-    const server = await serveOwnerEngine(engine, sockPath, {
-      wholeOperations: ownerWholeOperations(),
-    });
-    if (!server) throw new Error('serveOwnerEngine returned null');
-    const conn = await connectOwner(sockPath);
-    const clientEngine = { kind: 'rust', capabilities: new Set<string>() } as unknown as BrainEngine;
-    const uninstall = installOwnerClient(clientEngine, conn);
-
-    try {
-      const directRes = await importFromContent(
-        engine,
-        'parity/direct-deck-pptx',
-        serialized.markdown,
-        {
-          noEmbed: true,
-          source_kind: 'document_converter',
-          source_uri: 'parity-deck.pptx',
-          ingested_via: 'import',
-        },
-      );
-      const ipcRes = await forwardWholeOperation<ImportResult>(
-        clientEngine,
-        'importFromContent',
-        [
-          'parity/ipc-deck-pptx',
-          serialized.markdown,
-          {
-            noEmbed: true,
-            source_kind: 'document_converter',
-            source_uri: 'parity-deck.pptx',
-            ingested_via: 'import',
-          },
-        ],
-      );
-      expect(ipcRes).toBeDefined();
-
-      expect(directRes.status).toBe('imported');
-      expect(ipcRes!.status).toBe('imported');
-
-      const directPage = await engine.getPage('parity/direct-deck-pptx', { sourceId: 'default' });
-      const ipcPage = await engine.getPage('parity/ipc-deck-pptx', { sourceId: 'default' });
-      expect(directPage).not.toBeNull();
-      expect(ipcPage).not.toBeNull();
-      expect(ipcPage!.compiled_truth).toBe(directPage!.compiled_truth);
-      expect(ipcPage!.title).toBe(directPage!.title);
-      expect(ipcPage!.content_hash).toBe(directPage!.content_hash);
-      expect(ipcPage!.source_kind).toBe(directPage!.source_kind);
-      expect(ipcPage!.source_uri).toBe(directPage!.source_uri);
-    } finally {
-      uninstall();
-      await server.close();
-    }
-  }, 30_000);
-});

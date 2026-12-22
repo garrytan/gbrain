@@ -1,6 +1,5 @@
 /** Contract: admission reads fence principals and sources; dated stamps replace only the named checkpoint. */
 import { expect } from 'bun:test';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import type { WriteRequestGroupInsert } from '../../src/core/engine-sql/persistence-journal.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -8,16 +7,10 @@ const { parityTest } = parityArms(testBackends());
 const one = 'c0000000-0000-4000-8000-000000000001';
 parityTest('admission reads select each named request once and fence the admitting principal', {
   methods: ['readAdmittedWriteRequests', 'insertWriteRequestGroup'],
-}, async (engine, backend) => {
+}, async (engine) => {
   let incarnation: string;
-  if (backend === 'rust') {
-    const { brain } = (engine as RustEngine).openStore('insertWriteRequestGroup');
-    incarnation = (await brain.readSourceState('default')).incarnation;
-    await brain.lockPersistenceCounters(['fixture-admission']);
-  } else {
-    incarnation = (await engine.readSourceMembership('default'))!.incarnation;
-    await engine.lockPersistenceCounters(['fixture-admission']);
-  }
+  incarnation = (await engine.readSourceMembership('default'))!.incarnation;
+  await engine.lockPersistenceCounters(['fixture-admission']);
   const group: WriteRequestGroupInsert = { principalKind: 'local_cli', principalId: one, operation: 'put', sourceId: 'default',
     sourceIncarnation: incarnation, worktreeId: null, topologyGeneration: null, authority: { attestedOp: 'fixture' },
     admitterVersion: 'fixture', admitterHostId: null, counterKeys: ['fixture-admission'], items: [{

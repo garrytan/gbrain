@@ -1,6 +1,5 @@
 /** Contract: receipt diagnostics retain counters and retention values; empty journals have no compaction candidates. */
 import { expect } from 'bun:test';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 const { parityTest } = parityArms(testBackends());
@@ -19,10 +18,9 @@ parityTest('receipt budget reports configured retention and no invented compacti
 });
 parityTest('capacity diagnostics include only brain and principal counter keys', {
   methods: ['listCapacityCounters'],
-}, async (engine, backend) => {
+}, async (engine) => {
   const keys = ['brain', 'principal:local_cli:fixture', 'fixture-other'];
-  if (backend === 'rust') await (engine as RustEngine).openStore('listCapacityCounters').brain.lockPersistenceCounters(keys);
-  else await engine.lockPersistenceCounters(keys);
+  await engine.lockPersistenceCounters(keys);
   const rows = await engine.listCapacityCounters();
   expect(rows.map(r => r.key)).toEqual(['brain', 'principal:local_cli:fixture']);
   expect(rows.every(r => Number(r.outstanding_count) === 0 && Number(r.terminal_bytes) === 0)).toBe(true);

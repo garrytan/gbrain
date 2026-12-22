@@ -1,13 +1,11 @@
 /** Contract: receipt grant reads preserve missing/deleted distinctions for exact clients. */
 import {expect} from 'bun:test';
 import type {BrainEngine} from '../../src/core/engine.ts';
-import type {RustEngine} from '../../src/core/rust-engine.ts';
 import {parityArms} from './harness.ts';
 import {testBackends} from '../helpers/test-backends.ts';
 const {parityTest}=parityArms(testBackends());
 async function seed(engine:BrainEngine,backend:string){
- if(backend==='rust')await (engine as RustEngine).openStore('softDeleteOauthClient').brain.insertOauthClient({client_id:'fixture-client',client_name:'Fixture'});
- else await engine.executeRaw('INSERT INTO oauth_clients(client_id,client_name) VALUES($1,$2)',['fixture-client','Fixture']);
+ await engine.executeRaw('INSERT INTO oauth_clients(client_id,client_name) VALUES($1,$2)',['fixture-client','Fixture']);
 }
 parityTest('receipt client reads preserve missing and live client projections',{methods:['readOAuthClientReceiptGrant']},async(engine,backend)=>{
  expect(await engine.readOAuthClientReceiptGrant('missing')).toBeUndefined();await seed(engine,backend);
