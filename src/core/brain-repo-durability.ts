@@ -1382,7 +1382,7 @@ export async function hardenBrainRepo(opts: HardenOpts): Promise<DurabilityRepor
         gitConfigSet(repoPath, 'rebase.autoStash', 'false');
         gitConfigSet(repoPath, 'merge.autoStash', 'false');
         gitConfigSet(repoPath, 'pull.ff', 'only');
-      } catch { /* best-effort: the helper still resolves gbrain from PATH */ }
+      } catch { /* best-effort */ } // silent-read-ok: config writes only; the helper still resolves gbrain from PATH
       try { recordHardenedSource(durabilityRootFs, repoPath, opts.repoPath, sourceId, alreadyHardenedBefore, opts.trackedRel); }
       catch (e) { hookStep.status = 'needs_attention'; hookStep.detail = redact(`${hookStep.detail}; durability root tracking failed: ${(e as Error).message.slice(0, 120)}`); }
     }

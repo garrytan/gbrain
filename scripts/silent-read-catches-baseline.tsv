@@ -728,7 +728,6 @@ src/core/bootstrap/verify.ts#verifyWorkspace	capability_refusal_swallowed	1
 src/core/brain-repo-durability.ts#appendPushLog	catch_empty	1
 src/core/brain-repo-durability.ts#durabilityJobStatus	catch_empty	1
 src/core/brain-repo-durability.ts#ensureExcluded	catch_empty	1
-src/core/brain-repo-durability.ts#hardenBrainRepo	catch_empty	1
 src/core/brain-repo-durability.ts#isDurabilityHardened	catch_empty	1
 src/core/brain-repo-durability.ts#maintainPushLog	catch_empty	1
 src/core/brain-repo-durability.ts#resolveFilingRules	catch_empty	2
