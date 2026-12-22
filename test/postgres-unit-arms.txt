@@ -160,6 +160,7 @@ test/doctor-image-embedding-coverage.test.ts
 test/doctor-keyword-plan-6495.test.ts
 test/doctor-owner-identity.test.ts
 test/doctor-purged-page-facts-count.test.ts
+test/doctor-reached-database-warning.test.ts
 test/doctor-routing-skill-pack-source.test.ts
 test/doctor-session-lane-gbra133.test.ts
 test/doctor-strict-facts-outside-git.test.ts
@@ -495,6 +496,7 @@ test/fact-reads-page-access.test.ts
 test/facts-absorb-defer-contention-6991.test.ts
 test/facts-absorb-destination-doctor-6991.test.ts
 test/facts-absorb-stalled-receipt-7439.test.ts
+test/facts-background-reconcile-offered-only.test.ts
 test/facts-embedding-refusal-heal-8526.test.ts
 test/facts-entity-moved-7602.test.ts
 test/facts-future-valid-from-gst3170.test.ts
@@ -812,6 +814,7 @@ test/migration-persistence-request-window-indexes.test.ts
 test/mirror-keep-deleted.test.ts
 test/mirror-readonly-write-through-7098.test.ts
 test/mount-init-safety-wave-part3.serial.test.ts
+test/mounted-brain-own-direct-route.test.ts
 test/moved-pages-gst2584.test.ts
 test/n3-sql-move-parity.test.ts
 test/notifier-fair-slice-and-stall-status.serial.test.ts

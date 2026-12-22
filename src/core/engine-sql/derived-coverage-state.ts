@@ -575,6 +575,8 @@ export interface ClearAuthorityOnSkipInput {
   pipelineVersion?: number;
   revision: string;
   reason: string;
+  /** The `pending_revision` the caller judged stale. A mark a write left since then stays. */
+  judgedMark?: string | null;
   preserveCovered?: boolean;
   extractableHash?: string | null;
 }
@@ -586,6 +588,9 @@ export function transitionClearAuthorityOnSkip(
   clock: TransitionClock,
 ): TransitionDecision<boolean> {
   if (!page || page.deletedAt !== null || page.knowledgeRevision !== input.revision) {
+    return { write: null, result: false };
+  }
+  if (input.judgedMark !== undefined && (existing?.write_policy?.pending_revision ?? null) !== input.judgedMark) {
     return { write: null, result: false };
   }
   const requestedVer = input.pipelineVersion ?? DERIVED_COVERAGE_PIPELINE_VERSION[input.pipeline];

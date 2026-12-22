@@ -855,6 +855,32 @@ async function validateManagedAuthorityForDuePage(
   return { ok: true, requestId: row.authority_request_id, remoteWrite: req.authority?.remote !== false };
 }
 
+/**
+ * Whether the page still holds the text its pending mark recorded; null when the mark recorded none. `gbrain import` and
+ * `sync --no-extract` replace the text and leave the mark, so paying for it is a call nobody asked for (#13320).
+ */
+async function markedTextIsLive(
+  engine: BrainEngine,
+  row: DueDerivedPageRow,
+  snap: PageSnapshot,
+): Promise<{ same: boolean | null; liveHash: string | null }> {
+  const hash = row.write_policy?.authority_extractable_hash ?? null;
+  const generation = row.write_policy?.authority_body_generation ?? null;
+  if (hash === null && generation === null) return { same: null, liveHash: null };
+  if (isSegmentedPage(snap.page)) return { same: generation !== null && generation === snap.bodyGeneration, liveHash: null };
+  if (hash === null) return { same: false, liveHash: null };
+  const { truth } = await inlineRegions(engine, row.page_id);
+  const liveHash = computeExtractableContentHash(truth);
+  return { same: hash === liveHash, liveHash };
+}
+
+/** An unmanaged brain has no write request to check, so the mark itself must cover the page. A failed scan leaves a row without a mark; only a mark or an operator's retry leaves one pending. */
+async function aWriteOfferedLiveText(engine: BrainEngine, row: DueDerivedPageRow, snap: PageSnapshot): Promise<boolean> {
+  if (row.write_policy == null) return row.outcome === 'pending';
+  if (row.write_policy.pending_revision === row.knowledge_revision) return true;
+  return (await markedTextIsLive(engine, row, snap)).same !== false;
+}
+
 async function handleTerminalSkipInReconcile(
   engine: BrainEngine,
   row: DueDerivedPageRow,
@@ -962,6 +988,7 @@ export async function reconcileDueFactsPages(
 
   for (const row of due) {
     if (opts.shouldStop?.()) break;
+    let judged = managed || opts.includeRevisionDrift === true;
     try {
       if (await hasLiveFactsWorkForRevisionSql(engine, row.page_id, row.knowledge_revision)) {
         res.alreadyQueued++;
@@ -985,17 +1012,7 @@ export async function reconcileDueFactsPages(
         && row.pipeline_version >= DERIVED_COVERAGE_PIPELINE_VERSION.facts_backstop
       ) {
         const seg = isSegmentedPage(snap.page);
-        let unchanged = false;
-        let liveHash: string | null = null;
-        if (seg) {
-          unchanged = row.write_policy?.authority_body_generation != null
-            && snap.bodyGeneration != null
-            && row.write_policy.authority_body_generation === snap.bodyGeneration;
-        } else if (row.write_policy?.authority_extractable_hash != null) {
-          const { truth } = await inlineRegions(engine, row.page_id);
-          liveHash = computeExtractableContentHash(truth);
-          unchanged = row.write_policy.authority_extractable_hash === liveHash;
-        }
+        const { same: unchanged, liveHash } = await markedTextIsLive(engine, row, snap);
         const livePolicyHash = computeFactsPolicyHash({
           notabilityFilter: row.write_policy?.notability_filter ?? 'all',
           visibility: row.write_policy?.visibility === 'world' ? 'world' : (row.write_policy?.visibility ?? defaultVisibility),
@@ -1036,7 +1053,18 @@ export async function reconcileDueFactsPages(
         }
         persistenceRequestId = auth.requestId;
         remoteWrite = auth.remoteWrite;
+      } else if (!judged && !(await aWriteOfferedLiveText(engine, row, snap))) {
+        // The page's current text was never sent, so an old dispatch has nothing to settle for it.
+        await clearStaleFactsAuthorityOnSkipSql(engine, {
+          pageId: row.page_id,
+          revision: row.knowledge_revision,
+          reason: 'text_not_offered',
+          judgedMark: row.write_policy?.pending_revision ?? null,
+        });
+        res.skippedPolicy++;
+        continue;
       }
+      judged = true;
 
       const reconcileKey = `derived-facts-reconcile:${row.page_id}:${row.knowledge_revision}`;
       await clearTerminalReconcileIdempotencyKeySql(engine, reconcileKey);
@@ -1055,6 +1083,7 @@ export async function reconcileDueFactsPages(
           visibility,
           page_id: row.page_id,
           revision: row.knowledge_revision,
+          recovered: true,
           ...(persistenceRequestId ? { persistence_request_id: persistenceRequestId } : {}),
           ...(remoteWrite ? { remote_write: true } : {}),
         },
@@ -1069,6 +1098,8 @@ export async function reconcileDueFactsPages(
     } catch (err) {
       rethrowCapabilityRefusal(err);
       res.errors++;
+      // Until the text is judged, an outcome here would pin an old dispatch to text it never sent. The mark waits for the next pass.
+      if (!judged) continue;
       const errCode = err instanceof OperationError
         ? err.code
         : (err instanceof Error ? err.name : 'reconcile_error');

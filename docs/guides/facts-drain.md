@@ -19,6 +19,12 @@ the brain:
 - `gbrain serve --http`;
 - the dream/autopilot cycle, as the `facts_drain` phase.
 
+Pages from `gbrain import`, from `gbrain sync --no-extract` and from a sync that
+changes more than 50 pages queue no job, and no background run queues them later.
+That holds for one of these writing new text over a page whose earlier job was
+lost. If that job is still in the queue, it can still run, on the page's current
+text.
+
 No command is needed. This is **on by default**. Each extracted page is one
 paid chat call to the configured facts model (`facts.extraction_model`). Unset,
 that is `anthropic:claude-haiku-5-5` when the reasoning tier resolves through

@@ -185,6 +185,8 @@ export async function readFactsBackstopJobPage(engine: BrainEngine, data: Record
       throw error;
     }
   }
+  // Recovery judged one revision. A page changed since keeps its mark, and the next pass judges it again (#13320).
+  if (data.recovered === true && data.persistence_request_id === undefined && snapshot.revision !== data.revision) return { skipped: 'superseded' } as const;
   return { page: snapshot.page, bodyGeneration: snapshot.bodyGeneration ?? null };
 }
 

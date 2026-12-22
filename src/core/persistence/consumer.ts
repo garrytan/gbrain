@@ -289,7 +289,6 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
   private effectsStop = new AbortController();
   private effectsPaused = 0;
   private nextFactsReconcile: number;
-  private factsReconcileTicks = 0;
   /** #6317: the engine the tick's own statements run through (the direct route when the engine has one; consumer-lane.ts). */
   private readonly statements: BrainEngine;
   private routeLogged = false;
@@ -330,11 +329,9 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
     if (Date.now() < this.nextFactsReconcile) return;
     if (autopilotPaused()) return;
     this.nextFactsReconcile = Date.now() + intervalMs;
-    const includeRevisionDrift = (++this.factsReconcileTicks % 5) === 0;
     const { reconcileDueFactsPages } = await import('../facts/durable-coverage.ts');
     await reconcileDueFactsPages(this.engine, {
-      limit: 50,
-      includeRevisionDrift,
+      limit: 50, // marked pages only, never includeRevisionDrift: a page no write offered is a paid call nobody asked for (#13320)
       shouldStop: () => this.stopping || this.effectsPaused > 0 || autopilotPaused(),
     }).catch(error => this.report(error));
   }
