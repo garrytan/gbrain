@@ -3,9 +3,9 @@
  * to them. A change and the stream position it moves to commit together, so a killed import resumes at an exact point.
  * `deleted` keeps a hash of each deleted key, so a comparison can tell a row that came back from one that was never copied.
  *
- * A complete bundle holds no text of a row that was deleted or changed. `secure_delete` overwrites most of it at once, but
+ * A sealed bundle holds no text of a row that was deleted or changed. `secure_delete` overwrites most of it at once, but
  * SQLite can leave a copy in the unused part of a page when it moves rows between pages, and the progress of the copy names
- * keys. So `complete` drops that progress and rewrites the file from its live rows. That takes up to the bundle's size again
+ * keys. So `complete` drops that progress, and `seal` rewrites the file from its live rows. That takes up to the bundle's size again
  * in the temporary directory, and once more beside the bundle.
  */
 import { Database } from 'bun:sqlite';
@@ -25,10 +25,7 @@ export class ImportBundle implements ImportDestination {
   private readonly ids = new Map<string, number>();
   private readonly relations = new Map<string, ImportRelation>();
 
-  private constructor(private readonly db: Database) {
-    this.loadRelations();
-    if (this.meta('phase') === 'complete' && !this.meta('rewritten')) this.rewrite();
-  }
+  private constructor(private readonly db: Database) { this.loadRelations(); }
 
   /** Opens the bundle file, creating an empty one. One process at a time: the file stays locked until `close`. */
   static open(path: string): ImportBundle {
@@ -127,14 +124,16 @@ export class ImportBundle implements ImportDestination {
       this.db.run('DELETE FROM ranges');
       this.db.run('DELETE FROM rereads');
     })();
-    this.rewrite();
   }
 
-  /** A process killed in here does it again when it opens the bundle. */
-  private rewrite(): void {
+  async seal(): Promise<void> {
+    if (this.meta('phase') !== 'complete') throw new ImportError('bundle_invalid', 'the bundle holds no complete import');
+    if (this.sealed) return;
     this.db.run('VACUUM');
-    this.setMeta('rewritten', '1');
+    this.setMeta('sealed', '1');
   }
+
+  get sealed(): boolean { return this.meta('sealed') !== null; }
 
   /** What the reader recorded last: sequence positions and counters the target must start above. */
   end(): ImportEnd | null { const text = this.meta('end'); return text ? JSON.parse(text) as ImportEnd : null; }

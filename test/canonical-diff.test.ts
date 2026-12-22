@@ -8,7 +8,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
-import { canonicalDiff, type DiffSide } from '../src/core/pg-import/canonical-diff.ts';
+import { bundleSide, canonicalDiff, type DiffSide } from '../src/core/pg-import/canonical-diff.ts';
 import { ImportBundle } from '../src/core/pg-import/import-bundle.ts';
 import { encodeKey, formatLsn, parseLsn, type ImportOp, type ImportRelation } from '../src/core/pg-import/import-destination.ts';
 import { decodeTransactions, visibleIn } from '../src/core/pg-import/pgoutput.ts';
@@ -57,7 +57,7 @@ describe('canonical diff', () => {
     }
   });
 
-  test('a complete bundle holds no text of a row that was deleted or changed', async () => {
+  test('a sealed bundle holds no text of a row that was deleted or changed', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'pg17-bundle-'));
     const path = join(dir, 'import.sqlite');
     const bundle = ImportBundle.open(path);
@@ -92,6 +92,7 @@ describe('canonical diff', () => {
       await bundle.apply(ops, '0/2');
       const before = left();
       await bundle.complete({ sequences: [], floors: {} });
+      await bundle.seal();
       expect({ before: before > 0, after: left() }).toEqual({ before: true, after: 0 });
       expect(new Map([...bundle.rows('access_groups')].map(r => [r.key[0]!, r.values[1]!]))).toEqual(new Map(live.map(r => [r.key, r.value])));
     } finally {
@@ -100,7 +101,7 @@ describe('canonical diff', () => {
     }
   });
 
-  test('a complete bundle names no deleted key in its progress, and one killed before the rewrite is rewritten when opened', async () => {
+  test('a sealed bundle names no deleted key in its progress, and one killed before the seal cannot be compared until it is sealed', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'pg17-bundle-'));
     const path = join(dir, 'import.sqlite');
     const relation = 'access_groups';
@@ -112,7 +113,9 @@ describe('canonical diff', () => {
       await bundle.writeBase(relation, [], { through: null, snapshot: '2:2:' });
       await bundle.apply([{ kind: 'reread', relation, key: ['gone-reread'], rows: [{ key: ['gone-reread'], values: ['gone-reread', 'v'] }], snapshot: '3:3:' }], '0/2');
       await bundle.apply(['gone-boundary', 'gone-reread'].map(key => ({ kind: 'delete', relation, key: [key] })), '0/3');
+      await expect(bundle.seal()).rejects.toMatchObject({ code: 'bundle_invalid' });
       await bundle.complete({ sequences: [], floors: {} });
+      await bundle.seal();
       expect(readFileSync(path, 'latin1')).not.toContain('gone-');
       bundle.close();
 
@@ -120,11 +123,13 @@ describe('canonical diff', () => {
       raw.run("CREATE TABLE left_over AS SELECT 'gone-by-kill' AS text");
       raw.run('PRAGMA secure_delete = OFF');
       raw.run('DROP TABLE left_over');
-      raw.run("DELETE FROM meta WHERE name = 'rewritten'");
+      raw.run("DELETE FROM meta WHERE name = 'sealed'");
       raw.close();
       expect(readFileSync(path, 'latin1')).toContain('gone-by-kill');
       bundle = ImportBundle.open(path);
-      expect((await bundle.state())!.phase).toBe('complete');
+      await expect(bundleSide(bundle)).rejects.toThrow('not complete');
+      await bundle.seal();
+      expect((await bundleSide(bundle)).relations).toEqual([GROUPS]);
       bundle.close();
       expect(readFileSync(path, 'latin1')).not.toContain('gone-');
     } finally {

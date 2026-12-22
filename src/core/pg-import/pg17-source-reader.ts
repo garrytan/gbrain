@@ -212,7 +212,7 @@ export class Pg17SourceReader {
   }
 
   /**
-   * Stores the last changes, records sequences and counters, marks the import complete and drops the slot. Every writer
+   * Stores the last changes, records sequences and counters, marks the import complete, drops the slot and seals. Every writer
    * must have stopped: a change that arrives meanwhile fails with `source_not_quiet`, and the import stays resumable.
    */
   async finish(): Promise<void> {
@@ -230,6 +230,7 @@ export class Pg17SourceReader {
         await this.emit({ kind: 'completed' });
       }
       await this.dropSlot();
+      await this.destination.seal();
     });
   }
 

@@ -620,7 +620,7 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
       await expectNothingLeft(s.engine);
     });
 
-    test('a finish while a writer is still running, and a transaction that never ends', async () => {
+    test('a finish while a writer is still running, a transaction that never ends, and a finish that cannot seal', async () => {
       const s = await copied();
       let late = 0;
       const reader = await openReader(s.url, s.bundle, { openTransactionTimeoutMs: 1000, onEvent: async event => {
@@ -631,6 +631,12 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
         await s.load.insertPage(tx);
         await expect(reader.finish()).rejects.toMatchObject(refusal('transactions_still_open'));
       });
+      const seal = s.bundle.seal.bind(s.bundle);
+      s.bundle.seal = async () => { throw new Error('the disk is full'); };
+      await expect(reader.finish()).rejects.toMatchObject(refusal('interrupted'));
+      await expectNothingLeft(s.engine);
+      await expect(compare(s.url, s.bundle)).rejects.toThrow('not complete');
+      s.bundle.seal = seal;
       await reader.finish();
       expect(summary(await compare(s.url, s.bundle))).toEqual(SAME);
     });

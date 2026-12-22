@@ -81,6 +81,8 @@ export interface ImportDestination {
    */
   apply(ops: readonly ImportOp[], cursor: string): Promise<void>;
   complete(end: ImportEnd): Promise<void>;
+  /** After `complete`, once nothing is left on the source: erases what deleted rows left behind. Only repeats work that did not finish. */
+  seal(): Promise<void>;
 }
 
 export type ImportErrorCode =

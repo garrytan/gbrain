@@ -142,7 +142,7 @@ function cursor(rows: Rows, relation: ImportRelation) {
 
 export async function bundleSide(bundle: ImportBundle): Promise<DiffSide> {
   const state = await bundle.state();
-  if (state?.phase !== 'complete') throw new Error('The import bundle is not complete');
+  if (state?.phase !== 'complete' || !bundle.sealed) throw new Error('The import bundle is not complete');
   return {
     engine: 'import bundle', relations: state.plan.relations,
     rows: relation => bundle.rows(relation), wasDeleted: (relation, key) => bundle.wasDeleted(relation, key),
