@@ -269,7 +269,6 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
       renewFactsLease,
     } = await import('../../facts/durable-coverage.ts');
 
-    const { connectorFactsSession, retireRewrittenPage } = await import('../../facts/retire.ts');
     const source = normalizeFactsOriginKind(typeof job.data.source === 'string' ? job.data.source : null);
     const pageId = Number(page.id);
     const readRevision = typeof (page as { knowledge_revision?: unknown }).knowledge_revision === 'string'
@@ -421,7 +420,6 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
         const { assertLegacyFilesystemWriter } = await import('../../persistence/filesystem-guard.ts');
         await assertLegacyFilesystemWriter(engine, legacyLocalPath).catch(refuse);
       }
-      if (job.data.sessionId === connectorFactsSession(sourceId, slug)) await retireRewrittenPage(engine, sourceId, slug).catch(refuse);
       const result = await runFactsBackstop(
         {
           slug: page.slug,

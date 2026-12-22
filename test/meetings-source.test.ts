@@ -16,9 +16,8 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { connectTemplateBrain } from './helpers/brain-template.ts';
-import { json, options, settleConnectorWrites } from './helpers/connector-fixture.ts';
+import { json, options } from './helpers/connector-fixture.ts';
 import { withEnv } from './helpers/with-env.ts';
-import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { runMeetingsSync } from '../src/core/meetings/meetings-source.ts';
 import { parseMeetingsSourceConfig } from '../src/core/meetings/source-config.ts';
 import { firefliesProvider } from '../src/core/meetings/providers/fireflies.ts';
@@ -33,7 +32,7 @@ const DAY = 86_400_000;
 const NOW = Date.parse('2026-06-15T12:00:00Z');
 const OWNER = 'owner@example.invalid';
 
-interface FakeMeeting { id: string; title: string; date: number; summary?: string | null; attendees?: string[]; organizer?: string; said?: string[] }
+interface FakeMeeting { id: string; title: string; date: number; summary?: string | null; attendees?: string[]; organizer?: string }
 interface Fake { userId: string; email: string; meetings: FakeMeeting[]; rateLimited?: boolean; calls: string[] }
 
 function fireflies(fake: Fake) {
@@ -57,7 +56,6 @@ function fireflies(fake: Fake) {
       organizer_email: m.organizer ?? attendees[0], participants: attendees,
       meeting_attendees: attendees.map(email => ({ email, displayName: email.split('@')[0] })),
       summary: m.summary === null ? null : { overview: m.summary ?? `Summary of ${m.title}.`, action_items: '- Send the follow-up', keywords: ['planning'] },
-      sentences: (m.said ?? []).map((text, i) => ({ speaker_name: 'Alice Example', text, start_time: i * 60 })),
     } } });
   };
 }
@@ -139,34 +137,6 @@ describe('repo-less brain (record: database)', () => {
     expect(rows.map(r => r.slug)).toEqual([edited]);
     expect(rows[0]!.body).toContain('Pricing stays monthly after review.');
   });
-
-  for (const managed of [false, true]) test(`${managed ? 'managed' : 'unmanaged'}: a transcript that only gains lines keeps the facts of the meeting; a corrected summary retires them (#13133)`, async () => withEnv({ GBRAIN_HOME: home }, async () => {
-    const fake: Fake = { userId: `u-grow-${managed}`, email: OWNER, calls: [], meetings: [{ id: 'mtg-grow01', title: 'Pricing call', date: NOW - DAY, said: ['Pricing moves to annual plans.'] }] };
-    const { id, cfg } = await meetingsSource({ m_transcript: 'full' });
-    const manage = (on: boolean) => engine.executeRaw('UPDATE persistence_brain SET enabled=$1 WHERE singleton=1', [on]);
-    await manage(managed);
-    const run = async (at: number) => {
-      const result = await runMeetingsSync(engine, id, cfg, options, { provider: provider(fake), now: () => at });
-      if (managed) await settleConnectorWrites(engine, id);
-      return result;
-    };
-    try {
-      await run(NOW);
-      await manage(false);
-      await addFact(id, meetingSlug(fake.meetings[0]!), 'Pricing moves to annual plans');
-      await manage(managed);
-      fake.meetings[0]!.said!.push('We will tell the customers in May.');
-      expect((await run(NOW + 3_600_000)).modified).toBe(1);
-      expect((await pages(id))[0]!.body).toContain('We will tell the customers in May.');
-      expect(await activeFacts(id)).toEqual(['Pricing moves to annual plans']);
-      fake.meetings[0]!.summary = 'Pricing stays monthly after review.';
-      expect((await run(NOW + 7_200_000)).modified).toBe(1);
-      expect(await activeFacts(id)).toEqual([]);
-    } finally {
-      await disposePersistenceConsumer(engine);
-      await manage(false);
-    }
-  }), 60_000);
 
   test('a meeting still processing is deferred, then published once its summary arrives', async () => {
     const fake: Fake = { userId: 'u-3', email: OWNER, calls: [], meetings: [{ id: 'mtg-eee555', title: 'Fresh call', date: NOW - 3_600_000, summary: null }] };

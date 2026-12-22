@@ -14,7 +14,6 @@ import type { GBrainConfig } from '../config.ts';
 import { opError, type OperationContext } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { prepareFenceRowRetirement } from '../facts/fence-fact-append.ts';
-import { CONFIRMED_FACT_SQL, CONNECTOR_FACT_SOURCE } from '../facts/retire.ts';
 import { withPageTierKept } from '../trust/fence-append.ts';
 import { digest } from './digest.ts';
 import type { PreparedMutation } from './coordinator.ts';
@@ -28,10 +27,6 @@ export interface ConnectorFactRetirementIntent extends Record<string, unknown> {
   /** The exact facts.source value the connector wrote; only rows carrying it are retired. */
   fact_source: string;
   fact_ids: number[];
-  /** Set for facts filed on no page: the request's slug is the connector page they were extracted from. */
-  unfiled?: true;
-  /** The facts stay and become private: a person confirmed them, and the page they came from became private. */
-  make_private?: true;
   /** Recorded on each struck fence row. */
   note: string;
 }
@@ -39,9 +34,8 @@ export interface ConnectorFactRetirementIntent extends Record<string, unknown> {
 interface OwnedRow { id: number; row_num: number | null; source_markdown_slug: string | null; source: string | null; expired_at: string | null }
 
 async function ownedRows(db: BrainEngine, row: WriteRequest, intent: ConnectorFactRetirementIntent, lock = false): Promise<OwnedRow[]> {
-  const rows = await db.executeRaw<OwnedRow>('SELECT id,row_num,source_markdown_slug,source,expired_at FROM facts WHERE source_id=$1 AND id=ANY($2::int[]) AND source=$3 AND expired_at IS NULL AND '
-    + (intent.unfiled ? 'row_num IS NULL AND $4::text IS NOT NULL' : 'source_markdown_slug=$4')
-    + (intent.make_private ? ` AND ${CONFIRMED_FACT_SQL} AND visibility='world'` : intent.fact_source === CONNECTOR_FACT_SOURCE ? ` AND NOT ${CONFIRMED_FACT_SQL}` : '') + ' ORDER BY id' + (lock ? ' FOR UPDATE' : ''), [row.source_id, intent.fact_ids, intent.fact_source, row.slug]);
+  const rows = await db.executeRaw<OwnedRow>('SELECT id,row_num,source_markdown_slug,source,expired_at FROM facts WHERE source_id=$1 AND id=ANY($2::int[]) AND source=$3 AND source_markdown_slug=$4 AND expired_at IS NULL ORDER BY id'
+    + (lock ? ' FOR UPDATE' : ''), [row.source_id, intent.fact_ids, intent.fact_source, row.slug]);
   return rows.map(r => ({ ...r, id: Number(r.id), row_num: r.row_num === null ? null : Number(r.row_num) }));
 }
 
@@ -63,14 +57,14 @@ export async function prepareConnectorFactRetirement(engine: BrainEngine, row: W
   const live = await ownedRows(engine, row, intent);
   if (!live.length) return { observedRevision, noop: true, apply: async () => ({ facts_retired: 0 }) };
   const rowNums = live.flatMap(r => r.row_num === null ? [] : [r.row_num]);
-  const page = rowNums.length ? await prepareFenceRowRetirement(engine, row, config, row.slug, { rowNum: rowNums, note: intent.note, validUntil: new Date(), ...(intent.make_private ? { makePrivate: true } : {}) }) : null;
+  const page = rowNums.length ? await prepareFenceRowRetirement(engine, row, config, row.slug, { rowNum: rowNums, note: intent.note, validUntil: new Date() }) : null;
   const key = JSON.stringify(live);
   const validate = async (tx: BrainEngine) => {
     if (JSON.stringify(await ownedRows(tx, row, intent, true)) !== key) throw refusal(row, 'The connector\'s facts changed during preparation.', 'A fact this request retires changed while it was prepared.');
     await page?.validate?.(tx);
   };
   const apply = async (tx: BrainEngine, preimage?: PageSnapshot | null): Promise<Record<string, unknown>> => {
-    const expired = await tx.executeRaw(`UPDATE facts SET ${intent.make_private ? "visibility='private'" : 'expired_at=now(),valid_until=LEAST(COALESCE(valid_until,now()),now())'}
+    const expired = await tx.executeRaw(`UPDATE facts SET expired_at=now(),valid_until=LEAST(COALESCE(valid_until,now()),now())
       WHERE source_id=$1 AND id=ANY($2::int[]) AND source=$3 AND expired_at IS NULL RETURNING id`, [row.source_id, live.map(r => r.id), intent.fact_source]);
     if (expired.length !== live.length) throw refusal(row, 'The connector\'s facts changed during publication.', 'A fact this request retires changed during publication, so the transaction rolled back.');
     const published = page ? await withPageTierKept(tx, { sourceId: row.source_id, slug: row.slug }, () => page.mutation.apply(tx, preimage ?? null)) : {};
@@ -84,7 +78,7 @@ export async function prepareConnectorFactRetirement(engine: BrainEngine, row: W
  * throws the refusal (owner_unavailable when the page's checkout has no canonical owner yet).
  */
 export async function retireConnectorFacts(engine: BrainEngine, sourceId: string, slug: string,
-  retire: { factSource: string; factIds: number[]; note: string; unfiled?: boolean; makePrivate?: boolean }): Promise<Record<string, unknown>> {
+  retire: { factSource: string; factIds: number[]; note: string }): Promise<Record<string, unknown>> {
   const { initializeLocalPersistence, requestPrincipalForContext } = await import('./page-mutations.ts');
   const { submissionAuthority } = await import('./authority.ts');
   const { admitWrite, getWriteRequest } = await import('./journal.ts');
@@ -104,8 +98,8 @@ export async function retireConnectorFacts(engine: BrainEngine, sourceId: string
   const authority = await submissionAuthority(ctx, CONNECTOR_FACT_RETIREMENT_OPERATION, sourceId, source.incarnation, slug);
   if (target.databaseOnlyReason) authority.databaseOnlyReason = target.databaseOnlyReason;
   const ids = [...retire.factIds].sort((a, b) => a - b);
-  const intent: ConnectorFactRetirementIntent = { kind: CONNECTOR_FACT_RETIREMENT_OPERATION, fact_source: retire.factSource, fact_ids: ids, note: retire.note, ...(retire.unfiled ? { unfiled: true as const } : {}), ...(retire.makePrivate ? { make_private: true as const } : {}) };
-  const key = digest({ sourceId, slug, factSource: retire.factSource, ids, revision: snapshot?.revision ?? null, ...(retire.makePrivate ? { makePrivate: true } : {}) });
+  const intent: ConnectorFactRetirementIntent = { kind: CONNECTOR_FACT_RETIREMENT_OPERATION, fact_source: retire.factSource, fact_ids: ids, note: retire.note };
+  const key = digest({ sourceId, slug, factSource: retire.factSource, ids, revision: snapshot?.revision ?? null });
   const requestId = key.slice(0, 8) + '-' + key.slice(8, 12) + '-4' + key.slice(13, 16) + '-a' + key.slice(17, 20) + '-' + key.slice(20, 32);
   const row = await getWriteRequest(engine, principal, requestId) ?? await admitWrite(engine, {
     principal, operation: CONNECTOR_FACT_RETIREMENT_OPERATION, sourceId, sourceIncarnation: source.incarnation, slug, pageId: snapshot?.page.id ?? null,

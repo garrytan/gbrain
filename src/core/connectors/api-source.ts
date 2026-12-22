@@ -31,7 +31,8 @@ import { atomicWriteFileSync } from '../atomic-write.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { slugifyPath } from '../sync.ts';
 import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
-import { connectorFactsSession, importConnectorUpdate, recordConnectorUpdate, rereadCommand, retireFactsFromPage, retireRewrittenPage } from '../facts/retire.ts';
+import { connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
+import { planSlackDayFacts, type SlackDayFacts } from '../slack/day-facts.ts';
 import { sameContentAnyKeyOrder } from '../page-state/import-guard.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
@@ -41,8 +42,6 @@ import { protectedRegions } from '../fence-scan.ts';
 import { literalPathspecs } from '../git-env.ts';
 import { folderRestricted, isDerivationPrivate } from '../search/private-visibility.ts';
 import { contentHash } from '../utils.ts';
-import { probeDerivedCoverageSchemaSql } from '../engine-sql/derived-coverage.ts';
-import type { Page } from '../types.ts';
 import type { PreparedContentImport } from '../persistence/prepared-import.ts';
 
 export const DAY_MS = 86_400_000;
@@ -121,8 +120,6 @@ export async function gitCheckoutOf(dir: string | null): Promise<string | null> 
 
 export interface PublishSummary {
   added: number; modified: number; deleted: number; chunksCreated: number; embedded: number; pagesAffected: string[]; factsRetired: number;
-  /** Pages edited or partly deleted upstream this run, whose facts were retired to be read again. */
-  rewritten?: string[];
 }
 
 export interface StagedConnectorWrite {
@@ -133,7 +130,6 @@ export interface StagedConnectorWrite {
   created: boolean;
   expectedFileSha: string | null;
   retireReason: string;
-  onlyGrew?: ConnectorPage['onlyGrew'];
   onStage?: (stage: 'committed' | 'imported') => Promise<void> | void;
 }
 
@@ -289,8 +285,6 @@ export interface ConnectorPage {
   privateMessage: string;
   /** Recorded on the retired facts when the page changed. */
   retireReason: string;
-  /** Set for a page that grows by whole items: whether `after` is `before` with items added and none changed (recordConnectorUpdate). */
-  onlyGrew?: (before: string, after: string) => boolean;
   /** Optional stage callback for staged unmanaged-Git mode. */
   onStage?: (stage: 'committed' | 'imported') => Promise<void> | void;
 }
@@ -375,7 +369,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   const { relPath } = page;
   const slug = slugifyPath(relPath);
   let markdown = page.markdown;
-  const before = await engine.getPage(slug, { sourceId });
+  const slackDay = ctx.tag === 'slack' ? await planSlackDayFacts(engine, await engine.getPage(slug, { sourceId }), parseMarkdown(markdown, relPath)) : null;
   let status: 'imported' | 'skipped';
   let created: boolean;
   let unchangedContent = false;
@@ -441,7 +435,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       if (isPrivate || quarantined) {
         await stagePrivateRemoval(ctx, root, { slug, relPath, filePath, markdown, indexedHash: existing?.content_hash, indexed: !!existing, commitMessage: page.privateMessage });
         // DB-only import so 0 bytes are written to working tree or Git history (markdown already carries preserved access frontmatter).
-        const dbRes = await importConnectorUpdate(engine, updateOf(ctx, { ...page, slug, markdown }, before), () => importFromContent(engine, slug, markdown, { ...importOpts, holdNoncanonicalPrivate: true }));
+        const dbRes = await importFromContent(engine, slug, markdown, { ...importOpts, holdNoncanonicalPrivate: true });
         if (dbRes.status === 'error' || dbRes.error) throw new Error(dbRes.error ?? `Import failed for ${relPath}`);
         status = dbRes.status === 'imported' ? 'imported' : 'skipped';
         created = !existing;
@@ -463,14 +457,14 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
           expectedFileSha = disk?.sha ?? null;
         }
         if (removalIdx >= 0) ctx.stagedGit.removals.splice(removalIdx, 1);
-        const entry: StagedConnectorWrite = { slug, relPath, filePath, markdown, created: !existing, expectedFileSha, retireReason: page.retireReason, onlyGrew: page.onlyGrew, onStage: page.onStage };
+        const entry: StagedConnectorWrite = { slug, relPath, filePath, markdown, created: !existing, expectedFileSha, retireReason: page.retireReason, onStage: page.onStage };
         if (idx >= 0) ctx.stagedGit.writes[idx] = entry;
         else ctx.stagedGit.writes.push(entry);
         return existing ? 'modified' : 'added';
       }
     } else {
       if (isNoop) return 'unchanged';
-      const dbRes = await importConnectorUpdate(engine, updateOf(ctx, { ...page, slug, markdown }, before), () => importFromContent(engine, slug, markdown, { ...importOpts, holdNoncanonicalPrivate: true }));
+      const dbRes = await importFromContent(engine, slug, markdown, { ...importOpts, holdNoncanonicalPrivate: true });
       if (dbRes.status === 'error' || dbRes.error) throw new Error(dbRes.error ?? `Import failed for ${relPath}`);
       status = dbRes.status === 'imported' ? 'imported' : 'skipped';
       created = !existing;
@@ -530,9 +524,9 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       }
     }
     const { importFromContent } = await import('../import-file.ts');
-    const result = await importConnectorUpdate(engine, unchangedContent ? null : updateOf(ctx, { ...page, slug, markdown }, before), () => importFromContent(engine, slug, markdown, { noEmbed: true, sourceId, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true,
+    const result = await importFromContent(engine, slug, markdown, { noEmbed: true, sourceId, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true,
       content_author: `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`,
-      ...(ctx.gated ? { writeGate: { tier: 'external_untrusted' as const, origin: { channel: `connector:${ctx.tag}`, connector: ctx.tag, source_uri: relPath }, requestId: null } } : {}) }));
+      ...(ctx.gated ? { writeGate: { tier: 'external_untrusted' as const, origin: { channel: `connector:${ctx.tag}`, connector: ctx.tag, source_uri: relPath }, requestId: null } } : {}) });
     if (result.status === 'error' || result.error) throw new Error(result.error ?? `Import failed for ${relPath}`);
     status = result.status === 'imported' ? 'imported' : 'skipped';
     created = !existing;
@@ -542,27 +536,21 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   summary.pagesAffected.push(slug);
   if (created) { summary.added++; return 'added'; }
   summary.modified++;
-  if (!unchangedContent && before) await settleUpdatedFacts(ctx, { ...page, slug, markdown }, before);
+  if (!unchangedContent) {
+    await settleUpdatedFacts(ctx, slug, page.retireReason, slackDay);
+  }
   return 'modified';
 }
 
-type UpdatedPage = Pick<ConnectorPage, 'relPath' | 'markdown' | 'retireReason' | 'onlyGrew'> & { slug: string };
-
-/** What an unmanaged import changes on a page the source already has. */
-function updateOf(ctx: ConnectorPublishCtx, page: UpdatedPage, before: Page | null) {
-  if (!before) return null;
-  const after = parseMarkdown(page.markdown, page.relPath);
-  return { sourceId: ctx.sourceId, slug: page.slug, before, after: after.compiled_truth, onlyGrew: page.onlyGrew, readersChanged: before.frontmatter?.visibility !== after.frontmatter.visibility };
-}
-
-/** Retires the facts an edit or a deletion upstream outdated. A managed publication recorded the change itself (connector-sync.ts). */
-async function settleUpdatedFacts(ctx: ConnectorPublishCtx, page: UpdatedPage, before: Page): Promise<void> {
-  const { engine, sourceId, summary } = ctx;
-  if (!ctx.managed) await recordConnectorUpdate(engine, updateOf(ctx, page, before)!);
-  const { readUnreadMark } = await import('../extraction-watermark.ts');
-  if (!await readUnreadMark(engine, sourceId, page.slug)) return;
-  (summary.rewritten ??= []).push(page.slug);
-  summary.factsRetired += (await retireRewrittenPage(engine, sourceId, page.slug, page.retireReason)).retired;
+/** What an update means for the page's facts: they are retired, but a Slack day that only gained messages keeps them. */
+async function settleUpdatedFacts(ctx: ConnectorPublishCtx, slug: string, reason: string, slackDay: SlackDayFacts | null): Promise<void> {
+  // A managed publication recorded it itself (connector-sync.ts).
+  if (!ctx.managed) await slackDay?.record(ctx.engine);
+  if (slackDay?.stay) return;
+  const retired = await retireFactsFromPage(ctx.engine, { sourceId: ctx.sourceId, slug, reason, managed: !!ctx.managed, ...(ctx.managed && slackDay ? { through: slackDay.newestFact } : {}) });
+  ctx.summary.factsRetired += retired.retired;
+  // A worker may have read the new text meanwhile and stored no copy of a fact it still found: the day is read once more.
+  if (ctx.managed && retired.retired) await slackDay?.record(ctx.engine);
 }
 
 /**
@@ -642,8 +630,8 @@ export async function flushStagedConnectorGit(
   const { importFromContent } = await import('../import-file.ts');
   for (const w of writes) {
     await w.onStage?.('committed');
-    const before = await ctx.engine.getPage(w.slug, { sourceId: ctx.sourceId });
-    const result = await importConnectorUpdate(ctx.engine, updateOf(ctx, w, before), () => importFromContent(ctx.engine, w.slug, w.markdown, {
+    const slackDay = ctx.tag === 'slack' ? await planSlackDayFacts(ctx.engine, await ctx.engine.getPage(w.slug, { sourceId: ctx.sourceId }), parseMarkdown(w.markdown, w.relPath)) : null;
+    const result = await importFromContent(ctx.engine, w.slug, w.markdown, {
       noEmbed: true,
       sourceId: ctx.sourceId,
       sourcePath: w.relPath,
@@ -651,7 +639,7 @@ export async function flushStagedConnectorGit(
       holdNoncanonicalPrivate: true,
       content_author: `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`,
       ...(ctx.gated ? { writeGate: { tier: 'external_untrusted' as const, origin: { channel: `connector:${ctx.tag}`, connector: ctx.tag, source_uri: w.relPath }, requestId: null } } : {}),
-    }));
+    });
     if (result.status === 'error' || result.error) throw new Error(result.error ?? `Import failed for ${w.relPath}`);
     ctx.summary.chunksCreated += result.chunks;
     if (result.status === 'imported') {
@@ -659,7 +647,7 @@ export async function flushStagedConnectorGit(
       if (w.created) ctx.summary.added++;
       else {
         ctx.summary.modified++;
-        if (before) await settleUpdatedFacts(ctx, w, before);
+        await settleUpdatedFacts(ctx, w.slug, w.retireReason, slackDay);
       }
       imported++;
     }
@@ -754,63 +742,17 @@ export async function restoreConnectorPage(engine: BrainEngine, sourceId: string
 /** A connector run queues fact extraction for at most this many pages; the cycle's backfill covers the rest. */
 export const CONNECTOR_FACTS_PAGE_LIMIT = 50;
 
-/**
- * The edited pages still waiting for a new read: facts an earlier run could not retire (it stopped, or its publication
- * landed after it) are retired now. `ready` can be read (the model has not declined it); a page whose old facts stay is named and waits for the next run.
- */
-async function retireLeftoverFacts(ctx: Pick<ConnectorPublishCtx, 'engine' | 'sourceId' | 'summary' | 'tag'>): Promise<{ ready: string[]; stuck: Set<string> }> {
-  const { engine, sourceId, summary } = ctx;
-  const ready: string[] = [], stuck = new Set<string>();
-  if (!await probeDerivedCoverageSchemaSql(engine).catch(() => false)) return { ready, stuck };
-  const rows = await engine.executeRaw<{ slug: string; declined: boolean }>(`SELECT p.slug, COALESCE(s.outcome = 'skipped_policy', false) AS declined FROM page_extraction_state s JOIN pages p ON p.id = s.page_id AND p.source_id = $1 AND p.deleted_at IS NULL
-    WHERE s.pipeline = 'facts_backstop' AND s.input_truncated->>'kind' = 'unread' ORDER BY p.slug DESC`, [sourceId]);
-  for (const { slug, declined } of rows) {
-    try {
-      summary.factsRetired += (await retireRewrittenPage(engine, sourceId, slug)).retired;
-      if (!declined) ready.push(slug);
-    } catch (error) {
-      if (runScoped(error) || isLeaseLoss(error)) throw error;
-      stuck.add(slug);
-      process.stderr.write(`[${ctx.tag}] ${sourceId}: ${slug} was edited, but its old facts could not all be removed (${error instanceof Error ? error.message : String(error)}); the next sync tries again\n`);
-    }
-  }
-  return { ready, stuck };
-}
-
-/** Says which edited pages are not read again in full: what was not read keeps no facts, until the command shown reads it. */
-async function reportUnreadEdits(ctx: Pick<ConnectorPublishCtx, 'engine' | 'sourceId' | 'summary' | 'managed' | 'tag'>, opts: SyncOpts, queued: ReadonlySet<string>): Promise<void> {
-  const { engine, sourceId, summary, managed } = ctx;
-  const rewritten = summary.rewritten ?? [];
-  if (!rewritten.length) return;
-  const say = (what: string) => process.stderr.write(`[${ctx.tag}] ${sourceId}: ${what}\n`);
-  const [{ isFactsExtractionEnabled }, { FULL_READ_WINDOW_LIMIT, fullReadWindows }] = await Promise.all([import('../facts/extract.ts'), import('../facts/backstop-segments.ts')]);
-  const off = opts.noExtract ? '--no-extract' : !await isFactsExtractionEnabled(engine) ? 'facts.extraction_enabled is off' : null;
-  const past = off ? rewritten : rewritten.filter(slug => managed ? summary.pagesAffected.indexOf(slug) >= CONNECTOR_FACTS_PAGE_LIMIT : !queued.has(slug) && summary.pagesAffected.length > CONNECTOR_FACTS_PAGE_LIMIT);
-  if (past.length) say(`${past.length} edited page(s) were not read again (${off ?? `more than ${CONNECTOR_FACTS_PAGE_LIMIT} pages changed`}); the facts they had were removed: ${past.slice(0, 5).join(', ')}. Read one again (paid): ${rereadCommand(sourceId, past[0]!)}`);
-  for (const slug of rewritten.filter(s => !past.includes(s))) {
-    const page = await engine.getPage(slug, { sourceId });
-    if (!page) continue;
-    if (isSegmentedPage(page)) say(managed ? `${slug} was edited and is over 1 MiB: its facts were removed and it is read again up to the page's spending limit (derive.max_usd_per_page); what the limit leaves unread has no facts until this reads it (paid): ${rereadCommand(sourceId, slug)}`
-      : `${slug} was edited and is over 1 MiB, which is not read for facts; the facts it had were removed`);
-    else if (fullReadWindows(page.compiled_truth).skipped) say(`${slug} was edited and is too long to read again whole: only its first part and its newest ${FULL_READ_WINDOW_LIMIT - 1} parts of up to 8,000 characters are read, and the facts of the middle are missing until this reads it (paid): ${rereadCommand(sourceId, slug)}`);
-  }
-}
-
 /** Facts and embeddings for the pages a run published (the connector path has no sync finalize). */
 export async function afterConnectorPublish(ctx: Pick<ConnectorPublishCtx, 'engine' | 'sourceId' | 'summary' | 'managed' | 'tag'>, opts: SyncOpts): Promise<void> {
   const { engine, sourceId, summary, managed } = ctx;
-  const { ready, stuck } = await retireLeftoverFacts(ctx);
-  // An unmanaged run that stopped after an edit never queued its read; a managed publication queued it itself.
-  const waiting = managed || opts.noExtract ? [] : ready.filter(slug => !summary.pagesAffected.includes(slug));
-  if (!summary.pagesAffected.length && !waiting.length) return;
+  if (!summary.pagesAffected.length) return;
   const overLimit = summary.pagesAffected.length > CONNECTOR_FACTS_PAGE_LIMIT;
   // #9552: on a managed brain each import's publication queued its own fact extraction (connector-sync.ts).
-  const queue = (overLimit ? waiting : [...summary.pagesAffected, ...waiting]).filter(slug => !stuck.has(slug)).slice(0, CONNECTOR_FACTS_PAGE_LIMIT);
-  if (!opts.noExtract && !managed) {
+  if (!opts.noExtract && !overLimit && !managed) {
     const { runFactsBackstop } = await import('../facts/backstop.ts');
     let failed = 0;
     let firstError = '';
-    for (const slug of queue) {
+    for (const slug of summary.pagesAffected) {
       try {
         const page = await engine.getPage(slug, { sourceId });
         if (!page || isSegmentedPage(page)) continue;
@@ -824,12 +766,10 @@ export async function afterConnectorPublish(ctx: Pick<ConnectorPublishCtx, 'engi
       }
     }
     if (failed) process.stderr.write(`[${ctx.tag}] ${sourceId}: fact extraction was not queued for ${failed} page(s): ${firstError}\n`);
-  }
-  if (!opts.noExtract && overLimit) {
+  } else if (!opts.noExtract && overLimit) {
     process.stderr.write(`[${ctx.tag}] ${summary.pagesAffected.length} pages changed; ${managed ? `facts were queued for the first ${CONNECTOR_FACTS_PAGE_LIMIT}, the rest` : 'facts'} are extracted by the cycle's backfill\n`);
   }
-  await reportUnreadEdits(ctx, opts, new Set(queue));
-  if (managed || !summary.pagesAffected.length || opts.noEmbed || summary.pagesAffected.length > 100) return;
+  if (managed || opts.noEmbed || summary.pagesAffected.length > 100) return;
   try {
     const { runEmbedCore } = await import('../../commands/embed.ts');
     await runEmbedCore(engine, { slugs: summary.pagesAffected, sourceId });

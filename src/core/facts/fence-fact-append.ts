@@ -336,7 +336,7 @@ export async function assertFileBackedRetirementWorktree(
  * row is gone (nothing in a file to strike). The page write is prepared unprojected, as remember's own is.
  */
 export async function prepareFenceRowRetirement(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, slug: string,
-  retire: { rowNum: number | readonly number[]; note: string; validUntil: Date | null; forgotten?: boolean; remove?: boolean; drop?: readonly number[]; makePrivate?: boolean; multiPageTargets?: boolean }, signal?: AbortSignal):
+  retire: { rowNum: number | readonly number[]; note: string; validUntil: Date | null; forgotten?: boolean; remove?: boolean; drop?: readonly number[]; multiPageTargets?: boolean }, signal?: AbortSignal):
   Promise<(CompanionPage & { mutation: PreparedMutation }) | null> {
   const retired = new Set([retire.rowNum].flat()), drop = new Set(retire.drop ?? []);
   const snapshot = await engine.readPageSnapshot(slug, { sourceId: row.source_id, includeDeleted: true });
@@ -355,7 +355,7 @@ export async function prepareFenceRowRetirement(engine: BrainEngine, row: WriteR
   // GST-2492: a forgotten held row is struck as a withdrawal strikes a row (`forgotten: <note>`), so it reads back forgotten;
   // `remove` takes the rows out (a fact moved into a page not every reader can read leaves nothing on the holding page);
   // `drop` takes out struck rows (the withdrawn held rows of an entity that leaves the holding page).
-  const rows = parsed.facts.filter(f => !(drop.has(f.rowNum) && !f.active) && (!retire.remove || !retired.has(f.rowNum) || !f.active)).map(f => !retired.has(f.rowNum) || !f.active ? f : retire.makePrivate ? { ...f, visibility: 'private' as const } : retire.forgotten ? withdrawnFact(f, (retire.validUntil ?? new Date()).toISOString().slice(0, 10), retire.note)
+  const rows = parsed.facts.filter(f => !(drop.has(f.rowNum) && !f.active) && (!retire.remove || !retired.has(f.rowNum) || !f.active)).map(f => !retired.has(f.rowNum) || !f.active ? f : retire.forgotten ? withdrawnFact(f, (retire.validUntil ?? new Date()).toISOString().slice(0, 10), retire.note)
     : { ...f, active: false, context: [retire.note, f.context?.trim()].filter(Boolean).join(' | '), ...(until ? { validUntil: until } : {}) });
   const next = { ...fenced, [section]: replaceOrInsertFactsFence(fenced[section], renderFactsTable(rows)) };
   const clearHold = readFenceBlocks(next, 'facts').state === 'parsed';

@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
 import { estimateFactsExtractionUsd, meterPaidCall, unpricedModelReceipt } from '../page-embedding-budget.ts';
-import { settleSegmentedRead } from '../extraction-watermark.ts';
+import { setExtractionReceipt, type ExtractionPlan } from '../extraction-watermark.ts';
 import { planSegmentDerivations, segmentDerivationContextHash, type SegmentDerivationInput, type SegmentDerivationRow } from '../page-body/derivations.ts';
 import { readConversationOccurrences, readOccurrenceExtractableText } from '../page-body/segment-conversation.ts';
 import { MAX_TURN_TEXT_CHARS, getFactsExtractionMaxTokens } from './extract.ts';
@@ -51,13 +51,24 @@ export function lineWindows(text: string, cap: number): string[] {
   return out;
 }
 
-/** An edited connector page is read again whole when it takes at most this many extractions, else its first window and the newest ones. */
+/** The most extractions one read of a Slack day takes when its facts were retired, and when it only gained messages. */
 export const FULL_READ_WINDOW_LIMIT = 16;
+export const NEW_TEXT_WINDOW_LIMIT = 2;
 
-export function fullReadWindows(body: string): { windows: string[]; skipped: number } {
-  const all = lineWindows(body, MAX_TURN_TEXT_CHARS).filter(text => text.trim());
-  const skipped = Math.max(0, all.length - FULL_READ_WINDOW_LIMIT);
-  return { windows: skipped ? [all[0]!, ...all.slice(1 + skipped)] : all, skipped };
+/**
+ * The parts of a long Slack day that one read covers: all of it when its facts were retired (slack/day-facts.ts sets the
+ * watermark to 0), else what follows the first new line. Past the limit it is the first part and the newest ones. Null when one extraction is enough.
+ */
+export function slackDayParts(body: string, readBytes: number, planned: ExtractionPlan): { texts: string[]; plan: ExtractionPlan } | null {
+  if (planned.mode !== 'tail' || !planned.truncated) return null;
+  const text = Buffer.from(body, 'utf8').subarray(readBytes).toString('utf8');
+  const [first, ...rest] = lineWindows(text, MAX_TURN_TEXT_CHARS).filter(part => part.trim());
+  const whole = readBytes === 0;
+  const skipped = rest.length > (whole ? FULL_READ_WINDOW_LIMIT : NEW_TEXT_WINDOW_LIMIT) - 1;
+  // After new text only the planned newest part follows: the last part counted from the start can be a few lines.
+  const texts = [first!, ...(!skipped ? rest : whole ? rest.slice(1 - FULL_READ_WINDOW_LIMIT) : [planned.text])];
+  const read = texts.join('');
+  return { texts, plan: { ...planned, mode: whole ? 'full' : 'tail', text: read, truncated: skipped ? { ...planned.truncated, processed_chars: read.length, total_chars: text.length } : null } };
 }
 
 export interface SegmentedWindowMeta {
@@ -74,8 +85,6 @@ export interface SegmentedBackstopRun<R extends { inserted: number; skipped_reas
   /** Observation date the extractor is told (part of the context: a change re-extracts). */
   observation: string | null;
   signal?: AbortSignal;
-  /** The page's mark when it was edited and not read whole since (extraction-watermark.ts). */
-  unreadToken?: string | null;
   /** One window through the backstop pipeline. A result with \`skipped_reason\` stops the run; that window stays unextracted. */
   extract(text: string, meta: SegmentedWindowMeta): Promise<R>;
 }
@@ -112,10 +121,6 @@ export async function runSegmentedBackstop<R extends { inserted: number; skipped
       segmentSha256: segment.sha256, contextHash: segment.contextHash, state: finished ? 'done' : 'partial', output: { windows: kept },
       receipt: unpricedModelReceipt(KIND, unpricedModel, stop, finished ? null : { windows_read: kept.length, windows_total: windows.length }) };
   });
-  const settle = (ended: boolean) => settleSegmentedRead(engine, page.id, run.unreadToken ?? null, stop, async tx => {
-    if (touched.length) await tx.upsertSegmentDerivations(rowsOf());
-    if (ended) await tx.retireSegmentDerivations(page.id, live.map(segment => segment.occurrenceId), { kind: KIND });
-  });
   const todo = new Map(plan.todo.map(segment => [segment.occurrenceId, segment]));
   try {
     for (const occurrence of [...occurrences].reverse()) {
@@ -151,9 +156,11 @@ export async function runSegmentedBackstop<R extends { inserted: number; skipped
     }
   } catch (error) {
     stop = 'interrupted';
-    await settle(false).catch(() => {});
+    if (touched.length) await engine.upsertSegmentDerivations(rowsOf()).catch(() => {});
     throw error;
   }
-  await settle(true);
+  if (touched.length) await engine.upsertSegmentDerivations(rowsOf());
+  await engine.retireSegmentDerivations(page.id, live.map(segment => segment.occurrenceId), { kind: KIND });
+  await setExtractionReceipt(engine, page.id, KIND, null);
   return { results, stop };
 }

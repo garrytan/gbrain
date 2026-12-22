@@ -118,12 +118,10 @@ or an attendee's) becomes a private page. A meeting the provider is still
 processing (no summary yet) is re-checked on every sync and published once
 its summary arrives, or after 48 hours without one.
 
-When a meeting changes upstream, its page is updated. A transcript that only
-gained lines keeps the facts already extracted. Any other change retires the
-page's facts during that sync (struck where they are fenced, and expired in the
-database), and the meeting is read again from its start; see [What an edit does
-to facts](#what-an-edit-does-to-facts). When a meeting inside the lookback window
-is deleted upstream, its page is deleted and its facts are retired the same way.
+When a meeting changes upstream, its page is updated and the facts extracted
+from the old version are retired (struck where they are fenced, and expired
+in the database). When a meeting inside the lookback window is deleted
+upstream, its page is deleted and its facts are retired the same way.
 
 ## Slack channels
 
@@ -219,56 +217,29 @@ shows as `(message deleted)`. Message text is made inert like meeting
 summaries, so it cannot plant facts tables, citations, timeline rows or speaker
 lines.
 
-A day whose messages changed (an edit, a deletion, a new thread reply inside the
-lookback) is rebuilt whole. New messages and replies never retire a fact, and only
-the text from the first new line on is read, so the start of the day is not sent to
-the model again. That read takes at most 8,000 characters: when more follows the
-first new line, it reads the newest 8,000, and a day first imported longer than that
-is read at its start only. `gbrain extract-conversation-facts --slug <slug>` reads
-every part of one day, with paid model calls. A day emptied upstream is deleted and its facts are retired.
-Renaming a channel changes the title of pages rebuilt after the rename, never their
-path.
+A day whose messages changed (an edit, a deletion, a new thread reply inside
+the lookback) is rebuilt whole. A day emptied upstream is deleted and its facts
+are retired. Renaming a channel changes the title of pages rebuilt after the
+rename, never their path.
 
-### What an edit does to facts
+### How a day becomes facts
 
-When a message is edited or deleted, or the channel becomes private, the sync
-retires every fact read from that day, whatever the day's length. That includes facts
-filed on no page and facts read by `gbrain extract-conversation-facts`. The day is
-then queued to be read again, and what is still said comes back with that read. Until
-it has run, the day has no facts. Several edits in one sync cause one read. A read
-that began before the edit is thrown away.
+- **Up to 8,000 characters:** at every change the day's facts are retired and the
+  whole day is read again, in one model call.
+- **Longer days that only gained messages or replies:** the facts stay, and only the
+  text from the first new line on is read. That takes at most two model calls: the
+  first 8,000 characters from that line, and the newest 8,000 when there is more.
+  Text between those two is not read.
+- **Longer days with an edited or deleted message:** the day's facts are retired as
+  for a short day, and the whole day is read again, one model call for each part of up
+  to 8,000 characters and at most 16. Beyond about 128,000 characters, the first part
+  and the newest 15 are read. A renamed channel, a change to private and the first
+  update after upgrading to this release count as an edit.
+- **A day first imported at more than 8,000 characters** is read at its start only.
+- **Days over 1 MiB** are unchanged by these rules.
 
-**Your own facts stay.** A fact you confirmed or saved with `remember` is never removed
-by an edit, a deletion or a new read. When the day becomes private, a confirmed fact
-that was read from it becomes private too; a fact you saved with `remember` keeps the
-visibility you gave it.
-
-A failed read is retried. When the retries stop, `gbrain doctor` names the day and
-the command that reads it again, `gbrain jobs retry <id>`.
-
-A claim made on two days is stored once, filed under the first. Editing that day
-retires it even though the other day still says it; it comes back when the other day
-is next read again whole.
-
-A day written before this release counts as edited at its first update, so it is read
-again once.
-
-What the new read does not cover keeps no facts. The sync output names the day and
-gives the command that reads it, `gbrain extract-conversation-facts --source-id <id>
---slug <slug>` (paid model calls). `gbrain doctor` does the same for a day whose read
-stopped partway or that nothing will read again on its own.
-
-- **Extraction is off** (`--no-extract` or `facts.extraction_enabled`), or more than
-  50 pages changed in the run: the old facts are retired and the day is not read in
-  that run.
-- **Days over about 128,000 characters:** the first part and the newest 15 parts of up
-  to 8,000 characters are read (at most 16 model calls); the middle is not.
-- **Days over 1 MiB, managed brain:** the day is read again up to its spending limit
-  (`derive.max_usd_per_page`, $2 by default over the page's life), and the facts of
-  whatever the limit leaves unread are missing until you run that command.
-- **Days over 1 MiB, unmanaged brain:** a day that passes 1 MiB is not read for
-  facts. Its page cannot be updated after that: the sync reports the day as failed,
-  and the page and its facts keep the old text.
+On a managed brain, only facts filed in a page's facts table are retired. Other facts
+from an edited message stay next to the new ones.
 
 Coverage limit: a reply to a thread that started before the lookback window is
 not imported unless it was also sent to the channel. Raise `--lookback-days`

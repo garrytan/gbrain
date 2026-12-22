@@ -16,16 +16,12 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests } from '../src/core/ai/gateway.ts';
 import { MAX_TURN_TEXT_CHARS } from '../src/core/facts/extract.ts';
 import { FULL_READ_WINDOW_LIMIT } from '../src/core/facts/backstop-segments.ts';
+import { runFactsBackstop } from '../src/core/facts/backstop.ts';
+import { connectorFactsSession } from '../src/core/facts/retire.ts';
 import { getFactsQueue } from '../src/core/facts/queue.ts';
-import { extractionInputTruncatedEntry } from '../src/commands/doctor/checks/extraction-input.ts';
 import { factsExtractionEntry } from '../src/commands/doctor/checks/knowledge-health.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
-import { __resetShortLivedCliForTests, markShortLivedCliProcess } from '../src/core/facts/cli-process-mode.ts';
-import { readFactsEmbeddingDim } from '../src/core/embedding-dim-check.ts';
-import { importConnectorUpdate } from '../src/core/facts/retire.ts';
-import { setRowTier } from '../src/core/trust/page-handlers.ts';
-import { runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { slackApi } from '../src/core/slack/client.ts';
@@ -83,18 +79,19 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
 
   /** One Slack channel and a stubbed model that answers with the claims it was shown, and records what it was shown. */
   async function slackBrain(managed: boolean, opts: { entityPage?: boolean; git?: boolean } = {}) {
-    configureGateway({ embedding_disabled: true, embedding_dimensions: (await readFactsEmbeddingDim(engine)).dims, env: KEYS } as never);
+    configureGateway({ embedding_disabled: true, env: KEYS } as never);
     const prompts: string[] = [];
     let output = '';
     const model: { entity: Map<string, string>; down: boolean; wording: Map<string, string>; during: (() => Promise<void>) | null } = { entity: new Map<string, string>(), down: false, during: null, wording: new Map<string, string>() };
     __setChatTransportForTests((async (request: { messages: unknown }) => {
       const seen = JSON.stringify(request.messages);
       prompts.push(seen);
+      const wording = new Map(model.wording);
       const during = model.during;
       model.during = null;
       await during?.();
       if (model.down) throw new Error('the model is unavailable');
-      const facts = CLAIMS.filter(s => seen.includes(s)).map(s => model.wording.get(s) ?? s).map(fact => ({ fact, kind: 'fact', entity: model.entity.get(fact) ?? about(fact), confidence: 0.9, notability: 'high' }));
+      const facts = CLAIMS.filter(s => seen.includes(s)).map(s => wording.get(s) ?? s).map(fact => ({ fact, kind: 'fact', entity: model.entity.get(fact) ?? about(fact), confidence: 0.9, notability: 'high' }));
       return { text: JSON.stringify({ facts }), blocks: [], stopReason: 'end', model: MODEL, providerId: 'anthropic',
         usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 } };
     }) as never);
@@ -169,22 +166,8 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     };
     const remember = (fact: string, more: { entity?: string; visibility?: string } = {}) => operationsByName.remember!.handler(context, { fact, provenance: 'told in chat', ...more });
     const daySlug = async () => (await engine.executeRaw<{ slug: string }>(`SELECT slug FROM pages WHERE source_id=$1 AND type='slack' AND deleted_at IS NULL ORDER BY slug DESC LIMIT 1`, [id]))[0]!.slug;
-    const mark = async () => (await engine.executeRaw<{ kind: string | null }>(`SELECT s.input_truncated->>'kind' AS kind FROM page_extraction_state s JOIN pages p ON p.id=s.page_id AND p.source_id=$1 AND p.deleted_at IS NULL WHERE s.pipeline='facts_backstop' ORDER BY p.slug DESC LIMIT 1`, [id]))[0]?.kind ?? null;
-    /** What the person does with `gbrain trust confirm`. */
-    const confirm = async (fact: string) => {
-      const [row] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id=$1 AND fact=$2 AND expired_at IS NULL', [id, fact]);
-      expect(await setRowTier(engine, { table: 'facts', id: Number(row!.id), sourceId: id, tier: 'user_confirmed', ceiling: 'user_confirmed' })).toBe(true);
-    };
-    /** Runs a raw change of the stored rows, which a managed brain refuses. */
-    const raw = async (sql: string) => {
-      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-      await engine.executeRaw(sql, [id]);
-      await engine.executeRaw('UPDATE persistence_brain SET enabled=$1 WHERE singleton=1', [managed]);
-    };
-    const open = async () => (await engine.executeRaw<{ fact: string }>(`SELECT fact FROM facts WHERE source_id=$1 AND expired_at IS NULL AND visibility='world' ORDER BY fact`, [id])).map(r => r.fact);
-    return { id, channel, prompts, model, recall, remember, intercept, said: () => output, sync, bodyLength, rows, active, git, pageFile, runJobs, daySlug, mark, confirm, raw, open };
+    return { id, channel, prompts, model, recall, remember, intercept, said: () => output, sync, bodyLength, rows, active, git, pageFile, runJobs, daySlug };
   }
-  const doctor = async () => (await extractionInputTruncatedEntry.run({ engine, progress: { heartbeat() {} } } as never) as Array<{ name: string; status: string; message: string }>).find(c => c.name === 'extraction_input_truncated')!;
   const scenario = (name: string, run: () => Promise<void>) => test(name, () => withEnv({ GBRAIN_HOME: home, ...KEYS }, run), 180_000);
 
   for (const managed of [true, false]) scenario(`${managed ? 'managed' : 'unmanaged'}: later messages become facts, the text already read is sent once, and its facts stay`, async () => {
@@ -247,9 +230,20 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     await sync();
     channel.messages.push(...talk(20, 40), say(40, LATE));
     await sync();
-    channel.messages[5] = { ...channel.messages[5]!, replies: [{ ...say(42, 'Thanks, noted.\nI will tell the others.') }] };
+    channel.messages[25] = { ...channel.messages[25]!, replies: [{ ...say(42, 'Thanks, noted.\nI will tell the others.') }] };
+    const sent = await sync();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain('I will tell the others.');
+    expect(sent[0]).not.toContain(EARLY);
+    channel.messages.push(...talk(43, 90));
     await sync();
-    expect(await active()).toEqual([EARLY, LATE]);
+    channel.messages[5] = { ...channel.messages[5]!, replies: [{ ...say(91, HIRED) }] };
+    channel.messages.push(say(92, LAST));
+    expect(await sync()).toHaveLength(2);
+    expect(await active()).toEqual([EARLY, LATE, HIRED, LAST].sort());
+    channel.messages[6] = { ...channel.messages[6]!, replies: [{ ...say(93, 'Noted.') }] };
+    await sync();
+    expect(await active()).toEqual([EARLY, LATE, HIRED, LAST].sort());
   });
 
   scenario('unmanaged: a second edit that inserts a line inside a late message has the whole day read again, and no fact still said is lost', async () => {
@@ -292,7 +286,7 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     const brain = managed ? 'managed' : 'unmanaged';
 
     scenario(`${brain}: an edited message leaves only what it says now, in recall too, and never touches what the person saved`, async () => {
-      const { channel, sync, active, recall, remember } = await slackBrain(managed);
+      const { channel, sync, active, recall, remember } = await slackBrain(managed, { entityPage: true });
       channel.messages.push(say(0, EARLY), say(1, LATE), ...talk(2, 6));
       await sync();
       await remember(TOLD);
@@ -310,20 +304,20 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
       expect(await active()).toEqual([CORRECTED, TOLD].sort());
     });
 
-    scenario(`${brain}: a day that keeps growing reads each message once, so a claim the model would word differently each time is held once`, async () => {
+    scenario(`${brain}: a long day that keeps growing reads each message once, so a claim the model would word differently each time is held once`, async () => {
       const { channel, sync, active, model } = await slackBrain(managed);
-      channel.messages.push(say(0, EARLY));
+      channel.messages.push(say(0, EARLY), ...talk(1, 41));
       const words = ['Acme Example renewed with Beta Example for three years.', 'Beta Example keeps Acme Example for three more years.', 'The renewal with Beta Example runs for three years.'];
       for (const [i, wording] of words.entries()) {
         model.wording.set(EARLY, wording);
-        channel.messages.push(say(i + 1, note(i)));
+        channel.messages.push(say(i + 41, note(i + 41)));
         await sync();
       }
       expect(await active()).toEqual([words[0]!]);
     });
 
     scenario(`${brain}: past 8,000 characters an edited or deleted message takes its fact with it wherever it stands, and every other fact stays`, async () => {
-      const { channel, sync, active } = await slackBrain(managed);
+      const { channel, sync, active } = await slackBrain(managed, { entityPage: true });
       channel.messages.push(say(0, EARLY), ...talk(1, 20));
       await sync();
       channel.messages.push(...talk(20, 60), say(60, LATE));
@@ -343,17 +337,16 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
       expect(await active()).toEqual([EARLY, HIRED, LATE].sort());
     });
 
-    scenario(`${brain}: an edit in a run that reads nothing still removes the old facts, says so, and the next read brings back what is still said`, async () => {
-      const { channel, sync, active, said } = await slackBrain(managed);
-      channel.messages.push(say(0, EARLY), say(1, HIRED), ...talk(2, 41));
+    scenario(`${brain}: an edit in a run that reads nothing still removes the old facts, and the next read brings back what is still said`, async () => {
+      const { channel, sync, active } = await slackBrain(managed, { entityPage: true });
+      channel.messages.push(say(0, EARLY), say(1, LAST), ...talk(2, 41));
       await sync();
       channel.messages[0] = { ...say(0, CORRECTED), edited: { ts: slackTs(NOW) } };
       expect(await sync({ noExtract: true })).toEqual([]);
       expect(await active()).toEqual([]);
-      expect(said()).toContain('1 edited page(s) were not read again (--no-extract); the facts they had were removed');
       channel.messages.push(say(41, LATE));
       await sync();
-      expect(await active()).toEqual([CORRECTED, HIRED, LATE].sort());
+      expect(await active()).toEqual([CORRECTED, LAST, LATE].sort());
     });
 
     scenario(`${brain}: several edits of one day in one sync cause one read, and a long day that shrinks under 8,000 characters keeps only what is left`, async () => {
@@ -373,7 +366,7 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     });
 
     scenario(`${brain}: a read that began before an edit is thrown away`, async () => {
-      const { channel, sync, active, model, runJobs } = await slackBrain(managed);
+      const { channel, sync, active, model, runJobs } = await slackBrain(managed, { entityPage: true });
       channel.messages.push(say(0, EARLY), ...talk(1, 5));
       model.during = async () => {
         channel.messages[0] = { ...say(0, CORRECTED), edited: { ts: slackTs(NOW) } };
@@ -386,7 +379,7 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     });
 
     scenario(`${brain}: a deleted day takes all of its facts with it`, async () => {
-      const { channel, sync, active } = await slackBrain(managed);
+      const { channel, sync, active } = await slackBrain(managed, { entityPage: true });
       channel.messages.push(say(0, EARLY), ...talk(1, 5));
       await sync();
       expect(await active()).toEqual([EARLY]);
@@ -397,8 +390,8 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
   }
 
   scenario('managed: while the model is down an edited message cannot be found, and the retry brings back what is still said', async () => {
-    const { id, channel, sync, active, model, recall, runJobs } = await slackBrain(true);
-    channel.messages.push(say(0, EARLY), say(1, HIRED), ...talk(2, 41));
+    const { id, channel, sync, active, model, recall, runJobs } = await slackBrain(true, { entityPage: true });
+    channel.messages.push(say(0, EARLY), say(1, LAST), ...talk(2, 41));
     await sync();
     channel.messages[0] = { ...say(0, CORRECTED), edited: { ts: slackTs(NOW) } };
     model.down = true;
@@ -413,44 +406,26 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     await new MinionQueue(engine).retryJob(job!.id);
     model.down = false;
     await runJobs();
-    expect(await active()).toEqual([CORRECTED, HIRED].sort());
+    expect(await active()).toEqual([CORRECTED, LAST].sort());
   });
 
-  for (const by of ['the extraction', 'the next sync'] as const) scenario(`managed: a sync that stops before it retires the old facts leaves that to ${by}`, async () => {
-    const { channel, sync, active, intercept, runJobs } = await slackBrain(true, { entityPage: true });
-    channel.messages.push(say(0, EARLY), say(1, HIRED), ...talk(2, 5));
-    await sync();
-    channel.messages[0] = { ...say(0, CORRECTED), edited: { ts: slackTs(NOW) } };
-    const stop = intercept(sql => sql.includes('facts_through') && sql.startsWith('SELECT'), () => { throw new Error('stopped'); }, Infinity);
-    await sync({ hold: true }).catch(() => {});
-    stop();
-    expect(await active()).toEqual([EARLY, HIRED].sort());
-    if (by === 'the next sync') {
-      await sync({ hold: true });
-      expect(await active()).toEqual([]);
-    }
-    await runJobs();
-    expect(await active()).toEqual([CORRECTED, HIRED].sort());
-  });
-
-  scenario('managed: an extraction that runs from start to end while the old facts are being retired loses no fact, then or later', async () => {
+  scenario('managed: an extraction that runs from start to end while the old facts are being retired loses no fact for longer than the next message', async () => {
     const { channel, sync, active, intercept, runJobs } = await slackBrain(true, { entityPage: true });
     channel.messages.push(say(0, EARLY), say(1, HIRED), ...talk(2, 20));
     await sync();
     channel.messages[19] = { ...say(19, `${note(19)} Correction to follow.`), edited: { ts: slackTs(NOW) } };
     channel.messages.push(...talk(20, 41));
     let ran = 0;
-    intercept(sql => sql.includes('SELECT id,row_num,source_markdown_slug,source FROM facts'), async () => { await runJobs(); ran++; }, 1, 'after');
+    intercept(sql => sql.includes('SELECT id,row_num,source_markdown_slug,entity_slug FROM facts'), async () => { await runJobs(); ran++; }, 1, 'after');
     await sync();
     expect(ran).toBe(1);
-    expect(await active()).toEqual([EARLY, HIRED].sort());
     channel.messages.push(say(41, LATE));
     await sync();
     expect(await active()).toEqual([EARLY, HIRED, LATE].sort());
   });
 
-  scenario('managed: an edited day over 128,000 characters is read at both ends, its middle keeps no facts, and the sync says so', async () => {
-    const { channel, sync, active, bodyLength, said } = await slackBrain(true);
+  scenario('unmanaged: an edited day over 128,000 characters is read at both ends, its middle keeps no facts', async () => {
+    const { channel, sync, active, bodyLength } = await slackBrain(false);
     const long = (i: number) => say(i, `${i}: ${'the harbor office asked again for the numbers. '.repeat(75)}`);
     channel.messages.push(say(0, EARLY), long(1), long(2));
     await sync();
@@ -463,15 +438,14 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     channel.messages[40] = { ...say(40, LAST), edited: { ts: slackTs(NOW) } };
     expect(await sync()).toHaveLength(FULL_READ_WINDOW_LIMIT);
     expect(await active()).toEqual([EARLY, LATE, LAST].sort());
-    expect(said()).toContain('was edited and is too long to read again whole');
     channel.messages.splice(5, 34);
     await sync();
     expect(await active()).toEqual([EARLY, HIRED, LATE, LAST].sort());
   });
 
-  scenario('managed: a channel that becomes private has its days read again, and no fact of them stays open', async () => {
+  scenario('managed: a channel that becomes private leaves no filed fact open, and its days are read again with the next message', async () => {
     const { id, channel, sync, active } = await slackBrain(true, { entityPage: true });
-    channel.messages.push(say(0, EARLY), say(1, HIRED), ...talk(2, 5));
+    channel.messages.push(say(0, EARLY), say(1, LATE), ...talk(2, 5));
     await sync();
     await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
     await engine.executeRaw(`UPDATE facts SET visibility='world' WHERE source_id=$1`, [id]);
@@ -479,7 +453,10 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     channel.isPrivate = true;
     await sync();
     expect(await engine.executeRaw(`SELECT fact FROM facts WHERE source_id=$1 AND expired_at IS NULL AND visibility='world'`, [id])).toEqual([]);
-    expect(await active()).toEqual([EARLY, HIRED].sort());
+    channel.messages.push(say(5, note(5)));
+    await sync();
+    expect(await active()).toEqual([EARLY, LATE].sort());
+    expect(await engine.executeRaw(`SELECT fact FROM facts WHERE source_id=$1 AND expired_at IS NULL AND visibility='world'`, [id])).toEqual([]);
   });
 
   scenario('unmanaged, recorded in Git: messages refused with a local note are read once the day is long', async () => {
@@ -504,53 +481,6 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     channel.messages.push(...talk(21, 41), say(41, LATE));
     await sync();
     expect(await active()).toEqual([EARLY, LATE]);
-  });
-
-  scenario('managed: a day over 1 MiB is read again after an edit and holds only what it still says, through an edit, a deletion, its spending limit and shrinking', async () => {
-    const { id, channel, sync, active, said, daySlug } = await slackBrain(true, { entityPage: true });
-    const long = 'The usual weekly numbers were read out. '.repeat(95);
-    channel.messages.push(say(0, EARLY), ...Array.from({ length: 300 }, (_, i) => say(i + 1, `${i}: ${long}`)), say(301, LATE));
-    await sync();
-    expect((await engine.executeRaw<{ s: string }>(`SELECT body_storage AS s FROM pages WHERE source_id=$1 AND type='slack'`, [id]))[0]!.s).toBe('segmented');
-    expect(await active()).toEqual([EARLY, LATE]);
-    channel.messages.push(say(302, LAST));
-    const sent = await sync();
-    expect(sent).toHaveLength(1);
-    expect(sent[0]).toContain(LAST);
-    expect(await active()).toEqual([EARLY, LATE, LAST].sort());
-    channel.messages.splice(150, 1);
-    expect((await sync()).length).toBeGreaterThan(100);
-    expect(await active()).toEqual([EARLY, LATE, LAST].sort());
-    channel.messages[0] = { ...say(0, CORRECTED), edited: { ts: slackTs(NOW) } };
-    expect((await sync()).length).toBeGreaterThan(100);
-    expect(await active()).toEqual([CORRECTED, LATE, LAST].sort());
-    expect(await sync()).toEqual([]);
-    expect(await active()).toEqual([CORRECTED, LATE, LAST].sort());
-
-    // The words of an earlier day come back: they are read again, not taken for text whose facts are still there.
-    channel.messages[0] = { ...say(0, EARLY), edited: { ts: slackTs(NOW + 60_000) } };
-    await sync();
-    expect(await active()).toEqual([EARLY, LATE, LAST].sort());
-
-    // At its spending limit the edited day keeps no fact, now and on the next idle sync, and both the sync and the doctor say what to run.
-    await engine.setConfig('derive.max_usd_per_page', '0.000001');
-    channel.messages[0] = { ...channel.messages[0]!, text: HIRED, edited: { ts: slackTs(NOW + 120_000) } };
-    expect(await sync()).toEqual([]);
-    expect(await active()).toEqual([]);
-    expect(await sync()).toEqual([]);
-    const command = `gbrain extract-conversation-facts --source-id ${id} --slug ${await daySlug()}`;
-    expect(said()).toContain('was edited and is over 1 MiB');
-    expect(said()).toContain(command);
-    const input = (await doctor()).message;
-    expect(input).toContain(`${await daySlug()} (stopped at its spending limit)`);
-    expect(input).toContain(command);
-    await engine.unsetConfig('derive.max_usd_per_page');
-
-    channel.messages.splice(1, 297);
-    channel.messages = channel.messages.filter(m => m.text !== LATE);
-    await sync();
-    expect((await engine.executeRaw<{ s: string }>(`SELECT body_storage AS s FROM pages WHERE source_id=$1 AND type='slack'`, [id]))[0]!.s).toBe('inline');
-    expect(await active()).toEqual([HIRED, LAST].sort());
   });
 
   scenario('unmanaged: a message ending in spaces does not make the next ones look like an edit', async () => {
@@ -669,62 +599,12 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
   });
 
   const edited = (i: number, text: string, at = NOW): Message => ({ ...say(i, text), edited: { ts: slackTs(at) } });
+
   for (const managed of [true, false]) {
     const brain = managed ? 'managed' : 'unmanaged';
 
-    for (const how of ['confirmed', 'saved with remember', 'saved with remember on its company'] as const) scenario(`${brain}: a fact ${how} is the person's, and no edit, deletion or new read takes it away`, async () => {
-      const { channel, sync, active, confirm, remember } = await slackBrain(managed, { entityPage: true });
-      channel.messages.push(say(0, EARLY), say(1, LATE), ...talk(2, 5));
-      await sync();
-      if (how === 'confirmed') await confirm(EARLY);
-      else await remember(EARLY, how === 'saved with remember' ? {} : { entity: ENTITY });
-      expect(await active()).toEqual(expect.arrayContaining([EARLY, LATE]));
-      channel.messages[0] = edited(0, 'Never mind.');
-      await sync();
-      expect(await active()).toEqual([EARLY, LATE].sort());
-      channel.messages.push(...talk(5, 41));
-      await sync();
-      channel.messages.splice(1, 1);
-      await sync();
-      expect(await active()).toEqual([EARLY]);
-      channel.messages.length = 0;
-      await sync();
-      expect(await active()).toEqual([EARLY]);
-    });
-
-    scenario(`${brain}: a channel that becomes private leaves nothing public but what the person saved, before any new read`, async () => {
-      const { id, channel, sync, active, model, confirm, remember, raw, open } = await slackBrain(managed, { entityPage: true });
-      channel.messages.push(say(0, EARLY), say(1, LATE), ...talk(2, 5));
-      await sync();
-      await raw(`UPDATE facts SET visibility='world' WHERE source_id=$1`);
-      await raw(`UPDATE pages SET compiled_truth=replace(compiled_truth,'| private |','| world |') WHERE source_id=$1 AND type<>'slack'`);
-      await confirm(EARLY);
-      await remember(TOLD, { visibility: 'world' });
-      expect(await open()).toEqual([EARLY, LATE, TOLD].sort());
-      channel.isPrivate = true;
-      model.down = true;
-      await sync().catch(() => {});
-      expect(await open()).toEqual([TOLD]);
-      expect(await active()).toEqual([EARLY, TOLD].sort());
-      const pages = await engine.executeRaw<{ t: string }>(`SELECT compiled_truth AS t FROM pages WHERE source_id=$1 AND type<>'slack'`, [id]);
-      for (const line of pages.flatMap(p => p.t.split('\n')).filter(l => l.includes(EARLY))) expect(line).toContain('| private |');
-    });
-
-    scenario(`${brain}: a fact the person saves on the day page while it is read costs the day none of its facts`, async () => {
-      const { channel, sync, active, model, remember, daySlug } = await slackBrain(managed, managed ? {} : { git: true });
-      channel.messages.push(say(0, EARLY), ...talk(1, 5));
-      await sync();
-      const day = await daySlug();
-      await remember(TOLD, { entity: day });
-      model.entity.set(LATE, day);
-      channel.messages.push(say(6, `${LATE} ${EARLY}`));
-      model.during = async () => { await remember('Dana Example takes calls after lunch too.', { entity: day }); };
-      await sync();
-      expect(await active()).toEqual([EARLY, LATE, TOLD, 'Dana Example takes calls after lunch too.'].sort());
-    });
-
     scenario(`${brain}: a long edited day whose first part files a fact on the day page itself reads its other parts too`, async () => {
-      const { channel, sync, active, model, daySlug, mark } = await slackBrain(managed, managed ? {} : { git: true });
+      const { channel, sync, active, model, daySlug } = await slackBrain(managed, managed ? { entityPage: true } : { git: true });
       channel.messages.push(say(0, EARLY), ...talk(1, 20));
       await sync();
       model.entity.set(CORRECTED, await daySlug());
@@ -732,130 +612,30 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
       channel.messages.push(...talk(20, 41), say(41, LATE));
       await sync();
       expect(await active()).toEqual([CORRECTED, LATE].sort());
-      expect(await mark()).toBe(null);
-    });
-
-    scenario(`${brain}: old facts that cannot be removed from one day stop no other day, and go once they can`, async () => {
-      const { channel, prompts, sync, active, intercept, said } = await slackBrain(managed);
-      const before = (i: number, text: string): Message => ({ ...say(i, text), ts: slackTs(MORNING - DAY + i * 60_000, i + 1) });
-      channel.messages.push(before(0, EARLY), before(1, note(1)), say(0, note(0)));
-      await sync();
-      channel.messages[0] = { ...before(0, CORRECTED), edited: { ts: slackTs(NOW) } };
-      const free = intercept(sql => sql.includes('SELECT id,row_num,source_markdown_slug,source FROM facts'), () => { throw new Error('the page is busy'); }, Infinity);
-      await sync({ hold: true }).catch(() => {});
-      channel.messages.push(say(1, HIRED));
-      const sent = prompts.length;
-      await sync({ hold: true });
-      await getFactsQueue().drainPending({ timeout: 60_000 });
-      if (!managed) expect(prompts.slice(sent).join('')).toContain(HIRED);
-      expect(said()).toContain('its old facts could not all be removed (the page is busy); the next sync tries again');
-      free();
-      await sync();
-      expect(await active()).toEqual([CORRECTED, HIRED].sort());
-    });
-
-    scenario(`${brain}: words changed without a read and then changed back are read, and a short day read whole is not left marked`, async () => {
-      const { channel, sync, active, mark } = await slackBrain(managed);
-      channel.messages.push(say(0, EARLY), ...talk(1, 5));
-      await sync();
-      channel.messages[0] = edited(0, 'Never mind.');
-      await sync({ noExtract: true });
-      expect(await active()).toEqual([]);
-      expect(await mark()).toBe('unread');
-      channel.messages[0] = edited(0, EARLY, NOW + 60_000);
-      await sync();
-      expect(await active()).toEqual([EARLY]);
-      expect(await mark()).toBe(null);
-    });
-
-    scenario(`${brain}: an edited day that was not read again is named by the sync and the doctor, and the command they give reads it`, async () => {
-      const { id, channel, sync, active, said, daySlug } = await slackBrain(managed);
-      channel.messages.push(say(0, EARLY), say(1, HIRED), ...talk(2, 41));
-      await sync();
-      channel.messages[0] = edited(0, CORRECTED);
-      await sync({ noExtract: true });
-      const command = `gbrain extract-conversation-facts --source-id ${id} --slug ${await daySlug()}`;
-      expect(said()).toContain(command);
-      expect(await doctor()).toMatchObject({ status: 'warn', message: expect.stringContaining(command) });
-      expect((await doctor()).message).toContain('facts of these pages are missing');
-      await runExtractConversationFactsCore(engine, { sourceId: id, slug: await daySlug(), sleepMs: 0, maxCostUsd: 5 } as never);
-      expect(await active()).toEqual(expect.arrayContaining([CORRECTED, HIRED]));
-      expect((await doctor()).message).not.toContain(`${id}:`);
-      channel.messages.push(say(41, LATE));
-      const sent = await sync();
-      expect(sent).toHaveLength(1);
-      expect(sent[0]).not.toContain(HIRED);
-      channel.messages[1] = edited(1, 'Never mind.', NOW + 60_000);
-      await sync();
-      expect((await active()).filter(fact => CLAIMS.includes(fact))).toEqual([CORRECTED, LATE].sort());
     });
   }
 
-  scenario('unmanaged: a last message extended while it is read keeps nothing of its first wording', async () => {
-    const { channel, sync, active, model } = await slackBrain(false);
+  for (const read of [false, true]) scenario(`unmanaged: a last message extended while it is read keeps nothing of its first wording${read ? ', even when the longer one is read first' : ''}`, async () => {
+    const { id, channel, sync, active, model, daySlug } = await slackBrain(false);
     channel.messages.push(...talk(0, 5), say(5, EARLY));
+    const at: string[] = [];
     model.during = async () => {
       channel.messages[5] = edited(5, `${EARLY} That was a joke.`);
       model.wording.set(EARLY, 'Acme Example joked about a renewal.');
       await sync({ hold: true });
+      if (!read) return;
+      const page = (await engine.getPage(await daySlug(), { sourceId: id }))!;
+      await runFactsBackstop({ slug: page.slug, type: page.type, compiled_truth: page.compiled_truth, frontmatter: page.frontmatter },
+        { engine, sourceId: id, sessionId: connectorFactsSession(id, page.slug), source: 'sync:import', mode: 'inline', notabilityFilter: 'high-only' });
+      at.push(...await active());
     };
     await sync();
+    if (read) expect(at).toEqual(['Acme Example joked about a renewal.']);
     expect(await active()).toEqual(['Acme Example joked about a renewal.']);
   });
 
-  scenario('unmanaged: a read thrown away after it wrote takes back its own facts and none that were there', async () => {
-    const { channel, sync, active, intercept } = await slackBrain(false);
-    channel.messages.push(say(0, EARLY), ...talk(1, 5));
-    await sync();
-    channel.messages.push(say(6, `${HIRED} ${EARLY}`));
-    intercept(sql => sql.includes("input_truncated->>'token' AS token"), async () => {
-      if ((await active()).includes(HIRED)) await engine.executeRaw(`UPDATE page_extraction_state SET input_truncated='{"kind":"unread","token":"another edit","facts_through":0}'::jsonb WHERE pipeline='facts_backstop'`);
-    }, Infinity);
-    await sync();
-    expect(await active()).toEqual([EARLY]);
-  });
-
-  scenario('managed: past 1 MiB, an edit made while a read ends keeps its mark, and its old facts go', async () => {
-    const { channel, sync, active, intercept, mark } = await slackBrain(true, { entityPage: true });
-    const long = 'The usual weekly numbers were read out. '.repeat(95);
-    channel.messages.push(say(0, EARLY), ...Array.from({ length: 300 }, (_, i) => say(i + 1, `${i}: ${long}`)), say(301, LATE));
-    await sync();
-    channel.messages[301] = edited(301, LAST);
-    const settle = engine.transaction;
-    let ran = 0;
-    engine.transaction = (async function (this: BrainEngine, ...args: Parameters<BrainEngine['transaction']>) {
-      if (this === engine && String(args[0]).includes('AS current') && !ran++) {
-        channel.messages[0] = edited(0, CORRECTED, NOW + 60_000);
-        const stop = intercept(sql => sql.includes('facts_through') && sql.startsWith('SELECT'), () => { throw new Error('stopped'); }, Infinity);
-        await sync({ hold: true }).catch(() => {});
-        stop();
-      }
-      return settle.apply(this, args);
-    }) as never;
-    restore.push(() => { engine.transaction = settle; });
-    await sync();
-    expect(ran).toBeGreaterThan(0);
-    await sync();
-    expect(await active()).toEqual([CORRECTED, LAST].sort());
-    expect(await mark()).toBe(null);
-  });
-
-  scenario('managed: past 1 MiB, a day that becomes private leaves no public fact, before any new read', async () => {
-    const { channel, sync, active, model, confirm, raw, open } = await slackBrain(true);
-    const long = 'The usual weekly numbers were read out. '.repeat(95);
-    channel.messages.push(say(0, EARLY), ...Array.from({ length: 300 }, (_, i) => say(i + 1, `${i}: ${long}`)), say(301, LATE));
-    await sync();
-    await raw(`UPDATE facts SET visibility='world' WHERE source_id=$1`);
-    await confirm(EARLY);
-    channel.isPrivate = true;
-    model.down = true;
-    await sync().catch(() => {});
-    expect(await open()).toEqual([]);
-    expect(await active()).toEqual([EARLY]);
-  });
-
   scenario('managed: a deleted day that comes back unchanged gets its facts back', async () => {
-    const { channel, sync, active } = await slackBrain(true);
+    const { channel, sync, active } = await slackBrain(true, { entityPage: true });
     channel.messages.push(say(0, EARLY), ...talk(1, 5));
     await sync();
     const messages = channel.messages.splice(0);
@@ -866,56 +646,19 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     expect(await active()).toEqual([EARLY]);
   });
 
-  scenario('unmanaged, one-shot sync: a day that becomes private, and one whose old words come back, each queue a new read', async () => {
-    const { channel, sync, active } = await slackBrain(false);
-    markShortLivedCliProcess();
-    restore.push(__resetShortLivedCliForTests);
-    channel.messages.push(say(0, EARLY), ...talk(1, 5));
-    await sync();
-    expect(await active()).toEqual([EARLY]);
-    channel.isPrivate = true;
-    expect(await sync()).toHaveLength(1);
-    expect(await active()).toEqual([EARLY]);
-    channel.messages[0] = edited(0, 'Never mind.');
-    await sync();
-    expect(await active()).toEqual([]);
-    channel.messages[0] = edited(0, EARLY, NOW + 60_000);
-    expect(await sync()).toHaveLength(1);
-    expect(await active()).toEqual([EARLY]);
-  });
-
   scenario('unmanaged: a sync stopped right after it stored an edit leaves the old facts to the next one, which also reads the day', async () => {
     const { channel, sync, active, intercept } = await slackBrain(false);
-    channel.messages.push(say(0, EARLY), say(1, HIRED), ...talk(2, 5));
+    channel.messages.push(say(0, EARLY), say(1, HIRED), ...talk(2, 41));
     await sync();
     channel.messages[0] = edited(0, CORRECTED);
-    let marks = 0;
-    // The first mark comes before the import. Everything after it fails, the end of the same sync included.
-    const stop = intercept(sql => (sql.startsWith('INSERT INTO page_extraction_state') && sql.includes("'unread'") && ++marks > 1)
-      || (marks > 1 && sql.includes("s.input_truncated->>'kind' = 'unread' ORDER BY p.slug")), () => { throw new Error('stopped'); }, Infinity);
-    await sync({ hold: true }).catch(() => {});
+    let stopped = 0;
+    const stop = intercept(sql => sql.startsWith('INSERT INTO page_extraction_state') && sql.includes('clock_timestamp()'), () => { stopped++; throw new Error('stopped'); }, Infinity);
+    await sync({ noExtract: true }).catch(() => {});
     stop();
-    expect(marks).toBeGreaterThan(1);
+    expect(stopped).toBeGreaterThan(0);
     expect(await active()).toEqual([EARLY, HIRED].sort());
+    channel.messages.push(say(41, LATE));
     await sync();
-    expect(await active()).toEqual([CORRECTED, HIRED].sort());
-  });
-
-  scenario('unmanaged: an edit that is not stored leaves the day as it was, or marked when that cannot be undone', async () => {
-    const { id, channel, sync, intercept, mark, daySlug } = await slackBrain(false);
-    channel.messages.push(say(0, EARLY), ...talk(1, 5));
-    await sync();
-    const slug = await daySlug();
-    const before = (await engine.getPage(slug, { sourceId: id }))!;
-    const state = async () => { const [row] = await engine.executeRaw<Record<string, unknown>>('SELECT * FROM page_extraction_state WHERE page_id=$1', [before.id]); return { ...row, updated_at: null }; };
-    const was = await state();
-    const update = { sourceId: id, slug, before, after: before.compiled_truth.replace(EARLY, CORRECTED) };
-    expect(await importConnectorUpdate(engine, update, async () => { expect(await mark()).toBe('unread'); return { status: 'skipped' }; })).toEqual({ status: 'skipped' });
-    expect(await state()).toEqual(was);
-    await expect(importConnectorUpdate(engine, update, () => Promise.reject(new Error('refused')))).rejects.toThrow('refused');
-    expect(await state()).toEqual(was);
-    intercept(sql => sql.startsWith('UPDATE page_extraction_state s SET'), () => { throw new Error('stopped'); }, Infinity);
-    await expect(importConnectorUpdate(engine, update, () => Promise.reject(new Error('refused')))).rejects.toThrow('refused');
-    expect(await mark()).toBe('unread');
+    expect(await active()).toEqual([CORRECTED, HIRED, LATE].sort());
   });
 });

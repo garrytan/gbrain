@@ -90,8 +90,6 @@ import { inheritRelinkedEntities, type RelinkCarryActiveScope } from './conversa
 import { ownerOf, sourceIdentity } from './conversation-owner-guard.ts';
 import { recordOwnerEntityChoice } from '../identity/owner-entity-record.ts';
 import { recordReextractMemo } from './conversation-memo.ts';
-import { markPageRead } from '../extraction-watermark.ts';
-import { stripProtectedFencesForLlmExtraction } from './durable-coverage.ts';
 import { tightenToStoredPage } from './visibility.ts';
 import { recordTaintEdges } from '../trust/taint.ts';
 import { applyGateDecision, derivedGateConfig, derivedGateInput } from '../trust/derived-gate.ts';
@@ -821,10 +819,7 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
     const decision = stored[i]?.decision;
     if (decision && ids.length === stored.length) await recordFlaggedRow(tx, decision, { table: 'facts', id, sourceId });
   }
-  if (stored.some(({ row }) => row.source === TERMINAL_AUDIT_SOURCE)) {
-    await recordReextractMemo(tx, sourceId, slug); // #6764
-    await markPageRead(tx, sourceId, slug, stripProtectedFencesForLlmExtraction); // #13133
-  }
+  if (stored.some(({ row }) => row.source === TERMINAL_AUDIT_SOURCE)) await recordReextractMemo(tx, sourceId, slug); // #6764
   // Every committed publication starts the page's next generation, also one that changed no fact row.
   await bumpConversationPublicationSeq(tx, sourceId, slug);
   return { deleted, facts_inserted: stored.filter(({ row }) => !OUTCOME_SOURCES.has(row.source)).length, duplicates_skipped: duplicates, purged_skipped: purged.size, ...(gateBlocked ? { gate_blocked: true } : {}) };

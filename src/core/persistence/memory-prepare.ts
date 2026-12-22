@@ -32,7 +32,6 @@ import { attestedShareRefused, MEMBER_PAGE_PREFIX, memberPageFrontmatter, member
 import { claimColumns, storedClaim } from '../facts/typed-claim.ts';
 import { parseStoredActor } from '../access/actor-model.ts';
 import { withoutBody } from '../page-body/page-shape.ts';
-import { extractedFromPage } from '../facts/retire.ts';
 import { refuseRuleFactTarget } from '../rules/admission.ts';
 import { pageFactDate } from '../facts/extract-from-fence.ts';
 
@@ -148,9 +147,7 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
     && (d.candidate?.write_origin as { content_origin?: unknown } | null | undefined)?.content_origin === 'user_said';
   const decide = async (e: BrainEngine, lock = false) => {
     const d = await decideClaim(e, lock);
-    // A claim read from a connector page goes when its message is edited; what a person saved must not, so it gets its own row.
-    const readFromPage = extractedFromPage(d.candidate) && !['user_confirmed', 'operator_curated'].includes(String(d.candidate!.trust_tier));
-    return d.status === 'duplicate' && (readFromPage || claim && !storedClaim(d.candidate) && !keepsUserSaid(d)) ? { ...d, status: 'superseded' as const } : d;
+    return claim && d.status === 'duplicate' && !storedClaim(d.candidate) && !keepsUserSaid(d) ? { ...d, status: 'superseded' as const } : d;
   };
   const decision = await decide(engine);
   // #5575 I3: a lower-tier write never supersedes; it is inserted contested and the owner decides (re-checked under lock by validate).
