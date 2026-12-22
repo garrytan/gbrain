@@ -18,6 +18,7 @@
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -380,8 +381,15 @@ for (const backend of ['pglite', 'postgres'] as const) {
         const dotfile = join(workDir, '.gbrain-source');
         const pointer = join(assets, 'slide.png.redirect.yaml');
         const marker = join(mirror, '.supabase');
+        const home = join(workDir, 'home');
+        const store = join(workDir, 'store');
+        const slide = 'synthetic-png-bytes';
+        mkdirSync(join(home, '.gbrain'), { recursive: true });
+        mkdirSync(join(store, 'demo'), { recursive: true });
+        writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', storage: { backend: 'local', bucket: 'b', localPath: store } }));
+        writeFileSync(join(store, 'demo', 'slide.png'), slide);
         writeFileSync(dotfile, 'default\n');
-        writeFileSync(pointer, 'target: demo/slide.png\n');
+        writeFileSync(pointer, `target: local://b/demo/slide.png\nbucket: b\nstorage_path: demo/slide.png\nhash: sha256:${createHash('sha256').update(slide).digest('hex')}\n`);
         writeFileSync(marker, 'bucket: synthetic\n');
 
         const prev = process.cwd();
@@ -398,7 +406,7 @@ for (const backend of ['pglite', 'postgres'] as const) {
           process.chdir(prev);
         }
 
-        const rClean = await captureCmd(() => runFiles(engine, ['clean', assets, '--yes']));
+        const rClean = await captureCmd(() => withEnv({ GBRAIN_HOME: home }, () => runFiles(engine, ['clean', assets, '--yes'])));
         expect(rClean.exit).toBeNull();
         expect(existsSync(pointer)).toBe(false);
 
