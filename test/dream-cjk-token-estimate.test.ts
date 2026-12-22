@@ -109,6 +109,13 @@ describe('dream.synthesize.budget_usd (#12678)', () => {
     await engine.executeRaw("DELETE FROM minion_jobs WHERE name = 'subagent' AND status = 'cancelled'");
     expect(await synthesize(han, { ...chunked, 'dream.synthesize.max_prompt_tokens': '120000' })).toEqual({ submitted: 2, skips: [] });
   }, 60_000);
+  test('#12685: a chunk finished under another token budget that cuts in the same places is not bought again', async () => {
+    const han = `${'漢'.repeat(80_000)}\n${'漢'.repeat(70_000)}`;
+    expect(await synthesize(han, chunked)).toEqual({ submitted: 2, skips: [] });
+    await engine.executeRaw("UPDATE minion_jobs SET status = 'completed' WHERE name = 'subagent' AND idempotency_key LIKE '%:c0of2%'");
+    await engine.executeRaw("DELETE FROM minion_jobs WHERE name = 'subagent' AND status = 'cancelled'");
+    expect(await synthesize(han, { ...chunked, 'dream.synthesize.max_prompt_tokens': '120000' })).toEqual({ submitted: 1, skips: [] });
+  }, 60_000);
   test('#12685: a transcript whose split did not move reuses the chunk an earlier run finished, Chinese text or not', async () => {
     expect(await synthesize('a'.repeat(350_000) + '漢漢', chunked, () => [':c0of2'])).toEqual({ submitted: 1, skips: [] });
   }, 60_000);

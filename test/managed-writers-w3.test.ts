@@ -371,6 +371,47 @@ test('#12738: a managed grade is recorded as applied only after its page is writ
   });
 });
 
+/** Grades every take of the source once and counts the paid judge calls for `claim`. */
+async function gradeManaged(engine: BrainEngine, sourceId: string, claim: string, promptVersion: string) {
+  const { runPhaseGradeTakes } = await import('../src/core/cycle/grade-takes.ts');
+  let calls = 0;
+  const judge = async ({ take }: { take: { claim: string } }) => {
+    if (take.claim !== claim) return { verdict: 'unresolvable' as const, confidence: 0.1, reasoning: 'n/a' };
+    calls += 1;
+    return { verdict: 'correct' as const, confidence: 0.99, reasoning: 'shipped' };
+  };
+  const result = await runPhaseGradeTakes({ engine, sourceId, remote: false, config: {} as never, dryRun: false, logger } as never,
+    { autoResolve: true, minAgeMonths: 0, judge: judge as never, evidenceRetriever: (async () => 'evidence') as never, promptVersion });
+  const [stored] = await engine.executeRaw<{ q: string | null }>('SELECT t.resolved_quality AS q FROM takes t JOIN pages p ON p.id=t.page_id WHERE p.source_id=$1 AND t.claim=$2', [sourceId, claim]);
+  return { calls, applied: result.details.auto_applied, quality: stored?.q };
+}
+const takesPage = (title: string, claim: string, heading = '') => ['---', `title: ${title}`, 'type: note', '---', 'Draft.', '', ...(heading ? [heading, ''] : []), '<!--- gbrain:takes:begin -->',
+  '| # | claim | kind | who | weight | since | source |', '|---|-------|------|-----|--------|-------|--------|', `| 1 | ${claim} | take | brain | 0.6 | 2025-01 | notes |`, '<!--- gbrain:takes:end -->', ''].join('\n');
+
+test.each([['holder', "holder = 'world'"], ['date', "since_date = '2019-01'"]])('#12738: a verdict judged for another %s than the page now holds is not written to the page', async (field, stored) => {
+  const claim = `Sprockets ship on a new ${field}`;
+  await managedFixture(async (engine, sourceId) => {
+    await putPage(engine, sourceId, `notes/other-${field}`, takesPage(`Other ${field}`, claim));
+    // An edit below a confirmed take's trust tier changes the page and leaves the stored row as it was.
+    await engine.executeRaw(`UPDATE takes SET ${stored} WHERE claim = $1`, [claim]);
+  }, async (engine, sourceId) => {
+    expect(await gradeManaged(engine, sourceId, claim, `w3-other-${field}`)).toEqual({ calls: 1, applied: 0, quality: null });
+    expect((await engine.readPageSnapshot(`notes/other-${field}`, { sourceId }))!.page.compiled_truth).not.toContain('grade_takes');
+  });
+});
+
+test('a take in the timeline section is graded once, not judged again every run', async () => {
+  const claim = 'Levers ship from the timeline';
+  await managedFixture(async (engine, sourceId) => { await putPage(engine, sourceId, 'notes/timeline-take', takesPage('Timeline take', claim, '<!-- timeline -->')); }, async (engine, sourceId) => {
+    const page = (await engine.readPageSnapshot('notes/timeline-take', { sourceId }))!.page;
+    expect(page.compiled_truth).not.toContain(claim);
+    expect(page.timeline).toContain(claim);
+    expect(await gradeManaged(engine, sourceId, claim, 'w3-timeline')).toEqual({ calls: 1, applied: 1, quality: 'correct' });
+    expect((await engine.readPageSnapshot('notes/timeline-take', { sourceId }))!.page.timeline).toContain('gbrain:grade_takes');
+    expect((await gradeManaged(engine, sourceId, claim, 'w3-timeline')).calls).toBe(0);
+  });
+});
+
 test('#5280: grade_takes never applies a verdict to a fence row replaced before publication, and grades it again next run (Codex review)', async () => {
   const { runPhaseGradeTakes } = await import('../src/core/cycle/grade-takes.ts');
   const takes = (claim: string) => ['<!--- gbrain:takes:begin -->', '| # | claim | kind | who | weight | since | source |',

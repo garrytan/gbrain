@@ -796,7 +796,7 @@ async function runPhaseSynthesizeInner(
       const refusal = resynthesisHeld(t.filePath, hash16, synthesisIdentity) || breaker && synthBreakerRefusal(breaker, { synthesisIdentity, sourceId: cycleSourceId, filePath: t.filePath, hash16 });
       if (refusal) { process.stderr.write(`[dream] ${t.basename}: ${refusal}\n`); skipReports.push({ filePath: t.filePath, reason: refusal }); continue; }
       const chunks = splitTranscriptByBudget(t.content, t.contentHash, maxCharsPerChunk);
-      const chunkSuffixes = synthV2ChunkSuffixes(chunks, splitTranscriptByBudget(t.content, t.contentHash, maxCharsPerChunk, Infinity), maxCharsPerChunk);
+      const chunkSuffixes = synthV2ChunkSuffixes(chunks, splitTranscriptByBudget(t.content, t.contentHash, maxCharsPerChunk, Infinity));
 
       // D5 cap hit: log + skip; do NOT write to dream_verdicts. Closes the
       // poison-pill class — next cycle re-attempts under whatever budget
@@ -2255,7 +2255,7 @@ export interface ParsedSynthV2Key {
 }
 
 /**
- * Parse a `dream:synth-v2:<source>:filename:<basename>:<hash16>[:c<i>of<n>[t<budget>]]`
+ * Parse a `dream:synth-v2:<source>:filename:<basename>:<hash16>[:c<i>of<n>[t<split>]]`
  * idempotency key. Returns null on anything outside the grammar (including
  * malformed percent-encoding) — retriage treats unparseable keys as
  * unmatched, never cancels on a guess. Lives next to the producer above so

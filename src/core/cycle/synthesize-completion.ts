@@ -5,6 +5,7 @@
  * dream_synthesis_completions archive. Peeled from synthesize.ts with #5145,
  * which moved the completion check ahead of the paid triage pass.
  */
+import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
@@ -108,7 +109,7 @@ async function readManagedSourceIncarnation(engine: BrainEngine, sourceId: strin
  * transcripts already synthesized BEFORE building their link manifest:
  *  - D8 legacy `dream:synth:<filePath>:<hash16>[:c<i>of<n>]` (pre-v2 shape;
  *    must not be re-submitted under v2 keys);
- *  - current `dream:synth-v2:<source>:filename:<basename>:<hash16>[:c<i>of<n>[t]]`
+ *  - current `dream:synth-v2:<source>:filename:<basename>:<hash16>[:c<i>of<n>[t<split>]]`
  *    (the queue's idempotency dedupe would coalesce these too, but only after
  *    the manifest build, and the coalesced children would re-enter writtenRefs).
  * `dream:synth:%` does not match `dream:synth-v2:` keys.
@@ -186,13 +187,15 @@ export function resynthesisHoldUntil(recent: Array<{ key: string; at: number }>,
 const SYNTH_V2_CHUNK_SUFFIX_RE = /^:c(\d+)of(\d+)(t\d+)?$/;
 
 /**
- * The chunk part of a synth-v2 key, for each chunk. `t<budget>` marks a split whose boundaries the token count moved
- * (Japanese, Chinese or Korean text, #12685), so a chunk finished under the older character split, or under another
- * budget, never fills a set of this one.
+ * The chunk part of a synth-v2 key, for each chunk. `t<split>` marks a split whose boundaries the token count moved
+ * (Japanese, Chinese or Korean text, #12685) and names those boundaries. A chunk finished under the older character
+ * split, or under a budget that cuts elsewhere, never fills a set of this one; a budget that cuts in the same places
+ * finds it again.
  */
-export function synthV2ChunkSuffixes(chunks: string[], characterSplit: string[], maxChars: number): string[] {
+export function synthV2ChunkSuffixes(chunks: string[], characterSplit: string[]): string[] {
   const moved = chunks.length !== characterSplit.length || chunks.some((chunk, i) => chunk !== characterSplit[i]);
-  return chunks.map((_, i) => `:c${i}of${chunks.length}${moved ? `t${maxChars}` : ''}`);
+  const split = moved ? `t${parseInt(createHash('sha256').update(chunks.map(c => c.length).join(',')).digest('hex').slice(0, 13), 16)}` : '';
+  return chunks.map((_, i) => `:c${i}of${chunks.length}${split}`);
 }
 
 function synthV2Prefix(identity: string, filePath: string, hash16: string): string {
@@ -226,7 +229,7 @@ export interface CompletedSynthChildRow {
  * `idempotency_key = ANY($1::text[])` lookup (served by
  * `uniq_minion_jobs_idempotency`), instead of an unindexable per-transcript
  * `OR left(idempotency_key, ...)` sequential scan. Only exact unchunked keys
- * and strict `:c<i>of<n>[t<budget>]` chunk keys (`0 <= i < n`) are queried.
+ * and strict `:c<i>of<n>[t<split>]` chunk keys (`0 <= i < n`) are queried.
  */
 export async function loadCompletedSynthChildren(
   engine: Pick<BrainEngine, 'executeRaw'>,

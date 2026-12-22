@@ -685,11 +685,12 @@ async function applyManagedVerdict(engine: BrainEngine, take: Take, resolution: 
   const page = await judgedTakePage(engine, take);
   if (!page) throw new Error('the judged take moved or changed during grading; it is graded again next run');
   const snapshot = await engine.readPageSnapshot(page.slug, { sourceId: page.source_id });
-  // The resolution publishes against this exact revision, so the judged
-  // claim must be the row this revision's fence holds, and still not a fact. Its holder and date are checked on the row,
-  // which the revision projects: the fence can write the same date another way.
-  const fenced = snapshot ? parseTakesFence(snapshot.page.compiled_truth ?? '').takes.find(t => t.rowNum === take.row_num) : undefined;
-  if (!snapshot || snapshot.page.id !== take.page_id || fenced?.claim !== take.claim || fenced.kind === 'fact' || !(await takeStillEligible(engine, take))) {
+  // The resolution publishes against this exact revision, so its fence (in the body or the timeline, as extract-takes
+  // reads it) must hold the judged claim, holder and date, and still not a fact. A stored row can differ from the fence:
+  // an edit below a confirmed take's trust tier changes only the page. Dates are compared without the padding a row may keep.
+  const fenced = snapshot ? parseTakesFence(`${snapshot.page.compiled_truth ?? ''}\n${snapshot.page.timeline ?? ''}`).takes.find(t => t.rowNum === take.row_num) : undefined;
+  if (!snapshot || snapshot.page.id !== take.page_id || fenced?.claim !== take.claim || fenced.holder !== take.holder
+    || (fenced.sinceDate ?? '').trim() !== (take.since_date ?? '').trim() || fenced.kind === 'fact' || !(await takeStillEligible(engine, take))) {
     throw new Error('the judged page changed during grading; it is graded again next run');
   }
   await submitPageMutation({ engine, config: { engine: engine.kind } as never, remote: false, sourceId: page.source_id,
