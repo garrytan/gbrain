@@ -67,6 +67,7 @@ import {
 import { POOL_END_TIMEOUT_SECONDS } from './pool-end-timeout.ts';
 import { jsonDocumentDelegated, jsonReaderClosedPipe } from './json-document-delegation.ts';
 import { parseGlobalFlags } from './cli-options.ts';
+import type { OperationMeta } from './ops/contract.ts';
 import { setInterruptedDocumentWriter, slowReadElapsedMs, withReadMeta } from './read-heartbeat.ts';
 
 const DAEMON_COMMANDS: ReadonlySet<string> = new Set(['serve']);
@@ -960,14 +961,163 @@ function withReadMetaText(output: string): string {
   return `${JSON.stringify(withReadMeta(doc), null, indent)}${output.endsWith('\n') ? '\n' : ''}`;
 }
 
+const GLOBAL_SWITCH_FLAG_NAMES = new Set([
+  'quiet', 'progress-json', 'timings', 'explain', 'accept-pending', 'no-accept-pending',
+]);
+
+const GLOBAL_VALUE_FLAG_NAMES = new Set([
+  'brain', 'wait', 'as', 'room', 'timeout', 'progress-interval',
+]);
+
+const RECALL_VALUE_FLAG_NAMES = new Set([
+  'since', 'session', 'session-id', 'entity', 'grep', 'source', 'source-id',
+  'limit', 'query', 'question', 'budget-tokens', 'budget-policy',
+]);
+
+let cachedOpMetaByCommand: Map<string, OperationMeta> | undefined;
+
+function opMetaByCommand(): Map<string, OperationMeta> {
+  if (cachedOpMetaByCommand) return cachedOpMetaByCommand;
+  const map = new Map<string, OperationMeta>();
+  const { OPERATION_MANIFEST } = require('./operation-manifest.generated.ts') as { OPERATION_MANIFEST: readonly OperationMeta[] };
+  for (const op of OPERATION_MANIFEST) {
+    if (op.cliHints?.hidden) continue;
+    const primary = op.cliHints?.name ?? op.name;
+    map.set(primary, op);
+    for (const alias of op.cliHints?.aliases ?? []) map.set(alias, op);
+  }
+  cachedOpMetaByCommand = map;
+  return map;
+}
+
+function parseJsonFlagToken(argv: readonly string[], i: number, acceptSpaceBool: boolean): { value: boolean; nextIndex: number } | null {
+  const a = argv[i];
+  if (a === '--json') {
+    if (acceptSpaceBool) {
+      const next = argv[i + 1];
+      if (next === 'true' || next === 'false') return { value: next === 'true', nextIndex: i + 1 };
+    }
+    return { value: true, nextIndex: i };
+  }
+  if (a === '--json=true') return { value: true, nextIndex: i };
+  if (a === '--json=false') return { value: false, nextIndex: i };
+  return null;
+}
+
+function postDashJsonMeta(argvBeforeDash: readonly string[]): { openSlots: number; acceptSpaceBool: boolean } {
+  let rest: string[];
+  try {
+    rest = parseGlobalFlags([...argvBeforeDash]).rest;
+  } catch {
+    rest = [];
+    for (let i = 0; i < argvBeforeDash.length; i++) {
+      const a = argvBeforeDash[i]!;
+      if (a.startsWith('--')) {
+        const eq = a.indexOf('=');
+        const name = eq > 2 ? a.slice(2, eq) : a.slice(2);
+        if (GLOBAL_SWITCH_FLAG_NAMES.has(name)) continue;
+        if (GLOBAL_VALUE_FLAG_NAMES.has(name)) {
+          if (eq < 0 && i + 1 < argvBeforeDash.length && !argvBeforeDash[i + 1]!.startsWith('-')) i++;
+          continue;
+        }
+      }
+      rest.push(a);
+    }
+  }
+  const rawCommand = rest[0];
+  if (!rawCommand) return { openSlots: 0, acceptSpaceBool: false };
+  const preDashArgs = rest.slice(1);
+  if (rawCommand === 'recall') {
+    for (let i = 0; i < preDashArgs.length; i++) {
+      const a = preDashArgs[i]!;
+      if (!a.startsWith('--')) return { openSlots: 0, acceptSpaceBool: false };
+      const flagName = a.slice(2);
+      if (RECALL_VALUE_FLAG_NAMES.has(flagName)) {
+        const next = preDashArgs[i + 1];
+        if (next !== undefined && !next.startsWith('--')) i++;
+        continue;
+      }
+      if (flagName === 'watch') {
+        const next = preDashArgs[i + 1];
+        if (next !== undefined && /^-?\d+$/.test(next)) i++;
+        continue;
+      }
+    }
+    return { openSlots: 1, acceptSpaceBool: false };
+  }
+  const command = rawCommand === 'ask' ? 'query' : rawCommand;
+  const exactIndex = command === 'search' ? preDashArgs.findIndex(a => a.startsWith('--') && a.slice(2) === 'exact') : -1;
+  const routedCommand = exactIndex >= 0 ? 'search-exact' : command;
+  const routedArgs = exactIndex >= 0 ? preDashArgs.filter((_, idx) => idx !== exactIndex) : preDashArgs;
+  const op = opMetaByCommand().get(routedCommand);
+  const positional = op?.cliHints?.positional;
+  if (!op || !positional?.length) return { openSlots: 0, acceptSpaceBool: false };
+  const filled = new Set<string>();
+  let posIdx = 0;
+  for (let i = 0; i < routedArgs.length; i++) {
+    const a = routedArgs[i]!;
+    if (a.startsWith('--')) {
+      const eq = a.indexOf('=');
+      if (eq > 2) {
+        const key = a.slice(2, eq).replace(/-/g, '_');
+        if (op.params[key]) filled.add(key);
+        continue;
+      }
+      if (a.startsWith('--no-')) {
+        const pos = a.slice(5).replace(/-/g, '_');
+        if (op.params[pos]?.type === 'boolean') { filled.add(pos); continue; }
+      }
+      const key = a.slice(2).replace(/-/g, '_');
+      const def = op.params[key];
+      if (def?.type === 'boolean' || key === 'json' || key === 'dry_run') {
+        if (def) filled.add(key);
+        const next = routedArgs[i + 1];
+        if (next === 'true' || next === 'false') i++;
+      } else if (key === 'explain' || key === 'help') {
+        continue;
+      } else if (def || key === 'source' || (op.name === 'put_page' && key === 'file') || (op.name === 'edit_page' && (key === 'edits_file' || key === 'section_file'))) {
+        if (def) filled.add(key);
+        if (i + 1 < routedArgs.length) i++;
+      }
+    } else if (posIdx < positional.length && !filled.has(positional[posIdx]!)) {
+      filled.add(positional[posIdx++]!);
+    }
+  }
+  let open = 0;
+  while (posIdx < positional.length && !filled.has(positional[posIdx]!)) {
+    open++;
+    posIdx++;
+  }
+  return { openSlots: open, acceptSpaceBool: true };
+}
+
 /**
  * Agent contract v1 (A0/D2): `--json` (or `--json=true`) appears before a
- * bare `--` end-of-options marker.
+ * bare `--` end-of-options marker, or as a trailing `--json` compat flag
+ * strictly AFTER all open declared positional slots following `--` have been
+ * filled (never while a positional slot is open, and never for 0-positional or
+ * variadic commands).
  */
 export function jsonRequested(argv: readonly string[]): boolean {
-  for (const a of argv) {
-    if (a === '--') return false;
+  let dashAt = -1;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--') { dashAt = i; break; }
     if (a === '--json' || a === '--json=true') return true;
+  }
+  if (dashAt >= 0) {
+    const tail = argv.slice(dashAt + 1);
+    if (tail.length >= 2 && tail.slice(1).some(t => t === '--json' || t === '--json=true' || t === '--json=false')) {
+      const { openSlots, acceptSpaceBool } = postDashJsonMeta(argv.slice(0, dashAt));
+      if (openSlots > 0 && tail.length > openSlots) {
+        let json: boolean | undefined;
+        for (let i = openSlots; i < tail.length; i++) {
+          const parsed = parseJsonFlagToken(tail, i, acceptSpaceBool);
+          if (parsed) { json = parsed.value; i = parsed.nextIndex; }
+        }
+        return json === true;
+      }
+    }
   }
   return false;
 }

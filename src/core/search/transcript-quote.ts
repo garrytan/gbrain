@@ -522,11 +522,6 @@ function markerLine(label: string): string {
   return `${MARKER_START}${label.replace(/[[\];\r\n]/g, '?')}${TRANSCRIPT_QUOTE_MARKER_SUFFIX}`;
 }
 
-/** Exact read-quote marker line for a page slug, shared by remote unquoting and streamed upload checks. */
-export function transcriptQuoteMarkerLine(slug: string): string {
-  return markerLine(slug);
-}
-
 /**
  * GBRA-504: `text` with every quote fence marker naming `slug` renamed to name the outside guest (`guest`, an escaped
  * label from guests/marker.ts guestQuoteLabel) instead of "conversation excerpt". The fence itself is unchanged.
@@ -573,7 +568,6 @@ export function unquoteTranscriptText(text: string, slug: string, unclosed = fal
   const marker = markerLine(slug);
   return unquoteMarked(text, from => {
     for (let i = text.indexOf(marker, from); i >= 0; i = text.indexOf(marker, i + 1)) {
-      if (i > from && text[i - 1] !== '\n') continue;
       const eol = text.startsWith('\n', i + marker.length) ? 1 : text.startsWith('\r\n', i + marker.length) ? 2 : 0;
       if (eol) {
         const hdr = LEADING_OBSERVED_LINE_RE.exec(text.slice(from, i));

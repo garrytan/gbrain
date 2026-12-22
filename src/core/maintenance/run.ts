@@ -682,6 +682,33 @@ export async function runUnattendedMaintenance(engine: BrainEngine, opts: Upkeep
         }
       }
     }
+    const { isPostgresEngineKind } = await import('../vector-index.ts');
+    if (finished && isPostgresEngineKind(engine.kind) && !opts.signal?.aborted) {
+      try {
+        const { VECTOR_HALFVEC_STATE_KEY } = await import('../search/vector-halfvec-index.ts');
+        const hvState = await engine.getConfig(VECTOR_HALFVEC_STATE_KEY);
+        if (hvState !== 'ready' && hvState !== 'opted_out' && hvState !== 'failed_exhausted') {
+          // Never launch a non-incremental CREATE INDEX CONCURRENTLY inside short-budgeted
+          // serve idle ticks (e.g. IDLE_UPKEEP_BUDGET_MS = 3s); run in unbudgeted maintenance instead.
+          if (Number.isFinite(deadline)) {
+            steps.push({ name: 'vector_halfvec', scope: 'global', status: 'skipped', reason: 'budget_limited_idle_tick' });
+          } else {
+            const { advancePendingHalfvecIndexBuild } = await import('../postgres-engine/vector-halfvec-upgrade.ts');
+            const res = await advancePendingHalfvecIndexBuild(engine, { signal: opts.signal });
+            if (res.reason !== 'below_size_threshold' && res.reason !== 'opted_out' && res.reason !== 'extension_unsupported' && res.reason !== 'cache_capacity_unknown') {
+              steps.push({
+                name: 'vector_halfvec',
+                scope: 'global',
+                status: res.status === 'ready' ? 'ok' : (res.status === 'deferred_disk' || res.status === 'deferred_dsm') ? 'warn' : 'skipped',
+                ...(res.reason ? { reason: res.reason } : {}),
+              });
+            }
+          }
+        }
+      } catch (error) {
+        steps.push({ name: 'vector_halfvec', scope: 'global', status: 'warn', code: (error as { code?: string } | null)?.code ?? 'vector_halfvec_build_failed' });
+      }
+    }
     const failed = steps.filter((step) => step.status === 'fail');
     const planned = new Map<string, string[]>([
       ...sources.map((source): [string, string[]] => [source.id, [...plan.source, 'cycle']]),

@@ -28,7 +28,6 @@ import { ENSURE_COUNTERS_SQL, LOCK_COUNTERS_SQL } from './journal.ts';
 import { BRAIN_STAGED_KEY, RELEASE_STAGED_CTE, readUploadLimits, stagedCounterKeys, stagedQuotaExhausted } from './limits.ts';
 import type { Principal, SqlEngine, WriteRequest } from './model.ts';
 import { timelineSectionOf } from './timeline-omission.ts';
-import { assertUnquotedUploadSecrets, unquotedPutContent } from './unquote-remote.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 
 export type UploadMode = 'create' | 'replace' | 'append';
@@ -344,12 +343,8 @@ export async function withStagedBodyIf<T extends Publishable>(engine: BrainEngin
 export async function prepareStagedUpload<T extends Publishable>(engine: BrainEngine, row: WriteRequest, prepare: (row: WriteRequest) => Promise<T>): Promise<T> {
   return withStagedUpload(engine, row, async ref => {
     if (ref.bytes > PAGE_MAX_BYTES) return (await import('./upload-streamed.ts')).prepareStreamedUpload(engine, row, ref) as unknown as Promise<T>;
-    const staged = await stagedUploadText(engine, ref);
-    if (staged === null) throw bodyStagingGoneError(row.slug, ref.staging_id, null);
-    const content = row.authority.remote
-      ? await unquotedPutContent(engine, row.source_id, row.slug, staged, { operation: 'commit_page_upload' })
-      : staged;
-    if (content !== staged) await assertUnquotedUploadSecrets(content);
+    const content = await stagedUploadText(engine, ref);
+    if (content === null) throw bodyStagingGoneError(row.slug, ref.staging_id, null);
     const { body_ref: _ref, ...rest } = row.intent as Record<string, unknown>;
     return prepare({ ...row, intent: { ...rest, content,
       ...(rest.kind === undefined && rest.timeline_section === undefined ? { timeline_section: timelineSectionOf(content, row.slug) } : {}) } });

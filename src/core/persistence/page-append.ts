@@ -48,7 +48,6 @@ import { isSegmentedPage, withoutBody } from '../page-body/page-shape.ts';
 import { openSegmentedBody, readBodyRange } from '../page-body/read-range.ts';
 import { ledgerApplies } from '../page-body/segment-ledger.ts';
 import { buildSegmentedProjection } from '../page-body/projection.ts';
-import { assertUnquotedUploadSecrets, unquotedBodyFragment } from './unquote-remote.ts';
 import { segmentWriteScope } from '../page-body/ingest.ts';
 import { spliceSegmentedBody, splicePage, type BodyReplacement, type SplicePage } from '../page-body/splice.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
@@ -110,7 +109,7 @@ const SHA256 = /^[0-9a-f]{64}$/;
 const invalid = (message: string, suggestion: string) => opError('invalid_params', message, suggestion);
 
 /** Rejects appended text append_page never writes; the same rules for an inline and a segmented page. */
-export function assertAppendText(text: string): void {
+function assertAppendText(text: string): void {
   if (!text.length) throw invalid('append_page text is empty.', 'Pass the text to add as text.');
   if (text.includes('\0')) throw invalid('append_page text contains a NUL byte.', 'Pass text without NUL bytes; binary files are stored with file_upload.');
   if (!text.isWellFormed()) throw invalid('append_page text contains a lone UTF-16 surrogate.', 'Pass well-formed text.');
@@ -426,18 +425,8 @@ export async function prepareAppendMutation(engine: BrainEngine, row: WriteReque
   if ((stored.page.id ?? null) !== row.page_id) throw pageIdentityError(true, 'The accepted page was deleted or recreated.');
   const expected = intent.preconditions?.expected_revision;
   if (expected && expected !== stored.revision) throw revisionRefusal(row, stored.revision);
-  const rawText = await appendedText(engine, intent);
+  const text = await appendedText(engine, intent);
   const remote = row.authority.remote;
-  const text = remote && Boolean(intent.body_ref)
-    ? await unquotedBodyFragment(engine, row.source_id, row.slug, rawText, {
-      operation: 'commit_page_upload',
-      checkSummarized: true,
-    })
-    : rawText;
-  if (text !== rawText) {
-    assertAppendText(text);
-    await assertUnquotedUploadSecrets(text);
-  }
   const expectedTail = intent.preconditions?.expected_tail_sha256;
   const checkTail = (tail: RegionTail) => {
     if (expectedTail && ((remote && tail.guarded) || sha256Hex(tail.bytes) !== expectedTail)) throw tailRefusal(row, tail.region);

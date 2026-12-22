@@ -18,7 +18,7 @@ import { loadPricingOverrides } from '../budget/budget-tracker.ts';
 import { estimateFactsExtractionUsd, meterPaidCall, unpricedModelReceipt } from '../page-embedding-budget.ts';
 import { setExtractionReceipt } from '../extraction-watermark.ts';
 import { planSegmentDerivations, segmentDerivationContextHash, type SegmentDerivationInput, type SegmentDerivationRow } from '../page-body/derivations.ts';
-import { readConversationOccurrences, readOccurrenceText } from '../page-body/segment-conversation.ts';
+import { readConversationOccurrences, readOccurrenceExtractableText } from '../page-body/segment-conversation.ts';
 import { MAX_TURN_TEXT_CHARS, getFactsExtractionMaxTokens } from './extract.ts';
 
 const KIND = 'facts_backstop';
@@ -51,6 +51,13 @@ export function lineWindows(text: string, cap: number): string[] {
   return out;
 }
 
+export interface SegmentedWindowMeta {
+  windowKey: string;
+  occurrenceId: number;
+  ordinal: number;
+  windowSha256: string;
+}
+
 export interface SegmentedBackstopRun<R extends { inserted: number; skipped_reason?: unknown }> {
   engine: BrainEngine;
   page: { id: number; body_storage: 'segmented'; body_bytes?: number | null };
@@ -59,7 +66,7 @@ export interface SegmentedBackstopRun<R extends { inserted: number; skipped_reas
   observation: string | null;
   signal?: AbortSignal;
   /** One window through the backstop pipeline. A result with \`skipped_reason\` stops the run; that window stays unextracted. */
-  extract(text: string): Promise<R>;
+  extract(text: string, meta: SegmentedWindowMeta): Promise<R>;
 }
 
 /**
@@ -102,7 +109,7 @@ export async function runSegmentedBackstop<R extends { inserted: number; skipped
       const old = priorRow.get(segment.occurrenceId);
       const done = new Map((old && old.version === FACTS_BACKSTOP_DERIVATION_VERSION && hex(old.contextHash) === hex(segment.contextHash) ? records(old) : [])
         .map(w => [w.ordinal, w]));
-      const windows = lineWindows(await readOccurrenceText(engine, body, occurrence.row), MAX_TURN_TEXT_CHARS);
+      const windows = lineWindows(await readOccurrenceExtractableText(engine, body, occurrence), MAX_TURN_TEXT_CHARS);
       touched.push({ segment, windows, done });
       for (let ordinal = windows.length - 1; ordinal >= 0; ordinal--) {
         const text = windows[ordinal]!;
@@ -110,8 +117,14 @@ export async function runSegmentedBackstop<R extends { inserted: number; skipped
         if (done.get(ordinal)?.sha === key) continue;
         if (extracted.has(`${hex(segment.contextHash)}:${key}`) || !text.trim()) { done.set(ordinal, { ordinal, sha: key, facts: 0 }); continue; }
         if (run.signal?.aborted) { stop = 'skipped'; break; }
+        const windowMeta: SegmentedWindowMeta = {
+          windowKey: `${hex(segment.contextHash).slice(0, 16)}:${ordinal}:${key.slice(0, 16)}`,
+          occurrenceId: segment.occurrenceId,
+          ordinal,
+          windowSha256: key,
+        };
         const metered = await meterPaidCall(engine, page, `facts:${run.model}`, estimateFactsExtractionUsd(run.model, text.length, maxTokens, pricingOverrides),
-          () => run.extract(text), { pricingOverrides });
+          () => run.extract(text, windowMeta), { pricingOverrides });
         unpricedModel = metered.unpricedModel ?? unpricedModel;
         if ('refused' in metered) { stop = metered.refused.reason === 'purge_sweep_pending' ? 'purge_sweep_pending' : 'cap_reached'; break; }
         const result = metered.value;

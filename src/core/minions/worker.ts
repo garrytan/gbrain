@@ -26,6 +26,7 @@ import {
   ABORT_REASON_LOCK_LOST,
 } from './types.ts';
 import { MinionQueue } from './queue.ts';
+import { startFactsReconcileTimer } from './facts-reconcile-timer.ts';
 import { runWaitingTtlTick, ttlNoticeGraceMs } from './admission.ts';
 import { withChatPhase } from '../ai/chat-usage.ts';
 import { calculateBackoff } from './backoff.ts';
@@ -206,6 +207,8 @@ export class MinionWorker extends EventEmitter {
   private pausedByMarkerAnnounced = false;
   /** The idle poll wait a sync-queue wake ends early (minions/idle-wait.ts). */
   readonly idleWaiter = new IdleWaiter();
+  /** A slot release wakes only the current capacity wait. */
+  private readonly slotWaiter = new IdleWaiter();
   private wakeDrain: { stop(): void } | null = null;
   private inFlight = new Map<number, InFlightJob>();
   private executions = new Map<string, OwnedExecution>();
@@ -803,6 +806,7 @@ export class MinionWorker extends EventEmitter {
       healthTimer = setTimeout(runHealthCheck, this.opts.healthCheckInterval);
     }
 
+    const factsReconcile = startFactsReconcileTimer(this.engine, { queue: this.opts.queue, hasFactsAbsorb: this.handlers.has('facts-absorb'), isRunning: () => this.running && this.configurationError === null && this.gracefulShutdownReason === null, onConfigError: (e) => this.blockForConfiguration(e), onConnError: (e) => this.reconnectAfterConnectionError('factsReconcile', e) });
     const runLoop = async () => {
       while (this.running) {
         // Promote delayed jobs
@@ -925,8 +929,7 @@ export class MinionWorker extends EventEmitter {
             await new Promise(resolve => setTimeout(resolve, 100));
           }
         } else {
-          // At concurrency limit, wait briefly before re-checking for free slots
-          await new Promise(resolve => setTimeout(resolve, 100));
+          await this.slotWaiter.wait(100);
         }
       }
     };
@@ -937,11 +940,8 @@ export class MinionWorker extends EventEmitter {
     try {
       await Promise.race([runLoop(), blocked]);
     } finally {
-      clearInterval(stalledTimer);
-      if (rssTimer) clearInterval(rssTimer);
-      if (healthTimer) clearTimeout(healthTimer); // recursive setTimeout pattern
-      process.removeListener('SIGTERM', shutdown);
-      process.removeListener('SIGINT', shutdown);
+      clearInterval(stalledTimer); if (rssTimer) clearInterval(rssTimer); if (healthTimer) clearTimeout(healthTimer);
+      const stopReconcile = factsReconcile?.stop(); process.removeListener('SIGTERM', shutdown); process.removeListener('SIGINT', shutdown);
 
       // Graceful shutdown: wait for all in-flight jobs with timeout
       if (this.configurationError) {
@@ -956,6 +956,7 @@ export class MinionWorker extends EventEmitter {
         if (this.configurationError) await this.drainConfiguration();
         else if (this.shutdownAbort.signal.aborted) this.drainForced = await releaseUndrainedClaims(this.engine, this.executions.values(), this.opts.jobIsolation === 'process');
       }
+      if (stopReconcile) await Promise.race([stopReconcile, new Promise(resolve => setTimeout(resolve, 2_000))]);
 
       // The worker does NOT disconnect the engine: it doesn't own the
       // engine's lifecycle. The caller (CLI handler at src/commands/jobs.ts
@@ -1055,14 +1056,14 @@ export class MinionWorker extends EventEmitter {
   requestShutdown(): void {
     if (this.running) console.log('Minion worker shutting down...');
     this.running = false;
-    this.idleWaiter.wake('stop');
+    this.idleWaiter.wake('stop'); this.slotWaiter.wake('stop');
     if (!this.shutdownAbort.signal.aborted) this.shutdownAbort.abort(new Error('shutdown'));
   }
 
   /** Stop the worker gracefully. */
   stop(): void {
     this.running = false;
-    this.idleWaiter.wake('stop');
+    this.idleWaiter.wake('stop'); this.slotWaiter.wake('stop');
     this.wakeDrain?.stop(); this.wakeDrain = null;
     try { this.eldHistogram?.disable(); } catch { /* fail-open */ }
   }
@@ -1395,6 +1396,7 @@ export class MinionWorker extends EventEmitter {
           // The lockToken is minted per claim, so it is the generation.
           if (this.inFlight.get(job.id)?.lockToken === lockToken) {
             this.inFlight.delete(job.id);
+            if (this.slotWaiter.idle) this.slotWaiter.wake();
           }
           // D8a: don't failJob if the abort was infrastructure. The stall
           // detector will reclaim the row cleanly: a lock-renewal abort
@@ -1456,6 +1458,7 @@ export class MinionWorker extends EventEmitter {
         // Only delete the entry if it is still OURS (token = generation).
         if (this.inFlight.get(job.id)?.lockToken === lockToken) {
           this.inFlight.delete(job.id);
+          if (this.slotWaiter.idle) this.slotWaiter.wake();
         }
         if (!this.configurationError || this.configurationDrainFinished) this.executions.delete(lockToken);
         this.jobsCompleted += 1;

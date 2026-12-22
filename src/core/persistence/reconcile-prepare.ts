@@ -7,6 +7,7 @@ import { importFromContent, type ParsedPage } from '../import-file.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { alignWithStored } from './align-stored.ts';
 import { hasRepeatedFactsFenceMarker, parseAllFactsFencesFor, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, restoreHiddenFactRows, settleRepeatedHiddenRows, type ParsedFact } from '../facts-fence.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { isInt4RowRef } from '../facts/supersede-resolve.ts';
 import { opError } from '../ops/contract.ts';
 import { privateRequestRefusal } from './visibility-request.ts';
@@ -99,7 +100,7 @@ function preservePrivateFacts(incoming: string, stored: string, section: string,
   const repeatedStored = hasRepeatedFactsFenceMarker(stored);
   const next = parseFactsFenceFor(incoming, { slug });
   const prior = repeatedStored ? parseAllFactsFencesFor(stored, { slug }) : parseFactsFenceFor(stored, { slug });
-  if (next.warnings.length || prior.warnings.length) throw opError('invalid_params', 'Fact fences must parse losslessly before reconciliation.',
+  if (next.warnings.length || prior.warnings.length) throw opError('invalid_params', 'Fact fences must parse cleanly before reconciliation.',
     'The ## Facts table of the file or of the stored page has rows that do not parse cleanly, so reconciliation cannot prove its private facts are kept; nothing was written. Repair the malformed rows in the file, then generate a fresh preview and apply it.');
   const row = privateFactViolation(next.facts, prior.facts, elsewhere);
   if (row !== null) {
@@ -110,6 +111,10 @@ function preservePrivateFacts(incoming: string, stored: string, section: string,
         fix: pageFix(sourceId, slug), docs: 'docs/guides/write-refusals.md#reconcile-private-facts' });
   }
   if (repeatedStored) {
+    if (fenceRewriteWarnings(next).length || fenceRewriteWarnings(prior).length) {
+      throw opError('invalid_params', 'Fact fences must parse losslessly before reconciliation.',
+        'The ## Facts table of the file or of the stored page holds non-table content that re-rendering would drop; nothing was written. Move notes outside the facts fence markers in the file, then generate a fresh preview and apply it.');
+    }
     const settled = settleRepeatedHiddenRows(next.facts, prior.facts, { minNextRowNum: rowCounter?.max, extraReferenced: pageReferenced });
     if ('refused' in settled) {
       throw opError('invalid_params', 'Reconciliation cannot renumber a private fact row that a superseded row points at.',
@@ -124,7 +129,14 @@ function preservePrivateFacts(incoming: string, stored: string, section: string,
     prior.facts = settled.facts;
     if (rowCounter) rowCounter.max = settled.max;
   }
-  const merged = restoreHiddenFactRows(next, prior, new Set(), rowCounter?.max ?? 0);
+  const nextByRowNum = new Map(next.facts.map((f) => [f.rowNum, f]));
+  const needsPrivateRestore = prior.facts.some((h) => h.visibility !== 'world' && nextByRowNum.get(h.rowNum)?.claim !== h.claim);
+  if (!needsPrivateRestore) return incoming;
+  if ((next.rewriteWarnings?.length ?? 0) > 0) {
+    throw opError('invalid_params', 'Fact fences must parse losslessly before reconciliation.',
+      'The ## Facts table of the file holds non-table content or a non-canonical layout that re-rendering would drop, so reconciliation cannot restore protected private facts without losing content; nothing was written. Move notes outside the facts fence markers and use the canonical table layout in the file, then generate a fresh preview and apply it.');
+  }
+  const merged = restoreHiddenFactRows(next, { facts: prior.facts, warnings: prior.warnings }, new Set(), rowCounter?.max ?? 0);
   if (merged && merged.renumbered.some(r => !isInt4RowRef(r.to))) {
     throw opError('invalid_params', 'Reconciled fact row numbers exceed the supported 32-bit integer range.',
       `Renumbering colliding fact rows on ${slug} (${section}) overflowed the supported row-number range; nothing was written. Reduce high row numbers in the ## Facts table and generate a fresh preview.`);
@@ -153,7 +165,7 @@ export async function prepareReconcileResult(engine: BrainEngine, state: Reconci
     }
   }
   for (const [i, key] of cols.entries()) {
-    result[key] = preservePrivateFacts(preserveProtectedTakes(result[key], state.snapshot.page[key] ?? '', { takesOnly: true }), state.snapshot.page[key] ?? '',
+    result[key] = preservePrivateFacts(preserveProtectedTakes(result[key], state.snapshot.page[key] ?? ''), state.snapshot.page[key] ?? '',
       key === 'timeline' ? 'timeline' : 'page body', state.pins.source_id, state.pins.slug, storedFacts[1 - i]!, rowCounter, pageReferenced);
   }
   // #5567: reconcile renders from the merged database state; an operator-approved

@@ -17,7 +17,6 @@ import { OperationError } from '../ops/contract.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { sanitizeRemoteBody } from '../remote-body.ts';
-import { codeEndAt, protectedRegions, scanMarkdownCode } from '../fence-scan.ts';
 import { sanitizeText } from '../batch-rows.ts';
 import { findTimelineSplitIndex, isBareTimelineHeading, isTimelineHeadingAfterDash, needsEmptyTimelineSentinel, serializePageToMarkdown, timelineSentinelKind } from '../markdown.ts';
 import { insertNoNewlineMarkers, splitLines, unifiedDiff } from '../skillpack/diff-text.ts';
@@ -39,6 +38,7 @@ import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
 import { HEADING, HEADING_MAX_CHARS, clip } from '../page-window/window.ts';
 import {
   SectionScanner,
+  normalizeParsedSectionHeading,
   normalizeSectionHeading,
   scanMarkdownSectionsSync,
   stripLeadingHeadingHashes,
@@ -303,49 +303,30 @@ async function assertSegmentedWithinVisible(engine: BrainEngine, page: { pageId:
   if (await hiddenBefore(engine, await openSegmentedBody(engine, page), within.byte_end, 'stored')) throw hiddenWithinError();
 }
 
-const PROTECTED_PAIRS = [
-  { begin: FACTS_FENCE_BEGIN, end: FACTS_FENCE_END },
-  { begin: TAKES_FENCE_BEGIN, end: TAKES_FENCE_END },
-] as const;
-
 function bodySegments(body: string, remote: boolean, segmented: boolean, omitRows?: ReadonlySet<number>): Segment[] {
   if (remote && sanitizeText(body) !== body) {
     throw editError('edit_invalid', 'This page contains bytes the remote view cannot reproduce.',
       'Edit it from the brain host with put_page or the local CLI.');
   }
-  const viewOpts = { ...(segmented ? SEGMENTED_REMOTE_VIEW : REMOTE_VIEW), omitRows };
   const segments: Segment[] = [];
-  let offset = 0;
-  let codeMap: ReturnType<typeof scanMarkdownCode> | null = null;
-  while (offset < body.length) {
-    const { regions, truncatedAt } = protectedRegions(body, PROTECTED_PAIRS, { fromIndex: offset, code: codeMap ?? undefined });
-    let cursor = offset;
-    for (const region of regions) {
-      if (region.start > cursor) segments.push(text(body.slice(cursor, region.start)));
-      const chunk = body.slice(region.start, region.end);
-      if (!remote && !region.read) {
-        segments.push(text(chunk));
-      } else {
-        segments.push({ canonical: chunk, view: !remote ? chunk : !region.read ? '' : sanitizeRemoteBody(chunk, viewOpts), editable: false });
-      }
-      cursor = region.end;
+  let cursor = 0;
+  let open: { start: number; end: string } | undefined;
+  for (const token of body.matchAll(MARKER_PATTERN)) {
+    const marker = token[0];
+    if (!open) {
+      if (marker !== FACTS_FENCE_BEGIN && marker !== TAKES_FENCE_BEGIN) continue;
+      if (token.index > cursor) segments.push(text(body.slice(cursor, token.index)));
+      open = { start: token.index, end: marker === FACTS_FENCE_BEGIN ? FACTS_FENCE_END : TAKES_FENCE_END };
+      continue;
     }
-    if (truncatedAt === -1) {
-      if (cursor < body.length) segments.push(text(body.slice(cursor)));
-      break;
-    }
-    codeMap ??= scanMarkdownCode(body);
-    const codeEnd = codeEndAt(codeMap, truncatedAt);
-    if (codeEnd === -1) throw unrepairedFence();
-    if (remote) {
-      if (truncatedAt > cursor) segments.push(text(body.slice(cursor, truncatedAt)));
-      segments.push({ canonical: body.slice(truncatedAt), view: '', editable: false });
-      break;
-    }
-    const resumeAt = Math.max(codeEnd, truncatedAt + 1);
-    if (resumeAt > cursor) segments.push(text(body.slice(cursor, resumeAt)));
-    offset = resumeAt;
+    if (marker !== open.end) throw unrepairedFence();
+    cursor = token.index + marker.length;
+    const fence = body.slice(open.start, cursor);
+    segments.push({ canonical: fence, view: remote ? sanitizeRemoteBody(fence, { ...(segmented ? SEGMENTED_REMOTE_VIEW : REMOTE_VIEW), omitRows }) : fence, editable: false });
+    open = undefined;
   }
+  if (open) throw unrepairedFence();
+  if (cursor < body.length) segments.push(text(body.slice(cursor)));
   return segments;
 }
 
@@ -541,6 +522,10 @@ function resolveSectionReplacement(
         'Pass section.heading as one of the listed headings (case-insensitive), or set create_if_missing: true to append a new section.',
         JSON.stringify({ headings: safeHeadings, total_headings: totalHeadings }));
     }
+    if (scan.truthEndsInCodeFence) {
+      throw editError('edit_invalid', 'Cannot append a section inside an unclosed code block.',
+        'Close the Markdown code fence before creating a section.');
+    }
     const explicitHash = /^\s*(#{1,6})[ \t]+(.+)$/.exec(section.heading.trim());
     const headingLine = explicitHash ? `${explicitHash[1]} ${explicitHash[2]!.trim()}` : `## ${stripLeadingHeadingHashes(section.heading)}`;
     if (scan.truthEndsWithDash && isTimelineHeadingAfterDash(headingLine)) {
@@ -589,7 +574,7 @@ function resolveSectionReplacement(
     const nlIdx = effectiveBody.indexOf('\n');
     const firstLine = (nlIdx === -1 ? effectiveBody : effectiveBody.slice(0, nlIdx)).replace(/\r$/, '');
     const leadingHeading = HEADING.exec(firstLine);
-    if (leadingHeading && normalizeSectionHeading(leadingHeading[2]!) === normalizeSectionHeading(span.heading)) {
+    if (leadingHeading && normalizeParsedSectionHeading(leadingHeading[2]!) === normalizeParsedSectionHeading(span.heading)) {
       effectiveBody = nlIdx === -1 ? '' : effectiveBody.slice(nlIdx + 1).replace(/^(?:\r?\n)+/, '');
     }
   }
@@ -677,7 +662,7 @@ export function applyPageSectionEdit(
   });
 
   // Compute canonical protected byte ranges inside compiled_truth (takes/facts fences).
-  const truthSegs = bodySegments(truth, remote, false);
+  const truthSegs = bodySegments(truth, false, false);
   const protectedRanges: Array<{ start: number; end: number }> = [];
   let bytePos = 0;
   for (const seg of truthSegs) {
