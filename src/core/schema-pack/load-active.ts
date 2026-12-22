@@ -177,6 +177,18 @@ export async function resolveLoadedPack(manifest: SchemaPackManifest): Promise<R
 }
 
 /**
+ * Resolve an already-loaded manifest for pre-write validation without
+ * publishing the proposed bytes into the process-wide pack cache. A rejected
+ * mutation must not become the cached active pack under the same name.
+ */
+export async function resolveLoadedPackUncached(manifest: SchemaPackManifest): Promise<ResolvedPack> {
+  return await resolvePack(manifest, loadPackManifestByName, {
+    loadByPath: (name) => _packLocator(name),
+    cache: false,
+  });
+}
+
+/**
  * Load + resolve a pack BY NAME — extends chain walked, borrow_from
  * resolved, child-wins merge applied — without touching the active-pack
  * resolution chain. `gbrain schema lint <name>` uses this (#4501) so a

@@ -49,6 +49,8 @@ export interface LintOpts {
    * re-review). Omitted = global scan (single-source brains, status quo).
    */
   sourceId?: string;
+  /** Effective inherited/borrowed page-type names available to reference checks when validating a raw child manifest. */
+  additionalPageTypes?: readonly string[];
 }
 
 export type LintRule = (manifest: SchemaPackManifest, opts?: LintOpts) =>
@@ -144,9 +146,9 @@ export const enrichableTypesUndeclared: LintRule = (manifest) => {
   return issues;
 };
 
-export const linkTypesUndeclared: LintRule = (manifest) => {
+export const linkTypesUndeclared: LintRule = (manifest, opts) => {
   const issues: LintIssue[] = [];
-  const typeNames = new Set(manifest.page_types.map((t) => t.name));
+  const typeNames = new Set([...manifest.page_types.map((t) => t.name), ...(opts?.additionalPageTypes ?? [])]);
   for (const lt of manifest.link_types) {
     if (lt.inference?.page_type && !typeNames.has(lt.inference.page_type)) {
       issues.push({
@@ -543,11 +545,12 @@ export async function runAllLintRules(
  */
 export async function runFilePlaneLintRules(
   manifest: SchemaPackManifest,
+  opts?: LintOpts,
 ): Promise<LintReport> {
   const issues: LintIssue[] = [];
   for (const { rule, planeAware } of ALL_LINT_RULES) {
     if (planeAware) continue;
-    const out = await rule(manifest);
+    const out = await rule(manifest, opts);
     issues.push(...out);
   }
   return classify(issues);

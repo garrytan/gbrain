@@ -241,6 +241,8 @@ export async function resolvePack(
   opts: {
     onDepthWarn?: (depth: number, chain: string[]) => void;
     loadByPath?: (name: string) => string | null;
+    /** false resolves without reading or writing the process-wide pack cache (used for pre-write validation). */
+    cache?: boolean;
   } = {},
 ): Promise<ResolvedPack> {
   const sha8 = await computeManifestSha8(manifest);
@@ -250,7 +252,8 @@ export async function resolvePack(
   // produced the SAME identity, return the cached resolved object. This
   // preserves the v0.38 contract that two calls with the same manifest
   // bytes return the same JS object reference.
-  const existing = _byName.get(manifest.name);
+  const useCache = opts.cache !== false;
+  const existing = useCache ? _byName.get(manifest.name) : undefined;
   if (existing && existing.resolved.identity === id) {
     return existing.resolved;
   }
@@ -328,12 +331,14 @@ export async function resolvePack(
     }
   }
 
-  _byName.set(manifest.name, {
-    resolved,
-    chain: trackedNames,
-    files,
-    lastStatMs: Date.now(),
-  });
+  if (useCache) {
+    _byName.set(manifest.name, {
+      resolved,
+      chain: trackedNames,
+      files,
+      lastStatMs: Date.now(),
+    });
+  }
   return resolved;
 }
 

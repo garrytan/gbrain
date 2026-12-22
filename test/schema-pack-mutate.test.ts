@@ -9,6 +9,7 @@ import {
   addLinkTypeToPack,
   addPrefixToType,
   addTypeToPack,
+  applyMutationsAtomic,
   BUNDLED_PACK_NAMES,
   emitYaml,
   writePackManifest,
@@ -375,6 +376,29 @@ describe('addLinkTypeToPack / removeLinkTypeFromPack', () => {
       const after = loadPackFromFile(path);
       expect(after.link_types.length).toBe(1);
       expect(after.link_types[0]!.name).toBe('works_at');
+    });
+  });
+
+  it('addLinkType accepts chain endpoints inherited through extends', async () => {
+    await withEnv({ GBRAIN_HOME: tmpDir, GBRAIN_AUDIT_DIR: auditDir }, async () => {
+      const path = seedPack('child-inherits', 'json', { extends: 'gbrain-base-v2', page_types: [] });
+      await addLinkTypeToPack('child-inherits', {
+        name: 'built',
+        chain: { subject_types: ['company'], object_types: ['project'] },
+      }, { lockDir });
+      expect(loadPackFromFile(path).link_types[0]!.chain).toMatchObject({
+        subject_types: ['company'], object_types: ['project'],
+      });
+    });
+  });
+
+  it('atomic mutations reject a truly undeclared chain endpoint', async () => {
+    await withEnv({ GBRAIN_HOME: tmpDir, GBRAIN_AUDIT_DIR: auditDir }, async () => {
+      seedPack('child-inherits-atomic', 'json', { extends: 'gbrain-base-v2', page_types: [] });
+      await expect(applyMutationsAtomic('child-inherits-atomic', [{
+        op: 'add_link_type', name: 'built',
+        chain: { subject_types: ['company'], object_types: ['artifact'] },
+      }], { lockDir })).rejects.toMatchObject({ code: 'INVALID_RESULT' });
     });
   });
 
