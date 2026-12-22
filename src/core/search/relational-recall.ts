@@ -213,22 +213,33 @@ async function resolveSeedScoped(
       liveReadPolicy: true,
     }
     : undefined;
+  const exactTypedTitle = async (sid: string): Promise<string | null> => {
+    if (!titleTypes.length) return null;
+    const attendanceMetaClause = titleTypes.includes('meeting')
+      ? " OR (p.type = 'source' AND (lower(COALESCE(p.frontmatter->>'subtype','')) IN ('meeting','transcript','call') OR lower(COALESCE(p.frontmatter->>'legacy_type','')) IN ('meeting','transcript','call') OR lower(p.slug) LIKE 'meetings/%' OR lower(p.slug) LIKE 'meeting/%' OR lower(p.slug) LIKE 'transcripts/%' OR lower(p.slug) LIKE 'transcript/%' OR lower(p.slug) LIKE 'calls/%')) OR (p.type = 'note' AND lower(COALESCE(p.frontmatter->>'legacy_type','')) IN ('meeting','transcript','call'))"
+      : '';
+    const titledParams: unknown[] = [sid, titleTypes, phrase.trim()];
+    const titledFilter = pageReadFilter('p', singleSourcePolicy, titledParams, true);
+    const titledCutoff = temporalBoundsClause('p', { beforeDate: policy.beforeDate, beforeDateInclusive: policy.beforeDateInclusive }, titledParams);
+    const titled = await execRelationalRaw<{ slug: string }>(
+      engine,
+      `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND ${titledFilter}${titledCutoff} AND (p.type = ANY($2::text[])${attendanceMetaClause})
+         AND lower(p.title) = lower($3) AND NOT ${retiredPageSql('p')} LIMIT 2`,
+      titledParams,
+    );
+    return titled.length === 1 ? titled[0].slug : null;
+  };
   for (const sid of sources) {
     let r = await resolveEntitySlugWithSource(engine, sid, phrase, resolveOpts);
-    if (r?.source === 'fallback_slugify' && titleTypes.length) {
-      const attendanceMetaClause = titleTypes.includes('meeting')
-        ? " OR (p.type = 'source' AND (lower(COALESCE(p.frontmatter->>'subtype','')) IN ('meeting','transcript','call') OR lower(COALESCE(p.frontmatter->>'legacy_type','')) IN ('meeting','transcript','call') OR lower(p.slug) LIKE 'meetings/%' OR lower(p.slug) LIKE 'meeting/%' OR lower(p.slug) LIKE 'transcripts/%' OR lower(p.slug) LIKE 'transcript/%' OR lower(p.slug) LIKE 'calls/%')) OR (p.type = 'note' AND lower(COALESCE(p.frontmatter->>'legacy_type','')) IN ('meeting','transcript','call'))"
-        : '';
-      const titledParams: unknown[] = [sid, titleTypes, phrase.trim()];
-      const titledFilter = pageReadFilter('p', singleSourcePolicy, titledParams, true);
-      const titledCutoff = temporalBoundsClause('p', { beforeDate: policy.beforeDate, beforeDateInclusive: policy.beforeDateInclusive }, titledParams);
-      const titled = await execRelationalRaw<{ slug: string }>(
-        engine,
-        `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND ${titledFilter}${titledCutoff} AND (p.type = ANY($2::text[])${attendanceMetaClause})
-           AND lower(p.title) = lower($3) AND NOT ${retiredPageSql('p')} LIMIT 2`,
-        titledParams,
-      );
-      if (titled.length === 1) r = { slug: titled[0].slug, source: 'exact_page' };
+    const typedTitle = (!r || r.source === 'fallback_slugify' || r.source === 'fuzzy_match' || r.source === 'prefix_expansion')
+      ? await exactTypedTitle(sid)
+      : null;
+    // A unique exact title in the chain's entry types is stronger evidence
+    // than a fuzzy/prefix guess or an invented fallback slug. An explicit
+    // exact-page or exact-alias hit keeps priority: it is identity evidence
+    // rather than a guess. Two typed titles (LIMIT 2) remain ambiguous.
+    if (typedTitle && (!r || r.source === 'fallback_slugify' || r.source === 'fuzzy_match' || r.source === 'prefix_expansion')) {
+      r = { slug: typedTitle, source: 'exact_page' };
     }
     if (!r || r.source === 'fallback_slugify') continue;
     const key = `${sid}:${r.slug}`;

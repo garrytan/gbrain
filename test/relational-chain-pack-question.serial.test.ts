@@ -113,7 +113,8 @@ beforeAll(async () => {
     }
     await engine.addLink('projects/widget-tool', 'companies/acme-example', 'the tool names acme as builder', 'built', 'frontmatter');
     await engine.addLink('projects/widget-tool', 'deals/widget-deal', 'the tool is proof for the deal', 'reference_for', 'markdown');
-    for (const [slug, type, title] of [['artifacts/widget-artifact', 'artifact', 'Widget Artifact'], ['labs/river-lab', 'lab', 'River Lab']] as const) {
+    // projects/river-lab is a deliberate same-title fuzzy-resolution decoy: the typed lab anchor must win it.
+    for (const [slug, type, title] of [['artifacts/widget-artifact', 'artifact', 'Widget Artifact'], ['labs/river-lab', 'lab', 'River Lab'], ['projects/river-lab', 'project', 'River Lab']] as const) {
       await engine.putPage(slug, { type: type as never, title, compiled_truth: `${title} body`, timeline: '' });
       await installFixtureChunks(engine, slug, [{ chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: `${title} body` }]);
     }
@@ -190,7 +191,7 @@ describe('schema-pack custom chain signatures', () => {
     expect(rows.find(r => r.relational?.role === 'answer')?.slug).toBe('artifacts/widget-artifact');
   }));
 
-  test('typed exact-title fallback seeds a pack-defined anchor type', () => withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {
+  test('typed exact-title resolution seeds a pack-defined anchor type', () => withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {
     const rows = await buildRelationalArm(engine, 'Which deals do the projects River Lab commissioned support?', {
       planner: true,
     });
