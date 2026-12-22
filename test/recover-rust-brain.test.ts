@@ -58,8 +58,8 @@ for (const brain of BRAINS) describe(brain.file, () => {
   let from: string, out: string, summary: RecoverSummary;
   /** v0.60.773.0 could not write a page stored in segments. */
   const segmented = brain.release !== 'v0.60.773.0';
-  /** The live pages of a backup are not where the guide's import commands look: a page removed after it was made is among them. */
-  const live = brain.kind === 'backup' ? 'pages-to-check' : 'pages', folderOf = (page: { folder: string }): string => page.folder === 'pages' ? live : page.folder;
+  /** The live pages of an older state are not where the guide's import commands look: a page removed later is among them. */
+  const live = brain.kind === 'backup' || brain.kind === 'shadow' ? 'pages-to-check' : 'pages', folderOf = (page: { folder: string }): string => page.folder === 'pages' ? live : page.folder;
   beforeAll(async () => {
     from = unpack(brain, brain.file.replace('.gz', ''));
     out = `${from}-out`;
@@ -108,7 +108,7 @@ for (const brain of BRAINS) describe(brain.file, () => {
       const { status, record } = one('pages', l => l.record.slug === page.slug && l.record.source_id === page.source);
       expect([status, record.frontmatter]).toEqual([page.folder === 'deleted-pages' ? 'deleted' : 'live', page.frontmatter]);
     }
-    const extra = brain.kind === 'shadow' ? ['doomed', 'seeded'].map(slug => `pages/default/notes/${slug}.md`) : [];
+    const extra = brain.kind === 'shadow' ? ['doomed', 'seeded'].map(slug => `${live}/default/notes/${slug}.md`) : [];
     expect(filesOf(out).filter(f => f.endsWith('.md'))).toEqual([...PAGES.map(p => `${folderOf(p)}/${p.source}/${p.slug}.md`), ...extra, ...(segmented ? [`${live}/default/${SEGMENTED.slug}.md`] : [])].sort());
     for (const type of filesOf(join(out, 'records'))) for (const line of recordsOf(out, type.replace('.jsonl', ''))) expect([line.kind, 'owner_only' in line, line.status === 'active']).toEqual([line.kind, false, false]);
   });
@@ -190,7 +190,7 @@ test('gbrain import takes every page the export puts in pages/, and the manifest
   odd.push(['memory/members/m1', true, {}], ['held/quarantine', true, { frontmatter: { quarantine: {} } }], ['held/private', true, { frontmatter: { visibility: 'private' } }], ['held/frontmatter-slug', true, { frontmatter: { slug: 'other/place' } }], ['held/open-fence', true, { compiled_truth: 'x\n<!--- gbrain:facts:begin -->\n| broken' }], ['held/visibility', true, { frontmatter: { visibility: 'Private' } }], ['held/a b', false, { frontmatter: { visibility: 'private' } }], ['odd/id-4', false, { title: 'T', compiled_truth: 'same', frontmatter: { id: 'one', quarantine: {} } }]);
   const pages: Array<[string, object]> = [...[...importable, ...refused].map((slug): [string, object] => [slug, {}]), ...odd.map(([slug, , more]): [string, object] => [slug, more])];
   exportRecords(memoryTable([OPEN, ...pages.map(([slug, more], i) => [`Pdefault\0${slug}`, JSON.stringify({ id: i + 1, source_id: 'default', slug, type: 'note', title: slug, frontmatter: {}, compiled_truth: `body of ${slug}`, timeline: '', tags: [], ...more })] as [string, string])]), out, summary);
-  expect(summary.pages).toEqual({ live: pages.length, deleted: 0 });
+  expect(summary.pages).toEqual({ live: pages.length, deleted: 0, hidden: 0 });
   const gbrain = async (...args: string[]): Promise<string> => { const run = await runCli(args, { home, cwd: home, timeoutMs: 110_000 }); expect(run.exitCode, run.stderr).toBe(0); return run.stdout; };
   await gbrain('init', '--pglite', '--no-embedding');
   const report = JSON.parse(await gbrain('import', join(out, 'pages', 'default'), '--source', 'default', '--no-embed', '--json'));
@@ -277,6 +277,17 @@ describe('what it cannot read', () => {
   test('a take says it was closed only when its record does, and that its page is deleted', () => {
     const { lines } = exported('take-status', [OPEN, ...pageRows(1, 'default', 'notes/a'), ...pageRows(2, 'default', 'notes/gone', { deleted_at_us: 5 }), take(1, 1), take(2, 1, { active: false }), take(3, 1, { superseded_by: 1 }), take(4, 2)]);
     expect(lines('takes').map(l => [l.status, l.page_slug, l.page_deleted])).toEqual([['unknown', 'notes/a', undefined], ['inactive', 'notes/a', undefined], ['inactive', 'notes/a', undefined], ['unknown', 'notes/gone', true]]);
+  });
+
+  test('what the old brain no longer showed is not among the pages to import, and says why', () => {
+    const held = (table: string, id: number): Row => [key([0x68, 0x0C], `${table}\0${id}`), '{"source_id":"default","request_id":null,"reason":"purge","marked_at_us":1}'];
+    const { root, summary, lines } = exported('hidden', [OPEN, ['Sold', '{"id":"old","config":{},"archived":true,"archived_at_us":1}'], ['Swork', '{"id":"work","config":{},"archived":false}'],
+      ...pageRows(1, 'default', 'a'), ...pageRows(2, 'default', 'b'), ...pageRows(3, 'old', 'a'), ...pageRows(4, 'old', 'c:d'), ...pageRows(5, 'old', 'gone', { deleted_at_us: 5 }), ...pageRows(6, 'work', 'a'), held('pages', 2), held('facts', 1), held('takes', 6), fact(1, 'one'), fact(6, 'six'), take(1, 1), take(6, 1)]);
+    const purged = 'held after a purge of something it was made from', archived = 'its source was archived';
+    expect(filesOf(root).filter(f => f.endsWith('.md'))).toEqual(['deleted-pages/old/gone.md', 'hidden-pages/_by-id/old/4.md', 'hidden-pages/default/b.md', 'hidden-pages/old/a.md', 'pages/default/a.md', 'pages/work/a.md']);
+    expect([summary.pages, summary.hidden_pages.map(p => [p.id, p.source_id, p.slug, p.reason])]).toEqual([{ live: 2, deleted: 1, hidden: 3 }, [[2, 'default', 'b', purged], [3, 'old', 'a', archived], [4, 'old', 'c:d', archived]]]);
+    expect(lines('pages').map(l => [l.record.id, l.status, l.status_reason])).toEqual([[1, 'live', undefined], [2, 'hidden', purged], [3, 'hidden', archived], [4, 'hidden', archived], [5, 'deleted', undefined], [6, 'live', undefined]]);
+    expect([...lines('facts'), ...lines('takes')].map(l => [l.record.id, l.status])).toEqual([[1, 'withdrawn_or_expired'], [6, 'unknown'], [1, 'unknown'], [6, 'inactive']]);
   });
 
   test('the Markdown of a page is private whatever the page said, and the JSON has what it said', () => {
@@ -416,6 +427,8 @@ describe('what it cannot read', () => {
     const from = unpack(NATIVE, 'half-written', data => { data[64 + 128 * (data[9]! & 1) + 8]! ^= 1; data[9]! &= ~4; });
     const summary = await recoverRustBrain(from, `${from}-out`);
     expect([summary.complete, summary.unreadable.map(u => u.kind)]).toEqual([false, ['newest save']]);
+    // The last save may have removed a page that this one still has.
+    expect([summary.check_first, existsSync(join(`${from}-out`, 'pages')), existsSync(join(`${from}-out`, 'pages-to-check', 'default', 'notes', 'beta.md'))]).toEqual([[expect.stringContaining('one save earlier')], false, true]);
     expect(summary.pages.live).toBeGreaterThan(0);
   });
 
@@ -485,12 +498,15 @@ describe('what it cannot read', () => {
     nothingLeft(out);
   });
 
-  test('an export of a backup says from when it is, everywhere, and where to look first', () => {
-    const from = unpack(BRAINS.find(b => b.kind === 'backup')!, 'dated.backup'), run = Bun.spawnSync(['bun', join(import.meta.dir, '..', 'scripts', 'recover-rust-brain.ts'), from, '--to', `${from}-out`]), said = /This backup is from 2026-12-22T08:06:27\.\d+Z\. .*pages-to-check\/.*#a-backup-can-hold-what-you-removed-later/;
+  test.each(['backup', 'shadow'] as const)('an export of an older state (%s) says so everywhere, and where to look first', kind => {
+    const why = kind === 'backup' ? 'This is a backup from 2026-12-22T08:06:27\\.\\d+Z\\.' : 'This is a copy that shadow mode kept .* use it and import nothing from here\\.';
+    const from = unpack(BRAINS.findLast(b => b.kind === kind)!, `dated-${kind}`), run = Bun.spawnSync(['bun', join(import.meta.dir, '..', 'scripts', 'recover-rust-brain.ts'), from, '--to', `${from}-out`]), said = new RegExp(`${why} .*pages-to-check/.*#look-first-pages-to-check`);
     expect(run.exitCode).toBe(0);
     expect(run.stderr.toString()).toMatch(said);
     expect(readFileSync(join(`${from}-out`, 'README.txt'), 'utf8')).toMatch(said);
-    expect(JSON.parse(readFileSync(join(`${from}-out`, 'manifest.json'), 'utf8')).backup_made_at).toStartWith('2026-12-22T08:06:27');
+    const manifest = JSON.parse(readFileSync(join(`${from}-out`, 'manifest.json'), 'utf8'));
+    expect(manifest.check_first).toEqual([expect.stringMatching(new RegExp(`^${why}$`))]);
+    expect(manifest.backup_made_at).toEqual(kind === 'backup' ? expect.stringMatching(/^2026-12-22T08:06:27/) : null);
     expect(existsSync(join(`${from}-out`, 'pages'))).toBe(false);
   });
 
@@ -499,6 +515,9 @@ describe('what it cannot read', () => {
     expect(await failure(() => recoverRustBrain(newer, out))).toBe('unknown_format');
     expect(await failure(() => recoverRustBrain(FIXTURES, out))).toBe('not_a_store');
     expect(await failure(() => recoverRustBrain(join(work, 'missing'), out))).toBe('not_a_store');
+    const bare = unpack(NATIVE, 'no-format');
+    rmSync(join(bare, 'FORMAT'));
+    await expect(recoverRustBrain(bare, out)).rejects.toThrow('The file FORMAT is missing');
     writeFileSync(join(work, 'dump.sql'), 'SELECT 1;');
     await writeBackupArchive(join(work, 'pglite.backup'), { kind: 'gbrain-pglite' }, [{ path: 'dump.sql', file: join(work, 'dump.sql') }]);
     expect(await failure(() => recoverRustBrain(join(work, 'pglite.backup'), out))).toBe('not_a_rust_backup');

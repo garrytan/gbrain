@@ -40,16 +40,17 @@ folder. The export needs free space for that copy and for the text itself, and a
 
 | Path | What it holds | Can gbrain import it? |
 |---|---|---|
-| `pages/<source>/` | Live pages, as Markdown. Each one is marked private. For a backup, this folder is called `pages-to-check/` | Yes, but [look through those of a backup first](#a-backup-can-hold-what-you-removed-later) |
+| `pages/<source>/` | Live pages, as Markdown. Each one is marked private. In an export of a backup or another older state, this folder is called `pages-to-check/` | Yes, but [look through `pages-to-check/` first](#look-first-pages-to-check) |
 | `deleted-pages/<source>/` | Pages that had been deleted, marked private as well | Yes, but that brings them back |
+| `hidden-pages/<source>/` | Pages that were not deleted but that the old brain no longer showed, marked private as well. `manifest.json` gives each one's reason under `hidden_pages`: its source was archived, or a purge held it back | Yes, but that shows them again |
 | `pages-with-tables.jsonl` | The text, as it was stored, of each page that had a table of facts or takes | No, see [below](#facts-and-takes) |
 | `records/<type>.jsonl` | Every record of the brain, one JSON object per line | No, for reading only |
 | `<folder>/_by-id/<source>/` | Pages of that folder that `gbrain import` would skip or save under another name, or that not every computer can store under their own name | One at a time, see below |
-| `backup-files/` | For a backup: the other files it held, such as the notes folder | Copy them where you want them |
+| `backup-files/` | For a backup: the other files it held, such as the notes folder. They are not marked private | Copy them where you want them, but [look first](#look-first-pages-to-check): what was removed later is still in them |
 | `manifest.json` | Counts per record type, what was unreadable, and the size and SHA-256 of every file | No |
 | `README.txt` | A short version of this page | No |
 
-If you exported a backup file, [read this first](#a-backup-can-hold-what-you-removed-later). Then import the pages into a new brain. Make it first, all in one terminal, and keep that terminal for the rest of this page:
+If the export has a folder `pages-to-check/`, [read this first](#look-first-pages-to-check). Then import the pages into a new brain. Make it first, all in one terminal, and keep that terminal for the rest of this page:
 
 ```bash
 unset GBRAIN_DATABASE_URL DATABASE_URL
@@ -78,23 +79,32 @@ gbrain sources add work --path ~/old-brain-export/pages/work --force
 gbrain import ~/old-brain-export/pages/work --source work
 ```
 
-### A backup can hold what you removed later
+### Look first: `pages-to-check/`
 
-A backup is the brain as it was on one day. What you deleted, purged or withdrew after that is still in it, and the script cannot know
-about it. An import would bring it back. So for a backup the live pages are in `pages-to-check/` and not in `pages/`, and the script
-prints the day the backup was made. `manifest.json` has it as `backup_made_at`.
+Some exports are not the brain as it was at the end, but an older state of it. What was deleted, purged or withdrawn after that is
+still in them, and the script cannot know about it. An import would bring it back. So the live pages are then in `pages-to-check/` and
+not in `pages/`. The script says why, and `manifest.json` has it under `check_first`:
+
+- **A backup** is the brain as it was on one day. The day is in `manifest.json` as `backup_made_at`.
+- **The newest save is damaged**, so the script read the one before it.
+- **A shadow copy** is what `gbrain engine shadow` kept beside a Postgres or PGLite brain. If you still have that brain, use it, and
+  import nothing from the copy.
+
+What to do:
 
 1. If the old `.gbrain` folder is still there, look in its file `purge-events.jsonl`. It has a line for each purge, with the time
    (`recorded_at`) and, when a whole page was purged, its name (`slug`). It does not list ordinary deletions or withdrawn facts.
 2. Look through `pages-to-check/`. Delete each page you had removed, and take out any text you had removed from a page.
-3. Rename the folder to `pages`, and go on with the commands above:
+3. Rename the folder to `pages`, and go on with the commands above. Where `manifest.json` names a file in `pages-to-check/`, it is then
+   in `pages/`:
 
    ```bash
    mv ~/old-brain-export/pages-to-check ~/old-brain-export/pages
    ```
 
-A fact you withdrew after that day has the status `unknown` in `records/facts.jsonl`. The JSON files still hold the pages you
-removed, too. If you copied the brain folder by hand some time ago, all of this is true for that copy as well, but the script cannot tell.
+A fact withdrawn after that time has the status `unknown` in `records/facts.jsonl`. The JSON files still hold the pages you removed, and
+so do the notes in `backup-files/`: check those too before you use that folder as a source. If you copied the brain folder by hand some
+time ago, all of this is true for that copy as well, but the script cannot tell.
 
 ### Let your agent read the pages
 
@@ -158,8 +168,8 @@ that one: the lines above it, between the two `---`, keep the page private.
 
 The `status` on each line helps:
 
-- `withdrawn_or_expired`: the fact was withdrawn, replaced, or is past its end date. `status_reason` says which.
-- `inactive`: the take had been replaced or closed.
+- `withdrawn_or_expired`: the fact was withdrawn, replaced, held back by a purge, or is past its end date. `status_reason` says which.
+- `inactive`: the take had been replaced, closed, or held back by a purge.
 - `unknown`: nothing says that it ended. That does not mean it is still true: the page or the note it came from can be gone. The script
   does not work this out, so check it yourself.
 
@@ -221,7 +231,10 @@ still encrypted. Settings are exported as they are, so `config.jsonl` can hold a
 
 ## If the export fails
 
-- `corrupt`: part of the record file is damaged. Try a backup of the brain, and read [what a backup can still hold](#a-backup-can-hold-what-you-removed-later).
+- `corrupt`: part of the record file is damaged. Try a backup of the brain, and read [what a backup can still hold](#look-first-pages-to-check).
+- `not_a_store`: the folder does not have the files `FORMAT` and `records.redb`, or only one of them. If `FORMAT` is missing, the release
+  below writes it again when it opens the brain.
+- `bad_format_file`: the file `FORMAT` is damaged. Take the one from a backup of the same brain.
 - `mixed_brains`: the files `FORMAT` and `records.redb` in the folder come from two different brains. Put the two that belong together
   in one folder.
 - `store_in_use`: something wrote to the brain during the copy. Stop it and run the script again.
@@ -241,4 +254,4 @@ gbrain engine install rust
 ```
 
 To read a backup of a Rust brain, run the script on the backup file. There is no need to restore it first, but
-[look through its pages before you import them](#a-backup-can-hold-what-you-removed-later).
+[look through its pages before you import them](#look-first-pages-to-check).
