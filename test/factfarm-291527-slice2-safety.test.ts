@@ -11,9 +11,8 @@
  *   apply applySlotEnds so learned agrees with recall.
  * - FF-6 (P1): #11165 7/7 negative controls across exact-fingerprint write paths (findCaptureDuplicate,
  *   decideSingleFact, publishConversationFacts) AND read paths (collapseFactReads / recall).
- * - FF-7 (P1): dated kind='event' identity preserved across distinct UTC calendar dates (2025 vs 2026)
- *   on write AND read, while same-day and undated repeats still deduplicate.
- * - FF-3 (P0): multi-page support for one fact is not covered here; it ships in its own PR.
+ * - FF-3 (P0, one fact stated by two pages) and FF-7 (P1, one event on two dates) are not covered here; each ships in
+ *   its own PR.
  * - False-merge boundaries: distinct people, speakers, visibilities, and sources preserved.
  * - Matrix dispositions for FF-1/FF-2 (GBRA-1940 Slice 1) and FF-4/FF-5 (PR 2, zero blanket cosine drop).
  *
@@ -28,19 +27,18 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { publishConversationFacts } from '../src/core/facts/conversation-publication.ts';
 import { writeDerivedFacts } from '../src/core/persistence/derived-facts.ts';
-import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
 import {
   EXPLICIT_DUPLICATE_THRESHOLD, NEAR_DUPLICATE_THRESHOLD,
   findCaptureDuplicate,
 } from '../src/core/facts/capture-dedup.ts';
 import { decideSingleFact } from '../src/core/facts/single-prepare.ts';
-import { checkFactAgainstSaved } from '../src/core/facts/backstop.ts';
+import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { duplicateFactsRepair, findDuplicateFacts } from '../src/core/repair/duplicate-facts.ts';
-import { prepareManagedFactsMutation } from '../src/core/persistence/facts-prepare.ts';
+import { prepareForgetMutation } from '../src/core/persistence/forget-prepare.ts';
 import type { WriteRequest } from '../src/core/persistence/model.ts';
 import { runPhaseLearningDerive } from '../src/core/learning/derive.ts';
 import { readLearned } from '../src/core/learning/read.ts';
-import { undoItems } from '../src/core/learning/decide.ts';
+import { keepItems, undoItems } from '../src/core/learning/decide.ts';
 import { valueHash } from '../src/core/chronicle/ontology.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
@@ -364,34 +362,6 @@ for (const backend of testBackends()) {
       expect(repeat.candidate?.fact).toBe('Clock drift threshold is 5ms.');
     });
 
-    test('FF-7 (dated event identity): distinct-year kind=event rows (2025-03-15 vs 2026-03-15) stay distinct across DB and recall, while same-day repeats still deduplicate', async () => {
-      const claim = 'Northwind completed its annual security audit.';
-      await seedConversationPage('conversations/audit-2025', claim);
-      await seedConversationPage('conversations/audit-2026', claim);
-      await seedConversationPage('conversations/audit-2026-repeat', claim);
-
-      const pub2025 = await publishConv(SRC, 'conversations/audit-2025', [
-        { entity_slug: NORTHWIND, fact: claim, kind: 'event', visibility: 'world', source: CONV_SOURCE, valid_from: new Date('2025-03-15T00:00:00Z') },
-      ], { scope: 'full' });
-      expect(pub2025.facts_inserted).toBe(1);
-
-      const pub2026 = await publishConv(SRC, 'conversations/audit-2026', [
-        { entity_slug: NORTHWIND, fact: claim, kind: 'event', visibility: 'world', source: CONV_SOURCE, valid_from: new Date('2026-03-15T00:00:00Z') },
-      ], { scope: 'full' });
-      expect(pub2026.facts_inserted).toBe(1);
-      expect(pub2026.duplicates_skipped).toBe(0);
-
-      // Same-day repeat (2026-03-15) deduplicates onto the 2026 event row.
-      const pub2026Repeat = await publishConv(SRC, 'conversations/audit-2026-repeat', [
-        { entity_slug: NORTHWIND, fact: claim, kind: 'event', visibility: 'world', source: CONV_SOURCE, valid_from: new Date('2026-03-15T14:30:00Z') },
-      ], { scope: 'full' });
-      expect(pub2026Repeat.facts_inserted).toBe(0);
-      expect(pub2026Repeat.duplicates_skipped).toBe(1);
-
-      expect(await activeFactsFor(NORTHWIND)).toHaveLength(2);
-      expect((await recallActive(NORTHWIND)).facts).toHaveLength(2);
-    });
-
     test('False-merge boundaries & 9-family matrix dispositions: distinct people, speakers, visibilities, sources, and zero blanket cosine threshold change (FF-1/2 GBRA-1940, FF-4/5 PR 2)', async () => {
       // Distinct people (FM-PEOPLE)
       await seedConversationPage('conversations/fm-people', 'Alice and Bob prefer async reviews.');
@@ -491,7 +461,7 @@ for (const backend of testBackends()) {
       expect(acme2Ledger).toHaveLength(1);
     });
 
-    test('RT-7 & repair integration: cosine fallback blocks #11165 exact-vetoed & distinct-day events, backstop/remember pass valid_from, and repair duplicate-facts skips unsafe collisions', async () => {
+    test('RT-7 & repair integration: cosine fallback blocks #11165 exact-vetoed pairs, and repair duplicate-facts skips unsafe collisions', async () => {
       const model = 'openai:text-embedding-3-large';
       const dims = 1536;
       await engine.setConfig('facts.supersession_thresholds', JSON.stringify({ [`${model}@${dims}`]: 0.90 }));
@@ -522,67 +492,7 @@ for (const backend of testBackends()) {
       );
       expect(signDec.status).toBe('inserted');
 
-      // 2. Distinct-day kind='event' MUST NOT supersede by cosine in decideSingleFact OR checkFactAgainstSaved.
-      await engine.insertFact({
-        fact: 'Alice Example hosted quarterly demo',
-        kind: 'event',
-        entity_slug: ALICE,
-        visibility: 'world',
-        source: 'sync:import',
-        valid_from: new Date('2025-03-15T10:00:00Z'),
-        embedding: nearSameVec(1),
-        embedding_model: model,
-      }, { source_id: SRC });
-      const evCosine = await decideSingleFact(
-        engine,
-        SRC,
-        { fact: 'Alice Example hosted quarterly demo', kind: 'event', visibility: 'world', entity_slug: ALICE, valid_from: '2026-03-15T10:00:00Z' },
-        nearSameVec(0.99),
-        model,
-        'sync:import',
-      );
-      expect(evCosine.status).toBe('inserted');
-      const bsCheck = await checkFactAgainstSaved(
-        engine,
-        SRC,
-        {
-          fact: 'Alice Example hosted quarterly demo',
-          kind: 'event',
-          visibility: 'world',
-          entity_slug: ALICE,
-          valid_from: new Date('2026-03-15T10:00:00Z'),
-          embedding: nearSameVec(0.99),
-          embedding_model: model,
-        },
-        { source: 'sync:import' },
-      );
-      expect(bsCheck.verdict).toBe('new');
-
-      // 3. Managed remember passes valid_from through memory-prepare/memory-mutations so distinct-day events stay distinct.
-      const r1 = await dispatchToolCall(engine, 'remember', {
-        fact: 'Bob Example attended summit',
-        kind: 'event',
-        entity: BOB,
-        visibility: 'world',
-        provenance: 'user-manual',
-        content_origin: 'user_said',
-        valid_from: '2025-04-01T12:00:00Z',
-      }, { remote: false, sourceId: SRC });
-      const r2 = await dispatchToolCall(engine, 'remember', {
-        fact: 'Bob Example attended summit',
-        kind: 'event',
-        entity: BOB,
-        visibility: 'world',
-        provenance: 'user-manual',
-        content_origin: 'user_said',
-        valid_from: '2026-04-01T12:00:00Z',
-      }, { remote: false, sourceId: SRC });
-      expect(r1.isError).toBeFalsy();
-      expect(r2.isError).toBeFalsy();
-      const summitRows = (await activeFactsFor(BOB)).filter(f => f.fact === 'Bob Example attended summit');
-      expect(summitRows).toHaveLength(2);
-
-      // 4. repair/duplicate-facts (findDuplicateFacts + apply) ignores #11165 & distinct-day event pairs,
+      // 2. repair/duplicate-facts (findDuplicateFacts + apply) ignores #11165 pairs,
       // while collapsing genuine duplicate rows.
       await seedConversationPage('conversations/rep-1', 'Northwind uses Go.');
       await seedConversationPage('conversations/rep-2', 'Northwind uses Go.');
@@ -599,7 +509,6 @@ for (const backend of testBackends()) {
       const claimsInGroups = groups.map(g => g.claim);
       expect(claimsInGroups).not.toContain('Latency changed by 5 ms');
       expect(claimsInGroups).not.toContain('Latency changed by -5 ms');
-      expect(claimsInGroups).not.toContain('Bob Example attended summit');
       const goGroup = groups.find(g => g.claim === 'Northwind Example uses Go.');
       expect(goGroup).toBeDefined();
       expect(goGroup!.retire).toHaveLength(1);
@@ -626,8 +535,8 @@ for (const backend of testBackends()) {
       expect(goSurvivors).toHaveLength(1);
     });
 
-    test('P2-RT-2: activeUnlinkedCopy honors #11165 and distinct-day event guards', async () => {
-      // P2-RT-2: coexisting unlinked #11165 pair (-5ms vs 5ms) and distinct-day events ->
+    test('P2-RT-2: activeUnlinkedCopy honors the #11165 guard', async () => {
+      // P2-RT-2: coexisting unlinked #11165 pair (-5ms vs 5ms) ->
       // linking the older claim onto an entity MUST NOT supersede the contrasting/newer unlinked row.
       const uNeg = await dispatchToolCall(engine, 'remember', {
         fact: 'Offset changed by -5ms',
@@ -668,332 +577,170 @@ for (const backend of testBackends()) {
         [uPosId],
       );
       expect(posStillActive[0]?.expired_at).toBeNull();
-
-      // Distinct-day unlinked events: linking 2025 event onto BOB MUST NOT supersede 2026 unlinked event!
-      const ev25 = await dispatchToolCall(engine, 'remember', {
-        fact: 'Annual offsite held in Tahoe',
-        kind: 'event',
-        visibility: 'world',
-        provenance: 'user-manual',
-        content_origin: 'user_said',
-        valid_from: '2025-06-15T12:00:00Z',
-        infer_entity: false,
-      }, { remote: false, sourceId: SRC });
-      const ev26 = await dispatchToolCall(engine, 'remember', {
-        fact: 'Annual offsite held in Tahoe',
-        kind: 'event',
-        visibility: 'world',
-        provenance: 'user-manual',
-        content_origin: 'user_said',
-        valid_from: '2026-06-15T12:00:00Z',
-        infer_entity: false,
-      }, { remote: false, sourceId: SRC });
-      const ev25Id = Number((JSON.parse(ev25.content[0]!.text) as { id: string }).id);
-      const ev26Id = Number((JSON.parse(ev26.content[0]!.text) as { id: string }).id);
-      expect(ev26Id).not.toBe(ev25Id);
-      const linkedEv25 = await dispatchToolCall(engine, 'remember', {
-        fact: 'Annual offsite held in Tahoe',
-        kind: 'event',
-        entity: BOB,
-        visibility: 'world',
-        provenance: 'user-manual',
-        content_origin: 'user_said',
-        valid_from: '2025-06-15T12:00:00Z',
-      }, { remote: false, sourceId: SRC });
-      expect(linkedEv25.isError).toBeFalsy();
-      const linkedEvBody = JSON.parse(linkedEv25.content[0]!.text) as { superseded_fact_id?: string };
-      expect(Number(linkedEvBody.superseded_fact_id)).toBe(ev25Id);
-      const ev26StillActive = await engine.executeRaw<{ id: number | string; expired_at: unknown }>(
-        `SELECT id, expired_at FROM facts WHERE id = $1`,
-        [ev26Id],
-      );
-      expect(ev26StillActive[0]?.expired_at).toBeNull();
     });
-
-    // DATE-1..3: an event stated without a date is stored at its page's date; that date must not make it a different event.
-    const DATED_EVENT = 'Bob Example presented at the design summit.';
-
-    async function datedBob() {
-      await importFromContent(engine, BOB, '---\ntype: person\ntitle: Bob Example\ndate: 2024-06-01\n---\n\nBob Example works on design.\n', { noEmbed: true, sourceId: SRC });
-    }
-
-    async function rememberEvent(extra: Record<string, unknown> = {}) {
-      const res = await dispatchToolCall(engine, 'remember', {
-        fact: DATED_EVENT, kind: 'event', entity: BOB, visibility: 'world', provenance: 'user-manual', content_origin: 'user_said', ...extra,
-      }, { remote: false, sourceId: SRC });
-      expect(res.isError ? res.content[0]!.text : null).toBeNull();
-      return JSON.parse(res.content[0]!.text) as { id: string; status: string };
-    }
-
-    const datedEventRows = async () => (await activeFactsFor(BOB)).filter(f => f.fact === DATED_EVENT);
-
-    test('DATE-1 (remember): repeating a dated event without its date on a dated entity page is a duplicate, and a different stated date is not', async () => {
-      await datedBob();
-      const first = await rememberEvent({ valid_from: '2025-01-10' });
-      const repeat = await rememberEvent();
-      expect({ status: repeat.status, id: repeat.id, rows: (await datedEventRows()).length }).toEqual({ status: 'duplicate', id: first.id, rows: 1 });
-      expect((await rememberEvent({ valid_from: '2026-01-10' })).status).toBe('inserted');
-      expect(await datedEventRows()).toHaveLength(2);
-    });
-
-    test('DATE-2 (remember with a typed claim): the undated repeat of a dated typed event keeps one active row', async () => {
-      await datedBob();
-      const claim = { claim_metric: 'attendees', claim_value: 40, claim_unit: 'people' };
-      const first = await rememberEvent({ ...claim, valid_from: '2025-01-10' });
-      const repeat = await rememberEvent(claim);
-      expect({ status: repeat.status, id: repeat.id, rows: (await datedEventRows()).length }).toEqual({ status: 'duplicate', id: first.id, rows: 1 });
-    });
-
-    async function extractManaged(facts: Array<{ kind: string; valid_from: string | null }>) {
-      const page = (await engine.readPageSnapshot(BOB, { sourceId: SRC }))!;
-      const [source] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id = $1', [SRC]);
-      const principal = { kind: 'local_cli' as const, id: randomUUID() };
-      const row = {
-        id: randomUUID(), request_id: randomUUID(), sequence: '1', principal_kind: principal.kind, principal_id: principal.id, operation: 'extract_facts',
-        source_id: SRC, source_incarnation: source!.incarnation, slug: BOB, page_id: page.page.id, state: 'queued',
-        intent: {
-          kind: 'managed_facts_entity', batchKey: randomUUID(), inputDigest: randomUUID(), expected_revision: page.revision,
-          facts: facts.map(f => ({ fact: DATED_EVENT, visibility: 'world', entity_slug: BOB, source: 'mcp:extract_facts', embedding: null, valid_until: null, ...f })),
-        },
-        authority: { version: 1, sourceId: SRC, sourceIncarnation: source!.incarnation, principal, remote: false, scopes: ['write'], operations: null, slugPrefixes: null },
-      } as unknown as WriteRequest;
-      const prepared = await prepareManagedFactsMutation(engine, row, { engine: engine.kind });
-      return maintenanceTransaction(engine, async tx => {
-        await prepared.validate?.(tx);
-        return await prepared.apply(tx) as { inserted: number; duplicate: number; fact_ids: number[] };
-      });
-    }
-
-    test('DATE-3 (managed extract_facts): an undated copy of a dated event is a duplicate of the stored row and of an earlier copy in the same batch', async () => {
-      await datedBob();
-      const stored = await extractManaged([{ kind: 'event', valid_from: '2025-01-10T00:00:00.000Z' }]);
-      expect(stored).toMatchObject({ inserted: 1, duplicate: 0 });
-      expect(await extractManaged([{ kind: 'event', valid_from: null }])).toMatchObject({ inserted: 0, duplicate: 1, fact_ids: stored.fact_ids });
-      expect(await datedEventRows()).toHaveLength(1);
-
-      await engine.executeRaw('DELETE FROM facts');
-      await datedBob();
-      const batch = await extractManaged([
-        { kind: 'event', valid_from: '2025-01-10T00:00:00.000Z' }, { kind: 'event', valid_from: null }, { kind: 'fact', valid_from: null },
-        { kind: 'event', valid_from: '2026-01-10T00:00:00.000Z' },
-      ]);
-      expect(batch).toMatchObject({ inserted: 2, duplicate: 2 });
-      expect(batch.fact_ids[1]).toBe(batch.fact_ids[0]!);
-      expect((await datedEventRows()).map(r => r.valid_from!.slice(0, 10))).toEqual(['2025-01-10', '2026-01-10']);
-    });
-
-    const MOVED = 'Alice Example moved to Oslo.';
-    const day = (n: number) => new Date(Date.UTC(2025, 0, 1 + n)).toISOString().slice(0, 10);
-
-    /** One conversation per entry, published in the given order: an event stated on that day (null: the row has no date). */
-    async function mentionMove(days: Array<number | null>) {
-      for (const n of days) {
-        const slug = `conversations/oslo-${n ?? 'undated'}`;
-        await seedConversationPage(slug, MOVED);
-        await publishConv(SRC, slug, [{ entity_slug: ALICE, fact: MOVED, kind: 'event', visibility: 'world', source: CONV_SOURCE,
-          ...(n === null ? {} : { valid_from: new Date(`${day(n)}T09:00:00Z`) }) }], { scope: 'full' });
-      }
-    }
-
-    async function clearMentions() {
-      for (const table of ['learning_items', 'facts']) await engine.executeRaw(`DELETE FROM ${table}`);
-    }
 
     async function call(op: string, params: Record<string, unknown>) {
       const res = await dispatchToolCall(engine, op, params, { remote: false, sourceId: SRC });
-      expect(res.isError).toBeFalsy();
-      return JSON.parse((res.content[0] as { text: string }).text);
+      return { isError: res.isError === true, text: (res.content[0] as { text: string }).text };
     }
 
-    /** How many facts each reader shows for the move, and the dates recall gives them. */
-    async function shownMoves() {
-      const recalled = (await recallActive(ALICE)).facts as Array<{ valid_from?: string | null }>;
-      const found = await call('query', { query: 'Where did Alice Example move?', expand: false });
-      const card = (await call('entity', { name: ALICE })) as { card: { active_fact_count: number; recent_facts?: unknown[] } };
-      await runPhaseLearningDerive(engine, { runId: randomUUID(), dryRun: false });
-      const learned = await readLearned(engine, localCtx(), { sourceIds: [SRC], since: new Date('2000-01-01T00:00:00Z'), limit: 20 });
-      return {
-        recall: recalled.length,
-        query: ((Array.isArray(found) ? found : found.results) as Array<{ result_type?: string }>).filter(r => r.result_type === 'fact').length,
-        card: card.card.active_fact_count,
-        cardFacts: card.card.recent_facts?.length ?? 0,
-        learned: learned.items.filter(i => i.kind === 'fact_added').length,
-        dates: recalled.map(f => f.valid_from?.slice(0, 10) ?? null).sort(),
+    async function rememberFor(fact: string, entity: string, extra: Record<string, unknown> = {}) {
+      const res = await call('remember', { fact, entity, visibility: 'world', provenance: 'user-manual', content_origin: 'user_said', ...extra });
+      expect(res.isError ? res.text : null).toBeNull();
+      return JSON.parse(res.text) as { id: string; status: string };
+    }
+
+    test('EVENT-1: a yearly event is one fact, as before FF-7, so no reported save disappears when the page is rebuilt', async () => {
+      const claim = 'Bob Example passed the annual audit';
+      const first = await rememberFor(claim, BOB, { kind: 'event', valid_from: '2025-03-15' });
+      const second = await rememberFor(claim, BOB, { kind: 'event', valid_from: '2026-03-15' });
+      expect([first.status, second.status, second.id]).toEqual(['inserted', 'duplicate', first.id]);
+      const before = (await activeFactsFor(BOB)).map(f => [f.fact, f.valid_from?.slice(0, 10)]);
+      await runExtractFacts(engine, { sourceId: SRC, slugs: [BOB] });
+      expect(before).toEqual([[claim, '2025-03-15']]);
+      expect((await activeFactsFor(BOB)).map(f => [f.fact, f.valid_from?.slice(0, 10)])).toEqual(before);
+    });
+
+    test('CASE-1: one claim in other capitals is one fact, and capitals inside a path or a code symbol keep two', async () => {
+      const same: Array<[string, string]> = [
+        ['Alice Example likes TEA', 'Alice Example likes tea'],
+        ['Alice Example works at LinkedIn', 'Alice Example works at Linkedin'],
+        ['Alice Example prefers Dark Roast coffee', 'Alice Example prefers dark roast coffee'],
+        ['Alice Example uses GPT-4', 'Alice Example uses gpt-4'],
+        ['Alice Example writes Node.js', 'Alice Example writes node.js'],
+        ['Alice Example teaches TCP/IP', 'Alice Example teaches tcp/ip'],
+      ];
+      const different: Array<[string, string]> = [
+        ['Alice Example keeps config in /etc/App', 'Alice Example keeps config in /etc/app'],
+        ['Alice Example exports My_Table', 'Alice Example exports my_table'],
+      ];
+      for (const [pairs, status, shown] of [[same, 'duplicate', 1], [different, 'inserted', 2]] as const) {
+        for (const [a, b] of pairs) {
+          await engine.executeRaw('DELETE FROM facts');
+          expect((await rememberFor(a, ALICE)).status).toBe('inserted');
+          expect({ b, status: (await rememberFor(b, ALICE)).status }).toEqual({ b, status });
+
+          await engine.executeRaw('DELETE FROM facts');
+          await engine.insertFacts([a, b].map((fact, i) => ({ entity_slug: ALICE, fact, kind: 'fact' as const, visibility: 'world' as const, source: CONV_SOURCE, source_markdown_slug: ALICE, row_num: i + 1 })), { source_id: SRC });
+          expect({ b, recalled: (await recallActive(ALICE)).facts.length }).toEqual({ b, recalled: shown });
+          expect({ b, surplus: (await findDuplicateFacts(engine, [SRC])).flatMap(g => g.retire).length }).toEqual({ b, surplus: 2 - shown });
+        }
+      }
+    }, 120_000);
+
+    test('FORGET-1: forgetting -5ms is refused while 5ms is active, and takes both when the caller says so', async () => {
+      const minus = await rememberFor('Clock drift was -5ms', NORTHWIND);
+      const plus = await rememberFor('Clock drift was 5ms', NORTHWIND);
+      expect(plus.status).toBe('inserted');
+      const refused = await call('forget', { id: minus.id });
+      expect(refused.isError).toBe(true);
+      expect(refused.text).toContain('claim_lookalike');
+      expect(refused.text).toContain(`#${plus.id}`);
+      expect(await activeFactsFor(NORTHWIND)).toHaveLength(2);
+      expect(await tombstoneCount()).toBe(0);
+
+      const both = await call('forget', { id: minus.id, include_lookalikes: true });
+      expect(both.isError ? both.text : null).toBeNull();
+      expect(await activeFactsFor(NORTHWIND)).toHaveLength(0);
+    });
+
+    test('FORGET-2: forget still removes every copy of one claim in one call', async () => {
+      const { ids } = await engine.insertFacts([1, 2].map(row_num => ({ entity_slug: ALICE, fact: 'Alice Example keeps bees', kind: 'fact' as const, visibility: 'world' as const, source: CONV_SOURCE, source_markdown_slug: ALICE, row_num })), { source_id: SRC });
+      const res = await call('forget', { id: String(ids[0]) });
+      expect(res.isError ? res.text : null).toBeNull();
+      expect(await activeFactsFor(ALICE)).toHaveLength(0);
+    });
+
+    test('FORGET-3 (remote=true): a remote caller is refused without the other fact being named', async () => {
+      const provider = new GBrainOAuthProvider({
+        sql: sqlQueryForEngine(engine),
+        transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))),
+      });
+      const minted = await mintLegacyToken(engine, { name: `remote-forget-${randomUUID().slice(0, 8)}`, scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: [SRC] });
+      await readsUnscopedOnPurpose(engine, minted.id);
+      __resetPrivateVisibilityCacheForTests();
+      const auth = await provider.verifyAccessToken(minted.token) as unknown as AuthInfo;
+      const remote = { remote: true, transport: 'http', auth, sourceId: SRC } as const;
+      const ids: string[] = [];
+      for (const fact of ['Clock drift was -5ms', 'Clock drift was 5ms']) {
+        const saved = await dispatchToolCall(engine, 'remember', { fact, entity: NORTHWIND, visibility: 'world', provenance: 'remote test' }, remote);
+        expect(saved.isError ? saved.content[0] : null).toBeNull();
+        ids.push(String((JSON.parse((saved.content[0] as { text: string }).text) as { id: string }).id));
+      }
+      const refused = await dispatchToolCall(engine, 'forget', { id: ids[0]! }, remote);
+      const text = (refused.content[0] as { text: string }).text;
+      expect(refused.isError).toBe(true);
+      expect(text).toContain('claim_lookalike');
+      expect(text).not.toContain(`#${ids[1]}`);
+      expect(await activeFactsFor(NORTHWIND)).toHaveLength(2);
+
+      const both = await dispatchToolCall(engine, 'forget', { id: ids[0]!, include_lookalikes: true }, remote);
+      expect(both.isError ? both.content[0] : null).toBeNull();
+      expect(await activeFactsFor(NORTHWIND)).toHaveLength(0);
+    });
+
+    test('KEEP-1: keep all settles the item of every copy the shown item stands for, also when the shown one was kept before', async () => {
+      const seed = async (first: string) => {
+        for (const table of ['learning_items', 'facts']) await engine.executeRaw(`DELETE FROM ${table}`);
+        const { ids } = await engine.insertFacts([1, 2].map(row_num => ({ entity_slug: BOB, fact: 'Bob Example keeps bees', kind: 'fact' as const, visibility: 'world' as const, source: CONV_SOURCE, source_markdown_slug: BOB, row_num })), { source_id: SRC });
+        for (const [i, id] of ids.entries()) {
+          await engine.executeRaw(`INSERT INTO learning_items (run_id, source_id, kind, target_table, target_id, subject_slug, subject_source_id, state) VALUES ($1::uuid, $2, 'fact_added', 'facts', $3, $4, $2, $5)`,
+            [randomUUID(), SRC, id, BOB, i === 0 ? first : 'pending']);
+        }
       };
+      const states = async () => (await engine.executeRaw<{ state: string }>('SELECT state FROM learning_items ORDER BY id')).map(r => r.state);
+      for (const first of ['pending', 'kept']) {
+        await seed(first);
+        const decisions = await keepItems(engine, localCtx(), [SRC], 'all');
+        expect({ first, decided: decisions.map(d => d.status), states: await states() }).toEqual({ first, decided: ['kept'], states: ['kept', 'kept'] });
+        expect(await keepItems(engine, localCtx(), [SRC], 'all')).toEqual([]);
+      }
+    });
+
+    /** The stored write request `learned_undo` makes for one fact. */
+    async function undoRequest(id: number, slug: string) {
+      const page = (await engine.readPageSnapshot(slug, { sourceId: SRC }))!;
+      return {
+        operation: 'forget', id: randomUUID(), request_id: randomUUID(), source_id: SRC, slug, page_id: page.page.id, worktree_id: null, intent: { id: String(id), only_copy: true },
+        authority: { version: 1, remote: false, principal: { kind: 'local_cli', id: randomUUID() }, sourceId: SRC, slugPrefixes: null },
+      } as unknown as WriteRequest;
     }
-    const shown = (n: number, dates: Array<string | null>) => ({ recall: n, query: n, card: n, cardFacts: n, learned: n, dates });
 
-    test('WINDOW-1: an event restated within 60 days is one fact, and at 61 days it is two', async () => {
-      for (const [gap, dates] of [[4, [day(0)]], [59, [day(0)]], [60, [day(0)]], [61, [day(0), day(61)]], [365, [day(0), day(365)]]] as const) {
-        for (const order of [[0, gap], [gap, 0]]) {
-          await clearMentions();
-          await mentionMove(order);
-          expect({ order, ...await shownMoves() }).toEqual({ order, ...shown(dates.length, [...dates]) });
-        }
-      }
-    }, 120_000);
+    test('UNDO-1: a copy saved after the undo was prepared makes the undo refuse instead of withdrawing both', async () => {
+      const row = { entity_slug: ALICE, fact: 'Alice Example keeps bees', kind: 'fact' as const, visibility: 'world' as const, source: CONV_SOURCE, source_markdown_slug: ALICE };
+      const { ids } = await engine.insertFacts([{ ...row, row_num: 1 }], { source_id: SRC });
+      const prepared = await prepareForgetMutation(engine, await undoRequest(ids[0]!, ALICE), {} as never);
+      await prepared.validate!(engine);
+      await engine.insertFacts([{ ...row, row_num: 2 }], { source_id: SRC });
+      await expect(prepared.validate!(engine)).rejects.toThrow('claim_duplicate');
+      expect(await activeFactsFor(ALICE)).toHaveLength(2);
+      expect(await tombstoneCount()).toBe(0);
+    });
 
-    test('WINDOW-2: mentions chained by gaps of 60 days or less are one fact in every reading order', async () => {
-      const orders = [[0, 40, 80], [0, 80, 40], [40, 0, 80], [40, 80, 0], [80, 0, 40], [80, 40, 0]];
-      for (const order of orders) {
-        await clearMentions();
-        await mentionMove(order);
-        expect({ order, ...await shownMoves() }).toEqual({ order, ...shown(1, [day(0)]) });
-        await clearMentions();
-        await mentionMove(order.map(n => n * 2));
-        expect({ order, doubled: true, ...await shownMoves() }).toEqual({ order, doubled: true, ...shown(3, [day(0), day(80), day(160)]) });
-      }
-    }, 120_000);
-
-    test('WINDOW-3: an undated copy joins a dated event and never links two of them', async () => {
-      for (const order of [[0, null], [null, 0]]) {
-        await clearMentions();
-        for (const n of order) {
-          await engine.insertFact({ fact: MOVED, kind: 'event', entity_slug: ALICE, visibility: 'world', source: CONV_SOURCE,
-            ...(n === null ? {} : { valid_from: new Date(`${day(n)}T09:00:00Z`) }) }, { source_id: SRC });
-          if (n === null) await engine.executeRaw('UPDATE facts SET valid_from = NULL WHERE id = (SELECT max(id) FROM facts)');
-        }
-        expect({ order, ...await shownMoves() }).toEqual({ order, ...shown(1, [day(0)]) });
-      }
-      for (const order of [[0, null, 100], [null, 100, 0], [100, 0, null]]) {
-        await clearMentions();
-        for (const n of order) {
-          await engine.insertFact({ fact: MOVED, kind: 'event', entity_slug: ALICE, visibility: 'world', source: CONV_SOURCE,
-            ...(n === null ? {} : { valid_from: new Date(`${day(n)}T09:00:00Z`) }) }, { source_id: SRC });
-          if (n === null) await engine.executeRaw('UPDATE facts SET valid_from = NULL WHERE id = (SELECT max(id) FROM facts)');
-        }
-        expect({ order, ...await shownMoves() }).toEqual({ order, ...shown(2, [day(0), day(100)]) });
-      }
-    }, 120_000);
-
-    test('WINDOW-4: learned_undo removes every mention of one event and is refused when it would take a second event with it', async () => {
-      await mentionMove([0, 40, 80]);
+    test.skipIf(backend !== 'postgres')('UNDO-2 (Postgres): an undo waits for a save that is still open, sees its copy and refuses', async () => {
+      const row = { entity_slug: ALICE, fact: 'Alice Example keeps bees', kind: 'fact' as const, visibility: 'world' as const, source: CONV_SOURCE, source_markdown_slug: ALICE };
+      await engine.insertFacts([{ ...row, row_num: 1 }], { source_id: SRC });
       await runPhaseLearningDerive(engine, { runId: randomUUID(), dryRun: false });
       const [item] = (await readLearned(engine, localCtx(), { sourceIds: [SRC], since: new Date('2000-01-01T00:00:00Z'), limit: 20 })).items.filter(i => i.kind === 'fact_added');
-      expect((await undoItems(engine, localCtx(), null, [Number(item!.id)], null)).map(d => d.status)).toEqual(['undone']);
-      expect(await activeFactsFor(ALICE)).toHaveLength(0);
-
-      await engine.executeRaw('DELETE FROM fact_withdrawals');
-      await clearMentions();
-      await mentionMove([0, 200]);
-      await runPhaseLearningDerive(engine, { runId: randomUUID(), dryRun: false });
-      const [apart] = (await readLearned(engine, localCtx(), { sourceIds: [SRC], since: new Date('2000-01-01T00:00:00Z'), limit: 20 })).items.filter(i => i.kind === 'fact_added');
-      expect((await undoItems(engine, localCtx(), null, [Number(apart!.id)], null)).map(d => d.status)).toEqual(['refused']);
-      expect(await activeFactsFor(ALICE)).toHaveLength(2);
-    });
-
-    test('WINDOW-5: learned lists one item for a chain whose middle mention arrives after both ends were recorded', async () => {
-      const listed = async () => {
-        await runPhaseLearningDerive(engine, { runId: randomUUID(), dryRun: false });
-        return (await readLearned(engine, localCtx(), { sourceIds: [SRC], since: new Date('2000-01-01T00:00:00Z'), limit: 20 })).items.filter(i => i.kind === 'fact_added').length;
-      };
-      const seen: number[] = [];
-      for (const n of [0, 80, 40]) {
-        await mentionMove([n]);
-        seen.push(await listed());
-      }
-      expect(seen).toEqual([1, 2, 1]);
-
-      await clearMentions();
-      const inOrder: number[] = [];
-      for (const n of [0, 40, 80]) {
-        await mentionMove([n]);
-        inOrder.push(await listed());
-      }
-      expect(inOrder).toEqual([1, 1, 1]);
-      const [items] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM learning_items WHERE target_table = 'facts'`);
-      expect(items!.n).toBe(1);
-    });
-
-    test('WINDOW-6: an unbudgeted query fills its fact rows with different facts, not mentions of one event', async () => {
-      await mentionMove([0, 4, 8]);
-      for (const fact of ['Alice Example moved the design review.', 'Alice Example moved the budget meeting.']) {
-        await engine.insertFact({ fact, kind: 'fact', entity_slug: ALICE, visibility: 'world', source: CONV_SOURCE, valid_from: new Date('2024-06-01T00:00:00Z') }, { source_id: SRC });
-      }
-      const found = await call('query', { query: 'What did Alice Example move?', expand: false });
-      const rows = (Array.isArray(found) ? found : found.results) as Array<{ result_type?: string; chunk_text: string }>;
-      expect(new Set(rows.filter(r => r.result_type === 'fact').map(r => r.chunk_text.split('): ')[1])).size).toBe(3);
-    });
-
-    test('WINDOW-7: saved_facts shows one row for an event mentioned more often than one read fetches', async () => {
-      await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, valid_from, created_at)
-        SELECT $1, $2, $3, 'event', 'world', $4, '2023-01-01T09:00:00Z'::timestamptz + g * interval '7 days', now() - g * interval '1 minute' FROM generate_series(0, 79) g`,
-        [SRC, ALICE, MOVED, CONV_SOURCE]);
-      const res = await dispatchToolCall(engine, 'search', { query: 'Alice Example moved Oslo' }, { remote: false, sourceId: SRC });
-      const saved = (res as { _meta?: { retrieval?: { saved_facts?: Array<{ fact: string }> } } })._meta?.retrieval?.saved_facts ?? [];
-      expect(saved).toHaveLength(1);
-      expect(saved[0]!.fact).toContain(MOVED);
-    });
-
-    test('WINDOW-8: purging one page that mentions an event leaves the event on the page that still states it, and the last purge ends it', async () => {
-      const page = (n: number) => `conversations/oslo-${n}`;
-      const extract = (n: number) => publishConv(SRC, page(n), [{ entity_slug: ALICE, fact: MOVED, kind: 'event', visibility: 'world', source: CONV_SOURCE, valid_from: new Date(`${day(n)}T09:00:00Z`) }], { scope: 'full' });
-      for (const [purged, kept] of [[40, 0], [0, 40]] as const) {
-        await clearMentions();
-        for (const table of ['fact_purges', 'page_purges']) await engine.executeRaw(`DELETE FROM ${table}`);
-        await engine.executeRaw("DELETE FROM pages WHERE slug LIKE 'conversations/oslo-%'");
-        await mentionMove([0, 40]);
-        await call('delete_page', { slug: page(purged), force: true, purge: true });
-        expect((await recallActive(ALICE)).facts).toHaveLength(1);
-        await extract(kept);
-        expect((await recallActive(ALICE)).facts).toHaveLength(1);
-        expect(await engine.executeRaw('SELECT 1 FROM fact_purges')).toHaveLength(0);
-        await call('delete_page', { slug: page(kept), force: true, purge: true });
-        expect((await recallActive(ALICE)).facts).toHaveLength(0);
-        expect(await engine.executeRaw('SELECT 1 FROM fact_purges')).toHaveLength(1);
-      }
-    });
-
-    test('WINDOW-9: purging the only live page that mentions an event leaves it readable from a deleted page once that page is restored', async () => {
-      const page = (n: number) => `conversations/oslo-${n}`;
-      await clearMentions();
-      for (const table of ['fact_purges', 'page_purges']) await engine.executeRaw(`DELETE FROM ${table}`);
-      await engine.executeRaw("DELETE FROM pages WHERE slug LIKE 'conversations/oslo-%'");
-      await mentionMove([0, 40]);
-      await call('delete_page', { slug: page(0), force: true });
-      await call('delete_page', { slug: page(40), force: true, purge: true });
-      expect((await recallActive(ALICE)).facts).toHaveLength(0);
-      const deleted = await engine.readPageSnapshot(page(0), { sourceId: SRC, includeDeleted: true });
-      await call('restore_page', { slug: page(0), expected_revision: deleted!.revision });
-      await publishConv(SRC, page(0), [{ entity_slug: ALICE, fact: MOVED, kind: 'event', visibility: 'world', source: CONV_SOURCE, valid_from: new Date(`${day(0)}T09:00:00Z`) }], { scope: 'full' });
-      expect((await recallActive(ALICE)).facts).toHaveLength(1);
-    });
-
-    test('P4-RT-3 (findDuplicateFacts transitive clustering preserves distinct dated kind=event rows when an older undated/fact copy shares the fingerprint)', async () => {
-      const claim = 'Alice Example spoke at the annual summit.';
-      await seedConversationPage('conversations/p4-rt3-a', 'Summit history.');
-      const ins = await engine.insertFacts([
-        { entity_slug: ALICE, fact: claim, kind: 'fact', visibility: 'world', source: CONV_SOURCE, source_markdown_slug: 'conversations/p4-rt3-a', row_num: 1, valid_from: null },
-        { entity_slug: ALICE, fact: claim, kind: 'event', visibility: 'world', source: CONV_SOURCE, source_markdown_slug: 'conversations/p4-rt3-a', row_num: 2, valid_from: new Date('2025-03-15T12:00:00Z') },
-        { entity_slug: ALICE, fact: claim, kind: 'event', visibility: 'world', source: CONV_SOURCE, source_markdown_slug: 'conversations/p4-rt3-a', row_num: 3, valid_from: new Date('2026-03-15T12:00:00Z') },
-      ], { source_id: SRC });
-      expect(ins.ids).toHaveLength(3);
-      const [idUndated, id2025, id2026] = ins.ids;
-
-      const groups = await findDuplicateFacts(engine, [SRC]);
-      const retiredIds = groups.flatMap(g => g.retire.map(r => r.id));
-      // Older undated/fact row may cluster with at most ONE of the two distinct dated events — NEVER both 2025 and 2026!
-      expect(retiredIds.includes(id2025!) && retiredIds.includes(id2026!)).toBe(false);
-
-      const scope = { brain_id: 'test-brain', source_ids: [SRC] };
-      const preview = await duplicateFactsRepair.plan(engine, scope, null, { apply: false });
-      const applyPlan = await duplicateFactsRepair.plan(engine, scope, null, { apply: true, expect: preview.preview_hash });
-      const repairCtx = {
-        engine,
-        dryRun: false,
-        sourceId: SRC,
-        sourceIds: [SRC],
-        remote: false,
-        config: {},
-      } as unknown as Parameters<typeof duplicateFactsRepair.apply>[0];
-      for (const entry of applyPlan.items) {
-        await duplicateFactsRepair.apply(repairCtx, entry);
-      }
-      const surviving = (await activeFactsFor(ALICE)).filter(f => f.fact === claim);
-      // At least 2 rows MUST survive (the 2025 and 2026 distinct dated occurrences cannot both be retired into idUndated).
-      expect(surviving.length).toBeGreaterThanOrEqual(2);
-      expect(surviving.some(f => f.id === id2026)).toBe(true);
-      expect(surviving.some(f => f.id === idUndated || f.id === id2025)).toBe(true);
-    });
+      let saved!: () => void;
+      const copySaved = new Promise<void>(resolve => { saved = resolve; });
+      let undo!: ReturnType<typeof undoItems>;
+      const save = engine.transaction(async tx => {
+        await tx.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, row_num) VALUES ($1, $2, $3, 'fact', 'world', $4, $2, 2)`, [SRC, ALICE, row.fact, CONV_SOURCE]);
+        saved();
+        const deadline = Date.now() + 20_000;
+        for (;;) {
+          const [waiting] = await tx.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
+          if (waiting!.n > 0) break;
+          if (Date.now() > deadline) throw new Error('the undo never waited for the open save');
+          await Bun.sleep(50);
+        }
+      });
+      await copySaved;
+      undo = undoItems(engine, localCtx(), [SRC], [Number(item!.id)], null);
+      await save;
+      const [decision] = await undo;
+      expect({ status: decision!.status, active: (await activeFactsFor(ALICE)).length, tombstones: await tombstoneCount() }).toEqual({ status: 'refused', active: 2, tombstones: 0 });
+    }, 60_000);
   });
 }

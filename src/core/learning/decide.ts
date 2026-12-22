@@ -19,8 +19,7 @@ import { enforceBoundClientOpAllowList } from '../ops/context.ts';
 import { enforceReadTrustFloor } from '../eligibility/registry.ts';
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
 import { CHANGE_KINDS } from './kinds.ts';
-import { callerFilters, liveItems, LEARNED_MAX_LIMIT, LEARNED_WINDOW_DAYS, type CallerFilters, type LearnedItem } from './read.ts';
-import { findActiveWithdrawalSiblings } from '../facts/withdrawal.ts';
+import { callerFilters, liveItems, LEARNED_MAX_LIMIT, LEARNED_WINDOW_DAYS, type LearnedItem } from './read.ts';
 
 export type DecisionStatus = 'kept' | 'undone' | 'answered' | 'already' | 'refused' | 'not_found' | 'owner_command' | 'dry_run' | 'pending';
 export interface Decision {
@@ -74,21 +73,27 @@ async function mark(engine: BrainEngine, ctx: OperationContext, ids: string[], s
 }
 
 export async function keepItems(engine: BrainEngine, ctx: OperationContext, sourceIds: string[] | null, which: 'all' | number[]): Promise<Decision[]> {
+  const copies = new Map<string, string[]>();
   const items = which === 'all'
     ? (await liveItems(engine, ctx, await callerFilters(engine, ctx), {
-      sourceIds, since: new Date(Date.now() - LEARNED_WINDOW_DAYS * 86_400_000), unseenOnly: false, limit: LEARNED_MAX_LIMIT,
-    })).filter(i => i.family === 'change' && i.state === 'pending')
+      sourceIds, since: new Date(Date.now() - LEARNED_WINDOW_DAYS * 86_400_000), unseenOnly: false, limit: LEARNED_MAX_LIMIT, collapsedItemIds: copies,
+    })).filter(i => i.family === 'change')
     : [...(await readable(engine, ctx, sourceIds, which)).values()];
   const out: Decision[] = which === 'all' ? [] : await missing(engine, ctx, sourceIds, which.map(String).filter(id => !items.some(i => i.id === id)));
   const keep: LearnedItem[] = [];
   for (const item of items) {
     if (!CHANGE_KINDS.includes(item.kind)) {
       out.push({ id: item.id, kind: item.kind, status: 'refused', reason: item.family === 'question' ? 'a question: answer it (learned-undo, or the commands the note shows)' : 'your own Facts fence row: edit it on the page' });
-    } else if (item.state === 'pending') keep.push(item);
+    } else if (item.state === 'pending' || which === 'all') keep.push(item);
     else out.push({ id: item.id, kind: item.kind, status: item.state === 'kept' ? 'already' : 'refused', reason: item.state });
   }
-  const kept = await mark(engine, ctx, keep.map(i => i.id), 'kept', ['pending']);
-  for (const item of keep) out.push({ id: item.id, kind: item.kind, status: ctx.dryRun ? 'dry_run' : kept.has(item.id) ? 'kept' : 'already' });
+  // `learned` shows one item per claim, so keeping all of them settles the items of the copies it stands for too.
+  const group = (item: LearnedItem) => copies.get(item.id) ?? [item.id];
+  const kept = await mark(engine, ctx, keep.flatMap(group), 'kept', ['pending']);
+  for (const item of keep) {
+    if (item.state !== 'pending' && !group(item).some(id => kept.has(id))) continue;
+    out.push({ id: item.id, kind: item.kind, status: ctx.dryRun ? 'dry_run' : group(item).some(id => kept.has(id)) ? 'kept' : 'already' });
+  }
   return which === 'all' ? out : inRequestOrder(out, which);
 }
 
@@ -113,7 +118,7 @@ async function versionsAfter(engine: BrainEngine, versionId: string): Promise<nu
   return rows.map(r => Number(r.id));
 }
 
-async function undoOne(engine: BrainEngine, ctx: OperationContext, f: CallerFilters, item: LearnedItem, reason: string | null): Promise<Decision> {
+async function undoOne(engine: BrainEngine, ctx: OperationContext, item: LearnedItem, reason: string | null): Promise<Decision> {
   const base = { id: item.id, kind: item.kind };
   const note = reason ? `learned undo: ${reason}` : 'learned undo';
   if (item.kind === 'you_wrote') return { ...base, status: 'refused', reason: 'your own Facts fence row: edit it on the page' };
@@ -133,35 +138,8 @@ async function undoOne(engine: BrainEngine, ctx: OperationContext, f: CallerFilt
   }
   let result: unknown;
   if (item.kind === 'fact_added') {
-    const factId = Number(evidence(item, 'fact_id'));
-    if (Number.isSafeInteger(factId) && factId > 0) {
-      const siblings = await findActiveWithdrawalSiblings(engine, factId, item.source_id, {
-        worldOnly: f.worldOnly,
-        excludePrivate: f.excludePrivate,
-      });
-      if (siblings && (siblings.exactDuplicates.length > 0 || siblings.fingerprintCollisions.length > 0)) {
-        if (siblings.exactDuplicates.length > 0) {
-          const detail = f.full
-            ? `fact #${factId} belongs to an active exact-duplicate cluster (${siblings.exactDuplicates.length + 1} copies; sibling id(s): ${siblings.exactDuplicates.join(', ')}). `
-            : 'this fact belongs to an active exact-duplicate cluster. ';
-          return {
-            ...base,
-            status: 'refused',
-            reason: `${detail}learned_undo refuses to call forget because withdrawing one copy expires every copy and writes a permanent fact_withdrawals tombstone; retire surplus duplicate rows instead of using learned_undo or forget`,
-          };
-        }
-        const detail = f.full
-          ? `fact #${factId} shares a normalized fingerprint with distinct active fact(s) (${siblings.fingerprintCollisions.join(', ')}). `
-          : 'this fact shares a normalized fingerprint with another distinct active fact. ';
-        return {
-          ...base,
-          status: 'refused',
-          reason: `${detail}learned_undo refuses to call forget to avoid collaterally withdrawing a distinct claim`,
-        };
-      }
-    }
     result = await asCaller(ctx.remote === false ? { ...ctx, sourceId: item.source_id } : ctx, async () => (await import('../verbs.ts')).verbOperations, 'forget',
-      { id: evidence(item, 'fact_id'), reason: note });
+      { id: evidence(item, 'fact_id'), reason: note, only_copy: true });
   } else if (item.kind === 'promise_found') {
     result = await asCaller(ctx, async () => (await import('../ops/loops.ts')).loopsOperations, 'loops_close',
       { id: Number(evidence(item, 'loop_id')), status: 'dropped', note, ...(ctx.remote === false ? { source_id: item.source_id } : {}) });
@@ -186,13 +164,12 @@ async function undoOne(engine: BrainEngine, ctx: OperationContext, f: CallerFilt
 }
 
 export async function undoItems(engine: BrainEngine, ctx: OperationContext, sourceIds: string[] | null, ids: number[], reason: string | null): Promise<Decision[]> {
-  const f = await callerFilters(engine, ctx);
   const items = await readable(engine, ctx, sourceIds, ids);
   const out = await missing(engine, ctx, sourceIds, ids.map(String).filter(id => !items.has(id)));
   for (const item of items.values()) {
     if (item.state === 'undone' || item.state === 'answered') { out.push({ id: item.id, kind: item.kind, status: 'already', reason: item.state }); continue; }
     try {
-      out.push(await undoOne(engine, ctx, f, item, reason));
+      out.push(await undoOne(engine, ctx, item, reason));
     } catch (e) {
       const pending = acceptedPendingReceipt(e);
       if (pending) {

@@ -849,6 +849,17 @@ text from live stores is a separate owner-only operation, `purge_fact` (CLI:
 is never callable over MCP; a remote call gets `trusted_local_only` with the
 command for the user. See [expire versus purge](../guides/memory-boundaries.md#purge).
 
+#### forget include_lookalikes (additive)
+
+A withdrawal matches the claim's wording without signs, comparisons and
+capitals, so forgetting `-5ms` would also end `5ms`. When another active fact
+differs from the claim only in a sign, a comparison or the capitals of a path
+or code symbol, forget is refused with `invalid_params`, message prefix
+`claim_lookalike:`, and nothing changes. The message names those facts to a
+local caller only. Ask the user; when all of them should go, repeat the call
+with `include_lookalikes: true` (CLI `--include-lookalikes`). Copies of the
+same claim still go together without it.
+
 #### forget similar_active and semantic_review (additive)
 
 `semantic_review` (boolean, default `true`): `false` keeps this claim out of

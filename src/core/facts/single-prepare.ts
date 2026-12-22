@@ -6,7 +6,7 @@ import { FACT_WITHDRAWN_MESSAGE, FACT_WITHDRAWN_SUGGESTION, isFactWithdrawn } fr
 import { assertFactNotPurged } from './withdrawal.ts';
 import { cosineVerdict, isCaptureLane } from './capture-dedup.ts';
 import { readDedupVetoMode, type DedupVetoMode, type DedupVetoResult } from './idf-veto.ts';
-import { areDistinctDatedEvents, isSafeExactDuplicateMatch, utcCalendarDay } from './exact-dedup-guard.ts';
+import { isSafeExactDuplicateMatch } from './exact-dedup-guard.ts';
 import { interleaveFusion } from '../search/fusion-lists.ts';
 import { readSupersessionThreshold } from './supersession-threshold.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
@@ -26,8 +26,6 @@ export type FactCandidate = FactRow & { source_markdown_slug: string | null; row
 export interface FactDecision { status: 'inserted' | 'duplicate' | 'superseded'; candidate: FactCandidate | null; }
 export interface SingleFactIntent {
   fact: string; kind: FactRow['kind']; visibility: FactRow['visibility']; entity_slug: string | null;
-  /** The date the claim itself states; a page date it is only filed under belongs in `slot`, never here. */
-  valid_from?: Date | string | null;
   /** Speaker of the new claim; a fact another known speaker asserted is never its duplicate. */
   attributed_to?: FactAttribution | null;
   /**
@@ -167,8 +165,6 @@ export function factDedupProvenanceSql(alias: string, pageSlug: string | undefin
 export async function decideSingleFact(engine: BrainEngine, sourceId: string, input: SingleFactIntent, embedding: Float32Array | null, embeddingModel?: string | null, lane?: string | null, opts: { excludePrivate?: boolean; dropOnly?: boolean; dedupVetoMode?: DedupVetoMode; onVeto?: (result: DedupVetoResult) => void } = {}): Promise<FactDecision> {
   if (opts.excludePrivate && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   const runScoped = <T>(fn: () => Promise<T>) => (opts.excludePrivate ? withEngineScope(engine, fn) : fn());
-  const candLike = { fact: input.fact, kind: input.kind, valid_from: input.valid_from ?? null };
-  const inputDay = input.kind === 'event' ? utcCalendarDay(candLike.valid_from) : null;
   const exactRows = await runScoped(() => engine.executeRaw<FactCandidate>(`WITH cand AS MATERIALIZED (
     SELECT * FROM facts WHERE source_id=$1
       AND entity_slug IS NOT DISTINCT FROM $2 AND visibility=$3 AND expired_at IS NULL
@@ -178,16 +174,12 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
       AND ${input.page_slug ? 'source_markdown_slug=$6' : `($6::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})`}
   )
   SELECT * FROM cand facts WHERE ${projectionEligibleSql('facts', 'facts', undefined)}${factDedupProvenanceSql('facts', input.page_slug, opts.excludePrivate === true)}
-  ORDER BY
-    CASE WHEN $7::text IS NOT NULL AND kind = 'event' AND valid_from IS NOT NULL
-         AND to_char(valid_from AT TIME ZONE 'UTC', 'YYYY-MM-DD') = $7 THEN 0 ELSE 1 END,
-    id
-  LIMIT 50`, [sourceId, input.entity_slug, input.visibility, input.fact, input.attributed_to ?? null, input.page_slug ?? null, inputDay]));
+  ORDER BY id LIMIT 50`, [sourceId, input.entity_slug, input.visibility, input.fact, input.attributed_to ?? null, input.page_slug ?? null]));
   const exactVetoedIds = new Set<number>();
   if (exactRows.length > 0) {
     const vetoMode = opts.dedupVetoMode ?? await readDedupVetoMode(engine);
     for (const row of exactRows) {
-      if (isSafeExactDuplicateMatch(candLike, row, { vetoMode, onVeto: opts.onVeto })) {
+      if (isSafeExactDuplicateMatch(input.fact, row.fact, { vetoMode, onVeto: opts.onVeto })) {
         return { status: 'duplicate', candidate: { ...row, id: Number(row.id) } };
       }
       exactVetoedIds.add(Number(row.id));
@@ -207,12 +199,10 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
       const c: FactCandidate = { ...found, ...fence, id: found.id };
       // A private candidate must never affect a world's response or expire as a
       // side effect. Cross-page supersession requires a separate multi-page op.
-      // Any row rejected by the exact-dedup #11165 / dated-event guard must never
-      // re-enter via cosine fallback, and distinct-day events never supersede each other.
+      // A row the exact match told apart (exact-dedup-guard.ts) never comes back as a cosine match.
       if (!c.embedding || c.visibility !== input.visibility || c.expired_at ||
         c.valid_until && new Date(c.valid_until).getTime() <= Date.now() ||
         exactVetoedIds.has(c.id) ||
-        areDistinctDatedEvents(candLike, c) ||
         (input.page_slug ? c.source_markdown_slug !== input.page_slug : c.source_markdown_slug && c.source_markdown_slug !== input.entity_slug) ||
         input.slot && c.claim_metric && !sameClaimSlot(input.slot, c)) continue;
       scored.push({ candidate: c, score: cosineSimilarity(embedding, c.embedding) });

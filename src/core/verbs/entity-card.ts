@@ -52,7 +52,6 @@ import type { Notice } from '../agent-output.ts';
 import { readCardIdentity, type CardIdentity } from './entity-card-identity.ts';
 import { factEntitySlugs } from '../mentions/siblings.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
-import { collapseFactReads } from '../facts/capture-dedup.ts';
 import { boundedBodyPrefixSql, overlaidBoundedRows } from '../page-window/bounded-lead.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
@@ -669,7 +668,7 @@ async function assembleCard(
   // applies, so a private or derived page never surfaces its slug, its
   // links.context sentence, or a count. An edge whose origin page is deleted
   // (or, for an untrusted caller, in another source) is left out the same way.
-  let uncountedFacts = 0;
+  let endedFacts = 0;
   const [aka, outLinks, inEdges, backlinkCount, timeline, facts, activeFactCount] = await Promise.all([
     readAka(engine, sourceId, pageSlug),
     engine.getLinks(pageSlug, { ...(remote ? { sourceIds: [sourceId] } : { sourceId }), excludePrivate, temporal: { status: 'all' } }).catch(() => []),
@@ -712,12 +711,8 @@ async function assembleCard(
       .then(async rows => {
         const current = await applySlotEnds(engine, { sourceId, worldOnly, excludePrivate, minTrust: eligibility.floor, suppressFlagged: eligibility.suppressFlagged }, rows,
           { activeOnly: true, entities: [{ source_id: sourceId, slugs: factSlugs }] });
-        // Mentions of one event on several days are one fact on the card, as in recall (facts/exact-dedup-guard.ts).
-        const events = current.filter(f => f.kind === 'event');
-        const shown = new Set((await collapseFactReads(engine, events.map(f => ({ ...f, source_id: sourceId })), { excludePrivate })).map(f => f.id));
-        const facts = current.filter(f => f.kind !== 'event' || shown.has(f.id));
-        uncountedFacts = rows.length - facts.length;
-        return facts;
+        endedFacts = rows.length - current.length;
+        return current;
       })
       .catch(() => [] as FactRow[]),
     // Exact active-fact count: the payload fetch above is capped at
@@ -875,7 +870,7 @@ async function assembleCard(
     open_threads: openThreads,
     edges,
     backlink_count: backlinkCount,
-    active_fact_count: activeFactCount === null ? facts.length : Math.max(0, activeFactCount - uncountedFacts),
+    active_fact_count: activeFactCount === null ? facts.length : Math.max(0, activeFactCount - endedFacts),
     ...(relationshipNote ? { relationship_note: relationshipNote } : {}),
     ...(facts.length ? { recent_facts: facts.slice(0, RECENT_FACTS_CAP).map(f => ({
       id: String(f.id), fact: f.fact, kind: f.kind, valid_from: f.valid_from ? toIso(f.valid_from as Date | string) : null,

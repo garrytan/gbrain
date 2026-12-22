@@ -45,7 +45,7 @@ import {
   evaluateDedupVeto, readDedupVetoMode,
   type DedupVetoContext, type DedupVetoMode, type DedupVetoResult,
 } from './idf-veto.ts';
-import { datingCopies, isSafeExactDuplicateMatch, splitEventOccurrences } from './exact-dedup-guard.ts';
+import { isSafeExactDuplicateMatch } from './exact-dedup-guard.ts';
 
 export const CAPTURE_LANES = ['hook:writeback', 'sweep:corpus', 'hook:compact'] as const;
 export const CAPTURE_DEDUP_WINDOW_MS = 15 * 60 * 1000;
@@ -239,8 +239,6 @@ export interface CollapseReadScope {
   excludePrivate?: boolean;
   beforeDate?: string;
   beforeDateInclusive?: boolean;
-  /** One row per claim even when dated events state it on different days (query's facts block, which counts the restatements in that row). */
-  mergeEventDates?: boolean;
 }
 
 /** Title + aliases of each live entity page, keyed by slug. */
@@ -272,8 +270,6 @@ export async function entityNames(engine: BrainEngine, sourceId: string, slugs: 
 
 export interface CaptureCandidate {
   fact: string;
-  kind?: FactRow['kind'] | null;
-  validFrom?: Date | string | null;
   entitySlug: string | null;
   visibility: 'private' | 'world';
   embedding?: Float32Array | null;
@@ -297,7 +293,7 @@ export interface CaptureMatch { id: number; rule: 'same_entity' | 'named_entity'
 /** The exact-fingerprint drop rule (one bounded indexed read). */
 export async function findCaptureDuplicate(scope: CaptureScope, candidate: CaptureCandidate): Promise<CaptureMatch | null> {
   const visibilities = candidate.visibility === 'world' ? ['world'] : ['world', 'private'];
-  const rows = await scope.engine.executeRaw<{ id: number; fact: string; kind: string | null; valid_from: Date | string | null; entity_slug: string | null; source: string; source_session: string | null; created_at: Date | string }>(
+  const rows = await scope.engine.executeRaw<{ id: number; fact: string; entity_slug: string | null; source: string; source_session: string | null; created_at: Date | string }>(
     `WITH cand AS MATERIALIZED (
       SELECT *
       FROM facts WHERE source_id=$1 AND visibility=ANY($2::text[])
@@ -306,7 +302,7 @@ export async function findCaptureDuplicate(scope: CaptureScope, candidate: Captu
         AND ($5::text IS NULL OR source_markdown_slug IS DISTINCT FROM $5 OR source NOT LIKE 'cli:extract-conversation-facts%')
         AND NOT ${onOwnedMemoryPageSql('facts')}
     )
-    SELECT id,fact,kind,valid_from,entity_slug,source,source_session,created_at FROM cand facts
+    SELECT id,fact,entity_slug,source,source_session,created_at FROM cand facts
     WHERE ${projectionEligibleSql('facts', 'facts', undefined)}
     ORDER BY created_at DESC, id DESC LIMIT ${CAPTURE_DEDUP_SCAN_LIMIT}`,
     [scope.sourceId, visibilities, candidate.fact, candidate.attributedTo ?? null, scope.replacingPage ?? null]);
@@ -315,8 +311,7 @@ export async function findCaptureDuplicate(scope: CaptureScope, candidate: Captu
   const timeMatched = anchor === null ? rows : rows.filter(row => Math.abs(new Date(row.created_at).getTime() - anchor.getTime()) <= CAPTURE_DEDUP_WINDOW_MS
     || conversation !== null && isCaptureLane(row.source) && canonicalConversationKey(row.source_session) === conversation);
   const vetoMode = timeMatched.length ? await readDedupVetoMode(scope.engine) : 'on';
-  const candLike = { fact: candidate.fact, kind: candidate.kind ?? null, valid_from: candidate.validFrom ?? null };
-  const recent = timeMatched.filter(row => isSafeExactDuplicateMatch(candLike, row, { vetoMode }));
+  const recent = timeMatched.filter(row => isSafeExactDuplicateMatch(candidate.fact, row.fact, { vetoMode }));
   const same = recent.find(row => (row.entity_slug ?? null) === candidate.entitySlug);
   if (same) return { id: Number(same.id), rule: 'same_entity' };
   const others = recent.filter(row => row.entity_slug);
@@ -352,7 +347,7 @@ export interface CaptureDedupResult<T> { kept: T[]; duplicateIds: number[]; near
  * The shared pre-branch check. `resolve` maps an extracted entity reference
  * to the slug the writers will use (null when unresolved).
  */
-export async function applyCaptureDedup<T extends { fact: string; kind?: FactRow['kind'] | null; valid_from?: Date | string | null; entity_slug?: string | null; embedding?: Float32Array | null; embedding_model?: string | null; entity_inferred?: unknown; attributed_to?: FactAttribution | null }>(
+export async function applyCaptureDedup<T extends { fact: string; entity_slug?: string | null; embedding?: Float32Array | null; embedding_model?: string | null; entity_inferred?: unknown; attributed_to?: FactAttribution | null }>(
   scope: CaptureScope, facts: T[], visibility: 'private' | 'world', resolve: (entity: string | null | undefined) => Promise<string | null>,
 ): Promise<CaptureDedupResult<T>> {
   const started = Date.now();
@@ -360,7 +355,7 @@ export async function applyCaptureDedup<T extends { fact: string; kind?: FactRow
   const vetoMode = await readDedupVetoMode(scope.engine);
   let failed = false;
   for (const fact of facts) {
-    const candidate: CaptureCandidate = { fact: fact.fact, kind: fact.kind ?? null, validFrom: fact.valid_from ?? null, entitySlug: await resolve(fact.entity_slug), visibility,
+    const candidate: CaptureCandidate = { fact: fact.fact, entitySlug: await resolve(fact.entity_slug), visibility,
       embedding: fact.embedding, embeddingModel: fact.embedding_model, entityInferred: fact.entity_inferred, attributedTo: fact.attributed_to ?? null };
     try {
       const match = await findCaptureDuplicate(scope, candidate);
@@ -391,7 +386,7 @@ export async function applyCaptureDedup<T extends { fact: string; kind?: FactRow
  * The backstop's entry point: capture lanes only, slugs resolved the way both
  * writers resolve them, anchored on the turn time when the lane knows it.
  */
-export async function dedupCapturedFacts<T extends { fact: string; kind?: FactRow['kind'] | null; valid_from?: Date | string | null; entity_slug?: string | null; embedding?: Float32Array | null; embedding_model?: string | null; entity_inferred?: unknown; attributed_to?: FactAttribution | null }>(
+export async function dedupCapturedFacts<T extends { fact: string; entity_slug?: string | null; embedding?: Float32Array | null; embedding_model?: string | null; entity_inferred?: unknown; attributed_to?: FactAttribution | null }>(
   ctx: { engine: BrainEngine; sourceId: string; source: string; sessionId: string | null; turnAt?: Date },
   facts: T[], visibility: 'private' | 'world',
   resolveEntity: (engine: BrainEngine, sourceId: string, raw: string) => Promise<{ slug: string; source: string } | null>,
@@ -415,7 +410,7 @@ export function withCaptureDrops<R extends { inserted: number; duplicate: number
 
 export type HotFactRow = FactRow & { fact_fingerprint?: string | null };
 /** What the collapse reads of a row. */
-export type CollapsibleFact = Pick<FactRow, 'id' | 'fact' | 'entity_slug' | 'attributed_to' | 'created_at'> & { fact_fingerprint?: string | null; kind?: string | null; valid_from?: Date | string | null };
+export type CollapsibleFact = Pick<FactRow, 'id' | 'fact' | 'entity_slug' | 'attributed_to' | 'created_at'> & { fact_fingerprint?: string | null };
 export type CollapsedHotFact<R extends CollapsibleFact> = R & { entity_slugs?: string[] };
 
 /**
@@ -423,9 +418,8 @@ export type CollapsedHotFact<R extends CollapsibleFact> = R & { entity_slugs?: s
  * (fingerprint, entity) group; groups of different entities merge only when
  * the claim names one of them. Input order is preserved by representative.
  * A group holding claims from two different known speakers (user and
- * assistant) also splits by speaker, so one never hides the other. Dated
- * events also split by occurrence (exact-dedup-guard.ts), and an occurrence is
- * shown by the newest copy of its earliest day.
+ * assistant) also splits by speaker, so one never hides the other, and claims
+ * exact-dedup-guard.ts tells apart stay apart.
  */
 /** `members` (optional) receives raw row id -> emitted representative id, so delta can advance its facts keyset through raw rows. */
 export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainEngine, sourceId: string, rows: R[], members?: Map<number, number>, scope?: CollapseReadScope): Promise<CollapsedHotFact<R>[]> {
@@ -452,11 +446,11 @@ export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainE
     for (const bucket of clusters.values()) {
       const claims: R[][] = [];
       for (const row of [...bucket].sort((a, b) => (a.fact < b.fact ? -1 : a.fact > b.fact ? 1 : a.id - b.id))) {
-        const match = claims.find(sc => sc.every(m => isSafeExactDuplicateMatch({ fact: row.fact }, { fact: m.fact })));
+        const match = claims.find(sc => sc.every(m => isSafeExactDuplicateMatch(row.fact, m.fact)));
         if (match) match.push(row);
         else claims.push([row]);
       }
-      for (const claim of claims) for (const cluster of scope?.mergeEventDates ? [claim] : splitEventOccurrences(claim)) for (const row of cluster) clusterOf.set(row, cluster);
+      for (const claim of claims) for (const row of claim) clusterOf.set(row, claim);
     }
   }
   const out: CollapsedHotFact<R>[] = [];
@@ -465,20 +459,12 @@ export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainE
     const cluster = clusterOf.get(row)!;
     if (emitted.has(cluster)) continue;
     emitted.add(cluster);
-    const newest = (scope?.mergeEventDates ? cluster : datingCopies(cluster)).reduce((a, b) => b.created_at.getTime() > a.created_at.getTime() || b.created_at.getTime() === a.created_at.getTime() && b.id > a.id ? b : a);
+    const newest = cluster.reduce((a, b) => b.created_at.getTime() > a.created_at.getTime() || b.created_at.getTime() === a.created_at.getTime() && b.id > a.id ? b : a);
     if (members) for (const r of cluster) members.set(r.id, newest.id);
     const slugs = [...new Set([newest.entity_slug, ...cluster.map(r => r.entity_slug)].filter((s): s is string => !!s))];
     out.push(slugs.length > 1 ? { ...newest, entity_slugs: slugs } : newest);
   }
   return out;
-}
-
-/**
- * True when two collapsed rows stand for one event: they share a mention. Two reads that each fetch a bounded number of
- * an event's mentions can show it by mentions too far apart to collapse again.
- */
-export function sharesMention(a: { id: number; kind?: string | null; collapsed_ids?: number[] }, b: { id: number; collapsed_ids?: number[] }): boolean {
-  return a.kind === 'event' && (a.collapsed_ids ?? [a.id]).some(id => (b.collapsed_ids ?? [b.id]).includes(id));
 }
 
 /** A row of a read that spans sources and visibilities; `created_at` may arrive as text from a raw read. */
@@ -525,7 +511,7 @@ export async function collapseFactReads<R extends FactReadRow>(engine: BrainEngi
   const partitions = new Map<string, CollapsibleFact[]>();
   for (const r of active) {
     const key = `${r.source_id}\u0000${r.visibility}`;
-    partitions.set(key, [...(partitions.get(key) ?? []), { id: r.id, fact: r.fact, kind: r.kind ?? null, valid_from: r.valid_from ?? null, entity_slug: r.entity_slug, attributed_to: r.attributed_to,
+    partitions.set(key, [...(partitions.get(key) ?? []), { id: r.id, fact: r.fact, entity_slug: r.entity_slug, attributed_to: r.attributed_to,
       created_at: new Date(r.created_at), fact_fingerprint: r.fact_fingerprint ?? fingerprints.get(r.id) ?? null }]);
   }
   const members = new Map<number, number>();

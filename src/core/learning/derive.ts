@@ -37,7 +37,6 @@ import { recordDuplicateQuestions } from './duplicates.ts';
 import { keylessThinContacts } from '../cycle/enrich-thin.ts';
 import { collapseFactReads } from '../facts/capture-dedup.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
-import { otherEventMentions } from './event-mentions.ts';
 import type { FactAttribution, FactRow } from '../engine.ts';
 
 export const LEARNING_WATERMARK_KEY = 'learning.derive.watermark';
@@ -74,10 +73,8 @@ interface FactLearningCandidate {
 }
 
 /**
- * FF-8: select unrecorded fact candidates, drop slot-closed rows (applySlotEnds),
- * collapse exact duplicates (collapseFactReads, respecting #11165 veto and distinct
- * dated events), and skip copies whose claim is already represented by a live
- * pending/kept learning_items row.
+ * Records one item per new fact: facts a newer slot value ended are skipped (applySlotEnds), copies of one claim count
+ * once (collapseFactReads), and a claim a pending or kept item already stands for is not recorded again.
  */
 async function deriveFactLearningItems(
   engine: BrainEngine,
@@ -158,13 +155,12 @@ async function deriveFactLearningItems(
       const priorAccepted = acceptedByKind.get(learningKind) ?? [];
       const priorIds = new Set<number>([...existingIds, ...priorAccepted.map(r => r.id)]);
       const combined = [...(existingByKind.get(learningKind) ?? []), ...priorAccepted, ...afterSlots];
-      const mentions = await otherEventMentions(engine, combined, 'f.expired_at IS NULL AND f.superseded_by IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())');
-      const fresh = new Map(afterSlots.map(r => [r.id, r]));
-      const collapsed = await collapseFactReads(engine, [...combined, ...mentions]);
+      const collapsed = await collapseFactReads(engine, combined);
       for (const shown of collapsed) {
         const groupIds = shown.collapsed_ids ?? [shown.id];
         if (groupIds.some(id => priorIds.has(id))) continue;
-        const rep = fresh.get(shown.id) ?? groupIds.map(id => fresh.get(id)).find(r => r !== undefined);
+        // The oldest copy: the one `gbrain repair duplicate-facts` keeps, so retiring the others leaves the item in place.
+        const rep = afterSlots.find(r => groupIds.includes(r.id));
         if (!rep) continue;
         if (priorAccepted.length >= cap) {
           truncated = true;

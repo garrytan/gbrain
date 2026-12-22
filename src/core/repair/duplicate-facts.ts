@@ -35,7 +35,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
-import { evaluateExactDedupGuard } from '../facts/exact-dedup-guard.ts';
+import { isSafeExactDuplicateMatch } from '../facts/exact-dedup-guard.ts';
 import { readDedupVetoMode } from '../facts/idf-veto.ts';
 import { RELINK_OPERATION } from '../facts/relink-publish.ts';
 import { factsFenceView, hasRepeatedFactsFenceMarker, parseFactsFenceFor, strikeFactRowInPage } from '../facts-fence.ts';
@@ -78,10 +78,10 @@ export interface DuplicateGroup {
 /** Every same-fingerprint group of active facts in these sources, in (source, visibility, fingerprint) order. Read-only. */
 export async function findDuplicateFacts(engine: BrainEngine, sourceIds: string[]): Promise<DuplicateGroup[]> {
   const vetoMode = await readDedupVetoMode(engine);
-  const rows = await engine.executeRaw<{ id: number | string; source_id: string; visibility: string; fp: string; fact: string; kind: string; valid_from: Date | string | null; entity_slug: string | null;
+  const rows = await engine.executeRaw<{ id: number | string; source_id: string; visibility: string; fp: string; fact: string; entity_slug: string | null;
     fenced: boolean; row_num: number | string | null; source_markdown_slug: string | null; speaker: string }>(`
     SELECT * FROM (
-      SELECT f.id, f.source_id, f.visibility, gbrain_fact_fingerprint(f.fact) AS fp, f.fact, f.kind, f.valid_from, f.entity_slug, f.row_num, f.source_markdown_slug, f.created_at,
+      SELECT f.id, f.source_id, f.visibility, gbrain_fact_fingerprint(f.fact) AS fp, f.fact, f.entity_slug, f.row_num, f.source_markdown_slug, f.created_at,
              COALESCE(f.attributed_to, '') AS speaker,
              (f.row_num IS NOT NULL AND f.source_markdown_slug IS NOT NULL AND COALESCE(f.source, '') NOT LIKE 'cli:%') AS fenced,
              count(*) OVER (PARTITION BY f.source_id, f.visibility, COALESCE(f.attributed_to, ''), gbrain_fact_fingerprint(f.fact)) AS n
@@ -97,7 +97,7 @@ export async function findDuplicateFacts(engine: BrainEngine, sourceIds: string[
     const rowKey = JSON.stringify([row.source_id, row.visibility, row.fp, row.speaker]);
     let matched: typeof clusters[number] | undefined;
     for (let i = clusters.length - 1; i >= 0 && clusters[i]!.rowKey === rowKey; i--) {
-      if (clusters[i]!.members.every(member => evaluateExactDedupGuard(row, member, { vetoMode }).allowed)) {
+      if (clusters[i]!.members.every(member => isSafeExactDuplicateMatch(row.fact, member.fact, { vetoMode }))) {
         matched = clusters[i];
         break;
       }
