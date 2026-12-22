@@ -36,6 +36,7 @@ const engines: BrainEngine[] = [];
 let closePostgres: (() => Promise<void>) | undefined;
 
 const fence = (rows: string[]) => `<!--- gbrain:facts:begin -->
+
 | # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |
 |---|-------|------|------------|------------|------------|------------|-------------|--------|---------|
 ${rows.join('\n')}
