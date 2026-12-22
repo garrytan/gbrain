@@ -124,6 +124,21 @@ function normalizeRow(r: Record<string, unknown>): OpenLoopRow {
   };
 }
 
+/**
+ * The upsert keeps the old page when none is given. That page belongs to the old address, so it goes first when the
+ * loop comes with another address, one that is on no page (#13293). Only a row the upsert will take is touched, and a
+ * run that stops in between leaves the old address without a page, which the next read settles.
+ */
+async function leavePageOfOtherAddress(engine: BrainEngine, loop: OpenLoopUpsert): Promise<void> {
+  await engine.executeRaw(
+    `UPDATE open_loops SET counterparty_slug = NULL, counterparty_source_id = NULL
+      WHERE source_id = $1 AND dedup_key = $2 AND counterparty_slug IS NOT NULL
+        AND lower(counterparty_email) IS DISTINCT FROM lower($3::text)
+        AND (status = 'open' OR closed_by = $4 OR COALESCE($5::timestamptz, now()) > last_activity_at)`,
+    [loop.sourceId, loop.dedupKey, loop.counterpartyEmail, MUTE_RECHECK, loop.lastActivityAt ?? null],
+  );
+}
+
 export async function upsertOpenLoop(
   engine: BrainEngine,
   loop: OpenLoopUpsert,
@@ -131,18 +146,8 @@ export async function upsertOpenLoop(
   // The statement and its manual-close guard live in engine-sql/open-loops.ts. Master ran it through executeRaw, which
   // refuses a request that was already cancelled; the member does not, so the check stays here.
   throwIfRequestAborted();
-  const at = [loop.sourceId, loop.dedupKey];
-  // The statement keeps the old page when none is given. That page belongs to the old address, so it goes when another
-  // address comes that is on no page (#13293).
-  const before = loop.counterpartyEmail && !loop.counterpartySlug
-    ? (await engine.executeRaw<{ counterparty_email: string | null }>(
-      `SELECT counterparty_email FROM open_loops WHERE source_id = $1 AND dedup_key = $2 AND counterparty_slug IS NOT NULL`, at))[0]
-    : undefined;
-  const result = await engine.upsertOpenLoop(loop);
-  if (before && result.applied && before.counterparty_email?.toLowerCase() !== loop.counterpartyEmail!.toLowerCase()) {
-    await engine.executeRaw(`UPDATE open_loops SET counterparty_slug = NULL, counterparty_source_id = NULL WHERE source_id = $1 AND dedup_key = $2`, at);
-  }
-  return result;
+  if (loop.counterpartyEmail && !loop.counterpartySlug) await leavePageOfOtherAddress(engine, loop);
+  return engine.upsertOpenLoop(loop);
 }
 
 /** Close one loop by id (scoped to its source). Returns the row, or null. */
