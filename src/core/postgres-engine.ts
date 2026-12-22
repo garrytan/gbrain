@@ -114,7 +114,7 @@ import { readRelationalFanout, readChainHop, readAliases, readBacklinkCounts, re
 import postgres from '#postgres'
 import { reservedTransactions, type ReservedTransactions } from './postgres-engine/reserved-transactions.ts';
 import { assertWorkerReachesDatabaseOf } from './postgres-engine/worker-database.ts';
-import { rememberAddress, rememberedAddress } from './postgres-engine/remembered-address.ts';
+import { assertRememberedAddress, rememberAddress, rememberedAddress } from './postgres-engine/remembered-address.ts';
 import { holdSearchConnection } from './search/connection-budget.ts';
 import { traceSqlOptions } from './sql-trace.ts';
 import { postgresSecurityConnectError, withPgTls } from './pg-tls.ts';
@@ -513,7 +513,7 @@ export class PostgresEngine implements BrainEngine {
         'Transient — the operation reconnects and retries. If it persists, check pooler/Supavisor health.',
       );
     }
-    return db.getConnection();
+    return assertRememberedAddress(this._savedConfig, db.getConnection());
   }
   /**
    * Engine-sql executor over the CURRENT connection (EO1): a fresh adapter on
@@ -797,7 +797,7 @@ export class PostgresEngine implements BrainEngine {
       };
       opts.connection = { ...timeouts, application_name: db.gbrainApplicationName() };
       if (typeof prepare === 'boolean') opts.prepare = prepare;
-      Object.assign(opts, rememberedAddress(config));
+      const parent = (config.workerOf as PostgresEngine | undefined)?._savedConfig; Object.assign(opts, rememberedAddress(parent?.database_url === url ? parent : config));
       const instanceOpts = embedded ? { ...opts, ...settingsConnectionOptions(url) } : opts;
       const connectEpoch = disconnectEpochOf(this); const pool = postgres(url, traceSqlOptions(withPgTls(url, instanceOpts), 'instance')); this._sql = pool;
       try { await db.checkPoolAndLoadSharedTypes(pool, url, { persisted: !embedded }); adoptChunkFtsPoolSeed(this, pool); await db.setSessionDefaults(pool); if (config.workerOf) await assertWorkerReachesDatabaseOf(config.workerOf, pool); }

@@ -182,19 +182,17 @@ describeDb('parallel import and sync beside another PostgreSQL brain', () => {
       await team.executeRaw("DELETE FROM config WHERE key LIKE 'sync.%'");
       const imported = notes(join(root, 'notes'), 'imported', 4);
       const repo = join(root, 'repo');
-      notes(repo, 'synced', 4);
+      const synced = notes(repo, 'synced', 4);
       git(repo, 'init', '-q');
       commit(repo);
-      const importNotes = () => runImport(team, [join(root, 'notes'), '--no-embed', '--workers', '2']);
-      await withEnv({ PGDATABASE: new URL(ownUrl).pathname.slice(1) }, async () => {
-        await expect(importNotes()).rejects.toThrow('could not confirm that it reached the same database');
-        await expect(performSync(team, { repoPath: repo, noPull: true, noEmbed: true, concurrency: 2 })).rejects.toThrow('could not confirm that it reached the same database');
+      await withEnv({ PGDATABASE: new URL(ownUrl).pathname.slice(1), PGHOST: '127.0.0.1,localhost', PGPORT: '1' }, async () => {
+        await runImport(team, [join(root, 'notes'), '--no-embed', '--workers', '2']);
+        await performSync(team, { repoPath: repo, noPull: true, noEmbed: true, concurrency: 2 });
       });
       expect(await slugs(own)).toEqual([]);
-      expect(await slugs(team)).toEqual([]);
-      await withEnv({ PGDATABASE: teamName }, importNotes);
-      expect(await slugs(own)).toEqual([]);
-      expect(await slugs(team)).toEqual(imported);
+      expect(await slugs(team)).toEqual([...imported, ...synced]);
+      const stray = new PostgresEngine();
+      await expect(stray.connect({ database_url: ownUrl, poolSize: 1, workerOf: team })).rejects.toThrow('could not confirm that it reached the same database');
     } finally {
       await team.disconnect();
     }
@@ -233,6 +231,26 @@ describeDb('parallel import and sync beside another PostgreSQL brain', () => {
       }
     }), 180_000);
   }
+
+  test('the main connection refuses one that was opened again on another database', () => asOwnComputer(async () => {
+    const address = new URL(teamUrl);
+    const teamName = address.pathname.slice(1);
+    address.pathname = '/';
+    const [team, other] = [new PostgresEngine(), new PostgresEngine()];
+    try {
+      await withEnv({ PGDATABASE: teamName }, () => team.connect({ database_url: address.toString() }));
+      await db.disconnect();
+      await withEnv({ PGDATABASE: new URL(ownUrl).pathname.slice(1) }, () => other.connect({ database_url: address.toString() }));
+      await expect(team.executeRaw('SELECT 1')).rejects.toThrow('Database connection address mismatch');
+      await expect(team.reconnect()).rejects.toThrow('Database connection address mismatch');
+      await db.disconnect();
+      await withEnv({ PGDATABASE: teamName }, () => other.connect({ database_url: address.toString() }));
+      await team.reconnect();
+      expect((await team.executeRaw<{ name: string }>('SELECT current_database() AS name'))[0]?.name).toBe(teamName);
+    } finally {
+      await db.disconnect();
+    }
+  }), 60_000);
 
   test('gbrain import and gbrain sync with --brain, a folder pin and GBRAIN_BRAIN_ID', async () => {
     const team = await open(teamUrl);
