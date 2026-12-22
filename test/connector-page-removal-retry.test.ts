@@ -436,13 +436,15 @@ function registerSuite(backend: TestBackend) {
       expect(inHead(f.file)).toBe(true);
     });
 
-    const importedEdits: Array<[string, boolean, (text: string) => string]> = [
+    const importedEdits: Array<[string, boolean, (text: string, slug: string) => string]> = [
       ['a row struck with a reason of their own', true, (text) => text.replace('| Alpha launch is in May |', '| ~~Alpha launch is in May~~ |').replace('| sync:import |  |', '| sync:import | retired: moved, ask the team |')],
       ['a dated row struck with a reason of their own', true, (text) => text.replace('| Alpha launch is in May |', '| ~~Alpha launch is in May~~ |').replace('|  | sync:import |  |', '| 2026-06-15 | sync:import | retired: the meeting changed upstream, ask the team |')],
       ['a reworded extracted row', false, (text) => text.replace('Alpha launch is in May', 'Alpha launch is in July')],
       ['a private mark on an extracted row', false, (text) => text.replace('| world | high |', '| private | high |')],
       ['a note on an extracted row', false, (text) => text.replace('| sync:import |  |', '| sync:import | per Alice |')],
-      ['a note after the page name on an extracted row', false, (text) => text.replace('| sync:import |  |', `| sync:import | ${/^slug: (.*)$/m.exec(text)?.[1] ?? 'the page'} per Alice |`)],
+      ['a note after the page name on an extracted row', false, (text, slug) => text.replace('| sync:import |  |', `| sync:import | ${slug} per Alice |`)],
+      ['words in the claim period cell', false, (text) => text.replace('| source | context |', '| source | context | claim_metric | claim_value | claim_unit | claim_period |')
+        .replace('|--------|---------|', '|--------|---------|---|---|---|---|').replace('| sync:import |  |', '| sync:import |  |  |  |  | per Alice |')],
       ['a source of their own on an extracted row', false, (text) => text.replace('| sync:import |', '| per Alice on a call |')],
       ['a bare strike on an extracted row', false, (text) => text.replace('| Alpha launch is in May |', '| ~~Alpha launch is in May~~ |')],
       ['words in the row number cell', false, (text) => text.replace('| 1 | Alpha', '| 1 per Alice | Alpha')],
@@ -450,7 +452,7 @@ function registerSuite(backend: TestBackend) {
     for (const [index, [name, committed, edit]] of importedEdits.entries()) {
       test.each([['imported', false], ['imported and reconciled', true]] as Array<[string, boolean]>)(`${name} is an operator edit even once %s`, async (_name, reconcile) => {
         const f = await fenced(`m-imp${index}-${reconcile}`, committed);
-        const edited = edit(readFileSync(f.file, 'utf8'));
+        const edited = edit(readFileSync(f.file, 'utf8'), f.page.slug);
         expect(edited).not.toBe(readFileSync(f.file, 'utf8'));
         writeFileSync(f.file, edited);
         await importDir(f);
@@ -688,7 +690,7 @@ function registerSuite(backend: TestBackend) {
       git('commit', '-q', '-m', 'notes: keep mine', '--', f.file);
       const [source] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [f.id]);
       await requestHoldRetry(engine, f.id, source!.incarnation, ['m-held-later-a']);
-      await f.sync(NOW + 40 * DAY);
+      expect((await f.sync(NOW + 40 * DAY)).deleted).toBe(1);
       expect(readFileSync(f.file, 'utf8')).toContain(NOTE.trim());
       expect(inHead(f.file)).toBe(true);
     });
@@ -724,6 +726,7 @@ function registerSuite(backend: TestBackend) {
       failCommits();
       await f.sync(NOW + HOUR);
       allowCommits();
+      git('commit', '-q', '-m', 'brain: nightly', '--', f.file);
       const saved = await state(f.id);
       saved.seen['m-pruned-a'].deleting = 'f'.repeat(40);
       await writeConnectorDbCursor(engine, await cursorKey(f.id), saved);
