@@ -319,6 +319,13 @@ impl Labels {
             other_names: names.get(1..).unwrap_or_default().to_vec(),
         }
     }
+    /// Stands for a page whose labels can't be read any more.
+    pub fn closed() -> Self {
+        Self {
+            record: None,
+            ..Self::unknown(Vec::new(), Vec::new(), BTreeSet::new())
+        }
+    }
     /// The pages this record is kept for. `None` for a page.
     pub fn kept_for(&self) -> Option<&BTreeSet<u64>> {
         self.record.as_ref().map(|r| &r.pages)

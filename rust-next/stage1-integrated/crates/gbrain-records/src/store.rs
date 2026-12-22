@@ -345,11 +345,17 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>, L: ReadableTable<&'static [
     for Reader<'_, T, L>
 {
     fn labels(&self, page: u64) -> Result<Option<Arc<Labels>>> {
-        Ok(match self.get::<Page>(page, 0)? {
-            Some(p) => Some(self.labels_of(&p)),
-            None => self.get::<Left>(STORE, page)?.and_then(|l| l.labels),
+        if let Some(p) = self.get::<Page>(page, 0)? {
+            return Ok(Some(self.labels_of(&p).into()));
         }
-        .map(Arc::new))
+        if let Some(l) = self.get::<Left>(STORE, page)?.and_then(|l| l.labels) {
+            return Ok(Some(l.into()));
+        }
+        // Purged after this snapshot was taken: its row is here, and the key is gone.
+        Ok(self
+            .rows
+            .get(&row_key(Page::KIND, page, 0)[..])?
+            .map(|_| Labels::closed().into()))
     }
     fn called(&self, name: &Name) -> Result<Vec<(u64, Called)>> {
         let mut out: Vec<_> = self
@@ -479,7 +485,7 @@ pub struct Writer<'a, 't> {
     access: bool,
     /// Who asked for the change, if it isn't the brain's own.
     by: Option<Caller>,
-    /// Set while a page is saved as a whole: whether its text changed.
+    /// Set while a page is saved as a whole: whether anything written on it changed.
     saved: Option<bool>,
 }
 
@@ -522,7 +528,6 @@ impl<'a> Writer<'a, '_> {
         let old = old.map(|p| self.r.labels_of(p));
         self.index(id, old.as_ref(), Some(&new))?;
         // Records of purged pages that it names, or named until now.
-        let mut access = None;
         for n in new.origin_names() {
             for (r, _) in self.r.called(&n)? {
                 let Some(l) = self.record(r)?.filter(|_| r != id) else {
@@ -549,41 +554,11 @@ impl<'a> Writer<'a, '_> {
                 {
                     continue;
                 }
-                let mut was_made = false;
-                for (p, _) in self.r.called(&new.names().next().unwrap().0)? {
-                    was_made |= l.kept_for().is_some_and(|k| k.contains(&p));
-                }
-                if access.is_none() {
-                    access = Some(self.r.read_access()?);
-                }
-                let Some(unseen_by) = access.as_ref().unwrap().counts_for(
-                    r,
-                    &l,
-                    &page.source,
-                    self.by.as_ref(),
-                    was_made,
-                    &self.r,
-                )?
-                else {
-                    continue;
-                };
-                let mut with = l.clone();
-                with.keep_for(id, unseen_by.as_deref());
-                self.put_record(r, Some(&l), Some(with))?;
+                self.join(r, l, id, &page.source, &new)?;
             }
         }
-        let kept = self.purged_inputs(id)?;
-        for r in self.records_of(
-            id,
-            old.iter()
-                .flat_map(|o| o.origin_names())
-                .filter(|n| !new.origin_names().any(|m| m == *n))
-                .collect::<Vec<_>>()
-                .into_iter(),
-        )? {
-            if !kept.contains(&r) && !self.records_of(id, new.origin_names())?.contains(&r) {
-                self.release(r, id)?;
-            }
+        for r in self.records_of(id, old.iter().flat_map(|o| o.origin_names()))? {
+            self.release(r, id)?;
         }
         self.moved.push(Moved {
             page: id,
@@ -843,8 +818,47 @@ impl<'a> Writer<'a, '_> {
         }
         Ok(())
     }
-    /// A page no longer says that it was made from the purged one.
+    /// Keeps the record for a page that names the purged one, if it counts for whoever saves the page.
+    fn join(
+        &mut self,
+        record: u64,
+        l: Labels,
+        page: u64,
+        source: &str,
+        new: &Labels,
+    ) -> Result<bool> {
+        let mut was_made = false;
+        for (p, _) in self.r.called(&new.names().next().unwrap().0)? {
+            was_made |= l.kept_for().is_some_and(|k| k.contains(&p));
+        }
+        let Some(unseen_by) = self.r.read_access()?.counts_for(
+            record,
+            &l,
+            source,
+            self.by.as_ref(),
+            was_made,
+            &self.r,
+        )?
+        else {
+            return Ok(false);
+        };
+        let mut with = l.clone();
+        with.keep_for(page, unseen_by.as_deref());
+        self.put_record(record, Some(&l), Some(with))?;
+        Ok(true)
+    }
+    /// Lets a page go from a record, unless the page, or what is left of it, still says in any way that it was made from the purged one.
     pub(crate) fn release(&mut self, record: u64, page: u64) -> Result<()> {
+        if self.purged_inputs(page)?.contains(&record) {
+            return Ok(());
+        }
+        if let Some(l) = self.r.labels(page)? {
+            for n in l.origin_names() {
+                if self.r.called(&n)?.iter().any(|(p, _)| *p == record) {
+                    return Ok(());
+                }
+            }
+        }
         let Some(old) = self.record(record)? else {
             return Ok(());
         };
@@ -870,7 +884,7 @@ impl<'a> Writer<'a, '_> {
                 &[&page.to_be_bytes(), &record.to_be_bytes(), &[0; 8]],
             )[..],
         )?;
-        self.release(record, page)
+        Ok(())
     }
     /// Every page made from this one, while it is still there.
     fn made_from(&self, id: u64, p: &Labels) -> Result<BTreeSet<u64>> {
@@ -896,37 +910,28 @@ impl<'a> Writer<'a, '_> {
         Ok(out)
     }
 
-    /// The live page of that name, if any. What a page was made from still counts when it has been deleted or renamed, also if another page has its
-    /// name now, so saving the page again doesn't open it.
+    /// The live page of that name, if any. For what a page is made from, every page that has or had the name counts, so nobody has to guess which one
+    /// was meant: deleted, renamed and purged ones restrict like the live one.
     fn link_targets(
         &self,
         source: &str,
         slug: &str,
         link: &Link,
         made_from: &[u64],
+        page: Option<u64>,
     ) -> Result<Vec<u64>> {
         let mut to: Vec<u64> = self.r.page_at(source, slug)?.into_iter().collect();
         if link.is_input() {
-            let gone: Vec<u64> = self
-                .r
-                .called(&self.r.store.hash(&[source, slug]))?
-                .into_iter()
-                .filter(|(p, how)| {
-                    matches!(how, Called::Deleted | Called::Before) && !to.contains(p)
-                })
-                .map(|c| c.0)
-                .collect();
-            to.extend(gone.iter().filter(|p| made_from.contains(p)));
-            // A purged one is only found again by what was made from it. To anything else it is as if it had never been.
-            if to.is_empty() {
-                for p in gone.into_iter().collect::<BTreeSet<_>>().into_iter().rev() {
-                    if self.r.get::<Page>(p, 0)?.is_some() {
-                        to.push(p);
-                        break;
-                    }
+            let mut found = !to.is_empty();
+            for (p, _) in self.r.called(&self.r.store.hash(&[source, slug]))? {
+                if to.contains(&p) || page == Some(p) {
+                    continue;
                 }
+                found |= made_from.contains(&p) || self.r.get::<Page>(p, 0)?.is_some();
+                to.push(p);
             }
-            if to.is_empty() {
+            // A purged page alone is as if it had never been, except to what was made from it.
+            if !found {
                 return refuse(format!("input_missing: {slug}"));
             }
         }
@@ -1006,7 +1011,9 @@ impl<'a> Writer<'a, '_> {
                 let made_from = found.map_or(Ok(Vec::new()), |id| self.r.inputs(id))?;
                 let to = links
                     .iter()
-                    .map(|(slug, link)| self.link_targets(&new.source, slug, link, &made_from))
+                    .map(|(slug, link)| {
+                        self.link_targets(&new.source, slug, link, &made_from, found)
+                    })
                     .collect::<Result<Vec<_>>>()?;
                 let page = match found {
                     Some(id) => id,
@@ -1048,6 +1055,10 @@ impl<'a> Writer<'a, '_> {
                 } else {
                     lsn
                 };
+                self.saved = self.saved.map(|new| {
+                    new || had.len() != chunks.len()
+                        || had.iter().zip(chunks).any(|((_, h), c)| h.text != c.text)
+                });
                 for (i, c) in chunks.iter().enumerate() {
                     if had.get(i).is_none_or(|(_, h)| h != c) {
                         self.put(page, i as u64, c)?;
@@ -1057,14 +1068,23 @@ impl<'a> Writer<'a, '_> {
                     self.drop_row::<Chunk>(page, *id)?;
                 }
                 let mut had = self.r.children::<Link>(page)?;
-                let mut purged = self.purged_inputs(page)?;
+                let (mut purged, mut linked) = (self.purged_inputs(page)?, false);
                 for (to, link) in to
                     .into_iter()
                     .zip(links)
                     .flat_map(|(to, (_, link))| to.into_iter().map(move |to| (to, link)))
                 {
-                    if purged.contains(&to) || self.record(to)?.is_some() {
+                    if purged.contains(&to) {
                         purged.retain(|p| *p != to);
+                        continue;
+                    }
+                    if let Some(l) = self.record(to)? {
+                        let labels = self.r.labels_of(&new);
+                        if l.kept_for().is_some_and(|p| p.contains(&page))
+                            || self.join(to, l, page, &new.source, &labels)?
+                        {
+                            self.add_input(page, to, 0)?;
+                        }
                         continue;
                     }
                     let link = Link { to, ..link.clone() };
@@ -1073,13 +1093,15 @@ impl<'a> Writer<'a, '_> {
                     } else {
                         let id = self.next("link")?;
                         self.add_link(page, id, &link)?;
+                        linked = true;
                     }
                 }
+                self.saved = self.saved.map(|new| new || linked || !had.is_empty());
                 for (id, l) in had {
                     self.drop_link(page, id, l.to)?;
                 }
-                for p in purged {
-                    self.drop_purged_input(page, p)?;
+                for p in &purged {
+                    self.drop_purged_input(page, *p)?;
                 }
                 let mut had = self.r.children::<TimelineEntry>(page)?;
                 for e in entries {
@@ -1088,8 +1110,10 @@ impl<'a> Writer<'a, '_> {
                     } else {
                         let id = self.next("entry")?;
                         self.put(page, id, e)?;
+                        self.saved = self.saved.map(|_| true);
                     }
                 }
+                self.saved = self.saved.map(|new| new || !had.is_empty());
                 for (id, _) in had {
                     self.drop_row::<TimelineEntry>(page, id)?;
                 }
@@ -1098,6 +1122,9 @@ impl<'a> Writer<'a, '_> {
                 self.put_page(page, old.as_ref(), &new)?;
                 if let Some(m) = self.moved.last_mut() {
                     m.inputs = Some(inputs);
+                }
+                for p in purged {
+                    self.release(p, page)?;
                 }
                 owner = page;
                 out
@@ -1249,8 +1276,9 @@ impl<'a> Writer<'a, '_> {
                 for (link, l) in self.r.children::<Link>(*id)? {
                     self.drop_link(*id, link, l.to)?;
                 }
-                for p in self.purged_inputs(*id)? {
-                    self.drop_purged_input(*id, p)?;
+                let inputs = self.purged_inputs(*id)?;
+                for p in &inputs {
+                    self.drop_purged_input(*id, *p)?;
                 }
                 for (from, link) in self.r.backlinks(*id)? {
                     self.unlink(*id, from, link)?;
@@ -1270,6 +1298,9 @@ impl<'a> Writer<'a, '_> {
                 self.drop_owner(*id)?;
                 self.put_record(*id, Some(&labels), Some(left))?;
                 self.review(*id, 2)?;
+                for p in inputs {
+                    self.release(p, *id)?;
+                }
                 for b in before {
                     self.review(b, 1)?;
                 }
