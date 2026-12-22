@@ -436,6 +436,7 @@ test/sync-delete-trailing-hyphen.serial.test.ts	R1	R1: mutates process.env (GBRA
 test/sync-failure-ledger.serial.test.ts	R1	R1: mutates process.env (HOME, GBRAIN_SYNC_AUTOSKIP_AFTER)
 test/sync-index-matches-tree.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME)
 test/sync-managed-implied-no-pull-6543.serial.test.ts	global-state	global-state: patches process stdout/stderr/console to keep the notice off stdout and traps process.exit for the --all path; R1: mutates process.env (GBRAIN_HOME, GBRAIN_SYNC_NO_DELEGATE)
+test/sync-partial-file-total-12637.serial.test.ts	global-state	global-state: spyOn importFile is process-wide; R1: mutates process.env (GBRAIN_HOME, DATABASE_URL, GBRAIN_MAX_CONNECTIONS)
 test/sync-pull-failed-anchor.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME)
 test/sync-rename-reconcile.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME)
 test/sync-resumable-import.serial.test.ts	R1	R1: mutates process.env (GBRAIN_SYNC_CHECKPOINT_EVERY, GBRAIN_MAX_CONNECTIONS)
