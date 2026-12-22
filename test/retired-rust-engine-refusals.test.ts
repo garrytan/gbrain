@@ -4,17 +4,20 @@
  * Authoring gate (docs/TESTING.md):
  * 1. Protects: every way in refuses with `rust_engine_retired`, names the export guide, leaves the brain folder and the config's
  *    engine as they were, and never opens or creates a PGLite or Postgres brain instead, also when the environment names a database.
+ *    An addon file an older release left on the machine is never opened, in any place the loader looked.
  * 2. Credible regressions: a config read that falls back to PGLite or to DATABASE_URL, so a user's notes seem gone and new ones go to
  *    an empty brain; `init` or an upgrade rewriting the config, so the old folder can no longer be found.
  * 3. Why not already covered: engine-status.test.ts covers `engine status --probe` only.
  * 4. Production seam: none.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { VERSION } from '../src/version.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 
 const FIXTURES = join(import.meta.dir, 'fixtures', 'old-rust-brains');
@@ -101,4 +104,33 @@ describe('a config that names the retired Rust engine', () => {
     expect(config().database_path).not.toBe(brain);
     expect(brainFiles()).toEqual(before);
   }, 120_000);
+});
+
+/**
+ * The places the engine's loader looked for its addon. Each one is a named pipe here: whoever opens it waits for ever, so a command
+ * that reads, hashes or loads one runs into its time limit. The release that wrote them can be an old one or, by chance, this one.
+ */
+describe.skipIf(process.platform === 'win32')('an addon file left by an older release is never opened', () => {
+  const pipe = (...path: string[]): string => { const file = join(home, ...path); mkdirSync(join(file, '..'), { recursive: true }); expect(spawnSync('mkfifo', [file]).status).toBe(0); return file; };
+  const leftovers = (): { files: string[]; env: Record<string, string> } => {
+    const target = `${process.platform}-${process.arch}${process.platform === 'linux' ? '-glibc' : ''}`, rust = ['.gbrain', 'engines', 'rust'], override = pipe('addon', `gbrain_engine.${target}.node`);
+    const files = [override, ...[...new Set(['0.60.784.0', '0.60.881.0', VERSION])].flatMap(version => [pipe(...rust, `manifest-${version}.json`), pipe(...rust, version, `${target}-${'a'.repeat(64)}.node`)])];
+    return { files, env: { GBRAIN_RUST_ENGINE_ADDON: override } };
+  };
+  const still = (files: string[]): boolean[] => files.map(file => statSync(file).isFIFO());
+
+  test('by a brain whose config names the Rust engine', async () => {
+    const { files, env } = leftovers();
+    for (const args of [['search', 'x'], ['serve'], ['engine', 'install', 'rust'], ['engine', 'shadow', 'status'], ['engine', 'swap'], ['backup', 'create', '--output', join(home, 'b')]]) await refuses(args, env);
+    for (const args of [['engine', 'status', '--json'], ['doctor', '--json'], ['post-upgrade']]) expect([0, 1], args.join(' ')).toContain((await runCli(args, { home, cwd: home, env, timeoutMs: 60_000 })).exitCode);
+    expect(still(files)).toEqual(files.map(() => true));
+  }, 240_000);
+
+  test('by a PGLite brain, which works as before', async () => {
+    const { files, env } = leftovers();
+    rmSync(join(home, '.gbrain', 'config.json'));
+    for (const args of [['init', '--pglite', '--no-embedding'], ['import', 'notes', '--no-embed'], ['search', 'A'], ['engine', 'status', '--json'], ['engine', 'shadow', 'stop']]) { const run = await runCli(args, { home, cwd: home, env, timeoutMs: 110_000 }); expect(run.exitCode, `${args.join(' ')}: ${run.stderr}`).toBe(0); }
+    for (const args of [['doctor', '--json'], ['post-upgrade']]) expect([0, 1], args.join(' ')).toContain((await runCli(args, { home, cwd: home, env, timeoutMs: 110_000 })).exitCode);
+    expect(still(files)).toEqual(files.map(() => true));
+  }, 400_000);
 });
