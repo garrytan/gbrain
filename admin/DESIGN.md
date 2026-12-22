@@ -69,6 +69,7 @@
 
 ## Layout
 - **Sidebar:** Fixed left, 200px wide, dark (#0a0a0f)
+- **Phone (768px and narrower):** The sidebar becomes a bar at the top with a text button, "Menu", that opens and closes the same list. Targets are at least 44px high.
 - **Main content:** Fluid, max-width none (fills available space)
 - **Grid:** Single column for tables (full width), 2-column for stats cards
 - **Border radius:**
