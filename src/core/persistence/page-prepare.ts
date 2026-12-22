@@ -48,7 +48,7 @@ import { digest, sha256 } from './digest.ts';
 import { replaceableFile } from '../facts/file-body-guard.ts';
 import { stripMirroredRows, type StrippedFenceRow } from '../facts/derived-page-purge.ts';
 import { releaseHiddenMoment } from '../facts/derivation-inputs.ts';
-import { buildDeleteHoldCleanup, checkCascadeRetentionHeadPin, isCascadeHiddenUnremovedPage, prepareDerivedPurgeCompanions, validateDerivedPurgeCompanions } from './derived-page-purge-companions.ts';
+import { buildDeleteHoldCleanup, checkCascadeRetentionHeadPin, isCascadeHiddenUnremovedPage, prepareDerivedPurgeCompanions, validateDerivedPurgeCompanions, type SkippedDerivedPurgePage } from './derived-page-purge-companions.ts';
 import { tombstoneWindow } from './concept-rebuild.ts';
 import { existingHostIdFor } from './identity.ts';
 import { getWorktreeBinding, type WorktreeBinding } from './ownership.ts';
@@ -882,13 +882,15 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
   const clearOrphanedHolds = await buildDeleteHoldCleanup(engine, row, snapshot, hostId, file,
     { shared: Boolean(shared), committedFile, noop, excludedPath, skipHoldCleanup: options.skipHoldCleanup });
   const primaryFile = committedFile ? undefined : file;
+  let skippedDerivedCompanions: SkippedDerivedPurgePage[] = [];
   const derivedCompanions: CompanionPage[] = preparedPurge?.hiddenDerivedPages.length && row.worktree_id && !noop
     ? await prepareDerivedPurgeCompanions(engine, row, Number(snapshot.page.id), preparedPurge.hiddenDerivedPages, primaryFile, hostId, {
         activePack: options.activePack, skipHoldCleanup: options.skipHoldCleanup, onBudgetBytes: b => { preparedPurge.deletedTargetsBytes = b; },
+        onSkipped: s => { skippedDerivedCompanions = s; },
         prepareTarget: (dRow, dSnap) => prepareDeleteFileTarget(engine, dRow, dSnap, false, { allowMissing: true, deleting: true, activePack: options.activePack, remote: row.authority.remote }) })
     : [];
   const purgeHooks = deletePagePurgeHooks(engine, row, preparedPurge);
-  const needsValidate = Boolean(shared || (retentionFile && !committedFile) || verifyAbsentOverlong || purgeHooks.validate || derivedCompanions.length > 0);
+  const needsValidate = Boolean(shared || (retentionFile && !committedFile) || verifyAbsentOverlong || purgeHooks.validate || derivedCompanions.length > 0 || skippedDerivedCompanions.length > 0);
   const prepared: PreparedMutation = { observedRevision, noop, file: primaryFile, ...await pageDatabaseOnlyPublication(engine, row, primaryFile),
     ...(derivedCompanions.length ? { companions: derivedCompanions } : {}),
     ...(purge && !preparedPurge?.retention ? { sourceExclusive: true } : {}),
@@ -897,7 +899,9 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
     ...(committedFile ? { databaseOnlyReason: 'committed_file' as const } : {}),
     ...(needsValidate ? { validate: async (tx: BrainEngine) => {
       await purgeHooks.validate?.(tx);
-      if (derivedCompanions.length) await validateDerivedPurgeCompanions(tx, row, snapshot, derivedCompanions, (primaryFile ? 1 : 0) + derivedCompanions.length);
+      if (derivedCompanions.length || skippedDerivedCompanions.length) {
+        await validateDerivedPurgeCompanions(tx, row, snapshot, derivedCompanions, (primaryFile ? 1 : 0) + derivedCompanions.length, skippedDerivedCompanions);
+      }
       if (shared) prepared.databaseOnlyWarning = await validateSharedOrigin(tx, row, shared, sharedRetention);
       if (verifyAbsentOverlong && !(await verifyAbsentOverlong(tx))) throw pageRefusal('revision_conflict', 'The overlong file or its claimants changed before publication, so the purge left the page alone; retry after checking the file.', row, `Page ${row.slug}'s overlong target changed in source ${row.source_id}.`, pageFix(row.source_id, row.slug));
       if (retentionFile && !committedFile && await committedNow(tx)) throw pageRefusal('revision_conflict', 'The page\'s file was committed while the retention purge was prepared, so the purge left the page and the file alone; the next run re-reads it.', row, `Page ${row.slug}'s file is committed in source ${row.source_id}'s checkout.`, pageFix(row.source_id, row.slug));

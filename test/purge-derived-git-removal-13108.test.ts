@@ -1360,26 +1360,50 @@ for (const backend of testBackends()) {
           writeFileSync(join(deepRoot, `${sl}.md`), readFileSync(join(root, `${sl}.md`), 'utf8'));
           deepSlugs.push({ id: await pageIdOf(engine, sl), slug: sl });
         }
+        await drainEffects(engine);
         await gitAsync(root, 'add', '.');
         await gitAsync(root, 'commit', '-m', 'add nested deep derived files');
+        const deepHead = (await gitAsync(root, 'rev-parse', 'HEAD')).trim();
+        await engine.transaction(async tx => {
+          await declarePersistenceProtocol(tx);
+          await tx.executeRaw("SELECT set_config('gbrain.write_sources', '[\"default\"]', true)");
+          await tx.executeRaw("UPDATE sources SET last_commit = $1 WHERE id = 'default'", [deepHead]);
+        });
+        const prepOpts = (onBudgetBytes?: (b: number) => void) => ({
+          onBudgetBytes,
+          prepareTarget: async (_dRow: unknown, dSnap: { page: { slug: string } }) => ({
+            file: { root: deepRoot, path: join(deepRoot, `${dSnap.page.slug}.md`), expectedBeforeHash: 'h', content: null },
+            excludedPath: null, shared: null, verifyAbsentOverlong: null,
+          }),
+        });
+        let overflowErr: unknown;
+        try {
+          await prepareDerivedPurgeCompanions(
+            engine,
+            { id: randomUUID(), source_id: 'default', slug: 'notes/deep-origin', worktree_id: wt!.id, source_incarnation: randomUUID(), terminal_reservation: 16 * 1024 } as never,
+            999999,
+            deepSlugs,
+            undefined,
+            localHostId(),
+            prepOpts(),
+          );
+        } catch (err) {
+          overflowErr = err;
+        }
+        expect((overflowErr as { code?: string } | undefined)?.code).toBe('withdrawal_capacity');
+
         let budgeted = 0;
         const comps = await prepareDerivedPurgeCompanions(
           engine,
           { id: randomUUID(), source_id: 'default', slug: 'notes/deep-origin', worktree_id: wt!.id, source_incarnation: randomUUID(), terminal_reservation: 16 * 1024 } as never,
           999999,
-          deepSlugs,
+          deepSlugs.slice(0, 3),
           undefined,
           localHostId(),
-          {
-            onBudgetBytes: b => { budgeted = b; },
-            prepareTarget: async (_dRow, dSnap) => ({
-              file: { root: deepRoot, path: join(deepRoot, `${dSnap.page.slug}.md`), expectedBeforeHash: 'h', content: null },
-              excludedPath: null, shared: null, verifyAbsentOverlong: null,
-            }),
-          },
+          prepOpts(b => { budgeted = b; }),
         );
-        expect(comps.length).toBeGreaterThan(0);
-        expect(comps.length).toBeLessThan(10);
+        expect(comps.length).toBe(3);
+        expect(budgeted).toBeGreaterThan(3 * deepPrefix.length);
         expect(budgeted).toBeLessThanOrEqual(4096);
       }, { setup: setupDurableGit, databaseUrl }), 300_000);
 
@@ -2202,6 +2226,57 @@ for (const backend of testBackends()) {
         expect(await gitTracked(root, `${srcA}.md`)).toBe(true);
         expect(await gitTracked(root, `${derD}.md`)).toBe(true);
         expect(readFileSync(join(root, `${targetB}.md`), 'utf8')).not.toContain(derivedFact.claim);
+      }, { databaseUrl }), 120_000);
+
+    test('durable non-strict worktree refuses purge when derived page D has an unfinished queued Git write (v1->v2), then succeeds after drain (#13108)', () =>
+      managedBrain(async ({ engine, ctx, root }) => {
+        durableGitRepo(root, ['.']);
+        const srcA = 'notes/pending-git-src';
+        const derD = 'wiki/reflections/pending-git-der';
+        await putManaged(ctx, srcA, md('Pending Git Src', 'note', 'Source A v1.'));
+        await putManaged(ctx, derD, md('Pending Git Der', 'reflection', 'Derived D v1.'));
+        await settleManagedGitEffects(engine);
+        const idA = await pageIdOf(engine, srcA);
+        const idD = await pageIdOf(engine, derD);
+        await recordDerivationInputs(engine, { table: 'pages', id: idD, sourceId: 'default' }, [{ table: 'pages', id: idA }]);
+
+        // Update D to v2 on disk + DB while leaving its queued Git effect undrained (HEAD still has v1).
+        await disposePersistenceConsumer(engine);
+        const snapD = await engine.readPageSnapshot(derD, { sourceId: 'default' });
+        await submitPageMutation(ctx, {
+          operation: 'put_page',
+          params: { slug: derD, content: md('Pending Git Der', 'reflection', 'Derived D v2.'), source_id: 'default', expected_revision: snapD!.revision, request_id: randomUUID() },
+        });
+        await disposePersistenceConsumer(engine);
+
+        // Purging A before D's Git write finishes MUST refuse with purge_blocked_pending_recovery instead of hiding D and letting v2 commit later.
+        const snapA = await engine.readPageSnapshot(srcA, { sourceId: 'default' });
+        let caught: unknown;
+        try {
+          await submitPageMutation(ctx, {
+            operation: 'delete_page',
+            params: { slug: srcA, source_id: 'default', purge: true, expected_revision: snapA!.revision, request_id: randomUUID() },
+          });
+        } catch (err) {
+          caught = err;
+        }
+        expect((caught as { code?: string } | undefined)?.code).toBe('purge_blocked_pending_recovery');
+        expect((await engine.readPageSnapshot(srcA, { sourceId: 'default', includeDeleted: true }))?.page.deleted_at).toBeNull();
+        expect((await engine.readPageSnapshot(derD, { sourceId: 'default', includeDeleted: true }))?.page.deleted_at).toBeNull();
+
+        // Once D's Git write finishes, purging A cleanly removes both A and D (v2) from disk and Git HEAD.
+        await settleManagedGitEffects(engine);
+        const snapA2 = await engine.readPageSnapshot(srcA, { sourceId: 'default' });
+        const okRes = await submitPageMutation(ctx, {
+          operation: 'delete_page',
+          params: { slug: srcA, source_id: 'default', purge: true, expected_revision: snapA2!.revision, request_id: randomUUID() },
+        }) as { status: string };
+        expect(okRes.status).toBe('purged');
+        await settleManagedGitEffects(engine);
+        expect(existsSync(join(root, `${srcA}.md`))).toBe(false);
+        expect(existsSync(join(root, `${derD}.md`))).toBe(false);
+        expect(await gitTracked(root, `${srcA}.md`)).toBe(false);
+        expect(await gitTracked(root, `${derD}.md`)).toBe(false);
       }, { databaseUrl }), 120_000);
   });
 }

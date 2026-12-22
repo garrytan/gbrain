@@ -7,6 +7,8 @@ import { insideGitCheckout } from '../hardened-git.ts';
 import { bodyUnread } from '../page-body/page-shape.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import type { GitHeadPin } from './effect-model.ts';
+import { findOldestUnresolvedGitEffectPin } from './effect-journal.ts';
+import { assertNoPendingPublication } from '../facts/purge.ts';
 import { sha256 } from './digest.ts';
 import { blobBytes, headCommitStatus, lsFilesEol, lsTreeEntry, readCoreFileMode } from './pending-import.ts';
 import { streamRegularFileDigests } from './drift-classify.ts';
@@ -217,6 +219,50 @@ export interface DerivedDeleteFileTargetResult {
 
 const DERIVED_DELETED_TARGETS_MAX_BYTES = 32 * 1024;
 
+export interface SkippedDerivedPurgePage {
+  id: number;
+  slug: string;
+  relPath?: string;
+  inGitCheckout?: boolean;
+}
+
+export async function assertNoPendingDerivedGitWrite(
+  exec: BrainEngine,
+  row: Pick<WriteRequest, 'id' | 'source_id' | 'source_incarnation' | 'worktree_id'>,
+  skippedDerived: readonly SkippedDerivedPurgePage[],
+): Promise<void> {
+  if (!skippedDerived.length || !row.worktree_id) return;
+  await assertNoPendingPublication(exec, row.source_id, skippedDerived, row.id);
+  for (const d of skippedDerived) {
+    if (d.inGitCheckout === false) continue;
+    const pending = await findOldestUnresolvedGitEffectPin(
+      exec,
+      row.source_id,
+      row.source_incarnation,
+      row.worktree_id,
+      d.relPath ?? `${d.slug}.md`,
+      d.slug,
+      d.id,
+    );
+    if (pending.status !== 'none') {
+      throw opError(
+        'purge_blocked_pending_recovery',
+        'A derived page hidden by this purge has an unfinished Git write, so nothing was purged.',
+        `Derived page ${d.slug} in source ${row.source_id} still has an unresolved Git effect on worktree ${row.worktree_id}; wait for its Git write to finish and retry the purge.`,
+        {
+          fix: {
+            argv: ['gbrain', 'sources', 'writer', 'status', '--source', row.source_id, '--json'],
+            consent: [],
+            actor: 'agent',
+            requires_exclusive: false,
+            why: "Shows the source's pending and recovering writes, read-only.",
+          },
+        },
+      );
+    }
+  }
+}
+
 export async function prepareDerivedPurgeCompanions(
   engine: BrainEngine,
   row: WriteRequest,
@@ -228,10 +274,12 @@ export async function prepareDerivedPurgeCompanions(
     activePack?: ParseOpts['activePack'];
     skipHoldCleanup?: boolean;
     onBudgetBytes?: (bytes: number) => void;
+    onSkipped?: (skipped: SkippedDerivedPurgePage[]) => void;
     prepareTarget: (dRow: WriteRequest, dSnap: PageSnapshot) => Promise<DerivedDeleteFileTargetResult>;
   },
 ): Promise<CompanionPage[]> {
   const derivedCompanions: CompanionPage[] = [];
+  const skippedDerived: SkippedDerivedPurgePage[] = [];
   if (!hiddenDerivedPages.length || !row.worktree_id) return derivedCompanions;
   if (await hasUncarriedPrivacyDependents(engine, [originPageId], { recheckParked: true })) return derivedCompanions;
   const maxCompanions = Math.max(0, PAGES_RECOVERY_MAX_FILES - (primaryFile ? 1 : 0));
@@ -255,25 +303,41 @@ export async function prepareDerivedPurgeCompanions(
   const companionGitRoot = verifiedCompanionBinding?.local_path ?? null;
   const companionRelScope = verifiedCompanionBinding?.relative_path
     ? `${verifiedCompanionBinding.relative_path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')}/` : '';
+  const fallbackRelPath = (slug: string, sourcePath?: string | null) => {
+    const raw = sourcePath?.replace(/\\/g, '/').replace(/^\/+/, '') || `${slug}.md`;
+    return companionRelScope && !raw.startsWith(companionRelScope) ? `${companionRelScope}${raw}` : raw;
+  };
+  const ownerInGit = ownerPath ? insideGitCheckout(ownerPath) : companionGitRoot ? insideGitCheckout(companionGitRoot) : true;
   for (const hidden of hiddenDerivedPages) {
     const dSnap = await engine.readPageSnapshot(hidden.slug, { sourceId: row.source_id, includeDeleted: true });
     if (!dSnap || Number(dSnap.page.id) !== hidden.id || dSnap.page.deleted_at != null) continue;
+    const skipFallback = () => skippedDerived.push({ id: Number(dSnap.page.id), slug: dSnap.page.slug, relPath: fallbackRelPath(dSnap.page.slug, dSnap.page.source_path), inGitCheckout: ownerInGit });
     let dTarget: DerivedDeleteFileTargetResult;
     try {
       dTarget = await options.prepareTarget({ ...row, slug: dSnap.page.slug, page_id: Number(dSnap.page.id) }, dSnap);
     } catch (err) {
-      if (classifyItemFailure(err).scope === 'item') continue;
+      if (classifyItemFailure(err).scope === 'item') { skipFallback(); continue; }
       throw err;
     }
-    if (!dTarget.file || dTarget.shared !== null || dTarget.excludedPath !== null || dTarget.verifyAbsentOverlong !== null) continue;
-    if (expectedRoot !== undefined && dTarget.file.root !== expectedRoot) continue;
+    if (!dTarget.file || dTarget.shared !== null || dTarget.excludedPath !== null || dTarget.verifyAbsentOverlong !== null) {
+      const rel = dTarget.file ? relative(ownerPath ?? dTarget.file.root, dTarget.file.path).split(sep).join('/') : fallbackRelPath(dSnap.page.slug, dSnap.page.source_path);
+      const inGit = dTarget.file ? insideGitCheckout(dTarget.file.root) : ownerInGit;
+      skippedDerived.push({ id: Number(dSnap.page.id), slug: dSnap.page.slug, relPath: rel, inGitCheckout: inGit });
+      continue;
+    }
+    if (expectedRoot !== undefined && dTarget.file.root !== expectedRoot) {
+      skippedDerived.push({ id: Number(dSnap.page.id), slug: dSnap.page.slug, relPath: relative(ownerPath ?? dTarget.file.root, dTarget.file.path).split(sep).join('/'), inGitCheckout: insideGitCheckout(dTarget.file.root) });
+      continue;
+    }
     const dFile = dTarget.file;
+    const dInGit = insideGitCheckout(dFile.root);
+    const dWorktreeRel = relative(ownerPath ?? dFile.root, dFile.path).split(sep).join('/');
     const canonPath = canonicalTargetPath(dFile.path);
-    if (seenPaths.has(canonPath)) continue;
+    if (seenPaths.has(canonPath)) { skippedDerived.push({ id: Number(dSnap.page.id), slug: dSnap.page.slug, relPath: dWorktreeRel, inGitCheckout: dInGit }); continue; }
     const rootMode = await modeForRoot(dFile.root);
     const dRemovedPath = relative(dFile.root, dFile.path).split(sep).join('/');
     const headCheck = await verifyDerivedHeadPinForRemoval(engine, dSnap, dFile, dRemovedPath, rootMode, options.activePack);
-    if (!headCheck.allow) continue;
+    if (!headCheck.allow) { skippedDerived.push({ id: Number(dSnap.page.id), slug: dSnap.page.slug, relPath: dWorktreeRel, inGitCheckout: dInGit }); continue; }
     if (headCheck.headPin && !dFile.expectedHeadPin) dFile.expectedHeadPin = headCheck.headPin;
     if (dFile.expectedBeforeHash === null) {
       const absentClaimants = await findLiveFileClaimants(engine, {
@@ -282,7 +346,7 @@ export async function prepareDerivedPurgeCompanions(
         canonicalPath: absentCanonicalPath(dFile.path), recordedUri: dSnap.page.source_uri ?? null,
         absent: true,
       });
-      if (absentClaimants.length) continue;
+      if (absentClaimants.length) { skippedDerived.push({ id: Number(dSnap.page.id), slug: dSnap.page.slug, relPath: dWorktreeRel, inGitCheckout: dInGit }); continue; }
     }
     const entryBytes = estimateDeletedTargetBytes(ownerPath, dFile, dSnap.page.slug);
     if (derivedCompanions.length >= maxCompanions || accumulatedBytes + entryBytes > deletedTargetsBudget) {
@@ -342,6 +406,10 @@ export async function prepareDerivedPurgeCompanions(
       },
     });
   }
+  if (skippedDerived.length) {
+    await assertNoPendingDerivedGitWrite(engine, row, skippedDerived);
+    options.onSkipped?.(skippedDerived);
+  }
   if (derivedCompanions.length) options.onBudgetBytes?.(accumulatedBytes);
   return derivedCompanions;
 }
@@ -352,7 +420,11 @@ export async function validateDerivedPurgeCompanions(
   snapshot: PageSnapshot,
   derivedCompanions: readonly CompanionPage[],
   totalRemovedFiles: number,
+  skippedDerived: readonly SkippedDerivedPurgePage[] = [],
 ): Promise<void> {
+  if (skippedDerived.length) {
+    await assertNoPendingDerivedGitWrite(tx, row, skippedDerived);
+  }
   if (!derivedCompanions.length) return;
   if (await hasUncarriedPrivacyDependents(tx, [Number(snapshot.page.id)], { recheckParked: true })) {
     throw companionRefusal('revision_conflict', `Purge of ${row.slug} is held by an uncarried privacy-dependent page; retry without removing derived files.`,
