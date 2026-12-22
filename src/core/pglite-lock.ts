@@ -403,8 +403,7 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
   const markerPath = `${canonical}.gbrain-owner.json`;
   const lockDir = getLockDir(canonical);
   // The kernel lock below creates the parent folder, so a missing brain is refused before it too.
-  const holdsDatastore = () => existsSync(join(canonical, 'PG_VERSION'));
-  if (!holdsDatastore()) await runProcessPgliteCreateGuard(canonical, false);
+  await runProcessPgliteCreateGuard(canonical, false);
   const startedAt = performance.now();
   const deadline = startedAt + timeoutMs;
   const closingCap = getPgliteClosingWaitCapMs(opts);
@@ -419,7 +418,7 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
         let migrated = false;
         try { migrated = JSON.parse(readFileSync(markerPath, 'utf8')).protocol === protocol; } catch { /* first upgrade */ }
         runPgliteCreateGuard(canonical);
-        if (!holdsDatastore()) await runProcessPgliteCreateGuard(canonical, true);
+        await runProcessPgliteCreateGuard(canonical, true);
         mkdirSync(canonical, { recursive: true });
         let reaped = false;
         try { mkdirSync(lockDir); }

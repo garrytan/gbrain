@@ -51,6 +51,17 @@ describe('#12346 plain init keeps a configured Postgres brain', () => {
     });
   }
 
+  for (const flags of [[], ['--non-interactive']]) {
+    test(`a config with a database_url and no engine is the Postgres brain every other command opens: init --no-embedding ${flags.join(' ')}`.trim(), async () => {
+      const home = setup(() => ({ database_url: CLOSED_URL }));
+      const r = await gbrain(home, ['init', '--no-embedding', ...flags]);
+      expect(readConfig(home).database_url).toBe(CLOSED_URL);
+      expect(readConfig(home).database_path).toBeUndefined();
+      expect(existsSync(defaultBrain(home))).toBe(false);
+      expect(r.stderr).not.toContain('--url');
+    });
+  }
+
   test('control: --pglite still switches a Postgres config to the default PGLite path', async () => {
     const home = setup(() => ({ engine: 'postgres', database_url: CLOSED_URL }));
     const r = await gbrain(home, ['init', '--pglite', '--no-embedding']);
@@ -60,6 +71,14 @@ describe('#12346 plain init keeps a configured Postgres brain', () => {
 });
 
 describe('#12346 init --pglite keeps a PGLite brain at its own path', () => {
+  test('a config with a database_path and no engine keeps that path', async () => {
+    const home = setup((h) => ({ database_path: join(h, 'work.pglite'), embedding_disabled: true }));
+    const r = await gbrain(home, ['init', '--no-embedding']);
+    expect(r.code, r.stderr).toBe(0);
+    expect(readConfig(home)).toMatchObject({ engine: 'pglite', database_path: join(home, 'work.pglite') });
+    expect(existsSync(defaultBrain(home))).toBe(false);
+  });
+
   test('the page written before the re-run is still found after it; --path still names another brain', async () => {
     const home = setup(() => ({}));
     const work = join(home, 'brains', 'work.pglite');

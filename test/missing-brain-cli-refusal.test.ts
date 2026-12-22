@@ -5,10 +5,14 @@
  * Real CLI subprocesses with a hermetic home; one brain is initialised and moved aside per case.
  */
 import { afterAll, beforeAll, describe, expect, test as testRaw } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { guardDatastoreOpen } from '../src/commands/doctor/missing-brain.ts';
+import { setProcessPgliteCreateGuard } from '../src/core/pglite-create-guard.ts';
+import { acquireLock, releaseLock } from '../src/core/pglite-lock.ts';
 import { runCli } from './helpers/cli-spawn.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const test = (name: string, fn: () => Promise<void>) => testRaw(name, fn, 300_000);
 const PAGE = (name: string) => `---\ntitle: ${name}\ntype: person\n---\n${name} works on the synthetic project.\n`;
@@ -127,7 +131,95 @@ describe('#12353 a configured brain that is not at its path', () => {
   });
 });
 
+describe('#12353 a missing brain the config or this home alone cannot point at', () => {
+  test('a database-only brain on a drive that unmounts to an empty mount point: this home remembers it was opened', async () => {
+    const h = newRoot();
+    const mountPoint = join(h, 'drive'), path = join(mountPoint, 'brain.pglite'), unmounted = join(h, 'unmounted');
+    const run = (args: string[]) => runCli(args, { home: h, cwd: h, timeoutMs: 120_000 });
+    const init = await run(['init', '--pglite', '--no-embedding', '--db-only', '--path', path]);
+    expect(init.exitCode, init.stderr).toBe(0);
+    renameSync(mountPoint, unmounted);
+    mkdirSync(mountPoint);
+    const r = await run(['stats']);
+    expect(r.exitCode, r.stdout + r.stderr).not.toBe(0);
+    expect(r.stdout + r.stderr).toContain('brain_missing');
+    expect(readdirSync(mountPoint)).toEqual([]);
+    rmSync(mountPoint, { recursive: true });
+    renameSync(unmounted, mountPoint);
+    const back = await run(['stats']);
+    expect(back.exitCode, back.stderr).toBe(0);
+  });
+
+  test('a Postgres URL in the environment does not let plain init rebuild the file\'s PGLite brain', async () => {
+    renameSync(store, away);
+    try {
+      expectRefused(await cli(['init', '--no-embedding'], undefined, { GBRAIN_DATABASE_URL: 'postgresql://127.0.0.1:9/synthetic' }), 'init');
+      expect(existsSync(store)).toBe(false);
+    } finally { rmSync(store, { recursive: true, force: true }); renameSync(away, store); }
+  });
+
+  test('spaces around database_path do not hide the brain', async () => {
+    const original = readFileSync(configFile(), 'utf8');
+    writeFileSync(configFile(), JSON.stringify({ ...JSON.parse(original), database_path: `  ${store} ` }));
+    try {
+      renameSync(store, away);
+      try {
+        expectRefused(await cli(['stats']), 'stats');
+        expect(existsSync(store)).toBe(false);
+      } finally { rmSync(store, { recursive: true, force: true }); renameSync(away, store); }
+      expect((await cli(['get', 'people/alice-example'])).exitCode).toBe(0);
+      const doctor = await cli(['doctor', '--only', 'connection', '--json']);
+      expect(doctor.stdout).not.toContain('brain_missing');
+    } finally { writeFileSync(configFile(), original); }
+  });
+
+  test('the brain moves and config.json is repointed while a command waits for the lock: the old path stays empty', async () => {
+    const original = readFileSync(configFile(), 'utf8');
+    await withEnv({ HOME: home, GBRAIN_HOME: home }, async () => {
+      setProcessPgliteCreateGuard(async (dir, locked) => guardDatastoreOpen(dir, 'put', locked));
+      const holder = await acquireLock(store);
+      try {
+        const waiter = acquireLock(store, { timeoutMs: 20_000 });
+        renameSync(store, away);
+        writeFileSync(configFile(), JSON.stringify({ ...JSON.parse(original), database_path: away }));
+        await releaseLock(holder);
+        const refusal = await waiter.then(async (h) => { await releaseLock(h); return null; }, (e: unknown) => e);
+        expect(refusal).toMatchObject({ code: 'brain_missing' });
+        expect(existsSync(store)).toBe(false);
+      } finally {
+        setProcessPgliteCreateGuard(null);
+        writeFileSync(configFile(), original);
+        rmSync(store, { recursive: true, force: true });
+        renameSync(away, store);
+      }
+    });
+  });
+});
+
 describe('#12353 controls', () => {
+  test('a new path in a folder that does not exist yet is refused with the way to use it, and works after that', async () => {
+    const fresh = newRoot();
+    mkdirSync(join(fresh, '.gbrain'));
+    const path = join(fresh, 'new', 'brain.pglite');
+    writeFileSync(join(fresh, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: path, embedding_disabled: true }));
+    const refused = await runCli(['stats'], { home: fresh, cwd: fresh, timeoutMs: 120_000 });
+    expect(refused.exitCode).not.toBe(0);
+    expect(refused.stdout + refused.stderr).toContain(`If no brain was ever there, create the folder ${join(fresh, 'new')} and run the command again.`);
+    mkdirSync(join(fresh, 'new'));
+    const r = await runCli(['stats'], { home: fresh, cwd: fresh, timeoutMs: 120_000 });
+    expect(r.exitCode, r.stderr).toBe(0);
+  });
+
+  test('a mount whose path cannot be resolved does not stop a command on the host brain', async () => {
+    const loop = join(home, 'loop'), mounts = join(home, '.gbrain', 'mounts.json');
+    symlinkSync(loop, loop);
+    writeFileSync(mounts, JSON.stringify({ version: 1, mounts: [{ id: 'team', path: home, engine: 'pglite', database_path: join(loop, 'brain.pglite'), enabled: true }] }));
+    try {
+      const r = await cli(['get', 'people/alice-example']);
+      expect(r.exitCode, r.stderr).toBe(0);
+    } finally { rmSync(mounts); rmSync(loop); }
+  });
+
   test('a configured path that never held a brain is still created on first use', async () => {
     const fresh = newRoot();
     mkdirSync(join(fresh, '.gbrain'));

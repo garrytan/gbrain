@@ -20,7 +20,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { readPrimaryEmbeddingStores, readStoredEmbeddingIdentity } from '../core/stored-embedding-identity.ts';
 import { deferInitJsonError, flushInitJsonResult, initJsonError, setInitJsonResult, writeDeferredInitJsonError } from './init-json.ts';
 import { deferredEmbeddingHint, firstRunBundle, firstRunJson } from './init-first-run.ts';
-import { admitPgliteInitPath, keptEngineConfig, reportKeptRustBrain } from './init-existing-engine.ts';
+import { admitPgliteInitPath, configuredEngine, keptEngineConfig, reportKeptRustBrain } from './init-existing-engine.ts';
 import { keptEmbeddingIdentity, keptEmbeddingNotice, recordInitEmbedding } from './init-embedding-plane.ts';
 import { writeCliNotices } from '../core/interop-notices.ts';
 import { exitCodeForCode } from '../core/error-catalogue.ts';
@@ -177,7 +177,7 @@ async function runInitBranches(args: string[]) {
   let preservedPostgresUrl: string | null = null;
   if ((isForce || customPath === null) && !isPGLite && !isSupabase && !manualUrl) {
     const fileCfg = loadConfigFileOnly();
-    if (fileCfg?.engine === 'postgres' && fileCfg.database_url) {
+    if (configuredEngine(fileCfg) === 'postgres' && fileCfg?.database_url) {
       preservedPostgresUrl = fileCfg.database_url;
       console.error('[init] Existing postgres engine preserved (pass --pglite to switch engines).');
     }
@@ -188,7 +188,7 @@ async function runInitBranches(args: string[]) {
   const keptCfg = isNonInteractive && !isPGLite && !isSupabase && !manualUrl && !args.includes('--prefer-postgres') && !isThinClient(existing) ? existing : null;
   let keptPglitePath: string | null = null;
   let keptPostgresUrl: string | null = null;
-  const keptEngine = keptCfg?.engine;
+  const keptEngine = configuredEngine(keptCfg);
   switch (keptEngine) {
     case undefined: break; // no config: the routing below is unchanged
     case 'pglite': if (!effectiveEnvDatabaseUrl()) keptPglitePath = keptCfg?.database_path ?? gbrainPath('brain.pglite'); break;

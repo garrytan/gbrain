@@ -7,16 +7,18 @@
  * status-only probe (`probeStatus`, src/mcp/status-mode.ts), file reads only,
  * so doctor and serve agree on what "missing" means.
  */
-import { existsSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { getMountsPath, loadMounts } from '../../core/brain-registry.ts';
-import { configPath, gbrainPath } from '../../core/config.ts';
+import { configPath, gbrainPath, isThinClient, loadConfigFileOnly } from '../../core/config.ts';
 import { tryLoadConfig } from '../../cli/safe-config.ts';
 import { inspectPgliteDatabasePath } from '../../core/pglite-path-guard.ts';
 import { opError, OperationError } from '../../core/ops/contract.ts';
 import { installPgliteCreateGuard } from '../../core/pglite-create-guard.ts';
 import { pgliteLockDirFor } from '../../core/pglite-lock.ts';
 import { registeredManagedRoots } from '../../core/persistence/root-registry.ts';
+import { configuredEngine } from '../init-existing-engine.ts';
 import { probeStatus, statusFix, type StatusModeState } from '../../mcp/status-mode.ts';
 
 /**
@@ -32,9 +34,10 @@ function connectWouldCreate(dir: string): boolean {
   return st.isDirectory() && !existsSync(join(dir, 'PG_VERSION'));
 }
 
-/** The folder the connector opens for this engine config, or undefined when it opens no local folder (Postgres). A leftover `database_url` does not change that. */
+/** The folder the connector opens for this engine config, or undefined when it opens no local folder (Postgres). A leftover `database_url` does not change that. Spaces around the path are dropped, as the connector drops them. */
 function localFolder(engine: string | undefined, databasePath: string | undefined, fallback?: string): string | undefined {
-  return engine === 'pglite' ? databasePath ?? fallback : undefined;
+  if (engine !== 'pglite') return undefined;
+  return typeof databasePath === 'string' ? databasePath.trim() : databasePath ?? fallback;
 }
 
 interface MissingState extends Pick<StatusModeState, 'config_path' | 'brain_path'> { mount?: string }
@@ -104,30 +107,78 @@ export function consentToCreateDatastore(dir: string): void {
 }
 
 /**
- * Whether a brain was at `dir` before, as opposed to a configured path no brain was ever opened at (a first use, which
- * still creates it): the parent folder is gone too, the owner marker is still beside the folder, or this home recorded
- * a datastore there (the one trace left when an unmounted drive leaves an empty mount point).
+ * The configured brains this process has seen, by lock folder. An entry is never dropped: a `config.json` edited while a
+ * command waits for the lock, or before a server reconnects, does not make the path it opens any less a brain's.
  */
-function heldBrainBefore(dir: string): boolean {
-  if (!existsSync(dirname(dir)) || existsSync(`${dir}.gbrain-owner.json`)) return true;
+const configuredBrains = new Map<string, MissingState>();
+
+/** Add the host brain config.json names (an env Postgres URL hides it from `loadConfig`, but plain init still opens it) and every enabled mount's. */
+function readConfiguredBrains(): void {
+  const add = (found: MissingState) => {
+    if (!found.brain_path || inspectPgliteDatabasePath(found.brain_path)) return;
+    let lockDir: string;
+    try { lockDir = pgliteLockDirFor(found.brain_path); } catch { return; } // silent-read-ok: a path that cannot be resolved (no permission, a dead network drive) fails the same way in acquireLock when it is the one opened, and must not stop a command on another brain
+    if (!configuredBrains.has(lockDir)) configuredBrains.set(lockDir, found);
+  };
+  const host = loadConfigFileOnly();
+  if (host && !isThinClient(host)) add({ config_path: configPath(), brain_path: localFolder(configuredEngine(host), host.database_path, gbrainPath('brain.pglite')) });
+  let mounts: ReturnType<typeof loadMounts> = [];
+  try { mounts = loadMounts(); } catch { /* silent-read-ok: a mounts.json that does not load names no mount this process could have opened */ }
+  for (const m of mounts) if (m.enabled !== false) add({ config_path: getMountsPath(), brain_path: localFolder(m.engine, m.database_path), mount: m.id });
+}
+
+/** This home's record that the datastore at `dir` was opened: one small file per path, so an unmounted drive cannot take it along. */
+function openedRecord(dir: string): string {
+  return gbrainPath('opened-datastores', createHash('sha256').update(dir).digest('hex').slice(0, 32));
+}
+
+function recordOpened(dir: string): void {
+  const record = openedRecord(dir);
+  if (existsSync(record)) return;
+  try {
+    mkdirSync(dirname(record), { recursive: true, mode: 0o700 });
+    writeFileSync(record, `${dir}\n`, { mode: 0o600 });
+  } catch { /* silent-read-ok: a home that cannot be written still has the marker beside the datastore to go by */ }
+}
+
+/** Whether this home knows a datastore was at `dir`: it opened one there, or registered it as a managed brain's. */
+function knownDatastore(dir: string): boolean {
+  if (existsSync(openedRecord(dir))) return true;
   try { return registeredManagedRoots().includes(dir); } catch { return true; } // silent-read-ok: an unreadable registry cannot show this is a first use, so nothing is created
 }
 
 /**
- * Every command but doctor: refuse to build `dir` when it is a configured brain (the host's or an enabled mount's) that
- * was there before. `acquireLock` runs it with the canonical data dir, whichever way the command opens the brain: before
- * the lock (`locked` false) and again under it. Before the lock, a folder that exists without a datastore may be another
- * process's first use, which makes the folder before its owner marker, so that case is judged only under the lock.
+ * Whether a brain was at `dir` before, as opposed to a configured path no brain was ever opened at (a first use, which
+ * still creates it): the parent folder is gone too, the path is a link that leads nowhere, the owner marker is still
+ * beside the folder, or this home knows it (the one trace left when an unmounted drive leaves an empty mount point).
+ */
+function heldBrainBefore(dir: string): boolean {
+  return !existsSync(dirname(dir)) || !!lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()
+    || existsSync(`${dir}.gbrain-owner.json`) || knownDatastore(dir);
+}
+
+/** Whether `dir` (canonical) is the host's configured brain or an enabled mount's. */
+export function isConfiguredBrain(dir: string): boolean {
+  const lockDir = join(dir, '.gbrain-lock');
+  if (!configuredBrains.has(lockDir)) readConfiguredBrains();
+  return configuredBrains.has(lockDir);
+}
+
+/**
+ * Refuse to build `dir` when it is a configured brain that was there before and nobody asked for a new one. Before the
+ * lock (`locked` false), a folder that exists without a datastore may be another process's first use, which makes the
+ * folder before its owner marker, so that case is judged only under the lock.
  */
 export function refuseRecreatingBrain(dir: string, command: string, locked: boolean): void {
   const lockDir = join(dir, '.gbrain-lock');
-  if (consentedCreates.has(lockDir) || !connectWouldCreate(dir) || !heldBrainBefore(dir) || (!locked && existsSync(dir))) return;
-  let mounts: string[] = [];
-  try { mounts = loadMounts().map((m) => m.id); } catch { /* silent-read-ok: a mounts.json that does not load names no mount this process could have opened */ }
-  for (const brainId of ['host', ...mounts]) {
-    const found = missingState(brainId);
-    if (found?.brain_path && pgliteLockDirFor(found.brain_path) === lockDir) throw refusalFor(found, command);
-  }
+  if (!isConfiguredBrain(dir) || consentedCreates.has(lockDir) || !connectWouldCreate(dir) || !heldBrainBefore(dir)) return;
+  if (locked || !existsSync(dir)) throw refusalFor(configuredBrains.get(lockDir)!, command);
+}
+
+/** What `acquireLock` runs for every CLI command, whichever way it opens the brain: before it waits for the lock, and again under it, where a datastore about to be used is also recorded. */
+export function guardDatastoreOpen(dir: string, command: string, locked: boolean): void {
+  refuseRecreatingBrain(dir, command, locked);
+  if (locked && (isConfiguredBrain(dir) || consentedCreates.has(join(dir, '.gbrain-lock')))) recordOpened(dir);
 }
 
 function refusalFor(found: MissingState, command = 'doctor'): OperationError {
@@ -138,10 +189,11 @@ function refusalFor(found: MissingState, command = 'doctor'): OperationError {
   const recreate = found.mount
     ? `Creating a new empty datastore for mount \`${found.mount}\` is your decision (the old notes would not be in it); \`gbrain init\` is not the way, it rewrites the host brain's config.`
     : `Creating a new empty brain is \`gbrain init --pglite --no-embedding --path ${where}\`, which is your decision (the old notes would not be in it).`;
+  const firstUse = command !== 'doctor' && !existsSync(dirname(where)) && !knownDatastore(dirname(pgliteLockDirFor(where))) ? ` If no brain was ever there, create the folder ${dirname(where)} and run the command again.` : '';
   const subject = found.mount ? `The datastore of mount \`${found.mount}\`` : 'The brain';
   return opError('brain_missing',
     `${subject} configured in ${state.config_path} is not at ${where} (an unmounted drive or a moved folder?), so ${command === 'doctor' ? 'doctor did not check it' : `\`gbrain ${command}\` did not open it`}. Nothing was created there.`,
-    `Mount or move the brain back, or point \`database_path\` in ${state.config_path} at where it lives now. ${recreate}`,
+    `Mount or move the brain back, or point \`database_path\` in ${state.config_path} at where it lives now. ${recreate}${firstUse}`,
     {
       reason: 'missing_brain',
       fix: {

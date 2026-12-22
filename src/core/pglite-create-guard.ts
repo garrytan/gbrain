@@ -27,7 +27,7 @@ export function setProcessPgliteCreateGuard(guard: ProcessPgliteCreateGuard | nu
   processGuard = guard;
 }
 
-/** Called by `acquireLock` for a data dir without `PG_VERSION`. `locked`: the caller holds the datastore's kernel lock. */
+/** Called by `acquireLock` before it waits, and again with `locked` once it holds the datastore's kernel lock. */
 export async function runProcessPgliteCreateGuard(canonicalDataDir: string, locked: boolean): Promise<void> {
   await processGuard?.(canonicalDataDir, locked);
 }
