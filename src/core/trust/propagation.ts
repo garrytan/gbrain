@@ -80,7 +80,7 @@ export async function propagateTierLowering(tx: BrainEngine, inputs: readonly De
     await tx.executeRaw(`WITH marked AS (
       INSERT INTO needs_rederive(derived_table, derived_id, source_id, reason)
       SELECT d.derived_table, d.derived_id, d.source_id, 'input_lowered' FROM jsonb_to_recordset($1::text::jsonb) AS d(derived_table text, derived_id text, source_id text)
-      ON CONFLICT (derived_table, derived_id) DO UPDATE SET source_id = EXCLUDED.source_id, reason = EXCLUDED.reason || CASE WHEN needs_rederive.reason LIKE '%:scrubbed%' AND EXCLUDED.reason NOT LIKE '%:scrubbed%' THEN ':scrubbed' ELSE '' END || CASE WHEN needs_rederive.reason LIKE '%:file_removed%' AND EXCLUDED.reason NOT LIKE '%:file_removed%' THEN ':file_removed' ELSE '' END, marked_at = ${KEEP_HIDDEN_AT}
+      ON CONFLICT (derived_table, derived_id) DO UPDATE SET source_id = EXCLUDED.source_id, reason = CASE WHEN needs_rederive.reason LIKE 'page purge%' THEN needs_rederive.reason ELSE EXCLUDED.reason || CASE WHEN needs_rederive.reason LIKE '%:scrubbed%' AND EXCLUDED.reason NOT LIKE '%:scrubbed%' THEN ':scrubbed' ELSE '' END || CASE WHEN needs_rederive.reason LIKE '%:file_removed%' AND EXCLUDED.reason NOT LIKE '%:file_removed%' THEN ':file_removed' ELSE '' END END, marked_at = ${KEEP_HIDDEN_AT}
       RETURNING derived_table, derived_id
     )
     UPDATE pages SET emotional_weight = 0.0, emotional_weight_recomputed_at = NULL

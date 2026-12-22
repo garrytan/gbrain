@@ -714,7 +714,7 @@ export async function deletePageThrough(
     if (!existsSync(filePath)) {
       return { removed: false, path: filePath, skipped: 'file_not_present' };
     }
-    if (opts.expectedFileBytes !== undefined && readFileSync(filePath, 'utf-8') !== opts.expectedFileBytes) {
+    if (opts.expectedFileBytes !== undefined && !readFileSync(filePath).equals(Buffer.from(opts.expectedFileBytes, 'utf-8'))) {
       return { removed: false, path: filePath, skipped: 'file_changed' };
     }
 

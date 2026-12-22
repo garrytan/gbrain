@@ -107,7 +107,7 @@ async function readCascadeHiddenState(
       ) AS unremoved
       FROM pages p
       JOIN needs_rederive n ON n.derived_table='pages' AND n.derived_id=p.id::text AND n.marked_at=p.deleted_at
-      WHERE p.id=$3 AND p.deleted_at IS NOT NULL AND n.reason LIKE 'page purge%' AND NOT ${syncDeleteOrigin('p')}
+      WHERE p.id=$3 AND p.deleted_at IS NOT NULL AND (n.reason LIKE 'page purge%' OR n.reason LIKE '%:file_removed%') AND NOT ${syncDeleteOrigin('p')}
       LIMIT 1`,
     [sourceId, slug, pageId],
   );

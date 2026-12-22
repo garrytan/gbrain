@@ -1581,7 +1581,7 @@ for (const backend of testBackends()) {
       expect(parkedRow?.data?.parked?.[0]?.slug).toBeUndefined();
     }, { databaseUrl }), 120_000);
 
-    test('invalid v4 manifest on non-durable repo parks cleanly instead of throwing before try, and deferred tier lowering preserves :file_removed suffix', () => managedBrain(async ({ engine, ctx }) => {
+    test('invalid v4 manifest on non-durable repo parks cleanly instead of throwing before try, and deferred tier lowering preserves :file_removed suffix', () => managedBrain(async ({ engine, ctx, root }) => {
       await submitPageMutation(ctx, {
         operation: 'put_page',
         params: { slug: 'notes/bad-v4-nondurable', content: md('Bad V4 NonDurable', 'note', 'Initial.'), source_id: 'default', request_id: randomUUID() },
@@ -1628,8 +1628,25 @@ for (const backend of testBackends()) {
         "SELECT reason, (marked_at = $2::timestamptz) AS same_mark FROM needs_rederive WHERE derived_table='pages' AND derived_id=$1",
         [String(outPage!.id), origMark],
       );
-      expect(mark?.reason).toBe('input_lowered:file_removed');
+      expect(mark?.reason).toBe('page purge:file_removed');
       expect(mark?.same_mark).toBe(true);
+
+      // Even if a pre-existing row carries a non-'page purge' prefix with ':file_removed' (or keeps
+      // 'page purge:file_removed') and the page is URI-only with a recreated file containing an uncommitted
+      // YAML comment, 72h retention expiry must treat ':file_removed' as a mandatory keep and preserve the file.
+      const dstPath = join(root, 'notes/dst-derived.md');
+      const recreatedWithComment = '---\ntype: reflection\ntitle: Derived\n# user comment kept across expiry\n---\n\n# Derived\n\nderived\n';
+      await engine.transaction(async tx => {
+        await declarePersistenceProtocol(tx);
+        await tx.executeRaw("SELECT set_config('gbrain.write_sources', '[\"default\"]', true)");
+        await tx.executeRaw("UPDATE pages SET source_path = NULL WHERE id = $1", [outPage!.id]);
+        await tx.executeRaw("UPDATE needs_rederive SET reason = 'input_lowered:file_removed' WHERE derived_table = 'pages' AND derived_id = $1", [String(outPage!.id)]);
+      });
+      writeFileSync(dstPath, recreatedWithComment);
+      await purgeDeletedPagesCoordinated(engine, 72, { automatic: true });
+      await runPersistenceEffects(engine, { engine: engine.kind, embedding_disabled: true }, { hostId: localHostId(), limit: 20 });
+      expect(existsSync(dstPath)).toBe(true);
+      expect(readFileSync(dstPath, 'utf8')).toBe(recreatedWithComment);
     }, { databaseUrl }), 120_000);
 
     test('plain non-Git folder preserves derived page with YAML comment (B1) and receipt reports A kept honestly when only D is removed (B2)', () => managedBrain(async ({ engine, ctx, root }) => {
@@ -1725,7 +1742,7 @@ for (const backend of testBackends()) {
       const dSlug = 'wiki/reflections/sup-der';
       await submitPageMutation(ctx, { operation: 'put_page', params: { slug: aSlug, content: md('Sup Src', 'note', 'Source A.'), source_id: 'default', request_id: randomUUID() } });
       await submitPageMutation(ctx, { operation: 'put_page', params: { slug: dSlug, content: md('Sup Der', 'reflection', 'Derived D.'), source_id: 'default', request_id: randomUUID() } });
-      await runPersistenceEffects(engine, { engine: engine.kind, embedding_disabled: true }, { hostId: localHostId(), limit: 20 });
+      await settleManagedGitEffects(engine);
       const aId = await pageIdOf(engine, aSlug);
       const dId = await pageIdOf(engine, dSlug);
       await engine.executeRaw(
@@ -1751,10 +1768,12 @@ for (const backend of testBackends()) {
       writeFileSync(aFile, aBytes);
       writeFileSync(dFile, dBytes);
       await runPersistenceEffects(engine, { engine: engine.kind, embedding_disabled: true }, { hostId: localHostId(), limit: 20 });
-      const { gitReceiptState } = await import('../src/core/persistence/effect-journal.ts');
+      const { gitReceiptState, publicEffectsForRequest } = await import('../src/core/persistence/effect-journal.ts');
       const receipt = await gitReceiptState(engine, reqRow!.id);
       expect(receipt?.git_state).toBe('superseded');
       expect(receipt?.git_commit).toBeUndefined();
+      const pubEffects = await publicEffectsForRequest(engine, reqRow!.id);
+      expect(pubEffects.find(e => e.kind === 'git')?.state).toBe('superseded');
       const [effRow] = await engine.executeRaw<{ outcome: { git?: string; skipped_deleted_targets?: string[] } }>(
         "SELECT outcome FROM persistence_effects WHERE request_id = $1::uuid AND kind = 'git' ORDER BY id DESC LIMIT 1",
         [reqRow!.id],
