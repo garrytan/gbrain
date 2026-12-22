@@ -1,0 +1,92 @@
+/** File storage follows the brain that was named, on PGLite and through the shared file tools. The PostgreSQL pair is test/e2e/named-brain-file-storage-postgres.test.ts. */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { runCli } from './helpers/cli-spawn.ts';
+import { withEnv } from './helpers/with-env.ts';
+import { fileHashes } from './helpers/two-postgres-brains.ts';
+
+const TEAM = 'example-team';
+
+describe('two PGLite brains', () => {
+  let root: string;
+  let storage: string;
+  let dir: string;
+  const teamPath = () => join(root, 'team.pglite');
+  const gbrain = (...args: string[]) => runCli(args, { home: root, cwd: root, timeoutMs: 120_000, env: { GBRAIN_BRAIN_ID: undefined, GBRAIN_MOUNTS_PATH: undefined } });
+
+  beforeAll(async () => {
+    root = mkdtempSync(join(tmpdir(), 'named-storage-'));
+    storage = join(root, 'main-storage');
+    dir = join(root, 'attachments');
+    for (const path of [storage, dir, join(root, '.gbrain'), join(root, 'team-clone')]) mkdirSync(path);
+    for (const path of [join(root, 'main.pglite'), teamPath()]) {
+      const engine = new PGLiteEngine();
+      await engine.connect({ engine: 'pglite', database_path: path });
+      await engine.initSchema();
+      if (path === teamPath()) {
+        await engine.putPage('people/example', { type: 'person', title: 'Example', compiled_truth: 'Example person.', timeline: '' });
+        await engine.executeRaw(`INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash)
+          SELECT source_id, slug, id, 'floor-plan.txt', 'people/example/floor-plan.txt', 'text/plain', 1, 'sha256:00' FROM pages WHERE slug = 'people/example'`);
+      }
+      await engine.disconnect();
+    }
+    writeFileSync(join(root, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: join(root, 'main.pglite'), embedding_disabled: true, storage: { backend: 'local', localPath: storage } }), { mode: 0o600 });
+    writeFileSync(join(root, '.gbrain', 'mounts.json'), JSON.stringify({ version: 1, mounts: [{ id: TEAM, path: join(root, 'team-clone'), engine: 'pglite', database_path: teamPath() }] }), { mode: 0o600 });
+    writeFileSync(join(dir, 'floor-plan.txt'), 'example floor plan\n');
+    const stored = join(storage, 'people/example/floor-plan.txt');
+    mkdirSync(dirname(stored), { recursive: true });
+    writeFileSync(stored, 'the main brain\'s own file\n');
+    const mirrored = await gbrain('files', 'mirror', dir);
+    expect(mirrored.exitCode, mirrored.stderr).toBe(0);
+  }, 180_000);
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  for (const [name, args] of [
+    ['files redirect', () => ['files', 'redirect', dir]],
+    ['files upload', () => ['files', 'upload', join(dir, 'floor-plan.txt'), '--page', 'people/example']],
+    ['file_upload', () => ['call', 'file_upload', JSON.stringify({ path: join(dir, 'floor-plan.txt'), page_slug: 'people/other' })]],
+    ['file_url', () => ['call', 'file_url', JSON.stringify({ storage_path: 'people/example/floor-plan.txt' })]],
+  ] as const) {
+    test(`${name} stops for a named brain and says it has no file storage`, async () => {
+      const before = [fileHashes(storage), fileHashes(dir)];
+      const run = await gbrain('--brain', TEAM, ...args());
+      expect([fileHashes(storage), fileHashes(dir)]).toEqual(before);
+      expect(run.exitCode).toBeGreaterThan(0);
+      expect(run.stderr).toContain(`brain "${TEAM}" has no file storage`);
+    }, 120_000);
+  }
+
+  test('a server for a named brain refuses the main brain\'s file storage too', async () => {
+    const before = fileHashes(storage);
+    // A remote caller may only upload from the server's working folder.
+    const served = mkdtempSync(join(process.cwd(), '.named-brain-file-storage-'));
+    writeFileSync(join(served, 'floor-plan.txt'), 'example floor plan\n');
+    const engine = new PGLiteEngine();
+    await engine.connect({ engine: 'pglite' });
+    await engine.initSchema();
+    try {
+      await withEnv({ GBRAIN_HOME: root, GBRAIN_BRAIN_ID: TEAM }, async () => {
+        for (const remote of [true, false]) {
+          const result = await dispatchToolCall(engine, 'file_upload', { path: join(served, 'floor-plan.txt') }, { remote, transport: 'stdio', sourceId: 'default' });
+          expect(result.content[0]!.text).toContain(`brain \\"${TEAM}\\" has no file storage`);
+        }
+      });
+    } finally {
+      await engine.disconnect();
+      rmSync(served, { recursive: true, force: true });
+    }
+    expect(fileHashes(storage)).toEqual(before);
+  }, 60_000);
+
+  test('a purge reports the attachment it could not delete and leaves the main brain\'s file alone', async () => {
+    const before = fileHashes(storage);
+    const run = await gbrain('--brain', TEAM, 'delete', 'people/example', '--purge', '--force', '--json');
+    expect(run.exitCode, run.stderr).toBe(0);
+    expect(fileHashes(storage)).toEqual(before);
+    expect(run.stdout).toContain('people/example/floor-plan.txt');
+  }, 120_000);
+});
