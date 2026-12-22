@@ -24,7 +24,7 @@ import { isSourceFederated, parseSourceConfig } from './sources-load.ts';
 import { SOURCE_ID_RE, isValidSourceId, ALL_SOURCES } from './source-id.ts';
 import { isTrustedDotfile, realpathOrResolve, realpathOrResolveAsync } from './path-confine.ts';
 import { noteResolvedSource } from './fix-routing.ts';
-import { hookSessionCwd } from './session-cwd.ts';
+import { callerEnv, hookSessionCwd } from './session-cwd.ts';
 import { sortSourcesById } from './source-rows.ts';
 import { STORAGE_ROLE } from './storage-manifest/door.ts';
 import { isConnectorSourceKind } from './persistence/connector-kinds.ts';
@@ -56,7 +56,7 @@ const DOTFILE = '.gbrain-source';
 
 /** GBRAIN_SOURCE for this resolution: a caller-supplied value (even unset) wins over this process's env. */
 function ambientSourceEnv(opts: { env?: string }): string | undefined {
-  return Object.hasOwn(opts, 'env') ? opts.env : process.env.GBRAIN_SOURCE;
+  return Object.hasOwn(opts, 'env') ? opts.env : callerEnv().GBRAIN_SOURCE;
 }
 
 export function readDotfileWalk(startDir: string): string | null {

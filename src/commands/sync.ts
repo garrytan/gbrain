@@ -6,6 +6,7 @@ import { withHumanLogsToStderr, withSourcePrefix } from '../core/console-prefix.
 import { msysToNativePath } from '../core/path-confine.ts';
 import { performSync } from './sync/perform.ts';
 import { clearTerminationFallback, runSyncInner } from './sync/run.ts';
+import type { SyncRunIo } from '../core/sync-run-io.ts';
 
 // Refactor wave 1 (W4 sync): the implementation lives in src/commands/sync/.
 // This file keeps the SyncResult / SyncOpts types and every export, so
@@ -443,7 +444,7 @@ export {
   composeAbortSignals,
 } from '../core/sync-reconcile.ts';
 
-export async function runSync(engine: BrainEngine, args: string[], opts: { ownSignals?: boolean } = {}) {
+export async function runSync(engine: BrainEngine, args: string[], opts: { ownSignals?: boolean; io?: SyncRunIo } = {}) {
   // #4888: under --json, stdout is reserved for the ONE JSON envelope (#4684:
   // the cost-gate status object rides inside it as `cost_gate`); every slog()
   // human line from performSync and its callees routes to stderr instead.

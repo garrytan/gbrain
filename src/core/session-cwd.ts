@@ -10,6 +10,7 @@
  * here changes the process's working directory: a gbrain child started from
  * the session directory would load its bunfig.toml again.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { realpathSync } from 'node:fs';
 import { posix, win32 } from 'node:path';
 import { msysToNativePath } from './path-confine.ts';
@@ -32,7 +33,22 @@ export function captureHookSessionCwd(platform: NodeJS.Platform = process.platfo
   try { capturedSessionCwd = realpathSync(recorded); } catch { capturedSessionCwd = recorded; }
 }
 
-/** The session directory: what the launcher recorded, else this process's directory. */
+/** The shell settings a command run on a CLI's behalf (#13297) takes from that CLI's shell: which source it means, and its limits on paid extraction. */
+export const CALLER_ENV = ['GBRAIN_SOURCE', 'GBRAIN_F6', 'GBRAIN_F6_EXTRACT_CAP_USD', 'GBRAIN_F6_INCREMENTAL_TIMEOUT_MS', 'GBRAIN_F6_INCREMENTAL_MAX_SYNC_SLUGS'] as const;
+export type CallerEnv = Partial<Record<typeof CALLER_ENV[number], string>>;
+const callerShell = new AsyncLocalStorage<{ cwd: string; env: Record<string, string | undefined> }>();
+
+/** Runs `fn` as if from another process's shell: its directory, and its values (unset ones too) of `CALLER_ENV`. */
+export function withCallerShell<T>(cwd: string, env: CallerEnv, fn: () => Promise<T>): Promise<T> {
+  return callerShell.run({ cwd, env: { ...process.env, ...Object.fromEntries(CALLER_ENV.map(key => [key, env[key]])) } }, fn);
+}
+
+/** The environment of the shell this command was typed in: the caller's under `withCallerShell`, else this process's. */
+export function callerEnv(): Record<string, string | undefined> {
+  return callerShell.getStore()?.env ?? process.env;
+}
+
+/** The session directory: the calling CLI's, else what the launcher recorded, else this process's directory. */
 export function hookSessionCwd(): string {
-  return capturedSessionCwd ?? process.cwd();
+  return callerShell.getStore()?.cwd ?? capturedSessionCwd ?? process.cwd();
 }

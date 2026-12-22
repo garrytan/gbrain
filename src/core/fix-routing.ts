@@ -107,10 +107,12 @@ export function installCliRouting(provider: () => FixRouting | undefined): void 
   recording = true;
 }
 
-let sourceNoteScope: (() => { resolvedSource?: string } | undefined) | null = null;
+/** `brain`: set when the scope renders for the CLI too (a hosted sync, #13297), so its fixes pin that CLI's brain. */
+type SourceNoteScope = { resolvedSource?: string; brain?: string };
+let sourceNoteScope: (() => SourceNoteScope | undefined) | null = null;
 
 /** A resident serve answering for a one-shot CLI (the warm CLI socket) records each request's first source for that CLI, not for itself. */
-export function setSourceNoteScope(scope: () => { resolvedSource?: string } | undefined): void {
+export function setSourceNoteScope(scope: () => SourceNoteScope | undefined): void {
   sourceNoteScope = scope;
 }
 
@@ -129,6 +131,8 @@ export function recordedSource(): string | undefined {
 }
 
 export function cliRouting(): FixRouting | undefined {
+  const scoped = sourceNoteScope?.();
+  if (scoped?.brain) return { brain: scoped.brain, ...(scoped.resolvedSource ? { source: scoped.resolvedSource } : {}) };
   try { return cliProvider?.(); } catch { return undefined; }
 }
 

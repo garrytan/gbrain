@@ -61,7 +61,7 @@ export function printHoldNotes(result: SyncResult, write: (line: string) => void
 
 const classList = (byClass: Record<string, number | undefined>) => Object.entries(byClass).map(([cls, n]) => `${cls} x${n}`).join(', ');
 
-export function printManagedSyncDiagnostic(result: SyncResult, sink: NodeJS.WriteStream): boolean {
+export function printManagedSyncDiagnostic(result: SyncResult, sink: { write(text: string): unknown }): boolean {
   const d = result.managedWrite;
   if (!d) return false;
   const write = (line: string) => sink.write(line + '\n');

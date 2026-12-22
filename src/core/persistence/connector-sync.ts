@@ -340,17 +340,21 @@ function factsConnector(connector: ConnectorKind): boolean {
   return connector === 'slack' || connector === 'meetings' || connector === 'imessage';
 }
 
-export async function beginConnectorSync(engine: BrainEngine, sourceId: string, connector: ConnectorKind,
-  suppliedConfig: unknown, opts: SyncOpts & { resetCheckpoint?: boolean }, lease?: ConnectorLease): Promise<ManagedConnectorSync | null> {
-  if (!await readManagedMode(engine)) return null;
-  assertPersistenceAccepting(engine);
-  validateManagedSyncOptions(opts);
+function assertConnectorSyncOptions(sourceId: string, connector: ConnectorKind, opts: SyncOpts): void {
   if (opts.dryRun || opts.skipFailed || opts.srcSubpath || opts.exclude?.length || opts.includeHidden?.length ||
       opts.includeGitignored || opts.workingTree || opts.strategy === 'code' || connector === 'google' && opts.githubItem) {
     throw opError('invalid_params', 'Managed connector sync does not support dry runs, Git file filters, or --skip-failed.',
       `Run gbrain sync --source ${sourceId} without --dry-run, --skip-failed, --src-subpath, --exclude, --include-hidden, --include-gitignored, --working-tree or --strategy code; a connector imports provider items, not Git files. Nothing was synced.`,
       { fix: connectorSyncFix(sourceId, 'The plain connector sync is the supported managed run; it keeps every pending-write and checkpoint guard.') });
   }
+}
+
+export async function beginConnectorSync(engine: BrainEngine, sourceId: string, connector: ConnectorKind,
+  suppliedConfig: unknown, opts: SyncOpts & { resetCheckpoint?: boolean }, lease?: ConnectorLease): Promise<ManagedConnectorSync | null> {
+  if (!await readManagedMode(engine)) return null;
+  assertPersistenceAccepting(engine);
+  validateManagedSyncOptions(opts);
+  assertConnectorSyncOptions(sourceId, connector, opts);
   const caller = currentSubmissionAuthority();
   if (caller && caller.kind !== 'application') throw opError('permission_denied', 'Connector sync requires a trusted local CLI writer; remote jobs cannot acquire connector credentials.',
     `Connector credentials stay on the brain host, so ${sourceId} syncs only from the gbrain CLI there: gbrain sync --source ${sourceId}. Ask the brain host's operator to run it.`,
@@ -399,6 +403,8 @@ export async function withConnectorSync<T>(engine: BrainEngine, sourceId: string
     if (!opts.dryRun) await recordConnectorSyncAttempt(engine, sourceId);
     return work(null, opts);
   }
+  // Before the lease: a dry run's read-only engine refuses to take it, which hid this refusal behind an internal error.
+  assertConnectorSyncOptions(sourceId, connector, opts);
   opts.signal?.throwIfAborted();
   return withRefreshingLock(engine, syncLockId(sourceId), async (signal, handle) => {
     const held = opts.signal ? AbortSignal.any([opts.signal, signal]) : signal;

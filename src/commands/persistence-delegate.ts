@@ -2,7 +2,7 @@
 import type { BrainEngine } from '../core/engine.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import type { EngineConnectOptions } from '../core/engine-connect.ts';
-import { OperationError } from '../core/ops/contract.ts';
+import { OperationError, opError } from '../core/ops/contract.ts';
 import { finishCliTeardown, noteRenderedErrorCode, setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { maybeDelegateLocalOperation } from '../core/persistence/local-client.ts';
 import { isPersistenceIpcMutation, PersistenceIpcTransportError } from '../core/persistence/ipc.ts';
@@ -60,10 +60,19 @@ export async function runDelegatedCliOperation(
   options: { brain?: string | null; timeoutMs?: number; room?: string; emitResponseMeta?: (key: string, value: unknown) => void },
   render: (operation: string, result: unknown, params: Record<string, unknown>) => string,
 ): Promise<boolean> {
+  const owned = options.timeoutMs === undefined && !isPersistenceIpcMutation(operation) ? { ...options, timeoutMs: DEFAULT_READ_WALLCLOCK_MS } : options;
   try {
-    const delegated = await maybeDelegateLocalOperation(operation, params, config,
-      options.timeoutMs === undefined && !isPersistenceIpcMutation(operation) ? { ...options, timeoutMs: DEFAULT_READ_WALLCLOCK_MS } : options);
+    const delegated = await maybeDelegateLocalOperation(operation, params, config, owned).catch(async (error: unknown) => {
+      if (operation !== 'get_page' || !await (await import('../cli/page-render.ts')).printOwnedSegmentedPage(ownedPageCall(config, owned), params, error, writeStdoutFinal)) throw error;
+      if (options.room !== undefined) process.stderr.write((await import('../cli/room.ts')).roomNotMarkedLine('get'));
+      return null;
+    });
+    if (!delegated) return true;
     if (!delegated.handled) return false;
+    if (operation === 'get_page' && params.as_of !== undefined) {
+      const paged = await (await import('../cli/page-render.ts')).finishAsOfRead(ownedPageCall(config, owned), delegated.result as Record<string, any>, params, writeStdoutFinal);
+      if (paged) render = () => '';
+    }
     if (options.room !== undefined) return await printDelegatedRoom(operation, delegated, options.room, params, render);
     if (delegated.meta?.retrieval) options.emitResponseMeta?.('retrieval', delegated.meta.retrieval);
     const { result, stderr } = delegated.meta
@@ -78,6 +87,16 @@ export async function runDelegatedCliOperation(
     if (await reportPersistenceCliError(error, params.json === true)) return true;
     throw error;
   }
+}
+
+/** #13297: the further windows of a page the owner answers in parts, as a direct read fetches them. */
+function ownedPageCall(config: GBrainConfig | null, options: { brain?: string | null; timeoutMs?: number }): (params: Record<string, unknown>) => Promise<Record<string, any>> {
+  return async params => {
+    const window = await maybeDelegateLocalOperation('get_page', params, config, { brain: options.brain, timeoutMs: options.timeoutMs,
+      ...(typeof params.source_id === 'string' ? { source: params.source_id } : {}) });
+    if (!window.handled) throw opError('owner_unavailable', 'The process that holds this brain stopped while the page was being read.', 'Run the same command again.');
+    return window.result as Record<string, any>;
+  };
 }
 
 /** GBRA-498: a delegated answer for --room: the owner's marks (or every item unknown), the notices, then the room summary. */

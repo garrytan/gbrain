@@ -418,6 +418,8 @@ interface CostGateContext {
   workerSurface: EmbedBackfillWorkerSurface;
   /** Submission policy; distinct from whether the runtime has a worker. */
   autoSubmitEnabled: boolean;
+  /** #13297: who answers the cost question of a run hosted for a CLI (null: nobody can); unset asks this process's terminal. */
+  ask?: ((question: string) => Promise<boolean>) | null;
 }
 
 /**
@@ -610,11 +612,12 @@ export async function runInlineCostGate(
   }
 
   if (shouldBlockSync(costUsd, floorUsd, mode, posture)) {
-    const isTTY = Boolean(process.stdout.isTTY) && Boolean(process.stdin.isTTY);
-    if (isTTY && !jsonOut) {
+    const terminal = process.stdout.isTTY && process.stdin.isTTY ? promptYesNo : null;
+    const ask = ctx.ask === undefined ? terminal : ctx.ask;
+    if (ask && !jsonOut) {
       // Interactive TTY: prompt [y/N].
       console.log(previewMsg + searchModeHint);
-      const answer = await promptYesNo('Proceed? [y/N] ');
+      const answer = await ask('Proceed? [y/N] ');
       if (!answer) {
         console.log('Cancelled.');
         return { action: 'stop' };

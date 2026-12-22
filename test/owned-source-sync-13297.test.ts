@@ -1,0 +1,167 @@
+/**
+ * #13297: `runOwnedSourceSync`, the connector and plain-folder sync a process that holds the brain runs for its own
+ * callers (#13296's upkeep), on PGLite and Postgres: its outcomes are told apart without reading text, a stopped run
+ * leaves `last_sync_at` alone and the next one finishes it, and a busy source is `drain_lease_held`.
+ */
+import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { _uninstallOutputCaptureForTests } from '../src/core/cli-socket/output-capture.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { syncLockId, withRefreshingLock } from '../src/core/db-lock.ts';
+import { readLocalWriter, registerLocalWriter, withVerifiedLocalRegistration } from '../src/core/persistence/identity.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { runOwnedSourceSync, runSourceSyncAdministration, sourceSyncAbandon, type SourceSyncPoll } from '../src/core/persistence/source-sync-run.ts';
+import { createConnectorFixture } from './helpers/connector-fixture.ts';
+import { slackFetch, slackTestToken, slackTs, type FakeSlack } from './helpers/slack-fixture.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const { engines, env, setup, teardown, boundSource } = createConnectorFixture();
+const folder = mkdtempSync(join(tmpdir(), 'gbrain-owned-sync-'));
+beforeAll(setup, 120_000);
+afterAll(async () => { await teardown(); rmSync(folder, { recursive: true, force: true }); });
+
+const DAY = 86_400_000, NOW = Date.now();
+const holder = { kind: 'serve' as const, id: 'example-upkeep' };
+const slack: FakeSlack = { teamId: 'TACME00001', users: { UALICE0001: { name: 'Alice Example' } }, calls: [], channels: [{ id: 'CGENERAL01', name: 'general',
+  messages: [1, 2].map(d => ({ ts: slackTs(NOW - d * DAY), user: 'UALICE0001', text: `Synthetic day ${d}.` })) }] };
+
+async function source(engine: BrainEngine, id: string, localPath: string | null, config: Record<string, unknown>) {
+  await disposePersistenceConsumer(engine);
+  await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+  await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)', [id, localPath, JSON.stringify(config)]);
+  await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+}
+const lastSync = async (engine: BrainEngine, id: string) => (await engine.executeRaw<{ at: string | null }>('SELECT last_sync_at::text AS at FROM sources WHERE id=$1', [id]))[0]!.at;
+
+test('a connector sync stops where Slack paces it, resumes, and reports busy, nothing new and a refusal by code', async () => withEnv({ ...env, EXAMPLE_SLACK_TOKEN: slackTestToken() }, async () => {
+  const answer = slackFetch(slack);
+  let onHistory: (() => void) | undefined, hang: AbortController | undefined;
+  const real = globalThis.fetch;
+  const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation((async (input: string, init: RequestInit) => {
+    if (!String(input).startsWith('https://slack.com/')) return real(input, init);
+    if (String(input).includes('conversations.info')) onHistory?.();
+    if (hang && String(input).includes('conversations.history')) return new Promise((_, reject) => {
+      init.signal!.addEventListener('abort', () => reject(init.signal!.reason));
+      hang!.abort(new Error('upkeep stopping'));
+    });
+    return answer(String(input), init);
+  }) as typeof fetch);
+  try {
+    for (const engine of engines) {
+      const id = 'owned-slack';
+      await source(engine, id, null, { kind: 'slack', s_channels: 'CGENERAL01', s_record: 'database', s_token_env: 'EXAMPLE_SLACK_TOKEN', federated: false });
+      const stop = new AbortController();
+      let stoppedAt = 0;
+      // The next call waits out Slack's request spacing when the stop arrives.
+      onHistory = () => { onHistory = undefined; setTimeout(() => { stoppedAt = Date.now(); stop.abort(new Error('upkeep stopping')); }, 100); };
+      expect(await runOwnedSourceSync(engine, { sourceId: id, holder, signal: stop.signal })).toMatchObject({ outcome: 'stopped' });
+      expect(Date.now() - stoppedAt).toBeLessThan(3_000);
+      expect(await lastSync(engine, id)).toBeNull();
+      expect(await runOwnedSourceSync(engine, { sourceId: id, holder, deadlineAtMs: Date.now() + 1_500 })).toMatchObject({ outcome: 'stopped' });
+      expect(await lastSync(engine, id)).toBeNull();
+      // Three runs stopped inside the same request hold nothing: a stop is no failure of the channel it interrupted.
+      for (let i = 0; i < 3; i++) {
+        hang = new AbortController();
+        expect(await runOwnedSourceSync(engine, { sourceId: id, holder, signal: hang.signal })).toMatchObject({ outcome: 'stopped' });
+      }
+      hang = undefined;
+      await withRefreshingLock(engine, syncLockId(id), async () => {
+        expect(await runOwnedSourceSync(engine, { sourceId: id, holder })).toEqual({ outcome: 'busy', code: 'drain_lease_held' });
+      });
+      expect(await runOwnedSourceSync(engine, { sourceId: id, holder })).toMatchObject({ outcome: 'synced', result: { added: 2 } });
+      expect(await lastSync(engine, id)).not.toBeNull();
+      expect(await runOwnedSourceSync(engine, { sourceId: id, holder })).toMatchObject({ outcome: 'up_to_date' });
+      await withEnv({ EXAMPLE_SLACK_TOKEN: undefined }, async () => {
+        expect(await runOwnedSourceSync(engine, { sourceId: id, holder })).toMatchObject({ outcome: 'failed', code: 'connector_auth_required' });
+      });
+    }
+  } finally { fetchSpy.mockRestore(); }
+}), 180_000);
+
+test('a plain folder imports, then has nothing new', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const { id, dir } = await boundSource(engine, {});
+    writeFileSync(join(dir, 'example.md'), '# Example\n\nAn observation about acme-example.\n');
+    expect(await runOwnedSourceSync(engine, { sourceId: id, holder, options: { noEmbed: true }, deadlineAtMs: Date.now() })).toMatchObject({ outcome: 'stopped' });
+    expect(await lastSync(engine, id)).toBeNull();
+    expect(await runOwnedSourceSync(engine, { sourceId: id, holder, options: { noEmbed: true } })).toMatchObject({ outcome: 'synced', result: { added: 1 } });
+    expect(await runOwnedSourceSync(engine, { sourceId: id, holder, options: { noEmbed: true } })).toMatchObject({ outcome: 'up_to_date' });
+  }
+}), 120_000);
+
+test('a hosted run needs a verified CLI caller, asks only through its CLI, and is cancelled when that CLI stops polling', async () => withEnv({ ...env, EXAMPLE_SLACK_TOKEN: slackTestToken() }, async () => {
+  const engine = engines.find(e => e.kind === 'pglite');
+  if (!engine) return;
+  await source(engine, 'owned-hosted', null, { kind: 'slack', s_channels: 'CGENERAL01', s_record: 'database', s_token_env: 'EXAMPLE_SLACK_TOKEN', federated: false });
+  const start = { action: 'start', run_id: randomUUID(), args: ['--source', 'owned-hosted', '--no-embed'], cwd: folder, env: {}, brain: null, brain_id: 'host', interactive: false };
+  await expect(runSourceSyncAdministration(engine, start)).rejects.toMatchObject({ code: 'permission_denied' });
+  await registerLocalWriter(engine, 'cli');
+  const registration = await readLocalWriter(engine, 'cli');
+  const call = (params: Record<string, unknown>) => withVerifiedLocalRegistration(engine, registration!, () => runSourceSyncAdministration(engine, params));
+  const real = globalThis.fetch;
+  let aborted = false;
+  const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(((input: string, init: RequestInit) => String(input).startsWith('https://slack.com/')
+    ? new Promise((_, reject) => init.signal!.addEventListener('abort', () => { aborted = true; reject(init.signal!.reason); }))
+    : real(input, init)) as typeof fetch);
+  const abandon = { ...sourceSyncAbandon };
+  Object.assign(sourceSyncAbandon, { ticks: 8, tickMs: 250 });
+  try {
+    expect(await call({ ...start, args: [...start.args, '--all'] })).toEqual({ hosted: false });
+    expect(await call({ ...start, args: ['--source'] })).toEqual({ hosted: false });
+    await expect(call({ ...start, args: [...start.args, '--dry-run'] })).rejects.toMatchObject({ code: 'invalid_params' });
+    await expect(call({ ...start, env: { PATH: folder } })).rejects.toMatchObject({ code: 'invalid_params' });
+    expect(await call(start)).toEqual({ hosted: true });
+    expect(await call(start)).toEqual({ hosted: true });
+    let after = 0;
+    for (const end = Date.now() + 2_000; Date.now() < end;) {
+      const poll = await call({ action: 'poll', run_id: start.run_id, after }) as unknown as SourceSyncPoll;
+      expect(poll.done).toBeUndefined();
+      after = poll.next;
+    }
+    expect(aborted).toBe(false);
+    for (const end = Date.now() + 10_000; !aborted && Date.now() < end;) await new Promise(r => setTimeout(r, 50));
+    expect(aborted).toBe(true);
+    const last = await call({ action: 'poll', run_id: start.run_id, after }) as unknown as SourceSyncPoll;
+    expect(last.done?.failure).toBeDefined();
+    expect(await lastSync(engine, 'owned-hosted')).toBeNull();
+    const other = await registerLocalWriter(engine, 'cli', undefined, true);
+    await expect(withVerifiedLocalRegistration(engine, other, () => runSourceSyncAdministration(engine, { action: 'poll', run_id: start.run_id, after }))).rejects.toMatchObject({ code: 'owner_unavailable' });
+  } finally { Object.assign(sourceSyncAbandon, abandon); fetchSpy.mockRestore(); _uninstallOutputCaptureForTests(); }
+}), 60_000);
+
+test("an over-floor embedding cost is asked on the CLI's terminal, and never spent without one", async () => withEnv(env, async () => {
+  const engine = engines.find(e => e.kind === 'pglite');
+  if (!engine) return;
+  const { id, dir } = await boundSource(engine, {});
+  writeFileSync(join(dir, 'example.md'), '# Example\n\nAn observation about acme-example.\n');
+  await engine.setConfig('sync.cost_gate_min_usd', '0');
+  configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: { OPENAI_API_KEY: 'sk-test-example' } });
+  const registration = await registerLocalWriter(engine, 'cli');
+  const call = (params: Record<string, unknown>) => withVerifiedLocalRegistration(engine, registration, () => runSourceSyncAdministration(engine, params));
+  const hosted = async (interactive: boolean, yes: boolean) => {
+    const run_id = randomUUID();
+    let out = '', asked = 0;
+    expect(await call({ action: 'start', run_id, args: ['--source', id], cwd: folder, env: {}, brain: null, brain_id: 'host', interactive })).toEqual({ hosted: true });
+    for (let after = 0; ;) {
+      const poll = await call({ action: 'poll', run_id, after }) as unknown as SourceSyncPoll;
+      out += poll.output.map(([, text]) => text).join('');
+      after = poll.next;
+      if (poll.question) { asked++; await call({ action: 'answer', run_id, yes }); }
+      if (poll.done) return { out, asked, done: poll.done };
+    }
+  };
+  try {
+    const declined = await hosted(true, false);
+    expect(declined).toMatchObject({ asked: 1, done: { exit_code: null } });
+    expect(declined.out).toContain('Cancelled.');
+    expect(await lastSync(engine, id)).toBeNull();
+    const unattended = await hosted(false, false);
+    expect(unattended).toMatchObject({ asked: 0, done: { exit_code: null } });
+    expect(await lastSync(engine, id)).not.toBeNull();
+    expect((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM content_chunks c JOIN pages p ON p.id=c.page_id WHERE p.source_id=$1 AND c.embedding IS NOT NULL', [id]))[0]!.n).toBe(0);
+  } finally { resetGateway(); await engine.setConfig('sync.cost_gate_min_usd', '0.5'); _uninstallOutputCaptureForTests(); }
+}), 60_000);

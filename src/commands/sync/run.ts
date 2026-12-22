@@ -38,12 +38,16 @@ import {
   shouldNudgeAfterSync,
   isFailedPartial,
 } from './report.ts';
+import { PROCESS_SYNC_IO, type SyncRunIo } from '../../core/sync-run-io.ts';
 import { runSyncTrigger } from './trigger.ts';
 import { maybeHandleAutopilotLeaseContention, maybeHandleLiveAutopilotBareSync, shouldSkipDrainLeaseFollowUnderAutopilot } from './autopilot-guard.ts';
 import { drainJsonFields, formatDrainSummary, syncOutcome } from '../../core/persistence/sync-drain.ts';
 import { readManagedMode } from '../../core/persistence/ownership.ts';
+import { callerEnv } from '../../core/session-cwd.ts';
 import { setCliExitVerdict, writeJsonDocument } from '../../core/cli-force-exit.ts';
 import { cliRenderContext, renderNotice, type Notice } from '../../core/agent-output.ts';
+
+type SyncRunOptions = { ownSignals?: boolean; io?: SyncRunIo };
 
 /** D2: under the `--json` guard only writeStdoutFinal reaches fd 1 (writeJsonDocument). */
 const emitJson = (text: string): void => { void writeJsonDocument(text); };
@@ -110,7 +114,7 @@ function printTailNotice(result: SyncResult): void {
   for (const notice of runNotices(result)) process.stderr.write(`[gbrain notice ${notice.code}] ${notice.why}\n`);
 }
 
-export async function runSyncInner(engine: BrainEngine, args: string[], opts: { ownSignals?: boolean } = {}) {
+export async function runSyncInner(engine: BrainEngine, args: string[], opts: SyncRunOptions = {}) {
   // v0.40 Federated Sync v2: `gbrain sync trigger` subcommand
   // Routes to runSyncTrigger which queues a 'sync' minion job with
   // auto_embed_backfill=true. Falls through to the normal sync path
@@ -137,8 +141,8 @@ export async function runSyncInner(engine: BrainEngine, args: string[], opts: { 
   if (soak.nonPlainSyncFlags(args).length) await soak.recordSoakEvent(engine, 'sync_non_plain');
   if (args.includes('--acknowledge-managed')) return runAcknowledgeManaged(engine, args);
 
-  const flags = parseSyncFlags(args);
-  noteRetryFailedDeprecated(args);
+  const flags = parseSyncFlags(args, opts.io?.exit);
+  if (!opts.io) noteRetryFailedDeprecated(args); // the CLI of a hosted run printed it
   const { syncAll, jsonOut, breakLock, forceBreakLock, maxAgeSeconds } = flags;
 
   // v0.41.13.0 (T4 + D1): handle --break-lock / --force-break-lock BEFORE
@@ -157,11 +161,12 @@ export async function runSyncInner(engine: BrainEngine, args: string[], opts: { 
   });
 }
 
-async function runRoutedSync(engine: BrainEngine, args: string[], flags: ReturnType<typeof parseSyncFlags>, opts: { ownSignals?: boolean } = {}): Promise<void> {
+async function runRoutedSync(engine: BrainEngine, args: string[], flags: ReturnType<typeof parseSyncFlags>, opts: SyncRunOptions = {}): Promise<void> {
+  const io = opts.io ?? PROCESS_SYNC_IO;
   if (opts.ownSignals === true && await maybeHandleLiveAutopilotBareSync(engine, args)) return;
   const { repoPath, dryRun, skipFailed, syncAll, jsonOut, noExtract, noSchemaPack } = flags;
   let { noEmbed } = flags;
-  const fanout = parseSyncFanoutFlags(args, syncAll);
+  const fanout = parseSyncFanoutFlags(args, syncAll, io.exit);
   await refuseManagedForbiddenFlags(engine, flags, args);
 
   // --skip-failed: acknowledge pre-existing unacked failures BEFORE the sync
@@ -183,6 +188,7 @@ async function runRoutedSync(engine: BrainEngine, args: string[], flags: ReturnT
     noEmbed,
     noExtract,
     noSchemaPack,
+    io,
   });
   const { sourceId, companyPolicy, embeddingCredentialError } = cli;
   noEmbed = cli.noEmbed;
@@ -218,14 +224,14 @@ async function runRoutedSync(engine: BrainEngine, args: string[], flags: ReturnT
   // syncEnabled=false in config.jsonb are skipped too.
   const { syncResumeCommand } = await import('../../core/sync-reconcile.ts');
   const { getCliOptions } = await import('../../core/cli-options.ts');
-  const resumeCommand = syncResumeCommand(args, getCliOptions().brain);
+  const resumeCommand = syncResumeCommand(args, io.brain ?? getCliOptions().brain);
   // #6543: --all never delegates, so its opt-out keeps this process's own consumer here (single-source runs: sync-delegate.ts).
   if (syncAll && (args.includes('--no-delegate') || process.env.GBRAIN_SYNC_NO_DELEGATE === '1')) {
     (await import('../../core/persistence/consumer-election.ts')).forceOwnConsumer('opted_out');
   }
   if (syncAll) return await runSyncAll(engine, { ...flags, ...fanout }, { noEmbed, embeddingCredentialError, resumeCommand, ownSignals: opts.ownSignals === true });
 
-  return await runSingleSourceSync(engine, { ...flags, ...fanout }, { sourceId, companyPolicy, noEmbed, resumeCommand, args, ownSignals: opts.ownSignals === true });
+  return await runSingleSourceSync(engine, { ...flags, ...fanout }, { sourceId, companyPolicy, noEmbed, resumeCommand, args, ownSignals: opts.ownSignals === true, io });
 }
 
 /** #6288: `gbrain sync --source <id> --acknowledge-managed <request_id|path>` removes only recorded failures the imported commit settles. */
@@ -310,9 +316,9 @@ async function runSyncBreakLock(
 async function resolveCliSyncSource(
   engine: BrainEngine,
   args: string[],
-  input: { repoPath: string | undefined; srcSubpath?: string; exclude?: string[]; includeHidden?: string[]; syncAll: boolean; dryRun: boolean; jsonOut: boolean; noEmbed: boolean; noExtract?: boolean; noSchemaPack?: boolean },
+  input: { repoPath: string | undefined; srcSubpath?: string; exclude?: string[]; includeHidden?: string[]; syncAll: boolean; dryRun: boolean; jsonOut: boolean; noEmbed: boolean; noExtract?: boolean; noSchemaPack?: boolean; io: SyncRunIo },
 ): Promise<{ sourceId: string; companyPolicy: Awaited<ReturnType<typeof getCompanyBrainProfile>> | null; noEmbed: boolean; embeddingCredentialError: Error | undefined }> {
-  const { repoPath, srcSubpath, exclude, includeHidden, syncAll, dryRun, jsonOut, noExtract, noSchemaPack } = input;
+  const { repoPath, srcSubpath, exclude, includeHidden, syncAll, dryRun, jsonOut, noExtract, noSchemaPack, io } = input;
   let { noEmbed } = input;
   // v0.18.0 Step 5: --source resolves to a sources(id) row. Falls back
   // to pre-v0.17 global config (sync.repo_path + sync.last_commit) when
@@ -342,13 +348,13 @@ async function resolveCliSyncSource(
   if (!explicitSource && repoPath) {
     const derived = await resolveSourceForRepoPath(engine, repoPath);
     if (derived) {
-      const envSource = process.env.GBRAIN_SOURCE;
+      const envSource = callerEnv().GBRAIN_SOURCE;
       if (envSource && envSource !== derived.source_id) {
         console.error(
           `--repo resolves to source '${derived.source_id}' (via ${derived.tier}) but ` +
           `GBRAIN_SOURCE='${envSource}' is set. Pass --source <id> to disambiguate.`,
         );
-        process.exit(1);
+        io.exit(1);
       }
       resolved = derived;
       process.stderr.write(
@@ -367,9 +373,9 @@ async function resolveCliSyncSource(
     catch (error) {
       if (!syncAll) {
         if (!(error instanceof EmbeddingCredentialError)) throw error;
-        if (jsonOut) emitJson(JSON.stringify({ status: 'embedding_credentials_missing', diagnosis: error.diagnosis }));
+        if (jsonOut) io.json(JSON.stringify({ status: 'embedding_credentials_missing', diagnosis: error.diagnosis }));
         else console.error(`\n${error.userMessage}\n`);
-        process.exit(1);
+        io.exit(1);
       }
       embeddingCredentialError = error instanceof Error ? error : new Error(String(error));
     }
@@ -412,7 +418,7 @@ async function resolveCliSyncSource(
     if (conflict) {
       const err = nonCanonicalCheckoutError('sync', conflict, undefined, { suggestSourceFlag: !repoPath });
       console.error((dryRun ? '[dry-run] a real run would be refused:\n' : '') + `Error [${err.code}]: ${err.message}\nFix: ${err.suggestion}`);
-      if (!dryRun) process.exit(1);
+      if (!dryRun) io.exit(1);
     }
   }
   if (resolved.tier === 'seed_default' && !syncAll && !defaultWriteAllowedByEnv()) {
@@ -420,7 +426,7 @@ async function resolveCliSyncSource(
     const assessment = await assessDefaultWriteGuard(engine);
     if (assessment.shouldGuard) {
       console.error((dryRun ? '[dry-run] a real run would be refused:\n' : '') + formatDefaultWriteRefusal('sync', assessment));
-      if (!dryRun) process.exit(1);
+      if (!dryRun) io.exit(1);
     }
   }
   return { sourceId, companyPolicy, noEmbed, embeddingCredentialError };
@@ -929,14 +935,14 @@ async function terminatedExit(interrupt: AbortController): Promise<number | null
 async function runSingleSourceSync(
   engine: BrainEngine,
   flags: SyncFlags & SyncFanoutFlags,
-  input: { sourceId: string; companyPolicy: Awaited<ReturnType<typeof getCompanyBrainProfile>> | null; noEmbed: boolean; resumeCommand: string; args: string[]; ownSignals: boolean },
+  input: { sourceId: string; companyPolicy: Awaited<ReturnType<typeof getCompanyBrainProfile>> | null; noEmbed: boolean; resumeCommand: string; args: string[]; ownSignals: boolean; io: SyncRunIo },
 ): Promise<void> {
   const {
     repoPath, watch, interval, dryRun, full, noPull, noBulk, lanes, noExtract, skipFailed, retryFailed, resetCheckpoint, rebindCheckout, noSchemaPack,
     includeGitignored, workingTree, jsonOut, redactPaths, yesFlag, foreground, noAutoEmbed, strategyArg, srcSubpath,
     excludePatterns, includeHiddenPatterns, concurrency, timeoutSeconds,
   } = flags;
-  const { sourceId, companyPolicy, noEmbed, resumeCommand, args, ownSignals } = input;
+  const { sourceId, companyPolicy, noEmbed, resumeCommand, args, ownSignals, io } = input;
   // #7630: before the cost gate walks the directory.
   await assertSyncAnchorAbsolute(engine, { sourceId, repoPath });
   // v0.41.13.0 (T6) — single-source --timeout: same per-source AbortController
@@ -960,7 +966,7 @@ async function runSingleSourceSync(
     srcSubpath,
     exclude: excludePatterns.length > 0 ? excludePatterns : undefined,
     includeHidden: includeHiddenPatterns.length > 0 ? includeHiddenPatterns : undefined,
-    signal: composeAbortSignals(singleSourceInterrupt.signal, singleSourceController?.signal),
+    signal: composeAbortSignals(singleSourceInterrupt.signal, singleSourceController?.signal, io.signal),
     drain: true, noBulk, lanes, followDrainLease: true, drainHolder: { kind: 'cli', id: null },
     ...(yesFlag ? { costApproved: true } : {}),
   };
@@ -999,7 +1005,7 @@ async function runSingleSourceSync(
         chunker_version: gateRows[0].chunker_version,
       }, {
         dryRun: false,
-        jsonOut, yesFlag, full, includeGitignored, noAutoEmbed, noPull,
+        jsonOut, yesFlag, full, includeGitignored, noAutoEmbed, noPull, ask: io.ask,
       });
       singleSourceNoWorkerSurface = gate.workerSurface.status === 'no_worker_surface';
       singleCostGate = gate.costGate;
@@ -1042,7 +1048,7 @@ async function runSingleSourceSync(
     // #6712 PR 4a: a managed dry run also reports the read-only convergence shadow (sync-convergence.ts).
     const readConvergence = async () => (await import('../../core/persistence/sync-pass.ts')).dryRunConvergence(engine,
       { sourceId, full: !!full, workingTree, redactPaths: !!redactPaths, noEmbed, noExtract: !!noExtract, noSchemaPack: !!noSchemaPack });
-    process.on('SIGINT', onSingleSourceSigint);
+    if (!io.signal) process.on('SIGINT', onSingleSourceSigint);
     try {
       if (autopilotContended) {
         result = autopilotContended;
@@ -1079,18 +1085,18 @@ async function runSingleSourceSync(
       if (!(dryRun && jsonOut && !companyPolicy && error instanceof OperationError)) throw error;
       const convergence = await readConvergence();
       if (!convergence) throw error;
-      const [{ writeCliError }, { setCliExitVerdict }] = await Promise.all([import('../../cli/cli-error.ts'), import('../../core/cli-force-exit.ts')]);
-      setCliExitVerdict(writeCliError(error, 'sync', { json: true, extra: { convergence }, emit: emitJson }));
+      const { writeCliError } = await import('../../cli/cli-error.ts');
+      io.verdict(writeCliError(error, 'sync', { json: true, extra: { convergence }, emit: io.json }));
       return;
     } finally {
       if (singleSourceTimer !== undefined) clearTimeout(singleSourceTimer);
       process.off('SIGINT', onSingleSourceSigint);
     }
     const effectiveResumeCommand = (skipLeaseFollowUnderAutopilot && result.reason === 'drain_lease_held' && !args.includes('--foreground'))
-      ? (await import('../../core/sync-reconcile.ts')).syncResumeCommand(['--foreground', ...args], (await import('../../core/cli-options.ts')).getCliOptions().brain)
+      ? (await import('../../core/sync-reconcile.ts')).syncResumeCommand(['--foreground', ...args], io.brain ?? (await import('../../core/cli-options.ts')).getCliOptions().brain)
       : resumeCommand;
-    printSyncResult(result, jsonOut ? process.stderr : process.stdout);
-    for (const line of formatDrainSummary(result, effectiveResumeCommand, sourceId)) (jsonOut ? process.stderr : process.stdout).write(line + '\n');
+    printSyncResult(result, jsonOut ? process.stderr : io.stdout);
+    for (const line of formatDrainSummary(result, effectiveResumeCommand, sourceId)) (jsonOut ? process.stderr : io.stdout).write(line + '\n');
     // #3068: a pull_failed partial is NOT a success — unlike timeout-class
     // partials (which converge on retry), a failing pull will not self-heal.
     // Exit non-zero so cron/monitoring sees the wedge instead of a green run.
@@ -1098,10 +1104,10 @@ async function runSingleSourceSync(
     // which PGLite's Emscripten runtime clobbers mid-run — see
     // src/core/cli-force-exit.ts).
     // #5984: the managed drain's verdict decides; a drain that stopped at its deadline with a pending write is resumable (exit 0).
-    if (syncOutcome(result) === 'blocked' || isFailedPartial(result)) setCliExitVerdict(1);
+    if (syncOutcome(result) === 'blocked' || isFailedPartial(result)) io.verdict(1);
     // GST-2869: a run a termination signal stopped exits 128 + n, ahead of every other verdict, and skips the post-pass extras.
     const terminated = await terminatedExit(singleSourceInterrupt);
-    if (terminated !== null) setCliExitVerdict(terminated);
+    if (terminated !== null) io.verdict(terminated);
     // v0.42.7 (#1696, D5): extraction-lag nudge after a completed single-source
     // sync. Fire on every non-error completion (synced | first_sync | up_to_date)
     // — NOT just 'synced'; a fresh/--full import (`first_sync`) is the biggest
@@ -1164,7 +1170,7 @@ async function runSingleSourceSync(
     const convergence = jsonOut && result.status === 'dry_run' && !companyPolicy ? await readConvergence() : undefined;
     if (jsonOut) {
       const watermark = await (await import('../../core/persistence/applied-watermark.ts')).readAppliedWatermark(engine, sourceId).catch(() => null);
-      emitJson(JSON.stringify({ ...buildSingleSyncJsonEnvelope(sourceId, result, singleEmbedBackfill, singleCostGate), ...(convergence ? { convergence } : {}), ...(watermark ? { watermark } : {}),
+      io.json(JSON.stringify({ ...buildSingleSyncJsonEnvelope(sourceId, result, singleEmbedBackfill, singleCostGate), ...(convergence ? { convergence } : {}), ...(watermark ? { watermark } : {}),
         ...(result.managedWrite ? { managed_write: result.managedWrite } : {}), ...drainJsonFields(result, effectiveResumeCommand, sourceId),
         ...(result.tail ? { tail: syncTailJsonFields(result).tail } : {}), ...capacity }));
     }

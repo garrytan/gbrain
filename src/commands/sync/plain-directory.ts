@@ -19,6 +19,7 @@ import { opError } from '../../core/ops/contract.ts';
 import { assertSourceFilesystemActive } from '../../core/minions/source-filesystem.ts';
 import { currentJobSignal } from '../../core/minions/submission-authority.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
+import { composeAbortSignals } from '../../core/sync-reconcile.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { belongsToGitCheckout, enclosingRepoHasCommit, hasOwnGitFile } from '../../core/persistence/root-registry.ts';
 import { classifyRemovableVolumeTccFailure, removableVolumeTccOpError } from '../../core/macos-removable-volume.ts';
@@ -83,17 +84,19 @@ export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncO
     slog(`Plain-directory dry run: ${files.length} file(s) would be imported from ${root}.`);
     return { ...empty, status: 'dry_run', added: files.length };
   }
+  // #13297: a caller's deadline stops the import where a cancel would, so it ends partial instead of overrunning its slice.
+  const signal = composeAbortSignals(opts.signal, opts.deadlineAtMs === undefined ? undefined : AbortSignal.timeout(Math.max(0, opts.deadlineAtMs - Date.now())));
   const firstSync = (await engine.getSource(sourceId))?.last_sync_at == null;
   const keyless = tryLoadConfig()?.embedding_disabled === true || (await engine.getConfig('embedding_disabled')) === 'true';
   let result: Awaited<ReturnType<typeof runImport>>;
   try {
     result = await runImport(engine, [root, ...(opts.noEmbed || keyless ? ['--no-embed'] : [])],
-      { signal: opts.signal, sourceId, strategy: opts.strategy, exclude, includeHidden: opts.includeHidden, noExtract: opts.noExtract || Boolean(deferredSlugs), ...(deferredSlugs ? { onImportedSlugs: slugs => { for (const s of slugs) deferredSlugs.push(s); } } : {}), noticeRun: 'sync', ...(managed ? { plainDirectorySync: true, heldPaths: { has: isReservedSkillBundlePath } } : {}) });
-    if (opts.signal?.aborted) throw new ImportAbortError('interrupted', 1, result);
+      { signal, sourceId, strategy: opts.strategy, exclude, includeHidden: opts.includeHidden, noExtract: opts.noExtract || Boolean(deferredSlugs), ...(deferredSlugs ? { onImportedSlugs: slugs => { for (const s of slugs) deferredSlugs.push(s); } } : {}), noticeRun: 'sync', ...(managed ? { plainDirectorySync: true, heldPaths: { has: isReservedSkillBundlePath } } : {}) });
+    if (signal?.aborted) throw new ImportAbortError('interrupted', 1, result);
   } catch (error) {
     // #7819: a --timeout stop is a resumable partial, as in the full Git import (sync/full.ts).
     assertSourceFilesystemActive(true);
-    if (!(error instanceof ImportAbortError) || !error.partialResult || !opts.signal?.aborted || currentJobSignal()?.aborted) throw error;
+    if (!(error instanceof ImportAbortError) || !error.partialResult || !signal?.aborted || currentJobSignal()?.aborted) throw error;
     const partial = error.partialResult;
     return buildPartialResult({ fromCommit: null, toCommit: '', filesImported: partial.imported, pagesAffected: [], chunksCreated: partial.chunksCreated,
       added: partial.total ?? partial.imported, modified: 0, deleted: 0, renamed: 0, reason: 'timeout' });

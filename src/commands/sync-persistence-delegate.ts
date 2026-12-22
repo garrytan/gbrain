@@ -154,6 +154,7 @@ export async function maybeDelegateSyncToPersistence(hostConfig:GBrainConfig|nul
   const config=persistenceConfigForBrain(hostConfig,brainId,brainId==='host'?[]:loadMounts());
   const owner=config?await persistenceResidentOwner(config):null;
   if(!config||!owner)return false;
+  if(await (await import('./sync-source-delegate.ts')).maybeHostSourceSync(args,config,owner,brainId))return true;
   try {
     const params=await parsePersistenceSyncArgs(args);
     const deadline=new DelegatedSyncDeadline(params.timeoutSeconds*1000,delegatedProgressWindowMs(args));

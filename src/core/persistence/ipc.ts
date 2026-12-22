@@ -410,9 +410,10 @@ export function restoreRecoveryContract(error: OperationError, body: Record<stri
   if (typeof body.detail === 'string') error.detail = body.detail;
   if (typeof body.retryable === 'boolean') error.retryable = body.retryable;
   if (body.not_admitted === true) markNotAdmitted(error);
-  const carryWaitFix = body.code === 'worktree_refreshing'
+  // #13297: a segmented page's refusal names the resolved page in its fix; the CLI pages that one.
+  const carryFix = body.code === 'worktree_refreshing' || body.code === 'page_body_segmented'
     || (body.code === 'source_changed' && body.reason === 'uncommitted_local_edit' && body.retryable === true);
-  if (record(body.fix) && carryWaitFix) { const { next: _next, command: _command, ...fix } = body.fix; error.fix = fix as unknown as Action; }
+  if (record(body.fix) && carryFix) { const { next: _next, command: _command, ...fix } = body.fix; error.fix = fix as unknown as Action; }
 }
 
 function remoteOperationError(value: unknown): OperationError {

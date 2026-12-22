@@ -16,11 +16,17 @@ import { writeCliError } from '../cli-error.ts';
 import { withAdmissionOrigin } from '../../core/persistence/admission-origin.ts';
 
 export async function run(engine: BrainEngine, args: string[]): Promise<void> {
-  const { runSync, SyncLockBusyError } = await import('../../commands/sync.ts');
+  const { runSync } = await import('../../commands/sync.ts');
+  // #6696 (A5): an operator's sync is interactive; autopilot's sync jobs run outside this command, as background.
+  // GST-2869: only this entry lets sync own SIGTERM/SIGHUP; a worker's sync job (sync-retry-failed) keeps the worker's.
+  await renderSyncRefusals(args, () => withAdmissionOrigin('interactive', () => runSync(engine, args, { ownSignals: true })));
+}
+
+/** How `gbrain sync` reports what a run threw, here or in the process that holds the brain (sync-source-delegate.ts). */
+export async function renderSyncRefusals(args: string[], body: () => Promise<void>): Promise<void> {
+  const { SyncLockBusyError } = await import('../../core/sync-lock.ts');
   try {
-    // #6696 (A5): an operator's sync is interactive; autopilot's sync jobs run outside this command, as background.
-    // GST-2869: only this entry lets sync own SIGTERM/SIGHUP; a worker's sync job (sync-retry-failed) keeps the worker's.
-    await withAdmissionOrigin('interactive', () => runSync(engine, args, { ownSignals: true }));
+    await body();
   } catch (err) {
     // D1/D2: a busy sync lock is a retryable sync_in_progress refusal (its
     // message names the holder and the --break-lock recovery), not an

@@ -135,7 +135,7 @@ describe('capability handshake across releases', () => {
     bindings.push(binding!);
     const capability = await requestPersistenceCapabilities(path);
     expect((capability.administration ?? []).every(op => FROZEN.includes(op))).toBe(true);
-    expect(capability.administration_extensions).toEqual(['writer_failures', 'writer_transfer_cancel', 'writer_settle_effects', 'owner_card']);
+    expect(capability.administration_extensions).toEqual(['writer_failures', 'writer_transfer_cancel', 'writer_settle_effects', 'owner_card', 'writer_source_sync']);
     expect(ownerAdministers(capability, 'owner_card')).toBe(true);
     expect(ownerAdministers(capability, 'writer_failures')).toBe(true);
     expect(ownerAdministers(capability, 'writer_transfer_cancel')).toBe(true);
