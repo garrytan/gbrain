@@ -445,7 +445,7 @@ function restoreRemoved(root: string, rel: string[], before: string[], flagged: 
   try {
     try { linkSync(index, copy); } catch { copyFileSync(index, copy); }
     const env = { GIT_INDEX_FILE: copy };
-    const present = new Set(gitOk(root, ['ls-files', '-z', '--', ...literalPathspecs(rel)], 'ls-files', { env }).split('\0')), gone = before.filter(line => !present.has(entryPath(line)));
+    const present = new Set(gitOk(root, ['ls-files', '-s', '-z', '--', ...literalPathspecs(rel)], 'ls-files -s', { env }).split('\0').map(entryPath)), gone = before.filter(line => !present.has(entryPath(line)));
     if (!gone.length) return;
     putEntries(root, gone, flagged.filter(entry => !present.has(entry.slice(2))), env);
     if (statSync(copy).ino === statSync(index).ino) return;
