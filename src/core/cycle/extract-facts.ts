@@ -1209,7 +1209,7 @@ export async function runExtractFacts(
   let revision: string | null | undefined;
   // #10067: an in-sync page answers a fence hold, so the walk reads the source's held fact fences once.
   const heldFences = new Set(opts.dryRun ? [] : (await listFenceHolds(engine, [sourceId])).filter(hold => hold.kind === FACT_FENCE_KIND).map(hold => hold.slug));
-  const dates = await loadDateReading(engine);
+  const dates = slugs.length > 0 ? await loadDateReading(engine) : {};
   const reconcilePage = async (slug: string): Promise<PageOutcome> => {
     const page = await engine.getPage(slug, { sourceId });
     if (!page) {
