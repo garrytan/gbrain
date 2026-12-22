@@ -123,9 +123,9 @@ export class ImportBundle implements ImportDestination {
   /** The rows of a relation in key order. */
   *rows(relation: string): Generator<BundleRow> {
     const id = this.id(relation);
-    const page = this.db.query('SELECT key, row FROM rows WHERE relation = ? AND key > ? ORDER BY key LIMIT ?');
-    for (let after = Buffer.alloc(0); ;) {
-      const found = page.all(id, after, PAGE_ROWS) as { key: Uint8Array; row: string }[];
+    // The first page includes its bound: a key that is one empty text has no bytes.
+    for (let after = Buffer.alloc(0), from = '>='; ; from = '>') {
+      const found = this.db.query(`SELECT key, row FROM rows WHERE relation = ? AND key ${from} ? ORDER BY key LIMIT ?`).all(id, after, PAGE_ROWS) as { key: Uint8Array; row: string }[];
       for (const r of found) yield { key: decodeKey(r.key), keyBytes: Buffer.from(r.key), values: JSON.parse(r.row) as (string | null)[] };
       if (found.length < PAGE_ROWS) return;
       after = Buffer.from(found[found.length - 1]!.key);

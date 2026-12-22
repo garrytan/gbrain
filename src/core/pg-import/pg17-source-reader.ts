@@ -225,6 +225,7 @@ export class Pg17SourceReader {
         await this.waitForOpenTransactions();
         const late = await this.catchUp();
         if (late) throw new ImportError('source_not_quiet', `${late} changes arrived while the import was finishing; stop every writer and finish again`);
+        await transaction(this.sql, READ, tx => this.checkPublication(tx));
         await this.destination.complete(end);
         await this.emit({ kind: 'completed' });
       }
@@ -297,8 +298,12 @@ export class Pg17SourceReader {
     for (;;) {
       await this.dropSlot();
       // The publication comes first: decoding looks it up as of the position it decodes.
-      await this.sql.unsafe(`CREATE PUBLICATION ${quoteIdent(this.plan.publication)} FOR TABLE ${
-        this.plan.relations.map(r => `${tableName(r.relation)}${where(r.relation)}`).join(', ')}`);
+      await this.sql.begin(async tx => {
+        await tx.unsafe(`CREATE PUBLICATION ${quoteIdent(this.plan.publication)} FOR TABLE ${
+          this.plan.relations.map(r => `${tableName(r.relation)}${where(r.relation)}`).join(', ')}`);
+        const { definition } = await publicationDefinition(tx, this.plan.publication);
+        await tx.unsafe(`COMMENT ON PUBLICATION ${quoteIdent(this.plan.publication)} IS ${literal(definition!)}`);
+      });
       try {
         const [slot] = await this.sql.begin(async tx => {
           await tx.unsafe(`SET LOCAL statement_timeout = ${this.openTimeoutMs}`);
@@ -394,10 +399,13 @@ export class Pg17SourceReader {
         throw new ImportError('schema_changed', `the columns or key of ${relation.relation} changed since the import began`);
       }
     }
-    const published = await tx.unsafe<{ tablename: string }[]>("SELECT tablename FROM pg_publication_tables WHERE pubname = $1 AND schemaname = 'public'", [this.plan.publication]);
-    const names = new Set(published.map(p => p.tablename));
-    const dropped = this.plan.relations.find(r => !names.has(r.relation));
-    if (dropped) throw new ImportError('slot_lost', `publication ${this.plan.publication} no longer covers ${dropped.relation}; discard this import and start a new one`);
+    await this.checkPublication(tx);
+  }
+
+  /** A publication that was altered may have left changes out of the stream, even when it was put back since. */
+  private async checkPublication(tx: Tx): Promise<void> {
+    const { definition, recorded } = await publicationDefinition(tx, this.plan.publication);
+    if (!definition || definition !== recorded) throw new ImportError('slot_lost', `publication ${this.plan.publication} is gone or was altered, so changes may be missing; discard this import and start a new one`);
   }
 
   private layout(wire: WireRelation): Layout {
@@ -478,6 +486,18 @@ const columnTexts = (relation: ImportRelation): string => relation.columns.map(c
 const currentSnapshot = async (tx: Tx): Promise<string> =>
   (await tx.unsafe<{ snapshot: string }[]>('SELECT pg_current_snapshot()::text AS snapshot'))[0]!.snapshot;
 
+/**
+ * A digest of what the publication sends, and the one its creation recorded as its comment. Every ALTER PUBLICATION writes
+ * the row it touches again, so the row versions tell an altered publication from an untouched one.
+ */
+async function publicationDefinition(tx: Tx, publication: string): Promise<{ definition: string | null; recorded: string | null }> {
+  const [row] = await tx.unsafe<{ definition: string; recorded: string | null }[]>(`SELECT obj_description(p.oid, 'pg_publication') AS recorded,
+      md5(concat_ws(' ', p.oid, p.xmin, (SELECT string_agg(concat_ws(' ', r.oid, r.xmin), ',' ORDER BY r.oid) FROM pg_publication_rel r WHERE r.prpubid = p.oid),
+        (SELECT string_agg(n.oid::text, ',' ORDER BY n.oid) FROM pg_publication_namespace n WHERE n.pnpubid = p.oid))) AS definition
+    FROM pg_publication p WHERE p.pubname = $1`, [publication]);
+  return row ?? { definition: null, recorded: null };
+}
+
 async function readRows(tx: Tx, relation: ImportRelation, key: readonly string[]): Promise<{ key: string[]; values: (string | null)[] }[]> {
   const rows = await tx.unsafe(`SELECT ${columnTexts(relation)} FROM ${tableName(relation.relation)} WHERE ${keyEquals(relation, key)}`).values() as unknown as (string | null)[][];
   return rows.map(values => ({ key: relation.key.map(k => values[columnIndex(relation, k)]!), values }));
@@ -554,18 +574,21 @@ async function checkRights(sql: postgres.Sql, publication?: string): Promise<voi
   if (missing.length) throw new ImportError('missing_rights', `role ${name} cannot ${publication === undefined ? 'start' : 'continue'} an import. It needs\n  - ${missing.join('\n  - ')}`);
 }
 
-/** The copied relations as the source has them, or an error when one is missing or cannot be followed. */
+/** The copied relations as the source has them, or an error when one is missing or cannot be followed, or a table is not in the manifest. */
 async function readRelations(tx: Tx): Promise<ImportRelation[]> {
-  const tables = await tx.unsafe<{ name: string; identity: string; persistence: string; key: string[] | null; columns: (Omit<ImportColumn, 'generated'> & { generated: boolean })[] | null }[]>(`
-    SELECT c.relname AS name, c.relreplident::text AS identity, c.relpersistence::text AS persistence,
+  const all = await tx.unsafe<{ name: string; kind: string; identity: string; persistence: string; key: string[] | null; columns: (Omit<ImportColumn, 'generated'> & { generated: boolean })[] | null }[]>(`
+    SELECT c.relname AS name, c.relkind::text AS kind, c.relreplident::text AS identity, c.relpersistence::text AS persistence,
       (SELECT array_agg(a.attname::text ORDER BY k.n) FROM pg_index i, unnest(i.indkey) WITH ORDINALITY AS k(attnum, n), pg_attribute a
         WHERE i.indrelid = c.oid AND i.indisprimary AND a.attrelid = c.oid AND a.attnum = k.attnum) AS key,
       (SELECT jsonb_agg(jsonb_build_object('name', a.attname, 'type', format_type(a.atttypid, a.atttypmod), 'typeOid', a.atttypid::bigint, 'typmod', a.atttypmod, 'generated', a.attgenerated <> '') ORDER BY a.attname COLLATE "C")
         FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
           AND (a.attgenerated = '' OR EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary AND a.attnum = ANY(i.indkey)))) AS columns
-    FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'`);
+    FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'f')`);
+  const tables = all.filter(t => t.kind === 'r');
   const { missing } = checkTables(tables.map(t => t.name), 'postgres');
   if (missing.length) throw new ImportError('tables_missing', `the source has no ${missing.join(', ')}`);
+  const { unclassified } = checkTables(all.map(t => t.name), 'postgres');
+  if (unclassified.length) throw new ImportError('tables_unknown', `this build does not know the tables ${unclassified.join(', ')}, so the import would leave them out; move them out of schema public if they are not part of the brain`);
   const byName = new Map(tables.map(t => [t.name, t]));
   return IMPORT_MANIFEST.filter(e => e.copied && e.engines.postgres).map(({ table }) => {
     const t = byName.get(table)!;

@@ -81,7 +81,7 @@ export interface ImportDestination {
 }
 
 export type ImportErrorCode =
-  | 'server_too_old' | 'logical_decoding_off' | 'schema_version_mismatch' | 'tables_missing' | 'table_not_replicable'
+  | 'server_too_old' | 'logical_decoding_off' | 'schema_version_mismatch' | 'tables_missing' | 'tables_unknown' | 'table_not_replicable'
   | 'missing_rights' | 'interrupted' | 'different_source' | 'slot_lost' | 'slot_ahead_of_destination' | 'slot_busy' | 'transactions_still_open'
   | 'schema_changed' | 'source_not_quiet' | 'already_complete' | 'base_not_complete' | 'unsupported_message'
   | 'change_out_of_sequence' | 'bundle_in_use' | 'bundle_invalid';

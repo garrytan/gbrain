@@ -21,6 +21,7 @@ on:
       - 'test/helpers/persistence-postgres.ts'
       - 'test/fixtures/pg17-import-child.ts'
       - 'scripts/test-pg17-import.sh'
+      - 'test/scripts/test-pg17-import.test.ts'
       - '.github/workflows/pg17-import.yml'
   push:
     branches: [master]
@@ -37,6 +38,7 @@ on:
       - 'test/helpers/persistence-postgres.ts'
       - 'test/fixtures/pg17-import-child.ts'
       - 'scripts/test-pg17-import.sh'
+      - 'test/scripts/test-pg17-import.test.ts'
       - '.github/workflows/pg17-import.yml'
   workflow_dispatch:
 
@@ -71,6 +73,12 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
+      # The main test file skips itself without a server. The receipt check fails the job when any of its tests did not run.
       - name: Import under writes and kills
         timeout-minutes: 15
-        run: bash scripts/test-pg17-import.sh
+        env:
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+          GBRAIN_TEST_REQUIRE_PG17: '1'
+        run: bash scripts/test-pg17-import.sh -- bash scripts/run-with-receipt.sh pg17-import all -- bun test --timeout=180000 test/pg17-source-reader.serial.test.ts test/canonical-diff.test.ts test/copied-rows.test.ts test/pg17-manifest.test.ts
+      - name: Require every test to have run
+        run: bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" pg17-import

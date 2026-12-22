@@ -3,8 +3,12 @@
  * in-memory data. test/pg17-source-reader.serial.test.ts runs the same comparison on a real PostgreSQL 17 import.
  */
 import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
 import { canonicalDiff, type DiffSide } from '../src/core/pg-import/canonical-diff.ts';
+import { ImportBundle } from '../src/core/pg-import/import-bundle.ts';
 import { encodeKey, formatLsn, parseLsn, type ImportRelation } from '../src/core/pg-import/import-destination.ts';
 import { decodeTransactions, visibleIn } from '../src/core/pg-import/pgoutput.ts';
 
@@ -35,6 +39,21 @@ describe('canonical diff', () => {
     const report = await canonicalDiff(side(base()), side(base()));
     expect({ verdict: report.verdict, rows: report.rows, first: report.first }).toEqual({ verdict: 'same', rows: 5, first: undefined });
     expect(report.relations.map(r => [r.relation, r.rows])).toEqual([['access_groups', 1], ['content_chunks', 1], ['pages', 3]]);
+  });
+
+  test('a bundle returns every row in key order, one whose only key is the empty text included', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pg17-bundle-'));
+    const bundle = ImportBundle.open(join(dir, 'import.sqlite'));
+    try {
+      const source = { systemIdentifier: '1', database: 'd', brainId: 'b', schemaVersion: 1, serverVersion: 170000 };
+      await bundle.begin({ source, slot: 's', publication: 's', relations: [GROUPS] });
+      const keys = ['', ...Array.from({ length: 1200 }, (_, i) => `k${String(i).padStart(4, '0')}`)];
+      await bundle.writeBase('access_groups', keys.map(k => ({ key: [k], values: [k, 'x'] })), { through: null, snapshot: '1:1:' });
+      expect([...bundle.rows('access_groups')].map(r => r.key[0])).toEqual(keys);
+    } finally {
+      bundle.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test('two empty sides prove nothing', async () => {

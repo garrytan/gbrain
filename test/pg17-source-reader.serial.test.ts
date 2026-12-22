@@ -5,7 +5,8 @@
  * Protects: a change, delete, rename or purge during the import arrives exactly once, whatever moment the import process is
  * killed at; a deleted row never comes back; and a source the import cannot follow is refused by name.
  * Needs a disposable PostgreSQL 17 server with pgvector and wal_level=logical in GBRAIN_TEST_PG17_URL. One command starts
- * one, runs this file and removes it: scripts/test-pg17-import.sh. Without the variable the whole file is skipped.
+ * one, runs this file and removes it: scripts/test-pg17-import.sh. Without the variable the whole file is skipped, or fails
+ * when GBRAIN_TEST_REQUIRE_PG17 is 1.
  */
 import { Database } from 'bun:sqlite';
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
@@ -30,6 +31,7 @@ const SERVER = process.env.GBRAIN_TEST_PG17_URL;
 const CHILD = join(import.meta.dir, 'fixtures', 'pg17-import-child.ts');
 const SEED = Number(process.env.GBRAIN_TEST_IMPORT_SEED ?? 20261222);
 setDefaultTimeout(180_000);
+if (!SERVER && process.env.GBRAIN_TEST_REQUIRE_PG17 === '1') throw new Error('GBRAIN_TEST_REQUIRE_PG17 is 1 and GBRAIN_TEST_PG17_URL names no server; run scripts/test-pg17-import.sh');
 
 interface Source { url: string; engine: BrainEngine; load: Workload; bundlePath: string; finishFile: string }
 
@@ -114,6 +116,7 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
       if (event.kind === 'relation_done') { relations[event.relation] = event.rows; if (event.relation === 'facts') await load.run(10); }
     } });
     await expect(reader.catchUp()).rejects.toMatchObject(refusal('base_not_complete'));
+    await load.sql.unsafe("INSERT INTO config (key, value) VALUES ('', 'a key without text')");
     // Committed after the slot and before the snapshot, so both carry them.
     await load.run(30);
     load.truncate = false;
@@ -142,7 +145,8 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
     for (const kind of ['insert', 'edit', 'rename', 'soft_delete', 'purge', 'access', 'embed', 'key_change', 'rolled_back', 'truncate']) expect({ kind, ran: (load.counts[kind] ?? 0) > 0 }).toEqual({ kind, ran: true });
     expectPurged(bundlePath, load);
     expect([...bundle.rows('pages')].some(r => r.values.some(v => v?.includes('Written through the write path.')))).toBe(true);
-    expect([...bundle.rows('config')].map(r => r.key[0])).not.toContain('version');
+    const settings = [...bundle.rows('config')].map(r => r.key[0]);
+    expect({ empty: settings[0], version: settings.includes('version') }).toEqual({ empty: '', version: false });
 
     const end = bundle.end()!;
     const [page] = await engine.executeRaw<{ last: string }>('SELECT last_value::text AS last FROM pages_id_seq');
@@ -537,10 +541,40 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
       await expect(Pg17SourceReader.open(moved.url, moved.bundle)).rejects.toMatchObject(refusal('slot_ahead_of_destination'));
     });
 
-    test('a publication that lost a table', async () => {
+    test('a publication that lost a table, a kind of change or rows, also when it was put back', async () => {
       const s = await copied();
-      await s.engine.executeRaw(`ALTER PUBLICATION ${s.slot} DROP TABLE tags`);
+      const reader = await openReader(s.url, s.bundle);
+      await s.engine.executeRaw(`ALTER PUBLICATION ${s.slot} SET (publish = 'insert')`);
+      await s.load.sql.unsafe("UPDATE pages SET title = 'not in the stream' WHERE id = (SELECT min(id) FROM pages)");
+      await s.engine.executeRaw(`ALTER PUBLICATION ${s.slot} SET (publish = 'insert, update, delete, truncate')`);
+      await expect(reader.finish()).rejects.toMatchObject(refusal('slot_lost'));
+      expect((await s.bundle.state())!.phase).toBe('open');
       await expect(Pg17SourceReader.open(s.url, s.bundle)).rejects.toMatchObject(refusal('slot_lost'));
+
+      for (const alter of ['DROP TABLE tags', 'SET TABLE tags WHERE (id > 5)', 'ADD TABLES IN SCHEMA public']) {
+        const other = await copied();
+        await other.engine.executeRaw(`ALTER PUBLICATION ${other.slot} ${alter}`);
+        await expect(Pg17SourceReader.open(other.url, other.bundle)).rejects.toMatchObject(refusal('slot_lost'));
+      }
+    });
+
+    test('a table this build does not know, at the start, later and in a comparison', async () => {
+      const s = await source();
+      const bundle = openBundle(s.bundlePath);
+      for (const create of ['CREATE TABLE from_elsewhere (id INTEGER PRIMARY KEY)', 'CREATE TABLE from_elsewhere (id INTEGER PRIMARY KEY) PARTITION BY RANGE (id)']) {
+        await s.engine.executeRaw(create);
+        await expect(Pg17SourceReader.open(s.url, bundle)).rejects.toMatchObject({ ...refusal('tables_unknown'), message: expect.stringContaining('from_elsewhere') });
+        await expectNothingLeft(s.engine);
+        await s.engine.executeRaw('DROP TABLE from_elsewhere');
+      }
+      const later = await copied();
+      const reader = await openReader(later.url, later.bundle);
+      await later.engine.executeRaw('CREATE TABLE from_elsewhere (id INTEGER PRIMARY KEY)');
+      await expect(reader.finish()).rejects.toMatchObject(refusal('tables_unknown'));
+      await expect(withPostgresSide(later.url, async side => side.relations.length)).rejects.toMatchObject(refusal('tables_unknown'));
+      await later.engine.executeRaw('DROP TABLE from_elsewhere');
+      await reader.finish();
+      expect(summary(await compare(later.url, later.bundle))).toEqual(SAME);
     });
 
     test('a column added or resized during the import, with or without later writes', async () => {
