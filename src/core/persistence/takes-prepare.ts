@@ -78,10 +78,9 @@ async function refuseStoredGrade(db: BrainEngine, row: WriteRequest, pageId: num
   const [stored] = await db.executeRaw<{ claim: string; graded: boolean }>(`SELECT claim, (resolved_at IS NOT NULL OR resolved_quality IS NOT NULL) AS graded
     FROM takes WHERE page_id=$1 AND row_num=$2${lock ? ' FOR UPDATE' : ''}`, [pageId, target.rowNum]);
   if (!stored?.graded) return;
-  const same = stored.claim === target.claim;
-  throw takesRefusal('invalid_params', `Resolved takes are immutable. Take #${target.rowNum} on ${row.slug} has a grade stored in the database that the page does not show${same ? '' : ', and the page no longer says what was graded'}.`, row,
-    same ? 'To record a new view, add it as a new take with takes_add.'
-      : `Add the new claim as its own take with takes_add, and put the graded text back in row #${target.rowNum}.`);
+  const change = stored.claim === target.claim ? 'Add a new view as its own take with takes_add.'
+    : `The page's row #${target.rowNum} no longer says what was graded: add the new claim as its own take with takes_add, and put the graded text back in that row.`;
+  throw takesRefusal('invalid_params', `Resolved takes are immutable. Take #${target.rowNum} on ${row.slug} has a grade stored in the database that the page does not show. ${change}`, row, change);
 }
 
 /** The rows of `takes` the database holds a grade for, locked until the write commits. */

@@ -96,7 +96,7 @@ for (const backend of testBackends()) describe(`a take graded only in the databa
       expect(isError).toBe(true);
       expect(body.error).toBe('invalid_params');
       expect(body.message).toContain('Resolved takes are immutable');
-      expect(`${body.message} ${body.suggestion}`).toContain('the page does not show');
+      expect(body.message).toContain('the page does not show. Add a new view as its own take with takes_add.');
       expect(await state(slug, pageId)).toEqual(before);
     }, 60_000);
   }
@@ -146,7 +146,7 @@ for (const backend of testBackends()) describe(`a take graded only in the databa
     const before = await state(slug, pageId);
     const { isError, body } = await call('takes_update', { slug, row_num: 1, weight: 0.3 });
     expect([isError, body.error]).toEqual([true, 'invalid_params']);
-    expect(body.message).toContain('the page no longer says what was graded');
+    expect(body.message).toContain('row #1 no longer says what was graded: add the new claim as its own take');
     expect(await state(slug, pageId)).toEqual(before);
   }, 60_000);
 
