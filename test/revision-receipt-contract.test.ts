@@ -24,7 +24,7 @@ import {
   isIndexEvidenceMatched,
   validateRevisionReceiptShape,
 } from '../src/core/receipts/verdict.ts';
-import { buildRevisionReceipt, commitSource, replayRevisionEffects } from './helpers/committed-source.ts';
+import { buildRevisionReceipt, commitSource, recordVectorInputs, replayRevisionEffects } from './helpers/committed-source.ts';
 import { planReplayActions } from '../src/core/receipts/replay-plan.ts';
 import { canonicalPageId, readSourceHoldsSql } from '../src/core/engine-sql/revision-receipt.ts';
 import { proveExactReceiptBinding, proveReceiptDescribesReturnedRow, proveReceiptEvidenceIdentity, proveLocalCommandKeepsSourcesApart, proveReceiptRefusesWhatItCannotTie } from './helpers/revision-receipt-exact-binding.ts';
@@ -254,7 +254,7 @@ describe('T-RC-1: v1.3 canonical receipt verdict and structural invariants', () 
       [base, 'pass'],
       [basePassReceipt({ path_set: { ...base.path_set, covers: 'whole_source' } }), 'pass'],
       [basePassReceipt({ path_set: three, paths: [...base.paths, deleted] }), 'pass'],
-      [basePassReceipt({ path_set: three, paths: [...base.paths, held], holds_and_skips: [{ path: held.path, ...held.hold_or_skip }] }), 'incomplete'],
+      [basePassReceipt({ path_set: three, paths: [...base.paths, held], holds_and_skips: [{ path: held.path, bound_revision: 'rev-1042', ...held.hold_or_skip }] }), 'incomplete'],
     ];
     /** Fields the contract lets be null, by their last name. */
     const nullable = new Set(['expected_brain_id', 'expected_write_request_id', 'expected_source_incarnation', 'expected_min_generation_seq', 'git_published_rev', 'cursor', 'error_code', 'reason_code', 'hold_or_skip', 'applied_evidence', 'deletion_proof',
@@ -283,6 +283,15 @@ describe('T-RC-1: v1.3 canonical receipt verdict and structural invariants', () 
           const emptied = field === 'paths' && copy.path_set.covers === 'whole_source';
           if (ev.verdict !== 'fail_closed' && !emptied) passed.push(`${place.join('.')} = ${String(value === REMOVED ? 'removed' : JSON.stringify(value))}: ${ev.verdict}`);
         }
+      }
+    }
+    for (const [receipt] of receipts) {
+      const objects = [[], ...places(receipt)].filter((place) => { const at = place.reduce<unknown>((v, key) => (v as Record<string | number, unknown>)[key], receipt); return typeof at === 'object' && at !== null && !Array.isArray(at); });
+      for (const place of objects) {
+        const copy = structuredClone(receipt);
+        (place.reduce<unknown>((v, key) => (v as Record<string | number, unknown>)[key], copy) as Record<string, unknown>).added_field = 'text';
+        const ev = evaluateRevisionReceipt(copy);
+        if (ev.verdict !== 'fail_closed') passed.push(`${[...place, 'added_field'].join('.')}: ${ev.verdict}`);
       }
     }
     expect(passed).toEqual([]);
@@ -357,8 +366,8 @@ describe('T-RC-1: v1.3 canonical receipt verdict and structural invariants', () 
   test('NEG-3: authorized held/skipped paths yield incomplete and block pass', () => {
     const r = basePassReceipt({
       holds_and_skips: [
-        { path: 'notes/locked-conflict.md', kind: 'held', reason_code: 'write_gate_hold', recoverable: true },
-        { path: 'notes/binary-skip.bin', kind: 'skipped', reason_code: 'unsupported_binary_ext', recoverable: false },
+        { path: 'notes/locked-conflict.md', bound_revision: 'rev-1042', kind: 'held', reason_code: 'write_gate_hold', recoverable: true },
+        { path: 'notes/binary-skip.bin', bound_revision: 'rev-1042', kind: 'skipped', reason_code: 'unsupported_binary_ext', recoverable: false },
       ],
       paths: [
         {
@@ -644,6 +653,7 @@ describe('T-RC-2..5: live PGLite SQL adapter, deletion proof, unauthorized zero-
       `UPDATE content_chunks SET embedded_text_hash = md5(chunk_text), embedded_at = now() WHERE page_id = $1`,
       [pageA!.id],
     );
+    await recordVectorInputs(engine, pageA!.id);
     const completeEmbed = await buildRevisionReceipt(engine, {
       source_id: 'default',
       revision: 'rev-live-100',

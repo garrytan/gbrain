@@ -234,7 +234,7 @@ export async function readSourcePagesForReceiptSql(
   return { rows, totalMatching };
 }
 
-const DROPPED_COLUMN = 'a dropped column';
+export const DROPPED_COLUMN = 'a dropped column';
 
 /**
  * The columns that keep a brain from proving its embeddings. A chunk records one model for all its text vectors, so only
@@ -315,6 +315,38 @@ export async function readChunkEvidenceByPageIdsSql(
       },
     ]),
   );
+}
+
+export interface RecordedVectorInputs {
+  id: number;
+  source_id: string;
+  slug: string;
+  title: string;
+  mode: string | null;
+  corpus_generation: string | null;
+  segmented: boolean;
+  chunks: Array<{ chunk_text: string; chunk_source: string | null; occurrence_id: number | null; embedding_input_hash: string | null }>;
+}
+
+/** The pages' current chunks in order, each with the embedding input recorded when its vector was written, and what that input is made from. */
+export async function readRecordedVectorInputsSql(engine: BrainEngine, pageIds: number[]): Promise<RecordedVectorInputs[]> {
+  if (pageIds.length === 0) return [];
+  const rows = await engine.executeRaw<Omit<RecordedVectorInputs, 'chunks'> & RecordedVectorInputs['chunks'][number]>(
+    `SELECT p.id, p.source_id, p.slug, p.title, p.contextual_retrieval_mode AS mode, p.corpus_generation, p.body_storage = 'segmented' AS segmented,
+            cc.chunk_text, cc.chunk_source, cc.occurrence_id, cc.embedding_input_hash
+     FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+     WHERE cc.page_id = ANY($1::int[]) AND ${chunkGenerationFilter('p', 'cc')}
+     ORDER BY p.id, cc.chunk_index`,
+    [pageIds],
+  );
+  const pages = new Map<number, RecordedVectorInputs>();
+  for (const { chunk_text, chunk_source, occurrence_id, embedding_input_hash, ...page } of rows) {
+    const id = Number(page.id);
+    const entry = pages.get(id) ?? { ...page, id, chunks: [] };
+    pages.set(id, entry);
+    entry.chunks.push({ chunk_text, chunk_source, occurrence_id: occurrence_id === null ? null : Number(occurrence_id), embedding_input_hash });
+  }
+  return [...pages.values()];
 }
 
 export async function readNeedsRederivePageIdsSql(

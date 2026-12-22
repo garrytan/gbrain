@@ -5,7 +5,7 @@
 import { expect } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { buildRevisionReceipt, commitSource, replayRevisionEffects, withRemovalsRecorded } from './committed-source.ts';
+import { buildRevisionReceipt, commitSource, recordVectorInputs, replayRevisionEffects, withRemovalsRecorded } from './committed-source.ts';
 import type { RevisionReceipt, RevisionReceiptRequest } from '../../src/core/receipts/types.ts';
 import { readSourceHoldsSql } from '../../src/core/engine-sql/revision-receipt.ts';
 import { holdAppliesToPageSql } from '../../src/core/write-gate-binding.ts';
@@ -284,6 +284,7 @@ export async function proveReceiptEvidenceIdentity(engine: BrainEngine, sourceId
   expect(unproven.paths[0]!.applied_evidence!.embed.matched).toBe(false);
   expect(unproven.verdict).toBe('incomplete');
   await engine.executeRaw(`UPDATE content_chunks SET embedded_text_hash = md5(chunk_text) WHERE page_id = $1`, [legacyId]);
+  await recordVectorInputs(engine, legacyId);
   expect((await receipt(['notes/legacy.md'], { embedding_enabled: true })).verdict).toBe('pass');
 
   // Without a commit, a head token names one exact set of page contents.

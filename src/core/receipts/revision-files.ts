@@ -26,7 +26,7 @@ export type FileMismatch =
   | 'file_not_comparable'
   /** The brain dropped the page, but the revision still holds its file. */
   | 'file_still_in_revision'
-  /** This machine has no checkout of the source, and nothing shows that the source has no Git. */
+  /** The source's files cannot be found here: no checkout, and nothing shows that the source has no Git, or the page records a file but its source names no folder. */
   | 'no_checkout'
   /** The source has a Git checkout, but no commit of it has been synced. */
   | 'no_synced_commit'
@@ -44,13 +44,12 @@ const BATCH_BYTES = 64 * 1024 * 1024;
 const MARKDOWN = /\.mdx?$/i;
 
 /** Settings that say a source came from Git, or that a restore cut it off from its files. */
-const FILES_ELSEWHERE = ['remote_url', 'managed_clone', 'url_clone', 'restore_detached'] as const;
+const FILES_ELSEWHERE = ['remote_url', 'managed_clone', 'url_clone', 'restore_detached', 'slug_root_mode'] as const;
 
 /** Whether a source that never synced a commit clearly has no Git: a plain folder with files in it, or a source that names no folder and shows no sign of having had one. */
 function hasNoGit(root: string | null, config: Record<string, unknown>, binding: WorktreeBinding | null): boolean {
   if (config.canonical === 'git' || binding?.git_durability === 'enabled' || FILES_ELSEWHERE.some((key) => config[key])) return false;
-  if (!root) return binding === null && !config.slug_root_mode;
-  return isPlainFolder(root);
+  return root ? isPlainFolder(root) : binding === null;
 }
 
 /** Whether a file carries a page's current text, title and other stored details; null when it does. */
@@ -119,7 +118,8 @@ export class RevisionFiles {
       // The default source may record no folder of its own and use the brain's.
       const folder = root || (source.id === 'default' ? await engine.getConfig('sync.repo_path') : null);
       if (folder && isGitCheckout(folder)) return 'no_synced_commit';
-      if (!hasNoGit(folder, source.config ?? {}, binding)) return 'no_checkout';
+      const syncedBefore = source.id === 'default' && ((await engine.getConfig('sync.last_commit')) || (await engine.getConfig('sync.slug_root_mode')));
+      if (syncedBefore || !hasNoGit(folder, source.config ?? {}, binding)) return 'no_checkout';
       return folder ? new PlainFolder(source.id, folder) : null;
     }
     if (!root || !isGitCheckout(root)) return 'no_checkout';

@@ -1,7 +1,8 @@
 /**
  * Receipts for pages a test wrote straight into the database. A receipt compares each page with its committed file, so
  * these wrappers first commit the source's live pages as files and give that commit the name the test put in
- * `sources.last_commit`: the state of a source whose every page is committed and synced. Uncommitted pages are covered by
+ * `sources.last_commit`: the state of a source whose every page is committed and synced. A source without a commit whose
+ * pages record files gets the same files in a plain folder. Uncommitted pages are covered by
  * test/revision-receipt-git-proof.test.ts, which imports real files with sync.
  */
 import { execFileSync } from 'node:child_process';
@@ -9,7 +10,9 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import { embeddingInputHash } from '../../src/core/embedding-input-hash.ts';
 import { inlineExportMarkdown, readExportPages } from '../../src/core/export-snapshot.ts';
+import { normalizeEngineColumn } from '../../src/core/search/embedding-column.ts';
 import type { RevisionReceiptRequest } from '../../src/core/receipts/types.ts';
 import * as adapter from '../../src/core/receipts/sql-adapter.ts';
 import * as replay from '../../src/core/receipts/replay-plan.ts';
@@ -27,12 +30,14 @@ export async function commitSource(engine: BrainEngine, sourceId: string): Promi
     `SELECT last_commit, local_path, incarnation::text AS incarnation FROM sources WHERE id = $1`,
     [sourceId],
   );
-  if (!source?.last_commit) return;
+  if (!source) return;
+  const commit = source.last_commit;
+  if (commit === null && (await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND source_path IS NOT NULL LIMIT 1`, [sourceId])).length === 0) return;
   let root = checkouts.get(source.incarnation);
   if (!root) {
     root = mkdtempSync(join(tmpdir(), 'gbrain-committed-source-'));
     checkouts.set(source.incarnation, root);
-    git(root, 'init', '-q');
+    if (commit !== null) git(root, 'init', '-q');
   }
   if (source.local_path !== root) await engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = $2`, [root, sourceId]);
   for (const name of readdirSync(root)) if (name !== '.git') rmSync(join(root, name), { recursive: true, force: true });
@@ -46,9 +51,10 @@ export async function commitSource(engine: BrainEngine, sourceId: string): Promi
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), /\.mdx?$/i.test(path) ? inlineExportMarkdown(snapshot) : snapshot.page.compiled_truth);
   }
+  if (commit === null) return;
   git(root, 'add', '-A', '-f');
   git(root, 'commit', '-q', '--allow-empty', '-m', 'pages');
-  git(root, 'tag', '-f', source.last_commit);
+  git(root, 'tag', '-f', commit);
 }
 
 const recording = new Map<BrainEngine, number>();
@@ -66,6 +72,20 @@ export async function withRemovalsRecorded<T>(engine: BrainEngine, run: () => Pr
     const left = recording.get(engine)! - 1;
     recording.set(engine, left);
     if (left === 0) await engine.executeRaw(`UPDATE persistence_brain SET enabled = false, activated_at = NULL`);
+  }
+}
+
+/** Gives vectors a test wrote with SQL the input record gbrain's own writers store with them, on pages embedded with their title. */
+export async function recordVectorInputs(engine: BrainEngine, pageId: number): Promise<void> {
+  await engine.executeRaw(`UPDATE pages SET contextual_retrieval_mode = 'title' WHERE id = $1`, [pageId]);
+  const { name: column, dimensions } = normalizeEngineColumn(undefined);
+  const chunks = await engine.executeRaw<{ id: number; title: string; model: string; chunk_text: string; chunk_source: string }>(
+    `SELECT cc.id, p.title, cc.model, cc.chunk_text, cc.chunk_source FROM content_chunks cc JOIN pages p ON p.id = cc.page_id WHERE p.id = $1 AND cc.embedding IS NOT NULL`,
+    [pageId],
+  );
+  for (const { id, title, model, ...chunk } of chunks) {
+    const input = embeddingInputHash({ column, model, dimensions, title, corpusGeneration: null, bodyHash: '' }, 'title', chunk);
+    await engine.executeRaw(`UPDATE content_chunks SET embedding_input_hash = $1 WHERE id = $2`, [input, id]);
   }
 }
 

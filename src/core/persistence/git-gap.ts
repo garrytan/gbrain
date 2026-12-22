@@ -203,13 +203,13 @@ export function isGitCheckout(root: string): boolean {
   return gitTopLevel(root) !== null;
 }
 
-/** Whether `root` is an existing folder with something in it and no `.git` in it or in any folder above it, a broken one included. */
+/** Whether `root` is an existing folder with something in it and no `.git` in it or in any folder above it, a broken one or a dangling link included. */
 export function isPlainFolder(root: string): boolean {
-  for (let dir = root; ; dir = dirname(dir)) {
-    if (existsSync(join(dir, '.git'))) return false;
-    if (dirname(dir) === dir) break;
-  }
   try {
+    for (let dir = realpathSync(root); ; dir = dirname(dir)) {
+      if (lstatSync(join(dir, '.git'), { throwIfNoEntry: false })) return false;
+      if (dirname(dir) === dir) break;
+    }
     return readdirSync(root).length > 0;
   } catch { // silent-read-ok: a folder that is missing or cannot be read is not shown to be a plain one, which is the answer.
     return false;

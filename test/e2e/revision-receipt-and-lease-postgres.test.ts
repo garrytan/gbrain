@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { hasDatabase, setupDB, teardownDB } from './helpers.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { runSchemaTransition } from '../../src/core/embedding-migration.ts';
-import { buildRevisionReceipt, replayRevisionEffects } from '../helpers/committed-source.ts';
+import { buildRevisionReceipt, recordVectorInputs, replayRevisionEffects } from '../helpers/committed-source.ts';
 import { MonotonicLease } from '../../src/core/work-lease/monotonic-lease.ts';
 import { JobEffectCheckpoint } from '../../src/core/work-lease/effect-checkpoint.ts';
 import { createFaultHarness } from '../../src/core/work-lease/fault-harness.ts';
@@ -53,6 +53,7 @@ describe.skipIf(!hasDatabase)('T-PG-1: live Postgres revision receipts and monot
        VALUES ($1, 0, $2, 'text-embedding-3-large', to_tsvector('english', $2), $3::vector, now(), md5($2))`,
       [page!.id, body, vec],
     );
+    await recordVectorInputs(engine, page!.id);
 
     const pass = await buildRevisionReceipt(engine, {
       source_id: 'default',

@@ -108,20 +108,22 @@ const RECEIPT: Shape = {
     cursor: orNull(text),
   },
   effects: Object.fromEntries(EFFECT_NAMES.map((name) => [name, EFFECT])),
-  holds_and_skips: [{ path: text, ...HOLD }],
+  holds_and_skips: [{ path: text, bound_revision: orNull(text), ...HOLD }],
   degraded: flag,
   paths: [PATH],
 };
 /** What the producer concluded. It is checked too, but only the evidence decides. */
 const CONCLUSION: Shape = { verified_complete: flag, verdict: oneOf('pass', 'incomplete', 'fail_closed') };
+const FIELDS = new Set([...Object.keys(RECEIPT), ...Object.keys(CONCLUSION)]);
 
-/** The fields of `value` that are missing or hold something the contract does not define. */
-function shapeViolations(value: unknown, shape: Shape, at: string): string[] {
+/** The fields of `value` that are missing, that the contract does not have, or that hold something it does not define. */
+function shapeViolations(value: unknown, shape: Shape, at: string, fields: Set<string> = new Set(Object.keys(shape))): string[] {
   if (typeof shape === 'function') return shape(value) ? [] : [`${at || 'receipt'} is missing or holds a value this contract does not define`];
   const list = Array.isArray(shape);
   if (typeof value !== 'object' || value === null || Array.isArray(value) !== list) return [`${at || 'receipt'} must be ${list ? 'a list' : 'an object'}`];
   if (list) return (value as unknown[]).flatMap((item, i) => shapeViolations(item, shape[0], `${at}[${i}]`));
-  return Object.entries(shape).flatMap(([field, inner]) => shapeViolations(Object.hasOwn(value, field) ? (value as Record<string, unknown>)[field] : undefined, inner, at ? `${at}.${field}` : field));
+  const added = Object.keys(value).filter((field) => !fields.has(field));
+  return [...added.map((field) => `${at ? `${at}.${field}` : field} is not a field of this contract`), ...Object.entries(shape).flatMap(([field, inner]) => shapeViolations(Object.hasOwn(value, field) ? (value as Record<string, unknown>)[field] : undefined, inner, at ? `${at}.${field}` : field))];
 }
 
 /**
@@ -187,7 +189,7 @@ function hasAppliedEvidenceIntegrityViolation(entry: RevisionReceiptPathEntry): 
  * Returns an empty array when valid; non-empty violation strings otherwise.
  */
 export function validateRevisionReceiptShape(receipt: Omit<RevisionReceipt, 'verdict' | 'verified_complete'> | RevisionReceipt): string[] {
-  const malformed = shapeViolations(receipt, RECEIPT, '');
+  const malformed = shapeViolations(receipt, RECEIPT, '', FIELDS);
   return malformed.length > 0 ? malformed : contradictions(receipt);
 }
 
@@ -269,7 +271,7 @@ const refused = (reasons: string[]): VerdictEvaluation => ({ verdict: 'fail_clos
  * result. A reader passes the coverage it asked for, and a receipt that speaks for something else is refused.
  */
 export function evaluateRevisionReceipt(receipt: RevisionReceipt, askedFor?: RevisionReceiptPathSet['covers']): VerdictEvaluation {
-  const conclusion = shapeViolations(receipt, CONCLUSION, '');
+  const conclusion = shapeViolations(receipt, CONCLUSION, '', FIELDS);
   if (conclusion.length > 0) return refused(conclusion.map((v) => `shape_violation: ${v}`));
   const evaluation = judgeEvidence(receipt, askedFor);
   return evaluation.verdict === 'pass' && !(receipt.verdict === 'pass' && receipt.verified_complete) ? refused(['verdict_contradicts_evidence']) : evaluation;
@@ -280,7 +282,7 @@ export function judgeEvidence(receipt: Omit<RevisionReceipt, 'verdict' | 'verifi
   const failClosedReasons: string[] = [];
   const incompleteReasons: string[] = [];
 
-  const malformed = shapeViolations(receipt, RECEIPT, '');
+  const malformed = shapeViolations(receipt, RECEIPT, '', FIELDS);
   if (malformed.length > 0) return refused(malformed.map((v) => `shape_violation: ${v}`));
   for (const v of contradictions(receipt)) {
     failClosedReasons.push(`shape_violation: ${v}`);

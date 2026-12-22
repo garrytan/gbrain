@@ -12,6 +12,7 @@ import { resolveSlugForPath } from '../sync.ts';
 import { normalizeSlug } from '../utils.ts';
 import {
   canonicalPageId,
+  DROPPED_COLUMN,
   hasSourceOpenLoopsSql,
   probeDeletedDerivedViewsSql,
   readChunkEvidenceByPageIdsSql,
@@ -51,6 +52,7 @@ import {
 } from './types.ts';
 import { readConnectorHolds } from './connector-holds.ts';
 import { PlainFolder, RevisionFiles, type FileMismatch } from './revision-files.ts';
+import { readPagesWithProvenVectors } from './vector-inputs.ts';
 import { judgeEvidence } from './verdict.ts';
 
 function normalizePath(p: string): string {
@@ -212,6 +214,7 @@ interface LiveEvalCounters {
   anyIndexPending: boolean;
   anyEmbedPending: boolean;
   anyCustomEmbedding: boolean;
+  anyVectorUnproven: boolean;
   anyEmbedComplete: boolean;
   anyEmbedApplicable: boolean;
 }
@@ -223,6 +226,7 @@ function evaluateLivePathEntry(args: {
   awaitingRebuild: boolean;
   embedEnabled: boolean;
   customEmbedding: boolean;
+  vectorsProven: boolean;
   headRevision: string;
   mismatch: RevisionMismatch | null;
   counters: LiveEvalCounters;
@@ -292,6 +296,10 @@ function evaluateLivePathEntry(args: {
     } else if (chunks.other_model_chunks > 0) {
       counters.anyEmbedPending = true;
       embedState = { state: 'pending', applied_version: null, applied_content_sha256: null, model_id: chunks.latest_model, matched: false };
+    } else if (!args.vectorsProven) {
+      counters.anyEmbedPending = true;
+      counters.anyVectorUnproven = true;
+      embedState = { state: 'pending', applied_version: null, applied_content_sha256: null, model_id: null, matched: false };
     } else {
       const modelId = chunks.latest_model ?? 'default-embedding';
       const appliedVersion = `emb-gen-${live.generation}-${modelId}`;
@@ -321,8 +329,10 @@ function evaluateLivePathEntry(args: {
     replayEligible = true;
   } else if (indexState.matched && (embedState.state === 'pending' || embedState.state === 'failed')) {
     status = 'embedding_pending';
-    reasonCode = customEmbedding ? 'custom_embedding_column' : embedState.state === 'failed' ? 'embed_failed' : chunks && chunks.embedded_chunks === chunks.total_chunks ? 'embed_model_not_current' : 'embed_pending';
-    replayEligible = !customEmbedding;
+    const everyChunkHasVector = chunks !== undefined && chunks.embedded_chunks === chunks.total_chunks;
+    const unproven = !customEmbedding && everyChunkHasVector && chunks.other_model_chunks === 0;
+    reasonCode = customEmbedding ? 'custom_embedding_column' : unproven ? 'embed_input_not_proven' : everyChunkHasVector ? 'embed_model_not_current' : 'embed_pending';
+    replayEligible = !customEmbedding && !unproven;
   } else {
     status = 'embedding_pending';
     reasonCode = indexState.state === 'stale' ? 'index_stale' : 'index_pending';
@@ -492,7 +502,9 @@ function buildReceiptEffects(args: {
         error_code: wreqRequest.error_code ?? `write_request_${wreqRequest.state}`,
       }
     : args.folder === null
-      ? defaultEffect('not_applicable', resolvedRevision, null, nowIso)
+      ? gitCommit === null && args.mismatch === 'no_checkout'
+        ? { ...defaultEffect('pending', resolvedRevision, null, nowIso), error_code: args.mismatch }
+        : defaultEffect('not_applicable', resolvedRevision, null, nowIso)
       : args.folder.mismatch
         ? { ...defaultEffect('pending', resolvedRevision, null, nowIso), error_code: args.folder.mismatch }
         : defaultEffect('complete', resolvedRevision, `wt-${resolvedRevision}`, nowIso);
@@ -528,7 +540,7 @@ function buildReceiptEffects(args: {
       : !args.embedEnabled || !counters.anyEmbedApplicable
         ? defaultEffect('not_applicable', resolvedRevision, null, nowIso)
         : counters.anyEmbedPending
-          ? { ...defaultEffect('pending', resolvedRevision, null, nowIso), error_code: counters.anyCustomEmbedding ? 'custom_embedding_column' : null }
+          ? { ...defaultEffect('pending', resolvedRevision, null, nowIso), error_code: counters.anyCustomEmbedding ? 'custom_embedding_column' : counters.anyVectorUnproven ? 'embed_input_not_proven' : null }
           : defaultEffect(
               counters.anyEmbedComplete ? 'complete' : 'not_applicable',
               resolvedRevision,
@@ -617,11 +629,11 @@ interface HoldIndex {
   byNameWithoutPage: HoldNames;
 }
 
-function buildHoldIndex(holdsRaw: SyncHoldRecordRow[]): HoldIndex {
+function buildHoldIndex(holdsRaw: SyncHoldRecordRow[], boundRevision: string): HoldIndex {
   const idx: HoldIndex = { entries: [], byPageId: new Map(), byName: new Map(), byNameWithoutPage: new Map() };
   for (const hold of holdsRaw) {
     const path = normalizePath(hold.path);
-    const entry: HoldOrSkipSummaryEntry = { path, kind: hold.kind, reason_code: hold.reason_code, recoverable: hold.recoverable };
+    const entry: HoldOrSkipSummaryEntry = { path, bound_revision: boundRevision, kind: hold.kind, reason_code: hold.reason_code, recoverable: hold.recoverable };
     idx.entries.push({ hold, entry });
     for (const pid of hold.page_ids) if (!idx.byPageId.has(pid)) idx.byPageId.set(pid, entry);
     if (hold.match_name === 'never') continue;
@@ -892,15 +904,16 @@ const COVERAGE_NOTES: Record<CoverageGap, string> = {
   removals_not_recorded: 'Pages may have been removed from this source before gbrain recorded removals, so the receipt cannot speak for the whole source. Name the paths you need checked.',
 };
 
-function receiptNotes(twins: Map<string, string[]>, customColumns: string[], counters: LiveEvalCounters, coverageGap: CoverageGap | null): string[] {
+function receiptNotes(twins: Map<string, string[]>, customColumns: string[], counters: LiveEvalCounters, coverageGap: CoverageGap | null, filesCompared: boolean): string[] {
   return [
+    ...(filesCompared ? ['Markdown files were compared with their pages by text, title and stored details, and images by their bytes. A pass does not mean that a Markdown file has the same bytes: its formatting may differ.'] : []),
     ...[...twins].map(([path, slugs]) => `${slugs.length} pages are recorded for ${path}: ${slugs.join(', ')}. Name the one you mean by its slug.`),
     ...(customColumns.length > 0
-      ? [`Embeddings cannot be proven in this brain because of its custom embedding column (${customColumns.join(', ')}): a chunk does not record which model filled which column.`]
+      ? [`Embeddings cannot be proven in this brain because of its custom embedding column (${customColumns.join(', ')}): a chunk does not record which model filled which column.${customColumns.includes(DROPPED_COLUMN) ? ' A dropped column still counts, and this stays so: a vector from before it was dropped can look current, and Postgres no longer says what the column held.' : ''}`]
       : counters.anyCustomEmbedding
         ? ['Embeddings cannot be proven for pages whose text also has a vector in embedding_image or embedding_multimodal: a chunk does not record which model filled which column.']
         : []),
-    ...(counters.anyEmbedComplete ? ['Embedding evidence relies on the current table layout: a custom embedding column dropped before this brain was restored from a database dump leaves no trace.'] : []),
+    ...(counters.anyVectorUnproven ? ['Some embeddings are not shown to be current (embed_input_not_proven): nothing records that the stored vector was made for this column from the page as it is now. It may predate that record, belong to another column, or be on a page that is embedded without its title. This does not resolve by itself. Embedding the page again with its title does, but that sends its text to the embedding provider and costs money, so it is the owner\'s choice.'] : []),
     ...(coverageGap ? [COVERAGE_NOTES[coverageGap]] : []),
   ];
 }
@@ -997,7 +1010,7 @@ async function buildReceiptInSnapshot(
 
   const { rows: pageRows } = pagesQuery;
   const sourceWide = requestedPaths.length === 0;
-  const holdIndex = buildHoldIndex(holdsRaw);
+  const holdIndex = buildHoldIndex(holdsRaw, headRevision);
   const files = revisionMatchesHead ? await RevisionFiles.open(engine, sourceMeta) : null;
   const unreadable: RevisionMismatch | null = !revisionMatchesHead ? 'revision_not_head' : typeof files === 'string' ? files : null;
   const readable = files instanceof RevisionFiles ? files : null;
@@ -1015,8 +1028,11 @@ async function buildReceiptInSnapshot(
     readSourcePendingOrFailedEffectsSql(engine, req.source_id, sourceMeta.incarnation, sourceWide ? null : slugs),
   ]);
 
+  const provenVectors = embeddingSpace && !customEmbedding ? await readPagesWithProvenVectors(engine, livePageIds, embeddingSpace.model) : new Set<number>();
   const livePages = targets.flatMap(({ live }) => (live ? [live] : []));
-  const mismatches: Map<number, RevisionMismatch> = files === null || typeof files === 'string' ? new Map() : await files.compare(engine, livePages);
+  // In a source that names no folder, a page that records a file came from one that gbrain can no longer place.
+  const unplaced: Array<[number, RevisionMismatch]> = files === null ? livePages.filter((page) => page.source_path !== null).map((page) => [page.id, 'no_checkout']) : [];
+  const mismatches: Map<number, RevisionMismatch> = files === null || typeof files === 'string' ? new Map(unplaced) : await files.compare(engine, livePages);
   const uncommitted = new Map<string, RevisionMismatch>();
   const pathEntries: RevisionReceiptPathEntry[] = [];
   const described: DescribedPage[] = [];
@@ -1030,6 +1046,7 @@ async function buildReceiptInSnapshot(
     anyIndexPending: false,
     anyEmbedPending: false,
     anyCustomEmbedding: false,
+    anyVectorUnproven: false,
     anyEmbedComplete: false,
     anyEmbedApplicable: false,
   };
@@ -1061,6 +1078,7 @@ async function buildReceiptInSnapshot(
           awaitingRebuild: awaitingRebuild.has(live.id),
           embedEnabled,
           customEmbedding,
+          vectorsProven: provenVectors.has(live.id),
           headRevision,
           mismatch,
           counters,
@@ -1196,5 +1214,5 @@ async function buildReceiptInSnapshot(
     paths: pathEntries,
   });
   const pages = new Map(described.flatMap(({ row }, i) => (row ? [[pathEntries[i]!.path, row] as const] : [])));
-  return { receipt, pages, otherReadings, readingsUnchecked: unreadable !== null, notes: receiptNotes(twins, customColumns, counters, coverageGap) };
+  return { receipt, pages, otherReadings, readingsUnchecked: unreadable !== null, notes: receiptNotes(twins, customColumns, counters, coverageGap, files !== null && typeof files !== 'string' && livePages.length > 0) };
 }

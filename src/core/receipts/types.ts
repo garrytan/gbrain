@@ -61,11 +61,10 @@ export interface HoldOrSkip {
   recoverable: boolean;
 }
 
-export interface HoldOrSkipSummaryEntry {
+export interface HoldOrSkipSummaryEntry extends HoldOrSkip {
   path: string;
-  kind: 'held' | 'skipped';
-  reason_code: string;
-  recoverable: boolean;
+  /** The revision the receipt describes, as on each path. */
+  bound_revision: string | null;
 }
 
 export interface DerivedViewsCleared {
