@@ -155,7 +155,7 @@ for (const [name, run] of [
   const mark = b.engine.transaction(tx => withCoordinatedWrite(tx, [b.otherSource], async () => {
     await propagateTierLowering(tx, [{ table: 'pages', id: String(input) }]);
     written.resolve();
-    await Bun.sleep(1500);
+    await lockWaited(tx, true);
   }, TEST_WRITE_ATTRIBUTION));
   await written.promise;
   if (name.endsWith('coordinator')) await b.engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
@@ -284,6 +284,15 @@ for (const [name, first, next] of [
   expect((await b.rows()).filter(summary => summary.startsWith('Kickoff'))).toEqual([OPEN]);
 }), 240_000);
 
+/** Resolves once a connection waits for a lock (asked on a transaction's own connection: for one of its locks), so no test depends on how long that wait may last. */
+async function lockWaited(engine: TimelineBrain['engine'], own = false): Promise<void> {
+  for (let i = 0; i < 1000; i++) {
+    if ((await engine.executeRaw(`SELECT 1 FROM pg_locks l WHERE NOT l.granted${own ? ' AND pg_backend_pid() = ANY(pg_blocking_pids(l.pid))' : ''}`)).length) return;
+    await Bun.sleep(10);
+  }
+  throw new Error('no connection waited for a lock');
+}
+
 for (const [name, from] of [['is being marked while the save checks it stops the save', 'prepared'], ['is marked after the save checked it is marked after the save', 'before_publication']] as const) {
   test(`an entry that ${name}`, brain(async b => {
     if (b.engine.kind !== 'postgres') return;
@@ -305,10 +314,10 @@ for (const [name, from] of [['is being marked while the save checks it stops the
       mark = b.engine.transaction(tx => withCoordinatedWrite(tx, [other], async () => {
         await propagateTierLowering(tx, [{ table: 'pages', id: String(input) }]);
         written.resolve();
-        if (at === 'prepared') await Bun.sleep(1000);
+        if (at === 'prepared') await lockWaited(tx, true);
         order.push('marked');
       }, TEST_WRITE_ATTRIBUTION));
-      await (at === 'prepared' ? written.promise : Bun.sleep(1000));
+      await (at === 'prepared' ? written.promise : lockWaited(b.engine));
     } });
     await mark;
     expect(await b.engine.executeRaw(`SELECT reason FROM needs_rederive WHERE derived_table = 'timeline_entries' AND derived_id = $1`, [String(id)])).toEqual([{ reason: 'input_lowered' }]);
