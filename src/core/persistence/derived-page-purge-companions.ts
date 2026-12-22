@@ -7,8 +7,11 @@ import { insideGitCheckout } from '../hardened-git.ts';
 import { bodyUnread } from '../page-body/page-shape.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import type { GitHeadPin } from './effect-model.ts';
+import { sha256 } from './digest.ts';
 import { blobBytes, headCommitStatus, lsFilesEol, lsTreeEntry, readCoreFileMode } from './pending-import.ts';
 import { streamRegularFileDigests } from './drift-classify.ts';
+import { readSyncImportProvenance } from './sync-holds.ts';
+import { gbrainWroteHeldBytes } from './unimported-file.ts';
 import { derivedRowsFrom } from '../facts/derivation-inputs.ts';
 import { assertDerivedPagePurgeGitConsumers, readReferencedPageDerivationInputs } from '../facts/derived-page-purge.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
@@ -52,6 +55,7 @@ export async function verifyDerivedHeadPinForRemoval(
   if (idxEntries.length !== 1 || idxEntries[0]!.stage !== '0' || idxEntries[0]!.oid !== headEntry.oid || idxEntries[0]!.mode !== headEntry.mode) {
     return { allow: false };
   }
+  let rawHash: string | null = null;
   if (!absentOnDisk) {
     const [streamed, fileModeTrusted] = await Promise.all([
       streamRegularFileDigests(dFile.root, dFile.path),
@@ -65,7 +69,9 @@ export async function verifyDerivedHeadPinForRemoval(
     }
     const diskOid = headEntry.oid.length === 64 ? streamed.gitSha256 : streamed.gitSha1;
     if (diskOid !== headEntry.oid) return { allow: false };
+    rawHash = streamed.sha256;
   }
+  const importPath = scannerSourcePath(dFile.root, dFile.path, rootMode);
   if (bodyUnread(dSnap.page)) {
     if (absentOnDisk) return { allow: false };
   } else {
@@ -73,8 +79,41 @@ export async function verifyDerivedHeadPinForRemoval(
     if (!raw) return { allow: false };
     const text = raw.toString('utf8');
     if (!Buffer.from(text, 'utf8').equals(raw)) return { allow: false };
-    const importPath = scannerSourcePath(dFile.root, dFile.path, rootMode);
     if (!(await fileMatchesSnapshot(engine, dSnap.page.slug, text, dSnap, importPath, activePack))) return { allow: false };
+    rawHash ??= sha256(raw);
+  }
+  const [source, sourceInc] = await Promise.all([
+    engine.getSource(dSnap.page.source_id),
+    engine.readSourceIncarnation(dSnap.page.source_id),
+  ]);
+  const prov = sourceInc?.incarnation
+    ? await readSyncImportProvenance(engine, dSnap.page.source_id, sourceInc.incarnation, Number(dSnap.page.id))
+    : null;
+  const revProv = prov && prov.revision === dSnap.revision ? prov : null;
+  const matchesProvenance = revProv !== null && (
+    revProv.blob_oid === headEntry.oid || revProv.disk_blob_oid === headEntry.oid
+    || (rawHash !== null && (revProv.raw_sha256 === rawHash || revProv.disk_sha256 === rawHash))
+  );
+  let gbrainWrote: boolean | null = null;
+  const checkGbrainWrote = async () => {
+    if (gbrainWrote !== null) return gbrainWrote;
+    if (!rawHash) return (gbrainWrote = false);
+    gbrainWrote = await gbrainWroteHeldBytes(
+      engine,
+      { source_id: dSnap.page.source_id, slug: dSnap.page.slug, raw_file_hash: rawHash, page_id: Number(dSnap.page.id) },
+      { revisionOnly: dSnap.revision, committedOnly: true, sourcePath: importPath },
+    );
+    return gbrainWrote;
+  };
+  if (source?.last_commit) {
+    const lastEntry = await lsTreeEntry(dFile.root, source.last_commit, relPath);
+    if (lastEntry === 'error') return { allow: false };
+    if (!lastEntry || lastEntry.oid !== headEntry.oid) {
+      if (!matchesProvenance && !(await checkGbrainWrote())) return { allow: false };
+    }
+  }
+  if (revProv !== null && !matchesProvenance && !(await checkGbrainWrote())) {
+    return { allow: false };
   }
   return { allow: true, headPin: { mode: headEntry.mode, head_blob_before: headEntry.oid } };
 }

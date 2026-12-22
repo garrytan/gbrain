@@ -667,17 +667,14 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
     // edited), so a walk that ends while the root is ahead of its upstream pushes before it completes.
     const durable = hardened ?? (await gitDurabilityPolicy(binding, root)).durable;
     const savedCommit = typeof effect.data.deleted_targets_commit === 'string' ? effect.data.deleted_targets_commit : undefined;
+    const deletedTargets = Array.isArray(effect.data.deleted_targets) ? effect.data.deleted_targets : [];
     const skippedTargets = Array.isArray(effect.data.deleted_targets_skipped) ? effect.data.deleted_targets_skipped : [];
-    const pushed = durable && (Boolean(savedCommit) || await gitRootAhead(root, opts.signal))
-      ? await pushGitRoot(root, opts.signal) : {};
+    const hasPushOnly = deletedTargets.some(dt => dt.push_only);
+    const pushed = durable && (Boolean(savedCommit) || hasPushOnly || await gitRootAhead(root, opts.signal)) ? await pushGitRoot(root, opts.signal) : {};
     await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, pushed);
-    const allDeletedSuperseded = !savedCommit && skippedTargets.length > 0 && !(effect.data.targets?.length);
-    await completeEffect(engine, effect, {
-      ...pushed,
-      ...(savedCommit ? { commit: savedCommit } : {}),
-      ...(allDeletedSuperseded ? { git: 'superseded' } : {}),
-      ...(skippedTargets.length ? { skipped_deleted_targets: skippedTargets } : {}),
-    });
+    const allDeletedSuperseded = !savedCommit && !hasPushOnly && deletedTargets.length > 0 && !(effect.data.targets?.length) && !(effect.data.parked?.length) && deletedTargets.every(dt => skippedTargets.includes(dt.slug ?? dt.relative_path));
+    const partialDeletedSuperseded = !allDeletedSuperseded && Boolean(savedCommit) && skippedTargets.length > 0;
+    await completeEffect(engine, effect, { ...pushed, ...(savedCommit ? { commit: savedCommit } : {}), ...(allDeletedSuperseded ? { git: 'superseded' } : {}), ...(partialDeletedSuperseded ? { reason: 'partial_superseded' } : {}), ...(skippedTargets.length ? { skipped_deleted_targets: skippedTargets } : {}) });
     return;
   }
   attempt.target = snapshot.page.slug;

@@ -9,7 +9,8 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
@@ -1780,6 +1781,204 @@ for (const backend of testBackends()) {
       );
       expect(effRow?.outcome?.git).toBe('superseded');
       expect(effRow?.outcome?.skipped_deleted_targets?.sort()).toEqual([aSlug, dSlug]);
+    }, { databaseUrl }), 120_000);
+
+    test('committed YAML-comment-only edit at C2 after synced C1 is not removed on input purge', () => managedBrain(async ({ engine, ctx, root }) => {
+      durableGitRepo(root, ['.']);
+      const aSlug = 'notes/yaml-c2-src';
+      const dSlug = 'wiki/reflections/yaml-c2-der';
+      await submitPageMutation(ctx, { operation: 'put_page', params: { slug: aSlug, content: md('Yaml C2 Src', 'note', 'Source A.'), source_id: 'default', request_id: randomUUID() } });
+      await submitPageMutation(ctx, { operation: 'put_page', params: { slug: dSlug, content: md('Yaml C2 Der', 'reflection', 'Derived D.'), source_id: 'default', request_id: randomUUID() } });
+      await settleManagedGitEffects(engine);
+      const aId = await pageIdOf(engine, aSlug);
+      const dId = await pageIdOf(engine, dSlug);
+      await engine.executeRaw(
+        "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('pages', $1, 'pages', $2, 'default')",
+        [String(dId), String(aId)],
+      );
+      const c1 = (await gitAsync(root, 'rev-parse', 'HEAD')).trim();
+      await engine.transaction(async tx => {
+        await declarePersistenceProtocol(tx);
+        await tx.executeRaw("SELECT set_config('gbrain.write_sources', '[\"default\"]', true)");
+        await tx.executeRaw("UPDATE sources SET last_commit = $1 WHERE id = 'default'", [c1]);
+      });
+      const dFile = join(root, dSlug + '.md');
+      const commented = readFileSync(dFile, 'utf8').replace('---\n', '---\n# COMMITTED YAML COMMENT AT C2\n');
+      writeFileSync(dFile, commented);
+      await gitAsync(root, 'add', dSlug + '.md');
+      await gitAsync(root, 'commit', '-m', 'user adds yaml comment at C2');
+      const snap = await engine.readPageSnapshot(aSlug, { sourceId: 'default' });
+      await submitPageMutation(ctx, {
+        operation: 'delete_page',
+        params: { slug: aSlug, source_id: 'default', purge: true, expected_revision: snap!.revision, request_id: randomUUID() },
+      });
+      await settleManagedGitEffects(engine);
+      // C2 committed comment was never synced into GBrain, so D's file MUST survive on disk and in HEAD
+      expect(existsSync(dFile)).toBe(true);
+      expect(readFileSync(dFile, 'utf8')).toBe(commented);
+      const headFiles = (await gitAsync(root, 'ls-tree', '-r', '--name-only', 'HEAD')).trim().split('\n');
+      expect(headFiles).toContain(dSlug + '.md');
+      expect(headFiles).not.toContain(aSlug + '.md');
+      const [nr] = await engine.executeRaw<{ reason: string }>(
+        "SELECT reason FROM needs_rederive WHERE derived_table='pages' AND derived_id=$1",
+        [String(dId)],
+      );
+      expect(nr?.reason ?? '').not.toContain(':file_removed');
+    }, { databaseUrl }), 120_000);
+
+    test('strict push_only deleted_targets effect pushes door commit even when local @{upstream} tracking ref is missing', () => managedBrain(async ({ engine, ctx, root }) => {
+      durableGitRepo(root, ['.']);
+      const bare = mkdtempSync(join(tmpdir(), 'gbrain-bare-13108-'));
+      try {
+        await gitAsync(bare, 'init', '--bare');
+        const branch = (await gitAsync(root, 'symbolic-ref', '--short', 'HEAD')).trim();
+        await gitAsync(root, 'remote', 'add', 'origin', bare);
+        await gitAsync(root, 'push', 'origin', branch);
+        // Configure branch.<name>.remote/merge WITHOUT creating refs/remotes/origin/<branch> so gitRootAhead returns false
+        await gitAsync(root, 'config', `branch.${branch}.remote`, 'origin');
+        await gitAsync(root, 'config', `branch.${branch}.merge`, `refs/heads/${branch}`);
+        await gitAsync(root, 'update-ref', '-d', `refs/remotes/origin/${branch}`).catch(() => {});
+
+        const aSlug = 'notes/pushonly-src';
+        const dSlug = 'wiki/reflections/pushonly-der';
+        await submitPageMutation(ctx, { operation: 'put_page', params: { slug: aSlug, content: md('PushOnly Src', 'note', 'Source A.'), source_id: 'default', request_id: randomUUID() } });
+        await submitPageMutation(ctx, { operation: 'put_page', params: { slug: dSlug, content: md('PushOnly Der', 'reflection', 'Derived D.'), source_id: 'default', request_id: randomUUID() } });
+        await settleManagedGitEffects(engine);
+        const aId = await pageIdOf(engine, aSlug);
+        const dId = await pageIdOf(engine, dSlug);
+        await engine.executeRaw(
+          "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('pages', $1, 'pages', $2, 'default')",
+          [String(dId), String(aId)],
+        );
+        // Verify bare remote has both files before strict purge
+        const beforeRemote = (await gitAsync(bare, 'ls-tree', '-r', '--name-only', `refs/heads/${branch}`)).trim().split('\n');
+        expect(beforeRemote).toContain(aSlug + '.md');
+        expect(beforeRemote).toContain(dSlug + '.md');
+
+        // Enable strict Git mode on the source so purge commits at the door and queues push_only deleted_targets
+        await engine.transaction(async tx => {
+          await declarePersistenceProtocol(tx);
+          await tx.executeRaw("SELECT set_config('gbrain.topology_change', 'on', true)");
+          await tx.executeRaw(`UPDATE sources SET config = COALESCE(config, '{}'::jsonb) || '{"git_durability":"strict"}'::jsonb WHERE id = 'default'`);
+        });
+        await disposePersistenceConsumer(engine);
+        const snap = await engine.readPageSnapshot(aSlug, { sourceId: 'default' });
+        await submitPageMutation(ctx, {
+          operation: 'delete_page',
+          params: { slug: aSlug, source_id: 'default', purge: true, expected_revision: snap!.revision, request_id: randomUUID() },
+        });
+        await disposePersistenceConsumer(engine);
+        // Ensure local tracking ref is STILL absent right before the effect worker runs
+        await gitAsync(root, 'update-ref', '-d', `refs/remotes/origin/${branch}`).catch(() => {});
+        const [reqRow] = await engine.executeRaw<{ id: string }>(
+          "SELECT id::text AS id FROM persistence_requests WHERE slug = $1 AND operation = 'delete_page' ORDER BY sequence DESC LIMIT 1",
+          [aSlug],
+        );
+        await runPersistenceEffects(engine, { engine: engine.kind, embedding_disabled: true }, { hostId: localHostId(), limit: 20 });
+        const [effRow] = await engine.executeRaw<{ state: string; outcome: Record<string, unknown> | null }>(
+          "SELECT state, outcome FROM persistence_effects WHERE request_id = $1::uuid AND kind = 'git' ORDER BY id DESC LIMIT 1",
+          [reqRow!.id],
+        );
+        expect(effRow?.state).toBe('committed');
+        expect(effRow?.outcome?.push).toBe('committed');
+        const afterRemote = (await gitAsync(bare, 'ls-tree', '-r', '--name-only', `refs/heads/${branch}`)).trim().split('\n');
+        expect(afterRemote).not.toContain(aSlug + '.md');
+        expect(afterRemote).not.toContain(dSlug + '.md');
+      } finally {
+        rmSync(bare, { recursive: true, force: true });
+      }
+    }, { databaseUrl }), 120_000);
+
+    test('v3 deleted_targets surfaces partial_superseded on partial skip and failed (not superseded) when a sibling parks', () => managedBrain(async ({ engine, ctx, root }) => {
+      durableGitRepo(root, ['.']);
+      // Case 1: partial supersession — A recreated on disk, D stays absent and commits
+      const a1 = 'notes/part-src';
+      const d1 = 'wiki/reflections/part-der';
+      await submitPageMutation(ctx, { operation: 'put_page', params: { slug: a1, content: md('Part Src', 'note', 'Source A1.'), source_id: 'default', request_id: randomUUID() } });
+      await submitPageMutation(ctx, { operation: 'put_page', params: { slug: d1, content: md('Part Der', 'reflection', 'Derived D1.'), source_id: 'default', request_id: randomUUID() } });
+      await settleManagedGitEffects(engine);
+      const a1Id = await pageIdOf(engine, a1);
+      const d1Id = await pageIdOf(engine, d1);
+      await engine.executeRaw(
+        "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('pages', $1, 'pages', $2, 'default')",
+        [String(d1Id), String(a1Id)],
+      );
+      const a1File = join(root, a1 + '.md');
+      const a1Bytes = readFileSync(a1File, 'utf8');
+      const snap1 = await engine.readPageSnapshot(a1, { sourceId: 'default' });
+      await disposePersistenceConsumer(engine);
+      await submitPageMutation(ctx, {
+        operation: 'delete_page',
+        params: { slug: a1, source_id: 'default', purge: true, expected_revision: snap1!.revision, request_id: randomUUID() },
+      });
+      await disposePersistenceConsumer(engine);
+      const [req1] = await engine.executeRaw<{ id: string }>(
+        "SELECT id::text AS id FROM persistence_requests WHERE slug = $1 AND operation = 'delete_page' ORDER BY sequence DESC LIMIT 1",
+        [a1],
+      );
+      // Recreate ONLY A on disk; D remains absent and gets committed
+      writeFileSync(a1File, a1Bytes);
+      await runPersistenceEffects(engine, { engine: engine.kind, embedding_disabled: true }, { hostId: localHostId(), limit: 20 });
+      const { gitReceiptState, publicEffectsForRequest } = await import('../src/core/persistence/effect-journal.ts');
+      const r1 = await gitReceiptState(engine, req1!.id);
+      expect(r1?.git_state).toBe('committed');
+      expect(r1?.git_commit).toMatch(/^[0-9a-f]{40,64}$/);
+      expect(r1?.git_reason).toBe('partial_superseded');
+      const pub1 = await publicEffectsForRequest(engine, req1!.id);
+      const gitPub1 = pub1.find(e => e.kind === 'git');
+      expect(gitPub1?.state).toBe('committed');
+      expect(gitPub1?.reason).toBe('partial_superseded');
+
+      // Case 2: mixed skipped + parked — D recreated (skipped), A's head_pin broken so A parks after retries
+      const a2 = 'notes/park-src';
+      const d2 = 'wiki/reflections/park-der';
+      await submitPageMutation(ctx, { operation: 'put_page', params: { slug: a2, content: md('Park Src', 'note', 'Source A2.'), source_id: 'default', request_id: randomUUID() } });
+      await submitPageMutation(ctx, { operation: 'put_page', params: { slug: d2, content: md('Park Der', 'reflection', 'Derived D2.'), source_id: 'default', request_id: randomUUID() } });
+      await settleManagedGitEffects(engine);
+      const a2Id = await pageIdOf(engine, a2);
+      const d2Id = await pageIdOf(engine, d2);
+      await engine.executeRaw(
+        "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('pages', $1, 'pages', $2, 'default')",
+        [String(d2Id), String(a2Id)],
+      );
+      const d2File = join(root, d2 + '.md');
+      const d2Bytes = readFileSync(d2File, 'utf8');
+      const snap2 = await engine.readPageSnapshot(a2, { sourceId: 'default' });
+      await disposePersistenceConsumer(engine);
+      await submitPageMutation(ctx, {
+        operation: 'delete_page',
+        params: { slug: a2, source_id: 'default', purge: true, expected_revision: snap2!.revision, request_id: randomUUID() },
+      });
+      await disposePersistenceConsumer(engine);
+      const [req2] = await engine.executeRaw<{ id: string }>(
+        "SELECT id::text AS id FROM persistence_requests WHERE slug = $1 AND operation = 'delete_page' ORDER BY sequence DESC LIMIT 1",
+        [a2],
+      );
+      // Recreate D2 on disk (skipped) and corrupt A2's head_pin so A2 fails & parks
+      writeFileSync(d2File, d2Bytes);
+      await engine.transaction(async tx => {
+        await declarePersistenceProtocol(tx);
+        await tx.executeRaw("SELECT set_config('gbrain.write_sources', '[\"default\"]', true)");
+        await tx.executeRaw(
+          `UPDATE persistence_effects
+           SET data = jsonb_set(data, '{deleted_targets,0,head_pin}', '{"mode":"100644","head_blob_before":"0000000000000000000000000000000000000000"}'::jsonb)
+           WHERE request_id = $1::uuid AND kind = 'git'`,
+          [req2!.id],
+        );
+      });
+      for (let i = 0; i < 6; i++) {
+        await engine.transaction(async tx => {
+          await declarePersistenceProtocol(tx);
+          await tx.executeRaw("SELECT set_config('gbrain.write_sources', '[\"default\"]', true)");
+          await tx.executeRaw("UPDATE persistence_effects SET next_attempt_at = now() - interval '1 minute' WHERE request_id = $1::uuid AND kind = 'git' AND state = 'queued'", [req2!.id]);
+        });
+        await runPersistenceEffects(engine, { engine: engine.kind, embedding_disabled: true }, { hostId: localHostId(), limit: 20 });
+      }
+      const r2 = await gitReceiptState(engine, req2!.id);
+      expect(r2?.git_state).toBe('failed');
+      const pub2 = await publicEffectsForRequest(engine, req2!.id);
+      const gitPub2 = pub2.find(e => e.kind === 'git');
+      expect(gitPub2?.state).toBe('failed');
     }, { databaseUrl }), 120_000);
   });
 }
