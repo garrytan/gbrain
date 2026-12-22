@@ -73,6 +73,9 @@ describe('#13206: transcripts keep who is speaking', () => {
       expect(read('WEBVTT\n\n' + cue(0, 'No<00:00:00.500>.') + cue(1, 'No.\nI mean it.'))).toBe('No. No. I mean it.');
       expect(read('WEBVTT\n\n' + apart + cue(4, ' \nI<00:00:04.500> left.') + cue(5, 'I left.\n '))).toBe('No. No. I left.');
       expect(read('WEBVTT\n\n' + cue(0, ' \nno') + cue(1, 'no\n ') + cue(2, 'no\nno') + cue(3, 'no\n ') + cue(4, 'no\nI<00:00:04.500> left'))).toBe('no no I left');
+      const rolled = '00:00:45.000 --> 00:00:46.000\n \nI<00:00:45.500> left.\n\n00:00:46.000 --> 00:00:47.000\nI left.\n \n\n';
+      expect(read('WEBVTT\n\n' + cue(0, 'No.') + '00:00:40.000 --> 00:00:41.000\nNo.\nI mean it.\n\n' + rolled)).toBe('No. No. I mean it. I left.');
+      expect(read('WEBVTT\n\n' + cue(0, 'No.') + cue(1, 'No.\nI mean it.') + rolled + '00:00:59.000 --> 00:01:00.000\nI left.\nFor good.\n')).toBe('No. No. I mean it. I left. I left. For good.');
     }
   });
 

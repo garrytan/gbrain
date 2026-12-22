@@ -12,6 +12,9 @@ const WORD_TIME_RE = /<(?:\d{1,3}:)?\d{1,2}:\d{2}\.\d{3}>/g;
 const CUE_STYLE_TAG_RE = /<\/?(?:[cbiu]|ruby|rt|lang|font)(?:[.\s][^<>]*)?>/gi;
 const VOICE_RE = /<(?:v(?:\.[^\s<>]*)?(?:\s+([^<>]*))?|\/v)>/gi;
 
+const clockTimes = (line: string): number[] =>
+  [...line.matchAll(/(?:(\d{1,3}):)?(\d{1,2}):(\d{2})[.,](\d{3})/g)].map(([, h = '0', m, s, ms]) => ((+h * 60 + +m!) * 60 + +s!) * 1000 + +ms!);
+
 /** Adds words to the last turn when the same speaker goes on, else opens one. */
 function say(turns: SpeakerTurn[], speaker: string | null, line: string): void {
   if (!line) return;
@@ -33,20 +36,21 @@ export function captionTurns(raw: string): SpeakerTurn[] {
   const lines = raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
   const turns: SpeakerTurn[] = [];
   let speaker: string | null = null;
-  // Automatic captions roll: a cue shows the previous cue's last line again above the new one. Such a file times words and
-  // opens a cue with a blank (not empty) line; only a cue's first line, with another below it, is then a line shown again.
-  const text = lines.join('\n');
-  const rolls = text.search(WORD_TIME_RE) !== -1 && /-->.*\n[ \t]+\n/.test(text);
-  let shown = '', last = '', first = false;
+  // Automatic captions roll: a cue shows the previous cue's last line again above the new one. A stretch of them opens with
+  // a blank (not empty) line and lasts while each cue shows the last line again; after a pause, a repeat may be speech.
+  const wordTimes = raw.search(WORD_TIME_RE) !== -1;
+  let shown = '', last = '', first = false, rolling = false, follows = false, began = 0, ended = 0;
   let skipping = /^WEBVTT\b/i.test(lines[0] ?? ''), afterBlank = true;
   for (const [i, rawLine] of lines.entries()) {
     const line = rawLine.trim();
     if (TIMING_RE.test(line)) {
+      const [start = 0, end = 0] = clockTimes(line);
+      [follows, began, ended] = [start >= began && start <= ended, start, end];
       [speaker, shown, last, first, skipping, afterBlank] = [null, last, '', true, false, false];
       continue;
     }
     if (!line) {
-      first = false;
+      if (first) [first, rolling] = [false, wordTimes && !!rawLine];
       if (!rawLine) [skipping, afterBlank] = [false, true];
       continue;
     }
@@ -55,11 +59,10 @@ export function captionTurns(raw: string): SpeakerTurn[] {
     afterBlank = false;
     if (skipping || isCueId) continue;
     const words = (s: string) => s.replace(WORD_TIME_RE, '').replace(CUE_STYLE_TAG_RE, '').trim();
-    if (rolls) {
-      const again = first && !!lines[i + 1] && line === shown;
-      [last, first] = [speaker || line.search(VOICE_RE) !== -1 ? '' : words(line), false];
-      if (again) continue;
-    }
+    if (first) rolling &&= line === shown && !!lines[i + 1] && !TIMING_RE.test(lines[i + 1]!.trim());
+    const again = first && rolling && follows;
+    [last, first] = [speaker || line.search(VOICE_RE) !== -1 ? '' : words(line), false];
+    if (again) continue;
     let from = 0;
     for (const voice of line.matchAll(VOICE_RE)) {
       say(turns, speaker, words(line.slice(from, voice.index)));
