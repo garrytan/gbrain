@@ -303,17 +303,21 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
     if (headTypes[l]) {
       const leading = toks.slice(0, i).every(t =>
         WH.has(t.lower) || POLITE.has(t.lower) || DETERMINERS.has(t.lower) || HEAD_LEAD.has(t.lower) || OTHER_MARKERS.has(t.lower));
-      // A capitalized type word inside a candidate proper name ("Widget Project
-      // Example") is evidence for the name, not a lowercase common noun in a
-      // type position ("the projects Acme built"). Explicit grammatical type
-      // positions — the question head, a relative pronoun, or a following
-      // passive relation — still count even when sentence capitalization uppercases
-      // the noun; the zero-relative form ("the projects Acme built") uses the
-      // lowercase common-noun signal because it is otherwise indistinguishable
-      // from a lowercase entity name in a pure parser.
+      // Type words inside a candidate name ("Widget Project Example", or
+      // lowercase "alex partner example") are evidence for the name unless
+      // they occupy a grammatical type position: the question head, before a
+      // relative pronoun or passive relation, or the first lowercase token of
+      // a zero-relative candidate run ("the projects Acme built"). The last
+      // form is inherently ambiguous with an entity whose name starts with a
+      // lowercase type word; the parser prefers the documented chain grammar.
       const followedByRelative = RELATIVE.has(toks[i + 1]?.lower ?? '');
       const followedByRelation = rels.some(r => r.from === i + 1 && r.entry.form === 'passive');
-      if (!leading && !followedByRelative && !followedByRelation && toks[i].text !== l) {
+      const prev = toks[i - 1]?.lower ?? '';
+      const startsCandidateRun = i === 0 || used[i - 1] || WH.has(prev) || POLITE.has(prev) || DETERMINERS.has(prev)
+        || HEAD_LEAD.has(prev) || OTHER_MARKERS.has(prev) || GENERIC_HEADS.has(prev) || AUX.has(prev) || RELATIVE.has(prev)
+        || TENSE[prev] !== undefined;
+      const zeroRelativeType = startsCandidateRun && toks[i].text === l;
+      if (!leading && !followedByRelative && !followedByRelation && !zeroRelativeType) {
         leftover.push(i);
         continue;
       }

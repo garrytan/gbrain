@@ -174,6 +174,15 @@ describe('type nouns and entity names', () => {
     } });
   });
 
+  test('a lowercase type word inside an entity name remains part of the anchor', () => {
+    const headTypes = chainHeadTypesWithPageTypes([{ name: 'person', aliases: ['partner'] }], {
+      founded: { subject: ['person'], object: ['company'] },
+      invested_in: { subject: ['person', 'company'], object: ['company'] },
+    });
+    const r = parseRelationalPlan('Who founded the companies that alex partner example invested in?', { headTypes });
+    expect(r).toMatchObject({ kind: 'plan', plan: { anchor: 'alex partner example' } });
+  });
+
   test('capitalized type nouns in explicit grammatical positions remain scaffold', () => {
     const r = parseRelationalPlan('Who founded the Companies that Widget Project Example invested in?');
     expect(r).toMatchObject({ kind: 'plan', plan: { anchor: 'Widget Project Example' } });
