@@ -375,6 +375,11 @@ export async function proveReceiptDescribesReturnedRow(engine: BrainEngine, pref
   expect(batched.paths[0]!.page_id).toBe(alone.paths[0]!.page_id);
   expect(batched.verdict).toBe('incomplete');
 
+  const spaced = await addSource('spaced');
+  await addResidue(await addPage(spaced, 'gone', 'x.md', 'deleted'));
+  await addPage(spaced, 'spaced', ' x.md');
+  expect((await receipt(spaced, ['x.md', 'spaced'])).paths[0]!.reason_code).toBe('raw_data_not_cleared');
+
   const effects = await addSource('effects');
   await addPage(effects, 'custom', 'x.md');
   await addPage(effects, 'x', 'elsewhere.md');
@@ -413,6 +418,21 @@ export async function proveReceiptDescribesReturnedRow(engine: BrainEngine, pref
   const superseded = await receipt(twins, ['same.md'], { expected_write_request_id: writeB.requestId });
   expect(superseded.write_request_id).toBeNull();
   expect(superseded.verdict).toBe('fail_closed');
+
+  await q(`UPDATE pages SET deleted_at = '2026-01-02T01:02:03.111700Z' WHERE id = $1`, [newer]);
+  await q(`UPDATE pages SET deleted_at = '2026-01-02T01:02:03.111100Z' WHERE id = $1`, [older]);
+  expect((await receipt(twins, ['same.md'])).paths[0]!.page_id).toBe(`pg-${newer}`);
+
+  const claimed = await addSource('claimed');
+  const claimedPage = await addPage(claimed, 'claimed', 'claimed.md');
+  const [author, impostor] = [await addWrite(claimed, 'claimed'), await addWrite(claimed, 'claimed')];
+  await q(`UPDATE pages SET revision_write_request_id = $1::uuid WHERE id = $2`, [author.id, claimedPage]);
+  await q(`UPDATE persistence_requests SET request_id = $1::uuid WHERE id = $2::uuid`, [author.id, impostor.id]);
+  const byAuthor = await receipt(claimed, ['claimed.md'], { expected_write_request_id: author.requestId });
+  expect([byAuthor.verdict, byAuthor.write_request_id]).toEqual(['pass', author.requestId]);
+  const byImpostor = await receipt(claimed, ['claimed.md'], { expected_write_request_id: impostor.id });
+  expect([byImpostor.verdict, byImpostor.write_request_id]).toEqual(['fail_closed', null]);
+  expect((await receipt(claimed, ['claimed.md'], { expected_write_request_id: author.id })).verdict).toBe('fail_closed');
 
   const reuse = await addSource('reuse');
   await q(
@@ -455,18 +475,20 @@ export async function proveReceiptDescribesReturnedRow(engine: BrainEngine, pref
   await q(`UPDATE pages SET source_path = 'x.md' WHERE id = $1`, [second]);
   expect((await receipt(moved, ['x.md'], { revision: before.resolved_revision! })).verdict).toBe('incomplete');
 
-  for (const drift of ['head', 'page'] as const) {
-    const source = await addSource(`drift-${drift}`);
+  for (const drift of ['head', 'page', 'moved'] as const) {
+    const source = await addSource(`drift-${drift}`, drift === 'moved' ? null : 'rev-row-1');
     const pageId = await addPage(source, 'pending', 'pending.md', 'unindexed');
     const drifting = afterFirstTransaction(engine, () =>
       drift === 'head'
         ? q(`UPDATE sources SET last_commit = 'rev-row-2' WHERE id = $1`, [source])
-        : q(`UPDATE pages SET compiled_truth = 'edited', content_hash = $1 WHERE id = $2`, [sha('edited'), pageId]),
+        : drift === 'moved'
+          ? q(`UPDATE pages SET source_path = 'moved.md' WHERE id = $1`, [pageId])
+          : q(`UPDATE pages SET compiled_truth = 'edited', content_hash = $1 WHERE id = $2`, [sha('edited'), pageId]),
     );
-    const request = { source_id: source, revision: 'rev-row-1', paths: ['pending.md'], embedding_enabled: false, dry_run: false, caller: { principals: ['owner:local'], role: 'owner' as const, remote: false } };
+    const request = { source_id: source, paths: ['pending.md'], embedding_enabled: false, dry_run: false, caller: { principals: ['owner:local'], role: 'owner' as const, remote: false } };
     let sideEffects = 0;
     const refused = await replayRevisionEffects(drifting, request, { executor: async () => void (sideEffects += 1) });
-    expect([refused.refused, refused.refusal_reason, refused.executed_count, sideEffects]).toEqual([true, 'replay_target_changed', 0, 0]);
+    expect([refused.refused, refused.refusal_reason, refused.executed_count, sideEffects]).toEqual([true, 'replay_target_changed_or_busy', 0, 0]);
     expect(await q(`SELECT path FROM op_checkpoint_paths WHERE fingerprint LIKE 'replay-revision:' || $1 || ':%'`, [source])).toEqual([]);
   }
 }

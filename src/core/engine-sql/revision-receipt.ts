@@ -214,7 +214,7 @@ export async function readSourcePagesForReceiptSql(
      WHERE p.source_id = $1
        AND ($2::boolean OR p.deleted_at IS NULL)
        AND ($3::text[] IS NULL OR p.source_path = ANY($3::text[]) OR p.slug = ANY($4::text[]))
-     ORDER BY COALESCE(p.source_path, p.slug) ASC, p.id ASC
+     ORDER BY COALESCE(p.source_path, p.slug) ASC, p.deleted_at DESC NULLS FIRST, p.id DESC
      LIMIT $5 OFFSET $6`,
     [sourceId, opts.includeDeleted, pathList, slugList, rowLimit, rowOffset],
   );
@@ -522,15 +522,16 @@ export async function readWriteRequestAndEffectsSql(
   if (!writeRequestId) return { request: null, effects: [] };
   const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(writeRequestId);
   if (!isUuid) return { request: null, effects: [] };
-  const [req] = await engine.executeRaw<WriteRequestReceiptRow>(
+  const matches = await engine.executeRaw<WriteRequestReceiptRow>(
     `SELECT id::text AS id, request_id::text AS request_id, source_id,
             source_incarnation::text AS source_incarnation, slug, state, error_code,
             updated_at::text AS updated_at
      FROM persistence_requests
      WHERE source_id = $1 AND (request_id = $2::uuid OR id = $2::uuid)
-     LIMIT 1`,
+     LIMIT 2`,
     [sourceId, writeRequestId],
   );
+  const req = matches.length === 1 ? matches[0] : undefined;
   if (!req) return { request: null, effects: [] };
   const effects = await engine.executeRaw<PersistenceEffectRow>(
     `SELECT kind,
@@ -569,26 +570,30 @@ export interface ReplayTarget {
   sourceId: string;
   sourceIncarnation: string;
   lastCommit: string | null;
-  page: { id: number; contentHash: string | null; deleted: boolean } | null;
+  /** The page row the receipt described, or null for an effect on the whole source. */
+  page: PageReceiptRow | null;
 }
 
 /**
  * True while the source head and the page are still what the receipt described, holding both rows until the effect
- * commits. A replay planned for one revision must not run against another.
+ * commits. A row another writer holds counts as changed: waiting for a page while holding its source can deadlock with a
+ * page write that goes on to update the source.
  */
 export async function lockReplayTargetTxSql(tx: WorkLeaseSqlExec, target: ReplayTarget): Promise<boolean> {
   const source = await tx.executeRaw(
-    `SELECT 1 AS ok FROM sources WHERE id = $1 AND incarnation = $2::uuid AND last_commit IS NOT DISTINCT FROM $3::text FOR SHARE`,
+    `SELECT 1 AS ok FROM sources WHERE id = $1 AND incarnation = $2::uuid AND last_commit IS NOT DISTINCT FROM $3::text
+     FOR SHARE SKIP LOCKED`,
     [target.sourceId, target.sourceIncarnation, target.lastCommit],
   );
   if (source.length === 0) return false;
   if (!target.page) return true;
   const page = await tx.executeRaw(
     `SELECT 1 AS ok FROM pages
-     WHERE id = $1 AND source_id = $2 AND (deleted_at IS NOT NULL) = $3::boolean
-       AND ($3::boolean OR NULLIF(btrim(content_hash), '') IS NOT DISTINCT FROM $4::text)
-     FOR SHARE`,
-    [target.page.id, target.sourceId, target.page.deleted, target.page.contentHash],
+     WHERE id = $1 AND source_id = $2 AND slug = $3 AND source_path IS NOT DISTINCT FROM $4::text
+       AND knowledge_revision = $5::uuid AND content_hash IS NOT DISTINCT FROM $6::text
+       AND (deleted_at IS NOT NULL) = $7::boolean
+     FOR SHARE SKIP LOCKED`,
+    [target.page.id, target.sourceId, target.page.slug, target.page.source_path, target.page.knowledge_revision, target.page.content_hash, target.page.deleted_at !== null],
   );
   return page.length > 0;
 }

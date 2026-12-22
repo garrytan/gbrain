@@ -367,6 +367,30 @@ describe.skipIf(!hasDatabase)('T-PG-1: live Postgres revision receipts and monot
     expect(raced.verdict).toBe('fail_closed');
   });
 
+  test('live Postgres replay refuses a page another writer holds instead of waiting on it, and runs once the page is free', async () => {
+    const [page] = await engine.executeRaw<{ id: number }>(
+      `INSERT INTO pages (source_id, slug, source_path, type, title, compiled_truth, content_hash)
+       VALUES ('default', 'notes/pg-busy', 'notes/pg-busy.md', 'note', 'Busy', 'busy', $1) RETURNING id`,
+      [createHash('sha256').update('busy').digest('hex')],
+    );
+    const replay = () =>
+      replayRevisionEffects(engine, {
+        source_id: 'default',
+        revision: 'rev-pg-500',
+        paths: ['notes/pg-busy.md'],
+        embedding_enabled: false,
+        dry_run: false,
+        caller: { principals: ['owner:pg-test'], role: 'owner', remote: false },
+      });
+    const whileHeld = await engine.transaction(async (tx) => {
+      await tx.executeRaw(`SELECT 1 FROM pages WHERE id = $1 FOR UPDATE`, [page!.id]);
+      return Promise.race([replay(), new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000))]);
+    });
+    expect([whileHeld?.refused, whileHeld?.refusal_reason, whileHeld?.executed_count]).toEqual([true, 'replay_target_changed_or_busy', 0]);
+    const afterwards = await replay();
+    expect([afterwards.refused, afterwards.executed_count]).toEqual([false, 1]);
+  });
+
   test('live Postgres concurrent MonotonicLease race, fenced crash recovery, and MinionQueue generation fencing', async () => {
     const leaseMgr = new MonotonicLease(engine);
     const key = 'pg-concurrent-lease';

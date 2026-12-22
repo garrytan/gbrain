@@ -13,7 +13,7 @@ import { lockReplayTargetTxSql, queueReplayProjectionJobTxSql } from '../engine-
 import type { WorkLeaseSqlExec } from '../engine-sql/work-lease.ts';
 import { JobEffectCheckpoint } from '../work-lease/effect-checkpoint.ts';
 import { MonotonicLease } from '../work-lease/monotonic-lease.ts';
-import { buildRevisionReceipt } from './sql-adapter.ts';
+import { buildReceiptWithPages } from './sql-adapter.ts';
 import {
   REVISION_RECEIPT_CONTRACT_REVISION,
   REVISION_RECEIPT_SCHEMA_VERSION,
@@ -134,7 +134,7 @@ export async function replayRevisionEffects(
   opts: { executor?: ReplayEffectExecutor } = {},
 ): Promise<ReplayRevisionEffectsResult> {
   const dryRun = req.dry_run !== false;
-  const receipt = await buildRevisionReceipt(engine, req);
+  const { receipt, pages } = await buildReceiptWithPages(engine, req);
 
   const notHead = !dryRun && receipt.resolved_revision !== receipt.checkpoint_coverage.head_revision;
   if (receipt.verdict === 'fail_closed' || notHead) {
@@ -235,10 +235,7 @@ export async function replayRevisionEffects(
             sourceId: receipt.source_id,
             sourceIncarnation: receipt.source_incarnation,
             lastCommit: receipt.checkpoint_coverage.git_published_rev,
-            page:
-              targetEntry && targetPageId !== null
-                ? { id: targetPageId, contentHash: targetEntry.content_sha256, deleted: targetEntry.status === 'deleted' }
-                : null,
+            page: (action.path !== null && pages.get(action.path)) || null,
           });
           if (!current) throw new ReplayTargetChangedError();
           if (opts.executor) await opts.executor(action, tx);
@@ -250,7 +247,7 @@ export async function replayRevisionEffects(
       });
       if (outcome === null) {
         refusedAny = true;
-        refusalReason = refusalReason ?? 'replay_target_changed';
+        refusalReason = refusalReason ?? 'replay_target_changed_or_busy';
         results.push({ ...action, status: 'refused' });
       } else if (outcome.alreadyCommitted) {
         skippedCount += 1;

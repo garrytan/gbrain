@@ -670,7 +670,10 @@ interface DescribedPage {
   purge?: PagePurgeRow;
 }
 
-/** The write request is reported only when it produced a page or purge that one of the returned entries describes. */
+/**
+ * The write request is reported only when it produced a page or purge that one of the returned entries describes. Rows
+ * record the request's internal id; the caller-chosen request_id is unique per principal only and never proves authorship.
+ */
 function resolveBoundWriteRequestId(args: {
   req: RevisionReceiptRequest;
   reqRow: WriteRequestReceiptRow | null;
@@ -682,7 +685,7 @@ function resolveBoundWriteRequestId(args: {
     if (reqRow.state !== 'committed' || reqRow.source_incarnation !== args.sourceIncarnation) return null;
     const bound = args.described.some(({ row, purge }) => {
       const writer = row ? row.revision_write_request_id : purge?.request_id;
-      return (row ?? purge)?.slug === reqRow.slug && (writer === reqRow.id || writer === reqRow.request_id);
+      return (row ?? purge)?.slug === reqRow.slug && writer === reqRow.id;
     });
     if (!bound) return null;
     return (req.write_request_id ?? req.expected_write_request_id) === reqRow.id ? reqRow.id : reqRow.request_id;
@@ -700,7 +703,7 @@ interface ReceiptTarget {
 }
 
 /**
- * One target per requested path. The pages whose source_path is exactly that path answer for it, live before
+ * One target per requested path. The pages whose stored source_path is exactly that path answer for it, live before
  * tombstones; the page at the path's slug counts only when no page is or was at the path, so a page elsewhere never
  * stands in for one that was deleted here.
  */
@@ -709,16 +712,14 @@ function resolveRequestedTargets(requestedPaths: string[], pageRows: PageReceipt
   const bySlug = new Map(pageRows.map((row) => [row.slug, row]));
   for (const row of pageRows) {
     if (!row.source_path) continue;
-    const path = normalizePath(row.source_path);
-    byPath.set(path, [...(byPath.get(path) ?? []), row]);
+    byPath.set(row.source_path, [...(byPath.get(row.source_path) ?? []), row]);
   }
   return requestedPaths.map((path) => {
     const slug = pathToSlug(path);
     const named = bySlug.get(slug);
     const rows = byPath.get(path) ?? (named ? [named] : []);
     const live = rows.find((r) => !r.deleted_at);
-    const newestFirst = [...rows].sort((a, b) => Date.parse(b.deleted_at ?? '') - Date.parse(a.deleted_at ?? '') || b.id - a.id);
-    return { path, slug, live, deleted: live ? [] : newestFirst };
+    return { path, slug, live, deleted: live ? [] : rows };
   });
 }
 
@@ -754,8 +755,18 @@ function listSourceTargets(pageRows: PageReceiptRow[], purgedWithResidue: string
   ];
 }
 
-/** Every read shares one snapshot, so a concurrent write can never pair one version's identity with another's evidence. */
 export async function buildRevisionReceipt(engine: BrainEngine, req: RevisionReceiptRequest): Promise<RevisionReceipt> {
+  return (await buildReceiptWithPages(engine, req)).receipt;
+}
+
+/** A receipt with the page row behind each path entry, for a caller that must act on exactly those rows. */
+export interface ReceiptWithPages {
+  receipt: RevisionReceipt;
+  pages: Map<string, PageReceiptRow>;
+}
+
+/** Every read shares one snapshot, so a concurrent write can never pair one version's identity with another's evidence. */
+export async function buildReceiptWithPages(engine: BrainEngine, req: RevisionReceiptRequest): Promise<ReceiptWithPages> {
   const pageClock = await readPageClockSql(engine);
   return engine.transaction(
     async (tx) => {
@@ -770,7 +781,7 @@ async function buildReceiptInSnapshot(
   engine: BrainEngine,
   req: RevisionReceiptRequest,
   pageClock: string,
-): Promise<RevisionReceipt> {
+): Promise<ReceiptWithPages> {
   const nowIso = new Date().toISOString();
   const requestedPaths = (req.paths ?? []).map(normalizePath).filter(Boolean);
   const requestedRevision = req.revision && req.revision.trim().length > 0 ? req.revision.trim() : 'HEAD';
@@ -784,7 +795,7 @@ async function buildReceiptInSnapshot(
   // Unauthorized or non-privileged remote callers fail closed with zero oracle
   // (no source_incarnation, generation, head_revision, write_request_id, or path existence).
   if (!privileged) {
-    return buildFailClosedRedactedReceipt({
+    const receipt = buildFailClosedRedactedReceipt({
       req,
       brainId,
       brainMissing,
@@ -798,11 +809,12 @@ async function buildReceiptInSnapshot(
       pathCompleteness: 'exhaustive',
       degraded: false,
     });
+    return { receipt, pages: new Map() };
   }
 
   const sourceMeta = await readSourceReceiptMetaSql(engine, req.source_id);
   if (!sourceMeta || sourceMeta.archived) {
-    return buildFailClosedRedactedReceipt({
+    const receipt = buildFailClosedRedactedReceipt({
       req,
       brainId,
       brainMissing,
@@ -816,6 +828,7 @@ async function buildReceiptInSnapshot(
       pathCompleteness: 'unknown',
       degraded: true,
     });
+    return { receipt, pages: new Map() };
   }
 
   const headRevision =
@@ -977,7 +990,7 @@ async function buildReceiptInSnapshot(
   const coverageAsOfUtc = computeMaxIso([new Date().toISOString(), nowIso, activatedAtUtc], nowIso);
   const observedIso = computeObservedIso(coverageAsOfUtc, activatedAtUtc, effects, pathEntries);
 
-  return finalizeReceipt({
+  const receipt = finalizeReceipt({
     schema_version: REVISION_RECEIPT_SCHEMA_VERSION,
     contract_revision: REVISION_RECEIPT_CONTRACT_REVISION,
     brain_id: brainId,
@@ -1032,4 +1045,6 @@ async function buildReceiptInSnapshot(
     degraded: brainMissing || truncated || !genClock.exact,
     paths: pathEntries,
   });
+  const pages = new Map(described.flatMap(({ row }, i) => (row ? [[pathEntries[i]!.path, row] as const] : [])));
+  return { receipt, pages };
 }
