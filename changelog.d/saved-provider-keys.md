@@ -8,6 +8,7 @@
 ### Changed
 - Keys saved before this release stay off until you switch them on, because background jobs can spend money with them. `gbrain doctor` lists them.
 - Environment variables and `config.json` still win over a saved key, and saving a key now tells you when one does.
+- On a shared brain, other users' searches and saves can spend with your saved key, as they already could with a key from an environment variable. They can't see or change the key.
 - After you remove or switch off a saved key, GBrain stops calling that provider. It doesn't move the work to another provider, even with `chat_fallback_chain` set.
 - A saved Voyage key isn't sent to an address from the brain's own settings. Put the address in `config.json` instead.
 - The Connections API no longer returns the last four characters of a key. Its test button always tests the saved key.
