@@ -532,7 +532,7 @@ export async function assembleTurnContext(
       withheldFacts += hot?.suppressed?.withheld ?? 0;
       const all = Array.isArray(hot?.facts) ? [...hot.facts] : [];
       return isExcluded ? all.filter((f) => !isExcluded(f)) : all;
-    } catch (err) { // silent-read-ok: hot facts failure degrades arm without aborting turn assembly (including Rust engine hot-memory refusal)
+    } catch (err) { // silent-read-ok: hot facts failure degrades arm without aborting turn assembly
       armFailures.push(mapErrorToCoverageFailure(err, 'hot_facts'));
       return [];
     }
@@ -804,7 +804,7 @@ async function fetchHotFacts(
     const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
     const facts = Array.isArray(hot?.facts) ? hot.facts.filter(f => (!floor || admitsTrust(f.trust_tier ?? 'unknown', floor)) && !excludeRuleMeta(f)) : [];
     return { facts, withheld: hot?.suppressed?.withheld ?? 0 };
-  } catch (err) { // silent-read-ok: pack hot-facts error (including Rust engine without raw_sql) empties arm and surfaces coverage failure
+  } catch (err) { // silent-read-ok: pack hot-facts error empties arm and surfaces coverage failure
     return { facts: [], withheld: 0, failure: mapErrorToCoverageFailure(err, 'hot_facts') };
   }
 }

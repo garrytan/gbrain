@@ -119,8 +119,7 @@ the same commit.
 
 `scripts/check-engine-raw-sql-ratchet.ts` (`bun run check:engine-raw-sql-ratchet`,
 in `bun run verify`) keeps raw SQL outside the engines from growing while it
-moves behind typed engine methods (D6 in `docs/designs/RUST_ENGINE.md`, "Track 2
-rules"). It parses every `.ts` file under `src/` except the engines
+moves behind typed engine methods (D6). It parses every `.ts` file under `src/` except the engines
 (`src/core/engine.ts`, `src/core/pglite-engine.ts`, `src/core/postgres-engine.ts`,
 `src/core/pglite-engine/`, `src/core/postgres-engine/` and
 `src/core/engine-sql/`) and counts, per file:
@@ -180,7 +179,7 @@ the catches that turn a failed read into an empty answer: `catch_empty` (a
 methods in `WRITE_ONLY_METHODS` (`setConfig`, `putPage`, ...; one list, one
 reason per entry, never a name prefix). A leading `rethrowCapabilityRefusal(err)`
 (or an inline `.catch(err => rethrowCapabilityRefusal(err))`) does not exempt a site. The user then hears "nothing found" or "healthy" when
-the truth is "I could not look", and the Rust engine copies that answer. The
+the truth is "I could not look". The
 header of the script lists the shapes it does not count.
 
 A third metric, `capability_refusal_swallowed` (rule in
@@ -188,13 +187,13 @@ A third metric, `capability_refusal_swallowed` (rule in
 call (`executeRaw`, `executeRawDirect`, `executeRawJsonb`, including the bare
 `executeRawJsonb(engine, ...)` helper and a call inside a callback the try
 awaits) whose handler can fall back before it lets a capability refusal
-through. A Rust brain refuses untyped SQL by name
+through. An engine without raw SQL refuses it by name
 (`engine_capability_missing`); such a catch turns that refusal into a quiet
 default. Fix: make `rethrowCapabilityRefusal(err)` the handler's first
 statement, or `if (isEngineCapabilityRefusal(err)) throw err`; where the
 fallback is right on every engine, write `// capability-refusal-ok: <reason>`.
 Engine implementation files (the engines, `engine-sql/`, migrations) are out of
-scope, because Rust never runs them. The rule sees `try`/`catch` and
+scope, because an engine without raw SQL never runs them. The rule sees `try`/`catch` and
 `.catch(fn)` with an inline function; a `.then(ok, onError)` second argument, a
 named `.catch(handler)` and a promise held in a variable before `.catch` are
 not counted.

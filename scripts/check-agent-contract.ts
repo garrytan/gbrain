@@ -74,9 +74,6 @@ export const INTERACTIVE_IO_ALLOW: Readonly<Record<string, Readonly<Record<strin
   'src/commands/relay-v2-worker.ts': {
     'process.stdin.on': 'Claude Code PreToolUse/Elicitation hook-bridge payload: bounded, fail-closed stream read under the hook deadline',
   },
-  'src/shadow/child.ts': {
-    createInterface: 'stdin IS the data: the shadow supervisor pipes mirrored reads to its child line by line until EOF',
-  },
   'src/commands/watch.ts': {
     createInterface: 'stdin IS the data: transcript turns streamed line by line until EOF or SIGINT',
   },

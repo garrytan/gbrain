@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Raw-SQL ratchet (D6 of docs/designs/RUST_ENGINE.md; docs/ci-guards.md#engine-raw-sql-ratchet).
+ * Raw-SQL ratchet (D6; docs/ci-guards.md#engine-raw-sql-ratchet).
  *
  * Raw SQL outside the engines moves behind typed engine methods, one
  * subsystem at a time, and never grows back. This guard counts, per file
@@ -133,7 +133,7 @@ if (import.meta.main) {
     baselineRel: 'scripts/engine-raw-sql-baseline.tsv',
     anchor: 'docs/ci-guards.md#engine-raw-sql-ratchet',
     metrics: METRICS,
-    why: 'raw SQL outside the engines falls, and a raise needs a written reason; it moves behind typed engine methods (D6, docs/designs/RUST_ENGINE.md "Track 2 rules").',
+    why: 'raw SQL outside the engines falls, and a raise needs a written reason; it moves behind typed engine methods (D6).',
     riseFix: 'call a typed engine method instead (add one: SQL in src/core/engine-sql/<domain>.ts, both engines delegate; CONTRIBUTING.md "Storage method"); a moved file carries its row with it in the same PR',
     scan: scanTree,
   }, ROOT, process.argv);

@@ -30,7 +30,7 @@ export type DocSection = {
 export const PROJECT = {
   name: "GBrain",
   summary:
-    "GBrain gives AI agents shared, cited memory over plain Markdown via MCP and the CLI. Keyless by default on local PGLite (keyword search and a typed knowledge graph; Postgres + pgvector for scale; synthesis needs a connected agent or chat API key), MIT-licensed to self-host or managed at gbrain.io. 0.x with frequent releases; #stable tracks soaked builds with a 14-day / 2-release contract deprecation window; the opt-in Rust engine is experimental and off by default.",
+    "GBrain gives AI agents shared, cited memory over plain Markdown via MCP and the CLI. Keyless by default on local PGLite (keyword search and a typed knowledge graph; Postgres + pgvector for scale; synthesis needs a connected agent or chat API key), MIT-licensed to self-host or managed at gbrain.io. 0.x with frequent releases; #stable tracks soaked builds with a 14-day / 2-release contract deprecation window; PostgreSQL and PGLite are the supported engines.",
   repoUrl: "https://github.com/garrytan/gbrain",
   // Intentional: default raw URLs target INSTALL_RAW_BASE (stable) so downstream
   // readers stay on soaked docs; newly added master docs resolve on stable after
@@ -150,31 +150,19 @@ export const SECTIONS: DocSection[] = [
       },
       {
         title: "docs/ENGINES.md",
-        description: "Choosing an engine (PGLite default, Postgres + pgvector, experimental off-by-default Rust), TLS, vector index limits, engine status, db-repair, and pool sizing.",
+        description: "Choosing an engine (PGLite default, Postgres + pgvector), TLS, vector index limits, engine status, db-repair, and pool sizing.",
         path: "docs/ENGINES.md",
       },
       {
         title: "docs/architecture/rust-roadmap.md",
-        description: "Current public Rust roadmap: supported PostgreSQL and PGLite engines, why the PostgreSQL Rust accelerator was shelved, legacy rust/ addon vs active standalone rust-next/ engine, merged milestones, remaining work, reproducible benchmark scopes, and how to contribute.",
+        description: "Current public Rust roadmap: supported PostgreSQL and PGLite engines, why the PostgreSQL Rust accelerator was shelved, the retired first Rust engine, the active standalone rust-next/ engine, merged milestones, remaining work, reproducible benchmark scopes, and how to contribute.",
         path: "docs/architecture/rust-roadmap.md",
         includeInFull: false,
       },
       {
         title: "docs/reference/engines-internals.md",
-        description: "Engine internals and operator reference: engine-sql domains, Postgres RLS SQL recipes, openEngine embedded-host API, canonical schema sources, pool diagnostics, JSONB rules, and experimental Rust engine shell and shadow mode.",
+        description: "Engine internals and operator reference: engine-sql domains, Postgres RLS SQL recipes, openEngine embedded-host API, canonical schema sources, pool diagnostics, and JSONB rules.",
         path: "docs/reference/engines-internals.md",
-        includeInFull: false,
-      },
-      {
-        title: "docs/guides/engine-shadow-bench.md",
-        description: "Rust engine shadow mode, criterion 8: `gbrain engine shadow bench --import <receipt.json>`, what the speed receipt must hold, how a row counts as worse, better or not measured, and what the import never does.",
-        path: "docs/guides/engine-shadow-bench.md",
-        includeInFull: false,
-      },
-      {
-        title: "docs/guides/engine-shadow-drill.md",
-        description: "Rust engine shadow mode, criterion 10: `gbrain engine shadow drill`, the restore drill on the shadow store and the eval-gates fetch, what they check and keep, and what status and the swap read.",
-        path: "docs/guides/engine-shadow-drill.md",
         includeInFull: false,
       },
       {

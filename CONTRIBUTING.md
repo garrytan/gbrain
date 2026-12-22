@@ -824,11 +824,8 @@ gstack reads both from master, so a branch's edits take effect after it merges.
   `skippable.dispatch`; an older one refuses with an upgrade fix).
   `review_exclude_paths` (gstack 1.93.33.0 or newer, read from master only)
   keeps docs and generated goldens out of /ship's reviewer diffs, so a large
-  wave stays under the reviewers' 2 MB ceiling: `docs/**`,
-  `rust/docs/**` (the Rust engine's design docs), `test/fixtures/goldens/**`, and the three PostgreSQL search goldens of the
-  Rust store (`english_stem.tsv`, `ts_parse.json` and `tsearch.json` in
-  `rust/crates/gbrain-store/tests/fixtures/`, which
-  `regen-search-goldens.ts` there checks against PostgreSQL 18.6). Those files stay covered by the privacy, gitleaks and doc
+  wave stays under the reviewers' 2 MB ceiling: `docs/**`
+  and `test/fixtures/goldens/**`. Those files stay covered by the privacy, gitleaks and doc
   checks, and every code, test and config line is still reviewed.
 
 ### How an outside pull request is handled
@@ -966,9 +963,7 @@ released. Open an issue with the problem, a repro, or a short design proposal
 before writing code; if we accept it, we implement and verify it on current
 `master` and credit you in full.
 
-- **Rust engines and storage engines**: the legacy experimental Node-API
-  addon (`rust/`, `src/core/rust-engine/` — see [`rust/README.md`](rust/README.md)),
-  the active standalone pure-Rust engine (`rust-next/` — see
+- **Rust engines and storage engines**: the active standalone pure-Rust engine (`rust-next/` — see
   [`rust-next/README.md`](rust-next/README.md)), and new database engine
   implementations. PostgreSQL and PGLite remain the supported production
   engines, and the PostgreSQL Rust accelerator direction is shelved; read the

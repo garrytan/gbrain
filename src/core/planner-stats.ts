@@ -103,7 +103,7 @@ export const plannerStatsThreshold = (reltuples: number) =>
 
 /** Per hot table: rows modified since its watermark, planner row estimate and whether pg_stats has rows. Null before the migration. */
 export async function readPlannerStatsState(engine: BrainEngine): Promise<PlannerTableState[] | null> {
-  if (lacksRawSql(engine)) return null; // no query planner (Rust, D18): the same answer as before the migration
+  if (lacksRawSql(engine)) return null; // no raw SQL, so no query planner: the same answer as before the migration
   const [present] = await engine.executeRaw<{ ok: boolean }>(
     "SELECT to_regclass('planner_stats_deltas') IS NOT NULL AND to_regclass('planner_stats_state') IS NOT NULL AS ok");
   if (!present?.ok) return null;
@@ -275,7 +275,7 @@ async function publishWatermark(engine: BrainEngine, table: PlannerStatsTable, w
 export async function analyzePlannerTables(engine: BrainEngine, tables: readonly PlannerStatsTable[], reason: PlannerRefreshReason,
   pending: ReadonlyMap<PlannerStatsTable, number> = new Map()): Promise<PlannerRefreshResult['analyzed']> {
   const analyzed: PlannerRefreshResult['analyzed'] = [];
-  if (lacksRawSql(engine)) return analyzed; // no query planner (Rust, D18): nothing to analyze
+  if (lacksRawSql(engine)) return analyzed; // no raw SQL, so no query planner: nothing to analyze
   for (const table of tables) {
     if (!PLANNER_STATS_TABLES.includes(table)) throw new Error(`Not a planner statistics table: ${table}`);
     const watermark = (await readWatermarks(engine, [table])).get(table) ?? 0;

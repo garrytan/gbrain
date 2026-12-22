@@ -1,7 +1,7 @@
 /**
  * Capability-refusal rule for the silent read-catch guard.
  *
- * A Rust brain refuses every raw-SQL statement it has not typed with the code
+ * An engine without raw SQL refuses every raw-SQL statement it has not typed with the code
  * `engine_capability_missing`. A catch around that call that falls back to a
  * default turns the refusal into a quiet wrong answer: the reply looks whole,
  * but a stage, a card or a notice is missing. The rule: in a catch around a
@@ -13,7 +13,7 @@
  * rule list. `matcher` reads only the site fields named in
  * `CapabilityRefusalSite`, a structural subset of the guard's site context, so
  * the guard can add the entry without an adapter. Engine implementation files
- * (the engines, their SQL modules, migrations) are out of scope: Rust never
+ * (the engines, their SQL modules, migrations) are out of scope: an engine without raw SQL never
  * runs them.
  *
  * Not counted: a `.then(ok, onError)` second argument, a named `.catch(handler)` and a promise held in a
@@ -33,19 +33,17 @@ export interface CapabilityRefusalSite {
   sourceFile: ts.SourceFile;
 }
 
-/** Engine methods that send caller SQL; Rust refuses each statement it has not typed. */
+/** Engine methods that send caller SQL; an engine without raw SQL refuses each one. */
 export const RAW_SQL_METHODS: ReadonlySet<string> = new Set(['executeRaw', 'executeRawDirect', 'executeRawJsonb']);
 
 /**
  * Calls that rethrow a capability refusal and let any other error through to the fallback.
- * `nullUnlessCapabilityRefusal` is defined in `src/core/engine-capability-refusal.ts` on the Rust engine branch;
- * until that lands here, only `rethrowCapabilityRefusal` has a definition in `src/`.
  */
 const RETHROW_HELPERS: ReadonlySet<string> = new Set(['rethrowCapabilityRefusal', 'nullUnlessCapabilityRefusal']);
 
-/** Files that implement an engine (Rust never runs them), relative to the repository root. */
+/** Files that implement an engine (an engine without raw SQL never runs them), relative to the repository root. */
 export const ENGINE_IMPLEMENTATION_PATH =
-  /(^|\/)src\/core\/(engine-sql|pglite-engine|postgres-engine|schema-migrations|rust-engine)\/|(^|\/)src\/core\/(pglite|postgres)-engine\.ts$|(^|\/)src\/core\/migrate\.ts$|\.generated\.ts$/;
+  /(^|\/)src\/core\/(engine-sql|pglite-engine|postgres-engine|schema-migrations)\/|(^|\/)src\/core\/(pglite|postgres)-engine\.ts$|(^|\/)src\/core\/migrate\.ts$|\.generated\.ts$/;
 
 /** Bare helpers that send caller SQL on an engine passed as their first argument. */
 export const RAW_SQL_FUNCTIONS: ReadonlySet<string> = new Set(['executeRawJsonb']);

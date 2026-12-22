@@ -1,5 +1,5 @@
 /**
- * D6 (docs/designs/RUST_ENGINE.md): scripts/check-engine-raw-sql-ratchet.ts
+ * D6: scripts/check-engine-raw-sql-ratchet.ts
  * counts raw SQL per file under src/ outside the engines and fails when a
  * count rises above its baseline row, when a file has no row, or when a count
  * falls without its row falling too. The engine-kind branch ratchet shares the

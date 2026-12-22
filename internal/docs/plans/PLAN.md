@@ -1,6 +1,6 @@
 # Plan: a Rust storage engine for gbrain
 
-> **The plan of record is [docs/designs/RUST_ENGINE.md](../designs/RUST_ENGINE.md) (PR #9593). This draft is kept as research.**
+> **The plan of record is [docs/designs/RUST_ENGINE.md](https://github.com/garrytan/gbrain/blob/archive/legacy-rust-engine/internal/docs/designs/RUST_ENGINE.md) (PR #9593). This draft is kept as research.**
 
 > **Draft, pending Garry's /autoplan review; no build phase approved yet.**
 

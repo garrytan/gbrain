@@ -679,7 +679,7 @@ async function buildDbEnrichment(
         'SELECT request_id::text AS request_id, state, principal_kind, principal_id FROM persistence_requests WHERE request_id = ANY($1::uuid[])',
         [normalizedPendingIds],
       );
-    } catch (e) { // capability-refusal-ok: Rust/unmigrated DBs without executeRaw/persistence_requests degrade pending receipts to unresolvable with an explicit degraded_reason
+    } catch (e) { // capability-refusal-ok: an engine without executeRaw, or a database without persistence_requests, degrades pending receipts to unresolvable with an explicit degraded_reason
       if (isEngineCapabilityRefusal(e) || isMissingRelationError(e)) {
         degradedReasons.push('persistence_requests_unavailable');
         for (const id of normalizedPendingIds) {
@@ -785,7 +785,7 @@ async function buildDbEnrichment(
           ...(slugAfter ? { slugAfter } : {}),
           limit: PAGE_KEYSET_PAGE_SIZE,
         });
-      } catch (e) { // capability-refusal-ok: RustEngine rejects listColumnsOnly; latch false and retry full listPages cleanly
+      } catch (e) { // capability-refusal-ok: an engine that rejects listColumnsOnly; latch false and retry full listPages cleanly
         if (useListColumnsOnly && isEngineCapabilityRefusal(e)) {
           useListColumnsOnly = false;
           pageRows = await engine.listPages({

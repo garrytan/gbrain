@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
-import { shadowBrainKey } from '../../src/core/shadow-home.ts';
+import { shadowBrainKey } from '../../src/commands/shadow-home.ts';
 import { CAPTURE_FUNCTION, CAPTURE_STATE, CAPTURE_TRIGGERS, readShadowLeftovers } from '../../src/core/shadow-leftovers.ts';
 import { shadowLeftoversVerdict } from '../../src/commands/doctor/checks/shadow-leftovers.ts';
 import { runEngineShadow } from '../../src/commands/engine-shadow.ts';

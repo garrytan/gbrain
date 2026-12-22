@@ -2,12 +2,12 @@
  * `shadow_leftovers`: what shadow mode of the retired first Rust engine left behind. In a Postgres brain that is triggers and side
  * tables: they keep noting writers and, with the write capture, keep copying old page text into `engine_shadow_row_images`, which
  * nothing trims. On this machine it is a copy of the brain under `<gbrain home>/shadow/`, which a purge does not reach. Reads the
- * catalog (src/core/shadow-leftovers.ts) and one directory listing (src/core/shadow-home.ts) and never removes anything: another
+ * catalog (src/core/shadow-leftovers.ts) and one directory listing (src/commands/shadow-home.ts) and never removes anything: another
  * machine on an older release may still run shadow mode on the same database, so the person decides to run
  * `gbrain engine shadow stop`.
  */
 import type { Check } from '../../doctor.ts';
-import { shadowFolders } from '../../../core/shadow-home.ts';
+import { shadowFolders } from '../../shadow-home.ts';
 import { readShadowLeftovers, type ShadowLeftovers } from '../../../core/shadow-leftovers.ts';
 import { checkError } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';

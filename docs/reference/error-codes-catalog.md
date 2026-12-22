@@ -2096,11 +2096,9 @@ More: [docs/guides/enforced-member.md#refused](../../docs/guides/enforced-member
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The brain's engine does not implement the capability this call needs (reason names it), so the call was refused before any work and nothing was written. | The Rust engine preview grows one capability at a time. A call that needs a capability it does not report is refused up front instead of running part of the way; detail names the member, the capability and whether anything was written (written=nothing unless the outcome is partial or unknown). | Run the call on a pglite or postgres brain, or wait for a gbrain release whose Rust engine reports the capability. | agent | `repeat the read that failed` | 1 | no |
+| The brain's engine does not implement the capability this call needs (reason names it), so the call was refused before any work and nothing was written. | An engine lists what it can do. A call that needs a capability it does not report is refused up front instead of running part of the way; detail names the member, the capability and whether anything was written (written=nothing unless the outcome is partial or unknown). | Run the call on a pglite or postgres brain. | agent | `repeat the read that failed` | 1 | no |
 
 Reasons: `raw_sql`, `persistence_journal`, `managed_persistence`, `minion_queue`, `access_control`, `belief_ledger`, `single_owner`, `postgres_admin`, `schema`, `transactions`, `sources`, `config`, `pages`, `page_versions`, `page_body`, `tags`, `chunks`, `embeddings`, `keyword_search`, `vector_search`, `links`, `timeline`, `graph`, `facts`, `takes`, `files`, `code_edges`, `salience`, `health`, `raw_data`, `eval_capture`, `telemetry`, `entity_identities`, `ingest_log`, `dream_verdicts`, `contradictions`, `ontology`, `session_state`.
-
-More: [docs/ENGINES.md#the-rust-engine-shell](../../docs/ENGINES.md#the-rust-engine-shell)
 
 <a id="engine_closed"></a>
 ### engine_closed
@@ -2177,37 +2175,7 @@ More: [docs/ENGINES.md#opening-an-engine-from-settings-experimental](../../docs/
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The move to another engine (`gbrain engine swap`) was refused before anything changed; the current engine keeps authority. | A swap needs a settled, unmanaged brain and readiness evidence that cannot be waived: managed storage, unfinished worktree refreshes, failing readiness criteria, more than one writer host, a team brain, a lagging follower, differing digests or fingerprints, an engine-selecting override, host access that would change, or a shadow evidence epoch that changed while the plan was read. Each reason has one recovery row in docs/guides/engine-swap.md. | Correct the request using the message above, then retry. Run: gbrain engine swap --to rust --plan --json | agent | `repeat the read that failed` | 1 | no |
-
-Reasons: `refresh_unsettled`, `managed_storage`, `no_shadow`, `not_ready`, `multiple_writer_hosts`, `writer_coverage_unknown`, `team_brain`, `follower_behind`, `digest_mismatch`, `route_override`, `host_access_unbound`, `host_access_changed`, `fingerprint_semantics_differ`, `evidence_epoch_changed`.
-
-Override: reason `refresh_unsettled`: retryable, exit 1, retryable.
-
-Override: reason `evidence_epoch_changed`: retryable, exit 1, retryable.
-
-Override: reason `managed_storage`: consent, exit 3, not retryable.
-
-Override: reason `no_shadow`: consent, exit 3, not retryable.
-
-Override: reason `follower_behind`: retryable, exit 1, retryable.
-
-Override: reason `multiple_writer_hosts`: consent, exit 3, not retryable.
-
-Override: reason `writer_coverage_unknown`: consent, exit 3, not retryable.
-
-Override: reason `team_brain`: consent, exit 3, not retryable.
-
-Override: reason `route_override`: consent, exit 3, not retryable.
-
-Override: reason `host_access_unbound`: consent, exit 3, not retryable.
-
-Override: reason `host_access_changed`: consent, exit 3, not retryable.
-
-Override: reason `digest_mismatch`: unavailable, exit 1, not retryable.
-
-Override: reason `fingerprint_semantics_differ`: unavailable, exit 1, not retryable.
-
-More: [docs/guides/engine-swap.md#refusals](../../docs/guides/engine-swap.md#refusals)
+| Returned only by the first Rust engine or its shadow mode, which are retired; no command of this release returns it. | An older gbrain on this machine, or a log it wrote, can still show it. | Run gbrain --version where it appeared. To get the content out of a brain on that engine, follow docs/guides/recover-old-rust-brain.md. | agent | `repeat the read that failed` | 1 | no |
 
 <a id="entity_types_unavailable"></a>
 ### entity_types_unavailable
@@ -6020,11 +5988,7 @@ More: [docs/guides/upgrades-auto-update.md#restart](../../docs/guides/upgrades-a
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| `gbrain backup restore` of a Rust brain stopped before it published anything: the archive holds work or state this runtime cannot make safe (unfinished write requests or recovery records, a purge that needs replay, a live OAuth client or local writer it cannot revoke yet, shared-skill publication it cannot switch off yet, a record kind it does not know), or the mode or addon cannot serve the restore. | A restored brain must not resume old work, bring purged content back or keep archived authority, and a Rust store cannot cancel requests with receipts or replay purges yet, so restore refuses by name instead of skipping the step. The restore target stays reserved with a private failed receipt and staging folder; the archive and the original brain are untouched, so running the same command again fails with restore_target_exists. | Read the reason: take a new backup of the original brain after pausing its writers, or restore with a newer release that supports the missing step, into a new absent --into. Never skip the quarantine. | user | `gbrain doctor --json` | 1 | no |
-
-Reasons: `purge_replay`, `purge_mirror_unreadable`, `pending_requests`, `recovery_required`, `archived_authority`, `shared_skill_state`, `unclassified_state`, `recovery_mode`, `restore_addon_too_old`.
-
-More: [docs/guides/troubleshooting.md#restore-step-unsupported](../../docs/guides/troubleshooting.md#restore-step-unsupported)
+| Returned only by the first Rust engine or its shadow mode, which are retired; no command of this release returns it. | An older gbrain on this machine, or a log it wrote, can still show it. | Run gbrain --version where it appeared. To get the content out of a brain on that engine, follow docs/guides/recover-old-rust-brain.md. | user | `gbrain doctor --json` | 1 | no |
 
 <a id="result_too_large"></a>
 ### result_too_large
@@ -6158,18 +6122,14 @@ More: [docs/guides/troubleshooting.md#runtime-build-skew](../../docs/guides/trou
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The Rust engine addon on this machine does not match what this gbrain release expects (checksum, engine_abi, engine_build or target), so it was not used and gbrain wrote nothing. | A different addon build could read or write the brain with a different on-disk format, so only the addon the running release names, with the checksum in its manifest, is loaded. A file that fails the check is left as it was. | For a build you made, rebuild it with bun run rust:build and point GBRAIN_RUST_ENGINE_ADDON at the path it prints. Otherwise go back to a supported engine with gbrain init --pglite or gbrain init --url <postgres url>, then gbrain import <notes folder>. | user | `gbrain doctor --json` | 1 | no |
-
-Reasons: `digest`, `engine_abi`, `engine_build`, `target`, `load_failed`.
+| Returned only by the first Rust engine or its shadow mode, which are retired; no command of this release returns it. | An older gbrain on this machine, or a log it wrote, can still show it. | Run gbrain --version where it appeared. To get the content out of a brain on that engine, follow docs/guides/recover-old-rust-brain.md. | user | `gbrain doctor --json` | 1 | no |
 
 <a id="rust_engine_addon_missing"></a>
 ### rust_engine_addon_missing
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The Rust engine is selected (engine: rust), but no addon for this gbrain release is installed on this machine, or no addon is published for this platform, so gbrain opened nothing and wrote nothing. | The Rust engine ships as a separate addon file kept in the gbrain home, checked against the checksum in this release's manifest before it loads. Without a checked addon the engine cannot open, and gbrain refuses before touching the brain. | Your Markdown notes and any PGLite or Postgres brain are untouched. Go back to a supported engine with gbrain init --pglite (or gbrain init --url <postgres url>), then gbrain import <notes folder>. For a build you made, point GBRAIN_RUST_ENGINE_ADDON at it (bun run rust:build). | user | `gbrain doctor --json` | 1 | yes |
-
-Reasons: `unsupported_target`, `not_installed`, `override_not_found`.
+| Returned only by the first Rust engine or its shadow mode, which are retired; no command of this release returns it. | An older gbrain on this machine, or a log it wrote, can still show it. | Run gbrain --version where it appeared. To get the content out of a brain on that engine, follow docs/guides/recover-old-rust-brain.md. | user | `gbrain doctor --json` | 1 | yes |
 
 <a id="rust_engine_retired"></a>
 ### rust_engine_retired
@@ -6183,25 +6143,21 @@ Reasons: `unsupported_target`, `not_installed`, `override_not_found`.
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| A Rust brain's snapshot did not run or did not finish, and nothing of it remains; `reason` says why. | A snapshot copies the whole brain at one committed generation while writers keep going. The owner runs one at a time (`busy`), stops it when its caller has gone or cancelled it (`cancelled`), when the disk of the target or of the brain falls below max(2 GiB, 5 % of the filesystem) (`disk_pressure`: the copy holds old pages of the brain until it ends, so it can grow the brain's file on a busy brain), or when it has run past its age budget (`age_budget`, 2 hours). The call ends only after the owner has released its read of the brain and removed what the copy wrote, so a caller may delete its scratch space once it sees this error. | Wait for a running snapshot to end, free disk space, or start the snapshot again when the brain is quieter. Run: gbrain doctor --json | agent | `repeat the read that failed` | 1 | yes |
-
-Reasons: `busy`, `cancelled`, `disk_pressure`, `age_budget`.
+| Returned only by the first Rust engine or its shadow mode, which are retired; no command of this release returns it. | An older gbrain on this machine, or a log it wrote, can still show it. | Run gbrain --version where it appeared. To get the content out of a brain on that engine, follow docs/guides/recover-old-rust-brain.md. | agent | `repeat the read that failed` | 1 | yes |
 
 <a id="rust_store_locked"></a>
 ### rust_store_locked
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The Rust store could not be opened directly because another opener already has it open, so nothing was opened or written. | A Rust brain store has one opener at a time. A Rust engine does not hit this: its `connect()` makes a second process or engine a client of the owner over `<database_path>/.gbrain-owner.sock`. It comes from a direct store open (a tool or test that opens the store without the engine) while the owner holds it. | Open the brain through the Rust engine so the call goes through the owner, or stop the process that holds the store, then try again. | user | `gbrain doctor --json` | 1 | yes |
+| Returned only by the first Rust engine or its shadow mode, which are retired; no command of this release returns it. | An older gbrain on this machine, or a log it wrote, can still show it. | Run gbrain --version where it appeared. To get the content out of a brain on that engine, follow docs/guides/recover-old-rust-brain.md. | user | `gbrain doctor --json` | 1 | yes |
 
 <a id="rust_store_unreadable"></a>
 ### rust_store_unreadable
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The Rust engine could not read or write this brain's store directory (its format is one this gbrain does not read, its records failed their integrity check, or the disk failed), so the call did not complete and nothing past the last committed write changed. | The store checks its FORMAT file before it opens its records, and it verifies its records as it reads them. It stops rather than guess. | Check that the brain directory is the one you meant and that the disk is healthy. For a format from a newer gbrain, upgrade gbrain. For damaged records, restore the brain from a backup. | user | `gbrain doctor --json` | 1 | no |
-
-Reasons: `format_unknown`, `store_corrupt`, `store_io`.
+| Returned only by the first Rust engine or its shadow mode, which are retired; no command of this release returns it. | An older gbrain on this machine, or a log it wrote, can still show it. | Run gbrain --version where it appeared. To get the content out of a brain on that engine, follow docs/guides/recover-old-rust-brain.md. | user | `gbrain doctor --json` | 1 | no |
 
 <a id="schedule_install_failed"></a>
 ### schedule_install_failed
@@ -6349,138 +6305,112 @@ More: [docs/guides/secret-store.md#when-an-original-cannot-be-kept](../../docs/g
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The shadow seed reached its time budget (`--budget-minutes`, GBRAIN_SHADOW_SEED_BUDGET_MINUTES, default 30) and stopped at its last checkpoint; nothing copied is lost. | The seed copies the brain in short pieces and records every import call, so a stop costs nothing and the next run continues. `no_progress` means this run and the one before both stopped at the budget without copying a row: the budget is shorter than one step. | Run gbrain engine shadow seed again: it resumes from the last checkpoint. | agent | `repeat the read that failed` | 1 | yes |
-
-Reasons: `no_progress`.
+| Returned only by the first Rust engine or its shadow mode, which are retired; no command of this release returns it. | An older gbrain on this machine, or a log it wrote, can still show it. | Run gbrain --version where it appeared. To get the content out of a brain on that engine, follow docs/guides/recover-old-rust-brain.md. | agent | `repeat the read that failed` | 1 | yes |
 
 <a id="seed_busy"></a>
 ### seed_busy
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| Another shadow lifecycle command (seed, start or stop) holds this brain's lifecycle lock, so nothing was changed. | A temporary condition (a lock, a pending write, a rate limit); the same request can succeed later. | Wait for it to finish (gbrain engine shadow status shows a running seed), then run the command again. | agent | `repeat the read that failed` | 1 | yes |
-
-Reasons: `held`.
+| Returned only by the first Rust engine or its shadow mode, which are retired; no command of this release returns it. | An older gbrain on this machine, or a log it wrote, can still show it. | Run gbrain --version where it appeared. To get the content out of a brain on that engine, follow docs/guides/recover-old-rust-brain.md. | agent | `repeat the read that failed` | 1 | yes |
 
 <a id="seed_checkpoint_failed"></a>
 ### seed_checkpoint_failed
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The shadow seed could not write its progress, its generation marker or seed.json, or could not read the store receipt, so it stopped; the next run checks the progress file and the receipt before it moves on. | The server failed; this is not a caller mistake. | Check that the shadow directory's volume is writable and not full, then run gbrain engine shadow seed again. | host_admin | `gbrain doctor --json` | 1 | no |
-
-Reasons: `checkpoint`, `intent`, `final_record`, `receipt_read`, `marker`.
+| Returned only by the first Rust engine or its shadow mode, which are retired; no command of this release returns it. | An older gbrain on this machine, or a log it wrote, can still show it. | Run gbrain --version where it appeared. To get the content out of a brain on that engine, follow docs/guides/recover-old-rust-brain.md. | host_admin | `gbrain doctor --json` | 1 | no |
 
 <a id="seed_connection_lost"></a>
 ### seed_connection_lost
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The shadow seed lost its brain database connection three times in a row and stopped at its last checkpoint. | A temporary condition (a lock, a pending write, a rate limit); the same request can succeed later. | Check that the brain database is reachable, then run gbrain engine shadow seed again: it resumes from the last checkpoint. | agent | `repeat the read that failed` | 1 | yes |
+| Returned only by the first Rust engine or its shadow mode, which are retired; no command of this release returns it. | An older gbrain on this machine, or a log it wrote, can still show it. | Run gbrain --version where it appeared. To get the content out of a brain on that engine, follow docs/guides/recover-old-rust-brain.md. | agent | `repeat the read that failed` | 1 | yes |
 
 <a id="seed_count_unknown"></a>
 ### seed_count_unknown
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| A count the shadow seed records in seed.json did not finish inside the piece cap, or did not return one valid number, so seed.json was not written; the counts already taken are kept. | A capability this request needs is not configured or not reachable on this brain. | Ask the database owner to check the query plan of the count on that table (an index range scan on its primary key), then run gbrain engine shadow seed again. A larger transaction limit is not an option. | user | `gbrain doctor --json` | 1 | no |
+| Returned only by the first Rust engine or its shadow mode, which are retired; no command of this release returns it. | An older gbrain on this machine, or a log it wrote, can still show it. | Run gbrain --version where it appeared. To get the content out of a brain on that engine, follow docs/guides/recover-old-rust-brain.md. | user | `gbrain doctor --json` | 1 | no |
 
 <a id="seed_disk_short"></a>
 ### seed_disk_short
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The volume that holds the shadow store has too little free space for the estimated store, so the seed did not start (or, below the 1 GiB floor during the copy, stopped at its last checkpoint). | The estimate is the row count per table times measured bytes per row, plus embeddings, times 1.25 plus a 1 GiB reserve. Nothing is opened or deleted before the check. | Free or add the shortfall the message names, then run the same command again; --skip-disk-check is an informed override of the start check (the 1 GiB floor between pieces still applies). | user | `repeat the read that failed` | 1 | no |
-
-Reasons: `insufficient_free_space`, `runtime_floor`.
+| Returned only by the first Rust engine or its shadow mode, which are retired; no command of this release returns it. | An older gbrain on this machine, or a log it wrote, can still show it. | Run gbrain --version where it appeared. To get the content out of a brain on that engine, follow docs/guides/recover-old-rust-brain.md. | user | `repeat the read that failed` | 1 | no |
 
 <a id="seed_disk_unknown"></a>
 ### seed_disk_unknown
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The shadow seed could not tell whether the disk is big enough (the free space or the size estimate could not be read), so it did not start; that is never treated as enough space. | A capability this request needs is not configured or not reachable on this brain. | Fix the cause the message names, or rerun with --skip-disk-check as an informed override. | user | `gbrain doctor --json` | 1 | no |
-
-Reasons: `statfs`, `permissions`, `count_timeout`, `count_sqlstate`, `missing_sizing_inputs`.
+| Returned only by the first Rust engine or its shadow mode, which are retired; no command of this release returns it. | An older gbrain on this machine, or a log it wrote, can still show it. | Run gbrain --version where it appeared. To get the content out of a brain on that engine, follow docs/guides/recover-old-rust-brain.md. | user | `gbrain doctor --json` | 1 | no |
 
 <a id="seed_import_failed"></a>
 ### seed_import_failed
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The Rust store refused an import call of the shadow seed, so the seed stopped with its cursor unmoved. | Only two live-brain races (a missing parent page, a natural-key collision) are split out and deferred to catch-up; any other store error stops the seed. `missing_parent_source` means a source was created after the seed copied sources; `split_limit` means split calls that found no single failing row used up the effort of an import call while a large part of it still failed; `row_too_large` means one row is over the 64 MiB cap on a single row, so it was never read in full; `null_array_element` (seed refused: NULL element in array column) means a chronicle_page_state array holds a NULL element, which Postgres allows, no gbrain writer makes and the Rust store cannot keep; the next run resumes from the last committed part. | For missing_parent_source, ask the owner whether to start over with gbrain engine shadow seed --restart. For null_array_element, remove the NULL element from the one named revision (source_id, page_id, content_hash, extractor_version): the fix gives the array_remove UPDATE for it, or, for a multidimensional or explicitly bounded array or a content_hash the seed does not quote, asks for a hand edit of that row so the column is a flat array with no NULL element, with no SQL; then run gbrain engine shadow seed again. Otherwise check the Rust store's disk and health (gbrain doctor), then run gbrain engine shadow seed again. | host_admin | `gbrain doctor --json` | 1 | no |
-
-Reasons: `store_error`, `missing_parent_source`, `split_limit`, `row_too_large`, `null_array_element`.
+| Returned only by the first Rust engine or its shadow mode, which are retired; no command of this release returns it. | An older gbrain on this machine, or a log it wrote, can still show it. | Run gbrain --version where it appeared. To get the content out of a brain on that engine, follow docs/guides/recover-old-rust-brain.md. | host_admin | `gbrain doctor --json` | 1 | no |
 
 <a id="seed_interrupted"></a>
 ### seed_interrupted
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The shadow seed was interrupted (Ctrl-C or SIGTERM) and stopped at its last checkpoint; an import call in flight was given 30 seconds to finish. | A second Ctrl-C, or the grace running out, exits at once; the next run settles that import call through the store receipt, so nothing is stored twice. | Run gbrain engine shadow seed again: it resumes from the last checkpoint. | agent | `repeat the read that failed` | 130 | yes |
+| Returned only by the first Rust engine or its shadow mode, which are retired; no command of this release returns it. | An older gbrain on this machine, or a log it wrote, can still show it. | Run gbrain --version where it appeared. To get the content out of a brain on that engine, follow docs/guides/recover-old-rust-brain.md. | agent | `repeat the read that failed` | 130 | yes |
 
 <a id="seed_marks_unreadable"></a>
 ### seed_marks_unreadable
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| Row-level security limits what the shadow seed's brain database login reads of owner_only_marks, so the seed stopped and did not write seed.json; a store seeded so would read rows the brain hides. | The seed checks this before it writes anything, in every piece that reads the marks, and again before seed.json, so a policy that takes effect while it copies is seen too. | Seed with a login that reads every owner-only mark, then run gbrain engine shadow seed again: it resumes from the last checkpoint. | user | `repeat the read that failed` | 1 | no |
-
-Reasons: `owner_only_marks_unreadable`.
+| Returned only by the first Rust engine or its shadow mode, which are retired; no command of this release returns it. | An older gbrain on this machine, or a log it wrote, can still show it. | Run gbrain --version where it appeared. To get the content out of a brain on that engine, follow docs/guides/recover-old-rust-brain.md. | user | `repeat the read that failed` | 1 | no |
 
 <a id="seed_partial"></a>
 ### seed_partial
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The shadow store holds a seed that did not finish, so shadow mode was not started on it. | Starting on a partial store would compare reads against missing rows. `quarantined` means a damaged progress file was set aside; `damaged_final` means seed.json cannot be read. | Run gbrain engine shadow seed to finish the seed (it resumes), then start again. | user | `repeat the read that failed` | 1 | no |
-
-Reasons: `partial`, `quarantined`, `orphaned`, `legacy_partial`, `damaged_final`.
+| Returned only by the first Rust engine or its shadow mode, which are retired; no command of this release returns it. | An older gbrain on this machine, or a log it wrote, can still show it. | Run gbrain --version where it appeared. To get the content out of a brain on that engine, follow docs/guides/recover-old-rust-brain.md. | user | `repeat the read that failed` | 1 | no |
 
 <a id="seed_piece_timeout"></a>
 ### seed_piece_timeout
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| A shadow seed read did not finish inside the 60-second piece cap even after the piece shrank, so the seed stopped at its last checkpoint. | Every seed read runs in its own short read-only transaction so the brain database can keep vacuuming; a read that cannot finish quickly (`one_row`, `attempts`) points at the table's key index or load. `cancel_unconfirmed` means the server still showed the timed-out transaction 5 seconds after the cancel, so the seed did not start another one. | Ask the database owner to check that table's primary-key index and load (for cancel_unconfirmed: that the seed's last backend has ended in pg_stat_activity), then run gbrain engine shadow seed again. Raising the cap is not an option. | user | `gbrain doctor --json` | 1 | no |
-
-Reasons: `one_row`, `attempts`, `cancel_unconfirmed`, `preflight`, `replay`.
+| Returned only by the first Rust engine or its shadow mode, which are retired; no command of this release returns it. | An older gbrain on this machine, or a log it wrote, can still show it. | Run gbrain --version where it appeared. To get the content out of a brain on that engine, follow docs/guides/recover-old-rust-brain.md. | user | `gbrain doctor --json` | 1 | no |
 
 <a id="seed_progress_corrupt"></a>
 ### seed_progress_corrupt
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The shadow seed's progress file (seed-progress.json) could not be used, so the partial seed was not resumed; a damaged file is kept as evidence under a .corrupt- name. | The request itself was wrong or no longer matches the brain; nothing was changed. | Fix the file's access (access_denied), or ask the owner whether to start over with gbrain engine shadow seed --restart (it deletes only the partial store). | user | `repeat the read that failed` | 1 | no |
-
-Reasons: `access_denied`, `damaged`, `oversized`, `symlink`.
+| Returned only by the first Rust engine or its shadow mode, which are retired; no command of this release returns it. | An older gbrain on this machine, or a log it wrote, can still show it. | Run gbrain --version where it appeared. To get the content out of a brain on that engine, follow docs/guides/recover-old-rust-brain.md. | user | `repeat the read that failed` | 1 | no |
 
 <a id="seed_progress_mismatch"></a>
 ### seed_progress_mismatch
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The partial shadow seed does not match this brain, store or gbrain build, so it was not resumed and nothing was changed. | A resume is safe only against the same store directory, the same brain database (system identifier, database, schema, timeline), the same copy plan and addon build, and a store that holds exactly what the progress file says. `legacy_partial` is a partial store an older gbrain left with no progress file. | Run the seed again with the same store, the same brain and the same version of gbrain, or ask the owner whether to start over with gbrain engine shadow seed --restart (it deletes only the partial store). | user | `repeat the read that failed` | 1 | no |
-
-Reasons: `detached_store`, `fingerprint_context_missing`, `identity_changed`, `identity_unavailable`, `incompatible_build`, `inventory`, `legacy_partial`, `store_ahead`.
+| Returned only by the first Rust engine or its shadow mode, which are retired; no command of this release returns it. | An older gbrain on this machine, or a log it wrote, can still show it. | Run gbrain --version where it appeared. To get the content out of a brain on that engine, follow docs/guides/recover-old-rust-brain.md. | user | `repeat the read that failed` | 1 | no |
 
 <a id="seed_progress_orphan"></a>
 ### seed_progress_orphan
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The shadow seed found a progress file without its Rust store, or a partial-seed marker without its progress file, so it could not resume; nothing was changed. | The request itself was wrong or no longer matches the brain; nothing was changed. | Ask the owner whether to start over with gbrain engine shadow seed --restart. | user | `repeat the read that failed` | 1 | no |
-
-Reasons: `orphan`.
+| Returned only by the first Rust engine or its shadow mode, which are retired; no command of this release returns it. | An older gbrain on this machine, or a log it wrote, can still show it. | Run gbrain --version where it appeared. To get the content out of a brain on that engine, follow docs/guides/recover-old-rust-brain.md. | user | `repeat the read that failed` | 1 | no |
 
 <a id="seed_refused"></a>
 ### seed_refused
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The shadow seed command refused before it copied anything (shadow mode is running, the brain is already seeded, the brain or the Rust engine could not be opened, or a reseed or restart could not move the old store), so nothing was changed. | These are checks of the state around the seed, not stops of a copy: each names the one command that fixes it. `--json` prints them in the same envelope as a typed stop, so automation can pick the recovery by `reason`. | Read the reason: for shadow_running run gbrain engine shadow stop; for already_seeded run gbrain engine shadow seed --reseed (a preview); for reseed_interrupted run gbrain engine shadow seed --reseed --yes; otherwise fix what the message names and run the command again. | user | `repeat the read that failed` | 1 | no |
-
-Reasons: `shadow_running`, `restart_finished`, `already_seeded`, `reseed_interrupted`, `nothing_to_reseed`, `brain_unavailable`, `addon_unavailable`, `reseed_refused`, `restart_refused`.
+| Returned only by the first Rust engine or its shadow mode, which are retired; no command of this release returns it. | An older gbrain on this machine, or a log it wrote, can still show it. | Run gbrain --version where it appeared. To get the content out of a brain on that engine, follow docs/guides/recover-old-rust-brain.md. | user | `repeat the read that failed` | 1 | no |
 
 <a id="segmented_mirror_writer_gate"></a>
 ### segmented_mirror_writer_gate
@@ -6681,24 +6611,14 @@ More: [docs/guides/setup.md#a-brand-new-brain-for-a-team](../../docs/guides/setu
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| `gbrain engine shadow drill` did not run, or its restore drill of the shadow store did not pass; `reason` says why, and a drill that copied leaves its record, with the counts, under `<shadow dir>/drills/`. | The drill copies the shadow's Rust store through its owner, checks the copy without opening it normally and opens it once; swap criterion 10 needs a passed drill in the current evidence epoch. It refuses before copying when the shadow has no seed (`no_seed`), no evidence epoch (`no_epoch`), no store (`no_store`) or no installed addon (`addon_unavailable`), when the disk has less than twice the store file plus 2 GiB free (`disk_space`), when another drill runs, or a lock it cannot read or a takeover file a crash left is in the way (`drill_running`), when an earlier copy has not ended (`cleanup_pending`), or when the addon this process loads is not the one the evidence epoch started on (`addon_mismatch`). Every refusal before the copy (`no_seed`, `no_epoch`, `no_store`, `addon_unavailable`, `disk_space`, `addon_mismatch`, `drill_running`, `cleanup_pending`, `cleanup_failed` (an earlier copy's scratch space or the old `backup.json` could not be removed; the pending marker stays)) is printed but writes no record under `drills/`, so status and the swap keep reading the earlier record (`backup_drill_missing` when there is none); only the record `--json` prints for a refused drill carries the digest that was checked. A copy the owner stopped is `snapshot_busy`, `snapshot_cancelled`, `snapshot_disk_pressure` or `snapshot_age_budget`; a copy that differs from the owner's manifest is `copy_mismatch`, a damaged one `copy_integrity`, an unreadable one `copy_unreadable`, one that will not open `open_failed`; a copy with pages is never a pass unless a keyword search ran on it, and once the copy's keyword index is complete that search must get a hit: when no stored word got one (stop words and words the tokenizer drops are skipped, search-excluded pages are not used) the reason is `no_probe_term`, and on a copy whose index is not complete a miss is allowed but a query must still have run; scratch space that could not be removed is `cleanup_failed`; a shadow directory that was deleted or replaced while the drill ran is `shadow_gone` and nothing is written for it. | Read the reason, fix it (free disk space, wait for the earlier copy, seed the shadow) and run `gbrain engine shadow drill` again; the shadow keeps following while a drill runs. Run: gbrain engine shadow status --json | agent | `repeat the read that failed` | 1 | yes |
-
-Reasons: `no_seed`, `no_epoch`, `no_store`, `addon_unavailable`, `disk_space`, `drill_running`, `cleanup_pending`, `snapshot_busy`, `snapshot_cancelled`, `snapshot_disk_pressure`, `snapshot_age_budget`, `snapshot_failed`, `copy_mismatch`, `copy_integrity`, `copy_unreadable`, `open_failed`, `cleanup_failed`, `drill_error`, `addon_mismatch`, `no_probe_term`, `shadow_gone`.
+| Returned only by the first Rust engine or its shadow mode, which are retired; no command of this release returns it. | An older gbrain on this machine, or a log it wrote, can still show it. | Run gbrain --version where it appeared. To get the content out of a brain on that engine, follow docs/guides/recover-old-rust-brain.md. | agent | `repeat the read that failed` | 1 | yes |
 
 <a id="shadow_reseed_refused"></a>
 ### shadow_reseed_refused
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| `gbrain engine shadow reseed` was refused before it changed anything; `reason` says why, and the shadow directory, the old store and shadow mode are as they were. | The reseed stops shadow mode, moves the old Rust store aside under `retired/<date-time>/` and seeds a new one, so it first checks what would make that unsafe or unconfirmed: the brain's Rust store is authoritative (`authoritative_store`: it never deletes or replaces an authoritative Rust brain), the plan hash is not the one the plan printed (`plan_changed`), there is no finished seed (`no_seed`), a store with no seed.json is a partial one (`partial_store`), a seed.json that cannot be read, a link to nowhere included, with or without a reseed journal (`seed_record_unreadable`: restore it from a backup, or move `store/` and `seed.json` aside yourself and run `seed`), a seed.json that names a new seed whose store beside it is missing, is not a directory, is empty or does not hold that seed, or that names a seed the reseed's progress file does not name as its own (`seed_store_missing`: move `store/` and `seed.json` aside yourself, then run the same command again), a live `store/` beside a retirement directory that does not hold the old `seed.json` and the old store (`retired_store_missing`: it may be the only copy of the old store, so it is not cleared; restore the old files there or move `store/` aside yourself, then run the same command again), another reseed, seed, drill, delete or `start --yes` holds the shadow directory's lock, or another process holds the store (`store_held`), the store or seed.json is a symbolic link or holds one at its top level (`store_symlink`: moving it would leave the data behind and break a relative link), free disk is under the larger of the new seed's own floor (its estimate times 1.25, plus 1 GiB, plus 16 MiB for the reseed's own writes) and twice the old store's size on disk, or the seed's size cannot be estimated (`disk_space`), the brain or the addon cannot be opened (`brain_unopenable`, `addon_unavailable`), a PostgreSQL brain resolves to another schema or `search_path` than the plan or the progress file names (`brain_changed`), the brain's fingerprint semantics are not ones a store reads (`fingerprint_context`: its locale or fingerprint functions differ from C.UTF-8 or en_US.UTF-8 as this build defines them), this build cannot open the old store and so cannot hold its lock while it moves (`store_unreadable`: a store written by a newer gbrain, which may still have it open, or a damaged one), or the reseed's own progress file cannot be written (`state_unwritable`). | Read the reason, fix it (confirm an authoritative primary first, free disk space, stop the process that holds the store, replace a symbolic link with the real directory, seed first) and run `gbrain engine shadow reseed --plan` again; the refusal changed nothing. Run: gbrain engine shadow reseed --plan --json | agent | `repeat the read that failed` | 1 | no |
-
-Reasons: `authoritative_store`, `plan_changed`, `no_seed`, `partial_store`, `seed_record_unreadable`, `seed_store_missing`, `retired_store_missing`, `store_held`, `store_symlink`, `disk_space`, `brain_unopenable`, `brain_changed`, `fingerprint_context`, `addon_unavailable`, `store_unreadable`, `state_unwritable`.
-
-Override: reason `authoritative_store`: consent, exit 3, not retryable.
-
-Override: reason `plan_changed`: consent, exit 3, not retryable.
-
-More: [docs/ENGINES.md#shadow-reseed](../../docs/ENGINES.md#shadow-reseed)
+| Returned only by the first Rust engine or its shadow mode, which are retired; no command of this release returns it. | An older gbrain on this machine, or a log it wrote, can still show it. | Run gbrain --version where it appeared. To get the content out of a brain on that engine, follow docs/guides/recover-old-rust-brain.md. | agent | `repeat the read that failed` | 1 | no |
 
 <a id="shared_skills_unavailable"></a>
 ### shared_skills_unavailable

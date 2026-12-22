@@ -19,7 +19,7 @@
  *                      scripts/ubicloud/build-ci-image.sh builds
  *   --lanes a,b        subset of gitleaks,verify,serial,slow,unit,pg-arms,e2e (default all)
  *   --pg-image IMAGE   Postgres server image of every slot (default
- *                      pgvector/pgvector:pg16 at the digest CI shadow jobs pin).
+ *                      pgvector/pgvector:pg16 at the digest CI jobs pin).
  *                      Another image needs --lanes and
  *                      is a diagnostic run, never gate evidence: run
  *                      --lanes pg-arms,e2e --pg-image pgvector/pgvector:pg15 to

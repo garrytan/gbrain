@@ -5,7 +5,7 @@
 import { loadConfig } from '../core/config.ts';
 import type { EngineConfig } from '../core/types.ts';
 import { rustEngineRetired } from '../core/retired-rust-engine.ts';
-import { shadowMarkedOn } from '../core/shadow-home.ts';
+import { shadowMarkedOn } from './shadow-home.ts';
 
 /** True when the configured brain names the first Rust engine or was left with its shadow mode on. Reads files only. */
 export function configuredBrainUsesRust(config: EngineConfig | null = loadConfig() as EngineConfig | null): boolean {

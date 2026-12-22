@@ -10,22 +10,29 @@
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { configDir } from './config.ts';
-import type { EngineConfig } from './types.ts';
+import { configDir } from '../core/config.ts';
+import type { EngineConfig } from '../core/types.ts';
 
 type BrainConfig = Pick<EngineConfig, 'engine' | 'database_path' | 'database_url'>;
 
 function identity(config: BrainConfig): string | null {
-  const engine = config.engine ?? (config.database_url ? 'postgres' : 'pglite');
-  if (engine === 'pglite') return config.database_path ? `pglite:${resolve(config.database_path)}` : null;
-  if (engine !== 'postgres' || !config.database_url) return null;
-  try {
-    const url = new URL(config.database_url);
-    const user = url.username ? `${decodeURIComponent(url.username)}@` : '';
-    return `postgres://${user}${url.hostname}:${url.port || '5432'}/${decodeURIComponent(url.pathname.replace(/^\//, ''))}`;
-  } catch {
-    return null; // silent-read-ok: a URL that does not parse names no brain
+  const kind = config.engine ?? (config.database_url ? 'postgres' : 'pglite');
+  switch (kind) {
+    case 'pglite': return config.database_path ? `pglite:${resolve(config.database_path)}` : null;
+    case 'postgres': return config.database_url ? postgresIdentity(config.database_url) : null;
+    case 'rust': return null;
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
   }
+}
+
+function postgresIdentity(databaseUrl: string): string | null {
+  if (!URL.canParse(databaseUrl)) return null;
+  const url = new URL(databaseUrl);
+  const user = url.username ? `${decodeURIComponent(url.username)}@` : '';
+  return `postgres://${user}${url.hostname}:${url.port || '5432'}/${decodeURIComponent(url.pathname.replace(/^\//, ''))}`;
 }
 
 /** The brain's folder name, or null for a config that names no PGLite or Postgres brain. */
@@ -41,8 +48,10 @@ function readState(dir: string): Record<string, unknown> | null {
   try {
     const parsed: unknown = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8'));
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
-  } catch {
-    return null; // silent-read-ok: no readable state means shadow mode was not on
+  } catch (err) {
+    // silent-read-ok: no state file, or one cut off mid-write, records no shadow mode that is on
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT' || err instanceof SyntaxError) return null;
+    throw err;
   }
 }
 

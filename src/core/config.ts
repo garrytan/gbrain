@@ -741,9 +741,7 @@ export function loadConfig(): GBrainConfig | null {
   const parsed = readConfigFileStrict(getConfigPath);
   const fileConfig = parsed ? (migrateLegacyEmbeddingConfig(parsed) as unknown as GBrainConfig) : null;
 
-  // Try env vars (cwd-.env-origin DATABASE_URL excluded — see #427 guard above)
-  // A file that names the retired first Rust engine keeps naming it: an env URL
-  // must not open another brain in its place, so every open refuses (rust_engine_retired).
+  // Env vars (cwd-.env-origin DATABASE_URL excluded, #427 guard above) never replace a file that names the retired Rust engine: every open then refuses.
   const dbUrl = fileConfig?.engine === 'rust' ? undefined : effectiveEnvDatabaseUrl();
 
   if (!fileConfig && !dbUrl) return null;

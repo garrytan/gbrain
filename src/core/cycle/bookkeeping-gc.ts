@@ -68,7 +68,7 @@ export async function runPhaseBookkeepingGc(engine: BrainEngine, dryRun: boolean
   let receiptPruneError: string | null = null;
   try {
     purgedWriteGateReceipts = await (await import('../write-gate-store.ts')).pruneWriteGateReceipts(engine);
-  } catch (err) { // capability-refusal-ok: raw-SQL refusal on Rust engine skips receipt pruning without aborting later GC steps
+  } catch (err) { // capability-refusal-ok: an engine without raw SQL skips receipt pruning without aborting later GC steps
     const { isEngineCapabilityRefusal } = await import('../engine-capability-refusal.ts');
     const code = (err as { code?: string })?.code;
     const msg = err instanceof Error ? err.message : String(err);

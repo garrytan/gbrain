@@ -36,5 +36,8 @@ export const RETIRED_RUST_ENGINE_CODES = {
   rust_snapshot_stopped: { class: 'retryable', ...RETIRED },
   shadow_drill_failed: { class: 'retryable', ...RETIRED },
   shadow_reseed_refused: { class: 'caller', retryable: false, ...RETIRED },
+  owner_busy: { class: 'retryable', reasons: ['queue_full', 'inflight_bytes', 'connections'], ...RETIRED },
+  owner_ipc_peer_refused: { class: 'caller', retryable: false, reasons: ['peer_uid', 'socket_owner', 'socket_mode'], ...RETIRED },
+  owner_ipc_protocol: { class: 'server', retryable: false, reasons: ['version_mismatch', 'hello_missing', 'duplicate_id', 'args_not_array', 'result_undecodable'], ...RETIRED },
   restore_step_unsupported: { class: 'host_only', actor: 'user', retryable: false, ...RETIRED },
 } as const satisfies Record<string, CodeEntry>;

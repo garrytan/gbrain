@@ -68,17 +68,6 @@ describe('whoami shared while the owner changes', () => {
 const dirs: string[] = [];
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 
-/** A brain whose only member is alice-example, its owner: not shared. */
-async function brain(): Promise<BrainEngine> {
-  const dir = mkdtempSync(join(tmpdir(), 'whoami-shared-'));
-  dirs.push(dir);
-  const pglite = new PGLiteEngine();
-  await pglite.connect({ engine: 'pglite', database_path: join(dir, 'brain') });
-  await pglite.initSchema();
-  await addMember(pglite, 'alice-example');
-  return pglite;
-}
-
 /**
  * Clear the owner the way another process does: a raw config-table write, past this process's request config snapshot
  * (an engine setConfig would also update this request's snapshot).
@@ -116,7 +105,12 @@ function ownerAlwaysChanging(engine: BrainEngine): BrainEngine {
 describe('whoami shared on a real brain while the owner changes', () => {
   let engine: BrainEngine;
   beforeAll(async () => {
-    engine = await brain();
+    const dir = mkdtempSync(join(tmpdir(), 'whoami-shared-'));
+    dirs.push(dir);
+    engine = new PGLiteEngine();
+    await engine.connect({ engine: 'pglite', database_path: join(dir, 'brain') });
+    await engine.initSchema();
+    await addMember(engine, 'alice-example'); // the only member and the owner: not shared
   }, 60_000);
   afterAll(async () => { await engine?.disconnect(); });
   beforeEach(async () => { await engine.setConfig(OWNER_KEY, 'alice-example'); });

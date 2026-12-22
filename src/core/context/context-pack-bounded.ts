@@ -323,7 +323,7 @@ async function probePendingProjectionFailures(
       ];
     }
     return [];
-  } catch (err) { // silent-read-ok: optional readiness probe errors (including Rust policy capability refusals) degrade coverage without aborting assembly
+  } catch (err) { // silent-read-ok: optional readiness probe errors (including capability refusals) degrade coverage without aborting assembly
     return [
       {
         code: 'stale_index',

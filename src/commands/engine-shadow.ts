@@ -1,7 +1,7 @@
 /**
  * `gbrain engine shadow stop [--delete]`: removes what shadow mode of the first Rust engine left behind. In a Postgres brain's
  * database that is its triggers, function and side tables (src/core/shadow-leftovers.ts); on this machine it is the brain's folder
- * under `<gbrain home>/shadow/` (src/core/shadow-home.ts), which only `--delete` removes. It changes no page. Every other
+ * under `<gbrain home>/shadow/` (src/commands/shadow-home.ts), which only `--delete` removes. It changes no page. Every other
  * `engine shadow` subcommand refuses with `rust_engine_retired`.
  */
 import { lstatSync, readlinkSync, rmSync, type Stats } from 'node:fs';
@@ -9,7 +9,7 @@ import { loadConfig, toEngineConfig } from '../core/config.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { constructEngine } from '../core/engine-construct.ts';
 import { dropShadowCapture, dropWriterHooks } from '../core/shadow-leftovers.ts';
-import { markShadowOff, shadowBrainKey, shadowDirFor } from '../core/shadow-home.ts';
+import { markShadowOff, shadowBrainKey, shadowDirFor } from './shadow-home.ts';
 import type { EngineConfig } from '../core/types.ts';
 import { refuseRetiredEngineCommand } from './engine-install.ts';
 
