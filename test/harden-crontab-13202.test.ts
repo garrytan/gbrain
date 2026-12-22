@@ -53,7 +53,6 @@ describe('#13202 gbrain sources harden and the crontab', () => {
       expect(readFileSync(table, 'utf8')).toBe(mine);
       expect(result.status).toBe('needs_attention');
       expect(result.detail).toContain('crontab was left unchanged');
-      expect(existsSync(wrapper)).toBe(false);
     });
   }
 
@@ -141,21 +140,63 @@ describe('#13202 gbrain sources harden and the crontab', () => {
     'is switched off': '#' + line,
     'lost its comment': line.replace(/ # .*/, ''),
     'has more in its comment': line + ' keep',
-    'runs a script in another gbrain folder': line.replace(root, '/home/alice-example'),
+    'starts a script in another folder': line.replace(root, '/home/bob-example'),
+    'kept only its comment': '0 6 * * * /usr/local/bin/pull-all # com.gbrain.brain-pull.notes',
   })) {
     test('leaves a line that the user edited, names it and adds no second schedule: it ' + name, async () => {
       for (const before of [mine + edited + '\n', mine + edited + '\n' + line + '\n']) {
         writeFileSync(table, before);
         const result = await withEnv(env(), async () => install());
         expect(result.status).toBe('needs_attention');
-        expect(result.detail).toContain('crontab line 2 already names');
+        expect(result.detail).toContain('nothing was scheduled');
+        expect(result.detail).toContain("line 2 of it already names this source's pull");
         expect(result.detail).toContain('crontab -e');
         expect(result.detail).not.toContain('backup.sh');
         expect(readFileSync(table, 'utf8')).toBe(before);
-        expect(existsSync(wrapper)).toBe(false);
       }
     });
   }
+
+  test('two brains with the same source id: the second is told that it got no schedule, and the line it is given works', async () => {
+    writeFileSync(table, mine);
+    const second = join(root, 'second-brain');
+    const harden = (home: string) => withEnv(env({ GBRAIN_HOME: home }), async () => install());
+    expect((await harden(root)).status).toBe('fixed');
+    const first = readFileSync(table, 'utf8');
+    const result = await harden(second);
+    expect(result.status).toBe('needs_attention');
+    expect(result.detail).toContain('If it belongs to another brain that has a source with the same id, keep it');
+    expect(readFileSync(table, 'utf8')).toBe(first);
+
+    const offered = result.detail.split('add this line with crontab -e: ')[1]!.split('\n')[0]!;
+    expect(offered).toBe("*/30 * * * * '" + join(second, '.gbrain', 'brain-pull-notes.sh') + "'");
+    expect(existsSync(join(second, '.gbrain', 'brain-pull-notes.sh'))).toBe(true);
+    writeFileSync(table, first + offered + '\n');
+    expect((await harden(second)).status).toBe('needs_attention');
+    expect(readFileSync(table, 'utf8')).toBe(first + offered + '\n');
+    expect((await harden(root)).status).toBe('fixed');
+    expect(readFileSync(table, 'utf8').trim().split('\n').sort()).toEqual([mine.trim(), line, offered].sort());
+    rmSync(second, { recursive: true, force: true });
+  });
+
+  test('hardening keeps its schedule when another repository with the same id is removed at that moment', async () => {
+    const other = join(root, 'other-notes');
+    writeFileSync(table, mine);
+    const mod = join(import.meta.dir, '..', 'src', 'core', 'brain-repo-durability.ts');
+    await withEnv(env(), async () => {
+      install();
+      const read = join(root, 'read');
+      mkdirSync(join(root, 'slow'));
+      writeFileSync(join(root, 'slow', 'crontab'), '#!/bin/sh\n"' + join(root, 'bin', 'crontab') + '" "$@" || exit 1\n[ "$1" = -l ] && { touch "' + read + '"; sleep 2; }\nexit 0\n', { mode: 0o755 });
+      const hardening = Bun.spawn([process.execPath, '-e', 'const m = await import(' + JSON.stringify(mod) + "); console.log(m.installDurabilityCron('notes', " + JSON.stringify(other) + ", 'main', 1800, false, 'linux').status)"],
+        { env: { ...process.env, PATH: join(root, 'slow') + ':' + process.env.PATH }, stdout: 'pipe', stderr: 'inherit' });
+      while (!existsSync(read)) await Bun.sleep(10);
+      expect(uninstall()).toBe(false);
+      expect((await new Response(hardening.stdout).text()).trim()).toBe('fixed');
+    });
+    expect(readFileSync(wrapper, 'utf8')).toContain(other);
+    expect(readFileSync(table, 'utf8')).toContain(line);
+  }, 60_000);
 
   test("replaces its line next to another source's line whose id starts the same", async () => {
     const sibling = line.replaceAll('notes', 'notes-archive');

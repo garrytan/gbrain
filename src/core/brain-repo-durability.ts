@@ -1099,15 +1099,15 @@ export function installDurabilityCron(
   const command = shq(wrapper).replace(/%/g, '\\%');
   if (dryRun) return { status: 'fixed', detail: `would install crontab (every ${minutes}m) (dry-run)` };
   try {
+    writeCronWrapper(sourceId, repoPath, branch); // first, so that removing another repository's source with this id sees the new owner
+    const line = `*/${minutes} * * * * ${command}`;
     let edited: number[] = [];
     updateCrontab(runtimeEnv, (table) => {
       const claimed = claimCronLines(table, [command, wrapper], marker);
       edited = claimed.edited;
-      if (edited.length > 0) return table;
-      writeCronWrapper(sourceId, repoPath, branch);
-      return [...claimed.kept, `*/${minutes} * * * * ${command} ${marker}`, ''].join('\n');
+      return edited.length > 0 ? table : [...claimed.kept, `${line} ${marker}`, ''].join('\n');
     });
-    return edited.length === 0 ? { status: 'fixed', detail: `crontab every ${minutes}m` } : { status: 'needs_attention', detail: editedCronNote(edited, sourceId) };
+    return edited.length > 0 ? { status: 'needs_attention', detail: editedCronNote(edited, sourceId, line) } : { status: 'fixed', detail: `crontab every ${minutes}m` };
   } catch (e) {
     return { status: 'needs_attention', detail: `crontab install failed: ${(e as Error).message.slice(0, 160)}` };
   }
