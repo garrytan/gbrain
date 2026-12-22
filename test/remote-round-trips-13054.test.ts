@@ -201,6 +201,28 @@ for (const backend of testBackends()) {
     }, 60_000);
     const PERSON = '---\ntitle: Alice Example\ntype: person\naliases:\n  - Alice Old Name\ncompany: Acme Example\n---\n\nAlice leads vendor reviews.\n';
 
+    test('an unchanged upload of a public page that quotes facts markers stores what put_page stores, three times over', async () => {
+      const examples = {
+        table: `\`\`\`markdown\n${facts(factRow(1, 'Example one'), factRow(2, 'Example two'))}\n\`\`\``,
+        end: `A facts table closes with \`${FACTS_FENCE_END}\`.`,
+        live: paragraphs(`\`\`\`markdown\n${facts(factRow(1, 'Example one'))}\n\`\`\``, '## Facts', facts(factRow(1, 'Acme Example ships in March'))),
+      };
+      for (const [name, example] of Object.entries(examples)) for (const remote of [false, true]) {
+        const page = doc(paragraphs('First line.', example, 'Last line.'));
+        const [byPut, byUpload] = ['put', 'upload'].map(route => `notes/quotes-${name}-${remote ? 'agent' : 'owner'}-${route}`) as [string, string];
+        await seed(byPut, page, remote);
+        await seed(byUpload, page, remote);
+        await seed(byPut, (await read(byPut)).content, true);
+        const saved = await stored(byPut);
+        expect(saved.title).toBe('Example Page');
+        expect(saved.truth).toContain('Last line.');
+        for (let save = 0; save < 3; save++) {
+          expect((await upload(byUpload, (await read(byUpload)).content)).ok).toBe(true);
+          expect(await stored(byUpload)).toEqual(saved);
+        }
+      }
+    }, 60_000);
+
     test('an uploaded read stores the page, whole or in windows, over repeated edits', async () => {
       const slug = 'people/alice-example';
       await seed(slug, PERSON, true);

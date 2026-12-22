@@ -12,7 +12,6 @@
  * page bound to a worktree publishes database-only (`db_only`): its canonical file is not written from this path. An
  * always-loaded core page (before or after) refuses: the core guard renders the page whole.
  */
-import { createReadStream } from 'node:fs';
 import { lstat, mkdtemp, open, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -111,7 +110,10 @@ async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest
 async function assertNoReadText(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot | null, path: string, headText: string): Promise<void> {
   const head = stripNul(headText);
   const body = async function* () {
-    for await (const chunk of decoded(createReadStream(path, { start: Buffer.byteLength(headText.slice(0, frontmatterBodyOffset(headText))), highWaterMark: 1024 * 1024 }))) yield stripNul(chunk);
+    const file = await open(path);
+    try {
+      for await (const chunk of decoded(file.createReadStream({ start: Buffer.byteLength(headText.slice(0, frontmatterBodyOffset(headText))), highWaterMark: 1024 * 1024, autoClose: false }))) yield stripNul(chunk);
+    } finally { await file.close(); }
   };
   const inHead = withoutReadQuotes(row.slug, head) !== head;
   if (inHead || await opensReadQuote(row.slug, body())) {
