@@ -922,8 +922,8 @@ export class MinionWorker extends EventEmitter {
               this.launchJob(job, lockToken);
             }
           } else if (this.inFlight.size === 0) {
-            // No jobs and nothing in flight, poll (a sync-queue wake ends the wait early)
-            await this.idleWaiter.wait(this.opts.pollInterval);
+            // No jobs and nothing in flight, poll (a sync-queue wake ends the wait early; a stop during the claim skips it)
+            if (this.running) await this.idleWaiter.wait(this.opts.pollInterval);
           } else {
             // Jobs are running but no new ones available, brief pause before re-checking
             await new Promise(resolve => setTimeout(resolve, 100));

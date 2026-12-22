@@ -22,7 +22,10 @@
  * early-stop paths announce themselves there, except the read heartbeat's
  * `still reading ... (N s so far)` lines (src/core/read-heartbeat.ts): one
  * prints for every 10 s a run takes, so a slow runner adds lines a fast one
- * never prints.
+ * never prints. The human doctor's `[doctor.db_checks] <check>` progress lines
+ * go the same way (src/commands/doctor/heartbeat.ts prints one only when 5 s
+ * have passed since the last line, naming whichever check runs then); its
+ * `start` and `done` lines print on every run and stay pinned.
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
@@ -236,6 +239,7 @@ function maskSessionLaneCensus(report: unknown): unknown {
 }
 
 const READ_HEARTBEAT_LINE = /^\[gbrain\] still reading .+ \(\d+ s so far\); no result yet\.$/;
+const DOCTOR_CHECK_HEARTBEAT_LINE = /^\[doctor\.db_checks\] (?!(?:start|done)$)[a-z0-9_.]+$/;
 
 export function doctorJsonNormalizer(extra: Array<[RegExp | string, string]> = [], name = 'doctor-json-v1') {
   return defineNormalizer<GbrainRun>(name, (run) => {
@@ -245,7 +249,7 @@ export function doctorJsonNormalizer(extra: Array<[RegExp | string, string]> = [
       exit_code: run.exitCode,
       report: run.json === null ? null : mapStrings(maskSessionLaneCensus(maskWriterFloor(scrubKeys(run.json, VOLATILE_KEYS))), fn),
       stdout: run.json === null ? fn(run.stdout).split('\n').filter(Boolean) : '<json>',
-      stderr: fn(run.stderr).split('\n').filter(line => line && !READ_HEARTBEAT_LINE.test(line)),
+      stderr: fn(run.stderr).split('\n').filter(line => line && !READ_HEARTBEAT_LINE.test(line) && !DOCTOR_CHECK_HEARTBEAT_LINE.test(line)),
     };
   });
 }
