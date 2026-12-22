@@ -32,7 +32,7 @@ import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { markBeliefCommits } from '../belief/append.ts';
 import { classifyItemFailure } from '../item-failure.ts';
 import { withdrawnFact } from './withdrawal-overlay.ts';
-import { endFactRow } from './fence-in-place.ts';
+import { endFactRow, factsTableHoldsText } from './fence-in-place.ts';
 import { bestEffortStoredBodyMirror, fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody } from './file-body-guard.ts';
 
 export interface ForgetFactResult {
@@ -224,8 +224,13 @@ export async function forgetFactInFence(
   // that lock: it restores this call's expiry, or reports the lost race (another forget expired the reactivated row
   // first, or the row left a world-only call's scope) and the strike does not run.
   const expiresOnly = supersession !== undefined || opts.retired !== undefined;
-  // Nobody asked to end what a row says now: only the claim this fact holds is struck.
-  const endsClaim = expiresOnly ? row.fact : undefined;
+  // Nobody asked to end what a row says now, so a retirement strikes only the claim this fact holds. A supersession
+  // does so in a table that holds other text; in a table of rows only it goes by the row's number, as a forget does.
+  const endRow = (body: string, rowNum: number, end = strike) => {
+    const page = { slug: row.source_markdown_slug };
+    const byClaim = opts.retired !== undefined || (supersession !== undefined && factsTableHoldsText(body, page));
+    return endFactRow(body, rowNum, end, { ...page, claim: byClaim ? row.fact : undefined });
+  };
   let reassertExpiry = async (): Promise<ReassertOutcome> => true;
   if (expiresOnly) {
     const expire = (tx: BrainEngine, validUntil: string | null) => tx.executeRaw<{ valid_until: Date | string; token: string }>(
@@ -268,7 +273,7 @@ export async function forgetFactInFence(
     await maintenanceTransaction(engine, tx => rewriteLiveSegmentedFences(tx, pageId, async (fence, at) => {
       if (!first || !regions.includes(at.region) || !fence.includes(FENCE_BEGIN)) return fence;
       first = false;
-      return endFactRow(fence, row.row_num!, strikeRow, { slug: row.source_markdown_slug, claim: endsClaim }) ?? fence;
+      return endRow(fence, row.row_num!, strikeRow) ?? fence;
     }));
   };
   let mirrorWarning: string | undefined;
@@ -279,7 +284,7 @@ export async function forgetFactInFence(
     const page = await engine.getPage(slug, { sourceId: row.source_id });
     if (!page) return;
     if (isSegmentedPage(page)) return strikeSegments(page.id, ['truth']);
-    const struck = endFactRow(page.compiled_truth ?? '', row.row_num, strike, { slug, claim: endsClaim });
+    const struck = endRow(page.compiled_truth ?? '', row.row_num);
     if (struck === null) return;
     // The FILE was not rewritten on this tier, so the row must NOT keep the
     // importer's hash: sync would see file == row and skip, leaving
@@ -378,7 +383,7 @@ export async function forgetFactInFence(
       // Fence missing the row (DB drifted from markdown) or its markers (race /
       // corruption): fall through to legacy expire so the user's intent
       // succeeds; doctor surfaces the drift separately.
-      const newBody = endFactRow(body, targetRowNum, strike, { slug, claim: endsClaim });
+      const newBody = endRow(body, targetRowNum);
       if (newBody === null) return legacyExpire(true);
 
       // Atomic .tmp + parse-validate + rename.

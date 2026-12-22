@@ -36,7 +36,7 @@ import { getWorktreeBinding } from '../persistence/ownership.ts';
 import { sourceMirrorReadOnly } from '../persistence/mirror-read-only.ts';
 import { CONNECTOR_BOUND_HINT, CONNECTOR_BOUND_MESSAGE, UNBOUND_PUBLICATION_MESSAGE, UNBOUND_SOURCE_DOCS, unboundPublicationHint } from '../persistence/unbound-source.ts';
 import { readFix } from '../ops/op-fix.ts';
-import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, factsFenceSection, fenceCellReadBackProblem, formatFenceDate, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, strikeFactRowInPage, upsertFactRow, type ParsedFact } from '../facts-fence.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, factsFenceSection, fenceCellReadBackProblem, formatFenceDate, normalizeClaimWhitespace, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, strikeFactRowInPage, upsertFactRow, type ParsedFact } from '../facts-fence.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { isSegmentedPage, pageBodyOverCeilingError } from '../page-body/page-shape.ts';
 import { materializedPage, segmentedOverCeiling } from '../persistence/segmented-apply.ts';
@@ -337,7 +337,7 @@ export async function assertFileBackedRetirementWorktree(
  * row is gone (nothing in a file to strike). The page write is prepared unprojected, as remember's own is.
  */
 export async function prepareFenceRowRetirement(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, slug: string,
-  retire: { rowNum: number | readonly number[]; note: string; validUntil: Date | null; forgotten?: boolean; remove?: boolean; drop?: readonly number[]; multiPageTargets?: boolean; besideText?: boolean }, signal?: AbortSignal):
+  retire: { rowNum: number | readonly number[]; note: string; validUntil: Date | null; forgotten?: boolean; remove?: boolean; drop?: readonly number[]; multiPageTargets?: boolean; facts?: ReadonlyArray<{ row_num: number | null; fact: string; source: string | null }> }, signal?: AbortSignal):
   Promise<(CompanionPage & { mutation: PreparedMutation }) | null> {
   const retired = new Set([retire.rowNum].flat()), drop = new Set(retire.drop ?? []);
   const snapshot = await engine.readPageSnapshot(slug, { sourceId: row.source_id, includeDeleted: true });
@@ -352,8 +352,17 @@ export async function prepareFenceRowRetirement(engine: BrainEngine, row: WriteR
   await assertFileBackedRetirementWorktree(engine, row, slug, snapshot.page.source_path);
   const until = retire.validUntil ? formatFenceDate(retire.validUntil) : undefined;
   const parsed = parseFactsFenceFor(fenced[section], { slug });
-  // #13277: a connector ends its rows beside a person's own text in the table; every other caller refuses there.
-  const beside = retire.besideText === true && factsTableHoldsText(fenced[section], { slug });
+  // #13277: a connector names the `facts` it ends. A row that has since taken the number of one is not that fact, and is
+  // not ended. Its rows are ended beside a person's own text in the table; every other caller refuses there.
+  for (const fact of retire.facts ?? []) {
+    const now = parsed.facts.find(f => f.rowNum === fact.row_num && f.active);
+    if (now && (normalizeClaimWhitespace(now.claim) !== normalizeClaimWhitespace(fact.fact) || (now.source ?? '').trim() !== (fact.source ?? '').trim())) {
+      throw opError('revision_conflict', `Facts row ${fact.row_num} on page ${slug} is not the fact this write ends.`,
+        `The page changed after the fact was indexed, so request ${row.request_id} in source ${row.source_id} changed nothing. Submit the write again with a new request_id once the page's facts are indexed again.`,
+        { fix: requestReceiptFix(row as WriteRequest) });
+    }
+  }
+  const beside = retire.facts !== undefined && factsTableHoldsText(fenced[section], { slug });
   if (!beside) refuseUnparsedRewrite(target.page, slug, row.source_id, () => assertFenceRewritable('facts', parsed));
   // GST-2492: a forgotten held row is struck as a withdrawal strikes a row (`forgotten: <note>`), so it reads back forgotten;
   // `remove` takes the rows out (a fact moved into a page not every reader can read leaves nothing on the holding page);

@@ -317,7 +317,7 @@ async function corpusFailureProblem(engine: BrainEngine, fileCfg: ReturnType<typ
   const heldLine = held ? ` ${held} of them stopped at once on a refusal that retrying cannot change; retention keeps them and the first sweep after a gbrain upgrade retries each once.` : '';
   const pages = corpusRefusedPages(stopped.map((f) => f.record));
   const pageLine = pages ? ` A page could not take the facts of a session, and the rest of that session waits until the page is repaired: ${pages}.` : '';
-  return `${stopped.length} captured session file(s) stopped extracting after ${CORPUS_WINDOW_FAILURE_CAP} failed attempts at one window (top: ${topCode});${heldLine}${pageLine} `
+  return `${stopped.length} captured session file(s) stopped extracting${held === stopped.length ? '' : ` after ${CORPUS_WINDOW_FAILURE_CAP} failed attempts at one window`} (top: ${topCode});${heldLine}${pageLine} `
     + `fix the cause, then retry them (paid): ${CORPUS_RETRY_COMMAND}`;
 }
 

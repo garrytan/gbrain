@@ -50,6 +50,7 @@ const RULE = '|---|-------|------|------------|------------|------------|-------
 /** Hand-formatted on purpose (padding, a bare `1` confidence): a re-render would change these bytes. */
 const COMMITMENT = '| 1 | Send Alice the deck by Friday   | commitment | 0.9 | world | medium | 2026-01-05 |  | manual |  |';
 const TICKET = `| 2 | Alice's ticket is waiting on legal | fact | 1 | world | medium | 2026-01-06 |  | manual | ${ITEM} |`;
+const CONTACT = TICKET.replace('| manual |', '| example-connector |');
 const UNREADABLE = '| 3 | Alice likes tea | fact | 1.0 | world | medium | 2026-01-02 |';
 const page = (name: string, ...inside: string[]) => `---
 type: person
@@ -339,7 +340,6 @@ for (const backend of testBackends()) {
   describe(`managed brain (${backend}): a connected agent and a table that holds a note`, () => {
     const onBrain = managed(databaseUrl);
     const PRIVATE = TICKET.replace('world', 'private');
-    const CONTACT = TICKET.replace('| manual |', '| example-connector |');
     test('a connector ends its facts beside the note', () => onBrain({ [ALICE]: NOTED.replace(TICKET, CONTACT) }, async (brain) => {
       const { id } = await factAt(brain, 2);
       expect(await retireConnectorFacts(brain.engine, 'default', ALICE, { factSource: 'example-connector', factIds: [id], note: 'contact changed' })).toMatchObject({ facts_retired: 1, fence_struck: true });
@@ -397,6 +397,26 @@ for (const backend of testBackends()) {
       }, 180_000);
     }
   });
+
+  // The page is saved before its facts are read again, as on a brain without a repo, so the index still names the connector's fact.
+  for (const [table, lines] of [['that holds a note', [COMMITMENT, CONTACT, '', NOTE]], ['of rows only', [COMMITMENT, CONTACT]]] as const) {
+    test(`unmanaged brain (${backend}): a connector leaves alone a row that took its fact's number, in a table ${table}`, async () => {
+      const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+      try {
+        const brain = { engine } as Brain;
+        const text = page('Alice', ...lines);
+        await importFromContent(engine, ALICE, text, { noEmbed: true, sourceId: 'default' });
+        await runExtractFacts(engine, { sourceId: 'default' });
+        const { id } = await factAt(brain, 2);
+        await importFromContent(engine, ALICE, text.replace(CONTACT, CAT), { noEmbed: true, sourceId: 'default' });
+        const outcome = await retireConnectorFacts(engine, 'default', ALICE, { factSource: 'example-connector', factIds: [id], note: 'contact changed' }).catch(e => ({ refused: e.code }));
+        expect(await stored(brain)).toContain(CAT);
+        expect(outcome).toEqual({ refused: 'revision_conflict' });
+        await runExtractFacts(engine, { sourceId: 'default' });
+        expect(await engine.executeRaw("SELECT fact FROM facts WHERE row_num=2 AND expired_at IS NULL")).toEqual([{ fact: 'Alice adopted a cat' }]);
+      } finally { await close(); }
+    }, 180_000);
+  }
 
   describe(`managed brain (${backend}): a closed commitment in a facts table that holds a note`, () => {
     const onBrain = managed(databaseUrl);
