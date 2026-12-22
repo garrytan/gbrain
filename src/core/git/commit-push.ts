@@ -410,11 +410,17 @@ function indexEntries(root: string, rel: string[]): string[] {
  * `flagged` (`ls-files -v` records) are set again: a dropped flag lets the
  * next commit publish the edit it hid.
  */
-function restoreIndex(root: string, rel: string[], before: string[], flagged: string[]): void {
+function restoreIndex(root: string, rel: string[], before: string[], flagged: string[], keepStaged = false): void {
   const pathOf = (line: string) => line.slice(line.indexOf('\t') + 1);
+  const now = indexEntries(root, rel).map(pathOf);
+  if (keepStaged) {
+    const staged = new Set(now);
+    before = before.filter(line => !staged.has(pathOf(line)));
+    flagged = flagged.filter(entry => !staged.has(entry.slice(2)));
+  }
   const kept = new Set(before.map(pathOf));
   const zero = '0'.repeat(git(root, ['rev-parse', 'HEAD']).stdout.trim().length || 40);
-  const records = [...indexEntries(root, rel).map(pathOf).filter(p => !kept.has(p)).map(p => `0 ${zero}\t${p}`), ...before];
+  const records = [...(keepStaged ? [] : now.filter(p => !kept.has(p))).map(p => `0 ${zero}\t${p}`), ...before];
   if (records.length) withIndexRetry(root, ['update-index', '-z', '--index-info'], 'index restore', undefined, records.map(l => `${l}\0`).join(''));
   for (const [option, pattern] of [['--skip-worktree', /^[sS] /], ['--assume-unchanged', /^[a-z] /]] as const) {
     const paths = flagged.filter(entry => pattern.test(entry)).map(entry => `${entry.slice(2)}\0`);
@@ -685,8 +691,8 @@ export function previewUntrack(root: string, rel: string[], opts: { allowOutside
 function untrackPaths(root: string, rel: string[], message: string, scope: CommitScope, before: string[], flagged: string[]): string {
   const removed = scope.untrack === 'any' || !scope.untrack ? untrackTargets(root, rel) : untrackAdmitted(root, rel, scope.untrack.dbOnly, scope.untrack.pages);
   const parent = gitOk(root, ['rev-parse', 'HEAD'], 'rev-parse HEAD');
-  // Only the state `git rm --cached` left is rolled back: an entry there now was staged by someone else meanwhile (#13265).
-  const putBack = () => { try { if (!indexEntries(root, rel).length) restoreIndex(root, rel, before, flagged); } catch { /* the index lock outlasted the retries; the error thrown still stands */ } };
+  // Only paths `git rm --cached` left without an entry are put back: one that has an entry was staged by someone else meanwhile (#13265).
+  const putBack = () => { try { restoreIndex(root, rel, before, flagged, true); } catch { /* the index lock outlasted the retries; the error thrown still stands */ } };
   const rm = withIndexRetry(root, ['rm', '--cached', '-r', '-q', '--ignore-unmatch', '--', ...literalPathspecs(rel)], 'git rm --cached');
   if (rm.code !== 0) {
     putBack();
