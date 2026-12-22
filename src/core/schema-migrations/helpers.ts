@@ -8,7 +8,9 @@
 import type { BrainEngine } from '../engine.ts';
 import { analyzeDeferred, lockTableForAnalyze } from '../analyze-lock.ts';
 import { migrationStatementTimeoutMs } from '../migration-timeout.ts';
-import { withSchemaLockTimeout } from '../postgres-engine/schema-lock-timeout.ts';
+import { resolveSchemaLockTimeoutMs, schemaLockBlockedError, withSchemaLockTimeout } from '../postgres-engine/schema-lock-timeout.ts';
+import { isLockTimeoutError } from '../retry-matcher.ts';
+import { hnswMaxDimsForType } from '../vector-index.ts';
 
 /**
  * When true, per-migration explanatory notices (e.g. the v123/v124 "here is
@@ -220,4 +222,55 @@ export async function analyzeAfterIndexBuild(engine: BrainEngine, index: { name:
   }
   console.warn(`  [warn] ${index.name} is built and valid, but ANALYZE ${index.table} failed (${why}); the planner has no statistics for it yet. Run on the brain host: ${fix}`);
   return false;
+}
+
+const TAKES_EMBEDDING_INDEX = { name: 'idx_takes_embedding_hnsw', table: 'takes',
+  sql: `CREATE INDEX IF NOT EXISTS idx_takes_embedding_hnsw ON takes
+             USING hnsw (embedding vector_cosine_ops)
+             WHERE active AND embedding IS NOT NULL` };
+
+/**
+ * Gives `takes.embedding` the configured width (v142, re-applied by v144) and its index when that width can have one.
+ * Returns the new width when it replaced the column, null when the column already had it.
+ *
+ * #12857: the whole resize is one transaction, so a run stopped anywhere leaves the old column, its index and its
+ * vectors as they were. It also completes what the earlier statement-by-statement resize left behind: a brain with no
+ * column (stopped after the drop) and one with the new column but no index (stopped before the build), whose index is
+ * built online because its takes may already hold vectors.
+ */
+export async function resizeTakesEmbedding(engine: BrainEngine, version: number): Promise<number | null> {
+  const [config] = await engine.executeRaw<{ value: string }>(`SELECT value FROM config WHERE key = 'embedding_dimensions'`);
+  const configured = Number.parseInt(config?.value ?? '', 10);
+  const dims = Number.isInteger(configured) && configured > 0 && configured <= 16000 ? configured : 1536;
+  const indexed = dims <= hnswMaxDimsForType('vector');
+  const [column] = await engine.executeRaw<{ formatted: string | null }>(
+    `SELECT format_type(a.atttypid, a.atttypmod) AS formatted
+       FROM pg_attribute a
+       JOIN pg_class c ON c.oid = a.attrelid
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND c.relname = 'takes' AND a.attname = 'embedding' AND NOT a.attisdropped`,
+  );
+  if (Number(column?.formatted?.match(/^vector\((\d+)\)$/i)?.[1]) === dims) {
+    if (indexed) await buildIndexesOnlineOrStop(engine, version, [TAKES_EMBEDDING_INDEX]);
+    return null;
+  }
+  const lockTimeoutMs = resolveSchemaLockTimeoutMs();
+  try {
+    await engine.transaction(async tx => {
+      await tx.executeRaw(`SET LOCAL statement_timeout = '${migrationStatementTimeoutMs()}'`);
+      await tx.executeRaw(`SET LOCAL lock_timeout = '${lockTimeoutMs}ms'`);
+      await tx.executeRaw('DROP INDEX IF EXISTS idx_takes_embedding_hnsw');
+      await tx.executeRaw('ALTER TABLE takes DROP COLUMN IF EXISTS embedding');
+      await tx.executeRaw(`ALTER TABLE takes ADD COLUMN embedding VECTOR(${dims})`);
+      if (indexed) await tx.executeRaw(TAKES_EMBEDDING_INDEX.sql);
+      // Vectors cannot be cast across widths; the next `gbrain takes embed` computes them again.
+      await tx.executeRaw('UPDATE takes SET embedded_at = NULL WHERE embedded_at IS NOT NULL');
+    });
+  } catch (error) {
+    if (isLockTimeoutError(error)) {
+      throw schemaLockBlockedError({ step: `migration v${version} (takes.embedding resize)`, timeoutMs: lockTimeoutMs, sessions: null, sampledDuringWait: false });
+    }
+    throw error;
+  }
+  return dims;
 }

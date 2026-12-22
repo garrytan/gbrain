@@ -47,6 +47,7 @@ import { decideTakeWrite, recordFlaggedRow, recordWriteGateHold, type GatedRowDe
 import type { TaintInput, WriteTrust } from '../../trust/tier.ts';
 import { factOriginAllowedOnTargetSql, readersSourcedFactSql } from '../../access/member-facts.ts';
 import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
+import { lockTakeNumbers } from '../../takes-write.ts';
 import { projectionEligibleSql } from '../../eligibility/sql.ts';
 import { ownerOnlyPageSql, ownerOnlySourceSql } from '../../access/owner-only.ts';
 import { currentOwnerOnlyForm, folderRestrictedSql, namesReadersSql } from '../../search/private-visibility.ts';
@@ -328,11 +329,7 @@ export async function runPhaseConsolidate(
       const pageId = pageRows[0].id;
 
       // Existing row_num max for this page → start appending after it.
-      const rowMaxRows = await engine.executeRaw<{ max: number }>(
-        `SELECT COALESCE(MAX(row_num), 0)::int AS max FROM takes WHERE page_id = $1`,
-        [pageId],
-      );
-      let nextRowNum = (rowMaxRows[0]?.max ?? 0) + 1;
+      let nextRowNum = await nextStoredTakeRow(engine, pageId);
       const recordsTies = !dryRun && !maintenance;
       if (recordsTies) await clearConsolidationTies(engine, b.source_id, b.entity_slug);
 
@@ -405,13 +402,14 @@ export async function runPhaseConsolidate(
         // resurrect a claim the user retired. `ORDER BY id` keeps the choice
         // deterministic if a page already holds more than one matching row
         // (duplicates minted by the pre-fix since_date lookup).
-        const existing = await engine.executeRaw<{ id: number; resolved_at: Date | null }>(
+        const promoted = (db: BrainEngine) => db.executeRaw<{ id: number; resolved_at: Date | null }>(
           `SELECT id, resolved_at FROM takes
            WHERE page_id = $1 AND claim = $2 AND kind = 'fact' AND holder = 'self'
            ORDER BY id
            LIMIT 1`,
           [pageId, best.fact],
         );
+        let existing = await promoted(engine);
 
         // #5575: the take, its source refresh, the consolidation marks and the
         // valid_until writeback are one maintenance transaction at the cluster's
@@ -427,6 +425,13 @@ export async function runPhaseConsolidate(
         const written = await derivedMaintenanceTransaction<{ created: boolean; takeId: number | null } | null>(engine, derivation, async tx => {
           let takeId: number;
           let created = false;
+          if (existing.length === 0) {
+            // #12365: another writer may have stored a take since the lookup, a second consolidate this same claim: both
+            // are read again under the lock every numbering writer holds.
+            if (!await lockTakeNumbers(tx, { id: pageId, source_id: b.source_id, slug: b.entity_slug })) return { result: null, rows: [] };
+            existing = await promoted(tx);
+            takeRow.row_num = await nextStoredTakeRow(tx, pageId);
+          }
           if (existing.length > 0) {
             // Re-promotion of a cluster we already wrote a take for. Refresh
             // the source-aggregation string (new fact rows may carry new
@@ -443,9 +448,11 @@ export async function runPhaseConsolidate(
           } else {
             const inserted = await tx.addTakesBatch([takeRow]);
             if (inserted < 1) return { result: null, rows: [] };
+            // Stamped with the time under the lock: `now()` is when this transaction began, which can be before a fence
+            // that never held this take was dropped (prepareCanonicalProjections compares the two).
             const idRows = await tx.executeRaw<{ id: number }>(
-              `SELECT id FROM takes WHERE page_id = $1 AND row_num = $2`,
-              [pageId, nextRowNum],
+              `UPDATE takes SET created_at = clock_timestamp() WHERE page_id = $1 AND row_num = $2 RETURNING id`,
+              [pageId, takeRow.row_num],
             );
             if (idRows.length === 0) return { result: { created: true, takeId: null }, rows: [] };
             takeId = idRows[0].id;
@@ -456,7 +463,7 @@ export async function runPhaseConsolidate(
           await closeCluster(tx, b, cluster, takeId);
           return { result: { created, takeId }, rows: [{ table: 'takes' as const, id: Number(takeId), sourceId: b.source_id }] };
         });
-        if (written?.created) nextRowNum += 1;
+        if (written?.created) nextRowNum = takeRow.row_num + 1;
         if (!written?.takeId) continue;
         if (written.created) takesWritten += 1;
         factsConsolidated += cluster.length;
@@ -503,6 +510,12 @@ export async function runPhaseConsolidate(
       ...(factsConsolidated === 0 && clustersSkippedRetired > 0 ? { reason: 'retired_take' } : {}),
     },
   };
+}
+
+/** The number after the page's highest stored take. */
+async function nextStoredTakeRow(db: BrainEngine, pageId: number): Promise<number> {
+  const [row] = await db.executeRaw<{ max: number }>('SELECT COALESCE(MAX(row_num), 0)::int AS max FROM takes WHERE page_id = $1', [pageId]);
+  return (row?.max ?? 0) + 1;
 }
 
 /**

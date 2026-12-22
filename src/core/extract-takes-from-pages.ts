@@ -22,6 +22,7 @@ import { chat, getChatModel, isAvailable } from './ai/gateway.ts';
 import {
   appendTakesToPageBody,
   appendTakesToPageMdFirst,
+  nextTakeRow,
   materializeTakeResolutions,
   isSafeFenceCellText,
   resolveTakesRepoDir,
@@ -236,6 +237,32 @@ async function classifyPageClaims(opts: {
   return { status: 'ok', claims: parseClaimsJson(response.text) };
 }
 
+/**
+ * Append new takes to a page whose copy of record is the database, through put_page; returns how many it stored.
+ * put_page refuses a number a `consolidate` run took since it was read, with nothing written: number again.
+ */
+async function publishTakesToDatabase(
+  engine: BrainEngine, page: PageRow, revision: string, body: string, rows: Parameters<typeof appendTakesToPageBody>[1], attempts = 3,
+): Promise<number> {
+  const composed = appendTakesToPageBody(body, rows, await nextTakeRow(engine, page, body));
+  const { operations } = await import('./operations.ts');
+  const putPage = operations.filter(operation => !operation.localOnly).find(operation => operation.name === 'put_page');
+  if (!putPage) throw new Error('put_page operation missing (gbrain build issue)');
+  const ctx: OperationContext = {
+    engine, config: loadConfig() ?? { engine: engine.kind }, logger: { info: () => {}, warn: () => {}, error: () => {} },
+    dryRun: false, remote: false, sourceId: page.source_id,
+  };
+  try {
+    await putPage.handler(ctx, { slug: page.slug, content: composed.body, expected_revision: revision });
+  } catch (err) {
+    if (attempts > 1 && (err as { code?: string } | null)?.code === 'take_row_collision') {
+      return publishTakesToDatabase(engine, page, revision, body, rows, attempts - 1);
+    }
+    throw err;
+  }
+  return composed.rowNums.length;
+}
+
 export async function extractTakesFromPages(
   engine: BrainEngine,
   opts: ExtractTakesFromPagesOpts,
@@ -429,9 +456,9 @@ export async function extractTakesFromPages(
       continue;
     }
 
-    // #4473: md-first write through the fence pipeline (row numbers derive
-    // from the fence — max existing + 1 — so the historical row_num=1
-    // collision posture is gone). LLM output is pre-filtered against the
+    // #4473: md-first write through the fence pipeline (row numbers follow
+    // the fence's and the stored rows', so no new row takes a stored take's
+    // number). LLM output is pre-filtered against the
     // fence-cell guards so one garbled claim drops alone instead of sinking
     // the page's other claims.
     // Never append a claim the page's takes fence already holds (a rerun with
@@ -478,21 +505,7 @@ export async function extractTakesFromPages(
           stoppedMidPage = true;
           break;
         }
-        const composed = appendTakesToPageBody(body, rows);
-        const { operations } = await import('./operations.ts');
-        const putPage = operations.filter(operation => !operation.localOnly).find(operation => operation.name === 'put_page');
-        if (!putPage) throw new Error('put_page operation missing (gbrain build issue)');
-        const config = loadConfig() ?? { engine: engine.kind };
-        const ctx: OperationContext = {
-          engine, config, logger: { info: () => {}, warn: () => {}, error: () => {} },
-          dryRun: false, remote: false, sourceId: page.source_id,
-        };
-        await putPage.handler(ctx, {
-          slug: page.slug,
-          content: composed.body,
-          expected_revision: managedSnapshot!.revision,
-        });
-        claimsExtracted += composed.rowNums.length;
+        claimsExtracted += await publishTakesToDatabase(engine, page, managedSnapshot!.revision, body, rows);
       } else {
         const { rowNums, mirror } = await appendTakesToPageMdFirst(
           { engine, slug: page.slug, brainDir: repoDir, sourceId: page.source_id }, rows,
@@ -502,7 +515,7 @@ export async function extractTakesFromPages(
       }
     } catch (err) {
       const code = (err as { code?: string; writeError?: string })?.code ?? (err as { writeError?: string })?.writeError;
-      if (fromDatabase && (code === 'revision_conflict' || code === 'page_identity_changed' || code === 'source_changed'
+      if (fromDatabase && (code === 'revision_conflict' || code === 'page_identity_changed' || code === 'source_changed' || code === 'take_row_collision'
         || (!managedJournalWrites && code === 'owner_unavailable'))) {
         skipPage(page.slug, code);
         continue;

@@ -694,12 +694,11 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
     .filter(row => row.next !== row.detail);
   // GBRA-161 PR 2: a write that dropped the takes fence was held and left its rows stored; once a fence parses again it
   // is compared with those rows, not with the fenceless body before it.
-  const heldTakeFence = !!prior && projectFences && fenceReads.takes.state === 'parsed' && (await engine.executeRaw(
-    `SELECT 1 FROM derived_generations WHERE source_id=$1 AND kind=$2 AND owner_key=$3 AND state='held' AND held_reason='fence_absent'`,
-    [sourceId, TAKE_FENCE_KIND, fenceOwnerKey(slug)])).length > 0;
-  const priorTakes = heldTakeFence
-    ? new Set([...(prior_?.takeRows ?? []), ...(await engine.executeRaw<{ row_num: number }>('SELECT row_num FROM takes WHERE page_id=$1', [prior!.page.id])).map(r => Number(r.row_num))])
-    : prior_?.takeRows ?? new Set<number>();
+  // #12365: a take stored after the hold (an unmanaged `consolidate` promotion) was in no fence, so a body without it did not remove it.
+  const takesAtHold = !!prior && projectFences && fenceReads.takes.state === 'parsed' ? await engine.executeRaw<{ row_num: number }>(
+    `SELECT t.row_num FROM takes t JOIN derived_generations g ON g.source_id=$1 AND g.kind=$2 AND g.owner_key=$3 AND g.state='held' AND g.held_reason='fence_absent'
+      WHERE t.page_id=$4 AND t.created_at <= g.created_at`, [sourceId, TAKE_FENCE_KIND, fenceOwnerKey(slug), prior.page.id]) : [];
+  const priorTakes = new Set([...(prior_?.takeRows ?? []), ...takesAtHold.map(r => Number(r.row_num))]);
   // TE1 (#6188): when the prior takes fence does not parse, its stored rows count as prior canonical rows, so a
   // row Tier 1 normalized (same number, holder `system` -> `brain`) updates its stored take instead of colliding.
   const priorCanonical = prior && prior_?.takesWarn
