@@ -37,7 +37,7 @@ import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from '../facts/gone-page-
 import { factsFtsDocument, getFtsLanguage } from '../fts-language.ts';
 import { getEmbeddingModel } from '../ai/gateway.ts';
 import { privateProvenanceFilterUnderPolicy } from './private-visibility.ts';
-import { factVisibilitySql, withdrawalCoversFactSql } from '../access/member-facts.ts';
+import { factVisibilityCandidateSql, factVisibilitySql, withdrawalCoversFactSql } from '../access/member-facts.ts';
 import { notWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { fallbackSlugify } from '../entities/resolve.ts';
 import { namedEntity } from './entity-anchor.ts';
@@ -46,7 +46,7 @@ import { escapeLikePattern } from '../cjk.ts';
 import { supportsHnswIterativeScan } from '../vector-index.ts';
 import { VECTOR_EXTENSION_VERSION_SQL } from './vector-statement.ts';
 import { withVectorSettings } from './vector-settings.ts';
-import type { HnswIterativeScanMode } from './hnsw-iterative-scan.ts';
+import { hnswIterativeScanFor, type HnswIterativeScanMode } from './hnsw-iterative-scan.ts';
 import { RETRACTION } from './retraction-cues.ts';
 import { SCOPED_SLOT_BASES, type SlotRow, type UnslottedTransitionRow } from '../facts/slots.ts';
 
@@ -267,13 +267,23 @@ async function factsEmbeddingColumn(engine: BrainEngine): Promise<{ type: string
 /**
  * The pool's WHERE clause and its bound params ($1.. in order): the caller's
  * read policy plus the filters. Arms append their own params after these.
+ *
+ * `where` is the row filters and `policy` (correlated probes) together; `own`
+ * is the row filters plus what `policy` implies on the fact's own columns. #13172: Postgres estimates that the policy keeps almost no fact,
+ * so an arm that orders and cuts under `where` checks it on every fact in the
+ * source. The ranked arms order under `own` in an inner select and apply the
+ * whole `policy` outside it (`admitted`), best row first, until their LIMIT is
+ * met. As a CASE the policy counts as keeping half the facts, so the planner
+ * prices the inner select for LIMIT; a NULL policy still keeps a fact out.
  */
-function poolPredicate(scope: FactPoolScope, filters: FactPoolFilters | undefined): { where: string; params: unknown[] } {
+function poolPredicate(scope: FactPoolScope, filters: FactPoolFilters | undefined): { where: string; own: string; admitted: string; params: unknown[] } {
   const params: unknown[] = [scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default'], [...AUDIT_ROW_SOURCES]];
   const bind = (v: unknown) => { params.push(v); return `$${params.length}`; };
   const clauses = [
     filters?.includeExpired ? 'f.source_id = ANY($1::text[])' : 'f.source_id = ANY($1::text[]) AND f.expired_at IS NULL AND f.superseded_by IS NULL',
     filters?.includeExpired ? 'f.source != ALL($2::text[])' : '(f.valid_until IS NULL OR f.valid_until > now()) AND f.source != ALL($2::text[])',
+  ];
+  const policy = [
     ...(scope.worldOnly ? [factVisibilitySql('f', ['world'])] : []),
     ...(scope.excludePrivate ? [privateProvenanceFilterUnderPolicy('f')] : []),
     projectionEligibleSql('facts', 'f', { floor: scope.minTrust, suppressFlagged: scope.suppressFlagged }),
@@ -284,7 +294,7 @@ function poolPredicate(scope: FactPoolScope, filters: FactPoolFilters | undefine
   if (filters?.sessionId) clauses.push(`f.source_session = ${bind(filters.sessionId)}`);
   if (filters?.since) clauses.push(...(filters.includeUndated ? [] : ['f.valid_from IS NOT NULL']), `COALESCE(f.valid_from, f.created_at) >= ${bind(filters.since.toISOString())}::text::timestamptz`);
   if (filters?.grep?.trim()) clauses.push(`f.fact ILIKE ${bind(`%${escapeLikePattern(filters.grep.trim())}%`)} ESCAPE '\\'`);
-  return { where: clauses.join(' AND '), params };
+  return { where: [...clauses, ...policy].join(' AND '), own: [...clauses, ...(scope.worldOnly ? [factVisibilityCandidateSql('f', ['world'])] : [])].join(' AND '), admitted: `CASE WHEN ${policy.join(' AND ')} THEN TRUE ELSE FALSE END`, params };
 }
 
 /** The comparable-embedding predicate: same model, current text hash, same dimensions (`dims` null when the column declares the query's). */
@@ -318,6 +328,9 @@ function heldTerms(searched: string[], candidates: FactCandidate[]): string[] {
   return held.length ? held.sort((a, b) => a.i - b.i).map(r => searched[r.i]!) : searched.slice(0, MAX_QUERY_TERMS);
 }
 
+/** Nearest facts the cosine arm's index walk may read past the policy: pgvector's scan bound, and the inner LIMIT that keeps the planner on the vector index. */
+const NEAREST_SCAN_ROWS = 20_000;
+
 /**
  * The bounded candidate pool for `question`. Throws on a database error
  * (callers choose fail-open or `unavailable`).
@@ -327,7 +340,7 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
   const literal = opts.literalFallback === true && literalQuestion(question);
   const all = literal ? literalTerms(question) : contentTerms(question);
   const searched = opts.distinctiveTerms && all.length > MAX_QUERY_TERMS ? all.slice(-SEARCH_TERMS) : all.slice(0, MAX_QUERY_TERMS);
-  const { where, params } = poolPredicate(scope, opts.filters);
+  const { where, own, admitted, params } = poolPredicate(scope, opts.filters);
   const column = queryEmbedding?.length ? await factsEmbeddingColumn(engine) : null;
   const cosine = !!column && (column.dims <= 0 || column.dims === queryEmbedding!.length);
   const armParams = (extra: unknown[]) => [...params, ...extra];
@@ -353,22 +366,37 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
     const tsq = `NULLIF(replace(plainto_tsquery('${getFtsLanguage()}'::regconfig, $${p.length + 1})::text, ' & ', ' | '), '')::tsquery`;
     // A fact holding every searched word is pooled ahead of any partial match, however many partial matches rank higher.
     return customPlan<Row>(engine,
-      `SELECT ${COLS}, ${allSim ? simSql : 'NULL::float8 AS similarity'} FROM facts f WHERE ${where} AND ${doc} @@ ${tsq}
-       ORDER BY (${doc} @@ plainto_tsquery('${getFtsLanguage()}'::regconfig, $${p.length + 1})) DESC, ts_rank_cd(${doc}, ${tsq}) DESC, COALESCE(f.valid_from, f.created_at) DESC, f.id DESC LIMIT $${p.length + 2}`,
+      `SELECT ${COLS}, ${allSim ? simSql : 'NULL::float8 AS similarity'} FROM (
+         SELECT f.*, ${doc} @@ plainto_tsquery('${getFtsLanguage()}'::regconfig, $${p.length + 1}) AS arm_all, ts_rank_cd(${doc}, ${tsq}) AS arm_rank, COALESCE(f.valid_from, f.created_at) AS arm_at
+           FROM facts f WHERE ${own} AND ${doc} @@ ${tsq} ORDER BY arm_all DESC, arm_rank DESC, arm_at DESC, f.id DESC OFFSET 0) f
+        WHERE ${admitted} ORDER BY f.arm_all DESC, f.arm_rank DESC, f.arm_at DESC, f.id DESC LIMIT $${p.length + 2}`,
       [...p, searched.join(' '), opts.depth.keyword], Boolean(scope.excludePrivate || opts.filters?.includeExpired));
   };
   const nearest = async (): Promise<Row[]> => {
     if (!vec) return [];
     const p = armParams(simParams);
-    const sql = `SELECT ${COLS}, ${simSql} FROM facts f WHERE ${where} AND f.embedding IS NOT NULL AND f.embedding_model = $${n + 2}${column!.dims > 0 ? '' : ` AND vector_dims(f.embedding) = $${n + 3}`}
-       ORDER BY f.embedding <=> $${n + 1}${vec.cast} LIMIT $${p.length + 1}`;
+    const embedded = `f.embedding IS NOT NULL AND f.embedding_model = $${n + 2}${column!.dims > 0 ? '' : ` AND vector_dims(f.embedding) = $${n + 3}`}`;
     const bound = [...p, opts.depth.cosine];
-    if (!opts.hnswIterativeScan) return engine.executeRaw<Row>(sql, bound, { jitOff: true });
+    const whole = `SELECT ${COLS}, ${simSql} FROM facts f WHERE ${where} AND ${embedded}
+       ORDER BY f.embedding <=> $${n + 1}${vec.cast} LIMIT $${p.length + 1}`;
+    const mode = opts.hnswIterativeScan ?? (scope.worldOnly || scope.excludePrivate ? hnswIterativeScanFor(engine) : undefined);
+    if (!mode) return engine.executeRaw<Row>(whole, bound, { jitOff: true });
+    const nearestFirst = `SELECT ${COLS}, ${simSql} FROM (
+         SELECT f.*, f.embedding <=> $${n + 1}${vec.cast} AS arm_distance FROM facts f WHERE ${own} AND ${embedded} ORDER BY arm_distance LIMIT ${NEAREST_SCAN_ROWS}) f
+        WHERE ${admitted} ORDER BY f.arm_distance LIMIT $${p.length + 1}`;
     return engine.transaction(async tx => {
-      const iterative = opts.hnswIterativeScan !== 'off'
+      const iterative = mode !== 'off'
         && supportsHnswIterativeScan((await tx.executeRaw<{ extversion: string }>(VECTOR_EXTENSION_VERSION_SQL))[0]?.extversion);
-      return withVectorSettings((s, v) => tx.executeRaw(s, v), iterative, opts.depth.cosine, 20_000,
-        () => tx.executeRaw<Row>(sql, bound, { jitOff: true }), undefined, opts.hnswIterativeScan);
+      const read = (sql: string) => tx.executeRaw<Row>(sql, bound, { jitOff: true });
+      return withVectorSettings((s, v) => tx.executeRaw(s, v), iterative, opts.depth.cosine, NEAREST_SCAN_ROWS, async () => {
+        // Without the iterative scan the index hands over ef_search facts and stops, so the policy stays in the scan. A walk
+        // that ends short may have stopped at its bound among facts the caller may not read; the whole statement decides then.
+        if (iterative) {
+          const rows = await read(nearestFirst);
+          if (rows.length >= opts.depth.cosine) return rows;
+        }
+        return read(whole);
+      }, undefined, mode);
     });
   };
   const entityFacts = async (): Promise<Row[]> => {

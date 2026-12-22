@@ -58,6 +58,11 @@ export function resolveHnswIterativeScan(engine: object, cfg: Pick<GBrainConfig,
   return setting.mode;
 }
 
+/** The mode for a read that holds no config: what a search already resolved for this engine, else the env override or the default. Decides nothing for the engine. */
+export function hnswIterativeScanFor(engine: object): HnswIterativeScanMode {
+  return resolved.get(engineKey(engine)) ?? readHnswIterativeScan(null).mode;
+}
+
 /** `config set search.hnsw_iterative_scan <value>` refusal text, or null when the value is valid. */
 export function hnswIterativeScanValueProblem(value: string): string | null {
   return parseHnswIterativeScan(value) ? null : `${HNSW_ITERATIVE_SCAN_KEY} must be one of ${HNSW_ITERATIVE_SCAN_MODES.join(' | ')} (got '${value}'). Nothing was written.`;
