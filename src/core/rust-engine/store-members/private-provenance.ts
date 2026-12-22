@@ -26,7 +26,7 @@
  * the part always applies; an owner caller renders other text and refuses.
  *
  * The concept-input test is rendered either inline or as a call of `gbrain_concept_inputs_private` (migration v311),
- * by the schema version the context carries, and so are the declared, atom and concept lineage tests
+ * by the schema version the context carries, and so are the declared, atom, event and concept lineage tests
  * (`gbrain_declared_lineage_private` and `gbrain_concept_lineage_private`, migration v360). The two forms of each are the
  * same test, so the comparison reads both as one.
  */
@@ -111,12 +111,12 @@ const conceptBranchEnd = (p: string): string => `\n    WHEN ${p}.type = 'event'`
 /** A declared-lineage test as declaredLineagePrivateSql opens and closes it, inline or a function call; group 1 is the page alias. */
 export const DECLARED_LINEAGE = /\(CASE WHEN jsonb_typeof\((\w+)\.frontmatter->'derived_from'\) IN \('array', 'string'\)\s+THEN .*? ELSE false END\)/gs;
 
-/** The walk atomLineagePrivateSql runs once its gate passes, inline or a function call; group 1 is the gate's last line, group 2 the page alias. */
-const ATOM_LINEAGE = /(moved\.source_id = (\w+)\.source_id AND moved\.old_slug = \(\2\.frontmatter->>'source_slug'\)\)\s+THEN ).*? ELSE false END\)/gs;
+/** The walk namedOriginPrivateSql runs once its gate passes (an atom, an event), inline or a function call; group 1 is the gate's last line, group 2 the page alias. */
+const NAMED_LINEAGE = /(moved\.source_id = (\w+)\.source_id AND moved\.old_slug = regexp_replace\([^\n]*\n\s+THEN ).*? ELSE false END\)/gs;
 
-/** The policy text with each concept-input, atom-lineage and declared-lineage test, inline or a function call, read as one placeholder. */
+/** The policy text with each concept-input, named-origin and declared-lineage test, inline or a function call, read as one placeholder. */
 export function normalizeConceptInputs(sql: string): string {
-  let out = sql.replace(DECLARED_LINEAGE, '<declared-lineage $1>').replace(ATOM_LINEAGE, '$1<atom-lineage $2> ELSE false END)');
+  let out = sql.replace(DECLARED_LINEAGE, '<declared-lineage $1>').replace(NAMED_LINEAGE, '$1<named-lineage $2> ELSE false END)');
   for (const p of PAGE_ALIASES) {
     const start = conceptBranchStart(p);
     const end = conceptBranchEnd(p);

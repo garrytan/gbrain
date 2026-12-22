@@ -43,7 +43,10 @@ const PAGES: readonly Fixture[] = [
   { source: 'default', slug: 'notes/readers', title: 'Heliotrope Readers', frontmatter: { readable_by: ['member:alice-example'] } },
   { source: 'default', slug: 'digests/from-alias', title: 'Heliotrope Digest', frontmatter: { derived_from: ['notes/alias.md', 'notes/open'] } },
   { source: 'default', slug: 'digests/from-digest', title: 'Heliotrope Digest Week', frontmatter: { derived_from: 'digests/from-alias' } },
+  { source: 'default', slug: 'events/from-digest', title: 'Heliotrope Event', type: 'event', frontmatter: { captured_via: 'life-chronicle:meeting', visibility: 'world', event: { depth: 'digests/from-digest' } } },
+  { source: 'default', slug: 'atoms/from-digest', title: 'Heliotrope Atom', type: 'atom', frontmatter: { visibility: 'world', source_slug: 'digests/from-digest.md' } },
   { source: 'other', slug: 'notes/other', title: 'Heliotrope Other' },
+  { source: 'other', slug: 'concepts/from-digest', title: 'Heliotrope Concept Digest', type: 'concept', frontmatter: { synthesized_by: 'dream', visibility: 'world' }, derivedFrom: { source: 'default', slug: 'digests/from-digest' } },
   { source: 'other', slug: 'notes/other-private', title: 'Heliotrope Other Private', frontmatter: { visibility: 'private' } },
   { source: 'vault', slug: 'notes/vault', title: 'Heliotrope Vault' },
   { source: 'default', slug: 'concepts/from-open', title: 'Heliotrope Concept Open', type: 'concept', frontmatter: { synthesized_by: 'dream', visibility: 'world' }, derivedFrom: { source: 'default', slug: 'notes/open' } },
@@ -276,7 +279,7 @@ describe('private pages, owner-only pages and other sources across the search an
       const all = await view();
       expect(all).toEqual({ count: ALL.length, rows: ALL });
       const other = await view('other');
-      expect(other).toEqual({ count: 2, rows: ['other:notes/other', 'other:notes/other-private'] });
+      expect(other).toEqual({ count: 3, rows: ['other:concepts/from-digest', 'other:notes/other', 'other:notes/other-private'] });
       const vault = await view('vault');
       expect(vault).toEqual({ count: 1, rows: ['vault:notes/vault'] });
       return { all, other, vault };

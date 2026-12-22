@@ -52,9 +52,9 @@ const digest = (text: string): string => createHash('sha256').update(text).diges
 
 /** The digest of what the store implements. Moving it is a statement that privacy.rs was read against the new text. */
 const PINNED = {
-  pages: '45da30ac1ea4c3cc927aa01f5299744bb0ff137ed463037c3d4c154406f2bdb7',
-  facts: '3ea4e6ac75741c893966da09048647b6cdbe0e7555888bf1420779e4bf00da8f',
-  declaredLineage: '01a5f84e208906f5491580634eadd8ed305dddbb47977a2b440c59194eac79d3',
+  pages: 'cb56458d2df09a8a15ec9b06aef0afc6760ff245206927da2c9861e843f9908b',
+  facts: '4bcd6bcf1595c6a9c8c6520cc300118cfddd7de42ce88486c138a50b279d3ca3',
+  declaredLineage: 'e531ffcfb0921f10cab7d50590fc628511f7e892683f237bca3f2f13c6077ee7',
   ownerOnlyLineage: digest(`((SELECT gbrain_owner_only_lineage()) AND gbrain_owner_only_lineage('pages', p.id))`),
   ownerOnlyFactLineage: digest(`((SELECT gbrain_owner_only_lineage()) AND gbrain_owner_only_lineage('facts', facts.id))`),
   ownerOnlyModeLineage: digest(`((SELECT gbrain_owner_only_lineage()) AND gbrain_owner_only_lineage('pages', p.id, (SELECT gbrain_owner_only_read_mode())))`),
@@ -72,6 +72,7 @@ const TABLES: Record<string, boolean> = {
   links: true, // concept_inputs (out_links)
   lineage: true, // the names declared_lineage_private walks (a CTE, no table)
   jsonb_array_elements_text: true, // declared_slugs
+  unnest: true, // declared_slugs (an array of names, no table)
   pg_catalog: true, // the held flag (a comment on owner_only_marks): a mark (any_marked, owner_only_marks.rs)
 };
 const FUNCTIONS: Record<string, boolean> = {
