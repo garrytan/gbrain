@@ -76,7 +76,7 @@ import { egressAccessMeta, hotMemoryOnIn, includeFullMeta, includeMetaIn, leanRe
 import { withRemoteCaller } from '../core/remote-caller.ts';
 import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
 import { countOperation } from '../core/telemetry/client.ts';
-import { budgetMcpRecallResult } from './recall-inline-budget.ts';
+import { applyMcpResultBudget, clampCompactExtraBlocks, mcpResultFormat } from './mcp-result-format.ts';
 import { currentScopedGrant, dispatchScopedToolCall, scopeRefusalForEngine, type ScopedGrantContext } from './scope-middleware.ts';
 import { EPISODE_QUERY_OP_NAME, EPISODES_PUBLISH_GATE_KEY, episodesCallerEligible } from './publish-gates.ts';
 import { episodeRefusal } from './episode-admission.ts';
@@ -1210,9 +1210,9 @@ function assembleToolResult(
   call: { name: string; result: unknown; batchError: boolean; evidence: (retrieval: unknown) => string[]; tail: ToolTail | undefined; opts: DispatchOpts; params: Record<string, unknown> },
   body: unknown, shown: Notice[], stamped: Notice[], meta: Record<string, unknown>, hook: Record<string, unknown> | undefined,
 ): ToolResult {
-  const built: ToolResult = call.batchError ? toolErrorResult(body as never) : toolResultWithNotices(body, shown, dispatchRenderContext(call.opts));
+  const built: ToolResult = call.batchError ? toolErrorResult(body as never) : toolResultWithNotices(body, shown, dispatchRenderContext(call.opts), { format: mcpResultFormat(call.name, call.params, call.opts) });
   const evidenceBlocks = call.evidence(meta.retrieval);
-  if (evidenceBlocks.length > 0) built.content.splice(1, 0, ...evidenceBlocks.map(text => ({ type: 'text' as const, text })));
+  if (evidenceBlocks.length > 0) { built.content.splice(1, 0, ...evidenceBlocks.map(text => ({ type: 'text' as const, text }))); clampCompactExtraBlocks(call.name, built, evidenceBlocks.length, call.opts); }
   // _meta assembly (WP2 amendment 9): evidence & degradedStampFor read full meta; lean egress strips routine diagnostics only.
   const full = call.opts.includeMeta ?? includeFullMeta({ remote: call.opts.remote ?? true, thinClient: call.opts.thinClient }, call.params);
   attachResponseMeta(built, full ? meta : leanResponseMeta(meta), degradedStampFor(call.name, call.result, meta, stamped)); if (call.tail) appendToolTail(built, call.tail);
@@ -1481,7 +1481,7 @@ async function dispatchResolvedCall(
     if (opts.transport === 'stdio' && opts.remote !== false && !batchError) notices.push(...await mcpOnboardingNotices({ engine, op: name, result, meta: responseMeta, config: ctx.config, render: dispatchRenderContext(opts) }));
     if (opts.transport === 'stdio' && opts.remote !== false && !batchError) { const drain = takeFactsDrainNotice(); if (drain) notices.push(drain); } // Lane D facts drain
     if (!batchError && !currentScopedGrant()) notices.push(...await sessionSafetyNotices(engine, opts, ctx.config), ...await grantBlockedNotices(engine, opts, false));
-    const budgeted = name === 'recall' ? budgetMcpRecallResult(result, safeParams, { remote: ctx.remote, thinClient: opts.thinClient, resultRows: opts.resultRows, surface: opts.surface, canGetPage: dispatchRenderContext(opts).isCallable('get_page') }) : result;
+    const budgeted = applyMcpResultBudget(name, result, safeParams, { remote: ctx.remote, thinClient: opts.thinClient, resultRows: opts.resultRows, surface: opts.surface, canGetPage: dispatchRenderContext(opts).isCallable('get_page') }, notices);
     let { hookOut, room } = !currentScopedGrant() && opts.roomDeclaration && ctx.remote !== false && !batchError ? await markForRoom(engine, opts, name, budgeted, responseMeta.retrieval, ctx, metaHook && (earlyMeta ?? runMetaHook(metaHook, name, ctx))) : { hookOut: undefined, room: null };
     const admitted = admitNotices(room ? [...notices, ...room.notices] : notices, opts);
     const assemble = (body: unknown, shown: Notice[], stamped: Notice[], meta: Record<string, unknown>, hook: Record<string, unknown> | undefined) =>

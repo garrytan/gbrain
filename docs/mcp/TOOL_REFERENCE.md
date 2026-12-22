@@ -634,6 +634,8 @@ Traverse link graph from a page. Remote callers default to bidirectional edges (
 | `hops` | `Array<object { link_type, toward }>` | full only | Typed chain of 1-3 hops from the start page, e.g. `[{"link_type":"invested_in","toward":"object"},{"link_type":"founded","toward":"subject"}]` (companies the person invested in, then their founders). `toward` follows the relationship's meaning (`object`: subject → object; `subject`: object → subject), not stored link direction. Returns `{anchor, answers, paths, diagnostics}` with each answer's evidence edges; a chain that finds nothing carries a `relational_chain` notice with the next call. Not combinable with `depth`, `link_type` or `direction`; each hop walks live relationships. Advertised on the full surface only. Chain link types: founded, invested_in, led_round, advises, works_at, attended, yc_partner. See docs/guides/multi-hop.md. |
 | `source_id` | string | starter | Scope the read to one source (a multi-source brain can hold the same slug in several sources). Omitted: your granted sources remotely (a connection with no grant reads every federated source); locally, the resolved source, or every federated source when no --source / GBRAIN_SOURCE / .gbrain-source pinned it. '__all__' spans every source for trusted local callers and only your readable sources for remote callers. |
 | `all_sources` | boolean | full only | Span sources (equivalent to source_id=__all__): every source locally, only your readable sources remotely. |
+| `limit` | number | starter | Max edges. |
+| `cursor` | string | starter | Next. |
 
 ## `whoami`
 

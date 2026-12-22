@@ -10,7 +10,7 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import type { LinkBatchInput } from '../../src/core/engine.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { ENTITY_IDENTITY_UNION_CONFIG_KEY, linkEntityIdentity } from '../../src/core/entity-identity.ts';
-import { LINK_READ_CONTEXT_MAX_CHARS, LINK_READ_DEFAULT_LIMIT } from '../../src/core/engine-constants.ts';
+import { LINK_READ_CONTEXT_MAX_CHARS, LINK_READ_DEFAULT_LIMIT, LINK_READ_REMOTE_DEFAULT_LIMIT } from '../../src/core/engine-constants.ts';
 
 type Row = Record<string, unknown>;
 const config = { engine: 'pglite' } as never;
@@ -173,7 +173,7 @@ export function registerLinkPagingTests(getEngine: () => BrainEngine): void {
         const first = await call(getEngine(), 'get_backlinks', { slug: 'hubs/people', type: 'person' }, opts);
         expect(first.json!.map(r => r.from_slug)).toEqual(['people/bob-example']);
         expect(first.json!.some(r => 'truncated' in r)).toBe(false);
-        expect(first.pagination).toEqual({ limit: LINK_READ_DEFAULT_LIMIT, returned: 1, truncated: false });
+        expect(first.pagination).toEqual({ limit: opts === REMOTE ? LINK_READ_REMOTE_DEFAULT_LIMIT : LINK_READ_DEFAULT_LIMIT, returned: 1, truncated: false });
       }
       const notes = await pages(getEngine(), 'get_backlinks', { slug: 'hubs/people', type: 'note', limit: 200 });
       expect(notes.map(p => p.length)).toEqual([200, 200, 101]);

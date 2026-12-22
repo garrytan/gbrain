@@ -5,7 +5,7 @@
 <!-- Regenerate: bun run build:cli-reference (or bun run regen:all) -->
 <!-- Freshness-guarded by bun run check:cli-reference (scripts/ci-doc-checks.sh and bun run verify). -->
 
-Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **280 commands**, **804 flags**, **4 `--json` fields**, **597 config keys**, and **1030 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
+Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **280 commands**, **806 flags**, **4 `--json` fields**, **597 config keys**, and **1030 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
 
 Run `gbrain <command> --help` for full usage, subcommands, and examples. For MCP tools, see [MCP tool reference](mcp/TOOL_REFERENCE.md) (starter surface) and [MCP tool catalog](TOOL_CATALOG.md) (full MCP catalog).
 
@@ -41,7 +41,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | Command | Flags | Summary |
 | --- | --- | --- |
 | `gbrain backfill` | — | v0.30.1: run a registered backfill (effective-date, ...) |
-| `gbrain backlinks` | `--all`, `--all-sources`, `--as-of`, `--cursor`, `--group`, `--limit`, `--slug`, `--source-id`, `--status`, `--type` | Links to a page, ≤500/call; group:"page" by referrer, newest first. |
+| `gbrain backlinks` | `--all`, `--all-sources`, `--as-of`, `--cursor`, `--group`, `--limit`, `--slug`, `--source-id`, `--status`, `--type` | Links to a page, ≤100/call; group:"page" by referrer, newest first. |
 | `gbrain backup` | — | Run `gbrain backup --help`. |
 | `gbrain batch` | — | Subcommands: status, pickup, release, allow — Opt-in Anthropic batches for atom extraction (half the per-token price) |
 | `gbrain beliefs` | — | Belief ledger coverage: enable, disable, status, reconcile, backfill |
@@ -149,7 +149,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain get_links` | `--all`, `--all-sources`, `--as-of`, `--cursor`, `--during`, `--limit`, `--link-type`, `--slug`, `--source-id`, `--status` | Alias for `gbrain links`. List a page's outgoing links (typed edges to other pages). |
 | `gbrain git` | — | Subcommands: commit-push — Commit + push only those paths in a shared checkout (lock, in-memory merge, no rebase/stash); --pull, --push-only |
 | `gbrain google` | — | Subcommands: setup, connect, status, disconnect. |
-| `gbrain graph` | `--all-sources`, `--depth`, `--direction`, `--hops`, `--link-type`, `--slug`, `--source-id` | Walk the link graph from a page. |
+| `gbrain graph` | `--all-sources`, `--cursor`, `--depth`, `--direction`, `--hops`, `--limit`, `--link-type`, `--slug`, `--source-id` | Walk the link graph from a page. |
 | `gbrain graph-query` | — | Edge-based traversal with type/direction filters |
 | `gbrain guests` | — | Subcommands: init — Set up a guest source for outside guests' notes |
 

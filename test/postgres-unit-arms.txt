@@ -792,6 +792,7 @@ test/managed-sync-pinned-reads.test.ts
 test/managed-sync-preparation-stalled-holds.test.ts
 test/managed-sync-row-parity.test.ts
 test/managed-sync-stale-group-head.test.ts
+test/mcp-compact-delivery-and-whole-reads-13137.test.ts
 test/mcp-sources-not-readable.test.ts
 test/member-forget-refusal-9101.test.ts
 test/member-read-access.test.ts
@@ -1297,6 +1298,7 @@ test/timeline-date-parity.test.ts
 test/timeline-placement-drift.test.ts
 test/transcript-redaction-key-names.test.ts
 test/transcripts-accept-fences-9427.test.ts
+test/traverse-graph-privacy-batching-13137.test.ts
 test/trust-backfill-relower-and-inherit-cap.test.ts
 test/trust-channel-writes.test.ts
 test/trust-claim-chronicle-9284.test.ts

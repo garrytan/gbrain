@@ -15,7 +15,7 @@ import type { Operation } from './contract.ts';
 import { readPolicyOpts } from './context.ts';
 import { federatedSearchScope, parseSourceIdParam } from './context.ts';
 import { invalidParam } from './op-fix.ts';
-import { GET_CHUNKS_DEFAULT_LIMIT, GET_CHUNKS_REMOTE_MAX_LIMIT, pagingLimit, reportChunkPage } from './read-paging.ts';
+import { GET_CHUNKS_DEFAULT_LIMIT, GET_CHUNKS_REMOTE_MAX_LIMIT, pagingLimit, reportChunkPage, trimChunksToCharBudget } from './read-paging.ts';
 
 // --- Resolution & Chunks ---
 
@@ -87,9 +87,13 @@ const get_chunks: Operation = {
       const own = isOperatorMeetingRow(info.operatorMeetings, { type, page_id: c.page_id, chunk_text: c.chunk_text, trust_tier: (c as { trust_tier?: unknown }).trust_tier });
       return quotesStored(type, (c as { trust_tier?: unknown }).trust_tier, own) ? { ...c, chunk_text: quotePageText(c.chunk_text, p.slug as string, type, own), quoted: 'transcript' as const } : c;
     });
-    const next = reportChunkPage(ctx, p, { fromIndex, limit, clampedFrom, returned: chunks.length, totalChunks: page.total_chunks, maxChunkIndex: page.max_chunk_index });
-    if (next === undefined || chunks.length === 0) return chunks;
-    return [...chunks.slice(0, -1), { ...chunks[chunks.length - 1], truncated: true, next_from_index: next }];
+    const fitted = ctx.remote !== false && !ctx.thinClient ? trimChunksToCharBudget(chunks) : { chunks };
+    const next = reportChunkPage(ctx, p, {
+      fromIndex, limit, clampedFrom, returned: fitted.chunks.length, totalChunks: page.total_chunks, maxChunkIndex: page.max_chunk_index,
+      ...(fitted.nextFromIndexOverride !== undefined ? { nextFromIndexOverride: fitted.nextFromIndexOverride } : {}),
+    });
+    if (next === undefined || fitted.chunks.length === 0) return fitted.chunks;
+    return [...fitted.chunks.slice(0, -1), { ...fitted.chunks[fitted.chunks.length - 1], truncated: true, next_from_index: next }];
   },
   scope: 'read',
 };

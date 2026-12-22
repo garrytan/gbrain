@@ -123,10 +123,10 @@ const PARAM_DESCRIPTION_HARD_CAP = 200;
 const TOOL_BUDGETS: Record<string, number> = {
   add_timeline_entry: 730, cancel_job: 270, cancel_write_request: 350, capture: 710, context_pack: 500,
   correct: 750, delta: 580, edit_page: 1500, entity: 550, entity_timeline: 610, find_anomalies: 400, find_conflicts: 490, forget: 530, get_agent_job: 270,
-  get_backlinks: 710, get_ingest_log: 280, get_page: 810, get_recent_salience: 450, get_write_request: 360,
+  get_backlinks: 710, get_ingest_log: 280, get_page: 860, get_recent_salience: 450, get_write_request: 360,
   list_link_sources: 220, list_pages: 850, list_write_requests: 370, put_page: 1090,
-  memory_conversation_mode: 470, mute_notice: 420, query: 1700, recall: 840, remember: 1080, request_tools: 530, resolve_slugs: 410, search: 1420,
-  submit_agent: 420, synthesize: 510, traverse_graph: 600, whoami: 230,
+  memory_conversation_mode: 470, mute_notice: 420, query: 1700, recall: 900, remember: 1080, request_tools: 530, resolve_slugs: 410, search: 1420,
+  submit_agent: 420, synthesize: 510, traverse_graph: 690, whoami: 230,
 };
 
 /** DX-14: phrases each tool's description must keep. */
@@ -179,7 +179,7 @@ async function served(publishSkills: boolean): Promise<Operation[]> {
 }
 
 const SERVED_CORE_MAX_MODEL_CHARS = 16_500;
-const SERVED_CORE_MAX_JSON_CHARS = 18_000;
+const SERVED_CORE_MAX_JSON_CHARS = 18_250; // #13137: +96 for _meta['anthropic/maxResultSizeChars'] on get_page/recall (0 model-visible chars) + 102 for traverse_graph limit/cursor; model stays <= 16,500
 const SERVED_CORE_MAX_TOKENS = 5_000;
 
 describe('served core tool list (<5K token profile for non-reloading hosts)', () => {

@@ -6,7 +6,8 @@ import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { WRITE_REQUEST_PARAM } from '../persistence/params.ts';
 import { MANAGED_LINK_SOURCES } from '../links-fence.ts';
 import { backlinkTypeFilter, parseBacklinkType, readBacklinkPage, withLinkPageStatus } from './backlinks-paged.ts';
-import { cutLinkPage, finishLinkPage, linkId, parseLinkListing, reportLinkPage } from './link-paging.ts';
+import { cutLinkPage, finishLinkPage, linkId, parseLinkListing, reportLinkPage, trimLinksToCharBudget } from './link-paging.ts';
+import { capTraverseChainResult, pageAndVerifyTraversePaths, parseTraverseListing } from './traverse-paging.ts';
 /**
  * Links + graph operation cluster — pure move from operations.ts (v0.46.x
  * tranche 1). MANAGED_LINK_SOURCES stays exported (test suite + operations.ts
@@ -19,7 +20,7 @@ import { cutLinkPage, finishLinkPage, linkId, parseLinkListing, reportLinkPage }
 import { opError, type Operation } from './contract.ts';
 import type { Action } from '../agent-output.ts';
 import { chainStoredEdge, presentEdgeContext, resolveChainAnchors, runRelationalChain, validateChainHops, type ChainEvidenceEdge, type ChainPlan } from '../search/relational-chain.ts';
-import { storedEdge, worldLinkContexts } from '../eligibility/fence-overlay.ts';
+import { linkContextVerificationIncompleteNotice, storedEdge, worldLinkContextsDetailed } from '../eligibility/fence-overlay.ts';
 import { invalidParam, paramUse, readFix } from './op-fix.ts';
 import {
   assertExplicitSourceLive,
@@ -42,7 +43,7 @@ import type { Link, PageReadPolicy } from '../types.ts';
 import { ALL_SOURCES } from '../source-id.ts';
 import { normalizeSlug } from '../utils.ts';
 import { PageMissingError } from '../engine-errors.ts';
-import { LINK_READ_CONTEXT_MAX_CHARS, LINK_READ_DEFAULT_LIMIT, LINK_READ_MAX_LIMIT, TRAVERSE_PATH_ROW_CAP, TRAVERSE_WALK_ROW_CAP } from '../engine-constants.ts';
+import { LINK_READ_CONTEXT_MAX_CHARS, LINK_READ_DEFAULT_LIMIT, LINK_READ_MAX_LIMIT, LINK_READ_REMOTE_DEFAULT_LIMIT, TRAVERSE_PATH_ROW_CAP, TRAVERSE_WALK_ROW_CAP } from '../engine-constants.ts';
 // #4224: flag-gated cross-source identity union for the link read ops.
 import { unionLinksAcrossIdentity } from '../entity-identity.ts';
 import { TEMPORAL_EDGE_PARAMS, STARTER_STATUS_PARAM, STARTER_AS_OF_PARAM, resolveEdgeTemporal, filterTemporalLinks, reportTemporal } from './edge-temporal.ts';
@@ -338,6 +339,7 @@ async function readLinkEdges(
   p: Record<string, unknown>,
   opName: 'get_links' | 'get_backlinks',
   direction: 'out' | 'in',
+  enrich?: (policy: PageReadPolicy, links: Link[]) => Promise<Link[]>,
 ): Promise<{ links: Link[]; nextCursor?: string }> {
   requireNonemptySelector(ctx, opName, 'link_type', p.link_type);
   const slug = p.slug as string;
@@ -399,8 +401,14 @@ async function readLinkEdges(
   } while ((listing.all || kept.length === 0) && nextId !== undefined);
   reportTemporal(ctx, opName, p, temporal, hidden);
   if (kept.length === 0 && hidden === 0 && listing.afterId === undefined && !fromType) await hintScopedLinkMiss(ctx, p, requested, policy, direction);
-  const links = await worldLinkContexts(ctx.engine, ctx.remote, kept, storedEdge);
-  return { links, nextCursor: reportLinkPage(ctx, opName, p, listing, { returned: kept.length, nextId }) };
+  const allowedSources = policy.sourceIds?.length ? policy.sourceIds : policy.sourceId ? [policy.sourceId] : undefined;
+  const verified = await worldLinkContextsDetailed(ctx.engine, ctx.remote, kept, storedEdge, { allowedSources });
+  if (verified.incomplete) ctx.emitNotice?.(linkContextVerificationIncompleteNotice());
+  const enriched = enrich ? await enrich(policy, verified.rows) : verified.rows;
+  const fitted = ctx.remote !== false && ctx.thinClient !== true
+    ? trimLinksToCharBudget(enriched, nextId)
+    : { rows: enriched, nextId };
+  return { links: fitted.rows, nextCursor: reportLinkPage(ctx, opName, p, listing, { returned: fitted.rows.length, nextId: fitted.nextId }) };
 }
 
 /**
@@ -476,7 +484,7 @@ const get_backlinks: Operation = {
   mutating: false,
   idempotent: true,
   outputRedaction: 'retrieval',
-  description: `Links to a page, ≤${LINK_READ_DEFAULT_LIMIT}/call; group:"page" by referrer, newest first.`,
+  description: `Links to a page, ≤${LINK_READ_REMOTE_DEFAULT_LIMIT}/call; group:"page" by referrer, newest first.`,
   params: {
     slug: { type: 'string', description: 'Page slug.', required: true },
     status: STARTER_STATUS_PARAM,
@@ -492,9 +500,10 @@ const get_backlinks: Operation = {
   handler: async (ctx, p) => {
     parseBacklinkType(ctx, p.type);
     if (p.group !== undefined) return readBacklinkPage(ctx, p, (await resolveLinkReadScope(ctx, p, 'get_backlinks')).policy);
-    const { links, nextCursor } = await readLinkEdges(ctx, p, 'get_backlinks', 'in');
-    const policy = async () => (await resolveLinkReadScope(ctx, p, 'get_backlinks')).policy;
-    return finishLinkPage(await withLinkPageStatus(ctx, policy, links), nextCursor);
+    const { links, nextCursor } = await readLinkEdges(ctx, p, 'get_backlinks', 'in', (policy, rows) =>
+      withLinkPageStatus(ctx, async () => policy, rows),
+    );
+    return finishLinkPage(links, nextCursor);
   },
   scope: 'read',
   cliHints: { name: 'backlinks', positional: ['slug'] },
@@ -600,21 +609,24 @@ async function traverseChain(ctx: OperationContext, p: Record<string, unknown>, 
   const remote = appliesRemoteReadPolicy(ctx.remote);
   const edge = (e: ChainEvidenceEdge) => ({ ...e, context: presentEdgeContext(e.context, remote) });
   const answers = rows.filter(r => r.role === 'answer');
-  const contexts = (await worldLinkContexts(ctx.engine, ctx.remote,
-    answers.flatMap(r => r.best_path.edges.map(e => ({ ...e, source_id: r.source_id }))), chainStoredEdge)).map(e => e.context);
+  const allowedSources = policy.sourceIds?.length ? policy.sourceIds : policy.sourceId ? [policy.sourceId] : undefined;
+  const verified = await worldLinkContextsDetailed(ctx.engine, ctx.remote,
+    answers.flatMap(r => r.best_path.edges.map(e => ({ ...e, source_id: r.source_id }))), chainStoredEdge, { allowedSources });
+  if (verified.incomplete) ctx.emitNotice?.(linkContextVerificationIncompleteNotice());
+  const contexts = verified.rows.map(e => e.context);
   let next = 0;
   const rawHops = p.hops as Array<Record<string, unknown>>;
   const status = diagnostics.status;
   const fix = chainFix(slug, status, rawHops, readScopeArgs(p), diagnostics.empty_hop);
   if (status !== 'fired' && fix) ctx.emitNotice?.({ code: 'relational_chain', kind: 'degraded', why: fix.why, fix });
   const ignored = (['depth', 'link_type', 'direction'] as const).filter(k => p[k] !== undefined);
-  return {
+  return capTraverseChainResult(ctx, {
     anchor: slug,
     answers: answers.map(r => ({ slug: r.slug, source_id: r.source_id, path_count: r.path_count, score: r.score })),
     paths: answers.map(r => ({ nodes: r.best_path.nodes, edges: r.best_path.edges.map(e => edge({ ...e, context: contexts[next++] ?? null })) })),
     diagnostics,
     ...(ignored.length ? { set_aside: { ignored, note: `Walked the hops chain; ignored ${ignored.length > 1 ? `${ignored.slice(0, -1).join(', ')} and ${ignored[ignored.length - 1]}` : ignored[0]}: each hop names its link type and direction (toward), and the chain length is the number of hops.` } } : {}),
-  };
+  });
 }
 
 /** A CLI flag token built at runtime (the flag-registry generator scans literal flag strings per command). */
@@ -660,6 +672,8 @@ const traverse_graph: Operation = {
     },
     source_id: LINK_SOURCE_ID_PARAM,
     all_sources: LINK_ALL_SOURCES_PARAM,
+    limit: { type: 'number', minimum: 1, description: 'Max edges.' },
+    cursor: { type: 'string', description: 'Next.' },
   },
   handler: async (ctx, p) => {
     const slug = p.slug as string;
@@ -699,9 +713,11 @@ const traverse_graph: Operation = {
     // GraphNode[] shape used by `gbrain graph`. Remote MCP callers need the
     // natural no-filter invocation to surface inbound-only typed edges too,
     // so they default to direction=both and get explicit GraphPath[] edges.
-    if (linkType === undefined && requestedDirection === undefined && ctx.remote === false) {
+    if (linkType === undefined && requestedDirection === undefined && p.limit === undefined && p.cursor === undefined && ctx.remote === false) {
       return ctx.engine.traverseGraph(slug, depth, scope);
     }
+    const temporalKey = temporal.disabled ? 'off' : JSON.stringify([temporal.status ?? null, temporal.asOf ?? null, temporal.during ?? null]);
+    const listing = parseTraverseListing(ctx, p, { slug, depth, linkType, direction, policy: readScope, temporalKey });
     const { paths, truncated } = await ctx.engine.traversePathsDetailed(slug, { depth, linkType, direction, ...scope });
     // Cap hit: the walk stopped at TRAVERSE_WALK_ROW_CAP visited pages or the
     // output at TRAVERSE_PATH_ROW_CAP edge rows, dropping the deepest edges.
@@ -719,7 +735,7 @@ const traverse_graph: Operation = {
       }) : undefined;
       ctx.emitNotice?.({ code: 'graph_walk_truncated', kind: 'degraded', why, ...(fix ? { fix } : {}) });
     }
-    return worldLinkContexts(ctx.engine, ctx.remote, paths, storedEdge);
+    return pageAndVerifyTraversePaths(ctx, p, paths, { depth, direction, policy: readScope, listing });
   },
   scope: 'read',
   cliHints: { name: 'graph', positional: ['slug'] },

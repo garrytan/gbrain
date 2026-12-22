@@ -165,7 +165,7 @@ Every non-localOnly operation on the MCP surface: 202 tools across 34 areas. **S
 |---|---|---|---|---|
 | `add_link` | Create a typed link (edge) from one page to another in the same source. | write |  |  |
 | `find_orphans` | Find disconnected pages. | read |  |  |
-| `get_backlinks` | Links to a page, ≤500/call; group:"page" by referrer, newest first. | read | yes |  |
+| `get_backlinks` | Links to a page, ≤100/call; group:"page" by referrer, newest first. | read | yes |  |
 | `get_links` | List a page's outgoing links (typed edges to other pages). | read |  |  |
 | `list_link_sources` | Link provenances (e.g. | read | yes |  |
 | `rank_entities` | Rank pages by graph connections: the most-linked people, companies or other entities. | read |  |  |

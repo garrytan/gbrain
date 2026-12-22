@@ -22,7 +22,13 @@
 import { createHash } from 'node:crypto';
 import type { Action } from '../agent-output.ts';
 import type { Link, PageReadPolicy } from '../types.ts';
-import { LINK_READ_DEFAULT_LIMIT, LINK_READ_MAX_LIMIT } from '../engine-constants.ts';
+import {
+  LINK_READ_DEFAULT_LIMIT,
+  LINK_READ_MAX_LIMIT,
+  LINK_READ_REMOTE_DEFAULT_LIMIT,
+  LINK_READ_REMOTE_MAX_CHARS,
+} from '../engine-constants.ts';
+import { safeSplitIndex } from '../text-safe.ts';
 import { opError, type OperationContext } from './contract.ts';
 import { invalidParam } from './op-fix.ts';
 
@@ -90,7 +96,7 @@ const encodeCursor = (id: number, binding: string) => CURSOR_PREFIX + Buffer.fro
 
 /** Validate limit / cursor / all for one link listing. */
 export function parseLinkListing(ctx: OperationContext, opName: LinkOp, p: Record<string, unknown>, policy: PageReadPolicy): LinkListing {
-  let limit = LINK_READ_DEFAULT_LIMIT;
+  let limit = opName === 'get_backlinks' && ctx.remote !== false ? LINK_READ_REMOTE_DEFAULT_LIMIT : LINK_READ_DEFAULT_LIMIT;
   if (p.limit !== undefined && p.limit !== null) {
     const n = typeof p.limit === 'string' ? Number(p.limit) : p.limit;
     if (!(typeof n === 'number' && Number.isSafeInteger(n) && n >= 1 && n <= LINK_READ_MAX_LIMIT)) {
@@ -145,6 +151,51 @@ export function reportLinkPage(ctx: OperationContext, opName: LinkOp, p: Record<
       why: 'Fetches the next rows of the same listing; keep paging until a response has no next_cursor.' },
   });
   return next;
+}
+
+const LINK_ROOM_OVERHEAD_CHARS = 80;
+const LINK_CURSOR_SUFFIX_CHARS = 72;
+
+/**
+ * Serialized-size guard for remote get_links / get_backlinks (#13137):
+ * trims trailing rows before the 50,000-char MCP cutoff (accounting for
+ * room_access overhead and the cursor suffix) and advances nextId to the last
+ * kept row's link_id so continuation is 100% lossless with zero gaps/duplicates.
+ */
+export function trimLinksToCharBudget<T extends Link>(
+  rows: T[],
+  nextId: number | undefined,
+  maxChars: number = LINK_READ_REMOTE_MAX_CHARS,
+): { rows: T[]; nextId: number | undefined; sizeTrimmed: boolean } {
+  if (rows.length === 0) return { rows, nextId, sizeTrimmed: false };
+  const serializeRow = (r: T) => {
+    const { link_id: _id, ...rest } = r as T & { link_id?: unknown };
+    return JSON.stringify(rest);
+  };
+  let used = 2 + LINK_CURSOR_SUFFIX_CHARS;
+  const kept: T[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    const rowLen = serializeRow(row).length + 1 + LINK_ROOM_OVERHEAD_CHARS;
+    if (kept.length > 0 && used + rowLen > maxChars) {
+      const lastId = linkId(kept[kept.length - 1]!);
+      return {
+        rows: kept,
+        nextId: Number.isFinite(lastId) ? lastId : nextId,
+        sizeTrimmed: true,
+      };
+    }
+    kept.push(row);
+    used += rowLen;
+  }
+  // Single-row fallback: safely trim an oversized context if one row alone exceeds maxChars.
+  if (kept.length === 1 && used > maxChars && typeof kept[0]!.context === 'string') {
+    const excess = used - maxChars + 16;
+    const allow = Math.max(0, kept[0]!.context.length - excess);
+    const cut = safeSplitIndex(kept[0]!.context, allow);
+    kept[0] = { ...kept[0]!, context: cut > 0 ? kept[0]!.context.slice(0, cut) + '…' : '' };
+  }
+  return { rows: kept, nextId, sizeTrimmed: false };
 }
 
 /** Drop the keyset column; the last row of a cut page carries truncated + next_cursor. */
