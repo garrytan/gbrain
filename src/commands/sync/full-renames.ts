@@ -13,10 +13,10 @@ import { applyInference } from '../../core/frontmatter-inference.ts';
 import { parseMarkdown } from '../../core/markdown.ts';
 import { createProgress } from '../../core/progress.ts';
 import { buildLosslessWorkingTreeManifest, computeLosslessSyncDelta, mergeSyncManifests } from '../../core/sync-delta.ts';
-import { confirmRenameIdentities, explicitIdVeto, frontmatterIdentity, type ConfirmedManifest } from '../../core/sync-rename-identity.ts';
+import { confirmRenameIdentities, explicitIdVeto, frontmatterIdentity, workingTreeHead, type ConfirmedManifest } from '../../core/sync-rename-identity.ts';
 import { DEFAULT_SOURCE_ID, isMarkdownFilePath, resolveSlugForPath, sanitizePathForDisplay, type SyncManifest } from '../../core/sync.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
-import { heldRenameOrigins, holdUnreadableRenames, type LegacyHolds } from './holds.ts';
+import { heldRenameOrigins, holdUnreadableRenames, screenLegacyFile, type LegacyHolds } from './holds.ts';
 import { renamePageOntoSlug } from './rename-collision.ts';
 import { runRenamesPhase } from './renames.ts';
 import { createSyncRun, type SyncPlan } from './sync-run.ts';
@@ -52,19 +52,52 @@ export async function followRenames(engine: BrainEngine, input: FullSyncPaths & 
   const committed = await confirm(previousCommit, headCommit, delta.manifest);
   // The walk reads the working tree, so an uncommitted rename counts too.
   const uncommitted: ConfirmedManifest = await confirm('HEAD', null, (await buildLosslessWorkingTreeManifest(gitContextRoot)).manifest);
+  const later = new Map(uncommitted.renamed.map(pair => [pair.from, pair]));
+  for (const pair of committed.renamed) {
+    const next = later.get(pair.to);
+    if (!next) continue;
+    Object.assign(pair, { ...next, from: pair.from });
+    uncommitted.renamed.splice(uncommitted.renamed.indexOf(next), 1);
+  }
   const manifest = mergeSyncManifests(committed, uncommitted);
   const toPages = <T extends { from: string; to: string }>(pairs: T[]) => pairs.flatMap(pair => {
     const from = pagePath(pair.from), to = pagePath(pair.to);
     return from !== null && to !== null && selected(to) ? [{ ...pair, from, to }] : [];
   });
   if (holds?.active) await holdUnreadableRenames(engine, holds, pageRoot, toPages([...committed.heldRenames ?? [], ...uncommitted.heldRenames ?? []]));
-  const renamed = toPages(manifest.renamed);
+  const renamed = await stillRenamed(engine, sourceId, pageRoot, await input.pages(), toPages(manifest.renamed));
   if (!renamed.length) return { renamed: 0, failedFiles: [], unclear: [] };
   const run = createSyncRun(engine, { ckptPaths: null, onProgress: opts.onProgress, completedPaths: [], checkpointEvery: Infinity, swept: 0 });
   const done = await runRenamesPhase(run, { opts, filtered: { added: [], modified: [], deleted: [], renamed }, manifest, lastCommit: previousCommit, pin: headCommit,
     gitContextRoot, modePath, syncImportRoot: pageRoot, syncActivePack: input.syncActivePack, holds }, createProgress(cliOptsToProgressOptions(getCliOptions())), true);
   return { ...(done ? { done } : {}), renamed: run.pagesAffected.length, failedFiles: run.failedFiles, unclear: [] };
 }
+
+/**
+ * The pairs that still hold for the files on disk, which are what the walk imports: the old file is gone, the page records
+ * exactly that file, the new file isn't another note, and no live page has the new name. The walk handles the rest as if
+ * they weren't renames, and the delete limits count the pages that lose their file.
+ */
+async function stillRenamed<T extends { from: string; to: string }>(engine: BrainEngine, sourceId: string, pageRoot: string, rows: Array<{ slug: string; source_path: string }>, pairs: T[]): Promise<T[]> {
+  const slugs = new Map(rows.map(row => [row.source_path, row.slug]));
+  const kept: T[] = [];
+  for (const pair of pairs) {
+    const slug = slugs.get(pair.from);
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- existence probe of a path Git reported; nothing is read through it
+    if (slug === undefined || existsSync(join(pageRoot, pair.from))) continue;
+    const page = await engine.getPage(slug, { sourceId });
+    const holder = await engine.getPage(resolveSlugForPath(pair.to), { sourceId });
+    if (!page || (holder && holder.id !== page.id) || explicitIdVeto(frontmatterIdentity(workingTreeHead(pageRoot, pair.to)).id, pageIdentity(page))) continue;
+    kept.push(pair);
+  }
+  return kept;
+}
+
+/** The page's frontmatter id as `frontmatterIdentity` reads one from a file (YAML turns `id: 123` into a number). */
+const pageIdentity = (page: { frontmatter?: Record<string, unknown> | null }): string | null => {
+  const id = page.frontmatter?.id;
+  return typeof id === 'string' || typeof id === 'number' ? String(id).trim() || null : null;
+};
 
 /**
  * The last synced commit is gone, so Git can't say what was renamed. A page whose file is gone moves to the new file that
@@ -86,7 +119,8 @@ async function followUnchangedText(engine: BrainEngine, sourceId: string, input:
   const textKey = (page: { compiled_truth: string; timeline?: string | null }) => `${page.compiled_truth.trim()}\0${(page.timeline ?? '').trim()}`;
   const newFiles = new Map<string, Array<{ path: string; content: string }>>();
   if (gone.length) for (const path of input.walked().filter(path => isMarkdownFilePath(path) && selected(path) && !owned.has(path))) {
-    if (classifyClassicFile(pageRoot, path, gitContextRoot)) continue;
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- path comes from the source's own walk; a file sync would refuse takes no page
+    if (classifyClassicFile(pageRoot, path, gitContextRoot) || screenLegacyFile(join(pageRoot, path), path).refusal) continue;
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- path comes from the source's own walk and was just checked to be a regular file inside it
     const content = readFileSync(join(pageRoot, path), 'utf-8').replace(/^\uFEFF/, '');
     const key = textKey(parseMarkdown(content, path));
@@ -99,7 +133,7 @@ async function followUnchangedText(engine: BrainEngine, sourceId: string, input:
     const page = await engine.getPage(row.slug, { sourceId });
     if (!page?.compiled_truth?.trim()) continue;
     // Read as if it were still at the page's old path, the file gives the page's title too.
-    const pageId = typeof page.frontmatter?.id === 'string' ? page.frontmatter.id : null;
+    const pageId = pageIdentity(page);
     const files = (newFiles.get(textKey(page)) ?? []).filter(({ content }) => !explicitIdVeto(frontmatterIdentity(content).id, pageId) && parseMarkdown(applyInference(row.source_path, content).content, row.source_path).title === page.title);
     if (files.length) matches.push({ slug: row.slug, path: row.source_path, files: files.map(file => file.path) });
   }

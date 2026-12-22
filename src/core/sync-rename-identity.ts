@@ -168,7 +168,7 @@ export function workingTreeIdentityHead(root: string, path: string): string | nu
   return head === null ? null : identityHeadDigest(head);
 }
 
-function workingTreeHead(root: string, path: string): Buffer | null {
+export function workingTreeHead(root: string, path: string): Buffer | null {
   const base = resolve(root);
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- a git-reported repo-relative path, accepted only when it stays inside the repo root (checked on the next line) and is a regular file, never a symlink
   const absolute = resolve(base, path);
