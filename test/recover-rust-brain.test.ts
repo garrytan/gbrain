@@ -248,6 +248,7 @@ describe('what it cannot read', () => {
   };
   const fact = (id: number, text: string, more: Record<string, unknown> = {}): [Buffer, string] => [Buffer.concat([Buffer.from([0x46, 0x01]), u64be(id)]), JSON.stringify({ id, source_id: 'default', fact: text, visibility: 'world', entity_slug: 'people/a', source_markdown_slug: 'notes/a', expired_at_us: null, valid_until_us: null, ...more })];
   const withdrawal = (text: string, subject: string, which = 0): [Buffer, string] => [Buffer.concat([Buffer.from([0x74, 0x01]), Buffer.from(['default', 'world', subject, claimHashes(text)[which]].join('\0'))]), '{"withdrawn_at_us":1}'];
+  const purge = (text: string, subject: string): [Buffer, string] => [Buffer.concat([Buffer.from([0x46, 0x0F]), Buffer.from(['default', 'world', subject, claimHashes(text)[0], ''].join('\0'))]), '{"purged_at_us":1}'];
 
   test('a fact says it ended only when the brain itself says so', () => {
     const status = Object.fromEntries(exported('fact-status', [
@@ -259,9 +260,11 @@ describe('what it cannot read', () => {
       fact(12, 'live name', { entity_slug: 'carl' }), withdrawal('live name', 'people/b'), fact(13, 'deleted name', { entity_slug: 'dora' }), withdrawal('deleted name', 'people/b'),
       fact(14, 'member, all', { entity_slug: null, source_markdown_slug: 'memory/members/a' }), withdrawal('member, all', '*'), fact(15, 'member, own', { entity_slug: null, source_markdown_slug: 'memory/members/a' }), withdrawal('member, own', 'memory/members/a'),
       fact(16, 'scope, own', { source_markdown_slug: 'memory/scope' }), withdrawal('scope, own', 'memory/scope'), fact(17, 'by a member', { entity_slug: 'bob' }), withdrawal('by a member', 'memory/members/a'), fact(18, 'by the scope', { entity_slug: 'bob' }), withdrawal('by the scope', 'memory/scope'),
+      // A purge goes by who the fact is about, never by the memory page it is on.
+      fact(19, 'purged'), purge('purged', 'people/a'), fact(20, 'purged for all'), purge('purged for all', '*'), fact(21, 'purged, no page', { entity_slug: 'bob' }), purge('purged, no page', 'people/b'), fact(22, 'purged, on scope', { source_markdown_slug: 'memory/scope' }), purge('purged, on scope', 'memory/scope'),
     ]).lines('facts').map(l => [l.record.id, l.status])), ended = 'withdrawn_or_expired';
     // The eleventh has a letter whose lower case differs between databases, so the withdrawal of its small form is no proof.
-    expect(status).toEqual({ 1: 'unknown', 2: ended, 3: ended, 4: 'unknown', 5: ended, 6: ended, 7: ended, 8: 'unknown', 9: ended, 10: ended, 11: 'unknown', 12: 'unknown', 13: ended, 14: 'unknown', 15: ended, 16: ended, 17: 'unknown', 18: 'unknown' });
+    expect(status).toEqual({ 1: 'unknown', 2: ended, 3: ended, 4: 'unknown', 5: ended, 6: ended, 7: ended, 8: 'unknown', 9: ended, 10: ended, 11: 'unknown', 12: 'unknown', 13: ended, 14: 'unknown', 15: ended, 16: ended, 17: 'unknown', 18: 'unknown', 19: ended, 20: ended, 21: ended, 22: 'unknown' });
   });
 
   type Row = [string | Buffer, string | Buffer];
@@ -290,6 +293,13 @@ describe('what it cannot read', () => {
     expect(lines('page_label_guards')[0]).toMatchObject({ page_slug: 'a' });
   });
 
+  test('a number in the frontmatter that would be rounded keeps every digit in the Markdown', () => {
+    const [[key, value], index] = pageRows(1, 'default', 'a', { frontmatter: { acct: 'N', list: [1, 2.5, 1e3], rate: 0.1, year: 2026, max: 9007199254740991, half: 'H' } }) as [[string, string], [string, string]];
+    const { root, lines } = exported('exact-numbers', [OPEN, [key, value.replace('"N"', '9007199254740993').replace('"H"', '0.50')], index]);
+    expect(parseMarkdown(readFileSync(join(root, 'pages', 'default', 'a.md'), 'utf8'), 'a.md').frontmatter).toEqual({ acct: '9007199254740993', list: [1, 2.5, 1000], rate: 0.1, year: 2026, max: 9007199254740991, half: 0.5, visibility: 'private' });
+    expect(lines('pages')).toHaveLength(1);
+  });
+
   test('no fact or take of a page comes back with it, and its text is kept as it was stored', async () => {
     const home = join(work, 'tables-home'), marker = (type: string, end: string): string => `<!--- gbrain:${type}:${end} -->`;
     const facts = (...rows: string[]): string => `${marker('facts', 'begin')}\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|${'---|'.repeat(10)}\n${rows.map((row, i) => `| ${i + 1} | ${row}\n`).join('')}${marker('facts', 'end')}`;
@@ -301,19 +311,23 @@ describe('what it cannot read', () => {
       'people/b': { compiled_truth: `Intro b\n\n${facts(row('three', `\`${marker('facts', 'end')}\``), row('four'))}\n\nEnd b` },
       'people/c': { compiled_truth: 'Intro c', timeline: `- 2026-01-01 | met\n\n${facts(row('five'))}` },
       'people/d': { compiled_truth: `Intro d\n\n${facts(row('six')).replace(marker('facts', 'end'), '')}` },
-      'people/e': { compiled_truth: 'Intro e, which has no table' },
+      // Takes between lines an author wrote from memory, which an import repairs, and a facts line that appears when the takes are cut out of it.
+      'people/f': { compiled_truth: `Intro f\n\n${takes.replaceAll('<!---', '<!--')}\n\nEnd f` },
+      'people/g': { compiled_truth: `Intro g\n\n${facts(row('seven')).replace(':begin', `:be${marker('takes', 'begin')}${marker('takes', 'end')}gin`)}\n\nEnd g` },
+      'people/h': { compiled_truth: `Intro h\n\n${takes.replaceAll('<!---', '<!--').split('\n').slice(0, -1).join('\n')}\n\nAfter a table with no end line` },
+      'people/i': { compiled_truth: 'Intro i, which has no table' },
     };
     const { root, summary } = exported('tables', [OPEN, ...Object.entries(pages).flatMap(([slug, page], i) => pageRows(i + 1, 'default', slug, page))]);
-    const stored = readFileSync(join(root, 'pages-with-tables.jsonl'), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line)), withTables = Object.keys(pages).slice(0, 4);
+    const stored = readFileSync(join(root, 'pages-with-tables.jsonl'), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line)), withTables = Object.keys(pages).slice(0, 7);
     expect(summary.tables_left_out.map(page => page.slug)).toEqual(withTables);
     expect(stored).toEqual(withTables.map((slug, i) => ({ id: i + 1, source_id: 'default', slug, timeline: '', ...pages[slug] })));
     const texts = Object.keys(pages).map(slug => readFileSync(join(root, 'pages', 'default', `${slug}.md`), 'utf8'));
     expect(texts.join('')).not.toMatch(/Ambermarble|gbrain:/);
-    for (const kept of ['Intro a', 'Middle a', 'End a', 'Intro b', 'End b', 'Intro c', 'met', 'Intro d', 'Intro e, which has no table']) expect(texts.join('')).toContain(kept);
+    for (const kept of ['Intro a', 'Middle a', 'End a', 'Intro b', 'End b', 'Intro c', 'met', 'Intro d', 'Intro f', 'End f', 'Intro g', 'End g', 'Intro h', 'Intro i, which has no table']) expect(texts.join('')).toContain(kept);
     mkdirSync(home);
     const gbrain = async (...args: string[]): Promise<string> => { const run = await runCli(args, { home, cwd: home, timeoutMs: 110_000 }); expect(run.exitCode, run.stderr).toBe(0); return run.stdout; };
     await gbrain('init', '--pglite', '--no-embedding');
-    expect(JSON.parse(await gbrain('import', join(root, 'pages', 'default'), '--source', 'default', '--no-embed', '--json'))).toMatchObject({ imported: 5, skipped: 0, errors: 0 });
+    expect(JSON.parse(await gbrain('import', join(root, 'pages', 'default'), '--source', 'default', '--no-embed', '--json'))).toMatchObject({ imported: 8, skipped: 0, errors: 0 });
     expect((await gbrain('recall', '--grep', 'Ambermarble', '--json')) + (await gbrain('takes', 'list', '--json')) + (await gbrain('search', 'Ambermarble', '--json'))).not.toContain('Ambermarble ');
     // Nobody but the owner sees the pages until the owner opens them.
     for (const member of ['owner-example', 'member-example']) await gbrain('access', 'member', 'add', member);

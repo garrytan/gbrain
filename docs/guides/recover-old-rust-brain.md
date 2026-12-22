@@ -52,11 +52,14 @@ Import the pages into a new brain:
 
 ```bash
 gbrain init --pglite --path ~/.gbrain/recovered.pglite
+gbrain stats
 gbrain import ~/old-brain-export/pages/default --source default
 ```
 
-The `--path` makes sure the brain is new and empty; name another one if that folder is already there. Do not import into a brain
-that has pages: a page with the same name would be replaced. From then on your config names the new brain.
+Stop unless the first line of `gbrain stats` says 0 pages. Any other number means that these commands go to a brain that has pages, and the
+import would replace every page there that has the same name. That happens when the folder after `--path` was already a brain, when
+`GBRAIN_BRAIN_ID`, `GBRAIN_DATABASE_URL` or `DATABASE_URL` is set, or when you are in the folder of a mounted brain. Name another
+folder, unset the variable, or go to your home folder, and start again. From then on your config names the new brain.
 
 Add `--no-embed` to each import if the brain has no embedding key. The import should end with `0 pages skipped`. If it skips any, it
 names each one and says why. Your agent finds none of the pages yet: see [below](#let-your-agent-read-the-pages).
@@ -113,8 +116,9 @@ A page can hold a table of facts or takes, between lines such as `<!--- gbrain:f
 script leaves these tables out of the Markdown. A row in one can have been withdrawn, replaced or purged without a mark in the table,
 and an import would make it current again. So no fact or take comes into the new brain by itself.
 
-`manifest.json` lists those pages under `tables_left_out`, and `pages-with-tables.jsonl` has their full text as it was stored. When a
-table has no end line, everything after its first line is left out of the Markdown too.
+`manifest.json` lists those pages under `tables_left_out`, and `pages-with-tables.jsonl` has their full text as it was stored. More
+than the table can be missing from the Markdown. When a table has no end line, everything after its first line is left out. The same
+goes for a page that only mentions such a line in its text. Look at the listed pages, and copy back what you want to keep.
 
 Every fact and take is also a line in `records/facts.jsonl` or `records/takes.jsonl`. Have your agent go through them with you, and
 save again what is still true. The `status` on each line helps:
@@ -146,10 +150,12 @@ If `gbrain put` refuses the page, it says why:
 If the answer has a `duplicate_revision`, the new brain already has a page with the same `id:` line, title and text, and
 no second page was saved. Change or remove the `id:` line if you want both.
 
-An import carries over a page's text, title, type, tags, timeline and frontmatter. These come out only as JSON, because
-gbrain has no import for them: facts, takes, link context, open loops and the reasons they were closed, raw data, the
-ingest log, jobs, settings, page versions and access rules. Give the files to your agent, or read them yourself, and save
-again what still matters.
+An import carries over a page's text, title, type, tags, timeline and frontmatter. A long number in the frontmatter that gbrain would
+round, such as an account number of 16 digits or more, is written as text so that it keeps every digit.
+
+These come out only as JSON, because gbrain has no import for them: facts, takes, link context, open loops and the reasons they were
+closed, raw data, the ingest log, jobs, settings, page versions and access rules. Give the files to your agent, or read them yourself,
+and save again what still matters.
 
 The JSON files do not say who could read a record. Treat all of them as private.
 

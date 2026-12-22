@@ -159,7 +159,7 @@ interface Context {
   pageIds: Map<string, number>;
   deletedPages: Set<number>;
   /** The withdrawal and purge ledgers: who a claim was withdrawn or purged for, by `<source> NUL <visibility> NUL <claim hash>`, and every `<source> NUL <visibility>` in them. */
-  withdrawals: Map<string, string[]>;
+  withdrawals: Map<string, Array<{ subject: string; purge: boolean }>>;
   withdrawnFrom: Set<string>;
   bodies: Map<number, Body>;
   manifest: Map<number, ManifestRow[]>;
@@ -214,9 +214,9 @@ function readContext(table: RedbTable, summary: RecoverSummary): Context {
     ctx.pageIds.set(`${record.source_id}\0${record.slug}`, record.id);
     if (record.deleted_at_us != null) ctx.deletedPages.add(record.id);
   }
-  for (const type of [[0x74, 0x01], [0x46, 0x0F]]) for (const [key] of table.entries(Buffer.from(type))) {
+  for (const purge of [false, true]) for (const [key] of table.entries(Buffer.from(purge ? [0x46, 0x0F] : [0x74, 0x01]))) {
     const [source, visibility, subject, hash] = key.toString('utf8', 2).split('\0') as [string, string, string, string];
-    addTo(ctx.withdrawals, `${source}\0${visibility}\0${hash}`, subject);
+    addTo(ctx.withdrawals, `${source}\0${visibility}\0${hash}`, { subject, purge });
     ctx.withdrawnFrom.add(`${source}\0${visibility}`);
   }
   return ctx;
@@ -257,11 +257,11 @@ export function claimHashes(claim: string): string[] {
   return [current, first].map(text => createHash('sha256').update(text).digest('hex'));
 }
 
-/** Whether a fact is in one of the ledgers, by the engine's rules: for everyone, for who it is about, or, when that name has no page, for any name. */
+/** Whether a fact is in one of the ledgers, by the engine's rules: for everyone, for who it is about, or, when that name has no page, for any name. A withdrawal, but not a purge, also goes by the memory page the fact is on. */
 function isWithdrawn(ctx: Context, fact: Record<string, any>): boolean {
   const source = fact.source_id, holder = fact.source_markdown_slug ?? '', entity = fact.entity_slug ?? null;
   const page = ctx.pageIds.get(`${source}\0${entity}`), nameOnly = entity !== null && !entity.includes('/') && (page === undefined || ctx.deletedPages.has(page));
-  const covers = (subject: string): boolean => holder.startsWith(MEMBER_PAGE_PREFIX) ? subject === holder
+  const covers = ({ subject, purge }: { subject: string; purge: boolean }): boolean => purge ? subject === '*' || subject === entity || nameOnly : holder.startsWith(MEMBER_PAGE_PREFIX) ? subject === holder
     : subject === '*' || subject === entity || (holder === SCOPE_PAGE_SLUG && subject === holder) || (nameOnly && !subject.startsWith(MEMBER_PAGE_PREFIX) && subject !== SCOPE_PAGE_SLUG);
   return claimHashes(String(fact.fact)).some(hash => ctx.withdrawals.get(`${source}\0${fact.visibility}\0${hash}`)?.some(covers));
 }
@@ -292,6 +292,30 @@ function labelsOf(kind: string, key: Buffer, record: Record<string, any>, ctx: C
     if (ctx.deletedPages.has(id)) labels[`${page[1] ?? 'page'}_deleted`] = true;
   }
   return labels;
+}
+
+/** Any spelling of a line that opens or closes a table of facts or takes. */
+const TABLE_MARKER = /gbrain:(?:facts|takes):(end)?/g;
+/**
+ * A page's text without its tables of facts and takes, as gbrain hides them from others. What that leaves of a table (another
+ * spelling, which an import repairs, or a line the cut put together) goes as well: from the first such line to the last, or to
+ * the end of the text when that one closes nothing.
+ */
+function withoutTables(text: string): string {
+  let left = stripTakesFence(stripFactsFence(text));
+  for (let found = [...left.matchAll(TABLE_MARKER)]; found.length > 0; found = [...left.matchAll(TABLE_MARKER)]) {
+    const last = found.at(-1)!, lineEnd = last[1] ? left.indexOf('\n', last.index) : -1;
+    left = left.slice(0, left.lastIndexOf('\n', found[0]!.index) + 1) + (lineEnd === -1 ? '' : left.slice(lineEnd + 1));
+  }
+  return left;
+}
+
+/** The numbers of a page's frontmatter that JavaScript would round, as text: `9007199254740993` is an account, not a quantity. */
+function exactNumbers(value: Buffer): unknown {
+  const reviver = function (this: unknown, _: string, held: unknown, context?: { source?: string }): unknown {
+    return typeof held === 'number' && (context?.source?.replace(/e.*$/i, '').replace(/\D/g, '').replace(/^0+/, '').length ?? 0) > 15 && String(held) !== context!.source ? context!.source : held;
+  };
+  return (JSON.parse(value.toString('utf8'), reviver) as Record<string, unknown>).frontmatter;
 }
 
 /** Writes all of `data`: one write call may take only part of it, on a full disk without an error. */
@@ -384,18 +408,18 @@ function writeRecords(table: RedbTable, out: Output, summary: RecoverSummary): v
     // The record's own text is copied as stored: parsing and printing it again would round large numbers.
     out.line(kind, `${JSON.stringify({ kind, key_hex: SECRET_KEYS.has(kind) ? OMITTED : key_hex, ...(parts && !SECRET_KEYS.has(kind) ? { key_parts: parts } : {}), ...labels }).slice(0, -1)},"record":${text}}`);
     count(summary.exported, kind);
-    if (kind === 'pages' && record) exportPage(table, ctx, out, summary, key, record);
+    if (kind === 'pages' && record) exportPage(table, ctx, out, summary, [key, value], record);
   }
   const accounted = Object.values(summary.exported).reduce((a, b) => a + b, summary.index_entries + summary.unreadable.filter(u => u.kind !== 'page body' && u.kind !== 'newest save').length);
   if (summary.records !== table.length || accounted !== summary.records) throw new RecoverError('count_mismatch', `The store holds ${table.length} records and ${accounted} were accounted for. Nothing was exported.`);
   summary.complete = summary.unreadable.length === 0;
 }
 
-function exportPage(table: RedbTable, ctx: Context, out: Output, summary: RecoverSummary, key: Buffer, record: Record<string, any>): void {
+function exportPage(table: RedbTable, ctx: Context, out: Output, summary: RecoverSummary, [key, value]: [Buffer, Buffer], record: Record<string, any>): void {
   const deleted = record.deleted_at_us != null;
   try {
-    const body = bodyOf(table, ctx, record), withoutTables = (text: string): string => stripTakesFence(stripFactsFence(text)), { id, source_id, slug } = record;
-    const page = { ...record, compiled_truth: withoutTables(body.truth), timeline: withoutTables(body.timeline) } as unknown as Page;
+    const body = bodyOf(table, ctx, record), { id, source_id, slug } = record;
+    const page = { ...record, frontmatter: exactNumbers(value), compiled_truth: withoutTables(body.truth), timeline: withoutTables(body.timeline) } as unknown as Page;
     if (page.compiled_truth !== body.truth || page.timeline !== body.timeline) {
       summary.tables_left_out.push({ id, source_id, slug });
       out.line('../pages-with-tables', JSON.stringify({ id, source_id, slug, compiled_truth: body.truth, timeline: body.timeline }));
