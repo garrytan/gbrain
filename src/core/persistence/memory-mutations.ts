@@ -14,6 +14,7 @@ import { isNullLikeEntity } from '../facts/write-single.ts';
 import { isFactWithdrawn, planFactWithdrawal } from '../facts/withdrawal.ts';
 import { inferFactSubject, isEntityInferenceEnabled, type InferredVia } from '../facts/subject-infer.ts';
 import { isHoldingSlug, parseFactsFence, UNATTRIBUTED_MEMORY_SLUG } from '../facts-fence.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { isSegmentedPage, withoutBody } from '../page-body/page-shape.ts';
 import { segmentedRememberRefusal, type RememberCarry } from './verb-errors.ts';
 import { materializedPage, segmentedOverCeiling } from './segmented-apply.ts';
@@ -123,7 +124,7 @@ async function planRememberTarget(ctx: OperationContext, sourceId: string, sourc
   }
   const whole = inferred && snapshot && isSegmentedPage(snapshot.page) ? await materializedPage(ctx.engine, snapshot.page) : snapshot?.page;
   if (inferred && (await isFactWithdrawn(ctx.engine, sourceId, inferred.visibility, inferred.fact, slug)
-    || parseFactsFence(whole!.compiled_truth).warnings.length)) throw new InferredTargetRejected('ENTITY_LINK_FAILED');
+    || fenceRewriteWarnings(parseFactsFence(whole!.compiled_truth)).length)) throw new InferredTargetRejected('ENTITY_LINK_FAILED');
   // Preserve the stub guard: a fallback name remains DB-only until a real
   // entity page exists. No placeholder entity page is created by remember; a
   // fact without an entity is a row of memory/unattributed, created on first use (GBRA-190 G4),
@@ -312,8 +313,11 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
   if (!source || source.archived) throw sourceInactive(sourceId);
   assertStorageSourceWriter(ctx, sourceId, source.role, {});
   await refuseGuestSourceWrite(ctx.engine, sourceId, () => Promise.resolve(principal), 'remember');
-  const { parseTtlParam } = await import('../ops/facts.ts');
-  const validUntil = parseTtlParam(p.ttl);
+  const [{ parseTtlParam }, { assertTtlAfterValidFrom }] = await Promise.all([
+    import('../ops/facts.ts'),
+    import('../facts/ttl-parse.ts'),
+  ]);
+  const validUntil = assertTtlAfterValidFrom(parseTtlParam(p.ttl), p.valid_from, verbError);
   const entity = typeof p.entity === 'string' && !isNullLikeEntity(p.entity) ? p.entity.trim() : null;
   const resolved = entity ? await resolveRememberEntity(ctx, sourceId, entity) : null;
   // GST-359 C2: a remote member's fact is private, on its member page, and never inferred onto another page.
@@ -520,7 +524,7 @@ async function resolveRememberEntity(ctx: OperationContext, sourceId: string, en
   const { entityReferenceCandidates, resolveEntitySlugWithSource, resolveStrictEntityReference } = await import('../entities/resolve.ts');
   if (entity.includes('/')) return (await resolveEntitySlugWithSource(ctx.engine, sourceId, entity))!;
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
-  const strict = await resolveStrictEntityReference(ctx.engine, sourceId, entity, { sameName: true, excludePrivate, forCaller: true });
+  const strict = await resolveStrictEntityReference(ctx.engine, sourceId, entity, { sameName: true, excludePrivate, forCaller: true, wholeWordBasename: true });
   if (strict.slug !== null) return { slug: strict.slug };
   const candidates = await entityReferenceCandidates(ctx.engine, sourceId, entity, { excludePrivate, forCaller: true });
   if (strict.miss === 'no_page' && !candidates.length) {

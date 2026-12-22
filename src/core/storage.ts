@@ -383,6 +383,25 @@ export async function hashStoredObject(storage: StorageBackend, path: string): P
   return { size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
 }
 
+/**
+ * Stream-hash an existing stored object and check whether its size and SHA-256
+ * match the caller's bytes. Any read/probe failure fails closed (false) so an
+ * unverified object is never adopted.
+ */
+export async function storedObjectMatchesHash(
+  storage: StorageBackend,
+  path: string,
+  expectedSha256: string,
+  expectedSize: number,
+): Promise<boolean> {
+  try {
+    const stored = await hashStoredObject(storage, path);
+    return stored.size === expectedSize && stored.sha256 === expectedSha256;
+  } catch { // silent-read-ok: probe failure fails closed so an unverified existing object is never adopted
+    return false;
+  }
+}
+
 /** Upload a file under the hash the caller recorded; a file that changed since then is refused before it is published. */
 export async function uploadUnchangedFile(
   storage: StorageBackend,

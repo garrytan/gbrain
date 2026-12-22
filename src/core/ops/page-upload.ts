@@ -23,7 +23,6 @@ import { isWriteRequestId } from '../persistence/types.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
 import { submissionAuthority } from '../persistence/authority.ts';
 import { pageNotVisibleError } from '../persistence/page-visibility.ts';
-import { assertLargePageAdmission } from '../persistence/large-page-guard.ts';
 import { sha256 } from '../persistence/digest.ts';
 import { isTerminal, type Principal, type WriteRequest } from '../persistence/model.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
@@ -395,18 +394,21 @@ const commit_page_upload: Operation = {
       ...Object.fromEntries(PUT_PAGE_FLAGS.filter(key => p[key] !== undefined).map(key => [key, p[key]])),
       ...(p.wait_ms !== undefined ? { wait_ms: p.wait_ms } : {}) };
     if (!submitted && row.mode === 'replace') {
+      await submissionAuthority(ctx, 'put_page', row.source_id, row.source_incarnation, row.slug);
       const current = await ctx.engine.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
       if (current?.revision !== row.base_revision) {
         await abortUpload(ctx.engine, row.id);
         throw revisionChanged(row.slug, row.source_id);
       }
-      if (ctx.remote !== false) await assertLargePageAdmission(ctx.engine, row.slug, row.source_id, params);
     }
     try {
       // pages-02: the source was fixed at begin, so a commit that names none re-checks that a new page was not meanwhile written in one other source.
       return await submitPageMutation(ctx, { operation: 'put_page', params, stagedBody: true, ...(row.mode === 'create' ? { unsourcedForkGuard: true as const } : {}) });
     } catch (error) {
-      if (row.mode === 'replace' && error instanceof OperationError && error.code === 'revision_conflict') throw revisionChanged(row.slug, row.source_id);
+      if (row.mode === 'replace' && error instanceof OperationError && error.code === 'revision_conflict') {
+        await abortUpload(ctx.engine, row.id);
+        throw revisionChanged(row.slug, row.source_id);
+      }
       throw error;
     } finally {
       await settleCommit(ctx, principal, row).catch(() => undefined);
