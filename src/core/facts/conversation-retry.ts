@@ -171,6 +171,13 @@ export function refuseCorruptReceipt(run: RetryRun, slug: string, repair: boolea
     message: `${message}. Preview this page with gbrain extract-conversation-facts --source-id ${run.sourceId} --slug ${slug} --retry-paused --dry-run.` });
 }
 
+/** Skips a --since run of an unfinished page whose sections another run already saved. */
+export function skipSavedSections(run: RetryRun & { result: { pages_skipped_since: number } }, slug: string): { newEndIso: null } {
+  run.result.pages_skipped_since++;
+  process.stderr.write(`[extract-conversation-facts] SKIP ${slug}: earlier runs saved sections of this unfinished page, which a --since run would discard; nothing was extracted. Continue it without --since: gbrain extract-conversation-facts --source-id ${run.sourceId} --slug ${slug}${run.retryPaused ? ' --retry-paused' : ''}${run.includeCron ? ' --include-cron' : ''}\n`);
+  return { newEndIso: null };
+}
+
 export function notePaused(run: RetryRun, slug: string, receipt: RetryReceipt, skipped: boolean) {
   const r = run.result;
   const { attempts, last_error_code, last_window, first_failed_at, last_failed_at, context_summary } = receipt;

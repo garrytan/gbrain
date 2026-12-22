@@ -50,8 +50,10 @@ import { extractionInputTruncatedEntry } from '../../src/commands/doctor/checks/
 import { computeConversationFactsBacklogCheck } from '../../src/commands/doctor/checks/search-eval.ts';
 import type { DoctorContext } from '../../src/commands/doctor/context.ts';
 import { listExtractionInputReceipts } from '../../src/core/engine-sql/doctor-derived.ts';
+import { _resetLlmCacheForTests } from '../../src/core/conversation-parser/llm-base.ts';
 import { BudgetExhausted } from '../../src/core/budget/budget-tracker.ts';
 import { managedBrain } from './managed-brain.ts';
+import { withEnv } from './with-env.ts';
 import { submitPageMutation } from '../../src/core/persistence/page-mutations.ts';
 import { declarePersistenceProtocol } from '../../src/core/persistence/protocol.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
@@ -789,6 +791,43 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
     }
     expect(await readConversationReceipt(engine, slug)).toBeNull();
     expect((await run()).pages_skipped_completed).toBe(1);
+  });
+
+  test('a --since run that would skip saved sections never pays for the fallback parser first', async () => {
+    const engine = opts.getEngine();
+    const slug = `${TEST_SLUG_PREFIX}since-parser`;
+    await engine.putPage(slug, { type: 'conversation', title: 'Novel format', timeline: '', frontmatter: {},
+      compiled_truth: Array.from({ length: 4 }, (_, i) => `April ${i + 1} // ALICE // section ${i + 1}\nApril ${i + 1} // BOB // agreed`).join('\n') });
+    let parses = 0;
+    __setChatTransportForTests(async (): Promise<ChatResult> => {
+      parses++;
+      return makeChatResult(JSON.stringify(Array.from({ length: 4 }, (_, i) => [
+        { speaker: 'Alice Example', timestamp: `2026-04-0${i + 1}T09:00:00Z`, text: `[${slug}#W${i + 1}] Let us lock option ${i + 1}.` },
+        { speaker: 'Bob Demo', timestamp: `2026-04-0${i + 1}T09:01:00Z`, text: `[${slug}#W${i + 1}] Agreed.` },
+      ]).flat()));
+    });
+    let failure: Error | null = new BudgetExhausted('cap', { reason: 'cost', spent: 1, cap: 1 });
+    const run = async (extra: Partial<ExtractConversationFactsCoreOpts> = {}) => {
+      _resetLlmCacheForTests();
+      await engine.executeRaw('DELETE FROM conversation_parser_llm_cache');
+      return withEnv({ ANTHROPIC_API_KEY: 'sk-test' }, () => runCore(engine, { sourceId: 'default', slugs: [slug], noEmbed: true, sleepMs: 0, extractor: async (input) => {
+        if (failure && Number(MARKER_RE.exec(input.turnText)![2]) === 3) throw failure;
+        return [];
+      }, ...extra }));
+    };
+    try {
+      await engine.setConfig('conversation_parser.llm_fallback_enabled', 'true');
+      await run();
+      failure = Object.assign(new Error('bad answer'), { extractionReason: 'malformed_output' });
+      await run();
+      expect(await readConversationReceipt(engine, slug)).toMatchObject({ kind: 'extraction_retry_pending' });
+      expect(parses).toBeGreaterThan(0);
+      parses = 0;
+      failure = null;
+      for (let i = 0; i < 2; i++) expect(await run({ sinceIso: '2026-04-03T12:00:00Z' })).toMatchObject({ pages_skipped_since: 1 });
+      expect(parses).toBe(0);
+      expect(await run()).toMatchObject({ pages_processed: 1, segments_processed: 2 });
+    } finally { await engine.setConfig('conversation_parser.llm_fallback_enabled', 'false'); }
   });
 
   test('a --since retry cut by a cost cap resumes from its own saved sections', async () => {

@@ -246,7 +246,7 @@ import {
 import { ConversationBodyTooLargeError, CONVERSATION_BODY_MAX_BYTES, readConversationInput } from '../core/conversation-parser/body.ts';
 import { CONVERSATION_WINDOW_BYTES, type ConversationWindow } from '../core/page-body/segment-conversation.ts';
 import { setExtractionReceiptChecked, type InputTruncated } from '../core/extraction-watermark.ts';
-import { clearCompletedRetry, conversationFallbackModel, isRetry, notePaused, recordWindowFailure, refuseCorruptReceipt, retryGate, retryReceipts, retrySettings, type RetryGate, type RetryRun } from '../core/facts/conversation-retry.ts';
+import { clearCompletedRetry, conversationFallbackModel, isRetry, notePaused, recordWindowFailure, refuseCorruptReceipt, retryGate, retryReceipts, retrySettings, skipSavedSections, type RetryGate, type RetryRun } from '../core/facts/conversation-retry.ts';
 import { conversationSkip } from '../core/facts/conversation-skip.ts';
 import { runLlmFallback } from '../core/conversation-parser/llm-fallback.ts';
 import { FAILED_EXIT_CODE } from '../core/exit-codes.ts';
@@ -830,6 +830,8 @@ async function processPage(
   // Body cap check first — pre-parse, pre-segment, pre-extraction.
   if (await skippedForSize(state, snapshot, gate)) return { newEndIso: null };
   const narrowed = sinceIso !== undefined && isRetry(gate.observed);
+  // A --since run can't finish a page with failed runs behind it, and saving its own progress would discard the sections already paid for.
+  const savedByOthers = narrowed && !state.force && await hasWholePageProgress(state.engine, page.id, snapshot.versionToken);
 
   // v0.41.13.0: thread the full Page through the orchestrator so D8
   // date-derivation chain (frontmatter.date > effective_date >
@@ -880,6 +882,7 @@ async function processPage(
     parseResult.phase === 'no_match' &&
     state.llmFallbackModel
   ) {
+    if (savedByOthers) return skipSavedSections(state, page.slug); // before the paid parse: which run saved them can't be told without it
     const fallbackMessages = await runLlmFallback({
       modelStr: state.llmFallbackModel,
       body,
@@ -959,12 +962,7 @@ async function processPage(
     pattern: parseResult.matched_pattern_id ?? parseResult.phase, fallbackDate,
   });
 
-  // A --since run can't finish a page with failed runs behind it, and saving its own progress would discard the sections already paid for.
-  if (narrowed && !state.force && !await readWholePageProgress(state.engine, progressCtx) && await hasWholePageProgress(state.engine, progressCtx)) {
-    state.result.pages_skipped_since++;
-    process.stderr.write(`[extract-conversation-facts] SKIP ${page.slug}: earlier runs saved sections of this unfinished page, which a --since run would discard; nothing was extracted. Continue it without --since: gbrain extract-conversation-facts --source-id ${state.sourceId} --slug ${page.slug}${state.retryPaused ? ' --retry-paused' : ''}\n`);
-    return { newEndIso: null };
-  }
+  if (savedByOthers && !await readWholePageProgress(state.engine, progressCtx)) return skipSavedSections(state, page.slug);
 
   if (state.dryRun) {
     const remaining = await filterDryRunRemainingSegments(state.engine, progressCtx, segments, state.force);
