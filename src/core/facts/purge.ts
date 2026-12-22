@@ -98,6 +98,9 @@ export interface PurgePlan {
 /** One stored statement a purge deletes. `about` is the entity it is keyed to, `page` and `row` the page table row that holds it, `date` its event or start date. */
 export interface PurgeStatement { store: 'facts' | 'takes' | 'write_gate_holds' | 'take_proposals' | 'open_loops' | 'facts_table' | 'takes_table'; id?: number; about?: string | null; page?: string | null; row?: number | null; date?: string | null; text: string }
 
+/** What a purge's DELETE of one statement row returns, compared with the row the user confirmed. */
+type GoneStatement = { id: number; about: string | null; date: string | null; text: string };
+
 /** The refusal every route but the trusted local CLI gets (same envelope on stdio, HTTP and thin clients). */
 export function purgeHostOnly(id: unknown): OperationError {
   const ref = typeof id === 'string' || typeof id === 'number' ? String(id) : '<fact-id>';
@@ -239,8 +242,8 @@ export async function planFactPurge(engine: BrainEngine, target: PurgeTarget, al
 
 /**
  * Rows of the affected pages' facts and takes tables the purge drops that no planned row stands for: a line saved to the
- * page but not extracted yet, for example. A planned row stands for one table row, the one with its page, number and
- * text. The match is dropPurgedFenceRows' under the tombstones this purge writes.
+ * page but not extracted yet, for example. A planned row stands for one table row, the one with its page, number, text
+ * and, where the table gives them, its entity and date. The match is dropPurgedFenceRows' under the tombstones this purge writes.
  */
 async function unstoredTableRows(engine: BrainEngine, target: PurgeTarget, plan: PurgePlan): Promise<PurgeStatement[]> {
   if (!plan.pages.length) return [];
@@ -257,7 +260,8 @@ async function unstoredTableRows(engine: BrainEngine, target: PurgeTarget, plan:
     const found: PurgeStatement[] = [...facts.map(f => ({ store: 'facts_table' as const, about: f.entity ?? null, page, row: f.rowNum, date: f.validFrom || null, text: f.claim })),
       ...takes.map(t => ({ store: 'takes_table' as const, about: null, page, row: t.rowNum, date: t.sinceDate || null, text: t.claim }))];
     for (const row of found) {
-      const i = planned.findIndex(s => row.store === `${s.store}_table` && s.page === page && s.row === row.row && s.text === row.text);
+      const i = planned.findIndex(s => row.store === `${s.store}_table` && s.page === page && s.row === row.row && s.text === row.text
+        && (!row.about || row.about === s.about) && (!row.date || s.date?.startsWith(row.date) === true));
       if (i < 0) rows.push(row); else planned.splice(i, 1);
     }
   };
@@ -703,22 +707,23 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
         + (await tx.executeRaw(`DELETE FROM decide_proposals WHERE source_id=$1 AND (new_fact_id=ANY($2::bigint[]) OR old_fact_id=ANY($2::bigint[])) RETURNING 1`, [p.sourceId, ids])).length
         + (await tx.executeRaw(`DELETE FROM trust_proposals WHERE source_id=$1 AND ((target_table='facts' AND target_id=ANY($2::bigint[])) OR (related_table='facts' AND related_id=ANY($2::bigint[]))
             OR (target_table='takes' AND target_id=ANY($3::bigint[])) OR (related_table='takes' AND related_id=ANY($3::bigint[]))) RETURNING 1`, [p.sourceId, ids, plan.takes.map(t => t.id)])).length;
-      const loopIds = (await tx.executeRaw<{ id: string }>('DELETE FROM open_loops WHERE source_id=$1 AND fact_id=ANY($2::bigint[]) RETURNING id::text AS id', [p.sourceId, ids])).map(r => r.id);
-      const loops = loopIds.length;
+      const loopRows = await tx.executeRaw<GoneStatement>(`DELETE FROM open_loops WHERE source_id=$1 AND fact_id=ANY($2::bigint[])
+        RETURNING id,counterparty_slug AS about,(due_at AT TIME ZONE 'UTC')::date::text AS date,summary AS text`, [p.sourceId, ids]);
+      const loops = loopRows.length;
       // #5575: held writes carrying the claim (fact text or take claim) and the gate receipts naming purged rows or those holds.
-      const holdIds = (await tx.executeRaw<{ id: string }>(`DELETE FROM write_gate_holds WHERE source_id=$1
-          AND gbrain_fact_fingerprint(COALESCE(payload->>'fact', payload->>'claim', ''))=$2 RETURNING id::text AS id`, [p.sourceId, current.fact_hash])).map(r => r.id);
+      const holdRows = await tx.executeRaw<GoneStatement>(`DELETE FROM write_gate_holds WHERE source_id=$1 AND gbrain_fact_fingerprint(COALESCE(payload->>'fact', payload->>'claim', ''))=$2
+          RETURNING id,payload->>'entity_slug' AS about,NULL AS date,COALESCE(payload->>'fact',payload->>'claim','') AS text`, [p.sourceId, current.fact_hash]);
+      const holdIds = holdRows.map(r => String(r.id));
       const gateReceipts = (await tx.executeRaw(`DELETE FROM write_gate_receipts WHERE (target_table='facts' AND target_id=ANY($1::text[]))
           OR (target_table='takes' AND target_id=ANY($2::text[])) OR (target_table='write_gate_holds' AND target_id=ANY($3::text[])) RETURNING 1`,
         [ids.map(String), plan.takes.map(t => String(t.id)), holdIds])).length;
-      const proposalIds = (await tx.executeRaw<{ id: string }>('DELETE FROM take_proposals WHERE source_id=$1 AND gbrain_fact_fingerprint(claim_text)=$2 RETURNING id::text AS id', [p.sourceId, current.fact_hash])).map(r => r.id);
-      const proposals = proposalIds.length;
-      // These writers do not take the source lock, so one can commit after the plan above: delete exactly what was confirmed, or nothing.
-      const confirmed = (store: PurgeStatement['store'], ids: string[]) => {
-        const seen = plan.statements.filter(s => s.store === store).map(s => String(s.id));
-        return seen.length === ids.length && seen.every(id => ids.includes(id));
-      };
-      if (!confirmed('write_gate_holds', holdIds) || !confirmed('take_proposals', proposalIds) || !confirmed('open_loops', loopIds)) throw changedSinceDryRun(p);
+      const proposalRows = await tx.executeRaw<GoneStatement>('DELETE FROM take_proposals WHERE source_id=$1 AND gbrain_fact_fingerprint(claim_text)=$2 RETURNING id,NULL AS about,NULL AS date,claim_text AS text', [p.sourceId, current.fact_hash]);
+      const proposals = proposalRows.length;
+      // These writers do not take the source lock, so one can add or rewrite a row after the plan above: delete exactly what was confirmed, or nothing.
+      const same = (rows: GoneStatement[]) => JSON.stringify(rows.map(r => [Number(r.id), r.about, r.date, r.text]).sort((a, b) => Number(a[0]) - Number(b[0])));
+      for (const [store, rows] of [['write_gate_holds', holdRows], ['take_proposals', proposalRows], ['open_loops', loopRows]] as const) {
+        if (same(rows) !== same(plan.statements.filter(s => s.store === store) as GoneStatement[])) throw changedSinceDryRun(p);
+      }
       const notices = (await tx.executeRaw(`UPDATE core_edit_notices SET base_text=NULL WHERE source_id=$1 AND strpos(lower(base_text),$2)>0 RETURNING 1`,
         [p.sourceId, current.fact.toLowerCase()])).length;
       const facts = (await tx.executeRaw('DELETE FROM facts WHERE id=ANY($1::bigint[]) AND source_id=$2 RETURNING id', [ids, p.sourceId])).length;

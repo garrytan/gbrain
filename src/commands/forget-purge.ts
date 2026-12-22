@@ -74,6 +74,9 @@ type Report = { store: string; status: string; removed?: number; remaining?: num
 type Statement = { store: string; id?: number; about?: string | null; page?: string | null; row?: number; date?: string; same_text: boolean; text?: string };
 const STATEMENT_NOUN: Record<string, string> = { facts: 'fact', takes: 'take', write_gate_holds: 'held write', take_proposals: 'proposed take', open_loops: 'open loop', facts_table: 'facts table row', takes_table: 'takes table row' };
 
+/** One line with every control and text-direction character spelled out: stored text (a slug, a table's date cell) must not hide or move what the user reads before confirming. */
+const visibleLine = (line: string) => line.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, c => `\\u{${c.codePointAt(0)!.toString(16)}}`);
+
 /** Human receipt: residuals first, then (dry run) each statement it would delete, then each swept store. Never repeats the purged claim's own text. */
 export function renderPurgeReceipt(r: Record<string, unknown>): string {
   const lines: string[] = [];
@@ -99,7 +102,7 @@ export function renderPurgeReceipt(r: Record<string, unknown>): string {
   }
   if (typeof r.completion === 'string') lines.push('', `Completion: ${r.completion}${r.request_id ? ` (request ${r.request_id})` : ''}`);
   for (const n of (r.next as string[] | undefined) ?? []) lines.push(`Next: ${n}`);
-  return lines.join('\n') + '\n';
+  return lines.map(visibleLine).join('\n') + '\n';
 }
 
 /** Test seam: the terminal probe and the typed-token reader (defaults: isInteractive and a stderr prompt). */

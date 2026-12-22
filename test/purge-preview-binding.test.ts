@@ -72,6 +72,21 @@ beforeEach(async () => {
     for (const table of ['persistence_effects', 'persistence_requests', 'fact_purges', 'take_purges', 'take_proposals', 'write_gate_holds', 'open_loops', 'facts', 'page_versions', 'content_chunks', 'pages']) await tx.executeRaw(`DELETE FROM ${table}`);
   });
 });
+/** The same engine, with `act` run once just before the first statement that contains `sql`, inside its transaction. */
+function beforeSql(engine: BrainEngine, sql: string, act: (tx: BrainEngine) => Promise<void>): BrainEngine {
+  let done = false;
+  const wrap = (target: BrainEngine): BrainEngine => new Proxy(target, { get(t, key) {
+    const value = Reflect.get(t, key, t);
+    if (typeof value !== 'function') return value;
+    if (key === 'transaction') return (body: (tx: BrainEngine) => Promise<unknown>, ...rest: unknown[]) => value.call(t, (tx: BrainEngine) => body(wrap(tx)), ...rest);
+    if (key === 'executeRaw') return async (text: string, ...rest: unknown[]) => {
+      if (!done && text.includes(sql)) { done = true; await act(t); }
+      return value.call(t, text, ...rest);
+    };
+    return value.bind(t);
+  } });
+  return wrap(engine);
+}
 const each = (name: string, body: (engine: BrainEngine) => Promise<void>) => test(name, async () => { for (const engine of engines) await body(engine); }, 60_000);
 
 describe('a fact purge deletes only what the user saw', () => {
@@ -221,24 +236,48 @@ describe('a fact purge deletes only what the user saw', () => {
     const id = await idOf(engine, EARLY);
     const seen = await dryRun(engine, id);
     let arrived = false;
-    // Writes the hold just before the purge deletes held writes, after it compared the revision.
-    const late = (target: BrainEngine): BrainEngine => new Proxy(target, { get(t, key) {
-      const value = Reflect.get(t, key, t);
-      if (typeof value !== 'function') return value;
-      if (key === 'transaction') return (body: (tx: BrainEngine) => Promise<unknown>, ...rest: unknown[]) => value.call(t, (tx: BrainEngine) => body(late(tx)), ...rest);
-      if (key === 'executeRaw') return async (sql: string, ...rest: unknown[]) => {
-        if (!arrived && sql.includes('DELETE FROM write_gate_holds')) {
-          arrived = true;
-          await t.executeRaw(`INSERT INTO write_gate_holds (kind,source_id,slug,fingerprint,detector_version,tier,payload) VALUES ('fact','default',$1,'f',1,'untrusted',$2::text::jsonb)`, [SLUG, JSON.stringify({ fact: LATE, entity_slug: SLUG })]);
-        }
-        return value.call(t, sql, ...rest);
-      };
-      return value.bind(t);
-    } });
-    const done = await confirm(late(engine), id, seen.expected_revision);
+    const late = beforeSql(engine, 'DELETE FROM write_gate_holds', async t => {
+      arrived = true;
+      await t.executeRaw(`INSERT INTO write_gate_holds (kind,source_id,slug,fingerprint,detector_version,tier,payload) VALUES ('fact','default',$1,'f',1,'untrusted',$2::text::jsonb)`, [SLUG, JSON.stringify({ fact: LATE, entity_slug: SLUG })]);
+    });
+    const done = await confirm(late, id, seen.expected_revision);
     expect(arrived).toBe(true);
     expect(done.code).toBe(3);
     expect(await stored(engine)).toEqual([EARLY]);
+  });
+
+  each('an open loop that is rewritten while the purge runs is never deleted unseen', async engine => {
+    await save(engine, [EARLY]);
+    const id = await idOf(engine, EARLY);
+    await engine.executeRaw(`INSERT INTO open_loops (source_id,dedup_key,loop_type,counterparty_slug,summary,detector,fact_id) VALUES ('default','k','commitment_owed_by_me',$1,'Send Alice the clock log','manual',$2)`, [SLUG, id]);
+    const seen = await dryRun(engine, id);
+    const late = beforeSql(engine, 'DELETE FROM open_loops', async t => { await t.executeRaw(`UPDATE open_loops SET summary='Pay Alice for the clock'`); });
+    expect((await confirm(late, id, seen.expected_revision)).code).toBe(3);
+    expect(await stored(engine)).toEqual([EARLY]);
+    expect(await engine.executeRaw('SELECT 1 FROM open_loops')).toHaveLength(1);
+    expect([0, 10]).toContain((await confirm(engine, id, (await dryRun(engine, id)).expected_revision)).code);
+    expect(await engine.executeRaw('SELECT 1 FROM open_loops')).toHaveLength(0);
+  });
+
+  each('a table row that now states another date is listed next to the stored fact', async engine => {
+    await save(engine, [EARLY]);
+    const id = await idOf(engine, EARLY);
+    await importFromContent(engine, SLUG, page([EARLY]).replace('| world | medium |  |', '| world | medium | 2026-03-15 |'), { noEmbed: true, sourceId: 'default' });
+    expect((await dryRun(engine, id)).would_delete).toEqual([
+      { store: 'facts', id, about: SLUG, page: SLUG, row: 1, same_text: true },
+      { store: 'facts_table', about: null, page: SLUG, row: 1, date: '2026-03-15', same_text: true },
+    ]);
+  });
+
+  each('control characters in a stored cell cannot hide a line of the list', async engine => {
+    await save(engine, [EARLY, LATE]);
+    const id = await idOf(engine, EARLY);
+    const hide = '\u001b[1A\u001b[2K\r\u202e2026';
+    await importFromContent(engine, SLUG, page([EARLY, LATE, EARLY]).replace(`| 3 | ${EARLY} | fact | 1.0 | world | medium |  |`, `| 3 | ${EARLY} | fact | 1.0 | world | medium | ${hide} |`), { noEmbed: true, sourceId: 'default' });
+    const shown = await cli(engine, [String(id), '--purge'], { interactive: () => true, readToken: async () => 'no' });
+    expect(shown.out).toContain(`DIFFERENT TEXT "${LATE}"\n`);
+    expect(shown.out).toContain('\\u{1b}[1A');
+    expect(shown.out).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e]/);
   });
 
   each('a confirmation from one brain does not purge the same fact in another brain', async engine => {
