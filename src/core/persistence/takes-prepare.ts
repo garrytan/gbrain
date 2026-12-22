@@ -3,7 +3,7 @@ import type { GBrainConfig } from '../config.ts';
 import { OperationError, opError, type OperationContext } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import type { RegistryCode } from '../error-registry.ts';
-import { isValidHolder, parseTakesFence, upsertTakeRow, supersedeRow, type ParsedTake, type TakeQuality } from '../takes-fence.ts';
+import { isValidHolder, normalizeWeightForStorage, parseTakesFence, upsertTakeRow, supersedeRow, type ParsedTake, type TakeQuality } from '../takes-fence.ts';
 import { takesPreparation as edit, TakesWriteError } from '../takes-write.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { preparePageMutation } from './page-prepare.ts';
@@ -83,12 +83,22 @@ async function refuseStoredGrade(db: BrainEngine, row: WriteRequest, pageId: num
   throw takesRefusal('invalid_params', `Resolved takes are immutable. Take #${target.rowNum} on ${row.slug} has a grade stored in the database that the page does not show. ${change}`, row, change);
 }
 
-/** The rows of `takes` the database holds a grade for, locked until the write commits. */
-async function gradedRows(tx: BrainEngine, pageId: number, takes: readonly ParsedTake[]): Promise<Set<number>> {
-  if (!takes.length) return new Set();
-  const rows = await tx.executeRaw<{ row_num: number; graded: boolean }>(`SELECT row_num, (resolved_at IS NOT NULL OR resolved_quality IS NOT NULL) AS graded
-    FROM takes WHERE page_id=$1 AND row_num=ANY($2::int[]) ORDER BY id FOR UPDATE`, [pageId, takes.map(t => t.rowNum)]);
-  return new Set(rows.filter(r => r.graded).map(r => Number(r.row_num)));
+/**
+ * Of the page rows this write tidied, those with a stored grade, locked until it commits: they keep what is stored. One
+ * that now states another claim or probability stops the write, or the next edit of the page would drop the grade.
+ */
+async function keepGradedRows(tx: BrainEngine, row: WriteRequest, pageId: number, tidied: readonly ParsedTake[]): Promise<Set<number>> {
+  if (!tidied.length) return new Set();
+  const stored = (await tx.executeRaw<{ row_num: number; claim: string; weight: number; graded: boolean }>(`SELECT row_num, claim, weight,
+    (resolved_at IS NOT NULL OR resolved_quality IS NOT NULL) AS graded FROM takes WHERE page_id=$1 AND row_num=ANY($2::int[]) ORDER BY id FOR UPDATE`, [pageId, tidied.map(t => t.rowNum)])).filter(t => t.graded);
+  for (const graded of stored) {
+    const shown = tidied.find(t => t.rowNum === Number(graded.row_num))!;
+    if (shown.claim === graded.claim && Math.abs(normalizeWeightForStorage(shown.weight).weight - Number(graded.weight)) < 1e-4) continue;
+    const which = row.authority.remote ? 'A graded take' : `Take #${shown.rowNum}`;
+    throw takesRefusal('invalid_params', `${which} on ${row.slug} has a grade stored in the database, and its row on the page no longer says what was graded. Nothing was written. `
+      + `Put the graded text and weight back in that row (gbrain takes ${row.slug} lists them) and add the new claim as its own take, then try again.`, row, 'This write also corrects that row, which would drop its grade.');
+  }
+  return new Set(stored.map(t => Number(t.row_num)));
 }
 
 function fail(error: unknown): never {
@@ -285,11 +295,13 @@ async function prepare(engine: BrainEngine, row: WriteRequest, config: GBrainCon
   // Rows Tier 1 rewrote are re-indexed with the row this write changes, except one with a stored grade: it keeps what was graded.
   const normalizedRows=new Set((target?.fixes ?? []).filter(f=>f.fence==='takes' && f.row!==null).map(f=>f.row!));
   const reindexed=normalizedRows.size?parseTakesFence(next).takes.filter(t=>normalizedRows.has(t.rowNum) && !changed.some(c=>c.rowNum===t.rowNum)):[];
+  let graded=new Set<number>();
   for (const holder of requiredHolders) await authorizeTakeHolder(engine,row.authority,holder);
   const prepared=await preparePageMutation(engine,row,config,{content:next,expectedRevision:snapshot.revision});
   return {...prepared,validate:async tx=>{
     await prepared.validate?.(tx);
     if (changedTake && acceptedRemoval===null) await refuseStoredGrade(tx,row,snapshot.page.id,changedTake,true);
+    graded=await keepGradedRows(tx,row,snapshot.page.id,reindexed);
     if (removedTake) {
       const [now]=await tx.executeRaw<{id:number;claim:string}>('SELECT id,claim FROM takes WHERE page_id=$1 AND row_num=$2 FOR UPDATE',[snapshot.page.id,removedRow]);
       if (now && (Number(now.id)!==Number(removedTake.id) || now.claim!==removedTake.claim)) throw takesRefusal('revision_conflict',`Take row #${removedRow} on ${row.slug} was replaced while this removal was prepared.`,row,
@@ -306,7 +318,6 @@ async function prepare(engine: BrainEngine, row: WriteRequest, config: GBrainCon
   },apply:async tx=>{
     const outcome=await prepared.apply(tx);
     if (!prepared.noop) {
-      const graded=await gradedRows(tx,snapshot.page.id,reindexed);
       const batch:TakeBatchInput[]=[...changed,...reindexed.filter(t=>!graded.has(t.rowNum))].map(t=>edit.toBatchInput(snapshot.page.id,t,
         t.rowNum===oldRow?Number(result.new_row):null));
       if (batch.length) await tx.addTakesBatch(batch);

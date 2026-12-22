@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationError } from '../src/core/ops/contract.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
+import { withCoordinatedWrite, withTrustPromotion } from '../src/core/persistence/context.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
@@ -17,9 +18,11 @@ import { registerLocalWriter, withVerifiedLocalRegistration, type LocalRegistrat
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../src/core/takes-fence.ts';
+import { decideTrustProposal } from '../src/core/trust/decide.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 
 const CLAIM = 'acme-example ships by June';
 const WRITES: Array<[operation: string, params: Record<string, unknown>]> = [
@@ -133,6 +136,19 @@ for (const backend of testBackends()) describe(`a take graded only in the databa
     expect((await state(slug, pageId)).takes).toMatchObject([{ weight: expect.closeTo(0.8), resolved_quality: 'correct' }]);
   }, 60_000);
 
+  test.skipIf(backend !== 'postgres')('a grade saved after the owner resolved the take does not replace the owner\'s', async () => {
+    const { slug, pageId } = await pageWithTake();
+    let late: Promise<unknown> | undefined;
+    installFaultHook(async point => {
+      if (point !== 'publication:before_commit' || late) return;
+      late = grade(pageId).then(() => 'saved', (error: Error) => error.message);
+      await Bun.sleep(1_000);
+    });
+    expect((await call('takes_resolve', { slug, row_num: 1, quality: 'incorrect' })).isError).toBe(false);
+    expect(await late).toContain('already resolved');
+    expect((await state(slug, pageId)).takes).toMatchObject([{ resolved_quality: 'incorrect' }]);
+  }, 60_000);
+
   test('an ungraded take can still be updated', async () => {
     const { slug, pageId } = await pageWithTake();
     expect((await call('takes_update', { slug, row_num: 1, weight: 0.3 })).isError).toBe(false);
@@ -150,17 +166,34 @@ for (const backend of testBackends()) describe(`a take graded only in the databa
     expect(await state(slug, pageId)).toEqual(before);
   }, 60_000);
 
-  for (const [operation, params] of [['takes_update', { row_num: 2, weight: 0.3 }], ['takes_add', { claim: 'acme-example hires a CFO', kind: 'bet', holder: 'world' }]] as const) {
-    test(`${operation} on another row leaves a graded take alone when it also tidies that take's row on the page`, async () => {
-      const { slug, pageId } = await pageWithTake('| 1 | a rewritten claim | prediction | world | 0.1 | 2026-01 | meeting |\n| 2 | acme-example opens an office | bet | world | 0.6 | 2026-01 | meeting |');
-      await engine.addTakesBatch([{ page_id: pageId, row_num: 2, claim: 'acme-example opens an office', kind: 'bet', holder: 'world', weight: 0.6, since_date: '2026-01', source: 'meeting' }]);
+  const TIDIED = 'acme-example opens an office';
+  for (const remote of [false, true]) for (const [operation, params] of [['takes_update', { row_num: 2, weight: 0.3 }], ['takes_add', { claim: 'acme-example hires a CFO', kind: 'bet', holder: 'world' }]] as const) {
+    const where = `${operation} on another row (${remote ? 'remote' : 'local'})`;
+    async function pageWithUntidyRow(claim: string) {
+      const { slug, pageId } = await pageWithTake(`| 1 | ${claim} | prediction | world | 0.8 | 2026-01 | edited |\n| 2 | ${TIDIED} | bet | world | 0.6 | 2026-01 | meeting |`);
+      await engine.addTakesBatch([{ page_id: pageId, row_num: 2, claim: TIDIED, kind: 'bet', holder: 'world', weight: 0.6, since_date: '2026-01', source: 'meeting' }]);
+      await engine.executeRaw("UPDATE takes SET kind = 'fact' WHERE page_id = $1 AND row_num = 1", [pageId]);
       await grade(pageId);
+      return { slug, pageId };
+    }
+
+    test(`${where} tidies a graded take's row on the page and leaves the stored take alone`, async () => {
+      const { slug, pageId } = await pageWithUntidyRow(CLAIM);
       const [graded] = (await state(slug, pageId)).takes;
-      expect((await call(operation, { slug, ...params })).isError).toBe(false);
+      expect((await call(operation, { slug, ...params }, remote)).isError).toBe(false);
       const after = await state(slug, pageId);
+      expect(after.text).toContain(`${CLAIM} | bet |`);
       expect(after.takes[0]).toEqual(graded);
-      expect(after.text).toContain('a rewritten claim | bet |');
       expect(after.takes).toHaveLength(operation === 'takes_add' ? 3 : 2);
+    }, 60_000);
+
+    test(`${where} is refused when a graded take's row says something else`, async () => {
+      const { slug, pageId } = await pageWithUntidyRow('a rewritten claim');
+      const before = await state(slug, pageId);
+      const { isError, body } = await call(operation, { slug, ...params }, remote);
+      expect([isError, body.error]).toEqual([true, 'invalid_params']);
+      expect(body.message).toContain(`${remote ? 'A graded take' : 'Take #1'} on ${slug} has a grade stored in the database, and its row on the page no longer says what was graded.`);
+      expect(await state(slug, pageId)).toEqual(before);
     }, 60_000);
   }
 
@@ -174,6 +207,18 @@ for (const backend of testBackends()) describe(`a take graded only in the databa
     const { isError, body } = await call('takes_update', { slug, row_num: 1, weight: 0.1 });
     expect([isError, body.error]).toEqual([true, 'invalid_params']);
     expect((await state(slug, pageId)).takes).toMatchObject([{ weight: expect.closeTo(0.8) }]);
+  }, 60_000);
+
+  test('an owner who confirms the removal of a take that has since been graded removes it', async () => {
+    const { slug, pageId } = await pageWithTake();
+    await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => withTrustPromotion(tx, 'user_confirmed',
+      () => tx.executeRaw("UPDATE takes SET trust_tier = 'user_confirmed' WHERE page_id = $1", [pageId])), TEST_WRITE_ATTRIBUTION));
+    expect((await call('takes_remove', { slug, row_num: 1 }, true)).body.error).toBe('forget_requires_owner');
+    await grade(pageId);
+    const [{ id }] = await engine.executeRaw<{ id: number }>("SELECT p.id FROM trust_proposals p JOIN takes t ON t.id = p.target_id WHERE p.target_table = 'takes' AND t.page_id = $1", [pageId]);
+    const decided = await withVerifiedLocalRegistration(engine, writers.cli, () => decideTrustProposal(engine, Number(id), 'accept', { confirmation: { via: 'tty' as const } }));
+    expect(decided).toMatchObject({ status: 'accepted' });
+    expect((await state(slug, pageId)).takes).toEqual([]);
   }, 60_000);
 
   test('a take that replaced the one being removed is kept', async () => {
