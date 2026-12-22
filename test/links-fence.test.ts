@@ -3,6 +3,7 @@ import {
   LINKS_FENCE_BEGIN, LINKS_FENCE_END, maskLinksFence, parseLinksFence, readPageLinksFence, removeLinksFenceRows,
   renderLinksFence, replaceOrInsertLinksFence, upsertLinksFenceRow, LinksFenceRewriteRefusal, type LinksFenceRow,
 } from '../src/core/links-fence.ts';
+import { oldNameLinks } from '../src/core/links-fence-projection.ts';
 import { extractPageLinks } from '../src/core/link-extraction.ts';
 
 const acme: LinksFenceRow = { to: 'companies/acme-example', type: 'works_at', source: 'manual', validFrom: '2025-03-01', context: 'met at a conference' };
@@ -160,6 +161,28 @@ describe('links fence', () => {
     const two = body(old, older), names = [acme.to, older.to];
     expect(parseLinksFence(update(two, '2019-01-01', '', names).body).rows).toEqual([older, row(current, '2019-01-01', '2020-01-01', 'first period')]);
     expect(parseLinksFence(update(two, '2022-01-01', '', names).body).rows).toEqual([old, older, row(current, '2022-01-01', undefined, '')]);
+  });
+
+  test('an old-name row is a stored link only when the replaced body shows that it, and no other row, put it there', () => {
+    const row = (to: string, dates: { validFrom?: string; validUntil?: string } = {}, source = 'manual'): LinksFenceRow => ({ to, type: 'works_at', source, context: '', ...dates });
+    const targets = new Map([['companies/old-example', { id: 1 }], ['companies/new-example', { id: 1 }], ['companies/beta-example', { id: 2 }]]);
+    const edge = (source = 'manual', to_page_id = 1) => ({ to_page_id, link_type: 'works_at', link_source: source });
+    const on = (occurred_on: string, link_source: string | null = 'manual', kind = 'start') => ({ to_page_id: 1, link_type: 'works_at', link_source, kind, occurred_on });
+    const old = row('companies/old-example', { validFrom: '2022-01-01' }), kept = row('companies/new-example', { validFrom: '2022-01-01', validUntil: '2023-01-01' });
+    const linked = (prior: LinksFenceRow[], edges: ReturnType<typeof edge>[], dates: ReturnType<typeof on>[] = []) => oldNameLinks(prior, targets, edges, dates)(old);
+
+    expect(linked([old], [edge()])).toBe(true);
+    expect(linked([row('companies/old-example'), row('companies/beta-example')], [edge(), edge('manual', 2)])).toBe(true);
+    // Not in the replaced body, no stored edge, or one of another source.
+    expect(linked([], [edge()])).toBe(false);
+    expect(linked([old], [])).toBe(false);
+    expect(linked([old], [edge('crm')])).toBe(false);
+    // Beside a current-name row, only a stored date that row does not state shows it.
+    expect(linked([old, kept], [edge()], [on('2022-01-01'), on('2023-01-01', 'manual', 'end')])).toBe(false);
+    expect(linked([row('companies/old-example'), kept], [edge()], [on('2022-01-01')])).toBe(false);
+    expect(linked([old, row('companies/new-example')], [edge()], [on('2022-01-01')])).toBe(true);
+    // A statement stored without a source may belong to any row.
+    expect(linked([old, row('companies/new-example')], [edge(), edge('crm')], [on('2022-01-01', null)])).toBe(false);
   });
 
   test('the fence is read from the timeline when only the timeline holds one', () => {

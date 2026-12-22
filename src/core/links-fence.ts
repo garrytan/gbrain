@@ -192,7 +192,7 @@ function absorbRow(row: LinksFenceRow, other: LinksFenceRow): LinksFenceRow | nu
   return linksFenceRowProblem(merged) ? null : merged;
 }
 
-/** Whether a row under one of the target's old names is a link to the target (`keepsStoredLink`), not to a later page of that name. */
+/** Whether a row under one of the target's old names is a link to the target (`oldNameLinks`), not to a later page of that name. */
 type SameLink = (row: LinksFenceRow) => boolean;
 
 /**

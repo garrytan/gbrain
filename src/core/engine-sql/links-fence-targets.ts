@@ -11,7 +11,7 @@
  * (`created_at > a.created_at`) reused `a.alias_slug` and was later
  * soft-deleted. Twin-merge / page-to-alias soft-deleted redirects
  * (`created_at <= a.created_at`) remain active aliases. Purging the reused page removes that evidence, so an alias
- * alone never proves which page a links-fence row meant: `keepsStoredLink` (links-fence-projection.ts) decides that.
+ * alone never proves which page a links-fence row meant: `oldNameLinks` (links-fence-projection.ts) decides that.
  */
 
 export type LinksTargetExecutor = {

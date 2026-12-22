@@ -43,7 +43,7 @@ and `git commit-push` with named paths (`edit_page` and `append_page` are
 classified writes with no CLI name). `link` and `unlink` check the page an
 old slug now leads to, so both ends must be pages the member reads now; a page
 the member can't read and one that doesn't exist get the same refusal. After
-the check, `unlink` accepts a renamed page's old slug, while `link` needs its
+the check, `unlink` accepts a renamed page's old slug and removes only links written under it, while `link` needs its
 current one and answers `page_not_found` otherwise. On a managed brain both ends
 are checked again as the write is saved; if one was hidden, renamed or merged
 into a hidden page since, it answers `Page not found.` and changes nothing.
