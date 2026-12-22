@@ -1,0 +1,162 @@
+/**
+ * #13036: renaming `plan.md` to `plan.MD` soft-deleted the page, and the 72-hour purge then took its takes. Sync still
+ * skips `.MD` files, but the page stays, and the skipped files are named. Classic and managed sync, PGLite and Postgres.
+ */
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { performSync, type SyncOpts } from '../src/commands/sync.ts';
+import { claimWorktree } from '../src/core/persistence/ownership.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const commit = (root: string) => { git(root, 'add', '-A'); git(root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'content'); };
+const write = (root: string, path: string, body: string) => { mkdirSync(join(root, path, '..'), { recursive: true }); writeFileSync(join(root, path), body); };
+const note = (title: string, body: string) => `---\ntitle: ${title}\ntype: note\n---\n\n${body}\n`;
+
+const temps: string[] = [];
+const temp = () => { const dir = mkdtempSync(join(tmpdir(), 'gbrain-13036-')); temps.push(dir); return dir; };
+afterAll(() => { for (const dir of temps) rmSync(dir, { recursive: true, force: true }); });
+
+for (const kind of testBackends()) describe(`renaming to .MD (${kind})`, () => {
+  let engine: BrainEngine, close: (() => Promise<void>) | undefined;
+  const home = temp();
+  const env: Record<string, string | undefined> = { GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home };
+  beforeAll(async () => {
+    if (kind === 'postgres') {
+      const pg = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
+      ({ engine, close } = pg);
+      env.DATABASE_URL = env.GBRAIN_DATABASE_URL = pg.databaseUrl; // sync's import workers open their own connections
+    }
+    else { engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema(); }
+  }, 120_000);
+  afterAll(async () => {
+    await disposePersistenceConsumer(engine);
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1').catch(() => undefined);
+    if (close) await close(); else await engine.disconnect();
+  });
+
+  type Mode = 'classic' | 'managed';
+  async function source(mode: Mode, files: Record<string, string>) {
+    const id = `${mode[0]}${randomUUID().replace(/-/g, '').slice(0, 14)}`, root = join(home, id);
+    mkdirSync(root, { recursive: true }); git(root, 'init', '-q', '-b', 'main');
+    for (const [path, body] of Object.entries(files)) write(root, path, body);
+    commit(root);
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    await engine.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,'{}')", [id, root]);
+    if (mode === 'managed') {
+      await claimWorktree(engine, id, root);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    }
+    const sync = async (extra: Partial<SyncOpts> = {}) => {
+      const said = spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        await performSync(engine, { ...(mode === 'classic' ? { repoPath: root } : {}), sourceId: id, noPull: true, noEmbed: true, ...extra });
+        return said.mock.calls.map(call => call.join(' ')).filter(line => line.includes('capital letter')).join('\n');
+      } finally { said.mockRestore(); }
+    };
+    const page = async (slug: string) => (await engine.executeRaw<{ id: number; source_path: string; deleted: boolean; body: string; takes: number }>(
+      `SELECT p.id, p.source_path, p.deleted_at IS NOT NULL AS deleted, p.compiled_truth AS body, (SELECT count(*)::int FROM takes t WHERE t.page_id=p.id AND t.active) AS takes
+        FROM pages p WHERE source_id=$1 AND slug=$2`, [id, slug]))[0]!;
+    const dbTake = async (slug: string) => {
+      // A take that lives only in the database: a page that is deleted and re-created would lose it.
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await engine.executeRaw(`INSERT INTO takes(page_id,row_num,claim,kind,holder,weight) SELECT id,1,'only in the database','take','brain',0.5 FROM pages WHERE source_id=$1 AND slug=$2`, [id, slug]);
+      if (mode === 'managed') await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    };
+    const dbPage = async (slug: string) => {
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await engine.putPage(slug, { type: 'note', title: 'Saved', compiled_truth: 'Saved without a file.' }, { sourceId: id });
+      if (mode === 'managed') await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    };
+    return { root, sync, page, dbTake, dbPage };
+  }
+
+  for (const mode of ['classic', 'managed'] as const) describe(mode, () => {
+    const it = (name: string, run: () => Promise<void>) => test(name, () => withEnv(env, async () => {
+      try { await run(); } finally { await disposePersistenceConsumer(engine); }
+    }), 240_000);
+    const text = 'A plan with enough text for Git to pair the two names as one rename.';
+
+    it('renaming plan.md to plan.MD keeps the page and its takes through later edits and a full sync; renaming it back imports the edits', async () => {
+      const s = await source(mode, { 'notes/plan.md': note('Plan', text), 'notes/other.md': note('Other', 'Other.') });
+      expect(await s.sync()).toBe('');
+      await s.dbTake('notes/plan');
+      const before = await s.page('notes/plan');
+      git(s.root, 'mv', 'notes/plan.md', 'notes/plan.MD'); commit(s.root);
+      const said = await s.sync();
+      expect(await s.page('notes/plan')).toEqual(before);
+      expect(said).toContain('notes/plan.MD');
+      write(s.root, 'notes/plan.MD', note('Plan', `${text} Edited.`)); commit(s.root);
+      await s.sync();
+      expect(await s.page('notes/plan')).toEqual(before);
+      await s.sync({ full: true });
+      expect(await s.page('notes/plan')).toEqual(before);
+      git(s.root, 'mv', 'notes/plan.MD', 'notes/plan.md'); commit(s.root);
+      expect(await s.sync()).toBe('');
+      expect(await s.page('notes/plan')).toEqual({ ...before, body: expect.stringContaining('Edited.') });
+    });
+
+    it('the page also stays when the renamed file was rewritten, so Git reports a deletion and a new file', async () => {
+      const s = await source(mode, { 'notes/plan.mdx': note('Plan', text), 'notes/other.md': note('Other', 'Other.') });
+      await s.sync();
+      await s.dbTake('notes/plan');
+      const before = await s.page('notes/plan');
+      git(s.root, 'mv', 'notes/plan.mdx', 'notes/plan.MDX'); write(s.root, 'notes/plan.MDX', '# Nothing alike\n\n1 2 3 4 5 6 7 8 9\n'); commit(s.root);
+      expect(git(s.root, 'show', '--name-status', '-M', '--format=', 'HEAD')).toMatch(/^[AD]\t.*\n[AD]\t/);
+      await s.sync();
+      await s.sync({ full: true });
+      expect(await s.page('notes/plan')).toEqual(before);
+    });
+
+    it('a page the old rename already deleted comes back with its takes when the file is named .md again', async () => {
+      const s = await source(mode, { 'notes/plan.md': note('Plan', text), 'notes/other.md': note('Other', 'Other.') });
+      await s.sync();
+      await s.dbTake('notes/plan');
+      const before = await s.page('notes/plan');
+      // The old rename left this state: sync saw the note go, and the file is there as plan.MD.
+      unlinkSync(join(s.root, 'notes/plan.md')); commit(s.root);
+      await s.sync();
+      expect(await s.page('notes/plan')).toEqual({ ...before, deleted: true });
+      write(s.root, 'notes/plan.MD', note('Plan', text)); commit(s.root);
+      await s.sync();
+      git(s.root, 'mv', 'notes/plan.MD', 'notes/plan.md'); commit(s.root);
+      await s.sync();
+      expect(await s.page('notes/plan')).toEqual(before);
+    });
+
+    it('editing, renaming or deleting a skipped .MD file leaves a page saved without a file alone', async () => {
+      const s = await source(mode, { 'notes/x.MD': note('X', text), 'notes/z.MD': note('Z', 'Short.'), 'notes/other.md': note('Other', 'Other.') });
+      await s.sync();
+      for (const slug of ['notes/x', 'notes/z']) { await s.dbPage(slug); await s.dbTake(slug); }
+      const before = [await s.page('notes/x'), await s.page('notes/z')];
+      const same = async () => expect([await s.page('notes/x'), await s.page('notes/z')]).toEqual(before);
+      write(s.root, 'notes/x.MD', note('X', `${text} Edited.`)); commit(s.root);
+      await s.sync(); await same();
+      git(s.root, 'mv', 'notes/x.MD', 'notes/y.md'); unlinkSync(join(s.root, 'notes/z.MD')); commit(s.root);
+      await s.sync(); await same();
+      expect((await s.page('notes/y')).body).toContain('Edited.');
+      await s.sync({ full: true }); await same();
+    });
+
+    it('names the skipped files, not scaffolding or a file sync leaves out anyway, and still deletes the page of a deleted note', async () => {
+      const s = await source(mode, { 'notes/a.MD': note('A', 'Alpha.'), 'docs/Guide.MDX': note('Guide', 'Guide.'), 'README.MD': '# Read me\n', 'node_modules/pkg/b.MD': 'B.\n',
+        'notes/gone.md': note('Gone', 'Gone.'), 'notes/other.md': note('Other', 'Other.') });
+      const said = await s.sync();
+      expect(said).toContain('Skipped 2 Markdown file(s)');
+      expect(said).toContain('docs/Guide.MDX, notes/a.MD');
+      expect(await s.page('notes/a')).toBeUndefined();
+      unlinkSync(join(s.root, 'notes/gone.md')); commit(s.root);
+      await s.sync();
+      expect((await s.page('notes/gone')).deleted).toBe(true);
+    });
+  });
+});

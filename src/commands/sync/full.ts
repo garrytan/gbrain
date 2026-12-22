@@ -28,8 +28,8 @@ import {
   readMetafilePagesMode,
   type MetafilePagesMode,
 } from '../../core/sync.ts';
-import { hasOneOffScope } from './sync-run.ts';
 import { diskMetafileHeads, firstMetafileHead, gitMetafileHeads, metafilePagePredicate, recordMetafilePagesApplied } from '../../core/sync-metafile-pages.ts';
+import { readUppercaseMarkdown } from '../../core/uppercase-markdown.ts';
 import { chunkerStamp } from '../../core/chunkers/code.ts';
 import { autoConcurrency } from '../../core/sync-concurrency.ts';
 import { slog, serr } from '../../core/console-prefix.ts';
@@ -227,7 +227,7 @@ export async function performFullSync(
     await engine.setConfig('sync.last_run', new Date().toISOString());
     await writeSyncAnchor(engine, opts.sourceId, 'repo_path', anchorPath);
     await writeChunkerVersion(engine, opts.sourceId, chunkerStamp());
-    await recordMetafilePagesApplied(engine, fullSourceId, metafilePages, hasOneOffScope(opts));
+    await recordMetafilePagesApplied(engine, fullSourceId, metafilePages);
   };
 
   let fullGate: Awaited<ReturnType<typeof applySyncFailureGate>>;
@@ -616,6 +616,10 @@ async function reconcileFullSyncDeletes(
       p => (scopePrefix === '' || p.startsWith(scopePrefix)) && reconcileEligible(p),
     );
     const pathBySlugAll = new Map(rows.map(r => [r.slug, r.source_path]));
+    const toGitPath = (p: string): string => {
+      const norm = p.replace(/\\/g, '/');
+      return slugRoot || !scopeGitPath ? norm : `${scopeGitPath}/${norm}`;
+    };
     let staleSlugs = rawPlan.staleSlugs;
     if (!company && staleSlugs.length > 0) {
       // #12104: gate deletion strictly on confirmed absence (ENOENT/ENOTDIR).
@@ -639,6 +643,11 @@ async function reconcileFullSyncDeletes(
       staleSlugs = await preserveNonDeletableStalePages(engine, {
         sid, rowRoot, gitContextRoot, staleSlugs, pathBySlug: pathBySlugAll, holds,
       });
+    }
+    // #13036: a note renamed to `.MD` is skipped from then on, not gone: its page stays.
+    if (!company && staleSlugs.length > 0) {
+      const uppercase = readUppercaseMarkdown(gitContextRoot);
+      staleSlugs = staleSlugs.filter(slug => !uppercase.holds(toGitPath(pathBySlugAll.get(slug)!)));
     }
     const plan = {
       ...rawPlan,
@@ -674,10 +683,6 @@ async function reconcileFullSyncDeletes(
       const pathBySlug = new Map(rows.map(r => [r.slug, r.source_path]));
       let deletableSlugs = plan.staleSlugs;
       const dbOnlySlugs: string[] = [];
-      const toGitPath = (p: string): string => {
-        const norm = p.replace(/\\/g, '/');
-        return slugRoot || !scopeGitPath ? norm : `${scopeGitPath}/${norm}`;
-      };
       if (everCommitted) {
         deletableSlugs = [];
         for (const slug of plan.staleSlugs) {

@@ -20,7 +20,6 @@ import type { Action } from './agent-output.ts';
 import { gitChildEnv, literalPathspecs } from './git-env.ts';
 import { relativeEscapesRoot } from './path-confine.ts';
 import { buildGitInvocation, isWithinRoot } from './sync-git.ts';
-import { sourceGitScope } from './markdown.ts';
 import type { GitHoldRecord } from './persistence/sync-holds.ts';
 
 export type ClassicFileHoldCode = 'file_unreadable' | 'absent_from_worktree';
@@ -54,12 +53,6 @@ function gitRead(root: string, args: string[]): string | null {
     return execFileSync('git', buildGitInvocation(root, args, ['core.fsmonitor=false']), { env: gitChildEnv({ GIT_OPTIONAL_LOCKS: '0' }),
       encoding: 'utf-8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] });
   } catch { return null; }
-}
-
-/** Whether Git's index names `relPath` under `root`: true when Git cannot say, false outside a Git checkout. */
-export function trackedInIndex(root: string, relPath: string): boolean {
-  if (sourceGitScope(root) === null) return false;
-  return gitRead(root, ['ls-files', '-z', '--', ...literalPathspecs([relPath])]) !== '';
 }
 
 /** Outermost-to-innermost intermediate directory prefixes of a relative path (preserving literal POSIX backslashes). */

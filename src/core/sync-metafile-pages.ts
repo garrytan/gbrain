@@ -13,7 +13,7 @@ import { gitChildEnv, literalPathspecs } from './git-env.ts';
 import { HARDENED_GIT_ARGS, NO_LAZY_FETCH_ENV } from './hardened-git.ts';
 import { readBlobBytes, type TreeBlob } from './persistence/sync-blobs.ts';
 import type { BrainEngine } from './engine.ts';
-import { isNestedSkipMetafile, isSkipFileNamed, metafileIsPage, METAFILE_HEAD_BYTES, SYNC_METAFILE_PAGES_KEY, type MetafilePagesMode } from './sync.ts';
+import { isNestedSkipMetafile, metafileIsPage, METAFILE_HEAD_BYTES, SYNC_METAFILE_PAGES_KEY, SYNC_SKIP_FILES, type MetafilePagesMode } from './sync.ts';
 
 /** The head text of the file at a path, or undefined when there is none (absent, unreadable, not a regular file). */
 export type MetafileHeadReader = (path: string) => string | undefined;
@@ -59,6 +59,9 @@ export function diskMetafileHeads(root: string): MetafileHeadReader {
   };
 }
 
+const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+const metafileNamed = (path: string) => (SYNC_SKIP_FILES as readonly string[]).includes(nameOf(path));
+
 /** GST-2331: a metafile read fetches nothing in a partial clone; an object the repository lacks reads as no file. */
 function git(gitRoot: string, args: string[], input: string, maxBuffer = 64 * 1024 ** 2): Buffer {
   return execFileSync('git', ['-c', 'core.quotepath=false', ...HARDENED_GIT_ARGS, '-C', gitRoot, ...args], { env: gitChildEnv(NO_LAZY_FETCH_ENV), timeout: 60_000, maxBuffer, input, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -100,7 +103,7 @@ export function gitMetafileHeads(gitRoot: string, commits: ReadonlyArray<string 
   return {
     read: path => {
       if (cache.has(path)) return cache.get(path);
-      if (!chain.length || !isSkipFileNamed(path)) return undefined;
+      if (!chain.length || !metafileNamed(path)) return undefined;
       try {
         const found = batchCheck(gitRoot, chain.map(commit => `${commit}:${path}`));
         const blob = chain.map(commit => found.get(`${commit}:${path}`)).find(Boolean);
@@ -111,7 +114,7 @@ export function gitMetafileHeads(gitRoot: string, commits: ReadonlyArray<string 
     },
     prime: entries => {
       const wanted = new Map<string, { oid: string; size?: number }>();
-      for (const entry of entries) if (isSkipFileNamed(entry.path) && !cache.has(entry.path)) wanted.set(entry.path, entry);
+      for (const entry of entries) if (metafileNamed(entry.path) && !cache.has(entry.path)) wanted.set(entry.path, entry);
       if (!wanted.size) return;
       try {
         const unsized = [...wanted.values()].filter(entry => entry.size === undefined).map(entry => entry.oid);
@@ -139,55 +142,34 @@ export function levelMetafilePages(mode: MetafilePagesMode, gitRoot: string, com
   };
 }
 
-/** The blobs of `commit`'s tree under `scope` whose Git-root relative path `keep` accepts (one `ls-tree`). */
-export function listTreeBlobs(gitRoot: string, commit: string, scope: string, keep: (path: string) => boolean): Array<{ path: string; oid: string; size: number }> {
+/** The metafile-named blobs of `commit`'s tree under `scope` (one `ls-tree`), Git-root relative. */
+export function listMetafileNamedBlobs(gitRoot: string, commit: string, scope = ''): Array<{ path: string; oid: string; size: number }> {
   const rows = git(gitRoot, ['ls-tree', '-r', '-l', '-z', commit, ...(scope ? ['--', ...literalPathspecs([scope])] : [])], '', 512 * 1024 ** 2).toString('utf8').split('\0');
   const out: Array<{ path: string; oid: string; size: number }> = [];
   for (const row of rows) {
     const tab = row.indexOf('\t');
     const path = row.slice(tab + 1);
-    if (tab < 0 || !keep(path)) continue;
+    if (tab < 0 || !metafileNamed(path)) continue;
     const [, kind, oid, size] = row.slice(0, tab).split(/\s+/);
     if (kind === 'blob') out.push({ path, oid: oid!, size: Number(size) });
   }
   return out;
 }
 
-/** The metafile-named blobs of `commit`'s tree under `scope`, Git-root relative. */
-export function listMetafileNamedBlobs(gitRoot: string, commit: string, scope = ''): Array<{ path: string; oid: string; size: number }> {
-  return listTreeBlobs(gitRoot, commit, scope, isSkipFileNamed);
-}
-
-/**
- * What a classic source last finished a sync under (one config row per source): its mode, and `+any_case` since #13036,
- * so files an older sync skipped are visited once. An older gbrain wrote the bare mode.
- */
+/** The mode a classic source last finished a sync under (one config row per source), so a mode it has not applied yet backfills once. */
 const appliedKey = (sourceId: string) => `${SYNC_METAFILE_PAGES_KEY}.applied.${sourceId}`;
-const ANY_CASE = '+any_case';
-
-/** The unchanged files a classic sync must visit once, since a Git delta never names a file that did not change. */
-export interface SkippedFileBackfill {
-  /** Typed nested metafiles: the brain runs `typed` and the source has not finished a sync under it (an upgrade, or `off` flipped back). */
-  metafiles: boolean;
-  /** #13036: `.MD`/`.MDX` files, which every sync skipped before their extension's case stopped mattering. */
-  uppercaseExtensions: boolean;
-}
-
-/** What the next classic sync of `sourceId` owes, or null when nothing. */
-export async function skippedFileBackfillDue(engine: Pick<BrainEngine, 'getConfig'>, sourceId: string, mode: MetafilePagesMode): Promise<SkippedFileBackfill | null> {
-  let applied: string | null;
-  try { applied = await engine.getConfig(appliedKey(sourceId)); } catch { return null; }
-  const uppercaseExtensions = !applied?.endsWith(ANY_CASE);
-  const metafiles = mode === 'typed' && (uppercaseExtensions ? applied : applied!.slice(0, -ANY_CASE.length)) !== mode;
-  return metafiles || uppercaseExtensions ? { metafiles, uppercaseExtensions } : null;
-}
 
 /**
- * Records what a classic sync of `sourceId` just advanced under (written with its bookmark). `leftOut`: this run's own
- * flags kept some `.MD` or `.MDX` file out, so the visit of those files is still owed.
+ * Whether the next classic sync of `sourceId` must visit the typed nested metafiles already in its tree: the brain runs
+ * `typed` and the source has not finished a sync under it (an upgrade, or `off` flipped back), since a Git delta never
+ * names a file that did not change.
  */
-export async function recordMetafilePagesApplied(engine: Pick<BrainEngine, 'getConfig' | 'setConfig'>, sourceId: string, mode: MetafilePagesMode, leftOut: boolean): Promise<void> {
-  const before = await engine.getConfig(appliedKey(sourceId));
-  const applied = leftOut && !before?.endsWith(ANY_CASE) ? mode : `${mode}${ANY_CASE}`;
-  if (before !== applied) await engine.setConfig(appliedKey(sourceId), applied);
+export async function metafileBackfillDue(engine: Pick<BrainEngine, 'getConfig'>, sourceId: string, mode: MetafilePagesMode): Promise<boolean> {
+  if (mode !== 'typed') return false;
+  try { return (await engine.getConfig(appliedKey(sourceId))) !== mode; } catch { return false; }
+}
+
+/** Records the mode a classic sync of `sourceId` just advanced under (written with its bookmark). */
+export async function recordMetafilePagesApplied(engine: Pick<BrainEngine, 'getConfig' | 'setConfig'>, sourceId: string, mode: MetafilePagesMode): Promise<void> {
+  if ((await engine.getConfig(appliedKey(sourceId))) !== mode) await engine.setConfig(appliedKey(sourceId), mode);
 }

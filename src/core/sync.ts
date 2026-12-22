@@ -289,22 +289,13 @@ export function isImageFilePath(path: string): boolean {
   );
 }
 
-const MARKDOWN_EXTENSION_RE = /\.mdx?$/i;
-
-/** A `.md` or `.mdx` file, whatever the case of its extension. */
 export function isMarkdownFilePath(path: string): boolean {
-  return MARKDOWN_EXTENSION_RE.test(path);
+  return path.endsWith('.md') || path.endsWith('.mdx');
 }
 
-/** `path` (a file or a link target) without its Markdown extension, whatever its case. */
-export function stripMarkdownExtension(path: string): string {
-  return path.replace(MARKDOWN_EXTENSION_RE, '');
-}
-
-/** Whether a Markdown extension is spelled with an uppercase letter (`.MD`, `.Mdx`): the files sync skipped before #13036. */
+/** Whether a Markdown extension is spelled with a capital letter (`.MD`, `.Mdx`): sync skips such a file (#13036). */
 export function hasUppercaseMarkdownExtension(path: string): boolean {
-  const extension = MARKDOWN_EXTENSION_RE.exec(path)?.[0];
-  return extension !== undefined && extension !== extension.toLowerCase();
+  return /\.mdx?$/i.test(path) && !isMarkdownFilePath(path);
 }
 
 /** The image side of the brain is on: the sync walker admits images, managed sync imports them (#6529) and `embed --stale` sweeps them. */
@@ -628,23 +619,15 @@ export const SYNC_SKIP_FILES = ['schema.md', 'index.md', 'log.md', 'README.md', 
  */
 export const SYNC_ROOT_SKIP_FILES = ['AGENTS.md', 'CLAUDE.md'] as const;
 
-/** A path's file name with its Markdown extension in lowercase: `README.MD` is the same scaffolding as `README.md` (`readme.md` is not). */
-function metafileName(path: string): string {
-  return path.slice(path.lastIndexOf('/') + 1).replace(MARKDOWN_EXTENSION_RE, extension => extension.toLowerCase());
-}
-
-/** Whether a path's file name is a `SYNC_SKIP_FILES` name, at any depth. */
-export function isSkipFileNamed(path: string): boolean {
-  return (SYNC_SKIP_FILES as readonly string[]).includes(metafileName(path));
-}
-
 /**
  * Whether a repo-relative path is named like directory scaffolding (`SYNC_SKIP_FILES` anywhere, `SYNC_ROOT_SKIP_FILES`
  * at the root). Sync skips such a file unless `metafileIsPage` says its head makes it a page.
  */
 export function isSyncMetafile(path: string): boolean {
-  return isSkipFileNamed(path)
-    || (!path.includes('/') && (SYNC_ROOT_SKIP_FILES as readonly string[]).includes(metafileName(path)));
+  const segments = path.split('/');
+  const basename = segments[segments.length - 1] || '';
+  return (SYNC_SKIP_FILES as readonly string[]).includes(basename)
+    || (segments.length === 1 && (SYNC_ROOT_SKIP_FILES as readonly string[]).includes(basename));
 }
 
 /**
@@ -673,7 +656,8 @@ export async function readMetafilePagesMode(engine: Pick<BrainEngine, 'getConfig
 
 /** A `SYNC_SKIP_FILES` name below the root of its source: the only metafiles whose head can make them pages. */
 export function isNestedSkipMetafile(path: string): boolean {
-  return path.includes('/') && isSkipFileNamed(path);
+  const segments = path.split('/');
+  return segments.length > 1 && (SYNC_SKIP_FILES as readonly string[]).includes(segments[segments.length - 1] ?? '');
 }
 
 const METAFILE_PAGE_KEY_RE = /^(?:type|title|"type"|"title"|'type'|'title')[ \t]*:(?:[ \t]+(.*))?$/;
@@ -836,7 +820,7 @@ export function hyphenFoldedSlug(slug: string): string | null {
  *   notes/v1.0.0.md → notes/v1.0.0
  */
 export function slugifyPath(filePath: string): string {
-  let path = stripMarkdownExtension(filePath);
+  let path = filePath.replace(/\.mdx?$/i, '');
   path = path.replace(/\\/g, '/');
   path = path.replace(/^\.?\//, '');
   return path.split('/').map(slugifySegment).filter(Boolean).join('/');

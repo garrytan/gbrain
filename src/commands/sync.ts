@@ -237,8 +237,6 @@ export interface SyncOpts {
   strategy?: 'markdown' | 'code' | 'auto';
   /** #10649: the source's stored strategy when an explicit `strategy` differs (set by preflight); it decides which pages are kept or retired. */
   persistedStrategy?: 'markdown' | 'code' | 'auto';
-  /** #13036: the source's stored `sync.exclude` patterns when this run's own `exclude` adds to them (set by preflight). */
-  persistedExclude?: string[];
   /**
    * #753/#774 — sync only files under this subdirectory of the git repo.
    * Git operations (pull, diff, rev-parse) still run against the repo root

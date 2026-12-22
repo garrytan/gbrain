@@ -29,14 +29,13 @@ import { withUnmanagedBeliefs } from '../belief/projection-point.ts';
 import { coveredSources } from '../belief/coverage-report.ts';
 import { isQuarantined, QUARANTINE_KEY } from '../quarantine.ts';
 import { readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import type { BrainEngine, TakeBatchInput } from '../engine.ts';
 import { parseTakesFence, TAKES_FENCE_BEGIN, type ParsedTake } from '../takes-fence.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { bodyBlocks } from '../page-body/segment-blocks.ts';
 import { parseTakesFenceBlocks, type StreamedTakes } from '../page-body/segment-takes.ts';
 import type { BodyStorage } from '../page-body/types.ts';
-import { pathToSlug } from '../sync.ts';
 import { walkEngineMarkdownFiles } from '../../commands/extract-tree.ts';
 import { takesPreparation } from '../takes-write.ts';
 import { withWriteTrust } from '../persistence/context.ts';
@@ -255,11 +254,11 @@ export async function extractTakesFromFs(
   const dryRun = opts.dryRun ?? false;
   const slugFilter = opts.slugs && opts.slugs.length > 0 ? new Set(opts.slugs) : null;
 
-  const files = await walkEngineMarkdownFiles(engine, opts.repoPath, sourceId);
+  const files = await walkEngineMarkdownFiles(engine, opts.repoPath);
   const buffer: TakeBatchInput[] = [];
 
   for (const { path, relPath } of files) {
-    const slug = pathToSlug(relPath);
+    const slug = relPath.replace(/\.md$/, '').split(sep).join('/');
     if (slugFilter && !slugFilter.has(slug)) continue;
     result.pagesScanned++;
 

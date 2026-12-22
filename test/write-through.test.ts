@@ -152,19 +152,6 @@ describe('writePageThrough', () => {
     expect(walkFiles(brainDir).sort()).toEqual([path.join(brainDir, authored)]);
   });
 
-  test('[#13036] a page made from a .mdx or .MD note is saved back to that note', async () => {
-    await engine.setConfig('sync.repo_path', brainDir);
-    fs.mkdirSync(path.join(brainDir, 'notes'), { recursive: true });
-    for (const authored of ['notes/guide.mdx', 'notes/plan.MD']) {
-      const slug = authored.replace(/\.\w+$/, '');
-      await importFromContent(engine, slug, `---\ntitle: T\ntype: note\n---\n\n# Body\n`, { noEmbed: true, sourceId: 'default', sourcePath: authored });
-      fs.writeFileSync(path.join(brainDir, authored), 'stale\n');
-      expect(await writePageThrough(engine, slug, { sourceId: 'default' })).toMatchObject({ written: true, path: path.join(brainDir, authored) });
-      expect(fs.readFileSync(path.join(brainDir, authored), 'utf8')).not.toBe('stale\n');
-    }
-    expect(walkFiles(brainDir).sort()).toEqual([path.join(brainDir, 'notes/guide.mdx'), path.join(brainDir, 'notes/plan.MD')]);
-  });
-
   test('[REGRESSION twin] null source_path falls back to the slug path and binds it immediately (#4247)', async () => {
     await engine.setConfig('sync.repo_path', brainDir);
     const slug = 'inbox/2026-01-01-abc123';

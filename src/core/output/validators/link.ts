@@ -23,7 +23,7 @@ import { maskRanges } from '../../mask-ranges.ts';
 import { isQuarantined } from '../../quarantine.ts';
 import { isPrivatePageForCaller } from '../../search/private-visibility.ts';
 import { escapeLikePattern } from '../../search/sql-ranking.ts';
-import { slugifyPath, stripMarkdownExtension } from '../../sync.ts';
+import { slugifyPath } from '../../sync.ts';
 import { normalizeSlug } from '../../utils.ts';
 import type { PageValidator, PageValidationContext, ValidationFinding } from '../writer.ts';
 
@@ -245,7 +245,7 @@ function scanWikilinksLinear(line: string): ScannedWikilink[] {
       const prefix = targetRaw.slice(0, colonIdx);
       const rest = targetRaw.slice(colonIdx + 1).trim();
       if (QUALIFIED_WIKILINK_SOURCE_RE.test(prefix) && rest && !rest.includes('://')) {
-        const slug = stripMarkdownExtension(rest);
+        const slug = rest.endsWith('.md') ? rest.slice(0, -3) : rest;
         if (slug) {
           out.push({ slug, explicitSourceId: prefix, needsResolution: false });
           continue;
@@ -255,7 +255,8 @@ function scanWikilinksLinear(line: string): ScannedWikilink[] {
       // explicitSourceId; treat as an ordinary unqualified target so output redaction scans it.
     }
 
-    const slug = stripMarkdownExtension(targetRaw);
+    let slug = targetRaw;
+    if (slug.endsWith('.md')) slug = slug.slice(0, -3);
     if (!slug) continue;
     out.push({ slug, needsResolution: !slug.includes('/') });
   }
@@ -688,7 +689,7 @@ export function normalizeToSlug(href: string): string | null {
   let s = href.trim();
   while (/^\.\.?\/+/.test(s)) s = s.replace(/^\.\.?\/+/, '');
   s = s.replace(/^\/+/g, '');
-  s = stripMarkdownExtension(s);
+  s = s.replace(/\.md$/i, '');
   if (!/^[a-z0-9][a-z0-9\-]*(\/[a-z0-9][a-z0-9\-]*)+$/i.test(s)) return null;
   return s.toLowerCase();
 }

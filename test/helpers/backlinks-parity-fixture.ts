@@ -2,8 +2,8 @@
  * The #967 / #1776 fixture for the backlinks gap-list parity golden
  * (wave 14 P1.1): several source dirs, duplicate refs within one page,
  * display names that differ from the slug (`ref.name`), a missing target,
- * extension-less and wikilink credit, an `_`-prefixed page, a
- * dot-prefixed entry the walker skips, and an unreadable-looking (non-.md) sibling.
+ * extension-less and wikilink credit, an `_`-prefixed and a dot-prefixed
+ * entry the walker skips, and an unreadable-looking (non-.md) sibling.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';

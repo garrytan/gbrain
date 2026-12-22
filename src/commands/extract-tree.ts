@@ -8,10 +8,9 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { parseMarkdown, resolveSourceLocalFilePath, sourceGitScope } from '../core/markdown.ts';
 import type { LinkExtractionPack } from '../core/link-extraction.ts';
 import type { BrainEngine } from '../core/engine.ts';
-import { DEFAULT_SOURCE_ID, pathToSlug, pruneDir, isRetiredAtomPath, hasUppercaseMarkdownExtension, isMarkdownFilePath, isSyncable, matchesAnyGlob, readMetafilePagesMode, sanitizePathForDisplay, DEFAULT_METAFILE_PAGES_MODE, METAFILE_HEAD_BYTES, type MetafilePagesMode } from '../core/sync.ts';
+import { DEFAULT_SOURCE_ID, pathToSlug, pruneDir, isRetiredAtomPath, isSyncable, matchesAnyGlob, readMetafilePagesMode, sanitizePathForDisplay, DEFAULT_METAFILE_PAGES_MODE, METAFILE_HEAD_BYTES, type MetafilePagesMode } from '../core/sync.ts';
 import { metafilePagePredicate, type MetafileHeadReader } from '../core/sync-metafile-pages.ts';
 import { classifyPreservedSourcePath } from '../core/classic-file-holds.ts';
-import { pageOwnerRefusal } from '../core/import-identity.ts';
 import { listSkipWorktreePaths } from '../core/sync-reconcile.ts';
 import { readGitSourceHolds } from '../core/persistence/sync-holds.ts';
 import { discoverGitRoot } from '../core/sync-git.ts';
@@ -169,7 +168,7 @@ function* markdownWalkDir(
       const relDir = relative(dir, full).split(sep).join('/');
       if (!(includeHidden && includeHidden.length > 0) && isRetiredAtomPath(rootRelative ? rootRelative(relDir) : relDir)) continue;
       yield* markdownWalkDir(dir, full, emit, metafilePages, metafilePage, onUnreadable, rootRelative, includeHidden);
-    } else if (st.isFile() && isMarkdownFilePath(entry)) {
+    } else if (st.isFile() && entry.endsWith('.md') && !entry.startsWith('_')) {
       const rel = relative(dir, full);
       if (!isSyncable(rel, { strategy: 'markdown', metafilePage, includeHidden, scopeRel: rootRelative })) continue;
       emit({ path: full, relPath: rel });
@@ -343,42 +342,6 @@ export async function loadPreservedLinkTargets(
   return preserved;
 }
 
-/**
- * Drops the files that are not their page's own, so their takes, links and timeline never replace that page's (#13036).
- * Where several files share a slug (`x.md` beside `x.MD` or `x.mdx`), the page's recorded `source_path` is the one kept.
- * A file import refuses (`pageOwnerRefusal`: a `.MD` file whose page is another file's or has none) goes even when alone.
- */
-async function dropFilesWithoutPage<T extends { relPath: string }>(engine: Partial<Pick<BrainEngine, 'executeRaw'>>, sourceId: string, files: T[]): Promise<T[]> {
-  const bySlug = new Map<string, T[]>();
-  for (const file of files) {
-    const slug = pathToSlug(file.relPath), group = bySlug.get(slug);
-    if (group) group.push(file); else bySlug.set(slug, [file]);
-  }
-  if (typeof engine.executeRaw !== 'function') return files;
-  const asked = [...bySlug].filter(([, group]) => group.length > 1 || hasUppercaseMarkdownExtension(group[0]!.relPath)).map(([slug]) => slug);
-  const rows = await engine.executeRaw<{ slug: string; source_path: string | null }>(
-    `SELECT slug, source_path FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND (slug = ANY($2::text[]) OR (source_path ~* '\\.mdx?$' AND source_path !~ '\\.mdx?$'))`,
-    [sourceId, asked]);
-  const dropped = new Set<T>();
-  for (const page of rows) {
-    const group = bySlug.get(page.slug);
-    if (!group) continue;
-    const path = (file: T) => file.relPath.split(sep).join('/');
-    // A recorded path may be relative to the Git root while the walk is relative to the source folder.
-    const own = group.find(file => page.source_path === path(file)) ?? group.find(file => `/${page.source_path ?? ''}`.endsWith(`/${path(file)}`));
-    for (const file of group) if (own ? file !== own : pageOwnerRefusal(page, null, path(file))) dropped.add(file);
-  }
-  return dropped.size ? files.filter(file => !dropped.has(file)) : files;
-}
-
-async function withPageFilesOnly(engine: Partial<Pick<BrainEngine, 'executeRaw'>>, tree: MarkdownTree, sourceId: string): Promise<MarkdownTree> {
-  const files = await dropFilesWithoutPage(engine, sourceId, tree.files);
-  if (files === tree.files) return tree;
-  const slugToPath = new Map<string, string>();
-  for (const file of files) indexSlugPath(slugToPath, file.slug, file.relPath);
-  return { ...tree, files, slugToPath };
-}
-
 /** Attach `preservedTargets` to `tree` once (no-op if already computed on this tree). */
 export async function withPreservedLinkTargets(
   engine: Pick<BrainEngine, 'executeRaw'>,
@@ -388,7 +351,7 @@ export async function withPreservedLinkTargets(
 ): Promise<MarkdownTree> {
   if (tree.preservedTargets !== undefined) return tree;
   const preservedTargets = await loadPreservedLinkTargets(engine, dir, new Set(tree.slugToPath.keys()), opts);
-  return { ...await withPageFilesOnly(engine, tree, opts.sourceId ?? DEFAULT_SOURCE_ID), preservedTargets };
+  return { ...tree, preservedTargets };
 }
 
 /**
@@ -413,14 +376,13 @@ export async function indexMarkdownTree(
 
 /** Walk `dir` honoring persisted `sync.exclude` / `sync.include_hidden` and `sync.metafile_pages`. */
 export async function walkEngineMarkdownFiles(
-  engine: Pick<BrainEngine, 'getConfig'> & Partial<Pick<BrainEngine, 'executeRaw'>>,
+  engine: Pick<BrainEngine, 'getConfig'>,
   dir: string,
-  sourceId: string = DEFAULT_SOURCE_ID,
 ): Promise<{ path: string; relPath: string }[]> {
   const [metafilePages, filter] = await Promise.all([readMetafilePagesMode(engine), buildConfigMarkdownWalkFilter(engine)]);
   const files: { path: string; relPath: string }[] = [];
   for (const _ of markdownWalk(dir, dir, file => files.push(file), metafilePages, undefined, undefined, filter)) { /* one directory done */ }
-  return dropFilesWithoutPage(engine, sourceId, files);
+  return files;
 }
 
 /** Index `dir` honoring persisted `sync.exclude` / `sync.include_hidden`, `sync.metafile_pages`, and (for link extraction) preserved off-disk/held live DB targets. */
@@ -430,8 +392,7 @@ export async function indexEngineMarkdownTree(
   opts?: PreservedLinkTargetsOpts & { includePreserved?: boolean },
 ): Promise<MarkdownTree> {
   const [metafilePages, filter] = await Promise.all([readMetafilePagesMode(engine), buildConfigMarkdownWalkFilter(engine)]);
-  const walked = await indexMarkdownTree(dir, metafilePages, filter);
-  const tree = opts?.sourceId === undefined ? walked : await withPageFilesOnly(engine, walked, opts.sourceId);
+  const tree = await indexMarkdownTree(dir, metafilePages, filter);
   if (opts?.includePreserved !== false && opts?.sourceId !== undefined && typeof engine.executeRaw === 'function') {
     return withPreservedLinkTargets(engine as Pick<BrainEngine, 'executeRaw'>, dir, tree, opts);
   }

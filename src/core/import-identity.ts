@@ -7,9 +7,7 @@ import { existsSync, realpathSync } from 'fs';
 import { basename, resolve, sep } from 'path';
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
-import { hasUppercaseMarkdownExtension, slugifyPath } from './sync.ts';
-import { PageRevisionConflictError } from './page-state/types.ts';
-import { trackedInIndex } from './classic-file-holds.ts';
+import { slugifyPath } from './sync.ts';
 
 export interface ImportIdentityInput {
   sourceId: string;
@@ -140,77 +138,28 @@ function canonicalPath(path: string): string {
   }
 }
 
-/** Why an import must leave the page at its slug alone. Sync holds the file when `owner_refusal` is set and skips it otherwise. */
-export interface SlugCollision { skip_reason: 'slug_collision'; owner_refusal?: PageOwnerRefusal }
-export interface PageOwnerRefusal { code: 'page_identity_changed'; reason: 'other_file'; message: string }
-
 /**
- * Whether `sourcePath` may write the live page at `slug`: null when it may. Every file import asks here first.
- *
- * #13036: once a `.MD` file or the page of one is involved, only the file a page records as its own (`source_path`) may
- * change it. A page of another file, or one saved without a file, is left alone and the refusal names both.
- *
- * Between two lowercase files (`notes/Foo Bar.md` and `notes/foo-bar.md`) the one named exactly like the slug owns the
- * page, because the link extractor reads that file for the slug; otherwise the current owner keeps it.
+ * The live file that already owns `slug`, when it is not the file being
+ * imported. Two files that slugify to one slug (`notes/Foo Bar.md`,
+ * `notes/foo-bar.md`) would otherwise overwrite each other on every edit. The
+ * file named exactly like the slug owns it (the file the link extractor reads
+ * for that slug); otherwise the current owner keeps it. An owner path that is
+ * gone, or resolves to the same file (a case-only rename on a case-insensitive
+ * filesystem), is no collision.
  */
-export function slugCollision(existing: Pick<Page, 'source_path' | 'deleted_at'> | null, slug: string, sourceId: string,
-  sourceRoot: string | undefined, sourcePath: string | undefined): SlugCollision | null {
-  if (!existing || existing.deleted_at || sourceRoot === undefined || sourcePath === undefined) return null;
-  const owner = existing.source_path || null;
-  const refusal = pageOwnerRefusal({ slug, source_path: owner }, sourceRoot, sourcePath);
-  if (refusal) {
-    process.stderr.write(`[import] ${refusal.message}\n`);
-    return { skip_reason: 'slug_collision', owner_refusal: refusal };
-  }
-  if (owner === null || sourcePath === `${slug}.md` || slugifyPath(owner) !== slug || !isOtherFile(sourceRoot, owner, sourcePath)) return null;
-  process.stderr.write(`[import] slug collision: ${sourcePath} and ${owner} both map to ${slug} in source ${sourceId}; keeping ${owner}. Rename one file to import both.\n`);
-  return { skip_reason: 'slug_collision' };
-}
-
-/**
- * #13036: the refusal when the live `page` is not `sourcePath`'s and either is spelled with an uppercase Markdown
- * extension; null otherwise. With a `sourceRoot`, a page whose own file is gone from disk and from Git may be taken over.
- */
-export function pageOwnerRefusal(page: { slug: string; source_path: string | null }, sourceRoot: string | null, sourcePath: string): PageOwnerRefusal | null {
-  const owner = page.source_path;
-  if (owner === sourcePath || !(hasUppercaseMarkdownExtension(sourcePath) || (owner !== null && hasUppercaseMarkdownExtension(owner)))) return null;
-  if (sourceRoot !== null && owner !== null && !isOtherFile(sourceRoot, owner, sourcePath) && !trackedByGit(sourceRoot, owner, sourcePath)) return null;
-  return { code: 'page_identity_changed', reason: 'other_file',
-    message: `${sourcePath} was not imported: page ${page.slug} ${owner === null ? 'was saved without a file' : `belongs to ${owner}`}. Rename ${sourcePath} to import it as its own page.` };
-}
-
-/**
- * An import that failed because the page at its slug changed while it was prepared lost a race when that page is now
- * another file's: two workers importing `x.md` and `x.MD`. The collision is returned; any other failure stands.
- */
-export async function lostSlugRace(engine: BrainEngine, error: unknown, sourceId: string, filePath: string, relativePath: string): Promise<(SlugCollision & { slug: string }) | null> {
-  const code = error instanceof PageRevisionConflictError ? 'revision_conflict' : (error as { code?: unknown } | null)?.code;
-  if (code !== 'page_identity_changed' && code !== 'revision_conflict' && code !== '23505') return null;
-  const slug = slugifyPath(relativePath);
-  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- walks up from the caller's own file path by the depth of its own relative path; probes stay under that root (pathUnderRoot)
-  const sourceRoot = resolve(filePath, ...relativePath.split(/[\\/]/).map(() => '..'));
-  const collision = slug ? slugCollision(await engine.getPage(slug, { sourceId }), slug, sourceId, sourceRoot, relativePath) : null;
-  return collision && { ...collision, slug };
-}
-
-/** Whether both files exist under `sourceRoot` and are not one file (a case-only rename on a case-insensitive filesystem is one). */
-function isOtherFile(sourceRoot: string, owner: string, sourcePath: string): boolean {
-  if (owner === sourcePath) return false;
+export function collidingSlugOwner(existing: Pick<Page, 'source_path' | 'deleted_at'> | null, slug: string,
+  sourceRoot: string | undefined, sourcePath: string | undefined): string | null {
+  const owner = existing?.source_path;
+  if (!owner || existing?.deleted_at || sourceRoot === undefined || sourcePath === undefined) return null;
+  if (owner === sourcePath || sourcePath === `${slug}.md` || slugifyPath(owner) !== slug) return null;
   const ownerFile = pathUnderRoot(sourceRoot, owner);
   const candidateFile = pathUnderRoot(sourceRoot, sourcePath);
-  if (ownerFile === null || candidateFile === null) return false;
+  if (ownerFile === null || candidateFile === null) return null;
   try {
-    return realpathSync.native(ownerFile) !== realpathSync.native(candidateFile);
+    return realpathSync.native(ownerFile) !== realpathSync.native(candidateFile) ? owner : null;
   } catch {
-    return false;
+    return null;
   }
-}
-
-/** Whether Git still tracks `owner` though it is missing from disk (a sparse checkout, an uncommitted deletion). */
-function trackedByGit(sourceRoot: string, owner: string, sourcePath: string): boolean {
-  const ownerFile = pathUnderRoot(sourceRoot, owner), candidateFile = pathUnderRoot(sourceRoot, sourcePath);
-  if (ownerFile === null || candidateFile === null || existsSync(ownerFile)) return false;
-  return trackedInIndex(sourceRoot, owner);
 }
 
 /**

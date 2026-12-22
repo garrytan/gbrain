@@ -32,7 +32,7 @@ import type { SyncResult } from '../sync.ts';
 import { trackedSlugIndex, activeSlugsBySourcePath } from './rename-reconcile.ts';
 import type { TrackedSlugIndex } from './rename-reconcile.ts';
 import { classifyClassicFile } from '../../core/classic-file-holds.ts';
-import { clearLegacyHold, holdRefusedImport, holdRenameDestination, noteScreenedImport, recordLegacyHold, renameDestinationTaken, type LegacyHolds } from './holds.ts';
+import { clearLegacyHold, holdRefusedImport, holdRenameDestination, noteScreenedImport, recordLegacyHold, type LegacyHolds } from './holds.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { partial, noteTypeWarning, markCompleted } from './sync-run.ts';
 import { fileHistory } from './reasons.ts';
@@ -263,14 +263,6 @@ async function applyRename(
     progress.tick(1, newSlug);
     return undefined;
   }
-  // #13036: with holds off, a destination whose name belongs to another file's page fails the file instead; nothing moves.
-  const taken = holds?.active ? null : await renameDestinationTaken(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, oldSlug, to);
-  if (taken) {
-    failedFiles.push({ path: to, error: taken.message });
-    serr(`  [sync] ${taken.message}`);
-    progress.tick(1, newSlug);
-    return undefined;
-  }
   // #3056: the cheap rename is OBSERVED, not assumed. A zero-row UPDATE
   // doesn't throw, and a thrown collision used to be swallowed by an
   // empty catch — both fell through to importFile, which created/updated
@@ -468,7 +460,7 @@ async function reconcileRenameFallback(
   let reconcileFailed = false;
   if (!renameApplied && importResult !== undefined) {
     const destMaterialized = importResult.status === 'imported' ||
-      (importResult.status === 'skipped' && !importResult.error && !importResult.owner_refusal && importResult.slug === newSlug);
+      (importResult.status === 'skipped' && !importResult.error && importResult.slug === newSlug);
     if (destMaterialized) {
       // Hoisted above the try so the failure record can name the exact
       // row `gbrain delete` should remove when the DELETE itself failed

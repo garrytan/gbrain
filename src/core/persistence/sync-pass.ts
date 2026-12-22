@@ -48,6 +48,7 @@ import { faultPoint } from './fault-points.ts';
 import { MARKDOWN_CHUNKER_VERSION } from '../chunkers/recursive.ts';
 import { filterYielding, loopYield, progressYield, sortYielding, turnYield, whileActive, type LoopYield } from './sync-yield.ts';
 import { countsMatch, proveConfirm, readLevelMark, type ConfirmProof, type LevelMark } from './sync-pass-confirm.ts';
+import { readUppercaseMarkdown, type UppercaseMarkdown } from '../uppercase-markdown.ts';
 import { domainCache, levelDomain, narrowedWalk, walkAttestations, type LevelDomainCache } from './sync-pass-narrow.ts';
 import { syncDeleteOrigin } from './sync-delete-tombstones.ts';
 import { removalPendingField, type RemovalPending } from './sync-removal-pending.ts';
@@ -803,7 +804,9 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     const committed = tree.get(path);
     return committed ? { ...committed, stage: 0 } : undefined;
   };
-  const inLevel = (path: string) => tree.has(path) || eligible(path);
+  // #13036: a page whose note was renamed to `.MD` leaves the level: the file is skipped from then on, not gone.
+  let uppercase: UppercaseMarkdown | undefined;
+  const inLevel = (path: string) => tree.has(path) || (eligible(path) && !(uppercase ??= readUppercaseMarkdown(gitRoot)).holds(path));
   const untracked = new Set(untrackedPaths);
   const { open, markers, passRow, statements, confirm } = snapshot;
   const { holds, retry } = held;
