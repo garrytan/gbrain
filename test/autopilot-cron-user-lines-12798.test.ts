@@ -20,6 +20,7 @@ const CLI = resolve(import.meta.dir, '..', 'src', 'cli.ts');
 const USER_LINES = [
   '0 1 * * * gbrain autopilot pause --reason nightly-backup',
   '0 5 * * * gbrain autopilot resume',
+  '0 5 * * * gbrain autopilot --brain host resume',
   '0 6 * * * gbrain autopilot status || logger "gbrain autopilot needs attention"',
   '0 7 * * * gbrain autopilot --status --json >> /tmp/health.log 2>&1',
   '30 6 * * 1 gbrain autopilot --retry-global --phase embed',
@@ -45,6 +46,7 @@ const DAEMON_LINES = [
   '*/5 * * * * gbrain autopilot --repo /data/status --interval 600',
   '*/5 * * * * gbrain autopilot --repo status',
   '*/5 * * * * gbrain autopilot start',
+  '*/5 * * * * gbrain autopilot --brain host --repo /data/brain --timeout 30s --quiet',
   '@reboot GBRAIN_HOME=/srv/a /usr/local/bin/gbrain autopilot 2>/dev/null &',
   '*/5 * * * * cd /data && flock -n /tmp/ap.lock gbrain autopilot --repo /data/brain',
   "*/5 * * * * bash -lc 'source ~/.env && gbrain autopilot --repo /data/brain'",

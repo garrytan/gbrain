@@ -23,7 +23,9 @@ const NON_DAEMON_FLAGS = new Set([...AUTOPILOT_POSITIONAL_ALIASES.values(), '--r
 /**
  * How the CLI takes `gbrain autopilot <args>`: the `daemon`, a `mode` that
  * reports or changes it and exits (a mode flag counts even where it stands as
- * another flag's value), or `refused` (an unknown word).
+ * another flag's value), or `refused` (an unknown word). A word right after a
+ * flag can be that flag's value, such as the global `brain` option's: the CLI
+ * takes those out before it dispatches.
  */
 export function autopilotArgsRole(args: string[]): 'daemon' | 'mode' | 'refused' {
   let role: 'daemon' | 'refused' = 'daemon';
@@ -32,7 +34,7 @@ export function autopilotArgsRole(args: string[]): 'daemon' | 'mode' | 'refused'
     if (NON_DAEMON_FLAGS.has(arg) || AUTOPILOT_POSITIONAL_ALIASES.has(arg)) return 'mode';
     if (AUTOPILOT_VALUE_FLAGS.has(arg)) {
       if (NON_DAEMON_FLAGS.has(args[++i] ?? '')) return 'mode';
-    } else if (!arg.startsWith('-') && arg !== 'start') {
+    } else if (!arg.startsWith('-') && arg !== 'start' && !args[i - 1]?.startsWith('-')) {
       role = 'refused';
     }
   }
