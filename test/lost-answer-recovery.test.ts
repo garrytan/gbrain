@@ -66,14 +66,26 @@ async function dropping<T>(drop: Drop | undefined, begin: (run: (tx: BrainEngine
 /** A PGLite engine that recovers as Postgres does, whose next transactions lose their connection as `drops` says. */
 function lossy(engine: BrainEngine): { engine: BrainEngine; drops: Drop[]; away: boolean } {
   const state = { engine: Object.create(engine) as BrainEngine, drops: [] as Drop[], away: false };
+  // The write consumer runs its claims on an engine derived from the one it was given, with a connection of its own.
+  const target = (self: BrainEngine | undefined) => self === undefined || self === state.engine || engine.kind !== 'postgres' ? engine : self;
   const members = {
     kind: 'postgres',
-    transaction: <T>(run: (tx: BrainEngine) => Promise<T>) => dropping(state.drops.shift(), r => engine.transaction(r), run),
-    async executeRaw(sql: string, params?: unknown[]) { if (state.away) throw closed(); return engine.executeRaw(sql, params); },
+    transaction<T>(this: BrainEngine | undefined, run: (tx: BrainEngine) => Promise<T>, opts?: Parameters<BrainEngine['transaction']>[1]) {
+      return dropping(state.drops.shift(), r => engine.transaction.call(target(this), r, opts) as Promise<T>, run);
+    },
+    async executeRaw(this: BrainEngine | undefined, sql: string, params?: unknown[]) { if (state.away) throw closed(); return engine.executeRaw.call(target(this), sql, params); },
     async reconnect() {},
   };
   for (const [name, value] of Object.entries(members)) Object.defineProperty(state.engine, name, { value, configurable: true, writable: true });
   return state;
+}
+
+/** `engine` whose own reads go through `read`; the engines it lends to transactions and to the write consumer keep their connection. */
+function reading(engine: BrainEngine, read: (sql: string, run: () => Promise<unknown[]>) => Promise<unknown[]>): BrainEngine {
+  const wrapped: BrainEngine = Object.create(engine, { executeRaw: { configurable: true, writable: true, value(this: BrainEngine, sql: string, params?: unknown[]) {
+    return read(sql, () => engine.executeRaw.call(this === wrapped ? engine : this, sql, params));
+  } } });
+  return wrapped;
 }
 
 /** The same loss on the live Postgres engine, its background publisher included; `restore` ends it. */
@@ -259,13 +271,13 @@ describe('timeline extraction', () => {
     let calls = 0;
     const takeOver = () => b.engine.executeRaw('UPDATE chronicle_page_state SET attempts=attempts+1');
     for (const [i, when] of (['before', 'after'] as const).entries()) {
-      const late = Object.create(lossy(b.engine).engine, { executeRaw: { configurable: true, writable: true, value: async (sql: string, params?: unknown[]) => {
+      const late = reading(lossy(b.engine).engine, async (sql, run) => {
         const counts = sql.includes('SET attempts=attempts+1');
         if (counts && when === 'before') await takeOver();
-        const rows = await b.engine.executeRaw(sql, params);
+        const rows = await run();
         if (counts && when === 'after') await takeOver();
         return rows;
-      } } }) as BrainEngine;
+      });
       await runPhaseChronicle(late, { judge: async () => { calls++; return { events: [event(CLAIM)] }; } });
       expect({ when, calls }).toEqual({ when, calls: 0 });
       expect(await stored(b.engine)).toEqual([]);
@@ -293,14 +305,13 @@ describe('timeline extraction', () => {
   /** An engine that runs `then` once, right after the first of its transactions that ran a statement matching `sql`. */
   const after = (engine: BrainEngine, sql: RegExp, then: () => Promise<void>) => {
     const wrapped = Object.create(engine) as BrainEngine;
-    const transaction: BrainEngine['transaction'] = engine.transaction.bind(engine);
     const state = { engine: wrapped, ran: false };
-    Object.defineProperty(wrapped, 'transaction', { configurable: true, writable: true, value: async <T>(run: (tx: BrainEngine) => Promise<T>) => {
+    Object.defineProperty(wrapped, 'transaction', { configurable: true, writable: true, value: async function <T>(this: BrainEngine, run: (tx: BrainEngine) => Promise<T>, opts?: Parameters<BrainEngine['transaction']>[1]) {
       let seen = false;
-      const value = await transaction(tx => run(Object.create(tx, { executeRaw: { configurable: true, writable: true, value: (text: string, params?: unknown[]) => {
+      const value = await engine.transaction.call(this === wrapped ? engine : this, tx => run(Object.create(tx, { executeRaw: { configurable: true, writable: true, value: (text: string, params?: unknown[]) => {
         seen ||= sql.test(text);
         return tx.executeRaw(text, params);
-      } } }) as BrainEngine));
+      } } }) as BrainEngine), opts) as T;
       if (seen && !state.ran) { state.ran = true; await then(); }
       return value;
     } });
@@ -475,10 +486,10 @@ describe('enrichment', () => {
     await person(b);
     let calls = 0;
     let slow = false;
-    const engine = Object.create(lossy(b.engine).engine, { executeRaw: { configurable: true, writable: true, value: async (sql: string, params?: unknown[]) => {
+    const engine = reading(lossy(b.engine).engine, async (sql, run) => {
       if (slow && sql.includes("SELECT 'page' AS kind")) throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
-      return b.engine.executeRaw(sql, params);
-    } } }) as BrainEngine;
+      return run();
+    });
     const synth = async () => { calls++; slow = true; return PROSE; };
     expect(await enrich(engine, synth)).toMatchObject({ pages_enriched: 0, pages_failed: 1, pages_outcome_unknown: 1 });
     expect(await enrich(b.engine, synth)).toMatchObject({ pages_skipped_outcome_unknown: 1 });
@@ -489,7 +500,8 @@ describe('enrichment', () => {
     await person(b);
     let calls = 0;
     let busy = false;
-    const engine = Object.create(b.engine, { transaction: { configurable: true, writable: true, value: async (...args: Parameters<BrainEngine['transaction']>) => {
+    // As PGLite, so that no pause is waited out on Postgres.
+    const engine = Object.create(b.engine, { kind: { value: 'pglite' }, transaction: { configurable: true, writable: true, value: async (...args: Parameters<BrainEngine['transaction']>) => {
       if (busy) throw markNotAdmitted(new OperationError('storage_error', 'The database is busy.', 'Try again.'));
       return b.engine.transaction(...args);
     } } }) as BrainEngine;
