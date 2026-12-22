@@ -140,6 +140,8 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     writeFileSync(log, SYSTEM + user('friday question') + assistant('friday answer'));
     summary('2026-11-10T10:00:00Z', '2026-11-10T11:00:00Z');
     expect(await statuses('2026-11-13T12:00:00Z')).toEqual([]);
+    touch('2026-11-13T11:00:00Z'); // a restored backup resets the log's own time
+    expect(await statuses('2026-11-13T12:00:00Z')).toEqual([]);
     expect((await backfill('2026-11-01', '2026-11-11', '2026-11-13T12:00:00Z')).written).toBe(1);
     expect(await engine.executeRaw("SELECT b.state, b.reason FROM page_embedding_budget b JOIN pages p ON p.id = b.page_id WHERE p.slug LIKE 'conversations/grok/%'")).toEqual([{ state: 'held', reason: 'archive_backfill' }]);
   }, 120_000);
@@ -249,6 +251,22 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     appendFileSync(log, user('a week later question'));
     createdOnly('2026-11-17T10:00:00Z');
     expect(await statuses('2026-11-17T12:00:00Z')).toEqual([['2026-11-17', 'written', 1]]);
+  }, 120_000);
+
+  test('new turns are dated by the log while the summary still has the old activity time', async () => {
+    writeFileSync(log, SYSTEM + user('first question') + assistant('first answer'));
+    summary('2026-11-10T10:00:00Z', '2026-11-10T11:00:00Z');
+    await run('2026-11-10T12:00:00Z');
+    appendFileSync(log, user('a week later question'));
+    touch('2026-11-17T10:00:00Z');
+    expect(await statuses('2026-11-17T12:00:00Z')).toEqual([['2026-11-17', 'written', 1]]);
+  }, 120_000);
+
+  test('a session created before the run window and first used now is archived whole', async () => {
+    writeFileSync(log, SYSTEM + user('first question') + assistant('first answer') + user('second question') + assistant('second answer'));
+    summary('2026-11-01T10:00:00Z', '2026-11-10T11:00:00Z');
+    expect(await statuses('2026-11-10T12:00:00Z')).toEqual([['2026-11-10', 'written', 4]]);
+    expect((await backfill('2026-10-01', '2026-11-09', '2026-11-10T12:30:00Z')).days).toEqual([]);
   }, 120_000);
 
   test('a kept day does not use up a one-day backfill', async () => {

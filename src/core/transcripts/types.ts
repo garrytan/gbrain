@@ -110,7 +110,7 @@ export interface TranscriptSessionMeta {
   model?: string;
   /** ISO 8601 UTC session start; slug date derives from this (fallback: first message). */
   startedAt?: string;
-  /** When the session was last written, set only when its messages' times do not show it (a Grok summary with no activity time). */
+  /** When the session's log was last written, for a format that records no time per message (TranscriptMessage.position). */
   lastActiveAt?: string;
   /**
    * Raw session metadata for engine.putRawData — a plain OBJECT, never a

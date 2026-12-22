@@ -7,9 +7,10 @@ import { transcriptFullId, type ParsedSession } from './types.ts';
  * #12639: a session whose format records no time per message (TranscriptMessage.position) is dated as a whole, by times
  * that move while it grows. A message therefore keeps the day and time it was first archived with (its ledger row), and
  * the messages written after the newest archived one get the session's latest time, so nothing archived ever moves to
- * another day.
+ * another day. A run passes `isBehind`, whether a time falls before its window: a session it sees for the first time
+ * (created days ago, first used now) has those messages dated to its last one, or no run would reach them.
  */
-export async function pinLedgerDays(engine: BrainEngine, ledger: Map<string, ArchiveLedgerEntry>, sourceId: string, session: ParsedSession, save: (row: ArchiveLedgerEntry) => Promise<void>): Promise<void> {
+export async function pinLedgerDays(engine: BrainEngine, ledger: Map<string, ArchiveLedgerEntry>, sourceId: string, session: ParsedSession, save: (row: ArchiveLedgerEntry) => Promise<void>, isBehind: (time: string) => boolean): Promise<void> {
   const { messages, meta } = session;
   if (messages[0]?.position === undefined) return;
   const prefix = meta.harness + '.' + transcriptFullId(meta.sessionId) + '.';
@@ -30,9 +31,13 @@ export async function pinLedgerDays(engine: BrainEngine, ledger: Map<string, Arc
   }
   const at = ids.map(id => pinned.get(id));
   const newest = at.findLastIndex(time => time !== undefined);
-  if (newest < 0) return;
-  const latest = [meta.lastActiveAt, messages[messages.length - 1]!.timestamp, ...pinned.values()].filter((time): time is string => !!time).sort().pop()!;
-  messages.forEach((m, i) => { m.timestamp = at[i] ?? (i > newest ? latest : m.timestamp); });
+  const last = messages[messages.length - 1]!.timestamp;
+  const latest = [meta.lastActiveAt ?? '', last, ...pinned.values()].sort().pop()!;
+  messages.forEach((m, i) => {
+    if (at[i]) m.timestamp = at[i];
+    else if (newest < 0 && last && isBehind(m.timestamp)) m.timestamp = last;
+    else if (newest >= 0 && i > newest) m.timestamp = latest;
+  });
 }
 
 /**
