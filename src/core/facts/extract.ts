@@ -24,8 +24,9 @@
  */
 
 import { observationDateLine, observationDateRule, parseExtractedEventDate, type ObservationDate } from '../ai/date-grounding.ts';
-import { chat, embedOne, isAvailable, getEmbeddingModel } from '../ai/gateway.ts';
-import { classifyGlobalLlmError, UNPARSEABLE_RESPONSE_CODE } from '../ai/errors.ts';
+import { chat, embed, isAvailable, getEmbeddingModel } from '../ai/gateway.ts';
+import { isEmbeddingZeroNormError } from '../ai/embedding-guard.ts';
+import { classifyGlobalLlmError, providerItemRefusal, UNPARSEABLE_RESPONSE_CODE } from '../ai/errors.ts';
 import { stripReasoningBlocks } from '../llm-json.ts';
 import type { ChatResult } from '../ai/gateway.ts';
 import { INJECTION_PATTERNS, restoreNeutralized } from '../think/sanitize.ts';
@@ -887,22 +888,6 @@ export async function extractFactsFromTurnWithOutcome(
       ? candidate.notability as FactNotability
       : 'medium';
 
-    let embedding: Float32Array | null = null;
-    let embeddingModel: string | null = null;
-    try {
-      if (embedFacts) {
-        embeddingModel = input.embedding?.model ?? getEmbeddingModel();
-        embedding = await embedOne(factText, { abortSignal: input.abortSignal, inputType: 'document', embeddingModel,
-          ...(input.embedding ? { embeddingModel: input.embedding.model, dimensions: input.embedding.dimensions } : {}) });
-      }
-    } catch (err) {
-      rethrowIfAborted(input.abortSignal, 'facts extract aborted');
-      if (isAbort(err) || isAIInvocationPolicyError(err)) throw err;
-      // Gateway-down → NULL embedding; classifier still runs without
-      // fast-path. (eE8 distinction.)
-      embedding = null;
-    }
-
     // v0.35.4 (D-CDX-2) — typed-claim threading. Normalize the metric label
     // here so all storage paths see canonical lowercase snake_case names.
     // Value is already a finite number from parseExtractorJson; unit and
@@ -930,8 +915,8 @@ export async function extractFactsFromTurnWithOutcome(
       source_session: input.sessionId ?? null,
       confidence,
       notability,
-      embedding,
-      embedding_model: embedding ? embeddingModel : null,
+      embedding: null,
+      embedding_model: null,
       claim_metric: claimMetric,
       claim_value:  claimValue,
       claim_unit:   claimUnit,
@@ -946,6 +931,8 @@ export async function extractFactsFromTurnWithOutcome(
     });
   }
 
+  if (embedFacts && facts.length > 0) await embedExtractedFacts(facts, input);
+
   if (junkSkipped > 0) {
     process.stderr.write(
       `[facts-extract] junk filter dropped ${junkSkipped} candidate(s) (source=${input.source})\n`,
@@ -953,6 +940,41 @@ export async function extractFactsFromTurnWithOutcome(
   }
 
   return { ok: true, facts };
+}
+
+async function embedExtractedFacts(facts: ExtractedFact[], input: ExtractInput): Promise<void> {
+  const { embedding, abortSignal } = input;
+  let embeddingModel: string | null = null;
+  let vectors: (Float32Array | null)[];
+  try {
+    embeddingModel = embedding?.model ?? getEmbeddingModel();
+    vectors = await embed(facts.map(f => f.fact), {
+      embeddingModel,
+      dimensions: embedding?.dimensions,
+      inputType: 'document',
+      abortSignal,
+    });
+  } catch (err) {
+    rethrowIfAborted(abortSignal, 'facts extract aborted');
+    if (isAbort(err) || isAIInvocationPolicyError(err)) throw err;
+    if (isEmbeddingZeroNormError(err)) {
+      vectors = err.vectors;
+    } else {
+      // Split only input-specific refusals so a bad text can't discard its neighbors' vectors.
+      if (facts.length > 1 && providerItemRefusal(err)) {
+        const mid = Math.ceil(facts.length / 2);
+        await embedExtractedFacts(facts.slice(0, mid), input);
+        await embedExtractedFacts(facts.slice(mid), input);
+      }
+      return;
+    }
+  }
+  vectors.forEach((vector, i) => {
+    if (vector) {
+      facts[i]!.embedding = vector;
+      facts[i]!.embedding_model = embeddingModel;
+    }
+  });
 }
 
 // Once-per-(reason, process) memo for the best-effort wrapper below — its
