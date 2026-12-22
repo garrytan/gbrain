@@ -255,7 +255,10 @@ function ownWorkerShutdown(job: MinionJobContext): boolean {
  * its page would be held as an unexplained drop. This cancels it in time to record why, and hands the job back unattempted.
  */
 async function withShutdownGrace<T>(job: MinionJobContext, graceMs: number, run: (job: MinionJobContext) => Promise<T>): Promise<T> {
-  if (job.shutdownSignal?.aborted) throw new JobDeferredError('shutdown', 'the worker stopped before the extraction started', 0);
+  if (job.shutdownSignal?.aborted && !job.signal?.aborted) {
+    if (ownWorkerShutdown(job)) throw new JobDeferredError('shutdown', 'the worker stopped before the extraction started', 0);
+    throw new Error('the job was stopped before the extraction started');
+  }
   const stop = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const onShutdown = (): void => { timer = setTimeout(() => stop.abort(new Error('shutdown')), graceMs); };

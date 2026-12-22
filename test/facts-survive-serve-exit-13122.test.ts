@@ -46,6 +46,7 @@ import { getFactsQueue, __resetFactsQueueForTests } from '../src/core/facts/queu
 import { runFactsDrain, __resetFactsDrainNoticesForTests } from '../src/core/facts/drain.ts';
 import { buildJobContext } from '../src/core/minions/job-context.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
+import { JobDeferredError } from '../src/core/minions/errors.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { MinionWorker } from '../src/core/minions/worker.ts';
 import { runChildJobEntry } from '../src/core/minions/run-child.ts';
@@ -412,6 +413,19 @@ for (const backend of testBackends()) {
     test('a worker already stopping when it claims a job starts no model call', async () => {
       const page = await queuedPage('notes/stop-before-start');
       expect((await runNextJob({ shutdown: AbortSignal.abort(new Error('shutdown')) })).error?.message).toContain('stopped before the extraction started');
+      expect(calls).toBe(0);
+      expect((await coverage(page.id)).outcome).toBe('pending');
+    });
+
+    test('an isolated job stopped for its own sake before it starts is a failed attempt, not a free deferral that repeats forever', async () => {
+      const page = await queuedPage('notes/isolated-stop-before-start');
+      const queue = new MinionQueue(engine);
+      const job = (await queue.claim(randomUUID(), 60_000, 'default', ['facts-absorb']))!;
+      const context = buildJobContext(engine, queue, job, job.lock_token!, new AbortController().signal, AbortSignal.abort(new Error('worker-shutdown')));
+      context.workerStopping = () => false;
+      const error = await withEnv({ GBRAIN_HOME: home }, () => makeFactsAbsorbHandler(engine)(context)).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(Error);
+      expect(error).not.toBeInstanceOf(JobDeferredError);
       expect(calls).toBe(0);
       expect((await coverage(page.id)).outcome).toBe('pending');
     });
