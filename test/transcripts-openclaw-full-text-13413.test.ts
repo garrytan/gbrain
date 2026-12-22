@@ -20,6 +20,7 @@ import { disposePersistenceConsumer, startPersistenceConsumer } from '../src/cor
 import { ARCHIVE_BACKFILL_CAP_KEY, ARCHIVE_TIMEZONE_KEY, readArchiveLedger, runTranscriptArchive, setArchiveEnabled, type ArchiveReader, type ArchiveRunOpts } from '../src/core/transcripts/archive.ts';
 import { ARCHIVE_BACKFILL_STATE_KEY, ARCHIVE_MAINTENANCE_FLOOR_KEY, runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
 import { openclawGatewayReader } from '../src/core/transcripts/openclaw-gateway.ts';
+import { readArchiveReads } from '../src/core/transcripts/archive-reads.ts';
 import { thisMachine } from '../src/core/transcripts/archive-day-pages.ts';
 import { readEarlierStretches } from '../src/core/transcripts/openclaw-full-text.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
@@ -210,6 +211,54 @@ for (const backend of testBackends()) for (const mode of ['database', 'coordinat
     expect(pages.map(p => p.body.match(/one|two|three/g))).toEqual([['one'], ['two'], ['three']]);
     const [row] = await readArchiveLedger(engine, 'conversations');
     expect([row!.parts, row!.messages]).toEqual([3, 3]);
+  });
+
+  describe('a page someone else put at a part number of the day', () => {
+    const put = (slug: string) => remote('put_page', { slug, content: '---\ntype: note\ntitle: Mine\n---\n\nnot of the archive\n' });
+    const parts = async (slug: string) => (await dayPages()).map(p => [p.slug.slice(slug.length), [...new Set(p.body.match(/one|two|three|big \d|not of the archive/g))].join()]);
+    const begin = async (part: string) => {
+      const s = sim.session();
+      sim.say(s, '2026-11-10T08:00:00Z', 'user', 'one');
+      await archive();
+      const slug = (await dayPages())[0]!.slug;
+      await put(slug + part);
+      return { s, slug };
+    };
+
+    test('stays when OpenClaw shows the whole day again', async () => {
+      const { s, slug } = await begin('-p2');
+      const first = s.rows;
+      s.rows = [];
+      sim.say(s, '2026-11-10T09:00:00Z', 'user', 'two');
+      expect((await archive()).errors).toEqual([]);
+      s.rows = [...first, ...s.rows];
+      for (let i = 0; i < 2; i++) expect((await archive()).errors).toEqual([]);
+      const apart = [['', 'one'], ['-p2', 'not of the archive'], ['-p3', 'two']];
+      expect(await parts(slug)).toEqual(apart);
+      sim.say(s, '2026-11-10T10:00:00Z', 'user', 'three');
+      expect((await archive()).errors).toEqual([]);
+      expect(await parts(slug)).toEqual([...apart, ['-p4', 'three']]);
+    });
+
+    for (const [name, part, gone] of [['when the day grows to several pages', '-p2', false], ['when several further parts follow', '-p3', true]] as const) test('stays ' + name, async () => {
+      await engine.setConfig('content_sanity.bytes_block', '40000');
+      const { s, slug } = await begin(part);
+      if (gone) s.rows = [];
+      for (let i = 0; i < 6; i++) sim.say(s, `2026-11-10T09:0${i}:00Z`, 'user', `big ${i} ` + LONG);
+      for (let i = 0; i < 2; i++) expect((await archive()).errors).toEqual([]);
+      const pages = new Map((await parts(slug)) as Array<[string, string]>);
+      expect([pages.get(''), pages.get(part)]).toEqual(['one', 'not of the archive']);
+      expect(pages.size).toBeGreaterThan(3);
+      const body = await text();
+      for (let i = 0; i < 6; i++) expect(body).toContain(`big ${i} ` + LONG);
+    });
+  });
+
+  test('a run that is given no time of its own notes that it read everything', async () => {
+    sim.say(sim.session(), '2026-11-10T08:00:00Z', 'user', 'one');
+    expect((await archive(undefined, { now: undefined })).errors).toEqual([]);
+    const reads = await readArchiveReads(engine, 'conversations');
+    expect(Object.keys(reads['openclaw-gateway']!.clean_at ?? {}).length).toBe(1);
   });
 
   test('a whole page is never joined by a cut copy when OpenClaw stops returning the message whole', async () => {
@@ -526,11 +575,20 @@ for (const backend of testBackends()) for (const mode of ['database', 'coordinat
         expect(await text()).toContain('my own note');
       });
 
-      test('while a part waits to be published, nothing is written for that day', async () => {
+      for (const state of ['queued', 'deferred']) test(`while a part waits to be published (${state}), nothing is written for that day`, async () => {
         const s = sim.session();
         const resume = await accepted(s);
+        const waiting = await open();
+        // Only admission behind a refresh defers a request, so the test sets the state past the trigger that says so.
+        const mark = (to: string) => engine.transaction(async tx => {
+          await tx.executeRaw('SET LOCAL session_replication_role = replica');
+          await tx.executeRaw('UPDATE persistence_requests SET state = $1 WHERE request_id::text = ANY($2::text[])', [to, waiting.map(w => String(w.request_id))]);
+        });
+        await mark(state);
         sim.say(s, '2026-11-10T11:00:00Z', 'user', 'dates');
         expect((await archive(undefined, { deadlineAtMs: Date.now() + 1_500 })).days.map(d => d.status)).toEqual(['accepted']);
+        expect((await open()).filter(o => !waiting.some(w => w.request_id === o.request_id)).length).toBe(0);
+        await mark('queued');
         resume();
         await waitFor(async () => (await open()).length === 0, { timeoutMs: 30_000, label: 'the accepted part publishes' });
         expect((await archive()).errors).toEqual([]);
@@ -1042,6 +1100,27 @@ for (const backend of testBackends()) describe(`openclaw full text in a git chec
     expect(readFileSync(files.get('removed')!, 'utf8')).not.toContain('long0');
     expect(readFileSync(files.get('noted')!, 'utf8')).toContain('my own note');
     expect(readFileSync(files.get('untouched')!, 'utf8')).toContain('long2999');
+  });
+
+  test('a file someone else put at a part number of the day stays, committed or not', async () => {
+    const sim = new OpenClawSim();
+    const s = sim.session('agent:main:taken', 'taken-1');
+    const run = () => withEnv({ GBRAIN_HOME: root + '-home', DATABASE_URL: databaseUrl, GBRAIN_DATABASE_URL: databaseUrl }, () => runTranscriptArchive(engine, {
+      mode: 'run', readers: [newReader(sim)], now: NOW, commitPaths: (_root, paths) => commit(paths) }));
+    sim.say(s, '2026-11-10T08:00:00Z', 'user', 'taken one');
+    const slug = (await run()).days[0]!.slug!;
+    const mine = join(root, slug + '-p2.md');
+    writeFileSync(mine, 'my own file\n');
+    const first = s.rows;
+    s.rows = [];
+    sim.say(s, '2026-11-10T09:00:00Z', 'user', 'taken two');
+    expect((await run()).errors).toEqual([]);
+    s.rows = [...first, ...s.rows];
+    expect((await run()).errors).toEqual([]);
+    expect(readFileSync(mine, 'utf8')).toBe('my own file\n');
+    for (const [part, said] of [['', 'taken one'], ['-p3', 'taken two']]) expect(readFileSync(join(root, slug + part + '.md'), 'utf8')).toContain(said!);
+    expect(git('status', '--porcelain')).toBe('?? ' + slug + '-p2.md\n');
+    await commit([slug + '-p2.md']);
   });
 
   test('a day archived before the source had a checkout goes on in the checkout', async () => {

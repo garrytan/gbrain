@@ -20,6 +20,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { isTerminalWriteState, type WriteRequestState } from '../persistence/types.ts';
 import { archiveMessageId } from './archive-message-id.ts';
 import { ARCHIVE_AUTHOR, compareDayText, readDayPages, storedText, textBlocks, textSum, checkoutId, type DayPage, type DayText, type PagePlace } from './archive-day-pages.ts';
 import { archivePartSlug, dayPartSlugs, renderArchiveDay, type ArchiveDayInput, type DaySlice } from './archive-day.ts';
@@ -91,6 +92,9 @@ export function mergeOpenClawEntries(entries: ArchiveScanEntry[]): ArchiveScanEn
 
 /** This much of a cut message's opening tells it apart from any other. */
 const CUT_OPENING = 2_000;
+
+/** So many part numbers without a page after the day's last one are free. */
+const FREE_PARTS = 50;
 
 /** What a ledger row says about the day once a write is confirmed. */
 type Confirmed = Pick<ArchiveLedgerEntry, 'hash' | 'complete' | 'slug' | 'parts' | 'messages' | 'ids' | 'source' | 'redaction' | 'kept' | 'holes' | 'sums'>;
@@ -182,8 +186,9 @@ export interface OpenClawDayOpts {
   place: PagePlace;
   conv: ArchiveConversation;
   before: ArchiveLedgerEntry | undefined;
-  /** The day rendered as a whole hashes to this. */
+  /** The day rendered as a whole hashes to this, in this many parts. */
   contentHash: string;
+  parts: number;
   dayInput: ArchiveDayInput;
   /** The session's messages before redaction, index for index with the redacted ones. */
   raw: readonly TranscriptMessage[];
@@ -260,7 +265,7 @@ async function settle(engine: BrainEngine, opts: OpenClawDayOpts, source: DaySou
   if (!w) return pending && !before.hash ? settleOlderReceipt(engine, before, opts) : { row: confirmed };
 
   const slugs = attemptSlugs(w);
-  const requests = await engine.executeRaw<{ slug: string; open: boolean }>(`SELECT slug, state <> 'committed' AS open FROM persistence_requests WHERE source_id = $1 AND slug = ANY($2::text[]) AND (state IN ('queued', 'running', 'recovering')
+  const requests = await engine.executeRaw<{ slug: string; open: boolean }>(`SELECT slug, state <> 'committed' AS open FROM persistence_requests WHERE source_id = $1 AND slug = ANY($2::text[]) AND (state IN ('queued', 'deferred', 'running', 'recovering')
     OR (state = 'committed' AND operation = 'put_page' AND sequence > $3::bigint AND principal_kind NOT IN ('oauth_client', 'legacy_token') AND COALESCE(intent->>'ingested_via', $4) = $4))`,
     [place.sourceId, [...new Set([...slugs, ...w.stale.map(s => s.slug), ...holdsParts(rest)])], w.after ?? null, ARCHIVE_AUTHOR]);
   if (requests.some(r => r.open)) return { row: before, result: { action: 'wait', before } };
@@ -329,7 +334,8 @@ async function settle(engine: BrainEngine, opts: OpenClawDayOpts, source: DaySou
   if (w.first === 1 && confirmed && confirmed.slug !== w.next.slug && !staleGone) return asBefore;
   // Some pages are written, some are not, and the source or a person changed since: the pages stay as they are.
   const sameDay = w.first === 1 ? [...pages, ...stale.filter(p => p.live && confirmed?.slug === w.next.slug)] : [...await readDayPages(engine, place, dayPartSlugs(w.next.slug!, 1, w.first - 1)), ...pages];
-  const live = sameDay.filter(p => p.live);
+  // A page the archive did not write can have a part number in between.
+  const live = sameDay.filter((p, i) => p.live && !w.next.holes?.includes(i + 1));
   if (!live.length) return asBefore;
   const text = compareDayText(pageTexts(opts, live), known, source.blocks);
   const anyEdited = states.includes('edited') || changed.size > 0 || live.some(p => p.others);
@@ -343,7 +349,7 @@ async function settle(engine: BrainEngine, opts: OpenClawDayOpts, source: DaySou
   const holes = Array.from({ length: parts }, (_, i) => i + 1).filter(n => !numbers.includes(n));
   return done({
     ...keys, slug: w.next.slug, hash: textSum(live.map(p => p.body ?? '').join('\n\n')), complete: false, parts, messages: held.length, ids: held, redaction: confirmed?.redaction ?? w.next.redaction, kept: true,
-    sums: Array.from({ length: parts }, (_, i) => { const p = sameDay[i]; return p?.live && !p.others && !changed.has(p.slug) && states[i - (w.first - 1)] !== 'edited' ? sumOf(p) : null; }),
+    sums: Array.from({ length: parts }, (_, i) => { const p = sameDay[i]; return p && live.includes(p) && !p.others && !changed.has(p.slug) && states[i - (w.first - 1)] !== 'edited' ? sumOf(p) : null; }),
     ...(holes.length ? { holes } : {}),
   });
 }
@@ -353,7 +359,7 @@ async function settleOlderReceipt(engine: BrainEngine, before: ArchiveLedgerEntr
   const { pending, ...rest } = before;
   if (pending!.hash === opts.contentHash) return { row: before };
   const rows = await engine.executeRaw<{ state: string }>('SELECT state FROM persistence_requests WHERE request_id::text = ANY($1::text[])', [pending!.requests]);
-  if (rows.some(r => ['queued', 'running', 'recovering'].includes(r.state))) return { row: before, result: { action: 'wait', before } };
+  if (rows.some(r => !isTerminalWriteState(r.state as WriteRequestState | 'deferred'))) return { row: before, result: { action: 'wait', before } };
   if (rows.length !== pending!.requests.length || rows.some(r => r.state !== 'committed')) return { row: undefined };
   const row = { ...rest, hash: pending!.hash, complete: pending!.complete };
   await opts.save?.(row);
@@ -392,7 +398,10 @@ async function planSettledDay(engine: BrainEngine, opts: OpenClawDayOpts, source
 
   const lost = before.ids.some(id => !source.has(id));
   const { edited, text } = dayEdited(opts, before, pages, source);
-  if (!lost && !edited) return { action: 'whole', before, stale };
+  // As a whole, the day would take the part numbers of pages the archive did not write.
+  const last = before.parts ?? 1;
+  const taken = !!before.holes?.length || (await readDayPages(engine, place, dayPartSlugs(slug, last + 1, opts.parts))).some(p => p.live && !p.ours && !stale?.includes(p.slug));
+  if (!lost && !edited && !taken) return { action: 'whole', before, stale };
 
   const has = new Set(before.ids);
   const cut = new Set(conv.shortened?.cut ?? []);
@@ -414,13 +423,17 @@ async function planSettledDay(engine: BrainEngine, opts: OpenClawDayOpts, source
     const shown = raw[i]!.text === OMITTED ? block.slice(0, block.indexOf(OMITTED)) : block.slice(0, CUT_OPENING);
     return !text.rest.some(r => r.startsWith(shown));
   });
-  const message = (lost ? 'OpenClaw no longer shows every message of this day' : 'a page of this day was edited')
+  const message = (lost ? 'OpenClaw no longer shows every message of this day' : edited ? 'a page of this day was edited' : 'another page has one of the part numbers of this day')
     + ', so its pages stay as they are' + (indexes.length ? ' and newer messages follow in a further part' : '')
     + (removed.length ? '; ' + removed.length + ' long message(s) that were cut in the archive stay as edited' : '');
   if (!indexes.length) return { action: 'leave', before, message };
-  // A page nobody recorded is not written over: the next part goes after it.
-  let first = (before.parts ?? 1) + 1;
-  while (!stale?.includes(archivePartSlug(slug, first)) && (await readDayPages(engine, place, [archivePartSlug(slug, first)]))[0]!.live) first++;
+  // A page nobody recorded is not written over: the next parts go after the last one.
+  let first = last + 1;
+  for (let from = first; ; from += FREE_PARTS) {
+    const found = (await readDayPages(engine, place, dayPartSlugs(slug, from, from + FREE_PARTS - 1))).findLastIndex(p => p.live && !stale?.includes(p.slug));
+    if (found < 0) break;
+    first = from + found + 1;
+  }
   const at = new Map(dayInput.slice.indexes.map((i, n) => [i, dayInput.slice.messages[n]!]));
   return { action: 'extend', before, stale, message, removed, after: { slug, first }, slice: { day: dayInput.day, indexes, messages: indexes.map(i => at.get(i)!) } };
 }

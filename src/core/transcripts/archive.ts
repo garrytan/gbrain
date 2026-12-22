@@ -726,8 +726,9 @@ export async function runTranscriptArchive(engine: BrainEngine, opts: ArchiveRun
       }
       if (locked.privacy.unproven) throw unproven();
       if (!await archiveEnabled(engine)) return off(sourceId === await configuredSource(engine, opts.sourceId));
-      const result = await archiveSource(engine, opts, { enabled: true, sourceId, privacy: locked.privacy, signal });
-      await recordCleanRead(engine, result, opts.now ?? new Date());
+      const now = opts.now ?? new Date();
+      const result = await archiveSource(engine, { ...opts, now }, { enabled: true, sourceId, privacy: locked.privacy, signal });
+      await recordCleanRead(engine, result, now);
       return result;
     });
   } catch (err) {
@@ -965,7 +966,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       // it alone would rewrite every archived day of a session that is read again (`gbrain identity backfill` covers
       // stored Google and iMessage connector pages, not archived transcript days).
       ({ rendered, contentHash } = maybeKeepPlainArchiveDay(recorded?.hash, dayInput, rendered, contentHash));
-      const plan = conv.harness === 'openclaw' ? await planOpenClawDay(engine, { place, conv, before: recorded, contentHash, dayInput, raw, redactionVersion, redact, ...(dryRun ? {} : { save }) }) : null;
+      const plan = conv.harness === 'openclaw' ? await planOpenClawDay(engine, { place, conv, before: recorded, contentHash, parts: rendered.parts.length, dayInput, raw, redactionVersion, redact, ...(dryRun ? {} : { save }) }) : null;
       const before = plan ? plan.before : recorded;
       if (plan?.action === 'wait') { outcome.status = 'accepted'; continue; }
       const allowMutableRewrite = conv.harness === 'gemini-cli' && (conv.session.meta.raw as { mutable_clean_parse?: unknown } | undefined)?.mutable_clean_parse === true;
