@@ -51,7 +51,7 @@ import { localSetupRecords } from '../../../core/setup/local-receipts.ts';
 import { launcherLaneFindings, setupRerunArgv } from '../../../core/setup/launcher-lanes.ts';
 import { readSetupReceipt } from '../../../core/setup/claude-code.ts';
 import { readCodexSetupReceipt } from '../../../core/setup/codex.ts';
-import { brainFirstTarget, inspectBrainFirst, isBrainFirstHarness, readBrainFirstLedger, renderBrainFirstBlock, type BrainFirstAccess } from '../../../core/setup/brain-first.ts';
+import { brainFirstTarget, inspectBrainFirst, isBrainFirstHarness, readBrainFirstLedger, renderBrainFirstBlock, sameLedgerPath, type BrainFirstAccess } from '../../../core/setup/brain-first.ts';
 import { voiceHintViews, type VoiceHintView } from '../../setup-voice-hint.ts';
 
 export const HARNESS_SMOKE_TIMEOUT_MS = 15_000;
@@ -577,7 +577,7 @@ export function withTurnHooks(check: Check, views: InstructionBlockView[], hooks
   if (check.status !== 'ok') return { ...check, message, details };
   // Hermes's hook is checked in the current home, so another home's recorded server never goes into its repair.
   const current = bad.harness === 'hermes' ? brainFirstTarget('hermes') : undefined;
-  const view = views.find((v) => v.harness === bad.harness && (!current || ('path' in current && v.path === current.path)));
+  const view = views.find((v) => v.harness === bad.harness && (!current || ('path' in current && sameLedgerPath(v.path, current.path))));
   const rerun = view ? repairArgv(view).argv : current ? ['gbrain', 'setup', 'hermes', '--instructions-only'] : undefined;
   const fix: Action = rerun ? turnHookFix(bad.harness, rerun)
     : { consent: [], actor: 'user', requires_exclusive: false, verify: doctorVerify(NAME), why: turnHookFix(bad.harness, []).why,

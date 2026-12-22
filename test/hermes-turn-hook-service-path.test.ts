@@ -163,7 +163,9 @@ describe('gbrain doctor runs the Hermes hook before it calls it wired (#13160)',
     await runCli(['setup', 'hermes', '--instructions-only', '--gbrain-bin', b.bin, '--name', 'beta', '--json'], { cwd: b.root, env: beta.env });
     installEnvBunHook(b);
     installEnvBunHook(beta);
-    for (const [at, name] of [[b, 'alpha'], [beta, 'beta']] as const) {
+    const alias = join(b.root, 'beta-alias');
+    symlinkSync(beta.hermes, alias);
+    for (const [at, name] of [[b, 'alpha'], [beta, 'beta'], [{ ...beta, env: { ...beta.env, HERMES_HOME: alias } }, 'beta']] as const) {
       expect((await doctor(at)).fix.argv).toEqual(['gbrain', 'setup', 'hermes', '--instructions-only', '--name', name]);
     }
   });
