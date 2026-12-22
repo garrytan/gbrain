@@ -7,7 +7,7 @@
  *
  * Serial: the embed transport seam and the gateway configuration are process-wide.
  */
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -44,7 +44,7 @@ beforeAll(() => {
     return vectors(values);
   }) as never);
 });
-afterEach(() => { calls = 0; _setRateLimitFloorsForTests(null); });
+afterEach(() => { setSystemTime(); calls = 0; _setRateLimitFloorsForTests(null); });
 afterAll(() => { __setEmbedTransportForTests(null); resetGateway(); });
 
 describe('a 429 no wait can fix', () => {
@@ -75,12 +75,17 @@ describe('EmbedRunBreaker', () => {
     expect(() => breaker.admit()).toThrow('did not answer the last 2 requests');
   });
 
-  test('once open it lets one request through per interval, and an answer closes it', async () => {
-    const breaker = new EmbedRunBreaker(20);
+  test('once open it lets one request through per interval, and an answer closes it', () => {
+    const start = Date.now();
+    const at = (ms: number) => { setSystemTime(new Date(start + ms)); };
+    at(0);
+    const breaker = new EmbedRunBreaker();
     breaker.settled(timeout());
     breaker.settled(new Error('wrapped', { cause: timeout() }));
     expect(() => breaker.admit()).toThrow();
-    await Bun.sleep(30);
+    at(5 * 60_000 - 1);
+    expect(() => breaker.admit()).toThrow();
+    at(5 * 60_000);
     expect(() => breaker.admit()).not.toThrow();
     expect(() => breaker.admit()).toThrow();
     breaker.settled();

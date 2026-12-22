@@ -16,15 +16,13 @@ export class EmbedRunBreaker {
   private probeAt = 0;
   private lastError: unknown;
 
-  constructor(private readonly probeEveryMs = PROBE_EVERY_MS) {}
-
   /** Throws instead of letting a request start while the provider is not answering. */
   admit(): void {
     if (this.expired < OPEN_AFTER) return;
     if (Date.now() < this.probeAt) {
       throw new AITransientError(`the embedding provider did not answer the last ${this.expired} requests of this run in time, so it was not called`, this.lastError);
     }
-    this.probeAt = Date.now() + this.probeEveryMs;
+    this.probeAt = Date.now() + PROBE_EVERY_MS;
   }
 
   /** Records how a request ended; true when retrying it now cannot help. */
@@ -36,7 +34,7 @@ export class EmbedRunBreaker {
     this.expired++;
     this.lastError = error;
     if (this.expired < OPEN_AFTER) return false;
-    this.probeAt = Date.now() + this.probeEveryMs;
+    this.probeAt = Date.now() + PROBE_EVERY_MS;
     return true;
   }
 }
