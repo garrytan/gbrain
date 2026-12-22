@@ -205,7 +205,8 @@
       },
       "countPagesBy#grouped+since+remote": {
         "flagOffLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOffOpensTransaction": false,
         "flagOn": "scoped",
@@ -495,12 +496,14 @@
       },
       "findAnomalies#sourceId": {
         "flagOffLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOnScopes": []
       },
@@ -653,18 +656,21 @@
       },
       "findOrphanPages#sourceIds+excludePrivate": {
         "flagOffLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOnScopes": []
       },
       "findPages#glob+types+sourceIds+remote": {
         "flagOffLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOffOpensTransaction": false,
         "flagOn": "scoped",
@@ -762,7 +768,8 @@
       },
       "getBacklinks#excludePrivate": {
         "flagOffLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOffOpensTransaction": false,
         "flagOn": "scoped",
@@ -801,12 +808,14 @@
       },
       "getCalibrationCurve#allFilters": {
         "flagOffLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOnScopes": []
       },
@@ -925,7 +934,8 @@
       },
       "getChunkPage#sourceIds+excludePrivate": {
         "flagOffLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOffOpensTransaction": false,
         "flagOn": "scoped",
@@ -952,7 +962,8 @@
       },
       "getChunkWindows#scopedPrivateSafe": {
         "flagOffLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOffOpensTransaction": false,
         "flagOn": "scoped",
@@ -979,7 +990,8 @@
       },
       "getChunks#excludePrivate": {
         "flagOffLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOffOpensTransaction": false,
         "flagOn": "scoped",
@@ -1257,7 +1269,8 @@
       },
       "getLinks#excludePrivate": {
         "flagOffLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOffOpensTransaction": false,
         "flagOn": "scoped",
@@ -1429,12 +1442,14 @@
       },
       "getRecentSalience#slugPrefix+sourceId+recency": {
         "flagOffLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOnScopes": []
       },
@@ -1451,12 +1466,14 @@
       },
       "getScorecard#allFilters": {
         "flagOffLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOnScopes": []
       },
@@ -1554,12 +1571,14 @@
       },
       "getTags#excludePrivate+liveOnly": {
         "flagOffLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOnScopes": []
       },
@@ -1600,7 +1619,8 @@
       },
       "getTimeline#excludePrivate": {
         "flagOffLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOffOpensTransaction": false,
         "flagOn": "scoped",
@@ -1652,7 +1672,8 @@
       },
       "getTimelineForDate#excludePrivate": {
         "flagOffLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOffOpensTransaction": false,
         "flagOn": "scoped",
@@ -1665,7 +1686,8 @@
       },
       "getTimelineForDate#sourceIds+excludePrivate": {
         "flagOffLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOffOpensTransaction": false,
         "flagOn": "scoped",
@@ -1702,12 +1724,14 @@
       },
       "getVersions#excludePrivate": {
         "flagOffLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOnScopes": []
       },
@@ -2366,7 +2390,8 @@
       },
       "listPages#excludePrivate": {
         "flagOffLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOffOpensTransaction": false,
         "flagOn": "scoped",
@@ -2722,12 +2747,14 @@
       },
       "listTakes#sourceIds+excludePrivate": {
         "flagOffLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOnScopes": []
       },
@@ -3221,12 +3248,14 @@
       },
       "resolveSlugWithAliasDetailed#excludePrivate": {
         "flagOffLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOnScopes": []
       },
@@ -3243,12 +3272,14 @@
       },
       "resolveSlugs#excludePrivate": {
         "flagOffLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOnScopes": []
       },
@@ -3554,12 +3585,14 @@
       },
       "searchTakes#sourceIds+excludePrivate": {
         "flagOffLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOnScopes": []
       },
@@ -3587,12 +3620,14 @@
       },
       "searchTakesVector#sourceIds+excludePrivate": {
         "flagOffLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOnScopes": []
       },
@@ -3781,12 +3816,14 @@
       },
       "traverseGraph#excludePrivate": {
         "flagOffLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOnScopes": []
       },
@@ -3847,12 +3884,14 @@
       },
       "traversePathsDetailed#both+sourceIds+excludePrivate": {
         "flagOffLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOnScopes": []
       },

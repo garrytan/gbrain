@@ -50,11 +50,11 @@ export interface ExecResult<R = Row> {
 
 export interface QueryOpts {
   signal?: AbortSignal;
-}
-
-export interface RawQueryOpts extends QueryOpts {
+  /** `false`: a read of one page by its key, too cheap to be compiled, keeps the server's JIT setting although it carries the private-page rule (postgres-engine/page-rule-jit.ts). */
   jitOff?: boolean;
 }
+
+export type RawQueryOpts = QueryOpts;
 
 /**
  * Engine differences a domain must branch on, stated as capabilities rather

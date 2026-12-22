@@ -79,7 +79,7 @@ export function postgresExecutor(conn: PgConn, deps: PostgresExecutorDeps): SqlE
     envelope<R>(await deps.runUnsafe<R>(conn, sql, bind(conn, params), { signal: opts?.signal, prepare: true, simple: false }));
   const executeRaw = async <R = Row>(sql: string, params?: unknown[], opts?: RawQueryOpts): Promise<R[]> => {
     throwIfAborted(opts);
-    if (!nested && !opts?.jitOff && carriesPageRule(sql)) opts = { ...opts, jitOff: true };
+    if (!nested && opts?.jitOff === undefined && carriesPageRule(sql)) opts = { ...opts, jitOff: true };
     if (opts?.jitOff) throwIfRequestAborted();
     deps.gauge.acquire('raw');
     try {
@@ -103,7 +103,7 @@ export function postgresExecutor(conn: PgConn, deps: PostgresExecutorDeps): SqlE
     query,
     async run<R = Row>(fragment: SqlFragment, opts?: QueryOpts) {
       const { text, params } = renderFragment(fragment);
-      return !nested && carriesPageRule(text) ? envelope<R>(await executeRaw<R>(text, bind(conn, params), { signal: opts?.signal, jitOff: true })) : query<R>(text, params, opts);
+      return !nested && opts?.jitOff !== false && carriesPageRule(text) ? envelope<R>(await executeRaw<R>(text, bind(conn, params), { signal: opts?.signal, jitOff: true })) : query<R>(text, params, opts);
     },
     executeRaw,
     async unsafe<R = Row>(sql: string, params: readonly unknown[]) {

@@ -3623,7 +3623,7 @@ export class PostgresEngine implements BrainEngine {
     // try/finally (not .finally on the promise): runUnsafe throws
     // SYNCHRONOUSLY on a pre-aborted signal, which would skip a chained
     // .finally and leak the counter.
-    throwIfRequestAborted(); if (!this._pageTransaction && !opts?.jitOff && carriesPageRule(sql)) opts = { ...opts, jitOff: true };
+    throwIfRequestAborted(); if (!this._pageTransaction && opts?.jitOff === undefined && carriesPageRule(sql)) opts = { ...opts, jitOff: true };
     const signal = opts?.jitOff && opts.timeoutMs === undefined && !this._pageTransaction ? combineRequestSignal(opts.signal) : opts?.signal;
     if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
     this.checkoutGauge.acquire('raw');
