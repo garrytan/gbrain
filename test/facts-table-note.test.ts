@@ -411,9 +411,13 @@ for (const backend of testBackends()) {
         expect(readFileSync(session.file, 'utf8')).toBe('The same session, resumed.');
         const restore = () => { writeFileSync(session.file, text); utimesSync(session.file, atime, mtime); };
         restore();
-        for (const [path] of records) writeFileSync(path, 'not json');
-        await kept('nobody can tell what was read');
-        for (const [path, text] of records) writeFileSync(path, text);
+        const progress = `${session.file}.progress`, read = records.find(([path]) => path === progress)?.[1];
+        const reading = { version: 1, generation: 1, turns: [], continuation: null, windows_done: 0, finished: null, totals: { inserted: 0, duplicate: 0, superseded: 0 }, entity_slugs: [], lease: { owner: 'example', at: Date.now() } };
+        for (const [why, text] of [['nobody can tell what was read', 'not json'], ['a run has not finished with it', JSON.stringify(reading)]] as const) {
+          writeFileSync(progress, text);
+          await kept(why);
+        }
+        if (read === undefined) rmSync(progress); else writeFileSync(progress, read);
         let claimed = false;
         const turnedOn = new Proxy(brain.engine, { get: (target, key) => key !== 'getConfig' ? Reflect.get(target, key, target) : async (name: string) => {
           if (name !== 'facts.extraction_enabled') return target.getConfig(name);
