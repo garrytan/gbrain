@@ -12,4 +12,6 @@ important: data-loss
 
 If styles or SmartArt data are damaged, unsupported or too large, the content is imported as before and the note is marked as truncated.
 
-To correct a note imported earlier, import the original again the way you did the first time: `gbrain import <file>` with the same path, or `gbrain import <dir> --convert-documents` with the same folder. Repeat `--slug` if you used it.
+To correct a note you already have, convert the original again in the way the note was made. Either way the whole note is replaced, so first copy anything you wrote into it.
+- **From `gbrain import`:** run `gbrain import <file>` with the same path, repeating `--slug` if you used it, or `gbrain import <dir> --convert-documents` with the same folder.
+- **From `gbrain capture --file` or an inbox drop:** run `gbrain capture --file <file> --slug <slug of the note> --force`. `gbrain import` refuses such a note or adds a second one beside it.
