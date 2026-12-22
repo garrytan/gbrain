@@ -13,13 +13,15 @@
  * the list for `env -S`; Bun's Windows launcher passes the text on as it is,
  * and its last `--config=` puts the default back.
  */
-import { isAbsolute, resolve, sep } from 'path';
+import { dirname, isAbsolute, normalize, resolve, sep } from 'path';
+import { fileURLToPath } from 'node:url';
 
 export const BUN_START_FLAGS: readonly string[] = process.platform === 'win32'
   ? ['--no-env-file']
   : ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null'];
 
-const SRC_ROOT = resolve(import.meta.dir, '..');
+/** gbrain's own `src` folder. Read from the URL: a Node host (the OpenClaw plugin) has no `import.meta.dir`. */
+const srcRoot = (): string => resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 const isBun = (program: unknown): boolean => typeof program === 'string' && /(?:^|[\\/])bun(?:-[a-z0-9-]+)?(?:\.exe)?$/i.test(program);
 
@@ -28,7 +30,7 @@ const isGbrainCli = (file: string): boolean => /[\\/]src[\\/]cli\.ts$/.test(file
 function isOwnScript(file: unknown): boolean {
   if (typeof file !== 'string' || !isAbsolute(file)) return false;
   if (file === process.argv[1]) return isGbrainCli(file);
-  return /\.[cm]?[jt]s$/.test(file) && resolve(file).startsWith(SRC_ROOT + sep);
+  return /\.[cm]?[jt]s$/.test(file) && normalize(file).startsWith(srcRoot() + sep);
 }
 
 /** The start flags `execArgv` does not already settle. */
