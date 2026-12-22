@@ -197,7 +197,7 @@ function loadOneDocument(content: string): unknown {
   const lineAt = (position: number) => content.slice(0, position).trimEnd().split(/\r\n|\r|\n/).length;
   /** Where each `[` or `{` that is still open stands. */
   const brackets = (input: string) => starts.flatMap(start => {
-    const bracket = /\s*(?:#[^\r\n]*\s+|[&!]\S*\s+)*[[{]/y;
+    const bracket = /\s*(?:#[^\r\n]*[\r\n]\s*|[&!]\S*\s+)*[[{]/y;
     bracket.lastIndex = start;
     return bracket.test(input) ? [bracket.lastIndex - 1] : [];
   });
@@ -226,7 +226,7 @@ function loadOneDocument(content: string): unknown {
           state.result = state.result.replace(/\n+$/, '');
         }
         // `See "issue # 4" first` is `See "issue` in YAML, and the rest would be gone after the next write.
-        const comment = /[ \t]+#[^\r\n]*/y;
+        const comment = /(?:[ \t]*[,\]}:])*[ \t]+#[^\r\n]*/y;
         comment.lastIndex = start + text.length;
         const rest = /^["'|>]/.test(text) ? null : comment.exec(state.input);
         if (!rest) return;

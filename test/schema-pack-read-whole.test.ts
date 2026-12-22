@@ -95,6 +95,9 @@ describe('what cannot be placed is refused with its line', () => {
     ...['The \'90s beds, see "issue # 4" first', '5" pots, see \'issue # 4\' first', 'the farmer\'s list # the farmer\'s own', 'x\'issue # 4\''].map(text => [`a # between quotes: ${text}`, `${HEAD}description: ${text}\n${TYPES}`, 5] as [string, string, number]),
     ['a # inside quotes after an escaped quote on the same line', `${HEAD}filing_rules:\n  - kind: bed\n    directory: beds/\n    examples: ["12\\" pot", See "issue #42" before filing\n    ]\n${TYPES}`, 8],
     ['a # inside quotes that opened on an earlier line of a list', `${HEAD}takes_kinds: [ # ours\n  see "beds,\n  plots # 4" x\n]\n${TYPES}`, 7],
+    ['a # inside quotes right after a comma', `${HEAD}takes_kinds: [\n  fact,\n  See "beds, # 4" first\n]\n${TYPES}`, 7],
+    ['a # inside quotes right after a comma in { }', `${HEAD}link_types:\n  - name: grown_in\n    inference: {\n      regex: see "beds, #4 and rows",\n      page_type: harvest\n    }\n`, 8],
+    ['a # inside quotes right after a bracket', `${HEAD}takes_kinds: [fact, See "row] # 4" x]\n${TYPES}`, 5],
     ['a comma and a # inside quotes in a list over several lines', `${HEAD}takes_kinds: [\n  fact,\n  See "beds, plots # 4" x\n]\n${TYPES}`, 7],
     ['a mistake below a bare value that could be read', `${HEAD}description: Note: old beds\n${TYPES.replace('    primitive: temporal', '     primitive: temporal')}`, 11],
     ['a second document that starts with dashes', `${HEAD}description: a\n---\n---#42 additional data\n`, 6],
@@ -124,6 +127,12 @@ describe('what cannot be placed is refused with its line', () => {
     expect(() => loadPackFromString(json(',\n"description": 9007199254740993'), 'pack.json')).toThrow('line 3: gbrain cannot keep every digit');
     expect(() => loadPackFromString(json(',\n"page_\\u0074ypes": []'), 'pack.json')).toThrow('line 3: a key is given twice');
   });
+});
+
+test('many commented-out types do not slow the read down', () => {
+  const types = Array.from({ length: 200 }, (_, i) => `  - name: bed${i} # ours\n    primitive: entity\n`).join('');
+  const pack = loadPackFromString(`${HEAD}page_types:\n${'  # - name: old # retired \n'.repeat(60)}${types}takes_kinds: [fact, take] # "ours"\n`, 'pack.yaml');
+  expect([pack.page_types.length, pack.takes_kinds]).toEqual([200, ['fact', 'take']]);
 });
 
 test('numbers with no lost digit are read', () => {
