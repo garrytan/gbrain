@@ -23,7 +23,7 @@ import { multimodalEmbeddingModel } from './ai/multimodal-model.ts';
 import { embeddingsDisabled } from './embedding-disabled.ts';
 import { currentEmbeddingSignature } from './embedding.ts';
 import { savedEmbedAllRun, type EmbedAllMark } from './embed-all-run.ts';
-import { readEmbedAllRemainingText, type EmbedAllTextRow } from './engine-sql/embed-all-run.ts';
+import { embedAllClock, readEmbedAllRemainingText, type EmbedAllTextRow } from './engine-sql/embed-all-run.ts';
 import { planStaleImageWork, type StaleImagePlan } from './embed-stale-images.ts';
 import { isMultimodalEnabled } from './sync.ts';
 import { estimateCostFromChars } from './embedding-pricing.ts';
@@ -42,6 +42,8 @@ export interface EmbedBackfillScope {
   all?: boolean;
   /** `--start-over`: with `all`, price every page even when a stopped run is saved. */
   startOver?: boolean;
+  /** `--continue-run`: the run whose rest an earlier answer to this question approved. */
+  continueRun?: string;
   sourceId?: string;
   /** Slug lists, facts and images have no cheap pre-flight estimate. */
   unestimated?: boolean;
@@ -150,13 +152,16 @@ export async function planEmbedBackfill(engine: BrainEngine, scope: EmbedBackfil
   const parts: string[] = [];
   const costs: Array<number | null> = [];
   let continues: string | null = null;
+  let continue_run = scope.continueRun ?? null;
+  const asked_at = scope.all && engine.capabilities?.has('raw_sql') !== false ? await embedAllClock(engine).catch(() => undefined) : undefined;
   if (!images) {
     try {
       const model = getEmbeddingModel();
       const rate = effectiveEmbeddingRatePerMTok(engine, model, pricingOverrides);
-      const saved = scope.all && !scope.unestimated && !scope.startOver ? await savedEmbedAllRun(engine, { sourceId: scope.sourceId, signature: currentEmbeddingSignature() }) : null;
+      const saved = scope.all && !scope.unestimated && !scope.startOver ? await savedEmbedAllRun(engine, { sourceId: scope.sourceId, signature: currentEmbeddingSignature(), continueRun: scope.continueRun }) : null;
       const work = scope.unestimated ? null : await textWork(engine, scope, saved?.mark ?? null);
       continues = saved?.note ?? null;
+      continue_run ??= saved?.mark.startedAt ?? null;
       costs.push(rate === 0 ? 0 : work && rate !== null ? estimateCostFromChars(work.chars, rate) : null);
       const count = work ? `${work.chunks} text chunks and ${work.pages} chunkless pages` : 'selected text';
       parts.push(`${count} with ${describeModelRate(model, pricingOverrides)}`);
@@ -180,10 +185,13 @@ export async function planEmbedBackfill(engine: BrainEngine, scope: EmbedBackfil
     }
   }
   const est_usd = scope.unestimated || costs.includes(null) ? null : costs.reduce<number>((sum, v) => sum + (v ?? 0), 0);
-  return { pricingOverrides, imagePlan, paid, est_usd, continues, work: parts.join('; ') };
+  return { pricingOverrides, imagePlan, paid, est_usd, continues, continue_run, asked_at, work: parts.join('; ') };
 }
 
-export type EmbedBackfillPlan = Awaited<ReturnType<typeof planEmbedBackfill>>;
+export type EmbedBackfillPlan = Awaited<ReturnType<typeof planEmbedBackfill>> & {
+  /** The arguments of `gbrain embed` with the run an approval covers named. */
+  continue_argv?: string[];
+};
 
 export async function estimateEmbedBackfillUsd(engine: BrainEngine, scope: EmbedBackfillScope): Promise<number | null> {
   try { return (await planEmbedBackfill(engine, scope)).est_usd; } catch { return null; }

@@ -2,15 +2,20 @@
  * One `gbrain embed --all` run (#13396). The run used to read a single list of the 100,000 most recently changed pages,
  * report success, and start from the top of the same list the next time. It now walks every page, and saves when it
  * began (engine-sql/embed-all-run.ts), so a stopped run goes on with the pages that are not done yet: a page is done
- * when every chunk of its current text was embedded for the current model since that start. A finished run forgets its
- * start, so the next `--all` embeds every page again, as does a run for another model, dimension or source, or one
- * started with --start-over. The saved start is dropped by the checkpoint purge seven days after the run's last batch.
+ * when every chunk of its current text was embedded for the current model since that start. After a finished run the
+ * next `--all` embeds every page again, as does a run for another model, dimension or source, or one started with
+ * --start-over. The record is dropped by the checkpoint purge seven days after the run's last batch.
+ *
+ * Nobody pays twice for one request. A request is answered by any run that began after it was made (`askedAt`), so a
+ * repeated job goes on with its own run or finds it finished, and an approval for the rest of a run (`continueRun`)
+ * never starts another one.
  */
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
+import { splitEmbeddingSignature } from './embedding-invalidation.ts';
 import { embeddingWriteTarget } from './page-state/projections.ts';
 import {
-  claimEmbedAllMark, countEmbedAllPages, deleteEmbedAllMark, readEmbedAllDone, readEmbedAllMark, touchEmbedAllMark,
+  countEmbedAllPages, finishEmbedAllMark, readEmbedAllDone, readEmbedAllMark, startEmbedAllMark, touchEmbedAllMark,
   type EmbedAllMark, type EmbedAllPageState,
 } from './engine-sql/embed-all-run.ts';
 
@@ -20,14 +25,30 @@ const LIST_PAGES = 500;
 /** A page edited behind the walk is picked up by another pass; one that keeps changing is left for the next run. */
 const MAX_PASSES = 3;
 
-const scopeOf = (sourceId: string | undefined): string => sourceId === undefined ? 'every-source' : `source:${sourceId}`;
+const scopeOf = (sourceId: string | undefined): string => !sourceId ? 'every-source' : `source:${sourceId}`;
 
-/** The stopped run this command would go on with, and its pages by state; null when it starts from the beginning. */
-export async function savedEmbedAllRun(engine: BrainEngine, opts: { sourceId?: string; signature: string | null }): Promise<{ mark: EmbedAllMark; note: string; left: number } | null> {
+/** What the user asked for; times are the database's. */
+export interface EmbedAllAsk {
+  /** When: at the price question, or when the job was queued. */
+  askedAt?: string;
+  startOver?: boolean;
+  /** The start of the run whose rest the user approved paying for. */
+  continueRun?: string;
+}
+
+/** Nothing was sent to the provider, and asking again without a change would end the same way. */
+export class EmbedAllRefused extends Error {}
+
+const began = (mark: EmbedAllMark): string => mark.startedAt.replace(/\.\d+/, '');
+
+/** The run this command would go on with, and its pages by state; null when it starts from the beginning. */
+export async function savedEmbedAllRun(engine: BrainEngine, opts: { sourceId?: string; signature: string | null; continueRun?: string }): Promise<{ mark: EmbedAllMark; note: string; left: number } | null> {
+  if (engine.capabilities?.has('raw_sql') === false) return null;
   const mark = await readEmbedAllMark(engine, scopeOf(opts.sourceId));
   if (!mark || mark.signature !== opts.signature || mark.column !== (await embeddingWriteTarget(engine)).column.name) return null;
-  const pages = await countEmbedAllPages(engine, mark, opts.sourceId);
-  return { mark, left: pages.left ?? 0, note: `continues the embed --all run that began ${mark.startedAt.replace(/\.\d+/, '')}: ${pages.done ?? 0} page(s) done, ${pages.left ?? 0} left (--start-over embeds every page again)` };
+  if (mark.finishedAt) return mark.startedAt === opts.continueRun ? { mark, left: 0, note: `was approved for the rest of the embed --all run that began ${began(mark)}, which has finished: nothing is left to embed` } : null;
+  const pages = await countEmbedAllPages(engine, mark, opts.sourceId || undefined);
+  return { mark, left: pages.left ?? 0, note: `continues the embed --all run that began ${began(mark)}: ${pages.done ?? 0} page(s) done, ${pages.left ?? 0} left (--start-over embeds every page again)` };
 }
 
 const LEFT_OUT: Record<Exclude<EmbedAllPageState, 'done' | 'left'>, string> = {
@@ -41,27 +62,50 @@ export interface EmbedAllOutcome {
   pages_left: number;
   /** Pages left out on purpose, by reason. */
   pages_left_out: Partial<Record<EmbedAllPageState, number>>;
+  /** The vector column the brain switched to during the run, which stopped it. */
+  column_moved_to?: string;
 }
 
 export class EmbedAllRun {
   private readonly tried = new Map<number, number>();
   /** The pages by state after the last pass; on a brain of 800,000 pages one count takes about 20 seconds. */
   private counted: Partial<Record<EmbedAllPageState, number>> = {};
+  /** The vector column pages are being written to since it changed under the run. */
+  private movedTo: string | undefined;
   private constructor(private readonly engine: BrainEngine, private readonly sourceId: string | undefined, private readonly mark: EmbedAllMark | null,
     private readonly dryRun: boolean, readonly note: string | null, readonly total: number) {}
 
-  /** `startOver`: when the user asked for a fresh run (ISO time). A dry run reads the saved start and writes nothing. */
-  static async begin(engine: BrainEngine, opts: { sourceId?: string; signature: string | null; dryRun: boolean; startOver?: string }): Promise<EmbedAllRun> {
-    const saved = opts.startOver && opts.dryRun ? null : await savedEmbedAllRun(engine, opts);
-    const target = { signature: opts.signature, column: (await embeddingWriteTarget(engine)).column.name };
-    const mark = opts.dryRun ? saved?.mark ?? null : await claimEmbedAllMark(engine, scopeOf(opts.sourceId), target, opts.startOver ?? null);
-    const continued = saved && saved.mark.startedAt === mark?.startedAt ? saved : null;
-    const total = continued?.left ?? (mark ? (await countEmbedAllPages(engine, mark, opts.sourceId)).left ?? 0 : 0);
-    return new EmbedAllRun(engine, opts.sourceId, mark, opts.dryRun, continued?.note ?? null, total);
+  /** Go on with a saved run or start one. The caller holds the backfill locks. A dry run reads the saved start and writes nothing. */
+  static async begin(engine: BrainEngine, opts: { sourceId?: string; signature: string | null; dryRun: boolean; ask?: EmbedAllAsk }): Promise<EmbedAllRun> {
+    const { askedAt, startOver, continueRun } = opts.ask ?? {};
+    const sourceId = opts.sourceId || undefined;
+    if (opts.dryRun) {
+      const saved = startOver ? null : await savedEmbedAllRun(engine, opts);
+      return new EmbedAllRun(engine, sourceId, saved?.mark ?? null, true, saved?.note ?? null, saved?.left ?? 0);
+    }
+    const { column } = await embeddingWriteTarget(engine);
+    // The legacy column has its own check before this one (EmbeddingDimMismatchError).
+    const dims = opts.signature === null ? null : splitEmbeddingSignature(opts.signature).dims;
+    if (column.name !== 'embedding' && dims !== null && column.dimensions !== dims) {
+      throw new EmbedAllRefused(`The active vector column ${column.name} holds ${column.dimensions} dimensions and the configured model returns ${dims}, so no vector could be stored. Nothing was sent to the provider. Make the two match, then run gbrain embed --all again.`);
+    }
+    const last = await readEmbedAllMark(engine, scopeOf(sourceId));
+    const mine = last?.signature === opts.signature && last?.column === column.name ? last : null;
+    if (continueRun !== undefined && mine?.startedAt !== continueRun) {
+      throw new EmbedAllRefused('The embed --all run this command was approved to continue was replaced or has expired, so nothing was embedded or paid for. gbrain embed --all --dry-run shows what a new run would embed.');
+    }
+    const answers = mine !== null && (continueRun !== undefined || (askedAt !== undefined && mine.startedAt > askedAt));
+    const goesOn = mine !== null && (answers || (!mine.finishedAt && !startOver));
+    const mark = goesOn ? mine : await startEmbedAllMark(engine, scopeOf(sourceId), { signature: opts.signature, column: column.name });
+    const { done = 0, left = 0 } = mark.finishedAt ? {} : await countEmbedAllPages(engine, mark, sourceId);
+    const note = mark.finishedAt ? `nothing left to embed: the embed --all run that began ${began(mark)} has finished`
+      : goesOn ? `continues the embed --all run that began ${began(mark)}: ${done} page(s) done, ${left} left` : null;
+    return new EmbedAllRun(engine, sourceId, mark, false, note, left);
   }
 
   /** Every page of the scope that is not done, by source and slug, without its body. Each version of a page is offered once. */
   async *batches(): AsyncGenerator<Page[]> {
+    if (this.mark?.finishedAt) return;
     const sources: Array<string | undefined> = this.sourceId ? [this.sourceId] : (await this.engine.listAllSources({ includeArchived: true }) ?? []).map(s => s.id);
     if (sources.length === 0) sources.push(undefined);
     for (let pass = 0, offered = 1; offered > 0 && pass < MAX_PASSES; pass++) {
@@ -83,6 +127,7 @@ export class EmbedAllRun {
           if (next.length === 0) continue;
           offered += next.length;
           yield next;
+          if (this.movedTo) return;
           if (!this.dryRun) await touchEmbedAllMark(this.engine, scopeOf(this.sourceId)).catch(() => {});
         }
       }
@@ -97,11 +142,18 @@ export class EmbedAllRun {
     return this.mark !== null && (await readEmbedAllDone(this.engine, this.mark, [pageId])).has(pageId);
   }
 
-  /** After the walk: with nothing left the run is finished and its saved start is dropped. */
+  /** Whether the brain now writes vectors to another column; the walk then stops, because its count of finished pages no longer holds. */
+  columnMoved(column: string): boolean {
+    if (this.mark && this.mark.column !== column) this.movedTo = column;
+    return this.movedTo !== undefined;
+  }
+
+  /** After the walk. A run with nothing left is finished; one that met an archived source goes on once that is restored or archived pages are gone. */
   async finish(): Promise<EmbedAllOutcome> {
+    if (this.movedTo) this.counted = await countEmbedAllPages(this.engine, this.mark!, this.sourceId);
     const { done = 0, left = 0, ...leftOut } = this.counted;
-    if (this.mark && left === 0) await deleteEmbedAllMark(this.engine, scopeOf(this.sourceId), this.mark.startedAt);
-    return { pages_done: done, pages_left: left, pages_left_out: leftOut };
+    if (this.mark && !this.mark.finishedAt && left === 0 && !leftOut.archived) await finishEmbedAllMark(this.engine, scopeOf(this.sourceId), this.mark.startedAt);
+    return { pages_done: done, pages_left: left, pages_left_out: leftOut, ...(this.movedTo && { column_moved_to: this.movedTo }) };
   }
 }
 
@@ -115,6 +167,7 @@ export function embedAllOutcomeLines(outcome: EmbedAllOutcome): string[] {
 }
 
 export function embedAllLeftMessage(outcome: EmbedAllOutcome): string {
-  return `${outcome.pages_left} page(s) are not embedded yet (${outcome.pages_done} done). Run the same command again to continue without paying for the finished pages; `
+  if (outcome.column_moved_to) return `the active vector column changed to ${outcome.column_moved_to} during the run, so it stopped with ${outcome.pages_left} page(s) left. gbrain embed --stale embeds the pages that have no vector in the new column.`;
+  return `${outcome.pages_left} page(s) are not embedded yet (${outcome.pages_done} done). Run gbrain embed --all again, without --start-over, to continue without paying for the finished pages; `
     + 'gbrain embed --stale also covers pages that have text but no chunks.';
 }
