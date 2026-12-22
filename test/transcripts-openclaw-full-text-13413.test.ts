@@ -1172,7 +1172,7 @@ for (const backend of testBackends()) describe(`openclaw full text in a git chec
     await commit([slug + '-p2.md']);
   });
 
-  for (const [name, save] of [['with other line ends', (file: string) => file.replace(/\n/g, '\r\n')], ['without its header', (file: string) => file.replace(/^---\n[\s\S]*?\n---\n/, '')]] as const) test(`a file edited after a run stopped right behind it stays as edited, also saved ${name}`, async () => {
+  for (const [name, save] of [['with other line ends', (file: string) => file.replace(/\n/g, '\r\n')], ['without its header', (file: string) => file.replace(/^---\n[\s\S]*?\n---\n/, '')], ['with the text left whole under a header of their own', (file: string) => file.replace(/^---\n[\s\S]*?\n---\n/, '---\ntype: note\ntitle: Mine\nsummary: my own words\n---\n')]] as const) test(`a file edited after a run stopped right behind it stays as edited, also saved ${name}`, async () => {
     const sim = new OpenClawSim();
     const s = sim.session('agent:main:' + name, name);
     const run = () => withEnv({ GBRAIN_HOME: root + '-home', DATABASE_URL: databaseUrl, GBRAIN_DATABASE_URL: databaseUrl }, () => runTranscriptArchive(engine, {
@@ -1188,15 +1188,16 @@ for (const backend of testBackends()) describe(`openclaw full text in a git chec
     const dir = join(root, 'conversations/openclaw/2026-11-10');
     const files = () => readdirSync(dir).map(f => join(dir, f)).filter(f => readFileSync(f, 'utf8').includes(' ' + name));
     const [file] = files();
-    writeFileSync(file!, save(readFileSync(file!, 'utf8').replace(/\*\*User\*\* \([^)]*\): take this out [^\n]*\n\n/, '')));
+    const whole = name.includes('whole');
+    writeFileSync(file!, save(whole ? readFileSync(file!, 'utf8') : readFileSync(file!, 'utf8').replace(/\*\*User\*\* \([^)]*\): take this out [^\n]*\n\n/, '')));
     const edited = readFileSync(file!, 'utf8');
-    expect(edited).not.toContain('take this out');
+    expect(edited.includes('take this out')).toBe(whole);
     expect(edited).toContain('keep this in');
     sim.say(s, '2026-11-10T09:00:00Z', 'user', 'said since ' + name);
     for (let i = 0; i < 2; i++) expect((await run()).errors).toEqual([]);
     expect(readFileSync(file!, 'utf8')).toBe(edited);
     const all = files().map(f => readFileSync(f, 'utf8')).join('\n');
-    expect(all.match(/take this out|keep this in|said since/g)).toEqual(['keep this in', 'said since']);
+    expect(all.match(/take this out|keep this in|said since/g)).toEqual([...(whole ? ['take this out'] : []), 'keep this in', 'said since']);
     await commit([file!.slice(root.length + 1)]);
   });
 

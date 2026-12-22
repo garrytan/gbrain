@@ -283,7 +283,8 @@ async function settle(engine: BrainEngine, opts: OpenClawDayOpts, source: DaySou
     const part = w.parts[i]!;
     if (!p.live) return part.was?.sum !== undefined || (p.deleted && p.deleted !== part.was?.deleted && reached(i) !== false) || reached(i) || w.deleted?.includes(p.slug) ? 'deleted' : 'absent';
     const sum = sumOf(p);
-    if (!p.others && sum === part.sum) return 'new';
+    // Where there was no page, the same text alone doesn't make it the archive's.
+    if (!p.others && sum === part.sum && (part.was?.sum !== undefined || p.ours || p.marked || reached(i))) return 'new';
     // The write never got here, and there was no page: someone else put this one.
     if (part.was?.sum === undefined && !(reached(i) ?? (p.marked || shows(p, part.ids)))) return 'foreign';
     if (part.was?.sum && !(reached(i) ?? shows(p, part.ids))) {
@@ -307,7 +308,7 @@ async function settle(engine: BrainEngine, opts: OpenClawDayOpts, source: DaySou
   }
 
   const known = [...new Set([...(confirmed?.ids ?? []), ...(w.next.ids ?? [])])];
-  const untouched = !states.includes('edited') && !states.includes('foreign') && !changed.size && stale.every((p, i) => !p.live || p.ours || sumOf(p) === w.stale[i]!.sum);
+  const untouched = !states.includes('edited') && !states.includes('foreign') && !changed.size && stale.every((p, i) => !p.live || p.ours || (!p.others && sumOf(p) === w.stale[i]!.sum));
   // Only files that hold what the archive wrote are committed for it; one a person changed is theirs to commit.
   const own = dayPartSlugs(confirmed?.slug ?? '', 1, confirmed?.parts ?? 0);
   const owed = (await readDayPages(engine, place, w.again ?? [])).filter(p => p.live && !p.synced && sumOf(p) === confirmed?.sums?.[own.indexOf(p.slug)]).map(p => p.slug);

@@ -30,7 +30,7 @@ export interface DayPage {
   deleted?: string;
   /** The database says the archive wrote this text and nobody changed it. */
   ours: boolean;
-  /** The database names somebody else as the writer of this text. */
+  /** The database names somebody else as the writer of this text, or a file lacks the archive's header. */
   others: boolean;
   /** The text, or null when it can't be read as one string (a segmented page). */
   body: string | null;
@@ -68,7 +68,8 @@ export async function readDayPages(engine: BrainEngine, { sourceId, checkout }: 
       const raw = readFileSync(file, 'utf8');
       const head = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n/.exec(raw)?.[0] ?? '';
       const body = storedText(raw.slice(head.length));
-      out.push({ slug, live: true, ours: false, others: false, marked: /^transcript_archive:/m.test(head), body, synced: storedBody !== null && squash(storedBody) === squash(body) });
+      const marked = /^transcript_archive:/m.test(head);
+      out.push({ slug, live: true, ours: false, others: !marked, marked, body, synced: storedBody !== null && squash(storedBody) === squash(body) });
       continue;
     }
     // In a checkout the file decides; only a page written before there was a checkout has no file to look for.
