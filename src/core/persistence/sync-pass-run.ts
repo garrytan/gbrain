@@ -206,10 +206,12 @@ type DeferredReservedTwin =
   | { kind: 'claimless_tombstone'; entry: ShadowPath; base: Omit<PassEntry, 'pageId' | 'revision'>; slug: string; holder: BatchSlugHolder; holderPath: string | null; promoted: boolean; origin: ShadowPath };
 
 async function drainReadyDeferredDirect(
+  level: ShadowLevel,
   deferredReserved: DeferredReservedTwin[],
   remainingClaims: ReadonlyMap<string, ShadowPath[]>,
   slugOf: ReadonlyMap<string, string>,
   directSlugOwner: Map<string, string>,
+  holders: ReadonlyMap<string, BatchSlugHolder>,
   ctx: {
     deleteEntries: Map<string, PassEntry>;
     renamed: Set<string>;
@@ -225,9 +227,15 @@ async function drainReadyDeferredDirect(
       const item = deferredReserved[i]!;
       if (item.kind !== 'direct_tombstone') continue;
       const reservedSlug = slugOf.get(item.reserved);
-      const blockedByDirect = !!reservedSlug && directSlugOwner.has(reservedSlug);
-      const reservedDone = !reservedSlug || !remainingClaims.has(reservedSlug);
-      if (!blockedByDirect && !reservedDone) continue;
+      const claimants = reservedSlug ? remainingClaims.get(reservedSlug) : undefined;
+      const holder = reservedSlug ? holders.get(reservedSlug) : undefined;
+      const canonical = claimants
+        ? claimants.find(e => /\.mdx?$/i.test(e.path) && entryPaths(level, e.path).sourcePath.replace(/\.mdx?$/i, '') === reservedSlug) ?? claimants[0]!
+        : undefined;
+      // A reserving claimless destination can claim item.origin only if its slug is still unprocessed, has no direct or live holder, and it is the canonical winner.
+      const reservedCanClaim = !!reservedSlug && !!claimants && !directSlugOwner.has(reservedSlug)
+        && !(holder && !holder.deleted) && canonical?.path === item.reserved;
+      if (reservedCanClaim) continue;
       deferredReserved.splice(i, 1);
       if (!ctx.deleteEntries.has(item.origin.path) || ctx.renamed.has(item.origin.path)) {
         if (item.promoted) ctx.unmatchedPromoted.push(item.entry);
@@ -460,7 +468,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
         const res = await matchTombstoneRename(entry, base, entry.slug!, entry.pageId, entry.revision);
         if (res.status === 'matched') { if (entry.slug) directSlugOwner.set(entry.slug, paths.sourcePath); continue; }
         if (res.status === 'deferred') {
-          const promoted = promotedTombstones.has(entry.path);
+          const promoted = promotedTombstones.has(entry.path) && !entry.state.page.syncDeleted;
           if (promoted) {
             deferredReserved.push({ kind: 'direct_tombstone', entry, base, sourcePath: paths.sourcePath, slug: entry.slug!, tombstoneId: entry.pageId, revision: entry.revision, promoted, origin: res.origin, reserved: res.reserved });
           } else {
@@ -547,7 +555,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   // tombstone resolves and claims directSlugOwner before competing claimless rivals at its slug run.
   const remainingClaims = new Map(claims);
   const directCtx = { deleteEntries, renamed, entries, unmatchedPromoted, commitTombstoneRename };
-  await drainReadyDeferredDirect(deferredReserved, remainingClaims, slugOf, directSlugOwner, directCtx);
+  await drainReadyDeferredDirect(level, deferredReserved, remainingClaims, slugOf, directSlugOwner, holders, directCtx);
   while (remainingClaims.size) {
     const deferredDirectSlugs = new Set(deferredReserved.filter(item => item.kind === 'direct_tombstone').map(item => item.slug));
     let processed = 0;
@@ -557,7 +565,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
       await processClaimSlug(slug, claimants);
       processed++;
     }
-    const drained = await drainReadyDeferredDirect(deferredReserved, remainingClaims, slugOf, directSlugOwner, directCtx);
+    const drained = await drainReadyDeferredDirect(level, deferredReserved, remainingClaims, slugOf, directSlugOwner, holders, directCtx);
     if (processed === 0 && !drained) {
       for (const [slug, claimants] of [...remainingClaims]) {
         remainingClaims.delete(slug);

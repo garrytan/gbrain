@@ -2325,6 +2325,124 @@ for (const backend of testBackends()) {
       ]));
     }, { setup: setupRepo, ...open() }), 240_000);
 
+    test('r5 Pass 7 regressions: same-slug and mutual-cycle deferred direct reservations plus claimless .mdx->.md twin max_deletes=0 guard', () => managedBrain(async ({ engine, ctx, root }) => {
+      const storageCtx = withLocalStorage(ctx, root);
+      mkdirSync(join(root, 'notes'), { recursive: true });
+
+      const bodyA = note('P7 Same Slug Mover', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nSame-slug deferred direct body.');
+      const bodyCycA = note('P7 Cycle Mover A', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nMutual-cycle source A body.');
+      const bodyCycB = note('P7 Cycle Mover B', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nMutual-cycle source B body.');
+      const bodyB = note('P7 Claimless Twin Source', 'Unique bytes copied into two claimless .mdx->.md restores.');
+
+      writeFileSync(join(root, 'notes/p7-a.md'), bodyA);
+      writeFileSync(join(root, 'notes/p7-foo.mdx'), note('Old P7 Foo MDX', 'Will be sync-deleted.'));
+      writeFileSync(join(root, 'notes/p7-srca.md'), bodyCycA);
+      writeFileSync(join(root, 'notes/p7-srcb.md'), bodyCycB);
+      writeFileSync(join(root, 'notes/p7-cyca.mdx'), note('Old P7 CycA MDX', 'Will be user-deleted.'));
+      writeFileSync(join(root, 'notes/p7-cycb.mdx'), note('Old P7 CycB MDX', 'Will be user-deleted.'));
+      writeFileSync(join(root, 'notes/p7-b.md'), bodyB);
+      writeFileSync(join(root, 'notes/p7-one.mdx'), note('Old P7 One MDX', 'Will be sync-deleted.'));
+      writeFileSync(join(root, 'notes/p7-two.mdx'), note('Old P7 Two MDX', 'Will be sync-deleted.'));
+      await commitAll(root, 'seed r5 pass 7 fixtures');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'first_sync', filesImported: 9 });
+
+      const p7A = (await pageRow(engine, 'notes/p7-a'))!;
+      const p7SrcA = (await pageRow(engine, 'notes/p7-srca'))!;
+      const p7SrcB = (await pageRow(engine, 'notes/p7-srcb'))!;
+      const p7B = (await pageRow(engine, 'notes/p7-b'))!;
+      await uploadAttachment(storageCtx, root, 'notes/p7-a', 'p7-a.txt', 'p7-a att');
+      await uploadAttachment(storageCtx, root, 'notes/p7-srca', 'p7-srca.txt', 'p7-srca att');
+      await uploadAttachment(storageCtx, root, 'notes/p7-srcb', 'p7-srcb.txt', 'p7-srcb att');
+      await uploadAttachment(storageCtx, root, 'notes/p7-b', 'p7-b.txt', 'p7-b att');
+
+      await gitAsync(root, 'rm', '-q', 'notes/p7-foo.mdx', 'notes/p7-one.mdx', 'notes/p7-two.mdx');
+      await commitAll(root, 'sync-delete p7 mdx fixtures');
+      await performManagedSync(engine, SYNC_OPTS);
+
+      await engine.setConfig('sync.write_through', 'false');
+      try {
+        for (const slug of ['notes/p7-cyca', 'notes/p7-cycb']) {
+          const snap = await engine.readPageSnapshot(slug, { sourceId: SOURCE, includeDeleted: true });
+          await operationsByName.delete_page!.handler(ctx, { slug, expected_revision: snap!.revision, request_id: randomUUID() });
+        }
+      } finally {
+        await engine.unsetConfig('sync.write_through');
+      }
+
+      // Case 7A (p7/outside-voice#1): same-slug reservation on sync-deleted p7-foo.mdx + unrelated p7-foo.md + staged p7-a -> 'p7 foo.md'.
+      writeFileSync(join(root, 'notes/p7-foo.mdx'), bodyA);
+      writeFileSync(join(root, 'notes/p7-foo.md'), note('Unrelated P7 Foo', 'Must lose notes/p7-foo to direct p7-foo.mdx.'));
+      await commitAll(root, 'commit same-slug p7-foo.mdx and p7-foo.md');
+      await gitAsync(root, 'mv', 'notes/p7-a.md', 'notes/p7 foo.md');
+      writeFileSync(join(root, 'notes/p7 foo.md'), note('P7 Same Slug Mover', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nSame-slug deferred direct body.\nEdited in WT.'));
+      await gitAsync(root, 'add', 'notes/p7 foo.md');
+      await engine.setConfig('sync.max_deletes', '0');
+      try {
+        const res7A = await performManagedSync(engine, { ...SYNC_OPTS, workingTree: true });
+        expect(res7A.deleted).toBe(0);
+        expect(res7A.renamed).toBe(1);
+        expect((await pageRow(engine, 'notes/p7-foo'))?.id).toBe(p7A.id);
+        expect((await pageRow(engine, 'notes/p7-foo'))?.source_path).toBe('notes/p7-foo.mdx');
+        expect(await pageRow(engine, 'notes/p7-a')).toBeNull();
+        const f7A = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['p7-a.txt']);
+        expect(f7A.map(r => r.page_slug)).toEqual(['notes/p7-foo']);
+      } finally {
+        await engine.unsetConfig('sync.max_deletes');
+      }
+      await gitAsync(root, 'rm', '-f', '-q', 'notes/p7-foo.md', 'notes/p7 foo.md');
+      await commitAll(root, 'clean up 7A losers');
+
+      // Case 7B (p7/red-team#1): mutual cycle of two user-deleted direct tombstones waiting on each other's slugs.
+      writeFileSync(join(root, 'notes/p7-cyca.mdx'), bodyCycA);
+      writeFileSync(join(root, 'notes/p7-cycb.mdx'), bodyCycB);
+      writeFileSync(join(root, 'notes/p7-cyca.md'), note('Rival CycA', 'Must lose to direct p7-cyca.mdx.'));
+      writeFileSync(join(root, 'notes/p7-cycb.md'), note('Rival CycB', 'Must lose to direct p7-cycb.mdx.'));
+      await commitAll(root, 'commit mutual-cycle mdx twins and rivals');
+      await gitAsync(root, 'mv', 'notes/p7-srca.md', 'notes/p7 cycb.md');
+      writeFileSync(join(root, 'notes/p7 cycb.md'), note('P7 Cycle Mover A', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nMutual-cycle source A body.\nEdited in WT.'));
+      await gitAsync(root, 'add', 'notes/p7 cycb.md');
+      await gitAsync(root, 'mv', 'notes/p7-srcb.md', 'notes/p7 cyca.md');
+      writeFileSync(join(root, 'notes/p7 cyca.md'), note('P7 Cycle Mover B', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nMutual-cycle source B body.\nEdited in WT.'));
+      await gitAsync(root, 'add', 'notes/p7 cyca.md');
+      await engine.setConfig('sync.max_deletes', '0');
+      try {
+        const res7B = await performManagedSync(engine, { ...SYNC_OPTS, workingTree: true });
+        expect(res7B.deleted).toBe(0);
+        expect(res7B.renamed).toBe(2);
+        expect((await pageRow(engine, 'notes/p7-cyca'))?.id).toBe(p7SrcA.id);
+        expect((await pageRow(engine, 'notes/p7-cyca'))?.source_path).toBe('notes/p7-cyca.mdx');
+        expect((await pageRow(engine, 'notes/p7-cycb'))?.id).toBe(p7SrcB.id);
+        expect((await pageRow(engine, 'notes/p7-cycb'))?.source_path).toBe('notes/p7-cycb.mdx');
+        const f7Ba = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['p7-srca.txt']);
+        const f7Bb = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['p7-srcb.txt']);
+        expect(f7Ba.map(r => r.page_slug)).toEqual(['notes/p7-cyca']);
+        expect(f7Bb.map(r => r.page_slug)).toEqual(['notes/p7-cycb']);
+      } finally {
+        await engine.unsetConfig('sync.max_deletes');
+      }
+      await gitAsync(root, 'rm', '-f', '-q', 'notes/p7-cyca.md', 'notes/p7-cycb.md', 'notes/p7 cyca.md', 'notes/p7 cycb.md');
+      await commitAll(root, 'clean up 7B losers');
+      await performManagedSync(engine, SYNC_OPTS);
+
+      // Case 7C (p7/outside-voice#2): two claimless (.mdx -> .md) sync-deleted tombstone restores sharing p7-b.md bytes must obey max_deletes=0.
+      writeFileSync(join(root, 'notes/p7-one.md'), bodyB);
+      writeFileSync(join(root, 'notes/p7-two.md'), bodyB);
+      await commitAll(root, 'commit two claimless .md copies over sync-deleted .mdx tombstones');
+      await gitAsync(root, 'rm', '-q', 'notes/p7-b.md');
+      await engine.setConfig('sync.max_deletes', '0');
+      try {
+        const res7C = await performManagedSync(engine, { ...SYNC_OPTS, workingTree: true });
+        expect(res7C.deleted).toBe(0);
+        expect(res7C.deletes_withheld?.count).toBe(1);
+        expect((await pageRow(engine, 'notes/p7-b'))?.id).toBe(p7B.id);
+        expect((await pageRow(engine, 'notes/p7-b'))?.deleted_at).toBeNull();
+        const f7C = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['p7-b.txt']);
+        expect(f7C.map(r => r.page_slug)).toEqual(['notes/p7-b']);
+      } finally {
+        await engine.unsetConfig('sync.max_deletes');
+      }
+    }, { setup: setupRepo, ...open() }), 240_000);
+
     test('controls: ordinary tombstone revival without rename and live-to-live slug collision stay unchanged', () => managedBrain(async ({ engine, root }) => {
       mkdirSync(join(root, 'notes'), { recursive: true });
       writeFileSync(join(root, 'notes/revive-me.md'), note('Revive Me', 'Restored without any rename.'));
