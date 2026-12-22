@@ -155,27 +155,36 @@ async function reconcile(engine: BrainEngine, opts: { apply: boolean; record?: b
     else if (!(await resolveExtractionAvailability(engine)).available) result.waiting_on = 'extraction_unavailable';
     else {
       const { retryMinionJobWithGuard } = await import('../minions/queue.ts');
-      const { isDerivedCoverageBlockedForDeadRetrySql, isMissingDerivedCoverageSchemaError } = await import('./durable-coverage.ts');
-      for (const key of due.slice(0, MAX_RESUBMITS_PER_PASS)) {
+      const { classifyDerivedCoverageForDeadRetrySql, isMissingDerivedCoverageSchemaError } = await import('./durable-coverage.ts');
+      for (const key of due) {
+        if (result.resubmitted >= MAX_RESUBMITS_PER_PASS) break;
         const entry = state.keys[key]!;
         const row = byKey.get(key);
         const rowPageId = row?.page_id != null ? Number(row.page_id) : null;
         const rowRevision = typeof row?.revision === 'string' && row.revision.length > 0 ? row.revision : null;
+        const stateRef: { disposition: 'eligible' | 'blocked' | 'covered' } = { disposition: 'eligible' };
         const retried = await retryMinionJobWithGuard(
           engine,
           entry.job_id,
           async (tx) => {
             if (rowPageId === null && !entry.slug) return true;
-            const blocked = await isDerivedCoverageBlockedForDeadRetrySql(
+            stateRef.disposition = await classifyDerivedCoverageForDeadRetrySql(
               tx,
               { pageId: rowPageId, sourceId: entry.source_id, slug: entry.slug },
               rowRevision,
-            ).catch(err => (isMissingDerivedCoverageSchemaError(err) ? false : Promise.reject(err)));
-            return !blocked;
+            ).catch(err => (isMissingDerivedCoverageSchemaError(err) ? 'eligible' as const : Promise.reject(err)));
+            return stateRef.disposition === 'eligible';
           },
           { resetHeldCoverage: 'transient_budget_only' },
         );
-        if (!retried) continue;
+        if (!retried) {
+          if (stateRef.disposition === 'covered') {
+            entry.cleared_at = new Date(opts.now).toISOString();
+            result.pending--;
+            result.cleared++;
+          }
+          continue;
+        }
         entry.resubmits++;
         entry.last_resubmit_at = new Date(opts.now).toISOString();
         result.resubmitted++;

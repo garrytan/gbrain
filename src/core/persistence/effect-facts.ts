@@ -106,10 +106,10 @@ async function extractionCompletedForPage(
  * and so does a page with an extraction still pending: this write supersedes it,
  * so the write must queue in its place.
  */
-async function bodyAlreadyOffered(engine: BrainEngine, slug: string, page: ParsedPage, before: PageSnapshot | null): Promise<boolean> {
+async function bodyAlreadyOffered(engine: BrainEngine, slug: string, page: ParsedPage, before: PageSnapshot | null, targetSegmented = false): Promise<boolean> {
   const live = before && !before.page.deleted_at ? before.page : null;
-  // A segmented prior body is not compared; the extraction's watermark finds nothing appended and calls no model.
-  if (!live || isSegmentedPage(live) || bodyUnread(page) || live.compiled_truth !== page.compiled_truth) return false;
+  // A segmented prior or promoted body is not compared; segmented extraction reads timeline too and its watermark skips unchanged windows.
+  if (!live || targetSegmented || isSegmentedPage(live) || bodyUnread(page) || live.compiled_truth !== page.compiled_truth) return false;
   if (!isFactsBackstopEligible(slug, live).ok) return false;
   const extractableHash = computeExtractableContentHash(live.compiled_truth);
   const durable = await readDurableFactsOfferStateSql(engine, live.id, extractableHash, before?.revision ?? null)
@@ -133,19 +133,19 @@ async function bodyAlreadyOffered(engine: BrainEngine, slug: string, page: Parse
  * Provider availability belongs to the durable job's execution process.
  * `before` is the page as this write found it (null for a new page).
  */
-export async function prepareSegmentedTimelineBackstop(engine: BrainEngine, row: WriteRequest, page: ParsedPage, before: PageSnapshot | null = null): Promise<FactsBackstopStatus | undefined> {
-  if (row.operation !== 'add_timeline_entry' || !before || !isSegmentedPage(before.page)) return undefined;
-  return prepareFactsBackstop(engine, row, page, before).catch(() => ({ skipped: 'backstop_error' }));
+export async function prepareSegmentedTimelineBackstop(engine: BrainEngine, row: WriteRequest, page: ParsedPage, before: PageSnapshot | null = null, targetSegmented = false): Promise<FactsBackstopStatus | undefined> {
+  if (row.operation !== 'add_timeline_entry' || !before || (!isSegmentedPage(before.page) && !targetSegmented)) return undefined;
+  return prepareFactsBackstop(engine, row, page, before, targetSegmented).catch(() => ({ skipped: 'backstop_error' }));
 }
 
-export async function prepareFactsBackstop(engine: BrainEngine, row: WriteRequest, page: ParsedPage, before: PageSnapshot | null = null): Promise<FactsBackstopStatus> {
+export async function prepareFactsBackstop(engine: BrainEngine, row: WriteRequest, page: ParsedPage, before: PageSnapshot | null = null, targetSegmented = false): Promise<FactsBackstopStatus> {
   const confined = derivedExtractionSkip(row.authority);
   if (confined) return { skipped: confined };
   if (skipsGuestNote('facts_backstop', await isGuestWrite(engine, row.source_id, row.intent))) return { skipped: 'guest_source' };
   if (!(await isFactsExtractionEnabled(engine))) return { skipped: 'extraction_disabled' };
   const eligible = isFactsBackstopEligible(row.slug, page);
   if (!eligible.ok) return { skipped: eligible.reason };
-  if (await bodyAlreadyOffered(engine, row.slug, page, before)) return { skipped: 'body_unchanged' };
+  if (await bodyAlreadyOffered(engine, row.slug, page, before, targetSegmented)) return { skipped: 'body_unchanged' };
   await probeDerivedCoverageSchemaSql(engine).catch(() => false);
   return { queued: true };
 }

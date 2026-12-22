@@ -57,7 +57,7 @@ import { preparePageAdvisories } from '../src/core/persistence/page-advisories.t
 import { runSegmentedBackstop } from '../src/core/facts/backstop-segments.ts';
 import { BudgetExhausted } from '../src/core/budget/budget-tracker.ts';
 import { queuePublicationEffects } from '../src/core/persistence/effect-journal.ts';
-import { readFactsBackstopJobPage } from '../src/core/persistence/effect-facts.ts';
+import { prepareSegmentedTimelineBackstop, readFactsBackstopJobPage } from '../src/core/persistence/effect-facts.ts';
 import { compactReceipt, compactWriteReceiptsDetailed } from '../src/core/persistence/journal.ts';
 import { housekeepReceipts } from '../src/core/persistence/compaction-pass.ts';
 import { PersistenceConsumer } from '../src/core/persistence/consumer.ts';
@@ -1914,6 +1914,284 @@ for (const backend of testBackends()) {
       expect(cov3?.outcome).toBe('failed');
       // dispatched_at MUST stay set on segmented revision_conflict so Cut C reconciles before retrying earlier windows!
       expect(cov3?.dispatched_at).not.toBeNull();
+    });
+
+    test('21. self-fenced failure retries preserve failure_budget_spent and allow operator jobs retry on unmanaged claimed_revision without clobbering unrelated revisions', async () => {
+      const p = await insertInlinePage(engine, { slug: 'notes/self-fence-budget-preserve' });
+      const policyHash = computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'mcp:put_page' });
+      const extractableHash = computeExtractableContentHash(p.body);
+      const r1 = p.revision;
+      const r2 = randomUUID();
+
+      // Claim attempt A1 at R1 with budget_spent=4 (1 away from budget_exhausted=5).
+      const cl1 = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: p.id, pipeline: 'facts_backstop', readRevision: r1, extractableHash,
+        policyHash, owner: 'job:101', idempotencyKey: 'key-101',
+      });
+      expect(cl1.claimed).toBe(true);
+      if (!cl1.claimed) throw new Error('expected claim');
+      await engine.executeRaw(
+        `UPDATE page_extraction_state SET failure_budget_spent = 4, consecutive_failures = 4 WHERE page_id = $1 AND pipeline = 'facts_backstop'`,
+        [p.id],
+      );
+      // Concurrent non-body edit advances page R1 -> R2 while A1 is in flight.
+      await engine.executeRaw(`UPDATE pages SET knowledge_revision = $1::uuid WHERE id = $2`, [r2, p.id]);
+
+      // Self-fenced failure retry records outcome against R2 using A1's attemptId -> must preserve budget (4 + 1 = 5 -> budget_exhausted) and record claimed_revision = R1.
+      const rec = await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: p.id, pipeline: 'facts_backstop', readRevision: r2, outcome: 'failed',
+        attemptId: cl1.attemptId, budgetDelta: 1, maxFailureBudget: 5, errorCode: 'provider_error',
+      });
+      expect(rec.applied).toBe(true);
+      expect(rec.outcome).toBe('budget_exhausted');
+      const heldRow = await readDerivedCoverageRowSql(engine, p.id, 'facts_backstop');
+      expect(heldRow?.outcome).toBe('budget_exhausted');
+      expect(heldRow?.failure_budget_spent).toBe(5);
+      expect(heldRow?.consecutive_failures).toBe(5);
+      expect(heldRow?.last_attempted_revision).toBe(r2);
+      expect(heldRow?.write_policy?.claimed_revision).toBe(r1);
+
+      // Unrelated stale revision R0 MUST NOT unhold R2.
+      const staleReset = await resetHeldDerivedCoverageForRetrySql(engine, {
+        pageId: p.id, pipeline: 'facts_backstop', mode: 'all', expectedRevision: randomUUID(),
+      });
+      expect(staleReset).toBe(0);
+
+      // Operator retry of unmanaged job whose job.data.revision was R1 MUST unhold cleanly via claimed_revision + extractable hash.
+      const queue = new MinionQueue(engine);
+      const deadJob = await queue.add('facts-absorb', {
+        slug: p.slug, sourceId: p.sourceId, page_id: p.id, revision: r1,
+      }, { queue: 'default', max_attempts: 1 });
+      await engine.executeRaw(
+        `UPDATE minion_jobs SET status = 'dead', error_text = 'facts_coverage_budget_exhausted', finished_at = now() WHERE id = $1`,
+        [deadJob.id],
+      );
+      const retried = await retryMinionJobWithGuard(engine, deadJob.id, undefined, { resetHeldCoverage: true });
+      expect(retried).not.toBeNull();
+      const unheld = await readDerivedCoverageRowSql(engine, p.id, 'facts_backstop');
+      expect(unheld?.outcome).toBe('pending');
+      expect(unheld?.failure_budget_spent).toBe(0);
+    });
+
+    test('22. retryDeadFactsAbsorb avoids head-of-line starvation past 20 blocked/covered rows and retires covered dead keys', async () => {
+      await engine.setConfig('facts.extraction_enabled', 'true');
+      await engine.setConfig('facts.extraction_model', 'openai:gpt-4o-mini');
+      const policyHash = computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'mcp:put_page' });
+      const queue = new MinionQueue(engine);
+
+      // Seed 15 dead facts-absorb:write:* jobs whose pages are already terminally covered_populated (e.g. via reconcile).
+      for (let i = 0; i < 15; i++) {
+        const p = await insertInlinePage(engine, { slug: `notes/hol-covered-${i}` });
+        await recordDerivedCoverageOutcomeSql(engine, {
+          pageId: p.id, pipeline: 'facts_backstop', readRevision: p.revision, outcome: 'covered_populated',
+          extractableHash: computeExtractableContentHash(p.body), policyHash,
+        });
+        const reqId = randomUUID();
+        const j = await queue.add('facts-absorb', {
+          slug: p.slug, sourceId: p.sourceId, page_id: p.id, revision: p.revision, persistence_request_id: reqId,
+        }, { queue: 'default', idempotency_key: factsAbsorbWriteKey(reqId), max_attempts: 1 });
+        await engine.executeRaw(
+          `UPDATE minion_jobs SET status = 'dead', error_text = '[facts-extract] provider_error (cause=http_5xx)', finished_at = now() - interval '2 hours' WHERE id = $1`,
+          [j.id],
+        );
+      }
+
+      // Seed 6 dead facts-absorb:write:* jobs whose pages are held in ambiguous_held (blocked, not covered).
+      for (let i = 0; i < 6; i++) {
+        const p = await insertInlinePage(engine, { slug: `notes/hol-held-${i}` });
+        await recordDerivedCoverageOutcomeSql(engine, {
+          pageId: p.id, pipeline: 'facts_backstop', readRevision: p.revision, outcome: 'ambiguous_held',
+          policyHash, errorCode: 'cut_c_ambiguous', preserveDispatchedAt: true, allowReconcileCutCParking: true,
+        });
+        const reqId = randomUUID();
+        const j = await queue.add('facts-absorb', {
+          slug: p.slug, sourceId: p.sourceId, page_id: p.id, revision: p.revision, persistence_request_id: reqId,
+        }, { queue: 'default', idempotency_key: factsAbsorbWriteKey(reqId), max_attempts: 1 });
+        await engine.executeRaw(
+          `UPDATE minion_jobs SET status = 'dead', error_text = '[facts-extract] provider_error (cause=http_5xx)', finished_at = now() - interval '2 hours' WHERE id = $1`,
+          [j.id],
+        );
+      }
+
+      // Seed job #22 (index 21 >= MAX_RESUBMITS_PER_PASS=20): eligible transient budget_exhausted page with no Cut C dispatch!
+      const pElig = await insertInlinePage(engine, { slug: 'notes/hol-eligible-22' });
+      await markFactsPending(engine, {
+        pageId: pElig.id, revision: pElig.revision, compiledTruth: pElig.body, policyHash,
+      });
+      await engine.executeRaw(
+        `UPDATE page_extraction_state SET outcome = 'budget_exhausted', last_attempted_revision = $2, failure_budget_spent = 5, last_error_code = 'provider_error', dispatched_at = NULL, provider_batch_ref = NULL WHERE page_id = $1`,
+        [pElig.id, pElig.revision],
+      );
+      const reqElig = randomUUID();
+      const jElig = await queue.add('facts-absorb', {
+        slug: pElig.slug, sourceId: pElig.sourceId, page_id: pElig.id, revision: pElig.revision, persistence_request_id: reqElig,
+      }, { queue: 'default', idempotency_key: factsAbsorbWriteKey(reqElig), max_attempts: 1 });
+      await engine.executeRaw(
+        `UPDATE minion_jobs SET status = 'dead', error_text = '[facts-extract] provider_error (cause=http_5xx)', finished_at = now() - interval '2 hours' WHERE id = $1`,
+        [jElig.id],
+      );
+
+      const res = await withEnv({ OPENAI_API_KEY: 'sk-synthetic-test-key' }, () =>
+        retryDeadFactsAbsorb(engine, { dryRun: false }),
+      );
+      expect(res.cleared).toBe(15);
+      expect(res.resubmitted).toBe(1);
+      // Only the 6 held jobs remain pending (15 covered were cleared, 1 eligible was resubmitted).
+      expect(res.pending).toBe(6);
+
+      const [eligJobRow] = await engine.executeRaw<{ status: string }>(`SELECT status FROM minion_jobs WHERE id = $1`, [jElig.id]);
+      expect(eligJobRow?.status).toBe('waiting');
+      const eligCov = await readDerivedCoverageRowSql(engine, pElig.id, 'facts_backstop');
+      expect(eligCov?.outcome).toBe('pending');
+    });
+
+    test('23. handleTerminalSkipInReconcile resolves Cut C batch-chain follow-up to covered_populated instead of ambiguous_held', async () => {
+      await engine.setConfig('facts.extraction_enabled', 'true');
+      const p = await insertInlinePage(engine, { slug: 'notes/terminal-skip-batch-chain' });
+      const orig = await seedCommittedRequest(engine, { slug: p.slug, pageId: p.id, revision: p.revision });
+      const principal = { kind: 'local_cli' as const, id: orig.principalId };
+      const stamp = writerStamp({ engine });
+      const authJson = JSON.stringify({
+        version: 1, sourceId: p.sourceId, sourceIncarnation: orig.sourceIncarnation,
+        principal, remote: false, scopes: ['write'], slugPrefixes: null,
+      });
+      const policyHash = computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'mcp:put_page' });
+      await markFactsPending(engine, {
+        pageId: p.id, revision: p.revision, compiledTruth: p.body, policyHash, authorityRequestId: orig.id,
+        writePolicy: { origin_kind: 'mcp:put_page', authority_revision: p.revision },
+      });
+      const cl = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: p.id, pipeline: 'facts_backstop', readRevision: p.revision,
+        extractableHash: computeExtractableContentHash(p.body), policyHash, owner: 'job:23', idempotencyKey: 'key-23',
+      });
+      expect(cl.claimed).toBe(true);
+      if (!cl.claimed) throw new Error('expected claim');
+      const markedDisp = await markDerivedDispatchedSql(engine, p.id, cl.attemptId, 'facts_backstop', { readRevision: p.revision });
+      expect(markedDisp).toBe(true);
+      await engine.executeRaw(
+        `UPDATE page_extraction_state SET in_flight_lease_expires_at = now() - interval '10 minutes', next_retry_at = now() - interval '10 minutes' WHERE page_id = $1`,
+        [p.id],
+      );
+
+      // Seed failed root __managed_facts_complete__ (one moved entity) + committed entity-moved-retry follow-up resolving it.
+      const reqIdFor = (batchKey: string, slug: string): string => {
+        const hex = digest([batchKey, slug]);
+        return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+      };
+      const rootKey = digest(['managed-facts-v1', principal, orig.sourceIncarnation, orig.id]);
+      const followKey = digest([rootKey, 'file-refusal-retry', 1]);
+      const ent1 = randomUUID();
+      const ent2 = randomUUID();
+      const rootComp = randomUUID();
+      const followComp = randomUUID();
+      await engine.executeRaw(
+        `INSERT INTO persistence_requests (
+           id, request_id, principal_kind, principal_id, operation, source_id, source_incarnation,
+           slug, page_id, digest, intent, authority, intent_bytes, terminal_reservation, state, error_code, error_message,
+           admitter_version, admitter_host_id, admitter_segment_reader, completed_at
+         ) VALUES (
+           $1::uuid, $2::uuid, 'local_cli', $3, 'extract_facts', $4, $5::uuid,
+           'people/alice-example', NULL, $1, $6::text::jsonb, $7::text::jsonb, 0, 4096, 'failed', 'source_changed', 'The canonical file contains an uncoordinated local edit.',
+           $8, $9::uuid, true, now()
+         )`,
+        [
+          ent1, reqIdFor(rootKey, 'people/alice-example'), orig.principalId, p.sourceId, orig.sourceIncarnation,
+          JSON.stringify({ kind: 'managed_facts_entity', batchKey: rootKey, inputDigest: 'in-23', origin: { slug: p.slug, pageId: p.id, revision: p.revision }, originalRequestId: orig.id, facts: [] }),
+          authJson, stamp.version, stamp.hostId ?? orig.principalId,
+        ],
+      );
+      await engine.executeRaw(
+        `INSERT INTO persistence_requests (
+           id, request_id, principal_kind, principal_id, operation, source_id, source_incarnation,
+           slug, page_id, digest, intent, authority, intent_bytes, terminal_reservation, state, error_code,
+           admitter_version, admitter_host_id, admitter_segment_reader, completed_at
+         ) VALUES (
+           $1::uuid, $2::uuid, 'local_cli', $3, 'extract_facts', $4, $5::uuid,
+           '__managed_facts_complete__', NULL, $1, $6::text::jsonb, $7::text::jsonb, 0, 4096, 'failed', 'page_not_found',
+           $8, $9::uuid, true, now()
+         )`,
+        [
+          rootComp, reqIdFor(rootKey, '__managed_facts_complete__'), orig.principalId, p.sourceId, orig.sourceIncarnation,
+          JSON.stringify({ kind: 'managed_facts_complete', batchKey: rootKey, inputDigest: 'in-23', origin: { slug: p.slug, pageId: p.id, revision: p.revision }, originalRequestId: orig.id, children: [ent1] }),
+          authJson, stamp.version, stamp.hostId ?? orig.principalId,
+        ],
+      );
+      await engine.executeRaw(
+        `INSERT INTO persistence_requests (
+           id, request_id, principal_kind, principal_id, operation, source_id, source_incarnation,
+           slug, page_id, digest, intent, authority, intent_bytes, terminal_reservation, state, outcome,
+           admitter_version, admitter_host_id, admitter_segment_reader, completed_at
+         ) VALUES (
+           $1::uuid, $2::uuid, 'local_cli', $3, 'extract_facts', $4, $5::uuid,
+           'people/alice-example', NULL, $1, $6::text::jsonb, $7::text::jsonb, 0, 4096, 'committed', '{"status":"ok"}'::jsonb,
+           $8, $9::uuid, true, now()
+         )`,
+        [
+          ent2, reqIdFor(followKey, 'people/alice-example'), orig.principalId, p.sourceId, orig.sourceIncarnation,
+          JSON.stringify({ kind: 'managed_facts_entity', batchKey: followKey, inputDigest: 'in-23', origin: { slug: p.slug, pageId: p.id, revision: p.revision }, originalRequestId: orig.id, facts: [] }),
+          authJson, stamp.version, stamp.hostId ?? orig.principalId,
+        ],
+      );
+      await engine.executeRaw(
+        `INSERT INTO persistence_requests (
+           id, request_id, principal_kind, principal_id, operation, source_id, source_incarnation,
+           slug, page_id, digest, intent, authority, intent_bytes, terminal_reservation, state, outcome,
+           admitter_version, admitter_host_id, admitter_segment_reader, completed_at
+         ) VALUES (
+           $1::uuid, $2::uuid, 'local_cli', $3, 'extract_facts', $4, $5::uuid,
+           '__managed_facts_complete__', NULL, $1, $6::text::jsonb, $7::text::jsonb, 0, 4096, 'committed', '{"status":"completed","entity_requests":1}'::jsonb,
+           $8, $9::uuid, true, now()
+         )`,
+        [
+          followComp, reqIdFor(followKey, '__managed_facts_complete__'), orig.principalId, p.sourceId, orig.sourceIncarnation,
+          JSON.stringify({ kind: 'managed_facts_complete', batchKey: followKey, inputDigest: 'in-23', origin: { slug: p.slug, pageId: p.id, revision: p.revision }, originalRequestId: orig.id, children: [ent2] }),
+          authJson, stamp.version, stamp.hostId ?? orig.principalId,
+        ],
+      );
+
+      // Enable managed mode and revoke remote write scope on the origin request (same page revision!)
+      // so validateManagedAuthorityForDuePage hits handleTerminalSkipInReconcile('permission_denied')!
+      await engine.executeRaw(
+        `UPDATE persistence_requests SET authority = jsonb_set(jsonb_set(authority, '{remote}', 'true'::jsonb), '{scopes}', '["read"]'::jsonb) WHERE id = $1::uuid`,
+        [orig.id],
+      );
+      await engine.executeRaw(`UPDATE persistence_brain SET enabled = true WHERE singleton = 1`);
+
+      await reconcileDueFactsPages(engine, { includeRevisionDrift: true });
+      const finalCov = await readDerivedCoverageRowSql(engine, p.id, 'facts_backstop');
+      expect(finalCov?.outcome).toBe('covered_populated');
+    });
+
+    test('24. prepareSegmentedTimelineBackstop queues facts_backstop when add_timeline_entry promotes an inline page to segmented storage', async () => {
+      await engine.setConfig('facts.extraction.enabled', 'true');
+      const p = await insertInlinePage(engine, { slug: 'notes/inline-to-seg-timeline-promote' });
+      const policyHash = computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'mcp:put_page' });
+      // Mark the inline page already covered at R1 so bodyAlreadyOffered would return true for inline-only writes.
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: p.id, pipeline: 'facts_backstop', readRevision: p.revision, outcome: 'covered_populated',
+        extractableHash: computeExtractableContentHash(p.body), policyHash,
+      });
+      const before = await engine.readPageSnapshot(p.slug, { sourceId: p.sourceId });
+      expect(before).not.toBeNull();
+      const row: WriteRequest = {
+        id: randomUUID(), request_id: randomUUID(), sequence: 1, operation: 'add_timeline_entry',
+        source_id: p.sourceId, source_incarnation: 1, slug: p.slug, state: 'claimed',
+        intent: { date: '2026-12-21', summary: 'Promoted across 1 MiB threshold' },
+        outcome: null, authority: { remote: false }, worktree_id: null,
+        principal_kind: null, principal_id: null, created_at: new Date(), updated_at: new Date(),
+      } as unknown as WriteRequest;
+      const parsed = {
+        slug: p.slug, type: 'note', title: 'Inline To Seg', compiled_truth: p.body,
+        timeline: '- 2026-12-21: Promoted across 1 MiB threshold', tags: [], frontmatter: {},
+      } as any;
+
+      // Without promotion (stays inline): returns undefined (handled by inline non-body advance).
+      const staysInline = await prepareSegmentedTimelineBackstop(engine, row, parsed, before, false);
+      expect(staysInline).toBeUndefined();
+
+      // With promotion (targetSegmented = true): MUST queue facts_backstop, never skip as body_unchanged!
+      const promoted = await prepareSegmentedTimelineBackstop(engine, row, parsed, before, true);
+      expect(promoted).toEqual({ queued: true });
     });
   });
 }

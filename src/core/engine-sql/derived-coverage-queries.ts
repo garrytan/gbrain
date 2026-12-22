@@ -830,7 +830,10 @@ export async function resetHeldDerivedCoverageForRetrySql(
             )
             OR (
               $6::text IS NOT NULL
-              AND last_attempted_revision = $5::text
+              AND (
+                last_attempted_revision = $5::text
+                OR (last_attempted_revision = $6::text AND write_policy->>'claimed_revision' = $5::text)
+              )
               AND (
                 write_policy->>'authority_revision' = $6::text
                 OR write_policy->>'pending_revision' = $6::text
@@ -1006,76 +1009,94 @@ export async function hasBlockedDerivedCoverageForStrandedRetrySql(
  * active Cut C dispatch/batch mark, terminal covered, or non-transient write_refused/unrecoverable
  * budget_exhausted). Allows transient budget_exhausted with no Cut C state so recovery can unhold it.
  */
+export type DeadRetryCoverageDisposition = 'eligible' | 'blocked' | 'covered';
+
+export async function classifyDerivedCoverageForDeadRetrySql(
+  engine: BrainEngine,
+  target: number | { pageId?: number | null; sourceId?: string | null; slug?: string | null },
+  revision?: string | null,
+  pipeline: DerivedPipeline = 'facts_backstop',
+): Promise<DeadRetryCoverageDisposition> {
+  if (!(await probeDerivedCoverageSchemaSql(engine))) return 'eligible';
+  const pageId = typeof target === 'number' ? target : (target.pageId ?? null);
+  const sourceId = typeof target === 'number' ? null : (target.sourceId ?? 'default');
+  const slug = typeof target === 'number' ? null : (target.slug ?? null);
+  if (pageId === null && !slug) return 'eligible';
+  const rev = revision ?? null;
+  const [row] = await engine.executeRaw<{ state: DeadRetryCoverageDisposition }>(
+    `SELECT CASE
+       WHEN (
+         (s.in_flight_attempt_id IS NOT NULL AND s.in_flight_lease_expires_at > now())
+         OR (
+           (s.dispatched_at IS NOT NULL OR s.provider_batch_ref IS NOT NULL)
+           AND (
+             $3::text IS NULL
+             OR s.last_attempted_revision = $3::text
+             OR s.write_policy->>'authority_revision' = $3::text
+             OR s.write_policy->>'pending_revision' = $3::text
+             OR s.write_policy->>'claimed_revision' = $3::text
+             OR s.last_attempted_revision = p.knowledge_revision::text
+             OR s.write_policy->>'authority_revision' = p.knowledge_revision::text
+             OR s.write_policy->>'pending_revision' = p.knowledge_revision::text
+           )
+         )
+         OR (
+           s.outcome IN ('ambiguous_held', 'uncertain_reconciling')
+           AND (
+             $3::text IS NULL
+             OR s.last_attempted_revision = $3::text
+             OR s.write_policy->>'authority_revision' = $3::text
+             OR s.write_policy->>'pending_revision' = $3::text
+             OR s.write_policy->>'claimed_revision' = $3::text
+             OR s.last_attempted_revision = p.knowledge_revision::text
+             OR s.write_policy->>'authority_revision' = p.knowledge_revision::text
+             OR s.write_policy->>'pending_revision' = p.knowledge_revision::text
+           )
+         )
+         OR (
+           s.outcome = 'budget_exhausted'
+           AND COALESCE(s.last_error_code, '') IN ('write_refused', 'unrecoverable')
+           AND (
+             $3::text IS NULL
+             OR s.last_attempted_revision = $3::text
+             OR s.write_policy->>'authority_revision' = $3::text
+             OR s.write_policy->>'pending_revision' = $3::text
+             OR s.write_policy->>'claimed_revision' = $3::text
+             OR s.last_attempted_revision = p.knowledge_revision::text
+             OR s.write_policy->>'authority_revision' = p.knowledge_revision::text
+             OR s.write_policy->>'pending_revision' = p.knowledge_revision::text
+           )
+         )
+       ) THEN 'blocked'
+       WHEN (
+         s.outcome IN ('covered_populated', 'covered_empty', 'partial_truncated', 'skipped_policy')
+         AND (
+           s.covered_revision = COALESCE($3::text, p.knowledge_revision::text)
+           OR ($3::text IS NOT NULL AND s.covered_revision = p.knowledge_revision::text)
+         )
+       ) THEN 'covered'
+       ELSE 'eligible'
+     END AS state
+       FROM page_extraction_state s
+       JOIN pages p ON p.id = s.page_id AND p.deleted_at IS NULL
+      WHERE (
+              ($1::integer IS NOT NULL AND s.page_id = $1::integer)
+              OR ($1::integer IS NULL AND p.source_id = $4::text AND p.slug = $5::text)
+            )
+        AND s.pipeline = $2::text
+      LIMIT 1`,
+    [pageId, pipeline, rev, sourceId, slug],
+  );
+  return row?.state ?? 'eligible';
+}
+
 export async function isDerivedCoverageBlockedForDeadRetrySql(
   engine: BrainEngine,
   target: number | { pageId?: number | null; sourceId?: string | null; slug?: string | null },
   revision?: string | null,
   pipeline: DerivedPipeline = 'facts_backstop',
 ): Promise<boolean> {
-  if (!(await probeDerivedCoverageSchemaSql(engine))) return false;
-  const pageId = typeof target === 'number' ? target : (target.pageId ?? null);
-  const sourceId = typeof target === 'number' ? null : (target.sourceId ?? 'default');
-  const slug = typeof target === 'number' ? null : (target.slug ?? null);
-  if (pageId === null && !slug) return false;
-  const rev = revision ?? null;
-  const [row] = await engine.executeRaw<{ blocked: boolean }>(
-    `SELECT EXISTS (
-       SELECT 1
-         FROM page_extraction_state s
-         JOIN pages p ON p.id = s.page_id AND p.deleted_at IS NULL
-        WHERE (
-                ($1::integer IS NOT NULL AND s.page_id = $1::integer)
-                OR ($1::integer IS NULL AND p.source_id = $4::text AND p.slug = $5::text)
-              )
-          AND s.pipeline = $2::text
-          AND (
-            (s.in_flight_attempt_id IS NOT NULL AND s.in_flight_lease_expires_at > now())
-            OR (
-              (s.dispatched_at IS NOT NULL OR s.provider_batch_ref IS NOT NULL)
-              AND (
-                $3::text IS NULL
-                OR s.last_attempted_revision = $3::text
-                OR s.write_policy->>'authority_revision' = $3::text
-                OR s.write_policy->>'pending_revision' = $3::text
-                OR s.last_attempted_revision = p.knowledge_revision::text
-                OR s.write_policy->>'authority_revision' = p.knowledge_revision::text
-                OR s.write_policy->>'pending_revision' = p.knowledge_revision::text
-              )
-            )
-            OR (
-              s.outcome IN ('ambiguous_held', 'uncertain_reconciling')
-              AND (
-                $3::text IS NULL
-                OR s.last_attempted_revision = $3::text
-                OR s.write_policy->>'authority_revision' = $3::text
-                OR s.write_policy->>'pending_revision' = $3::text
-                OR s.last_attempted_revision = p.knowledge_revision::text
-                OR s.write_policy->>'authority_revision' = p.knowledge_revision::text
-                OR s.write_policy->>'pending_revision' = p.knowledge_revision::text
-              )
-            )
-            OR (
-              s.outcome = 'budget_exhausted'
-              AND COALESCE(s.last_error_code, '') IN ('write_refused', 'unrecoverable')
-              AND (
-                $3::text IS NULL
-                OR s.last_attempted_revision = $3::text
-                OR s.write_policy->>'authority_revision' = $3::text
-                OR s.write_policy->>'pending_revision' = $3::text
-                OR s.last_attempted_revision = p.knowledge_revision::text
-                OR s.write_policy->>'authority_revision' = p.knowledge_revision::text
-                OR s.write_policy->>'pending_revision' = p.knowledge_revision::text
-              )
-            )
-            OR (
-              s.outcome IN ('covered_populated', 'covered_empty', 'partial_truncated', 'skipped_policy')
-              AND s.covered_revision = COALESCE($3::text, p.knowledge_revision::text)
-            )
-          )
-     ) AS blocked`,
-    [pageId, pipeline, rev, sourceId, slug],
-  );
-  return Boolean(row?.blocked);
+  return (await classifyDerivedCoverageForDeadRetrySql(engine, target, revision, pipeline)) !== 'eligible';
 }
 
 /**

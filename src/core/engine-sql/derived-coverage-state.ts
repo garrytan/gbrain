@@ -27,6 +27,7 @@ export type DerivedCoverageOutcome =
 export interface DerivedCoverageWritePolicy {
   origin_kind?: string;
   pending_revision?: string;
+  claimed_revision?: string;
   authority_revision?: string;
   authority_extractable_hash?: string;
   authority_body_generation?: number;
@@ -791,18 +792,22 @@ export function transitionClaimLease(
 
     const scopeChanged = !sameVer || !samePolicy || !sameAttemptScope;
     const needsCutCReconcile = !scopeChanged && (existing.dispatched_at !== null || existing.provider_batch_ref !== null);
-    const unmanagedPendingPolicy = !existing.write_policy?.authority_revision
+    const basePolicyWithoutClaimed: DerivedCoverageWritePolicy | null =
+      existing.write_policy && scopeChanged && 'claimed_revision' in existing.write_policy
+        ? (({ claimed_revision: _drop, ...rest }) => rest)(existing.write_policy)
+        : existing.write_policy;
+    const unmanagedPendingPolicy = !basePolicyWithoutClaimed?.authority_revision
       ? { pending_revision: input.readRevision }
       : {};
     const stampedPolicy: DerivedCoverageWritePolicy | null =
-      extractableHash !== null || input.bodyGeneration != null || !existing.write_policy?.authority_revision
+      extractableHash !== null || input.bodyGeneration != null || !basePolicyWithoutClaimed?.authority_revision
         ? {
-          ...(existing.write_policy ?? {}),
+          ...(basePolicyWithoutClaimed ?? {}),
           ...unmanagedPendingPolicy,
           ...(extractableHash !== null ? { authority_extractable_hash: extractableHash } : {}),
           ...(input.bodyGeneration != null ? { authority_body_generation: input.bodyGeneration } : {}),
         }
-        : existing.write_policy;
+        : basePolicyWithoutClaimed;
 
     if (needsCutCReconcile) {
       const prevDispatchedAt = existing.dispatched_at ?? existing.last_attempted_at ?? existing.updated_at;
@@ -1045,12 +1050,22 @@ export function transitionRecordOutcome(
   }
 
   const delta = Math.max(0, Math.floor(input.budgetDelta ?? 0));
-  const sameRev = existing !== null && existing.last_attempted_revision === input.readRevision;
+  const sameAttempt = input.attemptId != null && existing !== null && existing.in_flight_attempt_id === input.attemptId;
+  const sameRev = existing !== null && (existing.last_attempted_revision === input.readRevision || sameAttempt);
   const nextSpent = (sameRev ? existing.failure_budget_spent : 0) + delta;
   const nextConsec = (sameRev ? existing.consecutive_failures : 0) + (delta > 0 ? 1 : 0);
   const maxBudget = input.maxFailureBudget ?? DEFAULT_MAX_FAILURE_BUDGET;
   const finalOutcome: DerivedCoverageOutcome =
     input.outcome === 'failed' && nextSpent >= maxBudget ? 'budget_exhausted' : input.outcome;
+  const nextWritePolicy: DerivedCoverageWritePolicy | null = input.clearAuthority
+    ? null
+    : (sameAttempt && existing.last_attempted_revision && existing.last_attempted_revision !== input.readRevision
+      ? {
+        ...(base.write_policy ?? {}),
+        claimed_revision: base.write_policy?.claimed_revision ?? existing.last_attempted_revision,
+        ...(!base.write_policy?.authority_revision ? { pending_revision: input.readRevision } : {}),
+      }
+      : base.write_policy);
 
   const nextBatchRef = input.clearProviderBatchRef
     ? null
@@ -1092,7 +1107,7 @@ export function transitionRecordOutcome(
       dispatched_at: keepDispatch ? base.dispatched_at : null,
       provider_batch_ref: nextBatchRef,
       authority_request_id: input.clearAuthority ? null : base.authority_request_id,
-      write_policy: input.clearAuthority ? null : base.write_policy,
+      write_policy: nextWritePolicy,
       updated_at: clock.nowIso,
     },
     result: { applied: true, outcome: finalOutcome },

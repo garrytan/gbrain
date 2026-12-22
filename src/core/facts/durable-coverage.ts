@@ -21,6 +21,7 @@ import {
   DERIVED_COVERAGE_PIPELINE_VERSION,
   discoverDueDerivedPagesSql,
   FACTS_DURABLE_SINCE_KEY,
+  classifyDerivedCoverageForDeadRetrySql,
   hasBlockedDerivedCoverageForStrandedRetrySql,
   hasLiveFactsWorkForRevisionSql,
   isDerivedCoverageBlockedForDeadRetrySql,
@@ -48,6 +49,7 @@ import {
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
 export {
+  classifyDerivedCoverageForDeadRetrySql,
   hasBlockedDerivedCoverageForStrandedRetrySql,
   isDerivedCoverageBlockedForDeadRetrySql,
   isDerivedCoverageRlsHiddenSql,
@@ -860,7 +862,13 @@ async function handleTerminalSkipInReconcile(
     authorityRequestId: row.authority_request_id,
     segmented: row.write_policy?.authority_body_generation != null,
   });
-  if (probe.landed) {
+  let landed = probe.landed;
+  if (!landed && probe.needsBatchChainVerification && row.authority_request_id) {
+    const { inspectManagedFactsBatchRefusals } = await import('../persistence/facts-maintenance.ts');
+    const chain = await inspectManagedFactsBatchRefusals(engine, row.authority_request_id).catch(() => null);
+    if (chain?.resolved === true) landed = true;
+  }
+  if (landed) {
     await recordDerivedCoverageOutcomeSql(engine, {
       pageId: row.page_id,
       pipeline: 'facts_backstop',
