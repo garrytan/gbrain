@@ -10003,7 +10003,8 @@
           "spend?: JobSpendContext | undefined",
           "submission_authority?: SubmissionAuthority | null | undefined",
           "updateProgress: (progress: unknown) => Promise<void>",
-          "updateTokens: (tokens: TokenUpdate) => Promise<void>"
+          "updateTokens: (tokens: TokenUpdate) => Promise<void>",
+          "workerStopping?: (() => boolean) | undefined"
         ],
         "name": "MinionJobContext"
       },
