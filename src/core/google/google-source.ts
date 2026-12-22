@@ -42,7 +42,7 @@ import { credentialId, openVault, type CredentialEntry, type CredentialVault } f
 import { createProgress, startHeartbeat } from '../progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../cli-options.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
-import { emptyGoogleState as emptyState, googleStateFile, importRendered, isUsageLimit, loadPrivateSenders, markPartial, myAddressSet, readGoogleState, writeGoogleState, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
+import { emptyGoogleState as emptyState, googleStateFile, importRendered, isUsageLimit, keepPageAsPrivateAs, loadPrivateSenders, markPartial, myAddressSet, readGoogleState, writeGoogleState, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
 import { ownerAddressSet } from './loops-owner-addresses.ts';
 import { sourceSpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 export { googleStateFile, loadPrivateSenders, myAddressSet, readGoogleState } from './sweep-shared.ts';
@@ -62,7 +62,7 @@ import { applyTierFrontmatter, classifyThreadTier, entryHash, isPrivateThread, t
 import { renderThreadPage, threadRelPath, withPrivateVisibility } from './google-render.ts';
 import { isPrivatePage } from '../search/private-visibility.ts';
 import { slugifyPath } from '../sync.ts';
-import { retireMovedUnmanagedPage } from '../connectors/page-move.ts';
+import { storedPagesSeparate } from '../connectors/page-move.ts';
 import { gmailRedactionOn, redactThreadBodies } from './gmail-redact.ts';
 import {
   ALL_GOOGLE_SERVICES,
@@ -327,15 +327,21 @@ async function processThread(
   }
   const movedPages = priorPages.filter((p) => p.slug !== slug);
   let movedStillPending = false;
+  const retireMoved = async () => {
+    const retired = await retireMovedEmailPages(deps, movedPages, slug, summary);
+    seen.deletedSlugs = new Set(retired.map((p) => p.slug));
+    for (const p of movedPages) {
+      if (!retired.includes(p)) await keepPageAsPrivateAs(deps, p.source_path ?? `${p.slug}.md`, markdown, (relPath) => importRendered(deps, relPath, markdown, activePack, summary, countedSlugs,
+        { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) }));
+    }
+  };
   if (importOut.pendingWriteId) seen.pendingWriteId = importOut.pendingWriteId;
   if (movedPages.length > 0) {
     if (importOut.pendingWriteId && deps.managed) {
       await deps.managed.drainPending({ slugs: new Set([slug]), signal: deps.opts.signal });
       const outcome = deps.managed.writeOutcome(importOut.pendingWriteId);
       if (outcome === 'committed') {
-        await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, movedPages.map((p) => p.slug), slug);
-        summary.deleted += await deleteEmailPages(deps, movedPages, slug);
-        seen.deletedSlugs = new Set(movedPages.map((p) => p.slug));
+        await retireMoved();
       } else {
         seen.movedPending = true;
         if (outcome === 'pending') {
@@ -346,9 +352,7 @@ async function processThread(
         }
       }
     } else {
-      await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, movedPages.map((p) => p.slug), slug);
-      summary.deleted += await deleteEmailPages(deps, movedPages, slug);
-      seen.deletedSlugs = new Set(movedPages.map((p) => p.slug));
+      await retireMoved();
     }
   }
   for (const message of thread.messages) {
@@ -843,8 +847,7 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
     }
     rewritten++;
     if (moved.length > 0) {
-      await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, moved.map((p) => p.slug), seen.slug);
-      g.summary.deleted += await deleteEmailPages(deps, moved, seen.slug);
+      await retireMovedEmailPages(deps, moved, seen.slug, g.summary);
     }
   }
   if (rewritten > 0) {
@@ -1035,33 +1038,30 @@ async function reconcileGmailDeletes(
   summary.deleted += await deleteEmailPages(deps, stale);
 }
 
-async function deleteEmailPages(deps: GoogleSyncDeps, pages: Array<{ slug: string; source_path: string | null }>, movedTo?: string): Promise<number> {
+/** #13087: removes what the thread's move to `slug` left behind. A page whose memory did not move is kept, with its open loops; returns the others. */
+async function retireMovedEmailPages<T extends { slug: string; source_path: string | null }>(deps: GoogleSyncDeps, pages: T[], slug: string, summary: GoogleSyncSummary): Promise<T[]> {
+  const retired: T[] = [];
+  for (const p of pages) if (!await storedPagesSeparate(deps.engine, deps.sourceId, p.slug, slug, !!deps.managed)) retired.push(p);
+  await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, retired.map((p) => p.slug), slug);
+  const removed = await deleteEmailPages(deps, retired);
+  if (deps.managed) summary.deleted += removed;
+  return retired;
+}
+
+async function deleteEmailPages(deps: GoogleSyncDeps, pages: Array<{ slug: string; source_path: string | null }>): Promise<number> {
   if (deps.managed) {
     let deleted = 0;
     for (const page of pages) if (await deps.managed.delete(page.slug, page.source_path)) deleted++;
     return deleted;
   }
-  let deleted = 0;
-  const retiredSlugs = new Set<string>();
-  if (movedTo) {
-    for (const p of pages) {
-      if (p.slug !== movedTo && await retireMovedUnmanagedPage(deps.engine, deps.sourceId, p.slug, movedTo)) {
-        deleted++;
-        retiredSlugs.add(p.slug);
-      }
-    }
-  } else {
-    await deps.engine.deletePages(pages.map((p) => p.slug), { sourceId: deps.sourceId });
-    deleted = pages.length;
-    for (const p of pages) retiredSlugs.add(p.slug);
-  }
+  await deps.engine.deletePages(pages.map((p) => p.slug), { sourceId: deps.sourceId });
   for (const p of pages) {
-    if (!p.source_path || !retiredSlugs.has(p.slug)) continue;
+    if (!p.source_path) continue;
     // Containment guard mirrors the write path (defense-in-depth on DB rows).
     const target = join(deps.cfg.dir, p.source_path);
     if (isWriteTargetContained(target, deps.cfg.dir)) rmSync(target, { force: true });
   }
-  return deleted;
+  return pages.length;
 }
 
 // ── Extract + embed (mirrors github-source's size-gated tail) ───────────────

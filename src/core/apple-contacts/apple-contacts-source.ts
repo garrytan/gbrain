@@ -44,7 +44,8 @@ import { afterConnectorPublish, connectorDryRunResult, deleteConnectorPage, publ
 import { slugifyPath } from '../sync.ts';
 import { decidedSets } from '../entities/identity-decisions.ts';
 import type { IdentityMemberRef } from '../engine-sql/identity-decisions.ts';
-import { applyContactPage, storedContactPagesSeparate } from '../contact-page-apply.ts';
+import { applyContactPage } from '../contact-page-apply.ts';
+import { storedPagesSeparate } from '../connectors/page-move.ts';
 import { listEntityIdentities } from '../entity-identity.ts';
 import { parsePhoneCountryCode, PHONE_COUNTRY_CODE_CONFIG_KEY } from '../phone-key.ts';
 import { appleContactsError, appleContactsHelper, AppleContactsCursorExpiredError, AppleContactsShapeDriftError, readAppleContactsToken, type AppleContactsHelper } from '../apple/contacts-client.ts';
@@ -201,7 +202,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     },
     remove: removePage,
     skippedHandAuthored: (relPath: string) => log(`[apple-contacts] skipping hand-authored ${relPath}`),
-    applied: () => {}, separatePages: (fromSlug: string, toSlug: string) => storedContactPagesSeparate(engine, sourceId, fromSlug, toSlug),
+    applied: () => {}, separatePages: (fromSlug: string, toSlug: string) => storedPagesSeparate(engine, sourceId, fromSlug, toSlug, !!managed),
   });
 
   /** Link (or unlink) one contact page and decide its person-page facts from what the page now holds. */

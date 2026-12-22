@@ -34,7 +34,7 @@ import { parseAppleContactsSourceConfig } from '../src/core/apple-contacts/sourc
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { ManagedConnectorSync } from '../src/core/persistence/connector-sync.ts';
 import { assertMovedSnapshotUnchanged } from '../src/core/persistence/connector-sync-move.ts';
-import { applyCarriedPrivacyFrontmatter, carryPrivacyIntoMarkdown, migrateMovedConnectorPage, retireMovedUnmanagedPage } from '../src/core/connectors/page-move.ts';
+import { applyCarriedPrivacyFrontmatter, carryPrivacyIntoMarkdown, migrateMovedConnectorPage } from '../src/core/connectors/page-move.ts';
 import { clearPolicyInvalid, markPolicyInvalid, proposeRevision } from '../src/core/access/policy.ts';
 import { deleteConnectorPage, publishConnectorPage } from '../src/core/connectors/api-source.ts';
 import { importFromContent } from '../src/core/import-file.ts';
@@ -399,14 +399,15 @@ const liveSlugs = async (engine: BrainEngine, sourceId: string) =>
   (await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY slug', [sourceId]))
     .map((r) => r.slug);
 
-function makeCalendarFetch(state: { summary: string; startIso: string; endIso: string; description: string }) {
+function makeCalendarFetch(state: { summary: string; startIso: string; endIso: string; description: string; status?: string; visibility?: string }) {
   return withGoogleAccount(async (url: string) => {
     const u = new URL(url);
     if (u.pathname.includes('/calendars/') && u.pathname.endsWith('/events')) {
       return json({
         items: [{
           id: 'ev13087',
-          status: 'confirmed',
+          status: state.status ?? 'confirmed',
+          ...(state.visibility ? { visibility: state.visibility } : {}),
           summary: state.summary,
           description: state.description,
           start: { dateTime: state.startIso },
@@ -489,6 +490,13 @@ function makeGmailFetch(state: { subject: string; sentAt: number; body: string }
     }
     throw new Error(`Unexpected Gmail fixture route: ${url}`);
   }, ACCOUNT);
+}
+
+/** Makes the database refuse one statement until the returned function is called, as an outage in the middle of a move would. */
+async function refuseWhile(engine: BrainEngine, table: string, event: string, when: string): Promise<() => Promise<void>> {
+  await engine.executeRaw(`CREATE OR REPLACE FUNCTION move_outage_13087() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic outage'; END $$`);
+  await engine.executeRaw(`CREATE TRIGGER move_outage_13087 BEFORE ${event} ON ${table} FOR EACH ROW WHEN (${when}) EXECUTE FUNCTION move_outage_13087()`);
+  return async () => { await engine.executeRaw(`DROP TRIGGER move_outage_13087 ON ${table}`); };
 }
 
 /** Restricts one exact page to alice-example with an access rule only: nothing in the page's own frontmatter says so. */
@@ -650,10 +658,6 @@ for (const backend of testBackends()) {
         await sync();
         await assertMemoryPreserved(engine, sourceId, 'people/alice-example-chen', 'people/alice-example-park', mem, { checkAlias: false });
 
-        // A rule added after the replacement was rendered: the memory stays on the restricted page instead of following.
-        await engine.putPage('contacts/late-target', { type: 'person', title: 'Late Target', compiled_truth: '# Late Target', timeline: '', frontmatter: {} } as never, { sourceId } as never);
-        await expect(retireMovedUnmanagedPage(engine, sourceId, 'people/alice-example-park', 'contacts/late-target')).rejects.toMatchObject({ code: 'access_policy_pending' });
-        expect(await engine.executeRaw('SELECT 1 FROM facts WHERE source_id = $1 AND entity_slug = $2 AND fact = $3 AND expired_at IS NULL', [sourceId, 'people/alice-example-park', mem.localFact])).toHaveLength(1);
       }), 180_000);
 
     test('an apple contact restricted only by an access rule keeps its readers when a rename leaves the rule behind', async () =>
@@ -920,7 +924,7 @@ for (const backend of testBackends()) {
         }
       }), 180_000);
 
-    test('an event whose rename was interrupted keeps both pages when each has a fact of its own; a carried fact still moves', async () =>
+    test('an event left with two live pages keeps both; a carried fact still moves', async () =>
       withUnmanagedBrain(databaseUrl, async (engine, root) => {
         const sourceId = 'calendar-interrupted';
         const dir = join(root, sourceId);
@@ -953,9 +957,215 @@ for (const backend of testBackends()) {
         await remember('Budget Review Moved', 'Room changed to B.');
         const both = await facts();
         expect(both.length).toBe(2);
-        expect(await retireMovedUnmanagedPage(engine, sourceId, slugOf('Budget Review Final'), slugOf('Budget Review Moved'))).toBe(false);
+        state.summary = 'Budget Review Moved';
+        await sync();
+        await sync();
         expect(await facts()).toEqual(both);
         expect(await liveSlugs(engine, sourceId)).toEqual([slugOf('Budget Review Final'), slugOf('Budget Review Moved')].sort());
+      }), 180_000);
+
+    test('a contact rename interrupted at any point is finished by the next sync, and never shows a page the old slug kept restricted', async () =>
+      withUnmanagedBrain(databaseUrl, async (engine, root) => {
+        const from = 'people/alice-example', to = 'people/alice-example-chen';
+        const outages = [
+          ['before', 'slug_aliases', 'INSERT', `NEW.alias_slug = '${from}'`],
+          ['after', 'pages', 'UPDATE', `NEW.slug = '${to}' AND OLD.slug = '${to}' AND NEW.compiled_truth IS DISTINCT FROM OLD.compiled_truth`],
+        ] as const;
+        for (const [when, table, event, condition] of outages) {
+          for (const rule of ['none', 'earlier', 'during'] as const) {
+            const sourceId = `contacts-cut-${when}-${rule}`;
+            const dir = join(root, sourceId);
+            mkdirSync(dir, { recursive: true });
+            await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)',
+              [sourceId, dir, JSON.stringify(CONTACTS_CFG)]);
+            const brain = await contactsBrain(engine, sourceId, dir, false);
+            const hidden = async () => {
+              for (const slug of [from, to]) expect((await callOp(engine, sourceId, 'get_page', { slug }, true)).isError).toBe(true);
+            };
+            expect(await brain.sync([['c1', 'Alice Example']])).toBe(0);
+            const mem = await attachBrainMemory(engine, sourceId, from, false, 'cut', { addDatedLink: true });
+            if (rule === 'earlier') await restrictByRule(engine, sourceId, from);
+
+            const restore = await refuseWhile(engine, table, event, condition);
+            await brain.sync([['c1', 'Alice Example-Chen']]).catch(() => {});
+            await restore();
+            if (rule === 'earlier') await hidden();
+            if (rule === 'during' && await engine.getPage(from, { sourceId })) await restrictByRule(engine, sourceId, from);
+
+            expect(await brain.sync([['c1', 'Alice Example-Chen']])).toBe(0);
+            expect(await brain.pageOf('c1')).toBe(to);
+            await assertMemoryPreserved(engine, sourceId, from, to, mem, { expectDatedLink: true });
+            if (rule === 'earlier' || (rule === 'during' && when === 'before')) await assertRuleReadersKept(engine, sourceId, from, to, mem.localFact);
+          }
+        }
+      }), 180_000);
+
+    test('two live pages for one calendar event: a private one is not published through the public one', async () =>
+      withUnmanagedBrain(databaseUrl, async (engine, root) => {
+        const sourceId = 'calendar-two-pages';
+        const dir = join(root, sourceId);
+        mkdirSync(dir, { recursive: true });
+        await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)',
+          [sourceId, dir, JSON.stringify(CALENDAR_CFG)]);
+        const cfg = parseGoogleSourceConfig(CALENDAR_CFG, dir);
+        const startIso = new Date(Date.now() + 86_400_000).toISOString();
+        const state = { summary: 'Pay Review', startIso, endIso: new Date(Date.parse(startIso) + 3_600_000).toISOString(), description: 'Agenda' };
+        const sync = async () => expect((await runGoogleSync(engine, sourceId, cfg, { ...options, sourceId }, makeCalendarFetch(state))).failedFiles ?? 0).toBe(0);
+        const [slugA, slugB] = ['Pay Review', 'Pay Review Moved'].map((summary) => slugifyPath(calendarRelPath({ id: 'ev13087', startIso, summary } as CalendarEventData)));
+        await sync();
+        const mem = await attachBrainMemory(engine, sourceId, slugA!, false, 'two', { markPrivate: true });
+        await engine.putPage(slugB!, { type: 'meeting', title: 'Pay Review Moved', compiled_truth: 'Public agenda', timeline: '', frontmatter: { title: 'Pay Review Moved' } } as never, { sourceId } as never);
+        const hiddenRemotely = async () => {
+          for (const entity of [slugA!, slugB!]) expect(JSON.stringify((await callOp(engine, sourceId, 'recall', { entity }, true)).body)).not.toContain(mem.localFact);
+        };
+        await hiddenRemotely();
+
+        state.summary = 'Pay Review Moved';
+        await sync();
+        await hiddenRemotely();
+        expect((await engine.getPage(slugA!, { sourceId }))?.frontmatter?.visibility).toBe('private');
+        expect(await engine.executeRaw('SELECT entity_slug FROM facts WHERE source_id = $1 AND fact = $2 AND expired_at IS NULL', [sourceId, mem.localFact])).toEqual([{ entity_slug: slugA! }]);
+      }), 180_000);
+
+    test('a page kept beside its event turns private with the event, and keeps its memory', async () =>
+      withUnmanagedBrain(databaseUrl, async (engine, root) => {
+        const sourceId = 'calendar-turns-private';
+        const dir = join(root, sourceId);
+        mkdirSync(dir, { recursive: true });
+        await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)',
+          [sourceId, dir, JSON.stringify(CALENDAR_CFG)]);
+        const cfg = parseGoogleSourceConfig(CALENDAR_CFG, dir);
+        const startIso = new Date(Date.now() + 86_400_000).toISOString();
+        const state = { summary: 'Offer Talk', startIso, endIso: new Date(Date.parse(startIso) + 3_600_000).toISOString(), description: 'Agenda', visibility: 'default' };
+        const sync = async () => expect((await runGoogleSync(engine, sourceId, cfg, { ...options, sourceId }, makeCalendarFetch(state))).failedFiles ?? 0).toBe(0);
+        const [slugA, slugB] = ['Offer Talk', 'Offer Talk Moved'].map((summary) => slugifyPath(calendarRelPath({ id: 'ev13087', startIso, summary } as CalendarEventData)));
+        await sync();
+        const mem = await attachBrainMemory(engine, sourceId, slugA!, false, 'tpr');
+        await engine.putPage(slugB!, { type: 'meeting', title: 'Offer Talk Moved', compiled_truth: 'Agenda', timeline: '', frontmatter: { title: 'Offer Talk Moved' } } as never, { sourceId } as never);
+
+        Object.assign(state, { summary: 'Offer Talk Moved', visibility: 'private' });
+        await sync();
+        for (const slug of [slugA!, slugB!]) {
+          expect((await engine.getPage(slug, { sourceId }))?.frontmatter?.visibility).toBe('private');
+          expect((await callOp(engine, sourceId, 'get_page', { slug }, true)).isError).toBe(true);
+        }
+        expect(await engine.executeRaw('SELECT entity_slug FROM facts WHERE source_id = $1 AND fact = $2 AND expired_at IS NULL', [sourceId, mem.localFact])).toEqual([{ entity_slug: slugA! }]);
+      }), 180_000);
+
+    test('two live pages for one mail thread keep every fact, take, timeline entry and open loop of both', async () =>
+      withUnmanagedBrain(databaseUrl, async (engine, root) => {
+        const sourceId = 'gmail-two-pages';
+        const dir = join(root, sourceId);
+        mkdirSync(dir, { recursive: true });
+        await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)',
+          [sourceId, dir, JSON.stringify(GMAIL_CFG)]);
+        const cfg = parseGoogleSourceConfig(GMAIL_CFG, dir);
+        const sentAt = Date.now() - 3_600_000;
+        const state = { subject: 'Balance', sentAt, body: 'Balance update.' };
+        const sync = async () => expect((await runGoogleSync(engine, sourceId, cfg, { ...options, sourceId }, makeGmailFetch(state))).failedFiles ?? 0).toBe(0);
+        await sync();
+        const slugA = gmailSlug('17ff00000013087a', 'Balance', sentAt), slugB = gmailSlug('17ff00000013087a', 'Balance final', sentAt);
+        const pageA = (await engine.getPage(slugA, { sourceId }))!;
+        await engine.putPage(slugB, { type: pageA.type, title: 'Balance final', compiled_truth: 'Balance final.', timeline: '', frontmatter: { ...pageA.frontmatter, title: 'Balance final' } } as never, { sourceId } as never);
+        const pageB = (await engine.getPage(slugB, { sourceId }))!;
+        for (const [slug, page, sign] of [[slugA, pageA, '-'], [slugB, pageB, '']] as const) {
+          expect((await callOp(engine, sourceId, 'remember', { fact: `Balance is ${sign}10 units.`, entity: slug, provenance: 'operator-cli-note' })).isError).toBe(false);
+          await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, source, row_num, source_markdown_slug, expired_at) VALUES ($1, $2, $3, 'fact', 'operator', 2, $2, now())`, [sourceId, slug, `Older note on ${slug}`]);
+          await engine.executeRaw(`INSERT INTO takes (page_id, row_num, claim, kind, holder, weight) VALUES ($1, 1, $2, 'bet', 'owner', 0.9)`, [Number(page.id), `Take on ${slug}`]);
+          await engine.executeRaw(`INSERT INTO open_loops (source_id, dedup_key, loop_type, summary, thread_id, page_slug, detector) VALUES ($1, $2, 'unanswered_inbound', 'Reply', '17ff00000013087a', $2, 'manual')`, [sourceId, slug]);
+          expect((await callOp(engine, sourceId, 'add_timeline_entry', { slug, date: '2026-12-20', summary: `Entry on ${slug}`, source: 'notes/log' })).isError).toBe(false);
+        }
+        const memory = async () => ({
+          facts: await engine.executeRaw('SELECT entity_slug, fact, expired_at IS NOT NULL AS expired FROM facts WHERE source_id = $1 ORDER BY entity_slug, row_num', [sourceId]),
+          takes: await engine.executeRaw('SELECT p.slug, t.claim FROM takes t JOIN pages p ON p.id = t.page_id WHERE p.source_id = $1 ORDER BY p.slug', [sourceId]),
+          entries: await engine.executeRaw('SELECT p.slug, t.summary FROM timeline_entries t JOIN pages p ON p.id = t.page_id WHERE p.source_id = $1 ORDER BY p.slug', [sourceId]),
+          loops: await engine.executeRaw(`SELECT dedup_key, page_slug FROM open_loops WHERE source_id = $1 AND detector = 'manual' ORDER BY dedup_key`, [sourceId]),
+        });
+        const before = await memory();
+        expect(before.facts).toHaveLength(4);
+        state.subject = 'Balance final';
+        state.body = 'Balance update, final.';
+        for (let round = 0; round < 2; round++) {
+          await sync();
+          expect(await memory()).toEqual(before);
+          expect(await liveSlugs(engine, sourceId)).toEqual([slugA, slugB].sort());
+        }
+
+        // The sender turns private: both pages do, and neither loses memory.
+        const senders = join(root, 'private-senders.txt');
+        writeFileSync(senders, 'alice-example@example.invalid\n');
+        const tiered = parseGoogleSourceConfig({ ...GMAIL_CFG, g_private_senders_file: senders }, dir);
+        expect((await runGoogleSync(engine, sourceId, tiered, { ...options, sourceId }, makeGmailFetch(state))).failedFiles ?? 0).toBe(0);
+        for (const slug of [slugA, slugB]) {
+          expect((await engine.getPage(slug, { sourceId }))?.frontmatter?.visibility).toBe('private');
+          expect((await callOp(engine, sourceId, 'get_page', { slug }, true)).isError).toBe(true);
+        }
+        expect(await memory()).toEqual(before);
+      }), 180_000);
+
+    test('a rename onto a slug whose page was deleted keeps the deleted page and its memory apart', async () =>
+      withUnmanagedBrain(databaseUrl, async (engine, root) => {
+        const sourceId = 'contacts-deleted-target';
+        const dir = join(root, sourceId);
+        mkdirSync(dir, { recursive: true });
+        await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)',
+          [sourceId, dir, JSON.stringify(CONTACTS_CFG)]);
+        const brain = await contactsBrain(engine, sourceId, dir, false);
+        const target = 'people/alice-example-chen';
+        await engine.putPage(target, { type: 'person', title: 'Other Person', compiled_truth: 'Someone else.', timeline: '', frontmatter: { title: 'Other Person' } } as never, { sourceId } as never);
+        expect((await callOp(engine, sourceId, 'remember', { fact: 'Other person collects stamps.', entity: target, provenance: 'operator-cli-note' })).isError).toBe(false);
+        await engine.executeRaw(`INSERT INTO takes (page_id, row_num, claim, kind, holder, weight) SELECT id, 1, 'Take on the other person', 'bet', 'owner', 0.5 FROM pages WHERE source_id = $1 AND slug = $2`, [sourceId, target]);
+        await engine.softDeletePages([target], { sourceId });
+
+        expect(await brain.sync([['c1', 'Alice Example']])).toBe(0);
+        const mem = await attachBrainMemory(engine, sourceId, 'people/alice-example', false, 'del');
+        expect(await brain.sync([['c1', 'Alice Example-Chen']])).toBe(0);
+        await assertMemoryPreserved(engine, sourceId, 'people/alice-example', target, mem);
+        expect(await brain.factsOf('c1')).toEqual([mem.localFact, mem.remoteFact].sort());
+        expect(await engine.executeRaw(`SELECT p.deleted_at IS NOT NULL AS deleted, t.claim FROM takes t JOIN pages p ON p.id = t.page_id WHERE p.source_id = $1`, [sourceId])).toEqual([{ deleted: true, claim: 'Take on the other person' }]);
+        expect(await engine.executeRaw(`SELECT 1 FROM facts WHERE source_id = $1 AND fact = 'Other person collects stamps.'`, [sourceId])).toHaveLength(1);
+      }), 180_000);
+
+    test('facts extracted from an apple contact before a rename are retired when it is deleted, and never describe the next person with that name', async () =>
+      withUnmanagedBrain(databaseUrl, async (engine, root) => {
+        const stub = new ContactsStub().start();
+        try {
+          const tokenFile = join(root, 'ac-token.json');
+          writeFileSync(tokenFile, JSON.stringify({ accessToken: STUB_TOKEN }), { mode: 0o600 });
+          chmodSync(tokenFile, 0o600);
+          const sourceId = 'apple-extracted';
+          const dir = join(root, sourceId);
+          mkdirSync(dir, { recursive: true });
+          const rawCfg = { kind: 'apple-contacts', ac_helper_host: '127.0.0.1', ac_helper_port: stub.port, ac_token_file: tokenFile, owner_only: true, federated: false };
+          await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)',
+            [sourceId, dir, JSON.stringify(rawCfg)]);
+          const cfg = parseAppleContactsSourceConfig(rawCfg);
+          const run = () => runAppleContactsSync(engine, sourceId, cfg, options as SyncOpts, { log() {} });
+          const person = (given: string, family: string, email: string): StubContact => ({ given_name: given, family_name: family, emails: [{ label: null, value: `${email}@example.invalid` }] });
+          for (let i = 1; i <= 10; i++) stub.upsert(`ac-keep-${i}`, person(`Keep${i}`, 'Example', `keep${i}`));
+          stub.upsert('ac1', person('Dana', 'Example', 'dana-one'));
+          await run();
+          const slugA = (await liveSlugs(engine, sourceId)).find((s) => s.includes('dana'))!;
+          await engine.insertFact({ fact: 'First Dana sails.', entity_slug: slugA, source_session: connectorFactsSession(sourceId, slugA), source: 'sync:import', visibility: 'private' }, { source_id: sourceId });
+          await engine.insertFact({ fact: 'First Dana fences.', entity_slug: slugA, context: `${slugA} (from the note)`, source: 'sync:import', visibility: 'private' }, { source_id: sourceId });
+          expect((await callOp(engine, sourceId, 'remember', { fact: 'First Dana prefers email.', entity: slugA, provenance: 'operator-cli-note' })).isError).toBe(false);
+
+          stub.upsert('ac1', person('Dana', 'Example-Park', 'dana-one'));
+          await run();
+          const slugB = (await liveSlugs(engine, sourceId)).find((s) => s.includes('park'))!;
+          expect(await engine.executeRaw(`SELECT entity_slug FROM facts WHERE source_id = $1 AND fact = 'First Dana prefers email.' AND expired_at IS NULL`, [sourceId])).toEqual([{ entity_slug: slugB }]);
+          stub.remove('ac1');
+          await run();
+          stub.upsert('ac2', person('Dana', 'Example-Park', 'dana-two'));
+          await run();
+          expect((await engine.getPage(slugB, { sourceId }))?.compiled_truth).toContain('dana-two@example.invalid');
+          expect(await engine.executeRaw(`SELECT fact FROM facts WHERE source_id = $1 AND source = 'sync:import' AND expired_at IS NULL`, [sourceId])).toEqual([]);
+          const recall = JSON.stringify((await callOp(engine, sourceId, 'recall', { entity: slugB }, false)).body);
+          expect(recall).not.toContain('First Dana sails.');
+          expect(recall).not.toContain('First Dana fences.');
+        } finally {
+          stub.stop();
+        }
       }), 180_000);
 
     test('a google contact never takes over a page it cannot be shown to own', async () =>
@@ -1145,6 +1355,65 @@ describe('#13087 managed sync moves preserve brain-added memory, trust tiers, an
         evState.endIso = day1End;
         await sync();
         await assertMemoryPreserved(engine, f.id, slugB, slugA, mem, { expectPrivate: true, expectDatedLink: true });
+      }
+    }), 180_000);
+
+  test('an event cancelled and restored at the same slug keeps its private label, fences and tags on managed brain', async () =>
+    withEnv(fixture.env, async () => {
+      for (const engine of fixture.engines) {
+        const f = await fixture.source(engine, CALENDAR_CFG);
+        const cfg = parseGoogleSourceConfig(CALENDAR_CFG, f.dir);
+        const startIso = new Date(Date.now() + 86_400_000).toISOString();
+        const state = { summary: 'Managed Restored Sync', startIso, endIso: new Date(Date.parse(startIso) + 3_600_000).toISOString(), description: 'Agenda', status: 'confirmed' };
+        const sync = async () => {
+          await runGoogleSync(engine, f.id, cfg, options, makeCalendarFetch(state));
+          await settleConnectorWrites(engine, f.id);
+          await disposePersistenceConsumer(engine);
+        };
+        await sync();
+        const slug = slugifyPath(calendarRelPath({ id: 'ev13087', startIso, summary: state.summary } as CalendarEventData));
+        const mem = await attachBrainMemory(engine, f.id, slug, true, 'calr', { markPrivate: true });
+        state.status = 'cancelled';
+        await sync();
+        expect(await engine.getPage(slug, { sourceId: f.id })).toBeNull();
+        state.status = 'confirmed';
+        state.description = 'Agenda, restored';
+        await sync();
+        const page = await engine.getPage(slug, { sourceId: f.id });
+        expect(page?.compiled_truth).toContain('Agenda, restored');
+        expect(page?.compiled_truth).toContain(mem.localFact);
+        expect(page?.frontmatter?.visibility).toBe('private');
+        expect((await callOp(engine, f.id, 'get_page', { slug }, true)).isError).toBe(true);
+        expect(JSON.stringify((await callOp(engine, f.id, 'recall', { entity: slug }, true)).body)).not.toContain(mem.localFact);
+        expect(await engine.executeRaw('SELECT t.tag FROM tags t JOIN pages p ON p.id = t.page_id WHERE p.source_id = $1 AND p.slug = $2 AND t.tag = $3', [f.id, slug, mem.tag])).toHaveLength(1);
+      }
+    }), 180_000);
+
+  test('two live pages for one calendar event are both kept on managed brain', async () =>
+    withEnv(fixture.env, async () => {
+      for (const engine of fixture.engines) {
+        const f = await fixture.source(engine, CALENDAR_CFG);
+        const cfg = parseGoogleSourceConfig(CALENDAR_CFG, f.dir);
+        const startIso = new Date(Date.now() + 86_400_000).toISOString();
+        const state = { summary: 'Managed Pay Review', startIso, endIso: new Date(Date.parse(startIso) + 3_600_000).toISOString(), description: 'Agenda' };
+        const sync = async () => {
+          expect((await runGoogleSync(engine, f.id, cfg, options, makeCalendarFetch(state))).failedFiles ?? 0).toBe(0);
+          await settleConnectorWrites(engine, f.id);
+          await disposePersistenceConsumer(engine);
+        };
+        const [slugA, slugB] = ['Managed Pay Review', 'Managed Pay Review Moved'].map((summary) => slugifyPath(calendarRelPath({ id: 'ev13087', startIso, summary } as CalendarEventData)));
+        await sync();
+        const mem = await attachBrainMemory(engine, f.id, slugA!, true, 'calt', { markPrivate: true });
+        expect((await callOp(engine, f.id, 'put_page', { slug: slugB!, content: '---\ntitle: Managed Pay Review Moved\ntype: meeting\n---\n# Managed Pay Review Moved\n\nPublic agenda.\n' }, false)).isError).toBe(false);
+        await settleConnectorWrites(engine, f.id);
+        await disposePersistenceConsumer(engine);
+
+        state.summary = 'Managed Pay Review Moved';
+        await sync();
+        expect((await engine.getPage(slugA!, { sourceId: f.id }))?.frontmatter?.visibility).toBe('private');
+        expect((await engine.getPage(slugB!, { sourceId: f.id }))?.compiled_truth).toContain('Agenda');
+        expect(await engine.executeRaw('SELECT entity_slug FROM facts WHERE source_id = $1 AND fact = $2 AND expired_at IS NULL', [f.id, mem.localFact])).toEqual([{ entity_slug: slugA! }]);
+        for (const entity of [slugA!, slugB!]) expect(JSON.stringify((await callOp(engine, f.id, 'recall', { entity }, true)).body)).not.toContain(mem.localFact);
       }
     }), 180_000);
 
@@ -1683,7 +1952,7 @@ for (const backend of testBackends()) {
           { dedup_key: 'dk-3', counterparty_slug: 'people/takes-src', counterparty_source_id: foreignSrc },
         ]);
 
-        // Also verify colliding take_proposals when clearStaleTargetTags is false (keeps existing dst row without 23505)
+        // A target that was never soft-deleted resolves the same collision the same way: the moved page's copy stays, without 23505.
         await engine.executeRaw(
           `INSERT INTO take_proposals (source_id, page_slug, content_hash, prompt_version, proposal_run_id, claim_text, kind, holder, weight, model_id)
            VALUES ($1, 'people/takes-src', 'hash-1', 'v1', 'run-dup', 'Proposed moved take', 'bet', 'owner', 0.5, 'test-model')`,
@@ -1700,7 +1969,7 @@ for (const backend of testBackends()) {
           'SELECT page_slug, proposal_run_id FROM take_proposals WHERE source_id = $1 ORDER BY proposal_run_id',
           [sourceId],
         );
-        expect(afterDupProposals).toEqual([{ page_slug: 'people/takes-dst', proposal_run_id: 'run-live' }]);
+        expect(afterDupProposals).toEqual([{ page_slug: 'people/takes-dst', proposal_run_id: 'run-dup' }]);
 
         // Pass 2 regression: intentCarriesContent + intentCarriesPurgedContent inspect intent.rawPurgeContent so finishTerminal compacts it
         const rawRender = '---\ntitle: Purged Raw\ntype: person\n---\n# Purged Raw\n\nExact raw render.\n';

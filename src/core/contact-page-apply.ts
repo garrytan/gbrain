@@ -10,23 +10,16 @@
  *     contact gets a disambiguated slug; a hand-authored page at the slug (no id) is skipped, body and frontmatter;
  *   - the path finally rendered is checked again: one another contact still owns refuses the contact before anything
  *     is written or retired (#10450);
- *   - a rename lands the new page first, then retires the one it owned at the old path, so a run that dies in
- *     between leaves the contact with a page rather than none; the old page is retired only when the import landed a
- *     different slug, so a replacement it skipped (a purge tombstone) or kept on the old slug never deletes the only
- *     page (#10579);
+ *   - a rename moves the page, then retires what is left at the old path (the old page on a managed brain, its file), so
+ *     a run that dies in between leaves the contact with a page rather than none; the old path is retired only when the
+ *     import landed a different slug, so a replacement it skipped (a purge tombstone) or kept on the old slug never
+ *     deletes the only page (#10579);
  *   - a contact that already has a live page at the path it renders to and another one elsewhere keeps both (#13087):
- *     each can hold memory of its own, so neither is folded into the other. Only a move that already carried the
- *     memory over is finished by retiring the old page.
+ *     each can hold memory of its own, so neither is folded into the other. Only a managed move that already
+ *     carried the memory over is finished by retiring the old page (storedPagesSeparate, connectors/page-move.ts).
  */
-import type { BrainEngine } from './engine.ts';
 import { opError } from './ops/contract.ts';
 import { slugifyPath } from './sync.ts';
-
-/** `ContactPageIO.separatePages` over the stored pages: a move records its old slug as an alias of the new one when it carries the memory. */
-export async function storedContactPagesSeparate(engine: Pick<BrainEngine, 'getPage' | 'resolveSlugWithAlias'>, sourceId: string, fromSlug: string, toSlug: string): Promise<boolean> {
-  return await engine.getPage(fromSlug, { sourceId }) !== null && await engine.getPage(toSlug, { sourceId }) !== null
-    && await engine.resolveSlugWithAlias(fromSlug, sourceId) !== toSlug;
-}
 
 export interface ContactPageIO {
   /** The source_path of the live page this contact owns, or null. */
@@ -78,11 +71,13 @@ export async function applyContactPage(contactId: string, deleted: boolean, io: 
   const existingSlug = existingPath ? slugifyPath(existingPath) : null;
   const targetSlug = slugifyPath(rendered.relPath);
   const movedFrom = existingSlug && existingSlug !== targetSlug ? existingSlug : undefined;
+  if (existingPath && movedFrom) await io.owner(existingPath); // refuses here, before anything moves, when the stored page and its file name different contacts
   const separate = movedFrom !== undefined && await io.separatePages?.(movedFrom, targetSlug) === true;
   const landed = await io.write(rendered.relPath, rendered.markdown, separate ? undefined : movedFrom);
   if (landed === null) return false;
-  if (!separate && existingPath && landed !== slugifyPath(existingPath) && await io.owner(existingPath) === contactId) {
-    await io.remove(existingPath, landed);
+  if (!separate && existingPath && landed !== slugifyPath(existingPath)) {
+    const left = await io.owner(existingPath);
+    if (left === null || left === contactId) await io.remove(existingPath, landed);
   }
   io.applied();
   return true;

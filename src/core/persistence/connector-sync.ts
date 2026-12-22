@@ -1394,7 +1394,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   const liveSnapshot = snapshot && snapshot.page.deleted_at == null ? snapshot : null;
   const { moved, carry, content } = await prepareMovedConnectorContent(engine, {
     row, connector: p.connector, sourcePath: p.sourcePath, rawContent: p.content, carryFrom: p.carryFrom,
-    rawPurgeContent: p.rawPurgeContent, liveSnapshot, activePack,
+    rawPurgeContent: p.rawPurgeContent, snapshot, activePack,
     serialize: (pg, t) => serializePageToMarkdown(pg as Page, t),
     makeRefusal: connectorPublicationRefusal, makeFenceRefusal: connectorFenceRefusal,
   });
@@ -1421,7 +1421,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   // #9552: the publication outbox queues the page's fact extraction, as it does for a page write.
   const facts = ready.noop || p.noExtract || !factsConnector(p.connector) ? undefined
     : await prepareFactsBackstop(engine, row, ready.parsedPage, carry, ready.segmented !== undefined).catch((): FactsBackstopStatus => ({ skipped: 'backstop_error' }));
-  const carriedTags = liveSnapshot ? liveSnapshot.tags : moved ? await readNonFrontmatterTags(engine, Number(moved.page.id)) : [];
+  const carriedTags = moved ? await readNonFrontmatterTags(engine, Number(moved.page.id)) : snapshot?.tags ?? [];
   const tags = [...new Set([...carriedTags, ...ready.parsedPage.tags])].sort();
   const page: Page = { ...(snapshot?.page ?? { id: 0, slug: row.slug, source_id: row.source_id, created_at: new Date(row.created_at), updated_at: new Date(row.created_at) }), ...ready.parsedPage };
   // #10629: a no-op never rewrites the file, so its target keeps the stored marker (or its absence, on a page imported

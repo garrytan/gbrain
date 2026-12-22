@@ -16,16 +16,16 @@ import { atomicWriteFileSync, mkdirPrivate } from '../atomic-write.ts';
 import { replaceableFile, type StoredBody } from '../facts/file-body-guard.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, replaceOrInsertFactsFence } from '../facts-fence.ts';
 import { carryStoredFences, hasFence } from '../connectors/fence-carry.ts';
-import { carryPrivacyIntoMarkdown, carryTagsIntoMarkdown, readNonFrontmatterTags, readPrivacySourceForMove, retireMovedUnmanagedPage } from '../connectors/page-move.ts';
+import { carryPrivacyIntoMarkdown, carryTagsIntoMarkdown, readNonFrontmatterTags, readPrivacySourceForMove, renameUnmanagedPage, storedPagesSeparate } from '../connectors/page-move.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
 import { OperationError } from '../ops/contract.ts';
 import { slugifyPath } from '../sync.ts';
-import { isPrivatePage } from '../search/private-visibility.ts';
+import { isPrivacyPrivatePage, isPrivatePage } from '../search/private-visibility.ts';
 import { withPrivateVisibility } from './google-render.ts';
 import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
-import type { ParseOpts } from '../markdown.ts';
+import { parseMarkdown, type ParseOpts } from '../markdown.ts';
 import type { GmailThreadData, GoogleSourceConfig, GoogleSourceState } from './types.ts';
 import type { IngestTier } from './ingest-tiers.ts';
 import type { LoopsExclusionPolicy } from './loops-exclusion.ts';
@@ -325,7 +325,7 @@ export async function importRendered(
     `${slug}: the checkout file has an edit not retained in the database, or changed during import. The file was not replaced. If the file is newer, run gbrain sync --source ${deps.sourceId}; if the database is newer, re-save its page with write-through on; if both changed, ask the user which version to keep before retrying.`,
     'Import the newer file with gbrain sync, or ask the user which version to keep; the item is held until then.');
   if (guard && !guard.ok) throw drift();
-  const before = databaseOnly ? !!existing : existsSync(filePath);
+  const before = !!movedPage || (databaseOnly ? !!existing : existsSync(filePath));
   // Temp-write → import → rename: a failed import never destroys the
   // previously-good page (github-source pattern).
   const tmpPath = `${filePath}.tmp`;
@@ -334,6 +334,7 @@ export async function importRendered(
     writePrivateTemp(tmpPath, markdown);
   }
   try {
+    if (movedPage) await renameUnmanagedPage(deps.engine, deps.sourceId, movedPage.slug, relPath, markdown);
     const { importFile, importFromContent } = await import('../import-file.ts');
     const opts = {
       noEmbed: true, // embeds handled by the size gate below, like sync
@@ -367,38 +368,38 @@ export async function importRendered(
   }
 }
 
+/** A page kept beside its item's current one (storedPagesSeparate) turns private when the item does: `write` puts the item's private render there too, in place. */
+export async function keepPageAsPrivateAs(deps: GoogleSyncDeps, relPath: string, markdown: string, write: (relPath: string) => Promise<unknown>): Promise<void> {
+  if (!isPrivacyPrivatePage(parseMarkdown(markdown, relPath))) return;
+  const kept = await deps.engine.getPage(slugifyPath(relPath), { sourceId: deps.sourceId });
+  if (kept && !isPrivacyPrivatePage(kept)) await write(relPath);
+}
+
+/** With `movedTo` the item lives on at that slug: only what its move left behind is removed, and a page that did not move is kept with its file. */
 export async function deletePageByRelPath(
   deps: GoogleSyncDeps,
   relPath: string,
   summary: GoogleSyncSummary,
   opts?: { movedTo?: string },
 ): Promise<void> {
-  const rows = await deps.engine.executeRaw<{ slug: string }>(
+  const movedTo = opts?.movedTo;
+  const rows = (await deps.engine.executeRaw<{ slug: string }>(
     `SELECT slug FROM pages WHERE source_id = $1 AND (source_path = $2 OR (source_path IS NULL AND slug = $3)) AND deleted_at IS NULL`,
     [deps.sourceId, relPath, slugifyPath(relPath)],
-  );
+  )).filter((row) => row.slug !== movedTo);
+  if (movedTo) {
+    for (const row of rows) if (await storedPagesSeparate(deps.engine, deps.sourceId, row.slug, movedTo, !!deps.managed)) return;
+  }
   if (deps.managed) {
     for (const row of rows) if (await deps.managed.delete(row.slug, relPath)) summary.deleted++;
     return;
   }
-  let allRetired = true;
   if (rows.length > 0) {
-    const movedTo = opts?.movedTo;
-    if (movedTo) {
-      for (const row of rows) {
-        if (row.slug === movedTo) continue;
-        if (await retireMovedUnmanagedPage(deps.engine, deps.sourceId, row.slug, movedTo)) summary.deleted++;
-        else allRetired = false;
-      }
-    } else {
-      await deps.engine.deletePages(rows.map((r) => r.slug), { sourceId: deps.sourceId });
-      summary.deleted += rows.length;
-    }
+    await deps.engine.deletePages(rows.map((r) => r.slug), { sourceId: deps.sourceId });
+    summary.deleted += rows.length;
   }
   // Same containment guard as the write path: a hostile/corrupt DB path
   // carrying `../` must never unlink outside the managed dir.
-  if (allRetired) {
-    const target = join(deps.cfg.dir, relPath);
-    if (isWriteTargetContained(target, deps.cfg.dir)) rmSync(target, { force: true });
-  }
+  const target = join(deps.cfg.dir, relPath);
+  if (isWriteTargetContained(target, deps.cfg.dir)) rmSync(target, { force: true });
 }

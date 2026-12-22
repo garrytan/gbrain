@@ -40,7 +40,7 @@ export async function strictPrivateImport(
   movedSnapshot: PageSnapshot | null = null,
 ): Promise<boolean> {
   const parsed = parseMarkdown(content, sourcePath);
-  const carry = (snapshot && snapshot.page.deleted_at == null ? snapshot : null) ?? movedSnapshot;
+  const carry = (snapshot && snapshot.page.deleted_at == null ? snapshot : null) ?? movedSnapshot ?? snapshot;
   const frontmatter = { ...parsed.frontmatter };
   applyCarriedPrivacyFrontmatter(carry?.page ?? null, frontmatter);
   return isPrivacyPrivatePage({ type: parsed.type, frontmatter }) && await sourceCanonicalGit(engine, sourceId);
@@ -74,14 +74,15 @@ export async function prepareMovedConnectorContent(
     rawContent: string;
     carryFrom?: string;
     rawPurgeContent?: string;
-    liveSnapshot: PageSnapshot | null;
+    snapshot: PageSnapshot | null;
     activePack?: SchemaPackManifest;
     serialize: (page: Parameters<typeof carryOwnerTranscriptFence>[0] & Record<string, unknown>, tags: string[]) => string;
     makeRefusal: (code: RegistryCode, message: string, row: WriteRequest, cause: string) => OperationError;
     makeFenceRefusal: (sourceId: string, slug: string, hold: string) => OperationError;
   },
 ): Promise<{ moved: PageSnapshot | null; carry: PageSnapshot | null; content: string }> {
-  const { row, connector, sourcePath, rawContent, carryFrom, rawPurgeContent, liveSnapshot, activePack, serialize, makeRefusal, makeFenceRefusal } = opts;
+  const { row, connector, sourcePath, rawContent, carryFrom, rawPurgeContent, snapshot, activePack, serialize, makeRefusal, makeFenceRefusal } = opts;
+  const liveSnapshot = snapshot && snapshot.page.deleted_at == null ? snapshot : null;
   const moved = !liveSnapshot && typeof carryFrom === 'string' && carryFrom !== row.slug
     ? await materializedSnapshot(engine, await engine.readPageSnapshot(carryFrom, { sourceId: row.source_id }))
     : null;
@@ -94,7 +95,8 @@ export async function prepareMovedConnectorContent(
       `The replacement render for ${row.slug} in ${row.source_id} matches a page purge tombstone, so nothing was written and the moved page stayed intact. To allow it back in, run gbrain pages unpurge ${row.slug} --source ${row.source_id}.`,
     );
   }
-  const carry = liveSnapshot ?? (moved && { ...moved, page: await withReadersLeftBehind(engine, row.source_id, moved.page, moved.page.slug, row.slug) });
+  // A soft-deleted page the same item returns to keeps its fences and labels; one whose slug a moved page takes does not.
+  const carry = moved ? { ...moved, page: await withReadersLeftBehind(engine, row.source_id, moved.page, moved.page.slug, row.slug) } : snapshot;
   const parsed = parseMarkdown(rawContent, row.slug, { activePack });
   if (parsed.slug !== row.slug) {
     throw makeRefusal('invalid_params', 'The connector content changes its page identity.', row,
@@ -149,7 +151,6 @@ export async function applyMovedConnectorMigration(
     await migrateMovedConnectorPage(tx, sourceId, moved.page.slug, slug, {
       fromPageId: Number(moved.page.id),
       toPageId: Number(targetPageId),
-      preserveSourceTags: true,
       clearStaleTargetTags,
       keepTargetTags,
     });

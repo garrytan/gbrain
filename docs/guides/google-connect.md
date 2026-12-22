@@ -314,6 +314,10 @@ title, phone numbers and user-created contact groups:
   names a contact the stored page at that path does not, both are left as they
   are until you keep one: re-save the stored page, or import the file
   with `gbrain sync`.
+- When a contact, event or mail thread has two live pages in the brain (an
+  earlier version could leave one behind after a rename), sync updates the one
+  at the current name and keeps the other as it is, except that both turn
+  private when the event or thread does. Neither is folded into the other; `gbrain delete` the one you do not need after moving what you want to keep.
 
 The contacts cursor is bound to the field mask that minted it: the People
 API rejects a sync token reused with different request parameters, so the

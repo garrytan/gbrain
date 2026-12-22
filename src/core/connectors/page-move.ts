@@ -2,13 +2,12 @@
  * Connector sync page-move preservation (#13087).
  *
  * When a connector item (Google Calendar event, Google Contact, Apple Contact,
- * or Gmail thread) derives a new slug on update, the replacement lands at the
- * new slug before the old page is retired. This module carries privacy labels
- * and migrates brain-added state (facts with intact trust tiers, added tags,
- * timeline rows, manual/typed links + dated transitions, takes, open loops,
- * and rename aliases) onto the replacement page via the shared rename-alias
- * seam (src/core/page-state/rename-alias.ts), without duplicating its table
- * list.
+ * or Gmail thread) derives a new slug on update, its page moves there with the
+ * privacy labels and everything the brain added. An unmanaged brain renames the
+ * stored page and then updates it in place (renameUnmanagedPage). A managed one
+ * publishes the replacement and migrates the rows onto it in that publication
+ * (migrateMovedConnectorPage), via the shared rename-alias seam
+ * (src/core/page-state/rename-alias.ts). Neither folds a page into another live one.
  */
 import { dump as yamlDump } from 'js-yaml';
 import { loadBoundedYaml } from '../data-frontmatter.ts';
@@ -16,7 +15,10 @@ import type { BrainEngine } from '../engine.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { recordRenameAlias, moveSlugBindings, movePageIdReferences } from '../page-state/rename-alias.ts';
 import { refreshRelationships, type RelationshipKey } from '../link-relationships.ts';
-import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { withTrustKeep } from '../persistence/context.ts';
+import { renamePageOntoSlug } from '../../commands/sync/rename-collision.ts';
+import { parseMarkdown } from '../markdown.ts';
+import { slugifyPath } from '../sync.ts';
 import { isPrivatePage, isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { readLabelGuardTiers } from '../engine-sql/c1-privacy.ts';
 import { isTrustTier, maxTrust } from '../trust/tier.ts';
@@ -117,14 +119,16 @@ export async function withReadersLeftBehind<T extends { frontmatter?: unknown }>
   return { ...page, frontmatter: { ...(page.frontmatter ?? {}) as Record<string, unknown>, readable_by: readers.length ? readers : [NOBODY] } };
 }
 
+const readersChangedDuringMove = (sourceId: string, fromSlug: string, toSlug: string) =>
+  opError('access_policy_pending', `An access rule over ${fromSlug} in ${sourceId} changed while the page was moving to ${toSlug}, so its memory was not moved.`,
+    `The next sync of ${sourceId} labels ${toSlug} with the rule's readers and finishes the move.`);
+
 /** Refuses, inside the transaction that moves the memory, a replacement readable by anyone the rules over `fromSlug` keep out (a rule added after the render was labelled). */
 export async function assertMoveKeepsReaders(tx: Pick<BrainEngine, 'executeRaw' | 'getPage'>, sourceId: string, fromSlug: string, toSlug: string): Promise<void> {
   const left = await readersLeftBehind(tx, sourceId, fromSlug, toSlug);
   if (!left) return;
   const readers = normalizeReaders((await tx.getPage(toSlug, { sourceId }))?.frontmatter);
-  if (readers?.every((p) => p === NOBODY || left.includes(p))) return;
-  throw opError('access_policy_pending', `An access rule over ${fromSlug} in ${sourceId} changed while the page was moving to ${toSlug}, so its memory was not moved.`,
-    `The next sync of ${sourceId} labels ${toSlug} with the rule's readers and finishes the move.`);
+  if (!readers?.every((p) => p === NOBODY || left.includes(p))) throw readersChangedDuringMove(sourceId, fromSlug, toSlug);
 }
 
 /** Carry brain-added tags into markdown frontmatter without rewriting the body text. */
@@ -193,8 +197,8 @@ export async function readNonFrontmatterTags(
 
 /**
  * Read privacy label rows for slug (and optionally movedFrom) in a single query.
- * Prefers the live page at slug; falls back to movedFrom when slug has no live row. While movedFrom is live, the
- * readers its access rules allow and slug's do not are added (withReadersLeftBehind).
+ * The live page at slug owns its own labels; without one, movedFrom's are used, with the readers its access rules allow
+ * and slug's do not added (withReadersLeftBehind).
  */
 export async function readPrivacySourceForMove(
   engine: Pick<BrainEngine, 'executeRaw'>,
@@ -208,8 +212,8 @@ export async function readPrivacySourceForMove(
     [sourceId, slugs],
   );
   const moved = rows.find((r) => r.slug === movedFrom && r.slug !== slug);
-  const row = rows.find((r) => r.slug === slug) ?? moved ?? null;
-  return row && moved ? withReadersLeftBehind(engine, sourceId, row, moved.slug, slug) : row;
+  const live = rows.find((r) => r.slug === slug);
+  return live ?? (moved ? withReadersLeftBehind(engine, sourceId, moved, moved.slug, slug) : null);
 }
 
 /**
@@ -227,7 +231,7 @@ export async function migrateMovedConnectorPage(
   sourceId: string,
   fromSlug: string,
   toSlug: string,
-  ids?: { fromPageId?: number; toPageId?: number; preserveSourceTags?: boolean; clearStaleTargetTags?: boolean; keepTargetTags?: readonly string[] },
+  ids?: { fromPageId?: number; toPageId?: number; clearStaleTargetTags?: boolean; keepTargetTags?: readonly string[] },
 ): Promise<void> {
   if (!fromSlug || !toSlug || fromSlug === toSlug) return;
 
@@ -298,9 +302,6 @@ export async function migrateMovedConnectorPage(
            END`,
         [srcId, dstId],
       ],
-      ...(ids?.preserveSourceTags
-        ? []
-        : [["DELETE FROM tags WHERE page_id = $1 AND tag_source IS DISTINCT FROM 'frontmatter'", [srcId]] as const]),
       [
         `DELETE FROM takes d WHERE d.page_id = $2
            AND ($3::boolean OR EXISTS (SELECT 1 FROM takes s WHERE s.page_id = $1 AND s.row_num = d.row_num))`,
@@ -348,6 +349,11 @@ export async function migrateMovedConnectorPage(
     });
   }
 
+  await moveConnectorSlugRows(tx, sourceId, fromSlug, toSlug);
+}
+
+/** The slug-keyed rows moveSlugBindings leaves behind: open loops and take proposals. A proposal both slugs hold keeps the moved page's copy. */
+async function moveConnectorSlugRows(tx: MoveTx, sourceId: string, fromSlug: string, toSlug: string): Promise<void> {
   await runOptionalSavepoint(tx, ['open_loops'], [], async (sp) => {
     await runMoveStatements(sp, [
       ['UPDATE open_loops SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2', [sourceId, fromSlug, toSlug]],
@@ -369,77 +375,59 @@ export async function migrateMovedConnectorPage(
   }
   await runOptionalSavepoint(tx, ['take_proposals'], [], async (sp) => {
     await runMoveStatements(sp, [
-      ids?.clearStaleTargetTags
-        ? [
-          `DELETE FROM take_proposals o
-            WHERE o.source_id = $1 AND o.page_slug = $3
-              AND EXISTS (
-                SELECT 1 FROM take_proposals s
-                 WHERE s.source_id = $1 AND s.page_slug = $2
-                   AND s.content_hash = o.content_hash
-                   AND s.prompt_version = o.prompt_version
-                   AND md5(s.claim_text) = md5(o.claim_text)
-              )`,
-          [sourceId, fromSlug, toSlug],
-        ]
-        : [
-          `DELETE FROM take_proposals s
-            WHERE s.source_id = $1 AND s.page_slug = $2
-              AND EXISTS (
-                SELECT 1 FROM take_proposals o
-                 WHERE o.source_id = $1 AND o.page_slug = $3
-                   AND o.content_hash = s.content_hash
-                   AND o.prompt_version = s.prompt_version
-                   AND md5(o.claim_text) = md5(s.claim_text)
-              )`,
-          [sourceId, fromSlug, toSlug],
-        ],
+      [
+        `DELETE FROM take_proposals o
+          WHERE o.source_id = $1 AND o.page_slug = $3
+            AND EXISTS (
+              SELECT 1 FROM take_proposals s
+               WHERE s.source_id = $1 AND s.page_slug = $2
+                 AND s.content_hash = o.content_hash
+                 AND s.prompt_version = o.prompt_version
+                 AND md5(s.claim_text) = md5(o.claim_text)
+            )`,
+        [sourceId, fromSlug, toSlug],
+      ],
       ['UPDATE take_proposals SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2', [sourceId, fromSlug, toSlug]],
     ]);
   });
 }
 
 /**
- * Atomically migrate brain-added memory and retire the superseded unmanaged page
- * in one transaction under both page keys' advisory locks. Refuses to delete if
- * toSlug is not live inside the transaction, or if it holds a fact of its own in
- * a fence row fromSlug uses for another one: the move keeps one fact per row
- * (moveSlugBindings), so both pages stay as they are.
+ * Moves an unmanaged connector page to the slug its item now renders to, in one transaction: the stored row is renamed, so
+ * everything keyed to it (and, through updateSlug, everything keyed to its slug) stays with it, and the import then updates
+ * it in place. The readers of access rules left behind are written onto the row in the same transaction; a rule the new
+ * `markdown` was not labelled with refuses the move. A soft-deleted page at the target keeps its own rows under a parked
+ * slug (renamePageOntoSlug). Never merges: a live page at the target refuses. False when there is no live page to move.
  */
-export async function retireMovedUnmanagedPage(
-  engine: BrainEngine,
-  sourceId: string,
-  fromSlug: string,
-  toSlug: string,
-  opts: { soft?: boolean } = {},
-): Promise<boolean> {
-  if (!fromSlug || !toSlug || fromSlug === toSlug) return false;
-  return maintenanceTransaction(engine, async (tx) => {
-    await tx.lockPageKeys([
-      { sourceId, slug: fromSlug },
-      { sourceId, slug: toSlug },
-    ]);
-    const rows = await tx.executeRaw<{ id: number; slug: string; facts_clash: boolean }>(
-      `SELECT id, slug, EXISTS (
-         SELECT 1 FROM facts s JOIN facts o ON o.source_id = s.source_id AND o.row_num = s.row_num
-          WHERE s.source_id = $1 AND s.source_markdown_slug = ($2::text[])[1] AND o.source_markdown_slug = ($2::text[])[2]
-            AND o.expired_at IS NULL AND gbrain_fact_fingerprint(o.fact) <> gbrain_fact_fingerprint(s.fact)) AS facts_clash
-         FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL`,
-      [sourceId, [fromSlug, toSlug]],
-    );
-    const fromRow = rows.find((r) => r.slug === fromSlug);
-    const toRow = rows.find((r) => r.slug === toSlug);
-    if (!fromRow || !toRow || toRow.facts_clash) return false;
-    await assertMoveKeepsReaders(tx, sourceId, fromSlug, toSlug);
-    await migrateMovedConnectorPage(tx, sourceId, fromSlug, toSlug, {
-      fromPageId: Number(fromRow.id),
-      toPageId: Number(toRow.id),
-    });
-    if (opts.soft) {
-      await tx.softDeletePages([fromSlug], { sourceId });
-    } else {
-      await tx.deletePages([fromSlug], { sourceId });
+export async function renameUnmanagedPage(engine: BrainEngine, sourceId: string, fromSlug: string, relPath: string, markdown: string): Promise<boolean> {
+  const toSlug = slugifyPath(relPath);
+  if (fromSlug === toSlug) return false;
+  const rendered = normalizeReaders(parseMarkdown(markdown, relPath).frontmatter);
+  const outcome = await renamePageOntoSlug(engine, { sourceId, oldSlug: fromSlug, newSlug: toSlug, to: relPath, inMove: async (tx) => {
+    const page = await tx.getPage(fromSlug, { sourceId });
+    if (!page) return;
+    const labelled = await withReadersLeftBehind(tx, sourceId, page, fromSlug, toSlug);
+    if (labelled !== page) {
+      const readers = normalizeReaders(labelled.frontmatter)!;
+      if (!rendered?.every((p) => p === NOBODY || readers.includes(p))) throw readersChangedDuringMove(sourceId, fromSlug, toSlug);
+      await withTrustKeep(tx, ['pages'], () => runMoveStatements(tx, [
+        [`UPDATE pages SET frontmatter = frontmatter || jsonb_build_object('readable_by', $2::text::jsonb) WHERE id = $1`, [Number(page.id), JSON.stringify(readers)]],
+      ]));
     }
-    return true;
-  });
+    await moveConnectorSlugRows(tx, sourceId, fromSlug, toSlug);
+  } });
+  if (outcome === 'live_destination') {
+    throw opError('revision_conflict', `Another page appeared at ${toSlug} in ${sourceId} while ${fromSlug} was moving there.`,
+      `Nothing was moved. The next sync of ${sourceId} keeps both pages.`);
+  }
+  return outcome === 'renamed';
+}
+
+/**
+ * Both slugs hold a live page and no finished move took the first one's memory to the second, so each can hold memory of
+ * its own and both are kept. Only a managed move leaves the old page live until its deletion, with its slug already an alias.
+ */
+export async function storedPagesSeparate(engine: Pick<BrainEngine, 'getPage' | 'resolveSlugWithAlias'>, sourceId: string, fromSlug: string, toSlug: string, managed: boolean): Promise<boolean> {
+  return fromSlug !== toSlug && await engine.getPage(fromSlug, { sourceId }) !== null && await engine.getPage(toSlug, { sourceId }) !== null
+    && !(managed && await engine.resolveSlugWithAlias(fromSlug, sourceId) === toSlug);
 }

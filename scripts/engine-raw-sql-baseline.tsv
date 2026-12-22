@@ -382,7 +382,7 @@ src/core/connectors/api-source.ts	execute_raw	2
 src/core/connectors/connector-hold-session.ts	execute_raw	1
 src/core/connectors/db-cursor.ts	execute_raw	2
 src/core/connectors/item-holds-store.ts	execute_raw	12
-src/core/connectors/page-move.ts	execute_raw	6	#13087: shared connector page-move helper (replaces 1 sweep-shared.ts executeRaw); delegates core alias/binding/page-id moves to page-state/rename-alias.ts and idempotently moves added tags, takes, link_transitions, open_loops, and take_proposals inside the publication/retire transaction until those move behind typed engine methods
+src/core/connectors/page-move.ts	execute_raw	6	#13087: shared connector page-move helper (replaces 1 sweep-shared.ts executeRaw); delegates core alias/binding/page-id moves to page-state/rename-alias.ts and idempotently moves added tags, takes, link_transitions, open_loops, and take_proposals inside the publication or rename transaction until those move behind typed engine methods
 src/core/content-drift-sweep.ts	execute_raw	2
 src/core/context/compile-view.ts	execute_raw	1
 src/core/context/compiled-withdrawal-digest.ts	execute_raw	9	GST-5458 sb2-01 pure-TS compiled summary withdrawal/purge digest, doctor Stage-1/2 scoped confirmation, and empty-manifest restored-file fallback (zero disk text sent to DB; zero Rust/engine edits)

@@ -23,7 +23,8 @@ import { abortsManagedRun, type ConnectorHoldSession } from '../connectors/conne
 import { classifyConnectorError } from '../connectors/item-holds.ts';
 import { assertConnectorIdentity } from '../connectors/connector-text.ts';
 import { classifyItemFailure } from '../item-failure.ts';
-import { applyContactPage, storedContactPagesSeparate } from '../contact-page-apply.ts';
+import { applyContactPage } from '../contact-page-apply.ts';
+import { storedPagesSeparate } from '../connectors/page-move.ts';
 import { opError } from '../ops/contract.ts';
 import { slugifyPath } from '../sync.ts';
 
@@ -31,7 +32,7 @@ import { CALENDAR_HORIZON_DAYS, CalendarSyncWindow, planCalendarPage, staleCalen
 import { CalendarClient, calendarUnreadableStatus, CONTACT_PERSON_FIELDS, GoogleCursorExpiredError, GoogleSyncTokenRejectedError, PeopleClient } from './google-clients.ts';
 import { calendarRelPath, contactIdSlug, personSlugFromContact, renderCalendarEventPage, renderPersonPage } from './google-render.ts';
 import { contactHoldKey, DEFAULT_CALENDAR_ID, eventHoldKey, type CalendarEventData, type ContactData, type GoogleSourceState } from './types.ts';
-import { deletePageByRelPath, importRendered, markPartial, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
+import { deletePageByRelPath, importRendered, keepPageAsPrivateAs, markPartial, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
 import { readIdentityReviews } from '../apple-contacts/identity-match.ts';
 import { identityLinksOn, linkGoogleContacts, unlinkGoogleContactPage, type ContactLinkCounts } from './contact-identity.ts';
 
@@ -297,7 +298,7 @@ async function applyContact(deps: GoogleSyncDeps, c: ContactData,
       collides,
       contactsDir,
     ),
-    separatePages: (fromSlug, toSlug) => storedContactPagesSeparate(deps.engine, deps.sourceId, fromSlug, toSlug),
+    separatePages: (fromSlug, toSlug) => storedPagesSeparate(deps.engine, deps.sourceId, fromSlug, toSlug, !!deps.managed),
     write: async (relPath, markdown, movedFrom) => {
       const affectedBefore = sweep.summary.pagesAffected.length;
       let landed = await importRendered(deps, relPath, markdown, sweep.activePack, sweep.summary, sweep.countedSlugs, {}, undefined, { movedFrom });
@@ -590,6 +591,7 @@ async function applyEvent(deps: GoogleSyncDeps, ev: CalendarEventData, range: Ca
   const landed = await importRendered(deps, page.relPath, page.markdown, ctx.activePack, ctx.summary, ctx.countedSlugs, {}, legacyPage?.markdown, { movedFrom });
   if (change.retireAfter && landed !== null && landed !== slugifyPath(change.retireAfter) && await storedSlug(deps, landed) !== null) {
     await deletePageByRelPath(deps, change.retireAfter, ctx.summary, { movedTo: landed });
+    await keepPageAsPrivateAs(deps, change.retireAfter, page.markdown, (relPath) => importRendered(deps, relPath, page.markdown, ctx.activePack, ctx.summary, ctx.countedSlugs));
   }
   deps.tick(`event ${ev.id}`);
 }
