@@ -288,7 +288,7 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     put(spoolPath(hooks, 'sess-young.txt'), 59);
     const old = [put(spoolPath(hooks, 'sess-old.txt'), 61), put(spoolPath(hooks, 'sess-older.txt'), 80)];
     const check = await buildMemoryWritebackCheck(engine);
-    expect(check.details?.corpus_backlog).toMatchObject({ pending: 4, past_retention: 4, own_files_past_retention: 1, unread_over_60_days: 2 });
+    expect(check.details?.corpus_backlog).toMatchObject({ pending: 4, past_retention: 4, kept_past_retention: 1, unread_over_60_days: 2 });
     expect(check.message).toContain(`2 captured session file(s) have waited unread for more than 60 days: ${old[1]}, ${old[0]}`);
     expect(check.message).not.toContain('planning call');
     expect(check.message).not.toContain('sess-young');

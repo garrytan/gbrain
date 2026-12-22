@@ -135,13 +135,12 @@ ahead, 20 files a pass. A mounted brain learns only from
 the session folder its own settings name, and from none when it names none. Dream
 synthesis and `extract_atoms` still read only the setting's folder.
 
-**A folder of your own is safe to name there.** Ending a session deletes old
-captures, and in any folder except gbrain's default one it deletes only files
-gbrain can prove it wrote: names that carry a content hash, and files in
-`sourced/` of a session it recorded. Your own transcripts stay, whatever their
-age or name. So does a bare `<session>.txt` that gbrain captured before
-`sourced/` existed, because its name proves nothing; delete those yourself if
-you don't want them.
+**A folder of your own is safe to name there.** Only in gbrain's default folder
+does the end of a session delete old files. In any other folder nothing is
+deleted by age, because neither a name nor a session record proves that gbrain
+wrote a file. So the transcripts gbrain saves there stay as well; delete them
+yourself when you no longer want them. A resumed session writes its transcript
+again and keeps text it would replace in a `.replaced-` file beside it.
 
 **Remote thin clients:** link re-pull over remote MCP sees world-grade fences
 (private-visibility facts are stripped by `get_page`'s trust boundary). The

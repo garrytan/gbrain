@@ -786,6 +786,7 @@ async function runCorpusIngestPass(
     const candidate = (name: string): Candidate => ({ root, base, name, location, label: label(name) });
     (location === 'spool' ? captures : loose).push(...picked.candidates.map(candidate));
     deferred.push(...picked.deferred.map(candidate));
+    skip('corpus_mark_not_ours', picked.foreignMarks);
   }
   // Captured sessions first, the longest-waiting first. A file no sweep can extract yet (its source is unknown or gone)
   // takes a place only when nothing extractable wants it, or a folder of them would fill every pass.

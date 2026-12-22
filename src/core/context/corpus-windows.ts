@@ -41,8 +41,12 @@ import {
   CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FAILURE_SUFFIX, corpusFailureHeld, CORPUS_NON_TERMINAL_SKIPS, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, CORPUS_WINDOW_FAILURE_CAP,
   corpusFileCompletion, corpusFileFinished, parseCorpusProgress, parseWbFileName, readCorpusFailure, type CorpusFailureRecord,
 } from './corpus-segments.ts';
+import { isOwnMark } from './corpus-source.ts';
 
 export { parseCorpusTurns, type CorpusTurn };
+
+/** Every mark a sweep writes, replaces or removes beside a corpus file. */
+const CORPUS_MARK_SUFFIXES = ['.ingested', '.in-progress', CORPUS_PROGRESS_SUFFIX, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_FAILURE_SUFFIX] as const;
 
 /** Per-file window cap per sweep; longer files converge over later sweeps. */
 export const CORPUS_WINDOWS_PER_SWEEP = 8;
@@ -835,7 +839,8 @@ export async function runCorpusWindows(opts: {
  * permitting) so only later growth is extracted. Returns the candidates (at
  * most `batchLimit`), the files `parked` says are backing off or stopped
  * (#6785: at most `batchLimit`, served after every candidate so they never
- * starve healthy files), and how many files are already done.
+ * starve healthy files), how many files are already done, and how many are left alone because another file has the
+ * name of one of their marks.
  */
 export async function selectCorpusCandidates(
   dir: string,
@@ -844,21 +849,25 @@ export async function selectCorpusCandidates(
   batchLimit: number,
   overBudget: () => boolean,
   parked: (full: string) => boolean = () => false,
-): Promise<{ candidates: string[]; deferred: string[]; alreadyIngested: number }> {
+): Promise<{ candidates: string[]; deferred: string[]; alreadyIngested: number; foreignMarks: number }> {
   const candidates: string[] = [];
   const deferred: string[] = [];
   let alreadyIngested = 0;
+  let foreignMarks = 0;
+  // #13401: a name of the user's own may read as a mark; its file is left alone rather than its mark replaced.
+  const marksAreOwn = (name: string) => CORPUS_MARK_SUFFIXES.every(suffix => !entrySet.has(name + suffix) || isOwnMark(join(dir, name + suffix)));
   for (const name of txtFiles) {
     const full = join(dir, name);
     let state: ReturnType<typeof corpusFileCompletion> = 'pending';
     if (entrySet.has(name + '.ingested')) {
       try { state = corpusFileCompletion(full, name); } catch { state = 'changed'; }
-      if (state === 'legacy' && !overBudget()) await adoptFinishedCorpusFile(full).catch(() => false);
+      if (state === 'legacy' && !overBudget() && marksAreOwn(name)) await adoptFinishedCorpusFile(full).catch(() => false);
     }
     if (corpusFileFinished(state)) alreadyIngested++;
+    else if (!marksAreOwn(name)) foreignMarks++;
     else if (entrySet.has(name + CORPUS_FAILURE_SUFFIX) && parked(full)) {
       if (deferred.length < batchLimit) deferred.push(name);
     } else if (candidates.length < batchLimit) candidates.push(name);
   }
-  return { candidates, deferred, alreadyIngested };
+  return { candidates, deferred, alreadyIngested, foreignMarks };
 }

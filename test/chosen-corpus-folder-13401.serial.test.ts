@@ -1,11 +1,11 @@
 /**
- * #13401: a folder named in `dream.synthesize.session_corpus_dir` holds the user's own files. Ending a session deletes
- * only what the capture wrote there, never a file by its age and extension.
+ * #13401: a folder named in `dream.synthesize.session_corpus_dir` holds the user's own files, and neither a name nor a
+ * session record proves that gbrain wrote one. Nothing there is deleted by age, and a sweep replaces no file of theirs.
  *
  * SERIAL: mutates GBRAIN_HOME.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { runHook } from '../src/commands/hook.ts';
@@ -50,12 +50,12 @@ function read(path: string): string {
   return path;
 }
 
-async function endSession(sessionId = 'sess-new'): Promise<void> {
+async function endSession(sessionId = 'sess-new', question = 'a new question'): Promise<void> {
   const projects = join(tmp, 'claude', 'projects', 'p1');
   mkdirSync(projects, { recursive: true });
   const transcript = join(projects, 's.jsonl');
   writeFileSync(transcript, [
-    JSON.stringify({ type: 'user', isSidechain: false, message: { role: 'user', content: 'a new question' } }),
+    JSON.stringify({ type: 'user', isSidechain: false, message: { role: 'user', content: question } }),
     JSON.stringify({ type: 'assistant', isSidechain: false, message: { role: 'assistant', content: [{ type: 'text', text: 'an answer' }] } }),
   ].join('\n') + '\n');
   expect(await runHook(['session-end'], {
@@ -113,17 +113,51 @@ describe('ending a session in a folder the user chose', () => {
     expect(missing([mine])).toEqual([]);
   });
 
-  test('control: still deletes old captures, their marks and records, and keeps recent ones', async () => {
-    const old = await capturedSession(chosen, 'sess-old', 40);
-    const recent = await capturedSession(chosen, 'sess-recent', 2);
-    const turns = [
-      read(aged(join(chosen, `sess-a.wb-${HASH}.txt`), 40)),
-      read(aged(join(chosen, 'sourced', `sess-a.seg-${HASH}.src-default.txt`), 40)),
+  test('keeps captures too, with every edit and copy of one', async () => {
+    const old = await capturedSession(chosen, 'sess-old', 400);
+    aged(old, 400, readFileSync(old, 'utf8') + 'my own note\n');
+    const theirs = [
+      old, join(chosen, 'sourced', 'sess-old.source.json'),
+      aged(`${old}.backup.txt`, 400), aged(join(chosen, 'sourced', 'sess-old.src-other.txt'), 400), aged(join(chosen, 'sourced', 'sess-old.ledger.json'), 400),
+      aged(join(chosen, `report.wb-${HASH}.txt`), 400), aged(join(chosen, 'sourced', `draft.seg-${HASH}.txt`), 400), aged(join(chosen, `draft.seg-${HASH}.txt.notes.receipt.json`), 1),
     ];
-    const record = aged(join(chosen, 'sourced', 'sess-old.source.json'), 1, readFileSync(join(chosen, 'sourced', 'sess-old.source.json'), 'utf8'));
     await endSession();
-    expect([old, `${old}.ingested`, record, ...turns, ...turns.map(path => `${path}.ingested`)].filter(existsSync)).toEqual([]);
-    expect(existsSync(recent)).toBe(true);
+    expect(missing(theirs)).toEqual([]);
+    expect(readFileSync(old, 'utf8')).toContain('my own note');
+  });
+
+  test('a resumed session keeps the text it replaces, and files that only have the name of a mark', async () => {
+    await endSession('sess-edited');
+    const file = join(chosen, 'sourced', 'sess-edited.src-_unresolved.txt');
+    writeFileSync(file, 'my edited copy\n');
+    for (const mark of ['.ingested', '.in-progress']) writeFileSync(file + mark, 'my notes\n');
+    await endSession('sess-edited');
+    await endSession('sess-edited');
+    expect(readFileSync(file, 'utf8')).toContain('a new question');
+    const kept = readdirSync(dirname(file)).filter(name => name.includes('.replaced-'));
+    expect(kept.map(name => readFileSync(join(dirname(file), name), 'utf8'))).toEqual(['my edited copy\n']);
+    for (const mark of ['.ingested', '.in-progress']) expect(readFileSync(file + mark, 'utf8')).toBe('my notes\n');
+  });
+
+  test('control: a session that only grew leaves no second copy and is read again', async () => {
+    await endSession('sess-grows', 'a new question');
+    const file = join(chosen, 'sourced', 'sess-grows.src-_unresolved.txt');
+    writeFileSync(file, readFileSync(file, 'utf8').slice(0, 20));
+    read(file);
+    await endSession('sess-grows');
+    expect(readFileSync(file, 'utf8')).toContain('an answer');
+    expect(readdirSync(dirname(file)).filter(name => name.startsWith('sess-grows.src-'))).toEqual(['sess-grows.src-_unresolved.txt']);
+  });
+
+  test("a new session never replaces a file of theirs that has its record's name", async () => {
+    const record = aged(join(chosen, 'sourced', 'novel.source.json'), 1, 'chapter list\n');
+    const lock = aged(join(chosen, 'sourced', 'novel.source.lock'), 1, 'chapter two\n');
+    await endSession('novel');
+    expect([record, lock].map(path => readFileSync(path, 'utf8'))).toEqual(['chapter list\n', 'chapter two\n']);
+    rmSync(lock);
+    await endSession('novel');
+    expect(readFileSync(record, 'utf8')).toBe('chapter list\n');
+    expect(existsSync(join(chosen, 'sourced', 'novel.src-_unresolved.txt'))).toBe(true);
   });
 });
 
@@ -159,7 +193,53 @@ test('a default folder that is a link to the user\'s folder counts as theirs', a
   expect(missing([mine])).toEqual([]);
 });
 
-test("doctor doesn't say that the user's own unread files will be deleted", async () => {
+test('a link inside gbrain\'s own folders is not followed by a cleanup', async () => {
+  writeConfig(null);
+  const own = join(tmp, '.gbrain', 'transcripts');
+  mkdirSync(join(own, 'corpus'), { recursive: true });
+  symlinkSync(chosen, join(own, 'corpus', 'sourced'));
+  symlinkSync(chosen, join(own, 'live'));
+  const mine = [read(aged(join(chosen, 'ordinary.txt'), 400)), aged(join(chosen, 'travel.receipt.json'), 1), aged(join(chosen, 'current.txt'), 1)];
+  await endSession('current');
+  expect(await runHook(['stop'], { stdin: JSON.stringify({ session_id: 'current', cwd: join(tmp, 'ws') }) })).toBe(0);
+  expect(missing(mine)).toEqual([]);
+});
+
+test("control: gbrain's own live folder is still emptied", async () => {
+  writeConfig(null);
+  const live = join(tmp, '.gbrain', 'transcripts', 'live');
+  const [old, current] = [aged(join(live, 'old.txt'), 8), aged(join(live, 'current.txt'), 1)];
+  await endSession('current');
+  expect(existsSync(current)).toBe(false);
+  expect(await runHook(['stop'], { stdin: JSON.stringify({ session_id: 'other', cwd: join(tmp, 'ws') }) })).toBe(0);
+  expect(existsSync(old)).toBe(false);
+});
+
+test('a sweep replaces no file that only has the name of its marks', async () => {
+  const { runMaintenanceSweep } = await import('../src/core/sweep.ts');
+  const engine = new PGLiteEngine();
+  await engine.connect({});
+  await engine.initSchema();
+  try {
+    await engine.setConfig('memory.auto_writeback', 'off');
+    await engine.setConfig('dream.synthesize.session_corpus_dir', chosen);
+    const text = '[user]\nwe agreed on the second venue\n';
+    const personal = aged(join(chosen, 'personal.md'), 9, 'my diary\n');
+    aged(join(chosen, 'chapter.txt'), 1, text);
+    symlinkSync(personal, join(chosen, 'chapter.txt.ingested'));
+    aged(join(chosen, 'outline.txt'), 9, text);
+    const theirs = ['outline.txt.ingested', 'outline.txt.progress', 'outline.txt.progress.lock', 'ordinary.txt.in-progress', 'poem.txt.progress']
+      .map(name => aged(join(chosen, name), 1, 'my notes\n'));
+    for (const name of ['ordinary.txt', 'poem.txt', 'free.txt']) aged(join(chosen, name), 2, text);
+    const report = await runMaintenanceSweep(engine, { sourceId: 'default', capabilities: { embeddings: { available: false }, extraction: { available: false }, search: 'keyword-only', mode: 'keyless' } });
+    expect(readFileSync(personal, 'utf8')).toBe('my diary\n');
+    expect(theirs.map(path => readFileSync(path, 'utf8'))).toEqual(theirs.map(() => 'my notes\n'));
+    expect(report.skipped).toContainEqual({ reason: 'corpus_mark_not_ours', count: 3 });
+    expect(readFileSync(join(chosen, 'free.txt.ingested'), 'utf8')).toContain('writeback_off'); // control: an ordinary file is still handled
+  } finally { await engine.disconnect(); }
+}, 120_000);
+
+test('doctor says that nothing in a chosen folder is deleted, and when old sessions in its own are', async () => {
   const engine = new PGLiteEngine();
   await engine.connect({});
   await engine.initSchema();
@@ -167,19 +247,19 @@ test("doctor doesn't say that the user's own unread files will be deleted", asyn
     await engine.setConfig('memory.auto_writeback', 'salient');
     await engine.setConfig('dream.synthesize.session_corpus_dir', chosen);
     aged(join(chosen, 'planning.txt'), 40);
-    const own = await buildMemoryWritebackCheck(engine);
-    expect(own.message).toContain('1 of 1 session file(s) are older than the 30-day corpus retention');
-    expect(own.message).toContain('gbrain did not capture them, so it never deletes them');
-    expect(own.message).not.toContain('deleted at 90d');
-    mkdirSync(join(chosen, 'sourced'), { recursive: true });
-    const retired = aged(join(chosen, 'sourced', 'interview.src-retired.txt'), 40);
-    const gone = await buildMemoryWritebackCheck(engine);
-    expect(gone.message).toContain('2 of 2 session file(s)');
-    expect(gone.message).not.toContain('deleted at 90d');
-    rmSync(retired);
-    aged(join(chosen, `sess-a.wb-${HASH}.txt`), 40);
-    const both = await buildMemoryWritebackCheck(engine);
-    expect(both.message).toContain('1 of them gbrain did not capture and never deletes; the others are deleted at 90d');
-    expect(both.details?.corpus_backlog).toMatchObject({ pending: 2, past_retention: 2, own_files_past_retention: 1 });
+    aged(join(chosen, 'sourced', 'interview.src-retired.txt'), 40);
+    const theirs = await buildMemoryWritebackCheck(engine);
+    expect(theirs.message).toContain('gbrain deletes nothing in a folder you chose');
+    expect(theirs.message).toContain('name a source that is no longer in this brain');
+    expect(theirs.message).not.toContain('deleted at 90d');
+    expect(theirs.details?.corpus_backlog).toMatchObject({ past_retention: 1, kept_past_retention: 1, source_missing: 1 });
+    await engine.unsetConfig('dream.synthesize.session_corpus_dir');
+    writeConfig(null);
+    const own = join(tmp, '.gbrain', 'transcripts', 'corpus');
+    aged(join(own, 'planning.txt'), 40);
+    const ours = await buildMemoryWritebackCheck(engine);
+    expect(ours.message).toContain('they are deleted at 90d');
+    expect(ours.details?.corpus_backlog).toMatchObject({ past_retention: 1, deleted_after_days: 90 });
+    expect(ours.details?.corpus_backlog).not.toHaveProperty('kept_past_retention');
   } finally { await engine.disconnect(); }
 }, 120_000);
