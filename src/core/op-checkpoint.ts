@@ -498,7 +498,8 @@ export function syncFingerprint(p: { sourceId?: string; lastCommit: string }): s
  * and memos, uncommitted legacy fence-repair notices, and the #6712 managed
  * sync pass row, deletion markers, withheld mass-delete record and cost
  * reservations (`SYNC_PASS_ROW_OPS`) of a live source incarnation leave only
- * on resolution (or with the incarnation), and connector hold-retry requests and stuck-recovery
+ * on resolution (or with the incarnation), and connector hold-retry requests, the texts
+ * gbrain left uncommitted in connector pages, and stuck-recovery
  * resolution audit entries never expire (#5988, #6650); a managed purge's
  * tombstone failure records and parks (#6741, purge-parks.ts) leave only with
  * their tombstone, its purge or a rearm; an open #6729 rename-identity downgrade
@@ -522,6 +523,7 @@ export async function purgeStaleCheckpoints(
            AND op NOT IN ('managed-atoms','managed-atoms-generation','managed-connector','managed-connector-retry','managed-connector-state','managed-connector-migration')
            AND op<>'connector-hold-retry'
            AND op<>'connector-db-cursor'
+           AND op<>'connector-own-text'
            AND op<>'stuck-recovery-resolution'
            AND op<>'sync-admission'
            AND op<>'${TRUST_SCAN_CHECKPOINT.op}'

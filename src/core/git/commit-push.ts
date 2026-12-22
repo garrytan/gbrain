@@ -426,7 +426,7 @@ function restoreIndex(root: string, rel: string[], before: string[], flagged: st
  * `untrack`: commit the removal of the named paths instead (#7753); `db_only` (GST-2519, a managed canonical worktree)
  * admits only files under a storage.db_only dir HEAD's gbrain.yml declares (untrackAdmitted).
  */
-export interface CommitScope { roots: string[]; lockPath: string; markHeld: boolean; owned?: true; bases?: ReadonlyMap<string, string>; untrack?: 'any' | { dbOnly: ManagedFilesystemRoot; pages?: UntrackPageVerdict }; assertAllowedPaths?: (paths: readonly string[]) => void }
+export interface CommitScope { roots: string[]; lockPath: string; markHeld: boolean; owned?: true; bases?: ReadonlyMap<string, string>; untrack?: 'any' | { dbOnly: ManagedFilesystemRoot; pages?: UntrackPageVerdict }; /** Leave the other side of a staged rename out: `commit --only` would replace bytes staged there with its file. */ withoutRenamePartners?: boolean; assertAllowedPaths?: (paths: readonly string[]) => void }
 
 /** GST-2116: a run that left a named path uncommitted fails after committing the rest (`writer_coordinator_required` in a managed worktree, else `commit_paths_skipped`). */
 function skippedPathsError(root: string, skipped: SkippedPath[], result: CommitPushResult, managed?: ManagedFilesystemRoot, publish?: unknown, dryRun = false): OperationError {
@@ -591,7 +591,7 @@ export function commitPaths(root: string, rel: string[], message: string, scope:
   let landed: { committed: boolean; paths: string[]; listed: string[] };
   try {
     const sparse = stagePaths(root, rel, before, flagged, undefined, false, sparseOut);
-    const paths = withRenamePartners(root, rel);
+    const paths = scope.withoutRenamePartners ? rel : withRenamePartners(root, rel);
     const cachedFiles = gitOk(root, ['diff', '--cached', '--name-only', '--no-renames', '-z', '--', ...literalPathspecs(paths)], 'diff --cached').split('\0').filter(Boolean);
     if (!scope.owned) assertNotOwnedPaths(cachedFiles, 'Refusing to commit');
     scope.assertAllowedPaths?.([...paths, ...cachedFiles]);
@@ -818,7 +818,7 @@ export function settlePending(root: string): void {
  * commit, or null when the paths had no change. A named path git left out fails
  * `commit_paths_skipped` after the rest is committed (GST-2116).
  */
-export function commitPathsLocked(repo: string, rel: string[], message: string, opts: { lockWaitMs: number; beforeCommit?: () => void; onCommitError?: () => void; notePendingOnError?: boolean }): string | null {
+export function commitPathsLocked(repo: string, rel: string[], message: string, opts: { lockWaitMs: number; beforeCommit?: () => void; onCommitError?: () => void; notePendingOnError?: boolean; withoutRenamePartners?: boolean }): string | null {
   const root = checkoutRoot(repo);
   assertManagedFilesystemWrite(root);
   assertNoOperationInProgress(root);
@@ -833,7 +833,7 @@ export function commitPathsLocked(repo: string, rel: string[], message: string, 
   }
   try { opts.beforeCommit?.();
     const pending = withoutUnmergedPaths(root, [...dirtyPaths(root, readPendingWriteThrough(root).map(e => e.path).filter(p => !paths.includes(p) && insideSourceRoots(p, roots)))]);
-    const scope = { roots, lockPath: lock.lockPath, markHeld: false };
+    const scope = { roots, lockPath: lock.lockPath, markHeld: false, withoutRenamePartners: opts.withoutRenamePartners };
     let commit: ReturnType<typeof commitPaths>;
     try {
       commit = commitPaths(root, [...paths, ...pending], pending.length ? `${message} (+${pending.length} pending write-through file(s))` : message, scope);

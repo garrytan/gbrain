@@ -36,7 +36,7 @@ export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId
   if (!input.managed) {
     const { forgetFactInFence } = await import('./forget.ts');
     for (const row of rows) {
-      const out = await forgetFactInFence(engine, Number(row.id), { sourceId: input.sourceId, retired: input.reason });
+      const out = await forgetFactInFence(engine, Number(row.id), { sourceId: input.sourceId, retired: input.reason, connectorPage: input.slug });
       if (out.ok) result.retired++;
       else if (out.path !== 'already_expired') result.failed++;
       if (out.ok && row.source_markdown_slug && !result.pages.includes(row.source_markdown_slug)) result.pages.push(row.source_markdown_slug);

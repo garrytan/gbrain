@@ -55,6 +55,8 @@ import { withHeldFactsFence } from './unfenced-facts.ts';
 import { unparsedFenceRefusal } from '../fence-repair/refusal.ts';
 import type { OperationError } from '../ops/contract.ts';
 import { extractFactsFromFenceText, pageFactDate } from './extract-from-fence.ts';
+import { recordOwnText } from '../connectors/own-text.ts';
+import { connectorFactsSession } from './retire.ts';
 import { logStubGuardEvent } from './stub-guard-audit.ts';
 import { assertFactNotPurged, isBoundFactWithdrawn } from './withdrawal.ts';
 import { findUnrestrictedOriginalDuplicate } from './visibility.ts';
@@ -574,6 +576,8 @@ export async function writeFactsToFence(
         console.warn(`[facts.fence] FACTS_ROW_NUM_HINT_UNAVAILABLE: ${target.slug} (source ${target.sourceId}): ${err instanceof Error ? err.message : String(err)}; numbering from the file alone`);
       }
       body = (await withHeldFactsFence(engine, target.sourceId, target.slug, { compiled_truth: body })).compiled_truth;
+      // The rows gbrain extracts from a connector page onto that page are its own text, unless the write also restores a held table.
+      const own = fileBefore === body && facts.every(f => f.sessionId === connectorFactsSession(target.sourceId, target.slug));
       const fenceRefusal = refuseUnparsedFence(body, target, filePath);
       if (fenceRefusal) return { inserted: 0, ids: [], fenceWriteFailed: true, fenceRefusal, ...withdrawnSkipped };
       const { facts: existingFenceFacts } = parseAllFactsFencesFor(body, { slug: target.slug });
@@ -643,7 +647,7 @@ export async function writeFactsToFence(
       }));
 
       const clearHold = readFenceBlocks({ compiled_truth: tmpBody }, 'facts').state === 'parsed';
-      const result = await commitFenceWriteTransaction(engine, { target, filePath, tmpPath, tmpBody, fileBefore, stored, enriched, facts, derivation, clearHold });
+      const result = await commitFenceWriteTransaction(engine, { target, filePath, tmpPath, tmpBody, fileBefore, stored, enriched, facts, derivation, clearHold, own });
       if (!result) {
         rmSync(tmpPath, { force: true });
         return drift('during');
@@ -694,9 +698,10 @@ async function commitFenceWriteTransaction(
     facts: FenceInputFact[];
     derivation?: { trust: WriteTrust; inputs: readonly TaintInput[] };
     clearHold: boolean;
+    own: boolean;
   },
 ) {
-  const { target, filePath, tmpPath, tmpBody, fileBefore, stored, enriched, facts, derivation, clearHold } = ctx;
+  const { target, filePath, tmpPath, tmpBody, fileBefore, stored, enriched, facts, derivation, clearHold, own } = ctx;
   const unchanged = () => (fileBefore === null ? !existsSync(filePath) : existsSync(filePath) && readFileSync(filePath, 'utf-8') === fileBefore);
   return maintenanceTransaction(engine, async tx => {
     await tx.lockSourceShared(target.sourceId);
@@ -717,6 +722,7 @@ async function commitFenceWriteTransaction(
     if (!stored && await readStoredBody(tx, target.sourceId, target.slug, true)) return null;
     const inserted = await insertFenceRows(tx, target.sourceId, enriched, facts, derivation);
     if (clearHold && mirrored) await clearFenceHold(tx, { kind: FACT_FENCE_KIND, sourceId: target.sourceId, ownerKey: fenceOwnerKey(target.slug) });
+    if (own) await recordOwnText(tx, { sourceId: target.sourceId, slug: target.slug, filePath }, fileBefore!, tmpBody);
     if (!unchanged()) throw new FenceFileChanged();
     assertSourceFilesystemActive();
     renameSync(tmpPath, filePath);

@@ -38,7 +38,7 @@ import { resolveApiToken } from '../connectors/credentials.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError } from '../connectors/client.ts';
 import {
-  afterConnectorPublish, closeCoverageWindow, connectorDryRunResult, deleteConnectorPage, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped,
+  afterConnectorPublish, closeCoverageWindow, committedPageBlob, connectorDryRunResult, deleteConnectorPage, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped,
   type ConnectorPublishCtx, type PublishSummary,
 } from '../connectors/api-source.ts';
 import { VERSION } from '../../version.ts';
@@ -61,8 +61,12 @@ export interface MeetingsState extends Record<string, unknown> {
   committed_to: string | null;
   /** The window in progress: bounds fixed at its start, and the meetings already published from it. */
   window: { from: string; to: string; done: string[] } | null;
-  /** Meetings published in the lookback horizon, for deletion detection: id → page path and start time. */
-  seen: Record<string, { path: string; started_at: string }>;
+  /**
+   * Meetings published in the lookback horizon, for deletion detection: id → page path and start time. One found
+   * deleted upstream on a Git-recorded source without the managed writer has `deleting`, what was committed of its page
+   * then (null when Git could not say), and stays past the horizon until its page and file are gone.
+   */
+  seen: Record<string, { path: string; started_at: string; deleting?: string | null }>;
   /** Meetings the provider was still processing: fetched directly every run until final or gone. */
   pending: Record<string, { started_at: string }>;
   /** Unmanaged account pin (managed brains pin in the connector state row). */
@@ -178,6 +182,26 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
     }
   };
 
+  const finishesRemovals = !managed && cfg.record === 'git';
+  /**
+   * Records a deletion before anything is removed, so an interrupted run finishes that removal and no other. When Git
+   * cannot say what is committed the deletion is still remembered (null), and a later run records only a gbrain version.
+   */
+  const markDeleting = async (id: string, entry: MeetingsState['seen'][string], late = entry.deleting === null) => {
+    if (!finishesRemovals || typeof entry.deleting === 'string') return;
+    state.seen[id] = Object.assign(entry, { deleting: null });
+    entry.deleting = await committedPageBlob(ctx, entry.path, { identity: { meeting_id: id }, late });
+    await save(false);
+  };
+  const publish = async (id: string, record: MeetingRecord) => {
+    const back = state.seen[id]?.deleting !== undefined;
+    // Back upstream while its removal was unfinished: fetched directly from here on, however old, until it is published.
+    if (back) state.pending[id] ??= { started_at: record.startedAt };
+    await publishMeeting(ctx, record, state.seen[id]);
+    if (back) delete state.pending[id];
+    state.seen[id] = { path: (await existingPath(engine, sourceId, id)) ?? meetingPagePath(record), started_at: record.startedAt };
+  };
+
   try {
     // Deferred meetings first, independent of the listing window (autoplan T32).
     for (const [id, entry] of Object.entries(state.pending)) {
@@ -186,8 +210,7 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
         const record = await provider!.fetchMeeting(id, { transcript: cfg.transcript === 'full', signal });
         if (!record) { delete state.pending[id]; return; }
         if (!record.isFinal && runStart - Date.parse(entry.started_at) < PENDING_MAX_AGE_MS) { summary.deferred++; return; }
-        await publishMeeting(ctx, record);
-        state.seen[id] = { path: (await existingPath(engine, sourceId, id)) ?? meetingPagePath(record), started_at: record.startedAt };
+        await publish(id, record);
         delete state.pending[id];
       }, null);
     }
@@ -199,14 +222,13 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
     const ordered = [...listed.stubs.values()].sort((a, b) => a.startedAt.localeCompare(b.startedAt));
     let sinceSave = 0;
     for (const stub of ordered) {
-      if (done.has(stub.id) || state.pending[stub.id]) continue;
+      if ((done.has(stub.id) && state.seen[stub.id]?.deleting === undefined) || state.pending[stub.id]) continue;
       if (!holds.shouldAttempt(stub.id)) continue;
       const ok = await handle(stub.id, async () => {
         const record = await provider!.fetchMeeting(stub.id, { transcript: cfg.transcript === 'full', signal });
         if (!record) return;
         if (!record.isFinal) { state.pending[stub.id] = { started_at: record.startedAt }; summary.deferred++; return; }
-        await publishMeeting(ctx, record);
-        state.seen[stub.id] = { path: (await existingPath(engine, sourceId, stub.id)) ?? meetingPagePath(record), started_at: record.startedAt };
+        await publish(stub.id, record);
       }, null);
       if (ok) { window.done.push(stub.id); done.add(stub.id); }
       if (++sinceSave >= SAVE_EVERY) { sinceSave = 0; state.item_holds = holds.holds.finish().state; await save(false); }
@@ -215,27 +237,37 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
       if (listed.stubs.has(key) || state.pending[key]) continue;
       await handle(key, async () => {
         const record = await provider!.fetchMeeting(key, { transcript: cfg.transcript === 'full', signal });
-        if (!record) { holds.drop(key); return; }
+        if (!record) {
+          const path = await existingPath(engine, sourceId, key);
+          if (path) await markDeleting(key, state.seen[key] ?? { path, started_at: window.from }, !state.seen[key]);
+          holds.drop(key);
+          return;
+        }
         if (!record.isFinal) { state.pending[key] = { started_at: record.startedAt }; summary.deferred++; return; }
-        await publishMeeting(ctx, record);
-        state.seen[key] = { path: (await existingPath(engine, sourceId, key)) ?? meetingPagePath(record), started_at: record.startedAt };
+        await publish(key, record);
       }, null);
     }
 
     if (listed.stable) {
       for (const [id, entry] of Object.entries(state.seen)) {
-        if (entry.started_at < window.from || entry.started_at >= window.to || listed.stubs.has(id) || state.pending[id]) continue;
+        if (listed.stubs.has(id) || state.pending[id]) continue;
+        if (entry.deleting === undefined && (entry.started_at < window.from || entry.started_at >= window.to)) continue;
         await handle(id, async () => {
-          if (await provider!.fetchMeeting(id, { transcript: false, signal })) return;
-          await deleteMeeting(ctx, id, entry.path);
-          delete state.seen[id];
+          if (await provider!.fetchMeeting(id, { transcript: false, signal })) {
+            if (entry.deleting !== undefined) { state.pending[id] = { started_at: entry.started_at }; summary.deferred++; }
+            return;
+          }
+          await markDeleting(id, entry);
+          const finished = await deleteConnectorPage(ctx, entry.path, `meetings(${sourceId}): ${id} deleted upstream`, 'the meeting was deleted upstream',
+            finishesRemovals ? { identity: { meeting_id: id }, base: entry.deleting ?? '' } : {});
+          if (finished) delete state.seen[id];
           holds.drop(id);
         }, null);
       }
       const unfinished = ordered.some(stub => !done.has(stub.id) && !state.pending[stub.id] && !holds.isHeld(stub.id));
       if (!unfinished) {
         const horizon = closeCoverageWindow(state, cfg.lookbackDays);
-        for (const [id, entry] of Object.entries(state.seen)) if (Date.parse(entry.started_at) < horizon) delete state.seen[id];
+        for (const [id, entry] of Object.entries(state.seen)) if (entry.deleting === undefined && Date.parse(entry.started_at) < horizon) delete state.seen[id];
       } else summary.status = 'partial';
     } else {
       summary.status = 'partial';
@@ -299,19 +331,17 @@ async function existingPath(engine: BrainEngine, sourceId: string, meetingId: st
   return row ? row.source_path ?? `${row.slug}.md` : null;
 }
 
-export async function publishMeeting(ctx: PublishCtx, record: MeetingRecord): Promise<void> {
-  const relPath = (await existingPath(ctx.engine, ctx.sourceId, record.id)) ?? meetingPagePath(record);
+export async function publishMeeting(ctx: PublishCtx, record: MeetingRecord, seen?: MeetingsState['seen'][string]): Promise<void> {
+  const relPath = (await existingPath(ctx.engine, ctx.sourceId, record.id)) ?? (seen?.deleting !== undefined ? seen.path : meetingPagePath(record));
   await publishConnectorPage(ctx, {
     relPath,
     markdown: connectorRender(renderMeetingPage(record, { cfg: ctx.cfg, account: ctx.account }), { path: relPath, meeting_id: record.id }),
     commitMessage: `meetings(${ctx.sourceId}): ${record.title.replace(/\s+/g, ' ').slice(0, 72)}\n\nmeeting_id: ${record.id}\nprovider: ${ctx.cfg.provider}`,
     privateMessage: `meetings(${ctx.sourceId}): ${record.id} is private; database only`,
     retireReason: 'the meeting changed upstream',
+    identity: { meeting_id: record.id },
+    base: seen?.deleting,
   });
-}
-
-async function deleteMeeting(ctx: PublishCtx, meetingId: string, relPath: string): Promise<void> {
-  await deleteConnectorPage(ctx, relPath, `meetings(${ctx.sourceId}): ${meetingId} deleted upstream`, 'the meeting was deleted upstream');
 }
 
 /** Facts and embeddings for the pages this run published (the connector path has no sync finalize). */

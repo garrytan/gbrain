@@ -188,6 +188,8 @@ export async function forgetFactInFence(
      * re-extraction of the current source may assert the claim again.
      */
     retired?: string;
+    /** With `retired`: the item's own page. Its strike is recorded as gbrain's own uncommitted text (connectors/own-text.ts). */
+    connectorPage?: string;
   } = {},
 ): Promise<ForgetFactResult> {
   const reason = opts.reason ?? 'forgotten';
@@ -376,6 +378,12 @@ export async function forgetFactInFence(
       const newBody = strikeFenceRow(body, targetRowNum, strike);
       if (newBody === null) return legacyExpire(true);
 
+      const recordOwn = async (db: BrainEngine) => {
+        if (opts.retired === undefined || opts.connectorPage !== slug) return;
+        const { recordOwnText } = await import('../connectors/own-text.ts');
+        await recordOwnText(db, { sourceId: row.source_id, slug, filePath }, body, newBody);
+      };
+
       // Atomic .tmp + parse-validate + rename.
       assertSourceFilesystemActive();
       writeFileSync(tmpPath, newBody, 'utf-8');
@@ -394,6 +402,7 @@ export async function forgetFactInFence(
               mirrorWarning = `FACTS_PAGE_MIRROR_FAILED: ${slug} (source ${row.source_id}): ${err instanceof Error ? err.message : String(err)}; page cache stale until gbrain sync --source ${row.source_id}`;
               console.warn(`[facts.forget] ${mirrorWarning}`);
             }) : await readStoredBody(tx, row.source_id, slug, true)) return false;
+          await recordOwn(tx);
           if (!existsSync(filePath) || readFileSync(filePath, 'utf-8') !== body) throw new WithdrawalFileChanged();
           assertSourceFilesystemActive();
           renameSync(tmpPath, filePath);
@@ -408,6 +417,7 @@ export async function forgetFactInFence(
         }
         return { ok: true, path: 'fence', reason, ...(mirrorWarning ? { warning: mirrorWarning } : {}) };
       }
+      await recordOwn(engine);
       renameSync(tmpPath, filePath);
 
       // #4696: mirror the rewritten file into the DB body, or the reconcile
