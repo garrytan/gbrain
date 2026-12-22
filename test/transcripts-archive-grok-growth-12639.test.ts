@@ -18,7 +18,7 @@ import { fileArchiveReaders } from '../src/core/transcripts/archive-readers.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { archivedPages, openTranscriptEngine } from './helpers/transcript-archive.ts';
 
-const SESSION = '0d4f6c1e-1b2a-4c3d-9e8f-0123456789ab';
+const SESSION = '00000000-0000-4000-8000-000000000001';
 const line = (o: unknown) => JSON.stringify(o) + '\n';
 const user = (text: string) => line({ type: 'user', content: [{ type: 'text', text }] });
 const assistant = (text: string) => line({ type: 'assistant', content: text });
@@ -53,6 +53,9 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
   };
   const run = (now: string) => runTranscriptArchive(engine, {
     mode: 'run', now: new Date(now), readers: fileArchiveReaders([{ format: 'grok', root: sessions, extension: '.jsonl' }]).filter(r => r.harness === 'grok'),
+  });
+  const backfill = (from: string, to: string, now: string, dryRun = false) => runTranscriptArchive(engine, {
+    mode: 'backfill', from, to, dryRun, now: new Date(now), readers: fileArchiveReaders([{ format: 'grok', root: sessions, extension: '.jsonl' }]).filter(r => r.harness === 'grok'),
   });
   const statuses = async (now: string) => {
     const result = await run(now);
@@ -129,6 +132,44 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     expect(await statuses('2026-11-11T09:00:00Z')).toEqual([['2026-11-10', 'written', 5], ['2026-11-11', 'written', 1]]);
     const all = await archive();
     for (const text of ['late answer', 'past midnight answer', 'closing question', 'closing answer']) expect(all).toContain(text);
+  }, 120_000);
+
+  /** One archived day of a two-day session, then more turns: its last reply is dated back to the first day, never archived. */
+  const resumedAfterScopedBackfill = async () => {
+    writeFileSync(log, SYSTEM + user('day one question') + assistant('day one answer') + user('day two question') + assistant('day two answer'));
+    summary('2026-11-10T10:00:00Z', '2026-11-11T10:00:00Z');
+    expect((await backfill('2026-11-11', '2026-11-11', '2026-11-11T12:00:00Z')).written).toBe(1);
+    appendFileSync(log, user('day two later question') + assistant('day two last answer'));
+    summary('2026-11-10T10:00:00Z', '2026-11-11T14:00:00Z');
+  };
+
+  test('a repeated one-day backfill keeps a reply that moved to a day it leaves out', async () => {
+    await resumedAfterScopedBackfill();
+    for (const now of ['2026-11-11T18:00:00Z', '2026-11-12T18:00:00Z']) {
+      const again = await backfill('2026-11-11', '2026-11-11', now);
+      expect(again.days.map(d => [d.day, d.status])).toEqual([['2026-11-11', 'kept']]);
+      expect(again.days[0]!.message).toContain('not archived yet');
+      expect(await page('2026-11-11')).toContain('day two answer');
+    }
+    const plan = await backfill('2026-11-10', '2026-11-11', '2026-11-12T18:30:00Z', true);
+    expect(plan.days.map(d => [d.day, d.status]).sort()).toEqual([['2026-11-10', 'planned'], ['2026-11-11', 'planned']]);
+    expect(await statuses('2026-11-12T19:00:00Z')).toEqual([['2026-11-10', 'written', 5], ['2026-11-11', 'written', 1]]);
+    const all = await archive();
+    for (const text of ['day one answer', 'day two answer', 'day two later question', 'day two last answer']) expect(all).toContain(text);
+  }, 120_000);
+
+  test('a day keeps a moved reply while the write of the day it moved to fails', async () => {
+    await resumedAfterScopedBackfill();
+    await engine.executeRaw("CREATE OR REPLACE FUNCTION refuse_day_one() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.slug LIKE 'conversations/grok/2026-11-10/%' THEN RAISE EXCEPTION 'refused'; END IF; RETURN NEW; END $$");
+    await engine.executeRaw('CREATE TRIGGER refuse_day_one BEFORE INSERT ON pages FOR EACH ROW EXECUTE FUNCTION refuse_day_one()');
+    try {
+      expect((await run('2026-11-11T18:00:00Z')).days.map(d => [d.day, d.status]).sort()).toEqual([['2026-11-10', 'error'], ['2026-11-11', 'kept']]);
+      expect(await page('2026-11-11')).toContain('day two answer');
+    } finally {
+      await engine.executeRaw('DROP TRIGGER refuse_day_one ON pages');
+      await engine.executeRaw('DROP FUNCTION refuse_day_one()');
+    }
+    expect(await statuses('2026-11-11T19:00:00Z')).toEqual([['2026-11-10', 'written', 5], ['2026-11-11', 'written', 1]]);
   }, 120_000);
 
   /** The ledger rows as an earlier release wrote them: ids from role, session time and text, and no positions flag. */

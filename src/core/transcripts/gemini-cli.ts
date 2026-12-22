@@ -522,24 +522,24 @@ function recordedMessages(text: string): { sessionId?: string; ids: Set<string> 
 /**
  * #12640: Gemini CLI resumes a session saved as `<name>.json` in `<name>.jsonl` beside it. It copies every message
  * there, appends the new turns and leaves the `.json` as it was, so one file of the pair speaks for the session: the
- * `.jsonl`, unless a resume cut short left it with only some of the `.json`'s messages. True when that is not `path`.
+ * `.jsonl`, unless a resume cut short left it with only some of the `.json`'s messages. Its path when that is not `path`.
  */
-function isSupersededByResumePair(path: string, text: string, maxBytes: number): boolean {
+function supersedingResumeFile(path: string, text: string, maxBytes: number): string | null {
   const legacy = path.endsWith('.json');
   const sibling = legacy ? `${path}l` : path.slice(0, -1);
   try {
     const st = lstatSync(sibling);
-    if (!st.isFile() || st.size === 0) return false;
+    if (!st.isFile() || st.size === 0) return null;
   } catch {
-    return false;
+    return null;
   }
   const other = readRegularFileBounded(sibling, maxBytes);
   // A `.jsonl` this run cannot read reports its own error; the older copy still must not replace its page.
-  if (!other.ok) return legacy;
+  if (!other.ok) return legacy ? sibling : null;
   const [json, jsonl] = (legacy ? [text, other.text] : [other.text, text]).map(recordedMessages) as [ReturnType<typeof recordedMessages>, ReturnType<typeof recordedMessages>];
-  if (!json.sessionId || json.sessionId !== jsonl.sessionId) return false;
+  if (!json.sessionId || json.sessionId !== jsonl.sessionId) return null;
   const cutShort = jsonl.ids.size < json.ids.size && [...jsonl.ids].every((id) => json.ids.has(id));
-  return legacy ? !cutShort : cutShort;
+  return legacy !== cutShort ? sibling : null;
 }
 
 export const geminiCliAdapter: TranscriptAdapter = {
@@ -585,8 +585,9 @@ export const geminiCliAdapter: TranscriptAdapter = {
       return { bytesRead, skippedLines: 0, truncated: false, sessions: 0, expectedEmpty: true, zeroSessionsReason: 'empty file' };
     }
 
-    if (isSupersededByResumePair(path, text, maxBytes)) {
-      return { bytesRead, skippedLines: 0, truncated: false, sessions: 0, expectedEmpty: true, zeroSessionsReason: 'the session is read from the file of the same name beside this one (a resumed legacy session)' };
+    const readFrom = supersedingResumeFile(path, text, maxBytes);
+    if (readFrom) {
+      return { readFrom, bytesRead, skippedLines: 0, truncated: false, sessions: 0, expectedEmpty: true, zeroSessionsReason: 'the session is read from the file of the same name beside this one (a resumed legacy session)' };
     }
 
     const meta: GeminiMetadata = {};

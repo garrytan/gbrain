@@ -65,7 +65,7 @@ import { parseTranscriptMaxBytes, validateTranscriptMaxBytes } from './byte-cap.
 import { isCodexGuardianIncluded } from './codex.ts';
 import { createHermesSnapshotPool, type HermesSnapshotPool } from './hermes-snapshot.ts';
 import { mergeMessageVoiceMetadata, transcriptFullId, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from './types.ts';
-import { archivedMessagesLost, archiveMessageId } from './archive-message-id.ts';
+import { archivedDayKept, archiveMessageId, KEPT_REASON } from './archive-message-id.ts';
 import {
   collectDayVoiceLinks,
   upsertPageVoiceRefLinks,
@@ -882,7 +882,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     await flushWrites(engine, opts, { sourceId, writeMode, root: source.local_path, context, shared: privacy.shared }, batch);
     for (const w of batch) {
       if ((w.outcome.status !== 'written' && w.outcome.status !== 'accepted') || !w.ledger) continue;
-      ledger.set(w.ledger.harness + '.' + w.ledger.conversation_key_hash + '.' + w.ledger.day, w.ledger);
+      ledger.set(w.ledger.harness + '.' + w.ledger.conversation_key_hash + '.' + w.ledger.day, w.outcome.status === 'accepted' ? { ...w.ledger, pending: { requests: w.pending ?? [], hash: '', complete: false } } : w.ledger);
       touched.add(w.outcome.day);
       if (embedLive && w.outcome.status === 'written') {
         for (const part of w.parts) embedSlugs.add(part.slug);
@@ -960,7 +960,8 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     if (todo.length === 0) continue;
     const outcomes = todo.map(day => ({ harness: entry.harness, conversation_key_hash: hash, day, status: 'planned' as ArchiveDayStatus } as ArchiveDayOutcome));
     pending.push(...outcomes);
-    const prior = (day: string) => ledger.get(entry.harness + '.' + hash + '.' + day);
+    const key = (day: string) => entry.harness + '.' + hash + '.' + day;
+    const prior = (day: string) => ledger.get(key(day));
     if (privacy.shared && !privacy.owner) {
       for (const o of outcomes) await hold(o, { code: 'archive_owner_unset', message: 'The brain is shared and names no owner member.' }, prior(o.day));
       continue;
@@ -988,7 +989,9 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     const readableBy = await readersFor(engine, privacy, conv, groups);
     const slices = new Map(sliceSessionByDay(redacted.session.messages, tz.timezone).map(s => [s.day, s]));
     const raw = conv.session.messages.length === redacted.session.messages.length ? conv.session.messages : redacted.session.messages;
+    const waited = new Set<ArchiveDayOutcome>();
     for (const outcome of outcomes) {
+      if (waited.has(outcome)) await flushBatch();
       const slice = slices.get(outcome.day);
       if (!slice) { Object.assign(outcome, { status: 'error', code: 'archive_day_missing', message: 'the redacted session has no messages on this day' }); continue; }
       const complete = outcome.day < today;
@@ -1015,14 +1018,12 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       // stored Google and iMessage connector pages, not archived transcript days).
       ({ rendered, contentHash } = maybeKeepPlainArchiveDay(before?.hash, dayInput, rendered, contentHash));
       const allowMutableRewrite = conv.harness === 'gemini-cli' && (conv.session.meta.raw as { mutable_clean_parse?: unknown } | undefined)?.mutable_clean_parse === true;
-      const lost = !allowMutableRewrite && archivedMessagesLost(before, { ids, messages: rendered.messages, session: raw, filtered: conv.session.filteredMessageIds });
+      const kept = before?.hash && !allowMutableRewrite ? archivedDayKept(before, { ids, messages: rendered.messages, session: raw, filtered: conv.session.filteredMessageIds, days: slices, archivedIds: d => prior(d)?.pending ? undefined : prior(d)?.ids }) : null;
       const identity = { ids, source: daySignature(ids), ...(entry.positions ? { positions: true } : {}) };
-      if (before?.hash && lost) {
-        outcome.status = 'kept';
-        outcome.message = 'the source no longer holds every message the archive wrote for this day (a reset or compaction); the archived page is kept';
-        continue;
-      }
-      if (dryRun) { outcome.status = 'planned'; continue; }
+      // The day a message moved to may be later in this loop, so a day that gave one up is looked at again after it.
+      if (kept === 'moved' && !waited.has(outcome)) { waited.add(outcome); outcomes.push(outcome); continue; }
+      if (kept) { Object.assign(outcome, { status: 'kept', message: KEPT_REASON[kept] }); continue; }
+      if (dryRun) { ledger.set(key(outcome.day), { ...before, source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day, ...identity }); outcome.status = 'planned'; continue; }
       if (before?.pending && !before.hash && before.pending.hash === contentHash) {
         const states = (await engine.executeRaw<{ state: string }>('SELECT state FROM persistence_requests WHERE request_id::text = ANY($1::text[])', [before.pending.requests])).map(r => r.state);
         if (states.length === before.pending.requests.length && states.every(s => s === 'committed')) {
@@ -1031,7 +1032,8 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
             await upsertPageVoiceRefLinks(engine, { sourceId, slug: rendered.baseSlug, links: voiceLinks });
           }
           const { pending, ...rest } = before;
-          await writeLedger(engine, { ...rest, hash: pending.hash, complete: pending.complete });
+          ledger.set(key(outcome.day), { ...rest, hash: pending.hash, complete: pending.complete });
+          await writeLedger(engine, prior(outcome.day)!);
           outcome.status = 'unchanged';
           if (hold === 'release') await releaseOpenDayHold(engine, sourceId, rendered.parts.map(p => p.slug));
           if (pendingPageReady && opts.mode === 'run' && !dryRun && !privacy.shared && !(context?.config && isThinClient(context.config))) {

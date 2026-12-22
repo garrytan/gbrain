@@ -55,6 +55,20 @@ for (const backend of testBackends()) describe(`[${backend}] a Gemini CLI sessio
     expect((await ingest(orders()[i]!)).pages).toMatchObject({ imported: 0, skipped: 1 });
   }, 120_000);
 
+  test('selecting only the .json imports the whole session from the .jsonl beside it', async () => {
+    writeFileSync(jsonl, line(header) + before.map(line).join('') + after.map(line).join(''));
+    const result = await ingest([json]);
+    expect(result).toMatchObject({ sessionsSeen: 1, sessionsImported: 1, cleanScan: true });
+    expect(result.files.map(f => f.path)).toEqual([json, jsonl]);
+    expect((await bodies()).join('\n')).toContain('Moved.');
+  }, 120_000);
+
+  test('selecting only a .jsonl cut short imports the session from the .json beside it', async () => {
+    writeFileSync(jsonl, line(header) + line(before[0]));
+    expect(await ingest([jsonl])).toMatchObject({ sessionsSeen: 1, sessionsImported: 1, cleanScan: true });
+    expect((await bodies()).join('\n')).toContain('Milestone 1 ships next week.');
+  }, 120_000);
+
   test('messages rewound after the resume stay out of the page', async () => {
     writeFileSync(jsonl, line(header) + before.map(line).join('') + line({ $rewindTo: 'm2' }) + line(after[0]));
     await ingest([jsonl, json]);

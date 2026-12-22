@@ -268,11 +268,11 @@ export async function runTranscriptsIngest(
   let ownerStamp: SpeakerOwnerStamp | null | undefined;
 
   const includeGuardian = opts.includeGuardian ?? await isCodexGuardianIncluded(engine);
-  const total = opts.paths.length;
+  const paths = [...opts.paths];
   let done = 0;
   let newWorkSessions = 0;
 
-  for (const path of opts.paths) {
+  for (const path of paths) {
     if (limitTruncated) break;
     const fileOutcome: IngestFileOutcome = {
       path,
@@ -293,7 +293,7 @@ export async function runTranscriptsIngest(
       result.erroredFiles++;
       result.cleanScan = false;
       done++;
-      opts.onFileDone?.(done, total, path);
+      opts.onFileDone?.(done, paths.length, path);
       continue;
     }
     fileOutcome.format = detected.adapter.format;
@@ -412,7 +412,10 @@ export async function runTranscriptsIngest(
 
         step = await gen.next();
       }
-      if (step.done && step.value) applyFileDiagnostics(step.value, fileOutcome, result);
+      if (step.done && step.value) {
+        applyFileDiagnostics(step.value, fileOutcome, result);
+        if (step.value.readFrom && !paths.includes(step.value.readFrom)) paths.push(step.value.readFrom);
+      }
     } catch (err) {
       if (classifyItemFailure(err).scope === 'run') throw err;
       fileOutcome.error = err instanceof Error ? err.message : String(err);
@@ -421,7 +424,7 @@ export async function runTranscriptsIngest(
     }
 
     done++;
-    opts.onFileDone?.(done, total, path);
+    opts.onFileDone?.(done, paths.length, path);
   }
 
   if (opts.dryRun) result.cleanScan = false; // dry-runs never advance watermarks
