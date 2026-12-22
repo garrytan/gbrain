@@ -32,9 +32,9 @@ class Refusal extends Error {
 const refused = (e: Refusal): CallToolResult =>
   ({ isError: true, content: [{ type: 'text', text: JSON.stringify({ code: e.code, message: e.message, suggestion: e.suggestion }) }] });
 
-/** Replace the secret in every string of a service's answer. */
+/** Replace the secret wherever it appears in a service's answer, object keys included. */
 function withoutSecret<T>(value: T, secret: string): T {
-  return JSON.parse(JSON.stringify(value), (_k, v) => typeof v === 'string' ? v.replaceAll(secret, '[REDACTED]') : v) as T;
+  return JSON.parse(JSON.stringify(value).replaceAll(JSON.stringify(secret).slice(1, -1), '[REDACTED]')) as T;
 }
 
 /** Whether a failed tools/call certainly did not run: the connection never opened, or the service refused the request. */

@@ -156,9 +156,10 @@ describe('service connect', () => {
     const { client } = await connect('claude-code');
     await names(client);
     tracker.setMode('echo_authorization');
-    const r = await call(client, 'tracker__list_issues');
+    const r = await client.callTool({ name: 'tracker__list_issues', arguments: {} });
     expect(r.isError).toBe(true);
-    expect(r.text).not.toContain(TRACKER_TOKEN);
+    expect(JSON.stringify(r)).toContain('as an object key');
+    expect(JSON.stringify(r)).not.toContain(TRACKER_TOKEN);
   });
 
   test('it runs with no brain and creates none', async () => {

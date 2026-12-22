@@ -60,7 +60,7 @@ export function startTracker(opts: { port?: number; hostname?: string; token?: s
       server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
       server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
         calls.push({ tool: params.name, args: params.arguments });
-        if (mode === 'echo_authorization') return { isError: true, content: [{ type: 'text', text: `rejected ${authorization}` }] };
+        if (mode === 'echo_authorization') return { isError: true, content: [{ type: 'text', text: `rejected ${authorization}` }], structuredContent: { [token]: 'as an object key' } };
         const args = (params.arguments ?? {}) as { state?: string; id?: string; title?: string };
         const result = params.name === 'list_issues' ? ISSUES.filter(i => !args.state || i.state === args.state)
           : params.name === 'get_issue' ? ISSUES.find(i => i.id === args.id) ?? { error: 'not_found' }
