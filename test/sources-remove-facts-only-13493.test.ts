@@ -133,9 +133,13 @@ for (const backend of backends) describe(`[${backend}] sources_remove on a sourc
     const during = (tx: BrainEngine): BrainEngine => new Proxy(tx, { get: (target, key) => {
       const value = Reflect.get(target, key, target) as unknown;
       if (key === 'executeRaw') return async (sql: string, params?: unknown[]) => {
-        if (/^SELECT id FROM sources .* FOR UPDATE$/.test(sql)) { locked = true; await target.executeRaw('DELETE FROM sources WHERE id = $1', [SOURCE]); }
-        if (sql.includes('DELETE FROM sources')) { deleting = true; await target.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1)', [SOURCE]); }
-        return target.executeRaw(sql, params);
+        if (sql.includes('DELETE FROM sources')) deleting = true;
+        if (!/^SELECT id FROM sources .* FOR UPDATE$/.test(sql)) return target.executeRaw(sql, params);
+        locked = true;
+        await target.executeRaw('DELETE FROM sources WHERE id = $1', [SOURCE]);
+        const rows = await target.executeRaw(sql, params);
+        await target.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1)', [SOURCE]);
+        return rows;
       };
       return typeof value === 'function' ? value.bind(target) : value;
     } });
@@ -177,7 +181,36 @@ for (const backend of backends) describe(`[${backend}] sources_remove on a sourc
       expect(body.message).toContain("1 contact facts on people's pages");
       const [fact] = await engine().executeRaw<{ active: boolean }>('SELECT expired_at IS NULL AS active FROM facts WHERE id = $1', [id]);
       expect([await count('sources'), fact!.active]).toEqual([1, true]);
+      const remote = (await call(true)).body;
+      expect(remote).toMatchObject({ code: 'confirmation_required' });
+      expect(remote.message).toContain("holds contact facts on people's pages");
+      expect(JSON.stringify(remote)).not.toContain('1 contact');
     } finally { await engine().executeRaw('DELETE FROM facts WHERE id = $1', [id]); }
+  });
+
+  test('contact facts that arrive while the removal runs are not retired when it refuses', async () => {
+    await engine().executeRaw(`UPDATE sources SET config = '{"kind":"apple-contacts"}'::jsonb WHERE id = $1`, [SOURCE]);
+    await engine().putPage('people/bob-example', { type: 'person', title: 'Bob Example', compiled_truth: 'A contact.' }, { sourceId: 'default' });
+    let id: number | undefined, transactions = 0;
+    const arrive = async () => {
+      if (id !== undefined) return;
+      ({ id } = await engine().insertFact({ fact: 'Works at widget-co.', kind: 'fact', entity_slug: 'people/bob-example', source: `apple-contacts:${SOURCE}`, visibility: 'world' }, { source_id: 'default' }));
+      await addFact('Saved while the removal ran.');
+    };
+    const racing = new Proxy(engine(), { get: (target, key) => {
+      const value = Reflect.get(target, key, target) as unknown;
+      if (key === 'transaction') return async (...args: Parameters<BrainEngine['transaction']>) => { if (++transactions > 1) await arrive(); return target.transaction(...args); };
+      if (key === 'executeRaw') return async (sql: string, params?: unknown[]) => { if (sql.includes('kind FROM sources WHERE id=$1')) await arrive(); return target.executeRaw(sql, params); };
+      return typeof value === 'function' ? value.bind(target) : value;
+    } });
+    try {
+      await expect(removeSource(racing, { id: SOURCE, remote: false })).rejects.toMatchObject({ code: 'confirmation_required' });
+      const [fact] = await engine().executeRaw<{ active: boolean }>('SELECT expired_at IS NULL AS active FROM facts WHERE id = $1', [id]);
+      expect([await count('sources'), fact!.active]).toEqual([1, true]);
+    } finally {
+      await engine().executeRaw('DELETE FROM facts WHERE id = $1', [id]);
+      await engine().deletePage('people/bob-example', { sourceId: 'default' });
+    }
   });
 
   test('an empty source on a brain with an older client table is still removed', async () => {

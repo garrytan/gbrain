@@ -41,12 +41,13 @@ async function ownedRecord(engine: Exec, sourceId: string) {
  * sync of an owned-folder source that is still reading Messages cannot commit day files after the folder and the row
  * are gone, even during a first import that has recorded nothing yet. A busy lock refuses with nothing removed. Any
  * other kind of source takes no lock. An apple-contacts source first retires the rows it wrote on person pages, and a
- * row it cannot retire throws with the row kept.
+ * row it cannot retire throws with the row kept. `emptyOnly` (an unconfirmed removal) takes nothing out (with `keep` it still says that the files stay): `deleteRow`
+ * refuses, under the same lock, a source that holds anything.
  */
 export async function removeOwnedFolderThen<T>(
   engine: BrainEngine,
   sourceId: string,
-  opts: { keep?: boolean; cleanupOperation?: SourceCleanupOperation; cleanupHolder?: string; existingClaim?: ActiveCleanupClaimRef | null },
+  opts: { keep?: boolean; emptyOnly?: boolean; cleanupOperation?: SourceCleanupOperation; cleanupHolder?: string; existingClaim?: ActiveCleanupClaimRef | null },
   deleteRow: (claim: ActiveCleanupClaimRef | null) => Promise<T>,
 ): Promise<T> {
   return withSourceCleanupClaim(
@@ -59,8 +60,8 @@ export async function removeOwnedFolderThen<T>(
     },
     async (claim) => {
       const work = async () => {
-        await (await import('../apple-contacts/person-facts.ts')).retirePersonFactsBeforeRemove(engine, sourceId);
-        await removeOwnedFolder(engine, sourceId, opts);
+        if (!opts.emptyOnly) await (await import('../apple-contacts/person-facts.ts')).retirePersonFactsBeforeRemove(engine, sourceId);
+        if (!opts.emptyOnly || opts.keep) await removeOwnedFolder(engine, sourceId, opts);
         return deleteRow(claim);
       };
       if (!(await ownedSource(engine, sourceId))) return work();

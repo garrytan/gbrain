@@ -1022,12 +1022,15 @@ async function countRemoval(engine: BrainEngine, id: string): Promise<{ pages: n
     holds: [pages && `${pages} pages`, facts && `${facts} facts`, files && `${files} files`, ...describeOtherSaved(other)].filter(Boolean).join(', ') || null };
 }
 
-/** What the removal takes out besides the source row's own data: files in its folder in the brain repository, and contact facts on people's pages. */
-async function countRemovalElsewhere(engine: BrainEngine, id: string, keepStorage: boolean | undefined): Promise<string | null> {
-  const files = keepStorage ? 0 : await (await import('./owned-folder/remove.ts')).previewOwnedRemoval(engine, id);
+/**
+ * What the removal takes out besides the source row's own data: files in its folder in the brain repository, and contact
+ * facts on people's pages. Those pages can lie outside a remote caller's sources, so it learns that there are facts, not how many.
+ */
+async function countRemovalElsewhere(engine: BrainEngine, id: string, opts: { keepStorage?: boolean; remote?: boolean }): Promise<string | null> {
+  const files = opts.keepStorage ? 0 : await (await import('./owned-folder/remove.ts')).previewOwnedRemoval(engine, id);
   const [src] = await engine.executeRaw<{ kind: string | null }>("SELECT config->>'kind' AS kind FROM sources WHERE id = $1", [id]);
   const facts = src?.kind === 'apple-contacts' ? await (await import('./apple-contacts/person-facts.ts')).countPersonFacts(engine, id) : 0;
-  return [files && `${files} files in its folder`, facts && `${facts} contact facts on people's pages`].filter(Boolean).join(', ') || null;
+  return [files && `${files} files in its folder`, facts && `${opts.remote === false ? `${facts} ` : ''}contact facts on people's pages`].filter(Boolean).join(', ') || null;
 }
 
 /**
@@ -1103,7 +1106,7 @@ export async function removeSource(
     const all = parts.filter(Boolean).join(', ');
     if (all) throw new SourceRemovalUnconfirmedError(opts.id, all);
   };
-  if (!confirmed) refuseUnconfirmed(holds, await countRemovalElsewhere(engine, opts.id, opts.keepStorage));
+  if (!confirmed) refuseUnconfirmed(holds, await countRemovalElsewhere(engine, opts.id, opts));
 
   const remoteUrl = getRemoteUrl(src.config);
   const ghCfg = (typeof src.config === 'string' ? JSON.parse(src.config) : (src.config ?? {})) as Record<string, unknown>;
@@ -1136,20 +1139,18 @@ export async function removeSource(
   const deleted = await withSourceCleanupClaim(
     engine,
     { sourceId: opts.id, operation: 'remove', holder: 'unmanaged:sources-ops' },
-    async (claim) => {
-      const { removeOwnedFolderThen } = await import('./owned-folder/remove.ts');
-      // Counted again before the cleanup, so a refusal leaves the folder and people's pages as they were.
-      if (!confirmed) refuseUnconfirmed((await countRemoval(engine, opts.id)).holds, await countRemovalElsewhere(engine, opts.id, opts.keepStorage));
-      return removeOwnedFolderThen(engine, opts.id, { keep: opts.keepStorage, existingClaim: claim }, async (activeClaim) => {
+    (claim) => import('./owned-folder/remove.ts').then(({ removeOwnedFolderThen }) =>
+      removeOwnedFolderThen(engine, opts.id, { keep: opts.keepStorage, emptyOnly: !confirmed, existingClaim: claim }, async (activeClaim) => {
         if (confirmed) return deleteSourceRow(engine, opts.id, { claim: activeClaim });
         // Unconfirmed, only an empty source goes: the row lock makes a write into it finish first or fail, so the count is final.
         return engine.transaction(async (tx) => {
-          await tx.executeRaw('SELECT id FROM sources WHERE id = $1 FOR UPDATE', [opts.id]);
-          refuseUnconfirmed((await countRemoval(tx, opts.id)).holds);
+          const [locked] = await tx.executeRaw('SELECT id FROM sources WHERE id = $1 FOR UPDATE', [opts.id]);
+          if (!locked) throw new SourceOpError('not_found', `Source "${opts.id}" not found.`);
+          refuseUnconfirmed((await countRemoval(tx, opts.id)).holds, await countRemovalElsewhere(tx, opts.id, opts));
+          await (await import('./apple-contacts/person-facts.ts')).writePersonFactHolders(tx, opts.id, {});
           return deleteSourceRow(tx, opts.id, { claim: activeClaim });
         });
-      });
-    },
+      })),
   );
 
   if (deleted && opts.remote === false) {
