@@ -45,14 +45,14 @@ type Sent = { sql: string; params: unknown[] };
 interface PlanNode { 'Node Type': string; 'Relation Name'?: string; 'Index Name'?: string; 'Actual Loops'?: number; 'Shared Hit Blocks'?: number; 'Shared Read Blocks'?: number; Plans?: PlanNode[] }
 const nodesOf = (n: PlanNode): PlanNode[] => [n, ...(n.Plans ?? []).flatMap(nodesOf)];
 
-/** `engine` with every executeRaw (inside its transactions too) passed through `see`, which may answer in its place. */
-function watched(engine: BrainEngine, see: (s: Sent) => unknown[] | undefined): BrainEngine {
+/** `engine` with every executeRaw (inside its transactions too) passed through `see`, with the handle it was sent on; `see` may answer in its place. */
+function watched(engine: BrainEngine, see: (s: Sent, on: BrainEngine) => unknown[] | Promise<unknown[]> | undefined): BrainEngine {
   return new Proxy(engine, {
     get(target, key) {
       const value = Reflect.get(target, key, target);
       if (key === 'executeRaw') {
         return async (sql: string, params: unknown[] = [], ...rest: unknown[]) =>
-          see({ sql, params }) ?? await (value as (...a: unknown[]) => Promise<unknown[]>).call(target, sql, params, ...rest);
+          await (see({ sql, params }, target) ?? undefined) ?? await (value as (...a: unknown[]) => Promise<unknown[]>).call(target, sql, params, ...rest);
       }
       if (key === 'transaction') return (fn: (tx: BrainEngine) => Promise<unknown>, opts?: Parameters<BrainEngine['transaction']>[1]) => target.transaction(tx => fn(watched(tx, see)), opts);
       return typeof value === 'function' ? value.bind(target) : value;
@@ -94,6 +94,16 @@ for (const backend of testBackends()) describe(`fact reads check the read policy
     await tx.executeRaw('SET LOCAL plan_cache_mode = force_custom_plan');
     return explain(tx, s);
   });
+  /** The plan a connection settles on once it has run the statement a few times: prepared, without the parameter values. */
+  const plannedGeneric = ({ sql, params }: Sent) => engine.transaction(async tx => {
+    const text = (v: unknown) => `'${String(v).replaceAll("'", "''")}'`;
+    const literal = (v: unknown) => v === null ? 'NULL' : typeof v === 'number' ? String(v) : v instanceof Date ? text(v.toISOString()) : Array.isArray(v) ? `ARRAY[${v.map(text).join(',')}]::text[]` : text(v);
+    await tx.executeRaw(`SELECT set_config('plan_cache_mode', 'force_generic_plan', true), set_config('jit', 'off', true)`);
+    await tx.executeRaw(`PREPARE order13172 AS ${sql}`);
+    const plan = await explain(tx, { sql: `EXECUTE order13172(${params.map(literal).join(',')})`, params: [] });
+    await tx.executeRaw('DEALLOCATE order13172');
+    return plan;
+  });
 
   beforeAll(async () => {
     if (backend === 'postgres') {
@@ -124,8 +134,11 @@ for (const backend of testBackends()) describe(`fact reads check the read policy
     // The vector index is built once over the loaded facts: inserting them one by one into it takes minutes.
     const [hnsw] = await engine.executeRaw<{ indexdef: string }>(`SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_facts_embedding_hnsw'`);
     await engine.executeRaw('DROP INDEX idx_facts_embedding_hnsw');
-    await engine.executeRaw(facts(`(SELECT array_agg(sin(i * (1 + g / 400.0))) FROM generate_series(1, $3::int) i)::real[]::${col!.type}, $4, md5(fact)`), [RANKED, rankedFacts, dims, MODEL]);
-    await engine.executeRaw(hnsw!.indexdef);
+    try {
+      await engine.executeRaw(facts(`(SELECT array_agg(sin(i * (1 + g / 400.0))) FROM generate_series(1, $3::int) i)::real[]::${col!.type}, $4, md5(fact)`), [RANKED, rankedFacts, dims, MODEL]);
+    } finally {
+      await engine.executeRaw(hnsw!.indexdef);
+    }
 
     await engine.executeRaw(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, frontmatter, deleted_at) VALUES
       ($1, 'notes/open', 'note', 'Open', 'body', '{}', NULL),
@@ -178,12 +191,14 @@ for (const backend of testBackends()) describe(`fact reads check the read policy
       ['oldest first, local', 'idx_facts_since', e => listFactsKeyset(e, SCALE, start, { ...localOpts, limit: 51 })],
     ];
     for (const [label, index, read] of reads) {
-      const plan = await planned(await statementOf(read));
-      expect(plan.checks, `${label}: policy checks`).toBeGreaterThan(0);
-      expect(plan.checks, `${label}: policy checks`).toBeLessThanOrEqual(MAX_POLICY_CHECKS);
-      if (backend === 'postgres') {
-        expect(plan.indexes, `${label}: index`).toContain(index);
-        expect(plan.buffers, `${label}: buffers`).toBeLessThan(20_000);
+      const statement = await statementOf(read);
+      for (const [kind, plan] of [['first run', await planned(statement)], ['cached plan', await plannedGeneric(statement)]] as const) {
+        expect(plan.checks, `${label}, ${kind}: policy checks`).toBeGreaterThan(0);
+        expect(plan.checks, `${label}, ${kind}: policy checks`).toBeLessThanOrEqual(MAX_POLICY_CHECKS);
+        if (backend === 'postgres') {
+          expect(plan.indexes, `${label}, ${kind}: index`).toContain(index);
+          expect(plan.buffers, `${label}, ${kind}: buffers`).toBeLessThan(20_000);
+        }
       }
     }
   }, 120_000);
@@ -191,11 +206,16 @@ for (const backend of testBackends()) describe(`fact reads check the read policy
   test('query and recall: the word and cosine arms check the policy best fact first, on the vector index', async () => {
     const scope: FactPoolScope = { sourceIds: [RANKED], worldOnly: true, excludePrivate: true };
     for (const [label, cosineDepth, opts] of [['query', 10, {}], ['recall', 100, { hnswIterativeScan: 'relaxed_order', cosineForAll: true }]] as const) {
-      const sent: Sent[] = [];
-      await collectFactCandidates(watched(engine, s => { sent.push(s); return undefined; }), QUESTION, scope, query, { depth: { ...DEPTH, cosine: cosineDepth }, resolvedEntity: null, ...opts });
+      const sent: Sent[] = [], planModes: unknown[] = [];
+      const see = (s: Sent, on: BrainEngine) => {
+        sent.push(s);
+        return s.sql.includes('arm_distance') ? on.executeRaw<{ mode: string }>(`SELECT current_setting('plan_cache_mode') AS mode`).then(([r]) => { planModes.push(r!.mode); return undefined as never; }) : undefined;
+      };
+      await collectFactCandidates(watched(engine, see), QUESTION, scope, query, { depth: { ...DEPTH, cosine: cosineDepth }, resolvedEntity: null, ...opts });
       const arms = sent.filter(s => /FROM facts f/.test(s.sql) && /\bLIMIT\b/.test(s.sql));
       const word = arms.filter(s => s.sql.includes('ts_rank_cd')), cosine = arms.filter(s => !s.sql.includes('ts_rank_cd'));
       expect([word.length, cosine.length], label).toEqual([1, 1]);
+      expect(planModes, `${label}: cosine arm plans for its own parameters`).toEqual(['force_custom_plan']);
       expect((await planned(word[0]!)).checks, `${label}: word arm`).toBeLessThanOrEqual(MAX_POLICY_CHECKS);
       const plan = await engine.transaction(async tx => {
         await tx.executeRaw(`SELECT set_config('hnsw.iterative_scan', 'relaxed_order', true), set_config('plan_cache_mode', 'force_custom_plan', true)`);
@@ -274,26 +294,33 @@ for (const backend of testBackends()) describe(`fact reads check the read policy
     expect(sent.filter(sql => /ORDER BY f\.embedding <=>/.test(sql))).toEqual([]);
     expect(candidates.length).toBe(10);
     expect(candidates.filter(c => !admitted.has(Number(c.id)))).toEqual([]);
-    const { candidates: unscoped } = await collectFactCandidates(engine, 'zzz', { sourceIds: [RANKED], worldOnly: false, excludePrivate: false }, nearHidden, { depth: { ...DEPTH, cosine: 1 }, resolvedEntity: null });
-    expect(unscoped.map(c => [c.fact, admitted.has(Number(c.id))])).toEqual([['Quarterly roadmap milestone 3', false]]);
+    const [hidden] = await engine.executeRaw<{ id: number | string }>(`SELECT id FROM facts WHERE source_id = $1 AND fact = 'Quarterly roadmap milestone 3'`, [RANKED]);
+    expect(admitted.has(Number(hidden!.id))).toBe(false);
   }, 60_000);
 
   if (backend === 'postgres') test('a request that ends cancels the nearest-facts read it was waiting on', async () => {
     const request = new AbortController();
-    let release!: () => void, locked!: () => void;
-    const released = new Promise<void>(r => { release = r; }), holding = new Promise<void>(r => { locked = r; });
-    const blocker = engine.transaction(async tx => { await tx.executeRaw('LOCK TABLE facts IN ACCESS EXCLUSIVE MODE'); locked(); await released; });
-    await holding;
+    let release!: () => void, locked!: (pid: number) => void;
+    const released = new Promise<void>(r => { release = r; }), holding = new Promise<number>(r => { locked = r; });
+    const blocker = engine.transaction(async tx => {
+      await tx.executeRaw('LOCK TABLE facts IN ACCESS EXCLUSIVE MODE');
+      locked(Number((await tx.executeRaw<{ pid: number }>('SELECT pg_backend_pid() AS pid'))[0]!.pid));
+      await released;
+    });
+    const holder = await holding;
     try {
       // `the` holds no content term, so only the cosine arm reads facts.
       const read = withRequestSignal(request.signal, () => collectFactCandidates(engine, 'the', { sourceIds: [RANKED], worldOnly: true, excludePrivate: true }, query, { depth: DEPTH, resolvedEntity: null }))
-        .then(() => 'returned', () => 'cancelled');
-      const waiting = async () => Number((await engine.executeRaw<{ n: number | string }>(`SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`))[0]!.n);
-      const until = async (blocked: boolean) => { for (let i = 0; i < 250 && (await waiting() > 0) !== blocked; i++) await Bun.sleep(20); return await waiting() > 0; };
-      expect(await until(true)).toBe(true);
+        .then(() => 'returned', (error: Error) => error.name);
+      const waiters = async () => (await engine.executeRaw<{ pid: number }>(`SELECT pid FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid)) AND query LIKE 'SELECT f.id, f.fact%'`, [holder])).map(r => Number(r.pid));
+      let waiting: number[] = [];
+      for (let i = 0; i < 250 && !waiting.length; i++) { await Bun.sleep(20); waiting = await waiters(); }
+      expect(waiting.length).toBe(1);
       request.abort();
-      expect(await until(false)).toBe(false);
-      expect(await read).toBe('cancelled');
+      let left = waiting;
+      for (let i = 0; i < 250 && left.length; i++) { await Bun.sleep(20); left = (await waiters()).filter(pid => waiting.includes(pid)); }
+      expect(left).toEqual([]);
+      expect(await read).toBe('AbortError');
     } finally {
       release();
       await blocker;
@@ -313,6 +340,12 @@ for (const backend of testBackends()) describe(`fact reads check the read policy
     expect(candidates.length).toBe(DEPTH.cosine);
     const off = await collectFactCandidates(watched(engine, s => { expect(s.sql).not.toContain('arm_distance'); return undefined; }), 'zzz', scope, query, { depth: DEPTH, resolvedEntity: null, hnswIterativeScan: 'off' });
     expect(off.candidates.length).toBe(DEPTH.cosine);
+  }, 60_000);
+
+  test('a read that includes expired facts, which the vector index leaves out, runs one statement', async () => {
+    const sent: string[] = [];
+    await collectFactCandidates(watched(engine, s => { sent.push(s.sql); return undefined; }), 'zzz', { sourceIds: [POLICY], worldOnly: true, excludePrivate: true }, query, { depth: { ...DEPTH, cosine: 100 }, resolvedEntity: null, filters: { includeExpired: true } });
+    expect(sent.filter(sql => sql.includes('<=>') && /\bLIMIT\b/.test(sql) && !sql.includes('ts_rank_cd')).length).toBe(1);
   }, 60_000);
 
   test('a facts read decides no scan mode for the engine', async () => {

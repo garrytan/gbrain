@@ -155,6 +155,7 @@ const VETTED_BUILDERS: Record<string, string> = {
   heldWorldEligibleClaimSql: 'src/core/eligibility/fence-overlay.ts: world-eligible fence-claim sibling check over constant key column aliases, composed from projectionEligibleSql and factOriginAllowedInSourceSql; no values',
   embeddingCandidateWhere: 'src/core/engine-sql/persistence-effect-scans.ts: the constant stale-embedding-effect predicate; its error codes pass assertCandidateCodes (each code must match /^[a-z0-9_]+$/) before they are spliced into the text[] literal; no caller values',
   outcomeMarkerSql: 'src/core/facts/audit-sources.ts: constant checkpoint-row predicate over a caller facts alias; the source and fact lists are module constants',
+  notAuditRowSql: 'src/core/facts/audit-sources.ts: constant audit-row filter over the facts table; the source list is a module constant, and no value is spliced',
   unbackedEntitySql: 'src/core/facts/withdrawal-schema.ts: constant unbacked-name-key predicate over a caller facts alias; the callers pass constant aliases',
   remoteProvenanceFloorSql: 'src/core/search/private-visibility.ts: constant remote provenance floor (private-provenance filter plus labelled-only) over a caller facts alias',
   remoteEntityFloorSql: 'src/core/access/member-facts.ts: callerless strict entity-page floor (readPolicyFragment with empty identity, hidePrivate=true, restricted=true) over a caller facts alias; no values',

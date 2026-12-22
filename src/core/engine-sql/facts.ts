@@ -21,7 +21,7 @@ import type {
 } from '../engine.ts';
 import { MAX_SEARCH_LIMIT, clampSearchLimit } from '../engine.ts';
 import { tryParseEmbedding } from '../utils.ts';
-import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
+import { AUDIT_ROW_SOURCES, notAuditRowSql } from '../facts/audit-sources.ts';
 import { resolveSupersededByRow, isInt4RowRef, supersessionChainOf, type SupersedeTarget } from '../facts/supersede-resolve.ts';
 import { escapeLikePattern } from '../cjk.ts';
 import { getFtsLanguage } from '../fts-language.ts';
@@ -94,7 +94,7 @@ function recallNarrowing(opts: RecallFactReadOpts | undefined) {
   return sqlFragment`${opts?.entitySlug != null ? sqlFragment` AND entity_slug = ${opts.entitySlug}` : sqlFragment``}${
     opts?.sourceMarkdownSlug != null ? sqlFragment` AND source_markdown_slug = ${opts.sourceMarkdownSlug}` : sqlFragment``}${
     opts?.sessionId ? sqlFragment` AND source_session = ${opts.sessionId}` : sqlFragment``}${
-    opts?.excludeAuditRows ? sqlFragment` AND source != ALL(${AUDIT_ROW_SOURCES}::text[])` : sqlFragment``}${
+    opts?.excludeAuditRows ? sqlFragment` AND ${trustedSql(notAuditRowSql())}` : sqlFragment``}${
     grep ? sqlFragment` AND fact ILIKE ${grep} ESCAPE '\\'` : sqlFragment``}${
     (opts as { ruleMetaOnly?: boolean } | undefined)?.ruleMetaOnly ? sqlFragment` AND context LIKE '%rule_meta:%'` : sqlFragment``}`;
 }

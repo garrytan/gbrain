@@ -386,14 +386,16 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
          SELECT f.*, f.embedding <=> $${n + 1}${vec.cast} AS arm_distance FROM facts f WHERE ${own} AND ${embedded} ORDER BY arm_distance LIMIT ${NEAREST_SCAN_ROWS}) f
         WHERE ${admitted} ORDER BY f.arm_distance LIMIT $${p.length + 1}`;
     return engine.transaction(async tx => {
-      const iterative = mode !== 'off'
-        && supportsHnswIterativeScan((await tx.executeRaw<{ extversion: string }>(VECTOR_EXTENSION_VERSION_SQL))[0]?.extversion);
+      // A cached generic plan cannot see the source arrays and leaves the vector index (see customPlan).
+      const [vector] = await tx.executeRaw<{ extversion: string | null }>(`SELECT set_config('plan_cache_mode', 'force_custom_plan', true), (${VECTOR_EXTENSION_VERSION_SQL}) AS extversion`);
+      const iterative = mode !== 'off' && supportsHnswIterativeScan(vector?.extversion ?? undefined);
       // Inside a transaction a statement takes no request signal by itself; without it an abandoned read keeps running on the server.
       const read = (sql: string) => tx.executeRaw<Row>(sql, bound, { jitOff: true, signal: requestSignal() });
       return withVectorSettings((s, v) => tx.executeRaw(s, v), iterative, opts.depth.cosine, NEAREST_SCAN_ROWS, async () => {
         // Without the iterative scan the index hands over ef_search facts and stops, so the policy stays in the scan. A walk
         // that ends short may have stopped at its bound among facts the caller may not read; the whole statement decides then.
-        if (iterative) {
+        // The vector index holds no expired fact, so a read that includes them has no walk to try.
+        if (iterative && !opts.filters?.includeExpired) {
           const rows = await read(nearestFirst);
           if (rows.length >= opts.depth.cosine) return rows;
         }
