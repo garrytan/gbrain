@@ -63,6 +63,7 @@ test/auth-create-member-scopes.test.ts
 test/backlinks-type-exists-gbra449.test.ts
 test/backstop-same-page-shadow-managed-6333.test.ts
 test/backup-restore-brain-id.test.ts
+test/backup-restore-source-settings.test.ts
 test/behavior-change-notice.test.ts
 test/belief-drift-derived-hidden.test.ts
 test/belief-ledger-append-owner.test.ts
@@ -137,17 +138,16 @@ test/decide/proposal-accept-pending-12216.serial.test.ts
 test/decide/proposal-locked-recheck-12003.test.ts
 test/declared-lineage-visibility.test.ts
 test/dedupe-collapse.test.ts
+test/dedupe-contact-link-stays-rejectable-13278.test.ts
 test/degraded-engine-recovered-surface-9224.test.ts
 test/delta-beliefs-link-context-2957.test.ts
 test/derived-facts-coverage-state.test.ts
 test/derived-facts-queue-loss.test.ts
 test/derived-facts-schema-foundation.test.ts
-test/derived-facts-slice-1c.test.ts
 test/derived-link-reconciliation.test.ts
 test/derived-origin-carry-managed.test.ts
 test/derived-origin-carry-private.test.ts
 test/derived-origin-recheck-plan.test.ts
-test/direct-database-url-mismatch.test.ts
 test/direct-pool-profile.test.ts
 test/doctor-access-pages-read-by-nobody.test.ts
 test/doctor-access-reach.test.ts
@@ -471,6 +471,7 @@ test/entity-company-auto-link.test.ts
 test/entity-dedupe-decisions.test.ts
 test/entity-dedupe-person-confirm.test.ts
 test/entity-duplicates-finder.test.ts
+test/entity-markdown-file-names-13278.test.ts
 test/eval-log-tables-parity.test.ts
 test/extract-all-stamp-intersection.serial.test.ts
 test/extract-atoms-concurrent-run-7923.test.ts
@@ -515,7 +516,6 @@ test/fence-absent-append-keeps-rows.test.ts
 test/fence-fact-append.test.ts
 test/fence-first-generation-8819.test.ts
 test/fence-hold-clears-in-sync-10067.test.ts
-test/fence-lossy-rewrite-refusal.test.ts
 test/fence-repair-receipts.test.ts
 test/fenced-embed-reuse-6961.test.ts
 test/file-drift-ghost-retire-and-delete-holds-11057.test.ts
@@ -1129,6 +1129,7 @@ test/requester-scope.test.ts
 test/restated-private-cross-entity-2891.test.ts
 test/retired-fact-history-10055.test.ts
 test/retrieval-coverage-notices.test.ts
+test/rules-approve-rerun-13264.test.ts
 test/run-child-engine-scope.test.ts
 test/salience-enrich-parity.test.ts
 test/schema-missing-tables.test.ts
@@ -1178,7 +1179,6 @@ test/shared-skills-import-closure.test.ts
 test/shared-skills-retention-capacity.test.ts
 test/shared-skills-source-opt-out.test.ts
 test/shared-skills-writer-boundary.test.ts
-test/slash-command-args-scrubber.test.ts
 test/slug-move-keeps-trust-9735.test.ts
 test/slug-spelling-index.test.ts
 test/source-lifecycle-dry-run-physical-root-6849.test.ts
@@ -1270,6 +1270,7 @@ test/sync-plain-directory-7973.test.ts
 test/sync-plain-directory-lock-8362.test.ts
 test/sync-prescreen-both-delta-6712.test.ts
 test/sync-prescreen-drift-6712.test.ts
+test/sync-rename-entering-source-12406.test.ts
 test/sync-restored-deleted-file-lc1.test.ts
 test/sync-restored-file-purge.test.ts
 test/sync-sigterm-gst2869.test.ts
@@ -1320,7 +1321,6 @@ test/unindexed-files-convergence-7149.test.ts
 test/unindexed-files.test.ts
 test/unsupported-write-previews.test.ts
 test/upgrade-foreign-oauth-table.test.ts
-test/upgrade-foreign-tasks-table.test.ts
 test/url-source-origin.test.ts
 test/utc-timezone-persistence-12465-11992.test.ts
 test/v273-validate-timeouts.test.ts
