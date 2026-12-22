@@ -66,6 +66,24 @@ export async function recordConnectorUpdate(db: BrainEngine, update: ConnectorUp
   return false;
 }
 
+/** #9552: the connectors whose imports queue fact extraction, as an unmanaged sync does; never Google mail or GitHub. */
+export function factsConnector(connector: string): boolean {
+  return connector === 'slack' || connector === 'meetings' || connector === 'imessage';
+}
+
+/**
+ * What a managed publication of a connector page means for its facts: `record` runs once the new text is installed, in the
+ * same transaction. A page that became private loses the facts written for its earlier readers, so its text is read again.
+ */
+export async function connectorPublicationUpdate(engine: BrainEngine, connector: string, sourceId: string, before: Page | undefined,
+  after: Pick<Page, 'compiled_truth' | 'frontmatter'>): Promise<{ becamePrivate: boolean; record?: (tx: BrainEngine) => Promise<unknown> }> {
+  const becamePrivate = after.frontmatter.visibility === 'private' && before?.frontmatter.visibility !== 'private';
+  const { probeDerivedCoverageSchemaSql } = await import('../engine-sql/derived-coverage.ts');
+  if (!before || before.deleted_at || !factsConnector(connector) || !await probeDerivedCoverageSchemaSql(engine).catch(() => false)) return { becamePrivate };
+  const onlyGrew = connector === 'slack' ? (await import('../slack/render.ts')).slackDayOnlyGrew : undefined;
+  return { becamePrivate, record: tx => recordConnectorUpdate(tx, { sourceId, before, after: after.compiled_truth, readersChanged: becamePrivate, onlyGrew }) };
+}
+
 /**
  * Retires the facts a page had before its last edit. The sync runs it right after the publication and the extraction
  * runs it before it reads, so a stop in between leaves nothing behind; facts written since the edit are never touched.

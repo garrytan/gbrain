@@ -270,7 +270,6 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
     } = await import('../../facts/durable-coverage.ts');
 
     const { connectorFactsSession, retireRewrittenPage } = await import('../../facts/retire.ts');
-
     const source = normalizeFactsOriginKind(typeof job.data.source === 'string' ? job.data.source : null);
     const pageId = Number(page.id);
     const readRevision = typeof (page as { knowledge_revision?: unknown }).knowledge_revision === 'string'

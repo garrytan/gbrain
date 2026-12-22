@@ -69,7 +69,6 @@ import { applyGateDecision, derivedGateConfig, derivedGateInput, emptyGateTally,
 import { decideFactWrite } from '../write-gate-store.ts';
 import { commitExtractionPlan, planExtraction, readPageWatermark, readUnreadMark, type ExtractionPlan, type InputTruncated } from '../extraction-watermark.ts';
 import { connectorFactsSession, retireFactsFromPage } from './retire.ts';
-import { fullReadWindows } from './backstop-segments.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { offRulePage } from '../rules/admission.ts';
 import { normalizeSlug } from '../utils.ts';
@@ -743,7 +742,7 @@ async function runPipeline(
   // Facts of a connector page stay while it only grows (recordConnectorUpdate), so a short one too is read from where the last read ended.
   const connectorPage = ctx.sessionId === connectorFactsSession(ctx.sourceId, parsedPage.slug);
   const planned = planExtraction(extractableBody, stored, { cap: MAX_TURN_TEXT_CHARS, pipeline: 'facts_backstop', emptyTail: 'skip', appendOnly: connectorPage });
-  const whole = connectorPage && stored?.bytes === 0 && extractableBody.length > MAX_TURN_TEXT_CHARS ? fullReadWindows(extractableBody) : null;
+  const whole = connectorPage && stored?.bytes === 0 && extractableBody.length > MAX_TURN_TEXT_CHARS ? (await import('./backstop-segments.ts')).fullReadWindows(extractableBody) : null;
   const plan: ExtractionPlan = !whole ? planned : { ...planned, mode: 'full', text: whole.windows.join(''),
     truncated: whole.skipped ? { kind: 'middle', pipeline: 'facts_backstop', processed_chars: whole.windows.join('').length, total_chars: extractableBody.length } : null };
   if (!plan.text) {

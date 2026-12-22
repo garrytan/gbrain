@@ -15,3 +15,4 @@
 - An edited day over 128,000 characters is read at its start and its newest part. The middle keeps no facts until another edit makes the day short enough.
 - Facts already outdated on an existing brain stay until their page is next edited upstream (#13133).
 - A claim made on two days is stored once. Editing the day it was first filed under retires it even though the other day still says it (#13133).
+- On an unmanaged brain a Slack day over 1 MiB still cannot be updated, so its page and its facts keep the old text. The sync reports it as failed, as before.

@@ -119,6 +119,8 @@ src/core/connectors/api-source.ts	afterConnectorPublish	field	INLINE	moved from 
 src/core/connectors/api-source.ts	markdownContentHash	call:contentHash	INLINE	GST-5495: hashes a working-tree Markdown file (parsed text, never a stored page) to tell the indexed or incoming render from dirty local edits; the staged publish calls assertInlineBody on the stored page first
 src/core/connectors/api-source.ts	publishConnectorPage	call:serializePageToMarkdown	INLINE	GST-5495: staged unmanaged-Git publish calls assertInlineBody before preserving private/readable_by frontmatter into an inline DB-only page
 src/core/connectors/api-source.ts	publishConnectorPage	field	INLINE	GST-5495: staged unmanaged-Git publish calls assertInlineBody before scanning existing compiled_truth/timeline for private fences
+src/core/connectors/api-source.ts	reportUnreadEdits	field	INLINE	#13133: counts the windows of an edited page to say what is not read again; a segmented page gets its own line before its body is read
+src/core/connectors/api-source.ts	settleUpdatedFacts	field	INLINE	#13133: the parsed render about to be published (Markdown the connector built), never a stored page
 src/core/connectors/fence-carry.ts	carryStoredFences	call:serializePageToMarkdown	INLINE	moved from google/sweep-shared.ts: asserts inline (assertInlineBody); importRendered refuses a segmented page first
 src/core/connectors/fence-carry.ts	carryStoredFences	field	INLINE	moved from google/sweep-shared.ts: asserts inline (assertInlineBody); importRendered refuses a segmented page first
 src/core/content-repair/judgment.ts	judgmentParticipant	field	STREAM	
@@ -337,9 +339,8 @@ src/core/facts/purge.ts	rewriteVersionBodies	sql	SEGW	lane 1e: segmented version
 src/core/facts/reconcile-watermark.ts	readFactsReconcileBacklog	sql	STREAM	
 src/core/facts/relink-publish.ts	prepareRelinkMutation	call:serializePageToMarkdown	SEGW	
 src/core/facts/relink-publish.ts	prepareRelinkMutation	field	SEGW	
-src/core/facts/retire.ts	factsOutliveUpdate	field	INLINE	#13176: compares a stored Slack day page with its next render to see that messages were only added; a segmented page returns before its body is read, and its facts are retired as before
-src/core/facts/retire.ts	retireFactsFromPage	call:serializePageToMarkdown	INLINE	a segmented page is skipped (its rows counted failed) before its body is read
-src/core/facts/retire.ts	retireFactsFromPage	field	INLINE	a segmented page is skipped (its rows counted failed) before its body is read
+src/core/facts/retire.ts	connectorPublicationUpdate	field	INLINE	#13133: the parsed page a managed publication installs, never a stored page
+src/core/facts/retire.ts	recordConnectorUpdate	field	INLINE	#13133: compares the page a publication replaced with its new text; a managed snapshot holds a segmented page's stored text whole, and an unmanaged import refuses to update a segmented page first
 src/core/facts/subject-infer-write.ts	targetFenceClean	field	INLINE	the body materializedSnapshot read back within PAGE_MAX_BYTES on the managed path; a segmented page over the ceiling or on the unmanaged path is refused before any read
 src/core/facts/unfenced-facts.ts	auditUnadoptableFacts	call:serializePageToMarkdown	SEGW	
 src/core/facts/unfenced-facts.ts	fenceDatabaseOnlyPage	call:serializePageToMarkdown	SEGW	

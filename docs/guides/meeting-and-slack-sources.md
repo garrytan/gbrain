@@ -257,8 +257,9 @@ Text the new read does not cover keeps no facts, and the sync output says so:
   (`derive.max_usd_per_page`, $2 by default over the page's life). An edit that makes
   a message longer or shorter can move the parts after it, and those are read again
   too.
-- **Days over 1 MiB, unmanaged brain:** such pages are not read for facts, so an edit
-  leaves the day without any.
+- **Days over 1 MiB, unmanaged brain:** a day that passes 1 MiB is not read for
+  facts. Its page cannot be updated after that: the sync reports the day as failed,
+  and the page and its facts keep the old text.
 
 Coverage limit: a reply to a thread that started before the lookback window is
 not imported unless it was also sent to the channel. Raise `--lookback-days`
