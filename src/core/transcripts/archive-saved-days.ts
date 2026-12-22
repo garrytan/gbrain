@@ -1,10 +1,11 @@
 /**
  * What a run does with a day by what is already saved for it (archive.ts): the days an adopted old archive folder covers,
- * and the saved days that credit the brain owner with another agent's words.
+ * and the saved days that differ from their session only in whose words they hold.
  */
 import type { BrainEngine } from '../engine.ts';
-import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
-import type { ArchiveLedgerEntry, ArchiveRunOpts, ArchiveScanEntry } from './archive.ts';
+import type { ArchiveLedgerEntry } from './archive.ts';
+import type { RedactedSession } from './render.ts';
+import type { ParsedSession } from './types.ts';
 
 export const ARCHIVE_LEGACY_PREFIX = 'transcripts.archive.legacy.';
 
@@ -29,63 +30,43 @@ export async function legacyCoverage(engine: BrainEngine, configured: string): P
   return (harness, day) => legacy.has(harness + '.' + day) || legacy.has('*.' + day);
 }
 
-function partSlugs(day: ArchiveLedgerEntry): string[] {
-  if (!day.slug) return [];
-  return Array.from({ length: Math.max(1, day.parts ?? 1) }, (_, i) => (i === 0 ? day.slug! : `${day.slug}-p${i + 1}`));
+/** Whether a saved day holds just the messages read now plus ones the reader sets aside today (#12768). */
+export function savedWithSetAside(saved: ArchiveLedgerEntry, ids: readonly string[], setAsideIds: readonly string[] | undefined): boolean {
+  if (!saved.ids || !setAsideIds?.length) return false;
+  const setAside = new Set(setAsideIds), now = new Set(ids), before = new Set(saved.ids);
+  return ids.every(id => before.has(id)) && saved.ids.every(id => now.has(id) || setAside.has(id));
 }
 
-export interface SavedDayRules {
-  /** Settles a day before its messages are compared ('rewrite' or 'skip'), or leaves it open. */
-  rule(entry: ArchiveScanEntry, saved: ArchiveLedgerEntry | undefined): 'rewrite' | 'skip' | undefined;
-  /** Whether a day is being corrected and its page was not waiting for embedding approval, so the new page is not held. */
-  corrects(saved: ArchiveLedgerEntry | undefined): boolean;
+interface DayNow { ids: readonly string[]; messages: number; session: ParsedSession; redactionVersion: string; redact: (s: ParsedSession) => RedactedSession }
+
+/**
+ * Whether a saved day stays as it was saved although it would render differently: it differs from its session only in
+ * whose words it holds (`onlySpeakersChanged`), and redaction rules changed since then find nothing in it. Writing it
+ * again would bring back a page a person deleted, or replace its readers and edits, to change nothing the source added.
+ * A day that gains a message is written as any other.
+ */
+export async function leavesSavedDay(engine: BrainEngine, saved: ArchiveLedgerEntry, now: DayNow): Promise<boolean> {
+  return onlySpeakersChanged(saved, now) && (saved.redaction === now.redactionVersion || !await savedDayNeedsRedaction(engine, saved, now));
+}
+
+/** A saved day holds messages another agent sent that are set aside today (#12768), or names an owner on a session another program drove (#12725). */
+function onlySpeakersChanged(saved: ArchiveLedgerEntry, now: DayNow): boolean {
+  if (!saved.hash) return false;
+  if (savedWithSetAside(saved, now.ids, now.session.filteredMessageIds)) return true;
+  if (!now.session.meta.drivenByAgent) return false;
+  if (!saved.ids) return saved.messages === now.messages;
+  const before = new Set(saved.ids);
+  return before.size === new Set(now.ids).size && now.ids.every(id => before.has(id));
 }
 
 /**
- * How a backfill treats the days it has already written, now that a session is read under today's speaker rules
- * (#12768, #12725). A saved day is wrong when it holds a message the reader sets aside, or its page names an owner and the
- * session was another agent's; the second has unchanged messages, so only the page tells. A wrong day is written again
- * while all its parts are live, and never when one was deleted: a correction does not bring back what a person removed.
- * A live day whose last write the coordinator had not published is taken up again, so a correction it then dropped is
- * retried. Under `correctionsOnly` every other day is skipped.
+ * Whether today's redaction rules find something in a saved day's live pages, so it is written again as any other day
+ * is. A day with a deleted part is not, since that would bring the part back; a page stored in segments is not read here and counts as a find.
  */
-export async function savedDayRules(engine: BrainEngine, sourceId: string, opts: Pick<ArchiveRunOpts, 'mode' | 'correctionsOnly'>): Promise<SavedDayRules> {
-  if (opts.mode !== 'backfill') return { rule: () => undefined, corrects: () => false };
-  const rows = await engine.executeRaw<{ slug: string; names_owner: boolean; held: boolean }>(
-    `SELECT p.slug, (p.frontmatter->'${SPEAKER_OWNER_KEY}') IS NOT NULL AS names_owner,
-            COALESCE(b.state = 'held', p.frontmatter->'transcript_archive'->>'embedding_hold' IS NOT NULL) AS held
-       FROM pages p LEFT JOIN page_embedding_budget b ON b.page_id = p.id
-      WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.frontmatter->'transcript_archive' IS NOT NULL`, [sourceId]);
-  const pages = new Map(rows.map(r => [r.slug, r]));
-  const correcting = new Set<ArchiveLedgerEntry>();
-  return {
-    rule(entry, saved) {
-      const other = opts.correctionsOnly ? 'skip' as const : undefined;
-      if (!saved?.hash && !saved?.pending) return other;
-      const slugs = partSlugs(saved);
-      const live = slugs.flatMap(slug => pages.get(slug) ?? []);
-      const whole = live.length > 0 && live.length === slugs.length;
-      if (!saved.hash && !whole) return other;
-      const setAside = entry.setAsideIds && new Set(entry.setAsideIds);
-      const holdsOthers = !!setAside && (saved.ids ?? []).some(id => setAside.has(id));
-      if (saved.hash && !holdsOthers && !(entry.drivenByAgent && live.some(p => p.names_owner))) return other;
-      if (!whole) return 'skip';
-      if (!live.some(p => p.held)) correcting.add(saved);
-      return 'rewrite';
-    },
-    corrects: saved => saved !== undefined && correcting.has(saved),
-  };
-}
-
-/**
- * Before pages are written without an owner marker their stored copies carry: a page stored in segments reuses the facts
- * of windows whose text is unchanged, and the owner label is not in that text. Dropping the reuse records makes the next
- * extraction take the facts off the owner. A page a coordinator writes is extracted whole and keeps no such records.
- */
-export async function releaseOwnerFacts(engine: BrainEngine, sourceId: string, parts: ReadonlyArray<{ slug: string; frontmatter: Record<string, unknown> }>): Promise<void> {
-  const unmarked = parts.filter(p => !p.frontmatter[SPEAKER_OWNER_KEY]).map(p => p.slug);
-  if (!unmarked.length) return;
-  const rows = await engine.executeRaw<{ id: number }>(
-    `SELECT id FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL AND (frontmatter->'${SPEAKER_OWNER_KEY}') IS NOT NULL`, [sourceId, unmarked]);
-  for (const { id } of rows) await engine.retireSegmentDerivations(id, [], { kind: 'conversation_facts' });
+async function savedDayNeedsRedaction(engine: BrainEngine, saved: ArchiveLedgerEntry, { session, redact }: DayNow): Promise<boolean> {
+  if (!saved.slug) return false;
+  const slugs = Array.from({ length: Math.max(1, saved.parts ?? 1) }, (_, i) => (i === 0 ? saved.slug! : `${saved.slug}-p${i + 1}`));
+  const pages = await engine.executeRaw<{ body: string | null }>(
+    "SELECT CASE WHEN body_storage = 'segmented' THEN NULL ELSE compiled_truth END AS body FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL", [saved.source_id, slugs]);
+  return pages.length === slugs.length && pages.some(p => p.body === null || redact({ meta: session.meta, messages: [{ role: 'user', timestamp: '', text: p.body }] }).redactionCount > 0);
 }

@@ -38,7 +38,7 @@ import { isPathContained } from '../path-confine.ts';
 import type { ConfineTranscriptResult, ParsedTranscript, ToolCallRecord } from './claude-code-jsonl.ts';
 import { capToolCallInput, TRANSCRIPT_HARD_CAP_BYTES, TRANSCRIPT_MAX_BYTES_DEFAULT } from './claude-code-jsonl.ts';
 import type { WindowTurn } from '../context/entity-salience.ts';
-import { isRepeatedCodexUserTurn, mapCodexLine } from './codex.ts';
+import { isOtherCodexClient, isRepeatedCodexUserTurn, mapCodexLine } from './codex.ts';
 
 /** Head window kept on over-budget reads: session_meta is byte 0 of a rollout
  * and carries the identity a pure tail read would lose (codex.ts rationale). */
@@ -165,6 +165,7 @@ export function parseCodexHookTranscript(
   let parsedLines = 0;
   let skippedLines = 0;
   let headerLines = 0;
+  let openedByOtherClient = false;
 
   for (const line of raw.split('\n')) {
     const t = line.trim();
@@ -181,6 +182,8 @@ export function parseCodexHookTranscript(
     switch (mapped.kind) {
       case 'session':
         headerLines++;
+        // #12725: `exec` runs keep the launcher rule; only the app-server hides its client behind `vscode`.
+        if (!sessionId) openedByOtherClient = mapped.source === 'vscode' && isOtherCodexClient(mapped.originator);
         // #4981: first header wins (a forked rollout inherits its parent's header
         // later in the file); identity is payload.id, the id in the rollout filename.
         if (!sessionId && mapped.sessionId) sessionId = mapped.sessionId;
@@ -228,6 +231,7 @@ export function parseCodexHookTranscript(
     toolCallTurnIndexes,
     sessionId,
     cwd,
+    ...(openedByOtherClient ? { openedByOtherClient } : {}),
     recognizedOnly: parsedLines > 0 && skippedLines === 0 && headerLines === parsedLines,
   };
 }

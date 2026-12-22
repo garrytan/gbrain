@@ -56,7 +56,7 @@ import { CLI_WRITE_WAIT_MS } from '../persistence/write-wait.ts';
 import { classifyItemFailure } from '../item-failure.ts';
 import { classifyBrainAudience } from '../facts/writeback-audience.ts';
 import { ARCHIVE_ENABLED_KEY, resolveArchiveEnabled } from './archive-default.ts';
-import { ARCHIVE_LEGACY_PREFIX, legacyCoverage, legacyCovered, releaseOwnerFacts, savedDayRules } from './archive-saved-days.ts';
+import { ARCHIVE_LEGACY_PREFIX, legacyCoverage, legacyCovered, leavesSavedDay, savedWithSetAside } from './archive-saved-days.ts';
 import { listGroups, listMembers } from '../access/members.ts';
 import { ownerView } from '../access/owner.ts';
 import { SPEAKER_OWNER_KEY, sourceSpeakerOwnerStamp } from '../identity/speaker-owner.ts';
@@ -128,9 +128,7 @@ export interface ArchiveScanEntry {
   days: string[];
   /** Per day, the identities (archiveMessageId) of its messages, so backfill can tell a finished day from a changed one. */
   dayIds?: Record<string, string[]>;
-  /** The session file shows another agent or program wrote its user turns, so a saved day that names an owner is wrong. */
-  drivenByAgent?: boolean;
-  /** Identities of messages the reader sets aside (another agent's, a harness's); a saved day that holds one is wrong. */
+  /** Identities of messages the reader sets aside (another agent's, a harness's), which a day saved earlier may hold. */
   setAsideIds?: string[];
   newest?: string;
   load(): Promise<ArchiveConversation | null>;
@@ -294,8 +292,6 @@ export interface ArchiveRunOpts {
   syncSource?: (engine: BrainEngine, sourceId: string, root: string) => Promise<void>;
   /** Reads the audience again before each day is published (a repository batch: before its files); a run on a personal brain that turned shared stops with archive_audience_changed. */
   recheckAudienceEachDay?: boolean;
-  /** Backfill: write only saved days that hold another agent's words or name the wrong owner (savedDayRules). */
-  correctionsOnly?: boolean;
 }
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -900,7 +896,6 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   const patterns = loadImportRedactionPatterns();
   const redactionVersion = sha256(ARCHIVE_REDACTION_RULES + '\u0000' + patterns.map(p => p.source).join('\u0000'));
   const covered = await legacyCoverage(engine, await configuredSource(engine, opts.sourceId));
-  const savedDays = await savedDayRules(engine, sourceId, opts);
   interface Item { entry: ArchiveScanEntry; hash: string; days: string[] }
   const items: Item[] = [];
   const allDays = new Set<string>();
@@ -913,11 +908,9 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         result.skipped_legacy++;
         continue;
       }
-      const rule = savedDays.rule(entry, ledger.get(entry.harness + '.' + hash + '.' + day));
-      if (rule) { if (rule === 'rewrite') { live.push(day); allDays.add(day); } continue; }
       const done = ledger.get(entry.harness + '.' + hash + '.' + day);
       const sig = entry.dayIds?.[day] ? daySignature(entry.dayIds[day]!) : undefined;
-      if (opts.mode === 'backfill' && done?.hash && !done.held && done.complete && day < today && sig && done.source === sig && done.redaction === redactionVersion) { result.unchanged++; continue; }
+      if (opts.mode === 'backfill' && done?.hash && !done.held && done.complete && day < today && sig && (done.source === sig || savedWithSetAside(done, entry.dayIds![day]!, entry.setAsideIds)) && done.redaction === redactionVersion) { result.unchanged++; continue; }
       live.push(day);
       allDays.add(day);
     }
@@ -983,7 +976,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       const voiceLinks = collectDayVoiceLinks(raw, slice.indexes, archiveMessageId);
       const lastTs = slice.messages[slice.messages.length - 1]?.timestamp;
       const quiet = quietMs === 0 || (!!lastTs && now.getTime() - Date.parse(lastTs) >= quietMs);
-      const hold: DayWrite['hold'] = opts.mode === 'backfill' && !savedDays.corrects(prior(outcome.day)) ? 'backfill' : (embedLive || complete || quiet ? 'release' : 'open');
+      const hold: DayWrite['hold'] = opts.mode === 'backfill' ? 'backfill' : (embedLive || complete || quiet ? 'release' : 'open');
       const dayInput = {
         harness: conv.harness, conversationKey: conv.conversationKey, ...(conv.scopeKey ? { scopeKey: conv.scopeKey } : {}), channel: conv.channel, day: outcome.day, timezone: tz.timezone,
         redacted, slice, complete, partTargetBytes: pageCeiling, readableBy, owner: (ownerStamp ?? undefined) as SpeakerOwnerStamp | undefined, ...(patterns.length ? { redactionPatterns: patterns } : {}),
@@ -1007,6 +1000,11 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       if (before?.hash && lost) {
         outcome.status = 'kept';
         outcome.message = 'the source no longer holds every message the archive wrote for this day (a reset or compaction); the archived page is kept';
+        continue;
+      }
+      if (before && before.hash !== contentHash && await leavesSavedDay(engine, before, { ids, messages: rendered.messages, session: conv.session, redactionVersion, redact })) {
+        outcome.status = 'unchanged';
+        if (!dryRun && (before.held || before.redaction !== redactionVersion)) await writeLedger(engine, { ...before, held: undefined, redaction: redactionVersion });
         continue;
       }
       if (dryRun) { outcome.status = 'planned'; continue; }
@@ -1259,7 +1257,6 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
   const { sourceId, writeMode } = target;
   const recheck = opts.recheckAudienceEachDay && !opts.dryRun ? () => assertAudienceUnchanged(engine, sourceId, target.shared === true) : null;
   const provenance = (harness: string) => ({ source_kind: 'transcript:' + harness, source_uri: 'archive:' + harness, ingested_via: INGESTED_VIA });
-  if (writeMode !== 'coordinator') await releaseOwnerFacts(engine, sourceId, writes.flatMap(w => w.parts));
   if (writeMode === 'repo') {
     if (recheck) await recheck();
     const root = target.root!;

@@ -228,6 +228,8 @@ export interface ParsedTranscript {
    * teammate's own, not one that lost its human side; a secret one of them labels is still scrubbed where a turn repeats it.
    */
   relayedTexts?: string[];
+  /** Codex only: a program other than Codex's own apps opened the thread through the app-server (#12725). */
+  openedByOtherClient?: boolean;
   /**
    * Context blocks a gbrain hook previously INJECTED this session, oldest →
    * newest. Claude Code records a UserPromptSubmit hook's additionalContext
@@ -649,11 +651,7 @@ const RELAYED_SESSION_MESSAGE_RE = /^\s*Another Claude session sent a message(?:
 
 function isRelayedSessionMessage(e: Record<string, unknown>): boolean {
   if ((e.origin as { kind?: unknown } | null | undefined)?.kind === 'human') return false; // typed, whatever it quotes
-  const content = typeof e.message === 'object' && e.message !== null ? (e.message as Record<string, unknown>).content : undefined;
-  const first = Array.isArray(content)
-    ? (content.find(b => typeof b === 'object' && b !== null && (b as Record<string, unknown>).type === 'text') as Record<string, unknown> | undefined)?.text
-    : content;
-  return typeof first === 'string' && isRelayedMessageText(first);
+  return isRelayedMessageText(messageTexts(e)[0] ?? '');
 }
 
 function hasNonHumanOrigin(e: Record<string, unknown>): boolean {

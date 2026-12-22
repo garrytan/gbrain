@@ -54,7 +54,6 @@ import { classifyItemFailure, ItemRun } from '../item-failure.ts';
 import { unchangedPutPage } from '../persistence/put-page-screen.ts';
 import { SPEAKER_OWNER_KEY, sourceSpeakerOwnerStamp, type SpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 import { canonicalJson } from '../remediation-step.ts';
-import { releaseOwnerFacts } from './archive-saved-days.ts';
 import { TRANSCRIPT_PROVIDER_ERROR, TRANSCRIPT_PROVIDER_RE, type FileDiagnostics, type ParsedSession, type TranscriptAdapter, type TranscriptFormat } from './types.ts';
 import { isCodexGuardianIncluded } from './codex.ts';
 import { detectAdapter, type DetectResult } from './detect.ts';
@@ -425,6 +424,19 @@ export async function runTranscriptsIngest(
 
   if (opts.dryRun) result.cleanScan = false; // dry-runs never advance watermarks
   return result;
+}
+
+/**
+ * Before pages are written without an owner marker their stored copies carry: a page stored in segments reuses the facts
+ * of windows whose text is unchanged, and the owner label is not in that text. Dropping the reuse records makes the next
+ * extraction take the facts off the owner. A page a coordinator writes is extracted whole and keeps no such records.
+ */
+async function releaseOwnerFacts(engine: BrainEngine, sourceId: string, parts: ReadonlyArray<{ slug: string; frontmatter: Record<string, unknown> }>): Promise<void> {
+  const unmarked = parts.filter(p => !p.frontmatter[SPEAKER_OWNER_KEY]).map(p => p.slug);
+  if (!unmarked.length) return;
+  const rows = await engine.executeRaw<{ id: number }>(
+    `SELECT id FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL AND (frontmatter->'${SPEAKER_OWNER_KEY}') IS NOT NULL`, [sourceId, unmarked]);
+  for (const { id } of rows) await engine.retireSegmentDerivations(id, [], { kind: 'conversation_facts' });
 }
 
 /**

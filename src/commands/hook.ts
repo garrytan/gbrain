@@ -1731,8 +1731,8 @@ async function clearDriftStatus(harness: string): Promise<void> {
 }
 
 /** #8064: whether this session may be banked; an agent speaker is recorded first, and a failed record banks nothing (#8080 notes ride `reasons`). */
-function hookSpeaker(io: HookIo, dir: string, sessionId: string) {
-  return hookSpeakerDecision(dir, sessionId, { env: io.env ?? process.env, ...(io.processAncestry ? { ancestry: io.processAncestry } : {}) }, io.harness ?? 'claude-code');
+function hookSpeaker(io: HookIo, dir: string, sessionId: string, openedByOtherClient?: boolean) {
+  return hookSpeakerDecision(dir, sessionId, { env: io.env ?? process.env, ...(io.processAncestry ? { ancestry: io.processAncestry } : {}), openedByOtherClient }, io.harness ?? 'claude-code');
 }
 
 function captureSeat(io: HookIo, dir: string, sessionId: string, transcriptPath: string | undefined): string[] {
@@ -1852,7 +1852,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
         // legitimately hold assistant turns alone.
         if (parsed.genuineUserTurnIndexes.length === 0 && !parsed.relayedTexts && bytesN >= conf.size) degrade('no_user_turns');
         const { root, dir, stamp, source } = await sessionCorpus(io, cfg, sessionId, ws ?? hookSessionCwd());
-        const speaker = hookSpeaker(io, dir, sessionId);
+        const speaker = hookSpeaker(io, dir, sessionId, parsed.openedByOtherClient);
         if (speaker.bank !== true) {
           segmentMode = speaker.reason;
           if (speaker.bank === 'failed') degrade(speaker.reason);

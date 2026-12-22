@@ -32,14 +32,10 @@ import { resolveCliWriteWaitMs } from '../persistence/write-wait.ts';
 import { insideCoordinatedWrite } from '../persistence/context.ts';
 import { resolveArchiveEnabled } from './archive-default.ts';
 import { addDays } from './archive-day.ts';
-import type { ArchiveReader, ArchiveRunOpts, ArchiveRunResult, runTranscriptArchive } from './archive.ts';
+import type { ArchiveReader, ArchiveRunResult, runTranscriptArchive } from './archive.ts';
 
 export const ARCHIVE_MAINTENANCE_KEY = 'transcripts.archive.last_maintenance';
 export const ARCHIVE_BACKFILL_STATE_KEY = 'transcripts.archive.backfill_state';
-/** The speaker rules every archived day was last checked under (recheckArchivedSpeakers). */
-export const ARCHIVE_SPEAKER_RULES_KEY = 'transcripts.archive.speaker_rules';
-/** Raise when a reader stops taking some user turns as the owner's, so days archived before are corrected once. */
-export const ARCHIVE_SPEAKER_RULES_VERSION = '1';
 export const ARCHIVE_MAINTENANCE_FLOOR_KEY = 'transcripts.archive.maintenance_floor_min';
 export const DEFAULT_ARCHIVE_MAINTENANCE_FLOOR_MIN = 360;
 export const ARCHIVE_STALE_DAYS_KEY = 'transcripts.archive.stale_days';
@@ -115,28 +111,6 @@ async function save(engine: BrainEngine, record: ArchiveMaintenanceRecord): Prom
   await engine.setConfig(ARCHIVE_MAINTENANCE_KEY, JSON.stringify(record)).catch(() => undefined);
 }
 
-const isRecheckedHarness = (harness: string): boolean => harness === 'claude-code' || harness === 'codex';
-
-/**
- * #12768, #12725: days archived before a speaker rule changed can credit the owner with another agent's words, and the
- * finished backfill never returns to them. One backfill over the sessions Claude Code and Codex still hold corrects
- * them and writes nothing else (`correctionsOnly`). It waits for a pass with no backfill of its own to run, and later
- * passes repeat it until it has reached every day. Like the backfill state, the marker is the brain's, not the
- * machine's: another machine that archives into the brain corrects its days with `archive backfill`.
- */
-async function recheckArchivedSpeakers(engine: BrainEngine, run: typeof runTranscriptArchive, record: ArchiveMaintenanceRecord, opts: Omit<ArchiveRunOpts, 'mode' | 'from' | 'correctionsOnly'>): Promise<void> {
-  if (await engine.getConfig(ARCHIVE_SPEAKER_RULES_KEY) === ARCHIVE_SPEAKER_RULES_VERSION) return;
-  const readers = (opts.readers ?? await (await import('./archive.ts')).defaultArchiveReaders()).filter(r => isRecheckedHarness(r.harness) && !r.unavailable);
-  if (!readers.length) return;
-  const result = await run(engine, { ...opts, mode: 'backfill', from: ARCHIVE_BACKFILL_EARLIEST, correctionsOnly: true, readers });
-  const errors = resultErrors(result);
-  record.written += result.written;
-  if (result.accepted) record.accepted = (record.accepted ?? 0) + result.accepted;
-  record.errors.push(...errors);
-  if (result.stopped_at_deadline) record.stopped_at_deadline = true;
-  if (!errors.length && !result.deferred_days.length && !result.stopped_at_deadline && !result.held && !result.accepted) await engine.setConfig(ARCHIVE_SPEAKER_RULES_KEY, ARCHIVE_SPEAKER_RULES_VERSION);
-}
-
 /** One archive step of a maintenance pass (module comment). Never throws. */
 export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMaintenanceOpts): Promise<ArchiveMaintenanceOutcome> {
   const now = opts.now ?? new Date();
@@ -188,9 +162,6 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
           record.errors.push(...errors);
           record.backfill = { written: backfill.written, deferred: backfill.deferred_days.length, done: backfill.deferred_days.length === 0 && errors.length === 0 && !backfill.stopped_at_deadline && backfill.held === 0 && !backfill.accepted };
           if (record.backfill.done) await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at }));
-        }
-        if (!record.backfill && forward.from && !record.stopped_at_deadline && Date.now() < deadlineAtMs && !forward.errors.some(e => e.reader && isRecheckedHarness(e.harness))) {
-          await recheckArchivedSpeakers(engine, run, record, { to: addDays(forward.from, -1), now, deadlineAtMs, makeContext, ...(readers ? { readers } : {}) });
         }
         if (record.errors.length) {
           record.status = 'partial';

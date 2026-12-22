@@ -225,8 +225,13 @@ const CODEX_INTERACTIVE_ORIGINATORS: readonly string[] = [
   'codex_atlas', 'codex_chatgpt_desktop', 'codex_chatgpt_ios_remote', 'codex_chatgpt_android_remote',
 ];
 
+/** Whether a rollout's header names a client that is not one of Codex's own. */
+export function isOtherCodexClient(originator: string | undefined): boolean {
+  return originator !== undefined && !CODEX_INTERACTIVE_ORIGINATORS.includes(originator);
+}
+
 function isPersonTyped(source: string | undefined, originator: string | undefined): boolean {
-  return CODEX_INTERACTIVE_SOURCES.includes(source ?? '') && (originator === undefined || CODEX_INTERACTIVE_ORIGINATORS.includes(originator));
+  return CODEX_INTERACTIVE_SOURCES.includes(source ?? '') && !isOtherCodexClient(originator);
 }
 
 export function mapCodexLine(entry: unknown): CodexLineResult {
@@ -388,7 +393,7 @@ export const codexAdapter: TranscriptAdapter = {
           };
         }
         interactive = !subagent && !guardianReview && isPersonTyped(mapped.source, mapped.originator);
-        otherClient = mapped.originator !== undefined && !CODEX_INTERACTIVE_ORIGINATORS.includes(mapped.originator);
+        otherClient = isOtherCodexClient(mapped.originator);
         rawMeta = {
           session_id: sessionId,
           cwd: cwd ?? null,

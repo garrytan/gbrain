@@ -9,7 +9,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
+import { ARCHIVE_TIMEZONE_KEY, archiveMessageId, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { archivedPages, conversation, staticReader } from './helpers/transcript-archive.ts';
 
@@ -64,5 +64,21 @@ test('archive commits only its day files, pushes them, and the synced database m
   const again = await withEnv(env, () => runTranscriptArchive(engine, { mode: 'backfill', from: '2026-11-08', to: '2026-11-09', readers, now: new Date('2026-11-12T00:00:00Z') }));
   expect(again.errors).toEqual([]);
   expect(again.written).toBe(0);
+  expect(git(root, 'rev-parse', 'HEAD')).toBe(head);
+}, 180_000);
+
+test('a finished day whose messages are now another agent\'s keeps its file, uncommitted edits included (#12768)', async () => {
+  const lead = ['user', '2026-11-05T08:00:00.000Z', 'split this between two helpers'] as const, relayed = ['user', '2026-11-05T08:01:00.000Z', 'the build moved'] as const;
+  const saved = conversation('claude-code', 'team-repo-1', [[...lead], [...relayed]]);
+  const now = conversation('claude-code', 'team-repo-1', [[...lead]]);
+  now.session.filteredMessageIds = [archiveMessageId({ role: 'user', timestamp: relayed[1], text: relayed[2] })];
+  const env = { ...identity, GBRAIN_JOB_CHILD_CLI: cli, GBRAIN_HOME: join(dir, 'home') };
+  const run = (c: typeof saved) => withEnv(env, () => runTranscriptArchive(engine, { mode: 'backfill', from: '2026-11-05', to: '2026-11-05', readers: [staticReader('claude-code', [c])], now: new Date('2026-11-12T00:00:00Z') }));
+  expect((await run(saved)).written).toBe(1);
+  const file = join(root, (await archivedPages(engine)).find(p => p.slug.startsWith('conversations/claude-code/2026-11-05/'))!.slug + '.md');
+  writeFileSync(file, readFileSync(file, 'utf8') + '\nmy own note\n');
+  const before = readFileSync(file, 'utf8'), head = git(root, 'rev-parse', 'HEAD');
+  expect(await run(now)).toMatchObject({ written: 0, unchanged: 1, errors: [] });
+  expect(readFileSync(file, 'utf8')).toBe(before);
   expect(git(root, 'rev-parse', 'HEAD')).toBe(head);
 }, 180_000);
