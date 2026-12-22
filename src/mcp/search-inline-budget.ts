@@ -77,16 +77,61 @@ export interface SearchInlineBudgetResult {
   notice?: Notice;
 }
 
-/** Extract meaningful lowercase search tokens for locating query-relevant spans. */
+const CJK_RUN_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]{2,}/g;
+const NON_ASCII_WORD_RE = /[\p{L}\p{N}_.-]+/gu;
+
+/** Extract meaningful lowercase search tokens (ASCII, CJK, and Unicode words) for locating query-relevant spans. */
 function extractQueryTerms(query: string): string[] {
-  const raw = query
-    .toLowerCase()
+  const lower = query.toLowerCase();
+  const ascii = lower
     .split(/[^a-z0-9_.-]+/)
     .map(t => t.replace(/^[._-]+|[._-]+$/g, ''))
     .filter(t => t.length >= 2 && !STOPWORDS.has(t));
-  const unique = [...new Set(raw)];
+  const cjk = query.match(CJK_RUN_RE) ?? [];
+  const otherUnicode: string[] = [];
+  for (const m of lower.matchAll(NON_ASCII_WORD_RE)) {
+    const tok = m[0].replace(/^[._-]+|[._-]+$/g, '');
+    if (tok.length >= 2 && /[^\x00-\x7f]/.test(tok) && !/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(tok)) {
+      otherUnicode.push(tok);
+    }
+  }
+  const unique = [...new Set([...ascii, ...cjk, ...otherUnicode])];
   if (unique.length > 0) return unique;
-  return [...new Set(query.toLowerCase().split(/\s+/).filter(t => t.length >= 2))];
+  return [...new Set(lower.split(/\s+/).filter(t => t.length >= 2))];
+}
+
+/** Light morphological stem fallbacks for inflected ASCII query terms when no literal occurrence exists. */
+function asciiStemFallbacks(term: string): string[] {
+  if (term.length < 4 || /[^a-z]/.test(term)) return [];
+  const out: string[] = [];
+  const push = (s: string) => {
+    if (s.length >= 4 && s !== term && !out.includes(s)) out.push(s);
+  };
+  const pushUndoubled = (base: string) => {
+    push(base);
+    if (base.length >= 5 && base[base.length - 1] === base[base.length - 2]) {
+      push(base.slice(0, -1));
+    }
+  };
+  if (term.endsWith('ies') && term.length >= 5) {
+    push(term.slice(0, -3) + 'y');
+    push(term.slice(0, -3));
+  } else if (term.endsWith('ied') && term.length >= 5) {
+    push(term.slice(0, -3) + 'y');
+    push(term.slice(0, -3));
+  } else if (/(ings?)$/.test(term) && term.length >= 6) {
+    pushUndoubled(term.replace(/ings?$/, ''));
+  } else if (term.endsWith('ed') && term.length >= 5) {
+    pushUndoubled(term.slice(0, -2));
+  } else if (/(ers?)$/.test(term) && term.length >= 5) {
+    pushUndoubled(term.replace(/ers?$/, ''));
+  } else if (term.endsWith('es') && term.length >= 5) {
+    push(term.slice(0, -2));
+    push(term.slice(0, -1));
+  } else if (term.endsWith('s') && !term.endsWith('ss')) {
+    push(term.slice(0, -1));
+  }
+  return out;
 }
 
 function stripLeadingDateHeader(body: string): { header: string; rest: string } {
@@ -125,23 +170,42 @@ interface ScoredAnchor {
   end: number;
   center: number;
   score: number;
+  /** Tight span of the rarest/highest-weight hit in the window, used when end-start exceeds perSpan. */
+  focusStart?: number;
+  focusEnd?: number;
 }
 
-function findTopAnchors(body: string, terms: string[], maxAnchors: number): ScoredAnchor[] {
+function findTopAnchors(
+  body: string,
+  terms: string[],
+  maxAnchors: number,
+  preferredSpans?: ReadonlyArray<{ start: number; end: number }>,
+): ScoredAnchor[] {
   if (terms.length === 0 || body.length === 0) return [];
   const lower = body.toLowerCase();
   const hits: Array<{ pos: number; len: number; termIdx: number; weight: number }> = [];
+  const termCounts = new Array<number>(terms.length).fill(0);
+  const scanTerm = (needle: string, termIdx: number, weight: number): number => {
+    let from = 0;
+    let count = 0;
+    while (from < lower.length && count < 256) {
+      const idx = lower.indexOf(needle, from);
+      if (idx < 0) break;
+      hits.push({ pos: idx, len: needle.length, termIdx, weight });
+      from = idx + needle.length;
+      count++;
+    }
+    termCounts[termIdx] = count;
+    return count;
+  };
   for (let t = 0; t < terms.length; t++) {
     const term = terms[t]!;
-    const weight = /\d/.test(term) ? 2.5 : term.length >= 6 ? 1.6 : 1.0;
-    let from = 0;
-    let perTerm = 0;
-    while (from < lower.length && perTerm < 64) {
-      const idx = lower.indexOf(term, from);
-      if (idx < 0) break;
-      hits.push({ pos: idx, len: term.length, termIdx: t, weight });
-      from = idx + term.length;
-      perTerm++;
+    const weight = /\d/.test(term) || /[^\x00-\x7f]/.test(term) ? 2.5 : term.length >= 6 ? 1.6 : 1.0;
+    const exactCount = scanTerm(term, t, weight);
+    if (exactCount === 0) {
+      for (const stem of asciiStemFallbacks(term)) {
+        if (scanTerm(stem, t, weight * 0.8) > 0) break;
+      }
     }
   }
   if (hits.length === 0) return [];
@@ -158,19 +222,29 @@ function findTopAnchors(body: string, terms: string[], maxAnchors: number): Scor
     const seen = new Set<number>();
     let firstPos = -1;
     let lastEnd = -1;
+    let focusStart = -1;
+    let focusEnd = -1;
+    let bestFocusWeight = -1;
     for (let j = left; j < hits.length && hits[j]!.pos < end; j++) {
       const h = hits[j]!;
       totalHits++;
       if (firstPos < 0) firstPos = h.pos;
       lastEnd = Math.max(lastEnd, h.pos + h.len);
+      const focusWeight = h.weight + 1 / Math.max(1, termCounts[h.termIdx] ?? 1);
+      if (focusWeight > bestFocusWeight) {
+        bestFocusWeight = focusWeight;
+        focusStart = h.pos;
+        focusEnd = h.pos + h.len;
+      }
       if (!seen.has(h.termIdx)) {
         seen.add(h.termIdx);
         distinctWeight += h.weight;
       }
     }
     if (totalHits > 0) {
-      const score = seen.size * 10 + distinctWeight * 4 + Math.min(totalHits, 6);
-      windows.push({ start: firstPos, end: lastEnd, center: Math.floor((firstPos + lastEnd) / 2), score });
+      const inPreferred = preferredSpans?.some(sp => firstPos < sp.end && lastEnd > sp.start) ? 6 : 0;
+      const score = seen.size * 10 + distinctWeight * 5 + Math.min(totalHits, 3) + inPreferred;
+      windows.push({ start: firstPos, end: lastEnd, center: Math.floor((firstPos + lastEnd) / 2), score, focusStart, focusEnd });
     }
   }
   windows.sort((a, b) => b.score - a.score || a.center - b.center);
@@ -207,7 +281,7 @@ function buildWindowedExcerpt(
     };
   }
   const maxAnchors = budget >= 2_400 ? 2 : 1;
-  let anchors = findTopAnchors(body, terms, maxAnchors);
+  let anchors = findTopAnchors(body, terms, maxAnchors, preferredSpans);
   if (anchors.length === 0 && preferredSpans && preferredSpans.length > 0) {
     const spanAnchors: ScoredAnchor[] = [];
     for (const sp of preferredSpans) {
@@ -240,18 +314,22 @@ function buildWindowedExcerpt(
 
   const ranges: Array<{ start: number; end: number }> = [];
   for (const anchor of ordered) {
+    const useFocus = anchor.focusStart !== undefined && anchor.focusEnd !== undefined && (anchor.end - anchor.start) > perSpan;
+    const targetStart = useFocus ? anchor.focusStart! : anchor.start;
+    const targetEnd = useFocus ? anchor.focusEnd! : anchor.end;
+    const targetCenter = useFocus ? Math.floor((targetStart + targetEnd) / 2) : anchor.center;
     const lead = Math.floor(perSpan * 0.4);
-    let start = Math.max(0, anchor.center - lead);
+    let start = Math.max(0, targetCenter - lead);
     let end = Math.min(body.length, start + perSpan);
     if (end - start < perSpan && start > 0) {
       start = Math.max(0, end - perSpan);
     }
-    const maxSafeStart = Math.min(anchor.start, anchor.center - Math.min(16, lead));
+    const maxSafeStart = Math.min(targetStart, targetCenter - Math.min(16, lead));
     const snapped = safeStartIndex(body, start);
-    start = snapped <= maxSafeStart ? snapped : safeSplitIndex(body, Math.min(start, anchor.start));
+    start = snapped <= maxSafeStart ? snapped : safeSplitIndex(body, Math.min(start, targetStart));
     const rawEnd = Math.min(body.length, start + perSpan);
     end = safeEndIndex(body, start, rawEnd);
-    const minAnchorEnd = Math.min(rawEnd, anchor.end);
+    const minAnchorEnd = Math.min(rawEnd, targetEnd);
     if (end < minAnchorEnd) end = Math.min(body.length, safeSplitIndex(body, Math.max(minAnchorEnd, start + Math.max(40, perSpan))));
     if (end <= start) end = Math.min(body.length, safeSplitIndex(body, start + Math.max(40, perSpan)));
     const prev = ranges[ranges.length - 1];

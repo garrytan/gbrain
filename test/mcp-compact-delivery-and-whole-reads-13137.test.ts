@@ -1051,5 +1051,107 @@ for (const kind of testBackends()) {
         expect(assembled).toContain(tailMarker);
       }
     });
+
+    test('Fix 6 (inflected/stemmed multi-row excerpts): plurals and verb tenses match across default search, keyword limit 50, and tokenmax query limit 50', async () => {
+      // Put ~2.2 KB of routine filler before the inflected match inside the matched chunk so a
+      // chunk-head fallback on delivered.match_spans misses it when compacted to ~500-char rows.
+      const leadFiller = Array.from({ length: 40 }, (_, k) =>
+        `Turn ${k + 1}: Routine telemetry check ${k + 1} nominal across regional shard with zero anomalies.`,
+      ).join('\n');
+      const lateParagraph = 'Operational log: ' + 'status ok; '.repeat(185) + 'the caliber governor restarted cleanly after inspection.';
+      await asOwner(engine, async tx => {
+        for (let i = 0; i < 55; i++) {
+          const slug = `chat/stem-bulk-${String(i).padStart(3, '0')}`;
+          const body = `${leadFiller}\n\n${lateParagraph}\nClosing note ${i}.`;
+          await importFromContent(tx, slug, serializeMarkdown({}, body, '', { type: 'conversation', title: `Stem Bulk ${i}`, tags: [] }), { noEmbed: true, forceRechunk: true });
+        }
+      });
+
+      const stdioRemote = { remote: true, transport: 'stdio' as const, sourceId: 'default', takesHoldersAllowList: ['world'] };
+      const q = 'calibers governors restarting';
+
+      // 1. Default search (no options)
+      const defRes = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+        dispatchToolCall(engine, 'search', { query: q }, stdioRemote as never),
+      );
+      expect(defRes.isError).not.toBe(true);
+      expect(totalVisibleChars(defRes)).toBeLessThan(MCP_COMPACT_CUTOFF_CHARS);
+      const defRows = JSON.parse(defRes.content[0]!.text) as Array<{ slug: string; chunk_text: string }>;
+      expect(defRows.length).toBeGreaterThanOrEqual(10);
+      const hasStemMatch = (text: string) => {
+        const l = text.toLowerCase();
+        return l.includes('caliber') && l.includes('governor') && l.includes('restart');
+      };
+      for (const r of defRows) {
+        expect(hasStemMatch(r.chunk_text), `default search ${r.slug}`).toBe(true);
+      }
+
+      // 2. Keyword search at limit 50
+      const kwRes = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+        dispatchToolCall(engine, 'search', { query: q, match: 'keyword', limit: 50 }, stdioRemote as never),
+      );
+      expect(kwRes.isError).not.toBe(true);
+      expect(totalVisibleChars(kwRes)).toBeLessThan(MCP_COMPACT_CUTOFF_CHARS);
+      const kwRows = JSON.parse(kwRes.content[0]!.text) as Array<{ slug: string; chunk_text: string }>;
+      expect(kwRows.length).toBe(50);
+      const kwMatched = kwRows.filter(r => hasStemMatch(r.chunk_text)).length;
+      expect(kwMatched).toBe(50);
+
+      // 3. query in tokenmax mode at limit 50
+      await engine.setConfig('search.mode', 'tokenmax');
+      try {
+        const tmRes = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+          dispatchToolCall(engine, 'query', { query: q, limit: 50 }, stdioRemote as never),
+        );
+        expect(tmRes.isError).not.toBe(true);
+        expect(totalVisibleChars(tmRes)).toBeLessThan(MCP_COMPACT_CUTOFF_CHARS);
+        const tmRows = JSON.parse(tmRes.content[0]!.text) as Array<{ slug: string; chunk_text: string }>;
+        expect(tmRows.length).toBe(50);
+        const tmMatched = tmRows.filter(r => hasStemMatch(r.chunk_text)).length;
+        expect(tmMatched).toBe(50);
+      } finally {
+        await engine.setConfig('search.mode', 'balanced');
+      }
+    });
+
+    test('Fix 6 (mixed English + CJK excerpts): extractQueryTerms preserves CJK words alongside ASCII terms on default search and keyword limit 50', async () => {
+      const cjkPhrase = '監査報告書の確認';
+      const earlyLedgerFiller = Array.from({ length: 42 }, (_, k) =>
+        `Turn ${k + 1}: Routine ledger status entry ${k + 1} with baseline accounting reconciliation notes.`,
+      ).join('\n');
+      await asOwner(engine, async tx => {
+        for (let i = 0; i < 55; i++) {
+          const slug = `chat/cjk-mix-${String(i).padStart(3, '0')}`;
+          const body = `${earlyLedgerFiller}\n\nTurn 43: Final ledger signoff for ${cjkPhrase} item ${i}.\nTurn 44: Closing.`;
+          await importFromContent(tx, slug, serializeMarkdown({}, body, '', { type: 'conversation', title: `Mixed CJK ${i}`, tags: [] }), { noEmbed: true, forceRechunk: true });
+        }
+      });
+
+      const stdioRemote = { remote: true, transport: 'stdio' as const, sourceId: 'default', takesHoldersAllowList: ['world'] };
+      const q = `ledger ${cjkPhrase}`;
+
+      // 1. Default search
+      const defRes = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+        dispatchToolCall(engine, 'search', { query: q }, stdioRemote as never),
+      );
+      expect(defRes.isError).not.toBe(true);
+      expect(totalVisibleChars(defRes)).toBeLessThan(MCP_COMPACT_CUTOFF_CHARS);
+      const defRows = JSON.parse(defRes.content[0]!.text) as Array<{ slug: string; chunk_text: string }>;
+      expect(defRows.length).toBeGreaterThanOrEqual(10);
+      for (const r of defRows) {
+        expect(r.chunk_text, `default cjk ${r.slug}`).toContain(cjkPhrase);
+      }
+
+      // 2. Keyword search at limit 50
+      const kwRes = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+        dispatchToolCall(engine, 'search', { query: q, match: 'keyword', limit: 50 }, stdioRemote as never),
+      );
+      expect(kwRes.isError).not.toBe(true);
+      expect(totalVisibleChars(kwRes)).toBeLessThan(MCP_COMPACT_CUTOFF_CHARS);
+      const kwRows = JSON.parse(kwRes.content[0]!.text) as Array<{ slug: string; chunk_text: string }>;
+      expect(kwRows.length).toBe(50);
+      const kwMatched = kwRows.filter(r => r.chunk_text.includes(cjkPhrase)).length;
+      expect(kwMatched).toBeGreaterThanOrEqual(44);
+    });
   });
 }
