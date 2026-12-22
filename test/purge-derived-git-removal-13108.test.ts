@@ -1824,6 +1824,41 @@ for (const backend of testBackends()) {
         [String(dId)],
       );
       expect(nr?.reason ?? '').not.toContain(':file_removed');
+
+      // Also verify the unsynced managed-brain case (sources.last_commit IS NULL, no sync provenance):
+      // a committed YAML-comment-only edit at C2 must STILL be preserved (checkGbrainWrote rejects it).
+      await engine.transaction(async tx => {
+        await declarePersistenceProtocol(tx);
+        await tx.executeRaw("SELECT set_config('gbrain.write_sources', '[\"default\"]', true)");
+        await tx.executeRaw("UPDATE sources SET last_commit = NULL WHERE id = 'default'");
+      });
+      const a2Slug = 'notes/yaml-c2-unsynced-src';
+      const d2Slug = 'wiki/reflections/yaml-c2-unsynced-der';
+      await submitPageMutation(ctx, { operation: 'put_page', params: { slug: a2Slug, content: md('Yaml C2 Unsynced Src', 'note', 'Source A2.'), source_id: 'default', request_id: randomUUID() } });
+      await submitPageMutation(ctx, { operation: 'put_page', params: { slug: d2Slug, content: md('Yaml C2 Unsynced Der', 'reflection', 'Derived D2.'), source_id: 'default', request_id: randomUUID() } });
+      await settleManagedGitEffects(engine);
+      const a2Id = await pageIdOf(engine, a2Slug);
+      const d2Id = await pageIdOf(engine, d2Slug);
+      await engine.executeRaw(
+        "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('pages', $1, 'pages', $2, 'default')",
+        [String(d2Id), String(a2Id)],
+      );
+      const d2File = join(root, d2Slug + '.md');
+      const commented2 = readFileSync(d2File, 'utf8').replace('---\n', '---\n# COMMITTED YAML COMMENT WITHOUT LAST_COMMIT\n');
+      writeFileSync(d2File, commented2);
+      await gitAsync(root, 'add', d2Slug + '.md');
+      await gitAsync(root, 'commit', '-m', 'user adds yaml comment on unsynced managed brain');
+      const snap2 = await engine.readPageSnapshot(a2Slug, { sourceId: 'default' });
+      await submitPageMutation(ctx, {
+        operation: 'delete_page',
+        params: { slug: a2Slug, source_id: 'default', purge: true, expected_revision: snap2!.revision, request_id: randomUUID() },
+      });
+      await settleManagedGitEffects(engine);
+      expect(existsSync(d2File)).toBe(true);
+      expect(readFileSync(d2File, 'utf8')).toBe(commented2);
+      const headFiles2 = (await gitAsync(root, 'ls-tree', '-r', '--name-only', 'HEAD')).trim().split('\n');
+      expect(headFiles2).toContain(d2Slug + '.md');
+      expect(headFiles2).not.toContain(a2Slug + '.md');
     }, { databaseUrl }), 120_000);
 
     test('strict push_only deleted_targets effect pushes door commit even when local @{upstream} tracking ref is missing', () => managedBrain(async ({ engine, ctx, root }) => {

@@ -18,7 +18,7 @@ import type { PageSnapshot } from '../page-state/types.ts';
 import type { CompanionPage, PageMutationFile } from './coordinator.ts';
 import { absentCanonicalPath, findLiveFileClaimants } from './file-claims.ts';
 import { PAGES_RECOVERY_MAX_FILES, type WriteRequest } from './model.ts';
-import { getWorktreeBinding } from './ownership.ts';
+import { getWorktreeBinding, managedPersistenceEnabled } from './ownership.ts';
 import { clearDeletedPageHolds } from './sync-hold-delete.ts';
 import { syncDeleteOrigin } from './sync-delete-tombstones.ts';
 import { hasUncarriedPrivacyDependents } from '../repair/origin-carry.ts';
@@ -113,6 +113,9 @@ export async function verifyDerivedHeadPinForRemoval(
     }
   }
   if (revProv !== null && !matchesProvenance && !(await checkGbrainWrote())) {
+    return { allow: false };
+  }
+  if (!source?.last_commit && revProv === null && await managedPersistenceEnabled(engine) && !(await checkGbrainWrote())) {
     return { allow: false };
   }
   return { allow: true, headPin: { mode: headEntry.mode, head_blob_before: headEntry.oid } };
