@@ -154,7 +154,7 @@ export async function listDuplicatePages(
       if (!bodyUnread(page) && stripFenceAndFrontmatterAndLeadingH1(page.compiled_truth ?? '') === '') {
         const distinct = distinctFrom(page.frontmatter);
         for (const found of await findLikelyDuplicates(engine, sourceId, slug, page.type)) {
-          if (distinct.has(found.slug)) continue;
+          if (distinct.has(found.slug) || distinctFrom((await engine.getPage(found.slug, { sourceId }))?.frontmatter).has(slug)) continue;
           result.duplicates.push({ page: slug, duplicate_of: found.slug, reason: found.reason });
           if (!dryRun) logPhantomEvent({ outcome: 'likely_duplicate', phantom_slug: slug, canonical_slug: found.slug, reason: found.reason, source_id: sourceId });
         }

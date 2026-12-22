@@ -79,6 +79,8 @@ for (const backend of testBackends()) describe(`likely duplicate pages (${backen
     await put('dave', 'dave', FENCE('Sails boats'), 'person', { merged_into: 'people/dave-example' });
     await put('people/erin-example', 'Erin Example', 'A person.');
     await put('erin', 'erin', '', 'person', { distinct_from: ['people/erin-example'] });
+    await put('people/finn-example', 'Finn Example', 'A person.', 'person', { distinct_from: 'finn' });
+    await put('finn', 'finn', '');
     await night(true);
     await withEnv({ GBRAIN_AUDIT_DIR: join(root, 'audit'), GBRAIN_HOME: join(root, 'home') }, async () =>
       (await import('../src/core/cycle/extract-facts.ts')).runExtractFacts(engine, { sourceId: 'default' }));
