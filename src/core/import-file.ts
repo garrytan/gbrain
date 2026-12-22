@@ -8,10 +8,10 @@ import { withUnmanagedBeliefs } from './belief/projection-point.ts';
 import { maintenanceTransaction, ownerSourceGateInput, suppliedTrustMarkerView, trustMarkerChanged, writeTrustOfGate } from './persistence/attribution.ts';
 import { assertImportBase, sameCanonicalImport, sameContentAnyKeyOrder } from './page-state/import-guard.ts';
 import { stabilizeSafetyAssessments } from './persistence/reconcile-safety.ts';
-import { decideImportIdentity, slugCollisionSkip, fileOriginUri } from './import-identity.ts';
+import { decideImportIdentity, slugCollisionSkip, fileOriginUri, importRootOf } from './import-identity.ts';
 import { readSourceFileSync } from './minions/source-filesystem.ts';
 import { readFileSync, statSync, lstatSync } from 'fs';
-import { basename, extname, resolve } from 'path';
+import { basename, extname } from 'path';
 import { pathToFileURL } from 'node:url';
 import { getImportOriginUri, tagImportOriginUri } from './duplicate-import-check.ts';
 import { realpathOrResolve } from './path-confine.ts';
@@ -1056,8 +1056,7 @@ export async function importFromFile(
     };
   }
 
-  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- walks up from the caller's own file path by the depth of its own relative path to recover the import root; import-identity confines every probe under that root
-  const sourceRoot = resolve(filePath, ...relativePath.split(/[\\/]/).map(() => '..'));
+  const sourceRoot = importRootOf(filePath, relativePath);
 
   // Route code files through the code import path
   if (isCodeFilePath(relativePath)) {

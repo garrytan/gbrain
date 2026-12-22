@@ -156,11 +156,24 @@ export function collidingSlugOwner(existing: Pick<Page, 'source_path' | 'deleted
   const ownerFile = pathUnderRoot(sourceRoot, owner);
   const candidateFile = pathUnderRoot(sourceRoot, sourcePath);
   if (ownerFile === null || candidateFile === null) return null;
+  const ownerReal = realpathOrNull(ownerFile);
+  if (ownerReal === null && !existsSync(ownerFile) && !classifyPreservedSourcePath(sourceRoot, owner)) return null;
+  return ownerReal !== null && ownerReal === realpathOrNull(candidateFile) ? null : owner;
+}
+
+/** Null when the path is gone, and for an existing name with a literal backslash, which Bun's realpath reports as ENOENT. */
+function realpathOrNull(path: string): string | null {
   try {
-    return realpathSync.native(ownerFile) !== realpathSync.native(candidateFile) ? owner : null;
+    return realpathSync.native(path);
   } catch {
-    return classifyPreservedSourcePath(sourceRoot, owner) ? owner : null;
+    return null;
   }
+}
+
+/** The import root of `filePath`: the directory `relativePath` is relative to. A backslash is part of a name except on Windows. */
+export function importRootOf(filePath: string, relativePath: string): string {
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- walks up from the caller's own file path by the depth of its own relative path; every probe is confined under that root
+  return resolve(filePath, ...relativePath.split(sep === '/' ? '/' : /[\\/]/).map(() => '..'));
 }
 
 /** The `slug_collision` skip of a file whose slug another live file owns (`collidingSlugOwner`), with a warning naming both; null when none does. */
@@ -168,7 +181,7 @@ export function slugCollisionSkip(existing: Pick<Page, 'source_path' | 'deleted_
   sourceRoot: string | undefined, sourcePath: string | undefined): { slug: string; status: 'skipped'; chunks: 0; skip_reason: 'slug_collision' } | null {
   const owner = collidingSlugOwner(existing, slug, sourceRoot, sourcePath);
   if (!owner) return null;
-  process.stderr.write(`[import] slug collision: ${sourcePath} and ${owner} both map to ${slug} in source ${sourceId}; keeping ${owner}. Rename one file to import both.\n`);
+  process.stderr.write(`[import] slug collision: ${sourcePath} and ${owner} both map to ${slug} in source ${sourceId}; keeping ${owner}. Rename ${sourcePath} to import both.\n`);
   return { slug, status: 'skipped', chunks: 0, skip_reason: 'slug_collision' };
 }
 

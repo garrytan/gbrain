@@ -135,6 +135,29 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
       expect(await pages()).toEqual(held);
     }, 120_000);
 
+    test.skipIf(process.platform === 'win32')('a literal backslash in either file name does not hide the collision', async () => {
+      const literal = 'src/jobs\\watch.ts';
+      write(FLAT, 'export const flat = 1;\n');
+      commit('one page');
+      await sync();
+      const held = await pages();
+      write(literal, 'export const literal = 2;\n');
+      commit('a backslash name maps to the slug');
+      await sync();
+      expect(await pages()).toEqual(held);
+
+      rmSync(join(root, FLAT));
+      write(literal, 'export const literal = 22;\n');
+      commit('the backslash name takes the page over');
+      await sync();
+      const taken = await pages();
+      expect(taken).toEqual([expect.objectContaining({ slug: SLUG, source_path: literal, body: 'export const literal = 22;\n' })]);
+      write(FLAT, 'export const flat = 3;\n');
+      commit('the first file comes back');
+      await sync();
+      expect(await pages()).toEqual(taken);
+    }, 120_000);
+
     test('a rename onto a held slug merges nothing into the page that holds it and keeps the renamed page', async () => {
       write(FLAT, 'export const flat = 1;\n');
       write('src/old.ts', 'export const old = 5;\n');
