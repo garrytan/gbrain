@@ -33,6 +33,7 @@ import { markBeliefCommits } from '../belief/append.ts';
 import { classifyItemFailure } from '../item-failure.ts';
 import { withdrawnFact } from './withdrawal-overlay.ts';
 import { bestEffortStoredBodyMirror, fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody } from './file-body-guard.ts';
+import { fileNotUtf8Token, readUtf8File } from '../file-encoding.ts';
 
 export interface ForgetFactResult {
   /** True iff the row was found AND a forget was applied (fence or DB). */
@@ -360,7 +361,12 @@ export async function forgetFactInFence(
     return withPageLock(slug, async () => {
       const reasserted = await reassertExpiry();
       if (reasserted !== true) return { ok: false, path: reasserted, reason };
-      const body = readFileSync(filePath, 'utf-8');
+      const body = readUtf8File(filePath);
+      if (body === null) {
+        const warning = fileNotUtf8Token(slug, row.source_id, 'the withdrawal or supersession is recorded in the database only');
+        console.warn(`[facts.forget] ${warning}`);
+        return { ok: true, path: 'legacy_db', reason, warning };
+      }
       const page = await engine.getPage(slug, { sourceId: row.source_id });
       const segmented = page && isSegmentedPage(page);
       const stored = segmented ? null : await readStoredBody(engine, row.source_id, slug);

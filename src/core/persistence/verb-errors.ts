@@ -1,3 +1,4 @@
+import { FILE_NOT_UTF8, FILE_NOT_UTF8_MESSAGE, FILE_NOT_UTF8_SUGGESTION } from '../file-encoding.ts';
 import { markNotAdmitted, provesNotAdmitted, verbError, opError, OperationError } from '../ops/contract.ts';
 import type { Action } from '../agent-output.ts';
 import { isTerminalWriteState, isWriteErrorCode, type WriteErrorCode, type WriteReceipt } from './types.ts';
@@ -128,6 +129,7 @@ export function writeFailureDiagnostic(code: string, message?: string | null): {
       reason: 'file_database_drift', message: 'The canonical file and database disagree. Neither copy was overwritten.',
       suggestion: 'On the source host, run gbrain sources reconcile <source> <slug> --brain <brain> --preview. Review and apply the resolved preview before retrying the original write with a new request_id. This is data repair, not an ownership or permission change.',
     };
+    if (message === FILE_NOT_UTF8_MESSAGE) return { reason: FILE_NOT_UTF8, message, suggestion: FILE_NOT_UTF8_SUGGESTION };
     if (message === 'The canonical file has an uncommitted local edit.') return {
       reason: 'uncommitted_local_edit', message: 'The canonical file has an uncommitted local edit; neither copy was overwritten.',
       suggestion: 'Finish or commit the local edit on the brain host, or preview gbrain sources reconcile <source> <slug> --brain <brain> --preview, then retry with a new request_id.',

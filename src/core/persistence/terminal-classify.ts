@@ -18,6 +18,7 @@
  * `gbrain repair failed-writes` (`disposition`), which uses it unchanged; `terminal-failures.ts` uses it to label a
  * row `superseded` / `already_written` / `duplicate`, and anything without that evidence stays `unknown`.
  */
+import { FILE_NOT_UTF8 } from '../file-encoding.ts';
 import type { Action } from '../agent-output.ts';
 import { CODES } from '../error-registry.ts';
 import { compareVersions } from '../migration-ledger.ts';
@@ -277,6 +278,14 @@ function route(input: TerminalInput): Partial_ {
         action: { argv: ['gbrain', 'sources', 'retry-held', source, '--json'], consent: [], actor: 'host_admin', requires_exclusive: false,
           why: `Sync holds the canonical file of ${input.slug}; inspect and repair the held file on the brain host, then resubmit with a new request id.`,
           verify: { argv: failuresArgv(source) }, docs: 'docs/guides/repair.md#held-files' } };
+    }
+    if (known === FILE_NOT_UTF8) {
+      return { category: 'file_conflict', code, origin: FILE_NOT_UTF8, class: 'page', safe_actions: ['repair'], needs_human: true,
+        human_reason: 'The canonical file is not UTF-8 text; save it as UTF-8 on the brain host before resubmitting.',
+        escalate: 'always: every write to the page refuses until its file is saved as UTF-8',
+        action: { argv: ['gbrain', 'sync', '--source', source], consent: [], actor: 'user', requires_exclusive: false,
+          why: `The canonical file of ${input.slug} holds bytes that are not UTF-8, so the write left it alone. Save the file as UTF-8, run this sync, then resubmit the write with a new request id.`,
+          verify: { argv: failuresArgv(source) }, docs: 'docs/guides/write-refusals.md#file_not_utf8' } };
     }
     if (known === 'file_database_drift' || known === 'canonical_path_occupied' || known === 'unbound_source') {
       return { category: 'file_conflict', code, origin: origin ?? known, ...row('file_database_drift'),

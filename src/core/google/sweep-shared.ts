@@ -6,6 +6,7 @@
 import { chmodSync, closeSync, existsSync, fchmodSync, lstatSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+import { FILE_NOT_UTF8, connectorFileNotUtf8 } from '../file-encoding.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts } from '../../commands/sync.ts';
 import type { CredentialEntry } from '../creds/vault.ts';
@@ -303,6 +304,7 @@ export async function importRendered(
   const drift = () => new OperationError('file_database_drift',
     `${slug}: the checkout file has an edit not retained in the database, or changed during import. The file was not replaced. If the file is newer, run gbrain sync --source ${deps.sourceId}; if the database is newer, re-save its page with write-through on; if both changed, ask the user which version to keep before retrying.`,
     'Import the newer file with gbrain sync, or ask the user which version to keep; the item is held until then.');
+  if (guard && !guard.ok && guard.reason === FILE_NOT_UTF8) throw connectorFileNotUtf8(slug, deps.sourceId);
   if (guard && !guard.ok) throw drift();
   const before = databaseOnly ? !!existing : existsSync(filePath);
   // Temp-write → import → rename: a failed import never destroys the

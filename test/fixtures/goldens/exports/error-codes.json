@@ -300,6 +300,7 @@
     "file_drift",
     "file_drift_mixed_selection",
     "file_drift_state_required",
+    "file_not_utf8",
     "file_removed_during_scan",
     "file_too_large",
     "file_unreadable",

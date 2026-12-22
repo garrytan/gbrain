@@ -54,6 +54,7 @@ async function loadOptionalActivePack(engine: BrainEngine, sourceId: string, rem
 const PHANTOM_FILE_DRIFT_ORIGINS = new Set<string>([
   CANONICAL_FILE_MISSING,
   'file_database_drift',
+  'file_not_utf8',
   'raw_file_changed',
   'unsafe_file_target',
   'path_escapes_source_root',

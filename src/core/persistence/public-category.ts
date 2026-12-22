@@ -41,7 +41,7 @@ export const PUBLIC_BY_CODE: Readonly<Record<string, PublicCategory>> = {
   file_too_large: 'content_refused', content_rejected: 'content_refused', managed_image_sync_unsupported: 'content_refused',
   purged_content: 'content_refused', write_gate_rejected: 'content_refused', file_unreadable: 'content_refused', frontmatter_alias_limit: 'content_refused',
   absent_from_worktree: 'file_missing', unsupported_path: 'content_refused',
-  file_database_drift: 'drift', raw_file_changed: 'drift', pending_import: 'transient',
+  file_database_drift: 'drift', file_not_utf8: 'content_refused', raw_file_changed: 'drift', pending_import: 'transient',
   source_binding_changed: 'config', unsafe_file_target: 'config',
   canonical_file_missing: 'file_missing',
   parser_regression: 'defect', outside_fence: 'defect', preparation_systemic: 'defect', drain_stalled: 'defect',

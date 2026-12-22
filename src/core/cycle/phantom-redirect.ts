@@ -68,6 +68,7 @@ import { absentCanonicalPath, findLiveFileClaimants } from '../persistence/file-
 import { nativeFileTarget } from '../persistence/native-file-target.ts';
 import type { PageFileOrigin } from '../engine-sql/facts-cycle.ts';
 import { fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody, replaceStoredBody, replaceableFile } from '../facts/file-body-guard.ts';
+import { FILE_NOT_UTF8, fileNotUtf8Token, readUtf8File } from '../file-encoding.ts';
 import { recordRenameAlias } from '../page-state/rename-alias.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
@@ -333,15 +334,16 @@ async function mergeIntoCanonicalFile(
   if (!canonicalHasRecordedFile) {
     await materializeCanonicalToDisk(engine, canonical, sourceId, canonicalPath);
   }
-  let bytes: string;
+  let bytes: string | null;
   try {
-    bytes = fs.readFileSync(canonicalPath, 'utf-8');
+    bytes = readUtf8File(canonicalPath);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
       return { held: canonicalDriftToken(canonical, phantomSlug, sourceId, 'before') };
     }
     throw err;
   }
+  if (bytes === null) return { held: fileNotUtf8Token(canonical, sourceId, `the phantom ${phantomSlug} was not redirected`) };
   const { body: newBody, renumber } = mergePhantomFenceRows((await withHeldFactsFence(engine, sourceId, canonical, { compiled_truth: bytes })).compiled_truth, phantomFacts, dbMaxRowNum);
   const stored = await readStoredBody(engine, sourceId, canonical);
   if (stored && !fileBodyMatchesStored(bytes, canonical, stored)) return { held: canonicalDriftToken(canonical, phantomSlug, sourceId, 'before') };
@@ -845,6 +847,7 @@ export async function tryRedirectPhantom(
     phantomRoot = resolvedPhantom.root;
     phantomRecordedUri = resolvedPhantom.recordedUri;
     const checked = await replaceableFile(engine, sourceId, page.slug, phantomPath);
+    if (!checked.ok && checked.reason === FILE_NOT_UTF8) return driftHold(page.slug, sourceId, canonical, fileNotUtf8Token(page.slug, sourceId, 'the phantom was not redirected'));
     if (!checked.ok || (resolvedPhantom.hasRecordedFile && checked.expectedFileBytes === null)) {
       return driftHold(page.slug, sourceId, canonical, phantomFileDriftToken(page.slug, sourceId, 'before'));
     }

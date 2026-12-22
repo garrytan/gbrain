@@ -1,0 +1,47 @@
+/**
+ * #11623: the guard every writer that replaces a user's text file runs on the bytes it is about to replace. A file saved
+ * as Windows-1252 or Latin-1 decodes with U+FFFD for each byte that is not UTF-8, and the page stores that text, so the
+ * file and the page compare equal as strings while the page has lost the user's letters. Writing the page back would
+ * destroy the only copy of them. Such a file is never rewritten: the owner saves it as UTF-8 and syncs the source.
+ */
+import { isUtf8 } from 'node:buffer';
+import { existsSync, readFileSync } from 'node:fs';
+import { OperationError, opError } from './ops/contract.ts';
+
+export const FILE_NOT_UTF8 = 'file_not_utf8';
+
+/** The file's text, or null when its bytes are not UTF-8. Reads once, so the bytes checked are the bytes decoded. */
+export function readUtf8File(path: string): string | null {
+  const bytes = readFileSync(path);
+  return isUtf8(bytes) ? bytes.toString('utf-8') : null;
+}
+
+/** Whether a file is at `path` and its bytes are not UTF-8. */
+export function fileNotUtf8(path: string): boolean {
+  return existsSync(path) && !isUtf8(readFileSync(path));
+}
+
+/** The diagnostic of a page whose file was left alone; `disposition` says where the change went instead. */
+export function fileNotUtf8Token(slug: string, sourceId: string, disposition: string): string {
+  return `${slug} (${FILE_NOT_UTF8}: its file is not UTF-8 text, so it was not rewritten and ${disposition}. `
+    + `Save the file as UTF-8, then run gbrain sync --source ${sourceId})`;
+}
+
+/** The refusal of a connector item whose page file is not UTF-8; the item is held and the rest of the run continues. */
+export function connectorFileNotUtf8(slug: string, sourceId: string): OperationError {
+  return new OperationError(FILE_NOT_UTF8, fileNotUtf8Token(slug, sourceId, 'the item is held'), 'Save the file as UTF-8, then sync the source; the item is held until then.');
+}
+
+/** Location-free, so receipts keep it; writeFailureDiagnostic (persistence/verb-errors.ts) matches this exact text. */
+export const FILE_NOT_UTF8_MESSAGE = "The page's file is not UTF-8 text, so it was not rewritten: save it as UTF-8, sync the source, then retry.";
+export const FILE_NOT_UTF8_SUGGESTION = 'The file holds bytes that are not UTF-8 (often a Windows-1252 or Latin-1 save), which gbrain can only read as U+FFFD; writing the page back would lose them. '
+  + 'Ask the user to save the file as UTF-8 on the brain host, run gbrain sync --source <source>, then submit the write with a new request_id. Neither copy was changed.';
+
+/** The refusal of a coordinated write over a file that is not UTF-8. It is file/database drift: the file holds what the page lost. */
+export function fileNotUtf8Refusal(slug: string, sourceId: string): OperationError {
+  return opError('source_changed', FILE_NOT_UTF8_MESSAGE, FILE_NOT_UTF8_SUGGESTION.replace('<source>', sourceId), {
+    detail: 'file_database_drift', reason: FILE_NOT_UTF8, docs: 'docs/guides/write-refusals.md#file_not_utf8',
+    fix: { argv: ['gbrain', 'sync', '--source', sourceId], consent: [], actor: 'user', requires_exclusive: false,
+      user_message: `The file of page ${slug} is not UTF-8 text. Save it as UTF-8 in your editor, then run this command and retry the write.`,
+      why: `Imports the re-saved file of ${slug}; until then gbrain leaves its bytes alone.` } });
+}

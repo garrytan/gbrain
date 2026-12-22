@@ -29,7 +29,7 @@ import { importFromContent } from '../core/import-file.ts';
 import { privateRequestRefusal } from '../core/persistence/visibility-request.ts';
 import { misspelledReaderKeys, readersNoncanonicalRefusal } from '../core/persistence/readers-request.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget, writePageThrough, type WriteThroughResult } from '../core/write-through.ts';
-import { fileDatabaseDriftToken, replaceableFile } from '../core/facts/file-body-guard.ts';
+import { heldFileToken, replaceableFile } from '../core/facts/file-body-guard.ts';
 import { managedPersistenceEnabled } from '../core/persistence/ownership.ts';
 import { submitPageMutation } from '../core/persistence/page-mutations.ts';
 import { acceptPendingCovers, currentCliWriteWait, pendingReceiptOf, pollCommand } from '../core/persistence/write-wait.ts';
@@ -426,7 +426,7 @@ export async function persistSavedIdea(
     const target = await isWriteThroughDisabled(engine) ? null : await resolvePageWriteTarget(engine, args.slug, sourceId);
     const file = target?.ok ? await replaceableFile(engine, sourceId, args.slug, target.filePath) : null;
     if (file && !file.ok) {
-      return { dbSaved: false, held: fileDatabaseDriftToken(args.slug, sourceId, 'before', 'the idea was not saved'), writeThrough: { written: false } };
+      return { dbSaved: false, held: heldFileToken(file.reason, args.slug, sourceId, 'the idea was not saved'), writeThrough: { written: false } };
     }
     expectedFileBytes = file?.expectedFileBytes;
     const imported = await importFromContent(engine, args.slug, args.content, {

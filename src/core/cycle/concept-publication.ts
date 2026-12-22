@@ -27,7 +27,7 @@ import { keepsCanonicalFile } from '../persistence/git-declared.ts';
 import { maintenanceAttribution } from '../persistence/attribution.ts';
 import { acquirePageLock } from '../page-lock.ts';
 import { derivedFileTarget, writeDerivedPageThrough } from './derived-write-through.ts';
-import { fileDatabaseDriftToken, replaceableFile } from '../facts/file-body-guard.ts';
+import { heldFileToken, replaceableFile } from '../facts/file-body-guard.ts';
 import { declareDerivation, deriveTrust, lowerDerivedPage, lowerDerivedPageIn } from '../trust/taint.ts';
 import { rebuildHeldConcept, type ConceptRebuild } from '../persistence/concept-rebuild.ts';
 
@@ -325,7 +325,7 @@ export async function publishClassicConcept(engine: BrainEngine, slug: string, s
     const resolved = await derivedFileTarget(engine, slug, sourceId);
     const file = resolved.ok ? await replaceableFile(engine, sourceId, slug, resolved.target.filePath) : null;
     if (file && !file.ok) {
-      throw Object.assign(new Error(fileDatabaseDriftToken(slug, sourceId, 'before', 'the concept was not published')), { code: 'revision_conflict' });
+      throw Object.assign(new Error(heldFileToken(file.reason, slug, sourceId, 'the concept was not published')), { code: 'revision_conflict' });
     }
     const markdown = page
       ? composeConceptRepublication(page, snapshot!.tags, synthesized, narrative)

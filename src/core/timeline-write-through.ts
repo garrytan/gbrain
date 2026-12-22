@@ -46,7 +46,8 @@ import { assertInlineBody } from './page-body/page-shape.ts';
  * eventual-consistency contract as the facts fence lane.
  */
 
-import { existsSync, readFileSync, writeFileSync, renameSync, unlinkSync, readdirSync } from 'node:fs';
+import { existsSync, writeFileSync, renameSync, unlinkSync, readdirSync } from 'node:fs';
+import { fileNotUtf8Token, readUtf8File } from './file-encoding.ts';
 import { basename, dirname } from 'node:path';
 import type { BrainEngine } from './engine.ts';
 import { sanitizeForJsonb } from './batch-rows.ts';
@@ -117,7 +118,8 @@ export interface TimelineWriteThroughOutcome {
     | 'render_not_roundtrippable'
     | 'file_missing'
     | 'case_insensitive_collision'
-    | 'splice_not_roundtrippable';
+    | 'splice_not_roundtrippable'
+    | 'file_not_utf8';
   /** Set when the helper threw mid-way; caller still falls back to DB-only. */
   error?: string;
 }
@@ -364,7 +366,11 @@ export async function writeTimelineEntryThrough(
           return { handled: false, skipped: 'case_insensitive_collision' };
         }
 
-        const beforeText = readFileSync(filePath, 'utf8');
+        const beforeText = readUtf8File(filePath);
+        if (beforeText === null) {
+          opts.logger?.warn(`[timeline-write-through] ${fileNotUtf8Token(slug, sourceId, 'the entry is recorded in the database only')}`);
+          return { handled: false, skipped: 'file_not_utf8' };
+        }
         const afterText = spliceTimelineIntoFileText(beforeText, entry.date, rendered.block);
 
         // fence-write's parse-before-rename analog: the spliced text must

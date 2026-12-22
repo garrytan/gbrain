@@ -33,6 +33,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { FILE_NOT_UTF8, fileNotUtf8 } from '../file-encoding.ts';
 import type { BrainEngine } from '../engine.ts';
 import { execFileSync } from '../spawn.ts';
 import { gitChildEnv } from '../git-env.ts';
@@ -141,7 +142,8 @@ async function survey(engine: BrainEngine, sourceIds: string[]): Promise<{ files
       const item = `${source.id}:${path}`;
       const work = existsSync(join(root, path)) ? readFileSync(join(root, path), 'utf8') : null;
       const head = headBytes(root, path);
-      const proof: Proof = staged.has(path) ? { ok: false, class: 'staged_change', reason: 'the file has a staged change, which gbrain never makes' } : proveFenceRowsOnly(head, work);
+      const proof: Proof = staged.has(path) ? { ok: false, class: 'staged_change', reason: 'the file has a staged change, which gbrain never makes' }
+        : fileNotUtf8(join(root, path)) ? { ok: false, class: FILE_NOT_UTF8, reason: 'the file is not UTF-8 text, so restoring it from the text gbrain reads would change its bytes' } : proveFenceRowsOnly(head, work);
       if (!proof.ok) {
         listing.push({ item, class: proof.class, detail: `${proof.reason}, so it is left as it is. Keep or remove that change yourself (git -C ${root} diff HEAD -- ${path} shows it), then preview again: ${preview(source.id)}` });
         continue;
@@ -192,7 +194,7 @@ async function restoreFile(engine: BrainEngine, file: ClonedFile, runId: string)
   const head = headBytes(file.root, file.path);
   const work = existsSync(abs) ? readFileSync(abs, 'utf8') : null;
   const proof = proveFenceRowsOnly(head, work);
-  if (!proof.ok || sha256(head!) !== file.head_sha256 || sha256(work!) !== file.work_sha256) {
+  if (fileNotUtf8(abs) || !proof.ok || sha256(head!) !== file.head_sha256 || sha256(work!) !== file.work_sha256) {
     return { applied: false, outcome: 'changed_since_preview', detail: { path: file.path } };
   }
   const backup = createFrontmatterBackup(abs, { sourcePath: file.root, backupRoot: gbrainPath('backups', 'url-clone-fences', runId) });

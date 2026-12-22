@@ -3,6 +3,7 @@ import { sizeStateField } from '../page-embedding-budget.ts';
 import { enterClaimStep, waitingOnWhile, type ClaimPhaseClock } from './claim-phase.ts';
 import { boundedReads } from './bounded-reads.ts';
 import { isQuarantined, quarantineOutcome } from '../quarantine.ts';
+import { isUtf8 } from 'node:buffer';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { isSyncMetafile, matchesAnyGlob } from '../sync.ts';
@@ -47,6 +48,7 @@ import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import { absentCanonicalPath, findAbsentOverlongClaimants, findLiveFileClaimants, type FileClaimant, type FileClaimTarget } from './file-claims.ts';
 import { digest, sha256 } from './digest.ts';
 import { replaceableFile } from '../facts/file-body-guard.ts';
+import { fileNotUtf8Refusal } from '../file-encoding.ts';
 import { stripMirroredRows, type StrippedFenceRow } from '../facts/derived-page-purge.ts';
 import { releaseHiddenMoment } from '../facts/derivation-inputs.ts';
 import { tombstoneWindow } from './concept-rebuild.ts';
@@ -617,6 +619,10 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     throw opError('source_changed', 'The canonical file was removed outside coordinated publication.',
       `Import the local deletion or recover the canonical file before editing this page. To narrow who reads it without restoring its file, add a page rule: gbrain access rule add --slug ${row.slug} --readers <member> --source ${row.source_id} (it previews; --yes applies).`, { detail: CANONICAL_FILE_MISSING });
   }
+  // #11623: the page holds a file that is not UTF-8 with U+FFFD for each byte it could not read, so the comparison below
+  // would match while only the file has the letters. A write that would change such a file is refused.
+  if (before && content !== null && (snapshot || options.capture) && before.length <= PUSH_SCAN_MAX_FILE_BYTES
+    && !isUtf8(before instanceof FileBytes ? before.subarray() : before) && beforeHash() !== fileContentHash(content)) throw fileNotUtf8Refusal(row.slug, row.source_id);
   // A normal edit may replace only the bytes represented by its read snapshot.
   // Unknown local edits require explicit import/recovery, even for force writes.
   if (before && snapshot) {

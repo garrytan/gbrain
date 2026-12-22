@@ -1,3 +1,4 @@
+import { FILE_NOT_UTF8, fileNotUtf8Refusal } from '../file-encoding.ts';
 import { PENDING_IMPORT, pendingImportRefusal } from './pending-import.ts';
 import { deferredWaiting } from './refresh-barrier.ts';
 import { withSupersedes } from './import-deferral.ts';
@@ -458,6 +459,10 @@ export function writeResponse(row: WriteRequest, hints: { retryAfterMs?: number 
   }
   if (isTerminal(row) && reason === 'source_changed' && (row.error_detail as { origin?: unknown } | null | undefined)?.origin === 'uncommitted_local_edit') {
     Object.assign(error, { reason: 'uncommitted_local_edit', detail: 'file_database_drift', retryable: false, docs: 'docs/guides/write-refusals.md#uncommitted_local_edit' });
+  }
+  if (isTerminal(row) && reason === 'source_changed' && (row.error_detail as { origin?: unknown } | null | undefined)?.origin === FILE_NOT_UTF8) {
+    const refused = fileNotUtf8Refusal(row.slug, row.source_id);
+    Object.assign(error, { suggestion: refused.suggestion, fix: refused.fix, reason: refused.reason, detail: refused.detail, docs: refused.docs });
   }
   // A shared-file audience refusal (shared-skills/publication.ts) answers with the closed reason it was stored with.
   const audience = isTerminal(row) && reason === 'local_conflict' ? sharedFileAudienceReason(row.error_detail) : undefined;

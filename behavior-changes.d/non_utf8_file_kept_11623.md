@@ -1,0 +1,5 @@
+---
+kind: breaking
+exception: data-loss
+---
+A page whose file on disk is not UTF-8 text (usually a note an editor saved as Windows-1252 or Latin-1) can no longer be rewritten by gbrain. Before, the next tag, fact, timeline entry, take or page save replaced every accented letter in that file with the replacement character U+FFFD. Now a write on a brain with managed persistence is refused with source_changed, reason file_not_utf8, gbrain import skips the file, and lint --fix, frontmatter --fix and backlinks fix report it; the file's bytes never change. On a brain without managed persistence, facts, timeline entries and page saves are still recorded in the database and only the file is skipped, with a warning. When you see file_not_utf8, ask the user to save the file as UTF-8 in their editor, run gbrain sync --source <source>, then submit the write again with a new request_id. Sync still indexes such files and deleting a page still works. Letters an earlier version already replaced are not restored; if the source is a Git checkout, the original bytes are in its history.

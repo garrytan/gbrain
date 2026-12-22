@@ -95,6 +95,7 @@ import { UNBOUND_WRITE_KEY } from '../persistence/unbound-source.ts';
 import { contentHash } from '../utils.ts';
 import { bodyUnread } from '../page-body/page-shape.ts';
 import { fileBodyMatchesStored, fileDatabaseDriftToken, mirroredBody, mirrorFileBody, readStoredBody } from './file-body-guard.ts';
+import { fileNotUtf8Token, readUtf8File } from '../file-encoding.ts';
 import { segmentedBodyMatchesFile } from '../page-body/segment-facts.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget } from '../write-through.ts';
 import { commitFactFenceFile, gitPathState } from './fence-write.ts';
@@ -720,7 +721,11 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
       if (segmentedOverCeiling(page)) throw pageBodyOverCeilingError(page, 'extract_facts');
       if (statSync(filePath).size > PAGE_MAX_BYTES) throw pageBodyOverCeilingError(page, 'extract_facts');
     }
-    const bytes = readFileSync(filePath, 'utf-8');
+    const bytes = readUtf8File(filePath);
+    if (bytes === null) {
+      outcome.failed_pages.push(fileNotUtf8Token(entitySlug, sourceId, 'its rows stay unfenced, active and searchable'));
+      return;
+    }
     let stored: Awaited<ReturnType<typeof readStoredBody>> = null;
     let segSnapshot: Awaited<ReturnType<BrainEngine['readPageSnapshot']>> = null;
     if (segmented) {

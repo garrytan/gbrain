@@ -422,7 +422,8 @@ const DATABASE_ONLY_TARGETS = ['no_repo_configured', 'disabled_by_config', 'not_
 /**
  * The checkout file an owner repair mode on an unmanaged brain renders the page to: `target: null` when the page has
  * none on purpose (DATABASE_ONLY_TARGETS), the bytes the write must still find, or why the page cannot be repaired:
- * `file_database_drift` when the file holds an edit the database lacks (a hand edit sync has not imported), else the
+ * `file_database_drift` when the file holds an edit the database lacks (a hand edit sync has not imported), `file_not_utf8`
+ * when its bytes are not UTF-8 (#11623), else the
  * unresolvable target (a missing checkout, a path outside the source root), `mirror_read_only` or `url_clone` (a mirror or a clone gbrain pulls, whose
  * next pull would undo a database-only repair). Read-only.
  */
@@ -436,7 +437,7 @@ export async function ownerRepairFile(engine: BrainEngine, sourceId: string, slu
   if (readOnly) return { ok: false, reason: readOnly };
   const { replaceableFile } = await import('../facts/file-body-guard.ts');
   const file = await replaceableFile(engine, sourceId, slug, resolved.target.filePath);
-  return file.ok ? { ok: true, target: { expectedFileBytes: file.expectedFileBytes, writeRoot: resolved.target.writeRoot } } : { ok: false, reason: 'file_database_drift' };
+  return file.ok ? { ok: true, target: { expectedFileBytes: file.expectedFileBytes, writeRoot: resolved.target.writeRoot } } : file;
 }
 
 /** Admits the journaled owner page mutation and waits for its publication (the decide_proposal precedent). */

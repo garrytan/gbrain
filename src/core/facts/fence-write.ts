@@ -69,6 +69,7 @@ import { readOnlyCheckout } from '../persistence/mirror-read-only.ts';
 import { refuseRuleFactTarget } from '../rules/admission.ts';
 import { bodyUnread } from '../page-body/page-shape.ts';
 import { bestEffortStoredBodyMirror, fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody } from './file-body-guard.ts';
+import { fileNotUtf8Token, readUtf8File } from '../file-encoding.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
 
 /** Resolved source binding for the entity page. */
@@ -464,7 +465,13 @@ export async function writeFactsToFence(
         return { inserted: 0, ids: [], legacyFallback: true, databaseOnlyReason: 'file_database_drift', warning, ...withdrawnSkipped };
       };
       if (fromFile) {
-        body = readFileSync(filePath, 'utf-8');
+        const text = readUtf8File(filePath);
+        if (text === null) {
+          const warning = fileNotUtf8Token(target.slug, target.sourceId, 'the facts are recorded in the database only');
+          console.warn(`[facts.fence] ${warning}`);
+          return { inserted: 0, ids: [], legacyFallback: true, databaseOnlyReason: 'file_database_drift', warning, ...withdrawnSkipped };
+        }
+        body = text;
         const refusal = refuseUnparsedFence(body, target, filePath);
         if (refusal) return { inserted: 0, ids: [], fenceWriteFailed: true, fenceRefusal: refusal, ...withdrawnSkipped };
         const page = await engine.getPage(target.slug, { sourceId: target.sourceId });

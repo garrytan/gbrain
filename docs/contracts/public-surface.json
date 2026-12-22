@@ -3259,6 +3259,7 @@
     "file_drift": 1,
     "file_drift_mixed_selection": 1,
     "file_drift_state_required": 1,
+    "file_not_utf8": 1,
     "file_removed_during_scan": 1,
     "file_too_large": 1,
     "file_unreadable": 1,

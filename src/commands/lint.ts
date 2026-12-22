@@ -1,3 +1,4 @@
+import { FILE_NOT_UTF8 } from '../core/file-encoding.ts';
 import { readSourceFileSync, writeSourceFileSync, hasSourceFilesystemLock, withSourceFilesystemLock, assertSourceFilesystemActive } from '../core/minions/source-filesystem.ts';
 /**
  * gbrain lint — Deterministic brain page quality checker.
@@ -18,6 +19,7 @@ import { readSourceFileSync, writeSourceFileSync, hasSourceFilesystemLock, withS
  *   gbrain lint <file.md>          # lint single file
  */
 
+import { isUtf8 } from 'node:buffer';
 import { readdirSync, statSync, lstatSync, existsSync, realpathSync } from 'fs';
 import { join, relative, dirname, resolve, sep, isAbsolute } from 'path';
 import { isAborted } from '../core/abort-check.ts';
@@ -65,8 +67,8 @@ export interface LintIssue {
   rule: string;
   message: string;
   fixable: boolean;
-  /** The stable machine code: a repair that was not applied (`managed_write_pending` from a managed brain's coordinator, `fix_not_writable` when the file refused the write), or a listed file removed before lint read it (`file_removed_during_scan`). */
-  code?: 'managed_write_pending' | 'fix_not_writable' | 'file_removed_during_scan';
+  /** The stable machine code: a repair that was not applied (`managed_write_pending` from a managed brain's coordinator, `fix_not_writable` when the file refused the write), or a listed file removed before lint read it (`file_removed_during_scan`), or a file that is not UTF-8 text, which lint never rewrites (`file_not_utf8`). */
+  code?: 'managed_write_pending' | 'fix_not_writable' | 'file_removed_during_scan' | 'file_not_utf8';
   /** Why: the coordinator refusal's reason (`file_database_drift`, `held_file`, `canonical_file_missing`, ...), `revision_changed`, `not_indexed`, or the lowercased errno (`eacces`, `eperm`, `erofs`). */
   reason?: string;
   /** The next step, rendered for the CLI: the coordinator refusal's own fix, or the owner's permission fix. */
@@ -782,7 +784,7 @@ export interface LintResult {
   write_path: 'filesystem' | 'coordinator' | 'none';
   /** Fixes not applied this run: a managed brain could not publish them (#5180:
    *  no indexed page, or the page changed mid-scan; `managed-write-pending`),
-   *  or the file refused the write (`fix-not-writable`). Each is a non-fixable
+   *  the file refused the write (`fix-not-writable`), or it is not UTF-8 text (`file-not-utf8`). Each is a non-fixable
    *  issue and is retried on the next run. */
   fix_pending: number;
   /** The first MAX_PENDING_ISSUES of those issues with their code, reason and fix. */
@@ -832,6 +834,12 @@ function writeLintFixOrRefusal(page: string, relPath: string, fixed: string): Li
     return { file: relPath, line: 1, rule: 'fix-not-writable', fixable: false, code: 'fix_not_writable', reason: errno.toLowerCase(),
       message: envelope.message, ...(envelope.fix ? { fix: envelope.fix } : {}), docs: docsUrl(ERROR_CATALOGUE.fix_not_writable.docs) };
   }
+}
+
+/** #11623: a file that is not UTF-8 text is linted as it reads and never rewritten: the fix would replace the bytes gbrain could not read with U+FFFD. */
+function notUtf8Issue(file: string): LintIssue {
+  return { file, line: 1, rule: 'file-not-utf8', fixable: false, code: FILE_NOT_UTF8,
+    message: `fix not applied: ${file} is not UTF-8 text; the file was left unchanged. Save it as UTF-8, then lint again.`, docs: docsUrl(ERROR_CATALOGUE.file_not_utf8.docs) };
 }
 
 function refusalReason(error: OperationError): string {
@@ -1221,8 +1229,11 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
     }
     const relPath = isSingleFile ? page : relative(opts.target, page);
     let content: string;
+    let utf8: boolean;
     try {
-      content = readSourceFileSync(page, 'utf-8');
+      const bytes = readSourceFileSync(page);
+      utf8 = isUtf8(bytes);
+      content = bytes.toString('utf-8');
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       // #5180: a managed --fix run asks the coordinator, which reports the page's missing canonical file as pending.
@@ -1253,7 +1264,13 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
         (i.rule === 'code-fence-wrap' && unwrappedFence)
       )).length;
       if (fixed !== content && fixable > 0) {
-        if (!applyFixes) {
+        if (!utf8) {
+          const refused = notUtf8Issue(relPath);
+          issues.push(refused);
+          totalIssues++;
+          fixPending++;
+          if (pendingIssues.length < MAX_PENDING_ISSUES) pendingIssues.push(refused);
+        } else if (!applyFixes) {
           fixCount = fixable;
         } else if (maintenance) {
           // #5180: managed brain — the coordinator rewrites the page (DB row

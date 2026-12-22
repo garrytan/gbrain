@@ -21,6 +21,7 @@
 import { createHash } from 'node:crypto';
 import { join, relative } from 'node:path';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { connectorFileNotUtf8, fileNotUtf8 } from '../file-encoding.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -440,6 +441,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       if (isPrivate) {
         if (existsSync(filePath)) { rmSync(filePath); commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.privateMessage, { lockWaitMs: 30_000 }); }
       } else {
+        if (fileNotUtf8(filePath)) throw connectorFileNotUtf8(slug, sourceId);
         mkdirSync(join(filePath, '..'), { recursive: true, mode: 0o700 });
         atomicWriteFileSync(filePath, markdown, { mode: 0o600 });
         commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.commitMessage, { lockWaitMs: 30_000 });

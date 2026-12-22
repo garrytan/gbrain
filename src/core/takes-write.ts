@@ -37,7 +37,8 @@
  * limitation — see ops/takes.ts.)
  */
 
-import { readFileSync, existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
+import { FILE_NOT_UTF8, readUtf8File } from './file-encoding.ts';
 import { dirname, join } from 'node:path';
 import type { BrainEngine, TakeBatchInput, TakeKind } from './engine.ts';
 import {
@@ -351,7 +352,15 @@ function readPageBody(path: string): string {
       'takes_mirror_unavailable',
     );
   }
-  return readFileSync(path, 'utf-8');
+  const body = readUtf8File(path);
+  if (body === null) {
+    throw new TakesWriteError(
+      'mirror_unavailable',
+      `Page file at ${path} is not UTF-8 text, so it was not rewritten and the take was not recorded. Save it as UTF-8, sync the source, then retry.`,
+      FILE_NOT_UTF8,
+    );
+  }
+  return body;
 }
 
 /**
@@ -627,7 +636,7 @@ export async function addTakeToPage(
     const { path, writeRoot } = await resolveTakesFilePath(
       target.engine, target.brainDir, target.slug, target.sourceId,
     );
-    const body = await withStoredTakesFence(target.engine, pageId, existsSync(path) ? readFileSync(path, 'utf-8') : '');
+    const body = await withStoredTakesFence(target.engine, pageId, existsSync(path) ? readPageBody(path) : '');
     // F1: guard only fires when a fence ALREADY exists (an empty/fence-less body
     // parses to zero warnings) — a whole-fence re-render must not delete rows
     // this version couldn't parse.

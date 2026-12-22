@@ -15,6 +15,7 @@
 import { relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
+import { FILE_NOT_UTF8, fileNotUtf8Refusal } from '../file-encoding.ts';
 import { importFromContent } from '../import-file.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
@@ -150,6 +151,10 @@ export async function labelFileRefusal(engine: BrainEngine, snapshot: PageSnapsh
       const keys = text ? await fileSnapshotDifference(engine, slug, text.toString('utf8'), snapshot, snapshot.page.source_path ?? `${slug}.md`) : [];
       return drift(keys, `gbrain sync --source ${sourceId}`, opError('source_changed', `${sourceId}:${slug} was not written: its file in the source's checkout holds an edit the database lacks.`,
         `Run gbrain sync --source ${sourceId}, then preview the repair again.`, { detail: 'file_database_drift' }));
+    }
+    if (!file.ok && file.reason === FILE_NOT_UTF8) {
+      const error = fileNotUtf8Refusal(slug, sourceId);
+      return drift([], error.suggestion ?? '', error);
     }
     if (!file.ok || !file.target?.expectedFileBytes) return null;
     bytes = Buffer.from(file.target.expectedFileBytes, 'utf8');

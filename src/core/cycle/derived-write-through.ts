@@ -41,7 +41,8 @@ import { classifyGitCheckout, type GitCheckoutClass } from '../git-checkout.ts';
 import { acquireCommitLock, acquireCommitLockAsync, checkoutRoot, commitAndPush, commitPathsLocked, COMMIT_LOCK_ENV, notePending, scopePaths, settlePending } from '../git/commit-push.ts';
 import { managedFilesystemRootFor, refreshManagedFilesystemRoots } from '../persistence/filesystem-guard.ts';
 import { withSourceFilesystemLock } from '../minions/source-filesystem.ts';
-import { fileDatabaseDriftToken, replaceableFile } from '../facts/file-body-guard.ts';
+import { FILE_NOT_UTF8 } from '../file-encoding.ts';
+import { fileDatabaseDriftToken, heldFileToken, replaceableFile } from '../facts/file-body-guard.ts';
 
 export const DERIVED_WRITE_THROUGH_KEYS = {
   extract_atoms: 'cycle.extract_atoms.write_through',
@@ -136,7 +137,7 @@ async function writeDerivedFile(engine: BrainEngine, slug: string, sourceId: str
   let expectedFileBytes = opts.expectedFileBytes;
   if (expectedFileBytes === undefined) {
     const file = await replaceableFile(engine, sourceId, slug, resolved.target.filePath);
-    if (!file.ok) return { written: false, skipped: 'file_database_drift' };
+    if (!file.ok) return { written: false, skipped: file.reason };
     expectedFileBytes = file.expectedFileBytes;
   }
   const [row] = await engine.executeRaw<{ source_path: string | null }>(
@@ -196,7 +197,7 @@ async function deleteDerivedFile(engine: BrainEngine, slug: string, sourceId: st
   const resolved = await derivedFileTarget(engine, slug, sourceId, { includeDeleted: true });
   if (!resolved.ok) return { removed: false, skipped: resolved.skipped };
   const file = await replaceableFile(engine, sourceId, slug, resolved.target.filePath);
-  if (!file.ok) return { removed: false, skipped: 'file_database_drift' };
+  if (!file.ok) return { removed: false, skipped: file.reason };
   if (file.expectedFileBytes === null) return { removed: false, skipped: 'file_not_present' };
   const result = await deletePageThrough(engine, slug, { sourceId, target: resolved.target, expectedFileBytes: file.expectedFileBytes, deferCommit: true });
   if (!result.removed) return result;
@@ -364,19 +365,21 @@ export async function derivedWriteThrough(
   if (opts.managed || opts.dryRun || !await derivedWriteThroughEnabled(engine, phase)) return null;
   const held: string[] = [];
   const failed: DerivedCommitFailure[] = [];
-  const kept = (skipped: string | undefined) => skipped === 'file_database_drift' || skipped === 'file_changed';
+  const hold = (skipped: string | undefined, slug: string, disposition: string) => {
+    if (skipped === 'file_database_drift' || skipped === 'file_changed' || skipped === FILE_NOT_UTF8) held.push(heldFileToken(skipped === FILE_NOT_UTF8 ? skipped : 'file_database_drift', slug, sourceId, disposition));
+  };
   const write = async (slugs: readonly string[], retired: readonly string[] = []) => {
     if (failed.length) return markRetry(engine, [...slugs, ...retired].map(slug => ({ sourceId, slug })));
     const changes: DerivedFileChange[] = [];
     for (const slug of slugs) {
       const result = await writeDerivedFile(engine, slug, sourceId, {});
       if (result.change) changes.push(result.change);
-      if (kept(result.skipped)) held.push(fileDatabaseDriftToken(slug, sourceId, 'before', 'the generated page was not written to its file'));
+      hold(result.skipped, slug, 'the generated page was not written to its file');
     }
     for (const slug of retired) {
       const result = await deleteDerivedFile(engine, slug, sourceId);
       if (result.change) changes.push(result.change);
-      if (kept(result.skipped)) held.push(fileDatabaseDriftToken(slug, sourceId, 'before', 'the retired page\'s file was not removed'));
+      hold(result.skipped, slug, 'the retired page\'s file was not removed');
     }
     const failures = await commitDerivedChanges(engine, phase, changes);
     failed.push(...failures);
@@ -451,7 +454,7 @@ async function writeDreamFile(engine: BrainEngine, brainDir: string, slug: strin
   } catch { /* unreadable gbrain.yml: sync reports it */ }
   const { filePath } = target;
   const check = await replaceableFile(engine, sourceId, slug, filePath);
-  if (!check.ok) return { result: { written: false, held: dreamFileDriftToken(slug, sourceId, 'before') } };
+  if (!check.ok) return { result: { written: false, held: check.reason === FILE_NOT_UTF8 ? heldFileToken(check.reason, slug, sourceId, 'the dream output stays in the database only') : dreamFileDriftToken(slug, sourceId, 'before') } };
   mkdirSync(dirname(filePath), { recursive: true });
   const staged = `${filePath}.${process.pid}.tmp`;
   writeFileSync(staged, opts.markdown, 'utf-8');
@@ -481,7 +484,7 @@ export async function removeDreamPageFile(engine: BrainEngine, brainDir: string,
   if (!existsSync(filePath)) return { removed: false };
   const check = await replaceableFile(engine, sourceId, slug, filePath);
   if (!check.ok || readFileSync(filePath, 'utf-8') !== check.expectedFileBytes) {
-    return { removed: false, held: fileDatabaseDriftToken(slug, sourceId, 'before', "the retired dream page's file was not removed") };
+    return { removed: false, held: heldFileToken(check.ok ? 'file_database_drift' : check.reason, slug, sourceId, "the retired dream page's file was not removed") };
   }
   rmSync(filePath, { force: true });
   noteWritten(target.root, filePath);
