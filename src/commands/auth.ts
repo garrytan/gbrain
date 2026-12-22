@@ -22,7 +22,7 @@
 import { loadConfig, toEngineConfig } from '../core/config.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import type { BrainEngine } from '../core/engine.ts';
-import { assertAllowedScopes } from '../core/scope.ts';
+import { assertAllowedScopes, hasAnyWorkScope, parseScopeString, storedScopesForCli } from '../core/scope.ts';
 import { isTrustTier, TRUST_TIERS, type TrustTier } from '../core/trust/tier.ts';
 import { setMinTrust } from '../core/trust/min-trust.ts';
 import { isMissingSchemaObject } from '../core/utils.ts';
@@ -93,6 +93,7 @@ async function create(name: string, opts: { takesHolders?: string[]; scopes?: st
     try {
       if (opts.scopes.length === 0) throw new Error('at least one scope is required');
       assertAllowedScopes(opts.scopes);
+      opts = { ...opts, scopes: storedScopesForCli(opts.scopes), ...(hasAnyWorkScope(opts.scopes) ? { sources: undefined, readShared: undefined } : {}) };
     } catch (e: any) {
       console.error(`Invalid --scopes: ${e.message}`);
       process.exit(1);
@@ -730,8 +731,7 @@ export async function registerScopedClient(
     scopes,
     authMethod: tokenEndpointAuthMethod || 'client_secret_post',
     redirectUris,
-    sourceId,
-    federatedRead: federatedRead && federatedRead.length > 0 ? federatedRead : [sourceId],
+    ...(hasAnyWorkScope(parseScopeString(scopes)) ? { sourceId: 'none', federatedRead: ['none'] } : { sourceId, federatedRead: federatedRead && federatedRead.length > 0 ? federatedRead : [sourceId] }),
     ...(tokenTtl !== undefined ? { tokenTtl } : {}),
     ...(surfaceApplied !== undefined ? { surface: surfaceApplied } : {}),
     ...(surfaceOld !== undefined ? { surfaceOld } : {}),
@@ -806,6 +806,7 @@ async function registerClient(name: string, args: string[]) {
     await withConfiguredSql(async (sql, engine) => {
       await checkBindingTarget(engine, binding.patch);
       await assertCredentialScoped(engine, binding.patch, 'client', name);
+      parsed.scopes = storedScopesForCli(parseScopeString(parsed.scopes)).join(' ');
       const columns = parsed.tokenTtlSeconds !== undefined
         ? await preflightOauthClientColumns(sql)
         : undefined;

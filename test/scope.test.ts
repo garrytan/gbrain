@@ -1,7 +1,9 @@
-import { test, expect, describe } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import {
   hasScope,
   hasAnyWorkScope,
+  isWorkOnly,
+  storedScopesForCli,
   isScope,
   isWorkOperation,
   requiredWorkScopeForOperation,
@@ -347,5 +349,23 @@ describe('scopesSupportedForDiscovery', () => {
   });
   test('the DCR-off list would trip the ceiling — which is why DCR-on discovery must narrow', () => {
     expect(dcrScopeViolation(scopesSupportedForDiscovery({ enableDcr: false }), ['authorization_code'])).not.toBeNull();
+  });
+
+  test('a credential is limited to work by its own scopes or by its client', () => {
+    expect(isWorkOnly({ scopes: ['work_read'] })).toBe(true);
+    expect(isWorkOnly({ scopes: [], workOnly: true })).toBe(true);
+    expect(isWorkOnly({ scopes: [] })).toBe(false);
+    expect(isWorkOnly({ scopes: ['read', 'admin'] })).toBe(false);
+    expect(isWorkOnly(undefined)).toBe(false);
+  });
+
+  test('the CLI stores only the work scopes of a mixed request and says what it dropped', () => {
+    const said = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(storedScopesForCli(['read', 'write'])).toEqual(['read', 'write']);
+      expect(said).not.toHaveBeenCalled();
+      expect(storedScopesForCli(['read', 'admin', 'work_read'])).toEqual(['work_read']);
+      expect(said.mock.calls[0]![0]).toContain('not granting read admin');
+    } finally { said.mockRestore(); }
   });
 });

@@ -9,7 +9,7 @@
  */
 import type { Action, Effect, McpCall, Transport } from '../agent-output.ts';
 import type { RegistryCode } from '../error-registry.ts';
-import { hasAnyWorkScope, isWorkOperation } from '../scope.ts';
+import { isWorkOnly, isWorkOperation } from '../scope.ts';
 import { opError, type AuthInfo, type OperationContext, type OperationError, type ParamDef } from './contract.ts';
 
 type TransportCtx = Pick<OperationContext, 'remote' | 'transport'>;
@@ -147,8 +147,8 @@ export function invalidParam(
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export function workScopeRefusal(op: string, auth: Pick<AuthInfo, 'scopes'> | undefined): OperationError | null {
-  if (!auth || !hasAnyWorkScope(auth.scopes)) return null;
+export function workScopeRefusal(op: string, auth: Pick<AuthInfo, 'scopes' | 'workOnly'> | undefined): OperationError | null {
+  if (!isWorkOnly(auth)) return null;
   if (isWorkOperation(op)) return null;
   return opError('permission_denied', 'Work-scoped tokens cannot access memory, page, or admin operations.',
     'Do not retry. Work-scoped connections are restricted to narrow work_* operations only.',
