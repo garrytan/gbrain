@@ -244,18 +244,19 @@ const QUOTE_BAR = /border(?:-left)?\s*:(?!\s*(?:none|0))/i;
 
 /**
  * Marks '>' lines. ">50%" is the sender's own figure, unless its run of '>'
- * lines holds ">text", or it opens the only quote under a reply header.
+ * lines holds ">text", or it opens the quote under a reply header with no
+ * other one below.
  */
 function markPlainQuotes(text: string): string {
   const lines = text.split('\n');
   const quoted = (l: string | undefined): boolean => l?.trimStart().startsWith('>') === true;
   const figure = (l: string): boolean => /^\s*>[\d.$€£=]/.test(l);
-  const onlyFigures = !lines.some((l) => quoted(l) && !figure(l) && /[^\s>]/.test(l));
+  const lastQuote = lines.findLastIndex((l) => quoted(l) && !figure(l) && /[^\s>]/.test(l));
   for (let from = 0, to; from < lines.length; from = to + 1) {
     for (to = from; quoted(lines[to]);) to++;
     if (to === from) continue;
     const above = (lines[from - 1]?.trim() || lines[from - 2] || '').trim();
-    const isQuote = lines.slice(from, to).some((l) => /^\s*>[^\s>]/.test(l) && !figure(l)) || (onlyFigures && REPLY_HEADER.test(above) && namesSender(above));
+    const isQuote = lines.slice(from, to).some((l) => /^\s*>[^\s>]/.test(l) && !figure(l)) || (lastQuote < from && REPLY_HEADER.test(above) && namesSender(above));
     for (let i = from; i < to; i++) if (isQuote || !figure(lines[i]!)) lines[i] = QUOTED + lines[i];
   }
   return lines.join('\n');

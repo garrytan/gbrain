@@ -76,6 +76,7 @@ describe('trimQuotedReply keeps the sender\'s words around a quote (#13075)', ()
     expect(trimQuotedReply(`${HEADER}\n>50% of revenue.\n\n> What share?`)).toBe('>50% of revenue.');
     expect(trimQuotedReply(`${HEADER}\n> What share?\n>50% of revenue.`)).toBe('>50% of revenue.');
     expect(trimQuotedReply(`${HEADER}\n>1. What share?\n\n>50% of revenue.\n\n> 2. By when?\nMonday.`)).toMatch(/>50% of revenue\.\n\nMonday\.$/);
+    expect(trimQuotedReply(`>Can you make it?\nYes, see below.\n\n${HEADER}\n>1. Is it signed?\nYes, signed.`)).toBe('>Can you make it?\nYes, see below.\n\nYes, signed.');
     const report = 'On page 3 the auditor wrote:\n>50% of revenue is at risk.';
     expect(trimQuotedReply(report)).toBe(report);
   });
