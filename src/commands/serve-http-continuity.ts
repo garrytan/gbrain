@@ -39,7 +39,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { redactRetrievalOutput } from '../core/search/output-redaction.ts';
 import { buildProblemDetails, type ProblemDetails } from '../core/creds/problem-details.ts';
 import { createAdminLimiters } from './serve-http-admin-limits.ts';
-import { onePersonTurn1Syncer, recheckSavedTurn1Task, servesHomeBrain } from './continuity-turn1-snapshot.ts';
+import { onePersonTurn1Syncer, recheckSavedTurn1Task } from './continuity-turn1-snapshot.ts';
 import {
   getOrCreateAdminCsrfForSession,
   readAdminBoundedJsonBody,
@@ -318,7 +318,7 @@ export function mountAdminContinuity(
   opts: StoreClockOpts = {},
 ): void {
   const { requireAdmin, adminLimits, issuerUrl, engine, usageGbrainHome } = ctx;
-  const onTurn1Envelope = servesHomeBrain() ? onePersonTurn1Syncer(engine, resolveContinuityConfigDir(usageGbrainHome)) : undefined;
+  const onTurn1Envelope = onePersonTurn1Syncer(engine, resolveContinuityConfigDir(usageGbrainHome));
   const csrfForSession = getOrCreateAdminCsrfForSession(app);
   const continuityLimit: RequestHandler = adminLimits?.continuity ?? createAdminLimiters().continuity;
 

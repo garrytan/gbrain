@@ -13,6 +13,8 @@ import cookieParser from 'cookie-parser';
 import express from 'express';
 import { mountAdminConnections } from '../src/commands/serve-http-connections.ts';
 import { mountAdminContinuity } from '../src/commands/serve-http-continuity.ts';
+import { isMountEngine, loadRegistry } from '../src/core/brain-registry.ts';
+import { approveAction, claimActionExecute, createTask, proposeAction } from '../src/core/continuity/index.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { BRAIN_AUDIENCE_ORIGIN_KEY } from '../src/core/facts/writeback-audience.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -44,8 +46,8 @@ async function adminApi(base: string, cookie: string) {
 }
 
 /** The admin API over `engine` in this process, its saved task in `home`. */
-function mounted(engine: BrainEngine, home: string, fn: (post: Awaited<ReturnType<typeof adminApi>>) => Promise<void>, brain?: string) {
-  return withEnv({ GBRAIN_HOME: home, GBRAIN_BRAIN_ID: brain }, () => serveAdmin(engine, home, fn));
+function mounted(engine: BrainEngine, home: string, fn: (post: Awaited<ReturnType<typeof adminApi>>) => Promise<void>) {
+  return withEnv({ GBRAIN_HOME: home }, () => serveAdmin(engine, home, fn));
 }
 async function serveAdmin(engine: BrainEngine, home: string, fn: (post: Awaited<ReturnType<typeof adminApi>>) => Promise<void>) {
   const app = express();
@@ -111,7 +113,7 @@ for (const kind of testBackends()) describe(`the saved active task (${kind})`, (
     const [{ id }] = await engine.executeRaw<{ id: string }>("INSERT INTO access_tokens (name, token_hash) VALUES ('harness-example', 'hash-example') RETURNING id::text AS id") as [{ id: string }];
     await engine.executeRaw("INSERT INTO mcp_request_log (token_name, operation, latency_ms, status) VALUES ('harness-example', 'query', 1, 'success')");
     try {
-      for (const on of [failing('hasNonOwnerAccessHolder'), failing('getConfig'), bindingsUnread(), 'config.json' as const]) {
+      for (const on of [failing('hasNonOwnerAccessHolder'), failing('getConfig'), bindingsUnread(), withMember('getConfig', async (key: string) => key === 'brain.audience' ? 'team' : engine.getConfig(key)), 'config.json' as const]) {
         const home = newHome();
         await mounted(engine, home, async (post) => { await post('tasks', task('Before')); });
         const text = readFileSync(saved(home), 'utf8');
@@ -197,25 +199,49 @@ for (const kind of testBackends()) describe(`the saved active task (${kind})`, (
     expect(existsSync(saved(home)) ? readFileSync(saved(home), 'utf8') : '').not.toContain(`tsk_order_${kind}`);
   });
 
-  test('a server of a mounted brain neither writes nor removes the task of the home\'s own brain', async () => {
+  test('the opened brain decides which saved task a server may touch, not the mounts file read later', async () => {
     const home = newHome();
     await mounted(engine, home, async (post) => { await post('tasks', task('Home')); });
     const text = readFileSync(saved(home), 'utf8');
+    const mounts = join(home, '.gbrain', 'mounts.json');
     mkdirSync(join(home, 'team'));
-    writeFileSync(join(home, '.gbrain', 'mounts.json'), JSON.stringify({ version: 1, mounts: [{ id: 'team', path: join(home, 'team'), engine: 'pglite', database_path: join(home, 'team', 'brain.pglite'), enabled: true }] }));
-    const shared = withMember('hasNonOwnerAccessHolder', async () => true);
-    for (const brain of [engine, shared]) {
-      await recheck(brain, home, { GBRAIN_BRAIN_ID: 'team' });
-      await mounted(brain, home, async (post) => { await post('tasks', task('Team')); }, 'team');
-      expect(readFileSync(saved(home), 'utf8')).toBe(text);
-    }
+    writeFileSync(mounts, JSON.stringify({ version: 1, mounts: [{ id: 'team', path: join(home, 'team'), engine: 'pglite', database_path: join(home, 'team', 'brain.pglite'), enabled: true }] }));
+    const registry = await withEnv({ GBRAIN_HOME: home }, () => loadRegistry());
+    const { engine: team } = await registry.getBrain('team');
+    try {
+      await team.initSchema();
+      expect(isMountEngine((await registry.getBrain('team', { readOnly: true })).engine)).toBe(true);
+      // The mounted brain's server, its own entry still there and then removed while it starts.
+      for (const id of ['team', undefined]) for (const audience of ['personal', 'shared']) {
+        await team.setConfig('brain.audience', audience);
+        await recheck(team, home, { GBRAIN_BRAIN_ID: id });
+        await withEnv({ GBRAIN_BRAIN_ID: id }, () => mounted(team, home, async (post) => { await post('tasks', task('Team')); }));
+        expect(readFileSync(saved(home), 'utf8')).toBe(text);
+      }
+    } finally { await team.disconnect(); }
+    // The home's own server, its brain shared and a mount selected while it starts.
+    await recheck(withMember('hasNonOwnerAccessHolder', async () => true), home, { GBRAIN_BRAIN_ID: 'team' });
+    expect(existsSync(saved(home))).toBe(false);
+  }, 60_000);
+
+  test('a claim answers without waiting for the saved task', async () => {
+    const owner = `claim-${kind}`, task_id = `tsk_claim_${kind}`;
+    const ctx = { remote: false, ownerId: owner, sourceId: 'default' };
+    await createTask(engine, ctx, { task_id, title: 'Claim' });
+    const { intent } = await proposeAction(engine, { ...ctx, remote: true }, { task_id, op_id: 'op_1', channel: 'email', intent_kind: 'send_email', audience: ['team@example.com'], payload: { body: 'Hello' } });
+    await approveAction(engine, ctx, { task_id, intent_id: intent.intent_id, approved_by: owner });
+    let save!: () => void;
+    const saving = new Promise<void>((resolve) => { save = resolve; });
+    const claim = claimActionExecute(engine, { ...ctx, onTurn1Envelope: () => saving }, { task_id, intent_id: intent.intent_id, harness_id: 'openclaw' });
+    try { expect(await Promise.race([claim.then((c) => c.intent.state), Bun.sleep(5_000).then(() => 'still waiting')])).toBe('claiming'); }
+    finally { save(); await claim; }
   });
 
   test('a real server keeps the task across a restart, and loses it at the next start once the brain is shared', async () => {
     const home = newHome();
     const pg = kind === 'postgres' ? await isolatedPersistencePostgres(process.env.DATABASE_URL!) : null;
     const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'DATABASE_URL' && k !== 'GBRAIN_DATABASE_URL')), HOME: home, GBRAIN_HOME: home, GBRAIN_SKIP_STARTUP_HOOKS: '1', GBRAIN_ADMIN_BOOTSTRAP_TOKEN: TOKEN, GBRAIN_SWEEP: '0' } as Record<string, string>;
-    const cli = async (...args: string[]) => { const r = await runCli(args, { cwd: home, env, home, timeoutMs: 90_000 }); expect([args.join(' '), r.exitCode, r.exitCode ? r.stderr : '']).toEqual([args.join(' '), 0, '']); };
+    const cli = async (...args: string[]) => { const r = await runCli(args, { cwd: home, env, home, timeoutMs: 90_000 }); expect([args[0], r.exitCode]).toEqual([args[0], 0]); };
     const serve = async (fn: (post: Awaited<ReturnType<typeof adminApi>>) => Promise<void>) => {
       const http = await startServeHttp({ cwd: home, env });
       try {

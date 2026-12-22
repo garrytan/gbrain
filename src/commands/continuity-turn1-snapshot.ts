@@ -7,15 +7,12 @@
  */
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { getCliOptions } from '../core/cli-options.ts';
 import { configDir, configPath, loadConfigFileOnly } from '../core/config.ts';
-import { classifyBrainAudience } from '../core/facts/writeback-audience.ts';
+import { classifyBrainAudience, readDeclaredBrainAudience } from '../core/facts/writeback-audience.ts';
 import { brainServes, brainShared } from '../core/access/serves.ts';
-import { HOST_BRAIN_ID } from '../core/brain-registry.ts';
-import { resolveBrainId } from '../core/brain-resolver.ts';
+import { isMountEngine } from '../core/brain-registry.ts';
 import { withLiveConfigReads } from '../core/config-snapshot.ts';
 import type { BrainEngine } from '../core/engine.ts';
-import { hookSessionCwd } from '../core/session-cwd.ts';
 import { atomicWriteTextFile } from '../core/bootstrap/atomic-write.ts';
 import { renderContinuityTurn1Block } from '../core/continuity/envelope.ts';
 import { getTaskContext } from '../core/continuity/store.ts';
@@ -86,14 +83,9 @@ export function createTurn1SnapshotSyncer(gbrainHome?: string): Turn1SnapshotSyn
   };
 }
 
-/** Whether this process opened the home's own brain; a mounted brain's server never touches the task saved in the home. Read once, when a server starts. */
-export function servesHomeBrain(): boolean {
-  return resolveBrainId(getCliOptions().brain, hookSessionCwd()) === HOST_BRAIN_ID;
-}
-
 /**
  * Whether the brain is confirmed to serve one person: no member besides the owner, access.serves reads one, and a
- * personal audience. Any read that fails, an unreadable config.json or credential list included, is a no.
+ * personal audience. Any read that fails or is not understood, an unreadable config.json or credential list included, is a no.
  */
 async function confirmedOnePerson(engine: BrainEngine): Promise<boolean> {
   try {
@@ -102,6 +94,7 @@ async function confirmedOnePerson(engine: BrainEngine): Promise<boolean> {
     if (file === null ? existsSync(configPath()) : file.brain?.audience?.trim().toLowerCase() === 'shared') return false;
     return await withLiveConfigReads(async () => {
       if (await brainShared(engine) || (await brainServes(engine)).serves !== 'one') return false;
+      if ((await readDeclaredBrainAudience(engine, file)).invalid) return false;
       const audience = await classifyBrainAudience(engine);
       return audience.audience === 'personal' && !audience.unproven && !audience.bindings_unread;
     });
@@ -113,11 +106,13 @@ async function confirmedOnePerson(engine: BrainEngine): Promise<boolean> {
 let lastSync: Promise<void> = Promise.resolve();
 
 /**
- * The snapshot writer of a server on the home's own brain. It decides after the task change is committed, and again
- * after it wrote, so a brain that became shared meanwhile keeps no task. Changes are saved in the order they arrive.
+ * The snapshot writer of a server on the home's own brain; a mounted brain's server gets none. It decides after the
+ * task change is committed, and again after it wrote, so a brain that became shared meanwhile keeps no task. Changes
+ * are saved in the order they arrive.
  * `unlessChanged` leaves the file alone when it answers true right before the write.
  */
-export function onePersonTurn1Syncer(engine: BrainEngine, gbrainHome?: string, unlessChanged?: () => boolean): Turn1SnapshotSyncFn {
+export function onePersonTurn1Syncer(engine: BrainEngine, gbrainHome?: string, unlessChanged?: () => boolean): Turn1SnapshotSyncFn | undefined {
+  if (isMountEngine(engine)) return undefined;
   const sync = createTurn1SnapshotSyncer(gbrainHome);
   return (snap) => lastSync = lastSync.catch(() => {}).then(async () => {
     const active = snap.active && await confirmedOnePerson(engine);
@@ -132,13 +127,13 @@ export async function recheckSavedTurn1Task(engine: BrainEngine, gbrainHome?: st
   const home = gbrainHome?.trim() || configDir();
   const path = continuityTurn1SnapshotPath(home);
   try {
-    if (!existsSync(path) || !servesHomeBrain()) return;
+    if (!existsSync(path) || isMountEngine(engine)) return;
     if (!(await confirmedOnePerson(engine))) return clearContinuityTurn1Snapshot(home);
     const text = readFileSync(path, 'utf8');
     const task = await savedTaskHere(engine, text);
     // Another server on this home may save a newer task meanwhile, by its own check.
     const changed = () => !existsSync(path) || readFileSync(path, 'utf8') !== text;
-    if (task) await onePersonTurn1Syncer(engine, home, changed)(task);
+    if (task) await onePersonTurn1Syncer(engine, home, changed)?.(task);
     else if (!changed()) clearContinuityTurn1Snapshot(home);
   } catch (err) {
     console.warn(`[continuity] The saved active task at ${path} could not be checked; delete that file if several people use this brain: ${err instanceof Error ? err.message : String(err)}`);

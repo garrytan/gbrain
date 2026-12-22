@@ -1133,7 +1133,8 @@ export async function claimActionExecute(
     throw new ContinuityError('INTERNAL_ERROR', 'Unexpected empty claim transaction result.', { taskId });
   }
   if (out.envelope) {
-    await notifyTurn1Snapshot(ctx.onTurn1Envelope, out.task, out.envelope);
+    // Not awaited: the claim's lease is already running, and the caller needs its token.
+    void notifyTurn1Snapshot(ctx.onTurn1Envelope, out.task, out.envelope);
   }
   return { intent: out.intent, claim_token: out.claim_token, idempotent_reclaim: out.idempotent_reclaim };
 }

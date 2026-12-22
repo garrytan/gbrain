@@ -47,6 +47,13 @@ import { withPgliteClosingWaitCap } from './pglite-lifecycle.ts';
 import { loadConfig, type GBrainConfig, gbrainPath } from './config.ts';
 import { diagnoseInvalidGbrainHome } from './gbrain-home-guard.ts';
 
+const mountEngines = new WeakSet<BrainEngine>();
+
+/** Whether the registry opened `engine` for a mount. The mounts file can change after that; this answer does not. */
+export function isMountEngine(engine: BrainEngine): boolean {
+  return mountEngines.has(engine);
+}
+
 /** Host brain id. Reserved — users cannot create a mount with this id. */
 export const HOST_BRAIN_ID = 'host';
 
@@ -425,7 +432,9 @@ export class BrainRegistry {
       ...(opts.allowAuditLog ? { allowAuditLog: true } : {}),
     };
     const { createReadOnlyEngine } = await import('./read-only-engine.ts');
-    return { ...handle, engine: createReadOnlyEngine(handle.engine, 'registry:read_only', Object.keys(roOpts).length > 0 ? roOpts : undefined) };
+    const engine = createReadOnlyEngine(handle.engine, 'registry:read_only', Object.keys(roOpts).length > 0 ? roOpts : undefined);
+    if (mountEngines.has(handle.engine)) mountEngines.add(engine);
+    return { ...handle, engine };
   }
 
   async getBrain(id: string | undefined | null, opts?: { closingWaitCapMs?: number; readOnly?: boolean; allowPreviewApprovalWrite?: boolean; allowAuditLog?: boolean; ownedDisconnect?: boolean }): Promise<BrainHandle> {
@@ -588,6 +597,7 @@ export class BrainRegistry {
     try { await engine.connect({ ...engineConfig, poolSize: 5 } as EngineConfig & { poolSize: number }); }
     finally { if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, undefined); }
     await recordSchemaVersionIfKnown(engine);
+    mountEngines.add(engine);
     return {
       id: mount.id,
       engine,
