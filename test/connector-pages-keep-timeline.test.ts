@@ -6,7 +6,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runAppleContactsSync } from '../src/core/apple-contacts/apple-contacts-source.ts';
@@ -193,11 +193,10 @@ for (const backend of testBackends()) describe(`a connector page keeps the notes
     const source = await setup(engine, home);
     const first = await source.sync() as { failedFiles?: number };
     expect(first.failedFiles ?? 0).toBe(0);
-    const pages = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND slug=COALESCE($2,slug)', [source.id, source.slug ?? null]);
+    const pages = await engine.executeRaw<{ slug: string; source_path: string }>('SELECT slug, source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND slug=COALESCE($2,slug)', [source.id, source.slug ?? null]);
     expect(pages).toHaveLength(1);
-    const { slug } = pages[0]!;
+    const { slug, source_path: path } = pages[0]!;
     const page = async () => (await engine.getPage(slug, { sourceId: source.id }))!;
-    const file = () => source.root ? readFileSync(join(source.root, `${slug}.md`), 'utf8') : null;
     const ctx = { engine, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: source.id, logger: { info() {}, warn() {}, error() {} } } as never;
 
     const before = await page();
@@ -217,7 +216,8 @@ for (const backend of testBackends()) describe(`a connector page keeps the notes
     expect(after.compiled_truth).toContain(source.marker);
     if (remembered) expect(after.compiled_truth).toContain(remembered);
     expect(after.timeline).toBe(noted.timeline);
-    if (source.root && existsSync(join(source.root, `${slug}.md`))) for (const text of [source.marker, COMMAND_NOTE, HAND_NOTE, LOOSE_NOTE]) expect(file()).toContain(text);
+    if (source.root) for (const text of [source.marker, COMMAND_NOTE, HAND_NOTE, LOOSE_NOTE]) expect(readFileSync(join(source.root, path), 'utf8')).toContain(text);
+    if (name === 'Slack, Git-recorded') expect(git(source.root!, 'status', '--porcelain')).toBe('');
     const entries = await engine.getTimeline(slug, { sourceId: source.id });
     expect(entries.map(entry => entry.summary).sort()).toEqual([COMMAND_NOTE, 'Prefers mornings'].sort());
 
