@@ -87,6 +87,9 @@ export const INTERACTIVE_IO_ALLOW: Readonly<Record<string, Readonly<Record<strin
   'src/mcp/server.ts': {
     'process.stdin.on': 'stdio MCP transport lifecycle: shut down when the client closes stdin',
   },
+  'src/mcp/work-server.ts': {
+    'process.stdin.on': 'stdio MCP transport lifecycle: shut down when the client closes stdin',
+  },
 };
 
 const LEGACY_ADVICE_KEYS = new Set(['next_action', 'fix_argv', 'agent_action', 'recovery_action', 'docs_url', 'hint', 'remediation', 'next_step']);

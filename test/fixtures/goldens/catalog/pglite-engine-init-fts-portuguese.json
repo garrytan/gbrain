@@ -670,6 +670,53 @@
       "wanted_links.wanted_links_ref_kind_check": "c CHECK ((ref_kind = ANY (ARRAY['slug'::text, 'name'::text])))",
       "wanted_links.wanted_links_reference_unique": "u UNIQUE (origin_page_id, producer, ref_kind, target_source_id, target_ref)",
       "wanted_links.wanted_links_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
+      "work_claims.work_claims_claimed_revision_check": "c CHECK ((claimed_revision >= 1))",
+      "work_claims.work_claims_idempotency_key_key": "u UNIQUE (idempotency_key)",
+      "work_claims.work_claims_objective_id_fkey": "f FOREIGN KEY (objective_id) REFERENCES work_objectives(objective_id) ON DELETE CASCADE",
+      "work_claims.work_claims_pkey": "p PRIMARY KEY (claim_id)",
+      "work_claims.work_claims_resulting_revision_check": "c CHECK ((resulting_revision >= 1))",
+      "work_events.work_events_idempotency_key_key": "u UNIQUE (idempotency_key)",
+      "work_events.work_events_objective_id_fkey": "f FOREIGN KEY (objective_id) REFERENCES work_objectives(objective_id) ON DELETE CASCADE",
+      "work_events.work_events_pkey": "p PRIMARY KEY (seq)",
+      "work_evidence.work_evidence_check": "c CHECK (((evidence_kind = 'gate_result'::text) = (gate_status IS NOT NULL)))",
+      "work_evidence.work_evidence_eligible_count_check": "c CHECK ((eligible_count >= 0))",
+      "work_evidence.work_evidence_evidence_kind_check": "c CHECK ((evidence_kind = ANY (ARRAY['verification_result'::text, 'pr_link_only'::text, 'gate_result'::text])))",
+      "work_evidence.work_evidence_failure_count_check": "c CHECK ((failure_count >= 0))",
+      "work_evidence.work_evidence_gate_status_check": "c CHECK ((gate_status = ANY (ARRAY['passed'::text, 'failed'::text, 'insufficient_evidence'::text])))",
+      "work_evidence.work_evidence_idempotency_key_key": "u UNIQUE (idempotency_key)",
+      "work_evidence.work_evidence_objective_id_fkey": "f FOREIGN KEY (objective_id) REFERENCES work_objectives(objective_id) ON DELETE CASCADE",
+      "work_evidence.work_evidence_pkey": "p PRIMARY KEY (evidence_id)",
+      "work_evidence.work_evidence_revision_check": "c CHECK ((revision >= 1))",
+      "work_evidence.work_evidence_seq_key": "u UNIQUE (seq)",
+      "work_evidence.work_evidence_sha256_check": "c CHECK ((sha256 ~ '^[a-f0-9]{64}$'::text))",
+      "work_evidence.work_evidence_storage_kind_check": "c CHECK ((storage_kind = 'ephemeral_vm'::text))",
+      "work_evidence.work_evidence_verification_result_check": "c CHECK ((verification_result = ANY (ARRAY['passed'::text, 'failed'::text])))",
+      "work_holds.work_holds_objective_id_fkey": "f FOREIGN KEY (objective_id) REFERENCES work_objectives(objective_id) ON DELETE CASCADE",
+      "work_holds.work_holds_pkey": "p PRIMARY KEY (objective_id, hold_id)",
+      "work_holds.work_holds_waiting_on_check": "c CHECK ((waiting_on = 'owner_decision'::text))",
+      "work_inbox_cursors.work_inbox_cursors_last_position_check": "c CHECK ((last_position >= 1))",
+      "work_inbox_cursors.work_inbox_cursors_objective_id_fkey": "f FOREIGN KEY (objective_id) REFERENCES work_objectives(objective_id) ON DELETE CASCADE",
+      "work_inbox_cursors.work_inbox_cursors_pkey": "p PRIMARY KEY (objective_id)",
+      "work_objectives.work_objectives_effect_count_check": "c CHECK ((effect_count >= 0))",
+      "work_objectives.work_objectives_pickup_grace_seconds_check": "c CHECK (((pickup_grace_seconds >= 1) AND (pickup_grace_seconds <= 86400)))",
+      "work_objectives.work_objectives_pkey": "p PRIMARY KEY (objective_id)",
+      "work_objectives.work_objectives_progress_grace_seconds_check": "c CHECK (((progress_grace_seconds >= 1) AND (progress_grace_seconds <= 86400)))",
+      "work_objectives.work_objectives_revision_check": "c CHECK ((revision >= 1))",
+      "work_objectives.work_objectives_state_check": "c CHECK ((state = ANY (ARRAY['unclaimed'::text, 'queued'::text, 'claimed'::text, 'assigned'::text, 'acked'::text, 'worker_running'::text, 'blocked_or_hold'::text, 'verification_pending'::text, 'verified_closed'::text])))",
+      "work_objectives.work_objectives_state_rank_check": "c CHECK (((state_rank >= 0) AND (state_rank <= 7)))",
+      "work_outbox.work_outbox_idempotency_key_key": "u UNIQUE (idempotency_key)",
+      "work_outbox.work_outbox_kind_check": "c CHECK ((kind = ANY (ARRAY['objective_routed'::text, 'pickup_recovered'::text, 'verification_ready'::text])))",
+      "work_outbox.work_outbox_objective_id_fkey": "f FOREIGN KEY (objective_id) REFERENCES work_objectives(objective_id) ON DELETE CASCADE",
+      "work_outbox.work_outbox_pkey": "p PRIMARY KEY (seq)",
+      "work_outbox.work_outbox_revision_check": "c CHECK ((revision >= 1))",
+      "work_principals.work_principals_pkey": "p PRIMARY KEY (token_sha256)",
+      "work_principals.work_principals_role_check": "c CHECK ((length(btrim(role)) > 0))",
+      "work_routes.work_routes_pkey": "p PRIMARY KEY (source_repo)",
+      "work_watches.work_watches_active_schedule_version_check": "c CHECK ((active_schedule_version >= 1))",
+      "work_watches.work_watches_fire_count_check": "c CHECK ((fire_count >= 0))",
+      "work_watches.work_watches_objective_id_fkey": "f FOREIGN KEY (objective_id) REFERENCES work_objectives(objective_id) ON DELETE CASCADE",
+      "work_watches.work_watches_pkey": "p PRIMARY KEY (objective_id, watch_id)",
+      "work_watches.work_watches_status_check": "c CHECK ((status = ANY (ARRAY['queued'::text, 'open'::text, 'closed'::text, 'superseded_pending_rearm'::text, 'superseded_rearmed'::text, 'skipped_unknown'::text, 'genuinely_cancelled'::text])))",
       "write_gate_hold_rechecks.write_gate_hold_rechecks_pkey": "p PRIMARY KEY (id)",
       "write_gate_hold_rechecks.write_gate_hold_rechecks_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
       "write_gate_holds.write_gate_holds_kind_check": "c CHECK ((kind = ANY (ARRAY['fact'::text, 'take'::text])))",
@@ -1393,6 +1440,36 @@
       "wanted_links": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
+      "work_claims": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "work_events": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "work_evidence": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "work_holds": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "work_inbox_cursors": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "work_objectives": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "work_outbox": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "work_principals": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "work_routes": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "work_watches": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
       "write_gate_hold_rechecks": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
@@ -1707,6 +1784,21 @@
       "idx_timeline_event_page": "CREATE INDEX idx_timeline_event_page ON public.timeline_entries USING btree (event_page_id) WHERE (event_page_id IS NOT NULL)",
       "idx_timeline_page": "CREATE INDEX idx_timeline_page ON public.timeline_entries USING btree (page_id)",
       "idx_versions_page": "CREATE INDEX idx_versions_page ON public.page_versions USING btree (page_id)",
+      "idx_work_claims_objective": "CREATE INDEX idx_work_claims_objective ON public.work_claims USING btree (objective_id, created_at DESC)",
+      "idx_work_claims_one_active_per_objective": "CREATE UNIQUE INDEX idx_work_claims_one_active_per_objective ON public.work_claims USING btree (objective_id) WHERE (active = true)",
+      "idx_work_events_impossible": "CREATE INDEX idx_work_events_impossible ON public.work_events USING btree (project_id, seq) WHERE (event_kind = 'impossible_event'::text)",
+      "idx_work_events_kind": "CREATE INDEX idx_work_events_kind ON public.work_events USING btree (objective_id, event_kind, seq)",
+      "idx_work_events_objective_seq": "CREATE INDEX idx_work_events_objective_seq ON public.work_events USING btree (objective_id, seq)",
+      "idx_work_evidence_objective": "CREATE INDEX idx_work_evidence_objective ON public.work_evidence USING btree (objective_id, created_at)",
+      "idx_work_evidence_sole_copy": "CREATE INDEX idx_work_evidence_sole_copy ON public.work_evidence USING btree (objective_id, sha256) WHERE (storage_kind IS NOT NULL)",
+      "idx_work_holds_active_objective": "CREATE INDEX idx_work_holds_active_objective ON public.work_holds USING btree (objective_id) WHERE (active = true)",
+      "idx_work_objectives_domain_project": "CREATE INDEX idx_work_objectives_domain_project ON public.work_objectives USING btree (isolation_domain, project_id, state_rank)",
+      "idx_work_objectives_pending_pickup": "CREATE INDEX idx_work_objectives_pending_pickup ON public.work_objectives USING btree (dispatched_at) WHERE (state = ANY (ARRAY['queued'::text, 'assigned'::text, 'claimed'::text, 'acked'::text]))",
+      "idx_work_objectives_progress_deadline": "CREATE INDEX idx_work_objectives_progress_deadline ON public.work_objectives USING btree (progress_deadline_at) WHERE (progress_deadline_at IS NOT NULL)",
+      "idx_work_objectives_project": "CREATE INDEX idx_work_objectives_project ON public.work_objectives USING btree (project_id, objective_id)",
+      "idx_work_outbox_undelivered": "CREATE INDEX idx_work_outbox_undelivered ON public.work_outbox USING btree (project_id, seq) WHERE (delivered_at IS NULL)",
+      "idx_work_principals_principal_id": "CREATE INDEX idx_work_principals_principal_id ON public.work_principals USING btree (principal_id)",
+      "idx_work_watches_open_external": "CREATE INDEX idx_work_watches_open_external ON public.work_watches USING btree (objective_id) WHERE ((watch_kind = 'external_subscription'::text) AND (status = 'open'::text))",
       "ingest_applied_captures_applied_at_idx": "CREATE INDEX ingest_applied_captures_applied_at_idx ON public.ingest_applied_captures USING btree (applied_at)",
       "ingest_applied_captures_pkey": "CREATE UNIQUE INDEX ingest_applied_captures_pkey ON public.ingest_applied_captures USING btree (idempotency_key)",
       "ingest_log_marked_idx": "CREATE INDEX ingest_log_marked_idx ON public.ingest_log USING btree (created_at) WHERE (writer_segment_reader IS TRUE)",
@@ -2006,6 +2098,21 @@
       "wanted_links_reference_unique": "CREATE UNIQUE INDEX wanted_links_reference_unique ON public.wanted_links USING btree (origin_page_id, producer, ref_kind, target_source_id, target_ref)",
       "wanted_links_source_idx": "CREATE INDEX wanted_links_source_idx ON public.wanted_links USING btree (source_id)",
       "wanted_links_target_idx": "CREATE INDEX wanted_links_target_idx ON public.wanted_links USING btree (target_source_id, target_ref)",
+      "work_claims_idempotency_key_key": "CREATE UNIQUE INDEX work_claims_idempotency_key_key ON public.work_claims USING btree (idempotency_key)",
+      "work_claims_pkey": "CREATE UNIQUE INDEX work_claims_pkey ON public.work_claims USING btree (claim_id)",
+      "work_events_idempotency_key_key": "CREATE UNIQUE INDEX work_events_idempotency_key_key ON public.work_events USING btree (idempotency_key)",
+      "work_events_pkey": "CREATE UNIQUE INDEX work_events_pkey ON public.work_events USING btree (seq)",
+      "work_evidence_idempotency_key_key": "CREATE UNIQUE INDEX work_evidence_idempotency_key_key ON public.work_evidence USING btree (idempotency_key)",
+      "work_evidence_pkey": "CREATE UNIQUE INDEX work_evidence_pkey ON public.work_evidence USING btree (evidence_id)",
+      "work_evidence_seq_key": "CREATE UNIQUE INDEX work_evidence_seq_key ON public.work_evidence USING btree (seq)",
+      "work_holds_pkey": "CREATE UNIQUE INDEX work_holds_pkey ON public.work_holds USING btree (objective_id, hold_id)",
+      "work_inbox_cursors_pkey": "CREATE UNIQUE INDEX work_inbox_cursors_pkey ON public.work_inbox_cursors USING btree (objective_id)",
+      "work_objectives_pkey": "CREATE UNIQUE INDEX work_objectives_pkey ON public.work_objectives USING btree (objective_id)",
+      "work_outbox_idempotency_key_key": "CREATE UNIQUE INDEX work_outbox_idempotency_key_key ON public.work_outbox USING btree (idempotency_key)",
+      "work_outbox_pkey": "CREATE UNIQUE INDEX work_outbox_pkey ON public.work_outbox USING btree (seq)",
+      "work_principals_pkey": "CREATE UNIQUE INDEX work_principals_pkey ON public.work_principals USING btree (token_sha256)",
+      "work_routes_pkey": "CREATE UNIQUE INDEX work_routes_pkey ON public.work_routes USING btree (source_repo)",
+      "work_watches_pkey": "CREATE UNIQUE INDEX work_watches_pkey ON public.work_watches USING btree (objective_id, watch_id)",
       "write_gate_hold_rechecks_hold_idx": "CREATE INDEX write_gate_hold_rechecks_hold_idx ON public.write_gate_hold_rechecks USING btree (hold_id)",
       "write_gate_hold_rechecks_pkey": "CREATE UNIQUE INDEX write_gate_hold_rechecks_pkey ON public.write_gate_hold_rechecks USING btree (id)",
       "write_gate_hold_rechecks_queue_idx": "CREATE INDEX write_gate_hold_rechecks_queue_idx ON public.write_gate_hold_rechecks USING btree (queued_at, id)",
@@ -2092,6 +2199,9 @@
       "wake_forgets_id_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=wake_forgets.id",
       "wake_subscriptions_id_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=wake_subscriptions.id",
       "wanted_links_id_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=wanted_links.id",
+      "work_events_seq_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=work_events.seq",
+      "work_evidence_seq_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=work_evidence.seq",
+      "work_outbox_seq_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=work_outbox.seq",
       "write_gate_hold_rechecks_id_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=write_gate_hold_rechecks.id",
       "write_gate_holds_id_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=write_gate_holds.id",
       "write_gate_receipts_id_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=write_gate_receipts.id"
@@ -5448,6 +5558,190 @@
           "9 context text/text NOT NULL DEFAULT ''::text",
           "10 checked_at timestamp with time zone/timestamptz NOT NULL",
           "11 first_seen_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "work_claims": {
+        "columns": [
+          "1 claim_id text/text NOT NULL",
+          "2 objective_id text/text NOT NULL",
+          "3 isolation_domain text/text NOT NULL",
+          "4 project_id text/text NOT NULL",
+          "5 claimed_revision integer/int4 NOT NULL",
+          "6 resulting_revision integer/int4 NOT NULL",
+          "7 idempotency_key text/text NOT NULL",
+          "8 claimer_principal text/text NOT NULL",
+          "9 thread_id text/text NOT NULL",
+          "10 worker_operation_id text/text NOT NULL",
+          "11 active boolean/bool NOT NULL DEFAULT true",
+          "12 lease_expires_at timestamp with time zone/timestamptz NULL",
+          "13 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "work_events": {
+        "columns": [
+          "1 seq bigint/int8 NOT NULL DEFAULT nextval('work_events_seq_seq'::regclass)",
+          "2 event_id text/text NOT NULL",
+          "3 idempotency_key text/text NULL",
+          "4 objective_id text/text NULL",
+          "5 isolation_domain text/text NOT NULL",
+          "6 project_id text/text NOT NULL",
+          "7 revision integer/int4 NOT NULL DEFAULT 1",
+          "8 event_kind text/text NOT NULL",
+          "9 actor_principal text/text NOT NULL",
+          "10 worker_operation_id text/text NULL",
+          "11 state_before text/text NULL",
+          "12 state_after text/text NULL",
+          "13 state_rank_before integer/int4 NULL",
+          "14 state_rank_after integer/int4 NULL",
+          "15 regressed boolean/bool NOT NULL DEFAULT false",
+          "16 payload_json jsonb/jsonb NOT NULL DEFAULT '{}'::jsonb",
+          "17 result_json jsonb/jsonb NULL",
+          "18 observed_at_utc timestamp with time zone/timestamptz NULL",
+          "19 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "work_evidence": {
+        "columns": [
+          "1 seq bigint/int8 NOT NULL DEFAULT nextval('work_evidence_seq_seq'::regclass)",
+          "2 evidence_id text/text NOT NULL",
+          "3 objective_id text/text NOT NULL",
+          "4 project_id text/text NOT NULL",
+          "5 revision integer/int4 NOT NULL",
+          "6 idempotency_key text/text NOT NULL",
+          "7 artifact_ref text/text NOT NULL",
+          "8 sha256 text/text NOT NULL",
+          "9 provenance text/text NOT NULL",
+          "10 worker_operation_id text/text NOT NULL",
+          "11 evidence_kind text/text NOT NULL DEFAULT 'verification_result'::text",
+          "12 verification_result text/text NULL",
+          "13 eligible_count integer/int4 NULL",
+          "14 failure_count integer/int4 NULL",
+          "15 gate_status text/text NULL",
+          "16 storage_kind text/text NULL",
+          "17 storage_expires_at timestamp with time zone/timestamptz NULL",
+          "18 attached_by_principal text/text NOT NULL",
+          "19 observed_at_utc timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "20 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "work_holds": {
+        "columns": [
+          "1 hold_id text/text NOT NULL",
+          "2 objective_id text/text NOT NULL",
+          "3 project_id text/text NOT NULL",
+          "4 reason text/text NOT NULL",
+          "5 hold_kind text/text NOT NULL DEFAULT 'protected_wait_or_hold'::text",
+          "6 waiting_on text/text NULL",
+          "7 placed_by_principal text/text NOT NULL",
+          "8 active boolean/bool NOT NULL DEFAULT true",
+          "9 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "work_inbox_cursors": {
+        "columns": [
+          "1 objective_id text/text NOT NULL",
+          "2 project_id text/text NOT NULL",
+          "3 last_position bigint/int8 NOT NULL",
+          "4 updated_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "work_objectives": {
+        "columns": [
+          "1 objective_id text/text NOT NULL",
+          "2 isolation_domain text/text NOT NULL",
+          "3 project_id text/text NOT NULL",
+          "4 task_id text/text NULL",
+          "5 revision integer/int4 NOT NULL DEFAULT 1",
+          "6 state text/text NOT NULL DEFAULT 'unclaimed'::text",
+          "7 state_rank integer/int4 NOT NULL DEFAULT 0",
+          "8 owner_principal text/text NULL",
+          "9 worker_principal text/text NULL",
+          "10 verifier_principal text/text NULL",
+          "11 thread_id text/text NULL",
+          "12 worker_operation_id text/text NULL",
+          "13 next_action_owner text/text NULL",
+          "14 next_deadline_utc timestamp with time zone/timestamptz NULL",
+          "15 pinned_skill_refs jsonb/jsonb NOT NULL DEFAULT '[]'::jsonb",
+          "16 decision_context jsonb/jsonb NOT NULL DEFAULT '{}'::jsonb",
+          "17 authority_level text/text NOT NULL DEFAULT 'context_only'::text",
+          "18 native_approval_granted boolean/bool NOT NULL DEFAULT false",
+          "19 effect_count integer/int4 NOT NULL DEFAULT 0",
+          "20 depends_on ARRAY/_text NOT NULL DEFAULT '{}'::text[]",
+          "21 dispatched_at timestamp with time zone/timestamptz NULL",
+          "22 pickup_grace_seconds integer/int4 NOT NULL DEFAULT 300",
+          "23 progress_grace_seconds integer/int4 NULL",
+          "24 last_progress_at timestamp with time zone/timestamptz NULL",
+          "25 progress_deadline_at timestamp with time zone/timestamptz NULL",
+          "26 closed_at timestamp with time zone/timestamptz NULL",
+          "27 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "28 updated_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "work_outbox": {
+        "columns": [
+          "1 seq bigint/int8 NOT NULL DEFAULT nextval('work_outbox_seq_seq'::regclass)",
+          "2 idempotency_key text/text NOT NULL",
+          "3 objective_id text/text NOT NULL",
+          "4 project_id text/text NOT NULL",
+          "5 revision integer/int4 NOT NULL",
+          "6 kind text/text NOT NULL",
+          "7 target_principal text/text NULL",
+          "8 delivered_at timestamp with time zone/timestamptz NULL",
+          "9 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "work_principals": {
+        "columns": [
+          "1 token_sha256 text/text NOT NULL",
+          "2 principal_id text/text NOT NULL",
+          "3 role text/text NOT NULL DEFAULT 'worker'::text",
+          "4 scopes ARRAY/_text NOT NULL DEFAULT '{}'::text[]",
+          "5 isolation_domains ARRAY/_text NOT NULL DEFAULT '{}'::text[]",
+          "6 project_id text/text NULL",
+          "7 task_id text/text NULL",
+          "8 objective_id text/text NULL",
+          "9 thread_id text/text NULL",
+          "10 expires_at timestamp with time zone/timestamptz NULL",
+          "11 revoked boolean/bool NOT NULL DEFAULT false",
+          "12 revoked_at timestamp with time zone/timestamptz NULL",
+          "13 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "14 updated_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "work_routes": {
+        "columns": [
+          "1 source_repo text/text NOT NULL",
+          "2 project_id text/text NOT NULL",
+          "3 isolation_domain text/text NOT NULL",
+          "4 captain_principal text/text NOT NULL",
+          "5 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "work_watches": {
+        "columns": [
+          "1 watch_id text/text NOT NULL",
+          "2 objective_id text/text NOT NULL",
+          "3 project_id text/text NOT NULL",
+          "4 watch_kind text/text NOT NULL DEFAULT 'timer'::text",
+          "5 status text/text NOT NULL",
+          "6 watch_disposition text/text NOT NULL DEFAULT 'queued'::text",
+          "7 active_schedule_version integer/int4 NOT NULL DEFAULT 1",
+          "8 fire_count integer/int4 NOT NULL DEFAULT 0",
+          "9 skipped_events_json jsonb/jsonb NOT NULL DEFAULT '[]'::jsonb",
+          "10 rearmed_at timestamp with time zone/timestamptz NULL",
+          "11 cancelled_at timestamp with time zone/timestamptz NULL",
+          "12 expires_at timestamp with time zone/timestamptz NULL",
+          "13 updated_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },

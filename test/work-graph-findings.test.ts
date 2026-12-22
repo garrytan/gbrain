@@ -1,0 +1,321 @@
+/**
+ * Finding, evidence and inbox rules that a black-box suite can't easily reach. Runs on PGLite, and on PostgreSQL too when
+ * GBWORK_PG_DSN is set.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { PostgresEngine } from '../src/core/postgres-engine.ts';
+import { invokeWorkGraphTool, seedWorkPrincipals, sweepWorkGraph, toWorkErrorEnvelope } from '../src/core/work-graph/index.ts';
+
+type Body = Record<string, any>;
+const PG_DSN = process.env.GBWORK_PG_DSN ?? '';
+const TIMEOUT = 120_000;
+const HOUR = 3_600_000;
+const iso = (offsetMs = 0) => new Date(Date.now() + offsetMs).toISOString();
+const sha = () => (randomUUID() + randomUUID()).replaceAll('-', '');
+const newId = () => `obj-${randomUUID()}`;
+const ENGINEER = ['work_read', 'work_claim', 'work_report'];
+
+for (const kind of ['pglite', 'postgres'] as const) {
+  describe.skipIf(kind === 'postgres' && !PG_DSN)(`work graph findings and inbox (${kind})`, () => {
+    const run = randomUUID().slice(0, 8);
+    const [HOME, OTHER] = [`proj-home-${run}`, `proj-other-${run}`];
+    let engine: BrainEngine;
+    let cleanup = async () => {};
+    const token = (who: string) => `tok-${run}-${who}`;
+    const sql = <T = Body>(q: string, p: unknown[] = []) => engine.executeRaw<T>(q, p);
+
+    beforeAll(async () => {
+      if (kind === 'pglite') {
+        const dir = mkdtempSync(join(tmpdir(), 'work-graph-'));
+        engine = new PGLiteEngine();
+        await engine.connect({ engine: 'pglite', database_path: join(dir, 'db') });
+        cleanup = async () => { await engine.disconnect(); rmSync(dir, { recursive: true, force: true }); };
+      } else {
+        const pg = new PostgresEngine();
+        await pg.connect({ engine: 'postgres', database_url: PG_DSN, poolSize: 4 });
+        engine = pg;
+        cleanup = () => pg.disconnect();
+      }
+      await engine.initSchema();
+      const seed = (id: string, role: string, project_id: string, scopes = ENGINEER) => ({ raw_token: token(id), principal_id: id, role, project_id, scopes });
+      await seedWorkPrincipals(engine, [
+        seed('captain', 'captain', HOME), seed('worker', 'engineer', HOME), seed('peer', 'engineer', HOME),
+        seed('bot', 'observer', HOME, ['work_read', 'work_claim']), seed('verifier', 'verifier', HOME, ['work_read', 'work_verify']),
+        seed('stranger', 'captain', OTHER),
+      ]);
+    }, TIMEOUT);
+    afterAll(() => cleanup());
+
+    async function call(who: string, tool: string, args: Body): Promise<Body> {
+      try {
+        return await invokeWorkGraphTool(engine, token(who), tool, args);
+      } catch (err) {
+        return toWorkErrorEnvelope(err);
+      }
+    }
+    async function ok(who: string, tool: string, args: Body): Promise<Body> {
+      const r = await call(who, tool, args);
+      if (r.ok !== true) throw new Error(`${tool} by ${who} unexpectedly denied: ${JSON.stringify(r)}`);
+      return r;
+    }
+    const base = (objective_id: string, project_id = HOME) => ({ project_id, objective_id, event_id: `evt-${randomUUID()}` });
+    const create = (objective: string, extra: Body = {}, who = 'captain', project = HOME) =>
+      call(who, 'work_create_objective', { ...base(objective, project), isolation_domain: `domain:${project}`, ...extra });
+    async function take(objective: string, extra: Body = {}, who = 'worker', project = HOME): Promise<number> {
+      const claimed = await ok(who, 'work_claim', {
+        ...base(objective, project), expected_revision: 1, isolation_domain: `domain:${project}`, thread_id: `thr-${who}`,
+        worker_operation_id: `op-${objective}`, next_action_owner: who, next_deadline_utc: iso(HOUR), ...extra,
+      });
+      return claimed.revision;
+    }
+    const report = (objective: string, revision: number, extra: Body = {}) => call('worker', 'work_report', {
+      ...base(objective), revision, report_kind: 'progress', worker_operation_id: `op-${objective}`, observed_at_utc: iso(), summary: 'x', ...extra,
+    });
+    const attach = (objective: string, revision: number, digest: string, extra: Body = {}) => call('worker', 'work_attach_evidence', {
+      ...base(objective), revision, worker_operation_id: `op-${objective}`, artifact_ref: 'drive://proof.json', sha256: digest,
+      provenance: 'check', verification_result: 'passed', observed_at_utc: iso(), ...extra,
+    });
+    const close = (objective: string, revision: number, digest: string) => call('verifier', 'work_verify_close', {
+      ...base(objective), revision, verified_evidence_sha256: digest, verification_summary: 'checked',
+    });
+    const wake = (who: string, objective: string, revision: number, event_kind: string, extra: Body = {}, project = HOME) =>
+      call(who, 'work_record_wake_event', { ...base(objective, project), revision, event_kind, observed_at_utc: iso(), ...extra });
+    const list = async (who: string, bucket: string, extra: Body = {}): Promise<Body> => ok(who, 'work_list_actionable', { bucket, ...extra });
+    const about = async (who: string, bucket: string, objective: string): Promise<Body[]> =>
+      (await list(who, bucket, { limit: 200 })).items.filter((i: Body) => i.objective_id === objective);
+    const hold = (objective: string, revision: number, hold_id: string, extra: Body = {}) => call('worker', 'work_block', {
+      ...base(objective), revision, block_kind: 'protected_wait_or_hold', hold_id, reason: 'ask the owner', next_action_owner: 'owner', ...extra,
+    });
+    const finish = async (objective: string): Promise<{ revision: number; digest: string }> => {
+      const [revision, digest] = [await take(objective), sha()];
+      expect((await attach(objective, revision, digest)).ok).toBe(true);
+      expect((await report(objective, revision, { report_kind: 'verification_ready' })).state).toBe('verification_pending');
+      return { revision, digest };
+    };
+    const stored = async (objective: string) => (await sql(`SELECT * FROM work_objectives WHERE objective_id = $1`, [objective]))[0]!;
+
+    test('an unknown evidence kind is refused instead of being filed as a verification', async () => {
+      const obj = newId();
+      const rev = await take(obj);
+      for (const evidence_kind of ['benchmark_result', 'GATE_RESULT', '', null, 7]) {
+        expect((await attach(obj, rev, sha(), { evidence_kind })).code).toBe('ERR_MISSING_OR_INVALID_EVIDENCE');
+      }
+      expect(await sql('SELECT 1 FROM work_evidence WHERE objective_id = $1', [obj])).toHaveLength(0);
+    }, TIMEOUT);
+
+    test('a gate digest never closes work, even attached again as passed proof or beside separate proof', async () => {
+      const obj = newId();
+      const { revision, digest } = await finish(obj);
+      const gate = sha();
+      const recorded = await attach(obj, revision, gate, { evidence_kind: 'gate_result', eligible_count: 3, failure_count: 0 });
+      expect([recorded.gate_status, recorded.passed]).toEqual(['passed', true]);
+      expect((await close(obj, revision, gate)).code).toBe('ERR_INSUFFICIENT_EVIDENCE');
+      expect((await attach(obj, revision, gate)).ok).toBe(true);
+      expect((await close(obj, revision, gate)).code).toBe('ERR_INSUFFICIENT_EVIDENCE');
+      expect((await close(obj, revision, digest)).state).toBe('verified_closed');
+    }, TIMEOUT);
+
+    test('a failed gate leaves the work with its worker, so an expired lease still surfaces it', async () => {
+      const obj = newId();
+      const { revision } = await finish(obj);
+      await sql(`UPDATE work_claims SET lease_expires_at = now() - interval '1 minute' WHERE objective_id = $1`, [obj]);
+      expect(await about('peer', 'expired_lease', obj)).toHaveLength(0);
+      await attach(obj, revision, sha(), { evidence_kind: 'gate_result', eligible_count: 3, failure_count: 1 });
+      expect(await about('verifier', 'ready_to_verify', obj)).toHaveLength(0);
+      expect(await about('peer', 'expired_lease', obj)).toHaveLength(1);
+      expect(await take(obj, { expected_revision: revision, claim_mode: 'reclaim_expired', worker_operation_id: 'op-2' }, 'peer')).toBe(revision + 1);
+    }, TIMEOUT);
+
+    test('work cannot close while any artifact of the attempt exists only on an ephemeral machine', async () => {
+      const obj = newId();
+      const { revision, digest } = await finish(obj);
+      const sole = sha();
+      await attach(obj, revision, sole, { artifact_ref: 'vm-file:/work/out.json', storage_kind: 'ephemeral_vm', storage_expires_at: iso(HOUR) });
+      expect((await close(obj, revision, digest)).code).toBe('ERR_DURABLE_COPY_REQUIRED');
+      const copy = { artifact_sha256: sole, durable_ref: 'drive://saved/out.json', durable_sha256: sole };
+      expect((await wake('peer', obj, revision, 'durable_copy_recorded', { ...copy, artifact_sha256: 'e'.repeat(64), durable_sha256: 'e'.repeat(64) })).code).toBe('ERR_MISSING_OR_INVALID_EVIDENCE');
+      expect((await wake('peer', obj, revision, 'durable_copy_recorded', copy)).duplicate_suppressed).toBe(false);
+      expect((await wake('bot', obj, revision, 'durable_copy_recorded', copy)).duplicate_suppressed).toBe(true);
+      expect((await close(obj, revision, digest)).state).toBe('verified_closed');
+    }, TIMEOUT);
+
+    test('a report from a slow clock is refused with the dispatch and server times, and succeeds with the server time', async () => {
+      const obj = newId();
+      const rev = await take(obj, { progress_grace_seconds: 60 });
+      const before = await stored(obj);
+      const refused = await report(obj, rev, { observed_at_utc: iso(-HOUR) });
+      expect([refused.code, refused.why]).toEqual(['ERR_UNBOUND_PICKUP_DENIED', 'report_predates_dispatch']);
+      expect(refused.dispatched_at).toBe(new Date(before.dispatched_at).toISOString());
+      expect(Date.parse(refused.server_now_utc)).toBeGreaterThanOrEqual(Date.parse(refused.dispatched_at));
+      expect(await stored(obj)).toEqual(before);
+      expect((await report(obj, rev, { observed_at_utc: refused.server_now_utc })).ok).toBe(true);
+      const after = await stored(obj);
+      expect(new Date(after.progress_deadline_at).getTime() - new Date(after.last_progress_at).getTime()).toBe(60_000);
+    }, TIMEOUT);
+
+    test('a prerequisite elsewhere looks like one that does not exist, stores nothing, and blocks assignment until verified', async () => {
+      const theirs = newId();
+      expect((await create(theirs, {}, 'stranger', OTHER)).ok).toBe(true);
+      const attempts = [newId(), newId()];
+      const [foreign, ghost] = [await create(attempts[0]!, { depends_on: [theirs] }), await create(attempts[1]!, { depends_on: [newId()] })];
+      expect(foreign).toEqual(ghost);
+      expect(foreign.code).toBe('ERR_NOT_FOUND_OR_DENIED');
+      expect(await sql('SELECT 1 FROM work_objectives WHERE objective_id = ANY($1::text[])', [attempts])).toHaveLength(0);
+
+      const [first, next] = [newId(), newId()];
+      const { revision, digest } = await finish(first);
+      expect((await create(next, { depends_on: [first], assign_to_principal: 'peer', next_deadline_utc: iso(HOUR) })).code).toBe('ERR_DEPENDENCY_OPEN');
+      expect((await create(next, { depends_on: [first, first] })).depends_on).toEqual([first]);
+      await close(first, revision, digest);
+      expect((await sweepWorkGraph(engine)).findings).toContainEqual({ kind: 'dependency_unblocked', key: `unblock:${next}` });
+      expect((await sweepWorkGraph(engine)).findings).toEqual([]);
+      expect(await about('peer', 'unclaimed_ready', next)).toHaveLength(1);
+      expect(await take(next, {}, 'peer')).toBe(2);
+    }, TIMEOUT);
+
+    test('messages on held and closed work stay listed and can be handled without releasing or reopening it', async () => {
+      const [held, closed] = [newId(), newId()];
+      const heldRev = await take(held);
+      const done = await finish(closed);
+      await close(closed, done.revision, done.digest);
+      expect((await hold(held, heldRev, 'hold-1', { waiting_on: 'owner_decision' })).ok).toBe(true);
+      for (const obj of [held, closed]) {
+        const revision = (await stored(obj)).revision as number;
+        expect((await wake('bot', obj, 1, 'inbound_message', { message_id: '18446744073709551615' })).position).toBe(1);
+        const [item] = await about('captain', 'unhandled_messages', obj);
+        expect([item!.message_id, item!.position]).toEqual(['18446744073709551615', 1]);
+        expect(await about('peer', 'unhandled_messages', obj)).toHaveLength(0);
+        const before = await stored(obj);
+        const followUp = newId();
+        const handle = (rev: number, id: string) => wake('captain', obj, rev, 'message_handled', { message_id: '18446744073709551615', follow_up_objective_id: id });
+        expect((await handle(revision - 1, followUp)).code).toBe('ERR_STALE_REVISION');
+        expect((await handle(revision, followUp)).follow_up_objective_id).toBe(followUp);
+        const again = await handle(revision - 1, newId());
+        expect([again.duplicate_suppressed, again.follow_up_objective_id]).toEqual([true, followUp]);
+        expect(await stored(obj)).toEqual(before);
+        expect((await ok('captain', 'work_get_status', { project_id: HOME, objective_id: obj })).inbox_cursor).toBe(1);
+        expect(await about('captain', 'unhandled_messages', obj)).toHaveLength(0);
+        expect(await about('peer', 'unclaimed_ready', followUp)).toHaveLength(1);
+        expect(await about('peer', 'unclaimed_ready', obj)).toHaveLength(0);
+      }
+      expect(await sql('SELECT 1 FROM work_holds WHERE objective_id = $1 AND active', [held])).toHaveLength(1);
+      expect((await wake('bot', held, heldRev, 'external_alert', { alert_id: `al-${held}`, claimed_transition: 'merged', claimed_revision: heldRev })).code).toBe('ERR_IMPOSSIBLE_EVENT');
+      expect(await about('peer', 'impossible_event', held)).toHaveLength(1);
+    }, TIMEOUT);
+
+    test('a failed follow-up leaves the message unhandled', async () => {
+      const obj = newId();
+      const rev = await take(obj);
+      await wake('bot', obj, rev, 'inbound_message', { message_id: '42' });
+      expect((await wake('captain', obj, rev, 'message_handled', { message_id: '42', follow_up_objective_id: obj })).code).toBe('ERR_NOT_FOUND_OR_DENIED');
+      expect(await about('captain', 'unhandled_messages', obj)).toHaveLength(1);
+      expect(await sql('SELECT 1 FROM work_inbox_cursors WHERE objective_id = $1', [obj])).toHaveLength(0);
+    }, TIMEOUT);
+
+    test('a watch id reused by another project touches only its own work', async () => {
+      const [mine, theirs] = [newId(), newId()];
+      const rev = await take(mine);
+      const theirRev = await take(theirs, {}, 'stranger', OTHER);
+      const open = (who: string, obj: string, r: number, project: string, expires_at: string | null) =>
+        wake(who, obj, r, 'external_subscription_open', { watch_id: 'shared-watch', expires_at }, project);
+      const end = iso(24 * HOUR);
+      expect((await open('worker', mine, rev, HOME, end)).ok).toBe(true);
+      expect((await open('stranger', theirs, theirRev, OTHER, null)).ok).toBe(true);
+      expect((await wake('stranger', theirs, theirRev, 'external_subscription_closed', { watch_id: 'shared-watch' }, OTHER)).ok).toBe(true);
+      expect((await sql('SELECT status FROM work_watches WHERE objective_id = $1', [mine]))[0]!.status).toBe('open');
+      const [watch] = await sql('SELECT expires_at FROM work_watches WHERE objective_id = $1', [mine]);
+      expect(new Date(watch!.expires_at).toISOString()).toBe(end);
+    }, TIMEOUT);
+
+    test('a hold id used elsewhere or already released never reports a hold that was not placed', async () => {
+      const [mine, theirs] = [newId(), newId()];
+      const rev = await take(mine);
+      const theirRev = await take(theirs, {}, 'stranger', OTHER);
+      expect((await hold(mine, rev, 'shared-hold')).active_hold_count).toBe(1);
+      const placed = await call('stranger', 'work_block', { ...base(theirs, OTHER), revision: theirRev, block_kind: 'protected_wait_or_hold', hold_id: 'shared-hold', reason: 'r', next_action_owner: 'o' });
+      expect(placed.active_hold_count).toBe(1);
+      expect((await hold(mine, rev, 'shared-hold')).active_hold_count).toBe(1);
+      await sql('UPDATE work_holds SET active = false WHERE objective_id = $1', [mine]);
+      expect((await hold(mine, rev, 'shared-hold')).code).toBe('ERR_ADMIN_ACTION_DENIED');
+    }, TIMEOUT);
+
+    test('a question must name an active hold of the same work', async () => {
+      const obj = newId();
+      const rev = await take(obj);
+      await hold(obj, rev, 'hold-q', { waiting_on: 'owner_decision' });
+      const ask = (hold_id: string) => call('captain', 'work_request_judgment', { ...base(obj), novel: true, prior_precedent_checked: true, novelty_justification: 'new', question: 'ship?', hold_id });
+      expect((await ask('hold-elsewhere')).code).toBe('ERR_NOT_FOUND_OR_DENIED');
+      expect(await about('captain', 'unasked_owner_question', obj)).toHaveLength(1);
+      expect((await ask('hold-q')).hold_id).toBe('hold-q');
+      expect(await about('captain', 'unasked_owner_question', obj)).toHaveLength(0);
+    }, TIMEOUT);
+
+    test('pages neither skip nor repeat work created in the same instant, and a cursor belongs to its bucket', async () => {
+      const ids = Array.from({ length: 7 }, newId);
+      for (const id of ids) await create(id);
+      await sql(`UPDATE work_objectives SET created_at = '2026-12-01 00:00:00.123456+00' WHERE objective_id = ANY($1::text[])`, [ids]);
+      const seen: string[] = [];
+      let cursor: string | undefined;
+      let total: number | undefined;
+      do {
+        const page = await list('captain', 'unclaimed_ready', { limit: 3, ...(cursor ? { cursor } : {}) });
+        expect(page.total_count).toBe(total ??= page.total_count);
+        seen.push(...page.items.map((i: Body) => i.objective_id));
+        cursor = page.next_cursor ?? undefined;
+      } while (cursor);
+      expect(seen).toHaveLength(total!);
+      expect(new Set(seen).size).toBe(total!);
+      expect(ids.every((id) => seen.includes(id))).toBe(true);
+      const { next_cursor } = await list('captain', 'unclaimed_ready', { limit: 1 });
+      for (const bad of [{ bucket: 'expired_lease', cursor: next_cursor }, { bucket: 'impossible_event', cursor: next_cursor }, { bucket: 'unclaimed_ready', cursor: 'x' }]) {
+        expect((await call('captain', 'work_list_actionable', bad)).code).toBe('ERR_ADMIN_ACTION_DENIED');
+      }
+      expect((await call('stranger', 'work_list_actionable', { bucket: 'unclaimed_ready', cursor: next_cursor })).items.filter((i: Body) => i.project_id !== OTHER)).toEqual([]);
+    }, TIMEOUT);
+
+    test('notices never extend a lease, and a recovery mode only takes work that its own sweep released', async () => {
+      const obj = newId();
+      const rev = await take(obj, { progress_grace_seconds: 1 });
+      const lease = async () => (await sql('SELECT lease_expires_at, active FROM work_claims WHERE objective_id = $1', [obj]))[0];
+      const before = await lease();
+      await report(obj, rev);
+      for (const kindOfNotice of ['message_delivered', 'status_ping', 'relay_notice']) expect((await wake('peer', obj, rev, kindOfNotice)).counts_as_progress).toBe(false);
+      expect(await lease()).toEqual(before);
+      await sql(`UPDATE work_objectives SET progress_deadline_at = now() - interval '1 second' WHERE objective_id = $1`, [obj]);
+      expect((await sweepWorkGraph(engine)).stalled.map((s) => s.objective_id)).toContain(obj);
+      const again = { ...base(obj), expected_revision: rev + 1, isolation_domain: `domain:${HOME}`, thread_id: 't', next_action_owner: 'peer', next_deadline_utc: iso(HOUR) };
+      expect((await call('peer', 'work_claim', { ...again, claim_mode: 'recover_unbound_pickup' })).code).toBe('ERR_UNBOUND_PICKUP_DENIED');
+      const taken = await ok('peer', 'work_claim', { ...again, claim_mode: 'recover_stalled_progress' });
+      expect([taken.recovered_stalled_progress, taken.effect_count, taken.revision]).toEqual([true, 1, rev + 2]);
+    }, TIMEOUT);
+
+    // PGLite runs one transaction at a time, so nothing can hold a lock beside it.
+    if (kind === 'postgres') test('a notice does not wait for a transaction that holds the work', async () => {
+      const obj = newId();
+      const rev = await take(obj);
+      let release = () => {};
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      let locked = () => {};
+      const started = new Promise<void>((resolve) => { locked = resolve; });
+      const holder = engine.transaction(async (tx) => {
+        await tx.executeRaw('SELECT 1 FROM work_objectives WHERE objective_id = $1 FOR NO KEY UPDATE', [obj]);
+        locked();
+        await held;
+      });
+      await started;
+      try {
+        const reply = await Promise.race([wake('captain', obj, rev, 'message_delivered'), Bun.sleep(3000).then(() => ({ ok: 'waited' }))]);
+        expect(reply.ok).toBe(true);
+      } finally {
+        release();
+        await holder;
+      }
+    }, TIMEOUT);
+  });
+}

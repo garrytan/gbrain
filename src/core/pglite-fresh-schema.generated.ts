@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 359;
+export const PGLITE_FRESH_SCHEMA_VERSION = 360;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -2111,6 +2111,12 @@ CREATE SEQUENCE public."wake_forgets_id_seq" AS bigint START WITH 1 INCREMENT BY
 CREATE SEQUENCE public."wake_subscriptions_id_seq" AS bigint START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 CACHE 1 NO CYCLE;
 
 CREATE SEQUENCE public."wanted_links_id_seq" AS bigint START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 CACHE 1 NO CYCLE;
+
+CREATE SEQUENCE public."work_events_seq_seq" AS bigint START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 CACHE 1 NO CYCLE;
+
+CREATE SEQUENCE public."work_evidence_seq_seq" AS bigint START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 CACHE 1 NO CYCLE;
+
+CREATE SEQUENCE public."work_outbox_seq_seq" AS bigint START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 CACHE 1 NO CYCLE;
 
 CREATE SEQUENCE public."write_gate_hold_rechecks_id_seq" AS bigint START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 CACHE 1 NO CYCLE;
 
@@ -5285,6 +5291,210 @@ CREATE TABLE public."wanted_links" (
 
 ALTER TABLE public."wanted_links" ENABLE ROW LEVEL SECURITY;
 
+CREATE TABLE public."work_claims" (
+  claim_id text NOT NULL,
+  objective_id text NOT NULL,
+  isolation_domain text NOT NULL,
+  project_id text NOT NULL,
+  claimed_revision integer NOT NULL,
+  resulting_revision integer NOT NULL,
+  idempotency_key text NOT NULL,
+  claimer_principal text NOT NULL,
+  thread_id text NOT NULL,
+  worker_operation_id text NOT NULL,
+  active boolean DEFAULT true NOT NULL,
+  lease_expires_at timestamp with time zone,
+  created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public."work_claims" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."work_claims" FROM PUBLIC;
+
+CREATE TABLE public."work_events" (
+  seq bigint DEFAULT nextval('work_events_seq_seq'::regclass) NOT NULL,
+  event_id text NOT NULL,
+  idempotency_key text,
+  objective_id text,
+  isolation_domain text NOT NULL,
+  project_id text NOT NULL,
+  revision integer DEFAULT 1 NOT NULL,
+  event_kind text NOT NULL,
+  actor_principal text NOT NULL,
+  worker_operation_id text,
+  state_before text,
+  state_after text,
+  state_rank_before integer,
+  state_rank_after integer,
+  regressed boolean DEFAULT false NOT NULL,
+  payload_json jsonb DEFAULT '{}'::jsonb NOT NULL,
+  result_json jsonb,
+  observed_at_utc timestamp with time zone,
+  created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public."work_events" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."work_events" FROM PUBLIC;
+
+CREATE TABLE public."work_evidence" (
+  seq bigint DEFAULT nextval('work_evidence_seq_seq'::regclass) NOT NULL,
+  evidence_id text NOT NULL,
+  objective_id text NOT NULL,
+  project_id text NOT NULL,
+  revision integer NOT NULL,
+  idempotency_key text NOT NULL,
+  artifact_ref text NOT NULL,
+  sha256 text NOT NULL,
+  provenance text NOT NULL,
+  worker_operation_id text NOT NULL,
+  evidence_kind text DEFAULT 'verification_result'::text NOT NULL,
+  verification_result text,
+  eligible_count integer,
+  failure_count integer,
+  gate_status text,
+  storage_kind text,
+  storage_expires_at timestamp with time zone,
+  attached_by_principal text NOT NULL,
+  observed_at_utc timestamp with time zone DEFAULT now() NOT NULL,
+  created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public."work_evidence" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."work_evidence" FROM PUBLIC;
+
+CREATE TABLE public."work_holds" (
+  hold_id text NOT NULL,
+  objective_id text NOT NULL,
+  project_id text NOT NULL,
+  reason text NOT NULL,
+  hold_kind text DEFAULT 'protected_wait_or_hold'::text NOT NULL,
+  waiting_on text,
+  placed_by_principal text NOT NULL,
+  active boolean DEFAULT true NOT NULL,
+  created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public."work_holds" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."work_holds" FROM PUBLIC;
+
+CREATE TABLE public."work_inbox_cursors" (
+  objective_id text NOT NULL,
+  project_id text NOT NULL,
+  last_position bigint NOT NULL,
+  updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public."work_inbox_cursors" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."work_inbox_cursors" FROM PUBLIC;
+
+CREATE TABLE public."work_objectives" (
+  objective_id text NOT NULL,
+  isolation_domain text NOT NULL,
+  project_id text NOT NULL,
+  task_id text,
+  revision integer DEFAULT 1 NOT NULL,
+  state text DEFAULT 'unclaimed'::text NOT NULL,
+  state_rank integer DEFAULT 0 NOT NULL,
+  owner_principal text,
+  worker_principal text,
+  verifier_principal text,
+  thread_id text,
+  worker_operation_id text,
+  next_action_owner text,
+  next_deadline_utc timestamp with time zone,
+  pinned_skill_refs jsonb DEFAULT '[]'::jsonb NOT NULL,
+  decision_context jsonb DEFAULT '{}'::jsonb NOT NULL,
+  authority_level text DEFAULT 'context_only'::text NOT NULL,
+  native_approval_granted boolean DEFAULT false NOT NULL,
+  effect_count integer DEFAULT 0 NOT NULL,
+  depends_on text[] DEFAULT '{}'::text[] NOT NULL,
+  dispatched_at timestamp with time zone,
+  pickup_grace_seconds integer DEFAULT 300 NOT NULL,
+  progress_grace_seconds integer,
+  last_progress_at timestamp with time zone,
+  progress_deadline_at timestamp with time zone,
+  closed_at timestamp with time zone,
+  created_at timestamp with time zone DEFAULT now() NOT NULL,
+  updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public."work_objectives" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."work_objectives" FROM PUBLIC;
+
+CREATE TABLE public."work_outbox" (
+  seq bigint DEFAULT nextval('work_outbox_seq_seq'::regclass) NOT NULL,
+  idempotency_key text NOT NULL,
+  objective_id text NOT NULL,
+  project_id text NOT NULL,
+  revision integer NOT NULL,
+  kind text NOT NULL,
+  target_principal text,
+  delivered_at timestamp with time zone,
+  created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public."work_outbox" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."work_outbox" FROM PUBLIC;
+
+CREATE TABLE public."work_principals" (
+  token_sha256 text NOT NULL,
+  principal_id text NOT NULL,
+  role text DEFAULT 'worker'::text NOT NULL,
+  scopes text[] DEFAULT '{}'::text[] NOT NULL,
+  isolation_domains text[] DEFAULT '{}'::text[] NOT NULL,
+  project_id text,
+  task_id text,
+  objective_id text,
+  thread_id text,
+  expires_at timestamp with time zone,
+  revoked boolean DEFAULT false NOT NULL,
+  revoked_at timestamp with time zone,
+  created_at timestamp with time zone DEFAULT now() NOT NULL,
+  updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public."work_principals" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."work_principals" FROM PUBLIC;
+
+CREATE TABLE public."work_routes" (
+  source_repo text NOT NULL,
+  project_id text NOT NULL,
+  isolation_domain text NOT NULL,
+  captain_principal text NOT NULL,
+  created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public."work_routes" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."work_routes" FROM PUBLIC;
+
+CREATE TABLE public."work_watches" (
+  watch_id text NOT NULL,
+  objective_id text NOT NULL,
+  project_id text NOT NULL,
+  watch_kind text DEFAULT 'timer'::text NOT NULL,
+  status text NOT NULL,
+  watch_disposition text DEFAULT 'queued'::text NOT NULL,
+  active_schedule_version integer DEFAULT 1 NOT NULL,
+  fire_count integer DEFAULT 0 NOT NULL,
+  skipped_events_json jsonb DEFAULT '[]'::jsonb NOT NULL,
+  rearmed_at timestamp with time zone,
+  cancelled_at timestamp with time zone,
+  expires_at timestamp with time zone,
+  updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public."work_watches" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."work_watches" FROM PUBLIC;
+
 CREATE TABLE public."write_gate_hold_rechecks" (
   id bigint DEFAULT nextval('write_gate_hold_rechecks_id_seq'::regclass) NOT NULL,
   source_id text NOT NULL,
@@ -5486,6 +5696,12 @@ ALTER SEQUENCE public."wake_subscriptions_id_seq" OWNED BY public.wake_subscript
 
 ALTER SEQUENCE public."wanted_links_id_seq" OWNED BY public.wanted_links.id;
 
+ALTER SEQUENCE public."work_events_seq_seq" OWNED BY public.work_events.seq;
+
+ALTER SEQUENCE public."work_evidence_seq_seq" OWNED BY public.work_evidence.seq;
+
+ALTER SEQUENCE public."work_outbox_seq_seq" OWNED BY public.work_outbox.seq;
+
 ALTER SEQUENCE public."write_gate_hold_rechecks_id_seq" OWNED BY public.write_gate_hold_rechecks.id;
 
 ALTER SEQUENCE public."write_gate_holds_id_seq" OWNED BY public.write_gate_holds.id;
@@ -5517,7 +5733,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '359');
+INSERT INTO public.config (key, value) VALUES ('version', '360');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -6521,6 +6737,86 @@ ALTER TABLE public.wanted_links ADD CONSTRAINT wanted_links_ref_kind_check CHECK
 
 ALTER TABLE public.wanted_links ADD CONSTRAINT wanted_links_reference_unique UNIQUE (origin_page_id, producer, ref_kind, target_source_id, target_ref);
 
+ALTER TABLE public.work_claims ADD CONSTRAINT work_claims_claimed_revision_check CHECK ((claimed_revision >= 1));
+
+ALTER TABLE public.work_claims ADD CONSTRAINT work_claims_idempotency_key_key UNIQUE (idempotency_key);
+
+ALTER TABLE public.work_claims ADD CONSTRAINT work_claims_pkey PRIMARY KEY (claim_id);
+
+ALTER TABLE public.work_claims ADD CONSTRAINT work_claims_resulting_revision_check CHECK ((resulting_revision >= 1));
+
+ALTER TABLE public.work_events ADD CONSTRAINT work_events_idempotency_key_key UNIQUE (idempotency_key);
+
+ALTER TABLE public.work_events ADD CONSTRAINT work_events_pkey PRIMARY KEY (seq);
+
+ALTER TABLE public.work_evidence ADD CONSTRAINT work_evidence_check CHECK (((evidence_kind = 'gate_result'::text) = (gate_status IS NOT NULL)));
+
+ALTER TABLE public.work_evidence ADD CONSTRAINT work_evidence_eligible_count_check CHECK ((eligible_count >= 0));
+
+ALTER TABLE public.work_evidence ADD CONSTRAINT work_evidence_evidence_kind_check CHECK ((evidence_kind = ANY (ARRAY['verification_result'::text, 'pr_link_only'::text, 'gate_result'::text])));
+
+ALTER TABLE public.work_evidence ADD CONSTRAINT work_evidence_failure_count_check CHECK ((failure_count >= 0));
+
+ALTER TABLE public.work_evidence ADD CONSTRAINT work_evidence_gate_status_check CHECK ((gate_status = ANY (ARRAY['passed'::text, 'failed'::text, 'insufficient_evidence'::text])));
+
+ALTER TABLE public.work_evidence ADD CONSTRAINT work_evidence_idempotency_key_key UNIQUE (idempotency_key);
+
+ALTER TABLE public.work_evidence ADD CONSTRAINT work_evidence_pkey PRIMARY KEY (evidence_id);
+
+ALTER TABLE public.work_evidence ADD CONSTRAINT work_evidence_revision_check CHECK ((revision >= 1));
+
+ALTER TABLE public.work_evidence ADD CONSTRAINT work_evidence_seq_key UNIQUE (seq);
+
+ALTER TABLE public.work_evidence ADD CONSTRAINT work_evidence_sha256_check CHECK ((sha256 ~ '^[a-f0-9]{64}\$'::text));
+
+ALTER TABLE public.work_evidence ADD CONSTRAINT work_evidence_storage_kind_check CHECK ((storage_kind = 'ephemeral_vm'::text));
+
+ALTER TABLE public.work_evidence ADD CONSTRAINT work_evidence_verification_result_check CHECK ((verification_result = ANY (ARRAY['passed'::text, 'failed'::text])));
+
+ALTER TABLE public.work_holds ADD CONSTRAINT work_holds_pkey PRIMARY KEY (objective_id, hold_id);
+
+ALTER TABLE public.work_holds ADD CONSTRAINT work_holds_waiting_on_check CHECK ((waiting_on = 'owner_decision'::text));
+
+ALTER TABLE public.work_inbox_cursors ADD CONSTRAINT work_inbox_cursors_last_position_check CHECK ((last_position >= 1));
+
+ALTER TABLE public.work_inbox_cursors ADD CONSTRAINT work_inbox_cursors_pkey PRIMARY KEY (objective_id);
+
+ALTER TABLE public.work_objectives ADD CONSTRAINT work_objectives_effect_count_check CHECK ((effect_count >= 0));
+
+ALTER TABLE public.work_objectives ADD CONSTRAINT work_objectives_pickup_grace_seconds_check CHECK (((pickup_grace_seconds >= 1) AND (pickup_grace_seconds <= 86400)));
+
+ALTER TABLE public.work_objectives ADD CONSTRAINT work_objectives_pkey PRIMARY KEY (objective_id);
+
+ALTER TABLE public.work_objectives ADD CONSTRAINT work_objectives_progress_grace_seconds_check CHECK (((progress_grace_seconds >= 1) AND (progress_grace_seconds <= 86400)));
+
+ALTER TABLE public.work_objectives ADD CONSTRAINT work_objectives_revision_check CHECK ((revision >= 1));
+
+ALTER TABLE public.work_objectives ADD CONSTRAINT work_objectives_state_check CHECK ((state = ANY (ARRAY['unclaimed'::text, 'queued'::text, 'claimed'::text, 'assigned'::text, 'acked'::text, 'worker_running'::text, 'blocked_or_hold'::text, 'verification_pending'::text, 'verified_closed'::text])));
+
+ALTER TABLE public.work_objectives ADD CONSTRAINT work_objectives_state_rank_check CHECK (((state_rank >= 0) AND (state_rank <= 7)));
+
+ALTER TABLE public.work_outbox ADD CONSTRAINT work_outbox_idempotency_key_key UNIQUE (idempotency_key);
+
+ALTER TABLE public.work_outbox ADD CONSTRAINT work_outbox_kind_check CHECK ((kind = ANY (ARRAY['objective_routed'::text, 'pickup_recovered'::text, 'verification_ready'::text])));
+
+ALTER TABLE public.work_outbox ADD CONSTRAINT work_outbox_pkey PRIMARY KEY (seq);
+
+ALTER TABLE public.work_outbox ADD CONSTRAINT work_outbox_revision_check CHECK ((revision >= 1));
+
+ALTER TABLE public.work_principals ADD CONSTRAINT work_principals_pkey PRIMARY KEY (token_sha256);
+
+ALTER TABLE public.work_principals ADD CONSTRAINT work_principals_role_check CHECK ((length(btrim(role)) > 0));
+
+ALTER TABLE public.work_routes ADD CONSTRAINT work_routes_pkey PRIMARY KEY (source_repo);
+
+ALTER TABLE public.work_watches ADD CONSTRAINT work_watches_active_schedule_version_check CHECK ((active_schedule_version >= 1));
+
+ALTER TABLE public.work_watches ADD CONSTRAINT work_watches_fire_count_check CHECK ((fire_count >= 0));
+
+ALTER TABLE public.work_watches ADD CONSTRAINT work_watches_pkey PRIMARY KEY (objective_id, watch_id);
+
+ALTER TABLE public.work_watches ADD CONSTRAINT work_watches_status_check CHECK ((status = ANY (ARRAY['queued'::text, 'open'::text, 'closed'::text, 'superseded_pending_rearm'::text, 'superseded_rearmed'::text, 'skipped_unknown'::text, 'genuinely_cancelled'::text])));
+
 ALTER TABLE public.write_gate_hold_rechecks ADD CONSTRAINT write_gate_hold_rechecks_pkey PRIMARY KEY (id);
 
 ALTER TABLE public.write_gate_holds ADD CONSTRAINT write_gate_holds_kind_check CHECK ((kind = ANY (ARRAY['fact'::text, 'take'::text])));
@@ -6970,6 +7266,36 @@ CREATE INDEX idx_timeline_event_page ON public.timeline_entries USING btree (eve
 CREATE INDEX idx_timeline_page ON public.timeline_entries USING btree (page_id);
 
 CREATE INDEX idx_versions_page ON public.page_versions USING btree (page_id);
+
+CREATE INDEX idx_work_claims_objective ON public.work_claims USING btree (objective_id, created_at DESC);
+
+CREATE UNIQUE INDEX idx_work_claims_one_active_per_objective ON public.work_claims USING btree (objective_id) WHERE (active = true);
+
+CREATE INDEX idx_work_events_impossible ON public.work_events USING btree (project_id, seq) WHERE (event_kind = 'impossible_event'::text);
+
+CREATE INDEX idx_work_events_kind ON public.work_events USING btree (objective_id, event_kind, seq);
+
+CREATE INDEX idx_work_events_objective_seq ON public.work_events USING btree (objective_id, seq);
+
+CREATE INDEX idx_work_evidence_objective ON public.work_evidence USING btree (objective_id, created_at);
+
+CREATE INDEX idx_work_evidence_sole_copy ON public.work_evidence USING btree (objective_id, sha256) WHERE (storage_kind IS NOT NULL);
+
+CREATE INDEX idx_work_holds_active_objective ON public.work_holds USING btree (objective_id) WHERE (active = true);
+
+CREATE INDEX idx_work_objectives_domain_project ON public.work_objectives USING btree (isolation_domain, project_id, state_rank);
+
+CREATE INDEX idx_work_objectives_pending_pickup ON public.work_objectives USING btree (dispatched_at) WHERE (state = ANY (ARRAY['queued'::text, 'assigned'::text, 'claimed'::text, 'acked'::text]));
+
+CREATE INDEX idx_work_objectives_progress_deadline ON public.work_objectives USING btree (progress_deadline_at) WHERE (progress_deadline_at IS NOT NULL);
+
+CREATE INDEX idx_work_objectives_project ON public.work_objectives USING btree (project_id, objective_id);
+
+CREATE INDEX idx_work_outbox_undelivered ON public.work_outbox USING btree (project_id, seq) WHERE (delivered_at IS NULL);
+
+CREATE INDEX idx_work_principals_principal_id ON public.work_principals USING btree (principal_id);
+
+CREATE INDEX idx_work_watches_open_external ON public.work_watches USING btree (objective_id) WHERE ((watch_kind = 'external_subscription'::text) AND (status = 'open'::text));
 
 CREATE INDEX ingest_applied_captures_applied_at_idx ON public.ingest_applied_captures USING btree (applied_at);
 
@@ -7574,6 +7900,20 @@ ALTER TABLE public.trust_proposals ADD CONSTRAINT trust_proposals_source_id_fkey
 ALTER TABLE public.wanted_links ADD CONSTRAINT wanted_links_origin_page_id_fkey FOREIGN KEY (origin_page_id) REFERENCES pages(id) ON DELETE CASCADE;
 
 ALTER TABLE public.wanted_links ADD CONSTRAINT wanted_links_source_id_fkey FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE;
+
+ALTER TABLE public.work_claims ADD CONSTRAINT work_claims_objective_id_fkey FOREIGN KEY (objective_id) REFERENCES work_objectives(objective_id) ON DELETE CASCADE;
+
+ALTER TABLE public.work_events ADD CONSTRAINT work_events_objective_id_fkey FOREIGN KEY (objective_id) REFERENCES work_objectives(objective_id) ON DELETE CASCADE;
+
+ALTER TABLE public.work_evidence ADD CONSTRAINT work_evidence_objective_id_fkey FOREIGN KEY (objective_id) REFERENCES work_objectives(objective_id) ON DELETE CASCADE;
+
+ALTER TABLE public.work_holds ADD CONSTRAINT work_holds_objective_id_fkey FOREIGN KEY (objective_id) REFERENCES work_objectives(objective_id) ON DELETE CASCADE;
+
+ALTER TABLE public.work_inbox_cursors ADD CONSTRAINT work_inbox_cursors_objective_id_fkey FOREIGN KEY (objective_id) REFERENCES work_objectives(objective_id) ON DELETE CASCADE;
+
+ALTER TABLE public.work_outbox ADD CONSTRAINT work_outbox_objective_id_fkey FOREIGN KEY (objective_id) REFERENCES work_objectives(objective_id) ON DELETE CASCADE;
+
+ALTER TABLE public.work_watches ADD CONSTRAINT work_watches_objective_id_fkey FOREIGN KEY (objective_id) REFERENCES work_objectives(objective_id) ON DELETE CASCADE;
 
 ALTER TABLE public.write_gate_hold_rechecks ADD CONSTRAINT write_gate_hold_rechecks_source_id_fkey FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE;
 

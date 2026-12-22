@@ -147,6 +147,9 @@ function main() {
     entries = [
       'src/cli.ts',
       'src/mcp/server.ts',
+      // Run directly, one process each: the work MCP server and its sweeper.
+      'src/mcp/work-server.ts',
+      'src/mcp/work-sweeper.ts',
       'src/openclaw-context-engine.ts',
       'src/admin-embedded.ts',
       // Package-shipped scripts/setup-in-agent.sh invokes this finite setup entry directly.
