@@ -154,10 +154,10 @@ export function makeContextualReindexHandler(opts: MakeContextualReindexHandlerO
     // config path. loadSearchModeConfig returns {mode, overrides} from the
     // engine's config table; resolveSearchMode walks the per-call >
     // per-key > mode bundle precedence chain.
-    const searchInput = await loadSearchModeConfig(engine);
-    const knobs = resolveSearchMode(searchInput);
-    const globalMode = knobs.contextual_retrieval;
-    const killSwitchDisabled = knobs.contextual_retrieval_disabled;
+    const readGlobalPolicy = async () => {
+      const knobs = resolveSearchMode(await loadSearchModeConfig(engine));
+      return { globalMode: knobs.contextual_retrieval, killSwitchDisabled: knobs.contextual_retrieval_disabled };
+    };
 
     // Run the service with rate-leasing hooks (D26 P0-3). Each synopsis
     // call inside the service acquires/releases a lease against the
@@ -170,8 +170,8 @@ export function makeContextualReindexHandler(opts: MakeContextualReindexHandlerO
       engine,
       pageSlug: data.page_slug,
       sourceId: foundPage.source_id,
-      globalMode,
-      killSwitchDisabled,
+      ...await readGlobalPolicy(),
+      readGlobalPolicy,
       synopsisModel,
       abortSignal: ctx.signal,
       chunkConcurrency,

@@ -251,6 +251,34 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
     await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/omicron-example'`);
   }, 60_000);
 
+  test('chunks a purge takes off a page without moving its revision are not sent', async () => {
+    await seed('notes/pi-example');
+    expect(await whileWaiting('notes/pi-example', () => engine.transaction(async tx => {
+      await tx.executeRaw(`DELETE FROM content_chunks WHERE chunk_index = 1 AND page_id = (SELECT id FROM pages WHERE slug = 'notes/pi-example')`);
+      await tx.executeRaw(`UPDATE pages SET text_projection_revision = NULL WHERE slug = 'notes/pi-example'`);
+    }))).toBeInstanceOf(Error);
+    await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/pi-example'`);
+  }, 60_000);
+
+  test('turning contextual retrieval off while a call waits sends nothing', async () => {
+    await seed('notes/rho-example');
+    try {
+      expect(await whileWaiting('notes/rho-example', () => engine.setConfig('search.contextual_retrieval_disabled', 'true'))).toBeInstanceOf(Error);
+    } finally { await engine.unsetConfig('search.contextual_retrieval_disabled'); }
+    await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/rho-example'`);
+  }, 60_000);
+
+  test('a page marked embed_skip after its job was queued is not sent', async () => {
+    await seed('notes/sigma-example');
+    const { attempt, drop } = await claimed('notes/sigma-example', 0.5);
+    embedSizes.length = 0;
+    await engine.executeRaw(`UPDATE pages SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"embed_skip": true}'::jsonb WHERE slug = 'notes/sigma-example'`);
+    await engine.executeRaw(`UPDATE pages SET text_projection_revision = knowledge_revision WHERE slug = 'notes/sigma-example'`);
+    expect(await attempt(20_000)).toMatchObject({ skip_reason: 'embed_skip', chunks_embedded: 0 });
+    expect({ calls, embedSizes }).toEqual({ calls: 0, embedSizes: [] });
+    await drop();
+  }, 60_000);
+
   test('an edit that leaves the text alone does not restart a page that waits', async () => {
     await seed('notes/xi-example');
     const { attempt, holdCap, drop } = await claimed('notes/xi-example', 0.5);
