@@ -200,7 +200,8 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
     const ordered = [...listed.stubs.values()].sort((a, b) => a.startedAt.localeCompare(b.startedAt));
     let sinceSave = 0;
     for (const stub of ordered) {
-      if (done.has(stub.id) || state.pending[stub.id]) continue;
+      if (state.pending[stub.id]) continue;
+      if (done.has(stub.id)) { holds.succeed(stub.id); continue; }
       if (!holds.shouldAttempt(stub.id)) continue;
       const ok = await handle(stub.id, async () => {
         const record = await provider!.fetchMeeting(stub.id, { transcript: cfg.transcript === 'full', signal });

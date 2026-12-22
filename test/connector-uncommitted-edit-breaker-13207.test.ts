@@ -26,7 +26,7 @@ import { slackPagePath } from '../src/core/slack/render.ts';
 import { runSlackSync } from '../src/core/slack/slack-source.ts';
 import { parseSlackSourceConfig } from '../src/core/slack/source-config.ts';
 import { connectTemplateBrain } from './helpers/brain-template.ts';
-import { json, options } from './helpers/connector-fixture.ts';
+import { json, options, settleConnectorWrites } from './helpers/connector-fixture.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { slackFetch, slackTestToken, slackTs, type FakeSlack } from './helpers/slack-fixture.ts';
 import { testBackends, type TestBackend } from './helpers/test-backends.ts';
@@ -507,6 +507,105 @@ function registerSuite(backend: TestBackend) {
         expect(existsSync(dayFile)).toBe(true);
       }
     });
+
+    test('meetings: 5 of 12 provider-refused meetings across window retries are held instead of wedging the window (#13267, managed + unmanaged)', async () => {
+      for (const managed of [false, true]) {
+        const runScenario = async (tag: string, refusedCount: number, recoversAtRun = Infinity) => {
+          const id = `m-refused-${managed ? 'managed' : 'unmanaged'}-${tag}`;
+          await disposePersistenceConsumer(engine);
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+          const cfgObj = { kind: 'meetings', m_provider: 'fireflies', m_record: 'database', federated: false };
+          await engine.executeRaw(
+            'INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,NULL,$2::text::jsonb)',
+            [id, JSON.stringify(cfgObj)],
+          );
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=$1 WHERE singleton=1', [managed]);
+          const cfg = parseMeetingsSourceConfig(cfgObj, '');
+          const items = [
+            ...Array.from({ length: 12 }, (_, i) => ({
+              id: `${id}-m${i}`,
+              title: `Quarterly Sync ${i}`,
+              at: BASE - (30 - i) * HOUR,
+            })),
+            { id: `${id}-after`, title: 'Follow-up Board Sync', at: BASE + 1.5 * HOUR },
+          ];
+          let runIdx = 0;
+          let lastHeld = 0;
+          const fetchImpl = async (_url: string, init?: RequestInit) => {
+            const { query, variables } = JSON.parse(String(init?.body ?? '{}')) as { query: string; variables: Record<string, unknown> };
+            if (query.includes('GbrainUser')) {
+              return json({ data: { user: { user_id: `u-${id}`, email: OWNER, name: 'Owner Example' } } });
+            }
+            if (query.includes('GbrainTranscripts')) {
+              const skip = Number(variables.skip ?? 0);
+              const visible = skip > 0 ? [] : items.filter((m) => m.at <= BASE + runIdx * HOUR);
+              return json({ data: { transcripts: visible.map((m) => ({ id: m.id, title: m.title, date: m.at })) } });
+            }
+            const idx = items.findIndex((m) => m.id === variables.id);
+            const m = items[idx]!;
+            if (idx < refusedCount && runIdx < recoversAtRun) {
+              return json({ data: null, errors: [{ message: 'Provider refused transcript', code: 'internal_error' }] });
+            }
+            return json({
+              data: {
+                transcript: {
+                  id: m.id,
+                  title: m.title,
+                  date: m.at,
+                  duration: 30,
+                  organizer_email: OWNER,
+                  participants: [OWNER],
+                  meeting_attendees: [{ email: OWNER, displayName: 'Owner Example' }],
+                  summary: { overview: `${m.title} summary notes.`, action_items: [], keywords: [] },
+                },
+              },
+            });
+          };
+
+          await withEnv({ GBRAIN_HOME: home }, async () => {
+            for (; runIdx <= 10; runIdx++) {
+              const at = BASE + runIdx * HOUR;
+              const { value } = await captureStderr(() =>
+                runMeetingsSync(engine, id, cfg, options, {
+                  now: () => at,
+                  provider: firefliesProvider({ token: 'synthetic-local-key', userAgent: 'gbrain-test', fetchImpl: fetchImpl as never, sleep: async () => {}, now: () => at }),
+                }),
+              );
+              lastHeld = value.connectorHolds?.held ?? 0;
+              if (managed) await settleConnectorWrites(engine, id);
+            }
+          });
+          const rows = await engine.executeRaw<{ title: string }>(
+            'SELECT title FROM pages WHERE source_id=$1 AND deleted_at IS NULL',
+            [id],
+          );
+          return { held: lastHeld, titles: rows.map((r) => r.title) };
+        };
+
+        try {
+          // 5 of 12 permanently refused: already-published window.done meetings count as successes
+          // so the 5 refused items hold after 3 syncs and newer meetings arrive.
+          const five = await runScenario('five', 5);
+          expect(five.held).toBe(5);
+          expect(five.titles).toContain('Follow-up Board Sync');
+          expect(five.titles).toHaveLength(8);
+
+          // Control: 4 of 12 permanently refused behaves the same.
+          const four = await runScenario('four', 4);
+          expect(four.held).toBe(4);
+          expect(four.titles).toContain('Follow-up Board Sync');
+          expect(four.titles).toHaveLength(9);
+
+          // Control: real full provider outage for 5 syncs holds nothing; all 13 arrive on recovery.
+          const outage = await runScenario('outage', 13, 5);
+          expect(outage.held).toBe(0);
+          expect(outage.titles).toHaveLength(13);
+        } finally {
+          await disposePersistenceConsumer(engine);
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        }
+      }
+    }, 180_000);
   });
 }
 
