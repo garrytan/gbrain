@@ -57,6 +57,10 @@ export interface RenderPublishedWorkInput {
   ownerRole: PublishedWorkRole;
   links: LinkedWorkEdges;
   transcriptText?: string | null;
+  /** Article text the page already holds, kept word for word in place of the item's `body_text`. */
+  savedArticle?: string | null;
+  /** The timeline the page already holds: dated notes are never the item's. */
+  savedTimeline?: string | null;
   ownerTranscriptBlock?: string | null;
   aliasOf?: string | null;
 }
@@ -64,6 +68,14 @@ export interface RenderPublishedWorkInput {
 export interface RenderedPublishedWork {
   markdown: string;
   transcriptStatus: TranscriptStatus;
+}
+
+/** An item's own words as its page shows them. A line that would read as the page's `## Content` heading is escaped. */
+export function renderedItemText(item: NormalizedWorkItem): { text: string; description: string } {
+  return {
+    text: item.body_text ? sanitizeExternalText(item.body_text) : '',
+    description: item.description ? sanitizeExternalText(item.description).replace(/^(?=## Content[ \t]*$)/gm, '\\') : '',
+  };
 }
 
 export function renderPublishedWorkPage(input: RenderPublishedWorkInput): RenderedPublishedWork {
@@ -104,12 +116,12 @@ export function renderPublishedWorkPage(input: RenderPublishedWorkInput): Render
     `**Published:** ${item.published_at ?? 'unknown'} | **Role:** ${ownerRole} | **Origin:** ${origin} | **Link:** ${item.display_url}`,
   ];
 
-  const desc = item.description ? sanitizeExternalText(item.description) : '';
+  const { text, description: desc } = renderedItemText(item);
   if (desc) {
     sections.push(`## Description\n\n${desc}`);
   }
 
-  const body = item.body_text ? sanitizeExternalText(item.body_text) : '';
+  const body = input.savedArticle ?? text;
   if (body && body !== desc) {
     sections.push(`## Content\n\n${body}`);
   }
@@ -120,7 +132,7 @@ export function renderPublishedWorkPage(input: RenderPublishedWorkInput): Render
     sections.push(`## Transcript\n\n${transcriptText}`);
   }
 
-  const rawMarkdown = `---\n${frontmatterYaml}\n---\n\n${sections.join('\n\n')}\n`;
+  const rawMarkdown = `---\n${frontmatterYaml}\n---\n\n${sections.join('\n\n')}\n${input.savedTimeline?.trim() ? `\n<!-- timeline -->\n\n${input.savedTimeline.trim()}\n` : ''}`;
   const markdown = connectorRender(rawMarkdown, {
     work_key: item.work_key,
     slug,

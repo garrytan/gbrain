@@ -32,6 +32,7 @@ import {
   worksRestore,
   worksStatus,
 } from '../core/published-works/works-ops.ts';
+import { replaceEditedCommand } from '../core/published-works/sync.ts';
 import { runWorksImport, type ImportArchiveFormat } from '../core/published-works/import-archive.ts';
 
 export const WORKS_HELP = `Usage: gbrain works <subcommand> [options]   (alias: gbrain published-works)
@@ -47,7 +48,7 @@ Subcommands:
 
   add <url> [--source <id>] [--role host|author|guest] [--ownership first_party|third_party]
       [--subtype video|podcast|article|essay|blog|talk] [--on-existing skip|alias] [--confirm-public] [--dry-run] [--json]
-  refresh <slug|work_key> [--source <id>] [--json]
+  refresh <slug|work_key> [--source <id>] [--replace-edited] [--json]
   import <file> [--source <id>] [--format urls|jsonl|csv] [--role host|author|guest]
          [--on-existing skip|alias] [--resume <checkpoint-id>] [--limit <N>] [--dry-run] [--json]
   attach-transcript <slug|work_key> --file <path> [--source <id>] [--json]   (alias: transcript)
@@ -250,17 +251,23 @@ async function runWorksAdd(engine: BrainEngine, args: string[]): Promise<void> {
   }, { env: process.env });
   if (p.flags.has('json')) { console.log(JSON.stringify(res, null, 2)); return; }
   if (res.dry_run || !('status' in res)) console.log(`Dry run: would import "${res.title}" (${res.work_key}); nothing was written.`);
+  else if (res.status === 'kept_edited') console.log(`Kept ${res.slug}: somebody edited it. ${keptEditedAdvice(sourceId, res.slug!)}`);
   else console.log(`${res.status}: ${res.slug ?? res.work_key} (${res.display_url})`);
 }
 
+const keptEditedAdvice = (sourceId: string, slug: string): string =>
+  `To replace the edited text (page history keeps it), run: ${replaceEditedCommand(sourceId, slug)}`;
+
 async function runWorksRefresh(engine: BrainEngine, args: string[]): Promise<void> {
-  const p = parseFlags(args, new Set(['source']), new Set(['json', 'help']));
+  const p = parseFlags(args, new Set(['source']), new Set(['replace-edited', 'json', 'help']));
   const target = p.positionals[0];
   if (!target) throw opError('invalid_params', 'Missing page slug or work key.', 'Pass the page slug or canonical work key to refresh.');
   const sourceId = await resolvePublishedWorksSourceId(engine, p.values.get('source'));
-  const res = await worksRefresh(engine, sourceId, target, { env: process.env });
+  const res = await worksRefresh(engine, sourceId, target, { env: process.env }, { replaceEdited: p.flags.has('replace-edited') });
   if (p.flags.has('json')) { console.log(JSON.stringify(res, null, 2)); return; }
-  console.log(`Refreshed ${res.slug} (${res.status}).`);
+  if (res.status === 'kept_edited') console.log(`Kept ${res.slug}: somebody edited it. ${keptEditedAdvice(sourceId, res.slug)}`);
+  else if (res.status === 'replaced_on_next_sync') console.log(`${res.slug} has no address of its own; the next gbrain sync --source ${sourceId} replaces its edited text with the feed's.`);
+  else console.log(`Refreshed ${res.slug} (${res.status}).`);
 }
 
 async function runWorksImportCmd(engine: BrainEngine, args: string[]): Promise<void> {
@@ -303,6 +310,7 @@ async function runWorksImportCmd(engine: BrainEngine, args: string[]): Promise<v
   if (p.flags.has('json')) console.log(JSON.stringify(res, null, 2));
   else {
     console.log(`Import ${res.checkpoint_id} (${res.format}): ${res.imported} imported, ${res.skipped} skipped, ${res.held} held, ${res.failed} failed${res.partial_reason ? ` [${res.partial_reason}]` : ''}`);
+    for (const row of res.rows) if (row.reason === 'edited_page_kept') console.log(`  kept ${row.slug}: somebody edited it. ${keptEditedAdvice(sourceId, row.slug!)}`);
     if (res.resume_command) console.log(`  resume: ${res.resume_command}`);
   }
   // Distinguish deliberate --limit cap (exit 0) from row failures/holds (non-zero exit).

@@ -162,7 +162,7 @@ export async function preflightPublishedWorksAdd(
   if (deps.dryRun && feeds.length > 0) {
     for (const feed of feeds) {
       const res = await guardedFetch(feed.fetch_url, { maxBytes: PW_MAX_FEED_BYTES }, deps.http);
-      const parsed = parseFeedXml(res.body.toString('utf8'), res.headers.get('content-type') ?? '', feed);
+      const parsed = parseFeedXml(decodeResponseText(res), res.headers.get('content-type') ?? '', feed);
       if (feed.ownership === 'solo' && !feed.confirm_owner && owner && parsed.feedAuthor && !matchesOwnerName(parsed.feedAuthor, owner)) {
         throw feedAuthorMismatch(feed.feed_id, parsed.feedAuthor, owner.title, sourceId);
       }

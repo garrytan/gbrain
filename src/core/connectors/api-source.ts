@@ -27,6 +27,7 @@ import { OperationError } from '../ops/contract.ts';
 import type { ManagedConnectorSync } from '../persistence/connector-sync.ts';
 import { carryStoredFences } from './fence-carry.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from './client.ts';
+import { isOwnerFileRefusal } from './item-holds.ts';
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { slugifyPath } from '../sync.ts';
@@ -79,7 +80,8 @@ export function connectorDryRunResult(label: string, sourceId: string): SyncResu
  * mid-run): nothing more is written under it, so no item or feed handler holds this error and carries on.
  */
 export function isLeaseLoss(error: unknown): boolean {
-  return ((error as { name?: string } | null)?.name ?? '').startsWith('Lock') || (error instanceof OperationError && error.code === 'source_changed');
+  return ((error as { name?: string } | null)?.name ?? '').startsWith('Lock')
+    || (error instanceof OperationError && error.code === 'source_changed' && !isOwnerFileRefusal(error));
 }
 
 /** Errors that stop the whole run (credential, permission, quota, budget, cancel) rather than hold one item. */

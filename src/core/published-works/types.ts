@@ -12,6 +12,8 @@ export const PW_DEFAULT_MAX_TOTAL_BYTES = 50 * 1024 * 1024;
 export const PW_DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 export const PW_MAX_FEED_BYTES = 5 * 1024 * 1024;
 export const PW_MAX_CAPTION_BYTES = 2 * 1024 * 1024;
+/** Saved videos without captions that one run asks for them again. */
+export const PW_MAX_CAPTION_REPEATS = 10;
 export const PW_CHECKPOINT_BATCH_SIZE = 25;
 
 export type PublishedWorkSubtype = 'video' | 'podcast' | 'article' | 'essay' | 'blog' | 'talk';
@@ -85,6 +87,20 @@ export interface WorkRecord {
   confirmed_role?: PublishedWorkRole | null;
   snapshot_only?: boolean;
   adopted_from?: { source_id: string; slug: string } | null;
+  /** #13360: fingerprint of the text gbrain last left on the page; other words there are somebody's edit. */
+  text_hash?: string;
+  /** The fingerprint before the last change, for a write that was accepted and then did not land. */
+  prev_text_hash?: string;
+  /** Fingerprints of the versions the item brought last, saved or not: an edited page is named once for each new one. */
+  offered?: string[];
+  /** The next write replaces an edited page (`works refresh --replace-edited` on a work without an address of its own). */
+  replace_edited?: true;
+  /** Where the saved article text came from: the article's own page, or a feed. */
+  article_from?: 'page' | 'feed';
+  /** Guests, topics and tags an import row named; a feed does not know them. */
+  supplied?: { guests?: string[]; topics?: string[]; tags?: string[] };
+  /** How often this video was asked for captions it did not have, and when last. */
+  captions?: { asked: number; at: string };
   /** The existing page (`[[source:slug]]`) this work's page is an alias of, when it was published over a URL collision. */
   alias_of?: string;
 }

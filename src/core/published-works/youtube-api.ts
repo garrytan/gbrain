@@ -16,6 +16,7 @@ import {
   normalizePublicDisplayUrl,
   safeHostOf,
 } from './url-resolve.ts';
+import { decodeResponseText } from './decode-text.ts';
 import { parseCaptionsToText, sanitizeExternalText, sanitizeInlineTitle } from './feed-parse.ts';
 import {
   rateLimitWaitMs,
@@ -359,7 +360,7 @@ export async function fetchBestEffortCaptionText(
     if (!isYouTubeTimedText) assertSafePublicUrl(captionUrl);
     const res = await guardedFetch(captionUrl, { maxBytes: PW_MAX_CAPTION_BYTES }, http, budget);
     if (!res.ok) return null;
-    const text = parseCaptionsToText(res.body.toString('utf8'), res.headers.get('content-type') ?? '');
+    const text = parseCaptionsToText(decodeResponseText(res), res.headers.get('content-type') ?? '');
     return text || null;
   } catch (err) {
     // The run's own budget and a provider quota refusal still stop the run; one caption request that timed out is "no transcript this time".
@@ -407,7 +408,7 @@ export async function fetchPublicUrlSnapshot(
   if (!res.ok) {
     throw new Error(`Public page fetch from ${safeHostOf(displayUrl)} failed with HTTP ${res.status}`);
   }
-  const html = res.body.toString('utf8');
+  const html = decodeResponseText(res);
   const titleMatch = /<meta[^>]+property="og:title"[^>]+content="([^"]+)"/i.exec(html) ?? /<title[^>]*>([^<]+)<\/title>/i.exec(html);
   const descMatch = /<meta[^>]+(?:property="og:description"|name="description")[^>]+content="([^"]+)"/i.exec(html);
   const dateMatch = /<meta[^>]+(?:property="article:published_time"|name="date")[^>]+content="(\d{4}-\d{2}-\d{2})/i.exec(html);

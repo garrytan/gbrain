@@ -139,7 +139,7 @@ export interface SyncResult {
   /** #5984: managed cursor position (`index` of `total` manifest entries) and its active drain window. */
   managedCursor?: { index: number; total: number; progress?: import('../core/persistence/sync-run.ts').CursorProgress };
   /** Fix wave 4: connector items held after repeated item-scoped failures (not blocking freshness). */
-  connectorHolds?: { held: number; newly_held: number; retry_command: string; status_command: string };
+  connectorHolds?: { held: number; newly_held: number; retry_command: string; status_command: string }; /** #13360: saved works left as somebody edited them although a newer version arrived; each is named once per version. */ keptEdited?: string[];
   /**
    * #5988 Git holds: files held this run instead of blocking (detail capped at
    * `GBRAIN_SYNC_HOLD_CAP`), their count (#7199: how many wait on a person), the source's outstanding total and the
