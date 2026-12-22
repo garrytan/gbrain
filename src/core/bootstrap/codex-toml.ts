@@ -25,9 +25,10 @@
  * - The rendered output is parse-validated BEFORE rename, and our table's
  *   keys are asserted to be exactly what we wrote; on any failure the
  *   original file is kept.
- * - Only gbrain's own table is replaced or removed. Codex writes new tables
- *   above our end marker (#13410), so every other table found between the
- *   markers is the user's: it is moved out of the block and kept.
+ * - Only gbrain's own server is replaced or removed, found by its name and
+ *   shape. Codex writes new tables above our end marker (#13410), so every
+ *   other table between the markers is the user's: it is moved out of the
+ *   block and kept. Settings added to gbrain's server are carried over.
  * - Exactly one begin/end pair, in order, full-line match — anything else is
  *   a hand-edit; refuse rather than guess.
  * - Secrets hygiene: tmp file created 0600 with a random suffix, the target
@@ -125,54 +126,99 @@ function findBlock(lines: string[]): BlockSpan {
   return { begin: begins[0], end: ends[0] };
 }
 
-function stripBlock(lines: string[]): { remainder: string[]; hadBlock: boolean } {
+/** `lines` without gbrain's server, which `find` names from the lines between the markers (null: none of them is gbrain's), and that server's table. */
+function stripBlock(lines: string[], find: (inside: string[]) => string | null): { remainder: string[]; hadBlock: boolean; own: Record<string, unknown> | undefined } {
   const span = findBlock(lines);
-  if (span.begin === -1) return { remainder: lines, hadBlock: false };
-  return { remainder: withoutManagedSpan(lines, span.begin, span.end), hadBlock: true };
+  if (span.begin === -1) return { remainder: lines, hadBlock: false, own: undefined };
+  const inside = lines.slice(span.begin + 1, span.end);
+  const name = find(inside);
+  const servers = parseInside(inside).mcp_servers;
+  return {
+    remainder: withoutManagedSpan(lines, span.begin, span.end, name === null ? [] : [['mcp_servers', name]]),
+    hadBlock: true,
+    own: name === null ? undefined : (servers as Record<string, Record<string, unknown>>)[name],
+  };
 }
 
-/** `lines` without the managed block from marker line `begin` to marker line `end`, keeping the user's tables found inside it. */
-export function withoutManagedSpan(lines: string[], begin: number, end: number): string[] {
+const MIXED_BLOCK = 'Nothing was changed: move them outside the two gbrain marker lines and re-run.';
+
+/** The parsed tables between two marker lines. */
+export function parseInside(inside: string[]): Record<string, unknown> {
+  try {
+    return parseToml(inside.join('\n'));
+  } catch {
+    throw new Error(`config.toml has settings inside the gbrain-managed block that gbrain cannot read. ${MIXED_BLOCK}`);
+  }
+}
+
+/** Whether a server table is the kind gbrain writes: a URL with an Authorization header, inline or from a helper. */
+const isGbrainShaped = (server: unknown): boolean =>
+  isTable(server) && server.command === undefined && typeof server.url === 'string' && AUTH_KEYS.some((key) => server[key] !== undefined);
+const AUTH_KEYS = ['http_headers', 'http_headers_helper', 'bearer_token'];
+
+/** `name` when the block holds gbrain's server under that name, or what Codex left of it: the settings of its tools. */
+function ownServer(inside: string[], name: string): string | null {
+  const servers = parseInside(inside).mcp_servers;
+  const server = isTable(servers) ? servers[name] : undefined;
+  return isGbrainShaped(server) || (isTable(server) && Object.keys(server).join(',') === 'tools') ? name : null;
+}
+
+/**
+ * The server in the block that a write or removal of `name` replaces. gbrain's server can be gone while its markers still
+ * enclose the user's (#13410), so another name counts only with the URL being written, which is a rename. A server that
+ * could be gbrain's under an old name or the user's is an error: deleting it could lose the user's, keeping it an old token.
+ */
+function serverToReplace(inside: string[], name: string, url?: string): string | null {
+  const servers = parseInside(inside).mcp_servers;
+  if (!isTable(servers) || servers[name] !== undefined) return ownServer(inside, name);
+  const candidates = Object.keys(servers).filter((other) => isGbrainShaped(servers[other]));
+  const renamed = candidates.filter((other) => (servers[other] as { url: string }).url === url);
+  if (renamed.length === 1) return renamed[0]!;
+  if (candidates.length === 0) return null;
+  throw new Error(
+    `the gbrain-managed block in config.toml has no server named ${name}, and ${candidates.join(', ')} could be yours or gbrain's under an old name. ` +
+      `Nothing was changed: remove it (codex mcp remove <name>) if it is gbrain's, or move it outside the two gbrain marker lines, and re-run.`,
+  );
+}
+
+/** `lines` without the managed block from marker line `begin` to marker line `end`, keeping every table inside it that is not at an `own` path. */
+export function withoutManagedSpan(lines: string[], begin: number, end: number, own: string[][]): string[] {
   const before = lines.slice(0, begin);
-  const kept = userTablesInside(lines.slice(begin + 1, end));
+  const kept = userTablesInside(lines.slice(begin + 1, end), own);
   const separator = kept.length > 0 && before.length > 0 && before[before.length - 1]!.trim() !== '' ? [''] : [];
   return [...before, ...separator, ...kept, ...lines.slice(end + 1)];
 }
 
 /**
  * The lines of a managed block that are not gbrain's (#13410). Codex adds a table after its last sibling and leaves comments
- * where they are, so what the user adds lands above our end marker. The first table is gbrain's, with its subtables; every
- * other one is the user's and is kept as written, with the comments above it. Throws when that split would lose or change
- * a setting.
+ * where they are, so what the user adds lands above our end marker. Tables at the `own` paths, with their subtables, are
+ * gbrain's; every other one is the user's and is kept as written, with the comments above it. Throws when that split would
+ * lose or change a setting.
  */
-function userTablesInside(inside: string[]): string[] {
+function userTablesInside(inside: string[], own: string[][]): string[] {
   const parses = (count: number): boolean => { try { parseToml(inside.slice(0, count).join('\n')); return true; } catch { return false; } };
   // Text up to a real header parses; text that ends inside a multi-line string or array does not.
   const headers = inside.flatMap((line, i) => (/^\s*\[/.test(line) && parses(i) && parses(i + 1) ? [i] : []));
-  const paths = headers.map((i) => headerPath(inside[i]!));
-  const own = paths[0];
+  const withComments = (from: number): number => {
+    while (from > 0 && /^\s*(#.*)?$/.test(inside[from - 1]!)) from--;
+    return from;
+  };
   const kept: string[] = [];
   headers.forEach((start, n) => {
-    if (own && paths[n] && own.every((seg, i) => paths[n]![i] === seg)) return;
-    const withComments = (from: number): number => {
-      while (from > 0 && /^\s*(#.*)?$/.test(inside[from - 1]!)) from--;
-      return from;
-    };
     const next = headers[n + 1];
-    kept.push(...inside.slice(withComments(start), next === undefined ? inside.length : withComments(next)));
+    const path = headerPath(inside[start]!);
+    const isOwn = path !== null && own.some((segs) => segs.every((seg, i) => path[i] === seg));
+    const end = next === undefined ? inside.length : withComments(next);
+    if (!isOwn) kept.push(...inside.slice(withComments(start), end));
+    else if (next === undefined) kept.push(...inside.slice(withComments(end)));
   });
   while (kept.length > 0 && kept[0]!.trim() === '') kept.shift();
   let same = false;
   try {
-    const all = parseToml(inside.join('\n'));
-    same = own ? canonicalJson(parseToml(kept.join('\n'))) === canonicalJson(withoutPath(all, own)) : Object.keys(all).length === 0;
+    const expected = own.reduce(withoutPath, parseToml(inside.join('\n')));
+    same = canonicalJson(parseToml(kept.join('\n'))) === canonicalJson(expected);
   } catch { /* not the same */ }
-  if (!same) {
-    throw new Error(
-      'config.toml has settings inside the gbrain-managed block that gbrain cannot separate from its own. ' +
-        'Nothing was changed: move them outside the two gbrain marker lines and re-run.',
-    );
-  }
+  if (!same) throw new Error(`config.toml has settings inside the gbrain-managed block that gbrain cannot separate from its own. ${MIXED_BLOCK}`);
   return kept;
 }
 
@@ -215,7 +261,7 @@ export function detectForeignCodexServer(configText: string, name: string): bool
 
 /** `mcp_servers.<name>` as defined outside our managed block, or undefined. */
 function outsideServer(configText: string, name: string): unknown {
-  const { remainder } = stripBlock(configText.replace(/\r\n/g, '\n').split('\n'));
+  const { remainder } = stripBlock(configText.replace(/\r\n/g, '\n').split('\n'), (inside) => ownServer(inside, name));
   const servers = parseToml(remainder.join('\n')).mcp_servers;
   return isTable(servers) ? servers[name] : undefined;
 }
@@ -253,7 +299,38 @@ function isHeadersHelperBlock(block: CodexHttpServerBlock): block is { name: str
   return typeof block.headersHelper === 'string';
 }
 
-function renderBlock(block: CodexHttpServerBlock, tools: CodexToolPolicy = {}): string[] {
+/** A parsed TOML value as one line. Throws for a value it cannot write back. */
+function renderAnyValue(v: unknown): string {
+  if (typeof v === 'string') return tomlString(v);
+  if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint') return String(v);
+  if (Array.isArray(v)) return `[${v.map(renderAnyValue).join(', ')}]`;
+  if (isTable(v) && Object.getPrototypeOf(v) !== Date.prototype) return `{ ${Object.entries(v).map(([k, val]) => `${tomlKey(k)} = ${renderAnyValue(val)}`).join(', ')} }`;
+  throw new Error('a setting on the gbrain server in config.toml has a value gbrain cannot write back. Nothing was changed.');
+}
+
+/** The settings the user or Codex added to gbrain's server table: timeouts, `enabled`, `env`, tool approvals (#6799). A rewrite carries them. */
+function addedSettings(own: Record<string, unknown>, name: string): Record<string, unknown> {
+  const headers = Object.keys(isTable(own.http_headers) ? own.http_headers : {}).filter((h) => h !== 'Authorization');
+  if (headers.length > 0) {
+    throw new Error(
+      `[mcp_servers.${name}] in config.toml has HTTP headers gbrain did not write (${headers.join(', ')}) and would drop. ` +
+        'Nothing was changed: remove them from that table and re-run.',
+    );
+  }
+  return Object.fromEntries(Object.entries(own).filter(([key]) => key !== 'url' && !AUTH_KEYS.includes(key)));
+}
+
+/** The lines of `addedSettings` under `[mcp_servers.<name>]`: single values first, then one table per tool. */
+function renderAdded(name: string, { tools, ...single }: Record<string, unknown>): string[] {
+  const line = ([key, value]: [string, unknown]): string => `${tomlKey(key)} = ${renderAnyValue(value)}`;
+  const perTool = isTable(tools) && Object.values(tools).every(isTable) ? tools as Record<string, Record<string, unknown>> : undefined;
+  return [
+    ...Object.entries(perTool || tools === undefined ? single : { ...single, tools }).map(line),
+    ...Object.entries(perTool ?? {}).flatMap(([tool, settings]) => [`[mcp_servers.${name}.tools.${tomlKey(tool)}]`, ...Object.entries(settings).map(line)]),
+  ];
+}
+
+function renderBlock(block: CodexHttpServerBlock, added: Record<string, unknown> = {}): string[] {
   let authLine: string;
   if (isHeadersHelperBlock(block)) {
     if (!block.headersHelper.trim()) {
@@ -271,10 +348,7 @@ function renderBlock(block: CodexHttpServerBlock, tools: CodexToolPolicy = {}): 
     `[mcp_servers.${block.name}]`,
     `url = ${tomlString(block.url)}`,
     authLine,
-    ...Object.entries(tools).flatMap(([tool, settings]) => [
-      `[mcp_servers.${block.name}.tools.${tomlKey(tool)}]`,
-      ...Object.entries(settings).map(([k, v]) => `${tomlKey(k)} = ${typeof v === 'string' ? tomlString(v) : String(v)}`),
-    ]),
+    ...renderAdded(block.name, added),
     CODEX_TOML_BLOCK_END,
   ];
 }
@@ -367,12 +441,8 @@ export function writeCodexHttpServerBlock(
   const crlf = rawText.includes('\r\n');
   const lines = rawText.replace(/\r\n/g, '\n').split('\n');
 
-  const { remainder, hadBlock } = stripBlock(lines);
-  // #6799: Codex's tool approvals written inside our block are carried into the new one.
-  const span = findBlock(lines);
-  const priorServers = span.begin === -1 ? undefined : parseToml(lines.slice(span.begin, span.end + 1).join('\n')).mcp_servers;
-  const prior = isTable(priorServers) ? priorServers[block.name] : undefined;
-  const carried: CodexToolPolicy = (isTable(prior) && codexToolPolicy(prior.tools)) || {};
+  const { remainder, hadBlock, own } = stripBlock(lines, (inside) => serverToReplace(inside, block.name, block.url));
+  const added = own ? addedSettings(own, block.name) : {};
 
   // Foreign ownership guard — a duplicate table definition is a hard TOML
   // parse error that would brick codex entirely. A table holding only Codex's
@@ -401,7 +471,7 @@ export function writeCodexHttpServerBlock(
   const trimmed = [...remainder];
   while (trimmed.length > 0 && trimmed[trimmed.length - 1].trim() === '') trimmed.pop();
   const body = trimmed.length > 0 ? [...trimmed, ''] : [];
-  const nextLines = [...body, ...renderBlock(block, carried), ''];
+  const nextLines = [...body, ...renderBlock(block, added), ''];
   const nextText = nextLines.join('\n');
 
   const helperMode = isHeadersHelperBlock(block);
@@ -409,24 +479,29 @@ export function writeCodexHttpServerBlock(
   const rendered = parseToml(nextText);
   const renderedServers = rendered.mcp_servers as Record<string, unknown> | undefined;
   const ours = renderedServers?.[block.name] as Record<string, unknown> | undefined;
-  const lost = Object.keys(carried).find(tool => canonicalJson((ours?.tools as CodexToolPolicy | undefined)?.[tool]) !== canonicalJson(carried[tool]));
-  const problem = validateOurKeys(ours, helperMode ? 'helper' : 'inline') ?? (lost === undefined ? null : `Codex settings for tool ${lost} did not round-trip`);
+  // Codex's settings for other tools can sit outside the block (#6799), so tools are compared one by one.
+  const flat = (table: Record<string, unknown> | undefined): Record<string, unknown> => ({ ...table, tools: undefined, ...(isTable(table?.tools) ? Object.fromEntries(Object.entries(table.tools).map(([tool, v]) => [`tools.${tool}`, v])) : { tools: table?.tools }) });
+  const after = flat(ours);
+  const lost = Object.entries(flat(added)).find(([key, value]) => canonicalJson(after[key]) !== canonicalJson(value))?.[0];
+  const written = Object.fromEntries(Object.entries(ours ?? {}).filter(([key]) => !(key in added)));
+  const problem = validateOurKeys(written, helperMode ? 'helper' : 'inline') ?? (lost === undefined ? null : `setting ${lost} did not round-trip`);
   if (problem !== null) {
     throw new Error(
       `post-render validation failed: [mcp_servers.${block.name}] ${problem} — original file left untouched.`,
     );
   }
 
-  const priorHadInlineToken = isTable(prior) && (prior.http_headers !== undefined || prior.bearer_token !== undefined);
+  const priorHadInlineToken = own !== undefined && (own.http_headers !== undefined || own.bearer_token !== undefined);
   let backupPath: string | null = null;
   if (existed) {
     backupPath = `${configPath}.bak`;
-    if (helperMode && priorHadInlineToken && span.begin !== -1) {
+    if (helperMode && priorHadInlineToken) {
       // Inline-to-helper migration: preserve unrelated backup content verbatim
       // without copying the migrated plaintext bearer token into config.toml.bak.
       const redactedLines = [
         ...remainder,
         '# gbrain managed block redacted on migration to http_headers_helper',
+        ...renderAdded(block.name, added).map((line) => `# ${line}`),
       ];
       atomicWriteToml(backupPath, redactedLines.join('\n'), crlf, true);
       notes.push(`Redacted the migrated inline bearer token from ${backupPath}.`);
@@ -466,10 +541,11 @@ export function removeCodexHttpServerBlock(
   const crlf = rawText.includes('\r\n');
   const lines = rawText.replace(/\r\n/g, '\n').split('\n');
 
-  const { remainder, hadBlock } = stripBlock(lines);
+  const { remainder, hadBlock, own } = stripBlock(lines, (inside) => serverToReplace(inside, name));
   if (!hadBlock) {
     return { configPath, removed: false, backupPath: null, notes: ['no gbrain-managed block — nothing to remove'] };
   }
+  if (!own) notes.push(`the gbrain-managed block held no gbrain server named ${name}; its marker lines were removed and everything else in it was kept.`);
 
   // Validate what we are about to write back — never leave codex unreadable.
   const trimmed = [...remainder];

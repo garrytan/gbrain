@@ -171,13 +171,15 @@ async function runModesSubcommand(engine: BrainEngine, args: string[]): Promise<
       console.log(`No changes written. Re-run with --reset to apply.`);
       return;
     }
+    // Printed first: if a write below fails, the values already cleared are still on screen.
+    console.log(`Clearing ${toRemove.length} override(s). Old values:`);
+    for (const line of old) console.log(line);
     let deleted = 0;
     for (const k of toRemove) {
       const n = await engine.unsetConfig(k);
       deleted += n;
     }
-    console.log(`Reset complete. Unset ${deleted} key(s):`);
-    for (const line of old) console.log(line);
+    console.log(`Reset complete. Unset ${deleted} key(s).`);
     console.log('Put one back with: gbrain config set <key> <value>. Other search.* settings were not touched.');
     console.log(`Mode bundle is now the only voice. Verify with: gbrain search modes`);
     return;

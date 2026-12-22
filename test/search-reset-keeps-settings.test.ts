@@ -41,6 +41,20 @@ describe('search modes --reset', () => {
     for (const [k, v] of Object.entries(SETTINGS)) expect([k, await engine.getConfig(k)]).toEqual([k, v]);
   });
 
+  test('a write that fails half-way leaves every old value on screen', async () => {
+    await engine.setConfig('search.tokenBudget', '8123');
+    await engine.setConfig('search.searchLimit', '41');
+    const unset = engine.unsetConfig.bind(engine);
+    let calls = 0;
+    engine.unsetConfig = async (k) => { if (++calls === 2) throw new Error('connection lost'); return unset(k); };
+    const log = console.log;
+    let out = '';
+    console.log = (...a: unknown[]) => { out += a.join(' ') + '\n'; };
+    try { await expect(runSearch(engine, ['modes', '--reset'])).rejects.toThrow('connection lost'); } finally { console.log = log; engine.unsetConfig = unset; }
+    expect(out).toContain('search.tokenBudget = 8123');
+    expect(out).toContain('search.searchLimit = 41');
+  });
+
   test('keeps every registered search setting that is not a mode knob', async () => {
     const keys = KNOWN_CONFIG_KEYS.filter((k) => k.startsWith('search.') && !SEARCH_MODE_CONFIG_KEYS.includes(k));
     expect(keys.length).toBeGreaterThan(20);

@@ -9,7 +9,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { removeCodexHooks, writeCodexHooks } from '../src/core/bootstrap/codex-hooks.ts';
-import { removeCodexHttpServerBlock, writeCodexHttpServerBlock } from '../src/core/bootstrap/codex-toml.ts';
+import { detectForeignCodexServer, removeCodexHttpServerBlock, removeCodexTomlTable, writeCodexHttpServerBlock } from '../src/core/bootstrap/codex-toml.ts';
 import { CODEX_TOML_BLOCK_BEGIN, CODEX_TOML_BLOCK_END } from '../src/core/bootstrap/host-specs.ts';
 
 const SERVER = { name: 'gbrain', url: 'http://127.0.0.1:3131/mcp', bearerToken: 'example-old' };
@@ -98,6 +98,97 @@ describe('the MCP server block', () => {
     expect(text()).toBe(before);
   });
 
+  const REMOTE = '[mcp_servers.remote]\nurl = "https://example.com/mcp"\nhttp_headers = { Authorization = "Bearer example-theirs" }\n';
+  const gbrainIsGone = () => { removeCodexTomlTable(config, ['mcp_servers', 'gbrain']); expect(parsed().mcp_servers?.gbrain).toBeUndefined(); expect(text()).toContain(CODEX_TOML_BLOCK_END); };
+
+  for (const [name, run] of [
+    ['a write', () => { writeCodexHttpServerBlock(config, NEXT); expect(parsed().mcp_servers.gbrain.http_headers.Authorization).toBe('Bearer example-new'); }],
+    ['a removal', () => { removeCodexHttpServerBlock(config, 'gbrain'); }],
+  ] as const) {
+    test(`gbrain's server is gone but its markers are there: ${name} keeps every table`, () => {
+      codexWroteInside(NOTES, TRUST);
+      gbrainIsGone();
+      run();
+      expect(parsed().mcp_servers.notes).toEqual(NOTES_VALUE);
+      expect(parsed().projects).toEqual(TRUST_VALUE);
+      codexWroteInside(TRUST);
+      gbrainIsGone();
+      run();
+      expect(parsed().projects).toEqual(TRUST_VALUE);
+    });
+
+    test(`only a server that could be gbrain's or the user's is left: ${name} stops and changes nothing`, () => {
+      codexWroteInside(REMOTE);
+      gbrainIsGone();
+      const before = text();
+      expect(run).toThrow(/remote could be yours/);
+      expect(text()).toBe(before);
+    });
+
+    test(`tables above gbrain's own inside the block: ${name} keeps them and drops the old token`, () => {
+      for (const first of [NOTES, REMOTE, TRUST, '[mcp_servers]\nnotes = { command = "npx" }\n', APPROVAL]) {
+        writeFileSync(config, '');
+        writeCodexHttpServerBlock(config, SERVER);
+        writeFileSync(config, text().replace('[mcp_servers.gbrain]', () => `${first}\n[mcp_servers.gbrain]`));
+        const { gbrain: _gbrain, ...others } = parsed().mcp_servers;
+        const { projects } = parsed();
+        run();
+        const { gbrain: _after, ...kept } = parsed().mcp_servers ?? {};
+        expect([kept, parsed().projects]).toEqual([others, projects]);
+        expect(text()).not.toContain('example-old');
+      }
+    });
+  }
+
+  test('a server gbrain did not write under its name is not taken for gbrain\'s', () => {
+    writeFileSync(config, `${CODEX_TOML_BLOCK_BEGIN}\n[mcp_servers.gbrain]\ncommand = "npx"\n${CODEX_TOML_BLOCK_END}\n`);
+    expect(detectForeignCodexServer(text(), 'gbrain')).toBe(true);
+    expect(() => writeCodexHttpServerBlock(config, NEXT)).toThrow(/already defined/);
+    removeCodexHttpServerBlock(config, 'gbrain');
+    expect(parsed()).toEqual({ mcp_servers: { gbrain: { command: 'npx' } } });
+  });
+
+  test('settings added to gbrain\'s own server survive a rewrite, a rename and the switch to a helper', () => {
+    const added = '[mcp_servers.gbrain.env]\nMY_FLAG = "keep-me"\n[mcp_servers.gbrain.tools.get]\nallowed_paths = ["/a", "/b"]\nlimits = { rows = 5 }\n';
+    const values = {
+      startup_timeout_sec: 30, enabled: false, disabled_tools: ['put_page'], env: { MY_FLAG: 'keep-me' },
+      tools: { search: { approval_mode: 'approve' }, get: { allowed_paths: ['/a', '/b'], limits: { rows: 5 } } },
+    };
+    for (const next of [NEXT, { ...NEXT, name: 'brain' }, HELPER]) {
+      codexWroteInside(APPROVAL, added);
+      writeFileSync(config, text().replace('[mcp_servers.gbrain]\n', '[mcp_servers.gbrain]\nstartup_timeout_sec = 30\nenabled = false\ndisabled_tools = ["put_page"]\n'));
+      const { backupPath } = writeCodexHttpServerBlock(config, next);
+      expect(Object.keys(parsed().mcp_servers)).toEqual([next.name]);
+      expect(parsed().mcp_servers[next.name]).toMatchObject(values);
+      expect(text()).not.toContain('example-old');
+      expect(readFileSync(backupPath!, 'utf8')).toContain('MY_FLAG = "keep-me"');
+      const once = text();
+      writeCodexHttpServerBlock(config, next);
+      expect(text()).toBe(once);
+    }
+  });
+
+  test('an HTTP header the user added is not dropped: it stops and names it', () => {
+    codexWroteInside();
+    writeFileSync(config, text().replace('http_headers = {', 'http_headers = { X-Team = "a",'));
+    const before = text();
+    expect(() => writeCodexHttpServerBlock(config, NEXT)).toThrow(/X-Team/);
+    expect(text()).toBe(before);
+  });
+
+  test('the switch to a helper under another name leaves the old token nowhere', () => {
+    codexWroteInside();
+    const { backupPath } = writeCodexHttpServerBlock(config, { ...HELPER, name: 'brain' });
+    expect(Object.keys(parsed().mcp_servers)).toEqual(['brain']);
+    expect(text() + readFileSync(backupPath!, 'utf8')).not.toContain('example-old');
+  });
+
+  test('a commented-out server at the end of the block is kept', () => {
+    codexWroteInside('# [mcp_servers.later]\n# command = "npx"\n');
+    writeCodexHttpServerBlock(config, NEXT);
+    expect(text()).toContain('# [mcp_servers.later]\n# command = "npx"\n');
+  });
+
   test('control: with only gbrain\'s own tables inside, a rename or removal leaves nothing behind', () => {
     codexWroteInside(APPROVAL);
     writeCodexHttpServerBlock(config, { ...NEXT, name: 'brain' });
@@ -126,6 +217,43 @@ describe('the hook trust block', () => {
     expect(parsed().projects).toEqual(TRUST_VALUE);
     expect(removeCodexHooks(files()).removed).toBe(true);
     expect(parsed()).toEqual({ hooks: { state: { [theirs]: { trusted_hash: 'sha256:0011' } } }, projects: TRUST_VALUE });
+  });
+
+  const stateHeader = (key: string) => `[hooks.state.${JSON.stringify(key)}]`;
+
+  test("gbrain's trust entry is gone but its markers are there: a rewrite and a removal keep the rest", () => {
+    for (const run of [() => writeCodexHooks({ gbrainBin: '/opt/example/gbrain-2', ...files() }), () => removeCodexHooks(files())]) {
+      writeFileSync(config, '');
+      const ours = trusted();
+      writeFileSync(config, text().replace(new RegExp(`${stateHeader(ours).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\ntrusted_hash = .*\\n`), ''));
+      expect(Object.keys(parsed().hooks.state)).toEqual([theirs]);
+      run();
+      expect(parsed().hooks.state[theirs]).toEqual({ trusted_hash: 'sha256:0011' });
+      expect(parsed().projects).toEqual(TRUST_VALUE);
+    }
+  });
+
+  test("another entry above gbrain's, also one for the user's own SessionEnd hook: only gbrain's goes", () => {
+    const mine = `${files().hooksPath}:session_end:0:0`;
+    writeFileSync(files().hooksPath, JSON.stringify({ hooks: { SessionEnd: [{ hooks: [{ type: 'command', command: 'my-own-tool' }] }] } }));
+    const ours = trusted();
+    writeFileSync(config, text().replace(stateHeader(ours), () => `${stateHeader(mine)}\ntrusted_hash = "sha256:0022"\n\n${stateHeader(ours)}`));
+    const before = text();
+    expect(removeCodexHooks(files()).removed).toBe(true);
+    expect(Object.keys(parsed().hooks.state).sort()).toEqual([mine, theirs].sort());
+    expect(readFileSync(`${config}.hooks.bak`, 'utf8')).toBe(before);
+  });
+
+  test('control: with hooks.json gone, a rewrite and a removal still replace the old trust entry', () => {
+    for (const run of [() => writeCodexHooks({ gbrainBin: '/opt/example/gbrain-2', ...files() }), () => removeCodexHooks(files())]) {
+      writeFileSync(config, '');
+      trusted();
+      const old = text().match(/session_end:0:0"\]\ntrusted_hash = "([^"]+)"/)![1]!;
+      rmSync(files().hooksPath);
+      run();
+      expect(text()).not.toContain(old);
+      expect(parsed().projects).toEqual(TRUST_VALUE);
+    }
   });
 
   test('settings it cannot separate: nothing is written, and it says why', () => {

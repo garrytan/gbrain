@@ -53,7 +53,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, readFileSync, statSync } from 'node:fs';
 import { atomicWriteTextFile } from './atomic-write.ts';
 import { ownedEntryFingerprint } from './adopted-connections.ts';
-import { readCodexTomlTable, withoutManagedSpan } from './codex-toml.ts';
+import { parseInside, readCodexTomlTable, withoutManagedSpan } from './codex-toml.ts';
 import type { HostSpecTarget } from './host-specs.ts';
 import { CODEX_HOOK_EVENTS, codexConfigPath, codexHooksPath } from './host-specs.ts';
 
@@ -91,14 +91,26 @@ const SESSION_END_EVENT: string = CODEX_HOOK_EVENTS[0];
  * config.toml text — THE one implementation for write and remove, so a
  * marker or CRLF-handling change can never half-propagate. The user's tables
  * that Codex wrote inside the block stay (#13410); throws when they cannot be
- * told apart from gbrain's. */
-function stripTrustBlock(text: string): { remainder: string[]; crlf: boolean; found: boolean } {
+ * told apart from gbrain's. `sessionEnd` is hooks.json's list before this run
+ * changes it: gbrain's trust entry is the one for its group there, or the only
+ * one for a group that no longer exists. */
+function stripTrustBlock(text: string, hooksPath: string, sessionEnd: HookGroup[]): { remainder: string[]; crlf: boolean; found: boolean } {
   const crlf = text.includes('\r\n');
   const lines = text.replace(/\r\n/g, '\n').split('\n');
   const begin = lines.indexOf(TRUST_BLOCK_BEGIN);
   const end = lines.indexOf(TRUST_BLOCK_END);
   const found = begin >= 0 && end > begin;
-  const remainder = found ? withoutManagedSpan(lines, begin, end) : [...lines];
+  let own: string[] = [];
+  if (found) {
+    const { hooks } = parseInside(lines.slice(begin + 1, end)) as { hooks?: { state?: Record<string, unknown> } };
+    const prefix = `${hooksPath}:session_end:`;
+    const groupOf = (key: string): HookGroup | undefined => sessionEnd[Number.parseInt(key.slice(prefix.length), 10)];
+    const keys = Object.keys(hooks?.state ?? {}).filter((key) => key.startsWith(prefix));
+    own = keys.filter((key) => { const group = groupOf(key); return group !== undefined && isOurGroup(group); });
+    const orphans = keys.filter((key) => groupOf(key) === undefined);
+    if (own.length === 0 && orphans.length === 1) own = orphans;
+  }
+  const remainder = found ? withoutManagedSpan(lines, begin, end, own.map((key) => ['hooks', 'state', key])) : [...lines];
   while (remainder.length > 0 && remainder[remainder.length - 1]!.trim() === '') remainder.pop();
   return { remainder, crlf, found };
 }
@@ -168,9 +180,11 @@ export function codexTrustHash(command: string): string {
   return codexHookTrustHash('session_end', command, SESSION_END_TIMEOUT_SEC);
 }
 
+interface HookGroup { matcher?: unknown; hooks?: Array<{ type?: unknown; command?: unknown; [k: string]: unknown }> }
+
 interface HooksJson {
   description?: string;
-  hooks?: Record<string, Array<{ matcher?: unknown; hooks?: Array<{ type?: unknown; command?: unknown; [k: string]: unknown }> }>>;
+  hooks?: Record<string, HookGroup[]>;
   [k: string]: unknown;
 }
 
@@ -255,7 +269,7 @@ export function writeCodexHooks(opts: {
   }
   let stripped: ReturnType<typeof stripTrustBlock>;
   try {
-    stripped = stripTrustBlock(configText);
+    stripped = stripTrustBlock(configText, hooksPath, sessionEnd);
   } catch (e) {
     return { ok: false, hooksPath, configPath, reason: 'trust_block_mixed', notes: [`${configPath}: ${(e as Error).message}`] };
   }
@@ -323,12 +337,14 @@ export function removeCodexHooks(opts: { hooksPath?: string; configPath?: string
   const configPath = opts.configPath ?? codexConfigPath();
   const notes: string[] = [];
   let removed = false;
+  let groupsBefore: HookGroup[] = [];
 
   if (existsSync(hooksPath)) {
     try {
       const doc = JSON.parse(readFileSync(hooksPath, 'utf8')) as HooksJson;
       const hooks = (doc.hooks ?? {}) as NonNullable<HooksJson['hooks']>;
       const sessionEnd = Array.isArray(hooks[SESSION_END_EVENT]) ? hooks[SESSION_END_EVENT]! : [];
+      groupsBefore = sessionEnd;
       const ourIdx = sessionEnd.findIndex(isOurGroup);
       const foreign = sessionEnd.filter((g) => !isOurGroup(g));
       let changed = false;
@@ -363,8 +379,10 @@ export function removeCodexHooks(opts: { hooksPath?: string; configPath?: string
   if (existsSync(configPath)) {
     const raw = readFileSync(configPath, 'utf8');
     try {
-      const { remainder, crlf, found } = stripTrustBlock(raw);
+      const { remainder, crlf, found } = stripTrustBlock(raw, hooksPath, groupsBefore);
       if (found) {
+        copyFileSync(configPath, `${configPath}.hooks.bak`);
+        chmodSync(`${configPath}.hooks.bak`, statSync(configPath).mode & 0o777);
         const next = remainder.length ? remainder.join('\n') + '\n' : '';
         atomicWriteTextFile(configPath, crlf ? next.replace(/\n/g, '\r\n') : next, { forceMode: statSync(configPath).mode & 0o777 });
         removed = true;
