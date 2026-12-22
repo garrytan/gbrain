@@ -656,6 +656,8 @@ export function corpusRetentionDays(cfg: { dream?: { synthesize?: unknown } } | 
 
 /** Completion sidecar suffix (sweep.ts CORPUS_INGESTED_SUFFIX; duplicated to stay engine-free). */
 const INGESTED_SUFFIX = '.ingested';
+/** A sweep's claim on a file it is reading (sweep.ts CORPUS_CLAIM_SUFFIX; duplicated for the same reason). */
+const CLAIM_SUFFIX = '.in-progress';
 
 /**
  * #6786: `.ingested` skip reasons that record a state of the extracting
@@ -788,6 +790,10 @@ export interface CorpusFailureRecord {
   build?: string;
   /** #9279: true once the automatic retry on a newer build ran; only an operator retry runs the window after that. */
   upgrade_retried?: boolean;
+  /** Always true: v0.60.881.0 and older keep a file past the ceiling only with it, so their cleanup keeps this one too (#13438). */
+  held?: true;
+  /** #13438: no paid attempt counts yet, though `count` says 1: v0.60.881.0 and older read no record below that, and would delete the file. */
+  uncounted?: true;
   /** #13277: the pages whose table refused the window's facts, and the row or line to repair. The window waits for them. */
   pages?: Array<{ slug: string; where: string }>;
 }
@@ -796,7 +802,7 @@ export interface CorpusFailureRecord {
 export function readCorpusFailure(full: string): CorpusFailureRecord | null {
   try {
     const r = JSON.parse(readFileSync(full + CORPUS_FAILURE_SUFFIX, 'utf8')) as CorpusFailureRecord;
-    if (!r || r.version !== 1 || typeof r.key !== 'string' || !Number.isSafeInteger(r.count) || r.count < 0
+    if (!r || r.version !== 1 || typeof r.key !== 'string' || !Number.isSafeInteger(r.count) || r.count < 1
       || !Number.isFinite(r.last_at) || !Number.isFinite(r.first_at) || typeof r.last_code !== 'string'
       || !(r.source_incarnation === null || typeof r.source_incarnation === 'string')
       || !(r.fingerprint === null || typeof r.fingerprint === 'string') || typeof r.rearmed !== 'boolean'
@@ -814,19 +820,28 @@ export function corpusFailureStopped(record: CorpusFailureRecord): boolean {
   return record.count >= CORPUS_WINDOW_FAILURE_CAP || !!record.pages?.length;
 }
 
+/** The file's `.progress`: null when it cannot be parsed, undefined when there is none. */
+export function readCorpusProgressFile(full: string): CorpusProgress | null | undefined {
+  try {
+    return parseCorpusProgress(readFileSync(full + CORPUS_PROGRESS_SUFFIX, 'utf8'));
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : null;
+  }
+}
+
+/** Whether a sweep holds the file now, or died while it did: its claim, or the lease of the run that reads it. */
+export const corpusFileActive = (full: string): boolean => existsSync(full + CLAIM_SUFFIX) || !!readCorpusProgressFile(full)?.lease;
+
 /**
- * #13438: whether extraction of an unfinished corpus file has started: a part of it was read, or an attempt failed.
- * Retention never removes such a file, whatever its failure count says; it goes once it is read to the end, the person
- * deletes it, or fact extraction is turned off (sweep.ts). A record or progress that cannot be parsed counts as started.
+ * #13438: whether extraction of an unfinished corpus file has started: a part of it was read, an attempt failed, or one is
+ * under way. Retention never removes such a file, whatever its failure count says; it goes once it is read to the end, the
+ * person deletes it, or fact extraction is turned off (released-transcripts.ts). A record or progress that cannot be parsed
+ * counts as started.
  */
 export function corpusFileStarted(full: string): boolean {
-  if (existsSync(full + CORPUS_FAILURE_SUFFIX) || corpusSidecarState(full) === 'final') return true;
-  try {
-    const progress = parseCorpusProgress(readFileSync(full + CORPUS_PROGRESS_SUFFIX, 'utf8'));
-    return !progress || progress.turns.length > 0 || progress.continuation !== null;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code !== 'ENOENT';
-  }
+  if (existsSync(full + CORPUS_FAILURE_SUFFIX) || corpusSidecarState(full) === 'final' || corpusFileActive(full)) return true;
+  const progress = readCorpusProgressFile(full);
+  return progress === null || (!!progress && (progress.turns.length > 0 || progress.continuation !== null));
 }
 
 /** The pages to repair before a retry can save the window's facts, as one phrase; '' when no page refused them. */
@@ -898,9 +913,9 @@ export function corpusBacklog(dir: string, retentionMs: number, now = Date.now()
  * extracting (no sidecar, a non-terminal skip such as `chat_unavailable`
  * #6786, windows still pending, or rewritten since) stays until
  * `CORPUS_UNINGESTED_RETENTION_FACTOR` x `retentionMs` (E-N1), and past it once its extraction has started
- * (corpusFileStarted, #13438), unless `extractionOff`: then nothing waits for it. Best-effort per file; never throws.
+ * (corpusFileStarted, #13438). Best-effort per file; never throws.
  */
-export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.now(), extractionOff = false): void {
+export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.now()): void {
   try {
     for (const name of readdirSync(dir)) {
       if (!name.endsWith('.txt')) continue;
@@ -910,7 +925,7 @@ export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.n
         if (age <= retentionMs) continue;
         const finished = corpusFileFinished(corpusFileCompletion(p, name));
         const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
-        if (age > ageLimit && (finished || extractionOff || !corpusFileStarted(p))) rmSync(p, { force: true });
+        if (age > ageLimit && (finished || !corpusFileStarted(p))) rmSync(p, { force: true });
       } catch {
         /* per-file best effort */
       }

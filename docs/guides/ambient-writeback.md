@@ -227,7 +227,7 @@ the file's claim and before any provider call:
    stops the window and the rest of that session waits: the sweep's log,
    `gbrain sweep --retry-failed` and `gbrain doctor` name the page and the
    row to repair. Nothing is paid while the table is broken, and the next
-   sweep after the repair reads on by itself. Repair the page rather than
+   sweep after the repair and a `gbrain sync` reads on by itself. Repair the page rather than
    deleting it: a deleted page's facts are not saved. A source
    whose canonical worktree is claimed but not activated is held before any
    model call; `gbrain sources writer status <source>` says what to do.

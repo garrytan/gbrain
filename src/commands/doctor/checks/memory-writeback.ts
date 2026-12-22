@@ -324,7 +324,7 @@ async function keptTranscriptProblem(engine: BrainEngine, fileCfg: ReturnType<ty
         const due = statSync(full).mtimeMs + days * DAY_MS;
         if (due >= now || !corpusFileAwaitsExtraction(full, name) || !corpusFileStarted(full)) continue;
         kept.push({ file: full, kept_since: new Date(due).toISOString().slice(0, 10), ...keptBecause(readCorpusFailure(full), gone.has(name)), delete: `rm '${full.replaceAll("'", "'\\''")}'` });
-      } catch { /* gone since the listing */ }
+      } catch { /* silent-read-ok: gone since the listing */ }
     }
   }
   if (!kept.length) return null;
@@ -338,8 +338,8 @@ async function keptTranscriptProblem(engine: BrainEngine, fileCfg: ReturnType<ty
 function keptBecause(record: CorpusFailureRecord | null, sourceGone: boolean): { waits_for: string; read: string | null } {
   if (sourceGone) return { waits_for: 'the source it belongs to is no longer in this brain', read: null };
   const sweep = 'gbrain sweep --once --budget-ms 600000';
-  const pages = corpusRefusedPages(record ? [record] : []);
-  if (pages) return { waits_for: `a page cannot take its facts until its table is repaired: ${pages}`, read: `repair the page, then ${sweep}` };
+  const pages = record && record.count < CORPUS_WINDOW_FAILURE_CAP ? corpusRefusedPages([record]) : '';
+  if (pages) return { waits_for: `a page cannot take its facts until its table is repaired: ${pages}`, read: `repair the page, then gbrain sync, then ${sweep}` };
   if (record && corpusFailureStopped(record)) return { waits_for: `extraction stopped after ${record.count} paid attempt(s), the last one failed with ${record.last_code}`, read: `fix the cause, then ${CORPUS_RETRY_COMMAND}, then ${sweep}` };
   return { waits_for: record ? `its last attempt failed with ${record.last_code} and is tried again by the next sweep` : 'the next sweep reads on', read: sweep };
 }
@@ -367,9 +367,10 @@ async function corpusFailureProblem(engine: BrainEngine, fileCfg: ReturnType<typ
   // #9279: a deterministic refusal stops its window after one paid attempt; retention keeps the file, and the first sweep on a new build retries it once.
   const atOnce = stopped.filter((f) => !f.record.pages?.length && CORPUS_DETERMINISTIC_FAILURE_CODES.includes(f.record.last_code)).length;
   const heldLine = atOnce ? ` ${atOnce} of them stopped at once on a refusal that retrying cannot change; retention keeps them and the first sweep after a gbrain upgrade retries each once.` : '';
-  const pages = corpusRefusedPages(stopped.map((f) => f.record));
-  const waiting = stopped.filter((f) => f.record.pages?.length).length;
-  const pageLine = pages ? ` A page could not take the facts of ${waiting} of them, and the rest of that session waits: ${pages}. Repair the page; the next sweep then goes on by itself.` : '';
+  const onPage = stopped.filter((f) => f.record.pages?.length && f.record.count < CORPUS_WINDOW_FAILURE_CAP);
+  const pages = corpusRefusedPages(onPage.map((f) => f.record));
+  const waiting = onPage.length;
+  const pageLine = pages ? ` A page could not take the facts of ${waiting} of them, and the rest of that session waits: ${pages}. Repair the page and run gbrain sync; the next sweep then goes on by itself.` : '';
   const retry = waiting === stopped.length ? '' : ` Fix the cause, then retry them (paid): ${CORPUS_RETRY_COMMAND}`;
   return `${stopped.length} captured session file(s) stopped extracting${atOnce + waiting === stopped.length ? '' : ` after ${CORPUS_WINDOW_FAILURE_CAP} failed attempts at one window`} (top: ${topCode});${heldLine}${pageLine}${retry}`;
 }

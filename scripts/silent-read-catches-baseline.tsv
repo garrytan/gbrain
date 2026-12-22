@@ -809,7 +809,7 @@ src/core/context/checkpoint-harvest.ts#readReceipt	catch_empty	1
 src/core/context/checkpoint-harvest.ts#runOne	catch_empty	1
 src/core/context/corpus-segments.ts#gcCorpusArtifacts	catch_empty	2
 src/core/context/corpus-segments.ts#gcCorpusArtifacts<anon@1>	catch_empty	1
-src/core/context/corpus-segments.ts#gcCorpusTurnFiles	catch_empty	2
+src/core/context/corpus-segments.ts#gcCorpusTurnFiles	catch_empty	1
 src/core/context/corpus-segments.ts#listCorpusFailures	catch_empty	1
 src/core/context/corpus-segments.ts#readCorpusFailure	catch_empty	1
 src/core/context/corpus-segments.ts#readOpenclawBoundaryTail	catch_empty	1

@@ -637,13 +637,14 @@ export async function recordCorpusFailure(
   const stoppedAtOnce = capped && CORPUS_DETERMINISTIC_FAILURE_CODES.includes(prev!.last_code);
   const retried = same && (prev!.upgrade_retried === true || (stoppedAtOnce && prev!.build !== VERSION));
   // The first failure of another kind after a deterministic one starts the paid retries; the ones after it count toward the cap.
-  const before = same && !rearm && !(stoppedAtOnce && !deterministic) ? prev!.count : 0;
+  const before = same && !prev!.uncounted && !rearm && !(stoppedAtOnce && !deterministic) ? prev!.count : 0;
   const count = before + (paid ? 1 : 0);
   const record: CorpusFailureRecord = {
     version: 1,
     key,
     source_incarnation: incarnation,
-    count: deterministic ? Math.max(count, CORPUS_WINDOW_FAILURE_CAP) : count,
+    count: Math.max(count, deterministic ? CORPUS_WINDOW_FAILURE_CAP : 1),
+    ...(count === 0 && !deterministic ? { uncounted: true } : {}),
     first_at: same ? prev!.first_at : nowMs,
     last_at: nowMs,
     last_code: code,
@@ -652,6 +653,7 @@ export async function recordCorpusFailure(
     ...(deterministic ? { build: VERSION } : {}),
     ...(retried ? { upgrade_retried: true } : {}),
     ...(pages?.length ? { pages } : {}),
+    held: true,
   };
   await writeCorpusFailure(full, record);
   return record;
@@ -667,7 +669,7 @@ async function writeCorpusFailure(full: string, record: CorpusFailureRecord): Pr
 /** The person's retry: the window may be tried again at once. The record stays, so its file is kept until the retry commits (#13438). */
 export async function resetCorpusFailure(full: string, record: CorpusFailureRecord): Promise<void> {
   const { pages: _pages, upgrade_retried: _retried, ...rest } = record;
-  await writeCorpusFailure(full, { ...rest, count: 0, rearmed: false });
+  await writeCorpusFailure(full, { ...rest, count: 1, rearmed: false, held: true, uncounted: true });
 }
 
 /** Remove the failure record once its window committed. */

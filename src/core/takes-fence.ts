@@ -435,6 +435,9 @@ export function parseTakesFence(body: string): ParseResult {
     const { text: claimText, struck } = stripStrikethrough(claimRaw);
     if (struck && claimText === TAKE_RESERVATION_CLAIM && sourceRaw.trim() === TAKE_RESERVATION_SOURCE) {
       reservedRowNums.push(rowNum);
+      if ([sinceRaw, ...cells.slice(TAKES_BASE_COLUMNS.length)].some(c => c.trim())) {
+        rewriteWarnings.push(`TAKES_RESERVATION_TEXT: row ${rowNum} keeps a removed take's number and also holds other text`);
+      }
       continue;
     }
     if (cells.length > headerWidth && cells.slice(headerWidth).some(c => c.trim())) {

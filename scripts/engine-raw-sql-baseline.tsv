@@ -1190,7 +1190,7 @@ src/core/storage-manifest/door.ts	execute_raw	1
 src/core/storage-manifest/find.ts	execute_raw	4
 src/core/storage-manifest/source.ts	execute_raw	4
 src/core/surface-audit.ts	execute_raw	1
-src/core/sweep.ts	execute_raw	3
+src/core/sweep.ts	execute_raw	4	#13277: the source a refused transcript waits in, by its recorded incarnation; moves with the other three
 src/core/sync-anchor.ts	execute_raw	11
 src/core/sync-applicability.ts	execute_raw	1
 src/core/sync-attempt.ts	execute_raw	1

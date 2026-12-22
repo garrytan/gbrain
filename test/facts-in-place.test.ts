@@ -7,6 +7,8 @@ import { describe, expect, test } from 'bun:test';
 import { FenceRewriteRefusal } from '../src/core/fence-shared.ts';
 import { FACTS_FENCE_BEGIN as B, FACTS_FENCE_END as E, factsFenceEditor, parseFactsFenceFor, upsertFactRow, type NewFactRow, type ParsedFact } from '../src/core/facts-fence.ts';
 import { addFactRow, endFactRow, factRowEditor, factsTableHoldsText } from '../src/core/facts/fence-in-place.ts';
+import { planAcceptFence, planUndoFence, type PairFact } from '../src/core/facts/proposal-supersede.ts';
+import { parseTakesFence, TAKES_FENCE_BEGIN, TAKES_FENCE_END, upsertTakeRow } from '../src/core/takes-fence.ts';
 
 const HEADER = '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |';
 const RULE = '|---|---|---|---|---|---|---|---|---|---|';
@@ -160,4 +162,37 @@ describe('the batch editor', () => {
     const page = { compiled_truth: table(HEADER, RULE, ONE, TWO), timeline: '' };
     expect(edit(factRowEditor(page, 'compiled_truth'))).toEqual(edit(factsFenceEditor(page, 'compiled_truth')));
   });
+});
+
+describe('accepting a proposed newer fact', () => {
+  const HOLDING = 'memory/unattributed';
+  const pair = (extra: Partial<PairFact> = {}): PairFact => ({ id: 1, source_id: 'default', entity_slug: 'people/alice-example', visibility: 'world', fact: 'Alice likes tea',
+    expired_at: null, valid_until: null, superseded_by: null, row_num: 1, source_markdown_slug: 'people/alice-example', source: 'manual', ...extra });
+
+  test("the old fact's row on a holding page is ended there, and undo restores it", () => {
+    const body = table(`${HEADER} claim_metric | claim_value | claim_unit | claim_period | attributed_to | entity |`, `${RULE}---|---|---|---|---|---|`,
+      '| 1 | Alice likes tea | fact | 1.0 | world | low |  |  | manual |  |  |  |  |  |  | people/alice-example |');
+    const plan = planAcceptFence(body, pair({ source_markdown_slug: HOLDING }), pair({ id: 2, row_num: 2, source_markdown_slug: HOLDING }), '2026-02-01')!;
+    expect(facts(plan.body, HOLDING)).toMatchObject([{ claim: 'Alice likes tea', active: false, entity: 'people/alice-example' }]);
+    const state = (row: ParsedFact) => ({ slug: HOLDING, row_num: 1, row, page_revision: null, file: false });
+    const undone = planUndoFence(plan.body, state(plan.before), state(plan.after));
+    expect(facts((undone as { body: string }).body, HOLDING)).toEqual(facts(body, HOLDING));
+  });
+
+  test("a row that took the old fact's number is not ended", () => {
+    for (const taken of [ONE.replace('Alice   likes tea', 'Alice adopted a cat'), ONE.replace('| manual |', '| chat |')]) {
+      expect(planAcceptFence(table(HEADER, RULE, taken), pair(), pair({ id: 2, row_num: 2 }), '2026-02-01')).toBeNull();
+    }
+  });
+});
+
+test("a person's text beside a removed take's number keeps the takes table from being rebuilt", () => {
+  const takes = (line: string) => `# Alice\n\n${TAKES_FENCE_BEGIN}\n| # | claim | kind | who | weight | since | source |\n|---|---|---|---|---|---|---|\n${line}\n${TAKES_FENCE_END}\n`;
+  const removed = '| 1 | ~~(removed)~~ | take | world | 0.0 |  | removed |';
+  const add = (body: string) => upsertTakeRow(body, { claim: 'New take', kind: 'take', holder: 'world', weight: 0.5, active: true });
+  expect(add(takes(removed)).rowNum).toBe(2);
+  for (const line of [`${removed} keep this note |`, removed.replace('|  | removed', '| ask Bob | removed')]) {
+    expect(parseTakesFence(takes(line)).reservedRowNums).toEqual([1]);
+    expect(() => add(takes(line))).toThrow(FenceRewriteRefusal);
+  }
 });

@@ -762,7 +762,7 @@ async function runCorpusIngestPass(
 
   // #6268: source-stamped files live in the spool subdirectory (listed
   // first); top-level files are the legacy, unstamped corpus.
-  const { CORPUS_SPOOL_SUBDIR, corpusSpoolDir, parseWbFileName, selfCaptureSidecarJson, corpusFileSessionId, corpusFileCompletion, corpusFileFinished, corpusFailureStopped, corpusRetentionDays, gcCorpusTurnFiles, corpusRefusedPages, readCorpusFailure, CORPUS_WINDOW_FAILURE_CAP } = await import('./context/corpus-segments.ts');
+  const { CORPUS_SPOOL_SUBDIR, corpusSpoolDir, parseWbFileName, selfCaptureSidecarJson, corpusFileSessionId, corpusFileCompletion, corpusFileFinished, corpusFailureStopped, corpusRefusedPages, readCorpusFailure, CORPUS_WINDOW_FAILURE_CAP } = await import('./context/corpus-segments.ts');
   const { extractableCorpusText } = await import('./context/ambient-recall-strip.ts');
   const spoolDir = corpusSpoolDir(dir);
   const windows = await import('./context/corpus-windows.ts');
@@ -834,12 +834,7 @@ async function runCorpusIngestPass(
   const extractionOff = !(await isFactsExtractionEnabled(engine));
   if (keyless || extractionOff) {
     const retired = await retireCandidatesIfOff();
-    // #13438: the person turned extraction off, so a transcript that was started no longer waits to be read to its end.
-    if (extractionOff) {
-      const { loadConfig } = await import('./config.ts');
-      const retentionMs = corpusRetentionDays(loadConfig()) * 24 * 60 * 60 * 1000;
-      for (const base of [spoolDir, dir]) gcCorpusTurnFiles(base, retentionMs, now(), true);
-    }
+    if (extractionOff) await (await import('./context/released-transcripts.ts')).releaseStartedTranscripts(engine, dir, now());
     skip(keyless ? 'keyless' : 'extraction_disabled', candidates.length - retired.size);
     return;
   }
@@ -855,9 +850,9 @@ async function runCorpusIngestPass(
 
   const stoppedLine = (full: string, label: string): string => {
     const record = readCorpusFailure(full);
-    const pages = corpusRefusedPages(record ? [record] : []);
+    const pages = record && record.count < CORPUS_WINDOW_FAILURE_CAP ? corpusRefusedPages([record]) : '';
     return `[sweep] ${label}: corpus_window_dead_lettered — ` + (pages
-      ? `a page could not take this session's facts, so the rest of the session waits: ${pages}. Repair the page; the next sweep then goes on by itself`
+      ? `a page could not take this session's facts, so the rest of the session waits: ${pages}. Repair the page and run gbrain sync; the next sweep then goes on by itself`
       : `its next window failed ${record?.count ?? CORPUS_WINDOW_FAILURE_CAP} times after the model call, so the sweep stopped paying for it. Fix the cause, then preview a retry: gbrain sweep --retry-failed`);
   };
   let windowsLeft = windows.resolveCorpusWindowsPerSweepTotal(process.env, log);

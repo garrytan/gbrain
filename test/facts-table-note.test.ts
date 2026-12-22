@@ -15,6 +15,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, uti
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { CapabilityReport } from '../src/core/capability.ts';
+import { configDir, configPath } from '../src/core/config.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { buildMemoryWritebackCheck } from '../src/commands/doctor/checks/memory-writeback.ts';
 import { runSweep } from '../src/commands/sweep.ts';
@@ -26,7 +27,7 @@ import { forgetFactInFence } from '../src/core/facts/forget.ts';
 import { retireFactsFromPage } from '../src/core/facts/retire.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { invokeAI } from '../src/core/ai/invocation-guard.ts';
-import { corpusFileStat, runCorpusWindows } from '../src/core/context/corpus-windows.ts';
+import { corpusFileStat, resetCorpusFailure, runCorpusWindows } from '../src/core/context/corpus-windows.ts';
 import { CORPUS_FAILURE_SUFFIX, corpusRefusedPages, gcCorpusTurnFiles, listCorpusFailures, readCorpusFailure } from '../src/core/context/corpus-segments.ts';
 import { retireConnectorFacts } from '../src/core/persistence/connector-fact-retirement.ts';
 import { compactReceipt } from '../src/core/persistence/journal.ts';
@@ -387,6 +388,19 @@ for (const backend of testBackends()) {
         await brain.engine.setConfig('facts.extraction_enabled', 'false');
         session.cleanup();
         expect((await buildMemoryWritebackCheck(brain.engine)).details!.transcripts_kept).toBeUndefined();
+        const kept = async (why: string) => { await pass(KEYED.extraction); expect({ why, kept: existsSync(session.file) }).toEqual({ why, kept: true }); };
+        await kept('the directory is named in the database alone, so it can be the folder of a person');
+        mkdirSync(configDir(), { recursive: true });
+        const config = existsSync(configPath()) ? JSON.parse(readFileSync(configPath(), 'utf8')) : {};
+        writeFileSync(configPath(), JSON.stringify({ ...config, engine: brain.engine.kind, dream: { synthesize: { session_corpus_dir: dirname(session.file) } } }));
+        const records = [CORPUS_FAILURE_SUFFIX, '.progress'].map(suffix => session.file + suffix).filter(path => existsSync(path)).map(path => [path, readFileSync(path, 'utf8')] as const);
+        const [{ incarnation }] = await brain.engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='default'") as [{ incarnation: string }];
+        for (const [path, text] of records) writeFileSync(path, text.replaceAll(incarnation, randomUUID()));
+        await kept('another brain that shares the directory started it');
+        for (const [path, text] of records) writeFileSync(path, text);
+        writeFileSync(`${session.file}.in-progress`, '');
+        await kept('a sweep is reading it');
+        rmSync(`${session.file}.in-progress`);
         await pass(KEYED.extraction);
         expect(existsSync(session.file)).toBe(false);
       }, true), 180_000);
@@ -668,6 +682,22 @@ test('a session waits unpaid for a table to be repaired, and five paid failures 
   expect({ paid: paid(), failure: readCorpusFailure(full), kept: keptAfterCleanup(full) }).toMatchObject({ paid: 5, failure: { count: 5, last_code: 'facts_write_failed' }, kept: true });
 }));
 
+test('after an upgrade retried a session an older build had stopped, five paid failures stop it again', () => onTranscript(async ({ full, attempt, paid }) => {
+  await attempt(1, { refused: [{ slug: ALICE, code: 'revision_conflict', request_id: randomUUID() }] });
+  writeFileSync(full + CORPUS_FAILURE_SUFFIX, JSON.stringify({ ...readCorpusFailure(full), count: 5, last_code: 'page_body_segmented', build: '0.0.0.1', held: true }));
+  for (let day = 1; day < 13; day++) await attempt(day * 86_400_000, { fence_refused: 1, refused_fences: [] });
+  expect({ paid: paid(), failure: readCorpusFailure(full), kept: keptAfterCleanup(full) }).toMatchObject({ paid: 6, failure: { count: 5, upgrade_retried: true }, kept: true });
+}));
+
+test('the cleanup of v0.60.881.0 keeps a transcript this build stopped, or the person just had retried', () => onTranscript(async ({ full, attempt }) => {
+  /** What v0.60.881.0 reads before it deletes: a record with a count of at least 1 that says `held`. */
+  const keptBefore = () => { const record = JSON.parse(readFileSync(full + CORPUS_FAILURE_SUFFIX, 'utf8')); return record.version === 1 && record.count >= 1 && record.held === true; };
+  await attempt(1, { fence_refused: 1, refused_fences: [{ slug: ALICE, where: 'the facts fence (body), row 3, at line 12' }] });
+  expect(keptBefore()).toBe(true);
+  await resetCorpusFailure(full, readCorpusFailure(full)!);
+  expect(keptBefore()).toBe(true);
+}));
+
 test('a refusal with no unreadable table is retried with a delay, not stopped at once', () => onTranscript(async ({ full, attempt }) => {
   expect(await attempt(1, { refused: [{ slug: ALICE, code: 'revision_conflict', request_id: randomUUID() }] })).toBe('backoff');
   expect(readCorpusFailure(full)).toMatchObject({ count: 1, last_code: 'revision_conflict' });
@@ -678,7 +708,9 @@ test('a refusal with no unreadable table is retried with a delay, not stopped at
 }));
 
 test('cleanup keeps a started transcript from an older build, whatever its records say, and drops one nobody has tried', () => onTranscript(async ({ full }) => {
-  for (const [suffix, text, kept] of [[CORPUS_FAILURE_SUFFIX, '{"version":1,"held":true}', true], [CORPUS_FAILURE_SUFFIX, 'not json', true], ['.progress', 'not json', true], ['.other', '', false]] as const) {
+  const untouched = { version: 1, generation: 1, turns: [], continuation: null, windows_done: 0, finished: null, totals: { inserted: 0, duplicate: 0, superseded: 0 }, entity_slugs: [], lease: null };
+  for (const [suffix, text, kept] of [[CORPUS_FAILURE_SUFFIX, '{"version":1,"held":true}', true], [CORPUS_FAILURE_SUFFIX, 'not json', true], ['.progress', 'not json', true],
+    ['.in-progress', '', true], ['.progress', JSON.stringify({ ...untouched, lease: { owner: 'example', at: 1 } }), true], ['.progress', JSON.stringify(untouched), false], ['.other', '', false]] as const) {
     writeFileSync(full, 'example');
     writeFileSync(full + suffix, text);
     expect({ suffix, text, kept: keptAfterCleanup(full) }).toEqual({ suffix, text, kept });

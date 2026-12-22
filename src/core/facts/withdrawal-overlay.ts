@@ -202,6 +202,8 @@ export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<
   let contextCol = -1;
   const kept: string[] = [];
   for (const line of lines) {
+    const underHeader = widened;
+    widened = false;
     if (!line.trim()) { kept.push(line); continue; }
     const cells = parseRowCells(line);
     if (!cells) { kept.push(line); continue; }
@@ -234,8 +236,7 @@ export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<
       continue;
     }
     if (isSeparatorRow(cells)) {
-      if (widened) {
-        widened = false;
+      if (underHeader) {
         const cr = line.endsWith('\r') ? '\r' : '';
         kept.push(`| ${[...cells, '---'].join(' | ')} |${cr}`);
       } else {
