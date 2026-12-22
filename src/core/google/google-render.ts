@@ -219,11 +219,12 @@ export function textAboveForward(text: string): string {
 
 /**
  * Quoted lines start with this mark while a body is read. Both are
- * noncharacters, dropped from what a sender wrote before any line is marked.
+ * noncharacters, dropped from what a sender wrote before any line is marked, as
+ * is NUL, which page storage strips.
  */
 const QUOTED = '\uFDD0';
 const QUOTE_END = '\uFDD1';
-const withoutQuoteMarks = (text: string): string => text.replace(/[\uFDD0\uFDD1]/g, '');
+const withoutQuoteMarks = (text: string): string => text.replace(/[\0\uFDD0\uFDD1]/g, '');
 const isQuoted = (line: string): boolean => line.startsWith(QUOTED);
 
 const REPLY_HEADER = /^On .{4,80} wrote:$/;
@@ -233,9 +234,9 @@ const HEADER_PARTS = [
   /\d:\d{2}/, /\S@\S/,
 ];
 const namesSender = (line: string): boolean => HEADER_PARTS.filter((part) => part.test(line)).length >= 2;
-/** A header with a weekday and a date but no time, which "On 5 May 2026 the board wrote:" is not. It counts only right above a marked quote. */
-const namesDay = (line: string): boolean => /^On (?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,? /.test(line) && HEADER_PARTS[0]!.test(line);
-const opensQuote = (line: string): boolean => REPLY_HEADER.test(line) && (namesSender(line) || namesDay(line));
+/** A header with a date but no time: "On Mon, Dec 21, 2026, Alice Example wrote:". It counts only right above a marked quote. */
+const NAMES_DAY = /^On (?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,? (?:\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}|(?:\d{1,2}\.? )?(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?(?: \d{1,2})?,?(?: \d{4})?), (?![a-z\d])/;
+const opensQuote = (line: string): boolean => REPLY_HEADER.test(line) && (namesSender(line) || NAMES_DAY.test(line));
 const ORIGINAL_MESSAGE = /^-{2,}\s*Original Message\s*-{2,}$/i;
 /** RFC 3676: the line a mail client puts above a signature. HTML loses its trailing space. */
 const SIGNATURE_LINE = /^-- ?\r?$/;
@@ -244,13 +245,14 @@ const QUOTE_BLOCK_ATTRS = /gmail_quote|\btype\s*=\s*["']?cite|\bcite\s*=/i;
 /** The bar other clients draw beside a quote. */
 const QUOTE_BAR = /border(?:-left)?\s*:(?!\s*(?:none|0))/i;
 
-/** Marks '>' lines. ">50%" is the sender's own figure, except among quotes written ">text" or right under a reply header. */
+/** Marks '>' lines. ">50%" is the sender's own figure, except right under a reply header and from the first quote written ">text" on. */
 function markPlainQuotes(text: string): string {
   const lines = text.split('\n');
+  const quoted = (l: string | undefined): boolean => l?.trimStart().startsWith('>') === true;
   const figure = /^\s*>[\d.$€£=]/;
-  const compact = lines.some((l) => /^\s*>[^\s>]/.test(l) && !figure.test(l))
-    || lines.some((l, i) => figure.test(l) && opensQuote((lines[i - 1]?.trim() || lines[i - 2] || '').trim()));
-  return lines.map((l) => l.trimStart().startsWith('>') && (compact || !figure.test(l)) ? QUOTED + l : l).join('\n');
+  let compactFrom = lines.findIndex((l, i) => /^\s*>[^\s>]/.test(l) && (!figure.test(l) || opensQuote((lines[i - 1]?.trim() || lines[i - 2] || '').trim())));
+  while (compactFrom > 0 && quoted(lines[compactFrom - 1])) compactFrom--;
+  return lines.map((l, i) => quoted(l) && (!figure.test(l) || (compactFrom >= 0 && i >= compactFrom)) ? QUOTED + l : l).join('\n');
 }
 
 /**
@@ -348,7 +350,7 @@ function withoutReplyQuote(text: string): string {
     if (ORIGINAL_MESSAGE.test(l)) { cut = i; break; }
     if (!REPLY_HEADER.test(l)) continue;
     const onlyQuoteFollows = nextQuoted[i]! < nextOwn[i]! && (nextOwn[i] === Infinity || SIGNATURE_LINE.test(lines[nextOwn[i]!]!));
-    if (!onlyQuoteFollows && !namesSender(l) && !(namesDay(l) && nextQuoted[i]! < nextOwn[i]!)) continue;
+    if (!onlyQuoteFollows && !namesSender(l) && !(NAMES_DAY.test(l) && nextQuoted[i]! < nextOwn[i]!)) continue;
     cut = i;
     hasMarkedQuote = nextQuoted[i] !== Infinity || isQuoted(lines[i]!);
     break;

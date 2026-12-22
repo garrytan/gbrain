@@ -71,14 +71,20 @@ describe('trimQuotedReply keeps the sender\'s words around a quote (#13075)', ()
   test('a figure or a numbered question right under a reply header is the quote', () => {
     expect(trimQuotedReply(`${HEADER}\n>1. Is it signed?\nYes, signed.`)).toBe('Yes, signed.');
     expect(trimQuotedReply(`${HEADER}\n\n>50% at risk?\nNo, less.`)).toBe('No, less.');
+    expect(trimQuotedReply(`>50% of revenue.\n\n${HEADER}\n>1. What share?`)).toBe('>50% of revenue.');
+    expect(trimQuotedReply(`>50% of revenue.\n\n${HEADER}\n>What share?`)).toBe('>50% of revenue.');
     const report = 'On page 3 the auditor wrote:\n>50% of revenue is at risk.';
     expect(trimQuotedReply(report)).toBe(report);
   });
 
   test('a header with a weekday and a date but no time still marks the question above an answer', () => {
     expect(trimQuotedReply('Yes.\nOn Mon, Dec 21, 2026, Alice Example wrote:\n> Can you sign?\nI signed today.')).toBe('Yes.\n\nI signed today.');
-    const prose = 'On Monday, Dec 21, 2026 the board wrote:\nWe approve.\n\nI disagree.';
-    expect(trimQuotedReply(prose)).toBe(prose);
+    expect(trimQuotedReply('Yes.\nOn Mon, 21 Dec 2026, Alice Example wrote:\n> Can you sign?\nI signed today.')).toBe('Yes.\n\nI signed today.');
+    for (const prose of [
+      'On Monday, Dec 21, 2026, the board wrote:\n> We approve.\n\nI disagree.',
+      'On Friday we reviewed what the board in 2026 wrote:\n> We approve.\n\nI disagree.',
+      'On Monday, Dec 21, 2026, Alice wrote:\nWe approve.\n\nI disagree.',
+    ]) expect(trimQuotedReply(prose)).toBe(prose);
   });
 
   test.each([
@@ -159,6 +165,7 @@ describe('HTML-only replies (#13075)', () => {
 
 test('a long run of blanks is shortened before the page is checked for transcript lines, and no word is dropped', () => {
   expect(trimQuotedReply(`One\n${' '.repeat(400_000)}two${'\t'.repeat(400_000)}three\nfour`)).toBe(`One\n${' '.repeat(100)}two${'\t'.repeat(100)}three\nfour`);
+  expect(trimQuotedReply(`a${`${' '.repeat(99)}\0`.repeat(50)}b`)).toBe(`a${' '.repeat(100)}b`);
 });
 
 describe('fitThreadBodies (#13269)', () => {
