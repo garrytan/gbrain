@@ -90,8 +90,7 @@ function setupError(code: string, port: number): OperationError | null {
 }
 
 /** Keeps line breaks and tabs, drops every other control character, so a stranger's text can't drive a terminal. */
-// eslint-disable-next-line no-control-regex
-const printable = (text: string): string => text.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
+const printable = (text: string): string => text.replace(/\r\n?/g, '\n').replace(/(?![\n\t])\p{Cc}/gu, '');
 
 export function markUntrusted(text: string, id = randomBytes(6).toString('hex')): string {
   return text.trim() ? `[UNTRUSTED ATTACHMENT TEXT ${id}: ${ATTACHMENT_NOTICE}]\n${text}\n[END UNTRUSTED ATTACHMENT TEXT ${id}]` : '';
