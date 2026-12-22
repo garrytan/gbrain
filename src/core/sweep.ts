@@ -1107,6 +1107,8 @@ function deadLetterLine(label: string, cap: number): string {
  * sweep and a harvest can never double-spend on one segment.
  */
 export async function acquireCorpusClaim(claimPath: string): Promise<boolean> {
+  const { corpusMarksAreOwn } = await import('./context/corpus-source.ts');
+  if (!corpusMarksAreOwn(claimPath.slice(0, -CORPUS_CLAIM_SUFFIX.length))) return false; // #13401: one of them is the user's file
   const body = JSON.stringify({ claimed_at: new Date().toISOString(), pid: process.pid }) + '\n';
   const tryCreate = () =>
     writeFile(claimPath, body, { flag: 'wx', mode: 0o600 }).then(() => true, () => false);

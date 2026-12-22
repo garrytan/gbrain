@@ -139,6 +139,28 @@ describe('ending a session in a folder the user chose', () => {
     for (const mark of ['.ingested', '.in-progress']) expect(readFileSync(file + mark, 'utf8')).toBe('my notes\n');
   });
 
+  test('a copy of replaced text that was edited is not taken for the text itself', async () => {
+    await endSession('sess-twice');
+    const file = join(chosen, 'sourced', 'sess-twice.src-_unresolved.txt');
+    const copies = () => readdirSync(dirname(file)).filter(name => name.includes('.replaced-')).map(name => join(dirname(file), name));
+    writeFileSync(file, 'first note\n');
+    await endSession('sess-twice');
+    writeFileSync(file, 'first note\n');
+    writeFileSync(copies()[0]!, 'second note\n');
+    await endSession('sess-twice');
+    expect(copies().map(path => readFileSync(path, 'utf8')).sort()).toEqual(['first note\n', 'second note\n']);
+  });
+
+  test('a file of theirs with the name of a mark is kept, also when it holds JSON or only a number', async () => {
+    const json = '{"chapter":"my unique notes"}\n';
+    const names = ['other.source.json', 'other.src-_unresolved.txt.ingested', 'other.src-_unresolved.txt.in-progress'];
+    const mine = names.map(name => aged(join(chosen, 'sourced', name), 1, json));
+    aged(join(chosen, 'sourced', 'other.source.lock'), 1, '874255\n');
+    await endSession('other');
+    expect(mine.map(path => readFileSync(path, 'utf8'))).toEqual(mine.map(() => json));
+    expect(readdirSync(join(chosen, 'sourced')).filter(name => name.startsWith('other.source.lock')).map(name => readFileSync(join(chosen, 'sourced', name), 'utf8'))).toEqual(['874255\n']);
+  });
+
   test('control: a session that only grew leaves no second copy and is read again', async () => {
     await endSession('sess-grows', 'a new question');
     const file = join(chosen, 'sourced', 'sess-grows.src-_unresolved.txt');
@@ -216,7 +238,7 @@ test("control: gbrain's own live folder is still emptied", async () => {
 });
 
 test('a sweep replaces no file that only has the name of its marks', async () => {
-  const { runMaintenanceSweep } = await import('../src/core/sweep.ts');
+  const { acquireCorpusClaim, runMaintenanceSweep } = await import('../src/core/sweep.ts');
   const engine = new PGLiteEngine();
   await engine.connect({});
   await engine.initSchema();
@@ -230,11 +252,16 @@ test('a sweep replaces no file that only has the name of its marks', async () =>
     aged(join(chosen, 'outline.txt'), 9, text);
     const theirs = ['outline.txt.ingested', 'outline.txt.progress', 'outline.txt.progress.lock', 'ordinary.txt.in-progress', 'poem.txt.progress']
       .map(name => aged(join(chosen, name), 1, 'my notes\n'));
-    for (const name of ['ordinary.txt', 'poem.txt', 'free.txt']) aged(join(chosen, name), 2, text);
+    for (const name of ['novel.txt.ingested', 'novel.txt.progress']) theirs.push(aged(join(chosen, name), 3, 'my notes\n'));
+    for (const path of theirs.slice(-2)) aged(path, 3, '{"chapter":7}\n');
+    for (const name of ['ordinary.txt', 'poem.txt', 'free.txt', 'novel.txt']) aged(join(chosen, name), 2, text);
     const report = await runMaintenanceSweep(engine, { sourceId: 'default', capabilities: { embeddings: { available: false }, extraction: { available: false }, search: 'keyword-only', mode: 'keyless' } });
     expect(readFileSync(personal, 'utf8')).toBe('my diary\n');
-    expect(theirs.map(path => readFileSync(path, 'utf8'))).toEqual(theirs.map(() => 'my notes\n'));
-    expect(report.skipped).toContainEqual({ reason: 'corpus_mark_not_ours', count: 3 });
+    expect(theirs.map(path => readFileSync(path, 'utf8'))).toEqual(theirs.map((_, i) => i < 5 ? 'my notes\n' : '{"chapter":7}\n'));
+    expect(report.skipped).toContainEqual({ reason: 'corpus_mark_not_ours', count: 4 });
+    aged(join(chosen, 'ordinary.txt.in-progress'), 1, 'my notes\n');
+    expect(await acquireCorpusClaim(join(chosen, 'ordinary.txt.in-progress'))).toBe(false);
+    expect(readFileSync(join(chosen, 'ordinary.txt.in-progress'), 'utf8')).toBe('my notes\n');
     expect(readFileSync(join(chosen, 'free.txt.ingested'), 'utf8')).toContain('writeback_off'); // control: an ordinary file is still handled
   } finally { await engine.disconnect(); }
 }, 120_000);
