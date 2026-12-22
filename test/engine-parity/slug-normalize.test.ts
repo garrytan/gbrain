@@ -45,7 +45,7 @@ import { testBackends } from '../helpers/test-backends.ts';
 import { operationsByName, type OperationContext } from '../../src/core/operations.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { extractPageLinks } from '../../src/core/link-extraction.ts';
-import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
+import { capabilityMissing } from '../../src/core/engine-capability-errors.ts';
 import { randomUUID } from 'node:crypto';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import { runTakes } from '../../src/commands/takes.ts';

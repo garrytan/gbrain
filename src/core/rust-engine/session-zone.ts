@@ -1,6 +1,6 @@
 /** Rust timeline dates use UTC; reject explicit session zones before opening a store. */
 import type { EngineConfig } from '../types.ts';
-import { capabilityMissing } from './errors.ts';
+import { capabilityMissing } from '../engine-capability-errors.ts';
 
 export function requireUtcSession(config: EngineConfig): void {
   const settings = config as EngineConfig & Record<string, unknown>;

@@ -310,7 +310,7 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
       return await real();
     };
     const refuse = async (run: () => Promise<unknown>): Promise<string> => {
-      const { namedRefusalOf } = await import('../../src/core/rust-engine/errors.ts');
+      const { namedRefusalOf } = await import('../../src/core/engine-capability-errors.ts');
       try { await run(); return 'served'; } catch (e) { return `${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`; }
     };
     const first = await refuse(() => withEngineScope(arm.engine, () => withCallerAccess(record, () => arm.engine.findPagesByTitles(['plan'], ['default'], ['note'], { excludePrivate: true }))));
@@ -348,7 +348,7 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     await seeded.insertAccessMember({ id: 'bob-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
     await seeded.putPage('notes/plan', page('Plan'));
     const refuse = async (what: string, run: () => Promise<unknown>): Promise<string> => {
-      const { namedRefusalOf } = await import('../../src/core/rust-engine/errors.ts');
+      const { namedRefusalOf } = await import('../../src/core/engine-capability-errors.ts');
       try { await run(); return `${what} served`; } catch (e) { return `${what}: ${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`; }
     };
     const outcomes = [
@@ -394,7 +394,7 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     // Zero members: the page is plain, the brain unrestricted, so the callerless answers are the baseline's.
     await seeded.putPage('notes/open', page('Open'));
     const outcome = async (what: string, run: () => Promise<unknown>): Promise<string> => {
-      const { namedRefusalOf } = await import('../../src/core/rust-engine/errors.ts');
+      const { namedRefusalOf } = await import('../../src/core/engine-capability-errors.ts');
       try { const value = await run(); return `${what} served:${JSON.stringify(value)}`; } catch (e) { return `${what}: ${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`; }
     };
     const outcomes = [
@@ -444,7 +444,7 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     expect(hiddenPrimary).toBe(true);
     expect(accessPrimary.map(r => `${r.slug}:${r.readable === true}`)).toEqual(['notes/hidden:false']);
     const outcome = async (what: string, run: () => Promise<unknown>): Promise<string> => {
-      const { namedRefusalOf } = await import('../../src/core/rust-engine/errors.ts');
+      const { namedRefusalOf } = await import('../../src/core/engine-capability-errors.ts');
       try { const value = await run(); return `${what} served:${JSON.stringify(value)}`; } catch (e) { return `${what}: ${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`; }
     };
     // Callerless, and a restricted empty-identity caller: the copy must refuse folder_rules_unseeded for both.
@@ -529,7 +529,7 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     expect(await seededStore.storedSeedId()).toBe('seed-sweep');
     await seedCopyPages(seeded);
     const outcome = async (what: string, run: () => Promise<unknown>): Promise<string> => {
-      const { namedRefusalOf } = await import('../../src/core/rust-engine/errors.ts');
+      const { namedRefusalOf } = await import('../../src/core/engine-capability-errors.ts');
       try { const value = await run(); return `${what} served:${JSON.stringify(value)}`; } catch (e) { return `${what}: ${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`; }
     };
     // Every rule-judging callerless read refuses on the copy, by name: the hop after its lineage guard, the page
@@ -572,7 +572,7 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     await seeded.putPage('partners/retired', page('Retired'));
     await seeded.putPage('partners/ruled', page('Ruled'));
     const refuse = async (what: string, run: () => Promise<unknown>): Promise<string> => {
-      const { namedRefusalOf } = await import('../../src/core/rust-engine/errors.ts');
+      const { namedRefusalOf } = await import('../../src/core/engine-capability-errors.ts');
       try { const out = await run(); return `${what} served: ${JSON.stringify(out).slice(0, 80)}`; }
       catch (e) { return `${what}: ${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`; }
     };
@@ -599,7 +599,7 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     // A hand-built reader record (no engine-scope schema note), the same form the reader-only canonical judges by.
     const record = { identity: ['member:bob-example'], privateReadableSources: [], hidePrivate: true, restricted: true } as never;
     const refuse = async (run: () => Promise<unknown>): Promise<string> => {
-      const { namedRefusalOf } = await import('../../src/core/rust-engine/errors.ts');
+      const { namedRefusalOf } = await import('../../src/core/engine-capability-errors.ts');
       try { await run(); return 'served'; } catch (e) { return `${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`; }
     };
     const read = () => withEngineScope(arm.engine, () => withCallerAccess(record, () => arm.engine.findPagesByTitles(['plan'], ['default'], ['note'], { excludePrivate: true })));
@@ -625,7 +625,7 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     await arm.engine.putPage('notes/plan', page('Plan'));
     const nativeStore = true; // the parity arm is native: its store resolves its own flag inside the policy
     const refuse = async (run: () => Promise<unknown>): Promise<string> => {
-      const { namedRefusalOf } = await import('../../src/core/rust-engine/errors.ts');
+      const { namedRefusalOf } = await import('../../src/core/engine-capability-errors.ts');
       try { await run(); return 'served'; } catch (e) { return `${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`; }
     };
     // A labelled-only caller: the fact policy renders the labelled-only conjunct, wider than the reader canonical.
@@ -655,7 +655,7 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     await resetArm(arm);
     const record = { identity: ['member:bob-example'], privateReadableSources: [], hidePrivate: true, restricted: true } as never;
     const refuse = async (run: () => Promise<unknown>): Promise<string> => {
-      const { namedRefusalOf } = await import('../../src/core/rust-engine/errors.ts');
+      const { namedRefusalOf } = await import('../../src/core/engine-capability-errors.ts');
       try { await run(); return 'served'; } catch (e) { return `${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`; }
     };
     const store = (arm.engine as unknown as { openStore(member: string): { brain: Record<string, unknown> } }).openStore('importRelation');
@@ -875,7 +875,7 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     const record = await memberRecord(arm.engine, 'bob-example');
     expect(record.restricted).toBe(true);
     const outcome = async (run: () => Promise<unknown>): Promise<string> => {
-      const { namedRefusalOf } = await import('../../src/core/rust-engine/errors.ts');
+      const { namedRefusalOf } = await import('../../src/core/engine-capability-errors.ts');
       try { await run(); return 'served'; } catch (e) { return `${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`; }
     };
     const engine = arm.engine as unknown as {
@@ -905,7 +905,7 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     const pgArm = arms().find((a) => a.backend === 'pglite');
     if (!arm || !pgArm) return; // the Rust arm is off: this case reads the store directly
     const outcome = async (run: () => Promise<unknown>): Promise<string> => {
-      const { namedRefusalOf } = await import('../../src/core/rust-engine/errors.ts');
+      const { namedRefusalOf } = await import('../../src/core/engine-capability-errors.ts');
       try { await run(); return 'served'; } catch (e) { return `${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`; }
     };
     const open = { identity: [] as string[], privateReadableSources: [] as string[], hidePrivate: true, restricted: false };

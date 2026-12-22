@@ -292,8 +292,8 @@ describe('the strict call sites keep master\'s scope and order', () => {
 
   test('main.ts writes no schema-probe notice for a capability refusal, at both places it wrote one', () => {
     const src = read('src/cli/main.ts');
-    expect(src).toContain("result.status === 'error' && !(await import('../core/rust-engine/errors.ts')).isCapabilityMissing(result.error)");
-    expect(src).toContain("if (!(await import('../core/rust-engine/errors.ts')).isCapabilityMissing(err)) writeCliNotice(migrationsNotice(`Schema probe failed (unexpected)");
+    expect(src).toContain("result.status === 'error' && !(await import('../core/engine-capability-errors.ts')).isCapabilityMissing(result.error)");
+    expect(src).toContain("if (!(await import('../core/engine-capability-errors.ts')).isCapabilityMissing(err)) writeCliNotice(migrationsNotice(`Schema probe failed (unexpected)");
   });
 
   test('loops-store sends every write through the engine\'s members, one call each, and no longer writes open_loops itself', () => {

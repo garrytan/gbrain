@@ -6,7 +6,7 @@
  */
 import { sanitizeText } from '../batch-rows.ts';
 import type { ChunkInput } from '../types.ts';
-import { capabilityMissing } from './errors.ts';
+import { capabilityMissing } from '../engine-capability-errors.ts';
 import type { StoreBrain } from './store.ts';
 
 /** The model PGLite stamps on a chunk that names none: the gateway's, else the brain's `embedding_model` config, else `unconfigured`. */

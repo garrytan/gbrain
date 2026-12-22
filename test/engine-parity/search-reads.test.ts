@@ -26,7 +26,7 @@ import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, seedPage } from './chunk-fixtures.ts';
 import { structuralExactLookup } from '../../src/core/search/exact-lookup.ts';
 import { hybridSearch, _resetSupersedeProbeForTests } from '../../src/core/search/hybrid.ts';
-import { namedRefusalOf } from '../../src/core/rust-engine/errors.ts';
+import { namedRefusalOf } from '../../src/core/engine-capability-errors.ts';
 
 const { parityTest } = parityArms(testBackends());
 

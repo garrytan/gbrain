@@ -4,7 +4,7 @@ import { newMirrorCounters } from '../../src/shadow/mirror.ts';
 import { mergeItems, nextSeq, type Invalidation, type InvalidationBatch, type InvalidationSink } from '../../src/shadow/invalidations.ts';
 import { wrapShadowEngine, type ShadowSink } from '../../src/shadow/wrapper.ts';
 import { createWriteSampler } from '../../src/shadow/write-capture.ts';
-import { WRITE_MAP } from '../../src/shadow/write-map.ts';
+import { WRITE_MAP } from '../../src/core/engine-write-map.ts';
 import { withStoredSlug } from '../../src/core/utils.ts';
 
 export interface FollowHarness<E extends BrainEngine> {

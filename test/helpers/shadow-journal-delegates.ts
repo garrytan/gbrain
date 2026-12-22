@@ -14,7 +14,7 @@ import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { WriteCompletion } from '../../src/core/engine-sql/persistence-journal.ts';
 import { journalItems, journalWriteItems } from '../../src/shadow/follow.ts';
-import { sqlWrites } from '../../src/shadow/sql-writes.ts';
+import { sqlWrites } from '../../src/core/sql-writes.ts';
 import { JOURNAL_MEMBER_STATEMENTS } from '../../src/shadow/write-capture.ts';
 
 export interface Recorded { sql: string; params: unknown }

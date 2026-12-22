@@ -22,7 +22,7 @@ import { basisEmbedding, parityArms, sorted } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { computeTrajectoryStats } from '../../src/core/trajectory.ts';
 import { computeFounderScorecard } from '../../src/commands/founder-scorecard.ts';
-import { namedRefusalOf } from '../../src/core/rust-engine/errors.ts';
+import { namedRefusalOf } from '../../src/core/engine-capability-errors.ts';
 
 const { parityTest } = parityArms(testBackends());
 

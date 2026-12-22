@@ -4,7 +4,7 @@
  */
 import type { Capability } from '../../engine-capabilities.ts';
 import { RetryAbortError } from '../../retry.ts';
-import { capabilityMissing, nameRefusal, type NamedRefusal } from '../errors.ts';
+import { capabilityMissing, nameRefusal, type NamedRefusal } from '../../engine-capability-errors.ts';
 import { RUST_ENGINE_MEMBERS } from '../members.ts';
 import { mapStoreError, type StoreErrorContext } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';

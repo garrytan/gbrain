@@ -18,8 +18,8 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSy
 import { join } from 'node:path';
 import { flushDirectory, flushFile } from '../core/fs-durable.ts';
 import { readEpochRaw, withLock } from './evidence-epoch.ts';
-import { sqlWrites } from './sql-writes.ts';
-import { memberKind, UNMAPPED_WRITE_MEMBERS, WRITE_MAP } from './write-map.ts';
+import { sqlWrites } from '../core/sql-writes.ts';
+import { memberKind, UNMAPPED_WRITE_MEMBERS, WRITE_MAP } from '../core/engine-write-map.ts';
 import { WRITE_NAMED_FAMILIES } from '../core/engine-swap/readiness.ts';
 
 export const PILOT_WRITES: ReadonlySet<string> = new Set([

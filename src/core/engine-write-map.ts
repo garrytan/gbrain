@@ -1,6 +1,7 @@
 /**
- * The write map (shadow follow, plan PR 1): for every BrainEngine member that changes the primary brain, which rows or
- * relations it changed, so the wrapper can tell the follower what to re-read after the commit.
+ * The write map: for every BrainEngine member that changes the brain, which rows or relations it changed. Two callers:
+ * the read-only guard (read-only-engine.ts) blocks every member `memberKind` does not call a read, and shadow follow
+ * (src/shadow/follow.ts) tells the follower what to re-read after the commit.
  *
  * A spec has `tables` (what the member can write at all: the relation-level answer when the wrapper cannot or should
  * not be precise, and what a rejected standalone call publishes) and a `plan(args, result)` returning targets, or

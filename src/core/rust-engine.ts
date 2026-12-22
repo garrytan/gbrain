@@ -21,7 +21,7 @@ import type { BrainEngine, TransactionOptions } from './engine.ts';
 import { ENGINE_ROOT } from './engine-root.ts';
 import type { Capability, EngineCapabilities } from './engine-capabilities.ts';
 import type { EngineConfig } from './types.ts';
-import { capabilityMissing } from './rust-engine/errors.ts';
+import { capabilityMissing } from './engine-capability-errors.ts';
 import { requireUtcSession } from './rust-engine/session-zone.ts';
 import { opError } from './ops/contract.ts';
 import { transactionAborted } from './postgres-engine/transaction-abort.ts';

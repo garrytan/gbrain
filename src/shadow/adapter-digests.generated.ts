@@ -3,7 +3,7 @@
 // One SHA-256 per shadow adapter file; src/shadow/adapter-identity.ts turns them into the shadow adapter version.
 
 export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
-  ["chunk-input.ts", "ea2f75a0920e61bb8a1e3e67df4086afa0de79dfa29e32dd216025bb4cda2df5"],
+  ["chunk-input.ts", "af9b10a12f4846e2525dc362b11646adb52b2693dad771f3ebeb3fab1f88ba50"],
 
   ["members.ts", "6a6ee11bde17f8cae46ef1c498bf86d9b6f04d577d2ff76b8ee3aeb14363b5c5"],
 
@@ -31,7 +31,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-codec.ts", "947fc3103fa3cfbf45f19bbc48907900d968646219950bc61065fabeab8d5674"],
 
-  ["store-errors.ts", "3606e7cfa071033eb27503e5a878be79770bd1ccffe77067a0fe1c376a65ad6c"],
+  ["store-errors.ts", "e07af72ed70d35561bbfd13c42650256fff8b15b4fab21bac4913d0af7a48eab"],
 
   ["store-members/access-identity.ts", "1a6cd249244953ce48bc67d14ea543112e52b0e6194847b3608ca1f8d411eb67"],
 
@@ -89,7 +89,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/code-edges.ts", "bf2fa96042aebdc1fea98f6b4a0c1356436f960773a8a2e172ab7b211d586655"],
 
-  ["store-members/common.ts", "db79100ede54ab88d05575ee46cf104e9b2c78de19544ce55331fef1029b7bff"],
+  ["store-members/common.ts", "a231553eb8630c734e3fb29843e01df262a9e2d5a0e8fbb95282e953d1fc2f78"],
 
   ["store-members/config.ts", "c3372f2a139d828d93b0f97172ab935d38b9be2d22536040ef3a10faa646841f"],
 
@@ -165,7 +165,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/git-holds.ts", "8e628d5ad91ff6432847d1f61293863dc1332a5611245bed60b800975c5c8b99"],
 
-  ["store-members/graduation-catalog.ts", "5f5be6fd9015a05d267bc719cc79935492e95b26b4445053d372c5e1ae57fbc7"],
+  ["store-members/graduation-catalog.ts", "34197de2f286579871fdbc2002ef1f50b962cbe0962a2db3cd340c71a6200023"],
 
   ["store-members/graduation-drain.ts", "58b5d68e28bcc072c97454a62a77bfd3253d24056922384786e8249701bd54a5"],
 
@@ -203,7 +203,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/list-reads.ts", "77038b1e530cfc873023ad02e2f3086250d53a85ee62fb9e451beb21166261e4"],
 
-  ["store-members/managed-hold.ts", "1652b10ea86d448389f57eedb406280433e01f1c574917250489c488a7c7b614"],
+  ["store-members/managed-hold.ts", "27fb90ee87431fee730259c25dbc9bf6bf45c938569f575be52516b852a4a440"],
 
   ["store-members/managed-sync-store.ts", "e4942a583becb4e22ae89a9b605c1c3324df733b7c0ae8fcde8a69ff83baeaa3"],
 
@@ -339,7 +339,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/track2-repair.ts", "8c37f75e3bee3a4a9d68fa69f102573ee42003b457cb4ae6af6acc4d5eb154e4"],
 
-  ["store-members/transactions.ts", "76e11e4726b91e0498a82a915f1e3decb17e593b945f2c6e2e9b35a08c95dee3"],
+  ["store-members/transactions.ts", "b94d4d992c3f0ce0d8c69f8678730442541949352fd8bf72636e37f2e568a931"],
 
   ["store-members/trust-fence.ts", "1d98db71fd437a258868a4a6e85a3a3c5a2f5a7aa1b84e62af8dcdcb5be6e86e"],
 

@@ -41,7 +41,7 @@ import { getLedgerAction, logAction, LEDGER_OWNER_ONLY_KEY } from '../src/core/l
 import { OWNER_MEMBER_KEY, withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { addMember } from '../src/core/access/members.ts';
 import { ownerWriteAgentMarker, withDelegatedAgentMarker } from '../src/core/interaction.ts';
-import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
+import { capabilityMissing } from '../src/core/engine-capability-errors.ts';
 import { runPolicy } from '../src/commands/policy.ts';
 import { runPages } from '../src/commands/pages.ts';
 import { purgeInsideRestoreWindow } from '../src/core/policy/effects.ts';

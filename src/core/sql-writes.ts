@@ -1,6 +1,7 @@
 /**
- * Finds the tables a raw SQL string writes (shadow follow, plan PR 1). The wrapper runs this on every `executeRaw`
- * call so a raw write the engine members do not cover still reaches the follower as a relation-level invalidation.
+ * Finds the tables a raw SQL string writes. The read-only guard (read-only-engine.ts) refuses SQL this names as a write.
+ * The shadow follow wrapper runs it on every `executeRaw` call, so a raw write the engine members do not cover still
+ * reaches the follower as a relation-level invalidation.
  *
  * One lexer pass drops comments and turns string literals (quoted, E'..', dollar-quoted) into plain tokens, so a keyword
  * inside text never counts and a `--` inside a string does not hide the statement after it. Every statement is then

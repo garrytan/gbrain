@@ -22,7 +22,7 @@ import { canonicalJson, decodeValue, encodeValue, escapedObject } from './codec.
 import type { CaptureRecord } from './capture.ts';
 import { ReplayError } from './replay-errors.ts';
 import { SHADOW_READ_MEMBERS } from './reads.ts';
-import { memberKind } from './write-map.ts';
+import { memberKind } from '../core/engine-write-map.ts';
 import { RUST_ENGINE_MEMBERS } from '../core/rust-engine/members.ts';
 
 export const REPLAY_REPORT_VERSION = 1;
@@ -401,7 +401,7 @@ const POSITIONAL_SOURCE_MEMBERS = new Set(['refreshPageBody', 'replaceDerivedAli
 
 /**
  * Whether the read-back sweep skips a replayed member as a read: a shadow read, a member named like a read, or any
- * member the capture classifies as a read (write-map.ts `memberKind`), so a read such as `hasNonOwnerAccessHolder`
+ * member the capture classifies as a read (engine-write-map.ts `memberKind`), so a read such as `hasNonOwnerAccessHolder`
  * never puts its argument on the sweep's page list.
  */
 export function replayReadsOnly(member: string): boolean {

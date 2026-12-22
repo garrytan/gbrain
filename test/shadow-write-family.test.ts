@@ -24,8 +24,8 @@ import { createWriteSampler } from '../src/shadow/write-capture.ts';
 import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
 import { newMirrorCounters } from '../src/shadow/mirror.ts';
 import { PURE_LOCK, sampleQualifyingWeight, sampleWeight } from '../src/shadow/write-compare.ts';
-import { sqlWrites } from '../src/shadow/sql-writes.ts';
-import { memberKind } from '../src/shadow/write-map.ts';
+import { sqlWrites } from '../src/core/sql-writes.ts';
+import { memberKind } from '../src/core/engine-write-map.ts';
 import * as readiness from '../src/core/engine-swap/readiness.ts';
 
 type Line = { t: string; op: string; outcome: string; family: string };

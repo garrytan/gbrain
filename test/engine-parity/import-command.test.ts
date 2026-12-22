@@ -26,7 +26,7 @@ import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { runImport } from '../../src/commands/import.ts';
 import { importImageFile } from '../../src/core/import-file.ts';
-import { capabilityMissing, isCapabilityMissing } from '../../src/core/rust-engine/errors.ts';
+import { capabilityMissing, isCapabilityMissing } from '../../src/core/engine-capability-errors.ts';
 import { RUST_ENGINE_MEMBERS } from '../../src/core/rust-engine/members.ts';
 import type { Capability } from '../../src/core/engine-capabilities.ts';
 

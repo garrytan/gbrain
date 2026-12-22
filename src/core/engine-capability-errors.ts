@@ -6,8 +6,8 @@
  *
  * `detail` is caller-safe key=value text: the member, the capability, the outcome and what was written.
  */
-import { opError, type OperationError } from '../ops/contract.ts';
-import type { Capability } from '../engine-capabilities.ts';
+import { opError, type OperationError } from './ops/contract.ts';
+import type { Capability } from './engine-capabilities.ts';
 
 /** What a refusal left behind: `none` when the check ran before any work. */
 export type CapabilityOutcome = 'none' | 'partial' | 'unknown';

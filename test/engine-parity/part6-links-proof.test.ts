@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import type { BrainEngine, LinkBatchInput } from '../../src/core/engine.ts';
 import type { RelationshipStateRow } from '../../src/core/link-relationships.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
-import { namedRefusalOf } from '../../src/core/rust-engine/errors.ts';
+import { namedRefusalOf } from '../../src/core/engine-capability-errors.ts';
 import { openRustEngine } from '../../src/core/rust-engine.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';

@@ -9,7 +9,7 @@
  * affected. An engine with no readable capability set fails closed when its kind is `rust`.
  */
 import type { OperationError } from '../core/ops/contract.ts';
-import { capabilityMissing } from '../core/rust-engine/errors.ts';
+import { capabilityMissing } from '../core/engine-capability-errors.ts';
 
 export function remoteAccessRefusal(
   engine: { readonly kind?: unknown; readonly capabilities?: unknown },

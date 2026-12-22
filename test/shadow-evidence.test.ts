@@ -331,7 +331,7 @@ describe('reads', () => {
   });
 
   test('capability_missing rows count by reason, a named refusal apart from its capability, and the report prints them', () => {
-    // A served member that refuses one call names the case (rust-engine/errors.ts NamedRefusal); the swap report counts it apart, never silently.
+    // A served member that refuses one call names the case (engine-capability-errors.ts NamedRefusal); the swap report counts it apart, never silently.
     const { dir, epoch } = epochDir();
     const why = (reason: string | undefined, n: number): ShadowLedgerRow[] => rowsOf(epoch, 'getTimeline', { capability_missing: n }).map((r) => (reason ? { ...r, reason } : r));
     put(dir, [...why('timeline:owner_only_lineage', 2), ...why('timeline:suppress_flagged_unseeded', 1), ...why('pages:withdrawal_overlay', 1), ...why('timeline', 3), ...why(undefined, 1),

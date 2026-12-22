@@ -16,7 +16,7 @@ import { originAlreadyClaimed } from '../persistence/origin-guard.ts';
 import { PageMissingError } from '../engine-errors.ts';
 import { PageRevisionConflictError } from '../page-state/types.ts';
 import { READ_ONLY_SQLSTATE } from '../postgres-engine/read-write-transactions.ts';
-import { capabilityMissing } from './errors.ts';
+import { capabilityMissing } from '../engine-capability-errors.ts';
 
 export interface StoreErrorContext {
   member: string;
