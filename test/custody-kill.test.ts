@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { cpSync, readdirSync, readFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cleanMachines, findLeaks, machine, piped, type Machine } from './helpers/custody-home.ts';
 
@@ -53,6 +53,32 @@ describe('a real kill at every step', () => {
       expect(findLeaks(m.gbrain, [Buffer.from('first value that is long'), Buffer.from('second value that is long')])).toEqual([]);
     });
   }, 120_000);
+
+  test('init never deletes a key that something else put where its own would have gone', async () => {
+    const other = machine(); await other.init();
+    const foreign = readFileSync(other.state().machine_key.path);
+    let swapped = 0;
+    await atEveryStep(async () => {
+      const m = machine();
+      return { m, key: '', args: ['init', '--recovery-out', join(m.root, 'recovery.key'), '--machine-key', join(m.root, 'mine.key'), '--json'] };
+    }, async (m, _key, step) => {
+      const path = join(m.root, 'mine.key');
+      const placed = existsSync(m.custody) ? false : (writeFileSync(path, foreign, { mode: 0o600 }), true);
+      const next = await m.run(['init', '--recovery-out', join(m.root, 'second.key')]);
+      if (!placed) return;
+      swapped++;
+      expect([step, next.exit, existsSync(path) && readFileSync(path).equals(foreign)]).toEqual([step, 0, true]);
+      expect(readdirSync(m.gbrain).filter(name => name.startsWith('custody.new-'))).toEqual([]);
+    });
+    expect(swapped).toBeGreaterThan(0);
+  }, 120_000);
+
+  test('a credentials folder with only an old set in it is damaged, not new', async () => {
+    const m = machine();
+    mkdirSync(join(m.creds, '.old-20260101T000000Z'), { recursive: true, mode: 0o700 });
+    const done = await m.run(['init', '--recovery-out', join(m.root, 'recovery.key')]);
+    expect([done.exit === 0, existsSync(m.custody), existsSync(join(m.root, 'recovery.key'))]).toEqual([false, false, false]);
+  });
 
   test('a first restore leaves no store or the whole store', async () => {
     const a = machine(); const { key } = await a.init();

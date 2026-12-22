@@ -141,7 +141,7 @@ export function storeStatus(dirs: CustodyDirs): 'absent' | 'present' | 'damaged'
   if (existsSync(switchPath(dirs))) return 'damaged';
   if (existsSync(statePath(dirs))) return 'present';
   if (existsSync(dirs.custody) || sealedFilesIn(dirs).length > 0
-    || listFolder(dirs.home).some(name => name.startsWith('custody.old-'))) return 'damaged';
+    || listFolder(dirs.home).some(name => name.startsWith('custody.old-')) || listFolder(dirs.creds).some(name => name.startsWith('.old-'))) return 'damaged';
   return 'absent';
 }
 
@@ -226,7 +226,7 @@ export async function sweepUnpublished(dirs: CustodyDirs): Promise<void> {
   const inUse = recordAt(statePath(dirs))?.machine_key.id;
   for (const name of listFolder(dirs.home).filter(item => /^custody\.new-[0-9a-f]+$/.test(item))) {
     const made = recordAt(join(dirs.home, name, 'state.json'))?.machine_key;
-    if (made && made.id !== inUse) try { await openMachineKey(made); rmSync(made.path, { force: true }); } catch { /* not written yet, or not that key */ }
+    if (made && made.id !== inUse) try { if ((await openMachineKey(made)).recipient === made.recipient) rmSync(made.path, { force: true }); } catch { /* not written yet, or not that key */ }
     rmSync(join(dirs.home, name), { recursive: true, force: true });
   }
   if (storeStatus(dirs) === 'absent') for (const name of stagedFoldersIn(dirs)) rmSync(join(dirs.creds, name), { recursive: true, force: true });
