@@ -330,8 +330,8 @@ async function storedSlug(deps: GoogleSyncDeps, slug: string | null): Promise<st
  * a DIFFERENT contact (name collision — two "John Smith"s) must neither be
  * rewritten nor deleted; the colliding contact gets a disambiguated slug.
  * An unmanaged brain can hold the page in the database, in the checkout or in
- * both; when the two name different contacts the contact is refused, so
- * neither copy is rewritten, moved or retired.
+ * both; when the file names a contact the stored page does not, the contact is
+ * refused, so neither copy is rewritten, moved or retired.
  */
 async function contactOwner(deps: GoogleSyncDeps, relPath: string): Promise<string | null> {
   const slug = slugifyPath(relPath);
@@ -339,11 +339,11 @@ async function contactOwner(deps: GoogleSyncDeps, relPath: string): Promise<stri
   const id = page?.frontmatter?.google_contact_id;
   const stored = page ? (typeof id === 'string' ? id : 'hand-authored') : null;
   const filePath = join(deps.cfg.dir, relPath);
-  if (deps.managed || stored === 'hand-authored' || !existsSync(filePath)) return stored;
+  if (deps.managed || !existsSync(filePath)) return stored;
   const m = readFileSync(filePath, 'utf-8').match(/^google_contact_id:\s*(?:"([^"]+)"|'([^']+)'|([^\s#]+))/m);
   const onDisk = m ? (m[1] ?? m[2] ?? m[3]!) : 'hand-authored';
   if (stored !== null && onDisk !== 'hand-authored' && onDisk !== stored) {
-    throw opError('contact_page_owned', `Contact page ${relPath} names one contact in the database and another in its checkout file.`,
+    throw opError('contact_page_owned', `The stored contact page and the checkout file at ${relPath} disagree about which contact they belong to.`,
       `Neither copy was changed, and the contact is retried on the next sync and held after repeated refusals. Compare the file with gbrain get ${slug}, then keep the right one: re-save the stored page, or import the file with gbrain sync.`);
   }
   return onDisk;

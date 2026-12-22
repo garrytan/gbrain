@@ -189,7 +189,6 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     baseSlug: () => (render ? appleBaseSlug(render, cfg.contactsDir) : null),
     tombstoneSlugs: () => appleTombstoneSlugs(id, cfg.contactsDir),
     render: (disambiguate: boolean) => (render ? renderAppleContactPage(render, disambiguate, cfg.contactsDir) : null),
-    separatePages: (fromSlug: string, toSlug: string) => storedContactPagesSeparate(engine, sourceId, fromSlug, toSlug),
     write: async (relPath: string, markdown: string, movedFrom?: string) => {
       await publishConnectorPage(ctx, { relPath, movedFrom, markdown: connectorRender(markdown, { path: relPath, [APPLE_CONTACT_ID_KEY]: id }),
         commitMessage: `apple-contacts(${sourceId}): ${relPath}`, privateMessage: `apple-contacts(${sourceId}): ${relPath} is private; database only`,
@@ -202,7 +201,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     },
     remove: removePage,
     skippedHandAuthored: (relPath: string) => log(`[apple-contacts] skipping hand-authored ${relPath}`),
-    applied: () => {},
+    applied: () => {}, separatePages: (fromSlug: string, toSlug: string) => storedContactPagesSeparate(engine, sourceId, fromSlug, toSlug),
   });
 
   /** Link (or unlink) one contact page and decide its person-page facts from what the page now holds. */
