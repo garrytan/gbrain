@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { cronScriptIsGone, crontabFromListing, decodeCrontab, encodeCrontab, otherBrainAbove, selectedCronBrain, splitCronLine } from '../src/core/crontab.ts';
+import { cronScriptIsGone, crontabFromListing, decodeCrontab, encodeCrontab, otherBrainAbove, selectedCronBrain, splitCronLine } from '../src/commands/crontab.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const CLI = resolve(import.meta.dir, '..', 'src', 'cli.ts');

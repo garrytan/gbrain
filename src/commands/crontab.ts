@@ -5,14 +5,14 @@
  */
 import { mkdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { canonicalDir } from './autopilot-paths.ts';
-import { HOST_BRAIN_ID } from './brain-registry.ts';
-import { resolveBrainId } from './brain-resolver.ts';
-import { getCliOptions } from './cli-options.ts';
-import { sameDatabase } from './cli-socket/identity.ts';
-import { gbrainPath, loadConfig } from './config.ts';
-import { acquireNativeLockSync } from './persistence/native-lock.ts';
-import { spawnSync } from './spawn.ts';
+import { canonicalDir } from '../core/autopilot-paths.ts';
+import { HOST_BRAIN_ID } from '../core/brain-registry.ts';
+import { resolveBrainId } from '../core/brain-resolver.ts';
+import { getCliOptions } from '../core/cli-options.ts';
+import { sameDatabase } from '../core/cli-socket/identity.ts';
+import { gbrainPath, loadConfig } from '../core/config.ts';
+import { acquireNativeLockSync } from '../core/persistence/native-lock.ts';
+import { spawnSync } from '../core/spawn.ts';
 
 /** Text for a table's bytes. In a line that is not UTF-8, each byte above 0x7F becomes a lone surrogate, which `encodeCrontab` turns back into that byte. */
 export function decodeCrontab(bytes: Buffer): string {

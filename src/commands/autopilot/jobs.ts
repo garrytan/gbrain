@@ -9,7 +9,7 @@ import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs';
 import { homedir } from 'os';
 import { dirname, isAbsolute, join, resolve as resolvePath } from 'path';
 import { execSync } from '../../core/spawn.ts';
-import { cronScriptIsGone, linesLeftNotice, readUserCrontab, splitCronLine } from '../../core/crontab.ts';
+import { cronScriptIsGone, linesLeftNotice, otherBrainAbove, readUserCrontab, selectedCronBrain, splitCronLine, withCronLine, withoutCronLines } from '../crontab.ts';
 import {
   autopilotLaunchdLabel,
   autopilotWrapperOwner,
@@ -78,7 +78,7 @@ function autopilotCronCommands(job: AutopilotJob, brainHome: string): string[] {
 }
 
 /** The line `--install` writes for this brain. */
-export const autopilotCronLine = (job: AutopilotJob): string => `${AUTOPILOT_CRON_SCHEDULE} ${autopilotCronCommands(job, job.homeDir)[0]}`;
+const autopilotCronLine = (job: AutopilotJob): string => `${AUTOPILOT_CRON_SCHEDULE} ${autopilotCronCommands(job, job.homeDir)[0]}`;
 
 /**
  * What a crontab line is to this brain (#5195, #12798). `written`: byte for
@@ -101,6 +101,30 @@ export function autopilotCronLineOf(line: string, job: AutopilotJob): 'written' 
 /** Does this crontab line run this brain's autopilot the way gbrain sets it up, on any schedule? */
 export function cronLineBelongsToBrain(line: string, job: AutopilotJob): boolean {
   return autopilotCronLineOf(line, job) !== null;
+}
+
+/** The crontab `--install` leaves, what to tell the user first, and, when it changes nothing, the line already there. Throws when a line could not run this brain. */
+export function autopilotCronInstall(table: string, job: AutopilotJob): { table: string; notes: string[]; exists: { line: number; rescheduled: boolean } | null } {
+  const cronLine = autopilotCronLine(job);
+  if (/[\r\n]/.test(cronLine)) throw new Error('the path of this brain or its log contains a line break, which a crontab line cannot hold. Move the brain to a path without one');
+  const runsThisBrain = (l: string) => cronLineBelongsToBrain(l, job) && autopilotWrapperOwner(scriptWrapperPath(l), job.homeDir).owner === 'own';
+  // A line a release wrote for this brain is stale when it predates the
+  // brain's marker (a pre-#5195 shared line) or runs a wrapper that is not
+  // this brain's current one (the brain moved): it is replaced, never
+  // duplicated. A line whose schedule the user changed is theirs to keep.
+  const stale = (l: string) => l !== cronLine && autopilotCronLineOf(l, job) === 'written';
+  const kept = withoutCronLines(table, stale);
+  const lines = kept.split('\n');
+  const own = lines.findLastIndex(runsThisBrain);
+  const otherBrain = otherBrainAbove(own < 0 ? lines : lines.slice(0, own), selectedCronBrain(job.homeDir));
+  if (otherBrain) throw new Error(otherBrain);
+  const replaced = table.split('\n').filter(stale).length;
+  const notes = [
+    ...(replaced > 0 ? [`Replacing ${replaced} crontab line(s) that ran this brain from an older install with its current line.`] : []),
+    ...[autopilotLinesLeftNotice(kept, runsThisBrain)].filter(note => note !== null),
+  ];
+  if (own < 0) return { table: withCronLine(kept, cronLine), notes, exists: null };
+  return { table: kept, notes, exists: kept === table ? { line: own + 1, rescheduled: lines[own] !== cronLine } : null };
 }
 
 /** Names, by number, the lines of `table` that mention autopilot and are not `ours`. Null when there are none. */

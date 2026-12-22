@@ -28,7 +28,7 @@ import { detectExecutionEnvironment, type ExecutionEnvironment } from '../core/e
 import { escapeXml, refuseSymlink, resolveServeGbrainCommand, systemdArg, systemdSpecifierEscape } from '../core/serve-service.ts';
 import { defaultCommandRunner, type CommandRunner } from '../core/tailscale.ts';
 import { isConsentRefusal, printConsentRefusal, requireConsent } from '../core/consent.ts';
-import { cronScriptIsGone, crontabFromListing, decodeCrontab, encodeCrontab, linesLeftNotice, lockCrontab, otherBrainAbove, splitCronLine, withCronLine, withoutCronLines } from '../core/crontab.ts';
+import { cronScriptIsGone, crontabFromListing, decodeCrontab, encodeCrontab, linesLeftNotice, lockCrontab, otherBrainAbove, splitCronLine, withCronLine, withoutCronLines } from './crontab.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { writeCliError } from '../cli/cli-error.ts';
 import { opError } from '../core/ops/contract.ts';
