@@ -6,6 +6,12 @@ brain of yours still uses it, `scripts/recover-rust-brain.ts` exports everything
 Most people never had one. A Postgres or PGLite brain needs nothing from this page, even if you once ran
 `gbrain engine shadow`: that kept a second copy beside your brain, and your brain itself is unchanged.
 
+## Ask your agent
+
+> My gbrain config names the retired Rust engine. Follow docs/guides/recover-old-rust-brain.md in the gbrain repository:
+> export the brain to a new folder, tell me what the manifest says was exported and what was not readable, and ask me before
+> you import anything or save any fact again. Do not delete or change the old brain folder.
+
 ## Export it
 
 1. Stop every gbrain process that uses the brain.
@@ -20,7 +26,7 @@ Most people never had one. A Postgres or PGLite brain needs nothing from this pa
 
 The script needs no old gbrain and downloads nothing. It works on every platform Bun runs on. It copies the record file,
 checks the checksum of every part, and reads the copy. It never writes to the old brain. Only you can read the output
-folder. The export needs free space for that copy and for the text itself.
+folder. The export needs free space for that copy and for the text itself, and a brain of any size works.
 
 | Exit code | Meaning |
 |---|---|
@@ -37,6 +43,7 @@ folder. The export needs free space for that copy and for the text itself.
 | `owner-only-pages/<source>/` | Live pages that only the owner could read | Yes, but the mark is lost |
 | `deleted-pages/<source>/` | Pages that had been deleted | Yes, but that brings them back |
 | `records/<type>.jsonl` | Every record of the brain, one JSON object per line | No, for reading only |
+| `<folder>/_by-id/<source>/` | Pages of that folder that `gbrain import` would skip or save under another name | One at a time, see below |
 | `backup-files/` | For a backup: the other files it held, such as the notes folder | Copy them where you want them |
 | `manifest.json` | Counts per record type, what was unreadable, and the size and SHA-256 of every file | No |
 
@@ -47,6 +54,16 @@ gbrain init --pglite
 gbrain import ~/old-brain-export/pages/default
 ```
 
+`_by-id/` holds a page whose name is not a path `gbrain import` accepts: it has a colon, for example, is in a folder named
+`build`, or differs from another page only in upper and lower case. `manifest.json` lists each one under `pages_by_id`, with
+its file and its name, the slug. Save them one at a time:
+
+```bash
+gbrain put 'work:notes/plan' < ~/old-brain-export/pages/_by-id/default/12.md
+```
+
+A slug with a space or a question mark is no longer allowed. Pick a new one, and change the `slug:` line in the file to match.
+
 An import carries over a page's text, title, type, tags, timeline and frontmatter. These come out only as JSON, because
 gbrain has no import for them: facts, takes, link context, open loops and the reasons they were closed, raw data, the
 ingest log, jobs, settings, page versions and access rules. Give the files to your agent, or read them yourself, and save
@@ -54,14 +71,17 @@ again what still matters.
 
 Before you do, look at two labels on each line:
 
-- `"status": "withdrawn_or_expired"` on a fact means it was withdrawn or is no longer true. Do not save it as current.
-- `"owner_only": true` means people you share the brain with could not see it. The same goes for a fact whose
-  `visibility` is `private`.
+- `status` on a fact. Save it again as current only when this says `active`. `withdrawn_or_expired` means it was withdrawn,
+  replaced, past its end date or from a deleted page. `unconfirmed` means the script could not tell; check it yourself.
+  `status_reason` says why.
+- `"owner_only": true` means people you share the brain with could not see it. `"owner_only": "unknown"` means the record
+  names no page, fact or take, so the script could not tell. Treat it as owner-only until you have read it. The same goes for
+  a fact whose `visibility` is `private`.
 
 The label comes from the marks and source settings saved in the brain, including source settings a restore kept aside.
 
-Some early shadow copies do not record which pages were owner-only. Then the manifest says
-`"owner_only_unknown": true` and every live page is in `owner-only-pages/`.
+A shadow copy does not say reliably which pages were owner-only. For one, the manifest says `"owner_only_unknown": true`, every
+record is labelled owner-only and every live page is in `owner-only-pages/`. Your Postgres or PGLite brain has the right marks.
 
 ## The JSON files
 
@@ -70,7 +90,7 @@ Each line of `records/<type>.jsonl` holds:
 - `record`: the record exactly as the engine stored it, with every field and id. A record whose fields are all in its key
   has `null` here.
 - `kind`, `key_hex` and, when the key is text, `key_parts`: the record type and its key.
-- Labels worked out from other records: `status`, `page_slug`, `from_slug`, `to_slug`, `owner_only`, `page_deleted`.
+- Labels worked out from other records: `status`, `status_reason`, `page_slug`, `from_slug`, `to_slug`, `owner_only`, `page_deleted`.
 
 Records point at each other by the ids inside `record`, such as `page_id`, `fact_id` or `source_id`. Times that end in `_us`
 are microseconds since 1970. An attachment appears in `files.jsonl` with its name, storage path and hash; the engine never
@@ -86,7 +106,10 @@ still encrypted. Settings are exported as they are, so `config.jsonl` can hold a
 
 - `corrupt`: part of the record file is damaged. Try a backup of the brain.
 - `store_in_use`: something wrote to the brain during the copy. Stop it and run the script again.
-- `unknown_format`: no released gbrain wrote this brain. Use the build that made it.
+- `unknown_format`: the script does not know this store format. One release, v0.60.766.0, wrote format 5, but only for shadow
+  copies, so your Postgres or PGLite brain still has everything. Any other format came from an unreleased build; use that build.
+- `output_exists`: the output folder, or one with `.partial` added to its name, is already there. Name a new folder, or delete the
+  `.partial` one if no export is running.
 
 The engine's full source stays in this repository under the tag `archive/legacy-rust-engine`, and v0.60.881.0 is a release
 that can still open such a brain:
