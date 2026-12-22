@@ -68,15 +68,21 @@ gbrain library cite "cit:v1:sf-newspapers-1906:..."
 
 ## Coverage & Freshness Semantics
 
-Library search distinguishes four honest data states from runtime failures:
+Library search distinguishes four honest data states from runtime failures. A default search reports a
+state only alongside matching passages; name the library (`libraries`, `library_pins` or
+`include_libraries: true`, or `--libraries <slug>` on the CLI) to get states when nothing matched:
 
-1. `missing_issue` — the requested window overlaps a declared `known_missing_issues` gap.
+1. `missing_issue` — the requested date window (`since`/`until`) overlaps a declared `known_missing_issues` gap.
 2. `incomplete_ocr` — issues exist in the window with `partial` or `missing_text_layer` OCR.
 3. `unknown_inventory` — the corpus has `inventory_complete: false` or lies outside declared bounds.
-4. `searched_no_match` — inventory and OCR are verified complete for the queried scope with zero matching passages.
+4. `searched_no_match` — inventory and OCR are verified complete for the explicitly named scope with zero matching passages.
 
-Runtime failures (`library_deadline_exceeded`, `library_index_unavailable`,
-`library_range_not_supported`, `library_range_read_failed`) surface formal degraded notices or structured errors instead of false "no coverage" claims.
+With a named library, a search that fails at runtime reports a degraded notice
+(`library_deadline_exceeded` or `library_index_unavailable`) instead of a false "no coverage" claim.
+A default search stays silent about the failure and returns the personal results alone, so missing
+library evidence there is not proof of no match: retry with `--libraries <slug>`, or run
+`gbrain doctor --only libraries --json`. Reopening a citation with `library_cite` returns a structured
+error such as `library_range_not_supported`.
 
 ## Security, Revocation & Personal Memory Isolation
 
