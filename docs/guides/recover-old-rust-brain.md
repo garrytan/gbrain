@@ -181,7 +181,8 @@ that one: the lines above it, between the two `---`, keep the page private.
 
 The `status` on each line helps:
 
-- `withdrawn_or_expired`: the fact was withdrawn, replaced, held back by a purge, or is past its end date. `status_reason` says which.
+- `withdrawn_or_expired`: the fact was withdrawn, replaced, held back by a purge, or is past its end date. `status_reason` says why, but it
+  does not tell a withdrawn fact from a replaced one.
 - `inactive`: the take had been replaced, closed, or held back by a purge.
 - `unknown`: nothing on the record says that it ended. That does not mean it is still true: the page or the note it came from can be
   gone, or the page can be one the old brain no longer showed (see `hidden_pages` in `manifest.json`). The script does not work this
@@ -229,7 +230,7 @@ Each line of `records/<type>.jsonl` holds:
   has `null` here. A long page can be stored in parts: its text is then `null` in `pages.jsonl` and in pieces in the
   `page_body_*.jsonl` files. Its Markdown file has the text put together.
 - `kind`, `key_hex` and, when the key is text, `key_parts`: the record type and its key.
-- Labels: `status` and `status_reason` on pages, facts and takes, and for each page the record names by id its slug and
+- Labels: `status` on pages, facts and takes, with a `status_reason` on some pages and facts, and for each page the record names by id its slug and
   whether it was deleted, such as `page_slug`, `from_slug` or `to_deleted`.
 
 Records point at each other by the ids inside `record`, such as `page_id`, `fact_id` or `source_id`. Times that end in `_us`
