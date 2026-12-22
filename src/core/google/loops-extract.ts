@@ -28,8 +28,7 @@ import { rethrowIfAborted } from '../abort-check.ts';
 import type { BrainEngine } from '../engine.ts';
 import { managedFactWritePreflight } from '../facts/managed-fact-write.ts';
 import { closeOpenLoop, loadSuppressions, upsertOpenLoop, type LoopType, type OpenLoopUpsert } from '../loops/loops-store.ts';
-import { isCalendarSystemMail, isNoiseSender, MESSAGE_MIN_CHARS, sha8 } from './google-render.ts';
-import { truncateUtf8 } from '../text-safe.ts';
+import { clipLongMessages, isCalendarSystemMail, isNoiseSender, sha8 } from './google-render.ts';
 import { hasBulkCategory } from './gmail-categories.ts';
 import { isExcludedByLabels, loadLoopsExclusionPolicy, NO_EXCLUSION, pageLabelIds, type LoopsExclusionPolicy } from './loops-exclusion.ts';
 import { bareAddress, hasExcludedGmailPageLabel, isExcludedGmailMessage, isUnsentGmailDraft, type GmailMessageMeta, type GmailThreadData } from './types.ts';
@@ -384,25 +383,6 @@ function resolveLoopDedupKey(
 
 const GMAIL_TRUNCATION_MARKER_RE = /(?:^|\n)\[truncated\](?:\n|$)/;
 const GMAIL_OMITTED_MARKER = '_message omitted by gbrain.io (conversation cut to fit)_';
-
-/** The heading `renderThreadPage` gives each message. It must match no line that `renderThreadPage` leaves unescaped in what a sender wrote. */
-const MESSAGE_HEADING = /(?<![^\n])(?=## (?:→ )?\S.* · \d{4}-\d{2}-\d{2} \d{2}:\d{2}(?:\n|$))/;
-const MESSAGE_FRAME = /^## .*\n\n(?:(?:\[Source: |Gmail message link unavailable).*\n\n)?(?:To: .*\n\n)?/;
-
-/**
- * The page with each message's text clipped to MESSAGE_MIN_CHARS, so one long
- * message never pushes its own opening and every earlier message out of the
- * judge's window (#13269).
- */
-function clipLongMessages(body: string): string {
-  return body.split(MESSAGE_HEADING).map((section) => {
-    const from = MESSAGE_FRAME.exec(section)?.[0].length ?? section.length;
-    const footer = section.lastIndexOf('\n\nAttachments: ');
-    const to = footer > from ? footer : section.length;
-    if (to - from <= MESSAGE_MIN_CHARS) return section;
-    return `${section.slice(0, from)}${truncateUtf8(section.slice(from, to), MESSAGE_MIN_CHARS)}\n[truncated]${section.slice(to)}`;
-  }).join('');
-}
 
 /**
  * True when ingestion or rendering omitted or truncated any message of this

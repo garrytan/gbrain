@@ -624,6 +624,25 @@ export function renderThreadPage(thread: GmailThreadData, owner?: SpeakerOwnerSt
   return { relPath: threadRelPath(visibleThread), markdown: fm.join('\n') + body.join('\n') + '\n' };
 }
 
+/** The heading `renderThreadPage` gives each message. It must match no line that `renderThreadPage` leaves unescaped in what a sender wrote. */
+const MESSAGE_HEADING = /(?<![^\n])(?=## (?:→ )?\S.* · \d{4}-\d{2}-\d{2} \d{2}:\d{2}(?:\n|$))/;
+const MESSAGE_FRAME = /^## .*\n\n(?:(?:\[Source: |Gmail message link unavailable).*\n\n)?(?:To: .*\n\n)?/;
+
+/**
+ * The page with each message's text clipped to MESSAGE_MIN_CHARS, for a
+ * reader that takes a limited window: one long message never pushes its own
+ * opening, or the messages around it, out of that window (#13269).
+ */
+export function clipLongMessages(body: string): string {
+  return body.split(MESSAGE_HEADING).map((section) => {
+    const from = MESSAGE_FRAME.exec(section)?.[0].length ?? section.length;
+    const footer = section.lastIndexOf('\n\nAttachments: ');
+    const to = footer > from ? footer : section.length;
+    if (to - from <= MESSAGE_MIN_CHARS) return section;
+    return `${section.slice(0, from)}${truncateUtf8(section.slice(from, to), MESSAGE_MIN_CHARS)}\n[truncated]${section.slice(to)}`;
+  }).join('');
+}
+
 /**
  * The rendered page with `visibility: private` in its frontmatter (any other
  * `visibility` line replaced). A re-render of a page that is private today
