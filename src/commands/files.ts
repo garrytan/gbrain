@@ -25,7 +25,7 @@ import { humanSize } from '../core/file-resolver.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import { firstPositionalArg, hasExplicitDryRunOrPreviewFlag } from './dry-run-args.ts';
-import { existingPointer, isRedirectBreadcrumb, isTheStoredFile, parseRecordedSha256, pointerCheck, readRedirectPointer, removeCheckedPointer, validateRestoreStoragePath } from './files-redirect-checks.ts';
+import { dropRestoredPointer, existingPointer, isRedirectBreadcrumb, isTheStoredFile, parseRecordedSha256, pointerCheck, readRedirectPointer, removeCheckedPointer, replaceWithPointer, validateRestoreStoragePath, writeNewFile } from './files-redirect-checks.ts';
 
 /** Size threshold: files >= 100 MB use TUS resumable upload */
 const SIZE_THRESHOLD = 100 * 1024 * 1024;
@@ -1193,9 +1193,12 @@ async function redirectFiles(args: string[]) {
       mime: mimeType || 'application/octet-stream',
       uploaded: new Date().toISOString(),
     });
-    if (existing === 'none') atomicWriteFileSync(pointerPath, pointer);
-    assertManagedFilesystemWrite(filePath);
-    unlinkSync(filePath);
+    const reason = replaceWithPointer(filePath, movedTo => fileHash(movedTo) === localHash, pointerPath, existing === 'none' ? pointer : null);
+    if (reason) {
+      console.error(`  Skipping ${relPath}: ${reason}`);
+      skippedOnlyCopy++;
+      continue;
+    }
     redirected++;
   }
 
@@ -1258,7 +1261,8 @@ async function restoreFiles(args: string[]) {
   let restored = 0;
   let failed = 0;
   for (const redirectPath of redirectFiles) {
-    const info = parseYaml(readFileSync(redirectPath, 'utf-8'));
+    const pointerText = readFileSync(redirectPath, 'utf-8');
+    const info = parseYaml(pointerText);
     const originalPath = redirectPath.replace(/\.redirect(\.yaml)?$/, '');
     const rawStoragePath = info.storage_path || info.path; // v0.9 or legacy format
     if (!rawStoragePath) {
@@ -1315,14 +1319,12 @@ async function restoreFiles(args: string[]) {
           failed++;
           continue;
         }
-        assertManagedFilesystemWrite(redirectPath);
-        unlinkSync(redirectPath);
+        dropRestoredPointer(redirectPath, pointerText);
         restored++;
         continue;
       }
-      atomicWriteFileSync(originalPath, data);
-      assertManagedFilesystemWrite(redirectPath);
-      unlinkSync(redirectPath);
+      if (!writeNewFile(originalPath, data)) throw new Error(`another program just wrote ${originalPath}, and restoring would overwrite it`);
+      dropRestoredPointer(redirectPath, pointerText);
       restored++;
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);

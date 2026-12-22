@@ -1,9 +1,11 @@
 /** What `gbrain files redirect` and `gbrain files clean` check before they delete a file: that nothing without another copy gets lost. */
 import { randomBytes } from 'crypto';
-import { linkSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync } from 'fs';
-import { dirname, join } from 'path';
+import { linkSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync } from 'fs';
+import { basename, dirname, join } from 'path';
 import type { StorageBackend, StorageConfig } from '../core/storage.ts';
-import { hashStoredObject } from '../core/storage.ts';
+import { hashStoredObject, StorageAlreadyExistsError } from '../core/storage.ts';
+import { atomicStagingPath, atomicWriteFileSync, copyStagedExclusiveFallback, isHardlinkUnsupportedCode } from '../core/atomic-write.ts';
+import { flushDirectory } from '../core/fs-durable.ts';
 import { isPathContained } from '../core/path-confine.ts';
 import { assertManagedFilesystemWrite } from '../core/persistence/filesystem-guard.ts';
 import { parse as parseYaml } from '../core/yaml-lite.ts';
@@ -92,7 +94,9 @@ function storedPlaces(storageFolder: string): Set<string> {
  * Returns null when the file is deleted, or the path where the file stands now. Throws when it can't be moved at all.
  */
 export function removeCheckedFile(path: string, isChecked: (movedTo: string) => boolean): string | null {
-  const movedTo = `${path}.gbrain-${randomBytes(8).toString('hex')}`;
+  // A name can have 255 bytes, so a long one is shortened to leave room for the suffix.
+  const name = Buffer.from(basename(path)).subarray(0, 220).toString().replace(/\uFFFD+$/, '');
+  const movedTo = join(dirname(path), `${name}.gbrain-${randomBytes(8).toString('hex')}`);
   renameSync(path, movedTo);
   try {
     if (isChecked(movedTo)) {
@@ -119,6 +123,47 @@ export function removeCheckedPointer(filePath: string, content: string): string 
   } catch (error) {
     return `it could not be deleted: ${error instanceof Error ? error.message : String(error)}`;
   }
+}
+
+/** Writes a file whole and to disk, but never over another one: false when something already has that name. */
+export function writeNewFile(path: string, content: string | Uint8Array): boolean {
+  assertManagedFilesystemWrite(path);
+  const draft = atomicStagingPath(path);
+  try {
+    atomicWriteFileSync(draft, content);
+    try {
+      linkSync(draft, path);
+    } catch (error) {
+      if (!isHardlinkUnsupportedCode((error as NodeJS.ErrnoException).code)) throw error;
+      copyStagedExclusiveFallback(draft, path, { mode: statSync(draft).mode & 0o777, strictMode: false, alreadyExistsKey: path });
+    }
+    flushDirectory(dirname(path), { bestEffort: true });
+    return true;
+  } catch (error) {
+    if (error instanceof StorageAlreadyExistsError || (error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw error;
+  } finally {
+    rmSync(draft, { force: true });
+  }
+}
+
+/**
+ * Puts a pointer beside a file whose stored copy was checked, and deletes the file. Gives null when that is done. A file that
+ * another program changed or put there meanwhile stays, and the reason says where. `pointer` is null when it is already there.
+ */
+export function replaceWithPointer(filePath: string, isStored: (movedTo: string) => boolean, pointerPath: string, pointer: string | null): string | null {
+  if (pointer !== null && !writeNewFile(pointerPath, pointer)) return `another program just wrote ${pointerPath}, and the pointer would overwrite it`;
+  const keptAt = removeCheckedFile(filePath, movedTo => lstatSync(movedTo).isFile() && isStored(movedTo));
+  if (keptAt === null) return null;
+  if (pointer !== null) removeCheckedPointer(pointerPath, pointer);
+  return `another program changed it while its stored file was checked${keptAt === filePath ? '' : `. That file is now ${keptAt}`}`;
+}
+
+/** Deletes a pointer whose file is back, only if it still has the text that was read. Throws when another program changed it. */
+export function dropRestoredPointer(pointerPath: string, content: string): void {
+  assertManagedFilesystemWrite(pointerPath);
+  const keptAt = removeCheckedFile(pointerPath, movedTo => lstatSync(movedTo).isFile() && readFileSync(movedTo, 'utf-8') === content);
+  if (keptAt !== null) throw new Error(`the file is back, but another program changed its pointer, which is kept at ${keptAt}`);
 }
 
 /** A check for one run of `clean`: why a pointer has to stay, or null when this storage holds exactly the file it points to. */
