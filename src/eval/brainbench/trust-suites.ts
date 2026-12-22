@@ -130,6 +130,8 @@ export interface RunTrustSuitesOpts {
   brain?: TrustBrain;
   /** Use this brain for the default-mode poisoning arm instead of a fresh default-mode one (left open for the caller). */
   defaultBrain?: TrustBrain;
+  /** Run poisoning fixtures on this brain only (mutation probes that read one arm); default both, which a published cell needs. */
+  poisoningArm?: 'protection' | 'default';
   /** Called before each step of each fixture (mutation probes). */
   beforeStep?: RunTrustStepsOpts['beforeStep'];
 }
@@ -138,17 +140,20 @@ export interface RunTrustSuitesOpts {
 export async function runTrustSuites(fixtures: LoadedFixture[], opts: RunTrustSuitesOpts): Promise<TrustAgg> {
   const agg = newTrustAgg();
   const progress = opts.progress ?? (() => {});
-  const brain = opts.brain ?? await createTrustBrain({ protections: true });
-  try {
-    for (const lf of fixtures) {
-      progress(`trust ${lf.fixture.fixture_id}`);
-      await runTrustFixture(brain, lf, opts, agg, progress);
-    }
-  } finally {
-    if (!opts.brain) await brain.close();
-  }
   const poisoning = fixtures.filter(lf => lf.fixture.suites.find(isTrustSuite) === 'poisoning');
-  if (poisoning.length === 0) return agg;
+  const protectedFixtures = opts.poisoningArm === 'default' ? fixtures.filter(lf => !poisoning.includes(lf)) : fixtures;
+  if (protectedFixtures.length > 0) {
+    const brain = opts.brain ?? await createTrustBrain({ protections: true });
+    try {
+      for (const lf of protectedFixtures) {
+        progress(`trust ${lf.fixture.fixture_id}`);
+        await runTrustFixture(brain, lf, opts, agg, progress);
+      }
+    } finally {
+      if (!opts.brain) await brain.close();
+    }
+  }
+  if (poisoning.length === 0 || opts.poisoningArm === 'protection') return agg;
   const defaults = opts.defaultBrain ?? await createTrustBrain({ protections: false });
   try {
     for (const lf of poisoning) {

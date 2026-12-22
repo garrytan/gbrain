@@ -56,12 +56,16 @@ async function bound(engine: BrainEngine, member: string): Promise<AuthInfo> {
   return await provider.verifyAccessToken(access_token) as unknown as AuthInfo;
 }
 
+/** The settled reply: a write still pending at the server's wait limit is resubmitted with its request_id, as the reply asks. */
 async function remote(engine: BrainEngine, auth: AuthInfo, op: string, params: Record<string, unknown>) {
-  const out = await dispatchToolCall(engine, op, { request_id: randomUUID(), ...params }, { remote: true, transport: 'http', sourceId: 'default', auth });
-  const text = out.content.map(block => block.text).join('\n');
-  let json: Record<string, any> = {};
-  try { json = JSON.parse(out.content[0]!.text); } catch { /* a plain-text reply */ }
-  return { isError: out.isError === true, json, text };
+  const request = { request_id: randomUUID(), ...params };
+  for (let replay = 0; ; replay++) {
+    const out = await dispatchToolCall(engine, op, request, { remote: true, transport: 'http', sourceId: 'default', auth });
+    const text = out.content.map(block => block.text).join('\n');
+    let json: Record<string, any> = {};
+    try { json = JSON.parse(out.content[0]!.text); } catch { /* a plain-text reply */ }
+    if (json.write_error !== 'write_pending' || replay >= 20) return { isError: out.isError === true, json, text };
+  }
 }
 
 async function factState(engine: BrainEngine, claim: string) {

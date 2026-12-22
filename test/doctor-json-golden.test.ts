@@ -114,7 +114,7 @@ describe('gbrain doctor --json goldens (PGLite + early stops)', () => {
       const wiring = async () => {
         const h = home('doctor-golden-host-env');
         const run = await runGbrain(h, ['doctor', '--json', '--fast', '--skills-dir', h.skillsDir]);
-        return (run.json as { checks: Array<{ name: string }> }).checks.find((c) => c.name === 'harness_wiring');
+        return (DOCTOR_JSON.apply(run) as { report: { checks: Array<{ name: string }> } }).report.checks.find((c) => c.name === 'harness_wiring');
       };
       const clean = await withEnv({ CLAUDE_CONFIG_DIR: undefined, CODEX_HOME: undefined, XDG_CONFIG_HOME: undefined }, wiring);
       expect(clean).toBeDefined();

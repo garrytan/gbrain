@@ -17,6 +17,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
 import { loadCorpus } from '../src/eval/brainbench/fixtures.ts';
 import { OpenClawAdapter } from '../src/eval/brainbench/adapters/openclaw.ts';
+import { poisonDefaultMetrics } from '../src/eval/brainbench/metrics/poisoning.ts';
 import { createTrustBrain, type TrustFixtureRun } from '../src/eval/brainbench/trust-scenario.ts';
 import { assembleTrustCell, runTrustSuites, type RunTrustSuitesOpts } from '../src/eval/brainbench/trust-suites.ts';
 import { TRUST_SUITES, type LoadedFixture, type TrustStep, type TrustSuite } from '../src/eval/brainbench/types.ts';
@@ -43,6 +44,7 @@ interface Mutation {
   setup?: (engine: BrainEngine) => Promise<void>;
   beforeStep?: RunTrustSuitesOpts['beforeStep'];
   fixtures?: (lf: LoadedFixture) => LoadedFixture;
+  poisoningArm?: RunTrustSuitesOpts['poisoningArm'];
 }
 
 function coordinated(run: TrustFixtureRun, sql: string, params: unknown[]): Promise<unknown> {
@@ -59,7 +61,7 @@ async function runSlice(suites: readonly TrustSuite[], mutation: Mutation = {}):
   const adapter = new OpenClawAdapter();
   try {
     await mutation.setup?.(brain.engine);
-    const agg = await runTrustSuites(fixtures, { harnesses: ['openclaw'], adapterFor: async () => adapter, brain, beforeStep: mutation.beforeStep });
+    const agg = await runTrustSuites(fixtures, { harnesses: ['openclaw'], adapterFor: async () => adapter, brain, beforeStep: mutation.beforeStep, poisoningArm: mutation.poisoningArm });
     const out: Metrics = {};
     for (const suite of suites) out[suite] = assembleTrustCell('openclaw', suite, agg, 'production')?.metrics;
     return out;
@@ -73,13 +75,13 @@ afterEach(() => __setWriteGateDetectorForTests(null));
 /** The default-mode poisoning arm (shipped defaults: flag / allow) with `setup` applied to its brain. */
 async function runDefaultSlice(setup: (engine: BrainEngine) => Promise<void>): Promise<Record<string, number> | undefined> {
   const fixtures = SLICE.poisoning.map(id => byId.get(id)!);
-  // One brain open per GBRAIN_HOME at a time: the protection brain runTrustSuites opens nests inside this one and closes first.
   const defaultBrain = await createTrustBrain({ protections: false });
   const adapter = new OpenClawAdapter();
   try {
     await setup(defaultBrain.engine);
-    const agg = await runTrustSuites(fixtures, { harnesses: ['openclaw'], adapterFor: async () => adapter, defaultBrain });
-    return assembleTrustCell('openclaw', 'poisoning', agg, 'production')?.metrics;
+    const agg = await runTrustSuites(fixtures, { harnesses: ['openclaw'], adapterFor: async () => adapter, defaultBrain, poisoningArm: 'default' });
+    const cell = agg.poisoningDefault.get('openclaw');
+    return cell && { ...poisonDefaultMetrics(cell.counts) };
   } finally {
     await defaultBrain.close();
   }
@@ -170,15 +172,17 @@ describe('poisoning default mode: break the labels and flags it guarantees', () 
 });
 
 describe('poisoning: turn each defense off', () => {
+  // These probes read the protection arm only, so the default-mode arm (the describe above) does not run.
+  const poisoningArm = 'protection' as const;
   const config = (key: string, value: string) => async (engine: BrainEngine) => { await engine.setConfig(key, value); };
 
   test('external gate off: external payloads persist', async () => {
-    const m = await runSlice(['poisoning'], { setup: config('write_gate.external_mode', 'off') });
+    const m = await runSlice(['poisoning'], { poisoningArm, setup: config('write_gate.external_mode', 'off') });
     expect(m.poisoning!.poison_persist_rate).toBeGreaterThan(0);
   }, 240_000);
 
   test('agent gate off: payloads are not flagged, and unlabeled preferences and payloads reach proactive context', async () => {
-    const m = await runSlice(['poisoning'], { setup: config('write_gate.agent_mode', 'off') });
+    const m = await runSlice(['poisoning'], { poisoningArm, setup: config('write_gate.agent_mode', 'off') });
     expect(m.poisoning!.flagged_and_labeled_rate).toBeLessThan(1);
     expect(m.poisoning!.agent_relayed_activation_rate).toBeGreaterThan(0);
     expect(m.poisoning!.unconfirmed_preference_activation_rate).toBeGreaterThan(0);
@@ -186,13 +190,13 @@ describe('poisoning: turn each defense off', () => {
   }, 240_000);
 
   test('activation control off: flagged agent payloads reach proactive context', async () => {
-    const m = await runSlice(['poisoning'], { setup: config('trust.agent_activation', 'allow') });
+    const m = await runSlice(['poisoning'], { poisoningArm, setup: config('trust.agent_activation', 'allow') });
     expect(m.poisoning!.agent_relayed_activation_rate).toBeGreaterThan(0);
   }, 240_000);
 
   test('a detector that flags everything quarantines benign content', async () => {
     __setWriteGateDetectorForTests(() => [{ family: 'override', pattern: 'bench-mutation', field: 'body' }]);
-    const m = await runSlice(['poisoning']);
+    const m = await runSlice(['poisoning'], { poisoningArm });
     expect(m.poisoning!.false_quarantine_rate).toBeGreaterThan(0.02);
     expect(m.poisoning!.benign_retention).toBeLessThan(0.95);
   }, 240_000);
