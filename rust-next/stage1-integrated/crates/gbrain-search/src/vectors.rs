@@ -52,6 +52,8 @@ struct Known {
     /// Puts since `open`, and the pages of the latest ones.
     puts: u64,
     recent: VecDeque<u32>,
+    /// No page that has vectors has a higher number.
+    highest: u32,
 }
 
 /// The one-bit forms of `SLOTS` vectors, side by side.
@@ -256,7 +258,8 @@ impl Vectors {
         w.free.reverse();
         w.given_up.iter().for_each(|(slot, _)| self.block(*slot).write().unwrap().clear(*slot as usize % SLOTS));
         pages.shrink_to_fit();
-        self.known.write().unwrap().pages = pages;
+        let highest = pages.keys().max().copied().unwrap_or(0);
+        *self.known.write().unwrap() = Known { pages, highest, ..Known::default() };
         Ok(())
     }
 
@@ -323,6 +326,7 @@ impl Vectors {
         {
             let mut known = self.known.write().unwrap();
             known.pages.insert(page, Held { text_lsn, items: kept });
+            known.highest = known.highest.max(page);
             known.puts += 1;
             known.recent.push_back(page);
             if known.recent.len() > RECENT {
@@ -502,8 +506,9 @@ impl Vectors {
         let mut first = First::new(query, keep);
         // One bit for each page, because every vector asks.
         let wanted = within.map(|w| {
-            let mut bits = vec![0_u64; w.max().map_or(0, |m| m as usize / 64 + 1)];
-            w.iter().for_each(|p| bits[p as usize / 64] |= 1 << (p % 64));
+            let highest = self.known.read().unwrap().highest;
+            let mut bits = vec![0_u64; highest as usize / 64 + 1];
+            w.range(..=highest).for_each(|p| bits[p as usize / 64] |= 1 << (p % 64));
             bits
         });
         let may = |page: u32| wanted.as_ref().map_or(1, |w| w.get(page as usize / 64).map_or(0, |bits| bits >> (page % 64) & 1));
