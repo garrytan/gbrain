@@ -947,6 +947,7 @@ export async function checkFactAgainstSaved(engine: BrainEngine, sourceId: strin
     f.fact,
     { embedding: f.embedding, embeddingModel: f.embedding_model, k: DEDUP_CANDIDATE_LIMIT, attributedTo: f.attributed_to ?? null, excludeMemberPages: true },
   );
+  const vetoMode = await readDedupVetoMode(engine);
   let top: { row: typeof candidates[number]; score: number } | null = null;
   for (const c of candidates) {
     if (!c.embedding) continue;
@@ -954,7 +955,7 @@ export async function checkFactAgainstSaved(engine: BrainEngine, sourceId: strin
     if (!top || s > top.score) top = { row: c, score: s };
   }
   if (!top) return { verdict: 'new' };
-  if (cosineVerdict(opts.source as never, top.score, f.fact, top.row.fact, (await readSupersessionThreshold(engine, f.embedding_model, f.embedding.length)).threshold, { mode: 'drop_only' }) === 'duplicate') {
+  if (cosineVerdict(opts.source as never, top.score, f.fact, top.row.fact, (await readSupersessionThreshold(engine, f.embedding_model, f.embedding.length)).threshold, { mode: 'drop_only', veto: { mode: vetoMode } }) === 'duplicate') {
     return { verdict: 'duplicate', id: top.row.id };
   }
   return wouldDedupSamePage({ source: opts.source as never, sessionId: opts.sessionId ?? undefined, visibility: f.visibility as never }, top.row, top.score, f.fact)
