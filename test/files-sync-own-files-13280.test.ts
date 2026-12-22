@@ -246,6 +246,27 @@ for (const backend of testBackends()) {
       expect(stored(path)).toBe('harbor, retouched');
     }, 60_000);
 
+    for (const first of ['image page of notes', 'upload of notes', 'image page of default']) test(`a source never overwrites a stored picture it imported at the same path after the ${first}`, async () => {
+      const path = 'photos/harbor.png';
+      const picture = readFileSync('test/fixtures/images/tiny.avif');
+      const owner = first.endsWith('notes') ? 'notes' : 'default';
+      put(media, path, '');
+      writeFileSync(join(media, path), picture);
+      if (first === 'upload of notes') expect(await sync({ cwd: folders.notes! })).toEqual(clean(1, 0));
+      else {
+        await importPicture(path, owner);
+        put(store, path, '');
+        writeFileSync(join(store, path), picture);
+      }
+      await importPicture(path, 'work');
+      const before = await row(path);
+      expect(before).toMatchObject({ source_id: owner, page_slug: path });
+      put(media, path, 'harbor of work');
+      expect(await sync({ cwd: folders.work! })).toEqual(refused(path));
+      expect(readFileSync(join(store, path)).equals(picture)).toBe(true);
+      expect(await row(path)).toEqual(before!);
+    }, 60_000);
+
     for (const folder of ['photos', 'Photos']) test(`a run of default never overwrites the picture of another source, also when default has a page for ${folder}`, async () => {
       const path = `${folder}/harbor.png`;
       await importPicture(path, 'notes');

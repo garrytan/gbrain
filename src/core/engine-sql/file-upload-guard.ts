@@ -77,7 +77,8 @@ WHERE f.storage_path = $1`;
 
 /**
  * What keeps `files sync` from continuing a row it recorded: the row's source ($3) is archived, or a page holds the
- * file's folder ($1, its slug spellings) or held it before a rename. A live page of the run's own source ($2) does not.
+ * file's folder or is the picture's own slug ($1, the folder in its slug spellings), or held it before a rename. A live
+ * page of the run's own source ($2) does not.
  */
 const SYNCED_FILE_HELD_SQL = `SELECT 1 FROM sources WHERE id = $3 AND archived IS TRUE
 UNION ALL SELECT 1 FROM pages WHERE slug = ANY($1::text[]) AND NOT (source_id = $2 AND deleted_at IS NULL)
@@ -284,7 +285,9 @@ export async function inspectFileUploadOwnership(exec: RawExec, target: FileUplo
  *   - a page-less row. Under another source than the run's it must be a `default` row that does not name the folder it
  *     was synced from, or come from this same folder (`syncRoot`); a run that names its source (`sourceNamed`) never
  *     takes a row that another source than `default` recorded.
- *   - an image page's own picture, when the run's source is the page's source.
+ *   - an image page's own picture, when the run's source is the page's source and recorded the row, or `default` did.
+ *     Importing a picture hands an existing row to the new page but keeps its source, whose bytes may be in storage. A
+ *     page any other source has or had for the same picture holds it too.
  * Every other row is judged against the run's own target.
  */
 export async function resolveSyncedFileTarget(
@@ -295,8 +298,9 @@ export async function resolveSyncedFileTarget(
 ): Promise<FileUploadTarget> {
   if (!row || !syncContinuesRow(row, target, run)) return target;
   const folder = target.pageSlug;
-  const spellings = folder === null ? [] : [...new Set([folder, normalizeSlug(folder), slugifyPath(folder)])];
-  const held = await exec.executeRaw(SYNCED_FILE_HELD_SQL, [spellings, target.sourceId, row.source_id]);
+  const slugs = new Set(folder === null ? [] : [folder, normalizeSlug(folder), slugifyPath(folder)]);
+  if (row.owner_page_slug !== null) slugs.add(row.owner_page_slug);
+  const held = await exec.executeRaw(SYNCED_FILE_HELD_SQL, [[...slugs], target.sourceId, row.source_id]);
   if (held.length > 0) return target;
   return { ...target, sourceId: row.source_id, pageSlug: row.owner_page_slug ?? row.page_slug, targetPageId: row.page_id };
 }
@@ -306,7 +310,11 @@ function syncContinuesRow(
   target: FileUploadTarget,
   run: { syncRoot: string; sourceNamed: boolean },
 ): boolean {
-  if (row.page_id !== null) return isOwnImagePageRow(row, target.storagePath) && row.owner_page_source_id === target.sourceId;
+  if (row.page_id !== null) {
+    return isOwnImagePageRow(row, target.storagePath)
+      && row.owner_page_source_id === target.sourceId
+      && (row.source_id === target.sourceId || row.source_id === 'default');
+  }
   if (row.storage_lane === 'git') return false;
   const folderUnrecorded = row.page_slug === null && target.pageSlug !== null;
   if (!folderUnrecorded && (row.page_slug !== target.pageSlug || target.targetPageId !== null)) return false;
