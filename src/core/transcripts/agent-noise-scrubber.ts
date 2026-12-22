@@ -20,8 +20,26 @@
  * delivery slices only.
  */
 
-/** Bump whenever deterministic noise-skip rules narrow so prior noise_skipped incremental records reopen automatically. */
-export const AGENT_NOISE_SCRUBBER_RULES_VERSION = 1;
+/** Stamped on every noise outcome and window record. Bump whenever the noise rules change. 2 keeps the text of a slash command (#13131). */
+export const AGENT_NOISE_SCRUBBER_RULES_VERSION = 2;
+
+/**
+ * Oldest rules version whose outcomes stay settled. Raising it reopens older ones on the next extraction run, one model
+ * pass per page without anyone asking, so version 1 stays settled: doctor `conversation_outcomes_stale` counts the pages
+ * it may have cost text and names the command that reads them again.
+ */
+export const AGENT_NOISE_SCRUBBER_SETTLED_VERSION = 1;
+
+/** Whether an outcome or window recorded under rules version `v` stands without being read again. */
+export function isSettledNoiseRulesVersion(v: number | undefined): boolean {
+  return v !== undefined && v >= AGENT_NOISE_SCRUBBER_SETTLED_VERSION && v <= AGENT_NOISE_SCRUBBER_RULES_VERSION;
+}
+
+/** The rules version stamped in an outcome's context (`nsv=<n>`), or undefined. */
+export function noiseRulesVersionOf(context: string): number | undefined {
+  const match = /\bnsv=(\d+)/.exec(context);
+  return match ? Number(match[1]) : undefined;
+}
 
 export type AgentNoiseScrubberMode = 'on' | 'off' | 'shadow';
 
@@ -135,6 +153,9 @@ const CLAUDE_HARNESS_TAGS: readonly string[] = [
   'command-message',
   'command-args',
 ];
+
+const COMMAND_ARGS_OPEN = '<command-args>';
+const COMMAND_ARGS_CLOSE = '</command-args>';
 
 const IMAGE_BOILERPLATE_PREFIX = 'To send an image back, prefer the message tool';
 const IMAGE_BOILERPLATE_END = 'Keep caption in the text body.';
@@ -420,6 +441,19 @@ export function findEnvelopeExclusionSpans(text: string, opts?: EnvelopeScrubOpt
       matchClaudeHarnessTagAt(text, pos);
     if (!match || match.end <= pos) break;
     const spanStart = spans.length === 0 && probe > 0 ? 0 : pos;
+    if (match.kind === 'claude_harness_tag' && text.startsWith(COMMAND_ARGS_OPEN, pos)) {
+      const argsStart = pos + COMMAND_ARGS_OPEN.length;
+      const argsEnd = text.indexOf(COMMAND_ARGS_CLOSE, argsStart);
+      if (argsEnd >= argsStart && text.slice(argsStart, argsEnd).trim().length > 0) {
+        const afterClose = argsEnd + COMMAND_ARGS_CLOSE.length;
+        const closeEnd = match.end < text.length ? afterClose : match.end;
+        spans.push(
+          { start: spanStart, end: argsStart, kind: match.kind },
+          { start: argsEnd, end: closeEnd, kind: match.kind },
+        );
+        break;
+      }
+    }
     spans.push({ start: spanStart, end: match.end, kind: match.kind });
     pos = match.end;
   }

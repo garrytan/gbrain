@@ -2958,6 +2958,8 @@ once: stop the serve, run the repair, then restart the serve (the refusal's
 Conversation outcomes now record the parser version (`extractor_version=<n>`
 in the outcome row). Doctor `conversation_outcomes_stale` counts outcomes a
 later parser version would reconsider; they are never reopened automatically.
+It also counts pages read before gbrain kept the text typed after a slash
+command, and prints the command that reads them again (#13131).
 
 <a id="captured-facts"></a>
 ### Captured facts

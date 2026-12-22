@@ -287,11 +287,11 @@ export function outcomeSession(source: string, slug: string, versionToken: strin
 type OutcomeRow = NewFact & { row_num: number; source_markdown_slug: string };
 
 /** The page outcome of a complete extraction, bound to the parser-input version it read. */
-export function terminalAuditFact(slug: string, rowNum: number, versionToken: string, opts?: { noiseSkippedWindows?: number; noiseScrubbedWindows?: number }): OutcomeRow {
+export function terminalAuditFact(slug: string, rowNum: number, versionToken: string, opts?: { noiseSkippedWindows?: number; noiseScrubbedWindows?: number; noiseRulesVersion?: number }): OutcomeRow {
   const parts: string[] = [];
   if (opts?.noiseSkippedWindows && opts.noiseSkippedWindows > 0) parts.push(`noise_skipped_windows=${opts.noiseSkippedWindows}`);
   if (opts?.noiseScrubbedWindows && opts.noiseScrubbedWindows > 0) parts.push(`noise_scrubbed_windows=${opts.noiseScrubbedWindows}`);
-  const noiseNote = parts.length > 0 ? `${parts.join(';')};nsv=${AGENT_NOISE_SCRUBBER_RULES_VERSION}` : null;
+  const noiseNote = parts.length > 0 ? `${parts.join(';')};nsv=${opts?.noiseRulesVersion ?? AGENT_NOISE_SCRUBBER_RULES_VERSION}` : null;
   return {
     fact: 'EXTRACTION_COMPLETE',
     kind: 'fact',
