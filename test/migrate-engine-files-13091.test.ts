@@ -58,7 +58,7 @@ async function resetBrains(): Promise<void> {
     await eng.executeRaw('DELETE FROM pages');
     await eng.executeRaw('DELETE FROM access_rules');
     await eng.executeRaw('DELETE FROM access_pending_coverage');
-    await eng.executeRaw("DELETE FROM config WHERE key IN ('visibility.honor_aliases', 'search.remote_private_pages')");
+    await eng.executeRaw("DELETE FROM config WHERE key IN ('visibility.honor_aliases', 'search.remote_private_pages', 'access.owner_member', 'access.owner_reads_restricted', 'access.members_read_lineage', 'access.restrictions_present', 'access.serves', 'access.serves_derived', 'access.serves_since', 'access.requester_scope_enforce', 'mcp.stdio_member', 'mcp.stdio_may_act_for', 'room_access')");
     await eng.executeRaw("DELETE FROM sources WHERE id <> 'default'");
   }
 }
@@ -994,7 +994,11 @@ describe('copyMigrationFiles (#13091)', () => {
       );
       await target.putPage('notes/col', { type: 'note', title: 'Col', compiled_truth: 'ok', frontmatter: {} });
 
-      const resPre283 = await copyMigrationFiles(source, target);
+      const pre281Source = {
+        executeRaw: source.executeRaw.bind(source),
+        getConfig: async (k: string) => (k === 'version' ? '281' : source.getConfig(k)),
+      } as unknown as BrainEngine;
+      const resPre283 = await copyMigrationFiles(pre281Source, target);
       expect(resPre283.copied).toBe(1);
       expect(resPre283.failed).toHaveLength(1);
       expect(resPre283.failed[0]!.code).toBe('target_read_guard_missing');
@@ -1052,5 +1056,206 @@ describe('copyMigrationFiles (#13091)', () => {
     const planText = explainRows.map((r) => r['QUERY PLAN']).join('\n');
     // matched_pages must contain only the 1 referenced page, never scanning/evaluating all 300 unreferenced pages inside page_guards
     expect(planText).not.toMatch(/Rows Removed by Filter: (?:[2-9]\d\d|\d{4,})/);
+  }, 60_000);
+
+  test('p6/specialist-batched#1 + p6/targeted#2: preserves labelledOnly deny across unbound soft-deleted collisions and bound files with missing live unlabelled siblings', async () => {
+    await resetBrains();
+    await source.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('other', 'Other', '{}'::jsonb)`);
+    await target.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('other', 'Other', '{}'::jsonb)`);
+
+    // Case A: unbound file (page_id=NULL, page_slug='notes/soft-col') + cross-source soft-deleted public page + ZERO live pages
+    await source.putPage('notes/soft-col', { type: 'note', title: 'Soft Public', compiled_truth: 'ok', frontmatter: {} }, { sourceId: 'other' });
+    await source.executeRaw(`UPDATE pages SET deleted_at = now() WHERE source_id = 'other' AND slug = 'notes/soft-col'`);
+    await source.executeRaw(
+      `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, size_bytes, content_hash, metadata)
+       VALUES ('default', 'notes/soft-col', NULL, 'unbound.pdf', 'notes/soft-col/unbound.pdf', 10, 'sha256:p6a', '{}'::jsonb)`,
+    );
+
+    // Case B: bound file on live labelled default/notes/sibling-col (copied to target) + live UNLABELLED other/notes/sibling-col (MISSING on target)
+    await source.putPage('notes/sibling-col', { type: 'note', title: 'Labelled', compiled_truth: 'ok', frontmatter: { readable_by: ['alice-example'] } });
+    await source.putPage('notes/sibling-col', { type: 'note', title: 'Unlabelled Sibling', compiled_truth: 'ok', frontmatter: {} }, { sourceId: 'other' });
+    const labelledPage = (await source.getPage('notes/sibling-col'))!;
+    await target.putPage('notes/sibling-col', { type: 'note', title: 'Labelled', compiled_truth: 'ok', frontmatter: { readable_by: ['alice-example'] } });
+    await source.executeRaw(
+      `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, size_bytes, content_hash, metadata)
+       VALUES ('default', 'notes/sibling-col', $1, 'bound.pdf', 'notes/sibling-col/bound.pdf', 10, 'sha256:p6b', '{}'::jsonb)`,
+      [labelledPage.id],
+    );
+
+    // Positive control: bound file on live UNLABELLED default/notes/unlabelled-ok + soft-deleted public other/notes/unlabelled-ok
+    await source.putPage('notes/unlabelled-ok', { type: 'note', title: 'Live Unlabelled', compiled_truth: 'ok', frontmatter: {} });
+    await source.putPage('notes/unlabelled-ok', { type: 'note', title: 'Soft Sibling', compiled_truth: 'ok', frontmatter: {} }, { sourceId: 'other' });
+    await source.executeRaw(`UPDATE pages SET deleted_at = now() WHERE source_id = 'other' AND slug = 'notes/unlabelled-ok'`);
+    const liveUnlabelled = (await source.getPage('notes/unlabelled-ok'))!;
+    await target.putPage('notes/unlabelled-ok', { type: 'note', title: 'Live Unlabelled', compiled_truth: 'ok', frontmatter: {} });
+    await source.executeRaw(
+      `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, size_bytes, content_hash, metadata)
+       VALUES ('default', 'notes/unlabelled-ok', $1, 'ok.pdf', 'notes/unlabelled-ok/ok.pdf', 10, 'sha256:p6c', '{}'::jsonb)`,
+      [liveUnlabelled.id],
+    );
+
+    const labelledAccess = {
+      identity: ['member:alice-example', 'alice-example'],
+      hidePrivate: true,
+      privateReadableSources: [],
+      restricted: true,
+      owner: false,
+      labelledOnly: true,
+      liveFolderCoverage: true,
+    };
+    const srcVisible = await withCallerAccess(labelledAccess, () =>
+      operationsByName.file_list!.handler(remoteReadCtx(source), {}),
+    ) as Array<{ storage_path: string }>;
+    expect(srcVisible).toEqual([]);
+
+    const res = await copyMigrationFiles(source, target);
+    expect(res.copied).toBe(1);
+    expect(res.failed).toHaveLength(2);
+    expect(res.failed.map((f) => f.code).sort()).toEqual(['missing_target_page', 'target_read_guard_missing']);
+
+    const tgtRows = await target.executeRaw<{ storage_path: string }>('SELECT storage_path FROM files ORDER BY storage_path');
+    expect(tgtRows.map((r) => r.storage_path)).toEqual(['notes/unlabelled-ok/ok.pdf']);
+
+    const tgtVisible = await withCallerAccess(labelledAccess, () =>
+      operationsByName.file_list!.handler(remoteReadCtx(target), {}),
+    ) as Array<{ storage_path: string }>;
+    expect(tgtVisible).toEqual([]);
+  }, 60_000);
+
+  test('p6/specialist-batched#2 + p6/targeted#1: GBRAIN_REMOTE_PRIVATE_PAGES=1 env hatch never bypasses target search.remote_private_pages=visible refusal', async () => {
+    await resetBrains();
+    await source.putPage('notes/env-priv', { type: 'note', title: 'Priv', compiled_truth: 'secret', frontmatter: { visibility: 'private' } });
+    const privPage = (await source.getPage('notes/env-priv'))!;
+    await target.putPage('notes/env-priv', { type: 'note', title: 'Priv', compiled_truth: 'secret', frontmatter: { visibility: 'private' } });
+    await source.executeRaw(
+      `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, size_bytes, content_hash, metadata)
+       VALUES ('default', 'notes/env-priv', $1, 'priv.pdf', 'notes/env-priv/priv.pdf', 10, 'sha256:env1', '{}'::jsonb)`,
+      [privPage.id],
+    );
+    await target.setConfig('search.remote_private_pages', 'visible');
+
+    const prevEnv = process.env.GBRAIN_REMOTE_PRIVATE_PAGES;
+    process.env.GBRAIN_REMOTE_PRIVATE_PAGES = '1';
+    try {
+      const res = await copyMigrationFiles(source, target);
+      expect(res.copied).toBe(0);
+      expect(res.failed).toHaveLength(1);
+      expect(res.failed[0]!.code).toBe('target_read_guard_missing');
+    } finally {
+      if (prevEnv === undefined) delete process.env.GBRAIN_REMOTE_PRIVATE_PAGES;
+      else process.env.GBRAIN_REMOTE_PRIVATE_PAGES = prevEnv;
+    }
+
+    __resetPrivateVisibilityCacheForTests();
+    const tgtVisible = await operationsByName.file_list!.handler(remoteReadCtx(target), {}) as Array<{ storage_path: string }>;
+    expect(tgtVisible).toEqual([]);
+  }, 60_000);
+
+  test('p6/specialist-batched#3 + p6/targeted#3: refuses owner_only, visibility:private, and pinned_question files when target carries stale access.owner_member or mismatched policy config', async () => {
+    await resetBrains();
+    await source.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('imessage', 'iMessage', '{}'::jsonb)`);
+    await target.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('imessage', 'iMessage', '{}'::jsonb)`);
+
+    await source.putPage('messages/im-1', { type: 'note', title: 'DM', compiled_truth: 'dm', frontmatter: {} }, { sourceId: 'imessage' });
+    await source.putPage('notes/priv-1', { type: 'note', title: 'Priv', compiled_truth: 'p', frontmatter: { visibility: 'private' } });
+    await source.putPage('notes/pin-1', { type: 'note', title: 'Pin', compiled_truth: 'q', frontmatter: { pinned_question: 'secret?' } });
+    const imPage = (await source.getPage('messages/im-1', { sourceId: 'imessage' }))!;
+    const privPage = (await source.getPage('notes/priv-1'))!;
+    const pinPage = (await source.getPage('notes/pin-1'))!;
+
+    await target.putPage('messages/im-1', { type: 'note', title: 'DM', compiled_truth: 'dm', frontmatter: {} }, { sourceId: 'imessage' });
+    await target.putPage('notes/priv-1', { type: 'note', title: 'Priv', compiled_truth: 'p', frontmatter: { visibility: 'private' } });
+    await target.putPage('notes/pin-1', { type: 'note', title: 'Pin', compiled_truth: 'q', frontmatter: { pinned_question: 'secret?' } });
+
+    await source.executeRaw(
+      `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, size_bytes, content_hash, metadata)
+       VALUES ('imessage', 'messages/im-1', $1, 'dm.pdf', 'messages/im-1/dm.pdf', 10, 'sha256:om1', '{}'::jsonb),
+              ('default', 'notes/priv-1', $2, 'priv.pdf', 'notes/priv-1/priv.pdf', 10, 'sha256:om2', '{}'::jsonb),
+              ('default', 'notes/pin-1', $3, 'pin.pdf', 'notes/pin-1/pin.pdf', 10, 'sha256:om3', '{}'::jsonb)`,
+      [imPage.id, privPage.id, pinPage.id],
+    );
+
+    // Case 1: target has stale access.owner_member absent on source
+    await target.setConfig('access.owner_member', 'alice-example');
+    const resStaleOwner = await copyMigrationFiles(source, target);
+    expect(resStaleOwner.copied).toBe(0);
+    expect(resStaleOwner.failed).toHaveLength(3);
+    expect(resStaleOwner.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
+
+    // Case 2: source has a different access.owner_member than target
+    await source.setConfig('access.owner_member', 'bob-example');
+    const resDiffOwner = await copyMigrationFiles(source, target);
+    expect(resDiffOwner.copied).toBe(0);
+    expect(resDiffOwner.failed).toHaveLength(3);
+    expect(resDiffOwner.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
+
+    // Case 3: fresh target without access.* rows copies cleanly even when source has access.owner_member
+    await target.executeRaw("DELETE FROM config WHERE key = 'access.owner_member'");
+    const resFreshTarget = await copyMigrationFiles(source, target);
+    expect(resFreshTarget.copied).toBe(3);
+    expect(resFreshTarget.failed).toEqual([]);
+  }, 60_000);
+
+  test('p6/red-team#1: un-upgraded v282 source (page_readers present, folder_rule_ids absent, version=282) fails closed on derived origin-restricted and unrepaired page_readers files', async () => {
+    await resetBrains();
+    const v282 = new PGLiteEngine();
+    await v282.connect({});
+    try {
+      await v282.initSchema();
+      // Seed soft-deleted origin with readable_by, live derived visibility:private atom, and live unrepaired readable_by page
+      await v282.putPage('notes/origin-src', { type: 'note', title: 'Origin', compiled_truth: 'orig', frontmatter: { readable_by: ['bob-example'] } });
+      await v282.executeRaw(`UPDATE pages SET deleted_at = now() WHERE slug = 'notes/origin-src'`);
+      await v282.putPage('atoms/derived-atom', {
+        type: 'atom',
+        title: 'Derived',
+        compiled_truth: 'derived',
+        frontmatter: { visibility: 'private', derived_from: ['notes/origin-src'] },
+      });
+      await v282.putPage('notes/unrepaired-readers', {
+        type: 'note',
+        title: 'Unrepaired',
+        compiled_truth: 'unrepaired',
+        frontmatter: { readable_by: ['alice-example'] },
+      });
+      // Simulate unrepaired v282 row (readable_by present in frontmatter while page_readers is NULL) + drop folder_rule_ids + set version=282
+      await v282.executeRaw(`ALTER TABLE pages DISABLE TRIGGER ALL`);
+      await v282.executeRaw(`UPDATE pages SET page_readers = NULL WHERE slug = 'notes/unrepaired-readers'`);
+      await v282.executeRaw(`ALTER TABLE pages ENABLE TRIGGER ALL`);
+      await v282.executeRaw(`ALTER TABLE pages DROP COLUMN folder_rule_ids CASCADE`);
+      await v282.executeRaw(`UPDATE config SET value = '282' WHERE key = 'version'`);
+
+      const atomPage = (await v282.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'atoms/derived-atom'`))[0]!;
+      const unrepPage = (await v282.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'notes/unrepaired-readers'`))[0]!;
+      await v282.executeRaw(
+        `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, size_bytes, content_hash, metadata)
+         VALUES ('default', 'atoms/derived-atom', $1, 'atom.pdf', 'atoms/derived-atom/atom.pdf', 10, 'sha256:v282a', '{}'::jsonb),
+                ('default', 'notes/unrepaired-readers', $2, 'doc.pdf', 'notes/unrepaired-readers/doc.pdf', 10, 'sha256:v282b', '{}'::jsonb)`,
+        [atomPage.id, unrepPage.id],
+      );
+
+      // Copy live pages onto v358 target (without the soft-deleted origin; target trigger populates page_readers on unrepaired-readers)
+      await target.putPage('atoms/derived-atom', {
+        type: 'atom',
+        title: 'Derived',
+        compiled_truth: 'derived',
+        frontmatter: { visibility: 'private', derived_from: ['notes/origin-src'] },
+      });
+      await target.putPage('notes/unrepaired-readers', {
+        type: 'note',
+        title: 'Unrepaired',
+        compiled_truth: 'unrepaired',
+        frontmatter: { readable_by: ['alice-example'] },
+      });
+
+      const res = await copyMigrationFiles(v282, target);
+      expect(res.copied).toBe(0);
+      expect(res.failed).toHaveLength(2);
+      expect(res.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
+
+      const tgtRows = await target.executeRaw<{ storage_path: string }>('SELECT storage_path FROM files');
+      expect(tgtRows).toEqual([]);
+    } finally {
+      await v282.disconnect();
+    }
   }, 60_000);
 });

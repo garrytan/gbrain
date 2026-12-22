@@ -1101,4 +1101,124 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
       aliasHome.cleanup();
     }
   }, 150_000);
+
+  test('p6 blockers on real Postgres 16 -> PGLite: enforces labelledOnly collisions, DB-only policy parity under GBRAIN_REMOTE_PRIVATE_PAGES=1 / stale target access.owner_member, and v282 fail-closed', async () => {
+    const pgP6 = await pgTemplate.clone();
+    const tgt = new PGLiteEngine();
+    await tgt.connect({});
+    await tgt.initSchema();
+    try {
+      await pgP6.engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('other', 'Other', '{}'::jsonb), ('imessage', 'iMessage', '{}'::jsonb)`);
+      await tgt.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('other', 'Other', '{}'::jsonb), ('imessage', 'iMessage', '{}'::jsonb)`);
+
+      // Part 1: labelledOnly unbound soft-deleted collision + bound missing live unlabelled sibling
+      await pgP6.engine.putPage('notes/p6-soft', { type: 'note', title: 'Soft', compiled_truth: 'ok', frontmatter: {} }, { sourceId: 'other' });
+      await pgP6.engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE source_id = 'other' AND slug = 'notes/p6-soft'`);
+      await pgP6.engine.putPage('notes/p6-sib', { type: 'note', title: 'Labelled', compiled_truth: 'ok', frontmatter: { readable_by: ['alice-example'] } });
+      await pgP6.engine.putPage('notes/p6-sib', { type: 'note', title: 'Unlabelled', compiled_truth: 'ok', frontmatter: {} }, { sourceId: 'other' });
+      const sibPage = (await pgP6.engine.getPage('notes/p6-sib'))!;
+      await tgt.putPage('notes/p6-sib', { type: 'note', title: 'Labelled', compiled_truth: 'ok', frontmatter: { readable_by: ['alice-example'] } });
+      await pgP6.engine.executeRaw(
+        `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, size_bytes, content_hash, metadata)
+         VALUES ('default', 'notes/p6-soft', NULL, 'u.pdf', 'notes/p6-soft/u.pdf', 10, 'sha256:pg6a', '{}'::jsonb),
+                ('default', 'notes/p6-sib', $1, 'b.pdf', 'notes/p6-sib/b.pdf', 10, 'sha256:pg6b', '{}'::jsonb)`,
+        [sibPage.id],
+      );
+
+      const res1 = await copyMigrationFiles(pgP6.engine, tgt);
+      expect(res1.copied).toBe(0);
+      expect(res1.failed.map((f) => f.code).sort()).toEqual(['missing_target_page', 'target_read_guard_missing']);
+
+      // Part 2: GBRAIN_REMOTE_PRIVATE_PAGES=1 + stale target search.remote_private_pages='visible' & access.owner_member
+      await pgP6.engine.executeRaw('DELETE FROM files');
+      await pgP6.engine.putPage('notes/p6-priv', { type: 'note', title: 'Priv', compiled_truth: 's', frontmatter: { visibility: 'private' } });
+      await pgP6.engine.putPage('messages/p6-im', { type: 'note', title: 'IM', compiled_truth: 'dm', frontmatter: {} }, { sourceId: 'imessage' });
+      const privPg = (await pgP6.engine.getPage('notes/p6-priv'))!;
+      const imPg = (await pgP6.engine.getPage('messages/p6-im', { sourceId: 'imessage' }))!;
+      await tgt.putPage('notes/p6-priv', { type: 'note', title: 'Priv', compiled_truth: 's', frontmatter: { visibility: 'private' } });
+      await tgt.putPage('messages/p6-im', { type: 'note', title: 'IM', compiled_truth: 'dm', frontmatter: {} }, { sourceId: 'imessage' });
+      await pgP6.engine.executeRaw(
+        `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, size_bytes, content_hash, metadata)
+         VALUES ('default', 'notes/p6-priv', $1, 'p.pdf', 'notes/p6-priv/p.pdf', 10, 'sha256:pg6c', '{}'::jsonb),
+                ('imessage', 'messages/p6-im', $2, 'im.pdf', 'messages/p6-im/im.pdf', 10, 'sha256:pg6d', '{}'::jsonb)`,
+        [privPg.id, imPg.id],
+      );
+
+      await tgt.setConfig('search.remote_private_pages', 'visible');
+      const prevEnv = process.env.GBRAIN_REMOTE_PRIVATE_PAGES;
+      process.env.GBRAIN_REMOTE_PRIVATE_PAGES = '1';
+      try {
+        const resEnv = await copyMigrationFiles(pgP6.engine, tgt);
+        expect(resEnv.copied).toBe(0);
+        expect(resEnv.failed).toHaveLength(2);
+        expect(resEnv.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
+      } finally {
+        if (prevEnv === undefined) delete process.env.GBRAIN_REMOTE_PRIVATE_PAGES;
+        else process.env.GBRAIN_REMOTE_PRIVATE_PAGES = prevEnv;
+      }
+
+      await tgt.executeRaw("DELETE FROM config WHERE key = 'search.remote_private_pages'");
+      await tgt.setConfig('access.owner_member', 'alice-example');
+      const resOwner = await copyMigrationFiles(pgP6.engine, tgt);
+      expect(resOwner.copied).toBe(0);
+      expect(resOwner.failed).toHaveLength(2);
+      expect(resOwner.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
+
+      // Clean target policy config -> succeeds cleanly
+      await tgt.executeRaw("DELETE FROM config WHERE key = 'access.owner_member'");
+      const resOk = await copyMigrationFiles(pgP6.engine, tgt);
+      expect(resOk.copied).toBe(2);
+      expect(resOk.failed).toEqual([]);
+
+      // Part 3: un-upgraded v282 Postgres source (page_readers present, folder_rule_ids absent, version=282)
+      await pgP6.engine.executeRaw('DELETE FROM files');
+      await pgP6.engine.putPage('notes/p6-orig', { type: 'note', title: 'Orig', compiled_truth: 'o', frontmatter: { readable_by: ['bob-example'] } });
+      await pgP6.engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE slug = 'notes/p6-orig'`);
+      await pgP6.engine.putPage('atoms/p6-derived', {
+        type: 'atom',
+        title: 'Derived',
+        compiled_truth: 'd',
+        frontmatter: { visibility: 'private', derived_from: ['notes/p6-orig'] },
+      });
+      await pgP6.engine.putPage('notes/p6-unrep', {
+        type: 'note',
+        title: 'Unrep',
+        compiled_truth: 'u',
+        frontmatter: { readable_by: ['alice-example'] },
+      });
+      await pgP6.engine.executeRaw(`ALTER TABLE pages DISABLE TRIGGER USER`);
+      await pgP6.engine.executeRaw(`UPDATE pages SET page_readers = NULL WHERE slug = 'notes/p6-unrep'`);
+      await pgP6.engine.executeRaw(`ALTER TABLE pages ENABLE TRIGGER USER`);
+      await pgP6.engine.executeRaw(`ALTER TABLE pages DROP COLUMN folder_rule_ids CASCADE`);
+      await pgP6.engine.executeRaw(`UPDATE config SET value = '282' WHERE key = 'version'`);
+      const derPg = (await pgP6.engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'atoms/p6-derived'`))[0]!;
+      const unrPg = (await pgP6.engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'notes/p6-unrep'`))[0]!;
+      await pgP6.engine.executeRaw(
+        `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, size_bytes, content_hash, metadata)
+         VALUES ('default', 'atoms/p6-derived', $1, 'd.pdf', 'atoms/p6-derived/d.pdf', 10, 'sha256:pg6e', '{}'::jsonb),
+                ('default', 'notes/p6-unrep', $2, 'u.pdf', 'notes/p6-unrep/u.pdf', 10, 'sha256:pg6f', '{}'::jsonb)`,
+        [derPg.id, unrPg.id],
+      );
+      await tgt.putPage('atoms/p6-derived', {
+        type: 'atom',
+        title: 'Derived',
+        compiled_truth: 'd',
+        frontmatter: { visibility: 'private', derived_from: ['notes/p6-orig'] },
+      });
+      await tgt.putPage('notes/p6-unrep', {
+        type: 'note',
+        title: 'Unrep',
+        compiled_truth: 'u',
+        frontmatter: { readable_by: ['alice-example'] },
+      });
+
+      const resV282 = await copyMigrationFiles(pgP6.engine, tgt);
+      expect(resV282.copied).toBe(0);
+      expect(resV282.failed).toHaveLength(2);
+      expect(resV282.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
+    } finally {
+      await tgt.disconnect();
+      await pgP6.close();
+    }
+  }, 150_000);
 });

@@ -13,7 +13,6 @@ import {
   privacyAliasSql,
   privacyPartSql,
   privateSnapshotFilterFragment,
-  readRemotePolicyNow,
   remoteReadFloorSql,
   withCallerAccess,
   withoutCallerAccess,
@@ -122,29 +121,79 @@ function hasFullAccessPageColumns(pageCols: readonly string[]): boolean {
   );
 }
 
-/**
- * Reads a config key without mutating process-wide private-visibility policy caches
- * (`honorAliasEngines` / `aliasOptOutEngines` / `strictEngines`).
- */
-async function readConfigNoMutate(
+/** Reads every row from `config` directly from the database without env-var or snapshot overrides. */
+export async function readMigrationConfigRows(
   engine: BrainEngine,
-  key: string,
-): Promise<{ ok: boolean; value: string | null }> {
-  if (!('getConfig' in engine) || typeof engine.getConfig !== 'function') return { ok: false, value: null };
+): Promise<Array<{ key: string; value: string }>> {
+  return engine.executeRaw<{ key: string; value: string }>(
+    'SELECT key, value FROM config ORDER BY key',
+  );
+}
+
+async function readConfigMapNoMutate(
+  engine: BrainEngine,
+): Promise<{ ok: boolean; map: Map<string, string> }> {
   try {
-    const value = await engine.getConfig(key);
-    return { ok: true, value: value ?? null };
+    const rows = await readMigrationConfigRows(engine);
+    return { ok: true, map: new Map(rows.map((r) => [r.key, r.value])) };
   } catch (error) { // silent-read-ok: fail-closed config probe for read-guard parity
     rethrowCapabilityRefusal(error);
-    return { ok: false, value: null };
+    if (isMissingSchemaObject(error, 'table', 'config')) return { ok: true, map: new Map() };
+    return { ok: false, map: new Map() };
   }
 }
 
-async function resolveSchemaVersion(engine: BrainEngine): Promise<number | undefined> {
+function isReadPolicyConfigKey(key: string): boolean {
+  return (
+    key.startsWith('access.')
+    || key.startsWith('visibility.')
+    || key.startsWith('search.remote_')
+    || key.startsWith('mcp.stdio_')
+    || key === 'room_access'
+  );
+}
+
+/**
+ * True when `target` carries any pre-existing read-policy config row (other than
+ * `visibility.honor_aliases`, modeled via `targetEffectiveHonor`) that differs from
+ * `source`'s DB row — or when either `config` table is unreadable. Because
+ * `copyMigrationConfig` never deletes target-only rows and standalone callers may
+ * skip config copy, failing closed here prevents stale target policy overrides
+ * (`search.remote_private_pages`, `access.owner_member`, `access.owner_reads_restricted`,
+ * etc.) from widening reads regardless of `process.env`.
+ */
+function hasTargetPolicyMismatch(
+  sourceCfg: { ok: boolean; map: Map<string, string> },
+  targetCfg: { ok: boolean; map: Map<string, string> },
+): boolean {
+  if (!sourceCfg.ok || !targetCfg.ok) return true;
+  let targetHasRemoteSearchKey = false;
+  for (const [key, targetVal] of targetCfg.map) {
+    if (key === HONOR_ALIASES_KEY || !isReadPolicyConfigKey(key)) continue;
+    if (key.startsWith('search.remote_')) targetHasRemoteSearchKey = true;
+    if (sourceCfg.map.get(key) !== targetVal) return true;
+  }
+  if (targetHasRemoteSearchKey) {
+    for (const [key, sourceVal] of sourceCfg.map) {
+      if (key.startsWith('access.') && targetCfg.map.get(key) !== sourceVal) return true;
+    }
+  }
+  return false;
+}
+
+async function resolveSchemaVersion(
+  engine: BrainEngine,
+  cfg: { ok: boolean; map: Map<string, string> },
+): Promise<number | undefined> {
   if (schemaVersionSeen(engine) === undefined && 'getConfig' in engine && typeof engine.getConfig === 'function') {
     await recordSchemaVersionIfKnown(engine);
   }
-  return schemaVersionSeen(engine);
+  const seen = schemaVersionSeen(engine);
+  if (seen === undefined || !cfg.ok) return undefined;
+  const rawDbVer = cfg.map.get('version');
+  if (rawDbVer === undefined) return seen;
+  const dbVer = Number.parseInt(rawDbVer, 10);
+  return Number.isFinite(dbVer) ? Math.min(seen, dbVer) : undefined;
 }
 
 function withStrictAnonymousAccess<T>(schemaVer: number, honorAliases: boolean, fn: () => T): T {
@@ -291,7 +340,12 @@ function buildSourceFilesQuery(opts: {
       g.needsPinned = "COALESCE(sp.frontmatter ? 'pinned_question', FALSE)";
       g.needsPrivacy = `((${privacySql}) IS NOT TRUE)`;
     }
-  } else if (sourcePageCols.includes('frontmatter')) {
+  } else if (
+    !sourcePageCols.includes('page_readers')
+    && !sourcePageCols.includes('folder_rule_ids')
+    && (sourceSchemaVer === undefined || sourceSchemaVer < 282)
+    && sourcePageCols.includes('frontmatter')
+  ) {
     const hasTypeCol = sourcePageCols.includes('type');
     const hasReadableBy = "COALESCE(sp.frontmatter ? 'readable_by', FALSE)";
     const hasPinned = "COALESCE(sp.frontmatter ? 'pinned_question', FALSE)";
@@ -338,12 +392,14 @@ function buildSourceFilesQuery(opts: {
     : (fileHasSourceId ? "COALESCE(f.source_id, 'default')" : "'default'::text");
   const slugLivePagesExpr = fileHasPageSlug && pageHasSlug ? "COALESCE(sl.live_pages, '[]'::json)" : "'[]'::json";
 
+  const hasSoftDeletedExpr = `(${fileHasPageId && pageHasId ? 'COALESCE(gid.is_soft_deleted, FALSE)' : 'FALSE'} OR ${fileHasPageSlug && pageHasSlug ? 'COALESCE(gslug.has_soft_deleted, FALSE)' : 'FALSE'})`;
+  const hasLiveUnlabelledExpr = `(${fileHasPageId && pageHasId && cols.includes('page_id') ? 'COALESCE(NOT gid.is_soft_deleted AND NOT gid.needs_readers_guard, FALSE)' : 'FALSE'} OR ${fileHasPageSlug && pageHasSlug && cols.includes('page_slug') ? 'COALESCE(gslug.has_live_unlabelled, FALSE)' : 'FALSE'})`;
   const hasUnmigratedExpr = [
     fileHasPageId && pageHasId ? 'COALESCE(gid.unmigrated_guard, FALSE)' : 'FALSE',
     fileHasPageSlug && pageHasSlug ? 'COALESCE(gslug.has_unmigrated, FALSE)' : 'FALSE',
-    // A cross-source soft-deleted page colliding with a live labelled page drops a labelledOnly caller's deny.
-    `((${fileHasPageId && pageHasId ? 'COALESCE(gid.is_soft_deleted, FALSE)' : 'FALSE'} OR ${fileHasPageSlug && pageHasSlug ? 'COALESCE(gslug.has_soft_deleted, FALSE)' : 'FALSE'})
-      AND (${fileHasPageId && pageHasId ? 'COALESCE(NOT gid.is_soft_deleted AND gid.needs_readers_guard, FALSE)' : 'FALSE'} OR ${fileHasPageSlug && pageHasSlug ? 'COALESCE(gslug.has_live_readers, FALSE)' : 'FALSE'}))`,
+    // Any colliding soft-deleted page denied labelledOnly callers on source; omitting it weakens
+    // target unless a live unlabelled page remains reachable for the copied file on target.
+    `(${hasSoftDeletedExpr} AND NOT ${hasLiveUnlabelledExpr})`,
   ].join(' OR ');
 
   const guardedByIdExpr = fileHasPageId && pageHasId
@@ -396,7 +452,7 @@ function buildSourceFilesQuery(opts: {
         ? `SELECT pg.slug,
                   BOOL_OR(pg.unmigrated_guard) AS has_unmigrated,
                   BOOL_OR(pg.is_soft_deleted) AS has_soft_deleted,
-                  BOOL_OR(NOT pg.is_soft_deleted AND pg.needs_readers_guard) AS has_live_readers,
+                  BOOL_OR(NOT pg.is_soft_deleted AND NOT pg.needs_readers_guard) AS has_live_unlabelled,
                   COALESCE(
                     json_agg(${guardObjSql('pg')} ORDER BY pg.sp_source_id, pg.slug)
                       FILTER (WHERE ${anyLiveGuard('pg')}),
@@ -404,7 +460,7 @@ function buildSourceFilesQuery(opts: {
                   ) AS guarded_live
              FROM page_guards pg
             GROUP BY pg.slug`
-        : "SELECT NULL::text AS slug, FALSE AS has_unmigrated, FALSE AS has_soft_deleted, FALSE AS has_live_readers, '[]'::json AS guarded_live WHERE FALSE"}
+        : "SELECT NULL::text AS slug, FALSE AS has_unmigrated, FALSE AS has_soft_deleted, FALSE AS has_live_unlabelled, '[]'::json AS guarded_live WHERE FALSE"}
     )
     SELECT ${selectCols.join(', ')},
            (${softDeletedPredicate}) AS __is_soft_deleted,
@@ -436,12 +492,11 @@ function createTargetGuardVerifier(opts: {
   targetHasSources: boolean;
   targetSchemaVer: number | undefined;
   targetEffectiveHonor: boolean;
-  targetPrivacyRelaxedUnexpectedly: boolean;
-  targetReadersRelaxedUnexpectedly: boolean;
+  targetPolicyMismatch: boolean;
 }): (gp: GuardedLivePageRef, targetPageId: number | null, targetSlug: string | null) => Promise<boolean> {
   const {
     target, targetPageCols, sourceHasFullAccess, targetHasFullAccess, targetHasSources,
-    targetSchemaVer, targetEffectiveHonor, targetPrivacyRelaxedUnexpectedly, targetReadersRelaxedUnexpectedly,
+    targetSchemaVer, targetEffectiveHonor, targetPolicyMismatch,
   } = opts;
   const targetPrivacySql = targetHasFullAccess && targetSchemaVer !== undefined && targetSchemaVer >= FULL_ACCESS_PREDICATE_MIN_SCHEMA
     ? withStrictAnonymousAccess(targetSchemaVer, targetEffectiveHonor, () => privacyPartSql('tp'))
@@ -458,8 +513,7 @@ function createTargetGuardVerifier(opts: {
     if (targetPageCols.length === 0 || !targetPageCols.includes('slug')) return false;
     if (sourceHasFullAccess && !targetHasFullAccess) return false;
     if (targetHasFullAccess && (targetSchemaVer === undefined || targetSchemaVer < FULL_ACCESS_PREDICATE_MIN_SCHEMA)) return false;
-    if (gp.needs_privacy_guard && targetPrivacyRelaxedUnexpectedly) return false;
-    if (gp.needs_readers_guard && targetReadersRelaxedUnexpectedly) return false;
+    if (targetPolicyMismatch) return false;
     if (gp.needs_owner_only_source && (!targetHasSources || !targetHasSourceIdCol)) return false;
     if (gp.needs_readers_guard && !targetPageCols.includes('frontmatter')) return false;
     if (gp.needs_pinned_question && !targetPageCols.includes('frontmatter')) return false;
@@ -610,26 +664,21 @@ export async function copyMigrationFiles(
     throw new Error('Target files table shares no columns with source files table.');
   }
 
-  const [sourceHonorCfg, targetHonorCfg, sourcePolicy, targetPolicy, sourceSchemaVer, targetSchemaVer] = await Promise.all([
-    readConfigNoMutate(source, HONOR_ALIASES_KEY),
-    readConfigNoMutate(target, HONOR_ALIASES_KEY),
-    readRemotePolicyNow(source),
-    readRemotePolicyNow(target),
-    resolveSchemaVersion(source),
-    resolveSchemaVersion(target),
+  const [sourceCfg, targetCfg] = await Promise.all([
+    readConfigMapNoMutate(source),
+    readConfigMapNoMutate(target),
+  ]);
+  const [sourceSchemaVer, targetSchemaVer] = await Promise.all([
+    resolveSchemaVersion(source, sourceCfg),
+    resolveSchemaVersion(target, targetCfg),
   ]);
 
-  const sourceHonor = sourceHonorCfg.ok ? parseHonorAliasesConfig(sourceHonorCfg.value) : true;
-  const targetHonor = targetHonorCfg.ok ? parseHonorAliasesConfig(targetHonorCfg.value) : false;
+  const sourceHonor = sourceCfg.ok ? parseHonorAliasesConfig(sourceCfg.map.get(HONOR_ALIASES_KEY)) : true;
+  const targetHonor = targetCfg.ok ? parseHonorAliasesConfig(targetCfg.map.get(HONOR_ALIASES_KEY)) : false;
   // copyMigrationConfig copies source's visibility.honor_aliases onto target afterwards,
   // so target can rely on privacy aliases only when BOTH source and target honor them.
   const targetEffectiveHonor = sourceHonor && targetHonor;
-  const sourceRelaxesPrivacy = !sourcePolicy.servesUnknown && sourcePolicy.privacyRelaxed;
-  const targetRelaxesPrivacy = targetPolicy.servesUnknown === true || targetPolicy.privacyRelaxed;
-  const targetPrivacyRelaxedUnexpectedly = !sourceRelaxesPrivacy && targetRelaxesPrivacy;
-  const sourceOwnerReadsRestricted = !sourcePolicy.servesUnknown && sourcePolicy.ownerReadsRestricted === true;
-  const targetOwnerReadsRestricted = targetPolicy.servesUnknown === true || targetPolicy.ownerReadsRestricted === true;
-  const targetReadersRelaxedUnexpectedly = !sourceOwnerReadsRestricted && targetOwnerReadsRestricted;
+  const targetPolicyMismatch = hasTargetPolicyMismatch(sourceCfg, targetCfg);
 
   const sourceHasFullAccess = hasFullAccessPageColumns(sourcePageCols);
   const targetHasFullAccess = hasFullAccessPageColumns(targetPageCols);
@@ -671,8 +720,7 @@ export async function copyMigrationFiles(
     targetHasSources,
     targetSchemaVer,
     targetEffectiveHonor,
-    targetPrivacyRelaxedUnexpectedly,
-    targetReadersRelaxedUnexpectedly,
+    targetPolicyMismatch,
   });
 
   const placeholders = cols.map((c, i) => {
@@ -709,8 +757,11 @@ export async function copyMigrationFiles(
         continue;
       }
       resolvedPageId = mapped;
-    } else if (row.page_slug != null) {
-      const livePages = parseJsonArray<{ source_id?: string; slug?: string }>(row.__slug_live_pages);
+    }
+    const livePages = row.page_slug != null
+      ? parseJsonArray<{ source_id?: string; slug?: string }>(row.__slug_live_pages)
+      : [];
+    if (row.page_slug != null) {
       const missingLive = livePages.filter(
         (lp) => lp.slug != null && !targetPageMap.has(`${lp.source_id ?? 'default'}\0${lp.slug}`),
       );
@@ -718,7 +769,7 @@ export async function copyMigrationFiles(
         result.failed.push({
           id: String(row.id ?? row.storage_path ?? '?'),
           code: 'missing_target_page',
-          reason: `live source page(s) for slug ${String(row.page_slug)} are missing on target (${missingLive.map((m) => `${m.source_id ?? 'default'}/${m.slug}`).join(', ')}); refusing to copy unbound file without its page`,
+          reason: `live source page(s) for slug ${String(row.page_slug)} are missing on target (${missingLive.map((m) => `${m.source_id ?? 'default'}/${m.slug}`).join(', ')}); refusing to copy file without its live page(s)`,
         });
         onRow?.();
         continue;
@@ -733,6 +784,16 @@ export async function copyMigrationFiles(
         id: String(row.id ?? row.storage_path ?? '?'),
         code: 'target_read_guard_missing',
         reason: `attachment relies on an unmigrated or uncopied read guard on source${targetSlug ? ` (slug ${targetSlug})` : ''}; refusing to copy without its read guard`,
+      });
+      onRow?.();
+      continue;
+    }
+
+    if (targetPolicyMismatch && (row.page_id != null || livePages.length > 0)) {
+      result.failed.push({
+        id: String(row.id ?? row.storage_path ?? '?'),
+        code: 'target_read_guard_missing',
+        reason: `target config has pre-existing read-policy overrides differing from source${targetSlug ? ` (slug ${targetSlug})` : ''}; refusing to copy page-linked file`,
       });
       onRow?.();
       continue;

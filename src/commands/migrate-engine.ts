@@ -40,6 +40,7 @@ import {
   countMigrationFiles,
   formatFilesSummaryDetail,
   nullifyUndefinedColumns,
+  readMigrationConfigRows,
   reportFileRowFailures,
   tableColumns,
   targetHasFileRows,
@@ -406,8 +407,7 @@ export async function copyMigrationConfig(
   source: BrainEngine,
   target: BrainEngine,
 ): Promise<{ copied: number; skipped: string[] }> {
-  const rows = await source.executeRaw<{ key: string; value: string }>(
-    'SELECT key, value FROM config ORDER BY key');
+  const rows = await readMigrationConfigRows(source);
   const skipped: string[] = [];
   let copied = 0;
   await withReservedConfigWrite(async () => {
