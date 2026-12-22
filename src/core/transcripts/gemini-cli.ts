@@ -414,7 +414,7 @@ const isSummary = (msg: GeminiMessage | undefined, after: GeminiMessage | undefi
  */
 class GeminiLog {
   readonly messages = new Map<string, GeminiMessage>();
-  /** Messages the log replaced or took back, and stand-ins: the only ones an archived day may lose. */
+  /** Messages the log replaced or took back, stand-ins, and versions of a turn that say less: the only ones an archived day may lose. */
   readonly takenOut: GeminiMessage[] = [];
   /** `$rewindTo` records that may not be the user's, so the turns they name are kept. */
   unclearRemovals = 0;
@@ -422,6 +422,8 @@ class GeminiLog {
   private standIns = new Map<string, string | null>();
   /** The ids the model is sent, in that order, stand-ins included: what a removal or a rewind refers to. */
   private sent: string[] = [];
+  /** What the model is sent for a turn, where that says less than the turn: what a copy of it says. */
+  private shortened = new Map<string, string>();
   private withoutId = new Map<string, number>();
   private pendingRewind: string | null = null;
 
@@ -436,17 +438,37 @@ class GeminiLog {
     }
     const original = this.standIns.get(id);
     if (original !== undefined) {
-      // A copy is written again when its tool call ends: still a copy, unless it now says something else.
+      // A copy is written again when its tool call ends, or with the rest of the answer: still the same turn, unless it
+      // now says something else.
       const turn = this.messages.get(original ?? '');
-      if (original === null || !saidBy(msg) || saidBy(msg) === saidBy(turn) || (listed && !saysMore(msg, turn))) return id;
+      const completes = !!turn && saidBy(msg).startsWith(saidBy(turn));
+      if (original === null || !saidBy(msg) || completes || saidBy(turn).startsWith(saidBy(msg)) || (listed && !saysMore(msg, turn))) {
+        if (completes && saysMore(msg, turn)) {
+          this.takenOut.push(turn);
+          this.messages.set(original!, { ...msg, id: turn.id, timestamp: turn.timestamp });
+        }
+        if (original !== null) this.sentAs(original, msg);
+        this.takenOut.push(msg);
+        return id;
+      }
       this.standIns.delete(id);
     }
     const earlier = this.messages.get(id);
-    if (earlier && (listed ? !saysMore(msg, earlier) : extractMessageText(earlier) && !extractMessageText(msg))) return id;
+    if (earlier && (listed ? !saysMore(msg, earlier) : extractMessageText(earlier) && !extractMessageText(msg))) {
+      this.sentAs(id, msg);
+      this.takenOut.push(msg);
+      return id;
+    }
     if (earlier) this.takenOut.push(earlier);
+    this.shortened.delete(id);
     if (!listed && !this.sent.includes(id)) this.sent.push(id);
     this.messages.set(id, earlier && !utcTimestamp(msg.timestamp) ? { ...msg, timestamp: earlier.timestamp } : msg);
     return id;
+  }
+
+  private sentAs(id: string, msg: GeminiMessage): void {
+    if (saysMore(this.messages.get(id)!, msg) && saidBy(msg)) this.shortened.set(id, saidBy(msg));
+    else this.shortened.delete(id);
   }
 
   /** A list is what the model is sent from here on: it adds the messages, or the rest of a message, that are new in it. */
@@ -461,15 +483,22 @@ class GeminiLog {
   patch(patchObj: Record<string, unknown>): void {
     const applyOne = (p: Record<string, unknown>) => {
       if (typeof p.id !== 'string') return;
-      const existing = this.messages.get(p.id);
+      const copied = this.standIns.get(p.id);
+      const existing = copied === undefined ? this.messages.get(p.id) : this.messages.has(copied ?? '') ? this.takenOut.findLast((msg) => msg.id === p.id) : undefined;
       if (!existing) return;
       const next: GeminiMessage = { ...existing };
       if (p.content !== undefined) next.content = p.content;
       if (p.displayContent !== undefined) next.displayContent = p.displayContent;
       if (typeof p.timestamp === 'string') next.timestamp = p.timestamp;
-      if (saysMore(existing, next)) return;
-      this.messages.set(p.id, next);
-      this.takenOut.push(existing);
+      if (copied !== undefined) this.put(next, true);
+      else if (saysMore(existing, next)) {
+        this.sentAs(p.id, next);
+        this.takenOut.push(next);
+      } else {
+        this.shortened.delete(p.id);
+        this.messages.set(p.id, next);
+        this.takenOut.push(existing);
+      }
     };
     if (typeof patchObj.id === 'string') applyOne(patchObj);
     if (Array.isArray(patchObj.updates)) {
@@ -498,7 +527,7 @@ class GeminiLog {
     const later = ids.slice(end).filter((id) => sent.has(id));
     const summary = later.findLastIndex((id, i) => isSummary(this.messages.get(id), this.messages.get(later[i + 1] ?? '')));
     if (summary >= 0) return later.slice(summary);
-    const said = (list: string[]) => list.map((id) => saidBy(this.messages.get(id))).filter(Boolean);
+    const said = (list: string[]) => list.map((id) => this.shortened.get(id) ?? saidBy(this.messages.get(id))).filter(Boolean);
     const before = said(ids.filter((id) => removed.has(id)));
     return before.length > 1 && !ids.slice(0, end).some((id) => sent.has(id)) && said(later).join('\n') === before.join('\n') ? later : [];
   }
@@ -508,7 +537,7 @@ class GeminiLog {
     const said = new Map<string, string[]>();
     let replaced = false;
     for (const id of ids) {
-      const what = saidBy(this.messages.get(id));
+      const what = this.shortened.get(id) ?? saidBy(this.messages.get(id));
       if (what) said.set(what, [...(said.get(what) ?? []), id]);
       replaced ||= !!what || this.standIns.has(id);
     }

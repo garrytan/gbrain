@@ -114,6 +114,32 @@ describe('a Gemini CLI chat that compressed itself', () => {
     expect(await turns([...live(early), ...compression, again, ...live(next)])).toEqual(said([...early, ...next]));
   });
 
+  test('a copy of an answer the model is sent shortened is still a copy, and can still be completed', async () => {
+    const shorten = { $patch: { updates: [{ id: 'm6', content: [{ text: 'Moved …' }] }] } };
+    const copies = [...compressed.slice(0, 3), say('c6', 20, 'gemini', 'Moved …')];
+    const log = [...live(early), shorten, tick(7), ...swap(early.map(m => m.id), copies, 20)];
+    expect(await turns([...log, ...live(next)])).toEqual(said([...early, ...next]));
+    expect(await turns([...log, { $patch: { updates: [{ id: 'c6', content: [{ text: 'Moved to March. Bob confirmed.' }] }] } }])).toEqual(said([...early.slice(0, 5), say('m6', 6, 'gemini', 'Moved to March. Bob confirmed.')]));
+  });
+
+  test('the rest of an answer that reaches the log under its copy\'s id completes the turn, once', async () => {
+    const whole = say('c6', 20, 'gemini', 'Moved to March. Bob confirmed.');
+    const cut = say('c6', 20, 'gemini', 'Moved');
+    const expected = said([...early.slice(0, 5), { ...whole, timestamp: at(6) }, ...next]);
+    const log = [...live(early), ...compression];
+    for (const rest of [{ $patch: { updates: [{ id: 'c6', content: whole.content }] } }, { $patch: { id: 'c6', content: whole.content } },
+      { $set: { messages: [...compressed.slice(0, 3), whole] } }, whole]) {
+      expect(await turns([...log, rest, ...live(next)])).toEqual(expected);
+      for (const again of [rest, compressed[3]!, cut, { $patch: { updates: [{ id: 'c6', content: cut.content }] } }])
+        expect(await turns([...log, rest, again, ...live(next)])).toEqual(expected);
+      const before = [...(await parse(log)).messages, { role: 'assistant' as const, timestamp: at(20), text: 'Moved to March. Bob confirmed.' }].map(archiveMessageId);
+      const now = await parse([...log, rest]);
+      expect(before.filter(id => !now.messages.map(archiveMessageId).includes(id) && !now.filteredMessageIds?.includes(id))).toEqual([]);
+    }
+    const other = say('c6', 21, 'gemini', 'Bob knows about the move.');
+    expect(await turns([...log, other])).toEqual(said([...early, other]));
+  });
+
   test('a turn that repeats an earlier one is never taken for its copy', async () => {
     const again = [say('n1', 21, 'user', 'Who owns it?'), say('n2', 22, 'gemini', 'Alice owns it.')];
     const notice = { id: 'i1', timestamp: at(23), type: 'info', content: 'Settings saved.' };
@@ -269,6 +295,17 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     const old = [...compressed, ...next].map(m => [m.type === 'user' ? 'user' : 'assistant', m.timestamp, (m.content as Array<{ text: string }>)[0]!.text] as Turn);
     await archive(13, [staticReader('gemini-cli', [conversation('gemini-cli', SID, old)])]);
     expect(await archived()).not.toContain('Alice owns it.');
+    expect(await archive(14)).toMatchObject({ written: 1, errors: [] });
+    expectTurns(await archived(), [...early, ...next]);
+  }, 120_000);
+
+  test.each(['patch', 'list'])('a day saved with an answer a %s had shortened gets the whole answer and keeps growing', async kind => {
+    const short = say('m2', 2, 'gemini', 'Milestone 1 …');
+    const shortened = early.map(m => (m.id === 'm2' ? short : m));
+    write(live(shortened));
+    await archive(13);
+    expect(await archived()).toContain('Milestone 1 …');
+    write([...live(early), kind === 'patch' ? { $patch: { updates: [{ id: 'm2', content: short.content }] } } : { $set: { messages: shortened } }, ...live(next)]);
     expect(await archive(14)).toMatchObject({ written: 1, errors: [] });
     expectTurns(await archived(), [...early, ...next]);
   }, 120_000);
