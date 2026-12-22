@@ -154,9 +154,14 @@ export function makeContextualReindexHandler(opts: MakeContextualReindexHandlerO
     // config path. loadSearchModeConfig returns {mode, overrides} from the
     // engine's config table; resolveSearchMode walks the per-call >
     // per-key > mode bundle precedence chain.
-    const readGlobalPolicy = async () => {
-      const knobs = resolveSearchMode(await loadSearchModeConfig(engine));
+    const globalPolicy = async (reader: Pick<BrainEngine, 'getConfig'> = engine) => {
+      const knobs = resolveSearchMode(await loadSearchModeConfig(reader));
       return { globalMode: knobs.contextual_retrieval, killSwitchDisabled: knobs.contextual_retrieval_disabled };
+    };
+    // loadSearchModeConfig counts a key it cannot read as unset. Before a send, a failed read throws instead.
+    const readGlobalPolicy = async () => {
+      const settings = await engine.getAllConfig();
+      return globalPolicy({ getConfig: async key => settings[key] ?? null });
     };
 
     // Run the service with rate-leasing hooks (D26 P0-3). Each synopsis
@@ -170,7 +175,7 @@ export function makeContextualReindexHandler(opts: MakeContextualReindexHandlerO
       engine,
       pageSlug: data.page_slug,
       sourceId: foundPage.source_id,
-      ...await readGlobalPolicy(),
+      ...await globalPolicy(),
       readGlobalPolicy,
       synopsisModel,
       abortSignal: ctx.signal,

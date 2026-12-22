@@ -646,6 +646,40 @@ export function defineSynopsisSegmentHashCases(opts: { getBrain: () => AppendBra
     expect(deleted).toMatchObject({ result: { kind: 'skipped', reason: 'soft_deleted' }, asked: [], embedded: [] });
   }, 300_000);
 
+  test('#13113: a run its own cap stops part-way through a segment keeps the window the model refused, so the next run does not pay for it again', async () => {
+    const brain = opts.getBrain();
+    await roomyCap();
+    const slug = 'notes/synopsis-run-cap';
+    await brain.seed(slug, page(days(1_300_000).body));
+    const { id } = await pageRow(slug);
+    const all = await chunks(slug);
+    const newest = all.filter(c => c.occurrence_id === all.at(-1)!.occurrence_id);
+    const [first, second] = segmentSynopsisWindows(newest, await segmentSynopsisLead(brain.engine, { id, slug, source_id: 'default' }));
+    expect(second).toBeDefined();
+    const refused = first!.chunks[0]!.chunk_text;
+    let stopped = true;
+    const pass = async () => {
+      const asked: string[] = [];
+      const result = await withAIInvocationGuard(async call => {
+        if (stopped && call.kind === 'chat' && brain.embedded.length > 0) throw new Error('fixture run cap');
+        return { settle: async () => {} };
+      }, () => runPaid(slug, o => {
+        const text = JSON.stringify(o);
+        asked.push(text);
+        return text.includes(JSON.stringify(refused).slice(1, -1)) ? { ...paidAnswer(o), text: '', stopReason: 'refusal' } : paidAnswer(o);
+      }, [])).catch((err: Error) => err.message);
+      return { result, asked };
+    };
+    reset();
+    expect((await pass()).result).toBe('fixture run cap');
+    expect(brain.embedded.length).toBe(first!.chunks.length);
+    stopped = false;
+    const next = await pass();
+    expect(next.result).toMatchObject({ kind: 'page_fallback', fallback_kind: 'refusal' });
+    expect(next.asked.length).toBeGreaterThan(0);
+    expect(next.asked.filter(text => text.includes(JSON.stringify(refused).slice(1, -1)))).toEqual([]);
+  }, 300_000);
+
   test('an inline page keeps the synopsisBodyHash input', async () => {
     const brain = opts.getBrain();
     const slug = 'notes/synopsis-inline';

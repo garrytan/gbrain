@@ -661,6 +661,12 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page, sendin
         } catch (err) {
           return classifyEmbedError(err, err instanceof Error ? err.message : String(err));
         }
+      }).catch(async err => {
+        // The run's cap stopped the segment: keep the windows already settled at the title tier, so the next run does not pay for them again.
+        if (segmentFallback && isAIInvocationPolicyError(err) && !(err instanceof EmbeddingSendBlocked)) {
+          await derivation(segment, 'partial', anchors, { reason: 'budget_limited', fallback_kind: segmentFallback });
+        }
+        throw err;
       });
       unpricedModel = metered.unpricedModel ?? unpricedModel;
       if ('refused' in metered) {

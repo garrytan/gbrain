@@ -268,6 +268,24 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
     await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/rho-example'`);
   }, 60_000);
 
+  test('settings that cannot be read when a call stops waiting send nothing', async () => {
+    await seed('notes/tau-example');
+    await engine.executeRaw(`UPDATE sources SET contextual_retrieval_mode = 'per_chunk_synopsis' WHERE id = 'default'`);
+    const { getAllConfig, getConfig } = engine;
+    try {
+      expect(await whileWaiting('notes/tau-example', async () => {
+        await engine.setConfig('search.contextual_retrieval_disabled', 'true');
+        engine.getAllConfig = async () => { throw new Error('fixture read failure'); };
+        engine.getConfig = async (key, opts) => { if (key.startsWith('search.')) throw new Error('fixture read failure'); return getConfig.call(engine, key, opts); };
+      })).toBeInstanceOf(Error);
+    } finally {
+      Object.assign(engine, { getAllConfig, getConfig });
+      await engine.unsetConfig('search.contextual_retrieval_disabled');
+      await engine.executeRaw(`UPDATE sources SET contextual_retrieval_mode = NULL WHERE id = 'default'`);
+    }
+    await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/tau-example'`);
+  }, 60_000);
+
   test('a page marked embed_skip after its job was queued is not sent', async () => {
     await seed('notes/sigma-example');
     const { attempt, drop } = await claimed('notes/sigma-example', 0.5);
