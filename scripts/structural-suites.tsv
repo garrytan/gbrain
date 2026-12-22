@@ -63,6 +63,7 @@ test/budget/no-pricing-registration.test.ts	trust boundary: a remote caller cann
 test/build-llms.test.ts	CLAUDE.md restructure content contracts	10	readFileSync
 test/build-llms.test.ts	INSTALL_FOR_AGENTS.md install-canary markers	2	readFileSync
 test/build-llms.test.ts	build-llms generator	7	readFileSync
+test/bun-start-flags.test.ts	a compiled gbrain	1	readFileSync
 test/canonical-writer-inventory.test.ts	(file-level)	4	readFileSync
 test/chat-key-plane.test.ts	#3944 both planner surfaces share the helper (source guard)	2	readFileSync,source-surface-helper
 test/check-bootstrap-guards.test.ts	check-grok-pin.sh	9	readFileSync

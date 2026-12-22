@@ -162,7 +162,7 @@ export function cwdDotenvMayProduce(key: string, dir: string = process.cwd()): b
  * BUN_OPTIONS never reaches execArgv.
  */
 export function bunMergedCwdDotenv(execArgv: readonly string[] = process.execArgv): boolean {
-  if (typeof GBRAIN_DOTENV_AUTOLOAD_OFF !== 'undefined') return false;
+  if (typeof GBRAIN_DOTENV_AUTOLOAD_OFF !== 'undefined' || typeof Bun === 'undefined') return false; // Node, which can host the context-engine plugin, never reads one
   return !execArgv.some((a) => a === '--no-env-file' || a === '--env-file' || a.startsWith('--env-file='));
 }
 
