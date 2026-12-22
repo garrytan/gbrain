@@ -40,8 +40,8 @@ export const TURN_HOOK_NATIVE_INSPECT: Record<string, string> = {
 
 export interface TurnHookState {
   harness: string;
-  /** wired: a per-turn hook is configured; untrusted: configured but the harness will not run it yet; hook_failed (Hermes): configured and approved, but it exits with an error on every turn; rule_only (Hermes): it adds the rule but cannot add the active task; unverified (Hermes): configured and approved, but not a command gbrain may run to see; missing: none; not_supported: the harness has no per-turn hook gbrain can install. */
-  state: 'wired' | 'untrusted' | 'hook_failed' | 'outdated' | 'rule_only' | 'unverified' | 'missing' | 'not_supported';
+  /** wired: a per-turn hook is configured; untrusted: configured but the harness will not run it yet; hook_failed (Hermes): configured and approved, but it exits with an error on every turn; outdated (Hermes): it runs, but an earlier gbrain wrote it; unverified (Hermes): configured and approved, but not a command gbrain may run to see; missing: none; not_supported: the harness has no per-turn hook gbrain can install. */
+  state: 'wired' | 'untrusted' | 'hook_failed' | 'outdated' | 'unverified' | 'missing' | 'not_supported';
   /** Which lane carries it. */
   via?: 'setup' | 'bootstrap' | 'turn-rule' | 'plugin' | 'native';
   detail: string;

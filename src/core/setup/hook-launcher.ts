@@ -69,7 +69,7 @@ exec "$@"
 `);
 }
 
-export const sameFile = (a: string, b: string) => { try { return realpathSync(a) === realpathSync(b); } catch { return false; } };
+const sameFile = (a: string, b: string) => { try { return realpathSync(a) === realpathSync(b); } catch { return false; } };
 
 /**
  * The directory of the Bun this gbrain runs under, as a hook shell path; null for a compiled gbrain, which needs none.

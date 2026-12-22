@@ -7,12 +7,8 @@
  * upgrade rewrites the command with the new text.
  *
  * Hermes starts the command with its own PATH, not setup's: the systemd unit
- * `hermes gateway install` writes has no ~/.bun/bin on it (#13160). So the rule
- * comes from /bin/sh alone. The active task is added on top by `gbrain hook
- * hermes-turn`, started through the hook launcher (hook-launcher.ts), which
- * knows where Bun is, and only for a turn that may get it; whatever goes wrong
- * there, the turn still gets the rule. The brain is the one Hermes's own MCP
- * entry names (hermesBrainHome); without one the command is a plain echo.
+ * `hermes gateway install` writes has no ~/.bun/bin on it (#13160). So the
+ * command is a plain /bin/echo of the rule and starts no gbrain and no Bun.
  *
  * Ownership is by YAML comment markers; text outside them is never touched.
  * gbrain appends its block only when config.yaml has no top-level `hooks:`
@@ -29,17 +25,15 @@
  * only its own entry, so declining the brain-first rule keeps the resolver
  * and the reverse; the block goes when its last entry does.
  */
-import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
-import { basename, isAbsolute, join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { loadBoundedYaml } from '../data-frontmatter.ts';
 import { probeBlock, removeBlock, spliceBlock, type BlockMarkers } from '../managed-block.ts';
 import { renderBrainFirstTurnRule, writeUnlessChanged, type BrainFirstAccess } from './brain-first.ts';
 import { isSkillResolverCommand } from './skill-resolver-lane.ts';
-import { HOOK_LAUNCHER_NAME, hookLauncherState, isHookLauncherPath, shellWords } from './hook-launcher.ts';
-import { STDIO_MEMBER_FLAG } from '../stdio-member-flag.ts';
-import { shellQuote } from '../shell-quote.ts';
+import { shellWords } from './hook-launcher.ts';
 
 const MARKERS: BlockMarkers = { begin: '# gbrain:turn-rule:begin', end: '# gbrain:turn-rule:end', label: 'turn-rule', rerun: 'gbrain setup hermes --instructions-only' };
 const EVENT = 'pre_llm_call';
@@ -53,7 +47,7 @@ function isValidTurnRuleText(text: unknown): text is string {
     && text.includes(') for the people, companies, projects, meetings and decisions it touches.');
 }
 
-/** The reader the hooks of 0.60.877.0 to 0.60.881.0 run, rendered only to recognize one byte for byte. */
+/** The script of the `bun` hooks gbrain wrote up to 0.60.881.0 (they also added the active task), rendered only to recognize one byte for byte. */
 function legacyHookScript(base: string, explicitHome: string | null, srcFilter: string | null, ownFilter: string | null): string {
   return [
     'const fs=require("node:fs"),os=require("node:os"),path=require("node:path");',
@@ -75,24 +69,6 @@ function legacyHookScript(base: string, explicitHome: string | null, srcFilter: 
 const BUN_FLAG_PREFIX = '--';
 const LEGACY_PREFIXES = [`/usr/bin/env bun ${BUN_FLAG_PREFIX}no-env-file ${BUN_FLAG_PREFIX}config=/dev/null -e `, '/usr/bin/env bun -e '];
 
-/**
- * $1 the rule as JSON, $2 the brain's GBRAIN_HOME, $3 the hook launcher, $4 gbrain, $5 config.yaml, $6 the MCP server's name.
- * gbrain starts only when there is a task and Hermes's payload can be a terminal turn (a JSON string cannot hold an
- * unescaped `"platform":`); the command itself decides. No output from it means the rule alone.
- */
-const HOOK_SH = 'i=$(cat); case $i in *\\"platform\\":*\\"cli\\"*) [ -s "$2/.gbrain/integrations/continuity/turn1-envelope.json" ] && o=$(printf "%s" "$i" | GBRAIN_HOME="$2" "$3" "$4" hook hermes-turn "$5" "$6" "$1" 2>/dev/null) && [ -n "$o" ] && { printf "%s\\n" "$o"; exit; };; esac; printf "%s\\n" "$1"';
-
-/** What the active-task form runs: the brain Hermes's MCP entry `server` in `configYaml` names, and gbrain behind its hook launcher. */
-export interface HermesTaskHook { gbrainHome: string; launcher: string; gbrainBin: string; configYaml: string; server: string }
-
-/** The pre_llm_call command that prints the rule, and the active task with it for a turn that may get it. Hermes splits it like shlex and starts /bin/sh. */
-export function hermesTaskHookCommand(access: BrainFirstAccess, task: HermesTaskHook): string {
-  return renderTaskHook(JSON.stringify({ context: renderBrainFirstTurnRule(access, 'hermes') }), task);
-}
-
-const renderTaskHook = (rule: string, t: HermesTaskHook) =>
-  ['/bin/sh', '-c', HOOK_SH, 'gbrain-turn-rule', rule, t.gbrainHome, t.launcher, t.gbrainBin, t.configYaml, t.server].map(shellQuote).join(' ');
-
 /** The rule text of a script legacyHookScript renders, byte for byte; null for any other script. */
 function legacyScriptBase(script: string): string | null {
   const m = /;const base=("(?:[^"\\]|\\.)*"),explicitHome=(null|"(?:[^"\\]|\\.)*"),srcFilter=(null|"(?:[^"\\]|\\.)*"),ownFilter=(null|"(?:[^"\\]|\\.)*");const envHome=/.exec(script);
@@ -103,27 +79,17 @@ function legacyScriptBase(script: string): string | null {
   } catch { return null; }
 }
 
-/** A command that carries the active task exactly as this gbrain (`task`) or an earlier one (`task: null`) writes it; null for anything else, so nothing edited or forged passes as gbrain's. */
-export function parseHermesTaskHook(command: string): { rule: string; task: HermesTaskHook | null } | null {
-  const words = shellWords(command);
-  if (!words) return null;
-  if (words[0] === '/bin/sh' && words.length === 10) {
-    const [, , , , rule, gbrainHome, launcher, gbrainBin, configYaml, server] = words as [string, string, string, string, string, string, string, string, string, string];
-    const task = { gbrainHome, launcher, gbrainBin, configYaml, server };
-    let context: unknown;
-    try { context = (JSON.parse(rule) as { context?: unknown }).context; } catch { return null; }
-    return isValidTurnRuleText(context) && rule === JSON.stringify({ context }) && isHookLauncherPath(launcher) && command === renderTaskHook(rule, task) ? { rule: context, task } : null;
-  }
+/** The rule in one of those `bun` hooks; null for anything else, so nothing edited or forged passes as gbrain's. */
+function legacyHookRule(command: string): string | null {
   const prefix = LEGACY_PREFIXES.find((x) => command.startsWith(x));
-  if (!prefix) return null;
-  const script = words.at(-1)!.replace(/\\u0027/g, "'");
-  const rule = legacyScriptBase(script);
-  return rule !== null && command === `${prefix}'${script.replace(/'/g, '\\u0027')}'` ? { rule, task: null } : null;
+  const script = prefix && shellWords(command)?.at(-1)?.replace(/\\u0027/g, "'");
+  const rule = script ? legacyScriptBase(script) : null;
+  return rule !== null && command === `${prefix}'${script!.replace(/'/g, '\\u0027')}'` ? rule : null;
 }
 
-/** Exactly the echo hermesTurnHookCommand writes, or a command that carries the active task. */
+/** Exactly the echo hermesTurnHookCommand writes, or a hook an earlier gbrain wrote. */
 function isTurnRuleCommand(command: string): boolean {
-  if (parseHermesTaskHook(command)) return true;
+  if (legacyHookRule(command) !== null) return true;
   const m = /^\/bin\/echo '([^']*)'$/.exec(command);
   if (!m) return false;
   let context: unknown;
@@ -132,56 +98,12 @@ function isTurnRuleCommand(command: string): boolean {
     && command === `/bin/echo '${JSON.stringify({ context }).replace(/'/g, '\\u0027')}'`;
 }
 
-/**
- * The brain behind Hermes's MCP entry `server`, as the GBRAIN_HOME gbrain's server starts with. `why`: there is no such
- * entry, it is off, remote or not gbrain's, or it says something else about the brain (no GBRAIN_HOME, more environment,
- * a flag setup does not write), so which brain Hermes reaches is not certain.
- */
-export function hermesBrainHome(configYaml: string, server: string): { home: string } | { why: string } {
-  let entry: Record<string, unknown> | null;
-  try { entry = readHermesMcpEntry(configYaml, server); } catch (e) { return { why: `${configYaml} cannot be read (${(e as Error).message.split('\n')[0]})` }; }
-  const name = `the MCP server ${server} in ${configYaml}`;
-  if (!entry) return { why: `${configYaml} has no MCP server ${server}` };
-  if (entry.enabled !== undefined && entry.enabled !== true) return { why: `${name} is turned off` };
-  if (entry.url !== undefined || !isGbrainMcpEntry(entry)) return { why: `${name} does not start a gbrain on this machine` };
-  const args = Array.isArray(entry.args) ? entry.args.map(String) : [];
-  const env = (entry.env && typeof entry.env === 'object' ? entry.env : {}) as Record<string, unknown>;
-  const home = env.GBRAIN_HOME;
-  if (typeof home !== 'string' || !isAbsolute(home)) return { why: `${name} does not name its brain with an absolute GBRAIN_HOME` };
-  if (args.indexOf('serve') !== (basename(String(entry.command)) === HOOK_LAUNCHER_NAME ? 1 : 0) || unmanagedHermesMcpSettings(entry).length > 0) return { why: `${name} has settings gbrain did not write` };
-  return { home };
-}
-
-export function readHermesMcpEntry(path: string, name: string): Record<string, unknown> | null {
-  if (!existsSync(path)) return null;
-  const doc = loadBoundedYaml(readFileSync(path, 'utf8')) as { mcp_servers?: Record<string, unknown> } | null;
-  const entry = doc && typeof doc === 'object' ? doc.mcp_servers?.[name] : undefined;
-  return entry && typeof entry === 'object' ? entry as Record<string, unknown> : null;
-}
-
-/** An entry gbrain wrote: its command is gbrain or gbrain's launcher. A URL or another command is the user's. */
-export function isGbrainMcpEntry(entry: Record<string, unknown>): boolean {
-  return typeof entry.command === 'string' && (basename(entry.command) === 'gbrain' || basename(entry.command) === HOOK_LAUNCHER_NAME);
-}
-
-const MANAGED_KEYS = new Set(['command', 'args', 'env', 'enabled', 'connect_timeout']);
-const SERVE_FLAGS = new Set(['--surface', '--advertise', STDIO_MEMBER_FLAG]);
-
-/** What gbrain's entry holds that setup does not carry over: keys beyond command/args/env, env beyond GBRAIN_HOME, and serve flags setup does not write. */
-export function unmanagedHermesMcpSettings(entry: Record<string, unknown>): string[] {
-  const args = Array.isArray(entry.args) ? entry.args.map(String) : [];
-  const rest = args.slice(args.indexOf('serve') + 1);
-  const flags = rest.filter((a, i) => !SERVE_FLAGS.has(a) && !SERVE_FLAGS.has(rest[i - 1] ?? ''));
-  const env = entry.env && typeof entry.env === 'object' ? Object.keys(entry.env).filter((k) => k !== 'GBRAIN_HOME').map((k) => `env ${k}`) : [];
-  return [...Object.keys(entry).filter((k) => !MANAGED_KEYS.has(k)), ...env, ...flags, ...(SERVE_FLAGS.has(rest.at(-1) ?? '') ? [rest.at(-1)!] : [])];
-}
-
 /** Starts an argv as Hermes's gateway service does (hermesServiceStart, turn-hook-check.ts), with nothing on stdin; throws when it cannot start. */
 export type HermesStart = (argv: string[], timeoutMs: number) => { exit: number | string; stdout: string; stderr: string };
-/** failed: the turn gets nothing; outdated: an earlier gbrain wrote it; rule_only: it cannot add the active task. `why` completes "the hook ...". */
-export type HermesTurnHookProblem = { state: 'hook_failed' | 'outdated' | 'rule_only'; why: string };
+/** hook_failed: the turn gets nothing; outdated: an earlier gbrain wrote it. `why` completes "the hook ...". */
+export type HermesTurnHookProblem = { state: 'hook_failed' | 'outdated'; why: string };
 
-/** Try an approved turn-rule command, which must be one gbrain wrote, byte for byte: 'unverified' for any other (edited in place, say), null when it works. With nothing on stdin it prints the rule and starts no gbrain. */
+/** Try an approved turn-rule command, which must be one gbrain wrote, byte for byte: 'unverified' for any other (edited in place, say), null when it works. */
 export function checkHermesTurnHook(command: string, start: HermesStart): HermesTurnHookProblem | 'unverified' | null {
   if (!isTurnRuleCommand(command)) return 'unverified';
   try {
@@ -189,32 +111,12 @@ export function checkHermesTurnHook(command: string, start: HermesStart): Hermes
     if (r.exit !== 0) throw new Error(['exit ' + r.exit, r.stderr.trim().split('\n').at(-1)].filter(Boolean).join(', '));
     if (!String((JSON.parse(r.stdout) as { context?: unknown }).context).includes(TURN_RULE_LEAD)) throw new Error('its output does not hold the rule');
   } catch (e) { return { state: 'hook_failed', why: `fails with the PATH Hermes's Linux gateway service has (${(e as Error).message})` }; }
-  const hook = parseHermesTaskHook(command);
-  if (!hook) return null;
-  if (!hook.task) return { state: 'outdated', why: 'was written by an earlier gbrain' };
-  const { task } = hook;
-  const brain = hermesBrainHome(task.configYaml, task.server);
-  if ('why' in brain) return { state: 'rule_only', why: `adds the rule without the active task: ${brain.why}` };
-  if (brain.home !== task.gbrainHome) return { state: 'rule_only', why: `adds the rule without the active task: it was written for the brain in ${task.gbrainHome}, and Hermes now uses the one in ${brain.home}` };
-  const launcher = hookLauncherState(task.launcher);
-  if (launcher.state !== 'current') return { state: 'rule_only', why: `adds the rule without the active task: ${launcher.detail}` };
-  try { accessSync(task.gbrainBin, constants.X_OK); } catch { return { state: 'rule_only', why: `adds the rule without the active task: ${task.gbrainBin} is no longer there` }; }
-  return null;
+  return legacyHookRule(command) === null ? null : { state: 'outdated', why: 'was written by an earlier gbrain' };
 }
 
 export interface HermesTurnHookOutcome { action: 'write' | 'keep' | 'print' | 'remove' | 'skip'; path: string; detail: string; snippet?: string }
 
 /** `/bin/echo '<json>'`: Hermes splits the command without a shell (and checks the first path, /bin/echo, exists), and a quote in the rule is a JSON escape. */
-import { readTurn1ContinuityBlockFromFs } from '../continuity/turn1-reader.ts';
-
-/** Cold Hermes Turn-1 pre_llm_call payload carrying the bounded <= 2 KB continuity envelope (CF-6). */
-export function renderHermesTurn1ContinuityPayload(access: BrainFirstAccess, gbrainHome?: string | null, opts: { sourceId?: string; ownerId?: string } = {}): { context: string; continuityBytes: number } {
-  const base = renderBrainFirstTurnRule(access, 'hermes');
-  const continuity = readTurn1ContinuityBlockFromFs(gbrainHome, { existsSync, readFileSync }, { sourceId: opts.sourceId, ownerId: opts.ownerId });
-  if (!continuity) return { context: base, continuityBytes: 0 };
-  return { context: `${continuity}\n\n${base}`, continuityBytes: Buffer.byteLength(continuity, 'utf8') };
-}
-
 export function hermesTurnHookCommand(access: BrainFirstAccess): string {
   return `/bin/echo '${JSON.stringify({ context: renderBrainFirstTurnRule(access, 'hermes') }).replace(/'/g, '\\u0027')}'`;
 }
@@ -292,11 +194,9 @@ function revoke(hermesHome: string, command: string): void {
   });
 }
 
-/** Write or update the hook (accepted decision). `task`: also carry the active task, or `why` this hook can carry only the rule. Never throws: anything gbrain cannot edit safely is printed to add by hand. */
-export function syncHermesTurnHook(opts: { hermesHome: string; access: BrainFirstAccess; dryRun: boolean; task?: HermesTaskHook | { why: string } }): HermesTurnHookOutcome {
-  const command = opts.task && !('why' in opts.task) ? hermesTaskHookCommand(opts.access, opts.task) : hermesTurnHookCommand(opts.access);
-  const outcome = syncHermesHook({ hermesHome: opts.hermesHome, lane: 'turn-rule', command, dryRun: opts.dryRun });
-  return opts.task && 'why' in opts.task ? { ...outcome, detail: `${outcome.detail}; it adds the rule without the active task, because ${opts.task.why}` } : outcome;
+/** Write or update the hook (accepted decision). Never throws: anything gbrain cannot edit safely is printed to add by hand. */
+export function syncHermesTurnHook(opts: { hermesHome: string; access: BrainFirstAccess; dryRun: boolean }): HermesTurnHookOutcome {
+  return syncHermesHook({ hermesHome: opts.hermesHome, lane: 'turn-rule', command: hermesTurnHookCommand(opts.access), dryRun: opts.dryRun });
 }
 
 /** A `pre_llm_call` entry with exactly this command in config.yaml outside gbrain's block (pasted by hand from a printed snippet). */
@@ -433,7 +333,7 @@ export function inspectHermesTurnHook(hermesHome: string, access?: BrainFirstAcc
     const expectedRule = access && probe.state === 'absent' ? renderBrainFirstTurnRule(access, 'hermes') : undefined;
     const pasted = probe.state === 'absent' ? (loadBoundedYaml(text) as { hooks?: Record<string, unknown> } | null)?.hooks?.[EVENT] : undefined;
     // With no recorded access, a hand-added entry counts when it is exactly a command gbrain writes.
-    const ours = (c: unknown): c is string => typeof c === 'string' && (printed ? (c === printed || parseHermesTaskHook(c)?.rule === expectedRule) : isTurnRuleCommand(c));
+    const ours = (c: unknown): c is string => typeof c === 'string' && (printed ? (c === printed || legacyHookRule(c) === expectedRule) : isTurnRuleCommand(c));
     const command = probe.state === 'present' ? commandIn(probe.interior)
       : Array.isArray(pasted) ? pasted.map((e) => (e as { command?: unknown } | null)?.command).find(ours) ?? null : null;
     if (!command) return { state: 'absent', path };

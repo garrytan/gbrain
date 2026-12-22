@@ -5598,13 +5598,10 @@ the install check found:
 - `hook_failed`: the Claude Code or Codex hook command exited non-zero, or the
   Hermes one did with the PATH of Hermes's gateway service. A Hermes hook written
   by 0.60.877.0 to 0.60.881.0 looks for `bun` on that PATH, which has no
-  `~/.bun/bin`.
+  `~/.bun/bin`. Upgrading gbrain does not change an installed hook; run `fix.argv`
+  once.
 - `outdated` (Hermes): one of those hooks that still runs, because `bun` is on that
-  PATH too. The current hook checks more before it adds the active task
-  ([when](../mcp/HERMES.md)); run `fix.argv` once.
-- `rule_only` (Hermes, `gbrain doctor` only): the hook adds the rule but can never
-  add the active task, because Hermes's MCP entry no longer names the brain it was
-  written for, or the `gbrain`, hook launcher or Bun it starts is gone.
+  PATH too. The current hook needs no `bun`; run `fix.argv` once.
 - `no_rule`: the hook ran but added no rule, usually because the
   brain-first block for that harness was opted out.
 - `not_loaded`: the harness's own check does not show the hook loaded.

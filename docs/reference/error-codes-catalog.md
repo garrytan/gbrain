@@ -7936,7 +7936,7 @@ More: [docs/guides/google-socket.md#error-codes](../../docs/guides/google-socket
 |---|---|---|---|---|---|---|
 | The per-turn hook that puts "check gbrain first" next to every user turn is missing, untrusted, or does not load in the harness. | Agents use the brain when that rule reaches them on every turn; registering the MCP server or writing an instruction file alone leaves them answering without it. | Correct the request using the message above, then retry. Run: gbrain doctor --only harness_wiring --json | agent | `repeat the read that failed` | 1 | no |
 
-Reasons: `missing`, `untrusted`, `hook_failed`, `outdated`, `rule_only`, `no_rule`, `not_loaded`.
+Reasons: `missing`, `untrusted`, `hook_failed`, `outdated`, `no_rule`, `not_loaded`.
 
 More: [docs/guides/repair.md#turn-hook-not-loaded](../../docs/guides/repair.md#turn-hook-not-loaded)
 

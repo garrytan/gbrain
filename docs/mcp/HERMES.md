@@ -95,34 +95,18 @@ hooks:
       timeout: 10
 ```
 
-That is the command when Hermes's `mcp_servers.gbrain` entry (or the one `--name`
-gives) does not start a gbrain on this machine with an absolute `GBRAIN_HOME`;
-setup says why. With such an entry the command is a `/bin/sh -c` one that can also
-add the active task, and prints the rule alone whenever it does not. The service
-`hermes gateway install` writes has no `~/.bun/bin` on its PATH, so the rule needs
-only `/bin/sh`.
-
-The active task is added only when all of these hold on that turn:
-
-- it was sent from Hermes's own terminal client by the user Hermes runs as;
-- the MCP entry still names the brain the hook was written for;
-- the gbrain server Hermes started for that brain is running and confirms that the
-  brain serves one person (`access.serves` is not `several`, nobody but the owner is
-  a member, and `brain.audience` reads `personal`).
-
-Turns that reach Hermes through its gateway (Telegram, Slack and the other chat
-apps, private chats included) always get the rule alone: Hermes does not tell a hook
-whether a chat is private or whether its sender is you. A turn a script sends with
-`hermes chat -q` counts as yours.
-
-Hermes appends that context to each user message, so the rule
+The command is self-contained: it echoes the rule as Hermes's `{"context": ...}`
+wire shape, starts no gbrain process and needs no path on the Hermes host but
+`/bin/echo`. The service `hermes gateway install` writes has no `~/.bun/bin` on its
+PATH, and the hook does not need it. The hook carries only the rule, not the active
+task. Hermes appends that context to each user message, so the rule
 reaches the model next to the turn instead of only in the system prompt. Text
 outside the markers is never touched, and a re-run after an upgrade rewrites the
 command and moves its approval. When config.yaml already has a `hooks:` section,
 setup prints the entry to add yourself instead; approve it when Hermes asks (or
-set `HERMES_ACCEPT_HOOKS=1`). Setup and `gbrain doctor` run the command once with that service's PATH, and
-setup also runs `hermes hooks doctor` when `hermes` is on PATH; setup exits
-non-zero with `turn_hook_not_loaded` when the hook is not healthy
+set `HERMES_ACCEPT_HOOKS=1`). Setup and `gbrain doctor` run the command once with
+that service's PATH, and setup also runs `hermes hooks doctor` when `hermes` is on
+PATH; setup exits non-zero with `turn_hook_not_loaded` when the hook is not healthy
 ([repair](../guides/repair.md#turn-hook-not-loaded)). `hermes hooks doctor` alone
 is not enough: it uses your shell's PATH and passes a hook that exits 127.
 `--no-instructions` and `--remove` take the hook and its approval out.
