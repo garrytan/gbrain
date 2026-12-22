@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { isThinClient, loadConfig, type GBrainConfig } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
 import { createStorage, prefixedStorage, type StorageConfig } from '../storage.ts';
-import { describeStorage, leadsHere, type StoreTarget } from './bundle.ts';
+import { describeStorage, whereIs, type StoreTarget } from './bundle.ts';
 import type { CustodyDirs } from './change.ts';
 import { isInside, nativePath, resolveReal, type DestinationRules } from './destination.ts';
 import { custodyError, invalid } from './errors.ts';
@@ -78,14 +78,25 @@ export async function destinationRules(dirs: CustodyDirs, open: OpenEngine | nul
 }
 
 const configuredStorage = (config: GBrainConfig | null) => config?.storage as (StorageConfig & { prefix?: string }) | undefined;
-/** The S3 client takes its address from the environment when the settings have none. */
-const addressed = <T extends StorageConfig>(config: T): T => config.backend === 's3' && !config.endpoint ? { ...config, endpoint: process.env.AWS_ENDPOINT_URL_S3 || process.env.AWS_ENDPOINT_URL || undefined } : config;
-const placeOf = ({ prefix, ...rest }: StorageConfig & { prefix?: string }): { destination: string; remote: boolean } => { const { destination, remote } = describeStorage(addressed(rest)); return { destination: prefix ? `${destination}/${prefix}` : destination, remote }; };
-/** Its name only, for a command that just looks. Null without storage, and when the settings can't be read: then no backup counts. */
-export function configuredDestination(): string | null {
-  const config = configuredStorage(settings().config);
-  try { return config ? placeOf(config).destination : null; } catch { return null; } // silent-read-ok: storage without a place holds no backup
+/** Without an address in the settings, the S3 client takes one from the environment or from an AWS profile. A link that it signs names that one, and signing asks nobody. */
+async function addressed<T extends StorageConfig>(config: T): Promise<T> {
+  if (config.backend !== 's3' || config.endpoint) return config;
+  const { protocol, host } = new URL(await (await createStorage(config)).getUrl('gbrain-custody'));
+  return { ...config, endpoint: `${protocol}//${config.bucket && host.startsWith(`${config.bucket}.`) ? host.slice(config.bucket.length + 1) : host}` };
 }
+async function placeOf({ prefix, ...rest }: StorageConfig & { prefix?: string }): Promise<{ destination: string; where: Awaited<ReturnType<typeof whereIs>> }> {
+  const config = await addressed(rest), { destination, remote } = describeStorage(config);
+  return { destination: prefix ? `${destination}/${prefix}` : destination, where: remote ? await whereIs(config) : 'here' };
+}
+/** Its name only, for a command that just looks. Null without storage, when it is on this machine, and when the settings can't be read: then no backup counts. */
+export async function configuredDestination(): Promise<string | null> {
+  const config = configuredStorage(settings().config);
+  try { const place = config && await placeOf(config); return place && place.where !== 'here' ? place.destination : null; } catch { return null; } // silent-read-ok: storage without a place holds no backup
+}
+const NOTES = {
+  unknown: 'gbrain could not look up where the address of the storage leads, so this backup does not count as off this machine. Back up again when the network works.',
+  proxy: 'gbrain could not look up where the address of the storage leads. It counts as off this machine because a proxy is set, which does the lookup.',
+} as const;
 
 /** The storage the owner configured, or null. A local folder or an address on this machine never counts as off the machine. */
 export async function configuredTarget(): Promise<StoreTarget | null> {
@@ -93,7 +104,7 @@ export async function configuredTarget(): Promise<StoreTarget | null> {
   if (!known) throw custodyError('custody_storage_error', 'The settings in config.json cannot be read, so gbrain does not know which storage to use.', { reason: 'settings_unreadable', next: 'Run gbrain doctor to see what is wrong with that file.', detail: { step: 'settings' } });
   const config = configuredStorage(all);
   if (!config) return null;
-  const { prefix, ...rest } = config, place = placeOf(config);
-  return { storage: prefixedStorage(await createStorage({ ...rest, privateMode: true }), prefix), ...place, remote: place.remote && !await leadsHere(addressed(rest)) };
+  const { prefix, ...rest } = config, { destination, where } = await placeOf(config);
+  return { storage: prefixedStorage(await createStorage({ ...rest, privateMode: true }), prefix), destination, remote: where === 'away' || where === 'proxy', ...(where in NOTES ? { note: NOTES[where as keyof typeof NOTES] } : {}) };
 }
 export const storageConfigured = (): boolean => Boolean(settings().config?.storage);

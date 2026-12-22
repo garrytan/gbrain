@@ -125,7 +125,9 @@ uploads a new encrypted backup by itself. `gbrain custody auto-backup off` stops
 A credential counts as **protected** only when all of these are true: a backup in storage away from this machine holds
 that exact version, your saved recovery key is confirmed, and a complete trial restore with that key succeeded. Run
 `gbrain custody recovery confirm` again after the first upload to do the trial. `gbrain custody status` shows what is
-missing. Storage at an address or a name of this machine doesn't count. **gbrain can't tell when the storage runs in another
+missing. Storage at an address or a name of this machine doesn't count, and an earlier backup there stops counting when its
+storage moves onto this machine. When gbrain can't look up where the storage is, it says so and doesn't count the backup.
+**gbrain can't tell when the storage runs in another
 container on this machine or on another computer in the same room,** so choose storage that isn't lost together with it.
 
 **These backups hold credentials only.** Pages and facts need [their own backup](in-agent-setup.md#6-back-up-the-complete-local-database).
@@ -160,9 +162,9 @@ brain is needed.
    gbrain custody get deploy-key --previous --recovery-key-file /path/to/gbrain-recovery.key --out <new file>
    ```
 
-   The file is private (0600), and an existing file is never replaced unless you add `--replace`. A file that holds a
-   gbrain key is never replaced. When there is more than
-   one older version, choose with `--version <version_id>`.
+   The file is private (0600), and an existing file is never replaced unless you add `--replace`. A file with a
+   private key of gbrain or `age` anywhere in it is never replaced, because it may be your last copy. When there is more
+   than one older version, choose with `--version <version_id>`.
 
 4. **Delete the readable folder** when you have copied what you need. Any program that runs as you can read it.
 
@@ -199,6 +201,11 @@ delete the readable files of the earlier one, and name another new folder.
 any of it. It can be the new folder of `--write-files`, the folder of a trial restore, a private folder `.gbrain-custody-…`
 beside the output of `get --out --replace` or `backup --out`, or a new key file. **No later command deletes any of these.**
 For each, `status` gives the exact line that does. Look at it, make sure that no gbrain command is running, and run that line.
+
+**Encrypted files of a stopped command** can stay in `.gbrain` too, when gbrain can't find the same version in the store. In a
+folder that was copied while a command ran, one of them can be the only copy. Backups and `status --require-protected` exit 1
+until they are gone. To get back what they hold, copy the whole `.gbrain` folder to another private folder, and
+[restore from that copy](#from-a-copy-of-the-gbrain-folder). gbrain then deletes them itself.
 
 **The folder of a trial restore can be opened by whoever has all of it:** it holds encrypted copies and the key that was made
 for them. `gbrain custody recovery confirm` deletes it at the end. After a kill it stays until you delete it. The next trial

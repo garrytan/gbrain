@@ -5,13 +5,13 @@
  * then runs, so a command always starts from a whole set.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, type BigIntStats } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, type BigIntStats } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { gbrainPath } from '../config.ts';
 import { mkdirPrivate } from '../atomic-write.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { acquireNativeLock } from '../persistence/native-lock.ts';
-import { ChangeConflictError, digestAt, finishChange, fromRecord, locateSealed, STORED_PATH, reachedStep, statePath, sweepStaging, writeNewPrivateFile, writeState, type CustodyDirs } from './change.ts';
+import { ChangeConflictError, digestAt, finishChange, fromRecord, locateSealed, STORED_PATH, reachedStep, statePath, writeNewPrivateFile, writeState, type CustodyDirs } from './change.ts';
 import { EnvelopeError, isRecipient, machineKeyIdOf, openRaw, recoveryCheck, recoveryIdOf, sameHex } from './envelope.ts';
 import { custodyError } from './errors.ts';
 import { holdFolder, isHolding } from './made.ts';
@@ -263,7 +263,7 @@ export async function withStoreLock<T>(dirs: CustodyDirs, work: () => Promise<T>
   if (isHolding()) { holdFolder(dirs.home); writeNewPrivateFile(join(dirs.home, 'custody.lock'), Buffer.alloc(0)); }
   const lock = await acquireNativeLock(join(dirs.home, 'custody.lock'), { timeoutMs: LOCK_WAIT_MS });
   if (!lock) throw custodyError('custody_lock_busy', 'Another custody command is still running after 10 seconds.');
-  try { return await holdStops('change', async () => { finishSwitch(dirs); await sweepUnpublished(dirs); keepPrivate(dirs.creds); return work(); }); } finally { await lock.release(); }
+  try { return await holdStops('change', async () => { finishSwitch(dirs); await sweepStaged(dirs); keepPrivate(dirs.creds); const done = await work(); await sweepStaged(dirs); return done; }); } finally { await lock.release(); }
 }
 
 const unpublishedStores = (dirs: CustodyDirs): string[] => existsSync(dirs.home) ? listFolder(dirs.home).filter(item => /^custody\.new-[0-9a-f]+$/.test(item)) : [];
@@ -291,11 +291,33 @@ function noteKey(dirs: CustodyDirs, machine_key: { id: string; path: string }, s
   writeNewPrivateFile(join(unfinishedFolder(dirs), `${randomBytes(8).toString('hex')}${stamp}.json`), Buffer.from(JSON.stringify({ machine_key }), 'utf8'));
 }
 export const unfinishedFolder = (dirs: Pick<CustodyDirs, 'home'>): string => join(dirs.home, 'custody-unfinished');
-/** Deletes a store that was being made when its command died. The machine key that it had made stays, and gets a record of its own, so every command names it until the owner deletes it. */
-export async function sweepUnpublished(dirs: CustodyDirs): Promise<void> {
-  for (const { id, path, store } of unpublishedKeys(dirs)) if (await keyLeftAt({ id, path })) noteKey(dirs, { id, path }, store.slice(-16));
-  for (const name of unpublishedStores(dirs)) rmSync(join(dirs.home, name), { recursive: true, force: true });
-  if (storeStatus(dirs) === 'absent') for (const name of stagedFoldersIn(dirs)) rmSync(join(dirs.creds, name), { recursive: true, force: true });
+/**
+ * The folders in which killed commands were writing encrypted files. `only` lists what is in them and not stored here,
+ * undamaged. In a copied home one of those can be the only copy, because the first home may have finished the change.
+ */
+export function stagedLeft(dirs: CustodyDirs): Array<{ folder: string; only: string[] }> {
+  const { custody, creds, home } = dirs, at = join(custody, 'staged');
+  let state: CustodyState | null = null;
+  try { if (storeStatus(dirs) === 'present') state = readState(dirs); } catch { /* silent-read-ok: then nothing here counts as stored */ }
+  const folders = [
+    ...stagedFoldersIn(dirs).filter(name => name.slice(8) !== state?.applying?.op).map(name => join(creds, name)),
+    ...listFolder(at).filter(name => /^[0-9a-f]{16}$/.test(name) && name !== state?.applying?.op).map(name => join(at, name)), ...unpublishedStores(dirs).map(name => join(home, name)),
+  ];
+  if (folders.length === 0) return [];
+  const damaged = state ? damagedVersions(dirs, state) : new Set<string>(), here = new Set(state ? versionIdsOf(state).filter(id => !damaged.has(id)) : []);
+  const isSpent = (path: string): boolean => {
+    const stat = lstatSync(path), version = /(?:^|-)(cu_[0-9a-f]{16})\.age$/.exec(basename(path))?.[1];
+    return stat.isDirectory() || stat.isFile() && (stat.size === 0 || version !== undefined && here.has(version) || /^(?:state\.json(?:\.new)?|\.[0-9a-f]{64}\.tmp\..+)$/.test(basename(path)));
+  };
+  return folders.map(folder => ({ folder, only: readdirSync(folder, { recursive: true, encoding: 'utf8' }).map(name => join(folder, name)).filter(path => !isSpent(path)) }));
+}
+/** Deletes those that hold nothing of their own. The machine key of a store that was never put in place stays, and gets a record of its own, so every command names it until the owner deletes it. */
+export async function sweepStaged(dirs: CustodyDirs): Promise<void> {
+  const spent = stagedLeft(dirs).filter(({ only }) => only.length === 0).map(({ folder }) => folder);
+  if (spent.length === 0) return;
+  for (const { id, path, store } of unpublishedKeys(dirs)) if (spent.includes(join(dirs.home, store)) && await keyLeftAt({ id, path })) noteKey(dirs, { id, path }, store.slice(-16));
+  for (const folder of spent) rmSync(folder, { recursive: true, force: true });
+  try { rmdirSync(join(dirs.custody, 'staged')); } catch { /* absent, or something is still staged there */ }
 }
 
 const inTheWay = (path: string): never => { throw custodyError('custody_entry_damaged', 'A file that this store did not write is where the change would write or delete, so nothing was done.', { reason: 'file_in_the_way', next: `Move ${shellPath(path)} to another private folder, and keep it until you know what it is. Then run the same command again.`, detail: { path } }); };
@@ -311,9 +333,7 @@ export function finishOrExplain(dirs: CustodyDirs, state: CustodyState): Custody
 
 /** Finishes file moves that a crash interrupted. Needs no key. Call only under the lock. */
 export function finishInterrupted(dirs: CustodyDirs): CustodyState {
-  const state = noteSettled(dirs, finishOrExplain(dirs, readState(dirs)));
-  sweepStaging(dirs, state);
-  return state;
+  return noteSettled(dirs, finishOrExplain(dirs, readState(dirs)));
 }
 
 /** Runs one writing command: lock, finish earlier work, open, run. */
@@ -332,7 +352,7 @@ export async function withStore<T>(dirs: CustodyDirs, work: (session: Session) =
  * rename is finished by the next command and a crash before it leaves a home with no store. The record is written before
  * the machine key it names, so that key can always be found again and named if this store is never published.
  */
-export function publishNewStore(dirs: CustodyDirs, state: CustodyState, machineIdentity: string, files: { versions: ReadonlyArray<{ versionId: string; bytes: Buffer }>; current: ReadonlyArray<{ id: string; bytes: Buffer; digest: string }> }): CustodyState {
+export function publishNewStore(dirs: CustodyDirs, state: CustodyState, machineIdentity: string, files: { versions: ReadonlyArray<{ versionId: string; bytes: Buffer }>; current: ReadonlyArray<{ id: string; versionId: string; bytes: Buffer; digest: string }> }): CustodyState {
   const building = join(dirs.home, `custody.new-${stampedName(dirs)}`);
   const op = randomBytes(8).toString('hex');
   const staging = join(dirs.creds, `.staged-${op}`);
@@ -344,7 +364,7 @@ export function publishNewStore(dirs: CustodyDirs, state: CustodyState, machineI
     if (files.current.length > 0) {
       const madeCreds = !existsSync(dirs.creds);
       mkdirSync(staging, { recursive: true, mode: 0o700 });
-      for (const file of files.current) writeNewPrivateFile(join(staging, `${file.id}.age`), file.bytes);
+      for (const file of files.current) writeNewPrivateFile(join(staging, `${file.versionId}.age`), file.bytes);
       flushDirectory(staging); flushDirectory(dirs.creds);
       if (madeCreds) flushDirectory(dirs.home);
       reachedStep('new_staged');
@@ -352,7 +372,7 @@ export function publishNewStore(dirs: CustodyDirs, state: CustodyState, machineI
     const next: CustodyState = {
       ...state,
       applying: files.current.length === 0 ? null : {
-        op, kind: 'create', files: files.current.map(file => ({ staged: join(staging, `${file.id}.age`), target: currentPath(dirs, file.id), old_sha256: null, new_sha256: file.digest })),
+        op, kind: 'create', files: files.current.map(file => ({ staged: join(staging, `${file.versionId}.age`), target: currentPath(dirs, file.id), old_sha256: null, new_sha256: file.digest })),
       },
     };
     writeState({ ...dirs, custody: building }, next);

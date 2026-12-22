@@ -14,7 +14,7 @@ import { custodyError, isCustodyError } from './errors.ts';
 import { holding, isHolding, Made } from './made.ts';
 import { shellPath } from './shown.ts';
 import { keyLeftAt } from './keys.ts';
-import { keysInUse, keyWithHome, LOCK_WAIT_MS, nameAway, stampedName, unfinishedFolder, unpublishedKeys } from './state.ts';
+import { keysInUse, keyWithHome, LOCK_WAIT_MS, nameAway, stagedLeft, stampedName, unfinishedFolder, unpublishedKeys } from './state.ts';
 import { holdStops, noticeStops, throwIfStopped } from './stop.ts';
 import { moveNew, noUnnamedFiles, writeUnnamed, type UnnamedFile } from './unnamed.ts';
 
@@ -75,7 +75,7 @@ async function withRecord<T>(dirs: CustodyDirs, record: Unfinished, work: () => 
  * it can't tell whether a store uses that key, the file isn't whole, so nothing shows whose it is, or the record came with a
  * copy of the home that was making it, and that home may use it by now. A key on another disk can belong to a clone of this home. A restore that was cut short is `unfinished`.
  */
-export interface Leftover { kind: 'record' | 'restore' | 'temporary_file' | 'trial_restore' | 'machine_key' | 'recovery_key'; path: string; keep: 'unreadable' | 'unfinished' | 'unknown_use' | 'cut_off' | 'other_home' | 'unknown_home' | 'other_disk' | null; /** The backup or copied folder that a restore was reading. */ source?: string }
+export interface Leftover { kind: 'record' | 'restore' | 'encrypted_files' | 'temporary_file' | 'trial_restore' | 'machine_key' | 'recovery_key'; path: string; keep: 'unreadable' | 'unfinished' | 'unknown_use' | 'cut_off' | 'other_home' | 'unknown_home' | 'other_disk' | 'needed' | null; /** The backup or copied folder that a restore was reading. */ source?: string }
 
 /** The reasons whose notice the owner can end, although what they are about stays. */
 export const ENDS: ReadonlySet<string> = new Set(['other_home', 'unknown_home', 'other_disk', 'unfinished']);
@@ -123,7 +123,11 @@ export async function leftovers(dirs: CustodyDirs): Promise<Leftover[]> {
   await visitRecords(dirs, async (record, base) => { const left = await leftoverOf(dirs, record, base); if (left) found.push(left); }, path => found.push({ kind: 'record', path, keep: 'unreadable' }));
   const store = join(dirs.home, 'custody.lock'), lock = existsSync(store) ? acquireNativeLockSync(store, { timeoutMs: 0 }) : null;
   // While another command holds the store, a new one may be on its way.
-  if (lock) try { for (const key of unpublishedKeys(dirs)) { const at = await keyLeftAt(key); if (at) found.push({ kind: 'machine_key', path: key.path, keep: key.away ? key.away : at === 'cut_off' ? at : key.beside ? null : 'other_disk' }); } } finally { lock.release(); }
+  if (lock) try {
+    const staged = stagedLeft(dirs).filter(({ only }) => only.length > 0);
+    for (const { folder } of staged) found.push({ kind: 'encrypted_files', path: folder, keep: null });
+    for (const key of unpublishedKeys(dirs)) { const at = await keyLeftAt(key); if (at) found.push({ kind: 'machine_key', path: key.path, keep: staged.some(({ folder }) => folder === join(dirs.home, key.store)) ? 'needed' : key.away ? key.away : at === 'cut_off' ? at : key.beside ? null : 'other_disk' }); }
+  } finally { lock.release(); }
   return found;
 }
 

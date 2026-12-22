@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  __setChangeStepForTest, applyChange, ChangeConflictError, digestAt, finishChange, fromRecord, locateSealed, statePath, sweepStaging, writeState, type CustodyDirs, type PlannedFile, fileInTheWay,
+  __setChangeStepForTest, applyChange, ChangeConflictError, digestAt, finishChange, fromRecord, locateSealed, statePath, writeState, type CustodyDirs, type PlannedFile, fileInTheWay,
 } from '../src/core/custody/change.ts';
 import { ownerAcceptsLoss } from '../src/core/custody/cover.ts';
 import { sealedDigest } from '../src/core/custody/envelope.ts';
@@ -14,7 +14,7 @@ const homes: string[] = [];
 afterEach(() => { __setChangeStepForTest(null); for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true }); });
 
 /** The engine never looks inside the state it commits, so a label stands in for the real one. */
-const stateNamed = (label: string) => ({ version: 1, origin_id: label, applying: null }) as unknown as CustodyState;
+const stateNamed = (label: string) => ({ version: 1, origin_id: label, credentials: [], unverified: [], applying: null }) as unknown as CustodyState;
 const load = (dirs: CustodyDirs): CustodyState => fromRecord(dirs, JSON.parse(readFileSync(statePath(dirs), 'utf8')));
 
 function store() {
@@ -66,9 +66,9 @@ describe('custody change engine', () => {
       const want = state.origin_id === 'old' ? [['a', s.old.a], ['gone', s.old.gone]] as const : [['a', s.next.a], ['b', s.next.b]] as const;
       for (const [id, bytes] of want) expect(locateSealed(state, s.at(id), sealedDigest(bytes))?.equals(bytes)).toBe(true);
       const after = finishChange(s.dirs, state);
-      sweepStaging(s.dirs, after);
       expect(load(s.dirs).applying).toBeNull();
-      expect(readdirSync(s.dirs.creds).sort()).toEqual(want.map(([id]) => `${id}.yaml.age`));
+      // What a killed change had staged stays until the store shows that it has the same versions.
+      expect(readdirSync(s.dirs.creds).filter(name => !name.startsWith('.staged-')).sort()).toEqual(want.map(([id]) => `${id}.yaml.age`));
       for (const [id, bytes] of want) expect(readFileSync(s.at(id)).equals(bytes)).toBe(true);
       expect(existsSync(s.keepAs) && readFileSync(s.keepAs).equals(s.old.a)).toBe(state.origin_id === 'new');
     }

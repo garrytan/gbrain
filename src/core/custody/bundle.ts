@@ -33,7 +33,7 @@ import { holdStops, ignoreStops, noticeStops, throwIfStopped } from './stop.ts';
 import { neverReadable, openMatchKeys } from './recognition.ts';
 import {
   currentPath, damagedVersions, homeStamp, openStore, publishNewStore, readState, requireRoom, storeStatus, storedFiles, versionPath, whyUnprotected,
-  keptOut, oldStores, strayFiles, withStore, withStoreLock, type OldStore, type Session, type UnprotectedReason,
+  keptOut, oldStores, stagedLeft, strayFiles, withStore, withStoreLock, type OldStore, type Session, type UnprotectedReason,
 } from './state.ts';
 import { BUNDLE_ID, CREDENTIAL_ID, FILE_TYPES, isText, VERSION_ID, type CredentialType, type CustodyState, type Origin, type Receipt, type VersionRecord } from './types.ts';
 import { requireUnnamed } from './unnamed.ts';
@@ -82,6 +82,7 @@ export async function buildBundle(session: Session, signIns: number): Promise<Bu
   }
   // Someone may count on a file that no record names, and it is not in this backup.
   for (const stray of strayFiles(dirs, state)) if (stray.reason === 'unknown_copy') omitted.push({ id: isText(CREDENTIAL_ID, stray.id) ? stray.id : 'unnamed-file', version_id: null, reason: stray.reason });
+  for (const { only } of stagedLeft(dirs)) for (const _ of only) omitted.push({ id: 'unnamed-file', version_id: null, reason: 'unknown_copy' });
   entries.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : ROLE_ORDER[a.role] - ROLE_ORDER[b.role]);
   const body: BundleBody = {
     version: 1, bundle_id: newId('cb'), recovery_id: state.recovery.recovery_id, created_at: now(), origin_id: state.origin_id,
@@ -101,7 +102,10 @@ export function keptBundles(dirs: CustodyDirs): Array<{ bundle_id: string; path:
   return readdirSync(folder).filter(name => /^cb_[0-9a-f]{16}\.age$/.test(name)).sort().map(name => ({ bundle_id: name.slice(0, -4), path: join(folder, name) }));
 }
 
-export interface StoreTarget { storage: StorageBackend; destination: string; remote: boolean }
+/** `note` says what gbrain couldn't check about where this is. */
+export interface StoreTarget { storage: StorageBackend; destination: string; remote: boolean; note?: string }
+/** Only a place off this machine protects anything. The same name can lead somewhere else than it did when the backup was made. */
+export const countedPlace = (target: StoreTarget | null): string | null => target?.remote ? target.destination : null;
 
 /** Lower case, and an IPv4 address written inside an IPv6 one as plain IPv4. */
 function plainAddress(address: string): string {
@@ -123,10 +127,12 @@ function isHere(name: string): boolean {
   const own = new Set(['localhost', hostname().toLowerCase(), ...Object.values(networkInterfaces()).flatMap(list => list ?? []).map(item => plainAddress(item.address))]);
   return own.has(name) || name.endsWith('.localhost') || /^127\./.test(name) || ['::1', '0.0.0.0', '::'].includes(name);
 }
-/** Another name for this machine is still this machine. A name that can't be looked up here stays as it is: a proxy may know it. */
-export async function leadsHere(config: Place, resolve: (name: string) => Promise<Array<{ address: string }>> = name => lookup(name, { all: true })): Promise<boolean> {
-  if (config.backend === 'local') return true;
-  try { return (await resolve(hostOf(config).name)).some(({ address }) => isHere(plainAddress(address.replace(/%.*$/, '')))); } catch { return false; } // silent-read-ok: see above
+const PROXY = /^(?:https?|all)_proxy$/i;
+/** Another name for this machine is still this machine. A name that can't be looked up here says nothing, unless a proxy does the lookup. */
+export async function whereIs(config: Place, resolve: (name: string) => Promise<Array<{ address: string }>> = name => lookup(name, { all: true })): Promise<'here' | 'away' | 'proxy' | 'unknown'> {
+  if (config.backend === 'local') return 'here';
+  try { return (await resolve(hostOf(config).name)).some(({ address }) => isHere(plainAddress(address.replace(/%.*$/, '')))) ? 'here' : 'away'; }
+  catch { return Object.entries(process.env).some(([name, value]) => PROXY.test(name) && value) ? 'proxy' : 'unknown'; } // silent-read-ok: the answer says that it isn't known
 }
 
 /** A name for a storage place that survives a changed login but not a changed bucket, folder or address. Holds no secret. */
@@ -163,9 +169,9 @@ async function download(target: StoreTarget, object: string): Promise<Buffer> {
   return target.storage.downloadBounded ? target.storage.downloadBounded(object, bundleLimit) : target.storage.download(object);
 }
 
-/** True only when the storage still lists this receipt's object and returns its exact bytes. */
+/** True only when the storage is off this machine now, still lists this receipt's object and returns its exact bytes. */
 export async function receiptHolds(target: StoreTarget | null, receipt: Receipt): Promise<boolean> {
-  if (!target || !receipt.object || receipt.destination !== target.destination) return false;
+  if (!target?.remote || !receipt.object || receipt.destination !== target.destination) return false;
   try {
     const bytes = await download(target, receipt.object);
     return sealedDigest(bytes) === receipt.bundle_sha256 && (await listStorage(target, dirname(receipt.object))).bundles.some(item => item.object === receipt.object);
@@ -175,7 +181,7 @@ export async function receiptHolds(target: StoreTarget | null, receipt: Receipt)
 export interface BackupResult {
   bundle_id: string; bundle_sha256: string; recovery_id: string; entries: number; destination: string; state: 'exported' | 'uploaded'; object: string | null;
   verified: boolean; partial: boolean; omitted: BuiltBundle['omitted']; excluded: BuiltBundle['excluded']; blocked: string[]; pending_bundles: string[]; old_stores: OldStore[];
-  all_protected: boolean; not_protected: Array<{ id: string; reason: string }>; discoverable: boolean;
+  all_protected: boolean; not_protected: Array<{ id: string; reason: string }>; discoverable: boolean; note: string | null;
 }
 
 /** What a snapshot covers: compared again after the transfer, so nothing added meanwhile is missed. */
@@ -239,11 +245,11 @@ export async function backupStore(dirs: CustodyDirs, to: { out: string; rules: D
     }
     if (!recorded.complete && attempt < 3 && !('out' in to)) continue;
     const omitted = [...built.omitted, ...(recorded.complete ? [] : changedIds(snapshot, inventory(recorded.state)).map(id => ({ id, version_id: null, reason: 'changed_during_backup' })))];
-    const open = notProtected(dirs, recorded.state, 'target' in to ? to.target.destination : to.storage);
+    const open = notProtected(dirs, recorded.state, 'target' in to ? countedPlace(to.target) : to.storage);
     return {
       bundle_id: built.body.bundle_id, bundle_sha256: built.sha256, recovery_id: built.body.recovery_id, entries: built.body.entries.length, destination, state, object,
       verified: true, partial: built.body.partial || !recorded.complete, omitted, excluded: built.excluded, blocked: [], pending_bundles: keptBundles(dirs).map(item => item.bundle_id), old_stores: oldStores(dirs),
-      all_protected: open.length === 0, not_protected: discoverable || !('target' in to) || !to.target.remote ? open : open.map(row => row.reason === 'custody_backup_location_unknown' ? { id: row.id, reason: 'custody_backup_not_discoverable' } : row), discoverable,
+      all_protected: open.length === 0, not_protected: discoverable || !('target' in to) || !to.target.remote ? open : open.map(row => row.reason === 'custody_backup_location_unknown' ? { id: row.id, reason: 'custody_backup_not_discoverable' } : row), discoverable, note: 'target' in to ? to.target.note ?? null : null,
     };
   }
 }

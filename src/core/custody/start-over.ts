@@ -18,7 +18,7 @@ import { withNewKey } from './output.ts';
 import { requireOwnerOnly } from './owner-only.ts';
 import { settleReadable } from './readable.ts';
 import { turnMatchKeys, type MatchList } from './recognition.ts';
-import { finishOrExplain, finishSwitch, movedCredentials, readState, recordAt, sealedFilesIn, stagedFoldersIn, stampedName, storeStatus, sweepUnpublished, switchPath, withStoreLock, type SwitchRecord } from './state.ts';
+import { finishOrExplain, finishSwitch, movedCredentials, readState, recordAt, sealedFilesIn, stagedFoldersIn, stampedName, storeStatus, sweepStaged, switchPath, withStoreLock, type SwitchRecord } from './state.ts';
 import type { CustodyState } from './types.ts';
 
 /** A copied folder can lack a file that its unfinished change had staged. Then the change stays as it is and moves aside with the rest. */
@@ -64,7 +64,7 @@ export async function startOver(dirs: CustodyDirs, input: { recoveryOut: string;
       atomicWriteFileSync(switchPath(dirs), `${JSON.stringify(record)}\n`, { mode: 0o600, durable: true });
     };
     try { await (out ? withNewKey(dirs, { recovery_key: { id: recovery.id, path: out.path } }, commit) : commit()); }
-    catch (error) { if (!existsSync(switchPath(dirs))) await sweepUnpublished(dirs); throw error; }
+    catch (error) { if (!existsSync(switchPath(dirs))) await sweepStaged(dirs); throw error; }
     finishSwitch(dirs);
     return { recovery_id: recovery.id, recovery_out: out?.path ?? null, machine_key: { id: made.machine.id, path: made.keyPath }, confirmed, previous_folder: folder, previous_folders: [folder, ...(beside.startsWith(folder) ? [] : [beside])], auto_backup: state.auto_backup, managed_inventory: state.managed_inventory };
   });

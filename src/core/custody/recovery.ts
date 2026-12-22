@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeState, type CustodyDirs } from './change.ts';
-import { listStoredBundles, openBundle, proveRestore, readStoredBundle, notProtected, keptBundles, type StoreTarget } from './bundle.ts';
+import { countedPlace, listStoredBundles, openBundle, proveRestore, readStoredBundle, notProtected, keptBundles, type StoreTarget } from './bundle.ts';
 import { resolveReal, type DestinationRules } from './destination.ts';
 import { heldInStorage } from './cover.ts';
 import { confirmation, keyFileNotices, openAllWithRecoveryKey, recordKeyFile, requireRecoveryKey, type GivenKey, type Notice } from './entries.ts';
@@ -88,12 +88,12 @@ export interface ProtectionCheck { ok: boolean; unprotected: Array<{ id: string;
 export async function checkProtected(dirs: CustodyDirs, target: StoreTarget | null): Promise<ProtectionCheck> {
   const state = readState(dirs);
   const before = essentials(dirs, state);
-  const unprotected: Array<{ id: string; reason: string }> = notProtected(dirs, state, target?.destination ?? null);
+  const unprotected: Array<{ id: string; reason: string }> = notProtected(dirs, state, countedPlace(target));
   const checked = new Map<string, boolean>();
   for (const entry of state.credentials) {
     if (unprotected.some(row => row.id === entry.id) || entry.current.excluded) continue;
     for (const record of [entry.current, ...entry.previous]) {
-      const why = whyUnprotected(state, record, target?.destination ?? null);
+      const why = whyUnprotected(state, record, countedPlace(target));
       if (why === 'excluded') continue;
       if (why || !await heldInStorage(target, state, [record], checked)) { unprotected.push({ id: entry.id, reason: why ?? 'stored_backup_missing_or_changed' }); break; }
     }

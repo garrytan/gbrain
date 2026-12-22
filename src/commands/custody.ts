@@ -9,7 +9,7 @@ import { basename, dirname, resolve } from 'node:path';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { applyAccept, previewAccept, type AcceptInput, type AcceptRow, type Proof } from '../core/custody/accept.ts';
 import {
-  applyRestore, backupStore, keptBundles, listStorage, openBundle, previewRestore, readBundleFile, readStoredBundle,
+  countedPlace, applyRestore, backupStore, keptBundles, listStorage, openBundle, previewRestore, readBundleFile, readStoredBundle,
   type BackupResult, type Older, type RestoreInput, type StoreTarget,
 } from '../core/custody/bundle.ts';
 import { writeState } from '../core/custody/change.ts';
@@ -210,7 +210,7 @@ async function autoUpload(run: Run): Promise<Notice[]> {
   const dirs = custodyDirs();
   if (stopAsked() || !readState(dirs).auto_backup) return [];
   let target: StoreTarget | null;
-  try { target = await run.target(); if (!target) return []; const done = await backupStore(dirs, { target }, await signIns()); return done.omitted.length ? [{ code: 'custody_backup_incomplete', message: 'The backup was uploaded, but something was left out.', ids: done.omitted.map(item => item.id) }] : []; }
+  try { target = await run.target(); if (!target) return []; const done = await backupStore(dirs, { target }, await signIns()); return [...(done.note ? [{ code: 'custody_backup_location_unknown', message: done.note }] : []), ...(done.omitted.length ? [{ code: 'custody_backup_incomplete', message: 'The backup was uploaded, but something was left out.', ids: done.omitted.map(item => item.id) }] : [])]; }
   catch (error) { return [{ code: 'custody_backup_failed', message: `The change is saved here, but the backup did not complete (${isCustodyError(error) ? error.custodyCode : 'custody_storage_error'}).` }]; }
 }
 
@@ -223,7 +223,7 @@ const notFound = (from: { unreadable: Array<{ file: string; reason: string }>; u
 const movedTo = (done: object): string[] => 'previous_folders' in done ? [`The old store was moved, unchanged, to ${(done.previous_folders as string[]).map(shellPath).join(' and ')}. Automatic backup is ${(done as { auto_backup?: boolean }).auto_backup ? 'on' : 'off'}.`] : [];
 const LOSS_HINT = ['Back up first, and keep this until you no longer need anything in it. If the owner agrees to lose it, preview again with --accept-loss.'];
 /** The storage that the settings name now, without asking it anything. */
-const storageOf = ({ deps }: Pick<Run, 'deps'>): string | null => deps.target !== undefined ? deps.target?.destination ?? null : configuredDestination();
+const storageOf = async ({ deps }: Pick<Run, 'deps'>): Promise<string | null> => deps.target !== undefined ? countedPlace(deps.target) : configuredDestination();
 /** Reads a backup back from the storage in use, right before the copies here go. */
 const heldElsewhere = (run: Run): HeldElsewhere => async (state, records) => heldInStorage(await run.target().catch(() => null), state, records);
 const olderVersions = (older: readonly Older[], source: string, written = false): string[] => older.length === 0 ? [] : [
@@ -234,7 +234,7 @@ const HOME_COPY = 'A copy of .gbrain alone opens nothing. A copy of your whole h
 
 const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
   async list(run) {
-    const credentials = await listCredentials(custodyDirs(), storageOf(run));
+    const credentials = await listCredentials(custodyDirs(), await storageOf(run));
     return { result: { ok: true, credentials }, text: credentials.length === 0 ? ['No credentials are stored here.'] : credentials.map(row => `${row.id}  ${row.type ?? 'unknown'}  ${row.state}${row.reason ? ` (${row.reason})` : ''}  backup: ${row.backup}  protected: ${row.protected ? 'yes' : 'no'}${row.live === 'plaintext' ? '  live: plaintext' : ''}`) };
   },
 
@@ -251,10 +251,10 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
       return { result: { ...scope, ...check, ok: true }, text: ['Every credential is protected.', 'This checked credentials only. It did not check memory, and it does not say that this machine is safe to retire.'] };
     }
     if (id !== undefined) {
-      const row = await statusOf(dirs, requireId(id), storageOf(run));
+      const row = await statusOf(dirs, requireId(id), await storageOf(run));
       return { result: { ok: true, ...row }, text: [`${row.id}: ${row.type ?? 'unknown'}, ${row.state}`, ...row.versions.map(item => `  ${item.version_id}  ${item.role}  ${item.created_at}  origin: ${item.origin}  protected: ${item.protected ? 'yes' : 'no'}`)] };
     }
-    const summary = await storeSummary(dirs, storageOf(run), storageConfigured());
+    const summary = await storeSummary(dirs, await storageOf(run), storageConfigured());
     if (!summary.initialized) return { result: { ok: true, ...scope, ...summary }, text: ['Encrypted credentials are not set up here. Run gbrain custody init --recovery-out <file>.'] };
     return {
       result: { ok: true, ...scope, ...summary },
@@ -267,7 +267,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
   },
 
   async doctor(run) {
-    const findings = await examineStore(custodyDirs(), storageOf(run));
+    const findings = await examineStore(custodyDirs(), await storageOf(run));
     return { result: { ok: findings.length === 0, findings }, text: findings.length === 0 ? ['No problems found.'] : findings.flatMap(item => [`${item.code}${item.id ? ` (${item.id})` : ''}`, `  fix: ${item.fix}`]), exit: findings.length === 0 ? 0 : 1 };
   },
 
@@ -338,14 +338,14 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     const dirs = custodyDirs();
     const done = await putCredential(dirs, {
       id, type, bytes, file, remote: parsed.value('remote'), filename: parsed.value('filename') ?? (file ? file.path.split('/').at(-1)! : null),
-      mode: modeGiven === null ? file?.mode ?? null : parseInt(modeGiven, 8), replace: parsed.has('replace'), acceptLoss: parsed.has('accept-loss'), storage: storageOf(run), heldElsewhere: heldElsewhere(run),
+      mode: modeGiven === null ? file?.mode ?? null : parseInt(modeGiven, 8), replace: parsed.has('replace'), acceptLoss: parsed.has('accept-loss'), storage: await storageOf(run), heldElsewhere: heldElsewhere(run),
     });
     const imported = file !== null && await inSourceFolder(file.path, run.deps.openEngine ?? null);
     const uploaded = await autoUpload(run);
     const state = readState(dirs);
     const record = state.credentials.find(entry => entry.id === id)?.current;
-    const entry = record ? summaryOf(state, record, storageOf(run)) : done.entry;
-    const notices = [...uploaded, ...(record ? await safetyNotices(state, record, storageOf(run)) : done.notices), ...(imported ? [{ code: 'custody_file_in_source', message: 'That file is inside a folder that gbrain imports as pages, so its text may already be a page in the brain, in the folder\'s Git history and in earlier backups. Encrypting this copy does not change those. Move the file out of the folder, then look for the page with gbrain find.' }] : [])];
+    const entry = record ? summaryOf(state, record, await storageOf(run)) : done.entry;
+    const notices = [...uploaded, ...(record ? await safetyNotices(state, record, await storageOf(run)) : done.notices), ...(imported ? [{ code: 'custody_file_in_source', message: 'That file is inside a folder that gbrain imports as pages, so its text may already be a page in the brain, in the folder\'s Git history and in earlier backups. Encrypting this copy does not change those. Move the file out of the folder, then look for the page with gbrain find.' }] : [])];
     return { result: { ok: true, entry, replaced: done.replaced, recovery_id: done.recovery_id, notices }, text: [`${done.replaced ? 'Replaced' : 'Stored'} ${id} (${entry.size} bytes), encrypted. Recovery key: ${done.recovery_id}.`, ...(file ? ['The source file was not changed. It is still readable as it is.'] : []), ...say(notices)] };
   },
 
@@ -407,10 +407,10 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     }
     const version = parsed.value('version');
     if (expect === null) {
-      const plan = previewRemove(dirs, id!, version, acceptLoss, storageOf(run));
+      const plan = previewRemove(dirs, id!, version, acceptLoss, await storageOf(run));
       return { result: { ok: true, preview: true, ...plan }, text: [`This would remove ${plan.versions.length} stored version${plan.versions.length === 1 ? '' : 's'} of ${id}. It never touches the program's own file.`, ...plan.versions.map(item => `  ${item.version_id}  ${item.role}  ${item.protected ? 'protected' : `not protected: ${EXPLAIN_UNPROTECTED[item.reason!]}`}`), ...(plan.protected ? applyHint(`remove ${id}${version ? ` --version ${version}` : ''}`, plan.hash) : ['Back up first. If the owner agrees to lose it, preview again with --accept-loss.'])] };
     }
-    const removed = await removeCredential(dirs, id!, version, { acceptLoss, expect, storage: storageOf(run), heldElsewhere: heldElsewhere(run) });
+    const removed = await removeCredential(dirs, id!, version, { acceptLoss, expect, storage: await storageOf(run), heldElsewhere: heldElsewhere(run) });
     const notices = await autoUpload(run);
     return { result: { ok: true, removed, notices }, text: [`Removed ${removed.length} stored version${removed.length === 1 ? '' : 's'} of ${id}. Backups that already hold it were not changed.`, ...say(notices)] };
   },
@@ -428,7 +428,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     const target = out === null ? await run.target() : null;
     if (out === null && !target) throw noStorage();
     const dirs = custodyDirs();
-    const done = await backupStore(dirs, out !== null ? { out: resolve(out), rules: await rulesFor(run, false), storage: storageOf(run) } : { target: target! }, await signIns());
+    const done = await backupStore(dirs, out !== null ? { out: resolve(out), rules: await rulesFor(run, false), storage: await storageOf(run) } : { target: target! }, await signIns());
     return backupReply(done);
   },
 
@@ -542,7 +542,7 @@ function backupReply(done: BackupResult): Reply {
   return {
     result,
     text: [`Backed up ${done.entries} stored version${done.entries === 1 ? '' : 's'} as ${done.bundle_id} to ${done.object ?? done.destination.replace(/^file:/, '')}.`, `SHA-256: ${done.bundle_sha256}`, `Save that hash with the recovery key ${done.recovery_id}. It proves later that a restored copy is this one.`, ...rows('left out on purpose', done.excluded.map(item => `${item.id} (${item.reason})`)),
-      ...(done.all_protected ? ['Every credential is protected.'] : [`Not protected yet: ${done.not_protected.map(item => `${item.id} (${item.reason})`).join(', ')}`]), ...(done.state === 'exported' ? ['Move this file off the machine. gbrain cannot see where it goes, so it never counts it as protection.'] : []), 'This worked as a backup of credentials. It does not mean that this machine can be destroyed.'],
+      ...(done.all_protected ? ['Every credential is protected.'] : [`Not protected yet: ${done.not_protected.map(item => `${item.id} (${item.reason})`).join(', ')}`]), ...(done.note ? [`! ${done.note}`] : done.state === 'exported' ? ['Move this file off the machine. gbrain cannot see where it goes, so it never counts it as protection.'] : []), 'This worked as a backup of credentials. It does not mean that this machine can be destroyed.'],
   };
 }
 

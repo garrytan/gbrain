@@ -49,7 +49,7 @@ describe('the gate in front of every deletion', () => {
     mkdirSync(join(dirs.custody, 'versions'), { recursive: true }); mkdirSync(dirs.creds);
     const path = join(dirs.creds, 'a.yaml.age'), old = Buffer.from('sealed bytes');
     writeFileSync(path, old);
-    const state = { version: 1, applying: null } as unknown as CustodyState, digest = sealedDigest(old);
+    const state = { version: 1, credentials: [], unverified: [], applying: null } as unknown as CustodyState, digest = sealedDigest(old);
     const forged = { digests: new Set([digest]), everything: true } as Cover;
     const before = tree(home);
     for (const bytes of [null, Buffer.from('other bytes')]) for (const cover of [null, forged]) {

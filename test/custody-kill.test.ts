@@ -38,6 +38,7 @@ const leftovers = (m: Machine): string[] => {
 
 describe('a real kill at every step', () => {
   test('put --replace keeps the old version or the new one, and never loses a byte', async () => {
+    let kept = 0;
     await atEveryStep(async () => {
       const m = machine(); const { key } = await m.init();
       await m.run(['put', 'a', '--type', 'secret_file', '--stdin'], piped('first value that is long'));
@@ -49,9 +50,14 @@ describe('a real kill at every step', () => {
       const after = await get(m, 'a', key);
       expect([step, ['first value that is long', 'second value that is long'].includes(after)]).toEqual([step, true]);
       if (after.startsWith('second')) expect(await get(m, 'a', key, ['--previous'])).toBe('first value that is long');
-      expect(leftovers(m)).toEqual([]);
+      // The new value can be in no other place when it was staged and not recorded, so it stays, and every look names it.
+      const left = leftovers(m), named = (await m.run(['status'])).json.leftovers;
+      expect([step, left.length > 0 && after.startsWith('second')]).toEqual([step, false]);
+      expect(named).toEqual(left.map(name => ({ kind: 'encrypted_files', path: join(m.creds, name), keep: null })));
+      if (left.length > 0) kept++;
       expect(findLeaks(m.gbrain, [Buffer.from('first value that is long'), Buffer.from('second value that is long')])).toEqual([]);
     });
+    expect(kept).toBeGreaterThan(0);
   }, 120_000);
 
   test('init never deletes a key that something else put where its own would have gone', async () => {

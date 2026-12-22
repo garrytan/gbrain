@@ -1,13 +1,14 @@
 /** Ways in which a command that looks successful could lose a key, upload what must stay here, or call a backup complete that is not. */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CustodyDeps } from '../src/commands/custody.ts';
-import { describeStorage, leadsHere, listStorage } from '../src/core/custody/bundle.ts';
+import { describeStorage, listStorage, whereIs } from '../src/core/custody/bundle.ts';
+import { __setChangeStepForTest } from '../src/core/custody/change.ts';
 import { readInputFile } from '../src/core/custody/entries.ts';
-import { configuredTarget } from '../src/core/custody/places.ts';
+import { configuredDestination, configuredTarget } from '../src/core/custody/places.ts';
 import type { StorageBackend } from '../src/core/storage.ts';
 import { S3Storage } from '../src/core/storage/s3.ts';
 import { SupabaseStorage } from '../src/core/storage/supabase.ts';
@@ -15,7 +16,7 @@ import { bundleOf, cleanMachines, hasSshKeygen, machine, memoryStorage, owner, p
 import { withEnv } from './helpers/with-env.ts';
 
 const folders: string[] = [];
-afterEach(() => { cleanMachines(); for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true }); });
+afterEach(() => { __setChangeStepForTest(null); cleanMachines(); for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true }); });
 
 const put = (m: Machine, id: string, value: string, more: string[] = []): Promise<Answer> => m.run(['put', id, '--type', 'secret_file', '--stdin', ...more], piped(value));
 const backup = (m: Machine, name = 'b.age', deps?: CustodyDeps): Promise<Answer> => m.run(['backup', '--out', join(m.root, 'o', name)], deps);
@@ -46,6 +47,23 @@ describe('get --replace', () => {
     const plain = join(m.root, 'plain'); writeFileSync(plain, 'an older value', { mode: 0o600 });
     expect((await m.run(['get', 'one', '--replace', '--out', plain, '--recovery-key-file', copy])).exit).toBe(0);
     expect(readFileSync(plain, 'latin1')).toBe('a synthetic value');
+  });
+
+  test('finds a key of any program anywhere in a file, and refuses one that is too large to search', async () => {
+    const m = machine(); const { key } = await m.init(); await put(m, 'one', 'one');
+    const note = join(m.root, 'note'), block = 1024 * 1024, foreign = `AGE-SECRET-KEY-1${'Q'.repeat(58)}`;
+    for (const [name, bytes] of [
+      ['behind a word', Buffer.from(`recovery: ${key}`)], ['far down', Buffer.from(`${'text\n'.repeat(40_000)}${key}\n`)], ['another program', Buffer.from(`x="${foreign.toLowerCase()}"`)],
+      ['between two reads', Buffer.concat([Buffer.alloc(block - 9, 'x'), Buffer.from(key)])], ['two bytes per character', Buffer.from(`\ufeffkey ${key}`, 'utf16le')],
+    ] as const) {
+      writeFileSync(note, bytes, { mode: 0o600 });
+      const done = await m.run(['get', 'one', '--replace', '--out', note, '--recovery-key-stdin'], piped(key));
+      expect([name, done.json.code, done.json.rule, readFileSync(note).equals(bytes)]).toEqual([name, 'custody_destination_unsafe', 'key_file', true]);
+    }
+    writeFileSync(note, 'x'); truncateSync(note, 64 * block + 1);
+    expect((await m.run(['get', 'one', '--replace', '--out', note, '--recovery-key-stdin'], piped(key))).json.rule).toBe('key_file');
+    truncateSync(note, 64 * block);
+    expect((await m.run(['get', 'one', '--replace', '--out', note, '--recovery-key-stdin'], piped(key))).exit).toBe(0);
   });
 
   test.skipIf(process.getuid?.() === 0)('refuses a file that it cannot read, because that may be a key', async () => {
@@ -114,19 +132,110 @@ describe('storage on this machine never counts as off the machine', () => {
     expect(describeStorage({ backend: 'supabase', bucket: 'b', projectUrl: 'http://localhost:54321', endpoint: 'https://s3.example' }).remote).toBe(false);
     const looked: string[] = [], answers = (...found: string[]) => async (name: string) => { looked.push(name); return found.map(address => ({ address })); };
     const at = { backend: 's3', bucket: 'b', endpoint: 'https://minio.example:9000' };
-    for (const [found, here] of [[['203.0.113.7'], false], [['127.0.0.1'], true], [['203.0.113.7', '::1'], true], [['::ffff:127.0.0.1'], true], [['::1%lo'], true]] as const) expect([found, await leadsHere(at, answers(...found))]).toEqual([found, here]);
-    expect([new Set(looked), await leadsHere(at, async () => { throw new Error('no such name'); })]).toEqual([new Set(['minio.example']), false]);
+    for (const [found, here] of [[['203.0.113.7'], false], [['127.0.0.1'], true], [['203.0.113.7', '::1'], true], [['::ffff:127.0.0.1'], true], [['::1%lo'], true]] as const) expect([found, await whereIs(at, answers(...found))]).toEqual([found, here ? 'here' : 'away']);
+    expect(new Set(looked)).toEqual(new Set(['minio.example']));
+    const none = { HTTPS_PROXY: undefined, https_proxy: undefined, HTTP_PROXY: undefined, http_proxy: undefined, ALL_PROXY: undefined, all_proxy: undefined };
+    const lost = (more: object): Promise<string> => withEnv({ ...none, ...more }, () => whereIs(at, async () => { throw new Error('no such name'); }));
+    expect([await lost({}), await lost({ HTTPS_PROXY: '' }), await lost({ https_proxy: 'http://proxy.example:3128' })]).toEqual(['unknown', 'unknown', 'proxy']);
   });
 
-  test('also when only the environment names the address, and when a name leads back here', async () => {
-    const m = machine(); mkdirSync(m.gbrain, { recursive: true });
-    const target = (storage: object, more: Record<string, string | undefined> = {}) => {
-      writeFileSync(join(m.gbrain, 'config.json'), JSON.stringify({ engine: 'pglite', storage: { backend: 's3', bucket: 'b', region: 'auto', accessKeyId: 'synthetic', secretAccessKey: 'synthetic', ...storage } }));
-      return withEnv({ ...m.env, AWS_ENDPOINT_URL: undefined, AWS_ENDPOINT_URL_S3: undefined, ...more }, () => configuredTarget());
-    };
-    expect(await target({}, { AWS_ENDPOINT_URL_S3: 'http://127.0.0.1:9000' })).toMatchObject({ remote: false, destination: 's3:127.0.0.1:9000/b' });
-    expect(await target({}, { AWS_ENDPOINT_URL: 'http://localhost:9000' })).toMatchObject({ remote: false });
-    expect(await target({ endpoint: 'https://192.0.2.10' }, { AWS_ENDPOINT_URL: 'http://localhost:9000' })).toMatchObject({ remote: true, destination: 's3:192.0.2.10/b' });
+  const settings = async <T>(m: Machine, storage: object, more: Record<string, string | undefined>, ask: () => Promise<T>): Promise<T> => {
+    mkdirSync(m.gbrain, { recursive: true });
+    writeFileSync(join(m.gbrain, 'config.json'), JSON.stringify({ engine: 'pglite', storage: { backend: 's3', bucket: 'bucket', region: 'us-east-1', accessKeyId: 'synthetic', secretAccessKey: 'synthetic', ...storage } }));
+    const none = Object.fromEntries(['AWS_ENDPOINT_URL', 'AWS_ENDPOINT_URL_S3', 'AWS_PROFILE', 'AWS_CONFIG_FILE', 'AWS_SHARED_CREDENTIALS_FILE', 'AWS_IGNORE_CONFIGURED_ENDPOINT_URLS', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy'].map(name => [name, undefined]));
+    return withEnv({ ...m.env, ...none, ...more }, ask);
+  };
+
+  test('also when only the environment or an AWS profile names the address', async () => {
+    const m = machine(), aws = join(m.root, 'aws-config');
+    writeFileSync(aws, '[default]\nregion = us-east-1\n[profile here]\nendpoint_url = http://127.0.0.1:9000\n[profile split]\nservices = mine\n[services mine]\ns3 =\n  endpoint_url = http://localhost:9001\n');
+    for (const [more, destination] of [
+      [{ AWS_ENDPOINT_URL_S3: 'http://127.0.0.1:9000' }, 's3:127.0.0.1:9000/bucket'], [{ AWS_ENDPOINT_URL: 'http://localhost:9000' }, 's3:localhost:9000/bucket'],
+      [{ AWS_CONFIG_FILE: aws, AWS_PROFILE: 'here' }, 's3:127.0.0.1:9000/bucket'], [{ AWS_CONFIG_FILE: aws, AWS_PROFILE: 'split' }, 's3:localhost:9001/bucket'],
+    ] as const) {
+      expect([more, await settings(m, {}, more, configuredTarget)]).toMatchObject([more, { remote: false, destination }]);
+      expect(await settings(m, {}, more, configuredDestination)).toBe(null);
+      expect(await settings(m, { endpoint: 'https://192.0.2.10' }, more, configuredTarget)).toMatchObject({ remote: true, destination: 's3:192.0.2.10/bucket' });
+      expect(await settings(m, { endpoint: 'https://192.0.2.10' }, more, configuredDestination)).toBe('s3:192.0.2.10/bucket');
+    }
+  });
+
+  test('a name that cannot be looked up does not count either, unless a proxy looks it up, and the answer says so', async () => {
+    const m = machine(), at = { endpoint: 'https://storage.invalid' };
+    const lost = await settings(m, at, {}, configuredTarget), proxied = await settings(m, at, { HTTPS_PROXY: 'http://192.0.2.1:3128' }, configuredTarget);
+    expect([lost!.remote, lost!.note!.includes('does not count'), proxied!.remote, proxied!.note!.includes('a proxy is set')]).toEqual([false, true, true, true]);
+    await m.init(); await put(m, 'one', 'one');
+    for (const { remote, note } of [lost!, proxied!]) {
+      const { target } = memoryStorage({ remote }), done = await m.run(['backup'], { target: { ...target, note } });
+      expect([done.exit, done.json.state, done.json.note]).toEqual([0, remote ? 'uploaded' : 'exported', note]);
+      expect((await m.text(['backup'], { target: { ...target, note } })).out).toContain(note!);
+    }
+  });
+
+  test('a backup stops counting when its storage moves onto this machine, although its name and content stay', async () => {
+    const m = machine(); const { key, keyFile } = await m.init(); rmSync(keyFile);
+    const { target } = memoryStorage(), away = { target }, here = { target: { ...target, remote: false } };
+    await m.run(['put', 'one', '--type', 'secret_file', '--stdin'], { ...piped('one'), ...away });
+    await m.run(['recovery', 'confirm', '--recovery-key-stdin'], { ...piped(key), ...away });
+    expect([(await strict(m, away)).exit, (await m.run(['status'], away)).json.unprotected, (await m.run(['remove', 'one'], away)).exit]).toEqual([0, 0, 0]);
+    expect([(await strict(m, here)).exit, (await m.run(['status'], here)).json.unprotected, (await m.run(['list'], here)).json.credentials[0].protected]).toEqual([1, 1, false]);
+    const { hash } = (await m.run(['remove', 'one'], away)).json;
+    expect((await m.run(['remove', 'one', '--apply', '--expect', hash], here)).exit).not.toBe(0);
+    expect(existsSync(join(m.creds, 'one.yaml.age'))).toBe(true);
+  });
+});
+
+describe('encrypted files that a stopped command had not put in place', () => {
+  /** A copy of the gbrain folder, made file by file while a command ran: its record is older than its other files. */
+  const copyAt = (m: Machine, copy: Machine, wanted: string): void => __setChangeStepForTest(step => { if (step === wanted) { __setChangeStepForTest(null); cpSync(m.gbrain, copy.gbrain, { recursive: true }); } });
+  const sealedIn = (folder: string): string[] => readdirSync(folder, { recursive: true, encoding: 'utf8' }).filter(name => name.endsWith('.age')).map(name => join(folder, name));
+
+  test('stay in a copied store, count as not backed up, and come back with a restore', async () => {
+    const m = machine(), copy = machine(); const { key, keyFile } = await m.init(); rmSync(keyFile); await put(m, 'one', 'one');
+    const store = memoryStorage(), on = { target: store.target };
+    copyAt(m, copy, 'commit'); await put(m, 'two', 'the only copy'); rmSync(m.gbrain, { recursive: true });
+    const [folder] = readdirSync(copy.creds).filter(name => name.startsWith('.staged-')).map(name => join(copy.creds, name)), before = sealedIn(folder!).map(path => readFileSync(path));
+    expect(before.length).toBe(1);
+    for (const args of [['auto-backup', 'off'], ['backup'], ['put', 'three', '--type', 'secret_file', '--stdin'], ['remove', '--leftover-notices']]) await copy.run(args, { ...piped('three'), ...on });
+    await copy.run(['recovery', 'confirm', '--recovery-key-stdin'], { ...piped(key), ...on });
+    expect(sealedIn(folder!).map(path => readFileSync(path))).toEqual(before);
+    const done = await copy.run(['backup'], on);
+    expect([done.exit, done.json.code, done.json.omitted]).toEqual([1, 'custody_backup_incomplete', [{ id: 'unnamed-file', version_id: null, reason: 'unknown_copy' }]]);
+    expect([(await strict(copy, on)).exit, (await copy.run(['status'], on)).json.leftovers]).toEqual([1, [{ kind: 'encrypted_files', path: folder, keep: null }]]);
+    expect((await copy.text(['status'], on)).out).toContain(`rm -r -- ${folder}`);
+    const saved = join(copy.root, 'saved'); cpSync(copy.gbrain, saved, { recursive: true });
+    await restore(copy, [saved], key);
+    expect([existsSync(folder!), (await copy.run(['status'], on)).json.leftovers]).toEqual([false, []]);
+    const [found] = copy.state().unverified.filter((record: any) => record.id === 'two'), out = join(copy.root, 'two');
+    await copy.run(['get', 'two', '--version', found.version_id, '--recovery-key-stdin', '--out', out], piped(key));
+    expect(readFileSync(out, 'latin1')).toBe('the only copy');
+  });
+
+  test('go when the store has the same version undamaged, and never take a file of someone else with them', async () => {
+    const m = machine(); await m.init(); await put(m, 'one', 'one');
+    const current = join(m.creds, 'one.yaml.age'), bytes = readFileSync(current), { version_id: version } = m.state().credentials[0].current;
+    const stage = (name: string, value: Uint8Array | string): string => { const folder = join(m.creds, '.staged-00000000000000aa'); mkdirSync(folder, { recursive: true, mode: 0o700 }); writeFileSync(join(folder, name), value, { mode: 0o600 }); return folder; };
+    const write = (): Promise<Answer> => m.run(['auto-backup', 'off']);
+    const spent = stage(`0-${version}.age`, bytes); stage('1.age', ''); await write(); expect(existsSync(spent)).toBe(false);
+    for (const name of ['notes.txt', '0.age', `x${version}.age`]) { const folder = stage(name, 'mine'); await write(); expect([name, readFileSync(join(folder, name), 'latin1')]).toEqual([name, 'mine']); rmSync(folder, { recursive: true }); }
+    const folder = stage(`0-${version}.age`, bytes); writeFileSync(current, 'damaged'); await write();
+    expect(readFileSync(join(folder, `0-${version}.age`)).equals(bytes)).toBe(true);
+  });
+
+  test('stay with their key when the copy has no store yet, also after another one was made there', async () => {
+    const a = machine(), m = machine(), copy = machine(); const { key } = await a.init(); await put(a, 'one', 'the only copy');
+    const { bundle_sha256: hash } = (await backup(a)).json, file = join(a.root, 'o', 'b.age');
+    copyAt(m, copy, 'new_ready'); expect((await restore(m, [file, '--bundle-sha256', hash], key)).exit).toBe(0);
+    const machineKey = m.state().machine_key.path; rmSync(m.gbrain, { recursive: true });
+    const folder = join(copy.gbrain, readdirSync(copy.gbrain).find(name => name.startsWith('custody.new-'))!), before = sealedIn(folder).map(path => readFileSync(path));
+    expect(before.length).toBe(1);
+    const named = [{ kind: 'encrypted_files', path: folder, keep: null }, { kind: 'machine_key', path: machineKey, keep: 'needed' }];
+    const left = async (): Promise<unknown> => (await copy.run(['status'])).json.leftovers.filter((item: any) => item.kind !== 'restore');
+    expect(await left()).toEqual(named);
+    await copy.init(); await put(copy, 'two', 'two');
+    expect([sealedIn(folder).map(path => readFileSync(path)), await left()]).toEqual([before, named]);
+    await restore(copy, [file, '--bundle-sha256', hash], key);
+    expect(existsSync(folder)).toBe(false);
   });
 });
 
@@ -270,12 +379,15 @@ describe('every type of restored credential', () => {
   test.skipIf(!hasSshKeygen)('can be removed while it waits, and nothing else changes', async () => {
     const { m, hash } = await restored();
     expect((await accept(m, [idOf('secret_file'), '--bundle-sha256', hash])).exit).toBe(0);
-    const inUse = readFileSync(join(m.creds, 'secret-file.yaml.age')), waiting = TYPES.filter(type => type !== 'secret_file');
+    // What the two pointers point at: a stored secret of a page, and a sign-in that gbrain renews.
+    for (const path of ['secret-store/keys/k1.key', 'secret-store/spool/demo.json', 'credentials.json']) { mkdirSync(join(m.gbrain, path, '..'), { recursive: true, mode: 0o700 }); writeFileSync(join(m.gbrain, path), `synthetic ${path}`, { mode: 0o600 }); }
+    const others = (): string => tree(m.root).split('\n').filter(row => !row.includes('/custody/state.json') && !row.includes('/custody/versions/')).join('\n'), untouched = others();
+    const waiting = TYPES.filter(type => type !== 'secret_file');
     for (const [at, type] of waiting.entries()) {
       const args = ['remove', idOf(type), '--accept-loss'], plan = await m.run(args);
       expect((await m.run([...args, '--apply', '--expect', plan.json.hash])).json.removed).toEqual([version(TYPES.indexOf(type))]);
       expect(kept(m)).toEqual([[version(2)], waiting.slice(at + 1).map(left => version(TYPES.indexOf(left)))]);
-      expect([existsSync(join(m.custody, 'versions', `${version(TYPES.indexOf(type))}.age`)), readFileSync(join(m.creds, 'secret-file.yaml.age')).equals(inUse)]).toEqual([false, true]);
+      expect([existsSync(join(m.custody, 'versions', `${version(TYPES.indexOf(type))}.age`)), others()]).toEqual([false, untouched]);
     }
   });
 });

@@ -11,7 +11,7 @@
  * look at it, and the new bytes stay staged and readable until then.
  */
 import { randomBytes } from 'node:crypto';
-import { existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync, writeSync } from 'node:fs';
+import { existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { flushDirectory } from '../fs-durable.ts';
@@ -73,7 +73,7 @@ const eachPath = (state: CustodyState, turn: (path: string) => string): CustodyS
   ...state, applying: { ...state.applying, files: state.applying.files.map(file => ({ ...file, target: turn(file.target), staged: file.staged && turn(file.staged) })) },
 };
 export const fromRecord = (dirs: CustodyDirs, state: CustodyState): CustodyState => eachPath(state, path => path.startsWith('creds/') ? join(dirs.creds, path.slice(6)) : join(dirs.custody, path.slice(8)));
-export const STORED_PATH = /^(?:creds\/(?:[a-z0-9][a-z0-9._-]{0,63}\.yaml\.age|\.staged-[0-9a-f]{16}\/[a-z0-9._-]+\.age)|custody\/(?:versions\/cu_[0-9a-f]{16}\.age|staged\/[0-9a-f]{16}\/\d+\.age))$/;
+export const STORED_PATH = /^(?:creds\/(?:[a-z0-9][a-z0-9._-]{0,63}\.yaml\.age|\.staged-[0-9a-f]{16}\/[a-z0-9._-]+\.age)|custody\/(?:versions\/cu_[0-9a-f]{16}\.age|staged\/[0-9a-f]{16}\/[a-z0-9._-]+\.age))$/;
 
 export function writeState(dirs: CustodyDirs, state: CustodyState): void {
   const stored = eachPath(state, path => path.startsWith(`${dirs.creds}${sep}`) ? `creds/${relative(dirs.creds, path)}` : `custody/${relative(dirs.custody, path)}`);
@@ -90,15 +90,6 @@ function removeStaging(dirs: CustodyDirs, op: string): void {
   rmSync(join(dirs.creds, `.staged-${op}`), { recursive: true, force: true });
   rmSync(join(dirs.custody, 'staged', op), { recursive: true, force: true });
   try { rmdirSync(join(dirs.custody, 'staged')); } catch { /* absent, or another change is staged there */ }
-}
-
-/** Deletes what an interrupted change staged before it was committed. Call only under the lock. */
-export function sweepStaging(dirs: CustodyDirs, state: CustodyState): void {
-  const live = state.applying?.op;
-  const ops = new Set<string>();
-  if (existsSync(join(dirs.custody, 'staged'))) for (const name of readdirSync(join(dirs.custody, 'staged'))) if (/^[0-9a-f]{16}$/.test(name)) ops.add(name);
-  if (existsSync(dirs.creds)) for (const name of readdirSync(dirs.creds)) if (/^\.staged-[0-9a-f]{16}$/.test(name)) ops.add(name.slice(8));
-  for (const op of ops) if (op !== live) removeStaging(dirs, op);
 }
 
 /** The first file standing where an unfinished change has to write, when it is neither the old nor the new one. */
@@ -153,10 +144,12 @@ export function applyChange(dirs: CustodyDirs, kind: string, next: CustodyState,
   const op = randomBytes(8).toString('hex');
   const files: ChangeFile[] = [];
   const folders = new Set<string>();
+  // The name says which version it is, so that after a kill it goes only when that version is stored here.
+  const versions = new Map([...next.credentials.flatMap(entry => [entry.current, ...entry.previous]), ...next.unverified].map(record => [record.sealed_sha256, record.version_id]));
   const stage = (target: string, bytes: Buffer): string => {
     const folder = stagingFolder(dirs, target, op);
     if (!existsSync(folder)) { mkdirSync(folder, { recursive: true, mode: 0o700 }); folders.add(dirname(folder)); }
-    const staged = join(folder, `${files.length}.age`);
+    const version = versions.get(sealedDigest(bytes)), staged = join(folder, `${files.length}${version ? `-${version}` : ''}.age`);
     onStep(`stage ${target}`);
     writeNewPrivateFile(staged, bytes);
     folders.add(folder);

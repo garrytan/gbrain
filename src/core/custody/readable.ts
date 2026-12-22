@@ -49,6 +49,7 @@ const END = 'gbrain custody remove --leftover-notices';
 const WHAT: Record<Leftover['kind'], string> = {
   record: 'A note about a command that was stopped',
   restore: 'A restore was stopped before it finished',
+  encrypted_files: 'A command was stopped while it stored credentials. Its encrypted files are still here, and no backup holds them. If this gbrain folder is a copy, they may be the only ones',
   temporary_file: 'A command was stopped before it put a file in place. This private folder holds what it was writing, and any program that runs as you can read that',
   trial_restore: 'A trial restore was stopped. Its folder holds encrypted copies and the key that opens them',
   machine_key: 'A command ended before it used the new machine key that it had made. Nothing here needs that key',
@@ -57,13 +58,14 @@ const WHAT: Record<Leftover['kind'], string> = {
 const KEPT = {
   unreadable: ['gbrain cannot read its own note about commands that were stopped, so it cannot say whether one left something', 'Let your own account read it. If it is damaged, move it to another private folder, and look for files that gbrain left near your keys and backups.'],
   unfinished: ['A restore was stopped before it finished, so credentials can be missing here', `Run the same restore again, from its preview on. It adds only what is missing. To stop naming it without that, run ${END}.`],
+  needed: ['A command that made this new key was stopped. Encrypted files that it left behind open with this key', 'Keep that file for as long as you keep those.'],
   unknown_use: ['A command that made this new key was stopped, and gbrain cannot tell whether a store here uses it, because the record of a store cannot be read', 'Keep that file. Run gbrain custody doctor to see which record it is.'],
   other_home: ['This gbrain folder is a copy. The folder that it was copied from was making this, and may use it now', `Keep it while the other folder exists. To stop naming it, run ${END}. That does not delete it.`],
   unknown_home: ['A command was stopped before it finished. This disk keeps no creation times, so gbrain cannot tell whether this gbrain folder made this or another copy of it', `Keep it while another copy of this folder exists. To stop naming it, run ${END}. That does not delete it.`],
   other_disk: ['A command was stopped before it used the new machine key that it had made. That key is on another disk than this gbrain folder, so gbrain cannot tell whether a copy of this folder uses it', `If there is no other copy, delete the file yourself. To stop naming it, run ${END}. That does not delete it.`],
   cut_off: ['A command was stopped while it wrote this new key. The file is not whole, so it opens nothing, and gbrain cannot tell whose it is', 'gbrain never deletes it. Look at it, and delete it yourself.'],
 } as const;
-export const leftoverFix = ({ kind, path, keep }: Leftover): string => keep ? KEPT[keep][1] : kind.endsWith('_key') ? `gbrain never deletes a key file. Delete it yourself with: rm -- ${shellPath(path)}` : `gbrain does not delete it, because it cannot show any more that nothing else was put there. Look at it. If no gbrain command is running, delete it with: rm -r -- ${shellPath(path)}`;
+export const leftoverFix = ({ kind, path, keep }: Leftover): string => keep ? KEPT[keep][1] : kind === 'encrypted_files' ? `To get back what they hold, copy your whole gbrain folder to another private folder, and restore that copy with gbrain custody restore <copy> and your recovery key. gbrain deletes them here once it stores the same versions. If you have everything that the command was storing, delete them with: rm -r -- ${shellPath(path)}` : kind.endsWith('_key') ? `gbrain never deletes a key file. Delete it yourself with: rm -- ${shellPath(path)}` : `gbrain does not delete it, because it cannot show any more that nothing else was put there. Look at it. If no gbrain command is running, delete it with: rm -r -- ${shellPath(path)}`;
 export const leftoverNotice = (left: Leftover): Notice => ({ code: 'custody_leftover', message: `${left.keep ? KEPT[left.keep][0] : WHAT[left.kind]}: ${left.source?.startsWith('cb_') ? `backup ${left.source} into ` : ''}${shellPath(left.path)}. ${leftoverFix(left)}`, detail: { ...left, fix: ENDS.has(left.keep ?? '') ? END : null } });
 
 export function readableNotice(left: ReadableLeft): Notice {

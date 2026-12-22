@@ -2,7 +2,6 @@
 import { closeSync, constants, existsSync, lstatSync, openSync, readdirSync, readSync, realpathSync, statSync, type Stats } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { isIdentity } from './envelope.ts';
 import { custodyError } from './errors.ts';
 
 export interface DestinationRules {
@@ -63,14 +62,21 @@ export const inHomeFolder = (path: string): boolean => isInside(resolveReal(path
 /** Where a path that a credential describes is on this machine. */
 export const nativePath = (path: string): string => path.startsWith('~/') ? join(home(), path.slice(2)) : path;
 
-const KEY_FILE_BYTES = 64 * 1024;
-/** Whether a file has a whole gbrain key on a line of its own, whoever it belongs to. It can be the last copy, so nothing may replace it. */
+const KEY_TEXT = 'AGE-SECRET-KEY-', KEY_FILE_BYTES = 64 * 1024 * 1024;
+/** Whether a file has the start of a private `age` key anywhere in it, whoever it belongs to. It can be the last copy, so nothing may replace it. */
 function holdsKey(path: string): boolean {
   let fd: number;
   try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return unsafe('The file at the output path cannot be read, so gbrain cannot tell whether it is a key file.', 'key_file'); }
   try {
-    const bytes = Buffer.alloc(KEY_FILE_BYTES);
-    return bytes.toString('latin1', 0, readSync(fd, bytes, 0, KEY_FILE_BYTES, 0)).split(/[\r\n]/).some(line => isIdentity(line.trim().toUpperCase()));
+    const bytes = Buffer.alloc(1024 * 1024);
+    let read = 0, end = '';
+    for (let size: number; (size = readSync(fd, bytes, 0, bytes.length, null)) > 0; end = end.slice(-KEY_TEXT.length)) {
+      if ((read += size) > KEY_FILE_BYTES) return unsafe('The file at the output path is too large to search for a key.', 'key_file');
+      // Without zero bytes, text of two bytes per character reads the same.
+      end += bytes.toString('latin1', 0, size).replaceAll('\0', '').toUpperCase();
+      if (end.includes(KEY_TEXT)) return true;
+    }
+    return false;
   } finally { closeSync(fd); }
 }
 
@@ -103,7 +109,7 @@ export function checkDestination(path: string, kind: 'secret' | 'key' | 'machine
     const keyStat = statOrNull(key);
     if (resolveReal(key) === real || keyStat && last && keyStat.dev === last.dev && keyStat.ino === last.ino) unsafe('The output path is a key file.', 'key_file');
   }
-  if (last && kind === 'secret' && holdsKey(real)) unsafe('The output path is a key file.', 'key_file');
+  if (last && kind === 'secret' && holdsKey(real)) unsafe('The file at the output path has a private key of age or gbrain in it, and that may be the last copy.', 'key_file');
   for (const folder of rules.reserved) if (isInside(real, folder)) unsafe('The output is inside a folder that gbrain reads, copies or manages.', 'managed_folder');
   const git = gitRootOf(real);
   if (git !== null) {

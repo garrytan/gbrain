@@ -1121,9 +1121,9 @@ describe('cleaning up never deletes a file that another program put there', () =
 
 describe('the very end of a restore with readable files', () => {
   test('a stop that comes after the restore was saved as done changes nothing, and the answer lists the files', async () => {
-    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) for (const again of [{}, { CUSTODY_TEST_THEN: 'SIGKILL delete ' }]) {
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) for (const again of ['', 'SIGKILL delete ']) {
       const { m, folder, key, apply } = await ready();
-      const done = run(m, signal, 'settled', await apply(), key, again), said = `${done.stdout}${done.stderr}`;
+      const done = run(m, signal, 'settled', await apply(), key, again ? { CUSTODY_TEST_THEN: again } : {}), said = `${done.stdout}${done.stderr}`;
       expect([signal, done.signal, done.status, readable(m).length, said.includes(join(folder, 'files', 'file-1')), said.includes(`rm -r -- ${folder}`)]).toEqual([signal, null, 0, 2, true, true]);
       expect((await m.run(['status'])).json.readable_pending).toBe(null);
     }
