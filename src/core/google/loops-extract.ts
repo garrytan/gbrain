@@ -509,7 +509,7 @@ async function writePendingLoopLinks(
           { fromSourceId: sourceId, toSourceId: link.counterparty.sourceId },
         );
       });
-    } catch {
+    } catch { // silent-read-ok: the loop this edge repeats is already saved
       /* edge is best-effort */
     }
   }
