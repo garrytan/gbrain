@@ -84,7 +84,8 @@ This invokes the `unify-types` handler in dry-run mode and prints:
 
 A redirect or edge page is deleted only after its alias or link has been stored
 and read back, in the page's own source. A page that can't be replaced (the
-page it points to doesn't exist in that source, or is itself being replaced)
+page it points to doesn't exist in that source or is itself being replaced, or
+a saved link or another name still depends on the page)
 stays as it is, isn't counted as converted and is named in the warnings; the
 full list is under `per_phase.page_to_link.kept` and
 `per_phase.page_to_alias.kept` in the job's result. Correct those pages and run
@@ -183,7 +184,7 @@ On PGLite there is no SQL shell, so use the CLI surface instead: `frontmatter.le
 Page-to-alias and page-to-link source pages soft-delete with 72h TTL. List them (they have a `deleted_at` date) and restore within that window:
 
 ```bash
-gbrain list --include-deleted --source-id __all__ --json
+gbrain list --include-deleted --source-id __all__ --limit 100000 --json
 gbrain restore <slug> --source-id <source> --force
 ```
 
@@ -250,14 +251,14 @@ Side effects:
 Failure modes:
 - Concurrent submission rejected by the `gbrain-unify` db-lock; second call exits gracefully.
 - Catch-all retype excludes `page_to_link` + `page_to_alias` source types (caught in E2E pre-merge).
-- Phase failures abort the run before `active_pack_flipped`; partial state restorable via op_checkpoint resume.
+- Phase failures abort the run before `active_pack_flipped`; what was converted until then stays converted, and running the job again does the rest.
 
 ## When it fails
 
 Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) for any gbrain error `code`, exit code, `[AGENT]` block or notice block. Specific to this skill:
 
 - A second unify submission is rejected because the `gbrain-unify` lock is held ("already in progress"): wait for the running job (`gbrain jobs get <id>`); do not resubmit.
-- A phase fails before `active_pack_flipped`: the pack did not change; resume from the checkpoint rather than restarting from scratch.
+- A phase fails before `active_pack_flipped`: the pack did not change; run the job again. It only looks at pages that still have an old type.
 - The run reports a cost line: retyping can call a model, so confirm the budget with the user before submitting on a large brain.
 
 ## Anti-Patterns

@@ -6,7 +6,7 @@
  * Runs on PGLite always and real Postgres when DATABASE_URL is set.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -28,6 +28,8 @@ interface Brain {
   put: (slug: string, type: string, opts?: { source?: string; frontmatter?: Record<string, unknown>; body?: string }) => Promise<unknown>;
   /** The job `gbrain jobs submit unify-types --params '{"target_pack":"gbrain-base-v2",…}'` runs. */
   run: (params?: Record<string, unknown>) => Promise<UnifyTypesResult>;
+  /** A user's schema pack with these mapping rules, for `run({ target_pack })`. */
+  pack: (name: string, rules: Record<string, unknown>[]) => string;
   live: () => Promise<string[]>;
   links: () => Promise<string[]>;
 }
@@ -45,6 +47,13 @@ async function withBrain(backend: 'pglite' | 'postgres', sources: string[], fn: 
         frontmatter: opts.frontmatter ?? {} }, { sourceId: opts.source ?? 'default' }),
       run: params => withEnv({ GBRAIN_HOME: home, GBRAIN_SCHEMA_PACK: undefined }, async () => await makeUnifyTypesHandler(engine)(
         { id: 1, data: { target_pack: 'gbrain-base-v2', apply: true, ...params }, updateProgress: async () => {} } as never) as UnifyTypesResult),
+      pack: (name, rules) => {
+        const dir = join(home, '.gbrain', 'schema-packs', name);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'pack.json'), JSON.stringify({ api_version: 'gbrain-schema-pack-v1', name, version: '1.0.0', description: 'mapping rules under test',
+          page_types: ['person', 'company', 'concept', 'note'].map(type => ({ name: type, primitive: 'concept' })), mapping_rules: rules }));
+        return name;
+      },
       live: () => refs(`SELECT source_id || ':' || slug AS ref FROM pages WHERE deleted_at IS NULL ORDER BY 1`),
       links: () => refs(`SELECT f.source_id || ':' || f.slug || ' ' || l.link_type || ' ' || t.source_id || ':' || t.slug AS ref
         FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id WHERE l.link_source = 'manual' ORDER BY 1`),
@@ -137,7 +146,7 @@ for (const backend of testBackends()) {
         const state = async () => ({ live: await live(), pack: await engine.getConfig('schema_pack'),
           types: await engine.executeRaw(`SELECT source_id, type FROM pages WHERE slug = 'articles/example' ORDER BY 1`) });
         const before = await state();
-        for (const [params, named] of [[{ source: 'team' }, "'source'"], [{ sources: ['team'] }, "'sources'"], [{ source_id: 'missing' }, '"missing"'], [{ source_id: '' }, '""'],
+        for (const [params, named] of [[{ source: 'team' }, "'source'"], [{ sources: ['team'] }, "'sources'"], [{ __source_id: 'team' }, "'__source_id'"], [{ source_id: 'missing' }, '"missing"'], [{ source_id: '' }, '""'],
           [{ source_id: null }, 'null'], [{ source_id: '__all__' }, '"__all__"'], [{ source_id: 'team', sourceId: 'default' }, 'source_id and sourceId']] as const) {
           const error = await run(params).then(() => null, (e: unknown) => e);
           expect(error).toBeInstanceOf(UnrecoverableError);
@@ -208,6 +217,123 @@ for (const backend of testBackends()) {
       });
     }, 60_000);
 
+    test('a page stays while a saved link of its own, or another name, depends on it; a link its text can bring back does not hold it', async () => {
+      await withBrain(backend, ['team'], async ({ engine, put, run, live, links }) => {
+        const redirect = (slug: string) => put(slug, 'concept-redirect', { body: '[[concepts/kept]] is the page this name redirects to.' });
+        for (const slug of [ALICE, ACME, 'concepts/kept']) await put(slug, 'concept');
+        await put('notes/team', 'note', { source: 'team' });
+        for (const slug of ['concepts/linked', 'concepts/linking', 'concepts/named', 'concepts/mentioned']) await redirect(slug);
+        for (const slug of [EDGE, 'atoms/linked']) await put(slug, 'atom-partner-link', { frontmatter: ends });
+        const saved = (from_slug: string, to_slug: string, link_source: string, from_source_id = 'default') => ({ from_slug, to_slug, link_type: 'relates_to', link_source, from_source_id, to_source_id: 'default' });
+        await engine.addLinksBatch([saved(ALICE, 'concepts/linked', 'manual'), saved('concepts/linking', ALICE, 'my-import'), saved('notes/team', 'atoms/linked', 'manual', 'team'),
+          saved(ALICE, 'concepts/mentioned', 'markdown'), saved(ALICE, EDGE, 'wikilink-resolved')]);
+        await engine.executeRaw(`INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug) VALUES ('default', 'concepts/older', 'concepts/named')`);
+        const preview = await run({ apply: false, source_id: 'default' });
+        const result = await run({ source_id: 'default' });
+        await engine.purgeDeletedPages(0);
+        const kept = ['atoms/linked', 'concepts/linked', 'concepts/linking', 'concepts/named'].map(slug => `default:${slug}`);
+        expect(phases(result)).toEqual({ link: [1, 1], alias: [1, 1], kept: kept.map(ref => `${ref} still_linked`) });
+        expect(phases(preview).kept).toEqual(phases(result).kept);
+        expect((await live()).filter(ref => kept.includes(ref))).toEqual(kept);
+        expect(await links()).toEqual([`default:${ALICE} partner_of default:${ACME}`, `default:${ALICE} relates_to default:concepts/linked`, 'team:notes/team relates_to default:atoms/linked']);
+        expect(await engine.resolveSlugWithAlias('concepts/older', 'default')).toBe('concepts/named');
+      });
+    }, 60_000);
+
+    test('the first link in the text is the one used, whichever way it is written', async () => {
+      await withBrain(backend, [], async ({ engine, put, run, links }) => {
+        for (const slug of ['concepts/one', 'concepts/two', 'concepts/three']) await put(slug, 'concept');
+        await put('concepts/old', 'concept-redirect', { body: 'Redirect: [one](concepts/one). Related: [[concepts/two]].' });
+        await put('symlinks/example', 'symlink', { frontmatter: { target: 'concepts/three' }, body: '![logo](logo.png) From [the web](https://example.com/a), see [[concepts/two|two]] and [one](concepts/one).' });
+        await run();
+        expect(await engine.resolveSlugWithAlias('concepts/old', 'default')).toBe('concepts/one');
+        expect(await links()).toEqual(['default:concepts/two relates_to default:concepts/three']);
+      });
+    }, 60_000);
+
+    test('frontmatter stored as text is read the same by the preview and the run', async () => {
+      await withBrain(backend, [], async ({ engine, put, run, live, links }) => {
+        await put(ALICE, 'person');
+        await put(ACME, 'company');
+        for (const slug of ['atoms/text', 'atoms/unreadable']) await put(slug, 'atom-partner-link');
+        await engine.executeRaw(`UPDATE pages SET frontmatter = to_jsonb($1::text) WHERE slug = 'atoms/text'`, [`source: ${ALICE}\ntarget: ${ACME}`]);
+        await engine.executeRaw(`UPDATE pages SET frontmatter = to_jsonb($1::text) WHERE slug = 'atoms/unreadable'`, ['a: [1']);
+        const preview = await run({ apply: false });
+        const result = await run();
+        expect(phases(result).link).toEqual([1, 1]);
+        expect(phases(preview)).toEqual({ ...phases(result), link: [1, 0] });
+        expect(phases(result).kept.map(page => page.split(' ')[0])).toEqual(['default:atoms/unreadable']);
+        expect(await live()).toEqual(['default:atoms/unreadable', `default:${ACME}`, `default:${ALICE}`]);
+        expect(await links()).toEqual([`default:${ALICE} partner_of default:${ACME}`]);
+      });
+    }, 60_000);
+
+    test('a page whose note the link does not hold keeps it', async () => {
+      await withBrain(backend, [], async ({ engine, put, run, pack, live }) => {
+        await put(ALICE, 'person');
+        await put(ACME, 'company');
+        for (const [slug, body] of [['atoms/a', 'Met at a conference.'], ['atoms/b', 'Signed in spring.'], ['atoms/c', 'Met at a conference.']] as const) await put(slug, 'edge', { frontmatter: ends, body });
+        const target_pack = pack('notes-pack', [{ kind: 'page_to_link', from_type: 'edge', link_type: 'partner_of', source_slug_from: { frontmatter_field: 'source' }, target_slug_from: { frontmatter_field: 'target' }, preserve_notes: true }]);
+        const preview = await run({ target_pack, apply: false });
+        for (const result of [await run({ target_pack }), await run({ target_pack })]) expect(phases(result).kept).toEqual(['default:atoms/b note_not_stored']);
+        expect(phases(preview)).toEqual({ link: [2, 0], alias: [0, 0], kept: ['default:atoms/b note_not_stored'] });
+        expect(await live()).toEqual(['default:atoms/b', `default:${ACME}`, `default:${ALICE}`]);
+        expect(await engine.executeRaw('SELECT context FROM links')).toEqual([{ context: 'Met at a conference.' }]);
+      });
+    }, 60_000);
+
+    test('with several rules for one type the preview counts what the run deletes; a type that is also retyped is refused', async () => {
+      await withBrain(backend, [], async ({ engine, put, run, pack, live }) => {
+        await put(ALICE, 'person');
+        await put(ACME, 'company');
+        await put('atoms/a', 'both', { frontmatter: ends });
+        await put('atoms/b', 'both', { frontmatter: { begin: ALICE, target: ACME } });
+        await put('atoms/c', 'both', { body: `[[${ACME}]] is the page this name redirects to.` });
+        await put('atoms/d', 'both', { frontmatter: { alias: ALICE }, body: `[[${ACME}]] is the page this name redirects to.` });
+        const link = (field: string) => ({ kind: 'page_to_link', from_type: 'both', link_type: 'partner_of', source_slug_from: { frontmatter_field: field }, target_slug_from: { frontmatter_field: 'target' } });
+        const alias = { kind: 'page_to_alias', from_type: 'both', canonical_from: 'body_first_link' };
+        const target_pack = pack('several-pack', [link('source'), link('begin'), { ...alias, alias_slug_from: { frontmatter_field: 'alias' } }, { ...alias, alias_slug_from: 'slug' }]);
+        const before = await live();
+        for (const [name, rule] of [['into-pack', { from_type: 'legacy', to_type: 'both' }], ['out-pack', { from_type: 'both', to_type: 'note' }], ['rest-pack', { from_type: '*unknown*', to_type: 'both' }]] as const) {
+          for (const apply of [false, true]) await expect(run({ target_pack: pack(name, [{ kind: 'retype', ...rule }, link('source')]), apply })).rejects.toThrow('No page was changed');
+        }
+        expect(await live()).toEqual(before);
+        const preview = await run({ target_pack, apply: false });
+        const result = await run({ target_pack });
+        expect(phases(result)).toEqual({ link: [2, 2], alias: [2, 2], kept: [] });
+        expect(phases(preview)).toEqual({ link: [2, 0], alias: [2, 0], kept: [] });
+        expect(await engine.executeRaw('SELECT alias_slug FROM slug_aliases ORDER BY 1')).toEqual([{ alias_slug: 'atoms/c' }, { alias_slug: 'atoms/d' }]);
+      });
+    }, 60_000);
+
+    test('an end deleted while the job runs keeps the page, and one the job is linking cannot be deleted under it', async () => {
+      await withBrain(backend, [], async ({ engine, put, live, links }) => {
+        for (const [slug, type] of [[ALICE, 'person'], [ACME, 'company'], ['companies/leaving', 'company']] as const) await put(slug, type);
+        await put('atoms/a', 'atom-partner-link', { frontmatter: ends });
+        await put('atoms/b', 'atom-partner-link', { frontmatter: { source: ALICE, target: 'companies/leaving' } });
+        const rule = { from_type: 'atom-partner-link', link_type: 'partner_of', source_slug_from: { frontmatter_field: 'source' }, target_slug_from: { frontmatter_field: 'target' } };
+        let transactions = 0, deleted = false, during: Promise<unknown> | undefined;
+        const run = new Proxy(engine, { get: (target, key) => key === 'transaction'
+          ? async (fn: (tx: BrainEngine) => Promise<unknown>) => {
+            if (++transactions === 2) await target.softDeletePage('companies/leaving', { sourceId: 'default' });
+            return target.transaction(tx => fn(new Proxy(tx, { get: (inner, name) => name === 'addLinksBatch'
+              ? async (rows: never) => {
+                // A second connection; PGLite has one, so there the delete waits for the transaction by itself.
+                during = target.softDeletePage(ACME, { sourceId: 'default' }).then(() => { deleted = true; });
+                await new Promise(resolve => setTimeout(resolve, 300));
+                expect(deleted).toBe(false);
+                return inner.addLinksBatch(rows);
+              } : bound(inner, name) })));
+          } : bound(target, key) });
+        const { per_rule: [result] } = await runPageToLinkCore({ engine: run, config: {}, remote: false } as unknown as OperationContext, { rules: [rule], apply: true });
+        await during;
+        expect(result!.converted).toBe(1);
+        expect(result!.unresolved).toEqual([{ slug: 'atoms/b', source_id: 'default', reason: 'target_missing' }]);
+        expect(await links()).toEqual([`default:${ALICE} partner_of default:${ACME}`]);
+        expect(await live()).toEqual(['default:atoms/b', `default:${ALICE}`]);
+      });
+    }, 60_000);
+
     test('a page edited after the job read it is judged as it is now, and a link that was not stored keeps its page', async () => {
       await withBrain(backend, [], async ({ engine, put, live, links }) => {
         await put(ALICE, 'person');
@@ -239,6 +365,8 @@ for (const backend of testBackends()) {
         for (const slug of ['atoms/one', 'atoms/two']) await put(slug, 'atom-partner-link', { frontmatter: ends });
         const rules = [{ from_type: 'atom-partner-link', link_type: 'partner_of', source_slug_from: { frontmatter_field: 'source' }, target_slug_from: { frontmatter_field: 'target' } }];
         const run = async (perRuleLimit: number) => (await runPageToLinkCore({ engine, config: {}, remote: false } as unknown as OperationContext, { rules, apply: true, perRuleLimit })).per_rule[0]!;
+        const twice = { engine, config: {}, remote: false } as unknown as OperationContext;
+        expect((await runPageToLinkCore(twice, { rules: [...rules, ...rules], perRuleLimit: 1 })).per_rule.map(rule => rule.convertible)).toEqual([1, 1]);
         expect(await run(1)).toMatchObject({ converted: 1, limited: true });
         expect(await run(1)).toMatchObject({ converted: 1, limited: false });
       });

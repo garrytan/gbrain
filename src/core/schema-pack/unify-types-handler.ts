@@ -137,26 +137,28 @@ const KEPT_BECAUSE: Record<PageToLinkKeptReason | PageToAliasKeptReason, string>
   source_converted: 'the page its link starts from is itself of a type this upgrade replaces',
   target_converted: 'the page its link goes to is itself of a type this upgrade replaces',
   link_not_stored: 'its link was not stored',
+  note_not_stored: 'the same link already holds a different note',
+  still_linked: 'a saved link of this page, or another name that leads to it, would be lost',
   canonical_unreachable: 'it does not say which page it redirects to',
   canonical_missing: 'the page it redirects to does not exist in its source',
   canonical_converted: 'the page it redirects to is itself of a type this upgrade replaces',
   self_reference: 'it redirects to itself',
-  alias_taken: 'its name already redirects to a different page',
+  alias_taken: 'the name already leads to a different page',
   page_changed: 'it changed while the job ran',
 };
 
 const KEPT_NAMED = 20;
 
-/** What the link and alias phases leave alone: the pages kept, each with its reason, and a rule that reached its per-run limit. */
-function keptWarnings(phase: 'page_to_link' | 'page_to_alias', apply: boolean,
-  perRule: ReadonlyArray<{ from_type: string; unresolved: ReadonlyArray<KeptPage<PageToLinkKeptReason | PageToAliasKeptReason>>; limited: boolean }>): string[] {
-  const kept = perRule.flatMap(rule => rule.unresolved);
+/** The pages a phase kept, once each, without those a later rule converted. */
+function keptPages<Reason extends string>(perRule: ReadonlyArray<{ unresolved: KeptPage<Reason>[] }>, replaced: ReadonlySet<string>): KeptPage<Reason>[] {
+  return [...new Map(perRule.flatMap(rule => rule.unresolved).map(page => [pageRef(page), page])).entries()].filter(([ref]) => !replaced.has(ref)).map(([, page]) => page);
+}
+
+function keptWarnings(phase: 'page_to_link' | 'page_to_alias', apply: boolean, kept: ReadonlyArray<KeptPage<PageToLinkKeptReason | PageToAliasKeptReason>>): string[] {
+  if (!kept.length) return [];
   const named = kept.slice(0, KEPT_NAMED).map(page => `${pageRef(page)} (${KEPT_BECAUSE[page.reason]})`).join('; ');
   const rest = kept.length > KEPT_NAMED ? `; and ${kept.length - KEPT_NAMED} more, all listed under per_phase.${phase}.kept in the job's result` : '';
-  return [
-    ...(kept.length ? [`${kept.length} page(s) ${apply ? 'were' : 'would be'} kept, not turned into ${phase === 'page_to_link' ? 'links' : 'aliases'}: ${named}${rest}. Correct them, or create the page they need, and run the job again.`] : []),
-    ...perRule.filter(rule => rule.limited).map(rule => `There are more '${rule.from_type}' pages than one run converts; run the job again for the rest.`),
-  ];
+  return [`${kept.length} page(s) ${apply ? 'were' : 'would be'} kept, not turned into ${phase === 'page_to_link' ? 'links' : 'aliases'}: ${named}${rest}. Correct them, or create the page they need, and run the job again.`];
 }
 
 /**
@@ -279,6 +281,15 @@ export async function runUnifyTypes(
       }
     }
 
+    // The preview cannot show which pages a retype would move into, or out of, a type whose pages are then deleted.
+    const replacedTypes = new Set([...pageToLinkRules, ...pageToAliasRules].map(rule => rule.from_type));
+    const clash = [...explicitRetypeRules, ...(catchAllRule ? [{ from_type: UNKNOWN_TYPE_SENTINEL, to_type: catchAllRule.to_type }] : [])]
+      .find(rule => replacedTypes.has(rule.from_type) || replacedTypes.has(rule.to_type));
+    if (clash) {
+      throw new Error(`[unify-types] target pack '${input.target_pack}' retypes '${clash.from_type}' to '${clash.to_type}' and also turns pages of one of these types into links or aliases; ` +
+        'give the type to one kind of mapping rule. No page was changed.');
+    }
+
     // 4a. Explicit retype rules
     onProgress(`[unify-types] phase: retype-explicit (${explicitRetypeRules.length} rules)`);
     const retypeExplicit = explicitRetypeRules.length === 0
@@ -342,21 +353,24 @@ export async function runUnifyTypes(
       }
     }
 
-    const replacedTypes = new Set([...pageToLinkRules, ...pageToAliasRules].map(rule => rule.from_type));
+    const replaced = new Set<string>();
 
     // 4c. page_to_link rules
     onProgress(`[unify-types] phase: page-to-link (${pageToLinkRules.length} rules)`);
     const pageToLink = pageToLinkRules.length === 0
       ? { per_rule: [], total_convertible: 0, total_converted: 0 }
-      : await runPageToLinkCore(ctx, { rules: pageToLinkRules, apply, sourceId, replacedTypes });
-    warnings.push(...keptWarnings('page_to_link', apply, pageToLink.per_rule));
+      : await runPageToLinkCore(ctx, { rules: pageToLinkRules, apply, sourceId, replacedTypes, replaced });
 
     // 4d. page_to_alias rules
     onProgress(`[unify-types] phase: page-to-alias (${pageToAliasRules.length} rules)`);
     const pageToAlias = pageToAliasRules.length === 0
       ? { per_rule: [], total_convertible: 0, total_aliased: 0 }
-      : await runPageToAliasCore(ctx, { rules: pageToAliasRules, apply, sourceId, replacedTypes });
-    warnings.push(...keptWarnings('page_to_alias', apply, pageToAlias.per_rule));
+      : await runPageToAliasCore(ctx, { rules: pageToAliasRules, apply, sourceId, replacedTypes, replaced });
+    const keptLinks = keptPages(pageToLink.per_rule, replaced);
+    const keptAliases = keptPages(pageToAlias.per_rule, replaced);
+    warnings.push(...keptWarnings('page_to_link', apply, keptLinks), ...keptWarnings('page_to_alias', apply, keptAliases),
+      ...[...pageToLink.per_rule, ...pageToAlias.per_rule].filter(rule => rule.limited)
+        .map(rule => `There are more '${rule.from_type}' pages than one run looks at. Correct any that were kept, then run the job again for the rest.`));
 
     // 5. Final sync — typing residual UNTYPED rows by path prefix.
     onProgress(`[unify-types] phase: final-sync (path-prefix typing for untyped rows)`);
@@ -431,13 +445,13 @@ export async function runUnifyTypes(
           rules: pageToLinkRules.length,
           would_convert: pageToLink.total_convertible,
           converted: pageToLink.total_converted,
-          kept: pageToLink.per_rule.flatMap(rule => rule.unresolved),
+          kept: keptLinks,
         },
         page_to_alias: {
           rules: pageToAliasRules.length,
           would_alias: pageToAlias.total_convertible,
           aliased: pageToAlias.total_aliased,
-          kept: pageToAlias.per_rule.flatMap(rule => rule.unresolved),
+          kept: keptAliases,
         },
         final_sync: {
           total_would_apply: finalSync.total_would_apply,

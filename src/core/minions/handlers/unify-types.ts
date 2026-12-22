@@ -7,13 +7,16 @@ import { UnrecoverableError } from '../errors.ts';
 import { isValidSourceId } from '../../source-id.ts';
 import { OperationError } from '../../ops/contract.ts';
 
+const SETTINGS = ['target_pack', 'apply', 'source_id', 'sourceId'];
+/** What the queue itself adds to a job's data (queue.ts, job-insight.ts). */
+const QUEUE_FIELDS = ['__param_hash', '__opts_identity', '__submitter'];
+
 /**
  * The source the job is limited to, or undefined for every source. A setting this job does not know, or a source that
  * does not exist, stops the job: running without the limit would change every source (#13393).
  */
 async function jobSource(engine: BrainEngine, data: Record<string, unknown>): Promise<string | undefined> {
-  // The queue's own fields (`__param_hash`) travel in the same object.
-  const unknown = Object.keys(data).filter(key => !key.startsWith('__') && !['target_pack', 'apply', 'source_id', 'sourceId'].includes(key));
+  const unknown = Object.keys(data).filter(key => !SETTINGS.includes(key) && !QUEUE_FIELDS.includes(key));
   if (unknown.length) throw new UnrecoverableError(`unify-types: unknown setting ${unknown.map(key => `'${key}'`).join(', ')}; it takes target_pack, apply and source_id. No page was changed.`);
   const named = [data.source_id, data.sourceId].filter(value => value !== undefined);
   if (!named.length) return undefined;

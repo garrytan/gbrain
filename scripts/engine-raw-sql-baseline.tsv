@@ -1116,7 +1116,7 @@ src/core/schema-pack/detect.ts	execute_raw	3
 src/core/schema-pack/engine-resolution.ts	execute_raw	1
 src/core/schema-pack/entity-types.ts	execute_raw	1
 src/core/schema-pack/lint-rules.ts	execute_raw	3
-src/core/schema-pack/page-conversion.ts	execute_raw	2	moved from page-to-alias.ts, which falls from 3 to 1: the page read and the live-target lookup both conversions share (#13393)
+src/core/schema-pack/page-conversion.ts	execute_raw	4	moved from page-to-alias.ts, which falls from 3 to 1: the page read and the live-target lookup both conversions share; +2 #13393 the page read again under its row lock, and the links and names that would be lost with it, before the page is deleted
 src/core/schema-pack/page-to-alias.ts	execute_raw	1
 src/core/schema-pack/page-to-link.ts	execute_raw	1
 src/core/schema-pack/query-cache-invalidator.ts	execute_raw	1

@@ -4,6 +4,7 @@
  * a page that cannot be replaced is kept and named (#13393). The preview and the run read pages and judge them alike.
  */
 import type { BrainEngine } from '../engine.ts';
+import { MANAGED_LINK_SOURCES } from '../links-fence.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 
@@ -17,17 +18,26 @@ export interface ConversionPage {
 
 export interface KeptPage<Reason extends string> { slug: string; source_id: string; reason: Reason }
 
-/** The live pages of `type`, of one source or of all of them, up to `limit`; `limited` says there are more. */
-export async function readConversionPages(engine: BrainEngine, type: string, sourceId: string | undefined, limit: number): Promise<{ pages: ConversionPage[]; limited: boolean }> {
-  const rows = await engine.executeRaw<Omit<ConversionPage, 'frontmatter'> & { frontmatter: Record<string, unknown> | string | null }>(
+/** Why either conversion keeps a page: `still_linked` is a saved link of the page, or another name that leads to it. */
+export type SharedKeptReason = 'parse_failed' | 'still_linked' | 'page_changed';
+
+export const pageRef = (page: { source_id: string; slug: string }) => `${page.source_id}:${page.slug}`;
+
+type StoredPage = Omit<ConversionPage, 'frontmatter'> & { frontmatter: Record<string, unknown> | string | null };
+const readPage = (row: StoredPage): ConversionPage =>
+  ({ ...row, compiled_truth: row.compiled_truth ?? '', frontmatter: readFrontmatter(row.frontmatter, row.compiled_truth ?? '') });
+
+/**
+ * The live pages of `type`, of one source or of all of them, up to `limit`; `limited` says there are more. The pages in
+ * `replaced` are left out: a run has already deleted them, a preview has not.
+ */
+export async function readConversionPages(engine: BrainEngine, type: string, sourceId: string | undefined, limit: number, replaced: ReadonlySet<string>): Promise<{ pages: ConversionPage[]; limited: boolean }> {
+  const rows = (await engine.executeRaw<StoredPage>(
     `SELECT source_id, slug, compiled_truth, frontmatter FROM pages
-     WHERE deleted_at IS NULL AND type = $1 AND ($2::text IS NULL OR source_id = $2) ORDER BY source_id, slug LIMIT ${limit + 1}`,
+     WHERE deleted_at IS NULL AND type = $1 AND ($2::text IS NULL OR source_id = $2) ORDER BY source_id, slug LIMIT ${limit + 1 + replaced.size}`,
     [type, sourceId ?? null],
-  );
-  return {
-    pages: rows.slice(0, limit).map(row => ({ ...row, compiled_truth: row.compiled_truth ?? '', frontmatter: readFrontmatter(row.frontmatter, row.compiled_truth ?? '') })),
-    limited: rows.length > limit,
-  };
+  )).filter(row => !replaced.has(pageRef(row)));
+  return { pages: rows.slice(0, limit).map(readPage), limited: rows.length > limit };
 }
 
 function readFrontmatter(stored: Record<string, unknown> | string | null, body: string): Record<string, unknown> | null {
@@ -43,31 +53,57 @@ function readFrontmatter(stored: Record<string, unknown> | string | null, body: 
   }
 }
 
-/** The live pages among `refs`, each looked up in its own source: `source:slug` to its type. */
-export async function readLivePageTypes(engine: BrainEngine, refs: ReadonlyArray<{ source_id: string; slug: string }>): Promise<Map<string, string>> {
+/** The slug of the first link in a page's text, `[[slug]]` or `[text](slug)`; images and web addresses are not links to a page. */
+export function firstBodyLink(body: string): string | undefined {
+  for (const [, wiki, target] of body.matchAll(/\[\[([^\]|]+)|(?<!!)\[[^\]]+\]\(([^)]+)\)/g)) {
+    if (wiki) return wiki.trim();
+    if (target && !/^(?:[a-z][a-z0-9+.-]*:\/\/|mailto:)/i.test(target.trim())) return target.trim();
+  }
+  return undefined;
+}
+
+/** The live pages among `refs`, each looked up in its own source: `source:slug` to its type. `hold` keeps them live until the transaction ends. */
+export async function readLivePageTypes(engine: BrainEngine, refs: ReadonlyArray<{ source_id: string; slug: string }>, hold: boolean): Promise<Map<string, string>> {
   if (!refs.length) return new Map();
   const rows = await engine.executeRaw<{ source_id: string; slug: string; type: string }>(
     `SELECT p.source_id, p.slug, p.type FROM pages p JOIN unnest($1::text[], $2::text[]) AS r(source_id, slug)
-     ON p.source_id = r.source_id AND p.slug = r.slug WHERE p.deleted_at IS NULL`,
+     ON p.source_id = r.source_id AND p.slug = r.slug WHERE p.deleted_at IS NULL${hold ? ' ORDER BY p.id FOR SHARE OF p' : ''}`,
     [refs.map(ref => ref.source_id), refs.map(ref => ref.slug)],
   );
   return new Map(rows.map(row => [pageRef(row), row.type]));
 }
 
-export const pageRef = (page: { source_id: string; slug: string }) => `${page.source_id}:${page.slug}`;
+/**
+ * Those of `pages` that something else depends on: a link that no text can bring back once the purge removes the page
+ * (any but the ones derived from page text), or another name that leads to it.
+ */
+export async function readDependedOn(engine: BrainEngine, pages: ReadonlyArray<{ source_id: string; slug: string }>): Promise<Set<string>> {
+  if (!pages.length) return new Set();
+  const rows = await engine.executeRaw<{ source_id: string; slug: string }>(
+    `SELECT p.source_id, p.slug FROM pages p JOIN unnest($1::text[], $2::text[]) AS r(source_id, slug)
+     ON p.source_id = r.source_id AND p.slug = r.slug
+     WHERE EXISTS (SELECT 1 FROM links l WHERE l.to_page_id = p.id AND l.link_source <> ALL($3::text[]))
+       OR EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND l.link_source <> ALL($3::text[]))
+       OR EXISTS (SELECT 1 FROM slug_aliases a WHERE a.source_id = p.source_id AND a.canonical_slug = p.slug)`,
+    [pages.map(page => page.source_id), pages.map(page => page.slug), MANAGED_LINK_SOURCES],
+  );
+  return new Set(rows.map(pageRef));
+}
 
 /**
  * Replaces one page in one transaction. `store` judges the page again as it is now, writes the replacement and reads it
  * back; it returns why the page must stay, or null once the replacement is stored, and only then is the page deleted.
  */
-export async function replacePage<Reason extends string>(engine: BrainEngine, planned: ConversionPage, type: string,
+export async function replacePage<Reason extends string>(engine: BrainEngine, { source_id, slug }: ConversionPage, type: string,
   store: (tx: BrainEngine, page: ConversionPage) => Promise<Reason | null>): Promise<Reason | 'page_changed' | null> {
-  const { source_id, slug } = planned;
   return maintenanceTransaction(engine, async tx => {
     await tx.lockPageKeys([{ sourceId: source_id, slug }]);
-    const page = await tx.getPage(slug, { sourceId: source_id });
-    if (!page || page.type !== type) return 'page_changed';
-    const reason = await store(tx, { source_id, slug, compiled_truth: page.compiled_truth ?? '', frontmatter: page.frontmatter ?? {} });
+    const [row] = await tx.executeRaw<StoredPage>(
+      `SELECT source_id, slug, compiled_truth, frontmatter FROM pages WHERE source_id = $1 AND slug = $2 AND type = $3 AND deleted_at IS NULL FOR UPDATE`,
+      [source_id, slug, type],
+    );
+    if (!row) return 'page_changed';
+    const reason = await store(tx, readPage(row));
     if (reason) return reason;
     if (!await tx.softDeletePage(slug, { sourceId: source_id })) throw new Error(`[unify-types] ${source_id}:${slug} was not deleted; its replacement was rolled back`);
     return null;
