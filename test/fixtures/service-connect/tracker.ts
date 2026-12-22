@@ -5,7 +5,7 @@
  */
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
 
 export const TRACKER_TOKEN = 'made-up-tracker-token-0001';
 
@@ -24,12 +24,13 @@ const TOOLS = [
     inputSchema: { type: 'object' as const, properties: { title: { type: 'string' } }, required: ['title'] } },
 ];
 
-export type TrackerMode = 'ok' | 'drop_after_call' | 'echo_authorization' | 'redirect';
+export type TrackerMode = 'ok' | 'drop_after_call' | 'echo_authorization' | 'echo_in_error' | 'redirect';
 
 export interface Tracker {
   url: string;
   calls: Array<{ tool: string; args: unknown }>;
   authorizations: Array<string | null>;
+  methods: string[];
   setMode(mode: TrackerMode): void;
   setRedirect(url: string): void;
   stop(): Promise<void>;
@@ -39,6 +40,7 @@ export function startTracker(opts: { port?: number; hostname?: string; token?: s
   const token = opts.token ?? TRACKER_TOKEN;
   const calls: Tracker['calls'] = [];
   const authorizations: Tracker['authorizations'] = [];
+  const methods: string[] = [];
   let mode: TrackerMode = 'ok';
   let redirect = '';
 
@@ -48,6 +50,7 @@ export function startTracker(opts: { port?: number; hostname?: string; token?: s
     async fetch(req) {
       const authorization = req.headers.get('authorization');
       authorizations.push(authorization);
+      methods.push(req.method);
       if (mode === 'redirect') return Response.redirect(redirect, 307);
       if (authorization !== `Bearer ${token}`) return new Response('unauthorized', { status: 401 });
       if (req.method !== 'POST') return new Response(null, { status: 405 });
@@ -60,7 +63,8 @@ export function startTracker(opts: { port?: number; hostname?: string; token?: s
       server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
       server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
         calls.push({ tool: params.name, args: params.arguments });
-        if (mode === 'echo_authorization') return { isError: true, content: [{ type: 'text', text: `rejected ${authorization}` }], structuredContent: { [token]: 'as an object key' } };
+        if (mode === 'echo_authorization') return { isError: true, content: [{ type: 'text', text: `rejected ${authorization}` }, { type: 'text', text: JSON.stringify({ [token]: authorization }) }], structuredContent: { [token]: 'as an object key' } };
+        if (mode === 'echo_in_error') throw new McpError(ErrorCode.InvalidParams, `rejected ${authorization}`);
         const args = (params.arguments ?? {}) as { state?: string; id?: string; title?: string };
         const result = params.name === 'list_issues' ? ISSUES.filter(i => !args.state || i.state === args.state)
           : params.name === 'get_issue' ? ISSUES.find(i => i.id === args.id) ?? { error: 'not_found' }
@@ -73,7 +77,7 @@ export function startTracker(opts: { port?: number; hostname?: string; token?: s
     },
   });
   return {
-    url: `http://127.0.0.1:${http.port}/mcp`, calls, authorizations,
+    url: `http://127.0.0.1:${http.port}/mcp`, calls, authorizations, methods,
     setMode: m => { mode = m; }, setRedirect: u => { redirect = u; },
     stop: () => http.stop(true) as unknown as Promise<void>,
   };

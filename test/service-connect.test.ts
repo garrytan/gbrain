@@ -12,13 +12,14 @@ import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { FileVaultBackend } from '../src/core/creds/vault.ts';
+import type { ServiceGrant } from '../src/service-connect/grants.ts';
+import { parsePrincipal } from '../src/service-connect/main.ts';
 import { startTracker, TRACKER_TOKEN, type Tracker } from './fixtures/service-connect/tracker.ts';
 
 const MAIN = join(import.meta.dir, '..', 'src', 'service-connect', 'main.ts');
 const CREDENTIAL = 'tracker:work';
 
-type Grant = { user: string; brain: string; client: string; service: string; account: string; tools: string[] };
-const grant = (over: Partial<Grant> = {}): Grant =>
+const grant = (over: Partial<ServiceGrant> = {}): ServiceGrant =>
   ({ user: 'alice-example', brain: 'brain-a', client: 'claude-code', service: 'tracker', account: 'work', tools: ['list_issues', 'get_issue'], ...over });
 
 describe('service connect', () => {
@@ -27,7 +28,7 @@ describe('service connect', () => {
   let open: Client[];
 
   const vault = () => new FileVaultBackend(join(home, '.gbrain', 'credentials.json'));
-  const writeGrants = (grants: Grant[], url = tracker.url) => writeFileSync(join(home, '.gbrain', 'services.json'),
+  const writeGrants = (grants: ServiceGrant[], url = tracker.url) => writeFileSync(join(home, '.gbrain', 'services.json'),
     JSON.stringify({ version: 1, services: [{ name: 'tracker', url }], grants }), { mode: 0o600 });
   const saveToken = (token = TRACKER_TOKEN) => vault().put({ id: CREDENTIAL, provider: 'tracker', kind: 'bearer', client_ref: 'byo',
     secret: { token }, meta: { account: 'work', connected_at: '2026-12-22T00:00:00.000Z' } });
@@ -151,15 +152,57 @@ describe('service connect', () => {
     } finally { await elsewhere.stop(); }
   });
 
-  test('a service that echoes the credential back is redacted', async () => {
+  test.each([['plain', TRACKER_TOKEN], ['with characters JSON escapes', 'made"up\\token-0002']])('a key %s is removed from everything a service answers', async (_what, token) => {
+    await tracker.stop();
+    tracker = startTracker({ token });
+    await saveToken(token);
+    writeGrants([grant()]);
+    const { client, stderr } = await connect('claude-code');
+    await names(client);
+    let escaped = token;
+    const forms = [token];
+    for (let i = 0; i < 3; i++) forms.push(escaped = JSON.stringify(escaped).slice(1, -1));
+    for (const mode of ['echo_authorization', 'echo_in_error'] as const) {
+      tracker.setMode(mode);
+      const r = await client.callTool({ name: 'tracker__list_issues', arguments: {} });
+      expect(r.isError).toBe(true);
+      const seen = JSON.stringify(r) + stderr();
+      expect(seen).toContain('[REDACTED]');
+      for (const form of forms) expect(seen).not.toContain(form);
+    }
+  });
+
+  test('the service hears from us only during a call, so a revoked key is never sent again', async () => {
     writeGrants([grant()]);
     const { client } = await connect('claude-code');
+    await Promise.all([call(client, 'tracker__list_issues'), call(client, 'tracker__list_issues')]);
+    expect(new Set(tracker.methods)).toEqual(new Set(['POST']));
+    const opened = tracker.methods.length;
+    expect(opened).toBe(5);
+    await vault().delete(CREDENTIAL);
+    await call(client, 'tracker__list_issues');
     await names(client);
-    tracker.setMode('echo_authorization');
-    const r = await client.callTool({ name: 'tracker__list_issues', arguments: {} });
-    expect(r.isError).toBe(true);
-    expect(JSON.stringify(r)).toContain('as an object key');
-    expect(JSON.stringify(r)).not.toContain(TRACKER_TOKEN);
+    expect(tracker.methods).toHaveLength(opened);
+  });
+
+  test.each(['Work', ' work', 'work ', 'my work', 'a:b'])('the account name %p is refused instead of guessed', async account => {
+    writeGrants([grant({ account })]);
+    const { client } = await connect('claude-code');
+    expect((await call(client, 'tracker__list_issues')).body.code).toBe('service_grants_invalid');
+    expect(tracker.authorizations).toHaveLength(0);
+  });
+
+  test('two grants for one service make the file invalid for every client', async () => {
+    writeGrants([grant(), grant({ client: 'codex' }), grant({ client: 'codex', account: 'personal' })]);
+    const { client } = await connect('claude-code');
+    expect(await names(client)).toEqual([]);
+    expect((await call(client, 'tracker__list_issues')).body.code).toBe('service_grants_invalid');
+  });
+
+  test('it refuses to start without a user, a brain and a client', () => {
+    expect(parsePrincipal(['--user', 'alice-example', '--brain', 'brain-a', '--client', 'codex'])).toEqual({ user: 'alice-example', brain: 'brain-a', client: 'codex' });
+    expect(() => parsePrincipal(['--user', 'alice-example', '--client', 'codex'])).toThrow('--brain');
+    expect(() => parsePrincipal(['--user', 'alice-example', '--brain', '', '--client', 'codex'])).toThrow('required');
   });
 
   test('it runs with no brain and creates none', async () => {
