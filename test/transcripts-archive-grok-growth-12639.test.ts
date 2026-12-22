@@ -342,18 +342,8 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     expect(await turns()).toEqual(['first answer', 'first question', 'second answer', 'second question']);
   }, 120_000);
 
-  test('a line that could not be read at first, and later can, does not stop the day from growing', async () => {
-    writeFileSync(log, user('first question') + '{\n' + user('second question'));
-    summary('2026-11-10T10:00:00Z', '2026-11-10T10:00:00Z');
-    await backfill('2026-11-10', '2026-11-10', '2026-11-14T00:00:00Z');
-    writeFileSync(log, user('first question') + assistant('first answer') + user('second question') + assistant('second answer'));
-    touch('2026-11-10T11:00:00Z');
-    await backfill('2026-11-10', '2026-11-10', '2026-11-14T00:00:00Z');
-    expect(await turns()).toEqual(['first answer', 'first question', 'second answer', 'second question']);
-  }, 120_000);
-
-  test('a tool row Grok removes from its log does not move or repeat a turn', async () => {
-    writeFileSync(log, SYSTEM + user('first question') + line({ type: 'tool_result', tool_call_id: 'unmatched', content: 'result' }) + assistant('first answer'));
+  for (const [what, row] of [['a stray tool row', line({ type: 'tool_result', tool_call_id: 'unmatched', content: 'result' })], ['a torn line', '{"type":"assistant","tool_calls":[\n']] as const) test(`${what} Grok removes from its log does not move or repeat a turn`, async () => {
+    writeFileSync(log, SYSTEM + user('first question') + row + assistant('first answer'));
     summary('2026-11-10T10:00:00Z', '2026-11-10T10:00:00Z');
     await backfill('2026-11-10', '2026-11-10', '2026-11-14T00:00:00Z');
     writeFileSync(log, SYSTEM + user('first question') + assistant('first answer') + user('second question'));

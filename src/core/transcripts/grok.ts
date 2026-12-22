@@ -333,8 +333,6 @@ export const grokAdapter: TranscriptAdapter = {
     let malformedRows = 0;
     const messages: TranscriptMessage[] = [];
 
-    // A row that cannot be read may be a message, so it takes a place; one that is not a message does not, as Grok removes those.
-    let position = 0;
     for (const line of raw.split('\n')) {
       const t = line.trim();
       if (!t) continue;
@@ -342,7 +340,6 @@ export const grokAdapter: TranscriptAdapter = {
       try {
         entry = JSON.parse(t);
       } catch {
-        position++;
         skippedLines++;
         continue;
       }
@@ -352,13 +349,12 @@ export const grokAdapter: TranscriptAdapter = {
         // Counted as SKIPPED, not typed: an undecodable human turn keeps the
         // file out of expectedEmpty so the drift signal fires (see
         // GrokLineResult).
-        position++;
         skippedLines++;
         malformedRows++;
         continue;
       }
       typedLines++;
-      if (mapped.kind === 'message') messages.push({ ...mapped.message, position: position++ });
+      if (mapped.kind === 'message') messages.push({ ...mapped.message, position: messages.length });
     }
 
     const fromPath = identityFromPath(path);
