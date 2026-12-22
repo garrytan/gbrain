@@ -476,7 +476,7 @@ src/core/extract-timeline-from-meetings.ts	execute_raw	4
 src/core/extract/receipt-writer.ts	execute_raw	2
 src/core/extract/rollup-writer.ts	execute_raw	3
 src/core/extraction-lag.ts	execute_raw	2
-src/core/extraction-watermark.ts	execute_raw	5
+src/core/extraction-watermark.ts	execute_raw	6	#13176: says where the next fact extraction of a Slack day starts; page_extraction_state is read and written only by this file's raw statements and converts with them
 src/core/facts/absorb-log.ts	execute_raw	1
 src/core/facts/bulk-days.ts	execute_raw	1
 src/core/facts/capture-dedup.ts	execute_raw	4
@@ -513,7 +513,7 @@ src/core/facts/purge.ts	execute_raw	39	GBRA-574 F #9674 (opened before this ratc
 src/core/facts/reconcile-watermark.ts	execute_raw	2
 src/core/facts/relink-publish.ts	execute_raw	5
 src/core/facts/relink.ts	execute_raw	5
-src/core/facts/retire.ts	execute_raw	1
+src/core/facts/retire.ts	execute_raw	2	#13176: whether a kept fact of a Slack day is wider than a new read would store; facts has no typed method for it yet
 src/core/facts/similar-active.ts	execute_raw	2
 src/core/facts/single-prepare.ts	execute_raw	2
 src/core/facts/slot-tagging.ts	execute_raw	1	GBRA-574 #9668: the live person-page read that picks slot-tagging candidates, written before this ratchet landed; moves behind a typed facts engine method with its area

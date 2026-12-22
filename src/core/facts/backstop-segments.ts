@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
 import { estimateFactsExtractionUsd, meterPaidCall, unpricedModelReceipt } from '../page-embedding-budget.ts';
-import { setExtractionReceipt } from '../extraction-watermark.ts';
+import { setExtractionReceipt, type ExtractionPlan } from '../extraction-watermark.ts';
 import { planSegmentDerivations, segmentDerivationContextHash, type SegmentDerivationInput, type SegmentDerivationRow } from '../page-body/derivations.ts';
 import { readConversationOccurrences, readOccurrenceExtractableText } from '../page-body/segment-conversation.ts';
 import { MAX_TURN_TEXT_CHARS, getFactsExtractionMaxTokens } from './extract.ts';
@@ -34,21 +34,45 @@ const records = (row: SegmentDerivationRow | undefined): WindowRecord[] => {
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
 
-/** Consecutive windows of at most \`cap\` characters covering \`text\`, cut after a newline when one falls in the window, never inside a surrogate pair. */
-export function lineWindows(text: string, cap: number): string[] {
+/** Consecutive windows of at most \`cap\` characters covering \`text\`, cut after a newline when one falls in the window (past its first \`fill\` characters), never inside a surrogate pair. */
+export function lineWindows(text: string, cap: number, fill = 0): string[] {
   const out: string[] = [];
   let start = 0;
   while (start < text.length) {
     let end = Math.min(text.length, start + cap);
     if (end < text.length) {
       const newline = text.lastIndexOf('\n', end - 1);
-      if (newline >= start) end = newline + 1;
+      if (newline >= start + fill) end = newline + 1;
       else if (text.charCodeAt(end - 1) >= 0xd800 && text.charCodeAt(end - 1) <= 0xdbff) end--;
     }
     out.push(text.slice(start, end));
     start = end;
   }
   return out;
+}
+
+/** The most extractions one read of a Slack day takes when its facts were retired, and when it only gained messages. */
+export const FULL_READ_WINDOW_LIMIT = 16;
+export const NEW_TEXT_WINDOW_LIMIT = 2;
+
+/**
+ * The parts of a long Slack day that one read covers: all of it when its facts were retired (slack/day-facts.ts sets the
+ * watermark to 0), else what follows the first new line. Past the limit it is the first part and the newest ones. Null when one extraction is enough.
+ */
+export function slackDayParts(body: string, readBytes: number, planned: ExtractionPlan): { texts: string[]; plan: ExtractionPlan } | null {
+  if (planned.mode !== 'tail' || !planned.truncated) return null;
+  const text = Buffer.from(body, 'utf8').subarray(readBytes).toString('utf8');
+  const whole = readBytes === 0;
+  const limit = whole ? FULL_READ_WINDOW_LIMIT : NEW_TEXT_WINDOW_LIMIT;
+  const windows = (fill?: number) => lineWindows(text, MAX_TURN_TEXT_CHARS, fill).filter(part => part.trim());
+  const byLine = windows();
+  // Long messages leave parts cut at a line end half empty; when that takes too many, each part is filled.
+  const [first, ...rest] = byLine.length > limit ? windows(MAX_TURN_TEXT_CHARS) : byLine;
+  const skipped = rest.length > limit - 1;
+  // After new text only the planned newest part follows: the last part counted from the start can be a few lines.
+  const texts = [first!, ...(!skipped ? rest : whole ? rest.slice(1 - limit) : [planned.text])];
+  const read = texts.join('');
+  return { texts, plan: { ...planned, mode: whole ? 'full' : 'tail', text: read, truncated: skipped ? { ...planned.truncated, processed_chars: read.length, total_chars: text.length } : null } };
 }
 
 export interface SegmentedWindowMeta {

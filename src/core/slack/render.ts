@@ -11,17 +11,23 @@
  * leading whitespace (the parser trims lines, so an indented anchor-shaped line
  * would otherwise read as a turn), and a continuation line shaped like any builtin chat anchor is escaped too, so
  * pasted lines cannot make another pattern win the parser's scoring. Nothing run-specific is rendered, so an
- * unchanged day renders byte-identical and publishes nothing.
+ * unchanged day renders byte-identical and publishes nothing. The message count is in the frontmatter only: the body
+ * keeps the same beginning as the day grows, so fact extraction reads on from where it stopped (extraction-watermark.ts).
+ * A day stored in segments prints it in the body too: every update retires such a day's facts, and only the windows
+ * whose text changed are read again, so the count is what brings the facts of the first one back.
  */
 import { createHash } from 'node:crypto';
 import { dumpFrontmatterYaml } from '../data-frontmatter.ts';
+import { PAGE_INLINE_MAX_BYTES } from '../page-size-policy.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
+import type { Page } from '../types.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { BUILTIN_PATTERNS } from '../conversation-parser/builtins.ts';
 import type { SlackAccount, SlackChannelInfo, SlackMessage, SlackSkippable, SlackUser } from './types.ts';
 
 /** A rendered page larger than this is held, never truncated. */
 export const MAX_SLACK_PAGE_BYTES = 2 * 1024 * 1024;
-/** Bumped when the render changes, so every day in the lookback re-renders once. */
+/** Bumped when a render change must reach unchanged days: every day in the lookback then re-renders once and its facts are extracted again. */
 const RENDER_VERSION = 1;
 
 export class SlackPageTooLargeError extends Error {
@@ -119,6 +125,8 @@ export interface SlackDayInput {
   users: Readonly<Record<string, SlackUser>>;
   privateOnly: boolean;
   skip: readonly SlackSkippable[];
+  /** Prints the message count in the body; a page over 1 MiB always does (renderSlackDayOver). */
+  counted?: boolean;
 }
 
 /** Whether a message is left out of the page (T11 skips; Slack's own thread-join noise is never a turn). */
@@ -150,6 +158,28 @@ function messageLines(m: SlackMessage, users: Readonly<Record<string, SlackUser>
   return [`**${speaker}** (${anchorTime(m.ts)}): ${text}`, ...lines.slice(0, -1), `${lines.at(-1)}${edited}`];
 }
 
+/** A line break before a message this renderer wrote; a pasted line of the same shape is escaped (messageLines). */
+const MESSAGE_BREAK = /\n(?=\*\*.+?\*\* \(\d{4}-\d{2}-\d{2} \d{1,2}:\d{2} [AP]M\):(?=\s|$))/;
+
+/** Whether a day's body `after` is `before` with whole messages added: every message of `before` is still there, unchanged and in order. */
+export function slackDayOnlyGrew(before: string, after: string): boolean {
+  const messages = (body: string) => body.split(MESSAGE_BREAK).map(message => message.trimEnd());
+  const old = messages(before);
+  const current = messages(after);
+  let from = 0;
+  return current.length > old.length && old.every(message => (from = current.indexOf(message, from) + 1) > 0);
+}
+
+/**
+ * The day's page as an update of `stored`. The count is in the body while the stored page is in segments, and stays while
+ * it is the one already there: an unchanged day is then never an edit, also one that left the segments or predates this rule.
+ */
+export function renderSlackDayOver(stored: Page | null, input: SlackDayInput): string {
+  const counted = renderSlackDay({ ...input, counted: true });
+  const head = (page: string) => /^\*\*Channel:\*\* .*$/m.exec(page)?.[0];
+  return stored && (isSegmentedPage(stored) || head(stored.compiled_truth ?? '') === head(counted)) ? counted : renderSlackDay(input);
+}
+
 export function renderSlackDay(input: SlackDayInput): string {
   const { channel, day } = input;
   const isPrivate = input.privateOnly || channel.isPrivate;
@@ -179,9 +209,10 @@ export function renderSlackDay(input: SlackDayInput): string {
     messages: count,
     ...(isPrivate ? { visibility: 'private' } : {}),
   };
-  const lines = [`# #${inline(channel.name)} ${day}`, '',
-    `**Channel:** #${inline(channel.name)} (${channel.id}) · **Day:** ${day} (${input.timezone}) · **Messages:** ${count}`, '', ...body];
-  const page = `---\n${dumpFrontmatterYaml(frontmatter, { lineWidth: 1000 })}---\n\n${lines.join('\n')}\n`;
+  const render = (counted: string) => `---\n${dumpFrontmatterYaml(frontmatter, { lineWidth: 1000 })}---\n\n${[`# #${inline(channel.name)} ${day}`, '',
+    `**Channel:** #${inline(channel.name)} (${channel.id}) · **Day:** ${day} (${input.timezone})${counted}`, '', ...body].join('\n')}\n`;
+  let page = render('');
+  if (input.counted || Buffer.byteLength(page, 'utf8') > PAGE_INLINE_MAX_BYTES) page = render(` · **Messages:** ${count}`);
   const bytes = Buffer.byteLength(page, 'utf8');
   if (bytes > MAX_SLACK_PAGE_BYTES) throw new SlackPageTooLargeError(bytes);
   return page;

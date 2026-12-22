@@ -495,6 +495,7 @@ export async function commitFencedExtractionWatermarkSql(
     attemptId: string;
     readRevision?: string | null;
     allowSelfFenceRevisionDrift?: boolean;
+    movedAt?: string | null;
     args: unknown[];
   },
 ): Promise<boolean> {
@@ -542,8 +543,9 @@ export async function commitFencedExtractionWatermarkSql(
               updated_at = now()
         WHERE page_id = $1::integer
           AND pipeline = $2::text
-          AND in_flight_attempt_id = $8::uuid`,
-      [...params.args, params.attemptId],
+          AND in_flight_attempt_id = $8::uuid
+          AND ($9::boolean OR to_jsonb(page_extraction_state)->>'watermark_updated_at' IS NOT DISTINCT FROM $10::text)`,
+      [...params.args, params.attemptId, params.movedAt === undefined, params.movedAt ?? null],
     );
     return true;
   });

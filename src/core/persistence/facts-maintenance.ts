@@ -304,7 +304,10 @@ export async function prepareManagedFactsSession(ctx: FactsBackstopCtx,
     await authorizePageVisibility(engine, authority, input.pageSlug);
     const snapshot = await engine.readPageSnapshot(input.pageSlug, { sourceId: ctx.sourceId });
     const segmentedWindow = Boolean(snapshot && isSegmentedPage(snapshot.page) && ctx.segmentedWindowKey);
-    if (!snapshot || snapshot.sourceIncarnation !== source.incarnation || (!segmentedWindow && snapshot.page.compiled_truth !== input.turnText)) {
+    // A later part of one read: its earlier parts may have filed facts on this very page.
+    const sameText = async () => snapshot!.page.compiled_truth === input.turnText || Boolean(ctx.segmentedWindowKey)
+      && await import('../facts/durable-coverage.ts').then(m => m.computeExtractableContentHash(snapshot!.page.compiled_truth) === m.computeExtractableContentHash(input.turnText));
+    if (!snapshot || snapshot.sourceIncarnation !== source.incarnation || (!segmentedWindow && !await sameText())) {
       throw opError('revision_conflict', 'The source page changed before fact extraction.',
         `Page ${input.pageSlug} in source ${ctx.sourceId} no longer holds the text being extracted, so nothing was extracted. Read the current page and extract from its current text.`,
         { fix: pageFix(ctx.sourceId, input.pageSlug) });

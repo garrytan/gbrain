@@ -24,13 +24,27 @@ export interface RetireFactsResult { retired: number; pages: string[]; failed: n
 /** The backstop session id a connector page's facts are extracted under. */
 export const connectorFactsSession = (sourceId: string, slug: string) => `connector:${sourceId}:${slug}`;
 
+/** #9552: the connectors whose imports queue fact extraction, as an unmanaged sync does; never Google mail or GitHub. */
+export function factsConnector(connector: string): boolean {
+  return connector === 'slack' || connector === 'meetings' || connector === 'imessage';
+}
+
 interface FactRow { id: number; row_num: number | null; source_markdown_slug: string | null; entity_slug: string | null }
 
+/** SQL: the active facts taken from one page, by the parameters of `factsFromPageParams`. */
+const FACTS_FROM_PAGE = `source_id=$1 AND expired_at IS NULL AND (source_session=$2 OR context=$3 OR context LIKE $4)`;
+const factsFromPageParams = (sourceId: string, slug: string) => [sourceId, connectorFactsSession(sourceId, slug), slug, `${slug.replace(/[\\%_]/g, m => `\\${m}`)} %`];
+
+/** Whether retiring the page's facts would take one that a new read would store narrower: `private`, or, `bound`, only on the page itself. */
+export async function hasWiderFactFromPage(engine: BrainEngine, sourceId: string, slug: string, now: { private: boolean; bound: boolean; managed: boolean }): Promise<boolean> {
+  if (!now.private && !now.bound) return false;
+  return (await engine.executeRaw(`SELECT 1 FROM facts WHERE ${FACTS_FROM_PAGE} AND (visibility='world' OR $5::boolean AND entity_slug IS DISTINCT FROM $3)
+    AND (NOT $6::boolean OR row_num IS NOT NULL AND source_markdown_slug IS NOT NULL) LIMIT 1`, [...factsFromPageParams(sourceId, slug), now.bound, now.managed])).length > 0;
+}
+
 export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId: string; slug: string; reason: string; managed: boolean; ctx?: OperationContext }): Promise<RetireFactsResult> {
-  const pattern = `${input.slug.replace(/[\\%_]/g, m => `\\${m}`)} %`;
   const rows = await engine.executeRaw<FactRow>(`SELECT id,row_num,source_markdown_slug,entity_slug FROM facts
-    WHERE source_id=$1 AND expired_at IS NULL AND (source_session=$2 OR context=$3 OR context LIKE $4)
-    ORDER BY id`, [input.sourceId, connectorFactsSession(input.sourceId, input.slug), input.slug, pattern]);
+    WHERE ${FACTS_FROM_PAGE} ORDER BY id`, factsFromPageParams(input.sourceId, input.slug));
   const result: RetireFactsResult = { retired: 0, pages: [], failed: 0 };
   if (!rows.length) return result;
   if (!input.managed) {

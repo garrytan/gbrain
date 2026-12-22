@@ -218,10 +218,32 @@ summaries, so it cannot plant facts tables, citations, timeline rows or speaker
 lines.
 
 A day whose messages changed (an edit, a deletion, a new thread reply inside
-the lookback) is rebuilt whole, and the facts extracted from the old page are
-retired. A day emptied upstream is deleted and its facts are retired. Renaming
-a channel changes the title of pages rebuilt after the rename, never their
-path.
+the lookback) is rebuilt whole. A day emptied upstream is deleted and its facts
+are retired. Renaming a channel changes the title of pages rebuilt after the
+rename, never their path.
+
+### How a day becomes facts
+
+- **Up to 8,000 characters:** at every change the day's facts are retired and the
+  whole day is read again, in one model call.
+- **Longer days that only gained messages or replies:** the facts stay, and only the
+  text from the first new line on is read. That takes at most two model calls: the
+  first 8,000 characters from that line, and the newest 8,000 when there is more.
+  Text between those two is not read.
+  Two cases count as an edit instead, so the whole day is read again (next point). One is
+  a day whose earlier text was not fully read, for example after a sync with
+  `--no-extract`. The other is a day with public facts that a new read would store as
+  private, for example after `facts.default_visibility` changed.
+- **Longer days with an edited or deleted message:** the day's facts are retired as
+  for a short day, and the whole day is read again, one model call for each part of up
+  to 8,000 characters and at most 16. Beyond about 128,000 characters, the first part
+  and the newest 15 are read. A renamed channel, a change to private and the first
+  update after upgrading to this release count as an edit.
+- **A day first imported at more than 8,000 characters** is read at its start only.
+- **Days over 1 MiB** are unchanged by these rules.
+
+On a managed brain, only facts filed in a page's facts table are retired. Other facts
+from an edited message stay next to the new ones.
 
 Coverage limit: a reply to a thread that started before the lookback window is
 not imported unless it was also sent to the channel. Raise `--lookback-days`

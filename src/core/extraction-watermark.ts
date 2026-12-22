@@ -183,18 +183,21 @@ function warnStorageOnce(action: string, error: unknown): void {
     + 'large pages fall back to head-only extraction until gbrain apply-migrations brings the schema to head.');
 }
 
+/** SQL: when the watermark was last stored, as text; null on a schema from before that column. */
+const movedAt = (row: string) => `(to_jsonb(${row})->>'watermark_updated_at')`;
+
 /** The page's id and stored watermark for `pipeline`; `pageId` is null when no live page has that slug. Fail-soft to no watermark. */
 export async function readPageWatermark(engine: BrainEngine, sourceId: string, slug: string,
-  pipeline: ExtractionPipeline): Promise<{ pageId: number | null; stored: StoredWatermark | null; inputTruncated?: boolean }> {
+  pipeline: ExtractionPipeline): Promise<{ pageId: number | null; stored: StoredWatermark | null; inputTruncated?: boolean; movedAt?: string | null }> {
   try {
-    const [row] = await engine.executeRaw<{ id: number; pipeline_version: number | null; watermark_bytes: string | number | null; watermark_sha256: string | null; input_truncated: unknown }>(
-      `SELECT p.id, s.pipeline_version, s.watermark_bytes, s.watermark_sha256, s.input_truncated
+    const [row] = await engine.executeRaw<{ id: number; pipeline_version: number | null; watermark_bytes: string | number | null; watermark_sha256: string | null; input_truncated: unknown; moved_at: string | null }>(
+      `SELECT p.id, s.pipeline_version, s.watermark_bytes, s.watermark_sha256, s.input_truncated, ${movedAt('s')} AS moved_at
          FROM pages p LEFT JOIN page_extraction_state s ON s.page_id = p.id AND s.pipeline = $3
         WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL`, [sourceId, slug, pipeline]);
     if (!row) return { pageId: null, stored: null, inputTruncated: false };
     const stored = row.pipeline_version !== null && row.watermark_bytes !== null && row.watermark_sha256
       ? { pipelineVersion: Number(row.pipeline_version), bytes: Number(row.watermark_bytes), sha256: row.watermark_sha256 } : null;
-    return { pageId: Number(row.id), stored, inputTruncated: row.input_truncated != null };
+    return { pageId: Number(row.id), stored, inputTruncated: row.input_truncated != null, movedAt: row.moved_at };
   } catch (error) {
     warnStorageOnce('read the extraction watermark', error);
     return { pageId: null, stored: null, inputTruncated: false };
@@ -215,6 +218,8 @@ export async function commitExtractionPlan(
     attemptId?: string | null;
     readRevision?: string | null;
     allowSelfFenceRevisionDrift?: boolean;
+    /** `movedAt` when the read began (readPageWatermark): a watermark moved since then is left as it is. */
+    movedAt?: string | null;
   } = {},
 ): Promise<boolean> {
   const receipt = plan.truncated ? JSON.stringify(plan.truncated) : null;
@@ -230,6 +235,7 @@ export async function commitExtractionPlan(
         attemptId: opts.attemptId,
         readRevision: opts.readRevision,
         allowSelfFenceRevisionDrift: opts.allowSelfFenceRevisionDrift,
+        movedAt: opts.movedAt,
         args,
       });
     }
@@ -241,8 +247,9 @@ export async function commitExtractionPlan(
            watermark_bytes = EXCLUDED.watermark_bytes, watermark_sha256 = EXCLUDED.watermark_sha256,
            input_truncated = CASE WHEN $7 THEN page_extraction_state.input_truncated ELSE EXCLUDED.input_truncated END,
            watermark_updated_at = now(),
-           updated_at = now()`,
-        args);
+           updated_at = now()
+         WHERE $8::boolean OR ${movedAt('page_extraction_state')} IS NOT DISTINCT FROM $9::text`,
+        [...args, opts.movedAt === undefined, opts.movedAt ?? null]);
     } catch (firstErr) {
       rethrowCapabilityRefusal(firstErr);
       if (!isMissingSchemaObject(firstErr, 'column', 'watermark_updated_at')) throw firstErr;
@@ -255,6 +262,16 @@ export async function commitExtractionPlan(
     warnStorageOnce('store the extraction watermark', error);
     return false;
   }
+}
+
+/** The page's next fact extraction starts after `readText`; after '' it reads the page whole. A read in flight no longer stores its watermark. */
+export async function restartFactsReadAfter(db: BrainEngine, pageId: number, readText: string): Promise<void> {
+  const read = Buffer.from(readText, 'utf8');
+  await db.executeRaw(`INSERT INTO page_extraction_state (page_id, pipeline, pipeline_version, watermark_bytes, watermark_sha256, watermark_updated_at, updated_at)
+    VALUES ($1, 'facts_backstop', $2, $3, $4, clock_timestamp(), now())
+    ON CONFLICT (page_id, pipeline) DO UPDATE SET watermark_bytes = EXCLUDED.watermark_bytes, watermark_sha256 = EXCLUDED.watermark_sha256,
+      watermark_updated_at = EXCLUDED.watermark_updated_at, updated_at = now()`,
+  [pageId, EXTRACTION_PIPELINE_VERSION.facts_backstop, read.length, sha256(read)]);
 }
 
 /** Record (receipt) or clear (null) the partial-input receipt of a pipeline that keeps no watermark: the conversation-facts size skip. */

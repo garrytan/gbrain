@@ -35,13 +35,13 @@ import { serializePageToMarkdown } from '../markdown.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from '../connectors/client.ts';
 import {
-  afterConnectorPublish, closeCoverageWindow, connectorDryRunResult, deleteConnectorPage, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped,
+  afterConnectorPublish, closeCoverageWindow, connectorDryRunResult, deleteConnectorPage, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped, settleKeptDays,
   type ConnectorPublishCtx, type CoverageWindow, type PublishSummary,
 } from '../connectors/api-source.ts';
 import { slugifyPath } from '../sync.ts';
 import { VERSION } from '../../version.ts';
 import { SlackChannelUnavailableError, slackApi, type SlackApi } from './client.ts';
-import { nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayStartMs, slackPagePath } from './render.ts';
+import { nextSlackDay, renderSlackDayOver, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayStartMs, slackPagePath } from './render.ts';
 import type { SlackAccount, SlackChannelInfo, SlackMessage, SlackSourceConfig, SlackUser } from './types.ts';
 
 /** The user list is re-read when a message names a user it lacks, or once this old. */
@@ -215,10 +215,11 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     }
     await ensureUsers([...messages, ...[...replies.values()].flat()]);
     const relPath = slackPagePath(info.id, day);
+    const page = renderSlackDayOver(await engine.getPage(slugifyPath(relPath), { sourceId }),
+      { channel: info, day, timezone: cfg.timezone, account, messages, replies, users: state.users, privateOnly: cfg.privateOnly, skip: cfg.skip });
     await publishConnectorPage(ctx, {
       relPath,
-      markdown: connectorRender(renderSlackDay({ channel: info, day, timezone: cfg.timezone, account, messages, replies, users: state.users, privateOnly: cfg.privateOnly, skip: cfg.skip }),
-        { path: relPath, slack_channel_id: info.id }),
+      markdown: connectorRender(page, { path: relPath, slack_channel_id: info.id }),
       commitMessage: `slack(${sourceId}): #${info.name.replace(/\s+/g, ' ').slice(0, 60)} ${day}\n\nslack_channel_id: ${info.id}\nslack_team_id: ${account.teamId}`,
       privateMessage: `slack(${sourceId}): ${info.id} ${day} is private; database only`,
       retireReason: 'the Slack day changed upstream',
@@ -346,7 +347,10 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       try { state.item_holds = holds.holds.finish().state; await save(false); } catch { /* the original error is what the caller sees */ }
     }
     // The per-run request cap (T11) ends the run partial; the open windows resume next run.
-    if (!(error instanceof ConnectorRunLimitError)) throw translate(sourceId, cfg, error);
+    if (!(error instanceof ConnectorRunLimitError)) {
+      if (!(error as { name?: string }).name?.startsWith('Lock')) { try { await settleKeptDays(ctx); } catch { /* the original error is what the caller sees */ } }
+      throw translate(sourceId, cfg, error);
+    }
     summary.status = 'partial';
     process.stderr.write(`[slack] ${sourceId}: ${error.message}; the next sync resumes where this one stopped\n`);
   }
