@@ -37,8 +37,17 @@ export function isSkippedTurnEntry(e: Record<string, unknown>): boolean {
 }
 
 const RELAYED_LEADIN_RE = /^\s*Another Claude session sent a message(?: while you were working)?:\s*/;
-const ENVELOPE_OPEN_RE = /^<(cross-session|teammate|agent)-message(?:\s[^>]*)?>/;
-const TASK_NOTIFICATION_OPEN_RE = /^<task-notification(?:\s[^>]*)?>/;
+const ENVELOPE_OPEN_RE = /^<(cross-session|teammate|agent)-message(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?>/;
+const TASK_NOTIFICATION_OPEN_RE = /^<task-notification(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?>/;
+const WRAPPER_CLOSE_RE: Record<
+  'cross-session-message' | 'teammate-message' | 'agent-message' | 'task-notification',
+  RegExp
+> = {
+  'cross-session-message': /<\/cross-session-message\s*>/,
+  'teammate-message': /<\/teammate-message\s*>/,
+  'agent-message': /<\/agent-message\s*>/,
+  'task-notification': /<\/task-notification\s*>/,
+};
 
 /**
  * Anchored exact Claude Code tool-rejection-with-reason prefixes.
@@ -58,14 +67,10 @@ const ASK_USER_QUESTION_PREFIX_RE =
 const ASK_USER_QUESTION_SUFFIX_RE =
   /(?:\.\s*|\s+)(?:You can now continue with (?:the user's|these) answers in mind\.?|Read the answers carefully\s*[—–-]\s*they may request clarification, changes, or that you not proceed\s*[—–-]\s*and follow what they actually say\.?)$/;
 const EMPTY_ASK_ANSWERS_RE = /^"[^"]*"=""(?:,\s*"[^"]*"="")*$/;
-const ASK_QUOTED_TAIL_RE = /"\s+(selected preview:[\s\S]*|(?:user\s+)?notes:[\s\S]*)$/;
+const ASK_QUOTED_TAIL_RE = /"\s+((?:user\s+)?notes:[\s\S]*)$/;
 const ASK_NOTE_LABEL_RE = /^(?:user\s+)?notes:\s*([\s\S]*)$/;
 const UNCONSUMED_ASK_PAIR_RE =
-  /["\u201c\u201d]\s*(?:[,;\r\n]+\s*|\s+)["\u201c\u201d][\s\S]*?["\u201c\u201d]\s*=\s*(?:["\u201c\u201d]|\(no option selected\))/;
-const UNCONSUMED_ASK_PAIR_IN_NOTE_RE =
-  /(?:^|[,;\r\n\s])["\u201c\u201d][\s\S]*?["\u201c\u201d]\s*=\s*(?:["\u201c\u201d]|\(no option selected\))/;
-const UNPARSED_ASK_STRUCTURE_RE =
-  /(?:^|[\s,;])["\u201c\u201d][\s\S]*?["\u201c\u201d]\s*=|\(no option selected\)|selected preview:/;
+  /["\u201c\u201d][\s\S]*?["\u201c\u201d]\s*=\s*(?:["\u201c\u201d]|\(no option selected\))/;
 
 function isPlainRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -96,11 +101,11 @@ function isStandaloneQueuedWrapperText(raw: string): boolean {
   } else {
     rest = rest.trimStart();
   }
-  let tagName: string;
+  let tagName: keyof typeof WRAPPER_CLOSE_RE;
   const envMatch = ENVELOPE_OPEN_RE.exec(rest);
   if (envMatch) {
     if (envMatch[0].endsWith('/>')) return false;
-    tagName = `${envMatch[1]}-message`;
+    tagName = `${envMatch[1] as 'cross-session' | 'teammate' | 'agent'}-message`;
     rest = rest.slice(envMatch[0].length);
   } else if (!leadin) {
     const taskMatch = TASK_NOTIFICATION_OPEN_RE.exec(rest);
@@ -110,8 +115,7 @@ function isStandaloneQueuedWrapperText(raw: string): boolean {
   } else {
     return false;
   }
-  const closeRe = new RegExp(`</${tagName}\\s*>`);
-  const closeMatch = closeRe.exec(rest);
+  const closeMatch = WRAPPER_CLOSE_RE[tagName].exec(rest);
   if (!closeMatch) return false;
   return rest.slice(closeMatch.index + closeMatch[0].length).trim().length === 0;
 }
@@ -186,13 +190,13 @@ function extractAskUserQuestionInputQuestions(input: unknown): string[] {
     for (const item of input.questions) {
       if (isPlainRecord(item)) {
         const q = item.question;
-        if (typeof q === 'string' && q.trim()) out.push(q.trim());
+        if (typeof q === 'string' && q.trim()) out.push(q);
       }
     }
     return out;
   }
   if (typeof input.question === 'string' && input.question.trim()) {
-    return [input.question.trim()];
+    return [input.question];
   }
   return [];
 }
@@ -328,23 +332,39 @@ export function extractToolRejectionReason(block: Record<string, unknown>): { te
  * `AskUserQuestion` `tool_use.input.questions`. Assistant-authored option
  * `preview` fields are explicitly ignored.
  */
+function resolveStructuredQuestionKey(
+  key: string,
+  expectedSet: Set<string>,
+  trimmedUnique: Map<string, string | null>,
+): string | null {
+  if (expectedSet.has(key)) return key;
+  const trimmed = key.trim();
+  const mapped = trimmedUnique.get(trimmed);
+  return typeof mapped === 'string' ? mapped : null;
+}
+
 function extractStructuredAskUserQuestionItems(
   entry: Record<string, unknown> | undefined,
   expectedQuestions: string[],
-  rawTrimmed: string,
 ): ExtractedToolItem[] | null {
   if (!entry || expectedQuestions.length === 0) return null;
   const tur = entry.toolUseResult;
   if (!isPlainRecord(tur) || !isPlainRecord(tur.answers)) return null;
 
   const expectedSet = new Set(expectedQuestions);
+  const trimmedUnique = new Map<string, string | null>();
+  for (const q of expectedSet) {
+    const t = q.trim();
+    trimmedUnique.set(t, trimmedUnique.has(t) ? null : q);
+  }
+
   const answerByQ = new Map<string, string>();
   for (const [k, v] of Object.entries(tur.answers)) {
     if (v !== null && v !== undefined && typeof v !== 'string') return null;
     const ans = typeof v === 'string' ? v.trim() : '';
     if (!ans) continue;
-    const q = k.trim();
-    if (!expectedSet.has(q)) return null;
+    const q = resolveStructuredQuestionKey(k, expectedSet, trimmedUnique);
+    if (q === null) return null;
     if (!answerByQ.has(q)) answerByQ.set(q, ans);
   }
 
@@ -355,8 +375,8 @@ function extractStructuredAskUserQuestionItems(
       if (v.notes !== null && v.notes !== undefined && typeof v.notes !== 'string') return null;
       const note = typeof v.notes === 'string' ? v.notes.trim() : '';
       if (!note) continue;
-      const q = k.trim();
-      if (!expectedSet.has(q)) return null;
+      const q = resolveStructuredQuestionKey(k, expectedSet, trimmedUnique);
+      if (q === null) return null;
       if (!notesByQ.has(q)) notesByQ.set(q, note);
     }
   }
@@ -373,9 +393,8 @@ function extractStructuredAskUserQuestionItems(
     items.push({ kind: 'ask_pair', question: q, answer: text });
   }
 
-  if (items.length > 0) return items;
-  if (!ASK_USER_QUESTION_PREFIX_RE.test(rawTrimmed)) return [];
-  return null;
+  // Valid structured toolUseResult is authoritative even when empty (e.g. unanswered or preview-only annotations).
+  return items;
 }
 
 function cleanExpectedAnswerSlice(rawSlice: string): string | null {
@@ -384,8 +403,7 @@ function cleanExpectedAnswerSlice(rawSlice: string): string | null {
   if (s.startsWith('(no option selected)')) {
     const tail = s.slice('(no option selected)'.length).trim();
     if (!tail || tail === '.') return '';
-    if (UNCONSUMED_ASK_PAIR_IN_NOTE_RE.test(tail)) return null;
-    if (tail.startsWith('selected preview:')) return '';
+    if (UNCONSUMED_ASK_PAIR_RE.test(tail)) return null;
     const noteMatch = ASK_NOTE_LABEL_RE.exec(tail);
     if (!noteMatch) return null;
     return noteMatch[1]!.trim();
@@ -396,10 +414,7 @@ function cleanExpectedAnswerSlice(rawSlice: string): string | null {
   if (tailMatch) {
     const mainPart = rest.slice(0, tailMatch.index).trim();
     const tail = tailMatch[1]!.trim();
-    if (UNCONSUMED_ASK_PAIR_RE.test(mainPart) || UNCONSUMED_ASK_PAIR_IN_NOTE_RE.test(tail)) return null;
-    if (tail.startsWith('selected preview:')) {
-      return mainPart;
-    }
+    if (UNCONSUMED_ASK_PAIR_RE.test(mainPart) || UNCONSUMED_ASK_PAIR_RE.test(tail)) return null;
     const noteMatch = ASK_NOTE_LABEL_RE.exec(tail);
     if (!noteMatch) return null;
     const notePart = noteMatch[1]!.trim();
@@ -517,7 +532,7 @@ export function extractAskUserQuestionItems(
   const raw = extractRawBlockText(block.content);
   const trimmed = raw !== null ? raw.trim() : '';
 
-  const structured = extractStructuredAskUserQuestionItems(structuredEntry, expectedQuestions, trimmed);
+  const structured = extractStructuredAskUserQuestionItems(structuredEntry, expectedQuestions);
   if (structured !== null) return structured;
 
   const prefixMatch = ASK_USER_QUESTION_PREFIX_RE.exec(trimmed);
@@ -525,17 +540,13 @@ export function extractAskUserQuestionItems(
   const body = trimmed.slice(prefixMatch[0].length).trim().replace(ASK_USER_QUESTION_SUFFIX_RE, '').trim();
   if (!body || body === '.' || EMPTY_ASK_ANSWERS_RE.test(body)) return [];
 
-  const matched = matchAskUserQuestionBodyWithExpected(body, expectedQuestions);
-  if (matched.matched) {
-    return matched.pairs.map(({ question, answer }) => ({ kind: 'ask_pair', question, answer }));
+  // Without structured toolUseResult, assistant-written `selected preview:` spans cannot be safely delimited from user text.
+  if (!body.includes('selected preview:')) {
+    const matched = matchAskUserQuestionBodyWithExpected(body, expectedQuestions);
+    if (matched.matched) {
+      return matched.pairs.map(({ question, answer }) => ({ kind: 'ask_pair', question, answer }));
+    }
   }
 
-  if (expectedQuestions.length === 0 || UNPARSED_ASK_STRUCTURE_RE.test(body)) {
-    return [{ kind: 'turn', turn: { role: 'assistant', text: body }, genuineUser: false }];
-  }
-
-  if (expectedQuestions.length === 1) {
-    return [{ kind: 'ask_pair', question: expectedQuestions[0]!, answer: body }];
-  }
-  return [{ kind: 'turn', turn: { role: 'user', text: body }, genuineUser: isGenuineUserText(body) }];
+  return [{ kind: 'turn', turn: { role: 'assistant', text: body }, genuineUser: false }];
 }
