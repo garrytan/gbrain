@@ -534,6 +534,11 @@ gbrain sources set-extract-atoms <id> <on|off> [--dry-run] [--expect <on|off>]
                                --drain and the auto-drain skip it, and doctor counts
                                its pages apart instead of warning. Preview-first like
                                set-sync.
+gbrain sources set-owner-only <id> <on|off> [--dry-run] [--expect <on|off>] [--yes]
+                               Keep the source's pages, and pages made from them, to
+                               the brain owner (config.owner_only). Off opens them and
+                               needs --yes; an iMessage source stays owner-only. See
+                               docs/guides/access-designations.md#owner-only-sources-owner_only.
 gbrain sources rebind <id> [--expect <current-push-urls>] [--yes] [--json]
                                iMessage sources: record a changed push destination
                                for the source's .gbrain-owned/ folder. Previews

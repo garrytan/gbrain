@@ -6,8 +6,12 @@
  * 2. Fails when: another member reads a page of such a source, or one derived from it, after a restore.
  * 3. Real seams: the CLI in child processes, a real archive, tokens verified by the serve --http verifier and dispatched
  *    with remote: true. The Postgres arm runs the restore's own database step. The Rust arm needs the addon.
+ *
+ * `gbrain sources set-owner-only` is tested here too, on a brain in the state an earlier release's restore left: `on`
+ * closes the source's pages and the ones made from them to another member, `off` asks first and never opens an iMessage
+ * source, and a preview, a repeat or a stale --expect changes nothing.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -22,6 +26,8 @@ import { setOwner } from '../src/core/access/owner.ts';
 import { bindCredential } from '../src/core/access/members.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { quarantineRestoredExecution } from '../src/core/backup/quarantine.ts';
+import { runSources } from '../src/commands/sources.ts';
+import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import { settingsKeptOnRestore } from '../src/core/backup/restored-sources.ts';
 import { createBackup, restoreBackup } from '../src/core/backup/rust-snapshot.ts';
 import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
@@ -134,28 +140,122 @@ describe('a restore through the CLI keeps the settings of a detached source', ()
       for (const [id, { config }] of Object.entries(GUARDED)) expect({ id, ...settingsKeptOnRestore(state[id]!.config) }).toEqual({ id, ...settingsKeptOnRestore(config) });
       expect(state[OPEN]!.config).toEqual({ federated: true });
     });
+
+    await withPglite(into, dropOwnerOnly);
+    await commandAsPrinted(into);
+    await withPglite(into, async engine => { expect(await readers(engine)).toEqual(PRIVATE_TO_OWNER); });
   }, 180_000);
 });
 
+/** The commands the release text prints, in a brain an earlier release restored: which sources were owner-only, then each set again. */
+async function commandAsPrinted(home: string, extra: Record<string, string> = {}): Promise<void> {
+  const { restore_id } = JSON.parse(readFileSync(join(home, '.gbrain', 'restore-detached.json'), 'utf8')) as { restore_id: string };
+  const shown = await cli(home, ['config', 'get', `restore.${restore_id}.detached_execution`], extra);
+  for (const id of Object.keys(GUARDED)) {
+    expect(shown.out).toContain(id);
+    const preview = await cli(home, ['sources', 'set-owner-only', id, 'on', '--dry-run', '--json'], extra);
+    expect(JSON.parse(preview.out)).toMatchObject({ dry_run: true, current: 'off', changed: true });
+    const on = await cli(home, ['sources', 'set-owner-only', id, 'on'], extra);
+    expect({ code: on.code, out: on.out }).toMatchObject({ code: 0, out: expect.stringContaining('owner-only is now on') });
+  }
+  expect((await cli(home, ['sources', 'set-owner-only', 'src-imessage', 'off', '--yes', '--json'], extra)).code).toBe(2);
+  expect((await cli(home, ['sources', 'set-owner-only', 'src-url', 'off', '--json'], extra)).code).toBe(3);
+}
+
+async function openBackend(kind: 'pglite' | 'postgres'): Promise<{ engine: BrainEngine; close: () => Promise<void> }> {
+  if (kind === 'postgres') return isolatedPersistencePostgres(process.env.DATABASE_URL!);
+  const engine = new PGLiteEngine();
+  await engine.connect({ engine: 'pglite' });
+  await engine.initSchema();
+  return { engine, close: () => engine.disconnect() };
+}
+async function detachAll(engine: BrainEngine): Promise<void> {
+  const rows = await engine.executeRaw<{ id: string; local_path: string | null }>('SELECT id, local_path FROM sources ORDER BY id');
+  await engine.transaction(async tx => {
+    await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
+    await quarantineRestoredExecution(tx, { sources: rows.map(r => ({ ...r, managed_relative_path: null })), originalRoot: '/old', root: '/new', managedPaths: [], restoreId: 'restore-1' });
+  });
+}
+/** What an earlier release's restore left: the detached sources without owner_only. */
+async function dropOwnerOnly(engine: BrainEngine): Promise<void> {
+  for (const id of Object.keys(GUARDED)) await engine.updateSourceConfig(id, { owner_only: null });
+}
+/** `gbrain sources set-owner-only … --json` in this process: its document and its exit code. */
+async function setOwnerOnly(engine: BrainEngine, ...args: string[]): Promise<{ code: number; doc: any }> {
+  const out: string[] = [];
+  _resetCliExitVerdictForTests();
+  const log = spyOn(console, 'log').mockImplementation((...parts: unknown[]) => { out.push(parts.map(String).join(' ')); });
+  try { await runSources(engine, ['set-owner-only', ...args, '--json']); } finally { log.mockRestore(); }
+  const code = currentExitCode();
+  _resetCliExitVerdictForTests();
+  process.exitCode = 0;
+  return { code, doc: JSON.parse(out.join('\n')) };
+}
+
 for (const kind of testBackends()) {
   test(`the restore step keeps the settings of every detached source (${kind})`, async () => {
-    let engine: BrainEngine, close: () => Promise<void>;
-    if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
-    else { const made = new PGLiteEngine(); await made.connect({ engine: 'pglite' }); await made.initSchema(); engine = made; close = () => made.disconnect(); }
+    const { engine, close } = await openBackend(kind);
     try {
       __resetPrivateVisibilityCacheForTests();
       await seed(engine);
       const before = await sourceState(engine);
-      const rows = await engine.executeRaw<{ id: string; local_path: string | null }>('SELECT id, local_path FROM sources ORDER BY id');
-      await engine.transaction(async tx => {
-        await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
-        await quarantineRestoredExecution(tx, { sources: rows.map(r => ({ ...r, managed_relative_path: null })), originalRoot: '/old', root: '/new', managedPaths: [], restoreId: 'restore-1' });
-      });
+      await detachAll(engine);
       const after = await sourceState(engine);
       expectDetached(after);
       for (const id of Object.keys(GUARDED)) expect({ id, ...settingsKeptOnRestore(after[id]!.config) }).toEqual({ id, ...settingsKeptOnRestore(before[id]!.config) });
       expect(await readers(engine)).toEqual(PRIVATE_TO_OWNER);
       expect(JSON.parse((await engine.getConfig('restore.restore-1.detached_execution'))!).settings_kept).toBe(true);
+    } finally { await close(); }
+  }, 240_000);
+
+  test(`set-owner-only on closes the source and what was made from it; off asks first and refuses an iMessage source (${kind})`, async () => {
+    const { engine, close } = await openBackend(kind);
+    try {
+      await seed(engine);
+      await engine.putPage('notes/both', { type: 'note', title: 'both', compiled_truth: 'Made from two sources.', timeline: '' }, { sourceId: OPEN });
+      await engine.executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
+        SELECT 'pages', d.id::text, 'pages', i.id::text, d.source_id FROM pages d, pages i WHERE d.slug = 'notes/both' AND i.slug IN ('notes/src-checkout', 'notes/src-url')`);
+      await detachAll(engine);
+      await dropOwnerOnly(engine);
+      __resetPrivateVisibilityCacheForTests();
+      const everything = [...SOURCES, DERIVED];
+      expect((await readers(engine))[MEMBER]).toEqual(everything);
+
+      const start = await sourceState(engine);
+      expect((await setOwnerOnly(engine, 'src-imessage', 'on', '--dry-run')).doc).toMatchObject({ dry_run: true, current: 'off', changed: true, pages: 2, derived_pages: 1,
+        apply: ['gbrain', 'sources', 'set-owner-only', 'src-imessage', 'on', '--expect', 'off'] });
+      expect(await setOwnerOnly(engine, 'src-imessage', 'on', '--expect', 'on')).toMatchObject({ code: 1, doc: { code: 'preview_changed' } });
+      expect(await setOwnerOnly(engine, 'no-such-source', 'on')).toMatchObject({ code: 2 });
+      expect(await setOwnerOnly(engine, 'src-imessage')).toMatchObject({ code: 2 });
+      expect(await sourceState(engine)).toEqual(start);
+
+      const vector = `[${[1, ...Array(Number((await engine.executeRaw<{ n: number }>("SELECT atttypmod AS n FROM pg_attribute WHERE attrelid='query_cache'::regclass AND attname='embedding'"))[0]!.n) - 1).fill(0)].join(',')}]`;
+      await engine.executeRaw("INSERT INTO query_cache (id, query_text, source_id, embedding, results) VALUES ('stored-before', 'planning', $1, $2::vector, '[]'::jsonb)", [OPEN, vector]);
+      const on = await setOwnerOnly(engine, 'src-imessage', 'on', '--expect', 'off');
+      expect(on).toMatchObject({ code: 0, doc: { dry_run: false, changed: true, pages: 2, derived_pages: 1, note: expect.stringContaining('may still be open') } });
+      expect(await engine.executeRaw('SELECT id FROM query_cache')).toEqual([]);
+      expect(await readers(engine)).toEqual({ [OWNER]: everything, [MEMBER]: [OPEN, 'src-contacts', 'src-checkout', 'src-url'] });
+      expect(await setOwnerOnly(engine, 'src-imessage', 'on')).toMatchObject({ code: 0, doc: { changed: false, pages: 0 } });
+      for (const id of Object.keys(GUARDED)) await setOwnerOnly(engine, id, 'on');
+      expect(await readers(engine)).toEqual(PRIVATE_TO_OWNER);
+
+      const closed = await sourceState(engine);
+      const asked = await setOwnerOnly(engine, 'src-checkout', 'off');
+      expect(asked).toMatchObject({ code: 3, doc: { code: 'confirmation_required', fix: { next: 'ask_user', argv: ['gbrain', 'sources', 'set-owner-only', 'src-checkout', 'off', '--expect', 'on', '--yes'] } } });
+      expect(asked.doc.message).toContain('src-checkout:notes/src-checkout');
+      expect(await setOwnerOnly(engine, 'src-imessage', 'off', '--yes')).toMatchObject({ code: 2 });
+      expect(await setOwnerOnly(engine, 'src-imessage', 'off', '--dry-run')).toMatchObject({ code: 2 });
+      expect(await sourceState(engine)).toEqual(closed);
+      expect((await setOwnerOnly(engine, 'src-checkout', 'off', '--dry-run')).doc).toMatchObject({ pages: 2, derived_pages: 1 });
+      expect(await setOwnerOnly(engine, 'src-checkout', 'off', '--yes')).toMatchObject({ code: 0, doc: { pages: 1, derived_pages: 0, opened: ['src-checkout:notes/src-checkout'] } });
+      expect((await readers(engine))[MEMBER]).toEqual([OPEN, 'src-checkout']);
+
+      await engine.executeRaw('DROP TRIGGER gbrain_owner_only_row_deleted_trg ON pages');
+      await setOwnerOnly(engine, 'src-checkout', 'on');
+      expect((await engine.ownerOnlyMarkTriggers({ ensure: false })).missing).toEqual([]);
+      expect(await readers(engine)).toEqual(PRIVATE_TO_OWNER);
+      await engine.executeRaw("DELETE FROM config WHERE key = 'restore.restore-1.detached_execution'");
+      expect(await setOwnerOnly(engine, 'src-url', 'off', '--yes')).toMatchObject({ code: 2 });
     } finally { await close(); }
   }, 240_000);
 }
@@ -178,6 +278,13 @@ test.skipIf(!HAVE_ADDON)('a Rust brain: the restore keeps the same settings on a
     expectDetached(state);
     for (const [id, { config }] of Object.entries(GUARDED)) expect({ id, ...settingsKeptOnRestore(state[id]!.config) }).toEqual({ id, ...settingsKeptOnRestore(config) });
     expect(settingsKeptOnRestore(state.ext!.config)).toEqual({});
+    await dropOwnerOnly(store.brain as unknown as BrainEngine);
   } finally { await store.close(); }
+  await commandAsPrinted(into, { GBRAIN_RUST_ENGINE_ADDON: BUILT });
+  const again = await openRustStore(addon, brainDir(into));
+  try {
+    const state = await sourceState(again.brain as unknown as BrainEngine);
+    for (const id of Object.keys(GUARDED)) expect({ id, owner_only: state[id]!.config.owner_only }).toEqual({ id, owner_only: true });
+  } finally { await again.close(); }
   expect(JSON.parse(readFileSync(join(into, 'restore-receipt.json'), 'utf8')).state).toBe('ready');
 }, 120_000);

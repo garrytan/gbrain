@@ -275,6 +275,11 @@ at read time from the source and works the same on a repo-less brain. Only a del
 source or one of its rows goes, a trigger records the rows derived from it in `owner_only_marks`, so they stay
 owner-only ([owner-only delete triggers](../ENGINES.md#owner-only-delete-triggers)).
 
+`gbrain sources set-owner-only <id> on` makes an existing source owner-only and says how many pages it closes; pages
+made from input that no longer exists may still be open. `off` lists the pages it can open and changes nothing without
+`--yes`; it is refused for an iMessage source, also after a backup restore. `--dry-run` previews either. It is a local
+command that no MCP tool offers.
+
 ### Keys that read every shared source (`--read-shared on`)
 
 A member's key with a write source of its own reads only the sources its grant lists, unless the read-shared switch is
