@@ -4,6 +4,8 @@ Connect a service such as an issue tracker once, then choose which of your agent
 
 **Say to your agent:** *"Connect our issue tracker at https://tracker.example/mcp and let Codex read issues"* (it runs the commands below and asks you before each one that gives access)
 
+> **Not switched on yet.** In this version `gbrain services login` always refuses, so you can't connect a service. This page describes how it works once a release switches it on.
+
 ## Connect a service
 
 The service needs an MCP address (Streamable HTTP).
@@ -15,12 +17,12 @@ gbrain services tools tracker --account work
 gbrain services allow tracker --account work --client codex --tools list_issues,get_issue
 ```
 
-`login` opens the service's sign-in page. On a computer without a browser it prints the address, and you paste back the address you land on. Ask for less access with `--scope`. If the service doesn't register new apps by itself, create an app there and pass its ID with `--client-id`.
+`login` opens the service's sign-in page. On a computer without a browser it prints the address, and you paste back the address you land on. Ask for less access with `--scope`. If the service doesn't register new apps by itself, create an app there and pass its ID with `--client-id`. The service has to protect the login code (PKCE); GBrain refuses the login if it doesn't.
 
 For a service that uses a key instead:
 
 ```bash
-printf '%s' "$TRACKER_KEY" | gbrain creds set tracker --account work --kind bearer --stdin
+printf '%s' "$TRACKER_KEY" | gbrain services login tracker --account work --key-stdin --yes
 ```
 
 ## Give it to an agent
@@ -38,9 +40,8 @@ Every tool gets the service's name in front, for example `tracker__list_issues`.
 | Command | What stops |
 |---|---|
 | `gbrain services deny tracker --client codex` | One agent |
-| `gbrain services logout tracker --account work` | Every agent that uses this login. GBrain deletes it, then asks the service to end it and tells you whether the service confirmed. |
-| `gbrain creds remove tracker:work` | Every agent that uses this key |
-| `gbrain services remove tracker` | The service and all its rules. A saved login stays until you log out. |
+| `gbrain services logout tracker --account work` | Every agent that uses this login. GBrain deletes it, then asks the service to end it and tells you whether the service confirmed. A key is only deleted here; end it at the service yourself. |
+| `gbrain services remove tracker` | The service and all its rules. A saved key or login stays until you log out, and never goes to another address. |
 
 Each one works at the agent's next call. You don't have to restart anything.
 
@@ -50,10 +51,13 @@ Each one works at the agent's next call. You don't have to restart anything.
 - **Only reading.** A tool that the service doesn't mark as read-only is refused, even if a rule names it. The service decides what it marks, so name only tools you know.
 - **Several brains:** name one with `--brain`, in the rule and in the agent's command. GBrain doesn't guess from the folder or the environment.
 - **Several people:** `--user` keeps their rules apart. Without it, the rule belongs to `owner`.
-- **Approved addresses only:** HTTPS, on a public network, and never through a redirect. A login goes only to the address it was made for. A service on this computer may use `http://127.0.0.1`. An HTTP proxy set in the environment stops the call, because a proxy could send it elsewhere.
+- **Approved addresses only:** HTTPS, on a public network, and never through a redirect. A key or login goes only to the address you saved it for. A key saved with `gbrain creds set` was saved for no address, so it isn't used here. A service on this computer may use `http://127.0.0.1`. An HTTP proxy set in the environment stops the call, because a proxy could send it elsewhere.
+- **Limits:** GBrain waits at most 15 seconds for a service to connect and list its tools, and takes at most 10 MB per answer.
 - **Nothing is sent twice.** If an answer is lost, the agent is told that the result is unknown.
 - **Renewing:** when a login is about to run out, one agent renews it and the others wait. If GBrain is stopped in the middle of that, some services require a new login.
 
-**What it doesn't protect against:** `--client` is a label from the agent's own configuration. It stops an agent from getting another agent's access by mistake. It doesn't stop a hostile program that runs under your account, because that program can use another label or read the vault file itself. Use a separate account on the computer for that.
+**What it doesn't protect against:** `--client` is a label from the agent's own configuration. It stops an agent from getting another agent's access by mistake. It doesn't stop a hostile program that runs under your account, because that program can use another label, answer the questions above with `--yes`, or read the vault file itself. Use a separate account on the computer for that.
+
+Only `add`, `login` and `allow` ask first, because they give access. The first login changes the vault file to a format that GBrain versions without per-account logins refuse to open.
 
 `gbrain services list --json` shows services, logins and rules without any secret. Every refusal has a [code](error-codes.md) and the next step.

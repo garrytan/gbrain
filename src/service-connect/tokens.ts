@@ -1,5 +1,6 @@
 /**
- * The secret for one call. A saved key is used as it is. A login's access
+ * The secret for one call. A key or login goes only to the address the owner
+ * saved it for. A saved key is used as it is. A login's access
  * token is renewed through the vault's own lease and generation check: two
  * agents renew it once, and a renewal that finishes after the owner removed or
  * replaced the login is thrown away.
@@ -21,17 +22,21 @@ export type ServiceAccount = Pick<GrantedService, 'name' | 'url' | 'account'>;
 /** An access token this close to its end is renewed first, so it doesn't run out during the call. */
 const RENEW_BEFORE_MS = 60_000;
 
-/** The fields of a token answer the vault keeps. */
+/** Longer than any real access token lives, and still a valid date. */
+const MAX_LIFETIME_S = 10 * 365 * 86_400;
+
+/** The fields of a token answer the vault keeps. Throws when there is no token in it. */
 export function tokenFields(tokens: OAuthTokens) {
+  if (tokens.access_token.trim() === '') throw new Error('the sign-in server sent an empty token');
   return {
     access_token: tokens.access_token,
     ...(tokens.refresh_token ? { refresh_token: tokens.refresh_token } : {}),
-    expiry: tokens.expires_in === undefined ? undefined : new Date(Date.now() + tokens.expires_in * 1000).toISOString(),
+    expiry: tokens.expires_in === undefined ? undefined : new Date(Date.now() + Math.min(Math.max(tokens.expires_in, 0), MAX_LIFETIME_S) * 1000).toISOString(),
   };
 }
 
 /** What the SDK needs to address and authenticate a token request, from the vault instead of a new discovery. */
-export function tokenEndpoint(login: ServiceLogin): AuthorizationServerMetadata {
+export function tokenEndpoint(login: ServiceLogin & { token_endpoint: string }): AuthorizationServerMetadata {
   return {
     issuer: login.token_endpoint, authorization_endpoint: login.token_endpoint, token_endpoint: login.token_endpoint, response_types_supported: ['code'],
     ...(login.token_endpoint_auth_methods ? { token_endpoint_auth_methods_supported: login.token_endpoint_auth_methods } : {}),
@@ -51,14 +56,14 @@ export async function secretFor(vault: CredentialVault, service: ServiceAccount,
 
   function current(entry: CredentialEntry | null): { entry: CredentialEntry; usable?: string; login?: ServiceLogin } {
     if (!entry) throw notConnected(service);
+    const login = entry.meta.service_login;
+    if (login?.service_url !== service.url) {
+      throw ownerRefusal('service_login_other_address', `The key or login saved for ${id} was not saved for ${service.url}, so it was not sent there.`, `Ask the owner to connect ${service.name} again at its current address.`, loginCommand(service.name, service.account));
+    }
     if (entry.kind !== 'oauth2') {
       if (!entry.secret.token) throw notConnected(service);
       if (entry.secret.token === rejected) throw expired(service);
       return { entry, usable: entry.secret.token };
-    }
-    const login = entry.meta.service_login;
-    if (login?.service_url !== service.url) {
-      throw ownerRefusal('service_login_other_address', `The saved login for ${id} was not made for ${service.url}, so it was not sent there.`, `Ask the owner to log in to ${service.name} again at its current address.`, loginCommand(service.name, service.account));
     }
     const { access_token: token, expiry } = entry.secret;
     const fresh = !expiry || Date.parse(expiry) - RENEW_BEFORE_MS > Date.now();
@@ -80,24 +85,25 @@ export async function secretFor(vault: CredentialVault, service: ServiceAccount,
     if (now.usable) return now.usable;
     const { entry, login } = now;
     const client = entry.meta.client_id ? await vault.getClientById(service.name, entry.meta.client_id, service.account) : null;
-    if (!login || !client || !entry.secret.refresh_token) throw expired(service);
-    let tokens: OAuthTokens;
+    const endpoint = login?.token_endpoint;
+    if (!login || !endpoint || client?.account !== service.account || !entry.secret.refresh_token) throw expired(service);
+    let fields: ReturnType<typeof tokenFields>;
     try {
-      tokens = await refreshAuthorization(login.token_endpoint, {
-        metadata: tokenEndpoint(login), clientInformation: clientInformation(client), refreshToken: entry.secret.refresh_token,
+      fields = tokenFields(await refreshAuthorization(endpoint, {
+        metadata: tokenEndpoint({ ...login, token_endpoint: endpoint }), clientInformation: clientInformation(client), refreshToken: entry.secret.refresh_token,
         ...(login.resource ? { resource: new URL(login.resource) } : {}), fetchFn: serviceFetch(service.url),
-      });
+      }));
     } catch (e) {
       if (e instanceof InvalidGrantError || e instanceof InvalidClientError || e instanceof UnauthorizedClientError) throw expired(service);
       throw agentRefusal('service_unavailable', `The login for ${service.name} could not be renewed right now, so the call was not sent.`, 'Try again later. Other services are not affected.');
     }
     try {
-      await vault.casUpdateTokens(id, grantGeneration(entry) ?? 0, { secret: tokenFields(tokens), meta: { last_refresh_ok_at: new Date().toISOString() } });
+      await vault.casUpdateTokens(id, grantGeneration(entry) ?? 0, { secret: fields, meta: { last_refresh_ok_at: new Date().toISOString() } });
     } catch (e) {
       if (isCredentialError(e) && (e.code === 'not_connected' || e.code === 'vault_generation_changed')) throw notConnected(service);
       throw e;
     }
-    return tokens.access_token;
+    return fields.access_token;
   } finally {
     release();
   }

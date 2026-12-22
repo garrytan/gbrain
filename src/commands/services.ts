@@ -8,16 +8,18 @@ import { usageError, writeCliError } from '../cli/cli-error.ts';
 import { loadMounts } from '../core/brain-registry.ts';
 import { setCliExitVerdict, writeJsonDocument } from '../core/cli-force-exit.ts';
 import { getCliOptions } from '../core/cli-options.ts';
-import { openBrowser, parsePastedRedirect, sniffHeadless } from '../core/creds/redirect.ts';
+import { gbrainPath } from '../core/config.ts';
+import { openBrowser, sniffHeadless } from '../core/creds/redirect.ts';
 import { OAUTH_MANAGED_PROVIDERS } from '../core/creds/redact.ts';
 import { FileVaultBackend } from '../core/creds/vault.ts';
 import { promptLineStderr, promptYesNo } from '../core/interaction.ts';
 import { opError } from '../core/ops/contract.ts';
+import { readStdinPayload } from '../core/stdin-read.ts';
 import { assertAccount, editRules, InputError, readRules, slotOf, type Principal, type ServiceRules } from '../service-connect/grants.ts';
-import { login, logout } from '../service-connect/login.ts';
+import { assertSwitchedOn, login, logout, saveKey, type LoginOptions } from '../service-connect/login.ts';
 import { serveServices } from '../service-connect/main.ts';
 import { ownerRefusal } from '../service-connect/refusal.ts';
-import { withService } from '../service-connect/runtime.ts';
+import { withoutSecret, withService } from '../service-connect/runtime.ts';
 import { endWrite, lostWrites } from '../service-connect/writes.ts';
 
 const HELP = `gbrain services: connect a service once, then choose which agents may use it
@@ -37,8 +39,10 @@ const HELP = `gbrain services: connect a service once, then choose which agents 
   gbrain services clear-write <id>                          Allow that tool again, after you checked the service
   gbrain services serve --client <agent>                    The MCP server an agent starts for itself
 
-For a service that uses a key instead of a login:
-  gbrain creds set <service> --account <name> --kind bearer --stdin
+Not switched on yet: this version refuses login, so no service can be used for now.
+
+For a service that uses a key instead of a login, pipe the key in:
+  gbrain services login <service> --account <name> --key-stdin --yes
 
 Options
   --brain <id>   Which brain the rule belongs to. Needed when this computer has more than one.
@@ -54,14 +58,14 @@ hostile program that runs under your account.
 
 const OPTIONS = {
   url: { type: 'string' }, account: { type: 'string' }, client: { type: 'string' }, tools: { type: 'string' }, writes: { type: 'string' }, user: { type: 'string' },
-  scope: { type: 'string' }, 'client-id': { type: 'string' }, paste: { type: 'boolean' }, yes: { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+  scope: { type: 'string' }, 'client-id': { type: 'string' }, paste: { type: 'boolean' }, 'key-stdin': { type: 'boolean' }, yes: { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
 } as const;
 type Values = ReturnType<typeof parse>['values'];
 const parse = (args: string[]) => parseArgs({ args, options: OPTIONS, allowPositionals: true, strict: true });
 
 const ALLOWED: Record<string, { usage: string; needs: Array<keyof Values>; may: Array<keyof Values> }> = {
   add: { usage: '<service> --url <https address>', needs: ['url'], may: ['yes'] },
-  login: { usage: '<service> --account <name>', needs: ['account'], may: ['scope', 'client-id', 'paste', 'yes'] },
+  login: { usage: '<service> --account <name> [--key-stdin]', needs: ['account'], may: ['scope', 'client-id', 'paste', 'key-stdin', 'yes'] },
   tools: { usage: '<service> --account <name>', needs: ['account'], may: [] },
   allow: { usage: '<service> --account <name> --client <agent> [--tools <a,b>] [--writes <c,d>]', needs: ['account', 'client'], may: ['tools', 'writes', 'user', 'yes'] },
   deny: { usage: '<service> --client <agent>', needs: ['client'], may: ['user'] },
@@ -73,10 +77,10 @@ const ALLOWED: Record<string, { usage: string; needs: Array<keyof Values>; may: 
   serve: { usage: '--client <agent>', needs: ['client'], may: ['user'] },
 };
 
-/** The brain a rule belongs to: named, or the only one. A folder or an environment variable never picks it, because the agent controls both. */
+/** The brain a rule belongs to: named, or the only one. A folder or an environment variable never picks it, because the agent controls both; that includes GBRAIN_MOUNTS_PATH. */
 function brainFor(): string {
   const named = getCliOptions().brain;
-  const mounts = loadMounts().filter(m => m.enabled !== false);
+  const mounts = loadMounts(gbrainPath('mounts.json')).filter(m => m.enabled !== false);
   if (!named && mounts.length === 0) return 'host';
   if (named === 'host' || mounts.some(m => m.id === named)) return named!;
   const known = ['host', ...mounts.map(m => m.id)].join(', ');
@@ -102,16 +106,28 @@ async function confirmed(question: string, v: Values): Promise<void> {
   });
 }
 
-async function signIn(url: URL, redirect: { code: Promise<string>; state: string }, paste: boolean): Promise<string> {
+/** A key arrives through a pipe only, so it is never in a command line or on the screen. */
+async function pipedKey(): Promise<string> {
+  const how = 'printf \'%s\' "$SERVICE_KEY" | gbrain services login <service> --account <name> --key-stdin --yes';
+  if (process.stdin.isTTY) throw usageError('--key-stdin reads the key from a pipe.', how);
+  const read = await readStdinPayload(how, { credential: true });
+  if (!read.ok) throw usageError(`The key could not be read: ${read.message}`, how);
+  const key = read.text.replace(/\r?\n$/, '');
+  if (!/^[\x21-\x7e]+$/.test(key)) throw usageError('The key is empty or has a space, a line break or an unusual character in it.', how);
+  return key;
+}
+
+async function signIn(url: URL, answer: Parameters<LoginOptions['signIn']>[1], paste: boolean): Promise<string> {
   process.stderr.write(`Sign in at ${url.host}:\n\n  ${url.href}\n\n`);
+  if (answer.codeGoesTo !== url.host) process.stderr.write(`The login itself goes to ${answer.codeGoesTo}. Stop if ${url.host} belongs to someone else.\n\n`);
   if (!paste && !sniffHeadless()) {
     openBrowser(url.href);
     process.stderr.write('Waiting for your browser...\n');
-    return redirect.code;
+    return answer.code;
   }
-  if (!process.stdin.isTTY) return redirect.code;
+  if (!process.stdin.isTTY) return answer.code;
   const pasted = await promptLineStderr('After you approve, the browser shows a page that does not load. Paste its full address here: ', { timeoutMs: 600_000 });
-  return parsePastedRedirect(pasted ?? '', redirect.state).code;
+  return answer.pasted(pasted ?? '');
 }
 
 async function listing() {
@@ -142,8 +158,14 @@ async function run(sub: string, name: string, v: Values): Promise<{ doc: object;
     }
     case 'login': {
       const url = urlOf(readRules(), name);
+      assertSwitchedOn({ name, url, account: v.account! });
+      if (v['key-stdin']) {
+        await confirmed(`Save a key for ${name}, account ${v.account}, that GBrain sends to ${url}?`, v);
+        const saved = await saveKey(vault, { name, url, account: v.account! }, await pipedKey());
+        return { doc: { credential: saved.id, renews: false }, lines: [`Saved the key for ${name}, account ${v.account}. It goes only to ${url}.`] };
+      }
       await confirmed(`Log in to ${name} at ${url} and save the login for ${v.account}?`, v);
-      const entry = await login(vault, { name, url, account: v.account! }, { scope: v.scope, clientId: v['client-id'], signIn: (page, redirect) => signIn(page, redirect, v.paste === true) });
+      const entry = await login(vault, { name, url, account: v.account! }, { scope: v.scope, clientId: v['client-id'], signIn: (page, answer) => signIn(page, answer, v.paste === true) });
       const scopes = entry.meta.scopes ?? [];
       return {
         doc: { credential: entry.id, scopes, renews: entry.secret.refresh_token !== undefined },
@@ -153,7 +175,7 @@ async function run(sub: string, name: string, v: Values): Promise<{ doc: object;
     }
     case 'tools': {
       assertAccount(v.account!);
-      const tools = await withService(vault, { name, url: urlOf(readRules(), name), account: v.account! }, async (_client, found) => found.map(t => ({ name: t.name, read_only: t.annotations?.readOnlyHint === true })));
+      const tools = await withService(vault, { name, url: urlOf(readRules(), name), account: v.account! }, async (_client, found, secret) => withoutSecret(found.map(t => ({ name: t.name, read_only: t.annotations?.readOnlyHint === true })), secret));
       return { doc: { tools }, lines: tools.map(t => `${t.read_only ? 'reads  ' : 'changes'}  ${t.name}`) };
     }
     case 'allow': {
@@ -183,7 +205,7 @@ async function run(sub: string, name: string, v: Values): Promise<{ doc: object;
       const { removed, ended } = await logout(vault, name, v.account!);
       return {
         doc: { removed, ended_at_service: ended },
-        lines: [!removed ? `There is no login for ${name}, account ${v.account}. A saved key is removed with gbrain creds remove ${name}:${v.account}.`
+        lines: [!removed ? `There is no key or login for ${name}, account ${v.account}.`
           : ended ? `Logged out of ${name}. The service confirmed it.`
             : `The login is deleted here, but ${name} did not confirm that it ended. Check the connected apps in your account there.`],
       };

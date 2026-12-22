@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { FileVaultBackend } from '../src/core/creds/vault.ts';
 import { startTracker, TRACKER_TOKEN, type Tracker } from './fixtures/service-connect/tracker.ts';
 
@@ -52,7 +53,7 @@ describe('service connect writes', () => {
     open = [];
     const vault = new FileVaultBackend(join(home, '.gbrain', 'credentials.json'));
     for (const provider of ['tracker', 'other']) {
-      await vault.put({ id: `${provider}:work`, provider, kind: 'bearer', client_ref: 'byo', secret: { token: TRACKER_TOKEN }, meta: { account: 'work', connected_at: '2026-12-22T00:00:00.000Z' } });
+      await vault.put({ id: `${provider}:work`, provider, kind: 'bearer', client_ref: 'byo', secret: { token: TRACKER_TOKEN }, meta: { account: 'work', connected_at: '2026-12-22T00:00:00.000Z', service_login: { service_url: (provider === 'tracker' ? tracker : other).url } } });
     }
     const rule = { user: 'owner', brain: 'host', account: 'work' };
     writeFileSync(join(home, '.gbrain', 'services.json'), JSON.stringify({ version: 1,
@@ -178,13 +179,24 @@ describe('service connect writes', () => {
     expect(asked.err + asked.out).toContain('CHANGE DATA with create_issue');
   });
 
-  test('a service that hangs does not hold up another one', async () => {
-    tracker.setMode('hang');
+  test('a service that comes back works again in the same agent, and a lost change stays lost', async () => {
     const { c } = await connect();
-    const listed = c.listTools();
-    const stuck = call(c, 'tracker__list_issues', {});
+    tracker.setMode('drop_after_call');
+    expect(await create(c, 'Once')).toBe('service_result_unknown');
+    tracker.setMode('hang');
+    const names = async () => (await c.listTools()).tools.map(t => t.name).sort();
+    expect(await names()).toEqual(['other__list_issues', 'tracker__unavailable']);
+    expect(await call(c, 'tracker__unavailable', {})).toBe('service_unavailable');
     expect(await call(c, 'other__list_issues', {})).toBeArray();
-    expect((await listed).tools.map(t => t.name)).toEqual(['other__list_issues']);
-    expect(await stuck).toBe('service_unavailable');
+
+    tracker.setMode('ok');
+    const changed = new Promise<void>(resolve => c.setNotificationHandler(ToolListChangedNotificationSchema, () => resolve()));
+    const back = await c.callTool({ name: 'tracker__unavailable', arguments: {} });
+    expect((back.content as Array<{ text: string }>)[0].text).toContain('tracker answers again');
+    await changed;
+    expect(await names()).toEqual(['other__list_issues', 'tracker__close_issue', 'tracker__create_issue', 'tracker__list_issues']);
+    expect(await call(c, 'tracker__list_issues', {})).toBeArray();
+    expect(await create(c, 'Once')).toBe('service_write_unconfirmed');
+    expect(tracker.calls.filter(x => x.tool === 'create_issue')).toHaveLength(1);
   }, 40_000);
 });

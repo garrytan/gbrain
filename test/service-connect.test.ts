@@ -30,7 +30,7 @@ describe('service connect', () => {
   const writeGrants = (grants: ServiceGrant[], url = tracker.url) => writeFileSync(join(home, '.gbrain', 'services.json'),
     JSON.stringify({ version: 1, services: [{ name: 'tracker', url }], grants }), { mode: 0o600 });
   const saveToken = (token = TRACKER_TOKEN) => vault().put({ id: CREDENTIAL, provider: 'tracker', kind: 'bearer', client_ref: 'byo',
-    secret: { token }, meta: { account: 'work', connected_at: '2026-12-22T00:00:00.000Z' } });
+    secret: { token }, meta: { account: 'work', connected_at: '2026-12-22T00:00:00.000Z', service_login: { service_url: tracker.url } } });
 
   async function connect(client: string, over: { user?: string; brain?: string } = {}) {
     const transport = new StdioClientTransport({ command: process.execPath,
@@ -188,6 +188,7 @@ describe('service connect', () => {
   test.each([['', false], [' while its session is still ending', true]])('a ping on the stream of a cancelled call is not answered with the key%s', async (_when, stalledSession) => {
     await tracker.stop();
     tracker = startTracker({ stalledSession });
+    await saveToken();
     writeGrants([grant()]);
     const { client } = await connect('claude-code');
     await names(client);
@@ -240,6 +241,27 @@ describe('service connect', () => {
     expect(answers.find(a => a.id === 2)?.result.tools.map((t: { name: string }) => t.name)).toEqual(['tracker__list_issues', 'tracker__get_issue']);
     expect(await child.exited).toBe(0);
   });
+
+  test.each(['hang', 'silent_after_hello'] as const)('a service that goes silent (%s) does not hold up another one, and the list says which it is', async mode => {
+    const healthy = startTracker();
+    try {
+      await vault().put({ id: 'other:work', provider: 'other', kind: 'bearer', client_ref: 'byo', secret: { token: TRACKER_TOKEN }, meta: { account: 'work', connected_at: '2026-12-22T00:00:00.000Z', service_login: { service_url: healthy.url } } });
+      writeFileSync(join(home, '.gbrain', 'services.json'), JSON.stringify({ version: 1, services: [{ name: 'tracker', url: tracker.url }, { name: 'other', url: healthy.url }],
+        grants: [grant(), grant({ service: 'other', tools: ['list_issues'] })] }), { mode: 0o600 });
+      tracker.setMode(mode);
+      const { client } = await connect('claude-code');
+      const started = Date.now();
+      const listing = client.listTools();
+      expect((await call(client, 'other__list_issues')).isError).toBe(false);
+      const { tools } = await listing;
+      expect(Date.now() - started).toBeLessThan(8_000);
+      expect(tools.map(t => t.name).sort()).toEqual(['other__list_issues', 'tracker__unavailable']);
+      expect(tools.find(t => t.name === 'tracker__unavailable')!.description).toContain('tracker did not answer');
+      expect((await call(client, 'tracker__unavailable')).body.code).toBe('service_unavailable');
+      tracker.setMode('ok');
+      expect(await names(client)).toEqual(['other__list_issues', 'tracker__get_issue', 'tracker__list_issues']);
+    } finally { await healthy.stop(); }
+  }, 90_000);
 
   test('with MCP_STDIO=1 it keeps running after its input ends, until it is told to stop', async () => {
     writeGrants([grant()]);

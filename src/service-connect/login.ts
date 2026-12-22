@@ -1,28 +1,38 @@
 /**
- * The owner's OAuth login to a service, saved in the credential vault, and its
- * removal. The service names its own sign-in server; every address it hands
+ * The owner's OAuth login to a service or a key for it, saved in the credential
+ * vault, and its removal. The service names its own sign-in server; every address it hands
  * out goes through the same address check as a call.
  */
 import { randomBytes } from 'node:crypto';
 import { discoverOAuthServerInfo, exchangeAuthorization, registerClient, selectClientAuthMethod, selectResourceURL, startAuthorization, type OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
 import { OAuthError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
-import { isCredentialError } from '../core/creds/errors.ts';
-import { startLoopback } from '../core/creds/redirect.ts';
+import { CredentialError, isCredentialError } from '../core/creds/errors.ts';
+import { parsePastedRedirect, startLoopback } from '../core/creds/redirect.ts';
 import { credentialId, grantGeneration, type CredentialEntry, type FileVaultBackend, type ServiceLogin } from '../core/creds/vault.ts';
 import { OperationError } from '../core/ops/contract.ts';
-import { assertServiceAddress, neverSent, serviceFetch } from './address.ts';
+import { neverSent, resolveServiceAddress, serviceFetch } from './address.ts';
 import { assertAccount } from './grants.ts';
 import { ownerRefusal } from './refusal.ts';
-import { clientInformation, tokenEndpoint, tokenFields, type ServiceAccount } from './tokens.ts';
+import { clientInformation, tokenFields, type ServiceAccount } from './tokens.ts';
 
 export interface LoginOptions {
   scope?: string;
   clientId?: string;
-  /** Shows the owner the sign-in page; returns a pasted code when the browser is on another computer. */
-  signIn(url: URL, redirect: { code: Promise<string>; state: string }): Promise<string>;
+  /** Shows the owner the sign-in page and returns the code: the one that arrives, or `pasted` when the browser is on another computer. `codeGoesTo` is the host that receives it. */
+  signIn(url: URL, answer: { code: Promise<string>; pasted: (text: string) => string; codeGoesTo: string }): Promise<string>;
 }
 
 const loginRefused = (service: ServiceAccount, why: string, ask: string) => ownerRefusal('service_login_failed', `Could not log in to ${service.name}: ${why}. Nothing was saved.`, ask);
+
+/**
+ * Real logins wait for the owners of this project to switch them on. Until then
+ * only a made-up service on this computer can be used, and only by the tests:
+ * the variable alone opens nothing else.
+ */
+export function assertSwitchedOn(service: ServiceAccount): void {
+  if (process.env.GBRAIN_TEST_SERVICE_LOGINS === 'made-up-services-only' && new URL(service.url).protocol === 'http:') return;
+  throw ownerRefusal('service_login_not_enabled', "Connecting to a service with a login or a key isn't switched on in this version of GBrain yet. Nothing was sent or saved.", 'Wait for a GBrain release that says it is switched on.');
+}
 
 /** Says what went wrong without repeating a server's text, which could hold a code or a token. */
 function explained(e: unknown, service: ServiceAccount): Error {
@@ -33,6 +43,7 @@ function explained(e: unknown, service: ServiceAccount): Error {
 }
 
 export async function login(vault: FileVaultBackend, service: ServiceAccount, opts: LoginOptions): Promise<CredentialEntry> {
+  assertSwitchedOn(service);
   assertAccount(service.account);
   try {
     return await signInAndSave(vault, service, opts);
@@ -41,24 +52,53 @@ export async function login(vault: FileVaultBackend, service: ServiceAccount, op
   }
 }
 
-async function signInAndSave(vault: FileVaultBackend, service: ServiceAccount, opts: LoginOptions): Promise<CredentialEntry> {
+/** The place for this account's key or login. Something another part of GBrain saved there is never replaced. */
+async function slotFor(vault: FileVaultBackend, service: ServiceAccount): Promise<{ id: string; existing: CredentialEntry | null }> {
   const id = credentialId(service.name, service.account);
   const existing = await vault.get(id);
   if (existing && !existing.meta.service_login) {
-    throw loginRefused(service, `${id} already holds a key or login that GBrain Connect didn't make`, `Use another account name, or remove it first with gbrain creds remove ${id}.`);
+    throw loginRefused(service, `${id} already holds a key or login that GBrain Connect didn't save`, `Use another account name, or remove it first with gbrain creds remove ${id}.`);
   }
+  return { id, existing };
+}
+
+/** Save a key the owner made at the service. Like a login, it goes only to the address it is saved for. */
+export async function saveKey(vault: FileVaultBackend, service: ServiceAccount, key: string): Promise<CredentialEntry> {
+  assertSwitchedOn(service);
+  assertAccount(service.account);
+  const { id, existing } = await slotFor(vault, service);
+  return vault.commitGrant({ expectedGeneration: grantGeneration(existing), entry: { id, provider: service.name, kind: 'bearer', client_ref: 'byo', secret: { token: key },
+    meta: { account: service.account, connected_at: new Date().toISOString(), service_login: { service_url: service.url } } } });
+}
+
+async function signInAndSave(vault: FileVaultBackend, service: ServiceAccount, opts: LoginOptions): Promise<CredentialEntry> {
+  const { id, existing } = await slotFor(vault, service);
   const fetchFn = serviceFetch(service.url);
   const info = await discoverOAuthServerInfo(service.url, { fetchFn });
   const server = info.authorizationServerMetadata;
-  if (!server) throw loginRefused(service, 'it offers no OAuth sign-in', `Save a key instead: gbrain creds set ${service.name} --account ${service.account} --kind bearer --stdin`);
-  assertServiceAddress(server.authorization_endpoint, service.url);
-  assertServiceAddress(server.token_endpoint, service.url);
+  if (!server) throw loginRefused(service, 'it offers no OAuth sign-in', `Save a key instead: gbrain services login ${service.name} --account ${service.account} --key-stdin`);
+  if (server.issuer.replace(/\/$/, '') !== String(info.authorizationServerUrl).replace(/\/$/, '')) {
+    throw loginRefused(service, 'its sign-in server names itself differently from the address the service gave', 'Ask the service about its sign-in setup.');
+  }
+  if (!server.code_challenge_methods_supported?.includes('S256')) {
+    throw loginRefused(service, "its sign-in server doesn't say that it protects the login code (PKCE)", `Save a key instead: gbrain services login ${service.name} --account ${service.account} --key-stdin`);
+  }
+  // Before the browser opens: these pages are the service's choice, and the browser can reach this computer's own network.
+  for (const address of [server.authorization_endpoint, server.token_endpoint]) await resolveServiceAddress(address, service.url);
   if (!opts.clientId && !server.registration_endpoint) {
     throw loginRefused(service, "it doesn't register new apps by itself", 'Create an app at the service, then pass its ID with --client-id.');
   }
 
   const state = randomBytes(32).toString('base64url');
-  const listener = startLoopback({ state });
+  // A service could send the owner to someone else's sign-in page and collect the code itself; `iss` names who really answered.
+  const saysIssuer = (server as { authorization_response_iss_parameter_supported?: unknown }).authorization_response_iss_parameter_supported === true;
+  const issuerMatches = (iss: string | null) => iss === null ? !saysIssuer : iss === server.issuer;
+  const pasted = (text: string) => {
+    const answer = parsePastedRedirect(text, state);
+    if (answer.state !== state || !issuerMatches(answer.iss)) throw new CredentialError('state_mismatch');
+    return answer.code;
+  };
+  const listener = startLoopback({ state, issuerMatches });
   try {
     const redirect = listener.redirectUri;
     const client = opts.clientId ? { client_id: opts.clientId } : await registerClient(info.authorizationServerUrl, {
@@ -69,7 +109,7 @@ async function signInAndSave(vault: FileVaultBackend, service: ServiceAccount, o
     const { authorizationUrl, codeVerifier } = await startAuthorization(info.authorizationServerUrl, {
       metadata: server, clientInformation: client, redirectUrl: redirect, state, ...(opts.scope ? { scope: opts.scope } : {}), ...(resource ? { resource } : {}),
     });
-    const code = await opts.signIn(authorizationUrl, { code: listener.codePromise, state });
+    const code = await opts.signIn(authorizationUrl, { code: listener.codePromise, pasted, codeGoesTo: new URL(server.token_endpoint).host });
     const tokens = await exchangeAuthorization(info.authorizationServerUrl, {
       metadata: server, clientInformation: client, authorizationCode: code, codeVerifier, redirectUri: redirect, fetchFn, ...(resource ? { resource } : {}),
     });
@@ -100,14 +140,15 @@ export async function logout(vault: FileVaultBackend, name: string, account: str
   const entry = await vault.get(id);
   if (!entry?.meta.service_login) return { removed: false, ended: false };
   const client = entry.meta.client_id ? await vault.getClientById(name, entry.meta.client_id, account) : null;
-  const { removed } = await vault.disconnectAccountWithEntry(id, name, account, true);
+  // The generation makes this refuse if something else was saved here since it was read.
+  const { removed } = await vault.disconnectAccountWithEntry(id, name, account, 'account', grantGeneration(entry));
   const saved = removed?.meta.service_login;
   const token = removed?.secret.refresh_token ?? removed?.secret.access_token;
-  if (!saved?.revocation_endpoint || !token || !client) return { removed: removed !== null, ended: false };
+  if (!saved?.revocation_endpoint || !saved.token_endpoint || !token || client?.account !== account) return { removed: removed !== null, ended: false };
   const body = new URLSearchParams({ token, client_id: client.client_id });
   const headers = new Headers({ 'content-type': 'application/x-www-form-urlencoded' });
   if (client.client_secret) {
-    const method = selectClientAuthMethod(clientInformation(client), tokenEndpoint(saved).token_endpoint_auth_methods_supported ?? []);
+    const method = selectClientAuthMethod(clientInformation(client), saved.token_endpoint_auth_methods ?? []);
     if (method === 'client_secret_basic') headers.set('authorization', `Basic ${btoa(`${encodeURIComponent(client.client_id)}:${encodeURIComponent(client.client_secret)}`)}`);
     else body.set('client_secret', client.client_secret);
   }
