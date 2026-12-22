@@ -44,6 +44,9 @@ import { isQuarantined } from '../quarantine.ts';
 import { assertPlainDirectoryFileInStep, recordPlainDirectoryAgreement } from './plain-directory-drift.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
 import { READERS_FIX_EFFECT } from './readers-request.ts';
+import { keptImportFile } from './kept-import-file.ts';
+import { belongsToGitCheckout } from './root-registry.ts';
+import { scanText } from '../secret-scan.ts';
 
 export type ImportPack = { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string>; aliases?: ReadonlyArray<string> }> };
 /** A Markdown file over the single-string ceiling, journaled by reference: the preparer streams and verifies it (Wave B). */
@@ -299,12 +302,18 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
   const rendered = imageBytes ?? (code ? content : serializePageToMarkdown({
     ...(snapshot ? withoutBody(snapshot.page) : { id: 0, slug: row.slug, source_id: row.source_id, created_at: new Date(), updated_at: new Date() }), ...ready.parsedPage,
   } as Page, tags));
+  // #13398: a canonical file that already holds the imported bytes is not re-rendered; it keeps them, plus at most what only the page holds.
+  const kept = p.targetHash !== p.inputHash ? null : code || image || dbOnly ? readImportBytes(path)
+    : keptImportFile(readImportBytes(path), { sourcePath: p.sourcePath, slug: row.slug, page: ready.parsedPage!, tags, snapshot, activePack: p.activePack });
+  const published = kept ?? (dbOnly ? content : rendered);
+  // gbrain's own commit skips the pre-push secret scan (#8896), so a secret only the raw file holds (in a YAML comment) is left for its owner to commit.
+  const ownerCommits = kept !== null && !image && belongsToGitCheckout(root) && scanText(kept.toString()).length > scanText(String(dbOnly ? content : rendered)).length;
   const project = code || image ? undefined : await prepareCanonicalProjections(engine, ready.parsedPage!, row.slug, row.source_id, snapshot, 'file');
   const dbOnlyNoop = dbOnly && ready.noop;
-  const mutation: PreparedMutation = { observedRevision: ready.observedRevision, noop: dbOnlyNoop || (ready.noop && p.targetHash === sha256(rendered)),
+  const mutation: PreparedMutation = { observedRevision: ready.observedRevision, noop: dbOnlyNoop || (ready.noop && p.targetHash === sha256(published)),
     trust: await ownerImportTrust(engine, row, ready.parsedPage?.frontmatter, p.sourcePath), deferEmbedding: image || p.noEmbed, validate: async tx => { await checkPaths(tx); await ready.validate(tx); },
     ...(ready.afterCommit ? { afterCommit: ready.afterCommit } : {}),
-    ...(dbOnlyNoop ? { databaseOnlyReason: 'db_only' as const } : { file: { root, path, content: dbOnly ? content : rendered, expectedBeforeHash: p.targetHash } }),
+    ...(dbOnlyNoop ? { databaseOnlyReason: 'db_only' as const } : ownerCommits ? {} : { file: { root, path, content: published, expectedBeforeHash: p.targetHash } }),
     apply: async tx => {
       const applied = await ready.apply(tx);
       await bindOrigin(tx, { sourceId: row.source_id, slug: row.slug, sourcePath: p.sourcePath });
@@ -325,7 +334,7 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
         }
         mutation.postimage = final;
       } else if (!ready.noop && !image && !applied?.projectionPending) await sealPageTextProjection(tx, row.slug, row.source_id);
-      // #6188: the canonical file is written from the normalized page; the outcome reports what Tier 1 rewrote.
+      // #6188: the page is normalized; the outcome reports what Tier 1 rewrote.
       return { ...result, parsedPage: undefined, imported_file: true, source_id: row.source_id,
         ...(ready.noop ? {} : segmentedOutcome(applied?.segmented, isQuarantined(ready.parsedPage?.frontmatter ?? {}))), fences_normalized: result.fences_normalized?.length
         ? pageFencesNormalized({ sourceId: row.source_id, slug: row.slug, fixes: result.fences_normalized, writer: row.principal_kind, path: p.sourcePath, remote: false }) : undefined };
