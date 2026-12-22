@@ -904,7 +904,7 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
     let taken: Uint8Array | null = null;
     // A match that reaches into a marker or an earlier claim keeps only what is a credential of its own.
     const maps = markerBitmaps(line);
-    let edges: Map<number, string> | null = null; // the rule of the claim that starts or ends at a position
+    let edges = null as Map<number, string> | null; // the rule of the claim that starts or ends at a position
     const claimLeftovers = (p: Pick<CompiledPattern, 'name' | 'validate'>, start: number, end: number, from: number, markers: Uint8Array | null): boolean => {
       const rule = { name: p.name, looksRandom: (text: string) => clearsEntropyGate(text, work) || (text.length >= 16 && correctedEntropy(text, work) >= HIGH_ENTROPY_MIN_BITS_PER_CHAR && HIGH_ENTROPY_REQUIRES_NON_DIGIT_RE.test(text)), ...(p.validate ? { validate: (text: string) => p.validate!(text, line.slice(from, start)) } : {}) };
       let found = false;
