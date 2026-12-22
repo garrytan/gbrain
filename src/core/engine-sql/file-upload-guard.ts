@@ -12,6 +12,8 @@
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
+import { slugifyPath } from '../sync.ts';
+import { normalizeSlug } from '../utils.ts';
 
 type RawExec = Pick<BrainEngine, 'executeRaw'>;
 
@@ -70,10 +72,14 @@ LEFT JOIN pages slug_p
  AND slug_p.slug = f.page_slug
 WHERE f.storage_path = $1`;
 
-/** A page of any source, live or not, that holds the slug, or that held it before a rename. */
-const SLUG_HELD_BY_ANOTHER_PAGE_SQL = `SELECT 1 FROM pages WHERE slug = $1 AND id IS DISTINCT FROM $2
-UNION ALL SELECT 1 FROM slug_aliases WHERE alias_slug = $1
-UNION ALL SELECT 1 FROM slug_rename_history WHERE old_slug = $1
+/**
+ * What keeps `files sync` from continuing a row it recorded: the row's source ($3) is archived, or a page holds the
+ * file's folder ($1, its slug spellings) or held it before a rename. A live page of the run's own source ($2) does not.
+ */
+const SYNCED_FILE_HELD_SQL = `SELECT 1 FROM sources WHERE id = $3 AND archived IS TRUE
+UNION ALL SELECT 1 FROM pages WHERE slug = ANY($1::text[]) AND NOT (source_id = $2 AND deleted_at IS NULL)
+UNION ALL SELECT 1 FROM slug_aliases WHERE alias_slug = ANY($1::text[])
+UNION ALL SELECT 1 FROM slug_rename_history WHERE old_slug = ANY($1::text[])
 LIMIT 1`;
 
 const CLAIM_UNBOUND_FILE_OWNER_SQL = `UPDATE files
@@ -271,7 +277,7 @@ export async function inspectFileUploadOwnership(exec: RawExec, target: FileUplo
  * The target of one file of a `gbrain files sync` run over a file the command has already recorded (#13280). Releases
  * before #13163 recorded every synced file under `default` without a page (on Windows without its folder too), so a
  * difference in source alone does not make the file somebody else's. Two rows keep the owner they were recorded with,
- * as long as no other page of any source holds or held the file's folder:
+ * unless SYNCED_FILE_HELD_SQL finds another page behind the file's folder or an archived source behind the row:
  *   - a page-less row. Under another source than the run's it must be a `default` row that does not name the folder it
  *     was synced from, or come from this same folder (`syncRoot`); a run that names its source (`sourceNamed`) never
  *     takes a row that another source than `default` recorded.
@@ -285,10 +291,10 @@ export async function resolveSyncedFileTarget(
   run: { syncRoot: string; sourceNamed: boolean; sourcePinned: boolean },
 ): Promise<FileUploadTarget> {
   if (!row || !(await syncContinuesRow(exec, row, target, run))) return target;
-  if (target.pageSlug !== null) {
-    const held = await exec.executeRaw(SLUG_HELD_BY_ANOTHER_PAGE_SQL, [target.pageSlug, target.targetPageId]);
-    if (held.length > 0) return target;
-  }
+  const folder = target.pageSlug;
+  const spellings = folder === null ? [] : [...new Set([folder, normalizeSlug(folder), slugifyPath(folder)])];
+  const held = await exec.executeRaw(SYNCED_FILE_HELD_SQL, [spellings, target.sourceId, row.source_id]);
+  if (held.length > 0) return target;
   return { ...target, sourceId: row.source_id, pageSlug: row.owner_page_slug ?? row.page_slug, targetPageId: row.page_id };
 }
 
@@ -315,7 +321,7 @@ async function syncContinuesRow(
 export function isOwnImagePageRow(row: FileUploadOwnerRow, storagePath: string): boolean {
   return row.page_id !== null
     && row.owner_page_deleted_at == null
-    && row.owner_page_slug === storagePath.toLowerCase();
+    && row.owner_page_slug === normalizeSlug(storagePath);
 }
 
 export async function claimUnboundFileOwner(

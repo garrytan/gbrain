@@ -25,6 +25,7 @@ import { importImageFile } from '../src/core/import-file.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { captureHookSessionCwd, HOOK_CWD_ENV } from '../src/core/session-cwd.ts';
+import { slugifyPath } from '../src/core/sync.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -238,8 +239,8 @@ for (const backend of testBackends()) {
       expect(existsSync(join(store, 'photos'))).toBe(false);
     }, 60_000);
 
-    test('an edited picture never overwrites the attachment of a page that left its folder', async () => {
-      const path = 'people/alice-example/portrait.png';
+    for (const folder of ['people/alice-example', 'People/Alice-Example']) test(`an edited picture never overwrites the attachment of a page that left ${folder}`, async () => {
+      const path = `${folder}/portrait.png`;
       await makePage('people/alice-example', 'notes');
       await importPicture(path, 'notes');
       put(store, path, 'the attachment of alice-example');
@@ -248,6 +249,16 @@ for (const backend of testBackends()) {
       expect(await sync({ cwd: folders.notes! })).toEqual(refused(path));
       expect(await sync()).toEqual(refused(path));
       expect(stored(path)).toBe('the attachment of alice-example');
+    }, 60_000);
+
+    test('a file recorded under a source that was archived since stays refused, also from the same folder', async () => {
+      put(media, 'media/2026/logo.png', 'logo of shelved');
+      expect(await sync({ cwd: folders.shelved! })).toEqual(clean(1, 0));
+      await engine.executeRaw(`UPDATE sources SET archived = true, archived_at = now() WHERE id = 'shelved'`);
+      put(media, 'media/2026/logo.png', 'another logo');
+      expect(await sync()).toEqual(refused('media/2026/logo.png'));
+      expect(await sync({ cwd: folders.work! })).toEqual(refused('media/2026/logo.png'));
+      expect(stored('media/2026/logo.png')).toBe('logo of shelved');
     }, 60_000);
 
     test('row 5: a file another source recorded stays refused when the run names its source', async () => {
@@ -290,14 +301,17 @@ for (const backend of testBackends()) {
       { name: 'in another source', act: async () => {} },
     ];
     for (const gone of GONE) {
-      for (const recordedOn of ['Linux', 'Windows']) {
+      for (const [recordedOn, folder] of [
+        ['Linux', 'people/alice-example'], ['Windows', 'people/alice-example'],
+        ['Linux', 'People/Alice-Example'], ['Windows', 'People/Alice Example'], ['Linux', 'People/Alic\u0065\u0301-Example'],
+      ] as const) {
+        const slug = slugifyPath(folder);
         // The Linux row under a reused name goes to the page that has the name now, as before #13280.
-        if (recordedOn === 'Linux' && gone.name.includes('reused')) continue;
-        test(`a page's attachment that an earlier release recorded on ${recordedOn} stays refused when the page is ${gone.name}`, async () => {
-          const slug = 'people/alice-example';
-          const path = `${slug}/cv.pdf`;
+        if (recordedOn === 'Linux' && folder === slug && gone.name.includes('reused')) continue;
+        test(`a page's attachment that an earlier release recorded on ${recordedOn} in ${folder} stays refused when the page is ${gone.name}`, async () => {
+          const path = `${folder}/cv.pdf`;
           await makePage(slug, 'notes');
-          await uploadedByOldRelease(path, 'cv of alice-example', recordedOn === 'Windows' ? null : slug);
+          await uploadedByOldRelease(path, 'cv of alice-example', recordedOn === 'Windows' ? null : folder);
           await gone.act(slug);
           const before = await row(path);
           put(media, path, 'somebody else');
