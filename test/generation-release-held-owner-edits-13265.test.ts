@@ -12,7 +12,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { generationHeldCheck } from '../src/commands/doctor/checks/generations.ts';
 import { performSync } from '../src/commands/sync.ts';
+import { stampDreamProvenance } from '../src/core/cycle/dream-provenance.ts';
+import { reverseWriteDreamRefs } from '../src/core/cycle/derived-write-through.ts';
 import { activateSynthesisGenerations } from '../src/core/cycle/synthesize-generations.ts';
+import { renderPageToMarkdown } from '../src/core/cycle/synthesize.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { atomGenerationAdapter, readAtomInput } from '../src/core/generations/adapters/atoms.ts';
 import { markdownItem } from '../src/core/generations/adapters/page.ts';
@@ -69,8 +72,9 @@ const pageState = async (engine: BrainEngine, prefix: string): Promise<Record<st
 const putDream = (engine: BrainEngine, slug: string, body: string) => engine.putPage(slug,
   { type: 'note', title: 'Storage plan', compiled_truth: body, timeline: '', frontmatter: dreamFrontmatter }, { sourceId: S });
 
-/** Four recorded pages of one transcript, and a held result that replaces them with one. `root`: the pages are files of that Git checkout. */
-async function heldSynthesis(engine: BrainEngine, opts: { root?: string; fileOf?: (slug: string) => string; beforeHold?: () => Promise<unknown> } = {}): Promise<{ sync(): Promise<unknown>; again(): Promise<unknown> }> {
+/** Four recorded pages of one transcript, and a held result that replaces them with one. `root`: the pages are files of that Git checkout,
+ * synced into the database, or with `dream` saved in the database and written to files the way the dream cycle does it. */
+async function heldSynthesis(engine: BrainEngine, opts: { root?: string; dream?: boolean; fileOf?: (slug: string) => string; beforeHold?: () => Promise<unknown> } = {}): Promise<{ sync(): Promise<unknown>; again(): Promise<unknown> }> {
   const { root, fileOf = (slug: string) => `${slug}.md` } = opts;
   const sync = () => performSync(engine, { repoPath: root!, sourceId: S, noPull: true, noEmbed: true, full: true });
   if (root) {
@@ -82,6 +86,14 @@ async function heldSynthesis(engine: BrainEngine, opts: { root?: string; fileOf?
   }
   const write = async (pages: Array<[slug: string, body: string]>) => {
     if (!root) { for (const [slug, body] of pages) await putDream(engine, slug, body); return; }
+    if (opts.dream) {
+      const refs = pages.map(([slug]) => ({ slug, source_id: S, raw_source: TRANSCRIPT }));
+      for (const [slug, body] of pages) await engine.putPage(slug, { type: 'note', title: 'Storage plan: "part"', compiled_truth: `${body}\n`, timeline: '- **2026-12-01** | Planned it.', frontmatter: { visibility: 'private' } }, { sourceId: S });
+      for (const [slug] of pages) await engine.addTag(slug, 'storage', { sourceId: S });
+      await stampDreamProvenance(engine, refs, '2026-12-01');
+      expect(await reverseWriteDreamRefs(engine, root, refs, { phase: 'synthesize', nativeSourceId: S, render: renderPageToMarkdown })).toBe(pages.length);
+      return;
+    }
     for (const [slug, body] of pages) {
       const file = join(root, fileOf(slug));
       mkdirSync(dirname(file), { recursive: true });
@@ -222,6 +234,18 @@ for (const backend of testBackends()) {
       expect(readFileSync(file(OLD[0]!), 'utf8')).toContain(NOTE);
       await sync();
       expect(await pageState(engine, FOLDER)).toEqual(synthesisAfter('live with the note'));
+    }), 180_000);
+
+    test('the files the dream cycle wrote itself go too', () => unmanaged(databaseUrl, async (engine, home) => {
+      const root = join(home, 'brain');
+      const { sync } = await heldSynthesis(engine, { root, dream: true });
+      const applied = await release(engine, 'synthesis', (await release(engine, 'synthesis')).preview_hash!);
+      expect(applied.outcome_items).toEqual(released({ retired: 4 }));
+      expect(applied.outcome_items![0]!.detail).not.toHaveProperty('file_holds');
+      expect([NEW, ...OLD].map(slug => existsSync(join(root, `${slug}.md`)))).toEqual([true, false, false, false, false]);
+      expect(execFileSync('git', ['-C', root, 'status', '--porcelain'], { encoding: 'utf8' })).toBe('');
+      await sync();
+      expect(await pageState(engine, FOLDER)).toEqual(synthesisAfter('retired'));
     }), 180_000);
 
     test('a file whose only edit is a removed field stays', () => unmanaged(databaseUrl, async (engine, home) => {
@@ -369,15 +393,17 @@ for (const backend of testBackends()) {
       }), 240_000);
     }
 
-    test('managed: a page saved where a new atom would go, while the release is starting, is not overwritten', () => atomBrain(true, databaseUrl, async brain => {
+    test('managed: a page saved where a new atom would go, right before the writes are admitted, is not overwritten', () => atomBrain(true, databaseUrl, async brain => {
       await heldAtoms(brain);
       const preview = await release(brain.engine, 'atom');
       const { engine } = brain;
-      const read = engine.readPageSnapshot.bind(engine);
+      const read = engine.readPageSnapshot;
       let reads = 0;
-      engine.readPageSnapshot = async (slug, opts) => {
-        if (slug === MERGED && ++reads === 3) await brain.put(MERGED, serializeMarkdown({ extracted_by: 'extract_atoms', source_slug: 'notes/origin' }, NOTE, '', { type: 'atom', title: 'Atom 9', tags: [] }));
-        return read(slug, opts);
+      engine.readPageSnapshot = async function (this: BrainEngine, slug, opts) {
+        if (this === engine && slug === MERGED && ++reads === 3) {
+          await brain.put(MERGED, serializeMarkdown({ extracted_by: 'extract_atoms', source_slug: 'notes/origin' }, NOTE, '', { type: 'atom', title: 'Atom 9', tags: [] }));
+        }
+        return read.call(this, slug, opts);
       };
       try {
         expect((await release(engine, 'atom', preview.preview_hash!)).outcome_items).toEqual(changedSince(MERGED));

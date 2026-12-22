@@ -2340,12 +2340,18 @@ once to an instant the preview and apply carry), `--key <owner>`
   `chronicle_page_state`). On a brain without a managed writer it also releases
   a transcript's held dream synthesis (`--kind synthesis`, `transcript:` keys),
   whose new pages are already live: it retires the pages they cover and removes
-  their files, or refuses the whole key (`changed_since_preview`) when a page
-  of the held result was edited or deleted since. An atom or synthesis page
-  that no longer says what gbrain recorded is never retired or overwritten by a
-  release: it stays live and the outcome lists it under `kept_edited`. A
-  retired page's file that holds an unsynced edit stays too (`file_holds`), and
-  the next sync brings that page back. Explicit page purge (`gbrain delete --purge`) and
+  their files. It refuses the whole key (`changed_since_preview`) and retires
+  nothing when a page of the held result was edited or deleted since, in the
+  database or in a file that is not synced yet.
+  A release never retires or overwrites an atom or synthesis page that no longer
+  says what gbrain recorded, or that gbrain has no record of. The page stays
+  live and the outcome lists it under `kept_edited`; retire it yourself with
+  `gbrain delete <slug>` if you don't want it. The release is refused when an
+  edited page sits where the only new atom would go, and when the atoms' origin
+  page changed after the hold (the next extraction reads it again).
+  A retired page's file that holds an unsynced edit stays (`file_holds`), and
+  the next sync brings that page back. `--mode restore` undoes a release and
+  leaves the kept pages as they are. Explicit page purge (`gbrain delete --purge`) and
   managed expired-tombstone purges drop all page-origin holds owned by that
   page (fence, atom, chronicle_event, extracted_facts, and single-page holds)
   and their attempt counters.

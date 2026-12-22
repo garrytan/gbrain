@@ -141,8 +141,13 @@ the plan approved on Oct 21: replace only on a complete, non-empty result, alway
   (an in-place kind's new outputs carry new keys), and so does the valve: a mass re-synthesis retires at most its share
   per run window and holds the rest (`valve`).
 - `--mode release-held` (unmanaged brains, `transcript:` keys) activates a held result whose pages are still live as
-  recorded (`generation_live_conflict` otherwise, nothing retired) and removes the retired pages' files the same way. An
-  item that no longer has the identity the ledger recorded is carried, not retired (`releaseKeepsEdited`, atoms too).
+  the result has them, in the database and in their files (`changed_since_preview` otherwise, nothing retired), and
+  removes the retired pages' files where a file says exactly what its page did.
+- A release of an atom or synthesis result (`releaseKeepsEdited`) retires or overwrites only items that still have the
+  identity the live generation recorded. Every other live item stays and is named (`kept_edited`), one without a record
+  included: on a brain from before the ledger, the earlier atoms stay. An edited item stays in the ledger as recorded
+  (`carried`), so the next release leaves it alone too. If a release would keep all of the result's places for edited
+  items, it is refused and the hold stays. A page whose content changed since the hold is refused as well.
 - `--mode restore` brings a retired earlier output back from its ledger preimage, retires the outputs that replaced it
   and puts the files back the same way (unmanaged brains). A managed brain admits the activation and one versioned
   delete per retirement (`managed_generation_retire`, `generations/managed-retire.ts`) in one transaction; the next run
