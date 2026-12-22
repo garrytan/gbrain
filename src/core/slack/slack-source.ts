@@ -35,9 +35,13 @@ import { serializePageToMarkdown } from '../markdown.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from '../connectors/client.ts';
 import {
-  afterConnectorPublish, closeCoverageWindow, connectorDryRunResult, deleteConnectorPage, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped,
+  afterConnectorPublish, closeCoverageWindow, connectorDryRunResult, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped,
   type ConnectorPublishCtx, type CoverageWindow, type PublishSummary,
 } from '../connectors/api-source.ts';
+import { HOST_BRAIN_ID } from '../brain-registry.ts';
+import { resolveBrainId } from '../brain-resolver.ts';
+import { getCliOptions } from '../cli-options.ts';
+import { retireFactsFromPage } from '../facts/retire.ts';
 import { slugifyPath } from '../sync.ts';
 import { VERSION } from '../../version.ts';
 import { SlackChannelUnavailableError, slackApi, type SlackApi } from './client.ts';
@@ -224,11 +228,57 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     state.channels[info.id]!.days[day] = { path: relPath, fp };
   };
 
-  const deleteDay = async (channelId: string, day: string) => {
+  const keptUnverified: Array<{ slug: string; channelId: string; day: string; command: string }> = [];
+  const brainArg = (() => {
+    try {
+      const brainId = resolveBrainId(getCliOptions().brain);
+      return brainId && brainId !== HOST_BRAIN_ID ? ` --brain ${brainId}` : '';
+    } catch {
+      return '';
+    }
+  })();
+  const noteKeptHidden = (channelId: string, day: string, slug: string) => {
+    if (keptUnverified.some(k => k.slug === slug)) return;
+    const command = `gbrain delete ${slug} --source ${sourceId}${brainArg}`;
+    keptUnverified.push({ slug, channelId, day, command });
+    process.stderr.write(`[slack] ${sourceId}: kept ${slug} hidden as private (Slack returned no messages for ${channelId} ${day}; delete permanently with: ${command})\n`);
+  };
+
+  /**
+   * #13208: Slack does not distinguish retention expiry from message deletion, so sync never deletes an emptied day
+   * automatically. It hides the page as visibility: private (removing any Git copy and retiring its facts so other
+   * readers cannot see deleted text), keeps the row for the brain owner, and prints the explicit delete command.
+   */
+  const hideEmptyDay = async (channelId: string, day: string) => {
     const entry = state.channels[channelId]!.days[day];
-    await deleteConnectorPage(ctx, entry?.path ?? slackPagePath(channelId, day), `slack(${sourceId}): ${channelId} ${day} has no messages upstream`,
-      'the Slack day was deleted upstream');
+    const relPath = entry?.path ?? slackPagePath(channelId, day);
+    const slug = slugifyPath(relPath);
+    const page = await engine.getPage(slug, { sourceId });
+    if (!page) {
+      delete state.channels[channelId]!.days[day];
+      holds.drop(`${channelId}/${day}`);
+      return;
+    }
+    const alreadyPrivate = (page.frontmatter as Record<string, unknown> | null)?.visibility === 'private';
+    if (!alreadyPrivate) {
+      assertInlineBody(page, 'slack empty-day hide');
+      const markdown = serializePageToMarkdown(page, await engine.getTags(slug, { sourceId }), { frontmatterOverrides: { visibility: 'private' } });
+      await publishConnectorPage(ctx, {
+        relPath,
+        markdown: connectorRender(markdown, { path: relPath, slack_channel_id: channelId }),
+        commitMessage: `slack(${sourceId}): ${channelId} ${day} has no messages upstream; hidden`,
+        privateMessage: `slack(${sourceId}): ${channelId} ${day} has no messages upstream; database only`,
+        retireReason: 'the Slack day has no messages upstream',
+      });
+      const idx = summary.pagesAffected.lastIndexOf(slug);
+      if (idx !== -1) summary.pagesAffected.splice(idx, 1);
+    } else {
+      const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: 'the Slack day has no messages upstream', managed: !!managed });
+      summary.factsRetired += retired.retired;
+    }
     delete state.channels[channelId]!.days[day];
+    holds.drop(`${channelId}/${day}`);
+    noteKeptHidden(channelId, day, slug);
   };
 
   /**
@@ -256,34 +306,13 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     }
   };
 
-  const keptUnverified: Array<{ slug: string; channelId: string; day: string; command: string }> = [];
-  const isDeletedPlaceholder = (m: SlackMessage): boolean =>
-    m.subtype === 'tombstone' || m.subtype === 'message_deleted' || m.hidden === true;
-  const isRealEvidenceMessage = (m: SlackMessage): boolean =>
-    !skippedMessage(m, cfg.skip) && !isDeletedPlaceholder(m);
-  const noteKeptUnverified = (channelId: string, day: string, slug: string) => {
-    if (keptUnverified.some(k => k.slug === slug)) return;
-    const command = `gbrain delete ${slug} --source ${sourceId}`;
-    keptUnverified.push({ slug, channelId, day, command });
-    process.stderr.write(`[slack] ${sourceId}: kept ${slug} (no earlier real message in channel ${channelId} to tell true deletion from Slack retention; remove with: ${command})\n`);
-  };
-
   /** One day read again on its own (a held day, or a day of a channel that became private). */
-  const rebuildDay = async (info: SlackChannelInfo, day: string, allowDelete: () => Promise<boolean>) => {
+  const rebuildDay = async (info: SlackChannelInfo, day: string) => {
     const messages = (await api!.history(info.id, slackDayStartMs(day, cfg.timezone) / 1000, slackDayStartMs(nextSlackDay(day), cfg.timezone) / 1000, signal))
       .filter(m => !skippedMessage(m, cfg.skip));
     if (messages.length) await publishDay(info, day, messages, slackDayFingerprint({ channel: info, messages, privateOnly: cfg.privateOnly }));
-    else {
-      const slug = slugifyPath(slackPagePath(info.id, day));
-      if (state.channels[info.id]!.days[day] || await pageExists(slug)) {
-        if (await allowDelete()) await deleteDay(info.id, day);
-        else noteKeptUnverified(info.id, day, slug);
-      }
-    }
+    else await hideEmptyDay(info.id, day);
   };
-
-  const pageExists = async (slug: string) =>
-    (await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug]))[0]!.n > 0;
 
   const syncChannel = async (channelId: string) => {
     const info = infos.get(channelId) ?? await api!.conversationInfo(channelId, signal);
@@ -295,34 +324,11 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     const from = Date.parse(window.from);
     const to = Date.parse(window.to);
     const byDay = new Map<string, SlackMessage[]>();
-    let oldestRealMs = Infinity;
     for (const m of await api!.history(channelId, from / 1000, to / 1000, signal)) {
       if (skippedMessage(m, cfg.skip)) continue;
-      const ms = Number(m.ts) * 1000;
-      if (isRealEvidenceMessage(m) && ms < oldestRealMs) oldestRealMs = ms;
-      const day = slackDayKey(ms, cfg.timezone);
+      const day = slackDayKey(Number(m.ts) * 1000, cfg.timezone);
       byDay.set(day, [...byDay.get(day) ?? [], m]);
     }
-    let emptyBeforeMs = -Infinity;
-    const hasRealMessageBefore = async (day: string): Promise<boolean> => {
-      const start = slackDayStartMs(day, cfg.timezone);
-      if (oldestRealMs < start) return true;
-      if (start <= emptyBeforeMs) return false;
-      const beforeSec = start / 1000;
-      const resolved = api!.findEarlierMessageMs
-        ? await api!.findEarlierMessageMs(channelId, beforeSec, isRealEvidenceMessage, signal)
-        : await api!.history(channelId, 0, beforeSec, signal).then(ms => {
-            let best = -Infinity;
-            for (const m of ms) if (Number(m.ts) < beforeSec && isRealEvidenceMessage(m)) best = Math.max(best, Number(m.ts) * 1000);
-            return best > -Infinity ? best : null;
-          });
-      if (resolved !== null) {
-        if (resolved < oldestRealMs) oldestRealMs = resolved;
-        return true;
-      }
-      if (start > emptyBeforeMs) emptyBeforeMs = start;
-      return false;
-    };
     for (const [day, messages] of [...byDay].sort(([a], [b]) => a.localeCompare(b))) {
       const key = `${channelId}/${day}`;
       if (!holds.shouldAttempt(key) || slackDayStartMs(day, cfg.timezone) < from) continue;
@@ -333,17 +339,13 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     for (const day of Object.keys(ch.days).sort()) {
       const start = slackDayStartMs(day, cfg.timezone);
       if (byDay.has(day) || start < from || start >= to) continue;
-      const slug = slugifyPath(ch.days[day]!.path);
-      await handle(`${channelId}/${day}`, async () => {
-        if (await hasRealMessageBefore(day)) await deleteDay(channelId, day);
-        else noteKeptUnverified(channelId, day, slug);
-      }, slug);
+      await handle(`${channelId}/${day}`, () => hideEmptyDay(channelId, day), slugifyPath(ch.days[day]!.path));
     }
     // Days held by an earlier run and now outside the window are read again on their own without deleting aged-out days.
     for (const key of holds.dueHeldKeys()) {
       const day = key.startsWith(`${channelId}/`) ? key.slice(channelId.length + 1) : null;
       if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day) || byDay.has(day)) continue;
-      await handle(key, () => rebuildDay(info, day, () => hasRealMessageBefore(day)), slugifyPath(slackPagePath(channelId, day)));
+      await handle(key, () => rebuildDay(info, day), slugifyPath(slackPagePath(channelId, day)));
     }
     const horizon = closeCoverageWindow(ch, cfg.lookbackDays);
     for (const day of Object.keys(ch.days)) if (slackDayStartMs(nextSlackDay(day), cfg.timezone) <= horizon) delete ch.days[day];

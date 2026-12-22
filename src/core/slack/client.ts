@@ -91,8 +91,6 @@ export interface SlackApi {
   conversationInfo(channel: string, signal?: AbortSignal): Promise<SlackChannelInfo>;
   /** Every top-level message with oldest <= ts < latest (epoch seconds), oldest first. */
   history(channel: string, oldest: number, latest: number, signal?: AbortSignal): Promise<SlackMessage[]>;
-  /** Newest message timestamp (epoch ms) matching predicate with ts < before (epoch seconds), or null when none exists. */
-  findEarlierMessageMs?(channel: string, before: number, predicate: (m: SlackMessage) => boolean, signal?: AbortSignal): Promise<number | null>;
   /** The replies in a thread, oldest first, without the parent. */
   replies(channel: string, threadTs: string, signal?: AbortSignal): Promise<SlackMessage[]>;
   usersList(signal?: AbortSignal): Promise<Map<string, SlackUser>>;
@@ -153,25 +151,6 @@ export function slackApi(opts: SlackClientOpts): SlackApi {
       for (const m of messages) if (!str(m?.ts)) throw new SlackShapeDriftError('conversations.history.messages[].ts');
       const at = (m: SlackMessage) => Number(m.ts);
       return messages.filter(m => at(m) >= oldest && at(m) < latest).sort((a, b) => at(a) - at(b));
-    },
-    async findEarlierMessageMs(channel, before, predicate, signal) {
-      let cursor = '';
-      for (let page = 0; page < MAX_PAGES; page++) {
-        const body = await get<Record<string, unknown>>('conversations.history',
-          { channel, oldest: '0', latest: before.toFixed(6), inclusive: 'false', limit: String(PAGE_LIMIT), ...(cursor ? { cursor } : {}) }, signal);
-        const items = body.messages;
-        if (!Array.isArray(items)) throw new SlackShapeDriftError('conversations.history.messages');
-        let best = -Infinity;
-        for (const m of items as SlackMessage[]) {
-          if (!str(m?.ts)) throw new SlackShapeDriftError('conversations.history.messages[].ts');
-          const sec = Number(m.ts);
-          if (sec < before && predicate(m)) best = Math.max(best, sec * 1000);
-        }
-        if (best > -Infinity) return best;
-        cursor = body.response_metadata?.next_cursor ?? '';
-        if (!cursor) return null;
-      }
-      return null;
     },
     async replies(channel, threadTs, signal) {
       const messages = await paged<SlackMessage>('conversations.replies', { channel, ts: threadTs }, 'messages', signal);

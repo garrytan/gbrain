@@ -1,34 +1,68 @@
 /**
- * Dual-engine regression suite for #13208:
- *  Rule 1: A day whose messages were really deleted within lookbackDays disappears on the next
- *    normal sync, including when it is the first day of the window or its page is content-held.
- *  Rule 2: A day that only aged out of Slack is never deleted — including custom retention
- *    shorter than lookbackDays and an old deleted-message placeholder (tombstone / message_deleted
- *    / hidden). When Slack gives no way to tell them apart (no earlier real message exists in the
- *    channel), keep the page, report it in syncResult.slackKeptUnverified, and name `gbrain delete <slug>`.
- *
- * Covers both PGLite and PostgreSQL 16 (via testBackends + e2e postgres wrapper).
+ * Dual-engine regression suite for #13208 (Option A):
+ * Slack sync never deletes an emptied day page automatically. Instead, it keeps
+ * the page in the database for the brain owner, hides it from other readers as
+ * visibility: private (removing any Git copy and retiring its extracted facts),
+ * and prints `gbrain delete <slug> --source <id>` (plus `--brain <id>` when
+ * running against a non-default brain).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { printSyncResult } from '../src/commands/sync/report.ts';
+import { addMember, bindCredential } from '../src/core/access/members.ts';
+import { getCliOptions, setCliOptions } from '../src/core/cli-options.ts';
+import { connectorFactsSession } from '../src/core/facts/retire.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { readAllSourceHolds } from '../src/core/connectors/item-holds-store.ts';
+import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import type { AuthInfo } from '../src/core/ops/contract.ts';
+import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { slackApi } from '../src/core/slack/client.ts';
-import { MAX_SLACK_PAGE_BYTES, slackPagePath } from '../src/core/slack/render.ts';
+import { slackPagePath } from '../src/core/slack/render.ts';
 import { runSlackSync } from '../src/core/slack/slack-source.ts';
 import { parseSlackSourceConfig } from '../src/core/slack/source-config.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { slugifyPath } from '../src/core/sync.ts';
-import { printSyncResult } from '../src/commands/sync.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { connectTemplateBrain } from './helpers/brain-template.ts';
-import { json, options } from './helpers/connector-fixture.ts';
+import { options, settleConnectorWrites } from './helpers/connector-fixture.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
-import { slackFetch, slackTestToken, slackTs, type FakeSlack, type FakeSlackMessage } from './helpers/slack-fixture.ts';
+import { slackFetch, slackTestToken, slackTs, type FakeSlack } from './helpers/slack-fixture.ts';
 import { testBackends, type TestBackend } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
+
+const DAY = 86_400_000;
+const BASE = Date.parse('2026-06-20T12:00:00Z');
+const at = (daysAgo: number, hour = 10) => BASE - daysAgo * DAY + (hour - 12) * 3_600_000;
+const dayOf = (daysAgo: number) => new Date(BASE - daysAgo * DAY).toISOString().slice(0, 10);
+const daySlug = (ch: string, daysAgo: number) => slugifyPath(slackPagePath(ch, dayOf(daysAgo)));
+
+function initGitDir(dir: string): (...args: string[]) => string {
+  mkdirSync(dir, { recursive: true });
+  const git = (...args: string[]) => execFileSync('git', args, {
+    cwd: dir,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.invalid',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.invalid',
+    },
+  });
+  git('init', '-b', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.invalid');
+  writeFileSync(join(dir, '.gitkeep'), '');
+  git('add', '.gitkeep');
+  git('commit', '-m', 'init');
+  return git;
+}
 
 async function captureStderr<T>(fn: () => Promise<T>): Promise<{ value: T; stderr: string }> {
   let stderr = '';
@@ -44,24 +78,22 @@ async function captureStderr<T>(fn: () => Promise<T>): Promise<{ value: T; stder
   }
 }
 
+function capturePrint(result: Parameters<typeof printSyncResult>[0]): string {
+  let out = '';
+  const sink = { write: (s: string) => { out += s; return true; } } as NodeJS.WriteStream;
+  printSyncResult(result, sink);
+  return out;
+}
+
 function registerSuite(backend: TestBackend) {
-  describe(`Slack aged-out vs truly deleted days (#13208) [${backend}]`, () => {
+  describe(`Slack never auto-deletes emptied days (#13208 Option A) [${backend}]`, () => {
     let engine: BrainEngine;
     let closePg: (() => Promise<void>) | undefined;
     let home: string;
-    let repo: string;
-
-    const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
+    let seq = 0;
 
     beforeAll(async () => {
       home = mkdtempSync(join(tmpdir(), `gbrain-slack-13208-${backend}-`));
-      repo = join(home, 'brain');
-      mkdirSync(repo, { recursive: true });
-      git('init', '-q', '-b', 'main');
-      git('config', 'user.email', 'test@example.invalid');
-      git('config', 'user.name', 'Test Example');
-      git('commit', '-q', '--allow-empty', '-m', 'init');
-
       if (backend === 'postgres') {
         const pg = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
         engine = pg.engine;
@@ -70,6 +102,8 @@ function registerSuite(backend: TestBackend) {
         engine = await connectTemplateBrain(join(home, 'database'));
       }
       await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      __resetPrivateVisibilityCacheForTests();
+      await addMember(engine, 'bob-example');
     }, 180_000);
 
     afterAll(async () => {
@@ -79,204 +113,391 @@ function registerSuite(backend: TestBackend) {
       rmSync(home, { recursive: true, force: true });
     });
 
-    async function setupChannel(id: string, messages: FakeSlackMessage[], opts: { lookbackDays?: number; historyDays?: number; record?: 'git' | 'database' } = {}) {
-      const record = opts.record ?? 'database';
-      const dir = record === 'git' ? join(repo, id) : null;
-      if (dir) mkdirSync(dir, { recursive: true });
-      const config = {
+    async function makeSource(
+      fake: FakeSlack,
+      extra: { lookbackDays?: number; historyDays?: number; dir?: string; managed?: boolean; privateOnly?: boolean } = {},
+    ) {
+      const id = `slack13208-${++seq}`;
+      const managed = extra.managed ?? false;
+      await disposePersistenceConsumer(engine);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      const cfgObj: Record<string, unknown> = {
         kind: 'slack',
-        s_channels: ['C01GENERAL'],
-        s_timezone: 'UTC',
-        s_record: record,
-        ...(dir ? { s_dir: dir } : {}),
-        s_history_days: opts.historyDays ?? 30,
-        s_lookback_days: opts.lookbackDays ?? 3,
+        s_channels: fake.channels.map(c => c.id).join(','),
+        s_record: extra.dir ? 'git' : 'database',
+        ...(extra.dir ? { s_dir: extra.dir } : {}),
+        ...(extra.lookbackDays ? { s_lookback_days: extra.lookbackDays } : {}),
+        ...(extra.historyDays ? { s_history_days: extra.historyDays } : {}),
+        ...(extra.privateOnly ? { s_private: true } : {}),
         federated: false,
       };
       await engine.executeRaw(
         'INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)',
-        [id, dir, JSON.stringify(config)],
+        [id, extra.dir ?? null, JSON.stringify(cfgObj)],
       );
-      const fake: FakeSlack = {
-        teamId: 'T1',
-        calls: [],
-        users: { U1: { name: 'Alice Example' } },
-        channels: [{ id: 'C01GENERAL', name: 'general', isPrivate: false, messages: [...messages] }],
+      if (managed) await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      const cfg = parseSlackSourceConfig(cfgObj, '');
+      const sync = (nowMs: number, extraOpts: { full?: boolean; failOnce?: boolean } = {}) => {
+        let shouldFail = extraOpts.failOnce ?? false;
+        const baseFetch = slackFetch(fake);
+        const fetchImpl = async (url: string, init?: RequestInit) => {
+          if (shouldFail && url.includes('conversations.replies')) {
+            shouldFail = false;
+            return new Response(JSON.stringify({ ok: false, error: 'fatal_error' }), {
+              status: 400, headers: { 'content-type': 'application/json' },
+            });
+          }
+          return baseFetch(url, init ?? {});
+        };
+        const api = slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', minDelayMs: 0, sleep: async () => {}, fetchImpl, now: () => nowMs });
+        return runSlackSync(engine, id, cfg, { ...options, ...(extraOpts.full ? { full: true } : {}) }, { api, now: () => nowMs });
       };
-      const cfg = parseSlackSourceConfig(config, '');
-      const sync = (iso: string, extra: { full?: boolean; fetchImpl?: typeof fetch } = {}) =>
-        captureStderr(() =>
-          withEnv({ GBRAIN_HOME: home }, () =>
-            runSlackSync(engine, id, cfg, { ...options, ...(extra.full ? { full: true } : {}) }, {
-              now: () => Date.parse(iso),
-              api: slackApi({
-                token: slackTestToken(),
-                userAgent: 'gbrain-test',
-                fetchImpl: (extra.fetchImpl ?? slackFetch(fake)) as never,
-                sleep: async () => {},
-                minDelayMs: 0,
-                now: () => Date.parse(iso),
-              }),
-            }),
-          ),
-        );
-      const liveDays = async () =>
-        (await engine.executeRaw<{ day: string }>(
-          'SELECT right(slug, 2) AS day FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY slug',
-          [id],
-        )).map((r) => r.day);
-      return { id, dir, fake, ch: fake.channels[0]!, sync, liveDays };
+      const addFact = (slug: string, fact: string) =>
+        engine.executeRaw(`INSERT INTO facts (fact, source, source_id, source_session, visibility) VALUES ($1, 'sync:import', $2, $3, 'world')`,
+          [fact, id, connectorFactsSession(id, slug)]);
+      const activeFacts = async (slug?: string) => (await engine.executeRaw<{ fact: string }>(
+        slug
+          ? 'SELECT fact FROM facts WHERE source_id=$1 AND source_session=$2 AND expired_at IS NULL ORDER BY fact'
+          : 'SELECT fact FROM facts WHERE source_id=$1 AND expired_at IS NULL ORDER BY fact',
+        slug ? [id, connectorFactsSession(id, slug)] : [id],
+      )).map(r => r.fact);
+      const liveRows = () => engine.executeRaw<{ slug: string; visibility: string | null; body: string }>(
+        `SELECT slug, frontmatter->>'visibility' AS visibility, compiled_truth AS body FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY slug`, [id],
+      );
+      return { id, cfg, sync, addFact, activeFacts, liveRows };
     }
 
-    test('Rule 1: normal daily sync deletes emptied first day of the lookback window when earlier messages exist before window.from', async () => {
-      const msgs = ['07', '08', '09', '10', '11', '12'].map((d) => ({
-        ts: slackTs(Date.parse(`2026-06-${d}T10:00:00Z`)),
-        user: 'U1',
-        text: `June ${d} message.`,
-      }));
-      const s = await setupChannel('s-daily-first-day', msgs, { lookbackDays: 3 });
-      expect((await s.sync('2026-06-12T12:00:00Z')).value.added).toBe(6);
-
-      // Empty 06-09 (first day of window on 06-13 sync, with 06-07 and 06-08 earlier than window.from).
-      s.ch.messages = s.ch.messages.filter((m) => !m.text.includes('June 09'));
-      const r1 = await s.sync('2026-06-13T12:00:00Z');
-      expect(r1.value.deleted).toBe(1);
-      expect(r1.value.slackKeptUnverified).toBeUndefined();
-      expect(await s.liveDays()).toEqual(['07', '08', '10', '11', '12']);
-    }, 180_000);
-
-    test('Rule 1: content-held day emptied upstream inside lookbackDays is deleted and its hold clears', async () => {
-      const msgs = ['10', '11', '12'].map((d) => ({
-        ts: slackTs(Date.parse(`2026-06-${d}T10:00:00Z`)),
-        user: 'U1',
-        text: `June ${d} normal message.`,
-      }));
-      const s = await setupChannel('s-content-held-del', msgs, { lookbackDays: 3 });
-      expect((await s.sync('2026-06-12T12:00:00Z')).value.added).toBe(3);
-
-      // Grow 06-11 past MAX_SLACK_PAGE_BYTES across 3 runs so it becomes content-held (connector_item_too_large).
-      s.ch.messages.push({
-        ts: slackTs(Date.parse('2026-06-11T11:00:00Z')),
-        user: 'U1',
-        text: 'x'.repeat(MAX_SLACK_PAGE_BYTES + 1024),
+    async function makeSecondReader(sourceId: string) {
+      const provider = new GBrainOAuthProvider({
+        sql: sqlQueryForEngine(engine),
+        transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))),
       });
-      await s.sync('2026-06-12T13:00:00Z');
-      await s.sync('2026-06-12T14:00:00Z');
-      await s.sync('2026-06-12T15:00:00Z');
-      expect((await readAllSourceHolds(engine, { sourceIds: [s.id] }))[0]?.held ?? []).toHaveLength(1);
+      const client = await provider.registerClientManual(`bob-${sourceId}-${randomUUID().slice(0, 8)}`, ['client_credentials'], 'read', [], sourceId);
+      await bindCredential(engine, { kind: 'client', id: client.clientId }, { member: 'bob-example' });
+      const token = (await provider.exchangeClientCredentials(client.clientId, client.clientSecret ?? '')).access_token;
+      const auth = await provider.verifyAccessToken(token) as unknown as AuthInfo;
+      const call = async (op: string, params: Record<string, unknown>) => {
+        const res = await dispatchToolCall(engine, op, params, {
+          remote: true, transport: 'http', auth, sourceId, takesHoldersAllowList: ['world'],
+        });
+        return { isError: res.isError === true, text: res.content.map(c => c.text).join('\n') };
+      };
+      return { call };
+    }
 
-      // Now empty 06-11 upstream while 06-10 still exists.
-      s.ch.messages = s.ch.messages.filter((m) => !m.ts.startsWith(String(Math.floor(Date.parse('2026-06-11T00:00:00Z') / 1000)).slice(0, 5)) && !m.text.includes('June 11') && m.text.length < 1000);
-      const del = await s.sync('2026-06-13T12:00:00Z');
-      expect(del.value.deleted).toBe(1);
-      expect(await s.liveDays()).toEqual(['10', '12']);
-      expect((await readAllSourceHolds(engine, { sourceIds: [s.id] }))[0]?.held ?? []).toHaveLength(0);
-    }, 180_000);
+    test('Condition 1 (second reader): emptied Slack day is never deleted, hidden from second reader (get_page/search/recall/get_versions), readable by owner, and restored if messages return', async () => {
+      const SECRET_PHRASE = 'crimsonharborwidget9941';
+      const FACT_TEXT = `Acme Example confirmed ${SECRET_PHRASE} for Q4.`;
+      const fake: FakeSlack = {
+        teamId: 'T01',
+        users: { UALICE0001: { name: 'Alice Example' } },
+        calls: [],
+        channels: [{
+          id: 'CGENERAL01',
+          name: 'general',
+          messages: [
+            { ts: slackTs(at(2, 9)), user: 'UALICE0001', text: 'Anchor day message.' },
+            { ts: slackTs(at(1, 10)), user: 'UALICE0001', text: `Deleted-later note: ${SECRET_PHRASE}.` },
+          ],
+        }],
+      };
+      const { id, sync, addFact, activeFacts, liveRows } = await makeSource(fake);
+      await sync(BASE);
+      const target = daySlug('CGENERAL01', 1);
+      await addFact(target, FACT_TEXT);
+      __resetPrivateVisibilityCacheForTests();
 
-    test('Rule 1: day emptied during >lookbackDays pause is deleted when an earlier real message still exists (normal + --full)', async () => {
-      for (const full of [false, true]) {
-        const msgs = ['10', '11', '12'].map((d) => ({
-          ts: slackTs(Date.parse(`2026-06-${d}T10:00:00Z`)),
-          user: 'U1',
-          text: `June ${d} channel message.`,
-        }));
-        const s = await setupChannel(`s-pause-real-del-${full ? 'full' : 'inc'}`, msgs, { lookbackDays: 3 });
-        expect((await s.sync('2026-06-12T18:00:00Z')).value.added).toBe(3);
-        s.ch.messages = s.ch.messages.filter((m) => !m.text.includes('June 11'));
-        const res = await s.sync('2026-06-16T18:00:00Z', { full });
-        expect(res.value.deleted).toBe(1);
-        expect(await s.liveDays()).toEqual(['10', '12']);
+      const bob = await makeSecondReader(id);
+
+      // Before emptying: second reader Bob CAN read the page, search it, and recall its fact.
+      const beforeGet = await bob.call('get_page', { slug: target, source_id: id });
+      expect(beforeGet.isError).toBe(false);
+      expect(beforeGet.text).toContain(SECRET_PHRASE);
+      const beforeSearch = await bob.call('search', { query: SECRET_PHRASE, source_id: id });
+      expect(beforeSearch.isError).toBe(false);
+      expect(beforeSearch.text).toContain(target);
+      const beforeRecall = await bob.call('recall', { query: SECRET_PHRASE, source_id: id });
+      expect(beforeRecall.isError).toBe(false);
+      expect(beforeRecall.text).toContain(SECRET_PHRASE);
+
+      // Empty day 1 in Slack (whether deleted or aged out) -> never auto-deleted, hidden as visibility: private, facts retired.
+      fake.channels[0]!.messages = fake.channels[0]!.messages.slice(0, 1);
+      const { value: res, stderr } = await captureStderr(() => sync(BASE + 3_600_000));
+      expect(res.deleted).toBe(0);
+      expect(await activeFacts(target)).toEqual([]);
+      const rows = await liveRows();
+      const hiddenRow = rows.find(r => r.slug === target);
+      expect(hiddenRow).toBeDefined();
+      expect(hiddenRow!.visibility).toBe('private');
+      expect(hiddenRow!.body).toContain(SECRET_PHRASE);
+
+      // Owner (trusted local CLI / direct read) STILL reads the full page intact.
+      const ownerGet = await dispatchToolCall(engine, 'get_page', { slug: target, source_id: id }, { remote: false, sourceId: id });
+      expect(ownerGet.isError).not.toBe(true);
+      expect(ownerGet.content.map(c => c.text).join('\n')).toContain(SECRET_PHRASE);
+
+      // Second reader Bob sees NOTHING on get_page, search, recall, or get_versions.
+      __resetPrivateVisibilityCacheForTests();
+      const afterGet = await bob.call('get_page', { slug: target, source_id: id });
+      expect(afterGet.text).not.toContain(SECRET_PHRASE);
+      expect(afterGet.isError || afterGet.text.includes('not_found') || afterGet.text.includes('not found')).toBe(true);
+      const afterSearch = await bob.call('search', { query: SECRET_PHRASE, source_id: id });
+      expect(afterSearch.text).not.toContain(SECRET_PHRASE);
+      expect(afterSearch.text).not.toContain(target);
+      const afterRecall = await bob.call('recall', { query: SECRET_PHRASE, source_id: id });
+      expect(afterRecall.text).not.toContain(SECRET_PHRASE);
+      const afterVersions = await bob.call('get_versions', { slug: target, source_id: id });
+      expect(afterVersions.text).not.toContain(SECRET_PHRASE);
+
+      // Printed notice names exact command without --brain on default host brain.
+      const expectedCmd = `gbrain delete ${target} --source ${id}`;
+      expect(res.slackKeptUnverified).toEqual([{ slug: target, channelId: 'CGENERAL01', day: dayOf(1), command: expectedCmd }]);
+      expect(stderr).toContain(expectedCmd);
+      expect(capturePrint(res)).toContain(expectedCmd);
+
+      // Subsequent sync does not repeat the kept notice or delete the page.
+      const next = await sync(BASE + 2 * 3_600_000);
+      expect(next.deleted).toBe(0);
+      expect(next.slackKeptUnverified).toBeUndefined();
+
+      // If messages appear again on that day in Slack, sync restores the page as public/world and Bob reads it again.
+      fake.channels[0]!.messages.push({ ts: slackTs(at(1, 11)), user: 'UALICE0001', text: 'Restored message after outage.' });
+      const restored = await sync(BASE + 3 * 3_600_000);
+      expect(restored.deleted).toBe(0);
+      const restoredRow = (await liveRows()).find(r => r.slug === target);
+      expect(restoredRow!.visibility).toBeNull();
+      expect(restoredRow!.body).toContain('Restored message after outage.');
+      __resetPrivateVisibilityCacheForTests();
+      const bobRestored = await bob.call('get_page', { slug: target, source_id: id });
+      expect(bobRestored.isError).toBe(false);
+      expect(bobRestored.text).toContain('Restored message after outage.');
+    });
+
+    test('Condition 2 (--brain): printed command omits --brain on default host brain and includes --brain <id> on non-default brain', async () => {
+      const fake: FakeSlack = {
+        teamId: 'T01',
+        users: { UALICE0001: { name: 'Alice Example' } },
+        calls: [],
+        channels: [{
+          id: 'CGENERAL01',
+          name: 'general',
+          messages: [{ ts: slackTs(at(1, 10)), user: 'UALICE0001', text: 'Work brain message.' }],
+        }],
+      };
+      const { id, sync } = await makeSource(fake);
+      await sync(BASE);
+      fake.channels[0]!.messages = [];
+      const target = daySlug('CGENERAL01', 1);
+
+      // Non-default brain via GBRAIN_BRAIN_ID
+      const prevCli = { ...getCliOptions() };
+      try {
+        setCliOptions({ ...prevCli, brain: 'work-brain' });
+        const { value: res, stderr } = await captureStderr(() => sync(BASE + 3_600_000));
+        const expected = `gbrain delete ${target} --source ${id} --brain work-brain`;
+        expect(res.slackKeptUnverified).toEqual([{ slug: target, channelId: 'CGENERAL01', day: dayOf(1), command: expected }]);
+        expect(stderr).toContain(expected);
+        expect(capturePrint(res)).toContain(expected);
+      } finally {
+        setCliOptions(prevCli);
       }
-    }, 180_000);
 
-    test('Rule 2: aged-out days (long pause, held day, custom retention < lookbackDays, and old tombstone/hidden placeholder) are NEVER deleted and report gbrain delete <slug>', async () => {
-      // 2a: Custom retention shorter than lookbackDays (lookbackDays=7, retention drops 06-10 and 06-11 inside lookback).
-      const customMsgs = ['10', '11', '12'].map((d) => ({
-        ts: slackTs(Date.parse(`2026-06-${d}T10:00:00Z`)),
-        user: 'U1',
-        text: `June ${d} retained.`,
-      }));
-      const c = await setupChannel('s-custom-short-retention', customMsgs, { lookbackDays: 7 });
-      expect((await c.sync('2026-06-12T12:00:00Z')).value.added).toBe(3);
-      c.ch.messages = c.ch.messages.filter((m) => m.text.includes('June 12'));
-      const rc = await c.sync('2026-06-13T12:00:00Z');
-      expect(rc.value.deleted).toBe(0);
-      expect(await c.liveDays()).toEqual(['10', '11', '12']);
-      const slug10 = slugifyPath(slackPagePath('C01GENERAL', '2026-06-10'));
-      const slug11 = slugifyPath(slackPagePath('C01GENERAL', '2026-06-11'));
-      expect(rc.value.slackKeptUnverified?.map((k) => k.slug).sort()).toEqual([slug10, slug11].sort());
-      expect(rc.stderr).toContain(`gbrain delete ${slug10}`);
-      expect(rc.stderr).toContain(`gbrain delete ${slug11}`);
-      let printed = '';
-      printSyncResult(rc.value, { write(chunk: string) { printed += chunk; return true; } } as never);
-      expect(printed).toContain(`gbrain delete ${slug10} --source ${c.id}`);
+      // Also verify via GBRAIN_BRAIN_ID env when CLI --brain is unset
+      const fake2: FakeSlack = {
+        teamId: 'T01',
+        users: { UALICE0001: { name: 'Alice Example' } },
+        calls: [],
+        channels: [{
+          id: 'CGENERAL01',
+          name: 'general',
+          messages: [{ ts: slackTs(at(1, 10)), user: 'UALICE0001', text: 'Env brain message.' }],
+        }],
+      };
+      const s2 = await makeSource(fake2);
+      await s2.sync(BASE);
+      fake2.channels[0]!.messages = [];
+      await withEnv({ GBRAIN_BRAIN_ID: 'team-acme' }, async () => {
+        const res2 = await s2.sync(BASE + 3_600_000);
+        expect(res2.slackKeptUnverified?.[0]?.command).toBe(`gbrain delete ${target} --source ${s2.id} --brain team-acme`);
+      });
+    });
 
-      // 2b: Old deleted-message placeholder (tombstone / message_deleted) before aged-out day must NOT trigger deletion.
-      const phMsgs: FakeSlackMessage[] = [
-        { ts: slackTs(Date.parse('2026-06-07T10:00:00Z')), hidden: true, text: 'Hidden event.' },
-        { ts: slackTs(Date.parse('2026-06-08T10:00:00Z')), subtype: 'tombstone', text: 'This message was deleted.' },
-        { ts: slackTs(Date.parse('2026-06-09T10:00:00Z')), subtype: 'message_deleted', text: '' },
-        { ts: slackTs(Date.parse('2026-06-10T10:00:00Z')), user: 'U1', text: 'June 10 archived.' },
-        { ts: slackTs(Date.parse('2026-06-11T10:00:00Z')), user: 'U1', text: 'June 11 archived.' },
-      ];
-      const p = await setupChannel('s-placeholder-guard', phMsgs, { lookbackDays: 3 });
-      expect((await p.sync('2026-06-11T12:00:00Z')).value.added).toBeGreaterThanOrEqual(2);
-      // Retention ages out 06-10 while the 06-08 tombstone and 06-09 message_deleted linger in history.
-      p.ch.messages = p.ch.messages.filter((m) => !m.text.includes('June 10'));
-      const rp = await p.sync('2026-06-15T12:00:00Z');
-      expect(rp.value.deleted).toBe(0);
-      expect(await p.liveDays()).toContain('10');
-      expect(rp.value.slackKeptUnverified?.some((k) => k.slug === slug10)).toBe(true);
-      expect(rp.stderr).toContain(`gbrain delete ${slug10}`);
+    test('Aged-out Slack Connect, custom retention, long pause, held day, and private channel days are never auto-deleted (and manual delete stays quiet)', async () => {
+      // 1. Slack Connect / custom retention: partner's older message survives while our newer days age out
+      const fakeConnect: FakeSlack = {
+        teamId: 'T01',
+        users: { UALICE0001: { name: 'Alice Example' }, UPARTNER01: { name: 'Partner Example' } },
+        calls: [],
+        channels: [{
+          id: 'CCONNECT01',
+          name: 'shared-partner',
+          messages: [
+            { ts: slackTs(at(6, 9)), user: 'UPARTNER01', text: 'Partner message with longer retention.' },
+            { ts: slackTs(at(4, 10)), user: 'UALICE0001', text: 'Our org day 4 message.' },
+            { ts: slackTs(at(3, 10)), user: 'UALICE0001', text: 'Our org day 3 message.' },
+          ],
+        }],
+      };
+      const sc = await makeSource(fakeConnect, { lookbackDays: 7, historyDays: 14 });
+      await sc.sync(BASE);
+      // Our org retention removes days 4 & 3 while partner's older day 6 survives
+      fakeConnect.channels[0]!.messages = fakeConnect.channels[0]!.messages.slice(0, 1);
+      const rConnect = await sc.sync(BASE + DAY);
+      expect(rConnect.deleted).toBe(0);
+      const connectRows = await sc.liveRows();
+      expect(connectRows.map(r => r.slug)).toEqual([daySlug('CCONNECT01', 6), daySlug('CCONNECT01', 4), daySlug('CCONNECT01', 3)].sort());
+      expect(connectRows.find(r => r.slug === daySlug('CCONNECT01', 4))!.visibility).toBe('private');
+      expect(connectRows.find(r => r.slug === daySlug('CCONNECT01', 3))!.visibility).toBe('private');
 
-      // 2c: Restored held day aged out during a long pause (wide incremental and --full, Git-recorded) keeps file + page and clears hold on --full.
-      for (const mode of ['wide', 'full'] as const) {
-        const hMsgs: FakeSlackMessage[] = [
-          {
-            ts: slackTs(Date.parse('2026-06-10T10:00:00Z')),
-            user: 'U1',
-            text: 'Archived held day to preserve.',
-            replies: [{ ts: slackTs(Date.parse('2026-06-10T10:30:00Z')), user: 'U1', text: 'Reply.' }],
-          },
-          { ts: slackTs(Date.parse('2026-06-11T10:00:00Z')), user: 'U1', text: 'Day 11 message.' },
-        ];
-        const h = await setupChannel(`s-held-aged-${mode}`, hMsgs, { lookbackDays: 3, record: 'git' });
-        let failReplies = false;
-        const served = slackFetch(h.fake);
-        const fetchImpl = (async (url: string, init?: RequestInit) =>
-          failReplies && url.includes('conversations.replies')
-            ? json({ ok: false, error: 'thread_not_found' })
-            : served(url, init as RequestInit)) as typeof fetch;
+      // 2. Content-held day emptied upstream -> never deleted, hold clears, hidden as private, facts retired
+      const fakeHeld: FakeSlack = {
+        teamId: 'T01',
+        users: { UALICE0001: { name: 'Alice Example' } },
+        calls: [],
+        channels: [{
+          id: 'CHELD00001',
+          name: 'held-chan',
+          messages: [
+            { ts: slackTs(at(2, 9)), user: 'UALICE0001', text: 'Held day thread.', replies: [{ ts: slackTs(at(2, 10)), user: 'UALICE0001', text: 'Reply.' }] },
+            { ts: slackTs(at(1, 9)), user: 'UALICE0001', text: 'Clean day.' },
+          ],
+        }],
+      };
+      const sh = await makeSource(fakeHeld, { lookbackDays: 7 });
+      await sh.sync(BASE);
+      const heldSlug = daySlug('CHELD00001', 2);
+      await sh.addFact(heldSlug, 'Fact on held day.');
+      // Trigger 3 content failures on day 2 so it becomes held
+      fakeHeld.channels[0]!.messages[0]!.text = 'Edited held day thread.';
+      for (let i = 1; i <= 3; i++) await sh.sync(BASE + i * 3_600_000, { failOnce: true });
+      // Empty day 2 -> kept hidden as private, hold clears, facts retired
+      fakeHeld.channels[0]!.messages = fakeHeld.channels[0]!.messages.slice(1);
+      const afterHeld = await sh.sync(BASE + 4 * 3_600_000);
+      expect(afterHeld.deleted).toBe(0);
+      expect(afterHeld.connectorHolds?.held ?? 0).toBe(0);
+      expect(await sh.activeFacts(heldSlug)).toEqual([]);
+      expect((await sh.liveRows()).find(r => r.slug === heldSlug)?.visibility).toBe('private');
 
-        expect((await h.sync('2026-06-11T12:00:00Z', { fetchImpl })).value.added).toBe(2);
-        const dayFile = join(h.dir!, slackPagePath('C01GENERAL', '2026-06-10'));
-        const originalBytes = readFileSync(dayFile, 'utf8');
+      // 3. Private channel day emptied upstream -> stays private, facts STILL retired, command printed; manual delete stays quiet
+      const fakePriv: FakeSlack = {
+        teamId: 'T01',
+        users: { UALICE0001: { name: 'Alice Example' } },
+        calls: [],
+        channels: [{
+          id: 'CPRIV00001',
+          name: 'priv-chan',
+          isPrivate: true,
+          messages: [{ ts: slackTs(at(1, 9)), user: 'UALICE0001', text: 'Private note.' }],
+        }],
+      };
+      const sp = await makeSource(fakePriv);
+      await sp.sync(BASE);
+      const privSlug = daySlug('CPRIV00001', 1);
+      await sp.addFact(privSlug, 'Private channel fact.');
+      fakePriv.channels[0]!.messages = [];
+      const rPriv = await sp.sync(BASE + 3_600_000);
+      expect(rPriv.deleted).toBe(0);
+      expect(await sp.activeFacts(privSlug)).toEqual([]);
+      expect((await sp.liveRows()).find(r => r.slug === privSlug)?.visibility).toBe('private');
+      expect(rPriv.slackKeptUnverified?.[0]?.slug).toBe(privSlug);
 
-        failReplies = true;
-        h.ch.messages.push({ ts: slackTs(Date.parse('2026-06-10T11:00:00Z')), user: 'U1', text: 'Reply before hold.' });
-        await h.sync('2026-06-11T13:00:00Z', { fetchImpl });
-        await h.sync('2026-06-11T14:00:00Z', { fetchImpl });
-        await h.sync('2026-06-11T15:00:00Z', { fetchImpl });
-        expect((await readAllSourceHolds(engine, { sourceIds: [h.id] }))[0]?.held ?? []).toHaveLength(1);
-        failReplies = false;
+      // User explicitly deletes the page -> next --full sync does not re-emit kept notice
+      await engine.deletePages([privSlug], { sourceId: sp.id });
+      const afterManual = await sp.sync(BASE + 2 * 3_600_000, { full: true });
+      expect(afterManual.slackKeptUnverified).toBeUndefined();
+    });
 
-        // Long pause + retention removes 06-10 upstream.
-        h.ch.messages = h.ch.messages.filter((m) => Number(m.ts) >= Date.parse('2026-06-11T00:00:00Z') / 1000);
-        const rh = await h.sync('2026-06-21T12:00:00Z', { full: mode === 'full', fetchImpl });
-        expect(rh.value.deleted).toBe(0);
-        expect(existsSync(dayFile)).toBe(true);
-        expect(readFileSync(dayFile, 'utf8')).toBe(originalBytes);
-        expect(await h.liveDays()).toContain('10');
-        expect(rh.value.slackKeptUnverified?.some((k) => k.slug === slug10)).toBe(true);
-        expect(rh.stderr).toContain(`gbrain delete ${slug10}`);
-        if (mode === 'full') {
-          expect((await readAllSourceHolds(engine, { sourceIds: [h.id] }))[0]?.held ?? []).toHaveLength(0);
-        }
-      }
-    }, 180_000);
+    test('Git-recorded (unmanaged) and managed sources hide emptied days cleanly: Git file leaves HEAD while DB row stays private', async () => {
+      // Unmanaged Git-recorded source
+      const repoDir = join(home, `git-repo-${++seq}`);
+      const git = initGitDir(repoDir);
+      const fakeGit: FakeSlack = {
+        teamId: 'T01',
+        users: { UALICE0001: { name: 'Alice Example' } },
+        calls: [],
+        channels: [{
+          id: 'CGIT000001',
+          name: 'git-chan',
+          messages: [{ ts: slackTs(at(1, 9)), user: 'UALICE0001', text: 'Committed Slack day text.' }],
+        }],
+      };
+      const sg = await makeSource(fakeGit, { dir: repoDir });
+      await sg.sync(BASE);
+      const relPath = slackPagePath('CGIT000001', dayOf(1));
+      const slug = slugifyPath(relPath);
+      expect(existsSync(join(repoDir, relPath))).toBe(true);
+      expect(git('ls-tree', '-r', '--name-only', 'HEAD')).toContain(relPath);
+
+      fakeGit.channels[0]!.messages = [];
+      const rGit = await sg.sync(BASE + 3_600_000);
+      expect(rGit.deleted).toBe(0);
+      expect(existsSync(join(repoDir, relPath))).toBe(false);
+      expect(git('ls-tree', '-r', '--name-only', 'HEAD')).not.toContain(relPath);
+      const gitRow = (await sg.liveRows()).find(r => r.slug === slug);
+      expect(gitRow?.visibility).toBe('private');
+      expect(gitRow?.body).toContain('Committed Slack day text.');
+
+      // Managed database-recorded source
+      const fakeManaged: FakeSlack = {
+        teamId: 'T01',
+        users: { UALICE0001: { name: 'Alice Example' } },
+        calls: [],
+        channels: [{
+          id: 'CMANAGED01',
+          name: 'managed-chan',
+          messages: [{ ts: slackTs(at(1, 9)), user: 'UALICE0001', text: 'Managed Slack day text.' }],
+        }],
+      };
+      const sm = await makeSource(fakeManaged, { managed: true });
+      await sm.sync(BASE);
+      await settleConnectorWrites(engine, sm.id);
+      const mSlug = daySlug('CMANAGED01', 1);
+      // Managed fact retirement strikes fenced rows through the persistence coordinator.
+      const entitySlug = 'companies/managed-acme';
+      const entityMd = [
+        '---',
+        'type: company',
+        'title: Managed Acme',
+        '---',
+        '',
+        '# Managed Acme',
+        '',
+        '<!--- gbrain:facts:begin -->',
+        '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |',
+        '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|',
+        `| 1 | Managed Acme signed deal | fact | 0.9 | world | high | 2026-06-19 |  | sync:import | ${mSlug} |`,
+        '<!--- gbrain:facts:end -->',
+        '',
+      ].join('\n');
+      await submitPageMutation(
+        { engine, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: sm.id, logger: { info: () => {}, warn: () => {}, error: () => {} } } as never,
+        { operation: 'put_page', params: { slug: entitySlug, source_id: sm.id, content: entityMd } },
+      );
+      await settleConnectorWrites(engine, sm.id);
+      const beforeManagedFacts = await engine.executeRaw<{ fact: string }>(
+        'SELECT fact FROM facts WHERE source_id=$1 AND context=$2 AND expired_at IS NULL',
+        [sm.id, mSlug],
+      );
+      expect(beforeManagedFacts.map(r => r.fact)).toEqual(['Managed Acme signed deal']);
+
+      fakeManaged.channels[0]!.messages = [];
+      const rManaged = await sm.sync(BASE + 3_600_000);
+      await settleConnectorWrites(engine, sm.id);
+      expect(rManaged.deleted).toBe(0);
+      const afterManagedFacts = await engine.executeRaw<{ fact: string }>(
+        'SELECT fact FROM facts WHERE source_id=$1 AND context=$2 AND expired_at IS NULL',
+        [sm.id, mSlug],
+      );
+      expect(afterManagedFacts).toEqual([]);
+      const entityAfter = await engine.getPage(entitySlug, { sourceId: sm.id });
+      expect(entityAfter?.compiled_truth).toContain('retired: the Slack day has no messages upstream');
+      const mRow = (await sm.liveRows()).find(r => r.slug === mSlug);
+      expect(mRow?.visibility).toBe('private');
+      expect(mRow?.body).toContain('Managed Slack day text.');
+      await disposePersistenceConsumer(engine);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    });
   });
 }
 
-for (const backend of testBackends()) {
-  registerSuite(backend);
-}
+for (const backend of testBackends()) registerSuite(backend);

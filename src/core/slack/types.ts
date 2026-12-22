@@ -60,7 +60,6 @@ export interface SlackMessage {
   bot_id?: string;
   bot_profile?: { name?: string };
   username?: string;
-  hidden?: boolean;
 }
 
 export interface SlackUser { name: string; deleted: boolean; bot: boolean }
