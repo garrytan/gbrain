@@ -307,6 +307,36 @@ for (const backend of testBackends()) describe(`[${backend}] pages (repo-less)`,
     await engine.executeRaw('DELETE FROM page_purges');
   });
 
+  test('a session whose first part holds only a teammate\'s message keeps the owner\'s label on its later parts', async () => {
+    await engine.setConfig('pages.max_bytes', '50000');
+    try {
+      const path = jsonl('parts.jsonl', [claudeLine('user', at(0), LEAD + TEAMMATE.replace('example-city.', 'example-city.' + ' verified'.repeat(4000))),
+        ...[1, 2, 3].map(i => claudeLine('user', at(i), `Prompt ${i}.` + ' sample'.repeat(4500)))]);
+      const parts = () => engine.executeRaw<{ slug: string; marked: boolean }>(
+        "SELECT slug, (frontmatter->'speaker_owner') IS NOT NULL AS marked FROM pages WHERE source_id = 'default' AND deleted_at IS NULL ORDER BY (frontmatter->'transcript_import'->>'part')::int");
+      await ingest([path]);
+      const first = await parts();
+      expect(first.map(p => p.marked)).toEqual([false, true, true, true]);
+      expect((await ingest([path])).pages.imported).toBe(0);
+      expect(await parts()).toEqual(first);
+      await engine.executeRaw("INSERT INTO page_purges(source_id, content_hash, slug) SELECT source_id, content_hash, slug FROM pages WHERE slug = $1 AND source_id = 'default'", [first[2]!.slug]);
+      await engine.deletePage(first[2]!.slug, { sourceId: 'default' });
+      await ingest([path]);
+      expect(await parts()).toEqual(first.filter((_, i) => i !== 2));
+    } finally {
+      await engine.executeRaw('DELETE FROM page_purges');
+      await engine.unsetConfig('pages.max_bytes');
+    }
+  });
+
+  test('a session that began with a teammate\'s message credits the owner with what they type later', async () => {
+    const lines = [claudeLine('user', at(0), LEAD + TEAMMATE), claudeLine('assistant', at(1), 'Noted.')];
+    await ingest([jsonl('grows.jsonl', lines)]);
+    expect((await page('team-lead')).status).toBe('absent');
+    await ingest([jsonl('grows.jsonl', [...lines, claudeLine('user', at(2), PROMPT)])]);
+    expect(await page('team-lead')).toMatchObject({ status: 'trusted', owner: { turns: 1 } });
+  });
+
   test('a fact with no named subject stays the owner\'s when only a teammate spoke beside them', async () => {
     await importFromContent(engine, 'people/alice-example', '---\ntype: person\ntitle: Alice Example\nemails: [alice@example.com]\n---\n\nBrain owner.\n', { noEmbed: true, sourceId: 'default' });
     await ingest([jsonl('lead.jsonl', leadLines)]);

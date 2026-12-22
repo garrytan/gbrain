@@ -742,13 +742,16 @@ export async function transcriptPageCeiling(engine: BrainEngine): Promise<number
  * split session (deleting its parts): when part 1's own fields are not
  * trusted, a part 2 at part 1's slug plus `-p2` counts whoever wrote it. A `part_bytes` is accepted only between PART_TARGET_BYTES
  * (or the ceiling, when that is lower) and the current ceiling.
+ *
+ * `unmarked` is a session saved before `speaker_owner` existed, which stays without it. A first part with only another
+ * agent's words has no marker either; its `owner_turns: 0` tells the two apart, so the later parts keep theirs (#12768).
  */
 async function storedTranscriptLayout(engine: BrainEngine, sourceId: string, meta: ParsedSession['meta'], pageCeiling: number, provider?: string):
   Promise<{ layout: TranscriptLayout; partTargetBytes: number; existingSlug: string | null; titleOverCap: boolean; unmarked: boolean }> {
   const [first, second] = [transcriptPartId(meta, 1, provider), transcriptPartId(meta, 2, provider)];
   const rows = await engine.executeRaw<{ slug: string; title: string; fid: string; ti: unknown; trusted: boolean; marked: boolean }>(
     `SELECT p.slug, p.title, p.frontmatter->>'id' AS fid, p.frontmatter->'transcript_import' AS ti,
-            (p.frontmatter->'${SPEAKER_OWNER_KEY}') IS NOT NULL AS marked,
+            ((p.frontmatter->'${SPEAKER_OWNER_KEY}') IS NOT NULL OR p.frontmatter->'transcript_import'->>'owner_turns' = '0') AS marked,
             ${importerWroteLiveTextSql('p', '$4', { legacy: true })} AS trusted
        FROM pages p
       WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.frontmatter->>'id' IN ($2, $3) ORDER BY p.id`,

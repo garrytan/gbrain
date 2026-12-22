@@ -485,6 +485,8 @@ export function renderSessionParts(
     const imperatives = single || !redacted.imperativeFlags
       ? imperativesFlagged
       : new Set(group.filter((b) => redacted.imperativeFlags![b.message]).map((b) => b.message)).size;
+    const spoken = [...new Set(group.map((b) => b.message))].map((i) => messages[i]!);
+    const owner = opts.owner && meta.ownerBasis ? speakerOwnerOf(spoken, meta.ownerBasis, opts.owner.member) : null;
     const fm: Record<string, unknown> = {
       type: 'conversation',
       title: partTitle(part),
@@ -498,10 +500,10 @@ export function renderSessionParts(
         part,
         ...(single ? { of: 1 } : { part_bytes: partTargetBytes }),
         ...(imperatives > 0 ? { imperatives_flagged: imperatives } : {}),
+        ...(opts.owner && (meta.ownerBasis ?? meta.savedOwnerBasis) && !owner && spoken.some((m) => m.fromAgent) ? { owner_turns: 0 } : {}),
       },
     };
     if (opts.provider !== undefined) fm.trust_tier = 'external_untrusted';
-    const owner = opts.owner && meta.ownerBasis ? speakerOwnerOf([...new Set(group.map((b) => b.message))].map((i) => messages[i]!), meta.ownerBasis, opts.owner.member) : null;
     if (owner) fm[SPEAKER_OWNER_KEY] = owner;
     const body = group.map((b) => b.text).join('\n\n');
     return { slug, content: renderPartContent(fm, body), frontmatterId, part, frontmatter: fm, body };
