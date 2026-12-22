@@ -90,13 +90,20 @@ describe.skipIf(!testBackends().includes('postgres'))('#12976 machines sharing o
     };
     await refused('notes/gap', 'default');
     // The retired machine cannot take itself off the list, by a preview or at its own terminal, nor retire another owner.
-    for (const args of [[], ['--owner-host', hostId(a)], ['--owner-host', hostId(c)]]) {
-      expect(JSON.parse((await cli(a, [...RETIRE, ...args, '--dry-run', '--json'])).stdout)).toMatchObject({ code: 'owner_retired' });
-    }
-    const { admin_state } = await ok(a, ['sources', 'writer', 'status', '--json']);
-    expect((await atTerminal(a, `gbrain ${RETIRE.join(' ')} --admin-intent writer_deactivate --expected-state ${admin_state}`, 'retire')).code).not.toBe(0);
-    expect(JSON.parse((await cli(a, ['sources', 'writer', 'deactivate', '--admin-intent', 'writer_deactivate', '--expected-state', admin_state, '--json'])).stdout)).toMatchObject({ code: 'owner_retired' });
-    expect(await engine.executeRaw('SELECT retired_hosts::text[] AS hosts FROM persistence_brain')).toEqual([{ hosts: [hostId(a)] }]);
+    const cannotEndOwnership = async () => {
+      const owners = "SELECT b.enabled, b.retired_hosts::text[] AS hosts, w.id::text AS worktree, w.state, w.owner_host_id::text AS owner FROM persistence_brain b, persistence_worktrees w WHERE w.state<>'retired' ORDER BY w.id";
+      const before = await engine.executeRaw<{ enabled: boolean; hosts: string[] }>(owners);
+      expect(before[0]).toMatchObject({ enabled: true, hosts: [hostId(a)] });
+      for (const args of [[], ...[a, b, c].map(home => ['--owner-host', hostId(home)])]) {
+        expect(JSON.parse((await cli(a, [...RETIRE, ...args, '--dry-run', '--json'])).stdout)).toMatchObject({ code: 'owner_retired' });
+      }
+      const { admin_state } = await ok(a, ['sources', 'writer', 'status', '--json']);
+      for (const [args, answer] of [['', 'retire'], [` --owner-host ${hostId(c)}`, hostId(c).slice(0, 8)]])
+        expect((await atTerminal(a, `gbrain ${RETIRE.join(' ')}${args} --admin-intent writer_deactivate --expected-state ${admin_state}`, answer)).code).not.toBe(0);
+      expect(JSON.parse((await cli(a, ['sources', 'writer', 'deactivate', '--admin-intent', 'writer_deactivate', '--expected-state', admin_state, '--json'])).stdout)).toMatchObject({ code: 'owner_retired' });
+      expect(await engine.executeRaw(owners)).toEqual(before);
+    };
+    await cannotEndOwnership();
     await refused('notes/elsewhere', 'other');
     expect((await put(c, 'notes/third', 'Third.', 'other')).code).toBe(0);
     // Nothing owns the source until this machine claims it, and a rerun is safe and says so.
@@ -116,10 +123,14 @@ describe.skipIf(!testBackends().includes('postgres'))('#12976 machines sharing o
     await refused('notes/after-claim', 'default');
 
     const prepared = await admin(b, 'writer_transfer_prepare', ['transfer', 'prepare', 'default']);
+    // A transfer that waits to be accepted opens only its own acceptance to a retired machine.
+    await cannotEndOwnership();
     rmSync(join(a, 'brain', 'notes'), { recursive: true }); cpSync(join(b, 'brain', 'notes'), join(a, 'brain', 'notes'), { recursive: true });
     await admin(a, 'writer_transfer_accept', ['transfer', 'accept', 'default', '--path', join(a, 'brain'), '--expected-epoch', String(prepared.owner_epoch), '--manifest', prepared.manifest.digest]);
     expect((await put(a, 'notes/back', 'Back.')).code).toBe(0);
     expect(await page_('notes/back')).toEqual(['Back.']);
+    // Back in, it still cannot name a machine that owns nothing and end another one's ownership instead.
+    expect(JSON.parse((await cli(a, [...RETIRE, '--owner-host', hostId(b), '--dry-run', '--json'])).stdout)).toMatchObject({ code: 'invalid_params' });
   }, 600_000);
 
   for (const older of [false, true]) test(`until a person confirms, nothing changes in the database, Git or the owner record${older ? ', on a brain older than the fence' : ''}`, async () => {

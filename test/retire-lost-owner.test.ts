@@ -383,6 +383,12 @@ describe('#12976 the fence', () => {
     await expect(engine.executeRaw("UPDATE persistence_worktrees SET owner_host_id=$1::uuid WHERE state='active'", [old])).rejects.toThrow('owner_retired');
     await on(oldHome, async () => { await expect(claimWorktree(engine, 'default', root)).rejects.toMatchObject({ code: 'owner_retired' }); });
     await engine.executeRaw("UPDATE persistence_worktrees SET state='draining' WHERE state='active'");
+    // While a transfer waits to be accepted, the old id still ends nobody's ownership.
+    await on(oldHome, async () => {
+      await expect(deactivatePersistence(engine)).rejects.toMatchObject({ code: 'owner_retired' });
+      await expect(claimWorktree(engine, 'default', root)).rejects.toMatchObject({ code: 'owner_retired' });
+      await expect(retire({ dryRun: true, retireLostOwner: { copiedIdentity: false, ownerHost: randomUUID() } })).rejects.toMatchObject({ code: 'invalid_params' });
+    });
     await engine.executeRaw("UPDATE persistence_worktrees SET owner_host_id=$1::uuid,state='active' WHERE state='draining'", [old]);
     await on(oldHome, async () => {
       await write('no-folder', 'put_page', { slug: 'notes/readmitted', content: page('Back', 'Back.') });

@@ -17,9 +17,9 @@ export async function readRetiredHosts(engine: RawSql): Promise<string[]> {
   return row?.hosts ?? [];
 }
 
-/** True while a transfer is prepared, or once `host` owns a live worktree again. */
-export async function retiredHostReadmitted(engine: RawSql, host: string): Promise<boolean> {
-  return (await engine.executeRaw("SELECT 1 FROM persistence_worktrees WHERE state='draining' OR owner_host_id=$1::uuid AND state<>'retired' LIMIT 1", [host])).length > 0;
+/** True once `host` owns a live worktree again. `connecting` also counts any prepared transfer, since accepting one needs an open brain; nothing else may. */
+export async function retiredHostReadmitted(engine: RawSql, host: string, connecting = false): Promise<boolean> {
+  return (await engine.executeRaw("SELECT 1 FROM persistence_worktrees WHERE $2::boolean AND state='draining' OR owner_host_id=$1::uuid AND state<>'retired' LIMIT 1", [host, connecting])).length > 0;
 }
 
 export async function readOwnedWorktrees(engine: RawSql): Promise<Array<{ id: string; owner: string; sources: string[] | null }>> {

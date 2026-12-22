@@ -29,7 +29,7 @@ export async function registerManagedFilesystemEngine(engine: RootsEngine, datab
   const existing = datastoreState.get(key);
   datastoreState.set(key, { ...existing, path: databasePath });
   if (existing?.suppressConnectRefresh || !await engine.hasPersistenceTable('persistence_brain')) return;
-  await (await import('./owner-retirement.ts')).assertHostNotRetired(engine as BrainEngine);
+  await (await import('./owner-retirement.ts')).assertHostNotRetired(engine as BrainEngine, true);
   await refreshManagedFilesystemRoots(engine, databasePath);
 }
 function encloses(root: string, path: string): boolean {

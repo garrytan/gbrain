@@ -50,11 +50,11 @@ export interface RetirementRequest { copiedIdentity: boolean; ownerHost?: string
 export interface RetirementPlan { owners: LostOwner[]; worktrees: string[]; copiedIdentity: boolean; shared: boolean }
 
 /** Refuses to open a brain whose ownership moved off this host; on PGLite that also covers a write outside the journal. */
-export async function assertHostNotRetired(engine: BrainEngine): Promise<void> {
+export async function assertHostNotRetired(engine: BrainEngine, connecting = false): Promise<void> {
   const hosts = await readRetiredHosts(engine);
   const host = hosts.length ? existingHostIdFor(engine) : null;
   if (!host || !hosts.includes(host)) return;
-  if (await retiredHostReadmitted(engine, host)) return;
+  if (await retiredHostReadmitted(engine, host, connecting)) return;
   throw ownerRetired(!hasCapability(engine, 'single_owner'));
 }
 
@@ -73,7 +73,7 @@ export async function planOwnerRetirement(engine: BrainEngine, { copiedIdentity,
   if (shared && self && retired.includes(self) && !await retiredHostReadmitted(engine, self)) throw ownerRetired(true); // only the current owner's transfer lets it back
   if (shared && !lost.length && retired.length && !(ownerHost && !retired.includes(ownerHost))) throw refuse('That machine is already retired.',
     'Claim each source it owned for this machine: gbrain sources writer claim <source> --path <folder>. Then gbrain repair failed-writes lists the writes that waited for it.');
-  if (!lost.length && !(self && retired.includes(self))) {
+  if (!lost.length && (shared || ownerHost || !(self && retired.includes(self)))) {
     throw rows.some(row => row.owner === self) && !ownerHost ? refuse('This machine has the same gbrain id as the owner, so there is no other owner to retire.',
       'If this machine is a copy of another one (its GBRAIN_HOME folder or the whole virtual machine), both carry one id: add --copied-identity to give this machine its own id and retire the old one. Otherwise this machine is the owner and needs no retirement.')
       : refuse(ownerHost ? `No other machine with the id ${ownerHost} owns a worktree of this brain, so there is nothing to retire.` : 'No machine owns a worktree of this brain, so there is nothing to retire.', 'Read the owners with the command in fix; a source nobody owns is claimed by the first write (PGLite) or gbrain sources writer claim (Postgres).');
