@@ -13,7 +13,7 @@ This design extends GBrain's existing Git-canonical `pages`, `links`, access con
 
 ## User Scenarios
 
-1. **Revisit & extend an atom without data loss:** Open an existing atom, add a second use, and correct an interpretation. Its stable `atom_id`, original evidence, provenance, legacy editorial fields, and both uses survive round-trip and automated re-extraction.
+1. **Revisit & extend an atom without data loss:** Open an existing atom, add a second use, and correct an interpretation. Its stable `atom_id`, original evidence, provenance, legacy editorial fields, and both uses survive frontmatter round-trip (curated-atom preservation across automated re-extraction ships in PR 3).
 2. **Paraphrase search to edition-verified playback:** Ask by paraphrase for a demonstration inside an archive containing two near-identical editions, open and play the exact `[start_ms, end_ms)` interval, and follow links back to related atoms. Changed editions fail closed until realigned; revoked grants and absent evidence never leak existence or mis-seek.
 3. **Cross-modal silent gesture & channel separation:** Retrieve a revealing silent gesture from an idea and recover the idea from the clip. On montage footage, keep visual observations strictly separated from spoken narration and preserve unknown archival provenance as `"unknown"`.
 4. **Cited composition with live revocation:** Compose a cited sequence combining film, text, and a conflicting source; correct or revoke one source and verify removal or warning across derived outputs, graph edges, exports, and caches. Suggested analogies never auto-upgrade to documented influence.
@@ -39,7 +39,7 @@ Legacy `atom_type` (`insight`, `anecdote`, `quote`, `framework`, `statistic`, `s
 
 - **Top-level `visibility` (`"private" | "world"`) and top-level `readable_by` are the sole read-ACL fields.**
 - Nested `rights.visibility` and `rights.readable_by` are rejected fail-closed with `invalid_atom_frontmatter` (`reason: "nested_acl_forbidden"`, exit 2).
-- `rights.publication` is strictly additive (`"internal-only" | "review-required" | "publishable"`) and defaults fail-closed to `"internal-only"` when omitted. Automated preservation never loosens a stricter publication setting.
+- `rights.publication` is strictly additive (`"internal-only" | "review-required" | "publishable"`) and defaults fail-closed to `"internal-only"` when omitted. Curated-atom preservation across automated re-extraction (never loosening a stricter publication setting) ships in PR 3; in PR 1, automated re-extraction that rewrites an extractor-owned atom drops `atom/v2` fields while an omitted `rights.publication` still reads fail-closed as `"internal-only"`.
 - Every canonicalized `sources[].asset_page_slug` is mirrored into `derived_from` (without synthesizing `source_slug` on hand-written atoms) so existing origin-lineage checks in `private-visibility.ts` hide derived atoms whenever a referenced asset page is restricted or revoked; source-asset rename tracking across `derived_from` is deferred to the PR 2 migration so `private-visibility.ts` stays byte-pinned with the Rust engine privacy query.
 
 ## Versioned Locators & Canonical `cit:v1:` URIs
