@@ -51,7 +51,7 @@ import { isWriteTargetContained } from './path-confine.ts';
 import { createProgress, startHeartbeat } from './progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from './cli-options.ts';
 import { replaceableFile } from './facts/file-body-guard.ts';
-import { fileWithoutPage, planPageFileRemoval } from './connectors/page-file-removal.ts';
+import { fileWithoutPage, planPageFileRemovals } from './connectors/page-file-removal.ts';
 import { assertInlineBody } from './page-body/page-shape.ts';
 import { OperationError } from './ops/contract.ts';
 import { isWriteThroughDisabled } from './write-through.ts';
@@ -1002,8 +1002,8 @@ async function importPage(
   return { slug: result.slug, chunks: result.chunks, status: result.status === 'imported' ? 'imported' : 'skipped' };
 }
 
-const planItemFileRemoval = (deps: GitHubSyncDeps, relPath: string, slug: string) =>
-  planPageFileRemoval({ engine: deps.engine, sourceId: deps.sourceId, dir: deps.cfg.dir, tag: 'github', log: line => deps.client.log?.(line) }, relPath, [slug]);
+const planItemFileRemovals = (deps: GitHubSyncDeps, files: Array<{ relPath: string; slugs: string[] }>) =>
+  planPageFileRemovals({ engine: deps.engine, sourceId: deps.sourceId, dir: deps.cfg.dir, tag: 'github', log: line => deps.client.log?.(line) }, files);
 
 async function deleteStalePages(
   deps: GitHubSyncDeps,
@@ -1048,13 +1048,9 @@ async function deleteStalePages(
     const batch = plan.staleSlugs.slice(i, i + batchSize);
     // We own these files (unlike git sources): remove them so a re-add of
     // the same number starts from a clean page.
-    const removals: Array<() => void> = [];
-    for (const slug of batch) {
-      const rel = bySlug.get(slug);
-      if (rel) removals.push(await planItemFileRemoval(deps, rel, slug));
-    }
+    const removeFiles = await planItemFileRemovals(deps, batch.flatMap(slug => bySlug.get(slug) ? [{ relPath: bySlug.get(slug)!, slugs: [slug] }] : []));
     await deps.engine.deletePages(batch, { sourceId: deps.sourceId });
-    for (const removeFile of removals) removeFile();
+    removeFiles();
   }
   summary.deleted += plan.staleSlugs.length;
 }
@@ -1423,7 +1419,7 @@ async function refreshSingleItem(
       for (const row of rows) if (await deps.managed.delete(row.slug, relative(deps.cfg.dir, filePath).replace(/\\/g, '/'))) summary.deleted++;
       return;
     }
-    const removeFile = await planItemFileRemoval(deps, relative(deps.cfg.dir, filePath).replace(/\\/g, '/'), slug);
+    const removeFile = await planItemFileRemovals(deps, [{ relPath: relative(deps.cfg.dir, filePath).replace(/\\/g, '/'), slugs: [slug] }]);
     if (rows.length > 0) {
       await deps.engine.deletePages([slug], { sourceId: deps.sourceId });
       summary.deleted += rows.length;

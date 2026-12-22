@@ -39,8 +39,14 @@ async function onlyStoredText(source: PageFileSource, slug: string, file: string
 
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
-/** Call it before the rows of `slugs`, the pages recorded at `relPath`, are deleted, and what it returns once they are. */
-export async function planPageFileRemoval(source: PageFileSource, relPath: string, slugs: readonly string[]): Promise<() => void> {
+/** Call it before the pages' rows are deleted, and what it returns once they are. `slugs`: the pages recorded at `relPath`. */
+export async function planPageFileRemovals(source: PageFileSource, files: ReadonlyArray<{ relPath: string; slugs: readonly string[] }>): Promise<() => void> {
+  const removals: Array<() => void> = [];
+  for (const { relPath, slugs } of files) removals.push(await planRemoval(source, relPath, slugs));
+  return () => { for (const removeFile of removals) removeFile(); };
+}
+
+async function planRemoval(source: PageFileSource, relPath: string, slugs: readonly string[]): Promise<() => void> {
   const file = join(source.dir, relPath);
   const stays = (why: string) => () => source.log(`[${source.tag}] the page of ${relPath} left the brain. Its file ${file} stays: ${why}. Delete it yourself once you no longer need it.`);
   let bytes: Buffer;

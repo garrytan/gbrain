@@ -14,7 +14,7 @@ import { connectorRender } from '../connectors/connector-text.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { atomicWriteFileSync, mkdirPrivate } from '../atomic-write.ts';
 import { replaceableFile } from '../facts/file-body-guard.ts';
-import { fileWithoutPage, planPageFileRemoval } from '../connectors/page-file-removal.ts';
+import { fileWithoutPage, planPageFileRemovals } from '../connectors/page-file-removal.ts';
 import { carryStoredFences, withStoredFactsFence } from '../connectors/fence-carry.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -350,7 +350,8 @@ export async function deletePageByRelPath(
     for (const row of rows) if (await deps.managed.delete(row.slug, relPath)) summary.deleted++;
     return;
   }
-  const removeFile = await planPageFileRemoval({ engine: deps.engine, sourceId: deps.sourceId, dir: deps.cfg.dir, tag: 'google', log: deps.log }, relPath, rows.length ? rows.map((r) => r.slug) : [slugifyPath(relPath)]);
+  const removeFile = await planPageFileRemovals({ engine: deps.engine, sourceId: deps.sourceId, dir: deps.cfg.dir, tag: 'google', log: deps.log },
+    [{ relPath, slugs: rows.length ? rows.map((r) => r.slug) : [slugifyPath(relPath)] }]);
   if (rows.length > 0) {
     await deps.engine.deletePages(rows.map((r) => r.slug), { sourceId: deps.sourceId });
     summary.deleted += rows.length;
