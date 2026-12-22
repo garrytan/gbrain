@@ -529,6 +529,22 @@ describe('enrichment', () => {
     expect((await b.engine.getPage(PERSON, { sourceId: 'default' }))!.compiled_truth.includes('leads the launch')).toBe(published);
   }), 120_000);
 
+  test('a private page that takes a supporting slug between two reads is never sent to the model', () => brain(async b => {
+    await person(b);
+    await put(b, 'notes/other', '---\ntype: note\ntitle: Other note\nvisibility: private\n---\n\n[[people/alice-example]] hid the quartz-heron budget from everyone else on the team.');
+    let reads = 0;
+    const engine = Object.create(b.engine, { getBacklinks: { value: async (...args: Parameters<BrainEngine['getBacklinks']>) => {
+      const rows = await b.engine.getBacklinks(...args);
+      if (++reads === 1) await swapSlug(b);
+      return rows;
+    } } }) as BrainEngine;
+    let prompt = '';
+    await enrich(engine, async (input?: { user: string }) => { prompt = input?.user ?? ''; return PROSE; });
+    expect(reads).toBe(2);
+    expect(prompt).toContain('notes/n2');
+    expect(prompt).not.toContain('quartz-heron');
+  }), 120_000);
+
   test('a supporting page that swaps its slug while the evidence is being read is not mistaken for the page that took it', () => brain(async b => {
     await person(b);
     await put(b, 'notes/other', '---\ntype: note\ntitle: Other note\n---\n\nSomething else.');
@@ -540,8 +556,8 @@ describe('enrichment', () => {
     } } }) as BrainEngine;
     let prompt = '';
     const result = await enrich(engine, async (input?: { user: string }) => { prompt = input?.user ?? ''; return PROSE; });
-    expect({ swapped, asked: prompt.includes('notes/n1') }).toEqual({ swapped: true, asked: true });
-    expect(result).toMatchObject({ pages_enriched: 0, pages_skipped_evidence_narrowed: 1 });
+    expect({ swapped, others: prompt.includes('notes/n2'), swappedPage: prompt.includes('notes/n1') }).toEqual({ swapped: true, others: true, swappedPage: false });
+    expect(result).toMatchObject({ pages_enriched: 1 });
   }), 120_000);
 
   test.each([[1, 'inside the admission'], [4, 'before the save is repeated']])('evidence purged after %i lost connection(s), %s, is never published', (drops) => brain(async b => {

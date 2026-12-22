@@ -31,7 +31,7 @@
 
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../core/engine.ts';
-import type { EnrichCandidate, PageType } from '../core/types.ts';
+import type { EnrichCandidate, Link, PageType } from '../core/types.ts';
 import { operations, OperationError } from '../core/operations.ts';
 import { provesNotAdmitted } from '../core/ops/contract.ts';
 import { beginPaidCall, endPaidCall, mayAskAgain, paidCallUnknown, readPaidCall, readPurgeEpoch, savePaidAnswer, type PaidCallKey } from '../core/ai/paid-call.ts';
@@ -387,9 +387,11 @@ async function retrieveEvidence(
   // 2. Inbound-link context — how OTHER pages describe this entity, from pages every reader of this one reads.
   try {
     // Contexts as a remote reader reads them: an excerpt next to a facts or takes fence loses its private and held rows.
-    // The pages are identified before their text is read, so one that swaps its slug in between no longer matches at publication.
-    const readable = (await readableEvidence(engine, sourceId, slug, (await engine.getBacklinks(slug, { sourceId })).flatMap((l) => [l.from_slug, l.origin_slug ?? '']), [])).pages;
+    // Rows name pages by slug only, so a slug counts when the same readable page held it before and after the text was read.
+    const pagesOf = async (links: Link[]) => (await readableEvidence(engine, sourceId, slug, links.flatMap((l) => [l.from_slug, l.origin_slug ?? '']), [])).pages;
+    const before = await pagesOf(await engine.getBacklinks(slug, { sourceId }));
     const rows = await worldLinkContexts(engine, true, await engine.getBacklinks(slug, { sourceId }), storedEdge);
+    const readable = new Map([...await pagesOf(rows)].filter(([from, page]) => before.get(from)?.id === page.id));
     let n = 0;
     for (const l of rows) {
       if (n >= BACKLINK_LIMIT) break;
