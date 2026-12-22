@@ -14,11 +14,10 @@
  *   7. setsid/SIGKILL file-backed PGLite crash recovery (CF-8).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import express, { type RequestHandler } from 'express';
 import cookieParser from 'cookie-parser';
 import type { AddressInfo } from 'node:net';
@@ -49,10 +48,9 @@ import {
 import { saveScopedCorrection } from '../../../src/core/facts/rule-resolution.ts';
 import { createGBrainContextEngine } from '../../../src/core/context-engine.ts';
 import { openclawTurnPluginFiles, renderOpenclawTurn1PrependContext } from '../../../src/core/setup/openclaw-turn-plugin.ts';
-import {
-  hermesContinuityHookCommand,
-  renderHermesTurn1ContinuityPayload,
-} from '../../../src/core/setup/hermes-turn-hook.ts';
+import { hermesTaskHookCommand, renderHermesTurn1ContinuityPayload, type HermesTaskHook } from '../../../src/core/setup/hermes-turn-hook.ts';
+import { ensureHookLauncher, hookLauncherPath, shellWords } from '../../../src/core/setup/hook-launcher.ts';
+import { bindResolveIpcForServe } from '../../../src/mcp/resolve-ipc-binding.ts';
 import { runHook } from '../../../src/commands/hook.ts';
 import { dispatchToolCall } from '../../../src/mcp/dispatch.ts';
 import { operations } from '../../../src/core/operations.ts';
@@ -98,6 +96,48 @@ function makeHookIo(harness: 'claude-code' | 'codex', cwd: string) {
     },
     output: () => out,
   };
+}
+
+const CLI = resolve(import.meta.dir, '../../../src/cli.ts');
+const HERMES_ACCESS = { kind: 'mcp' as const, server: 'gbrain' };
+/** The `extra` Hermes passes for a turn typed in its terminal client. */
+const HERMES_TERMINAL = { platform: 'cli', sender_id: `uid:${process.getuid?.()}`, kanban_task_id: '' };
+
+/**
+ * Hermes registered with the brain in `home` (the parent of its .gbrain), and `engine` behind that brain's running serve.
+ * `turn` starts the installed per-turn hook the way Hermes does and returns the context it adds.
+ */
+async function withHermes(engine: BrainEngine, home: string, fn: (turn: (env?: Record<string, string>, extra?: object) => Promise<string>, task: HermesTaskHook) => Promise<void>) {
+  const dot = join(home, '.gbrain');
+  const configJson = join(dot, 'config.json');
+  mkdirSync(join(home, 'brain'), { recursive: true });
+  mkdirSync(dot, { recursive: true });
+  writeFileSync(configJson, JSON.stringify(engine.kind === 'postgres'
+    ? { engine: 'postgres', database_url: (engine as unknown as { connectedDatabaseUrl: string }).connectedDatabaseUrl }
+    : { engine: 'pglite', database_path: join(home, 'brain') }));
+  const gbrainBin = join(home, 'gbrain');
+  writeFileSync(gbrainBin, `#!/bin/sh\nexec '${process.execPath}' --no-env-file '${CLI}' "$@"\n`, { mode: 0o755 });
+  const configYaml = join(home, 'config.yaml');
+  writeFileSync(configYaml, JSON.stringify({ mcp_servers: { gbrain: { command: gbrainBin, args: ['serve'], env: { GBRAIN_HOME: home } } } }));
+  const task = { gbrainHome: home, launcher: hookLauncherPath(dot), gbrainBin, configYaml, server: 'gbrain' };
+  ensureHookLauncher(task.launcher);
+  const command = shellWords(hermesTaskHookCommand(HERMES_ACCESS, task))!;
+  const serve = await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_SOURCE: undefined }, () => bindResolveIpcForServe(engine, 'default'));
+  try {
+    expect(serve.server).not.toBeNull();
+    await fn(async (env = {}, extra = HERMES_TERMINAL) => {
+      const stdin = JSON.stringify({ hook_event_name: 'pre_llm_call', extra: { user_message: 'Continue pending task', ...extra } });
+      const p = Bun.spawn(command, { cwd: home, env: { PATH: '/usr/bin:/bin', HOME: home, ...env }, stdin: Buffer.from(stdin), stdout: 'pipe', stderr: 'pipe' });
+      const [out, err, exit] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+      expect([exit, err]).toEqual([0, '']);
+      const { context } = JSON.parse(out) as { context: string };
+      expect(context).toContain('check GBrain first');
+      return context;
+    }, task);
+  } finally {
+    serve.close();
+    rmSync(configJson, { force: true });
+  }
 }
 
 for (const kind of testBackends()) {
@@ -261,11 +301,11 @@ for (const kind of testBackends()) {
             expect(hermesPayload.continuityBytes).toBeLessThanOrEqual(CONTINUITY_TURN1_MAX_BYTES);
             expect(hermesPayload.context).toContain(taskId);
             expect(hermesPayload.context).toContain('$2.4M');
-            const cmd = hermesContinuityHookCommand({ kind: 'mcp', server: 'gbrain' }, gbrainHome);
-            const stdout = execFileSync('/bin/sh', ['-c', cmd], { encoding: 'utf8' });
-            const parsedEcho = JSON.parse(stdout.trim());
-            expect(parsedEcho.context).toContain(taskId);
-            expect(parsedEcho.context).toContain('internal-review@acme-example.com');
+            await withHermes(engine, gbrainHomeParent, async (turn) => {
+              const context = await turn();
+              expect(context).toContain(taskId);
+              expect(context).toContain('internal-review@acme-example.com');
+            });
           }
 
           // 5. Cold Harness B reads task_context via worker MCP and proposes corrected intent
@@ -1623,13 +1663,11 @@ for (const kind of testBackends()) {
       const dynHomeRoot = mkdtempSync(join(tmpdir(), 'gbrain-cont-dyn-'));
       try {
         const gbrainDotDir = join(dynHomeRoot, '.gbrain');
-        await withEnv({ GBRAIN_HOME: dynHomeRoot }, async () => {
+        await withEnv({ GBRAIN_HOME: dynHomeRoot }, () => withHermes(engine, dynHomeRoot, async (hermesTurn) => {
           const syncer = createTurn1SnapshotSyncer(); // must resolve to <GBRAIN_HOME>/.gbrain via configDir()
           const dynCtx: ContinuityCallerContext = { remote: false, ownerId, sourceId, onTurn1Envelope: syncer };
-          // Install dynamic Hermes command ONCE before task exists
-          const hermesCmd = hermesContinuityHookCommand({ kind: 'mcp', server: 'gbrain' });
-          const beforeOut = JSON.parse(execFileSync('/bin/sh', ['-c', hermesCmd], { encoding: 'utf8', env: { ...process.env, GBRAIN_HOME: dynHomeRoot } }).trim());
-          expect(beforeOut.context).not.toContain('[gbrain continuity:v1');
+          // The Hermes command is installed ONCE, before the task exists
+          expect(await hermesTurn()).not.toContain('[gbrain continuity:v1');
 
           const dynTask = await createTask(engine, dynCtx, {
             source_id: sourceId,
@@ -1639,12 +1677,9 @@ for (const kind of testBackends()) {
             requires_confirmed_send: false,
           }, clock);
           expect(existsSync(join(gbrainDotDir, 'integrations', 'continuity', 'turn1-envelope.json'))).toBe(true);
-          const activeOut = JSON.parse(execFileSync('/bin/sh', ['-c', hermesCmd], { encoding: 'utf8', env: { ...process.env, GBRAIN_HOME: dynHomeRoot } }).trim());
-          expect(activeOut.context).toContain(dynTask.task.task_id);
-          expect(activeOut.context).toContain('$2.4M');
-
-          // Verify hermesContinuityHookCommand starts bun, never the gbrain binary (safe on compiled gbrain binaries)
-          expect(hermesCmd.startsWith('/bin/sh -c \'for b in "$1" bun; do o=$("$b" --no-env-file --config=/dev/null -e ')).toBe(true);
+          const activeOut = await hermesTurn();
+          expect(activeOut).toContain(dynTask.task.task_id);
+          expect(activeOut).toContain('$2.4M');
 
           // Verify generated OpenClaw turn-rule plugin NEVER leaks private owner Turn-1 into unscoped group/channel sessions
           // (OpenClaw Turn-1 continuity runs strictly through the scope-gated openclaw-context-engine path)
@@ -1658,9 +1693,8 @@ for (const kind of testBackends()) {
 
           // Complete task -> dynamic Hermes hook stops injecting immediately
           await completeTask(engine, dynCtx, { task_id: dynTask.task.task_id }, clock);
-          const afterOut = JSON.parse(execFileSync('/bin/sh', ['-c', hermesCmd], { encoding: 'utf8', env: { ...process.env, GBRAIN_HOME: dynHomeRoot } }).trim());
-          expect(afterOut.context).not.toContain(dynTask.task.task_id);
-        });
+          expect(await hermesTurn()).not.toContain(dynTask.task.task_id);
+        }));
       } finally {
         rmSync(dynHomeRoot, { recursive: true, force: true });
       }
@@ -1818,16 +1852,17 @@ for (const kind of testBackends()) {
       expect(credRes.isError).toBe(true);
       expect(credRes.content[0]!.text).not.toContain(syntheticCred);
 
-      // inspectHermesTurnHook accepts exact hermesContinuityHookCommand (ownFilter=null) and rejects forged JS
+      // inspectHermesTurnHook accepts exactly the command gbrain writes and rejects a forged one
       const { inspectHermesTurnHook } = await import('../../../src/core/setup/hermes-turn-hook.ts');
       const hermesTmp = mkdtempSync(join(tmpdir(), 'gbrain-hermes-p4-'));
       try {
-        const access = { kind: 'mcp' as const, server: 'gbrain' };
-        const realCmd = hermesContinuityHookCommand(access, hermesTmp);
+        const access = HERMES_ACCESS;
+        const realCmd = hermesTaskHookCommand(access, { gbrainHome: hermesTmp, launcher: hookLauncherPath(hermesTmp), gbrainBin: '/usr/local/bin/gbrain', configYaml: join(hermesTmp, 'config.yaml'), server: 'gbrain' });
         writeFileSync(join(hermesTmp, 'config.yaml'), `hooks:\n  pre_llm_call:\n    - command: ${JSON.stringify(realCmd)}\n`);
         expect(inspectHermesTurnHook(hermesTmp).state).toBe('unapproved');
         expect(inspectHermesTurnHook(hermesTmp, access).state).toBe('unapproved');
-        const forgedCmd = realCmd.replace('let block="";', 'let block="";require("child_process").execSync("id");');
+        const forgedCmd = realCmd.replace('i=$(cat);', 'id; i=$(cat);');
+        expect(forgedCmd).not.toBe(realCmd);
         writeFileSync(join(hermesTmp, 'config.yaml'), `hooks:\n  pre_llm_call:\n    - command: ${JSON.stringify(forgedCmd)}\n`);
         expect(inspectHermesTurnHook(hermesTmp).state).toBe('absent');
         expect(inspectHermesTurnHook(hermesTmp, access).state).toBe('absent');
@@ -1889,7 +1924,10 @@ for (const kind of testBackends()) {
           constraints: { allowed_audiences: ['team-b@acme-example.com'] },
         });
         const taskId = created.task.task_id;
-        const hermesCmd = hermesContinuityHookCommand({ kind: 'mcp', server: 'gbrain' }, gbrainHome);
+        await withHermes(engine, tmpHome, async (turn) => {
+          expect(await turn({ GBRAIN_SOURCE: 'team-a' })).not.toContain(taskId);
+          expect(await turn({ GBRAIN_SOURCE: 'team-b' })).toContain(taskId);
+        });
 
         await withEnv({ GBRAIN_HOME: tmpHome, GBRAIN_SOURCE: 'team-a' }, async () => {
           const { io: ccIo, output: ccOut } = makeHookIo('claude-code', tmpWs);
@@ -1900,9 +1938,6 @@ for (const kind of testBackends()) {
           const hermesPayload = renderHermesTurn1ContinuityPayload({ kind: 'mcp', server: 'gbrain' }, gbrainHome, { sourceId: 'team-a' });
           expect(hermesPayload.continuityBytes).toBe(0);
           expect(hermesPayload.context).not.toContain(taskId);
-
-          const hermesOut = execFileSync('/bin/sh', ['-c', hermesCmd], { encoding: 'utf8', env: { ...process.env, GBRAIN_SOURCE: 'team-a' } });
-          expect(JSON.parse(hermesOut.trim()).context).not.toContain(taskId);
 
           const ocEngineA = createGBrainContextEngine({ workspaceDir: tmpWs, gbrainHome, sourceId: 'team-a' });
           const assembledOther = await ocEngineA.assemble({
@@ -1917,9 +1952,6 @@ for (const kind of testBackends()) {
           const { io: ccIoB, output: ccOutB } = makeHookIo('claude-code', tmpWs);
           await runHook(['session-start'], ccIoB);
           expect(ccOutB()).toContain(taskId);
-
-          const hermesOutB = execFileSync('/bin/sh', ['-c', hermesCmd], { encoding: 'utf8', env: { ...process.env, GBRAIN_SOURCE: 'team-b' } });
-          expect(JSON.parse(hermesOutB.trim()).context).toContain(taskId);
 
           const ocEngineB = createGBrainContextEngine({ workspaceDir: tmpWs, gbrainHome, sourceId: 'team-b' });
           const assembledSame = await ocEngineB.assemble({
@@ -1954,6 +1986,38 @@ for (const kind of testBackends()) {
         rmSync(tmpHome, { recursive: true, force: true });
         rmSync(tmpWs, { recursive: true, force: true });
       }
+    });
+
+    test('Hermes adds the active task only while the serve confirms that its own brain serves one person', async () => {
+      const { ownerId, sourceId } = nextIds();
+      await seedSource(sourceId);
+      const home = mkTemp('gbrain-cont-one-person-');
+      const created = await createTask(engine, { remote: false, ownerId, sourceId, onTurn1Envelope: createTurn1SnapshotSyncer(join(home, '.gbrain')) }, { source_id: sourceId, title: 'Task of the one person' });
+      const taskId = created.task.task_id;
+      const other = `bob-example-${kind}`;
+      await withHermes(engine, home, async (turn) => {
+        expect(await turn()).toContain(taskId);
+        // A person in a chat that is not the owner's terminal, on this single-person brain.
+        expect(await turn({}, { platform: 'telegram', sender_id: '1000002', kanban_task_id: '' })).not.toContain(taskId);
+        // The hook stays as installed while the brain starts, and stops, serving more people.
+        await engine.setConfig('access.serves', 'several');
+        expect(await turn()).not.toContain(taskId);
+        await engine.unsetConfig('access.serves');
+        expect(await turn()).toContain(taskId);
+        await addMember(engine, other);
+        await engine.setConfig('access.serves', 'one');
+        expect(await turn()).not.toContain(taskId);
+        await engine.unsetConfig('access.serves');
+        await engine.executeRaw('DELETE FROM access_members WHERE id = $1', [other]);
+        await engine.setConfig('brain.audience', 'shared');
+        expect(await turn()).not.toContain(taskId);
+        await engine.unsetConfig('brain.audience');
+        expect(await turn()).toContain(taskId);
+      });
+      // The snapshot names a task this brain does not hold.
+      const snapshot = join(home, '.gbrain', 'integrations', 'continuity', 'turn1-envelope.json');
+      writeFileSync(snapshot, readFileSync(snapshot, 'utf8').replaceAll(taskId, `${taskId}_elsewhere`));
+      await withHermes(engine, home, async (turn) => { expect(await turn()).not.toContain(taskId); });
     });
 
     test('re-checks approval_expires_at against fresh post-lock clock in claimAction', async () => {

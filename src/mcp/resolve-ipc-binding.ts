@@ -505,6 +505,7 @@ export async function bindResolveIpcForServe(
         });
         return (req, progress) => withRequestConfigSnapshot(engine, () => inner(req, progress));
       })(),
+      active_task: async (req) => (await import('../core/continuity/one-person-task.ts')).onePersonActiveTask(engine, req),
       ...syncHandlers,
       ...sweepHandlers,
       // GST-4183 3c-B: the harness policy hook's authoritative answer; a lean (read-only) serve cannot hold budgets.

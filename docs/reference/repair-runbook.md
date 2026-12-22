@@ -5599,15 +5599,18 @@ the install check found:
   Hermes one did with the PATH of Hermes's gateway service. A Hermes hook written
   by 0.60.877.0 to 0.60.881.0 looks for `bun` on that PATH, which has no
   `~/.bun/bin`.
-- `rule_only` (Hermes, `gbrain doctor` only): the hook adds the rule, but the
-  `bun` it names is gone, so the active task is left out.
+- `outdated` (Hermes): one of those hooks that still runs, because `bun` is on that
+  PATH too. The current hook checks more before it adds the active task
+  ([when](../mcp/HERMES.md)); run `fix.argv` once.
+- `rule_only` (Hermes, `gbrain doctor` only): the hook adds the rule but can never
+  add the active task, because Hermes's MCP entry no longer names the brain it was
+  written for, or the `gbrain`, hook launcher or Bun it starts is gone.
 - `no_rule`: the hook ran but added no rule, usually because the
   brain-first block for that harness was opted out.
 - `not_loaded`: the harness's own check does not show the hook loaded.
 
 For Hermes, `gbrain doctor` can also show `unverified`, without a warning: the
-hook was edited, or names a `bun` this shell does not have, so gbrain did not
-run it.
+hook was edited, so gbrain did not run it.
 
 Run `fix.argv` (it re-runs the install that writes the hook), then check
 with the harness's own command:

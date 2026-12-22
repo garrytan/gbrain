@@ -19,15 +19,14 @@
  * fails, the entry gbrain had before is put back with `hermes config set`, and
  * a run without GBRAIN_HOME keeps the brain the entry already points at.
  */
-import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
+import { accessSync, constants } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
-import { loadBoundedYaml } from '../core/data-frontmatter.ts';
+import { join } from 'node:path';
 import { registeredAdvertise, registeredSurface, stdioServeArgv, type RegistrationProfile } from '../core/mcp-registration.ts';
 import type { McpSurface } from '../mcp/surface.ts';
 import { bunSpawnSync } from '../core/spawn.ts';
-import { ensureHookLauncher, HOOK_LAUNCHER_NAME, hookLauncherPath } from '../core/setup/hook-launcher.ts';
-import { withHermesHookBlockSetAside } from '../core/setup/hermes-turn-hook.ts';
+import { ensureHookLauncher, hookLauncherPath } from '../core/setup/hook-launcher.ts';
+import { hermesBrainHome, isGbrainMcpEntry, readHermesMcpEntry, unmanagedHermesMcpSettings, withHermesHookBlockSetAside, type HermesTaskHook } from '../core/setup/hermes-turn-hook.ts';
 import { STDIO_MEMBER_FLAG } from '../core/stdio-member-flag.ts';
 
 export type HermesRun = (argv: string[], input: string) => { ok: boolean; output: string };
@@ -70,30 +69,7 @@ export function findHermesBin(hermesHome: string): string | null {
 
 const quote = (w: string) => (/^[A-Za-z0-9_./:=@+-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`);
 
-function readEntry(path: string, name: string): Record<string, unknown> | null {
-  if (!existsSync(path)) return null;
-  const doc = loadBoundedYaml(readFileSync(path, 'utf8')) as { mcp_servers?: Record<string, unknown> } | null;
-  const entry = doc && typeof doc === 'object' ? doc.mcp_servers?.[name] : undefined;
-  return entry && typeof entry === 'object' ? entry as Record<string, unknown> : null;
-}
-
-/** An entry gbrain wrote: its command is gbrain or gbrain's launcher. A URL or another command is the user's. */
-function ours(entry: Record<string, unknown>): boolean {
-  return typeof entry.command === 'string' && (basename(entry.command) === 'gbrain' || basename(entry.command) === HOOK_LAUNCHER_NAME);
-}
-
-const MANAGED_KEYS = new Set(['command', 'args', 'env', 'enabled', 'connect_timeout']);
-const SERVE_FLAGS = new Set(['--surface', '--advertise', STDIO_MEMBER_FLAG]);
 const canon = (v: unknown) => JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort()) : x));
-
-/** What gbrain's entry holds that setup does not carry over: keys beyond command/args/env, env beyond GBRAIN_HOME, and serve flags setup does not write. */
-function unmanaged(entry: Record<string, unknown>): string[] {
-  const args = Array.isArray(entry.args) ? entry.args.map(String) : [];
-  const rest = args.slice(args.indexOf('serve') + 1);
-  const flags = rest.filter((a, i) => !SERVE_FLAGS.has(a) && !SERVE_FLAGS.has(rest[i - 1] ?? ''));
-  const env = entry.env && typeof entry.env === 'object' ? Object.keys(entry.env).filter((k) => k !== 'GBRAIN_HOME').map((k) => `env ${k}`) : [];
-  return [...Object.keys(entry).filter((k) => !MANAGED_KEYS.has(k)), ...env, ...flags, ...(SERVE_FLAGS.has(rest.at(-1) ?? '') ? [rest.at(-1)!] : [])];
-}
 
 const tail = (s: string) => s.split('\n').filter(Boolean).slice(-3).join(' / ');
 const parseConnectTimeout = (v: unknown): number | null => {
@@ -107,8 +83,8 @@ export function syncHermesMcp(o: HermesMcpOptions): HermesMcpOutcome {
   const bin = o.bin !== undefined ? o.bin : findHermesBin(o.hermesHome);
   let command: string | undefined;
   try {
-    const entry = readEntry(path, o.name);
-    if (entry && !ours(entry)) {
+    const entry = readHermesMcpEntry(path, o.name);
+    if (entry && !isGbrainMcpEntry(entry)) {
       return { action: 'skip', path, detail: `mcp_servers.${o.name} in ${path} is not gbrain's (${String(entry.url ?? entry.command)}), so setup left it; pass --name <other> to register gbrain beside it` };
     }
     const prior = entry?.env && typeof entry.env === 'object' ? entry.env as Record<string, unknown> : {};
@@ -126,7 +102,7 @@ export function syncHermesMcp(o: HermesMcpOptions): HermesMcpOutcome {
     const argv = addArgv(true);
     command = `printf 'y\\ny\\n' | ${argv.map(quote).join(' ')}`;
     if (matches(entry)) return { action: 'keep', path, detail: `MCP server ${o.name} in ${path}` };
-    const extra = entry ? unmanaged(entry) : [];
+    const extra = entry ? unmanagedHermesMcpSettings(entry) : [];
     if (extra.length) return { action: 'skip', path, detail: `gbrain's MCP server ${o.name} in ${path} has settings setup would drop (${extra.join(', ')}), so setup left it; edit it with hermes mcp, or remove it and run setup again` };
     if (!bin) return { action: 'print', path, detail: `no hermes command found, so the MCP server was not registered; run this where Hermes is installed`, command };
     if (o.dryRun) return { action: 'write', path, detail: `would register MCP server ${o.name} with Hermes's own CLI: ${command}`, command };
@@ -134,7 +110,7 @@ export function syncHermesMcp(o: HermesMcpOptions): HermesMcpOutcome {
     const fail = (detail: string): HermesMcpOutcome => {
       if (!entry || entry.enabled === false || o.name.includes('.')) return { action: 'error', path, detail, command };
       const back = withHermesHookBlockSetAside(o.hermesHome, () => run([bin, 'config', 'set', `mcp_servers.${o.name}`, JSON.stringify(entry)], ''));
-      const restored = back.ok && canon(readEntry(path, o.name)) === canon(entry);
+      const restored = back.ok && canon(readHermesMcpEntry(path, o.name)) === canon(entry);
       return { action: 'error', path, detail: `${detail}; ${restored ? 'the previous entry was put back' : `putting the previous entry back failed too (${tail(back.output) || 'no output'})`}`, command };
     };
     const added = withHermesHookBlockSetAside(o.hermesHome, () => {
@@ -148,11 +124,11 @@ export function syncHermesMcp(o: HermesMcpOptions): HermesMcpOutcome {
         ? `printf 'y\\ny\\n' | ${bare.map(quote).join(' ')}`
         : `printf 'y\\ny\\n' | ${bare.map(quote).join(' ')} && ${timeoutArgv.map(quote).join(' ')}`;
       const retry = run(bare, 'y\ny\n');
-      if (!matches(readEntry(path, o.name))) return { add: retry, timeoutSet: null, timeoutSkippedDot: false };
+      if (!matches(readHermesMcpEntry(path, o.name))) return { add: retry, timeoutSet: null, timeoutSkippedDot: false };
       if (o.name.includes('.')) return { add: retry, timeoutSet: null, timeoutSkippedDot: true };
       return { add: retry, timeoutSet: run(timeoutArgv, ''), timeoutSkippedDot: false };
     });
-    const saved = readEntry(path, o.name);
+    const saved = readHermesMcpEntry(path, o.name);
     if (!matches(saved)) {
       const out = added.timeoutSet ? (added.timeoutSet.output || added.add.output) : added.add.output;
       return fail(`hermes mcp add did not save the requested ${o.name} entry (${tail(out) || 'no output'}); run \`hermes mcp test ${o.name}\` to see why`);
@@ -187,8 +163,8 @@ export function hermesMcpStep(o: { hermesHome: string; name: string; surface?: M
   let profile: RegistrationProfile = o.surface ? { surface: o.surface, advertise: null } : o.defaults;
   if (!o.surface) {
     try {
-      const entry = readEntry(path, o.name);
-      const text = entry && ours(entry) && Array.isArray(entry.args) ? entry.args.map(String).join(' ') : '';
+      const entry = readHermesMcpEntry(path, o.name);
+      const text = entry && isGbrainMcpEntry(entry) && Array.isArray(entry.args) ? entry.args.map(String).join(' ') : '';
       const surface = registeredSurface(text);
       if (surface) profile = { surface, advertise: registeredAdvertise(text) };
     } catch { /* silent-read-ok: syncHermesMcp reads the same file inside its own handler and reports the error */ }
@@ -202,17 +178,28 @@ export function hermesMcpStep(o: { hermesHome: string; name: string; surface?: M
 export function removeHermesMcp(o: Pick<HermesMcpOptions, 'hermesHome' | 'name' | 'dryRun' | 'bin' | 'run'>): HermesMcpOutcome {
   const path = join(o.hermesHome, 'config.yaml');
   try {
-    const entry = readEntry(path, o.name);
-    if (!entry || !ours(entry)) return { action: 'skip', path, detail: `no gbrain MCP server ${o.name} in ${path}` };
+    const entry = readHermesMcpEntry(path, o.name);
+    if (!entry || !isGbrainMcpEntry(entry)) return { action: 'skip', path, detail: `no gbrain MCP server ${o.name} in ${path}` };
     const bin = o.bin !== undefined ? o.bin : findHermesBin(o.hermesHome);
     const command = `${quote(bin ?? 'hermes')} mcp remove ${quote(o.name)}`;
     if (!bin) return { action: 'print', path, detail: 'no hermes command found, so the MCP server was left; remove it where Hermes is installed', command };
     if (o.dryRun) return { action: 'remove', path, detail: `would remove MCP server ${o.name}: ${command}`, command };
     const run = o.run ?? defaultRun;
     const out = withHermesHookBlockSetAside(o.hermesHome, () => run([bin, 'mcp', 'remove', o.name], 'y\n'));
-    if (readEntry(path, o.name)) return { action: 'error', path, detail: `hermes mcp remove left ${o.name} in ${path} (${tail(out.output) || 'no output'})`, command };
+    if (readHermesMcpEntry(path, o.name)) return { action: 'error', path, detail: `hermes mcp remove left ${o.name} in ${path} (${tail(out.output) || 'no output'})`, command };
     return { action: 'remove', path, detail: `MCP server ${o.name} removed with hermes mcp remove` };
   } catch (e) {
     return { action: 'error', path, detail: `the MCP server was left (${(e as Error).message})` };
   }
+}
+
+/** What the per-turn hook needs to add the active task (core/setup/hermes-turn-hook.ts), for the brain Hermes's own entry names, never the one this shell points at; `why` when it can add only the rule. */
+export function hermesTaskStep(o: { hermesHome: string; name: string; gbrainBin: string | null; dryRun: boolean }): HermesTaskHook | { why: string } {
+  const configYaml = join(o.hermesHome, 'config.yaml');
+  const brain = hermesBrainHome(configYaml, o.name);
+  if ('why' in brain) return brain;
+  if (!o.gbrainBin?.startsWith('/')) return { why: 'gbrain has no absolute path here; pass --gbrain-bin <absolute path>' };
+  const launcher = hookLauncherPath(join(brain.home, '.gbrain'));
+  try { if (!o.dryRun) ensureHookLauncher(launcher); } catch (e) { return { why: (e as Error).message }; }
+  return { gbrainHome: brain.home, launcher, gbrainBin: o.gbrainBin, configYaml, server: o.name };
 }

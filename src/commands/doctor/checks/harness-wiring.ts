@@ -571,9 +571,9 @@ export function withTurnHooks(check: Check, views: InstructionBlockView[], hooks
   if (hooks.length === 0) return check;
   const details = { ...(check.details ?? {}), turn_hooks: hooks };
   // Missing beside a block gbrain recorded writing (the ledger) is a failed install; beside an unrecorded default-path block it is only reported.
-  const bad = hooks.find((h) => h.state === 'untrusted' || h.state === 'hook_failed' || h.state === 'rule_only' || (h.state === 'missing' && views.some((v) => v.harness === h.harness && v.from === 'ledger')));
+  const bad = hooks.find((h) => h.state === 'untrusted' || h.state === 'hook_failed' || h.state === 'outdated' || h.state === 'rule_only' || (h.state === 'missing' && views.some((v) => v.harness === h.harness && v.from === 'ledger')));
   if (!bad) return { ...check, details };
-  const message = `${check.message} Per-turn hook: ${bad.detail}, so ${bad.state === 'rule_only' ? 'each turn gets the brain-first rule without the active task' : 'the brain-first rule does not reach each turn'} (check: ${bad.state === 'hook_failed' || bad.state === 'rule_only' ? 'gbrain doctor --only harness_wiring' : bad.native_inspect}).`;
+  const message = `${check.message} Per-turn hook: ${bad.detail}, so ${bad.state === 'outdated' ? 'it needs one more setup run' : bad.state === 'rule_only' ? 'no turn gets the active task' : 'the brain-first rule does not reach each turn'} (check: ${bad.state === 'hook_failed' || bad.state === 'outdated' || bad.state === 'rule_only' ? 'gbrain doctor --only harness_wiring' : bad.native_inspect}).`;
   if (check.status !== 'ok') return { ...check, message, details };
   const view = views.find((v) => v.harness === bad.harness);
   const rerun = view ? repairArgv(view).argv : undefined;

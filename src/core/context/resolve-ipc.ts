@@ -286,7 +286,27 @@ export type IpcRequest =
   | SyncNudgeRequest
   | SweepStartRequest
   | SweepStatusRequest
-  | PolicyHookRequest;
+  | PolicyHookRequest
+  | ActiveTaskRequest;
+
+/** The Hermes per-turn hook (commands/hook-hermes-turn.ts) names the task it holds; the serve answers with that task's block only on a brain it confirms serves one person (continuity/one-person-task.ts). */
+export interface ActiveTaskRequest {
+  kind: 'active_task';
+  protocol: 2;
+  secret: string;
+  owner_id: string;
+  task_id: string;
+  /** Only a task of this source. */
+  source_id?: string;
+}
+
+export interface ActiveTaskResponse {
+  ok: boolean;
+  protocol: 2;
+  /** Null: no such active task here, or the brain is not confirmed to serve one person. */
+  block?: string | null;
+  error?: string;
+}
 
 export interface ResolveResponse {
   ok: boolean;
@@ -341,6 +361,7 @@ export interface IpcHandlers {
   sweep_status?: SweepStatusIpcHandler;
   /** GST-4183 3c-B: the harness policy hook's authoritative answer (policy/hook-serve.ts). */
   policy_hook?: PolicyHookIpcHandler;
+  active_task?: (req: ActiveTaskRequest) => Promise<ActiveTaskResponse>;
 }
 
 export interface IpcServerOpts {
@@ -886,6 +907,18 @@ export async function requestPolicyHook(
   return syncRoundTrip<PolicyHookResponse>(socketPath, line, opts.timeoutMs ?? POLICY_HOOK_CLIENT_TIMEOUT_MS);
 }
 
+export type ActiveTaskIpcResult = ActiveTaskResponse | TurnContextStaleServe | typeof IPC_UNAVAILABLE;
+
+/** Never throws; no serve, an older one or a slow one is no answer. */
+export async function requestActiveTask(
+  socketPath: string,
+  req: Omit<ActiveTaskRequest, 'kind' | 'protocol'>,
+  opts: { timeoutMs?: number } = {},
+): Promise<ActiveTaskIpcResult> {
+  const line = JSON.stringify({ kind: 'active_task', protocol: 2, ...req } satisfies ActiveTaskRequest);
+  return syncRoundTrip<ActiveTaskResponse>(socketPath, line, opts.timeoutMs ?? POLICY_HOOK_CLIENT_TIMEOUT_MS);
+}
+
 async function syncRoundTrip<Resp extends { ok: boolean; protocol: 2 }>(
   socketPath: string,
   line: string,
@@ -1095,6 +1128,10 @@ export async function startResolveIpcServer(
           } else if (kind === 'policy_hook') {
             resp = JSON.stringify(
               await handleSyncKind(parsed as PolicyHookRequest, handlers.policy_hook, opts),
+            );
+          } else if (kind === 'active_task') {
+            resp = JSON.stringify(
+              await handleSyncKind(parsed as ActiveTaskRequest, handlers.active_task, opts),
             );
           } else {
             resp = JSON.stringify({ ok: false, error: `unknown_kind:${String(kind)}` });

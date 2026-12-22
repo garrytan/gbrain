@@ -283,6 +283,8 @@ Events (wired into .claude/settings.local.json by gbrain bootstrap):
   post-tool       (PostToolUse, after_tool_call) settle or record that action
                   in the action ledger
   policy-fetch    thin client: refresh the served policy from the brain host
+  hermes-turn     (Hermes pre_llm_call) add the active task to a turn from the
+                  owner's terminal, on a brain that serves one person
 
 Env: GBRAIN_HOOKS=0 disables every memory event (immediate exit 0); the policy
      events still answer while enforcement is on (gbrain policy enforce).
@@ -316,6 +318,7 @@ export async function runHook(args: string[], io: HookIo = {}): Promise<number> 
   // Kill switch — before any file/socket touch, no heartbeat (the user asked
   // for silence, and a disabled hook writing telemetry would be a lie).
   if (process.env.GBRAIN_HOOKS === '0') return 0;
+  if (event === 'hermes-turn') return (await import('./hook-hermes-turn.ts')).runHermesTurn(args.slice(1), io);
 
   if (process.env.GBRAIN_HOOK_LANE === 'skill-resolver') return (await import('../core/skills/resolver/hook-lane.ts')).runSkillResolverLane(event, harnessIdx >= 0 && args[harnessIdx + 1] === 'hermes' ? 'hermes' : io.harness === 'codex' ? 'codex' : 'claude-code', io.cwd ? { cwd: io.cwd } : {});
   // #4043 harness-lane defer guard: Claude Code MERGES user- and

@@ -26,7 +26,7 @@ import { gitBashPath, hookLauncherInCommand, hookLauncherState, type HookLaunche
 import type { LauncherLane } from './launcher-lanes.ts';
 import { enabledPluginLanes } from '../bootstrap/plugin-lanes.ts';
 import { brainFirstTarget, openclawConfigPath, parseJson5ish, readBrainFirstLedger } from './brain-first.ts';
-import { inspectHermesTurnHook, runHermesTurnHook, type HermesHost } from './hermes-turn-hook.ts';
+import { checkHermesTurnHook, inspectHermesTurnHook, type HermesStart } from './hermes-turn-hook.ts';
 import { OPENCLAW_TURN_PLUGIN_ID, openclawTurnPluginDir } from './openclaw-turn-plugin.ts';
 import { isSkillResolverEntry } from './skill-resolver-lane.ts';
 import { isOtherGbrainEntry, isTurnRuleEntry, isTurnRuleHarness, removeTurnRuleHook, syncTurnRuleHook, type TurnHookOutcome, type TurnHookPaths } from './turn-hook.ts';
@@ -41,7 +41,7 @@ export const TURN_HOOK_NATIVE_INSPECT: Record<string, string> = {
 export interface TurnHookState {
   harness: string;
   /** wired: a per-turn hook is configured; untrusted: configured but the harness will not run it yet; hook_failed (Hermes): configured and approved, but it exits with an error on every turn; rule_only (Hermes): it adds the rule but cannot add the active task; unverified (Hermes): configured and approved, but not a command gbrain may run to see; missing: none; not_supported: the harness has no per-turn hook gbrain can install. */
-  state: 'wired' | 'untrusted' | 'hook_failed' | 'rule_only' | 'unverified' | 'missing' | 'not_supported';
+  state: 'wired' | 'untrusted' | 'hook_failed' | 'outdated' | 'rule_only' | 'unverified' | 'missing' | 'not_supported';
   /** Which lane carries it. */
   via?: 'setup' | 'bootstrap' | 'turn-rule' | 'plugin' | 'native';
   detail: string;
@@ -67,7 +67,7 @@ function claudeEntries(path: string): Array<Record<string, unknown>> {
 const isGbrainPromptEntry = (e: Record<string, unknown>) =>
   !isSkillResolverEntry(e) && (isTurnRuleEntry(e) || typeof e[GBRAIN_HOOK_MARKER_KEY] === 'string' || !!classifyHarnessHook(e, 'UserPromptSubmit', 'any'));
 
-/** Files only, except that an approved Hermes command is run once (runHermesTurnHook). `projectDir`: a project-scope Claude Code install's directory; `managedDir`: Claude Code's managed-settings directory (default: the system one). */
+/** Files only, except that an approved Hermes command is run once (checkHermesTurnHook). `projectDir`: a project-scope Claude Code install's directory; `managedDir`: Claude Code's managed-settings directory (default: the system one). */
 export function inspectTurnHook(harness: string, opts: { projectDir?: string; managedDir?: string } = {}): TurnHookState {
   const native_inspect = TURN_HOOK_NATIVE_INSPECT[harness];
   const plugin = enabledPluginLanes('gbrain').find((l) => l.harness === harness);
@@ -117,10 +117,9 @@ export function inspectTurnHook(harness: string, opts: { projectDir?: string; ma
     const h = inspectHermesTurnHook(soul ? dirname(soul) : '', recorded?.access);
     if (h.state === 'absent') return { harness, state: 'missing', detail: `no gbrain pre_llm_call hook in ${h.path}`, native_inspect };
     if (h.state === 'unapproved') return { harness, state: 'untrusted', via: 'native', detail: `the gbrain pre_llm_call hook in ${h.path} is not in Hermes's shell-hooks-allowlist.json, so Hermes does not run it`, native_inspect };
-    const ran = runHermesTurnHook(h.command!, hermesHost());
-    if (ran?.delivers === 'failed') return { harness, state: 'hook_failed', via: 'native', detail: `the gbrain pre_llm_call hook in ${h.path} is approved but fails with the PATH Hermes's Linux gateway service has (${ran.why})`, native_inspect };
-    if (ran?.delivers === 'rule_only') return { harness, state: 'rule_only', via: 'native', detail: `the gbrain pre_llm_call hook in ${h.path} names a bun that no longer starts`, native_inspect };
-    if (!ran) return { harness, state: 'unverified', via: 'native', detail: `pre_llm_call hook in ${h.path}, approved; not run here, because it was edited after gbrain wrote it or names a bun this shell does not have`, native_inspect };
+    const problem = checkHermesTurnHook(h.command!, hermesServiceStart);
+    if (problem === 'unverified') return { harness, state: 'unverified', via: 'native', detail: `pre_llm_call hook in ${h.path}, approved; not run here, because it was edited after gbrain wrote it`, native_inspect };
+    if (problem) return { harness, state: problem.state, via: 'native', detail: `the gbrain pre_llm_call hook in ${h.path} ${problem.why}`, native_inspect };
     return { harness, state: 'wired', via: 'native', detail: `pre_llm_call hook in ${h.path}, approved`, native_inspect };
   }
   return { harness, state: 'not_supported', detail: `${harness} has no per-turn hook gbrain can install; the rule reaches it only through its instruction file` };
@@ -243,15 +242,12 @@ const defaultRun: Run = (argv, stdin) => {
  * How Hermes's gateway service starts a hook: no shell, and the PATH of the systemd unit `hermes gateway install` writes,
  * which is Hermes's own user directories, then the system ones; never ~/.bun/bin (#13160).
  */
-export function hermesHost(): HermesHost {
-  const own = hookEnv();
-  const HOME = own.HOME || homedir();
-  const servicePath = [...['.local/bin', '.cargo/bin', 'go/bin', '.npm-global/bin'].map((d) => join(HOME, d)), '/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin'].join(':');
-  return { searchPath: own.PATH ?? '', servicePath, start: (argv, timeout) => {
-    const r = bunSpawnSync(argv, { cwd: '/', env: { HOME, PATH: servicePath }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout });
-    return { exit: r.exitCode ?? r.signalCode ?? 'unknown', stdout: r.stdout.toString(), stderr: r.stderr.toString() };
-  } };
-}
+export const hermesServiceStart: HermesStart = (argv, timeout) => {
+  const HOME = hookEnv().HOME || homedir();
+  const PATH = [...['.local/bin', '.cargo/bin', 'go/bin', '.npm-global/bin'].map((d) => join(HOME, d)), '/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin'].join(':');
+  const r = bunSpawnSync(argv, { cwd: '/', env: { HOME, PATH }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout });
+  return { exit: r.exitCode ?? r.signalCode ?? 'unknown', stdout: r.stdout.toString(), stderr: r.stderr.toString() };
+};
 const which = (bin: string): string | null => { try { return Bun.which(bin, { PATH: process.env.PATH ?? '' }); } catch { return null; } };
 
 export interface TurnHookVerdict { ok: boolean; state: TurnHookState; reason: string; message: string }
@@ -271,7 +267,7 @@ export function verifyTurnHook(harness: string, opts: { projectDir?: string; run
   const fail = (reason: string, message: string): TurnHookVerdict => ({ ok: false, state, reason, message });
   if (state.state === 'not_supported') return { ok: true, state, reason: 'not_supported', message: state.detail };
   if (state.state === 'missing') return fail('missing', state.detail);
-  if (state.state === 'untrusted' || state.state === 'hook_failed') return fail(state.state, state.detail);
+  if (state.state === 'untrusted' || state.state === 'hook_failed' || state.state === 'outdated') return fail(state.state, state.detail);
   if (state.via === 'plugin') return { ok: true, state, reason: 'plugin_lane', message: `${state.detail}; check it with ${state.native_inspect}` };
   if ((harness === 'claude-code' || harness === 'codex') && state.command) {
     // A command from a project's settings file is the repo's, not the user's: never run it.
