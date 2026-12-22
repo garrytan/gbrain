@@ -28,6 +28,7 @@ import { detectExecutionEnvironment, type ExecutionEnvironment } from '../core/e
 import { escapeXml, refuseSymlink, resolveServeGbrainCommand, systemdArg, systemdSpecifierEscape } from '../core/serve-service.ts';
 import { defaultCommandRunner, type CommandRunner } from '../core/tailscale.ts';
 import { isConsentRefusal, printConsentRefusal, requireConsent } from '../core/consent.ts';
+import { crontabFromListing } from '../core/crontab.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { writeCliError } from '../cli/cli-error.ts';
 import { opError } from '../core/ops/contract.ts';
@@ -229,9 +230,8 @@ const describe = (r: { status: number | null; stdout: string; stderr: string }) 
 
 async function readCrontab(run: CommandRunner): Promise<{ lines: string[] } | { error: string }> {
   const r = await run(['crontab', '-l'], { timeoutMs: 15_000 });
-  if (r.status === 0) return { lines: r.stdout ? r.stdout.replace(/\n$/, '').split('\n') : [] };
-  if (r.status === 1 && /no crontab|no such file/i.test(`${r.stderr}${r.stdout}`)) return { lines: [] };
-  return { error: `crontab -l failed (${describe(r)}), so the crontab was left unchanged` };
+  const read = crontabFromListing(r);
+  return 'error' in read ? read : { lines: read.table ? read.table.replace(/\n$/, '').split('\n') : [] };
 }
 
 async function writeCrontab(env: ScheduleEnv, lines: string[]): Promise<{ status: number | null; stdout: string; stderr: string }> {

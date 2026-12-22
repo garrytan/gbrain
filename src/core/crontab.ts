@@ -1,0 +1,46 @@
+/**
+ * The user's crontab as gbrain reads and writes it. Writing a crontab replaces
+ * the whole table, so a failed read must never pass for an empty one: only a
+ * `crontab -l` that says there is no crontab yet counts as empty.
+ */
+import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { spawnSync } from './spawn.ts';
+
+interface CommandResult { status: number | null; stdout: string; stderr: string }
+
+const failure = (r: CommandResult) => (r.stderr || r.stdout).trim() || (r.status === null ? 'no exit status' : `exit ${r.status}`);
+
+/** The table a finished `crontab -l` reports, or why it could not be read. */
+export function crontabFromListing(r: CommandResult): { table: string } | { error: string } {
+  if (r.status === 0) return { table: r.stdout };
+  if (r.status === 1 && /no crontab|no such file/i.test(`${r.stderr}${r.stdout}`)) return { table: '' };
+  return { error: `crontab -l failed (${failure(r)}), so the crontab was left unchanged` };
+}
+
+function runCrontab(args: string[]): CommandResult & { missing: boolean } {
+  const r = spawnSync('crontab', args, { encoding: 'utf-8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, LC_ALL: 'C' } });
+  const missing = (r.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
+  return { status: r.error ? null : r.status, stdout: r.stdout ?? '', stderr: r.error ? r.error.message : r.stderr ?? '', missing };
+}
+
+/** This user's crontab; '' when there is none or this host has no `crontab`. Throws when it could not be read. */
+export function readUserCrontab(): string {
+  const r = runCrontab(['-l']);
+  if (r.missing) return '';
+  const read = crontabFromListing(r);
+  if ('error' in read) throw new Error(read.error);
+  return read.table;
+}
+
+/** Replace this user's crontab with `table`, staged at `stagingPath`. Only for a table derived from `readUserCrontab`. */
+export function writeUserCrontab(table: string, stagingPath: string): void {
+  mkdirSync(dirname(stagingPath), { recursive: true });
+  writeFileSync(stagingPath, table);
+  try {
+    const r = runCrontab([stagingPath]);
+    if (r.status !== 0) throw new Error(`crontab could not be written (${failure(r)})`);
+  } finally {
+    try { unlinkSync(stagingPath); } catch { /* best-effort */ }
+  }
+}

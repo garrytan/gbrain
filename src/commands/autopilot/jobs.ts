@@ -6,8 +6,10 @@
  * out of src/commands/autopilot.ts, which installs, uninstalls and reports.
  */
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs';
-import { dirname, join, resolve as resolvePath } from 'path';
+import { basename, dirname, join, resolve as resolvePath } from 'path';
 import { execSync } from '../../core/spawn.ts';
+import { readUserCrontab } from '../../core/crontab.ts';
+import { autopilotArgsRunDaemon } from '../../core/autopilot-args.ts';
 import {
   autopilotLaunchdLabel,
   autopilotWrapperOwner,
@@ -232,13 +234,13 @@ export function detectInstalledJob(job: AutopilotJob): { installed: InstalledJob
   if (job.kind !== 'default') candidates.push(() => consider('ephemeral-container', legacyStartScriptPath(), readIfExists(legacyStartScriptPath()), scriptWrapperPath, true));
   candidates.push(() => {
     try {
-      const crontab = execSync('crontab -l 2>/dev/null || true', { encoding: 'utf-8' });
+      const crontab = readUserCrontab();
       if (!crontabIndicatesAutopilotInstall(crontab)) return null;
       const line = crontab.split('\n').find(l => cronLineBelongsToBrain(l, job));
       if (!line) return null;
       const legacy = job.cronMarker !== null && !line.includes(job.cronMarker);
       return { target: 'linux-cron', name: job.cronMarker ?? 'crontab entry', wrapperPath: scriptWrapperPath(line), legacy };
-    } catch { return null; /* no crontab */ }
+    } catch { return null; /* unreadable crontab */ }
   });
   for (const candidate of candidates) {
     const installed = candidate();
@@ -247,22 +249,82 @@ export function detectInstalledJob(job: AutopilotJob): { installed: InstalledJob
   return { installed: null, foreign };
 }
 
-/**
- * Does this crontab contain an autopilot INSTALL line? The installed line
- * invokes the generated wrapper (autopilot-run.sh); older installs called
- * `gbrain autopilot` directly — match either. But the docs also recommend
- * cron-ing `gbrain autopilot --status` as a health monitor, and counting THAT
- * line as an install makes a monitor-only machine report installed/never_run
- * with exit 1 forever. Comments never count. Pure and exported for tests.
- */
-export function crontabIndicatesAutopilotInstall(crontab: string): boolean {
-  return crontab.split('\n').some((line) => {
-    if (line.trimStart().startsWith('#')) return false;
-    if (line.includes('autopilot-run.sh')) return true;
-    return line.includes('gbrain autopilot') && !line.includes('--status');
+/** The simple commands of a shell line, as words: quotes and backslashes resolved, redirections and comments dropped. */
+function shellCommands(text: string): string[][] {
+  const commands: string[][] = [[]];
+  let word: string | null = null;
+  let redirectTarget = false;
+  const endWord = () => {
+    if (word !== null && !redirectTarget) commands[commands.length - 1]!.push(word);
+    if (word !== null) redirectTarget = false;
+    word = null;
+  };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (c === "'" || c === '"') {
+      word ??= '';
+      for (i++; i < text.length && text[i] !== c; i++) {
+        if (c === '"' && text[i] === '\\' && /["\\$`]/.test(text[i + 1] ?? '')) i++;
+        word += text[i];
+      }
+    } else if (c === '\\' && i + 1 < text.length) {
+      word = (word ?? '') + text[++i];
+    } else if (/\s/.test(c)) {
+      endWord();
+    } else if (c === '#' && word === null) {
+      break;
+    } else if (c === '<' || c === '>' || (c === '&' && text[i + 1] === '>')) {
+      if (word !== null && /^\d+$/.test(word)) word = null;
+      endWord();
+      while (/[<>&]/.test(text[i + 1] ?? '')) i++;
+      redirectTarget = true;
+    } else if (/[;&|()]/.test(c)) {
+      endWord();
+      redirectTarget = false;
+      commands.push([]);
+    } else {
+      word = (word ?? '') + c;
+    }
+  }
+  endWord();
+  return commands.filter(command => command.length > 0);
+}
+
+/** Programs that run the command given in their arguments. */
+const COMMAND_LAUNCHERS = new Set(['env', 'command', 'exec', 'nohup', 'setsid', 'nice', 'ionice', 'time', 'timeout', 'flock', 'sudo', 'su', 'chronic', 'cronic',
+  'sh', 'bash', 'zsh', 'dash', 'ksh', '.', 'source', '{', '!', 'if', 'then', 'else', 'do', 'while', 'until']);
+
+function runsAutopilotDaemon(shellText: string): boolean {
+  return shellCommands(shellText).some((words) => {
+    const start = words.findIndex(word => !/^\w+=/.test(word));
+    if (start < 0) return false;
+    const launched = COMMAND_LAUNCHERS.has(basename(words[start]!));
+    return words.slice(start, launched ? undefined : start + 1).some((word, offset) => {
+      const program = basename(word);
+      if (program === 'autopilot-run.sh') return true;
+      const next = start + offset + 1;
+      if (program === 'gbrain' && words[next] === 'autopilot') return autopilotArgsRunDaemon(words.slice(next + 1));
+      return offset > 0 && /\s/.test(word) && runsAutopilotDaemon(word);
+    });
   });
 }
 
+/**
+ * Does this crontab contain an autopilot INSTALL line, one that runs the
+ * daemon? The installed line runs the generated wrapper (autopilot-run.sh);
+ * older installs ran `gbrain autopilot` directly — match either. Any other
+ * line is the user's own schedule, which --status must not report as an
+ * install and --uninstall must not delete: a health monitor (`gbrain autopilot
+ * --status`), a `pause` and `resume` around a backup (#12798), or a command
+ * that only names autopilot in an argument or a comment. Pure.
+ */
+export function crontabIndicatesAutopilotInstall(crontab: string): boolean {
+  return crontab.split('\n').some((line) => {
+    if (/^\s*(?:#|\w+\s*=)/.test(line)) return false;
+    const command = /^\s*(?:@\S+|(?:\S+\s+){4}\S+)\s+(.*)$/.exec(line)?.[1];
+    return command !== undefined && runsAutopilotDaemon(command);
+  });
+}
 
 /**
  * DX-O12: this brain's job for `autopilot --status`: the names it resolves to,

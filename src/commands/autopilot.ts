@@ -26,6 +26,8 @@ import { readAutopilotStatusHeartbeat } from '../core/autopilot-heartbeat.ts';
 import { detectExecutionEnvironment } from '../core/execution-env.ts';
 import { join, dirname, isAbsolute, resolve as resolvePath } from 'path';
 import { execSync } from '../core/spawn.ts';
+import { readUserCrontab, writeUserCrontab } from '../core/crontab.ts';
+import { AUTOPILOT_POSITIONAL_ALIASES, AUTOPILOT_VALUE_FLAGS } from '../core/autopilot-args.ts';
 import { defaultRelaunchDeps, relaunchAfterSwap, type RelaunchDeps } from './autopilot/relaunch.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { loadConfigFileOnly, saveConfig, gbrainPath as gbrainHomePath } from '../core/config.ts';
@@ -546,20 +548,6 @@ export async function attemptAutopilotSelfUpgrade(
     /* the self-upgrade channel must never break the tick */
   }
 }
-
-/** Flags that consume the following argv token as their value (#1525). */
-const AUTOPILOT_VALUE_FLAGS = new Set(['--repo', '--interval', '--target', '--reason', '--phase']);
-
-/** Positional spellings → their canonical flags. A Map (not a plain object)
- * so prototype-chain words like `constructor` stay unknown positionals. */
-const AUTOPILOT_POSITIONAL_ALIASES = new Map<string, string>([
-  ['status', '--status'],
-  ['install', '--install'],
-  ['uninstall', '--uninstall'],
-  ['pause', '--pause'],
-  ['resume', '--resume'],
-  ['help', '--help'],
-]);
 
 /**
  * #1525 — positional args were never validated, so `gbrain autopilot status`
@@ -1293,7 +1281,7 @@ function installCrontab(wrapperPath: string, home: string, job: AutopilotJob) {
   // line is unchanged.
   const cronLine = `*/5 * * * * ${shellQuote(wrapperPath)} >> ${shellQuote(job.logPath)} 2>&1${job.cronMarker ? ` ${job.cronMarker}` : ''}`;
   try {
-    let existing = execSync('crontab -l 2>/dev/null || true', { encoding: 'utf-8' });
+    let existing = readUserCrontab();
     // A line of this brain is stale when it predates the brain's marker (a
     // pre-#5195 shared line) or runs a wrapper that is not this brain's
     // current one (the brain moved): either is replaced, never duplicated.
@@ -1314,13 +1302,8 @@ function installCrontab(wrapperPath: string, home: string, job: AutopilotJob) {
       console.log('  The next cron tick relaunches it with the refreshed wrapper and env file.');
       return;
     }
-    // Use a temp file instead of echo pipe to avoid shell escaping issues (#1)
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- homeDir is configDir() of the local operator's own brain
-    const tmpFile = join(job.homeDir, 'crontab.tmp');
-    mkdirSync(job.homeDir, { recursive: true });
-    writeFileSync(tmpFile, existing.trimEnd() + '\n' + cronLine + '\n');
-    execSync(`crontab '${tmpFile.replace(/'/g, "'\\''")}'`, { stdio: 'pipe' });
-    try { unlinkSync(tmpFile); } catch { /* best-effort */ }
+    writeUserCrontab((existing.trim() ? existing.trimEnd() + '\n' : '') + cronLine + '\n', join(job.homeDir, 'crontab.tmp'));
     console.log('Installed crontab entry for gbrain autopilot (every 5 minutes)');
     console.log('  Uninstall: gbrain autopilot --uninstall');
   } catch (e: unknown) {
@@ -1429,21 +1412,24 @@ export function uninstallDaemon() {
 
   // Linux crontab (don't gate on platform — the user may have run `--install
   // --target linux-cron` on a different machine that now has the crontab).
+  let crontabUnread = false;
   try {
-    const existing = execSync('crontab -l 2>/dev/null || true', { encoding: 'utf-8' });
-    const lines = existing.split('\n');
+    const lines = readUserCrontab().split('\n');
     const filtered = lines.filter(l => !cronLineBelongsToBrain(l, job));
     if (filtered.length !== lines.length) {
-      const tmpFile = join(job.homeDir, 'crontab.tmp');
-      mkdirSync(job.homeDir, { recursive: true });
-      writeFileSync(tmpFile, filtered.join('\n'));
-      execSync(`crontab '${tmpFile.replace(/'/g, "'\\''")}' 2>/dev/null || true`, { stdio: 'pipe' });
-      try { unlinkSync(tmpFile); } catch { /* best-effort */ }
+      try {
+        writeUserCrontab(filtered.join('\n'), join(job.homeDir, 'crontab.tmp'));
+      } catch (e) {
+        console.error(`Autopilot is still in your crontab: ${e instanceof Error ? e.message : e}. Run \`gbrain autopilot --uninstall\` again, or remove the line with \`crontab -e\`.`);
+        setCliExitVerdict(1);
+        return;
+      }
       console.log('Removed crontab entry for gbrain autopilot');
       removed++;
     }
   } catch (e) {
-    console.error(`  [warn] crontab: ${e instanceof Error ? e.message : e}`);
+    crontabUnread = true;
+    console.error(`  [warn] ${e instanceof Error ? e.message : e}. If it has a gbrain autopilot line, that line is still there: check with \`crontab -l\`.`);
   }
 
   // Wrapper script — shared by all targets
@@ -1454,7 +1440,7 @@ export function uninstallDaemon() {
   }
 
   if (removed === 0) {
-    console.log('No autopilot install found for this brain. Nothing to uninstall.');
+    console.log(crontabUnread ? 'No autopilot install found for this brain outside the crontab, which could not be read.' : 'No autopilot install found for this brain. Nothing to uninstall.');
   }
 
   // A deliberate uninstall ends the disabled/paused story: without this, a

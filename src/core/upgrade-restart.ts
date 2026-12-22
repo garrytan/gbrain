@@ -33,6 +33,7 @@
  */
 import { basename, dirname, isAbsolute, resolve } from 'node:path';
 import { parseGlobalFlags } from './cli-options.ts';
+import { autopilotArgsRunDaemon } from './autopilot-args.ts';
 
 export type ProcessRole = 'serve' | 'autopilot' | 'supervisor' | 'worker' | 'mcp' | 'sync';
 
@@ -119,8 +120,6 @@ export interface ProcessSources {
 }
 
 const SERVE_SUBCOMMANDS_TRANSIENT = new Set(['status', 'install', 'uninstall', 'stop', 'logs', 'help']);
-/** `gbrain autopilot` forms that report or change the service and exit; anything else is the daemon (`--repo <path>`, `start`). */
-const AUTOPILOT_TRANSIENT = new Set(['status', 'install', 'uninstall', 'pause', 'resume', 'help']);
 const INTERPRETERS = new Set(['bun', 'node']);
 /** Interpreter flags whose value is the next token (gbrain's own sanitized re-run passes them this way: cli-preflight.ts PATH_RUNTIME_FLAGS). */
 const VALUE_FLAGS = new Set(['--preload', '-r', '--require', '--import', '--config', '-c', '--env-file', '--tsconfig-override', '--cwd']);
@@ -180,7 +179,7 @@ export function classifyGbrainCommand(command: string, lookup: EntryLookup = {})
   }
   if (sub === 'jobs' && second === 'work') return 'worker';
   if (sub === 'jobs' && second === 'supervisor') return args.some(arg => arg === 'stop' || arg === 'status') ? null : 'supervisor';
-  if (sub === 'autopilot') return args.some(arg => AUTOPILOT_TRANSIENT.has(arg.replace(/^--/, ''))) ? null : 'autopilot';
+  if (sub === 'autopilot') return autopilotArgsRunDaemon(args.slice(args.indexOf('autopilot') + 1)) ? 'autopilot' : null;
   if (sub === 'sync') return 'sync';
   return null;
 }
