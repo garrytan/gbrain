@@ -1142,18 +1142,20 @@ and keeps stable between one day and one week behind what matters:
      refs/tags/stable`) has a `lists:` line. The daily check then compares both lists for you.
      Without that line, compare `known_bad` and `not_promotable` in `git show
      <commit>:stable.json` with the inputs of the newest `promote-stable.yml` runs yourself.
-  4. Put a missing entry back by promoting the current stable again with the soak run its tag
-     names and the missing `withdraw` or `not_promotable` inputs.
+  4. Put missing entries back by promoting the current stable again with the soak run its tag
+     names and all missing `withdraw` and `not_promotable` versions in one run.
 - **Outdated record.** Each promotion writes the stable tag and `stable.json` together, so
   the newest record names the same version and `promoted_at` as the tag's message. The tag's
-  `lists:` line is a checksum of `known_bad` and `not_promotable`; an edit to either list
-  rewrites the tag's message in the same push, and stable keeps its release commit and
+  `lists:` line is a checksum of the versions in `known_bad` and `not_promotable`; adding or
+  removing one rewrites the tag's message in the same push, and stable keeps its release commit and
   promotion time. A tag from before this line existed gets one from the next promotion or list
   edit. When the record and the tag differ, the daily check stops with an error and writes
   nothing, and every forward move is refused; a rollback to an older release still works. The
   usual cause is a `stable-record` restored from an outdated copy: restore its last commit
   with the steps above. If that commit is lost, promote the current stable again with the soak
-  run its tag names and every `withdraw` and `not_promotable` entry the outdated copy lacks.
+  run its tag names and every `withdraw` and `not_promotable` version the outdated copy lacks.
+  The run writes nothing until the lists match the tag's checksum again; the log of the last
+  run that wrote the record prints both lists and the record's commit.
   That, like a rollback, writes a new record on top of the outdated one with `history_gap:
   true`, and the run warns. A rollback written that way starts the once-a-day limit from its
   own time, because the promotion before it is unknown.

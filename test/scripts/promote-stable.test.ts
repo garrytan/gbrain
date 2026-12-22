@@ -1054,7 +1054,7 @@ describe('stable.json bridge for a stable promoted before the evidence record (G
         const tag = h.repo.tags.stable!;
         if (lost === 'the edit') h.repo.recordBranch = before; else delete h.repo.recordBranch;
         const done = h.calls.length;
-        await refusedAsync(promote(h.deps, inputs()), /do not match the checksum in the stable tag's message.*Or pass the missing withdraw and not_promotable entries/);
+        await refusedAsync(promote(h.deps, inputs()), /do not match the checksum in the stable tag's message.*with every missing withdraw and not_promotable entry.*nothing was written/);
         if (lost === 'the edit') {
           h.repo.tags['v0.60.362.0'] = { commit: sha('c') };
           const api = h.deps.ghApi;
@@ -1069,6 +1069,29 @@ describe('stable.json bridge for a stable promoted before the evidence record (G
         await refusedAsync(promote(h.deps, inputs()), /stable\.json on stable-record records it/);
       }
     }
+  });
+
+  test('a repair that misses an entry writes nothing, so the checksum still names it and the last record still fits', async () => {
+    const h = preRecord();
+    await promote(h.deps, inputs());
+    const before = h.repo.recordBranch!;
+    await promote(h.deps, inputs({ withdraw: ['0.60.355.0'] }));
+    await promote(h.deps, inputs({ notPromotable: [bad('0.60.362.0')] }));
+    const last = h.repo.recordBranch!;
+    const tag = h.repo.tags.stable!;
+    h.repo.recordBranch = before;
+    const done = h.calls.length;
+    for (const partial of [{ withdraw: ['0.60.355.0'] }, { notPromotable: [bad('0.60.362.0')] }, { withdraw: ['0.60.354.0'] }]) {
+      await refusedAsync(promote(h.deps, inputs(partial)), /do not match the checksum either, so nothing was written/);
+    }
+    expect(h.calls.slice(done).filter(c => c.startsWith('push') || c.startsWith('tag -a'))).toEqual([]);
+    expect(h.repo.tags.stable).toEqual(tag);
+    h.repo.recordBranch = last;
+    await refusedAsync(promote(h.deps, inputs()), /stable\.json on stable-record records it/);
+    h.repo.recordBranch = before;
+    await promote(h.deps, inputs({ withdraw: ['0.60.355.0'], notPromotable: [{ ...bad('0.60.362.0'), reason: 'reworded' }] }));
+    expect(JSON.parse(h.repo.records![h.repo.recordBranch!]!)).toMatchObject({ known_bad: ['0.60.355.0'], not_promotable: [{ version: '0.60.362.0', reason: 'reworded' }] });
+    expect(h.repo.tags.stable).toEqual(tag);
   });
 
   test('a rollback works on a record that lost a list edit, and warns', async () => {

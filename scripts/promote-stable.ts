@@ -421,9 +421,9 @@ export async function readPriorRecord(deps: PromoteDeps): Promise<PriorRecord | 
 /** Stable moves forward at most once per UTC day and at least this many hours apart, whoever starts it and whatever the fix. 23, not 24, so the 05:17 check can move it every day although its start time drifts by minutes. */
 export const MIN_HOURS_BETWEEN_PROMOTIONS = 23;
 
-/** Checksum of a record's withdrawn and barred releases, kept in the stable tag's message so that a record which lost one is noticed. */
+/** Checksum of a record's withdrawn and barred versions (not the reasons, so an entry can be put back from its version alone), kept in the stable tag's message so that a record which lost one is noticed. */
 export const listsDigest = (knownBad: readonly string[], notPromotable: readonly NotPromotable[]): string =>
-  createHash('sha256').update(JSON.stringify([knownBad, notPromotable.map(e => [e.version, e.reason, e.fixed_in])])).digest('hex');
+  createHash('sha256').update(JSON.stringify([[...new Set(knownBad)].sort(), notPromotable.map(e => e.version).sort()])).digest('hex');
 
 type CheckedRecord = Pick<PriorRecord, 'version' | 'promotedAt' | 'knownBad' | 'notPromotable'>;
 
@@ -436,13 +436,14 @@ type CheckedRecord = Pick<PriorRecord, 'version' | 'promotedAt' | 'knownBad' | '
 export async function recordMismatch(deps: PromoteDeps, record: CheckedRecord | null, stable: string): Promise<string | null> {
   const tag = await deps.git(['for-each-ref', '--format=%(contents)', STABLE_REF]);
   if (tag.code !== 0) return `The stable tag's message could not be read (git: ${tag.stderr.trim() || `exit ${tag.code}`}), so the newest record on stable-record cannot be checked against it.`;
-  const [tagged, lists] = ['promoted_at', 'lists'].map(k => new RegExp(`^${k}: (\\S+)$`, 'm').exec(tag.stdout)?.[1]);
+  const tagged = /^promoted_at: (\S+)$/m.exec(tag.stdout)?.[1];
+  const lists = /^lists: (\S+)$/m.exec(tag.stdout)?.[1];
   const moved = record && (record.version !== stable || (tagged && tagged !== record.promotedAt));
   if (!moved && (!lists || lists === listsDigest(record?.knownBad ?? [], record?.notPromotable ?? []))) return null;
   const what = moved
     ? `The newest record on stable-record is ${record.version ? `v${record.version}` : 'for an unreadable version'} at ${record.promotedAt ?? 'an unreadable time'}, but the stable tag is v${stable}${tagged ? ` at ${tagged}` : ''}, so the two disagree and the time since stable last moved is unknown.`
     : `The known_bad and not_promotable lists ${record ? 'of the newest record on stable-record' : '(empty, because stable-record is missing)'} do not match the checksum in the stable tag's message, so a withdrawn or barred release is missing from them or was taken off.`;
-  return `${what} If a promotion just landed, re-run this workflow. If the branch was deleted or restored from an outdated copy, push its last commit, which the repository's Activity page names: git push origin <commit>:${RECORD_BRANCH_REF}. If that commit is lost, promote v${stable} again on its own soak run, which writes its record (${DOCS}).`;
+  return `${what} If a promotion just landed, re-run this workflow. If the branch was deleted or restored from an outdated copy, push its last commit, which the repository's Activity page names: git push origin <commit>:${RECORD_BRANCH_REF}. If that commit is lost, promote v${stable} again on its own soak run with every missing withdraw and not_promotable entry, which writes its record (${DOCS}).`;
 }
 
 /** Refuse a check or a forward move on a record that recordMismatch rejects. */
@@ -530,7 +531,8 @@ async function recordCurrentStable(deps: PromoteDeps, inputs: PromoteInputs, rel
   const notPromotable = mergeNotPromotable(prior?.notPromotable ?? [], inputs.notPromotable ?? [], version, inputs.notPromotableRemove ?? []);
   const lists = listsDigest(knownBad, notPromotable);
   const priorLists = listsDigest(prior?.knownBad ?? [], prior?.notPromotable ?? []);
-  if (tagged.lists && tagged.lists !== lists && lists === priorLists) throw new Refusal(`${await recordMismatch(deps, prior, version)} Or pass the missing withdraw and not_promotable entries.`);
+  // The checksum is the only trace of an entry the record lost, so it is replaced only when the lists it describes are complete.
+  if (tagged.lists && tagged.lists !== priorLists && tagged.lists !== lists) throw new Refusal(`${await recordMismatch(deps, prior, version)} The lists this run would write do not match the checksum either, so nothing was written.`);
   const sameNotPromotable = JSON.stringify(notPromotable) === JSON.stringify(mergeNotPromotable(prior?.notPromotable ?? [], [], version));
   if (prior && prior.version === version && prior.releaseCommit === commit && prior.promotedAt === tagged.promotedAt && knownBad.length === new Set(prior.knownBad).size && sameNotPromotable) {
     throw new Refusal(`${already}, and stable.json on stable-record records it, so there is nothing to promote.`);
