@@ -330,7 +330,7 @@ test('a note that quotes the purged claim stays, and the receipt says the claim 
   expect(JSON.stringify(done.residuals)).toContain(slug);
 }, { databaseUrl: PG, setup: initGit }), 180_000);
 
-test('row edits keep line endings, other column orders and a row on the end marker\'s line', async () => {
+test('row edits keep line endings, other column orders, a header without context and a row on the end marker\'s line', async () => {
   const { engine, close } = await isolatedSharedSkillsEngine(PG);
   try {
     const drop = (text: string) => dropFactFenceRowsByNumber(text, row => row.rowNum !== 2);
@@ -344,6 +344,15 @@ test('row edits keep line endings, other column orders and a row on the end mark
       const table = (rows: string[]) => [FB, `| ${cell} | claim | kind | confidence | visibility | notability | valid_from | valid_until | source |`, '|---|---|---|---|---|---|---|---|---|', 'A note', ...rows, FE].join('\n');
       const row = (n: number) => `| ${n} | Cup ${n} | fact | 1.0 | world | low |  |  | manual |`;
       expect(drop(table([row(1), row(2)]))).toBe(table([row(1)]));
+    }
+
+    // A header may leave out `context`, which a struck row needs: header, separator and row then get it together.
+    for (const names of ['# | claim | kind', 'kind | claim | #']) for (const between of [[], ['', 'A note']]) {
+      const row = (n: number, claim: string, until: string, ...more: string[]) => `| ${(names.startsWith('#') ? [n, claim, 'fact'] : ['fact', claim, n]).join(' | ')} | 1.0 | world | low |  | ${[until, 'manual', ...more].join(' | ')} |`;
+      const table = (rows: string[], ...more: string[]) => [FB, `| ${[names, 'confidence | visibility | notability | valid_from | valid_until | source', ...more].join(' | ')} |`, ...between, `|---|---|---|---|---|---|---|---|---|${more.length ? '---|' : ''}`, ...rows, FE].join('\n');
+      const struck = overlay.strikeFactsFenceRows(table([row(1, 'Two cups', ''), row(2, 'One cup', '')]), new Map([[2, { ...parseFactsFence(table([row(2, 'One cup', '')])).facts[0]!, validUntil: '2026-01-02', context: 'forgotten: memory withdrawn' }]]));
+      expect(struck.replace(/^\| --- .*$/m, line => line.replaceAll(' ', ''))).toBe(table([row(1, 'Two cups', ''), row(2, '~~One cup~~', '2026-01-02', 'forgotten: memory withdrawn')], 'context'));
+      expect(parseFactsFence(struck)).toMatchObject({ warnings: [], facts: [{ rowNum: 1, active: true }, { rowNum: 2, active: false }] });
     }
 
     await engine.executeRaw("INSERT INTO take_purges(source_id, subject, claim_hash) VALUES ('default', '*', gbrain_fact_fingerprint($1))", [CLAIM]);

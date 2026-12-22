@@ -15,6 +15,7 @@
  * neither does who made the commit.
  */
 import type { BrainEngine } from '../engine.ts';
+import { renderFactsFences } from '../facts/withdrawal-overlay.ts';
 import { opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { digest, gitBlobOid } from './digest.ts';
@@ -98,6 +99,15 @@ export async function fileIsLastWrite(engine: BrainEngine, pins: Pick<ReconcileS
         AND w.data->'targets' @> jsonb_build_array(jsonb_build_object('page_id',p.id,'revision',later.revision)))))) AS same
     FROM last, replaced, pages p WHERE p.id=$3::text::bigint`, [pins.source_id, pins.slug, String(pins.page_id), pins.raw_file_hash]);
   return row?.same === true;
+}
+
+/**
+ * #13031: versions that struck a forgotten row by re-rendering its facts table left files that differ from the page by what
+ * that lost. Whether `text`, the file's content, is one of those: gbrain's last write, and itself a plain rendering, so it
+ * holds nothing that comparing it with the page's tables rendered (`fileMatchesSnapshot`, `renderFacts`) would overlook.
+ */
+export async function fileIsOldRendering(engine: BrainEngine, pins: Parameters<typeof fileIsLastWrite>[1], text: string): Promise<boolean> {
+  return renderFactsFences(text) === text && await fileIsLastWrite(engine, pins);
 }
 
 /** The canonical file of a reconcile state when its bytes are not ones gbrain imported or wrote; null when they are, or when the file is absent. */

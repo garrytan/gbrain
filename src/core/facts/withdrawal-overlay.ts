@@ -193,7 +193,7 @@ export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<
   const inner = blockText.slice(FACTS_FENCE_BEGIN.length, blockText.length - FACTS_FENCE_END.length);
   const lines = inner.split('\n');
   let sawHeader = false;
-  let separatorLine = -1;
+  let widened = false;
   let layout: FactsFenceColumn[] = [];
   let named = 0;
   let rowNumCol = 0;
@@ -201,7 +201,7 @@ export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<
   let validUntilCol = -1;
   let contextCol = -1;
   const kept: string[] = [];
-  for (const [at, line] of lines.entries()) {
+  for (const line of lines) {
     if (!line.trim()) { kept.push(line); continue; }
     const cells = parseRowCells(line);
     if (!cells) { kept.push(line); continue; }
@@ -216,12 +216,15 @@ export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<
           claimCol = layout.indexOf('claim');
           validUntilCol = layout.indexOf('valid_until');
           contextCol = layout.indexOf('context');
-          if (contextCol === -1) {
+          // A layout in the canonical order lists every column, also those after the last one this header names.
+          if (contextCol === -1 || contextCol >= named) {
             const cr = line.endsWith('\r') ? '\r' : '';
-            contextCol = layout.length;
-            layout = [...layout, 'context'];
+            if (contextCol === -1) {
+              contextCol = layout.length;
+              layout = [...layout, 'context'];
+            }
             named += 1;
-            separatorLine = at + 1;
+            widened = true;
             kept.push(`| ${[...cells.map(c => escapeFenceCell(c)), 'context'].join(' | ')} |${cr}`);
             continue;
           }
@@ -231,7 +234,8 @@ export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<
       continue;
     }
     if (isSeparatorRow(cells)) {
-      if (at === separatorLine) {
+      if (widened) {
+        widened = false;
         const cr = line.endsWith('\r') ? '\r' : '';
         kept.push(`| ${[...cells, '---'].join(' | ')} |${cr}`);
       } else {
@@ -267,6 +271,11 @@ export function renderFactsFences(body: string): string {
     if (!block.parsed.warnings.length) body = body.slice(0, block.start) + renderFactsTable(block.parsed.facts) + body.slice(block.end);
   }
   return body;
+}
+
+/** Both bodies of a page with `renderFactsFences` applied, so that what the rendering loses doesn't count in a comparison. */
+export function renderFactsBodies(page: { compiled_truth: string; timeline?: string | null }) {
+  return { compiled_truth: renderFactsFences(page.compiled_truth), timeline: renderFactsFences(page.timeline ?? '') };
 }
 
 /** Apply hashes from DB-normalized companion text to the original Markdown. */

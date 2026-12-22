@@ -142,11 +142,12 @@ export function discardStreamingStage(record: StagedRecovery): void {
 /**
  * A version 2 mirror record's forward publication (effect-recovery.ts): its verified publication stage, streamed from
  * the page's segments, is renamed over the canonical path. A missing stage refuses (`unexpected_staging_bytes`).
+ * `beforeRename` runs once the stage is verified, right before the rename, and stops it by throwing.
  */
-export function publishStreamedStage(record: StagedRecovery): void {
+export function publishStreamedStage(record: StagedRecovery, beforeRename?: () => void): void {
   const stage = record.staging?.publication;
   if (!stage || !stages(record).includes(stage)) throw blocked();
-  if (!withVerifiedStage(stage, () => renameSync(stage.path, record.path))) throw blocked();
+  if (!withVerifiedStage(stage, () => { beforeRename?.(); renameSync(stage.path, record.path); })) throw blocked();
   flushDirectory(dirname(record.path));
 }
 

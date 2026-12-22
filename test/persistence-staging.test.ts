@@ -18,7 +18,7 @@ import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { reserveEffectRecovery, recoverEffectPublication } from '../src/core/persistence/effect-recovery.ts';
 import type { EffectRecovery, PersistenceEffect } from '../src/core/persistence/effect-model.ts';
-import { recoveryStagingFile } from '../src/core/persistence/staging.ts';
+import { publishStreamedStage, recoveryStagingFile } from '../src/core/persistence/staging.ts';
 import { sha256 } from '../src/core/persistence/digest.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -307,6 +307,19 @@ test('a file saved while a withdrawal mirror is about to replace it is left alon
     } finally { await lock!.release(); }
   }
 }));
+
+test('a file saved while a streamed replacement is checked is left alone (#13031)', () => {
+  const root = mkdtempSync(join(tmpdir(), 'streamed-stage-'));
+  try {
+    const path = join(root, 'page.md'), publication = recoveryStagingFile(path, 'replacement');
+    writeFileSync(path, 'original'); writeFileSync(publication.path, 'replacement');
+    const record = { path, root, staging: { publication } };
+    expect(() => publishStreamedStage(record, () => { throw new Error('saved meanwhile'); })).toThrow('saved meanwhile');
+    expect([readFileSync(path, 'utf8'), existsSync(publication.path)]).toEqual(['original', true]);
+    publishStreamedStage(record, () => { expect(existsSync(publication.path)).toBe(true); });
+    expect([readFileSync(path, 'utf8'), existsSync(publication.path)]).toEqual(['replacement', false]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 test('journaled long target name commits file and page and releases recovery accounting (#5861)', async () => withEnv({ GBRAIN_HOME: home }, async () => {
   for (const cases of fixtures) {

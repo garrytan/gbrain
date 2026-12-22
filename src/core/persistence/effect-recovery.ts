@@ -280,7 +280,7 @@ export async function recoverEffectPublication(engine: BrainEngine, effect: Pers
       await withFilesystemPublication([record.root], async () => {
         // Again right before the rename: someone may have saved the file since it was compared.
         const assertUnedited = () => { if (persistenceFileHash(record.path) !== record.beforeHash) throw unexpected(); };
-        if (streamed) { assertUnedited(); publishStreamedStage(record); }
+        if (streamed) publishStreamedStage(record, assertUnedited);
         else publishPersistenceFile({ path: record.path, root: record.root, content: Buffer.from(record.after!, 'base64') }, record.staging?.publication?.path, assertUnedited);
         if (record.mode !== null && existsSync(record.path)) chmodSync(record.path, record.mode);
       });
