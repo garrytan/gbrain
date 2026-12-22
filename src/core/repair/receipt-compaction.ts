@@ -21,7 +21,7 @@ import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
 import { OLDER_THAN_RE } from '../../cli/strict-args.ts';
 import { COMPACTABLE_STATES, compactReceipt, OPEN_SYNC_CURSOR_EXCLUSION } from '../persistence/journal.ts';
-import { UNCOVERED_DERIVED_AUTHORITY_EXCLUSION_SQL } from '../engine-sql/derived-authority-guard.ts';
+import { queryWithDerivedAuthorityGuard } from '../engine-sql/derived-authority-guard.ts';
 import { readReceiptRetentionDays, RECEIPT_RETENTION_KEY } from '../persistence/limits.ts';
 import { clearApprovedSet, loadApprovedSet, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import type { WriteRequest } from '../persistence/model.ts';
@@ -59,16 +59,18 @@ async function selection(engine: BrainEngine, opts: RepairPlanOptions): Promise<
 }
 
 async function candidates(engine: BrainEngine, sel: Selection) {
-  return engine.executeRaw<{ id: string; request_id: string; sequence: string; source_id: string | null; principal_kind: string; principal_id: string;
-    state: string; terminal_reservation: string }>(`SELECT r.id,r.request_id,r.sequence::text,r.source_id,r.principal_kind,r.principal_id,r.state,r.terminal_reservation::text
-    FROM persistence_requests r
-    WHERE r.state=ANY($1::text[]) AND r.recovery IS NULL AND NOT r.compacted AND r.completed_at < $2::timestamptz AND r.sequence <= $3::bigint
-      AND NOT EXISTS (SELECT 1 FROM persistence_effects e WHERE e.request_id=r.id AND e.state<>'committed')
-      ${UNCOVERED_DERIVED_AUTHORITY_EXCLUSION_SQL('r')}
-      ${OPEN_SYNC_CURSOR_EXCLUSION('r')}
-      AND r.id NOT IN (SELECT DISTINCT ON (worktree_id) id FROM persistence_requests WHERE state='committed' AND worktree_id IS NOT NULL
-        AND COALESCE(intent->>'kind','') LIKE 'managed_sync_%' ORDER BY worktree_id,completed_at DESC,sequence DESC)
-    ORDER BY r.sequence`, [sel.states, sel.cutoff, sel.max_sequence]);
+  return queryWithDerivedAuthorityGuard(engine, (derivedGuard) =>
+    engine.executeRaw<{ id: string; request_id: string; sequence: string; source_id: string | null; principal_kind: string; principal_id: string;
+      state: string; terminal_reservation: string }>(`SELECT r.id,r.request_id,r.sequence::text,r.source_id,r.principal_kind,r.principal_id,r.state,r.terminal_reservation::text
+      FROM persistence_requests r
+      WHERE r.state=ANY($1::text[]) AND r.recovery IS NULL AND NOT r.compacted AND r.completed_at < $2::timestamptz AND r.sequence <= $3::bigint
+        AND NOT EXISTS (SELECT 1 FROM persistence_effects e WHERE e.request_id=r.id AND e.state<>'committed')
+        ${derivedGuard}
+        ${OPEN_SYNC_CURSOR_EXCLUSION('r')}
+        AND r.id NOT IN (SELECT DISTINCT ON (worktree_id) id FROM persistence_requests WHERE state='committed' AND worktree_id IS NOT NULL
+          AND COALESCE(intent->>'kind','') LIKE 'managed_sync_%' ORDER BY worktree_id,completed_at DESC,sequence DESC)
+      ORDER BY r.sequence`, [sel.states, sel.cutoff, sel.max_sequence]),
+  'r');
 }
 
 const toItem = (sel: Selection) => (row: Awaited<ReturnType<typeof candidates>>[number]): RepairItem => ({ cursor: { phase: 0, id: Number(row.sequence) },

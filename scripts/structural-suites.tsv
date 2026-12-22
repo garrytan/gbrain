@@ -525,6 +525,8 @@ test/skillopt/error-code-docs.test.ts	skillopt error-code table	3	readFileSync
 test/skillpack-check-report-only.test.ts	(file-level)	2	readFileSync
 test/skillpack-flow.test.ts	skillpack flow (E2E)	17	readFileSync
 test/skillpack-harness-bridge.test.ts	review-driven hardening (ship pre-landing findings)	5	readFileSync
+test/skillpack-harvest-existing-files.test.ts	gbrain skillpack harvest over an identical skill (#12694)	1	readFileSync
+test/skillpack-harvest-existing-files.test.ts	runHarvest that cannot finish (#12694)	6	readFileSync
 test/skillpack-harvest.test.ts	addToBundleManifest	1	readFileSync
 test/skillpack-harvest.test.ts	runHarvest — happy path	2	readFileSync
 test/skillpack-harvest.test.ts	runHarvest — paired source in a sibling folder that starts with the slug	5	readFileSync

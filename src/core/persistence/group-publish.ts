@@ -431,7 +431,7 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
             decoratePublicationOutcome(row, member, outcome, final, file ? 1 : 0, false);
             effects = async () => {
               await recordPublicationFenceTrend(tx, row, outcome);
-              await timePublicationStep('effects', row.slug, () => queuePublicationEffects(tx, row, final, outcome, member, { deferBatchReconcile: !singleWrite(row), pushOnly: strict && !!file }));
+              await timePublicationStep('effects', row.slug, () => queuePublicationEffects(tx, row, final, outcome, member, { deferBatchReconcile: !singleWrite(row), pushOnly: strict && !!file, beforeSnapshot: snapshot }));
             };
             outcomes.push(outcome);
           } catch (error) { throw tag(error, i); }

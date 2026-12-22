@@ -26,6 +26,7 @@ import {
   ABORT_REASON_LOCK_LOST,
 } from './types.ts';
 import { MinionQueue } from './queue.ts';
+import { startFactsReconcileTimer } from './facts-reconcile-timer.ts';
 import { runWaitingTtlTick, ttlNoticeGraceMs } from './admission.ts';
 import { withChatPhase } from '../ai/chat-usage.ts';
 import { calculateBackoff } from './backoff.ts';
@@ -805,6 +806,7 @@ export class MinionWorker extends EventEmitter {
       healthTimer = setTimeout(runHealthCheck, this.opts.healthCheckInterval);
     }
 
+    const factsReconcile = startFactsReconcileTimer(this.engine, { queue: this.opts.queue, hasFactsAbsorb: this.handlers.has('facts-absorb'), isRunning: () => this.running && this.configurationError === null && this.gracefulShutdownReason === null, onConfigError: (e) => this.blockForConfiguration(e), onConnError: (e) => this.reconnectAfterConnectionError('factsReconcile', e) });
     const runLoop = async () => {
       while (this.running) {
         // Promote delayed jobs
@@ -938,11 +940,8 @@ export class MinionWorker extends EventEmitter {
     try {
       await Promise.race([runLoop(), blocked]);
     } finally {
-      clearInterval(stalledTimer);
-      if (rssTimer) clearInterval(rssTimer);
-      if (healthTimer) clearTimeout(healthTimer); // recursive setTimeout pattern
-      process.removeListener('SIGTERM', shutdown);
-      process.removeListener('SIGINT', shutdown);
+      clearInterval(stalledTimer); if (rssTimer) clearInterval(rssTimer); if (healthTimer) clearTimeout(healthTimer);
+      const stopReconcile = factsReconcile?.stop(); process.removeListener('SIGTERM', shutdown); process.removeListener('SIGINT', shutdown);
 
       // Graceful shutdown: wait for all in-flight jobs with timeout
       if (this.configurationError) {
@@ -957,6 +956,7 @@ export class MinionWorker extends EventEmitter {
         if (this.configurationError) await this.drainConfiguration();
         else if (this.shutdownAbort.signal.aborted) this.drainForced = await releaseUndrainedClaims(this.engine, this.executions.values(), this.opts.jobIsolation === 'process');
       }
+      if (stopReconcile) await Promise.race([stopReconcile, new Promise(resolve => setTimeout(resolve, 2_000))]);
 
       // The worker does NOT disconnect the engine: it doesn't own the
       // engine's lifecycle. The caller (CLI handler at src/commands/jobs.ts
