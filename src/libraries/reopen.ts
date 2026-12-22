@@ -21,6 +21,7 @@ import {
 } from '../core/storage.ts';
 import { parseCitationId } from '../core/libraries/citation-id.ts';
 import { fenceLibraryExcerpt } from '../core/libraries/envelope.ts';
+import { sanitizeLibraryMetaField, sanitizeNullableLibraryMeta } from '../core/libraries/render.ts';
 import { decompressSingleGzipFrame, isGzipBuffer, scanGzipMemberFrames } from '../core/libraries/adapters/gzip-frames.ts';
 import type { ReadOnlyLibraryStorage } from '../core/libraries/storage-ro.ts';
 import type { LibrarySnapshotStatus } from '../core/libraries/types.ts';
@@ -309,19 +310,19 @@ export async function reopenLibraryCitation(input: {
     verified: true,
     from_cache: fromCache,
     bytes_fetched: bytesFetched,
-    title: pin.title,
-    doc_date: pin.doc_date,
-    evidence_group: pin.evidence_group,
-    evidence_group_label: pin.evidence_group_label,
+    title: sanitizeLibraryMetaField(pin.title) || 'Untitled',
+    doc_date: sanitizeNullableLibraryMeta(pin.doc_date),
+    evidence_group: sanitizeLibraryMetaField(pin.evidence_group) || 'reference',
+    evidence_group_label: sanitizeLibraryMetaField(pin.evidence_group_label) || 'Reference',
     ocr_status: pin.ocr_status,
-    ocr_engine: pin.ocr_engine,
+    ocr_engine: sanitizeNullableLibraryMeta(pin.ocr_engine),
     ocr_confidence: pin.ocr_confidence,
-    scan_ref: pin.scan_ref,
-    revision_id: pin.revision_id,
-    revision_timestamp: pin.revision_timestamp,
-    section_path: pin.section_path,
-    timestamp_start: pin.timestamp_start,
-    timestamp_end: pin.timestamp_end,
+    scan_ref: sanitizeNullableLibraryMeta(pin.scan_ref),
+    revision_id: sanitizeNullableLibraryMeta(pin.revision_id),
+    revision_timestamp: sanitizeNullableLibraryMeta(pin.revision_timestamp),
+    section_path: sanitizeNullableLibraryMeta(pin.section_path),
+    timestamp_start: sanitizeNullableLibraryMeta(pin.timestamp_start),
+    timestamp_end: sanitizeNullableLibraryMeta(pin.timestamp_end),
     locator_canonical: pin.locator_canonical,
     excerpt: fenced,
     quoted: 'library',

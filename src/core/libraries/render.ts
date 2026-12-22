@@ -18,7 +18,7 @@ export const DEFAULT_LIBRARY_BLOCK_MAX_CHARS = 8_000;
 const TOOL_TAG_COMPLETE_RE = /<\/?\s*(?:tool_call|tool_use|function_calls?|invoke|parameter|antml:[a-z0-9_:-]+)\b[^>]*>/gi;
 const TOOL_TAG_PREFIX_RE = /<\/?\s*(?:tool_call|tool_use|function_calls?|invoke|parameter|antml:[a-z0-9_:-]+)\b/gi;
 
-function sanitizeLibraryMetaField(raw: string | null | undefined, maxLen: number): string {
+export function sanitizeLibraryMetaField(raw: string | null | undefined, maxLen?: number): string {
   if (!raw) return '';
   const layer1Pre = String(raw)
     .replace(/\r\n|\r|[\u2028\u2029]/g, '\n')
@@ -40,7 +40,13 @@ function sanitizeLibraryMetaField(raw: string | null | undefined, maxLen: number
     .replace(/\[\s*(?:gbrain|AGENT)\b/gi, '(blocked-directive ')
     .replace(/\s+/g, ' ')
     .trim();
-  return collapsed.length > maxLen ? collapsed.slice(0, maxLen) + '...' : collapsed;
+  return maxLen !== undefined && collapsed.length > maxLen ? collapsed.slice(0, maxLen) + '...' : collapsed;
+}
+
+export function sanitizeNullableLibraryMeta(raw: string | null | undefined, maxLen?: number): string | null {
+  if (raw === null || raw === undefined) return null;
+  const cleaned = sanitizeLibraryMetaField(raw, maxLen);
+  return cleaned.length > 0 ? cleaned : null;
 }
 
 export function parseLibrarySlugsParam(raw: unknown): string[] | undefined {
