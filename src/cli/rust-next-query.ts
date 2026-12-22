@@ -1,4 +1,4 @@
-/** `gbrain query` on the opt-in rust-next engine. The command line on the brain's own machine is the local caller. */
+/** `gbrain query` on the opt-in rust-next engine. The command line on the brain's own machine is the local caller; `--as` narrows it to one member. */
 import type { GBrainConfig } from '../core/config.ts';
 import { configureGateway } from '../core/ai/gateway.ts';
 import { buildGatewayConfig } from '../core/ai/build-gateway-config.ts';
@@ -13,12 +13,12 @@ function line(r: QueryRow): string {
   return `[${r.score.toFixed(4)}] [${c.source}] ${r.slug} @${c.revision.slice(0, 12)}${at} -- ${text.length > 100 ? `${text.slice(0, 100)}…` : text}`;
 }
 
-export async function runRustNextCliQuery(config: GBrainConfig, params: Record<string, unknown>, o: { asMember: boolean; room: boolean; explain: boolean }): Promise<void> {
-  if (o.asMember) throw rustNextRefusal('`gbrain query` as a member; `gbrain serve --stdio-member <id>` answers as one');
+export async function runRustNextCliQuery(config: GBrainConfig, params: Record<string, unknown>, o: { as?: string; enforced: boolean; room: boolean; explain: boolean; timings: boolean }): Promise<void> {
+  if (o.enforced) throw rustNextRefusal('GBRAIN_ENFORCED_MEMBER');
   if (o.room) throw rustNextRefusal('--room');
   const { json, ...asked } = params;
   configureGateway(buildGatewayConfig(config));
-  const { rows, meta } = await runRustNextQuery(config, { local: true }, { ...asked, ...(o.explain ? { explain: true } : {}) });
+  const { rows, meta } = await runRustNextQuery(config, o.as === undefined ? { local: true } : { member: o.as }, { ...asked, ...(o.explain ? { explain: true } : {}) }, { timings: o.timings });
   const degraded = meta.degraded as Array<{ stage: string; reason: string }>;
   if (json === true) return writeStdoutFinal(`${JSON.stringify({ results: rows, _meta: { retrieval: meta } }, null, 2)}\n`);
   for (const d of degraded) process.stderr.write(`[gbrain degraded: ${d.stage} (${d.reason})] results may be missing\n`);

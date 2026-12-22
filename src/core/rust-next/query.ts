@@ -85,15 +85,18 @@ async function embedded(config: GBrainConfig, text: string): Promise<Embedded> {
 export type QueryRow = Pick<SearchResult, 'slug' | 'title' | 'chunk_text' | 'score'> & Record<string, unknown>;
 export interface QueryAnswer { rows: QueryRow[]; meta: Record<string, unknown> }
 
-export async function runRustNextQuery(config: GBrainConfig, caller: Caller, params: Record<string, unknown>): Promise<QueryAnswer> {
+export async function runRustNextQuery(config: GBrainConfig, caller: Caller, params: Record<string, unknown>, o: { timings?: boolean } = {}): Promise<QueryAnswer> {
+  const started = performance.now();
   const engine = rustNextConfig(config);
   const p = checked(params);
   const arms = armsOf(config);
   const question: Embedded = arms === 'keyword' ? { column: '' } : await embedded(config, p.text);
+  const embeddedAt = performance.now();
   const reply = await ask(engine, { op: 'query', caller, ask: {
     text: p.text, mode: arms, limit: p.limit, offset: p.offset, kinds: p.types, column: question.column,
     ...(question.vector ? { vector: question.vector } : {}), ...(question.missing ? { vector_missing: question.missing } : {}),
   } });
+  const answeredAt = performance.now();
   const answer = reply.answer as Answer;
   const degraded = answer.degraded.map(d => (d.stage === 'embed_unavailable' && d.reason === 'timeout' ? { ...d, stage: 'embed_timeout' } : d));
   let rows: QueryRow[] = answer.results.map(r => ({
@@ -116,6 +119,7 @@ export async function runRustNextQuery(config: GBrainConfig, caller: Caller, par
   if (!p.full && !p.explain) for (const r of rows) delete r.votes;
   return { rows, meta: {
     engine: 'rust-next', asked: answer.asked, mode: answer.mode, complete: answer.complete, degraded, vector_enabled: status('vector') === 'ok',
+    ...(o.timings ? { timings_ms: { embed: Math.round(embeddedAt - started), engine: Math.round(answeredAt - embeddedAt), total: Math.round(performance.now() - started) } } : {}),
     ...(p.meta ? { arm_statuses: { vector: status('vector'), keyword: status('keyword') }, rrf: { arms: counts }, returned_count: rows.length,
       ...(question.receipt ? { query_vector: question.receipt } : {}), ...(budget ? { token_budget: budget } : {}) } : {}),
   } };
