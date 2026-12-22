@@ -444,7 +444,7 @@ impl Vectors {
             return Ok(Vec::new());
         }
         let before = self.known.read().unwrap().puts;
-        let mut look = self.promising(&query, within, KEEP.max(count * 64), COMPARE.max(count * 4));
+        let mut look = self.promising(&query, within, KEEP.max(count * 64), COMPARE.max(count * 10));
         {
             let known = self.known.read().unwrap();
             let since = known.recent.iter().rev().take((known.puts - before) as usize);
