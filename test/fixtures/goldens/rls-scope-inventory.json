@@ -2288,7 +2288,8 @@
       },
       "listKnownNames#remote": {
         "flagOffLanes": [
-          "pool"
+          "pool",
+          "reserved"
         ],
         "flagOffOpensTransaction": false,
         "flagOn": "scoped",

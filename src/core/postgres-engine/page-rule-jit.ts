@@ -10,12 +10,18 @@
  * `jit = off` cannot be a connection setting instead: PgBouncer refuses a connection that names it (08P01) and a
  * transaction-mode pooler hands the server connection to the next client. `SET LOCAL` in the statement's own
  * transaction (jit-off-statement.ts) works through both, and on a server with JIT off nothing changes.
+ *
+ * Not covered: a read inside a caller's transaction, and one under a read deadline (a write's preparation, doctor,
+ * sync), which already runs in a transaction of its own.
  */
+import { plainReadText } from './bounded-statement.ts';
 
 /** In every form of the rule: accessAllowedForAllSql, readersAllowedSql and lineageAccessSql all test the column (pinned by test/page-rule-jit.test.ts). */
 const PAGE_RULE = /\.page_readers\b/;
-const READ_START = /^\s*(?:SELECT|WITH)\b/i;
 
+/** One plain read whose text, comments and literals aside, tests the column. A write, a locking read and a batch are never wrapped. */
 export function carriesPageRule(sql: string): boolean {
-  return PAGE_RULE.test(sql) && READ_START.test(sql);
+  if (!PAGE_RULE.test(sql)) return false;
+  const text = plainReadText(sql);
+  return text !== null && PAGE_RULE.test(text);
 }

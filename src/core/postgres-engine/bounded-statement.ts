@@ -170,12 +170,13 @@ function stripSqlCommentsAndLiterals(sql: string): string | null {
 }
 
 /** Conservative fail-closed classifier: true only for a single plain read statement safe inside BEGIN READ ONLY. */
-function isPlainReadStatement(sql: string): boolean {
+/** `sql` without comments and literals when it is one plain read (no write, no lock, no second statement), else null. */
+export function plainReadText(sql: string): string | null {
   const stripped = stripSqlCommentsAndLiterals(sql);
-  if (stripped === null) return false;
+  if (stripped === null) return null;
   const body = stripped.replace(/;\s*$/, '');
-  if (body.includes(';')) return false;
-  return PLAIN_READ_START.test(body) && !UNSAFE_FOR_READ_ONLY.test(body);
+  if (body.includes(';')) return null;
+  return PLAIN_READ_START.test(body) && !UNSAFE_FOR_READ_ONLY.test(body) ? body : null;
 }
 
 // engine-sql-ok: transaction control around a caller's statement (BEGIN / SET LOCAL statement_timeout / SET LOCAL jit / COMMIT), no storage-domain SQL
@@ -251,7 +252,7 @@ export async function runBoundedStatement<T>(conn: Sql, sql: string, params: unk
     }
   };
   try {
-    const readOnly = Boolean(opts.jitOff && opts.timeoutMs === undefined && isPlainReadStatement(sql));
+    const readOnly = Boolean(opts.jitOff && opts.timeoutMs === undefined && plainReadText(sql) !== null);
     const settled = await runOnce(readOnly);
     if (readOnly && settled[0]!.status === 'fulfilled' && settled[1]!.status === 'rejected' && settled[2]!.status === 'fulfilled' && !discarded && !opts.signal?.aborted && isReadOnlyTransactionError(settled[1]!.reason)) {
       const firstErr = settled[1]!.reason;

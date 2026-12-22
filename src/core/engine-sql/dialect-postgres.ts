@@ -76,7 +76,9 @@ function envelope<R>(result: unknown): ExecResult<R> {
 export function postgresExecutor(conn: PgConn, deps: PostgresExecutorDeps): SqlExecutor {
   const nested = Boolean(deps.inTransaction) || typeof (conn as { reserve?: unknown }).reserve !== 'function';
   const query = async <R = Row>(sql: string, params?: readonly unknown[], opts?: QueryOpts): Promise<ExecResult<R>> =>
-    envelope<R>(await deps.runUnsafe<R>(conn, sql, bind(conn, params), { signal: opts?.signal, prepare: true, simple: false }));
+    envelope<R>(opts?.jitOff ?? (!nested && carriesPageRule(sql))
+      ? await executeRaw<R>(sql, bind(conn, params), { signal: opts?.signal, jitOff: true })
+      : await deps.runUnsafe<R>(conn, sql, bind(conn, params), { signal: opts?.signal, prepare: true, simple: false }));
   const executeRaw = async <R = Row>(sql: string, params?: unknown[], opts?: RawQueryOpts): Promise<R[]> => {
     throwIfAborted(opts);
     if (!nested && opts?.jitOff === undefined && carriesPageRule(sql)) opts = { ...opts, jitOff: true };
@@ -103,7 +105,7 @@ export function postgresExecutor(conn: PgConn, deps: PostgresExecutorDeps): SqlE
     query,
     async run<R = Row>(fragment: SqlFragment, opts?: QueryOpts) {
       const { text, params } = renderFragment(fragment);
-      return !nested && opts?.jitOff !== false && carriesPageRule(text) ? envelope<R>(await executeRaw<R>(text, bind(conn, params), { signal: opts?.signal, jitOff: true })) : query<R>(text, params, opts);
+      return query<R>(text, params, opts);
     },
     executeRaw,
     async unsafe<R = Row>(sql: string, params: readonly unknown[]) {

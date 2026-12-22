@@ -304,7 +304,9 @@
       "raw": 1
     },
     "listKnownNames#person": {},
-    "listKnownNames#remote": {},
+    "listKnownNames#remote": {
+      "raw": 1
+    },
     "listLinkSources#default": {},
     "listLinkSources#sourceId": {},
     "listLinkSources#sourceIds": {},

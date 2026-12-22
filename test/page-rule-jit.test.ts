@@ -19,6 +19,7 @@ import type { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { carriesPageRule } from '../src/core/postgres-engine/page-rule-jit.ts';
 import { type CallerAccess, privatePagesFilterFastForCaller, privatePagesFilterForCaller, withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { withReadDeadline } from '../src/core/read-deadline.ts';
 import { parseFindPattern } from '../src/core/page-find.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -37,7 +38,7 @@ const CALLERS: Record<string, Partial<CallerAccess>> = {
 const READS: Array<[string, Record<string, unknown>]> = [
   ['traverse_graph', { slug: 'notes/a', depth: 1 }], ['list_link_sources', {}], ['get_stats', { by: 'type' }], ['find_pages', { pattern: 'notes/*' }],
   ['get_recent_salience', {}], ['find_conflicts', { slug: 'notes/a' }], ['find_anomalies', {}], ['extraction_pending', {}], ['schema_stats', {}],
-  ['schema_review_orphans', {}], ['list_pages', { limit: 5 }], ['find_orphans', {}],
+  ['schema_review_orphans', {}], ['list_pages', { limit: 5 }], ['find_orphans', {}], ['known_names', {}],
 ];
 
 describe('the private-page rule is recognised in a statement', () => {
@@ -46,8 +47,13 @@ describe('the private-page rule is recognised in a statement', () => {
       for (const rule of [privatePagesFilterForCaller('p'), privatePagesFilterFastForCaller('pf')]) {
         expect(carriesPageRule(`SELECT 1 FROM pages p WHERE ${rule}`)).toBe(true);
         expect(carriesPageRule(`\n  WITH a AS (SELECT 1 FROM pages p WHERE ${rule}) SELECT * FROM a`)).toBe(true);
+        expect(carriesPageRule(`-- a remote read\n(SELECT 1 FROM pages p WHERE ${rule})`)).toBe(true);
         expect(carriesPageRule(`UPDATE pages p SET title = title WHERE ${rule}`)).toBe(false);
+        expect(carriesPageRule(`WITH u AS (UPDATE pages p SET title = title WHERE ${rule} RETURNING id) SELECT id FROM u`)).toBe(false);
+        expect(carriesPageRule(`SELECT 1 FROM pages p WHERE ${rule} FOR UPDATE`)).toBe(false);
+        expect(carriesPageRule(`SELECT 1 FROM pages p WHERE ${rule}; SELECT 2`)).toBe(false);
       }
+      expect(carriesPageRule(`SELECT 'p.page_readers' AS a /* p.page_readers */`)).toBe(false);
     }));
   }
 
@@ -78,14 +84,23 @@ const plainJit = async (engine: BrainEngine) => (await engine.executeRaw<{ jit: 
 
 if (testBackends().includes('postgres')) describe('postgres: the setting', () => {
   let engine: BrainEngine; let databaseUrl: string; let close: () => Promise<void>;
-  beforeAll(async () => { ({ engine, databaseUrl, close } = await isolatedPersistencePostgres(requirePostgresTestDatabase())); }, 120_000);
+  beforeAll(async () => {
+    const isolated = await isolatedPersistencePostgres(requirePostgresTestDatabase());
+    close = async () => { await engine?.disconnect(); await isolated.close(); };
+    const url = new URL(isolated.databaseUrl); // a known baseline: JIT on, whatever the server or the test URL says
+    await isolated.engine.executeRaw(`ALTER DATABASE ${url.pathname.slice(1)} SET jit = on`);
+    url.searchParams.delete('jit'); databaseUrl = url.toString();
+    engine = new PostgresEngine(); await engine.connect({ engine: 'postgres', database_url: databaseUrl, poolSize: 4 });
+  }, 120_000);
   afterAll(async () => { await close?.(); });
 
   test('is off for the statement on both adapter paths and back on for the next one', async () => {
     expect(await plainJit(engine)).toBe('on');
     expect(await engine.executeRaw(jitUnderRule())).toMatchObject([{ jit: 'off' }]);
     expect((await executor(engine).run(sqlFragment`${trustedSql(jitUnderRule())}`)).rows).toMatchObject([{ jit: 'off' }]);
+    expect((await executor(engine).query(jitUnderRule())).rows).toMatchObject([{ jit: 'off' }]);
     expect(await executor(engine).executeRaw(jitUnderRule())).toMatchObject([{ jit: 'off' }]);
+    expect((await executor(engine).run(sqlFragment`${trustedSql(jitUnderRule())}`, { jitOff: false })).rows).toMatchObject([{ jit: 'on' }]);
     expect(await Promise.all(Array.from({ length: 12 }, () => plainJit(engine)))).toEqual(Array(12).fill('on'));
   });
 
@@ -115,7 +130,8 @@ if (testBackends().includes('postgres')) describe('postgres: the setting', () =>
         try {
           await bound.listPages({ sourceIds: ['default'], excludePrivate: true, limit: 5 });
           await bound.findPages({ sourceIds: ['default'], pattern: parseFindPattern('notes/*'), limit: 5, excludeSlugPrefixes: [], untrusted: { excludePrivate: true } });
-          expect(seen).toEqual(['off', 'off']);
+          await withReadDeadline(Date.now() + 30_000, () => bound.listPages({ sourceIds: ['default'], excludePrivate: true, limit: 5 }));
+          expect(seen).toEqual(['off', 'off', 'off']);
           expect(await plainJit(bound)).toBe('on');
         } finally { await bound.disconnect(); }
       });
