@@ -25,7 +25,7 @@ import { custodyError, invalid, isCustodyError } from './errors.ts';
 import type { Missing, Unreadable } from './folder.ts';
 import { machineKeyFolder, type OpenKey } from './keys.ts';
 import { Made } from './made.ts';
-import { isThere, withRestoreRecord, writeOutputs, writeSealed } from './output.ts';
+import { isThere, recordReadable, withRestoreRecord, writeOutputs, writeSealed } from './output.ts';
 import { requireOwnerOnly } from './owner-only.ts';
 import { requireNoReadable } from './readable.ts';
 import { shellPath } from './shown.ts';
@@ -610,6 +610,7 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
         await throwIfStopped();
         // Last of all. Until this is saved, whatever is left is on the record. From then on the restore has succeeded, and nothing is deleted.
         settled = true;
+        recordReadable(dirs, folder.path);
         writeState(dirs, { ...next, readable_pending: null });
         reachedStep('settled');
         ignoreStops();
@@ -633,7 +634,7 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
   const kept = join(dirs.home, 'custody-pending', `${input.bundle.body.bundle_id}.age`);
   if (!input.bundle.folder && existsSync(kept) && sealedDigest(readFileSync(kept)) === input.bundle.sha256) {
     const cover = await allStoredHere(await openStore(dirs), input.bundle.entries, input.bundle.sha256);
-    if (cover) discard(kept, cover);
+    if (cover) discard(kept, cover, input.bundle.sha256);
   }
   return result;
 }

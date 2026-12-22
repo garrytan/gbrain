@@ -62,7 +62,8 @@ export const inHomeFolder = (path: string): boolean => isInside(resolveReal(path
 /** Where a path that a credential describes is on this machine. */
 export const nativePath = (path: string): string => path.startsWith('~/') ? join(home(), path.slice(2)) : path;
 
-const KEY_TEXT = 'AGE-SECRET-KEY-', KEY_FILE_BYTES = 64 * 1024 * 1024;
+const KEY_TEXT = 'AGE-SECRET-KEY-';
+export const KEY_FILE_BYTES = 64 * 1024 * 1024;
 /** Whether a file has the start of a private `age` key anywhere in it, whoever it belongs to. It can be the last copy, so nothing may replace it. */
 function holdsKey(path: string): boolean {
   let fd: number;

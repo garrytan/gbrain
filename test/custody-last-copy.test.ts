@@ -64,17 +64,17 @@ describe('the gate in front of every deletion', () => {
 
   test('no other code deletes or renames a file: a new place has to be listed here with its reason', () => {
     const allowed: Record<string, number> = {
-      'core/custody/change.ts': 6, // staging of a change that is over, and the moves of one that passed the gate
-      'core/custody/cover.ts': 2, // `discard`, behind the gate
-      'core/custody/made.ts': 1, // the one system call that deletes what the running command made and still holds open
+      'core/custody/change.ts': 8, // staging of a change that is over, the moves of one that passed the gate, and one encrypted file after a look under a new random name
+      'core/custody/cover.ts': 2, // `discard`, behind the gate, after a look under a new name
+      'core/custody/libc.ts': 1, // moves that never replace, and the swap of two names
+      'core/custody/made.ts': 2, // the one system call that deletes what the running command made and still holds open, and the move to a new random name before it
       'core/custody/output.ts': 5, // records of finished commands, and a finished output that gets its name
-      'core/custody/state.ts': 8, // a store that was never published, folder moves of `--start-over`, and its record
-      'core/custody/unnamed.ts': 1, // an encrypted backup that gets its name, never over a file
+      'core/custody/state.ts': 5, // a store that was never published, folder moves of `--start-over`, and its record
     };
     const found: Record<string, number> = {};
     for (const file of [...readdirSync(join(SRC, 'core', 'custody')).map(name => `core/custody/${name}`), 'commands/custody.ts', 'cli/commands/custody.ts']) {
       // test-reads-source-ok[structural]: no run can show that no other place deletes; a new one has to be listed here with its reason.
-      const count = readFileSync(join(SRC, file), 'utf8').split('\n').filter(line => !/^import |^\s*(?:\*|\/\/|\/\*\*)/.test(line)).join('\n').match(/\b(?:rmSync|unlinkSync|rmdirSync|renameSync|truncateSync|ftruncateSync|cpSync|copyFileSync|writeFileSync|rm|unlink|deleteIn)\(|'(?:unlinkat|renameat2?|renamex_np)'/g)?.length ?? 0;
+      const count = readFileSync(join(SRC, file), 'utf8').split('\n').filter(line => !/^import |^\s*(?:\*|\/\/|\/\*\*)/.test(line)).join('\n').match(/\b(?:rmSync|unlinkSync|rmdirSync|renameSync|truncateSync|ftruncateSync|cpSync|copyFileSync|writeFileSync|rm|unlink|deleteIn)\(|'(?:unlinkat|renameat2?|renamex_np|renameatx_np)'/g)?.length ?? 0;
       if (count > 0) found[file] = count;
     }
     expect(found).toEqual(allowed);
