@@ -56,9 +56,9 @@ pages' search chunks, and marks the entry `allowed`, so later redactions leave t
 Each host keeps a keyring at `~/.gbrain/secret-store/keys/`: one `<key_id>.key` file per key (mode 0600) and
 `current`, the key new entries use. The first redaction makes the key; there is nothing to set up.
 
-- A key file is never overwritten. If the current key is missing, unreadable or readable by other users, gbrain adds a
-  new key and carries on; entries sealed with the old key read again once its file is fixed or its escrow copy is
-  imported.
+- If the current key is missing, unreadable or readable by other users, gbrain adds a new key, leaves the old file in
+  place and carries on. Entries sealed with the old key read again once its file is fixed or its escrow copy is
+  imported. Only that import replaces a key file, and only one this host cannot use.
 - `GBRAIN_SECRET_STORE_KEY` (the base64 of 32 random bytes, for example `openssl rand -base64 32`) replaces the
   keyring. Use it for containers and for several hosts that share one database, so every host seals with the same key.
 - `gbrain secrets key status` lists the keys this host can read and any key entries need that it lacks

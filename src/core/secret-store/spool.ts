@@ -18,6 +18,7 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFile
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { gbrainPath } from '../config.ts';
+import { flushDirectory, flushFile } from '../fs-durable.ts';
 import { opError } from '../ops/contract.ts';
 import { currentKey, keyById, macKeyOf } from './keyring.ts';
 
@@ -47,7 +48,9 @@ function writeEntry(entry: SpoolEntry): void {
   mkdirSync(spoolDir(), { recursive: true, mode: 0o700 });
   const tmp = `${fileOf(entry.id)}.${process.pid}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+  flushFile(tmp);
   renameSync(tmp, fileOf(entry.id));
+  flushDirectory(spoolDir(), { bestEffort: true });
 }
 
 /**
