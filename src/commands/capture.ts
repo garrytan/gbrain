@@ -39,7 +39,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { isThinClient } from '../core/config.ts';
 import { tryLoadConfig } from '../cli/safe-config.ts';
 import { resolveCallerPath } from '../core/caller-path.ts';
-import { assertExpectedInput, assertWholeCharacters, fileDigest, inlineExpectationError, takeInputExpectation, type InputExpectation } from '../cli/input-check.ts';
+import { assertExpectedInput, assertWholeCharacters, inlineExpectationError, isInputMismatch, takeInputExpectation, type InputExpectation } from '../cli/input-check.ts';
 import { callRemoteTool, unpackToolResult, RemoteMcpError } from '../core/mcp-client.ts';
 import { computeContentHash } from '../core/ingestion/types.ts';
 import { operations, opError } from '../core/operations.ts';
@@ -340,8 +340,6 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
     assertExpectedInput(parsed.expect, rawBuffer, 'stdin', parsed.request_id);
   } else if (parsed.filePath) {
     inputLabel = parsed.filePath;
-    // Before conversion and streaming, so the flags describe the file itself.
-    if (parsed.expect && statSync(parsed.filePath, { throwIfNoEntry: false })?.isFile()) assertExpectedInput(parsed.expect, await fileDigest(parsed.filePath), parsed.filePath, parsed.request_id);
     // GST-5463 (sb2-06): sniff magic bytes + extension from a single open handle
     // BEFORE the >24 MiB streaming branch so convertible documents up to 32 MiB
     // convert cleanly to bounded Markdown across PGLite, Postgres, managed git,
@@ -364,7 +362,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
           ? parseZipMaxRatioConfig(await readOptionalEngineConfig(localEngine, 'ingestion.zip_max_ratio'))
           : undefined;
         return ratio !== undefined ? { maxCompressionRatio: ratio } : undefined;
-      });
+      }, bytes => assertExpectedInput(parsed.expect, bytes, parsed.filePath!, parsed.request_id));
       if (prepared.converted) {
         convertedMarkdown = prepared.markdown;
         if (prepared.truncated) {
@@ -374,6 +372,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
         }
       }
     } catch (error) {
+      if (isInputMismatch(error)) throw error;
       if (isDocumentConversionError(error)) {
         if (await reportPersistenceCliError(error, parsed.json ?? false)) return;
         console.error(`gbrain capture: ${error.message}`);
@@ -397,6 +396,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
             return printReceipt({ ...receipt, written: false, source_kind: 'capture-cli', captured_at }, parsed.quiet ?? false, parsed.json ?? false);
           }
         } catch (error) {
+          if (isInputMismatch(error)) throw error;
           if (await reportPersistenceCliError(error, parsed.json ?? false)) return;
           console.error(`gbrain capture: ${error instanceof Error ? error.message : String(error)}`);
           const { setCliExitVerdict } = await import('../core/cli-force-exit.ts');
@@ -412,6 +412,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
         );
         process.exit(1);
       }
+      assertExpectedInput(parsed.expect, rawBuffer, parsed.filePath, parsed.request_id);
     }
   } else if (parsed.content) {
     if (parsed.expect) throw inlineExpectationError('capture');

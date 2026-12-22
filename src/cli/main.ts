@@ -563,11 +563,12 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
   // PGLite migration replay on thin-client installs. The arg parser, image transform and required-param
   // check are engine-free, so they run outside the engine try/catch. Wave B: put --file runs first (cli/commands/append.ts).
   let expect: InputExpectation | null = null;
+  let fromFile = false;
   if (op.name === 'put_page') {
     try { ({ expect, rest: subArgs } = takeInputExpectation(subArgs)); } catch (error) { exitCliError(error, command); }
     if (subArgs.some(a => /^--file(=|$)/.test(a))) {
       if (await (await import('./commands/append.ts')).runPutFile(op, subArgs, { parse: parseOpArgs, connect: () => connectEngine({ readOnly: false }), format: formatResult, expect })) return;
-      expect = null; // checked against the file; its text is now put's content argument
+      fromFile = true; // its text is now put's content argument, already checked
     }
   }
   const params = op.name === 'edit_page' ? await (await import('./edit-file-args.ts')).parseEditOpArgs(op, subArgs, parseOpArgs, command) : parseOpArgs(op, subArgs);
@@ -575,8 +576,8 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
   // #3513: stdin fill moved out of parseOpArgs so a non-TTY stdin with no
   // piped input can't block the parse forever — the bounded read leaves the
   // param unset on timeout and the required-param check below fails fast.
-  if (expect && params.content !== undefined) exitCliError(inlineExpectationError('put'), command);
-  await applyStdinParam(op, params, expect);
+  if (expect && !fromFile && params.content !== undefined) exitCliError(inlineExpectationError('put'), command);
+  if (!(expect && fromFile)) await applyStdinParam(op, params, expect); // a checked file that is empty never falls back to unchecked stdin
 
   // v0.27.1 (`gbrain query --image <path>`): swap the `image` param from
   // a filesystem path into base64 bytes + mime. The op accepts base64; the

@@ -18,7 +18,7 @@
  * any CLI write goes: the remote brain on a thin client, the resident owner
  * when a serve holds the brain, else this process's engine.
  */
-import { createReadStream, readFileSync, statSync } from 'node:fs';
+import { createReadStream, readFileSync, statSync, type Stats } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
@@ -40,7 +40,7 @@ import { detectBinaryNullByte, detectBinarySignature } from '../../core/capture-
 import { readStdinPayload } from '../../core/stdin-read.ts';
 import { finishCliTeardown, jsonRequested, setCliExitVerdict, writeStdoutFinal } from '../../core/cli-force-exit.ts';
 import { usageError, writeCliError } from '../cli-error.ts';
-import { assertExpectedInput, fileDigest, takeInputExpectation, type InputExpectation } from '../input-check.ts';
+import { assertExpectedInput, fileDigest, inlineExpectationError, takeInputExpectation, type InputDigest, type InputExpectation } from '../input-check.ts';
 import { callRemoteTool, stringUploadBody, toolCallFrameBytes, unpackToolResult, uploadPageBody, type UploadBody, type UploadToolCall } from '../../core/mcp-client.ts';
 
 /** The smallest inbound cap any transport has (legacy HTTP, 1 MiB) less the 4 KiB envelope reserve: a request this size reaches every brain. */
@@ -147,8 +147,18 @@ export async function fileUploadBody(path: string): Promise<UploadBody> {
     const { bytesRead } = await handle.read(head, 0, head.length, 0);
     assertTextHead(head.subarray(0, bytesRead), path);
   } finally { await handle.close(); }
+  // Decoded here too: text that is not UTF-8 is refused before an upload session takes the request_id.
+  const strict = utf8();
+  let digest: InputDigest;
+  try {
+    digest = await fileDigest(path, chunk => { strict.decode(chunk, { stream: true }); });
+    strict.decode();
+  } catch (error) {
+    if (error instanceof TypeError) throw notUtf8(path);
+    throw error;
+  }
   return {
-    ...await fileDigest(path),
+    ...digest,
     async *text(fromByte: number) {
       const decoder = utf8();
       try {
@@ -410,6 +420,7 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
     if (!path) throw usageError('--file requires a value.', 'Pass --file a readable text file.');
     const resolvedPath = resolveCallerPath(path, process.env, process.cwd());
     params = opts.parse(op as never, rest);
+    if (opts.expect && params.content !== undefined) throw inlineExpectationError('put');
     let size: number;
     try { size = statSync(resolvedPath).size; } catch (error) {
       throw usageError(`Cannot read ${path}: ${error instanceof Error ? error.message : String(error)}`, 'Pass --file a readable text file.');
@@ -440,8 +451,7 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
     }
     const source = typeof params.source === 'string' ? params.source : typeof params.source_id === 'string' ? params.source_id : null;
     if (!thin) {
-      if (opts.expect) assertExpectedInput(opts.expect, await fileDigest(resolvedPath), path, params.request_id);
-      const streamed = await streamLocalPage(connect, resolvedPath, String(params.slug), source, params);
+      const streamed = await streamLocalPage(connect, resolvedPath, String(params.slug), source, params, { expect: opts.expect });
       if (streamed) {
         const output = opts.format('put_page', streamed, params);
         if (output) await writeStdoutFinal(output);
@@ -480,13 +490,14 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
  * two-pass streamed reader (spec 3.1) in this process's engine, with put's
  * revision precondition (`expected_revision` / `force` in `params`; a new
  * page needs neither). `head` replaces the file's first `skip` bytes
- * (capture's merged frontmatter). Returns null when this process cannot be the
+ * (capture's merged frontmatter). `expect` is checked against the file as it
+ * was at `stat`, the version the reader then holds itself to. Returns null when this process cannot be the
  * writer: a serve holds the PGLite brain, or the brain is managed (its
  * coordinator takes a file outside the source root only through an upload
  * session).
  */
 async function streamLocalPage(connect: () => Promise<BrainEngine>, path: string, slug: string, source: string | null, params: Record<string, unknown>,
-  content: { head?: { skip: number; bytes: Uint8Array }; provenance?: { source_kind: string | null; source_uri: string | null; ingested_via: string | null } } = {}): Promise<ImportResult | null> {
+  content: { head?: { skip: number; bytes: Uint8Array }; provenance?: { source_kind: string | null; source_uri: string | null; ingested_via: string | null } } & { expect?: InputExpectation | null; stat?: Stats } = {}): Promise<ImportResult | null> {
   const resident = residentPersistenceConfig(tryLoadConfig());
   const { inspectPgliteDatabasePath } = await import('../../core/pglite-path-inspect.ts');
   if (resident?.engine === 'pglite' && typeof resident.database_path === 'string' && !resident.database_url && inspectPgliteDatabasePath(resident.database_path) === null) {
@@ -499,7 +510,8 @@ async function streamLocalPage(connect: () => Promise<BrainEngine>, path: string
     import('../../core/page-state/types.ts'), import('../../core/persistence/preconditions.ts'), import('../../core/page-body/streamed-import.ts')]);
   if (await readManagedMode(engine)) return null;
   const policy = await readPageBodyPolicy(engine);
-  const stat = statSync(path);
+  const { expect, stat = statSync(path), ...body } = content;
+  if (expect) assertExpectedInput(expect, await fileDigest(path), path, params.request_id);
   if (!policy.segmented || stat.size > policy.maxBytes) {
     throw opError('invalid_params', `File too large (${stat.size} bytes, max ${policy.segmented ? policy.maxBytes : PAGE_MAX_BYTES}).`,
       `${path} is over the single-string page ceiling and ${policy.segmented ? 'over pages.max_bytes' : 'segmented page storage (pages.segmented_storage) is off'}, so nothing was written. Split the file into smaller pages.`);
@@ -525,7 +537,7 @@ async function streamLocalPage(connect: () => Promise<BrainEngine>, path: string
     sourceId, { ...params, slug }, { operation: 'put_page' },
   );
   assertPageRevision(await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true }), engineMutationPrecondition(parseMutationPrecondition(params)));
-  const result = await importStreamedMarkdownFile(engine, resolve(path), relativePath, { sourceId, inferFrontmatter: false, content }, stat, policy);
+  const result = await importStreamedMarkdownFile(engine, resolve(path), relativePath, { sourceId, inferFrontmatter: false, content: body }, stat, policy);
   if (result.status === 'skipped' && result.error) {
     if (result.refusal?.code === 'readers_noncanonical') throw (await import('../../core/persistence/readers-request.ts')).readersNoncanonicalRefusal({ slug, source_id: sourceId }, []);
     if (result.refusal?.code === 'visibility_noncanonical') throw (await import('../../core/persistence/visibility-request.ts')).privateRequestRefusal({ slug, source_id: sourceId }, undefined);
@@ -576,7 +588,8 @@ export interface StreamedCapture { slug: string; status?: string; chunks?: numbe
  * cannot be the writer (a serve holds the brain, or it is managed): the caller
  * reads the file and takes the upload path.
  */
-export async function streamLocalCapture(path: string, input: CaptureUploadInput & { request_id?: string }, connect: () => Promise<BrainEngine>): Promise<StreamedCapture | null> {
+export async function streamLocalCapture(path: string, input: CaptureUploadInput & { request_id?: string; expect?: InputExpectation }, connect: () => Promise<BrainEngine>): Promise<StreamedCapture | null> {
+  const stat = statSync(path);
   const handle = await open(path, 'r');
   let head: Buffer;
   try {
@@ -601,8 +614,8 @@ export async function streamLocalCapture(path: string, input: CaptureUploadInput
   const merged = mergeCaptureFrontmatter(headText, { type, capturedVia: 'capture-cli',
     ...Object.fromEntries((['who', 'what', 'where', 'kind', 'depth'] as const).filter(key => input[key] !== undefined).map(key => [key, input[key]])) });
   const result = await streamLocalPage(connect, path, slug, input.source ?? null,
-    { ...(input.expected_revision ? { expected_revision: input.expected_revision } : {}), ...(input.force ? { force: true } : {}) },
-    { head: { skip: lineEnd + 1 - bom, bytes: Buffer.from(merged, 'utf8') }, provenance: { source_kind: null, source_uri: 'cli-file', ingested_via: null } });
+    { ...(input.expected_revision ? { expected_revision: input.expected_revision } : {}), ...(input.force ? { force: true } : {}), ...(input.request_id ? { request_id: input.request_id } : {}) },
+    { stat, expect: input.expect, head: { skip: lineEnd + 1 - bom, bytes: Buffer.from(merged, 'utf8') }, provenance: { source_kind: null, source_uri: 'cli-file', ingested_via: null } });
   return result && { slug: result.slug, status: result.status, chunks: result.chunks, content_hash: contentHash, captured_at: capturedAt };
 }
 

@@ -12,7 +12,7 @@
  */
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { opError } from '../core/ops/contract.ts';
+import { OperationError, opError } from '../core/ops/contract.ts';
 import { usageError } from './cli-error.ts';
 
 export interface InputExpectation { bytes?: number; sha256?: string }
@@ -62,11 +62,13 @@ export function assertExpectedInput(expect: InputExpectation | null | undefined,
     `The text was probably cut short before gbrain read it all. Send the whole text again${typeof requestId === 'string' ? ` with the same request ID (${requestId}); it is still unused` : ''}.`);
 }
 
+export const isInputMismatch = (error: unknown): boolean => error instanceof OperationError && error.code === 'input_mismatch';
+
 /** Size and SHA-256 of a file, read as a stream. */
-export async function fileDigest(path: string): Promise<InputDigest> {
+export async function fileDigest(path: string, onChunk?: (chunk: Buffer) => void): Promise<InputDigest> {
   const hash = createHash('sha256');
   let bytes = 0;
-  for await (const chunk of createReadStream(path)) { hash.update(chunk as Buffer); bytes += (chunk as Buffer).length; }
+  for await (const chunk of createReadStream(path)) { onChunk?.(chunk as Buffer); hash.update(chunk as Buffer); bytes += (chunk as Buffer).length; }
   return { bytes, sha256: hash.digest('hex') };
 }
 

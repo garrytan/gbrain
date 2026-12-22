@@ -24,10 +24,14 @@ import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
+import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
+import { PAGE_MAX_BYTES } from '../src/core/page-size-policy.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { fileUploadBody, runPutFile, streamLocalCapture } from '../src/cli/commands/append.ts';
 import { endsMidCharacter, takeInputExpectation } from '../src/cli/input-check.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const CLI = join(import.meta.dir, '..', 'src', 'cli.ts');
 const WHOLE = '---\ntitle: Cut Example\ntype: note\n---\n\n' + Array.from({ length: 200 }, (_, i) => `Line ${i} of the complete text.\n`).join('') + 'The last line.\n';
@@ -50,6 +54,16 @@ describe('the input flags and the cut-character check', () => {
     const other = { 'Latin-1': [...Buffer.from('un café noir, café', 'latin1')], 'UTF-16': [...Buffer.from('café', 'utf16le')], 'Shift-JIS': [0x93, 0xfa, 0x96, 0x7b, 0x8c, 0xea], 'one accent, at the end': [...Buffer.from('a café', 'latin1')] };
     expect(Object.fromEntries(Object.entries(other).map(([name, bytes]) => [name, endsMidCharacter(Uint8Array.from(bytes))]))).toEqual({ 'Latin-1': false, 'UTF-16': false, 'Shift-JIS': false, 'one accent, at the end': false });
   });
+});
+
+test('a file for an upload session is refused before the session starts when it is not UTF-8 text', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gbrain-13374-upload-'));
+  try {
+    writeFileSync(join(dir, 'cut.md'), Buffer.from('A café, then a café').subarray(0, -1));
+    writeFileSync(join(dir, 'whole.md'), WHOLE);
+    await expect(fileUploadBody(join(dir, 'cut.md'))).rejects.toThrow('not valid UTF-8');
+    expect(await fileUploadBody(join(dir, 'whole.md'))).toMatchObject({ bytes: Buffer.byteLength(WHOLE), sha256: HASH[1] });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 for (const kind of testBackends()) {
@@ -139,10 +153,26 @@ for (const kind of testBackends()) {
       expect((await gbrain(['put', 'notes/latin'], Buffer.from('Un café noir et un café', 'latin1'))).exit).toBe(0);
     }, 60_000);
 
+    test('the check covers the bytes that are saved: no second text beside a checked file, no pipe behind --file, no converted part', async () => {
+      const refused = async (args: string[], stdin = '') => {
+        const got = await gbrain([...args, '--json'], stdin);
+        return { exit: got.exit, code: JSON.parse(got.stdout).code };
+      };
+      writeFileSync(join(home, 'empty.md'), '');
+      writeFileSync(join(home, 'part.csv'), 'name,role\nAlice Example,eng');
+      expect(await refused(['put', 'notes/bytes', '--file', 'whole.md', ...BYTES, '--content=another text'])).toEqual({ exit: 2, code: 'invalid_params' });
+      expect((await gbrain(['put', 'notes/empty', '--file', 'empty.md', '--expect-bytes', '0'], 'text nobody checked')).exit).toBe(0);
+      expect(JSON.stringify(await stored('notes/empty'))).not.toContain('text nobody checked');
+      expect(await refused(['capture', '--slug', 'notes/bytes', '--file', '/dev/stdin', ...BYTES], PART)).toEqual({ exit: 2, code: 'input_mismatch' });
+      expect(await refused(['capture', '--slug', 'notes/bytes', '--file', 'part.csv', ...BYTES])).toEqual({ exit: 2, code: 'input_mismatch' });
+      expect(await stored('notes/bytes')).toBeNull();
+      expect((await gbrain(['report', '--help'])).stdout).toContain('--expect-sha256');
+    }, 90_000);
+
     for (const command of ['put', 'capture']) {
       test(`${command}: the command a spent request_id prints replaces the cut page, once, and never a page changed since`, async () => {
         const slug = `notes/repair-${command}`;
-        const base = command === 'put' ? ['put', slug, '--content-origin', 'tool_output', '--reason', "the sender's first try"] : ['capture', '--stdin', '--slug', slug, '--type', 'concept'];
+        const base = command === 'put' ? ['put', slug, '--content-origin', 'tool_output', `--reason=- the sender's first try`] : ['capture', '--stdin', '--slug', slug, '--type', 'concept'];
         const id = randomUUID();
         const send = (text: string) => gbrain([...base, '--request-id', id], text);
         expect((await send(PART)).exit).toBe(0);
@@ -150,8 +180,9 @@ for (const kind of testBackends()) {
         const conflict = await send(WHOLE);
         expect(conflict.exit).toBe(1);
         expect((await stored(slug))!.revision).toBe(first);
-        const printed = new RegExp(`gbrain ${command} .*--expected-revision ${first}`).exec(conflict.stderr)?.[0];
+        const printed = new RegExp(`gbrain ${command} .*--expected-revision ${first}.*`).exec(conflict.stderr)?.[0];
         expect(printed).toBeDefined();
+        expect(printed).toContain('--source default');
         if (command === 'put') expect(printed).toContain('--content-origin tool_output');
 
         const repaired = await shell(['bash', '-c', printed!], WHOLE);
@@ -200,7 +231,7 @@ for (const kind of testBackends()) {
       expect(again.suggestion).toContain(`Otherwise: ${TODAY}`);
     }, 60_000);
 
-    test('another person on the same login, a client that may not read pages, and an author who lost the page are not', async () => {
+    test('another person on the same login, a client that may not read pages or a page at this trust tier, and an author who lost the page are not', async () => {
       const id = randomUUID();
       const first = await put('locked/plan', page('Part'), id, 'alice-example');
       expect(first.state).toBe('committed');
@@ -209,9 +240,37 @@ for (const kind of testBackends()) {
       expect(other).toMatchObject({ code: 'idempotency_conflict', suggestion: expect.stringMatching(/^A request_id is reused/) });
       expect(JSON.stringify(other)).not.toContain(first.revision);
       expect(await told('alice-example', { allowedOperations: ['put_page'] })).not.toContain(first.revision);
+      expect(await told('alice-example', { minTrust: 'operator_curated' })).not.toContain(first.revision);
       expect(await told('alice-example')).toContain(first.revision);
       await proposeRevision(engine, 'default', [{ id: 'locked', prefix: 'locked/', readable_by: ['member:bob-example'] }], { origin: 'cli', store: 'database' });
       expect(await told('alice-example')).not.toContain(first.revision);
     }, 60_000);
+
+    test('a streamed file that changes before the reader starts is refused by put and capture', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'gbrain-13374-swap-'));
+      const file = join(dir, 'big.md');
+      const text = '# Big\n\n' + 'A line of the big page.\n'.repeat(Math.ceil(PAGE_MAX_BYTES / 24) + 10);
+      const flags = { bytes: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex') };
+      const swapped = async () => { writeFileSync(file, text.slice(0, PAGE_MAX_BYTES + 10)); return engine; };
+      const priorExitCode = process.exitCode;
+      const disconnect = engine.disconnect;
+      engine.disconnect = async () => {}; // put closes the engine it was given; this one is read below
+      try {
+        await withEnv({ GBRAIN_HOME: dir, HOME: dir }, async () => {
+          writeFileSync(file, text);
+          _resetCliExitVerdictForTests();
+          expect(await runPutFile({ name: 'put_page' }, ['notes/swap-put', '--file', file], { parse: () => ({ slug: 'notes/swap-put', source: 'default' }), connect: swapped, format: () => '', expect: flags })).toBe(true);
+          expect(currentExitCode()).toBe(2);
+          writeFileSync(file, text);
+          await expect(streamLocalCapture(file, { slug: 'notes/swap-capture', source: 'default', expect: flags }, swapped)).rejects.toMatchObject({ code: 'input_mismatch' });
+        });
+        for (const slug of ['notes/swap-put', 'notes/swap-capture']) expect(await engine.readPageSnapshot(slug, { sourceId: 'default', includeDeleted: true })).toBeNull();
+      } finally {
+        engine.disconnect = disconnect;
+        _resetCliExitVerdictForTests();
+        process.exitCode = priorExitCode ?? 0;
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }, 120_000);
   });
 }

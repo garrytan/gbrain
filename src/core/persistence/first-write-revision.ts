@@ -11,11 +11,11 @@
 import type { OperationContext } from '../ops/contract.ts';
 import { OperationError } from '../ops/contract.ts';
 import { opAllowedForBoundClient } from '../ops/context.ts';
+import { cliRouting, pinRouting } from '../fix-routing.ts';
 import { shellQuote } from '../shell-quote.ts';
 import { normalizeSlug } from '../utils.ts';
 import { ownRequestAccessible } from './authority.ts';
 import type { WriteRequest } from './model.ts';
-import { remoteTargetHidden } from './page-visibility.ts';
 
 /** Options of the caller's own command that the repair command repeats, so the repair changes the text and nothing else. */
 const REPEATED: Record<string, readonly string[]> = {
@@ -33,10 +33,11 @@ export async function withFirstWriteRevision(ctx: OperationContext, prior: Write
     || prior.operation !== retry.operation || prior.source_id !== retry.sourceId
     || typeof retry.params.slug === 'string' && normalizeSlug(retry.params.slug) !== normalizeSlug(slug)) return conflict;
   try {
-    if (!opAllowedForBoundClient(ctx.auth, { name: 'get_page', scope: 'read', mutating: false })
-      || !await ownRequestAccessible(ctx, prior) || await remoteTargetHidden(ctx.engine, ctx.remote, prior.source_id, slug)) return conflict;
-    const page = await ctx.engine.readPageSnapshot(slug, { sourceId: prior.source_id });
-    if (page?.revision !== revision) return conflict;
+    // get_page itself decides whether this caller may read the page (privacy, member access, trust floor), and at what revision it is now.
+    if (!opAllowedForBoundClient(ctx.auth, { name: 'get_page', scope: 'read', mutating: false }) || !await ownRequestAccessible(ctx, prior)) return conflict;
+    const { loadOperation } = await import('../operation-load.ts');
+    const read = await (await loadOperation('get_page'))!.handler({ ...ctx, sourceId: prior.source_id, dryRun: false }, { slug, source_id: prior.source_id, body: 'none' }) as { slug?: string; revision?: string };
+    if (read.slug !== slug || read.revision !== revision) return conflict;
   } catch { // silent-read-ok: the extra sentence is advice; the conflict itself is always raised
     return conflict;
   }
@@ -50,11 +51,10 @@ export async function withFirstWriteRevision(ctx: OperationContext, prior: Write
 
 function repairCommand(prior: WriteRequest, slug: string, revision: string, params: Record<string, unknown>): string {
   const argv = prior.operation === 'capture' ? ['gbrain', 'capture', '--stdin', '--slug', slug] : ['gbrain', 'put', slug];
-  if (prior.source_id !== 'default') argv.push('--source', prior.source_id);
   for (const key of REPEATED[prior.operation]!) {
     const flag = `--${key.replace(/_/g, '-')}`;
     if (params[key] === true) argv.push(flag);
-    else if (typeof params[key] === 'string') argv.push(flag, params[key] as string);
+    else if (typeof params[key] === 'string') argv.push(...(params[key] as string).startsWith('-') && prior.operation === 'put_page' ? [`${flag}=${params[key] as string}`] : [flag, params[key] as string]);
   }
-  return [...argv, '--expected-revision', revision].map(shellQuote).join(' ');
+  return pinRouting([...argv, '--expected-revision', revision], { brain: cliRouting()?.brain, source: prior.source_id }).map(shellQuote).join(' ');
 }

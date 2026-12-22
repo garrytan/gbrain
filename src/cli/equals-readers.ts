@@ -16,7 +16,8 @@ export const EQUALS_READERS: Readonly<Record<string, readonly string[]>> = {
   // cli/commands/bundled-skill.ts:51 reads --asset <p> and --asset=<p>, and refuses an empty value itself.
   'bundled-skill': ['--asset'],
   // capture.ts:96 regex; every other = form is refused by capture's own parser (capture.ts:132).
-  capture: ['--request-id', '--expected-revision'],
+  // --expect-*: cli/input-check.ts takeInputExpectation, before capture's own parser.
+  capture: ['--request-id', '--expected-revision', '--expect-bytes', '--expect-sha256'],
   // check-resolvable.ts:120 parseFlags.
   'check-resolvable': ['--skills-dir'],
   // code-scope.ts:64 parseFlag (code-callees.ts:46-48, code-callers.ts:58-60, code-def.ts:166-172, code-refs.ts:109-115).
@@ -95,6 +96,8 @@ export const EQUALS_READERS: Readonly<Record<string, readonly string[]>> = {
   recall: ['--entity', '--source-id', '--question', '--budget-policy'],
   // reindex.ts:155-163 normalizeReindexArgs at entry (cli/commands/reindex.ts:12); --max-cost via core/consent.ts:126 (reindex-consent.ts:77).
   reindex: ['--type', '--limit', '--repo', '--workers', '--concurrency', '--max-usd', '--max-cost'],
+  // cli/input-check.ts takeInputExpectation, before report's own parser.
+  report: ['--expect-bytes', '--expect-sha256'],
   // core/consent.ts:126 via reindex-code.ts:503 / reindex-code-delegate.ts:51 (paid); the own --max-cost loop (reindex-code.ts:438) reads only the separate token and :521 takes the consent cap.
   'reindex-code': ['--max-usd', '--max-cost'],
   // core/consent.ts:130 --expect via consentGateOrExit (reinit-pglite.ts:109, plan_hash :119); parseArgs (:213) reads no --expect.

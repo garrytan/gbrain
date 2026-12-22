@@ -17,7 +17,21 @@ import { readStdinPayload } from '../core/stdin-read.ts';
 import { exitCliError } from '../cli/cli-error.ts';
 import { assertExpectedInput, inlineExpectationError, takeInputExpectation, type InputExpectation } from '../cli/input-check.ts';
 
+const HELP = `Usage: gbrain report --type <name> --title "..." --content "..." [--dir <brain>]
+  Or pipe content via stdin:
+    echo "report body" | gbrain report --type meeting-sync --title "Daily Sync"
+
+  --expect-bytes N     Write the report only if the text read from stdin is exactly N bytes
+  --expect-sha256 HEX  Write the report only if the text read from stdin has this SHA-256
+
+  A sender that dies partway closes the pipe like one that finished. Without one of
+  those flags, report cannot tell and saves the part it got.
+
+  Common types: enrichment-sweep, meeting-sync, maintenance, backlink-check, lint
+  Creates: brain/reports/{type}/{YYYY-MM-DD-HHMM}.md`;
+
 export async function runReport(argv: string[]) {
+  if (argv.includes('--help') || argv.includes('-h')) { console.log(HELP); return; }
   let args: string[];
   let expect: InputExpectation | null;
   try { ({ expect, rest: args } = takeInputExpectation(argv)); } catch (error) { exitCliError(error, 'report'); }
@@ -36,14 +50,7 @@ export async function runReport(argv: string[]) {
   }
 
   if (!reportType) {
-    console.error('Usage: gbrain report --type <name> --title "..." --content "..." [--dir <brain>]');
-    console.error('  Or pipe content via stdin:');
-    console.error('    echo "report body" | gbrain report --type meeting-sync --title "Daily Sync"');
-    console.error('  A sender that dies partway closes the pipe like one that finished; add');
-    console.error('  --expect-bytes N or --expect-sha256 HEX to save nothing unless the whole text arrived.');
-    console.error('');
-    console.error('  Common types: enrichment-sweep, meeting-sync, maintenance, backlink-check, lint');
-    console.error('  Creates: brain/reports/{type}/{YYYY-MM-DD-HHMM}.md');
+    console.error(HELP);
     process.exit(1);
   }
 
