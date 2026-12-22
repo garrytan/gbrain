@@ -189,7 +189,7 @@ export async function daily(deps: DailyDeps): Promise<DailyResult> {
   const stableCommit = await ok(deps, ['rev-parse', `${STABLE_REF}^{commit}`]);
 
   const published = await readPriorRecord(deps);
-  if (published) await checkRecordIsCurrent(deps, published, current.version);
+  await checkRecordIsCurrent(deps, published, current.version);
   if (published?.releaseCommit !== stableCommit) {
     const why = `stable.json ${published ? `names ${published.version ? `v${published.version}` : 'another release'}` : 'is not published'}, not stable v${current.version}`;
     if (deps.dryRun) return { action: 'dry_run', why, would: `backfill the record for v${current.version}` };

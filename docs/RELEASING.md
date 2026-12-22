@@ -938,7 +938,7 @@ gh workflow run promote-stable.yml -f version=<VERSION> \
   evidence comes from outside the soak (a regression found on a large brain,
   say). Record it so the daily check never soaks or promotes it: dispatch this
   workflow for the current stable version and its own soak run (the re-record
-  path: no tag moves), with `not_promotable` set to the bad versions,
+  path: stable stays on its release and only its tag message changes), with `not_promotable` set to the bad versions,
   `not_promotable_reason` saying why and `not_promotable_fixed_in` naming the
   newer release that fixes them. The list is carried forward on every later
   record, and `promote()` refuses a release on it. Clients never read it, so
@@ -1001,7 +1001,7 @@ gh workflow run promote-stable.yml -f version=<VERSION> \
   itself, then promote that run.
 - **Ordering and rollback.** The version must be newer than the current
   stable (numeric 3- or 4-part comparison). Promoting the current stable
-  again moves no tag: it writes `stable.json` when the published record does
+  again leaves stable where it is: it writes `stable.json` when the published record does
   not already name that release (see the backfill below), and is a no-op
   refusal otherwise. `rollback=true` with a `reason` moves stable to an older
   release, or back to one promoted before (its record tag already exists and
@@ -1033,7 +1033,8 @@ gh workflow run promote-stable.yml -f version=<VERSION> \
   The run re-checks the release and the soak run, requires the tag message to
   name the same release, tree and soak run, writes `stable.json` from it
   (`known_bad` carried forward, `withdraw` accepted) and pushes only the
-  record branch, leasing `stable` unchanged. Running it from a branch before
+  record branch, leasing `stable`; with a list edit it also pushes the rewritten tag
+  message. Running it from a branch before
   the client merges is safe: older clients never read the record. A record
   that already names the current stable makes the run a no-op refusal.
   Every later promotion, manual or scheduled, writes the record itself.
@@ -1130,31 +1131,32 @@ and keeps stable between one day and one week behind what matters:
 - **Missing record branch.** While `stable` exists but `stable-record` is missing or
   cannot be fetched, every forward move is refused, `rollback=true` on a newer release
   included; a rollback to an older release still works. If the branch was deleted, restore
-  it before the next daily check, which otherwise starts a new record from the stable tag
-  without the withdrawn releases:
+  it before the next daily check, which otherwise starts a new record from the stable tag, or
+  stops when the tag says releases were withdrawn or barred:
   1. Open the repository's Activity page, filter it on `stable-record` and copy the last
      commit the branch had before it was deleted. `origin/stable-record` in a clone may be
      out of date, so do not take the commit from there.
   2. Run `git fetch origin <commit>`, then `git push origin <commit>:refs/heads/stable-record`.
-  3. Run `git show <commit>:stable.json` and `git fetch origin stable-record && git show
-     FETCH_HEAD:stable.json`. `known_bad` and `not_promotable` must be the same in both. Check
-     them against the inputs of the newest `promote-stable.yml` runs too.
+  3. Check that the stable tag's message (`git fetch origin
+     +refs/tags/stable:refs/tags/stable && git for-each-ref --format='%(contents)'
+     refs/tags/stable`) has a `lists:` line. The daily check then compares both lists for you.
+     Without that line, compare `known_bad` and `not_promotable` in `git show
+     <commit>:stable.json` with the inputs of the newest `promote-stable.yml` runs yourself.
   4. Put a missing entry back by promoting the current stable again with the soak run its tag
      names and the missing `withdraw` or `not_promotable` inputs.
-
-  The daily check cannot notice a lost `not_promotable` or `withdraw` edit. Those edits move
-  no tag, so a restored copy that lacks only the latest one still matches the stable tag, and
-  the check could promote a release a maintainer had barred. Only step 3 finds it.
 - **Outdated record.** Each promotion writes the stable tag and `stable.json` together, so
-  the newest record names the same version and `promoted_at` as the tag's message. When they
-  differ, the daily check stops with an error and writes nothing, and every forward move is
-  refused; a rollback to an older release still works. The usual cause is a `stable-record`
-  restored from an outdated copy: restore its last commit with the steps above. If that commit
-  is lost, promote the current stable again with the soak run its tag names. That, like a
-  rollback, writes a new record on top of the outdated one with `history_gap: true`, and the
-  run warns: pass any `withdraw` and `not_promotable` entries the outdated copy lacks. A
-  rollback written that way starts the once-a-day limit from its own time, because the
-  promotion before it is unknown.
+  the newest record names the same version and `promoted_at` as the tag's message. The tag's
+  `lists:` line is a checksum of `known_bad` and `not_promotable`; an edit to either list
+  rewrites the tag's message in the same push, and stable keeps its release commit and
+  promotion time. A tag from before this line existed gets one from the next promotion or list
+  edit. When the record and the tag differ, the daily check stops with an error and writes
+  nothing, and every forward move is refused; a rollback to an older release still works. The
+  usual cause is a `stable-record` restored from an outdated copy: restore its last commit
+  with the steps above. If that commit is lost, promote the current stable again with the soak
+  run its tag names and every `withdraw` and `not_promotable` entry the outdated copy lacks.
+  That, like a rollback, writes a new record on top of the outdated one with `history_gap:
+  true`, and the run warns. A rollback written that way starts the once-a-day limit from its
+  own time, because the promotion before it is unknown.
 - **Who.** A schedule event runs only the workflow file as merged on the
   default branch, so a scheduled run promotes by rule without a maintainer. A
   manual dispatch defaults to `dry_run` (report only); `dry_run=false` needs an

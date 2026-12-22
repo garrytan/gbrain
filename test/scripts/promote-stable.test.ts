@@ -19,7 +19,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { load } from 'js-yaml';
 import {
-  checkOrder, checkSoakRun, compareVersions, RELEASE_NOTES_MAX, rolledUpNotes, mergeKnownBad, mergeNotPromotable, normaliseWorkflowPath, parseRunUrl, parseTagMessage, processDeps, promote, promotionLimit, Refusal, renderRecord, renderSummary, renderTagMessage, STABLE_RECORD_MAX_BYTES,
+  checkOrder, checkSoakRun, compareVersions, RELEASE_NOTES_MAX, rolledUpNotes, mergeKnownBad, mergeNotPromotable, normaliseWorkflowPath, parseRunUrl, parseTagMessage, processDeps, promote, promotionLimit, readPriorRecord, Refusal, renderRecord, renderSummary, renderTagMessage, STABLE_RECORD_MAX_BYTES,
   type GitResult, type PromoteDeps, type PromoteInputs, type SoakRun, type TagFields,
 } from '../../scripts/promote-stable.ts';
 import type { MatrixReceipt } from '../../scripts/stable-matrix.ts';
@@ -27,7 +27,7 @@ import { CANARY_CONTEXT, judgeCanary, parseCanaryPosters, readCanaryStatuses, ty
 import { offeredVersion } from '../../src/core/self-upgrade.ts';
 import { upgradeSummary } from '../../src/core/upgrade-summary.ts';
 import { RECORD_MAX_BYTES } from '../../src/core/stable-channel.ts';
-import { parseStableRecord } from '../../src/core/stable-channel.ts';
+import { parseStableRecord, resolveStableRelease } from '../../src/core/stable-channel.ts';
 
 const ROOT = join(import.meta.dir, '..', '..');
 const REPO = 'garrytan/gbrain';
@@ -858,7 +858,7 @@ describe('promote against real git', () => {
       const later = (hours: number) => () => new Date(NOW.getTime() + hours * 3_600_000);
       await promote({ ...deps('1.0.0'), now: later(24) }, inputs({ version: '1.0.0', rollback: true, reason: 'regression', withdraw: ['1.0.1'] }));
       const recordHead = git(dir, '--git-dir', origin, 'rev-parse', 'refs/heads/stable-record');
-      const rolledBack = { commit: recordHead, fetched: true, version: '1.0.0', promotedAt: JSON.parse(git(dir, '--git-dir', origin, 'show', `${recordHead}:stable.json`)).promoted_at };
+      const rolledBack = await readPriorRecord(deps('1.0.0'));
       expect(await promotionLimit(deps('1.0.0'), rolledBack, '1.0.0', later(46 - 1 / 3600)())).toMatchObject({ version: '1.0.1' });
       expect(await promotionLimit(deps('1.0.0'), rolledBack, '1.0.0', later(47)())).toBeNull();
       expect(git(work, 'ls-remote', origin, 'refs/tags/stable^{}').split('\t')[0]).toBe(git(work, 'rev-parse', 'v1.0.0^{commit}'));
@@ -888,6 +888,75 @@ describe('promote against real git', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test('a client installs and updates from stable after a list edit rewrote the tag on the same commit', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'promote-stable-lists-'));
+    try {
+      const [origin, work, clone] = ['origin.git', 'work', 'clone'].map(d => join(dir, d)) as [string, string, string];
+      git(dir, 'init', '-q', '--bare', '-b', 'master', origin);
+      git(dir, 'init', '-q', '-b', 'master', work);
+      for (const [k, v] of [['user.name', 'test-bot'], ['user.email', 'test-bot@example.com'], ['commit.gpgsign', 'false'], ['tag.gpgsign', 'false']] as const) git(work, 'config', k, v);
+      git(work, 'remote', 'add', 'origin', origin);
+      const release = (version: string) => {
+        writeFileSync(join(work, 'VERSION'), `${version}\n`);
+        writeFileSync(join(work, 'package.json'), JSON.stringify({ name: 'stable-client-example', version: version.split('.').slice(0, 3).join('.') }));
+        git(work, 'add', '.');
+        git(work, 'commit', '-q', '-m', `release ${version}`);
+        git(work, 'tag', `v${version}`);
+        git(work, 'push', '-q', 'origin', 'HEAD:refs/heads/master', `v${version}`);
+      };
+      const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
+      const go = (version: string, hours: number, over: Partial<PromoteInputs> = {}) => promote({
+        ...processDeps(env, work), repo: REPO, actor: 'alice-example', soakWorkflow: 'soak.yml', now: () => new Date(NOW.getTime() + hours * 3_600_000), log: () => {}, summary: () => {},
+        ghApi: async path => (path.endsWith('/permission') ? { permission: 'admin', role_name: 'admin' } : path.includes('/releases/tags/') ? { draft: false, id: 7 } : path.includes('/statuses') ? [canaryStatus(version)]
+          : { status: 'completed', conclusion: 'success', path: SOAK, head_sha: git(work, 'rev-parse', `v${version}^{commit}`) }),
+        ghApiWrite: async () => ({}),
+      }, inputs({ version, ...over }));
+      const evidence = { ...process.env, BUN_INSTALL: join(dir, 'bun'), BUN_INSTALL_CACHE_DIR: join(dir, 'cache') };
+      const installed = async (name: string) => {
+        const at = join(dir, name);
+        spawnSync('mkdir', ['-p', at]);
+        writeFileSync(join(at, 'package.json'), '{}');
+        const r = spawnSync('bun', ['add', `git+file://${origin}#stable`], { cwd: at, env: evidence, encoding: 'utf-8' });
+        expect(r.status, r.stderr).toBe(0);
+        return (await Bun.file(join(at, 'node_modules', 'stable-client-example', 'package.json')).json()).version;
+      };
+      const resolved = async () => resolveStableRelease({
+        git: () => { const r = spawnSync('git', ['ls-remote', '--tags', origin], { encoding: 'utf-8' }); return { status: r.status, stdout: r.stdout }; },
+        fetch: (async () => new Response(git(dir, '--git-dir', origin, 'show', 'refs/heads/stable-record:stable.json').replace('"matrix_run": null', `"matrix_run": "${RUN_URL}"`))) as unknown as typeof fetch,
+      });
+
+      release('1.0.0');
+      await go('1.0.0', 0);
+      git(dir, 'clone', '-q', '--branch', 'stable', origin, clone);
+      expect(await installed('before')).toBe('1.0.0');
+      const tagObject = () => git(dir, '--git-dir', origin, 'rev-parse', 'refs/tags/stable');
+      const [object, commit] = [tagObject(), git(work, 'rev-parse', 'v1.0.0^{commit}')];
+
+      await go('1.0.0', 1, { withdraw: ['0.9.0'] });
+      expect(tagObject()).not.toBe(object);
+      expect(git(dir, '--git-dir', origin, 'rev-parse', 'refs/tags/stable^{commit}')).toBe(commit);
+      expect(await resolved()).toMatchObject({ ok: true, version: '1.0.0', commit });
+      expect(await installed('after')).toBe('1.0.0');
+      git(clone, 'fetch', '-q', 'origin', '+refs/tags/v1.0.0:refs/tags/v1.0.0');
+      git(clone, 'fetch', '-q', 'origin', '+refs/tags/stable:refs/tags/stable');
+      expect(git(clone, 'rev-parse', 'refs/tags/stable^{commit}')).toBe(commit);
+      git(dir, 'clone', '-q', '--branch', 'stable', origin, join(dir, 'fresh'));
+      expect(git(join(dir, 'fresh'), 'rev-parse', 'HEAD')).toBe(commit);
+
+      release('1.0.1');
+      await go('1.0.1', 23);
+      const next = git(work, 'rev-parse', 'v1.0.1^{commit}');
+      expect(await resolved()).toMatchObject({ ok: true, version: '1.0.1', commit: next });
+      expect(await installed('after')).toBe('1.0.1');
+      git(clone, 'fetch', '-q', 'origin', '+refs/tags/v1.0.1:refs/tags/v1.0.1');
+      git(clone, 'merge-base', '--is-ancestor', 'HEAD', next);
+      git(clone, 'checkout', '-q', 'v1.0.1');
+      expect(git(clone, 'rev-parse', 'HEAD')).toBe(next);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
 
 describe('stable.json bridge for a stable promoted before the evidence record (GBRA-346)', () => {
@@ -937,12 +1006,14 @@ describe('stable.json bridge for a stable promoted before the evidence record (G
     expect(JSON.parse(h.repo.records![h.repo.recordBranch!]!).known_bad).toEqual(['0.60.355.0']);
   });
 
-  test('not_promotable is written through the current-stable re-record path, moving no tag; the same list again is a no-op', async () => {
+  test('not_promotable is written through the current-stable re-record path, leaving stable on its commit; the same list again is a no-op', async () => {
     const h = preRecord();
     await promote(h.deps, inputs());
     await promote(h.deps, inputs({ notPromotable: [bad('0.60.363.0'), bad('0.60.362.0')] }));
-    expect(h.calls.filter(c => c.startsWith('tag -a'))).toEqual([]);
-    expect(h.repo.remote).toEqual({ stable: 'tagobj-stable-361', 'stable-v0.60.361.0': 'tagobj-record-361' });
+    expect(h.calls.filter(c => c.startsWith('tag -a')).map(c => c.split(' ').slice(-2))).toEqual([['stable', sha('b')]]);
+    expect(h.repo.tags.stable).toMatchObject({ commit: sha('b') });
+    expect(parseTagMessage(h.repo.tags.stable!.message!)).toEqual({ ...prior, lists: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    expect(h.repo.remote).toEqual({ stable: h.repo.tags.stable!.object!, 'stable-v0.60.361.0': 'tagobj-record-361' });
     expect(JSON.parse(h.repo.records![h.repo.recordBranch!]!)).toMatchObject({ version: '0.60.361.0', known_bad: [], not_promotable: [bad('0.60.362.0'), bad('0.60.363.0')] });
     await refusedAsync(promote(h.deps, inputs({ notPromotable: [bad('0.60.362.0')] })), /already the stable release, and stable\.json on stable-record records it/);
     await promote(h.deps, inputs({ withdraw: ['0.60.355.0'] }));
@@ -970,6 +1041,68 @@ describe('stable.json bridge for a stable promoted before the evidence record (G
       expect(h.logs.filter(l => l.startsWith('::warning::')).join()).toMatch(/pass any withdrawal it is missing/);
       await refusedAsync(promote(h.deps, inputs()), /already the stable release, and stable\.json on stable-record records it/);
     }
+  });
+
+  test('a restored record that lost a list edit is refused; passing the entry again repairs it, and stable keeps its commit and time', async () => {
+    for (const edit of [{ withdraw: ['0.60.355.0'] }, { notPromotable: [bad('0.60.362.0')] }]) {
+      for (const lost of ['the edit', 'the branch'] as const) {
+        const h = preRecord();
+        await promote(h.deps, inputs());
+        const before = h.repo.recordBranch!;
+        await promote(h.deps, inputs(edit));
+        const full = JSON.parse(h.repo.records![h.repo.recordBranch!]!);
+        const tag = h.repo.tags.stable!;
+        if (lost === 'the edit') h.repo.recordBranch = before; else delete h.repo.recordBranch;
+        const done = h.calls.length;
+        await refusedAsync(promote(h.deps, inputs()), /do not match the checksum in the stable tag's message.*Or pass the missing withdraw and not_promotable entries/);
+        if (lost === 'the edit') {
+          h.repo.tags['v0.60.362.0'] = { commit: sha('c') };
+          const api = h.deps.ghApi;
+          h.deps.ghApi = async path => (path.includes('/actions/runs/') ? { status: 'completed', conclusion: 'success', path: SOAK, head_sha: sha('c') } : api(path));
+          await refusedAsync(promote(h.deps, inputs({ version: '0.60.362.0' })), /do not match the checksum/);
+          h.deps.ghApi = api;
+        }
+        expect(h.calls.slice(done).filter(c => c.startsWith('push') || c.startsWith('tag -a'))).toEqual([]);
+        await promote(h.deps, inputs(edit));
+        expect(JSON.parse(h.repo.records![h.repo.recordBranch!]!)).toMatchObject({ known_bad: full.known_bad, not_promotable: full.not_promotable, promoted_at: prior.promotedAt });
+        expect(h.repo.tags.stable).toEqual(tag);
+        await refusedAsync(promote(h.deps, inputs()), /stable\.json on stable-record records it/);
+      }
+    }
+  });
+
+  test('a rollback works on a record that lost a list edit, and warns', async () => {
+    const h = preRecord();
+    await promote(h.deps, inputs());
+    const before = h.repo.recordBranch!;
+    await promote(h.deps, inputs({ withdraw: ['0.60.355.0'] }));
+    h.repo.recordBranch = before;
+    const api = h.deps.ghApi;
+    h.deps.ghApi = async path => (path.includes('/actions/runs/') ? { status: 'completed', conclusion: 'success', path: SOAK, head_sha: sha('a') } : api(path));
+    expect(await promote(h.deps, inputs({ version: '0.60.360.0', rollback: true, reason: 'sync regression' }))).toMatchObject({ version: '0.60.360.0' });
+    expect(h.logs.filter(l => l.startsWith('::warning::')).join()).toMatch(/pass any withdrawal it is missing/);
+  });
+
+  test('a list edit neither opens nor restarts the once-a-day limit', async () => {
+    const h = preRecord();
+    await promote(h.deps, inputs());
+    h.repo.tags['v0.60.362.0'] = { commit: sha('c') };
+    const limitAt = async (at: string) => promotionLimit(h.deps, await readPriorRecord(h.deps), '0.60.361.0', new Date(at));
+    const around = ['2026-10-21T07:59:59Z', '2026-10-21T08:00:00Z'] as const;
+    for (const edit of [{}, { withdraw: ['0.60.355.0'] }, { notPromotable: [bad('0.60.363.0')] }, { notPromotableRemove: ['0.60.363.0'] }]) {
+      if (Object.keys(edit).length) await promote(h.deps, inputs(edit));
+      expect(await limitAt(around[0])).toMatchObject({ version: '0.60.361.0', at: prior.promotedAt });
+      expect(await limitAt(around[1])).toBeNull();
+    }
+  });
+
+  test('a tag without a checksum is not checked against the lists, and the next promotion writes one', async () => {
+    const h = harness();
+    h.repo.records!['rec-360'] = JSON.stringify({ version: '0.60.360.0', promoted_at: '2026-10-19T17:00:00Z', previous: null, rollback: false, known_bad: ['0.60.355.0'] });
+    h.repo.tags.stable!.message = 'gbrain stable channel: v0.60.360.0\n\nversion: 0.60.360.0\npromoted_at: 2026-10-19T17:00:00Z\n';
+    await promote(h.deps, inputs());
+    expect(h.repo.tags.stable!.message).toMatch(/^lists: [0-9a-f]{64}$/m);
+    expect(h.logs.filter(l => l.startsWith('::warning::'))).toEqual([]);
   });
 
   test('refuses, writing nothing, when the tag message is missing, names another release or another soak run', async () => {

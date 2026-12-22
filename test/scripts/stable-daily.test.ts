@@ -16,7 +16,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { load } from 'js-yaml';
-import { promote, renderTagMessage, scheduleAuthorized, Refusal, type GitResult } from '../../scripts/promote-stable.ts';
+import { listsDigest, promote, renderTagMessage, scheduleAuthorized, Refusal, type GitResult } from '../../scripts/promote-stable.ts';
 import { daily, integrityFailures, parseRecord, searchGateFailures, shapeFailures, type DailyDeps, type Scoreboard, type SoakRunRow } from '../../scripts/stable-daily.ts';
 import type { MatrixReceipt, MatrixRunRow } from '../../scripts/stable-matrix.ts';
 import { CANARY_CONTEXT, parseCanaryPosters, type CommitStatus } from '../../scripts/stable-canary.ts';
@@ -673,6 +673,28 @@ describe('daily: stable.json backfill (GBRA-346)', () => {
         expect([...w.pushes, ...w.posts]).toEqual([]);
       }
     }
+  });
+
+  test('a record that lost a list edit stops the check, also when the branch is gone; intact lists do not', async () => {
+    const at = '2026-11-08T05:17:00Z';
+    const np = [{ version: '1.0.3', reason: 'regression', fixed_in: '1.0.4' }];
+    const rec = (known_bad: string[], not_promotable: unknown[]) => JSON.stringify({ schema: 1, version: '1.0.1', commit: sha(1), promoted_at: at, known_bad, not_promotable });
+    const with3 = (published: string | null, lists: string, dryRun = false) => {
+      const plain = unrecorded({ published, dryRun, importantPrs: [{ number: 30, merge: 3 }], runs: [soak(7, 1), soak(9, 3)] });
+      return world({ ...plain, stable: { ...plain.stable, message: `${plain.stable.message}lists: ${lists}\n` } });
+    };
+    for (const [kb, bars] of [[['0.9.0'], []], [[], np], [['0.9.0'], np]] as const) {
+      const lists = listsDigest([...kb], [...bars]);
+      for (const dryRun of [false, true]) {
+        for (const published of [rec([], []), null]) {
+          const w = with3(published, lists, dryRun);
+          await expect(daily(w.deps)).rejects.toThrow(/do not match the checksum in the stable tag's message/);
+          expect([...w.pushes, ...w.posts]).toEqual([]);
+        }
+      }
+      expect((await daily(with3(rec([...kb], [...bars]), lists).deps)).action).toBe(bars.length ? 'soak_dispatched' : 'promoted');
+    }
+    expect((await daily(with3(null, listsDigest([], [])).deps)).action).toBe('backfilled');
   });
 
   test('a record branch restored after the check found none is not written over', async () => {

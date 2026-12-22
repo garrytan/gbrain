@@ -433,6 +433,7 @@ test/scripts/pregate-remote-gate.test.ts	pregate-remote-gate.sh	8	readFileSync
 test/scripts/pregate-remote-gate.test.ts	pregate-remote-gate.sh --list	4	readFileSync
 test/scripts/pregate-remote-gate.test.ts	reuse of GitHub full runs on the identical tree	10	readFileSync
 test/scripts/pregate-remote-gate.test.ts	ship_lanes_from (/ship lanes carried from CI, docs/ci-event-parity.md#ship-lanes)	3	readFileSync
+test/scripts/promote-stable.test.ts	promote against real git	3	bun-file
 test/scripts/promote-stable.test.ts	promote-stable.yml	2	readFileSync
 test/scripts/regen-all.test.ts	regen:all	8	readFileSync
 test/scripts/release-pointer-guard.test.ts	scripts/release-pointer-guard.ts unit & contract tests (GST-6566)	5	readFileSync
