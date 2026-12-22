@@ -120,6 +120,12 @@ the day is complete) beside the usual `transcript_import` block. Archived transc
 Running the archive again on the same input changes nothing. A day still in progress is rewritten in place as it
 grows, and closes once its last message is older than `transcripts.archive.quiet_minutes` (default 180; set to `0` or pass `--quiet-minutes 0` to release open-day holds immediately, or pass `--embed` on `run` to release open-day holds and embed touched pages right away while keeping backfill approval unchanged).
 
+How a day reads can depend on what came later in the same chat, so when a chat has new messages, `run` and `backfill`
+check its finished days again, up to `transcripts.archive.backfill_days_per_run` per run and after the days that were
+never archived. Only a day whose text changed is written; an older day written this way waits for `gbrain embed --held`
+like a backfilled one. When the chat tool dropped or edited messages and a saved day would read differently without
+them, the day keeps its page and `run` reports it as `kept`.
+
 ## Deleting a saved chat
 
 Delete the page of a day, for good or for the restore window, and the archive never saves that day of that chat again

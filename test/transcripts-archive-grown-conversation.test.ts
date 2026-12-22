@@ -7,7 +7,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { ARCHIVE_BACKFILL_CAP_KEY, ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import { redactSession } from '../src/core/transcripts/render.ts';
-import type { ParsedSession } from '../src/core/transcripts/types.ts';
+import { transcriptSlugId, type ParsedSession } from '../src/core/transcripts/types.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { archivedPages, conversation, staticReader, type Turn } from './helpers/transcript-archive.ts';
@@ -121,4 +121,147 @@ for (const backend of testBackends()) describe(`[${backend}] a conversation that
     await run([at(1), at(2), at(3)]);
     expect((await run([at(1), at(2), at(3)])).days).toEqual([]);
   }, 120_000);
+
+  test('the normal run checks the older days of a chat with a new message, up to the same number, and pays for none of them', async () => {
+    await engine.setConfig(ARCHIVE_BACKFILL_CAP_KEY, '2');
+    const on = (n: number) => `2025-10-${String(n).padStart(2, '0')}`;
+    const chat = (days: number[]): Turn[] => days.map(n => ['user', `${on(n)}T09:00:00.000Z`, n === 3 ? 'Order the paper cups.' : `Work on ${n}.`]);
+    const paid: string[] = [];
+    const run = (days: number[], now: string, redact = later) => runTranscriptArchive(engine, {
+      mode: 'run', readers: [staticReader('claude-code', [conversation('claude-code', 'daily', chat(days))])], now: new Date(now), redact,
+      embed: true, embedFn: async texts => { paid.push(...texts); return texts.map(() => new Float32Array(1536).fill(0.1)); },
+    });
+    const pages = async () => new Map((await archivedPages(engine)).filter(p => p.slug.startsWith('conversations/claude-code/2025-10')).map(p => [p.slug.split('/')[2]!, p]));
+    await runTranscriptArchive(engine, { mode: 'backfill', from: on(1), to: on(9), readers: [staticReader('claude-code', [conversation('claude-code', 'daily', chat([1, 2, 3, 4]))])], now: new Date('2025-10-10T00:00:00Z'), redact: redactSession });
+    await runTranscriptArchive(engine, { mode: 'backfill', from: on(1), to: on(9), readers: [staticReader('claude-code', [conversation('claude-code', 'daily', chat([1, 2, 3, 4]))])], now: new Date('2025-10-10T00:00:00Z'), redact: redactSession });
+    const before = await pages();
+    expect([...before.keys()].sort()).toEqual([1, 2, 3, 4].map(on));
+    await engine.softDeletePage(before.get(on(2))!.slug, { sourceId: 'conversations' });
+
+    const first = await run([1, 2, 3, 4, 20], `${on(21)}T09:00:00Z`);
+    expect(first.days.map(d => [d.day, d.status]).sort()).toEqual([[on(2), 'deleted'], [on(3), 'written'], [on(4), 'unchanged'], [on(20), 'written']]);
+    const second = await run([1, 2, 3, 4, 20], `${on(21)}T10:00:00Z`);
+    expect(second.days.filter(d => d.status !== 'deleted').map(d => [d.day, d.status]).sort()).toEqual([[on(1), 'unchanged'], [on(20), 'unchanged']]);
+    const third = await run([1, 2, 3, 4, 20], `${on(21)}T11:00:00Z`);
+    expect(third.days.filter(d => d.status !== 'deleted').map(d => d.day)).toEqual([on(20)]);
+
+    const after = await pages();
+    expect(after.get(on(3))!.body).toContain('glass cups');
+    expect([1, 4].map(n => after.get(on(n)))).toEqual([1, 4].map(n => before.get(on(n))));
+    expect(after.has(on(2))).toBe(false);
+    expect(paid.length).toBeGreaterThan(0);
+    expect(paid.filter(text => !text.includes('Work on 20.'))).toEqual([]);
+    expect(await engine.executeRaw(`SELECT c.id FROM content_chunks c JOIN pages p ON p.id = c.page_id WHERE p.slug = $1 AND c.embedded_at IS NOT NULL`, [after.get(on(3))!.slug])).toEqual([]);
+  }, 120_000);
+
+  test('a conversation that lost messages leaves its finished days alone', async () => {
+    const day = (n: number, text: string): Turn => ['user', `2025-09-0${n}T09:00:00.000Z`, text];
+    const saved = [day(1, 'Order the paper cups.'), day(2, 'They arrived.'), day(3, 'Thanks.')];
+    const run = (turns: Turn[], mode: 'run' | 'backfill') => runTranscriptArchive(engine, {
+      mode, ...(mode === 'backfill' ? { from: '2025-09-01', to: '2025-09-09' } : {}), readers: [staticReader('claude-code', [conversation('claude-code', 'compacted', turns)])], now: new Date('2025-09-12T00:00:00Z'), redact: later,
+    });
+    await engine.setConfig(ARCHIVE_BACKFILL_CAP_KEY, '30');
+    await run(saved, 'backfill');
+    const pages = async () => (await archivedPages(engine)).filter(p => p.slug.startsWith('conversations/claude-code/2025-09-01'));
+    const before = await pages();
+    expect(before[0]!.body).toContain('glass cups');
+    const shorter = [saved[0]!, day(3, 'Thanks.')];
+    for (const turns of [shorter, [...shorter.slice(0, 1), ['user', '2025-09-11T09:00:00.000Z', 'More.'] as Turn]]) for (const mode of ['backfill', 'run'] as const) {
+      expect((await run(turns, mode)).days.filter(d => d.day === '2025-09-01')).toEqual([]);
+      expect(await pages()).toEqual(before);
+    }
+  }, 120_000);
+
+  describe('a day read with a message that is no longer there', () => {
+    const cups: Turn = ['user', '2025-08-01T09:00:00.000Z', 'Order the paper cups.'];
+    const word: Turn = ['user', '2025-08-02T09:00:00.000Z', 'Leave out: paper'];
+    const thanks: Turn = ['user', '2025-08-02T10:00:00.000Z', 'Thanks.'];
+    const MARKER = '<REDACTED:user-pattern>';
+    /** Marks each word that some message of the conversation asks to leave out. */
+    const marked = (s: ParsedSession) => {
+      const words = s.messages.flatMap(m => m.text.match(/(?<=^Leave out: )\w+/) ?? []);
+      return redactSession({ ...s, messages: s.messages.map(m => ({ ...m, text: words.reduce((text, w) => text.replaceAll(w, MARKER), m.text) })) });
+    };
+    const run = (key: string, turns: Turn[], opts: { mode?: 'run' | 'backfill'; dryRun?: boolean; harness?: 'claude-code' | 'gemini-cli' } = {}) => {
+      const chat = conversation(opts.harness ?? 'claude-code', key, turns, undefined, opts.harness ? { mutable_clean_parse: true } : undefined);
+      return runTranscriptArchive(engine, { mode: opts.mode ?? 'run', ...(opts.mode === 'backfill' ? { from: '2025-08-01', to: '2025-08-09' } : {}), dryRun: opts.dryRun, readers: [staticReader(chat.harness, [chat])], now: new Date('2025-08-02T20:00:00Z'), redact: marked });
+    };
+    const page = async (day: string, key: string) => (await archivedPages(engine)).find(p => p.slug.includes(`/2025-08-0${day}/`) && p.slug.endsWith(transcriptSlugId(key).slice(0, 8)));
+    const status = (result: Awaited<ReturnType<typeof run>>, day: string) => result.days.find(d => d.day === `2025-08-0${day}`)?.status;
+
+    for (const [name, now] of [['dropped', [cups, thanks]], ['edited', [cups, [word[0], word[1], 'Never mind.'] as Turn, thanks]]] as Array<[string, Turn[]]>) {
+      test(`keeps its page when the message was ${name}`, async () => {
+        await run(name, [cups, word, thanks]);
+        const before = await page('1', name);
+        expect(before!.body).toContain(MARKER);
+        expect(status(await run(name, now, { dryRun: true }), '1')).toBe('kept');
+        for (const mode of ['run', 'backfill', 'run'] as const) {
+          const result = await run(name, now, { mode });
+          expect([undefined, 'kept']).toContain(status(result, '1'));
+          expect(result.errors).toEqual([]);
+          expect(await page('1', name)).toEqual(before!);
+        }
+      }, 120_000);
+    }
+
+    test('is written again as before while the message is there', async () => {
+      await run('there', [cups]);
+      expect((await page('1', 'there'))!.body).toContain('paper');
+      expect(status(await run('there', [cups, word]), '1')).toBe('written');
+      expect((await page('1', 'there'))!.body).toContain(`Order the ${MARKER} cups.`);
+      const more: Turn = ['user', '2025-08-01T21:00:00.000Z', 'And 20 lids.'];
+      expect(status(await run('there', [cups, more, word, thanks]), '1')).toBe('written');
+      expect((await page('1', 'there'))!.body).toContain('And 20 lids.');
+    }, 120_000);
+
+    test('keeps its page when another word is marked at the same time', async () => {
+      await run('both', [cups, word]);
+      const before = await page('1', 'both');
+      expect(status(await run('both', [cups, ['user', '2025-08-02T11:00:00.000Z', 'Leave out: Order']]), '1')).toBe('kept');
+      expect(await page('1', 'both')).toEqual(before!);
+    }, 120_000);
+
+    test('goes on when the lost message changes nothing it says', async () => {
+      const lids: Turn = ['user', '2025-08-02T12:00:00.000Z', 'And 20 lids.'];
+      const early: Turn = ['user', '2025-08-01T08:00:00.000Z', 'Leave out: lids'];
+      await run('goes-on', [cups, early, thanks]);
+      expect(status(await run('goes-on', [cups, thanks, lids]), '2')).toBe('written');
+      expect((await page('2', 'goes-on'))!.body).toContain('And 20 lids.');
+    }, 120_000);
+
+    test('is written again under other rules only while the message is there', async () => {
+      const otherRules = () => engine.executeRaw("UPDATE config SET value = (value::jsonb || '{\"redaction\":\"other\"}')::text WHERE key LIKE 'transcripts.archive.ledger.%.claude-code.%'");
+      await run('rules', [cups, word]);
+      const before = await page('1', 'rules');
+      await otherRules();
+      expect(status(await run('rules', [cups, thanks], { mode: 'backfill' }), '1')).toBe('kept');
+      expect(await page('1', 'rules')).toEqual(before!);
+      expect(status(await runTranscriptArchive(engine, { mode: 'backfill', from: '2025-08-01', to: '2025-08-09', readers: [staticReader('claude-code', [conversation('claude-code', 'rules', [cups, word])])], now: new Date('2025-08-02T20:00:00Z'), redact: redactSession }), '1')).toBe('written');
+      expect((await page('1', 'rules'))!.body).toContain('paper');
+    }, 120_000);
+
+    test('keeps a very long page as well', async () => {
+      await engine.setConfig('pages.segmented_storage', 'on');
+      try {
+        const long: Turn[] = Array.from({ length: 220 }, (_, i) => ['assistant', `2025-08-01T09:${String(i % 60).padStart(2, '0')}:00.000Z`, `Line ${i}. ${'Cups and lids. '.repeat(400)}`]);
+        await run('long', [cups, ...long, word]);
+        const stored = () => engine.executeRaw(`SELECT slug, body_storage, content_hash, generation FROM pages WHERE slug LIKE 'conversations/claude-code/2025-08-01/%' AND slug LIKE $1`, [`%${transcriptSlugId('long').slice(0, 8)}%`]);
+        const before = await stored();
+        expect(before.map(row => row.body_storage)).toEqual(['segmented']);
+        expect(status(await run('long', [cups, ...long, thanks]), '1')).toBe('kept');
+        expect(await stored()).toEqual(before);
+        expect(status(await run('long', [cups, ...long, ['user', '2025-08-01T21:00:00.000Z', 'And 20 lids.'], word]), '1')).toBe('written');
+      } finally {
+        await engine.setConfig('pages.segmented_storage', 'off');
+      }
+    }, 180_000);
+
+    test('keeps its page in a chat whose tool rewrites messages in place', async () => {
+      await run('in-place', [cups, word], { harness: 'gemini-cli' });
+      const before = await page('1', 'in-place');
+      expect(before!.body).toContain(MARKER);
+      expect(status(await run('in-place', [cups, thanks], { harness: 'gemini-cli' }), '1')).toBe('kept');
+      expect(await page('1', 'in-place')).toEqual(before!);
+    }, 120_000);
+  });
 });

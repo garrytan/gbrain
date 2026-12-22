@@ -17,7 +17,7 @@ import { effectiveSource, ledgerKey, readArchiveLedger, writeLedger, type Archiv
 /** How many of the day's pages were saved: an update the coordinator has only accepted keeps the count before it. */
 export const savedParts = (day: ArchiveLedgerEntry | undefined) => (day?.hash ? day.parts ?? 1 : day?.saved ?? 0);
 
-const partsOf = (day: ArchiveLedgerEntry) => Array.from({ length: Math.max(1, savedParts(day)) }, (_, i) => (i ? `${day.slug}-p${i + 1}` : day.slug!));
+export const partsOf = (day: ArchiveLedgerEntry) => Array.from({ length: Math.max(1, savedParts(day)) }, (_, i) => (i ? `${day.slug}-p${i + 1}` : day.slug!));
 
 async function pageStates(engine: BrainEngine, sourceId: string, slugs: string[]): Promise<Map<string, 'live' | 'deleted'>> {
   const rows = await engine.executeRaw<{ slug: string; deleted: boolean }>(
@@ -71,13 +71,13 @@ export async function deletedDays(engine: BrainEngine, days: ArchiveLedgerEntry[
 export async function deletedDaySkipper(engine: BrainEngine, run: {
   ledger: Map<string, ArchiveLedgerEntry>;
   twin: string;
-  inRange: (day: string) => boolean;
+  inRange: (day: DayId) => boolean;
   root: string | null;
   touched: Set<string>;
   write: boolean;
   result: Pick<ArchiveRunResult, 'days'>;
 }): Promise<(day: DayId) => boolean> {
-  const days = [...run.ledger.values()].filter(day => run.inRange(day.day));
+  const days = [...run.ledger.values()].filter(day => run.inRange(day));
   const own = await deletedDays(engine, days, run.root);
   for (const day of days) {
     if (own.has(day) === !!day.deleted) continue;
@@ -87,7 +87,7 @@ export async function deletedDaySkipper(engine: BrainEngine, run: {
     run.touched.add(day.day);
     if (run.write) await writeLedger(engine, next);
   }
-  const twin = (await readArchiveLedger(engine, run.twin)).filter(day => run.inRange(day.day) && !run.ledger.has(dayKey(day)));
+  const twin = (await readArchiveLedger(engine, run.twin)).filter(day => run.inRange(day) && !run.ledger.has(dayKey(day)));
   const gone = new Set([...own, ...await deletedDays(engine, twin, null)].map(dayKey));
   return day => {
     if (!gone.has(dayKey(day))) return false;

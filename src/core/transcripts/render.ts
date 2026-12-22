@@ -288,7 +288,7 @@ export function redactSession(
 // ── Rendering ────────────────────────────────────────────────────────────────
 
 /** `2026-08-01T10:00:05.000Z` → `(2026-08-01 10:00 AM)` (UTC), matching the builtin. */
-function anchorTimestamp(iso: string): string {
+export function anchorTimestamp(iso: string): string {
   const d = new Date(iso);
   const day = Number.isNaN(d.getTime()) ? iso.slice(0, 10) : d.toISOString().slice(0, 10);
   let h = d.getUTCHours();
