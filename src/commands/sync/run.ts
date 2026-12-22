@@ -43,6 +43,8 @@ import { maybeHandleAutopilotLeaseContention, maybeHandleLiveAutopilotBareSync, 
 import { drainJsonFields, formatDrainSummary, syncOutcome } from '../../core/persistence/sync-drain.ts';
 import { readManagedMode } from '../../core/persistence/ownership.ts';
 import { currentExitSignal, setCliExitSignal, setCliExitVerdict, writeJsonDocument } from '../../core/cli-force-exit.ts';
+import { SyncInterrupted } from '../../core/persistence/sync-stop-class.ts';
+import { withEmbedRunBreaker } from '../../core/embed-run-breaker.ts';
 import { currentJobSignal } from '../../core/minions/submission-authority.ts';
 import { cliRenderContext, renderNotice, type Notice } from '../../core/agent-output.ts';
 
@@ -224,7 +226,7 @@ async function runRoutedSync(engine: BrainEngine, args: string[], flags: ReturnT
   if (syncAll && (args.includes('--no-delegate') || process.env.GBRAIN_SYNC_NO_DELEGATE === '1')) {
     (await import('../../core/persistence/consumer-election.ts')).forceOwnConsumer('opted_out');
   }
-  if (syncAll) return await runSyncAll(engine, { ...flags, ...fanout }, { noEmbed, embeddingCredentialError, resumeCommand, ownSignals: opts.ownSignals === true });
+  if (syncAll) return await withEmbedRunBreaker(() => runSyncAll(engine, { ...flags, ...fanout }, { noEmbed, embeddingCredentialError, resumeCommand, ownSignals: opts.ownSignals === true }));
 
   return await runSingleSourceSync(engine, { ...flags, ...fanout }, { sourceId, companyPolicy, noEmbed, resumeCommand, args, ownSignals: opts.ownSignals === true });
 }
@@ -659,7 +661,7 @@ async function runSyncAll(
     ) {
       try {
         const outcome = await resolveSyncEmbedBackfill(engine, src.id, {
-          reason: 'sync_all', autoSubmitDisabled: noAutoEmbed,
+          reason: 'sync_all', autoSubmitDisabled: noAutoEmbed || allInterrupt.signal.aborted,
         });
         embedBackfillBySource.set(src.id, outcome);
         writeHuman(`  → ${formatSyncEmbedBackfillOutcome(outcome, src.name)}`);
@@ -928,7 +930,7 @@ function sigintStop(interrupt: AbortController): () => void {
   const inJob = currentJobSignal() !== undefined;
   return () => {
     if (!inJob) setCliExitSignal('SIGINT');
-    interrupt.abort(new Error('SIGINT'));
+    interrupt.abort(new SyncInterrupted());
   };
 }
 
@@ -1167,7 +1169,7 @@ async function runSingleSourceSync(
     ) {
       try {
         singleEmbedBackfill = await resolveSyncEmbedBackfill(engine, sourceId, {
-          reason: 'sync_autodefer', autoSubmitDisabled: noAutoEmbed,
+          reason: 'sync_autodefer', autoSubmitDisabled: noAutoEmbed || singleSourceInterrupt.signal.aborted,
         });
         process.stderr.write(`  → ${formatSyncEmbedBackfillOutcome(singleEmbedBackfill)}.\n`);
       } catch (e) {

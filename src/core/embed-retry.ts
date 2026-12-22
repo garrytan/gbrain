@@ -17,7 +17,7 @@ import { isSingleInputOverLengthError } from './embed-overlength-classify.ts';
 import { isEmbeddingZeroNormError, type EmbeddingZeroNormError } from './ai/embedding-guard.ts';
 import { classifyGlobalLlmError, wrappedErrorLayers } from './ai/errors.ts';
 import { BudgetExhausted } from './budget/budget-tracker.ts';
-import { embedRunBreaker } from './embed-run-breaker.ts';
+import { EmbedNotSentError, embedRunBreaker } from './embed-run-breaker.ts';
 import { readPartialEmbedProgress, type PartialEmbedProgress } from './ai/embed-batch-plan.ts';
 import { serr } from './console-prefix.ts';
 import { isAIInvocationPolicyError } from './ai/invocation-guard.ts';
@@ -453,7 +453,6 @@ export async function embedBatchWithBackoff(
       // the catch). Liveness is diagnostic; the stall TRIGGER stays keyed on
       // successful chunk progress in the caller.
       noteEmbedApiResponse();
-      breaker?.settled();
       return out;
     } catch (e: unknown) {
       noteEmbedApiResponse();
@@ -535,6 +534,11 @@ export function isEmbedBillingRefusal(e: unknown): boolean {
   if (classifyGlobalLlmError(e) !== 'billing') return false;
   const text = [...wrappedErrorLayers(e)].flatMap(layer => [layer.message, layer.responseBody]).filter(t => typeof t === 'string').join('\n');
   return !/RESOURCE_EXHAUSTED|googleapis\.com|\bretry in \d/i.test(text) || /PerDay/i.test(text);
+}
+
+/** No page caused this failure and no other page can succeed now: the account is spent, or the provider stopped answering. */
+export function isEmbedProviderDown(e: unknown): boolean {
+  return e instanceof EmbedNotSentError || isEmbedBillingRefusal(e);
 }
 
 /** #3374 — plain bounded backoff knobs for transient network errors. */

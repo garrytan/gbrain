@@ -8,6 +8,7 @@ import type { Recipe } from './types.ts';
 import { resolveRecipe } from './model-resolver.ts';
 import { truncateUtf8 } from '../text-safe.ts';
 import { degenerateEmbeddingReason, EmbeddingZeroNormError, sendableEmbeddingInputs } from './embedding-guard.ts';
+import { embedRunBreaker } from '../embed-run-breaker.ts';
 import { BudgetExhausted, type BudgetAdmission, type BudgetEstimate, type BudgetReservation, type BudgetTracker } from '../budget/budget-tracker.ts';
 
 /** Per-input character cap applied before any embedding request. */
@@ -190,6 +191,7 @@ export async function runAdmittedEmbedBatches(
   for (const batch of batches) {
     try {
       allEmbeddings.push(...await runSubBatch(batch));
+      embedRunBreaker()?.settled();
     } catch (error) {
       if (error instanceof BudgetExhausted) {
         const partial = readPartialSlice<Float32Array>(error);

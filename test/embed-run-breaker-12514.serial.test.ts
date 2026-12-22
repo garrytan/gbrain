@@ -13,9 +13,10 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { run as importCommand } from '../src/cli/commands/import.ts';
-import { performSync } from '../src/commands/sync.ts';
+import { _resetEmbedQuarantineForTest, runEmbedCore } from '../src/commands/embed.ts';
+import { performSync, runSync } from '../src/commands/sync.ts';
 import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
-import { EmbedRunBreaker } from '../src/core/embed-run-breaker.ts';
+import { EmbedRunBreaker, withEmbedRunBreaker } from '../src/core/embed-run-breaker.ts';
 import { _setRateLimitFloorsForTests, embedBatchWithBackoff } from '../src/core/embed-retry.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
@@ -93,6 +94,13 @@ describe('EmbedRunBreaker', () => {
     expect(() => breaker.admit()).not.toThrow();
   });
 
+  test('an answer inside a batch of several requests resets the count', async () => {
+    const severalRequests = Array.from({ length: 200 }, () => 'word '.repeat(1600));
+    answer = call => call === 2 || call === 4 ? timeout() : undefined;
+    expect(await withEmbedRunBreaker(() => embedBatchWithBackoff(severalRequests))).toHaveLength(200);
+    expect(calls).toBeGreaterThan(4);
+  }, 60_000);
+
   test('outside an import or sync a timeout keeps every retry', async () => {
     answer = call => call <= 3 ? timeout() : undefined;
     expect(await embedBatchWithBackoff(['a chunk'])).toHaveLength(1);
@@ -113,6 +121,11 @@ for (const backend of testBackends()) {
     const write = (prefix: string) => {
       notes = mkdtempSync(join(home, 'notes-'));
       for (let i = 0; i < 3; i++) writeFileSync(join(notes, `${prefix}-${i}.md`), `---\ntype: note\ntitle: ${prefix} ${i}\n---\n\nA synthetic ${prefix} note, number ${i}.\n`);
+    };
+    const commit = () => {
+      for (const args of [['init', '-q'], ['add', '-A'], ['commit', '-qm', 'notes']]) {
+        execFileSync('git', ['-C', notes, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', '-c', 'commit.gpgsign=false', ...args], { stdio: 'pipe' });
+      }
     };
     const chunks = async (prefix: string) => (await brain.engine.executeRaw<{ pages: number; queued: number; total: number }>(
       `SELECT count(DISTINCT p.id)::int AS pages, count(*)::int AS total, count(*) FILTER (WHERE c.embedding IS NULL)::int AS queued
@@ -143,14 +156,41 @@ for (const backend of testBackends()) {
       expect(await chunks('spent')).toEqual({ pages: 3, total: 3, queued: 3 });
     }), 120_000);
 
+    test('embed --stale stops at a spent account, and embeds every page once it is paid', () => isolated(async () => {
+      _setRateLimitFloorsForTests([1]);
+      _resetEmbedQuarantineForTest();
+      write('unpaid');
+      await importCommand(brain.engine, [notes, '--no-embed']);
+      const stale = () => withEnv({ GBRAIN_EMBED_CONCURRENCY: '1' }, () => runEmbedCore(brain.engine, { stale: true, quiet: true }));
+      answer = outOfQuota;
+      for (let pass = 1; pass <= 4; pass++) {
+        expect((await stale()).failures).toBeGreaterThan(0);
+        expect(calls).toBe(pass);
+      }
+      answer = () => undefined;
+      expect((await stale()).failures).toBe(0);
+      expect(await chunks('unpaid')).toEqual({ pages: 3, total: 3, queued: 0 });
+    }), 120_000);
+
     test('sync shares one breaker across its files', () => isolated(async () => {
       write('synced');
-      const git = (...args: string[]) => execFileSync('git', ['-C', notes, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', '-c', 'commit.gpgsign=false', ...args], { stdio: 'pipe' });
-      git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'notes');
+      commit();
       answer = timeout;
       await performSync(brain.engine, { repoPath: notes, sourceId: 'default', noPull: true, noExtract: true, concurrency: 1 });
       expect(calls).toBe(2);
       expect(await chunks('synced')).toEqual({ pages: 3, total: 3, queued: 3 });
+    }), 120_000);
+
+    test('sync --all shares one breaker across its sources', () => isolated(async () => {
+      for (const id of ['first', 'second']) {
+        write(id); commit();
+        await brain.engine.executeRaw('INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)', [id, notes]);
+      }
+      answer = timeout;
+      await runSync(brain.engine, ['--all', '--serial', '--no-pull', '--no-extract']);
+      expect(calls).toBe(2);
+      expect(await chunks('first')).toEqual({ pages: 3, total: 3, queued: 3 });
+      expect(await chunks('second')).toEqual({ pages: 3, total: 3, queued: 3 });
     }), 120_000);
   });
 }

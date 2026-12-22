@@ -8,6 +8,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { AITransientError, readProviderFailureSignals } from './ai/errors.ts';
 
+/** The run did not send this request: the provider had stopped answering. */
+export class EmbedNotSentError extends AITransientError {}
+
 const OPEN_AFTER = 2;
 const PROBE_EVERY_MS = 5 * 60_000;
 
@@ -20,7 +23,7 @@ export class EmbedRunBreaker {
   admit(): void {
     if (this.expired < OPEN_AFTER) return;
     if (Date.now() < this.probeAt) {
-      throw new AITransientError(`the embedding provider did not answer the last ${this.expired} requests of this run in time, so it was not called`, this.lastError);
+      throw new EmbedNotSentError(`the embedding provider did not answer the last ${this.expired} requests of this run in time, so it was not called`, this.lastError);
     }
     this.probeAt = Date.now() + PROBE_EVERY_MS;
   }

@@ -11,7 +11,10 @@ import { join } from 'node:path';
 import { runSync } from '../src/commands/sync.ts';
 import * as forceExit from '../src/core/cli-force-exit.ts';
 import * as identityDecisions from '../src/core/entities/identity-decisions.ts';
+import * as embedPreflight from '../src/core/embed-preflight.ts';
+import * as embedPlan from '../src/core/sync-embed-backfill.ts';
 import * as importFiles from '../src/core/import-file.ts';
+import { embedBackfillWorkerSurface } from '../src/core/minions/embed-backfill-admission.ts';
 import { withSubmissionAuthority } from '../src/core/minions/submission-authority.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -41,7 +44,7 @@ test.skipIf(process.platform === 'win32')('Ctrl-C to a script stops the script a
 for (const backend of testBackends()) {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
   describe(`gbrain sync stopped by Ctrl-C [${backend}]`, () => {
-    const syncing = (body: (sync: (args?: string[]) => Promise<void>) => Promise<void>) => async () => {
+    const syncing = (body: (sync: (args?: string[]) => Promise<void>, backfills: () => Promise<number>) => Promise<void>) => async () => {
       const home = mkdtempSync(join(tmpdir(), 'gbrain-sigint-sync-'));
       await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
         const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
@@ -54,14 +57,17 @@ for (const backend of testBackends()) {
             execFileSync('git', ['-C', repo, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', '-c', 'commit.gpgsign=false', ...args], { stdio: 'pipe' });
           }
           await engine.executeRaw("UPDATE sources SET local_path = $1 WHERE id = 'default'", [repo]);
-          await body((args = []) => runSync(engine, [...(args.includes('--all') ? args : ['--source', 'default', ...args]), '--no-pull', '--no-embed'], { ownSignals: true }));
+          await body(
+            (args = ['--no-embed']) => runSync(engine, [...(args.includes('--all') ? [] : ['--source', 'default']), ...args, '--no-pull'], { ownSignals: true }),
+            async () => (await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM minion_jobs WHERE name = 'embed-backfill'"))[0]!.n,
+          );
         } finally { quiet.forEach(spy => spy.mockRestore()); await close(); }
       });
       rmSync(home, { recursive: true, force: true });
     };
     const ending = () => ({ code: forceExit.currentExitCode(), signal: forceExit.currentExitSignal() });
 
-    for (const args of [[], ['--all']]) {
+    for (const args of [['--no-embed'], ['--all', '--no-embed']]) {
       test(`between files ${args.join('')}: ends by SIGINT, and the next sync finishes with exit 0`, syncing(async sync => {
         const original = importFiles.importFile;
         const spy = spyOn(importFiles, 'importFile').mockImplementation(async (...a) => {
@@ -77,14 +83,21 @@ for (const backend of testBackends()) {
       }), 120_000);
     }
 
-    test('after the last file: the finished sync is reported, not an internal error', syncing(async sync => {
-      const spy = spyOn(identityDecisions, 'syncIdentityDecisions').mockImplementation(async () => {
-        process.emit('SIGINT' as never);
-        throw new Error('SIGINT');
-      });
-      try { await sync(); } finally { spy.mockRestore(); }
-      expect(ending()).toEqual({ code: 130, signal: 'SIGINT' });
-    }), 120_000);
+    for (const args of [[], ['--all', '--no-embed']]) {
+      test(`after the last file ${args.join(' ')}: the finished sync is reported, not an internal error, and queues no paid embedding`, syncing(async (sync, backfills) => {
+        const credentials = spyOn(embedPreflight, 'validateEmbeddingCreds').mockImplementation(() => {});
+        const plan = spyOn(embedPlan, 'resolveSingleSyncEmbedPlan').mockImplementation(async engine => ({
+          stop: false, workerSurface: embedBackfillWorkerSurface(engine), autoDeferEmbeds: true,
+        }));
+        const tail = spyOn(identityDecisions, 'syncIdentityDecisions').mockImplementation(async () => {
+          process.emit('SIGINT' as never);
+          throw new Error('SIGINT');
+        });
+        try { await sync(args); } finally { tail.mockRestore(); plan.mockRestore(); credentials.mockRestore(); }
+        expect(ending()).toEqual({ code: 130, signal: 'SIGINT' });
+        expect(await backfills()).toBe(0);
+      }), 120_000);
+    }
 
     test("a worker's sync job leaves the worker's exit alone", syncing(async sync => {
       const original = importFiles.importFile;
