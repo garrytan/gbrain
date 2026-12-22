@@ -351,7 +351,7 @@ describe('#12353 the first run after an upgrade, when this home has no record of
   test('a drive that goes during automatic WAL repair is not reported repaired with an empty brain', async () => {
     const at = await upgradedHome();
     const wal = join(at.path, 'pg_wal');
-    for (const segment of readdirSync(wal).filter((name) => /^[0-9A-F]{24}$/.test(name))) truncateSync(join(wal, segment), 1024);
+    for (const segment of readdirSync(wal).filter((name) => /^[0-9A-F]{24}$/.test(name))) truncateSync(join(wal, segment), 512);
     await connectAsDriveGoes(at, 2); // the repair's own retry
   });
 
