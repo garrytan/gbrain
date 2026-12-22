@@ -14,6 +14,6 @@ gbrain-wal = { workspace = true }
 redb = { workspace = true }
 chacha20poly1305 = { workspace = true }
 sha2 = { workspace = true }
-serde = { workspace = true }
+serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true }
 roaring = { workspace = true }

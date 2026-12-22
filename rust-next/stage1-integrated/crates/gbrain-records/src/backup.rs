@@ -5,9 +5,10 @@
 //! older one. A purge is finished once every known copy has followed. No program can check copies that nobody told the brain about, snapshots
 //! that a disk or a cloud provider keeps, or blocks a drive has set aside.
 
+use crate::access::{Called, Labels, Name};
 use crate::disk::{Backend, Io, open_private};
-use crate::keys::{KeyFile, Slot, found_in, parent, part};
-use crate::rows::{Fact, KeyCopy, Link, Page};
+use crate::keys::{Header, KeyFile, Slot, found_in, parent, part};
+use crate::rows::{Fact, KeyCopy, Page};
 use crate::store::*;
 use redb::{Database, Durability, ReadableTable};
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,8 +32,8 @@ pub struct CopyState {
 pub struct Copies(Vec<CopyState>);
 
 impl Copies {
-    /// `most` is the newest purge the brain's own keys can have seen. A copy that has seen more shows that the brain's files are from before it.
-    pub fn new(rows: Vec<KeyCopy>, most: u64, io: &Arc<Io>) -> Result<Self> {
+    /// `own` is the brain's own header, with the newest purge it can have seen. A copy that has seen more shows that the brain's files are from before it.
+    pub fn new(rows: Vec<KeyCopy>, own: Header, io: &Arc<Io>) -> Result<Self> {
         let all: Vec<_> = rows
             .into_iter()
             .map(|c| CopyState {
@@ -47,11 +48,12 @@ impl Copies {
             let Ok(Some(h)) = KeyFile::open(&c.path, io.clone()).and_then(|k| k.header()) else {
                 continue;
             };
-            if h.purges > most {
+            if h.is_of(own) && h.purges > own.purges {
                 return refuse(format!(
-                    "keys_too_old: {} has followed {} purges and the brain's own keys only {most}, so the brain's files are from before a purge. Put that copy of the keys back",
+                    "keys_too_old: {} has followed {} purges and the brain's own keys only {}, so the brain's files are from before a purge. Put that copy of the keys back",
                     c.path.display(),
-                    h.purges
+                    h.purges,
+                    own.purges
                 ));
             }
         }
@@ -131,7 +133,7 @@ impl Store {
             let old = KeyFile::open(&path, self.io.clone())?;
             if old
                 .header()?
-                .is_none_or(|h| h.brain != header.brain || h.purges > header.purges)
+                .is_none_or(|h| !h.is_of(header) || h.purges > header.purges)
             {
                 return refuse(format!(
                     "{} exists and is not a copy of this brain's keys",
@@ -140,7 +142,7 @@ impl Store {
             }
             self.keys.copy_to(&old, header, None)?;
         } else {
-            self.keys.copy_new(&path, self.io.clone())?;
+            self.keys.copy_new(&path, self.io.clone(), header)?;
         }
         self.write(Durability::Immediate, |w| {
             w.put_key_copy(&KeyCopy {
@@ -205,21 +207,12 @@ impl Store {
         for c in self.copies() {
             let done = KeyFile::open(&c.path, self.io.clone()).and_then(|to| {
                 match to.header()? {
-                    Some(h) if h.brain == header.brain && h.purges <= header.purges => {}
-                    Some(h) if h.brain == header.brain => {
-                        return Err(io::Error::other(
-                            "has followed purges this brain hasn't made",
-                        ));
-                    }
-                    Some(_) => return Err(io::Error::other("holds another brain's keys")),
-                    None => {
-                        return Err(io::Error::other(
-                            "is not a key file, or its beginning is damaged",
-                        ));
-                    }
+                    Some(h) if h.is_of(header) && h.purges <= header.purges => {}
+                    Some(h) if h.is_of(header) => return Err(io::Error::other("has followed purges this brain hasn't made")),
+                    Some(_) => return Err(io::Error::other("holds the keys of another brain, or of one restored from the same backup")),
+                    None => return Err(io::Error::other("is not a key file, or its beginning is damaged")),
                 }
-                self.keys
-                    .copy_to(&to, header, (c.current && !all).then_some(&changed))
+                self.keys.copy_to(&to, header, (c.current && !all).then_some(&changed))
             });
             if let Some(s) = self
                 .copies
@@ -261,6 +254,14 @@ impl Store {
             );
         }
         let folder = std::fs::canonicalize(parent(to)?)?;
+        if folder.starts_with(self.dir()?) {
+            return refuse("a backup inside the brain's own folder is lost with it");
+        }
+        if folder.join("keys.bin").exists() {
+            return refuse(
+                "there is a keys.bin in this folder, so a brain or a copy of the keys is here. Keep backups of the rows elsewhere",
+            );
+        }
         if known
             .iter()
             .any(|c| parent(&c.path).is_ok_and(|p| p == folder))
@@ -300,7 +301,8 @@ impl Store {
             .chain(known.iter().filter_map(|c| parent(&c.path).ok()))
             .collect::<BTreeSet<_>>()
         {
-            for (path, purges) in found_in(&f, self.id()).unwrap_or_default() {
+            for (path, purges) in found_in(&f, self.keys.whole_header()?.brain).unwrap_or_default()
+            {
                 if !known.iter().any(|c| c.path == path) {
                     warnings.push(format!("{} is an unknown copy of the keys, from after {purges} purges. It can still open pages purged since. Destroy it, or add it as a copy", path.display()));
                 }
@@ -382,18 +384,28 @@ pub fn restore(rows: &Path, keys: &Path, dir: &Path) -> Result<Restored> {
     clear()?;
     let build = || -> Result<Restored> {
         std::fs::create_dir_all(&tmp)?;
-        KeyFile::open(keys, Arc::default())?.copy_new(&tmp.join("keys.bin"), Arc::default())?;
+        let from = KeyFile::open(keys, Arc::default())?;
+        from.copy_new(
+            &tmp.join("keys.bin"),
+            Arc::default(),
+            Header {
+                instance: from.new_instance()?,
+                ..from.whole_header()?
+            },
+        )?;
         io::copy(
             &mut std::fs::File::open(rows)?,
             &mut open_private(&tmp.join("records.redb"))?,
         )?;
-        let mut store = Store::open(&tmp, 64 << 20)?;
+        let mut store = Store::open_as(&tmp, 64 << 20, Arc::default(), true)?;
         // The rows vouch for themselves. This checks the rest: the lookups and how the file hangs together.
         if !store.db.check_integrity()? {
             return refuse("backup_damaged: the copy of the rows is damaged");
         }
         let mut out = store.write(Durability::Immediate, |w| w.follow_keys())?;
         out.rows = store.open_every_row()?;
+        drop(store);
+        Store::open(&tmp, 64 << 20)?;
         Ok(out)
     };
     // redb panics on some kinds of damage.
@@ -425,7 +437,7 @@ pub fn put_keys_back(dir: &Path, copy: &Path) -> Result<()> {
         }
     }
     let result = KeyFile::open(copy, Arc::default())
-        .and_then(|k| k.copy_new(&keys, Arc::default()))
+        .and_then(|k| k.copy_new(&keys, Arc::default(), k.whole_header()?))
         .map_err(Error::from)
         .and_then(|()| Store::open(dir, 64 << 20).map(drop));
     if result.is_err() {
@@ -481,12 +493,19 @@ impl Writer<'_, '_> {
     fn follow_keys(&mut self) -> Result<Restored> {
         let keys = &self.r.store.keys;
         let (header, room) = (keys.whole_header()?, keys.owners()?);
-        let mut erased = BTreeSet::new();
-        keys.each(room, |o, slot| {
-            if slot == Slot::Erased {
+        let newest = self.counters.get("owner")?.map_or(1, |v| v.value()) - 1;
+        let (mut erased, mut unused) = (BTreeSet::new(), Vec::new());
+        keys.each(room, |o, slot| match slot {
+            Slot::Erased => {
                 erased.insert(o);
             }
+            Slot::Empty | Slot::Damaged if o > newest && o <= room => unused.push(o),
+            _ => {}
         })?;
+        // No row uses these, and an empty place would keep the brain from opening.
+        for o in unused {
+            keys.erase(o)?;
+        }
         // Numbers used since the rows were copied are never given out again: some have no key any more, and the rest have one the original brain uses.
         let warning = (header.purges <= self.counters.get("purges")?.map_or(0, |v| v.value())).then(|| format!("these keys have followed {} purges, no more than the rows had when they were copied. If anything was purged after that, use the copy of the keys that has followed it, or it is back", header.purges));
         let next = self
@@ -501,6 +520,7 @@ impl Writer<'_, '_> {
             .map_or(0, |v| v.value())
             .max(header.purges);
         self.count("purges", purges)?;
+        self.count("instance", header.instance)?;
         for (_, c) in self.r.children::<KeyCopy>(crate::keys::STORE)? {
             self.drop_key_copy(&c.path)?;
         }
@@ -532,33 +552,58 @@ impl Writer<'_, '_> {
             });
         }
 
-        let (mut names, mut links, mut facts, mut stale) =
-            (BTreeSet::new(), Vec::new(), Vec::new(), Vec::new());
-        let (mut made_from, mut made) = (BTreeMap::<u64, Vec<u64>>::new(), BTreeSet::new());
+        let (mut names, mut links, mut facts, mut stale) = (
+            BTreeMap::<u64, Vec<(Name, Called)>>::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let (mut origins, mut made) = (
+            BTreeMap::<u64, Vec<Name>>::new(),
+            BTreeMap::<u64, BTreeSet<u64>>::new(),
+        );
+        let (mut taken, mut inputs) = (BTreeMap::<Name, Vec<u64>>::new(), Vec::new());
         for item in self.r.lookup.iter()? {
             let (k, v) = item?;
             let (k, n) = (k.value(), |i: usize| number(&k.value()[i..i + 8]));
+            let name = || -> Name { k[1..17].try_into().unwrap() };
             let old = match k[0] {
                 SLUG if gone.contains(&v.value()) => {
-                    names.insert(k[1..17].to_vec());
+                    names
+                        .entry(v.value())
+                        .or_default()
+                        .insert(0, (name(), Called::Deleted));
                     true
                 }
                 OTHER_NAME if gone.contains(&n(17)) => {
-                    names.insert(k[1..17].to_vec());
+                    names
+                        .entry(n(17))
+                        .or_default()
+                        .push((name(), called(v.value())));
                     true
                 }
-                TAKEN | FACT_TEXT => gone.contains(&n(17)),
+                TAKEN => {
+                    if gone.contains(&n(17)) {
+                        origins.entry(n(17)).or_default().push(name());
+                    }
+                    taken.entry(name()).or_default().push(n(17));
+                    false
+                }
+                FACT_TEXT => gone.contains(&n(17)),
                 LINK_IN => {
                     if gone.contains(&n(1)) && !gone.contains(&n(9)) {
-                        links.push((n(9), n(17)));
+                        links.push((n(1), n(9), n(17)));
                     }
-                    gone.contains(&n(1)) || gone.contains(&n(9))
+                    gone.contains(&n(9))
                 }
                 INPUT => {
-                    if !gone.contains(&n(1)) {
-                        made_from.entry(n(9)).or_default().push(n(1));
+                    if gone.contains(&n(1)) {
+                        inputs.push((n(9), n(1)));
                     }
-                    gone.contains(&n(1)) || gone.contains(&n(9))
+                    if gone.contains(&n(9)) {
+                        made.entry(n(9)).or_default().insert(n(1));
+                    }
+                    gone.contains(&n(1))
                 }
                 FACT_OF_PAGE => {
                     if gone.contains(&n(1)) && !gone.contains(&n(9)) {
@@ -572,31 +617,14 @@ impl Writer<'_, '_> {
                 stale.push(k.to_vec());
             }
         }
-        for n in &names {
-            made.extend(
-                self.r
-                    .under(&key(TAKEN, &[n]))?
-                    .iter()
-                    .map(|k| number(&k[17..]))
-                    .filter(|p| !gone.contains(p)),
-            );
-        }
-        made.extend(gone.iter().filter_map(|g| made_from.get(g)).flatten());
-        made.extend(
-            made.clone()
-                .iter()
-                .filter_map(|m| made_from.get(m))
-                .flatten(),
-        );
-
         for k in &stale {
             self.r.lookup.remove(&k[..])?;
         }
         for o in &gone {
             self.drop_rows(*o)?;
         }
-        for (from, id) in links {
-            self.drop_row::<Link>(from, id)?;
+        for (to, from, id) in links {
+            self.unlink(to, from, id)?;
         }
         for id in facts {
             let Some(f) = self.r.get::<Fact>(id, 0)? else {
@@ -608,28 +636,38 @@ impl Writer<'_, '_> {
                 self.put(id, 0, &Fact { about: 0, ..f })?;
             }
         }
-        let mut closed = Vec::new();
-        for id in made {
-            let Some(old) = self.r.get::<Page>(id, 0)? else {
-                continue;
-            };
-            let mut map = old.frontmatter.as_object().cloned().unwrap_or_default();
-            map.insert("visibility".into(), "private".into());
-            map.insert("readable_by".into(), serde_json::json!([]));
-            self.put_page(
+        let mut closed = BTreeSet::new();
+        for (id, names) in names {
+            let mut pages = made.remove(&id).unwrap_or_default();
+            pages.extend(names.iter().filter_map(|n| taken.get(&n.0)).flatten());
+            pages.remove(&id);
+            closed.extend(pages.iter().copied());
+            self.put_record(
                 id,
-                Some(&old),
-                &Page {
-                    frontmatter: map.into(),
-                    ..old.clone()
-                },
+                None,
+                Some(Labels::unknown(
+                    names,
+                    origins.remove(&id).unwrap_or_default(),
+                    pages,
+                )),
             )?;
-            closed.push((old.source, old.slug));
+        }
+        for (record, page) in inputs {
+            self.release(record, page)?;
+        }
+        for id in &gone {
+            self.review(*id, 2)?;
+        }
+        let mut left = Vec::new();
+        for id in closed {
+            if let Some(p) = self.r.get::<Page>(id, 0)? {
+                left.push((p.source, p.slug));
+            }
         }
         Ok(Restored {
             rows: 0,
             purged: gone.len(),
-            closed,
+            closed: left,
             warning,
         })
     }

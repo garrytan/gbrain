@@ -18,6 +18,19 @@ The record store for the native engine. Opt-in and not used by anything yet: Pos
 
 `Snapshot::unchecked` asks nobody. It is for importing, building indexes and tests. **Facts, links, timeline entries and takes have no checked read yet, so nothing may serve them from here.**
 
+**A purge never opens what was made from the page.** While such a page is there, or is deleted and could be restored, the purged one leaves a small access record under its number:
+
+- **It holds** who could read it, the rules that were over it, the numbers of the pages it is kept for, and keyed hashes of its names and of the names it was made from. No text, title, path or source.
+- **It only closes.** It never lets anyone read a page that would be closed without it. So an event whose meeting is purged is closed, as one whose meeting is missing is.
+- **Nobody reads it,** the owner included, and no answer, search, link, count or error shows it. The purge itself answers `"access_record_left": true`, and not which pages need it.
+- **It stays as long as a page names the purged one in any way,** in a field or by a link.
+- **It goes with the last page that needs it.** After that nothing says the page was there, so other text saved under an old name is a new page.
+- **Backups of the rows carry it.** Without it a restored brain would open those pages.
+
+**A save says who asks for it,** with `Change::By`. If that member couldn't read a purged page, naming it as an origin does nothing: they can't tell that it was there. Where a page made from it was before, or the owner is saving, the new page is closed to everybody but its writer. That writer gets in only while the page holds nobody else's words. A rename, a deletion and restore, or a tag set by the brain itself changes none of this.
+
+**A name may have belonged to several pages:** a live one, renamed or deleted ones, a purged one. What is made from that name is open only to who may read all of them, so nobody has to guess which one was meant.
+
 The rules are held to shipped GBrain. `tests/data/access-cases.json` has random brains with the answers of the shipped `remoteCallerAccess` and `privatePagesFilterForCaller`, and `tests/access-cases.ts` writes it.
 
 ## Keys, backups and purges
@@ -27,8 +40,8 @@ The rules are held to shipped GBrain. `tests/data/access-cases.json` has random 
 **An old copy of `keys.bin` undoes purges.** So each copy is known to the brain by its path, updated in place, and never kept as history.
 
 1. **Keep a copy somewhere else.** `Store::add_key_copy(path)` makes one and keeps it current at every checkpoint, purge and backup. Use another disk or another machine's folder, never a place that keeps old versions: no synced folder with history, no Git repository, no snapshotted volume. A place inside the brain's folder is refused, and one on the same disk is warned about.
-2. **Back up the rows** with `Store::backup(path)`, as often as you like, into a different folder. It fails if no copy of the keys is current. A copy of `records.redb` alone is not a backup.
-3. **Restore** with `backup::restore(rows, keys, folder)`. It opens every row before it reports success. Pages purged since the rows were copied stay purged, and the result lists the pages that had been made from them, which nobody can read until the owner says who may. Keys older than those of a known copy it can reach are refused. If it can't reach one and the keys are no newer than the rows, it warns that they may be an old copy.
+2. **Back up the rows** with `Store::backup(path)`, as often as you like, into a folder of their own. It refuses the brain's own folder, any folder that holds a `keys.bin`, and to go on without a current copy of the keys. A copy of `records.redb` alone is not a backup.
+3. **Restore** with `backup::restore(rows, keys, folder)`. It opens every row before it reports success. Pages purged since the rows were copied stay purged. Those rows don't say who could read them at the end, so nobody reads what was made from them, and the result lists those pages: save each with the readers it should have and without the purged origin. If a member saves a page that names one of them, only that member reads it. Keys older than those of a known copy it can reach are refused. If it can't reach one and the keys are no newer than the rows, it warns that they may be an old copy. A restored brain has no copies of its keys yet: add one. It never shares one with the brain it came from, because both give out the same numbers with different keys.
 4. **If `keys.bin` is lost or damaged,** the brain doesn't start and says so. `backup::put_keys_back(folder, copy)` puts a copy in place and checks it before it destroys the damaged file.
 5. **If a copy is lost for good,** `forget_key_copy` and then `add_key_copy` somewhere else.
 
@@ -46,8 +59,8 @@ The rules are held to shipped GBrain. `tests/data/access-cases.json` has random 
 | **Exported Markdown, Git repositories, and anything already sent elsewhere** | **Not reached.** They were never encrypted with these keys |
 | **Spare blocks of an SSD, and filesystems that journal data** | **May keep the 32 bytes of the key** until the space is used again |
 
-A purge is not physical erasure, and nothing should call it that. It leaves a keyed hash of the purged text, so the same text can't be saved again.
+A purge is not physical erasure, and nothing should call it that. It leaves the access record described above, and a keyed hash of the purged text, so the same text can't be saved again. Rows restored from before the purge don't have that hash, so there it can.
 
 ## Tests
 
-`cargo test --release -p gbrain-records`. They stop the store at every write, with whole, cut and half-lost writes, take away unsynced writes as a power loss does, and kill a real process. `KILLS=400` kills it more often. `CASES=<file>` compares more brains written by `tests/access-cases.ts`.
+`cargo test --release -p gbrain-records`. They stop the store at every write, with whole, cut and half-lost writes, take away unsynced writes as a power loss does, and kill a real process. `KILLS=400` kills it more often. `DEPTH=4` tries longer orders of purging, deleting, restoring and saving again. `CASES=<file>` compares more brains written by `tests/access-cases.ts`.

@@ -128,8 +128,13 @@ impl Brain {
 
     pub fn save(&self, change: &Change, embeddings: &Embeddings) -> Result<Value> {
         let _one = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        let asked = if let Change::By { change, .. } = change {
+            change
+        } else {
+            change
+        };
         for (name, vectors) in embeddings {
-            let Change::PutPage { chunks, .. } = change else {
+            let Change::PutPage { chunks, .. } = asked else {
                 return Err(Error::Refused("embeddings_without_a_page".into()));
             };
             if vectors.iter().any(|(n, _)| *n as usize >= chunks.len()) {
@@ -146,7 +151,7 @@ impl Brain {
         {
             self.lookup.put(page as u32, &row);
         }
-        match change {
+        match asked {
             Change::PutPage { chunks, .. } => {
                 let page = done["page"].as_u64().unwrap_or_default();
                 let row = self

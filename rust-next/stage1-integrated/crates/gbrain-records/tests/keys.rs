@@ -1,4 +1,5 @@
 //! `keys.bin`, its copies, backups and restores. Each test is one condition set for the key file.
+use gbrain_records::access::Caller;
 use gbrain_records::backup::{put_keys_back, restore, set_aside};
 use gbrain_records::disk::Io;
 use gbrain_records::engine::Engine;
@@ -6,6 +7,7 @@ use gbrain_records::keys::part;
 use gbrain_records::rows::*;
 use gbrain_records::store::{Error, Store};
 use gbrain_wal::WalConfig;
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -195,7 +197,7 @@ fn the_wrong_keys_are_refused() {
 
 #[test]
 fn a_purge_is_unfinished_until_every_known_copy_has_followed() {
-    let d = folder("unreached");
+    let d = folder("unreached").canonicalize().unwrap();
     let (live, near, far) = (d.join("live"), d.join("a/keys.bin"), d.join("b/keys.bin"));
     let e = open(&live);
     for c in [&near, &far] {
@@ -474,7 +476,7 @@ fn rows_older_than_a_purge_come_back_as_if_it_had_been_made_in_them() {
         &e,
         "atoms/x",
         "atom",
-        serde_json::json!({ "source_slug": "secret", "visibility": "world" }),
+        serde_json::json!({ "derived_from": "secret", "visibility": "world" }),
         &[],
     );
     let near = save(&e, "near", "near", none(), &["secret"]);
@@ -542,19 +544,10 @@ fn rows_older_than_a_purge_come_back_as_if_it_had_been_made_in_them() {
         None,
     )
     .unwrap();
-    assert!(
-        !back
-            .store
-            .newest()
-            .readable(&who)
-            .unwrap()
-            .contains(atom as u32)
-            && back
-                .store
-                .newest()
-                .readable(&who)
-                .unwrap()
-                .contains(near as u32)
+    let set = back.store.newest().readable(&who).unwrap();
+    assert_eq!(
+        (set.contains(atom as u32), set.contains(near as u32)),
+        (false, true)
     );
     let new = save(&back, "new", "new", none(), &["near"]);
     assert!(
@@ -717,4 +710,250 @@ fn stopping_while_keys_or_copies_are_made_leaves_a_brain_that_opens() {
     }
     println!("stopped at {} steps", step / 3);
     assert!(step > 90);
+}
+
+/// A restored brain gives out the numbers the original does too, with other keys. Were they to share a copy, each would overwrite the other's keys.
+#[test]
+fn a_restored_brain_and_its_original_never_share_a_copy_of_the_keys() {
+    let d = folder("two-brains");
+    let (live, second, copy) = (d.join("live"), d.join("second"), d.join("a/keys.bin"));
+    let e = open(&live);
+    e.store.add_key_copy(&copy).unwrap();
+    let p = save(&e, "p", "one", serde_json::json!({}), &[]);
+    let b = e.store.backup(&d.join("rows/r.redb")).unwrap();
+    restore(&b.rows, &copy, &second).unwrap();
+    let r = open(&second);
+    let before = bytes(&copy);
+    assert!(
+        r.store.copies().is_empty()
+            && why(r.store.add_key_copy(&copy)).contains("not a copy of this brain's keys")
+            && bytes(&copy) == before
+    );
+    r.store.add_key_copy(&d.join("b/keys.bin")).unwrap();
+    let (mine, theirs) = (
+        save(&e, "q", "mine", serde_json::json!({}), &[]),
+        save(&r, "q", "theirs", serde_json::json!({}), &[]),
+    );
+    assert_eq!(mine, theirs, "control: the same number for two pages");
+    assert_eq!(purge(&r, p)["finished"], true);
+    for x in [&e, &r] {
+        x.checkpoint().unwrap();
+    }
+    let rows = r.store.backup(&d.join("rows/second.redb")).unwrap().rows;
+    drop((e, r));
+    assert_eq!(
+        text(&open(&live), p).unwrap(),
+        "one",
+        "a purge in one says nothing about the other"
+    );
+    // The keys of one don't open the other, whichever way they get there.
+    for (brain, keys) in [(&live, d.join("b/keys.bin")), (&second, copy.clone())] {
+        let own = bytes(&brain.join("keys.bin"));
+        assert!(
+            why(put_keys_back(brain, &keys)).starts_with("keys_of_another_brain")
+                && bytes(&brain.join("keys.bin")) == own
+        );
+    }
+    assert!(restore(&rows, &copy, &d.join("mixed")).is_err() && !d.join("mixed").exists());
+    // The other way round it works: older rows of the original with the newer keys of the restored brain. What that one purged stays purged.
+    assert_eq!(
+        restore(&b.rows, &d.join("b/keys.bin"), &d.join("third"))
+            .unwrap()
+            .purged,
+        1
+    );
+}
+
+#[test]
+fn a_backup_never_lands_on_a_brain() {
+    let d = folder("onto");
+    let (live, other) = (d.join("live"), d.join("other"));
+    let e = open(&live);
+    drop(open(&other));
+    e.store.add_key_copy(&d.join("a/keys.bin")).unwrap();
+    save(&e, "p", "one", serde_json::json!({}), &[]);
+    e.checkpoint().unwrap();
+    std::os::unix::fs::symlink(&live, d.join("link")).unwrap();
+    for at in [
+        "live/records.redb",
+        "live/keys.bin",
+        "live/new.redb",
+        "link/records.redb",
+        "other/records.redb",
+    ] {
+        let was = std::fs::read(d.join(at)).ok();
+        assert!(
+            matches!(e.store.backup(&d.join(at)), Err(Error::Refused(_)))
+                && std::fs::read(d.join(at)).ok() == was,
+            "{at}"
+        );
+    }
+    e.store.backup(&d.join("rows/r.redb")).unwrap();
+}
+
+/// Whoever asks for a purge, the old backup opens neither the page nor the fact with any copy of the keys the brain knows.
+#[test]
+fn after_a_purge_by_any_kind_of_caller_an_old_backup_does_not_open_what_was_purged() {
+    let member = Caller::member("alice");
+    let callers = [
+        ("no caller", None),
+        ("the command line", Some(Caller::local())),
+        ("the owner", Some(Caller::member("owner"))),
+        ("a member", Some(member.clone())),
+        (
+            "a member limited to sources",
+            Some(Caller {
+                sources: Some(["s".to_owned()].into()),
+                private_sources: ["s".to_owned()].into(),
+                ..member.clone()
+            }),
+        ),
+        (
+            "a member writing",
+            Some(Caller {
+                writing: true,
+                ..member
+            }),
+        ),
+        ("a caller without a name", Some(Caller::default())),
+    ];
+    let d = folder("named-purge");
+    let e = open(&d.join("brain"));
+    let copy = d.join("a/keys.bin");
+    e.store.add_key_copy(&copy).unwrap();
+    e.commit(
+        &Change::PutSettings(Settings {
+            owner: "owner".into(),
+            ..Settings::default()
+        }),
+        None,
+    )
+    .unwrap();
+    for id in ["alice", "owner"] {
+        e.commit(
+            &Change::PutMember(Member {
+                id: id.into(),
+                ..Member::default()
+            }),
+            None,
+        )
+        .unwrap();
+    }
+    let made: Vec<_> = callers
+        .iter()
+        .map(|(who, _)| {
+            let fact = Fact {
+                source: "s".into(),
+                subject: "p".into(),
+                text: format!("fact for {who}"),
+                ..Fact::default()
+            };
+            (
+                save(
+                    &e,
+                    &format!("page for {who}"),
+                    &format!("text for {who}"),
+                    json!({}),
+                    &[],
+                ),
+                e.commit(
+                    &Change::PutFact {
+                        fact,
+                        page: None,
+                        about: None,
+                    },
+                    None,
+                )
+                .unwrap()["fact"]
+                    .as_u64()
+                    .unwrap(),
+            )
+        })
+        .collect();
+    let kept = save(&e, "kept", "kept text", json!({}), &[]);
+    let old = e.store.backup(&d.join("rows/r.redb")).unwrap();
+    for (n, ((who, caller), (page, fact))) in callers.into_iter().zip(&made).enumerate() {
+        for (owner, change) in [
+            (*page, Change::PurgePage { page: *page }),
+            (
+                *fact,
+                Change::PurgeFact {
+                    source: "s".into(),
+                    subject: "p".into(),
+                    text: format!("fact for {who}"),
+                },
+            ),
+        ] {
+            let answer = e
+                .commit(
+                    &match &caller {
+                        Some(c) => Change::By {
+                            caller: c.clone(),
+                            change: Box::new(change),
+                        },
+                        None => change,
+                    },
+                    None,
+                )
+                .unwrap();
+            assert_eq!(
+                (&answer["finished"], &answer["copies_not_updated"]),
+                (&json!(true), &json!([])),
+                "{who}"
+            );
+            for keys in [&d.join("brain/keys.bin"), &copy] {
+                assert_eq!(
+                    bytes(keys)[at(owner)..][..32],
+                    [0; 32],
+                    "{who}: the key of {owner} is still in {}",
+                    keys.display()
+                );
+            }
+        }
+        let to = d.join(format!("restored-{n}"));
+        restore(&old.rows, &copy, &to).unwrap();
+        let r = open(&to);
+        assert_eq!(
+            (
+                text(&r, *page),
+                r.store
+                    .snapshot()
+                    .unwrap()
+                    .unchecked()
+                    .get::<Fact>(*fact, 0)
+                    .unwrap()
+            ),
+            (None, None),
+            "{who}"
+        );
+        assert_eq!(text(&r, kept).as_deref(), Some("kept text"), "control");
+    }
+}
+
+/// The keys are newer than the rows, and one that only the rows' successors used is damaged.
+#[test]
+fn a_restored_brain_opens_although_a_later_pages_key_is_damaged() {
+    let d = folder("later-damage");
+    let e = open(&d.join("brain"));
+    e.store.add_key_copy(&d.join("a/keys.bin")).unwrap();
+    let p = save(&e, "p", "text of p", json!({}), &[]);
+    let old = e.store.backup(&d.join("rows/r.redb")).unwrap();
+    let q = save(&e, "q", "text of q", json!({}), &[]);
+    let r = save(&e, "r", "text of r", json!({}), &[]);
+    e.checkpoint().unwrap();
+    let copy = d.join("b/keys.bin");
+    let mut keys = bytes(&d.join("brain/keys.bin"));
+    keys[at(q) + 3] ^= 1;
+    std::fs::write(&copy, keys).unwrap();
+    assert_eq!(
+        restore(&old.rows, &copy, &d.join("restored"))
+            .unwrap()
+            .purged,
+        0
+    );
+    let e = open(&d.join("restored"));
+    assert_eq!(text(&e, p).as_deref(), Some("text of p"));
+    assert!(save(&e, "new", "new", json!({}), &[]) > r);
+    drop(e);
+    open(&d.join("restored"));
 }

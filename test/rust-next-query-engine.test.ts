@@ -22,7 +22,7 @@ const QUESTIONS = ['battery scooters', 'Lix Example', LINKS, 'List every meeting
 const ARMS = ['hybrid', 'keyword', 'vector'];
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 
-interface Note { slug: string; kind: string; title: string; text: string; vector: number[]; fields?: object }
+interface Note { slug: string; kind: string; title: string; text: string; vector: number[]; fields?: object; madeFrom?: string }
 const lunch: Note = { slug: 'notes/lunch', kind: 'meeting', title: 'Lunch', text: 'In Lisbon I met Lix Example over lunch about batteries.', vector: CLOSE, fields: { date: '2025-03-04' } };
 const open: Note[] = [
   { slug: 'companies/volt-example', kind: 'company', title: 'Volt Example', text: 'Volt Example makes a solid battery for scooters.', vector: BATTERY },
@@ -39,6 +39,8 @@ const secret: Note[] = [
   { slug: 'private/no', kind: 'note', title: 'No', text: 'Secret. My meeting with Lix Example in Lisbon was cancelled.', vector: BATTERY, fields: { date: '2025-06-01' } },
   ...Array.from({ length: 230 }, (_, i): Note => ({ slug: `private/more-${i}`, kind: i % 2 ? 'meeting' : 'note', title: 'Battery scooters', text: `Secret ${i}. In Lisbon we met, in Lisbon, about battery scooters${', batteries'.repeat(8)}.`, vector: BATTERY, fields: { date: '2025-06-01' } })),
 ];
+/** Written from a page the member may not read, so the member may not read it either, also once that page is purged. */
+const summary: Note = { slug: 'notes/summary', kind: 'concept', title: 'Battery scooters', text: 'Secret summary. In Lisbon I met Lix Example about battery scooters.', vector: BATTERY, fields: { date: '2025-06-02', synthesized_by: 'test' }, madeFrom: 'private/supper' };
 
 const root = mkdtempSync(join(tmpdir(), 'rq-'));
 const homes: string[] = [];
@@ -56,14 +58,14 @@ async function run(args: string[], env: Record<string, string> = {}) {
 
 const page = (n: Note) => ({ change: { PutPage: {
   page: { source: 'default', slug: n.slug, kind: n.kind, title: n.title, content_hash: sha256(n.text), revision: sha256(n.text), frontmatter: n.fields ?? {} },
-  body: { truth: n.text, timeline: '' }, chunks: [{ text: n.text }], links: [], entries: [], expected_revision: null, at: '2026-01-01T00:00:00Z',
+  body: { truth: n.text, timeline: '' }, chunks: [{ text: n.text }], links: n.madeFrom ? [[n.madeFrom, { source: 'concept-provenance', kind: 'synthesized_from' }]] : [], entries: [], expected_revision: null, at: '2026-01-01T00:00:00Z',
 } }, embedded: [sha256(n.slug)] });
 const rule = (id: string, prefix: string, readers: string[]) => ({ change: { PutRule: { id, source: 'default', prefix, readable_by: readers.map(r => `member:${r}`) } } });
 
 async function load(home: string, lines: object[]) {
   const [changes, vectors] = [join(home, 'changes.jsonl'), join(home, 'vectors.jsonl')];
   writeFileSync(changes, lines.map(l => `${JSON.stringify(l)}\n`).join(''));
-  writeFileSync(vectors, [...open, ...secret, lunch].map(n => `${JSON.stringify({ sha256: sha256(n.slug), vector: n.vector })}\n`).join(''));
+  writeFileSync(vectors, [...open, ...secret, summary, lunch].map(n => `${JSON.stringify({ sha256: sha256(n.slug), vector: n.vector })}\n`).join(''));
   await run([BIN!, 'load', join(home, 'b'), '--changes', changes, '--vectors', vectors]);
 }
 
@@ -118,7 +120,7 @@ describe.skipIf(!BIN)('gbrain query with the real engine', () => {
   });
 
   test('a hidden, closed or purged page leaves every answer as if it had never been there', async () => {
-    const [without, before, among] = [await brain(open), await brain([...open, lunch]), await brain([...secret, ...open, lunch])];
+    const [without, before, among] = [await brain(open), await brain([...open, lunch]), await brain([...secret, summary, ...open, lunch])];
     const [never, withLunch] = [await everything(without, 'alice'), await everything(before, 'alice')];
     // The questions need the pages: bob is shown the private ones, and the lunch is what answers the question with links.
     const bob = await everything(among, 'bob');
@@ -137,8 +139,12 @@ describe.skipIf(!BIN)('gbrain query with the real engine', () => {
     expect(await everything(among, 'alice')).toEqual(never);
     expect(reranked.filter(t => t.includes('Secret') || t.includes('lunch'))).toEqual([]);
 
-    // Purged, it is gone for the owner of the machine too, and stays gone when the engine starts again.
-    await load(among, [...secret, lunch].map(n => ({ purge: { source: 'default', slug: n.slug } })));
+    // Purged, a page is gone for the owner of the machine too, and stays gone when the engine starts again.
+    const purge = (notes: Note[]) => load(among, notes.map(n => ({ purge: { source: 'default', slug: n.slug } })));
+    await purge([...secret, lunch]);
+    expect(await everything(among, 'alice')).toEqual(never);
+    expect((await everything(among))['battery scooters / hybrid']).toContain('Secret summary');
+    await purge([summary]);
     const owner = await everything(without);
     reranked = [];
     expect(await everything(among)).toEqual(owner);

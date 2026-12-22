@@ -192,6 +192,21 @@ fn a_page_closed_while_the_question_is_answered_leaves_the_answer() {
 }
 
 #[test]
+fn a_change_that_a_caller_asks_for_reaches_the_indexes_too() {
+    let t = Test::new();
+    t.lisbon();
+    let by = |change| Change::By { caller: Caller::local(), change: Box::new(change) };
+    let page = t.put("notes/zebra", "note", "Zebra", "A zebra.", FAR, json!({}));
+    let held = || {
+        let words = t.brain.indexes.text().with_all("zebra", &[page].into()).unwrap().len();
+        (words, t.brain.indexes.column("m").unwrap().pages().contains(page))
+    };
+    assert_eq!(held(), (1, true));
+    t.brain.save(&by(Change::PurgePage { page: page.into() }), &[].into()).unwrap();
+    assert_eq!(held(), (0, false));
+}
+
+#[test]
 fn names_and_dates_follow_every_change_and_a_restart() {
     let mut t = Test::new();
     t.lisbon();

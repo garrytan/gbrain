@@ -78,7 +78,10 @@ fn change(op: &Value, pages: &BTreeMap<u64, u64>, n: usize) -> Change {
                 truth: format!("{n}"),
                 timeline: String::new(),
             },
-            chunks: vec![],
+            chunks: vec![Chunk {
+                text: format!("{n}"),
+                ..Chunk::default()
+            }],
             links: list("inputs")
                 .into_iter()
                 .map(|to| {
@@ -236,6 +239,18 @@ fn every_caller_reads_what_the_shipped_code_lets_it_read() {
                                 view.read_page(caller, *page).unwrap().is_some(),
                                 may,
                                 "direct read, {}",
+                                shown()
+                            );
+                            assert_eq!(
+                                view.read_body(caller, *page).unwrap().is_some(),
+                                may,
+                                "its text, {}",
+                                shown()
+                            );
+                            assert_eq!(
+                                view.read_chunks(caller, *page).unwrap().len(),
+                                usize::from(may),
+                                "its chunks, {}",
                                 shown()
                             );
                             assert_eq!(set.contains(*page as u32), may, "search, {}", shown());
@@ -605,47 +620,88 @@ fn purging_a_page_opens_nothing_that_was_made_from_it() {
     }
 }
 
-/// A page with a wider list than the page it was made from is read by nobody new once that page is purged, even by callers who may read private pages.
+/// Whoever could read what was made from a page before it was purged can afterwards, and nobody else: with and without a caller's lineage counting,
+/// through two steps, with a wider list of its own, and when the page is saved again as it was.
 #[test]
-fn purging_a_page_adds_no_reader_to_what_was_made_from_it() {
-    let open_to_all = Change::PutSettings(Settings {
-        private_pages_open: true,
-        ..Settings::default()
-    });
-    for (i, (origin, own, left)) in [
-        (&["alice"][..], &["alice", "bob"][..], &["alice"][..]),
-        (&["alice"], &["bob"], &[]),
-        (&["alice", "bob"], &["bob"], &["bob"]),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let mut changes = vec![
-            open_to_all.clone(),
-            page(
-                "m",
-                "note",
-                serde_json::json!({ "readable_by": origin }),
-                &[],
-            ),
-            page(
-                "summary",
-                "note",
-                serde_json::json!({ "derived_from": "m", "readable_by": own }),
-                &[],
-            ),
-        ];
-        assert!(
-            who_reads(&dir(&format!("wider-{i}")), &changes, "summary").is_empty(),
-            "control: without the lineage option nobody reads it"
+fn purging_a_page_changes_no_reader_of_what_was_made_from_it() {
+    let origins = [
+        serde_json::json!({ "readable_by": ["alice"] }),
+        serde_json::json!({ "readable_by": ["alice"], "visibility": "world" }),
+        serde_json::json!({ "visibility": "private" }),
+        serde_json::json!({}),
+    ];
+    let own = [
+        serde_json::json!({ "visibility": "world" }),
+        serde_json::json!({ "visibility": "world", "readable_by": ["alice", "bob"] }),
+        serde_json::json!({ "visibility": "world", "readable_by": ["bob"] }),
+    ];
+    let with = |front: &Value, more: Value| {
+        let mut f = front.clone();
+        f.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        f
+    };
+    let mut read = 0;
+    for n in (0..48).chain(64..112) {
+        let (settings, origin, own, ruled) = (
+            (n & 1 > 0, n & 2 > 0),
+            &origins[n / 4 % 4],
+            &own[n / 16 % 3],
+            n & 64 > 0,
+        );
+        let settings = Change::PutSettings(Settings {
+            private_pages_open: settings.0,
+            members_read_lineage: settings.1,
+            ..Settings::default()
+        });
+        let made = || {
+            vec![
+                page(
+                    "atom",
+                    "atom",
+                    with(own, serde_json::json!({ "source_slug": "in/mm" })),
+                    &[],
+                ),
+                page(
+                    "note",
+                    "note",
+                    with(own, serde_json::json!({ "derived_from": "in/mm" })),
+                    &[],
+                ),
+                page(
+                    "concept",
+                    "concept",
+                    serde_json::json!({ "visibility": "world", "synthesized_by": "cycle" }),
+                    &["atom"],
+                ),
+            ]
+        };
+        let mut changes = vec![settings, page("in/mm", "note", origin.clone(), &[])];
+        changes.extend(made());
+        if ruled {
+            changes.push(rule("r1", "in/", &["alice"]));
+        }
+        let ask = |changes: &[Change], what: &str| {
+            ["atom", "note", "concept"]
+                .map(|slug| who_reads(&dir(&format!("lineage-{what}-{slug}")), changes, slug))
+        };
+        let before = ask(&changes, "before");
+        read += before.iter().map(Vec::len).sum::<usize>();
+        // The middle one first: what it was made from has to count for the concept all the same.
+        let mut atom_first = changes.clone();
+        atom_first.push(Change::PurgePage { page: 2 });
+        assert_eq!(
+            who_reads(&dir("lineage-atom"), &atom_first, "concept"),
+            before[2],
+            "{changes:?}"
         );
         changes.push(Change::PurgePage { page: 1 });
-        assert_eq!(
-            who_reads(&dir(&format!("wider-{i}-purged")), &changes, "summary"),
-            left,
-            "case {i}"
-        );
+        assert_eq!(ask(&changes, "purged"), before, "{changes:?}");
+        changes.extend(made());
+        assert_eq!(ask(&changes, "again"), before, "{changes:?}");
     }
+    assert!(read > 50, "control: {read} could be read");
 }
 
 /// Saving a synthesized page again, unchanged, while what it was made from is deleted, renamed or replaced under the same name.
@@ -724,8 +780,30 @@ fn saving_a_page_again_forgets_nothing_it_was_made_from() {
         e.commit(&c, None).unwrap();
     }
     e.commit(&Change::PurgePage { page: 1 }, None).unwrap();
+    e.commit(&concept(), None).unwrap();
     assert!(
-        format!("{:?}", e.commit(&concept(), None)).contains("input_missing"),
-        "what can't be found is said, not dropped"
+        !e.store
+            .newest()
+            .readable(&Caller::member("bob"))
+            .unwrap()
+            .contains(2),
+        "it is still made from the purged page"
     );
+    // To a page that was not made from it, a purged page is no different from one that never was.
+    let other = |from: &str| {
+        format!(
+            "{:?}",
+            e.commit(
+                &page(
+                    "other",
+                    "concept",
+                    serde_json::json!({ "visibility": "world", "synthesized_by": "cycle" }),
+                    &[from]
+                ),
+                None
+            )
+            .unwrap_err()
+        )
+    };
+    assert_eq!(other("m"), other("never").replace("never", "m"));
 }
