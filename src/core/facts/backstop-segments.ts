@@ -200,7 +200,8 @@ export async function runSegmentedBackstop<R extends { inserted: number; skipped
     if (touched.length) await engine.upsertSegmentDerivations(rowsOf()).catch(() => {});
     throw error;
   }
-  if (touched.length) await engine.upsertSegmentDerivations(rowsOf());
+  const rows = rowsOf();
+  if (rows.length) await engine.upsertSegmentDerivations(rows);
   await engine.retireSegmentDerivations(page.id, live.map(segment => segment.occurrenceId), { kind: KIND });
   await setExtractionReceipt(engine, page.id, KIND, null);
   return { results, stop };

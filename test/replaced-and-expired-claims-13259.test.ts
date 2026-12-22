@@ -237,7 +237,7 @@ for (const backend of testBackends()) describe(`${backend}, segmented page`, () 
   /** `cap`: the page's budget; `aborted`: the run is cancelled right after it saved a fact; `broken`: the second segment it reads fails. */
   interface ReadOptions { cap?: string; aborted?: boolean; broken?: boolean }
   const lines = (tag: string, count: number) => Array.from({ length: count }, (_, i) => `${tag} ${i}: the committee went through the figures of the quarter once more.`).join('\n');
-  const large = (run: (b: { read(opts?: ReadOptions): Promise<NoteRead>; lastSegment(): Promise<string>; segments(): Promise<number>; correct(replacement: string): Promise<void>; append(text: string): Promise<void>; edit(from: string, to: string): Promise<void>;
+  const large = (run: (b: { read(opts?: ReadOptions): Promise<NoteRead>; lastSegment(): Promise<string>; segments(): Promise<number>; correct(replacement: string): Promise<void>; append(text: string): Promise<void>; rewrite(text: string): Promise<void>; edit(from: string, to: string): Promise<void>;
     active(): Promise<string[]> }) => Promise<void>, after = 300) => async () => {
     const brain = await openAppendBrain(backend);
     const { engine } = brain;
@@ -254,7 +254,8 @@ for (const backend of testBackends()) describe(`${backend}, segmented page`, () 
         blocks: [], stopReason: 'end', model: 'anthropic:claude-sonnet-4-6', providerId: 'anthropic',
         usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 } } as unknown as ChatResult)) as never);
       await brain.seed(ALICE, '---\ntitle: alice-example\ntype: person\n---\nAlice.\n');
-      await brain.seed(SLUG, `---\ntitle: Committee log\ntype: note\n---\n\n${lines('Start', 15_000 - after)}\n${OLD}.\n${lines('Middle', after)}\n`);
+      const rewrite = (text: string) => brain.seed(SLUG, `---\ntitle: Committee log\ntype: note\n---\n\n${text}\n`);
+      await rewrite(`${lines('Start', 15_000 - after)}\n${OLD}.\n${lines('Middle', after)}`);
       const [page] = await engine.executeRaw<{ id: number; body_storage: string }>('SELECT id,body_storage FROM pages WHERE slug=$1', [SLUG]);
       expect(page!.body_storage).toBe('segmented');
       const read = async (opts: ReadOptions = {}) => {
@@ -278,7 +279,7 @@ for (const backend of testBackends()) describe(`${backend}, segmented page`, () 
       };
       await correct(NEW);
       expect(await active()).toEqual([NEW]);
-      await run({ read, correct, active,
+      await run({ read, correct, active, rewrite,
         segments: async () => (await engine.readManifest(Number(page!.id))).length,
         lastSegment: async () => {
           const at = (await engine.readManifest(Number(page!.id))).filter(row => row.region === 'truth').at(-1)!;
@@ -335,6 +336,20 @@ for (const backend of testBackends()) describe(`${backend}, segmented page`, () 
     expect(await b.read()).toMatchObject({ inserted: 0, skipped_claims: [replaced()] });
     expect(await b.active()).toEqual([NEW]);
   }, 12_000), 240_000);
+
+  test('added text stays new after a changed section no run could read was deleted', large(async b => {
+    const page = (middle: string, end: string) => `${lines('Start', 3_000)}\n${OLD}.\n${lines('More', 7_000)}\n${middle && `## Middle\n${lines('Middle', 4_900)}\n${middle}\n`}## End\n${lines('End', 5_000)}\n${end}`;
+    await b.rewrite(page('First draft.', 'Signed.'));
+    await b.read();
+    await b.rewrite(page('Second draft.', 'Signed and filed.'));
+    await b.read({ cap: '0.000001' });
+    await expect(b.read({ broken: true })).rejects.toThrow('synthetic read failure');
+    await b.rewrite(page('', 'Signed and filed.'));
+    await b.read();
+    expect(await b.active()).toEqual([NEW]);
+    await b.append(`${lines('Added', 300)}\n${OLD}.\n${lines('Last', 300)}`);
+    expect(await b.read()).toMatchObject({ inserted: 1 });
+  }), 240_000);
 
   test('added text the budget left unread stays new when a second append moves it to another window', large(async b => {
     const before = await b.lastSegment();
