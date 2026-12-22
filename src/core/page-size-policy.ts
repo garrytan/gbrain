@@ -39,9 +39,14 @@ export function isLargePageBytes(bytes: number): boolean {
   return bytes > PAGE_INLINE_MAX_BYTES;
 }
 
-/** SQL twin of isLargePageBytes(pageBodyBytes(page)) over a `pages` row aliased `alias`: `body_bytes` of a segmented page, else its body columns' bytes. */
+/** SQL twin of pageBodyBytes(page) over a `pages` row aliased `alias`: `body_bytes` of a segmented page, else its body columns' bytes. */
+export function pageBodyBytesSql(alias: string): string {
+  return `(CASE WHEN ${alias}.body_storage = 'segmented' THEN ${alias}.body_bytes ELSE octet_length(${alias}.compiled_truth) + octet_length(COALESCE(${alias}.timeline, '')) END)`;
+}
+
+/** SQL twin of isLargePageBytes(pageBodyBytes(page)) over a `pages` row aliased `alias`. */
 export function largePageBodyFilter(alias: string): string {
-  return `(CASE WHEN ${alias}.body_storage = 'segmented' THEN ${alias}.body_bytes ELSE octet_length(${alias}.compiled_truth) + octet_length(COALESCE(${alias}.timeline, '')) END) > ${PAGE_INLINE_MAX_BYTES}`;
+  return `${pageBodyBytesSql(alias)} > ${PAGE_INLINE_MAX_BYTES}`;
 }
 
 /**

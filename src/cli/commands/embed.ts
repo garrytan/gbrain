@@ -24,6 +24,10 @@ export async function run(engine: BrainEngine, args: string[], ctx: CliDispatchC
   if (!args.some(a => ['--all', '--stale', '--slugs', '--held', '--facts', '--images'].includes(a))) {
     (await import('../../commands/embed-slug-args.ts')).embedSlugTarget(args);
   }
+  if (args.includes('--start-over') && !args.includes('--all')) {
+    const { opError } = await import('../../core/ops/contract.ts');
+    throw opError('invalid_params', '--start-over goes with --all.', 'It makes gbrain embed --all ignore a stopped run and embed every page again. Nothing was embedded.');
+  }
   // A4: an explicit backfill is paid work; consent first, on the probe-only engine (startup: 'observational').
   // Hydrate read-only DB-plane config (models + multimodal/OCR flags) before quoting on host brains (mounts keep the host gateway untouched).
   await ctx.hydrateDbPlaneConfig?.(engine);
@@ -74,7 +78,7 @@ async function authorizeEmbed(engine: BrainEngine, args: string[]): Promise<{ au
   try {
     const queuedTextOnly = opts.includes('--background') && engine.capabilities.has('minion_queue') && !engine.capabilities.has('single_owner');
     const scope = {
-      all: opts.includes('--all'), sourceId: sourceAt >= 0 ? opts[sourceAt + 1] : undefined,
+      all: opts.includes('--all'), startOver: opts.includes('--start-over'), sourceId: sourceAt >= 0 ? opts[sourceAt + 1] : undefined,
       unestimated: !estimable || opts.includes('--slugs') || opts.includes('--facts'),
       images: opts.includes('--images'), noImages: opts.includes('--no-images') || queuedTextOnly,
     };
@@ -108,8 +112,9 @@ async function authorizeEmbed(engine: BrainEngine, args: string[]): Promise<{ au
 
 /** `gbrain embed --help` (answered without a brain) and the usage error. */
 const EMBED_USAGE = [
-  'Usage: gbrain embed [<slug>|--all|--stale|--slugs s1 s2 ...|--held] [--dry-run] [--batch-size N] [--priority recent] [--catch-up] [--include-null-signature] [--source <id>] [--yes | --max-usd N] [--json] | --stale --images | --stale --facts --source <id>',
+  'Usage: gbrain embed [<slug>|--all [--start-over]|--stale|--slugs s1 s2 ...|--held] [--dry-run] [--batch-size N] [--priority recent] [--catch-up] [--include-null-signature] [--source <id>] [--yes | --max-usd N] [--json] | --stale --images | --stale --facts --source <id>',
   '  Embeds chunks without a vector (--stale; --catch-up keeps going until the backlog is empty) or re-embeds pages (--all, a slug, --slugs).',
+  '  A stopped --all run is continued: the same command embeds only the pages that are left. --start-over embeds every page again.',
   '  --stale covers pages, not facts saved with remember: embed those with --stale --facts --source <id> (--dry-run, then --yes --max-cost-usd N).',
   '  A page over 1 MiB spends at most embed.max_usd_per_page (default $2) and embeds its newest chunks first. --held --dry-run lists, for every',
   '  source, the pages a cap or a pending approval stopped, the cost to finish and one approve command per source. --held --source <id>',

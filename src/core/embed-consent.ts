@@ -21,6 +21,9 @@ import { getEmbeddingModel, getImageOcrModel, isAvailable } from './ai/gateway.t
 import { MULTIMODAL_IMAGE_TOKEN_CEILING, OCR_MAX_OUTPUT_TOKENS, ocrInputTokenCeiling } from './ai/image-token-ceilings.ts';
 import { multimodalEmbeddingModel } from './ai/multimodal-model.ts';
 import { embeddingsDisabled } from './embedding-disabled.ts';
+import { currentEmbeddingSignature } from './embedding.ts';
+import { savedEmbedAllRun, type EmbedAllMark } from './embed-all-run.ts';
+import { readEmbedAllRemainingText, type EmbedAllTextRow } from './engine-sql/embed-all-run.ts';
 import { planStaleImageWork, type StaleImagePlan } from './embed-stale-images.ts';
 import { isMultimodalEnabled } from './sync.ts';
 import { estimateCostFromChars } from './embedding-pricing.ts';
@@ -37,6 +40,8 @@ export const EMBED_BACKFILL_JOB_NAMES: ReadonlySet<string> = new Set(['embed', '
 export interface EmbedBackfillScope {
   /** Every chunk is re-embedded (`--all`); otherwise only chunks without a vector (and chunkless pages). */
   all?: boolean;
+  /** `--start-over`: with `all`, price every page even when a stopped run is saved. */
+  startOver?: boolean;
   sourceId?: string;
   /** Slug lists, facts and images have no cheap pre-flight estimate. */
   unestimated?: boolean;
@@ -103,10 +108,10 @@ export async function embedWouldSpend(engine: BrainEngine, opts: {
   }
 }
 
-async function textWork(engine: BrainEngine, scope: EmbedBackfillScope) {
+async function textWork(engine: BrainEngine, scope: EmbedBackfillScope, saved: EmbedAllMark | null) {
   const params = scope.sourceId ? [scope.sourceId] : [];
   const bySource = scope.sourceId ? ' AND p.source_id = $1' : '';
-  const chunks = await engine.executeRaw<{ title: string | null; mode: import('./types.ts').CRMode | null; n: number | string; chars: number | string; wrappable: number | string }>(
+  const chunks = saved ? await readEmbedAllRemainingText(engine, saved, scope.sourceId) : await engine.executeRaw<EmbedAllTextRow>(
     `SELECT p.title, p.contextual_retrieval_mode AS mode, COUNT(*) AS n, COALESCE(SUM(length(c.chunk_text)), 0)::bigint AS chars,
         COALESCE(SUM(CASE WHEN c.chunk_source IS DISTINCT FROM 'fenced_code' THEN 1 ELSE 0 END), 0)::bigint AS wrappable
       FROM content_chunks c JOIN pages p ON p.id = c.page_id
@@ -148,10 +153,11 @@ export async function planEmbedBackfill(engine: BrainEngine, scope: EmbedBackfil
     try {
       const model = getEmbeddingModel();
       const rate = effectiveEmbeddingRatePerMTok(engine, model, pricingOverrides);
-      const work = scope.unestimated ? null : await textWork(engine, scope);
+      const saved = scope.all && !scope.unestimated && !scope.startOver ? await savedEmbedAllRun(engine, { sourceId: scope.sourceId, signature: currentEmbeddingSignature() }) : null;
+      const work = scope.unestimated ? null : await textWork(engine, scope, saved?.mark ?? null);
       costs.push(rate === 0 ? 0 : work && rate !== null ? estimateCostFromChars(work.chars, rate) : null);
       const count = work ? `${work.chunks} text chunks and ${work.pages} chunkless pages` : 'selected text';
-      parts.push(`${count} with ${describeModelRate(model, pricingOverrides)}`);
+      parts.push(`${saved ? `${saved.note}; ` : ''}${count} with ${describeModelRate(model, pricingOverrides)}`);
     } catch {
       costs.push(null);
       parts.push('selected text (count or model unavailable)');

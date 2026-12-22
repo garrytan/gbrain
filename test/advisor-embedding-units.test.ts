@@ -25,7 +25,7 @@ describe('usage-shape embedding backlog units', () => {
       const findings = await collectUsageShape.collect(context(missing));
       const finding = findings.find(f => f.id === 'low_embed_coverage');
       expect(finding?.detail).toBe(expected);
-      expect(finding?.fix?.command_argv).toEqual(['gbrain', 'embed', '--all']);
+      expect(finding?.fix?.command_argv).toEqual(['gbrain', 'embed', '--stale']);
       expect(finding?.ask_user).toBe(true);
       expect(renderAdvisorReport({ version: 'test', generated_at: 'test',
         findings, worst: 'warn' }).replace(/\s+/g, ' ')).toContain(expected);

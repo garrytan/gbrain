@@ -20,6 +20,7 @@ export function makeEmbedHandler(engine: BrainEngine): MinionHandler {
       slugs: Array.isArray(job.data.slugs) ? (job.data.slugs as string[]) : undefined,
       all: !!job.data.all,
       stale: job.data.all ? false : (job.data.stale !== false),
+      ...(typeof job.data.startOver === 'string' && { startOver: job.data.startOver }),
       // `embed --background` serializes dryRun into the payload (embed.ts's
       // job-args builder). Not reading it back here meant a backgrounded
       // preview embedded for real: API spend and NULL->vector writes from an
@@ -57,6 +58,8 @@ export function makeEmbedHandler(engine: BrainEngine): MinionHandler {
     // #4599 (X6): a stall-watchdog abort is an error RESULT from core; the
     // handler layer converts it to a FAILED JOB (throw) — never process.exit.
     assertEmbedNotStalled(embedResult);
+    // #13396: a run that left pages behind is not a finished job; a retry goes on with the pages that are left.
+    if (job.data.all && (embedResult.lock_skipped || (embedResult.all_run?.pages_left ?? 0) > 0)) throw new Error(embedResult.failure_samples[0] ?? 'embed --all did not finish');
     // Report what happened, not a constant. `embedded: true` claimed a dry run
     // had embedded, which is the same lie in miniature: `gbrain jobs get`
     // showed it. `embedded` stays the key it always was and stays truthy on a

@@ -1,0 +1,116 @@
+/**
+ * The statements of a `gbrain embed --all` run (core/embed-all-run.ts, #13396): the run's saved start and the test of
+ * whether a page is done. The start is one `op_checkpoints` row per scope (every source, or one). A page is done when
+ * every chunk of its current text got its vector for the run's signature at or after that start.
+ */
+import type { BrainEngine } from '../engine.ts';
+import type { CRMode } from '../types.ts';
+import { pageBodyBytesSql, pageBudgetLimitedFilter } from '../page-size-policy.ts';
+import { quarantineFilterFragment } from '../quarantine.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { quoteIdentifier } from '../search/embedding-column.ts';
+import { chunkGenerationFilter, currentTextProjectionFilter } from '../search/safe-chunks.ts';
+import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
+
+type Raw = Pick<BrainEngine, 'executeRaw'>;
+
+export const EMBED_ALL_OP = 'embed-all';
+
+/** What a run embeds with: `<provider:model>:<dims>` (null: unknown) and the vector column it writes. */
+export interface EmbedAllTarget { signature: string | null; column: string }
+
+/** A run's start as Postgres prints it (microseconds kept) and its target. */
+export interface EmbedAllMark extends EmbedAllTarget { startedAt: string }
+
+/** Why a page that is not done was left: `left` means the run still owes it, every other state is deliberate. */
+export type EmbedAllPageState = 'done' | 'left' | 'archived' | 'embed_skip' | 'quarantined' | 'held' | 'rederiving';
+
+const PROJECTED = trustedSql(currentTextProjectionFilter('p'));
+const LIVE_CHUNK = trustedSql(chunkGenerationFilter('p', 'cc'));
+const BUDGET_LIMITED = trustedSql(pageBudgetLimitedFilter('p'));
+const BODY_BYTES = trustedSql(pageBodyBytesSql('p'));
+const NOT_QUARANTINED = trustedSql(quarantineFilterFragment('p'));
+const READABLE = trustedSql(rederiveHiddenSql('pages', 'p'));
+
+/** Whether page `p` is done for `mark`. A page with neither text nor chunks has nothing to embed, so it is. */
+export function embedAllDone(mark: EmbedAllMark): SqlFragment {
+  const vector = trustedSql(`cc.${quoteIdentifier(mark.column)}`);
+  return sqlFragment`CASE WHEN EXISTS (SELECT 1 FROM content_chunks cc WHERE cc.page_id = p.id AND ${LIVE_CHUNK})
+      THEN ${PROJECTED} AND (${mark.signature}::text IS NULL OR p.embedding_signature IS NOT DISTINCT FROM ${mark.signature}::text)
+        AND NOT EXISTS (SELECT 1 FROM content_chunks cc WHERE cc.page_id = p.id AND ${LIVE_CHUNK}
+          AND (${vector} IS NOT NULL AND cc.embedded_at >= ${mark.startedAt}::text::timestamptz AND cc.embedded_text_hash = md5(cc.chunk_text)) IS NOT TRUE)
+      ELSE ${PROJECTED} OR ${BODY_BYTES} = 0 END`;
+}
+
+/** One page's stored chunk text by size, for the price of a run (embed-consent.ts). */
+export interface EmbedAllTextRow { title: string | null; mode: CRMode | null; n: number | string; chars: number | string; wrappable: number | string }
+
+/** The chunk text a continued run still has to embed, per page. */
+export async function readEmbedAllRemainingText(raw: Raw, mark: EmbedAllMark, sourceId: string | undefined): Promise<EmbedAllTextRow[]> {
+  const source = sourceId === undefined ? sqlFragment`` : sqlFragment` AND p.source_id = ${sourceId}`;
+  const { text, params } = renderFragment(sqlFragment`SELECT p.title, p.contextual_retrieval_mode AS mode, COUNT(*) AS n, COALESCE(SUM(length(c.chunk_text)), 0)::bigint AS chars,
+        COALESCE(SUM(CASE WHEN c.chunk_source IS DISTINCT FROM 'fenced_code' THEN 1 ELSE 0 END), 0)::bigint AS wrappable
+      FROM content_chunks c JOIN pages p ON p.id = c.page_id
+      WHERE p.deleted_at IS NULL${source} AND NOT (${embedAllDone(mark)})
+      GROUP BY p.id, p.title, p.contextual_retrieval_mode`);
+  return await raw.executeRaw<EmbedAllTextRow>(text, params) ?? [];
+}
+
+/** The scope's saved run, or null. */
+export async function readEmbedAllMark(raw: Raw, scope: string): Promise<EmbedAllMark | null> {
+  const [row] = await raw.executeRaw<{ started_at: string; signature: string | null; vector_column: string }>(
+    `SELECT completed_keys->0->>'started_at' AS started_at, completed_keys->0->>'signature' AS signature, completed_keys->0->>'column' AS vector_column
+       FROM op_checkpoints WHERE op = $1 AND fingerprint = $2 AND completed_keys->0->>'started_at' IS NOT NULL`, [EMBED_ALL_OP, scope]) ?? [];
+  return row ? { startedAt: row.started_at, signature: row.signature, column: row.vector_column } : null;
+}
+
+/**
+ * Keep the scope's saved start when it has the same target and is newer than `notBefore`, else start now; one statement,
+ * so two starters agree. `notBefore` is when the user asked to start over: a retried job does not start over twice.
+ */
+export async function claimEmbedAllMark(raw: Raw, scope: string, target: EmbedAllTarget, notBefore: string | null): Promise<EmbedAllMark | null> {
+  const [row] = await raw.executeRaw<{ started_at: string }>(
+    `INSERT INTO op_checkpoints AS o (op, fingerprint, completed_keys, updated_at)
+     VALUES ($1, $2, jsonb_build_array(jsonb_build_object('started_at', now()::text, 'signature', $3::text, 'column', $4::text)), now())
+     ON CONFLICT (op, fingerprint) DO UPDATE SET updated_at = now(), completed_keys = CASE
+       WHEN o.completed_keys->0->>'signature' IS NOT DISTINCT FROM $3::text AND o.completed_keys->0->>'column' = $4::text
+         AND ($5::text IS NULL OR (o.completed_keys->0->>'started_at')::timestamptz > $5::text::timestamptz)
+       THEN o.completed_keys ELSE EXCLUDED.completed_keys END
+     RETURNING completed_keys->0->>'started_at' AS started_at`,
+    [EMBED_ALL_OP, scope, target.signature, target.column, notBefore]) ?? [];
+  return row ? { ...target, startedAt: row.started_at } : null;
+}
+
+/** Stamp the saved run as active, so the seven-day checkpoint purge counts from its last batch. */
+export async function touchEmbedAllMark(raw: Raw, scope: string): Promise<void> {
+  await raw.executeRaw('UPDATE op_checkpoints SET updated_at = now() WHERE op = $1 AND fingerprint = $2', [EMBED_ALL_OP, scope]);
+}
+
+/** Forget a finished run; a start another run has since replaced stays. */
+export async function deleteEmbedAllMark(raw: Raw, scope: string, startedAt: string): Promise<void> {
+  await raw.executeRaw(`DELETE FROM op_checkpoints WHERE op = $1 AND fingerprint = $2 AND completed_keys->0->>'started_at' = $3`, [EMBED_ALL_OP, scope, startedAt]);
+}
+
+/** Which of `pageIds` are done. A page of an archived source never is: the run reports it as refused. */
+export async function readEmbedAllDone(raw: Raw, mark: EmbedAllMark, pageIds: readonly number[]): Promise<Set<number>> {
+  const { text, params } = renderFragment(sqlFragment`SELECT p.id FROM pages p WHERE p.id = ANY(${[...pageIds]}::int[]) AND ${embedAllDone(mark)}
+      AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived)`);
+  return new Set((await raw.executeRaw<{ id: number }>(text, params) ?? []).map(row => Number(row.id)));
+}
+
+/** Live pages of the scope by state. */
+export async function countEmbedAllPages(raw: Raw, mark: EmbedAllMark, sourceId: string | undefined): Promise<Partial<Record<EmbedAllPageState, number>>> {
+  const source = sourceId === undefined ? sqlFragment`` : sqlFragment` AND p.source_id = ${sourceId}`;
+  const { text, params } = renderFragment(sqlFragment`SELECT state, count(*)::int AS n FROM (SELECT CASE
+        WHEN EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived) THEN 'archived'
+        WHEN COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip' THEN 'embed_skip'
+        WHEN ${embedAllDone(mark)} THEN 'done'
+        WHEN NOT ${NOT_QUARANTINED} THEN 'quarantined'
+        WHEN ${BUDGET_LIMITED} THEN 'held'
+        WHEN NOT ${READABLE} THEN 'rederiving'
+        ELSE 'left' END AS state
+      FROM pages p WHERE p.deleted_at IS NULL${source}) s GROUP BY state`);
+  const counts: Partial<Record<EmbedAllPageState, number>> = {};
+  for (const row of await raw.executeRaw<{ state: EmbedAllPageState; n: number }>(text, params) ?? []) if (row.state) counts[row.state] = Number(row.n);
+  return counts;
+}
