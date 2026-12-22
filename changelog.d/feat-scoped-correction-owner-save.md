@@ -9,3 +9,5 @@
 ### Fixed
 - Saving an owner correction is no longer refused with `writer_coordinator_required` on a managed brain. Saves and undos now go through the persistence coordinator.
 - A correction about "the weekly update" now matches prompts such as "get the weekly update out". Words like daily, weekly and monthly count toward the subject when the correction has only one other distinctive word.
+
+<!-- behavior-change: correct_scoped_owner_save -->
