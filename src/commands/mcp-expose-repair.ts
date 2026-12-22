@@ -32,11 +32,9 @@ export type LiveFunnel = boolean | 'absent' | 'unknown';
  * How to publish again with a receipt's own settings: the command, or no
  * command when the receipt does not hold a setting, or when the installed
  * wrapper (port, surface, DCR) or the live handler (Funnel) says otherwise or
- * could not be read. A default is never guessed: the
- * default surface is `full`, which tokens issued for a narrower server would
- * gain, and leaving out `--no-tailscale` publishes on the tailnet. Surface
- * `full` needs no `--surface`; the re-run keeps the receipt's listing
- * (`advertise`).
+ * could not be read. A default is never guessed, because it can publish more
+ * than the owner chose. Surface `full` needs no `--surface`; the re-run keeps
+ * the receipt's listing (`advertise`).
  */
 export function exposeRepair(receipt: ExposeReceipt, o: { defaultPort: number; wrapperPath: string; liveFunnel: LiveFunnel }): { command: string | null; message: string } {
   const absent: string[] = [];
