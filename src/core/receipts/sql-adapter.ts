@@ -25,6 +25,7 @@ import {
   type PageReceiptRow,
   type PersistenceEffectRow,
   type SourceReceiptRow,
+  type SyncHoldRecordRow,
   type WriteRequestReceiptRow,
 } from '../engine-sql/revision-receipt.ts';
 import {
@@ -458,7 +459,7 @@ function buildReceiptEffects(args: {
       : defaultEffect(
           'complete',
           resolvedRevision,
-          gitCommit ? `git-${gitCommit}` : null,
+          gitCommit,
           sourceMeta.last_sync_at ? new Date(sourceMeta.last_sync_at).toISOString() : nowIso,
         );
 
@@ -548,30 +549,101 @@ function buildReceiptEffects(args: {
   };
 }
 
-function computeObservedIso(
-  nowIso: string,
-  activatedAtUtc: string,
-  effects: RevisionReceiptEffects,
-  pathEntries: RevisionReceiptPathEntry[],
-): string {
-  const timestamps: Array<string | null | undefined> = [
-    nowIso,
-    activatedAtUtc,
-    effects.git.updated_at,
-    effects.worktree.updated_at,
-    effects.index.updated_at,
-    effects.embed.updated_at,
-    effects.facts_backstop.updated_at,
-    effects.loops.updated_at,
-    ...pathEntries.map((p) => p.deletion_proof?.deleted_at_utc),
-  ];
-  let maxMs = Date.now();
+function computeMaxIso(timestamps: Array<string | null | undefined>, fallbackIso: string): string {
+  let maxMs = Date.parse(fallbackIso);
   for (const ts of timestamps) {
     if (!ts) continue;
     const ms = Date.parse(ts);
     if (Number.isFinite(ms) && ms > maxMs) maxMs = ms;
   }
   return new Date(maxMs).toISOString();
+}
+
+function computeObservedIso(
+  coverageAsOfIso: string,
+  activatedAtUtc: string,
+  effects: RevisionReceiptEffects,
+  pathEntries: RevisionReceiptPathEntry[],
+): string {
+  return computeMaxIso(
+    [
+      new Date().toISOString(),
+      coverageAsOfIso,
+      activatedAtUtc,
+      effects.git.updated_at,
+      effects.worktree.updated_at,
+      effects.index.updated_at,
+      effects.embed.updated_at,
+      effects.facts_backstop.updated_at,
+      effects.loops.updated_at,
+      ...pathEntries.map((p) => p.deletion_proof?.deleted_at_utc),
+    ],
+    coverageAsOfIso,
+  );
+}
+
+interface HoldIndex {
+  byPath: Map<string, HoldOrSkipSummaryEntry>;
+  bySlug: Map<string, HoldOrSkipSummaryEntry>;
+  byPageId: Map<number, HoldOrSkipSummaryEntry>;
+}
+
+function buildHoldIndex(holdsRaw: SyncHoldRecordRow[]): HoldIndex {
+  const byPath = new Map<string, HoldOrSkipSummaryEntry>();
+  const bySlug = new Map<string, HoldOrSkipSummaryEntry>();
+  const byPageId = new Map<number, HoldOrSkipSummaryEntry>();
+  for (const h of holdsRaw) {
+    const norm = normalizePath(h.path);
+    const entry: HoldOrSkipSummaryEntry = {
+      path: norm,
+      kind: h.kind,
+      reason_code: h.reason_code,
+      recoverable: h.recoverable,
+    };
+    if (norm && !byPath.has(norm)) byPath.set(norm, entry);
+    const derivedSlug = h.slug ? normalizeSlug(h.slug) : pathToSlug(norm);
+    if (derivedSlug) {
+      if (!bySlug.has(derivedSlug)) bySlug.set(derivedSlug, entry);
+      const mdKey = `${derivedSlug}.md`;
+      if (!byPath.has(mdKey)) byPath.set(mdKey, entry);
+    }
+    if (Array.isArray(h.page_ids)) {
+      for (const pid of h.page_ids) {
+        if (!byPageId.has(pid)) byPageId.set(pid, entry);
+      }
+    }
+  }
+  return { byPath, bySlug, byPageId };
+}
+
+function findMatchingHold(
+  idx: HoldIndex,
+  p: string,
+  slug: string,
+  live: PageReceiptRow | undefined,
+  deletedRow: PageReceiptRow | undefined,
+): HoldOrSkipSummaryEntry | undefined {
+  if (live) {
+    const byLiveId = idx.byPageId.get(live.id);
+    if (byLiveId) return byLiveId;
+    if (live.source_path) {
+      const byLivePath = idx.byPath.get(normalizePath(live.source_path));
+      if (byLivePath) return byLivePath;
+    }
+    const byLiveSlug = idx.bySlug.get(normalizeSlug(live.slug));
+    if (byLiveSlug) return byLiveSlug;
+  }
+  if (deletedRow) {
+    const byDelId = idx.byPageId.get(deletedRow.id);
+    if (byDelId) return byDelId;
+    if (deletedRow.source_path) {
+      const byDelPath = idx.byPath.get(normalizePath(deletedRow.source_path));
+      if (byDelPath) return byDelPath;
+    }
+    const byDelSlug = idx.bySlug.get(normalizeSlug(deletedRow.slug));
+    if (byDelSlug) return byDelSlug;
+  }
+  return idx.byPath.get(p) ?? idx.byPath.get(`${slug}.md`) ?? idx.bySlug.get(slug);
 }
 
 function buildHeldPathEntry(args: {
@@ -745,15 +817,11 @@ export async function buildRevisionReceipt(
     readSourcePendingOrFailedEffectsSql(engine, req.source_id, sourceMeta.incarnation, effectSlugFilter),
   ]);
 
-  const holdByPath = new Map<string, HoldOrSkipSummaryEntry>();
-  for (const h of holdsRaw) {
-    const norm = normalizePath(h.path);
-    holdByPath.set(norm, { path: norm, kind: h.kind, reason_code: h.reason_code, recoverable: h.recoverable });
-  }
-
+  const holdIndex = buildHoldIndex(holdsRaw);
   const embedEnabled = req.embedding_enabled ?? false;
   const pathEntries: RevisionReceiptPathEntry[] = [];
   const holdsAndSkips: HoldOrSkipSummaryEntry[] = [];
+  const matchedHolds = new Set<HoldOrSkipSummaryEntry>();
   const counters: LiveEvalCounters = {
     anyIndexPending: false,
     anyEmbedPending: false,
@@ -764,11 +832,14 @@ export async function buildRevisionReceipt(
   for (const p of targetPaths) {
     const slug = pathToSlug(p);
     const live = liveByKey.get(p) ?? liveByKey.get(slug);
-    const hold = holdByPath.get(p) ?? holdByPath.get(`${slug}.md`);
+    const deletedCandidate = live ? undefined : (deletedByKey.get(p) ?? deletedByKey.get(slug));
+    const hold = findMatchingHold(holdIndex, p, slug, live, deletedCandidate);
 
     if (hold) {
-      holdsAndSkips.push(hold);
-      pathEntries.push(buildHeldPathEntry({ path: p, hold, live, headRevision, embedEnabled }));
+      matchedHolds.add(hold);
+      const pathHold: HoldOrSkipSummaryEntry = { ...hold, path: p };
+      holdsAndSkips.push(pathHold);
+      pathEntries.push(buildHeldPathEntry({ path: p, hold: pathHold, live, headRevision, embedEnabled }));
       continue;
     }
 
@@ -827,9 +898,9 @@ export async function buildRevisionReceipt(
     const listedPaths = new Set(holdsAndSkips.map((h) => h.path));
     for (const h of holdsRaw) {
       const norm = normalizePath(h.path);
-      if (!listedPaths.has(norm)) {
-        holdsAndSkips.push({ path: norm, kind: h.kind, reason_code: h.reason_code, recoverable: h.recoverable });
-      }
+      const indexed = holdIndex.byPath.get(norm);
+      if ((indexed && matchedHolds.has(indexed)) || listedPaths.has(norm)) continue;
+      holdsAndSkips.push({ path: norm, kind: h.kind, reason_code: h.reason_code, recoverable: h.recoverable });
     }
   }
 
@@ -864,7 +935,11 @@ export async function buildRevisionReceipt(
       (offset > 0 || (typeof req.limit === 'number' && offset + pathEntries.length < totalMatching)));
   const truncated = hasPaginationSlice;
   const omittedCount = hasPaginationSlice ? Math.max(0, totalMatching - pathEntries.length) : 0;
-  const observedIso = computeObservedIso(nowIso, genClock.activated_at_utc, effects, pathEntries);
+  const activatedAtUtc =
+    genClock.activated_at_utc ??
+    (sourceMeta.last_sync_at ? new Date(sourceMeta.last_sync_at).toISOString() : nowIso);
+  const coverageAsOfUtc = computeMaxIso([new Date().toISOString(), nowIso, activatedAtUtc], nowIso);
+  const observedIso = computeObservedIso(coverageAsOfUtc, activatedAtUtc, effects, pathEntries);
 
   return finalizeReceipt({
     schema_version: REVISION_RECEIPT_SCHEMA_VERSION,
@@ -891,7 +966,7 @@ export async function buildRevisionReceipt(
       generation_id: genClock.generation_id,
       generation_seq: genClock.generation_seq,
       expected_min_generation_seq: req.expected_min_generation_seq ?? null,
-      activated_at_utc: genClock.activated_at_utc,
+      activated_at_utc: activatedAtUtc,
     },
     checkpoint_coverage: {
       head_revision: headRevision,
@@ -905,7 +980,7 @@ export async function buildRevisionReceipt(
         (reqRow === null || reqRow.state === 'committed') &&
         effects.git.state === 'complete' &&
         effects.facts_backstop.state === 'complete',
-      as_of_utc: nowIso,
+      as_of_utc: coverageAsOfUtc,
     },
     path_set: {
       completeness: truncated ? 'sampled' : 'exhaustive',

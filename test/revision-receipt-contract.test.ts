@@ -1201,4 +1201,95 @@ describe('T-RC-2..5: live PGLite SQL adapter, deletion proof, unauthorized zero-
       if (heldLease.acquired) await leaseMgr.release(heldLease.handle);
     }
   });
+
+  test('T-RC-8: page_id/slug hold matching survives renames, git_published_rev matches effects.git.applied_version, and activated_at_utc <= as_of_utc <= observed_at_utc', async () => {
+    const [srcMeta] = await engine.executeRaw<{ incarnation: string }>(`SELECT incarnation::text AS incarnation FROM sources WHERE id = 'default'`);
+    const sourceIncarnation = srcMeta!.incarnation;
+
+    // 1. Live fully-indexed page verified with full caller bindings (expected_brain_id, expected_source_incarnation, expected_min_generation_seq)
+    const okBody = 'Clean live note verifying timestamp ordering and git token parity.';
+    const okSha = createHash('sha256').update(okBody).digest('hex');
+    const [okPage] = await engine.executeRaw<{ id: number }>(
+      `INSERT INTO pages (source_id, slug, source_path, type, title, compiled_truth, content_hash, links_extracted_at)
+       VALUES ('default', 'notes/token-parity-example', 'notes/token-parity-example.md', 'note', 'Token Parity', $1, $2, now())
+       RETURNING id`,
+      [okBody, okSha],
+    );
+    await engine.executeRaw(`UPDATE pages SET text_projection_revision = knowledge_revision WHERE id = $1`, [okPage!.id]);
+    await engine.executeRaw(
+      `INSERT INTO content_chunks (page_id, chunk_index, chunk_text, search_vector)
+       VALUES ($1, 0, $2, to_tsvector('english', $2))`,
+      [okPage!.id, okBody],
+    );
+    const boundPass = await buildRevisionReceipt(engine, {
+      source_id: 'default',
+      revision: 'rev-live-100',
+      paths: ['notes/token-parity-example.md'],
+      expected_brain_id: brainId,
+      expected_source_incarnation: sourceIncarnation,
+      expected_min_generation_seq: 0,
+      embedding_enabled: false,
+      caller: { principals: ['owner:local'], role: 'owner', remote: false },
+    });
+    expect(boundPass.verdict).toBe('pass');
+    expect(boundPass.verified_complete).toBe(true);
+    expect(boundPass.effects.git.applied_version).toBe(boundPass.checkpoint_coverage.git_published_rev);
+    expect(boundPass.effects.git.applied_version).toBe('rev-live-100');
+    const activatedMs = Date.parse(boundPass.generation.activated_at_utc);
+    const coverageMs = Date.parse(boundPass.checkpoint_coverage.as_of_utc);
+    const observedMs = Date.parse(boundPass.observed_at_utc);
+    expect(activatedMs).toBeLessThanOrEqual(coverageMs);
+    expect(coverageMs).toBeLessThanOrEqual(observedMs);
+
+    // 2. Quarantined page renamed to a new source_path and custom canonical slug:
+    // write_gate_holds.page_id still binds the hold so receipt stays held/incomplete and replay refuses to project it.
+    const renBody = 'Quarantined page after rename with distinct canonical slug.';
+    const renSha = createHash('sha256').update(renBody).digest('hex');
+    const [renPage] = await engine.executeRaw<{ id: number }>(
+      `INSERT INTO pages (source_id, slug, source_path, type, title, compiled_truth, content_hash, links_extracted_at)
+       VALUES ('default', 'custom/canonical-renamed-slug', 'notes/renamed-target.md', 'note', 'Renamed Target', $1, $2, now())
+       RETURNING id`,
+      [renBody, renSha],
+    );
+    await engine.executeRaw(`UPDATE pages SET text_projection_revision = knowledge_revision WHERE id = $1`, [renPage!.id]);
+    await engine.executeRaw(
+      `INSERT INTO content_chunks (page_id, chunk_index, chunk_text, search_vector)
+       VALUES ($1, 0, $2, to_tsvector('english', $2))`,
+      [renPage!.id, renBody],
+    );
+    await engine.executeRaw(
+      `INSERT INTO write_gate_holds (kind, source_id, slug, page_id, fingerprint, detector_version, tier, reason_families, payload, status)
+       VALUES ('fact', 'default', 'notes/old-pre-rename-slug', $1, 'fp-renamed-hold', 1, 'hard', ARRAY['pii_leak'], '{}'::jsonb, 'held')`,
+      [renPage!.id],
+    );
+
+    const heldAfterRename = await buildRevisionReceipt(engine, {
+      source_id: 'default',
+      revision: 'rev-live-100',
+      paths: ['notes/renamed-target.md'],
+      expected_brain_id: brainId,
+      expected_source_incarnation: sourceIncarnation,
+      expected_min_generation_seq: 0,
+      embedding_enabled: false,
+      caller: { principals: ['owner:local'], role: 'owner', remote: false },
+    });
+    expect(heldAfterRename.verdict).toBe('incomplete');
+    expect(heldAfterRename.verified_complete).toBe(false);
+    expect(heldAfterRename.paths[0]!.status).toBe('held');
+    expect(heldAfterRename.paths[0]!.reason_code).toBe('write_gate_pii_leak');
+
+    const replayHeld = await replayRevisionEffects(engine, {
+      source_id: 'default',
+      revision: 'rev-live-100',
+      paths: ['notes/renamed-target.md'],
+      embedding_enabled: false,
+      dry_run: false,
+      caller: { principals: ['owner:local'], role: 'owner', remote: false },
+    });
+    expect(replayHeld.executed_count).toBe(0);
+    const leakedHeldProj = await engine.executeRaw(
+      `SELECT slug FROM page_projection_jobs WHERE slug = 'custom/canonical-renamed-slug' AND reason = 'replay_revision_effects'`,
+    );
+    expect(leakedHeldProj).toEqual([]);
+  });
 });

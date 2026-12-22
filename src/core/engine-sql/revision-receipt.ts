@@ -76,6 +76,8 @@ export interface PersistenceEffectRow {
 
 export interface SyncHoldRecordRow {
   path: string;
+  slug?: string | null;
+  page_ids?: number[];
   reason_code: string;
   kind: 'held' | 'skipped';
   recoverable: boolean;
@@ -84,7 +86,7 @@ export interface SyncHoldRecordRow {
 export interface GenerationClockRow {
   generation_id: string;
   generation_seq: number;
-  activated_at_utc: string;
+  activated_at_utc: string | null;
 }
 
 function normalizePathToSlugCandidates(rawPath: string): { normalizedPath: string; slugCandidate: string } {
@@ -135,7 +137,7 @@ export async function readGenerationClockSql(
   return {
     generation_id: `gen-${sourceId}-${effectiveSeq}`,
     generation_seq: effectiveSeq,
-    activated_at_utc: new Date().toISOString(),
+    activated_at_utc: null,
   };
 }
 
@@ -369,18 +371,47 @@ export async function readSourceHoldsSql(
          AND completed_keys->0->>'incarnation' = $2`,
       [sourceId, sourceIncarnation],
     ),
-    engine.executeRaw<{ slug: string; reason_families: string[] | null }>(
-      `SELECT slug, reason_families FROM write_gate_holds
+    engine.executeRaw<{
+      slug: string | null;
+      reason_families: string[] | null;
+      page_id: string | number | null;
+      page_candidates: Array<string | number> | null;
+    }>(
+      `SELECT slug, reason_families, page_id, page_candidates FROM write_gate_holds
        WHERE source_id = $1 AND status = 'held'`,
       [sourceId],
     ),
   ]);
 
+  const toPositivePageId = (v: unknown): number | null => {
+    if (v === null || v === undefined) return null;
+    const n = typeof v === 'number' ? v : typeof v === 'string' && /^[0-9]+$/.test(v.trim()) ? Number(v.trim()) : NaN;
+    return Number.isSafeInteger(n) && n > 0 ? n : null;
+  };
+
   for (const row of syncHolds) {
     const rec = row.record ?? {};
-    const path = typeof rec.path === 'string' ? rec.path : typeof rec.rel_path === 'string' ? rec.rel_path : '';
-    if (!path) continue;
     const meta = rec.meta && typeof rec.meta === 'object' ? (rec.meta as Record<string, unknown>) : null;
+    const rawPath =
+      typeof rec.path === 'string' && rec.path
+        ? rec.path
+        : typeof rec.rel_path === 'string' && rec.rel_path
+          ? rec.rel_path
+          : typeof rec.source_path === 'string' && rec.source_path
+            ? rec.source_path
+            : typeof meta?.source_path === 'string' && meta.source_path
+              ? meta.source_path
+              : '';
+    const rawSlug =
+      typeof rec.slug === 'string' && rec.slug
+        ? normalizeSlug(rec.slug)
+        : typeof meta?.slug === 'string' && meta.slug
+          ? normalizeSlug(meta.slug)
+          : null;
+    const recPageId = toPositivePageId(rec.page_id ?? meta?.page_id);
+    const pageIds = recPageId !== null ? [recPageId] : [];
+    const path = rawPath || (rawSlug ? `${rawSlug}.md` : recPageId !== null ? `pg-${recPageId}` : '');
+    if (!path) continue;
     const code = typeof rec.code === 'string' && rec.code ? rec.code : null;
     const metaReason = typeof meta?.reason === 'string' && meta.reason ? meta.reason : null;
     const topReason = typeof rec.reason === 'string' && rec.reason ? rec.reason : null;
@@ -394,6 +425,8 @@ export async function readSourceHoldsSql(
       lower.includes('oversize');
     out.push({
       path,
+      slug: rawSlug,
+      page_ids: pageIds,
       kind: isSkip ? 'skipped' : 'held',
       reason_code: reason,
       recoverable: !isSkip,
@@ -401,9 +434,21 @@ export async function readSourceHoldsSql(
   }
 
   for (const g of gateHolds) {
-    if (!g.slug) continue;
+    const pageIds: number[] = [];
+    const primaryId = toPositivePageId(g.page_id);
+    if (primaryId !== null) pageIds.push(primaryId);
+    if (Array.isArray(g.page_candidates)) {
+      for (const c of g.page_candidates) {
+        const cid = toPositivePageId(c);
+        if (cid !== null && !pageIds.includes(cid)) pageIds.push(cid);
+      }
+    }
+    const normSlug = g.slug && g.slug.trim().length > 0 ? normalizeSlug(g.slug) : null;
+    if (!normSlug && pageIds.length === 0) continue;
     out.push({
-      path: g.slug.endsWith('.md') ? g.slug : `${g.slug}.md`,
+      path: normSlug ? (normSlug.endsWith('.md') ? normSlug : `${normSlug}.md`) : `pg-${pageIds[0]}`,
+      slug: normSlug,
+      page_ids: pageIds,
       kind: 'held',
       reason_code: g.reason_families?.[0] ? `write_gate_${g.reason_families[0]}` : 'write_gate_hold',
       recoverable: true,
