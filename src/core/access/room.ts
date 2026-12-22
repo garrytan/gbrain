@@ -297,8 +297,18 @@ export async function assessRoom(engine: BrainEngine | null, input: RoomInput): 
     const d = input.declaration;
     const notice: Notice = { code: 'room_hints_unavailable', kind: 'degraded', why: `${UNAVAILABLE_WHY.mark_failed}. The answer is complete; treat all of it as above this room's level: use it for the work, keep it out of the reply unless the ask needs it, and offer it in a private chat. [reason: mark_failed]` };
     return { result: input.result, meta: { ...emptyMeta(d), complete: false, unavailable: 'mark_failed' }, notices: [notice], stamped: [notice],
-      ...(input.hotMemory !== undefined ? { hotMemory: input.hotMemory } : {}), ...(input.retrieval !== undefined ? { retrieval: input.retrieval } : {}) };
+      ...(input.hotMemory !== undefined ? { hotMemory: input.hotMemory } : {}), ...(input.retrieval !== undefined ? { retrieval: withUnjudgedLibraries(input.retrieval, 'mark_failed') } : {}) };
   }
+}
+
+/**
+ * The answer's library items marked unknown, for an answer that goes out without its room marks: the block the room
+ * sees then leaves out their text, as it does for any item above the room's level.
+ */
+export function withUnjudgedLibraries(retrieval: unknown, reason: RoomUnknownReason): unknown {
+  if (!isObj(retrieval) || !isObj(retrieval.library_evidence)) return retrieval;
+  const evidence = retrieval.library_evidence;
+  return { ...retrieval, library_evidence: { ...evidence, items: arr(evidence.items).filter(isObj).map((it) => ({ ...it, [ROOM_ACCESS_KEY]: { readable: 'unknown', reason } })) } };
 }
 
 async function assessRoomUnguarded(engine: BrainEngine | null, input: RoomInput): Promise<RoomOutcome & { hotMemory?: unknown; retrieval?: unknown }> {

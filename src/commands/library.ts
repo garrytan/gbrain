@@ -329,7 +329,7 @@ export async function runLibrary(engine: BrainEngine | null, args: string[]): Pr
       throw opError(
         'invalid_params',
         `Invalid principal "${principal}" (must be prefixed with member:, group:, or client:).`,
-        'Pass a prefixed principal such as member:alice-example, group:research, or client:cli-1.',
+        'Pass a prefixed principal such as member:alice-example, group:research, or client:<id from gbrain auth list>.',
       );
     }
     const res = await grantLibraryHost(engine, slug, principal);

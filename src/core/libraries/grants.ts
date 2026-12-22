@@ -34,6 +34,8 @@ export interface LibraryCallerDescriptor {
   /** Every principal set that MUST independently hold access (length > 1 for multi-member on_behalf_of). */
   requiredPrincipalSets: string[][];
   isOwner: boolean;
+  /** Whether the owner's connection was limited to part of the brain, asked only when a library is attached: it then opens only libraries granted to it. */
+  narrowedOwner?: () => Promise<boolean>;
   restricted: boolean;
 }
 
@@ -84,8 +86,9 @@ function authPrincipals(auth?: AuthInfo): string[] {
     for (const g of auth.member.groups ?? []) out.push(`group:${g}`);
   }
   const p = auth?.principal;
-  if (p?.kind && p.id) out.push(`${p.kind}:${p.id}`);
-  if (auth?.clientId) out.push(`client:${auth.clientId}`);
+  if (p?.kind && p.id) out.push(`${p.kind}:${p.id}`, `client:${p.id}`);
+  // Only the durable id names a credential: over HTTP a bearer token's clientId is its display name, which another token can reuse.
+  else if (auth?.clientId) out.push(`client:${auth.clientId}`);
   return [...new Set(out)];
 }
 
@@ -97,6 +100,7 @@ export function resolveLibraryCaller(
     transport?: string;
     stdioMember?: string;
     enforcedMember?: boolean;
+    narrowedOwner?: () => Promise<boolean>;
     readMode?: 'scope' | 'person' | null;
     callerPrincipals?: readonly string[];
     explicitPrincipals?: readonly string[];
@@ -233,6 +237,7 @@ export function resolveLibraryCaller(
     isUnrestrictedLocalStdio: false,
     requiredPrincipalSets: [callerSet],
     isOwner: isUnscopedOwner,
+    ...(isUnscopedOwner && ctx.narrowedOwner ? { narrowedOwner: ctx.narrowedOwner } : {}),
     restricted: isUnscopedOwner
       ? false
       : (access.restricted === true || isStrictScoped || hasBoundStdioContext || access.applyRemoteReadPolicy === true),
@@ -315,6 +320,7 @@ export async function resolveAuthorizedLibraries(
     .filter((r) => !slugFilter || slugFilter.has(r.library_slug));
   if (candidates.length === 0) return [];
 
+  const opensAsOwner = caller.isOwner && !caller.restricted && !await caller.narrowedOwner?.();
   const needGrantCheck: LibraryRecord[] = [];
   const authorized: LibraryRecord[] = [];
   for (const row of candidates) {
@@ -328,7 +334,7 @@ export async function resolveAuthorizedLibraries(
       authorized.push(lib);
       continue;
     }
-    if (caller.isOwner && !caller.restricted && vis !== 'grant_only') {
+    if (opensAsOwner && vis !== 'grant_only') {
       authorized.push(lib);
       continue;
     }

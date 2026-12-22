@@ -103,6 +103,15 @@ error such as `library_range_not_supported`.
   are excluded from personal `eval_candidates` capture, and `remember` refuses fenced or cited
   library excerpts before unquoting unless the caller explicitly passes `promote_from_library: true`
   with `provenance`.
+- **Granting a token or an OAuth client:** `client:<id>` takes the id `gbrain auth list` shows for a
+  bearer token, not its name (two tokens can share a name), and the client id for an OAuth client.
+- **An owner's connection that sees only part of the brain** (some sources, some slugs or some tools)
+  opens only the libraries granted to it. Grant `member:<owner>` for every such connection, or
+  `client:<id>` for one. An owner's connection to the whole brain needs no grant for `private` and
+  `shared` libraries.
+- **Access lost while a request runs:** just before archive text or a storage error goes out, the
+  credential, the member and its groups, the people it speaks for, the owner setting and the access
+  rules are read again. If the caller no longer has access, nothing from the library is returned.
 - **Your saved conversations stay yours:** once a gbrain tool returns a library excerpt in a session,
   what gbrain saves from that session (conversation archive, session-end and compaction capture, dream
   input, session names, Memorable receipts) keeps your messages and everything before the excerpt, and
@@ -113,7 +122,8 @@ error such as `library_range_not_supported`.
   libraries used in the conversation are still readable. For one that was revoked or disconnected it
   removes the excerpts and results that repeat a passage from them, coverage notices, library lists and
   citation ids, the replies written while it was readable plus the first one after, and compaction
-  summaries. Listing a library or getting a coverage notice from it counts as using it. Your messages, other libraries and later replies stay, and granting access again brings the text back.
+  summaries. Listing a library or getting a coverage notice from it counts as using it. Your messages,
+  other libraries and later replies stay, and granting access again brings the text back.
   Notes the assistant wrote in its own words to a file or to another tool stay there. If the check can't
   be answered (the brain is remote, or no `gbrain serve` is running and the brain is on PGLite or has
   members), the library text is left out of that call. Conversations that never used a library are not checked.

@@ -18,6 +18,10 @@ const NAME = 'libraries';
 const DOCS = 'docs/guides/libraries.md#doctor';
 
 export async function librariesDoctorCheck(engine: BrainEngine, gbrainHome?: string): Promise<Check> {
+  // A member's doctor shows this check's status, which would tell them an unhealthy library is attached.
+  if (process.env.GBRAIN_ENFORCED_MEMBER !== undefined) {
+    return infoCheck(NAME, 'Reference libraries are checked by the brain owner.', 'not_applicable', undefined, { docs: DOCS });
+  }
   if (lacksRawSql(engine)) {
     return infoCheck(NAME, 'Reference libraries require raw SQL metadata tables (not applicable on this engine).', 'not_applicable', undefined, { docs: DOCS });
   }

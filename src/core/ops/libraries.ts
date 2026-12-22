@@ -8,13 +8,17 @@
  *   strictly Brain-Host CLI (`gbrain library ...`).
  */
 import type { Operation, OperationContext } from './contract.ts';
-import { opError } from './contract.ts';
+import { OperationError, opError } from './contract.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
-import { isMissingSchemaObject } from '../utils.ts';
-import { boundIdentity } from '../access/caller.ts';
+import { readLibraryCredentialLive, readWholeBrainSourceIds } from '../engine-sql/libraries.ts';
+import { hashToken, isMissingSchemaObject } from '../utils.ts';
+import { storedActorIdentity } from '../access/actor.ts';
+import type { AudiencePrincipal } from '../access/audience.ts';
+import { STDIO_MEMBER_KEY, boundIdentity, memberIdentityFor, resolveAudienceIdentities } from '../access/caller.ts';
+import { readConfigRows } from '../config-values.ts';
 import { currentReadMode } from '../access/scope-read.ts';
-import { currentCallerAccess } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, currentCallerAccess, readRemotePolicyNow, withCallerAccess } from '../search/private-visibility.ts';
 import { resolveAuthorizedLibraries, resolveLibraryCaller, visibilityScopeOf } from '../libraries/grants.ts';
 import { parseSinceParam } from '../facts/since-parse.ts';
 import { redactCredentialText } from '../creds/redact.ts';
@@ -35,10 +39,24 @@ function safeTaintSessionId(ctx: OperationContext, p: Record<string, unknown>): 
   return raw;
 }
 
-async function resolveCallerForOp(ctx: OperationContext) {
+/**
+ * Whether the owner's connection was limited to part of the brain: some sources, some slugs or some tools. A connection
+ * that was never given a source list (hasSourceGrant false) was not limited.
+ */
+async function isNarrowedOwnerConnection(ctx: OperationContext, ownerMember: string): Promise<boolean> {
+  const auth = ctx.auth;
+  if (!auth) return false;
+  if ((auth.boundSlugPrefixes?.length ?? 0) > 0 || (auth.delegatedSlugPrefixes?.length ?? 0) > 0 || (auth.boundTools?.length ?? 0) > 0 || auth.boundSourceId) return true;
+  if (auth.allowedSources === undefined && auth.hasSourceGrant === false) return false;
+  const reads = new Set(auth.allowedSources ?? [auth.sourceId ?? ctx.sourceId]);
+  const whole = await readWholeBrainSourceIds(ctx.engine, ownerMember);
+  return whole.some((id) => !reads.has(id));
+}
+
+async function resolveCallerForOp(ctx: OperationContext, live?: { stdioMember: string | undefined }) {
   const access = currentCallerAccess();
-  let effectiveStdioMember = ctx.stdioMember;
-  if (ctx.remote !== false && ctx.transport === 'stdio' && !ctx.auth && !effectiveStdioMember && typeof ctx.engine.getConfig === 'function') {
+  let effectiveStdioMember = live ? live.stdioMember : ctx.stdioMember;
+  if (!live && ctx.remote !== false && ctx.transport === 'stdio' && !ctx.auth && !effectiveStdioMember && typeof ctx.engine.getConfig === 'function') {
     const cfgMember = await ctx.engine.getConfig('mcp.stdio_member').catch((e) => {
       rethrowCapabilityRefusal(e);
       if (isMissingSchemaObject(e, 'table', ['config'])) return null;
@@ -60,7 +78,58 @@ async function resolveCallerForOp(ctx: OperationContext) {
     stdioMember: effectiveStdioMember,
     readMode: currentReadMode() ?? null,
     callerPrincipals,
+    narrowedOwner: () => isNarrowedOwnerConnection(ctx, access.remotePolicy?.ownerMember ?? ''),
   });
+}
+
+/**
+ * The same caller, worked out again from the database just before archive text goes out: the credential, its member and
+ * groups, whom it speaks for, the owner setting and the access rules can all have changed while the search or download
+ * ran. Null when the request no longer stands. It can only lose access, never gain any.
+ */
+async function resolveCallerAgain(ctx: OperationContext): Promise<LibraryCallerDescriptor | null> {
+  if (!appliesRemoteReadPolicy(ctx.remote)) return resolveCallerForOp(ctx);
+  const access = currentCallerAccess();
+  const principal = ctx.auth?.principal;
+  if (principal && !await readLibraryCredentialLive(ctx.engine, { ...principal, tokenHash: hashToken(ctx.auth!.token) })) return null;
+  const policy = await readRemotePolicyNow(ctx.engine);
+  const stdioMember = ctx.stdioMember
+    ?? ((await readConfigRows(ctx.engine, [STDIO_MEMBER_KEY]))[0]?.value.trim() || undefined);
+  const memberNow = (id: string) => memberIdentityFor(ctx.engine, { principal: { kind: 'local_stdio', id }, stdioMember: id });
+  const bound = principal ? await memberIdentityFor(ctx.engine, { principal })
+    : ctx.auth ? (ctx.auth.member ? await memberNow(ctx.auth.member.id) : [])
+    : ctx.transport === 'stdio' && stdioMember ? await memberNow(stdioMember) : [];
+  const memberOf = (identity: readonly string[]) => identity.find((p) => p.startsWith('member:'))?.slice('member:'.length);
+  const boundMember = memberOf(bound);
+  const auth = ctx.auth && {
+    ...ctx.auth,
+    member: boundMember ? { id: boundMember, groups: bound.filter((p) => p.startsWith('group:')).map((p) => p.slice('group:'.length)) } : null,
+  };
+  let identities: string[][];
+  try {
+    if (access.actor) {
+      if (!principal) return null;
+      identities = [await storedActorIdentity(ctx.engine, principal, access.actor)];
+    } else if (access.audience?.length) {
+      identities = await resolveAudienceIdentities(ctx.engine, { ...(ctx.auth ? { auth: { ...ctx.auth, member: undefined } } : {}), transport: ctx.transport }, access.audience as AudiencePrincipal[]);
+    } else {
+      const previewed = memberOf(access.identity);
+      identities = [ctx.auth || ctx.transport === 'stdio' ? bound : previewed ? await memberNow(previewed) : []];
+      if (!access.restricted && !policy.restricted && !policy.ownerMember) identities = [[]];
+    }
+  } catch (e) {
+    if (e instanceof OperationError && /^(on_behalf_of_|actor_)/.test(String(e.code))) return null;
+    throw e;
+  }
+  const isOwner = access.owner && !!policy.ownerMember && [bound, ...identities].every((ids) => ids.includes(`member:${policy.ownerMember}`));
+  return withCallerAccess({
+    ...access,
+    identity: identities.length === 1 ? identities[0]! : [],
+    audienceIdentities: access.audience?.length && identities.length > 1 ? identities : [],
+    owner: isOwner,
+    restricted: access.restricted || policy.restricted,
+    remotePolicy: policy,
+  }, () => resolveCallerForOp({ ...ctx, ...(auth ? { auth } : {}) }, { stdioMember }));
 }
 import {
   hasVisibleLibraryEvidence,
@@ -141,6 +210,7 @@ const library_cite: Operation = {
     return reopenCitationHost(ctx.engine, {
       citationId,
       caller,
+      callerNow: () => resolveCallerAgain(ctx),
       sessionId: safeTaintSessionId(ctx, p),
     });
   },
@@ -244,6 +314,7 @@ export async function maybeSearchAttachedLibraries(
   const bundle = await searchLibrariesHost(ctx.engine, {
     query: queryText,
     caller,
+    callerNow: () => resolveCallerAgain(ctx),
     requestedSlugs,
     since: resolvedSince,
     until: resolvedUntil,
