@@ -231,7 +231,7 @@ for (const daysAgo of [0, 20]) {
 
   test(`unmanaged, recorded in Git: a file written for a day from ${daysAgo} days ago after its first import failed is never overwritten`, async () => withEnv(env, async () => {
     for (const engine of engines) {
-      const { id, dir, sync, pages, file } = await firstImport(engine, daysAgo);
+      const { id, dir, sync, pages, file, messages } = await firstImport(engine, daysAgo);
       expect((await sync({ failReplies: true })).failed).toBe(1);
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, LOCAL_LINES);
@@ -239,6 +239,10 @@ for (const daysAgo of [0, 20]) {
       for (let i = 0; i < 2; i++) expect((await sync()).failed).toBe(1);
       expect(await heldKeys(engine, id)).toHaveLength(1);
       expect((await sync({ full: true })).failed).toBe(1);
+      const removed = messages.splice(0);
+      expect((await sync({ full: true })).failed).toBe(1);
+      messages.push(...removed);
+      expect(await heldKeys(engine, id)).toHaveLength(1);
       expect(readFileSync(file, 'utf8')).toBe(LOCAL_LINES);
       expect(git(dir, 'rev-parse', 'HEAD')).toBe(head);
       expect(await pages()).toEqual([]);
