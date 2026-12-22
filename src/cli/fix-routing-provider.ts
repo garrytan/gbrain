@@ -5,9 +5,10 @@
 import { isThinClient } from '../core/config.ts';
 import { tryLoadConfig } from './safe-config.ts';
 import { resolveBrainId } from '../core/brain-resolver.ts';
+import { loadMounts } from '../core/brain-registry.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { resolveSourceIdEngineFree } from '../core/source-resolver.ts';
-import { installCliRouting, recordedSource, routingFlagsFor, type FixRouting } from '../core/fix-routing.ts';
+import { cliRouting, installCliRouting, recordedSource, routingFlagsFor, type FixRouting } from '../core/fix-routing.ts';
 
 /**
  * Install the pin for this invocation. `serve` installs nothing: its fixes are rendered per request by
@@ -53,4 +54,9 @@ export function cliRoutingProvider(currentCommand: () => string | undefined, arg
     const source = recordedSource() ?? base.source;
     return { ...(base.brain ? { brain: base.brain } : {}), ...(source ? { source } : {}) };
   };
+}
+
+/** The brain this invocation ran on, when this machine has more than one; a result that changed data names it. */
+export function chosenBrain(): string | undefined {
+  try { return loadMounts().length > 0 ? cliRouting()?.brain : undefined; } catch { return undefined; }
 }

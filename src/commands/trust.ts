@@ -24,14 +24,14 @@ import {
   applyOwnerAction, previewOwnerAction, type OwnerActionInput, type OwnerActionPreview, type OwnerActionResult,
 } from '../core/trust/owner-actions.ts';
 import {
-  buildTrustReview, explainTrust, parseTrustReviewKind, parseTrustSince, renderTrustExplanation, renderTrustReview,
+  buildTrustReview, explainTrust, parseTrustReviewKind, parseTrustSince, renderArgv, renderTrustExplanation, renderTrustReview,
   type TrustExplanation, type TrustReview, type TrustReviewFilter,
 } from '../core/trust/review.ts';
 import { trustLabel } from '../core/trust/tier.ts';
 import { PENDING_WRITE_EXIT_CODE } from '../core/exit-codes.ts';
 import { acceptPendingCovers, acceptPendingRequested, pendingReceiptOf, pollCommand } from '../core/persistence/write-wait.ts';
 import { getCliOptions } from '../core/cli-options.ts';
-import { cliRenderContext } from '../core/agent-output.ts';
+import { cliRenderContext, onThisBrain } from '../core/agent-output.ts';
 import { reportPersistenceCliError } from './persistence-delegate.ts';
 import { writeCliError } from '../cli/cli-error.ts';
 
@@ -159,6 +159,15 @@ function actionInput(sub: string, args: string[]): OwnerActionInput {
 
 const LOCAL_CTX = { remote: false } as OperationContext;
 
+const runNext = (...argv: string[]): string => renderArgv(onThisBrain(['gbrain', ...argv]));
+/** `backend`, with every command it returns naming the brain this CLI ran on. */
+const namingBrain = (backend: TrustBackend): TrustBackend => ({
+  review: async filter => onThisBrain(await backend.review(filter)),
+  explain: async (query, source) => onThisBrain(await backend.explain(query, source)),
+  preview: async input => onThisBrain(await backend.preview(input)),
+  apply: (input, binding, confirmed) => backend.apply(input, binding, confirmed),
+});
+
 /** One owner action: preview, typed confirmation when it raises trust, then apply bound to the preview. */
 export async function runOwnerAction(backend: TrustBackend, input: OwnerActionInput): Promise<{ preview: OwnerActionPreview; result: OwnerActionResult }> {
   const preview = await backend.preview(input);
@@ -192,8 +201,8 @@ async function acceptAll(backend: TrustBackend, args: string[], json: boolean): 
   const review = await backend.review(filter);
   // A contradiction has no single accept: each of its commands decides it differently, so --accept-all leaves it for the owner.
   const contradictions = review.items.filter(item => item.kind === 'contradiction')
-    .map(item => ({ ref: item.ref, reason: 'contradiction', next: 'Decide it with one of its commands: gbrain trust review --kind contradiction' }));
-  const flagged = review.items.filter(item => item.kind === 'flagged_page' || item.flagged).map(item => ({ ref: item.ref, reason: 'confirm_on_its_own', next: `gbrain trust confirm ${item.ref}` }));
+    .map(item => ({ ref: item.ref, reason: 'contradiction', next: `Decide it with one of its commands: ${runNext('trust', 'review', '--kind', 'contradiction')}` }));
+  const flagged = review.items.filter(item => item.kind === 'flagged_page' || item.flagged).map(item => ({ ref: item.ref, reason: 'confirm_on_its_own', next: runNext('trust', 'confirm', item.ref) }));
   const inputs = review.items.filter(item => item.kind !== 'contradiction' && item.kind !== 'flagged_page' && !item.flagged)
     .map(item => ({ action: item.kind === 'hold' ? 'release' : 'confirm', ref: item.ref, source: item.source_id } as OwnerActionInput));
   const groupedTranscripts = (review.transcript_groups ?? []).filter(g => !g.expanded);
@@ -202,7 +211,7 @@ async function acceptAll(backend: TrustBackend, args: string[], json: boolean): 
     ref: `transcripts:${g.source_id}/${g.provider}`,
     reason: 'confirm_on_its_own',
     count: g.count,
-    next: g.inspect_command.join(' '),
+    next: renderArgv(g.inspect_command),
   }));
   const totalActionable = Math.max(review.items.length, Object.values(review.pagination?.by_kind ?? {}).reduce((sum, k) => sum + k.total, 0) - groupedTranscriptCount);
   const pageOffset = review.pagination?.offset ?? 0;
@@ -225,13 +234,13 @@ async function acceptAll(backend: TrustBackend, args: string[], json: boolean): 
   }
   const settled = await Promise.allSettled(inputs.map(input => backend.preview(input)));
   const skipped = [...flagged, ...settled.flatMap((s, i) => {
-    const next = `gbrain trust ${inputs[i]!.action} ${inputs[i]!.ref}`;
+    const next = runNext('trust', inputs[i]!.action, inputs[i]!.ref!);
     if (s.status === 'rejected') return [{ ref: inputs[i]!.ref!, reason: 'preview_failed', error: s.reason instanceof OperationError ? s.reason.toJSON() : String(s.reason), next }];
     return s.value.summary.length > ACCEPT_ALL_ITEM_MAX ? [{ ref: inputs[i]!.ref!, reason: 'summary_too_long', next }] : [];
   })];
   const previewed = settled.flatMap((s, i) => s.status === 'fulfilled' && s.value.summary.length <= ACCEPT_ALL_ITEM_MAX ? [{ input: inputs[i]!, preview: s.value }] : []);
   const previews = previewed.map(p => p.preview);
-  const command = ['gbrain', 'trust', 'review', '--accept-all', ...args.filter(a => a !== '--accept-all' && a !== '--json')];
+  const command = onThisBrain(['gbrain', 'trust', 'review', '--accept-all', ...args.filter(a => a !== '--accept-all' && a !== '--json')]);
   const token = `all-${createHash('sha256').update(previews.map(p => `${p.ref}:${p.binding}`).join('\n')).digest('hex').slice(0, 8)}`;
   const why = (reason: string) => reason === 'preview_failed' ? 'its preview failed'
     : reason === 'confirm_on_its_own' ? 'a page flagged as instructions is confirmed only after you read it' : 'it is too long to confirm in one list';
@@ -277,7 +286,8 @@ export async function reportTrustCliError(error: unknown, json: boolean): Promis
 }
 
 /** Runs one owner subcommand against `backend`. Errors render through the shared CLI error envelope. */
-export async function runTrustOwnerCommand(backend: TrustBackend, sub: string, args: string[]): Promise<void> {
+export async function runTrustOwnerCommand(owner: TrustBackend, sub: string, args: string[]): Promise<void> {
+  const backend = namingBrain(owner);
   const json = jsonRequested(args);
   try {
     if (sub === 'review') {

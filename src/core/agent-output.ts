@@ -159,6 +159,16 @@ export function cliRenderContext(overrides: Partial<RenderContext> = {}): Render
   return { transport: 'cli', isCallable: () => false, preapproved: () => false, ...(routing ? { routing } : {}), ...overrides };
 }
 
+/**
+ * Every gbrain argv inside `value`, naming the brain this CLI ran on, for commands printed outside a rendered `Action`
+ * (which pins its own).
+ */
+export function onThisBrain<T>(value: T): T {
+  if (Array.isArray(value)) return (value[0] === 'gbrain' ? pinRouting(value as string[], { brain: cliRouting()?.brain }) : value.map(onThisBrain)) as T;
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, onThisBrain(v)])) as T;
+}
+
 // ── text safety ────────────────────────────────────────────────────────────
 
 const MARKER_RE = /\[(\/?)(AGENT|SHOW USER|gbrain notice)/gi;

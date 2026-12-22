@@ -1326,9 +1326,11 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
       result = await op.handler({ engine: connected, config: cfg ?? { engine: 'pglite' }, remote: false,
         dryRun: false, sourceId, logger: { info: console.log, warn: console.warn, error: console.error } }, params) as typeof result;
     }
-    if (json) console.log(JSON.stringify(result, null, 2));
+    const brain = (await import('../cli/fix-routing-provider.ts')).chosenBrain();
+    if (json) console.log(JSON.stringify(brain ? { ...result, brain } : result, null, 2));
     else {
-      process.stdout.write(result.expired ? `Forgot fact id=${id}\n` : `Fact id=${id} was already withdrawn\n`);
+      const which = brain ? ` in brain ${brain}` : '';
+      process.stdout.write(result.expired ? `Forgot fact id=${id}${which}\n` : `Fact id=${id} was already withdrawn${which}\n`);
       const similar = result.similar_active;
       if (similar?.candidates?.length) {
         process.stdout.write(`Close matches still active: ${similar.candidates.map(c => `#${c.fact_id} (${c.similarity})`).join(', ')}\n`);
