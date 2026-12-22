@@ -31,7 +31,7 @@ import { atomicWriteFileSync } from '../atomic-write.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { slugifyPath } from '../sync.ts';
 import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
-import { connectorFactsSession, factsOutliveUpdate, readFactsFromStart, retireFactsFromPage } from '../facts/retire.ts';
+import { connectorFactsSession, factsOutliveUpdate, retireFactsFromPage } from '../facts/retire.ts';
 import { sameContentAnyKeyOrder } from '../page-state/import-guard.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
@@ -540,7 +540,6 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   if (unchangedContent || factsStay) return 'modified';
   const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed });
   summary.factsRetired += retired.retired;
-  if (page.onlyGrew && retired.retired > 0) await readFactsFromStart(engine, sourceId, slug);
   return 'modified';
 }
 

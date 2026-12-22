@@ -25,28 +25,29 @@ export interface RetireFactsResult { retired: number; pages: string[]; failed: n
 export const connectorFactsSession = (sourceId: string, slug: string) => `connector:${sourceId}:${slug}`;
 
 /**
- * Whether the facts of a stored page still stand once `markdown` replaces it: items were only added (`onlyGrew`), and
- * the page is longer than one extraction reads, so the coming extraction reads the added text alone
- * (extraction-watermark.ts) and would not bring back a retired fact.
+ * Before a page that grows by whole items is published as `markdown`: whether the facts of its stored text stay. They do
+ * when items were only added (`onlyGrew`) and the page is longer than one extraction reads, so the coming extraction
+ * reads the added text alone (extraction-watermark.ts), and on a page stored in segments, whose unchanged windows are
+ * never read twice (backstop-segments.ts). Any other change retires them after the publication; the watermark is dropped
+ * here, before that publication queues the extraction, so the page is read from its start even when it still begins as it did.
  */
 export async function factsOutliveUpdate(engine: BrainEngine, input: { sourceId: string; slug: string; relPath: string; markdown: string; managed: boolean; onlyGrew: (before: string, after: string) => boolean }): Promise<boolean> {
-  const [{ MAX_TURN_TEXT_CHARS }, { stripProtectedFencesForLlmExtraction }, { parseMarkdown }] = await Promise.all([
-    import('./extract.ts'), import('./durable-coverage.ts'), import('../markdown.ts')]);
-  if (input.markdown.length <= MAX_TURN_TEXT_CHARS) return false;
+  const [{ MAX_TURN_TEXT_CHARS }, { stripProtectedFencesForLlmExtraction }, { parseMarkdown }, { readPageWatermark, setExtractionReceipt }] = await Promise.all([
+    import('./extract.ts'), import('./durable-coverage.ts'), import('../markdown.ts'), import('../extraction-watermark.ts')]);
   const stored = await engine.getPage(input.slug, { sourceId: input.sourceId });
-  if (!stored || isSegmentedPage(stored)) return false;
+  if (!stored) return false;
   const incoming = parseMarkdown(input.markdown, input.relPath);
   const visibility = stored.frontmatter?.visibility;
-  if (visibility !== incoming.frontmatter.visibility && !(input.managed && visibility === 'private')) return false; // a managed brain keeps a private page private
+  const sameReaders = visibility === incoming.frontmatter.visibility || (input.managed && visibility === 'private'); // a managed brain keeps a private page private
+  if (isSegmentedPage(stored)) return sameReaders;
+  const before = stripProtectedFencesForLlmExtraction(stored.compiled_truth);
   const after = stripProtectedFencesForLlmExtraction(incoming.compiled_truth);
-  return after.length > MAX_TURN_TEXT_CHARS && input.onlyGrew(stripProtectedFencesForLlmExtraction(stored.compiled_truth), after);
-}
-
-/** After a page's facts were retired, its next extraction reads from the start again, even when the page still begins as it did. */
-export async function readFactsFromStart(engine: BrainEngine, sourceId: string, slug: string): Promise<void> {
-  const { readPageWatermark, setExtractionReceipt } = await import('../extraction-watermark.ts');
-  const { pageId } = await readPageWatermark(engine, sourceId, slug, 'facts_backstop');
-  if (pageId !== null) await setExtractionReceipt(engine, pageId, 'facts_backstop', null);
+  if (sameReaders && after.length > MAX_TURN_TEXT_CHARS && input.onlyGrew(before, after)) return true;
+  if (!sameReaders || before.trim() !== after.trim()) {
+    const { pageId } = await readPageWatermark(engine, input.sourceId, input.slug, 'facts_backstop');
+    if (pageId !== null) await setExtractionReceipt(engine, pageId, 'facts_backstop', null);
+  }
+  return false;
 }
 
 interface FactRow { id: number; row_num: number | null; source_markdown_slug: string | null; entity_slug: string | null }

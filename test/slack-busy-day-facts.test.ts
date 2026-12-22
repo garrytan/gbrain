@@ -110,6 +110,10 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
       await runSlackSync(engine, id, parseSlackSourceConfig(config, ''), { noEmbed: true, noSchemaPack: true } as never,
         { now: () => now, api: slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', fetchImpl: slackFetch(fake) as never, sleep: async () => {}, minDelayMs: 0, now: () => now }) });
       if (managed) await settleConnectorWrites(engine, id); else await getFactsQueue().drainPending({ timeout: 60_000 });
+      await runJobs();
+      return prompts.slice(sent);
+    };
+    const runJobs = async () => {
       await waitFor(async () => (await engine.executeRaw(
         `SELECT 1 FROM persistence_effects WHERE source_id=$1 AND kind='facts-backstop' AND state IN ('queued','running')`, [id])).length === 0, { timeoutMs: 30_000 });
       for (const job of await engine.executeRaw<{ id: number; data: Record<string, unknown> }>(
@@ -117,7 +121,6 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
         await makeFactsAbsorbHandler(engine)({ id: job.id, name: 'facts-absorb', data: job.data, signal: new AbortController().signal } as never);
         await engine.executeRaw(`UPDATE minion_jobs SET status='completed' WHERE id=$1`, [job.id]);
       }
-      return prompts.slice(sent);
     };
     const bodyLength = async () => Number((await engine.executeRaw<{ n: number }>(
       `SELECT length(compiled_truth) AS n FROM pages WHERE source_id=$1 AND type='slack' AND deleted_at IS NULL`, [id]))[0]!.n);
@@ -125,7 +128,7 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
       'SELECT fact,row_num FROM facts WHERE source_id=$1 AND expired_at IS NULL ORDER BY fact', [id]);
     const pageFile = async () => join(dir!, (await engine.executeRaw<{ p: string }>(`SELECT source_path AS p FROM pages WHERE source_id=$1 AND type='slack' AND deleted_at IS NULL`, [id]))[0]!.p);
     const active = async () => (await rows()).map(r => r.fact);
-    return { id, channel, prompts, sync, bodyLength, rows, active, git, pageFile };
+    return { id, channel, prompts, sync, bodyLength, rows, active, git, pageFile, runJobs };
   }
   const scenario = (name: string, run: () => Promise<void>) => test(name, () => withEnv({ GBRAIN_HOME: home, ...KEYS }, run), 180_000);
 
@@ -216,6 +219,51 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     const sent = await sync();
     expect(sent.join('')).toContain(EARLY);
     expect(await active()).toEqual([EARLY]);
+  });
+
+  for (const managed of [true, false]) scenario(`${managed ? 'managed' : 'unmanaged'}: a last message completed in the same sync that adds new ones is read whole, even when the day had no fact yet`, async () => {
+    const { channel, sync, active } = await slackBrain(managed);
+    channel.messages.push(...talk(0, 19), say(19, 'Acme Example'));
+    await sync();
+    channel.messages[19] = { ...say(19, EARLY), edited: { ts: slackTs(NOW) } };
+    channel.messages.push(...talk(20, 41));
+    expect((await sync()).join('')).toContain(EARLY);
+    expect(await active()).toEqual([EARLY]);
+  });
+
+  scenario('managed: an extraction that starts while the facts of an edited day are still being retired reads the day from its start', async () => {
+    const { id, channel, sync, prompts, runJobs } = await slackBrain(true, { entityPage: true });
+    channel.messages.push(say(0, EARLY), ...talk(1, 20));
+    await sync();
+    channel.messages[19] = { ...say(19, `${note(19)} Correction to follow.`), edited: { ts: slackTs(NOW) } };
+    channel.messages.push(...talk(20, 41));
+    const sent = prompts.length;
+    const read = engine.readPageSnapshot;
+    let during: string[] | null = null;
+    engine.readPageSnapshot = (async function (this: BrainEngine, ...args: Parameters<BrainEngine['readPageSnapshot']>) {
+      if (this === engine && args[0] === ENTITY && args[1]?.sourceId === id && during === null) { during = []; await runJobs(); during = prompts.slice(sent); }
+      return read.apply(this, args);
+    }) as BrainEngine['readPageSnapshot'];
+    try { await sync(); } finally { engine.readPageSnapshot = read; }
+    expect(during).toHaveLength(1);
+    expect(during![0]).toContain(EARLY);
+  });
+
+  scenario('managed: facts of a day stored in segments stay when it grows and when a message of it is deleted', async () => {
+    const { id, channel, sync, active } = await slackBrain(true, { entityPage: true });
+    const long = 'The usual weekly numbers were read out. '.repeat(95);
+    channel.messages.push(say(0, EARLY), ...Array.from({ length: 300 }, (_, i) => say(i + 1, `${i}: ${long}`)), say(301, LATE));
+    await sync();
+    expect((await engine.executeRaw<{ s: string }>(`SELECT body_storage AS s FROM pages WHERE source_id=$1 AND type='slack'`, [id]))[0]!.s).toBe('segmented');
+    expect(await active()).toEqual([EARLY, LATE]);
+    channel.messages.push(say(302, LAST));
+    const sent = await sync();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain(LAST);
+    expect(await active()).toEqual([EARLY, LATE, LAST].sort());
+    channel.messages.splice(150, 1);
+    await sync();
+    expect(await active()).toEqual([EARLY, LATE, LAST].sort());
   });
 
   scenario('unmanaged: a message ending in spaces does not make the next ones look like an edit', async () => {

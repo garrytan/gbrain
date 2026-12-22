@@ -218,14 +218,22 @@ summaries, so it cannot plant facts tables, citations, timeline rows or speaker
 lines.
 
 A day whose messages changed (an edit, a deletion, a new thread reply inside the
-lookback) is rebuilt whole, and the facts extracted from the old page are
-retired. One fact extraction reads up to 8,000 characters. When messages or
-replies were only added to a day longer than that, its facts stay. New messages
-at the end are read on their own, so the start of the day is not sent to the
-model again. After an edit, a deletion or a reply in an earlier thread of such a
-day, the next extraction reads its first 8,000 characters. A day emptied
-upstream is deleted and its facts are retired. Renaming a channel changes the
-title of pages rebuilt after the rename, never their path.
+lookback) is rebuilt whole. One fact extraction reads up to 8,000 characters.
+When messages or replies were only added to a day longer than that, its facts
+stay, and new messages at the end are read on their own, so the start of the day
+is not sent to the model again. Otherwise the facts extracted from the old page
+are retired and the next extraction reads the day's first 8,000 characters. A
+day emptied upstream is deleted and its facts are retired. Renaming a channel
+changes the title of pages rebuilt after the rename, never their path.
+
+Limits of a rebuilt day:
+
+- On a managed brain (the default), a fact that is not filed on a page stays in
+  recall after its message is edited or deleted (#13133).
+- On a day longer than 8,000 characters, an edit or a deletion retires the facts
+  of the whole day, and only the first 8,000 characters are read again.
+- On a day larger than 1 MiB, facts stay after every change, so the fact of an
+  edited or deleted message can stay in recall.
 
 Coverage limit: a reply to a thread that started before the lookback window is
 not imported unless it was also sent to the channel. Raise `--lookback-days`
