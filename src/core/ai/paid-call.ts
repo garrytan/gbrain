@@ -50,23 +50,28 @@ export async function readPaidCall(engine: BrainEngine, key: PaidCallKey): Promi
   return row?.state === 'succeeded' && row.result_body !== null ? { state: 'answered', id: row.id, askedAt: new Date(row.updated_at), answer: row.result_body } : { state: 'new' };
 }
 
-/** The source's purge epoch while the page still holds `contentHash`, else null; both rows stay locked for the transaction. */
-async function lockPage(tx: BrainEngine, key: PaidCallKey, contentHash: string | null): Promise<string | null> {
-  const [source] = await tx.executeRaw<{ epoch: string }>('SELECT purge_epoch::text AS epoch FROM sources WHERE id=$1 FOR SHARE', [key.sourceId]);
-  const page = await tx.executeRaw('SELECT 1 FROM pages WHERE id=$1 AND source_id=$2 AND deleted_at IS NULL AND content_hash IS NOT DISTINCT FROM $3::text FOR SHARE',
-    [key.pageId, key.sourceId, contentHash]);
-  return source && page.length ? source.epoch : null;
+/** Counts the purges in a source (belief/purge.ts bumpPurgeEpoch); read before the page, it tells whether one ran since. */
+export async function readPurgeEpoch(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, lock = false): Promise<string | null> {
+  const [source] = await engine.executeRaw<{ epoch: string }>(`SELECT purge_epoch::text AS epoch FROM sources WHERE id=$1${lock ? ' FOR SHARE' : ''}`, [sourceId]);
+  return source?.epoch ?? null;
+}
+
+/** The source's purge epoch and the live page's content hash; both rows stay locked for the transaction. Null: one of them is gone. */
+async function lockPage(tx: BrainEngine, key: PaidCallKey): Promise<{ purgeEpoch: string; contentHash: string | null } | null> {
+  const purgeEpoch = await readPurgeEpoch(tx, key.sourceId, true);
+  const [page] = await tx.executeRaw<{ content_hash: string | null }>('SELECT content_hash FROM pages WHERE id=$1 AND source_id=$2 AND deleted_at IS NULL FOR SHARE', [key.pageId, key.sourceId]);
+  return purgeEpoch !== null && page ? { purgeEpoch, contentHash: page.content_hash } : null;
 }
 
 /**
- * Records that the call is about to be made. Null: make no call, because the page changed or went away, another run
- * recorded the call first, or `stillMine` found that another run took this one's work over.
+ * Records that the call is about to be made. `seen` is the page as the caller read it, with the purge epoch read before
+ * it. Null: make no call, because the page changed or went away, something was purged since, another run recorded the call first, or `stillMine` found that another run took this one's work over.
  */
-export async function beginPaidCall(engine: BrainEngine, key: PaidCallKey, contentHash: string | null, stillMine?: (tx: BrainEngine) => Promise<boolean>): Promise<PaidCallTicket | null> {
+export async function beginPaidCall(engine: BrainEngine, key: PaidCallKey, seen: { contentHash: string | null; purgeEpoch?: string | null }, stillMine?: (tx: BrainEngine) => Promise<boolean>): Promise<PaidCallTicket | null> {
   const id = randomUUID();
   return throughConnectionLoss(engine, () => engine.transaction(async tx => {
-    const purgeEpoch = await lockPage(tx, key, contentHash);
-    if (purgeEpoch === null || (stillMine && !(await stillMine(tx)))) return null;
+    const live = await lockPage(tx, key);
+    if (!live || live.contentHash !== seen.contentHash || (seen.purgeEpoch != null && seen.purgeEpoch !== live.purgeEpoch) || (stillMine && !(await stillMine(tx)))) return null;
     // An answer to an earlier version of the page can never be used again.
     await tx.executeRaw(
       `DELETE FROM model_batch_items WHERE phase=$1 AND source_id=$2 AND origin_kind='page' AND origin_key=$3 AND request_hash<>$4 AND state<>'asked'`, params(key));
@@ -77,23 +82,27 @@ export async function beginPaidCall(engine: BrainEngine, key: PaidCallKey, conte
          publication_ref=EXCLUDED.publication_ref, generation=model_batch_items.generation + 1, updated_at=now()
        WHERE model_batch_items.state NOT IN ('asked','succeeded')`, [...params(key), id]);
     const mine = await tx.executeRaw(`SELECT 1 FROM model_batch_items WHERE ${ITEM} AND state='asked' AND publication_ref=$5`, [...params(key), id]);
-    return mine.length ? { id, contentHash, purgeEpoch } : null;
+    return mine.length ? { id, ...live } : null;
   }));
 }
 
 /**
  * Stores the answer of the call this run made, with whatever `also` records about it (its cost), or ends as unknown. The
- * text is left out when the page changed or something was purged from the source during the call.
+ * text is left out when something was purged from the source during the call. An edit of the page drops the record too,
+ * unless `sameInput` finds that the page as it is now asks the model the same question.
  */
 export async function savePaidAnswer(engine: BrainEngine, key: PaidCallKey, slug: string, ticket: PaidCallTicket, answer: string,
-  also?: (tx: BrainEngine) => Promise<void>): Promise<void> {
+  opts: { also?: (tx: BrainEngine) => Promise<void>; sameInput?: (tx: BrainEngine) => Promise<boolean> } = {}): Promise<void> {
   const mine = `${ITEM} AND publication_ref=$5 AND state='asked'`;
   try {
     await throughConnectionLoss(engine, () => engine.transaction(async tx => {
-      const epoch = await lockPage(tx, key, ticket.contentHash);
-      if (epoch === null) await tx.executeRaw(`DELETE FROM model_batch_items WHERE ${mine}`, [...params(key), ticket.id]);
-      else if (epoch === ticket.purgeEpoch) await tx.executeRaw(`UPDATE model_batch_items SET state='succeeded', result_body=$6, updated_at=now() WHERE ${mine}`, [...params(key), ticket.id, answer]);
-      await also?.(tx);
+      const live = await lockPage(tx, key);
+      if (!live || (live.contentHash !== ticket.contentHash && !(await opts.sameInput?.(tx)))) {
+        await tx.executeRaw(`DELETE FROM model_batch_items WHERE ${mine}`, [...params(key), ticket.id]);
+      } else if (live.purgeEpoch === ticket.purgeEpoch) {
+        await tx.executeRaw(`UPDATE model_batch_items SET state='succeeded', result_body=$6, updated_at=now() WHERE ${mine}`, [...params(key), ticket.id, answer]);
+      }
+      await opts.also?.(tx);
     }));
   } catch (error) {
     throw isLostAnswer(error) ? paidCallUnknown(key, slug) : error;
@@ -133,6 +142,6 @@ export async function sweepPaidCalls(engine: BrainEngine): Promise<void> {
   await engine.executeRaw(
     `UPDATE model_batch_items SET state='asked', result_body=NULL WHERE phase='chronicle' AND state='succeeded' AND updated_at < now() - interval '7 days'`);
   await engine.executeRaw(
-    `DELETE FROM model_batch_items i WHERE i.phase IN ('chronicle','enrich') AND ((i.state<>'asked' AND i.updated_at < now() - interval '7 days')
+    `DELETE FROM model_batch_items i WHERE i.phase IN ('chronicle','enrich') AND ((i.state<>'asked' AND NOT (i.phase='chronicle' AND i.state='succeeded') AND i.updated_at < now() - interval '7 days')
        OR NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=i.source_id AND p.id::text=i.origin_key))`);
 }

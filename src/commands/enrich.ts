@@ -537,7 +537,7 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
     countModelSkip(ctx, slug);
     return;
   }
-  const ticket = await beginPaidCall(engine, paid, page.content_hash ?? null);
+  const ticket = await beginPaidCall(engine, paid, { contentHash: page.content_hash ?? null });
   if (!ticket) {
     ctx.result.pages_skipped_outcome_unknown = (ctx.result.pages_skipped_outcome_unknown ?? 0) + 1;
     return;
@@ -598,20 +598,30 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
   if (ctx.signal?.aborted) return giveUp();
 
   // The answer is in memory only, so a dropped connection repeats this one save, after a look at whether it landed.
-  let narrowed: boolean;
+  // GST-3815: evidence whose readers narrowed since the model read it is never published; the next run retries the page.
+  const assertEvidence = async (db: BrainEngine) => {
+    const still = await readableEvidence(db, sourceId, slug, retrieved.pages, retrieved.factIds);
+    if (retrieved.pages.some((s) => !still.pages.has(s)) || retrieved.factIds.some((id) => !still.facts.has(id))) throw new EvidenceNarrowedError();
+  };
+  let repeated = false;
   try {
-    narrowed = await throughConnectionLoss(engine, async maybeSaved => {
-      if (maybeSaved && await savedByThisCall(engine, sourceId, slug, enrichedAt)) return false;
-      // GST-3815: evidence whose readers narrowed since the model read it is never published; the next run retries the page.
-      const still = await readableEvidence(engine, sourceId, slug, retrieved.pages, retrieved.factIds);
-      if (retrieved.pages.some((s) => !still.pages.has(s)) || retrieved.factIds.some((id) => !still.facts.has(id))) return true;
-      await saveEnrichedPage(ctx, slug, content, snapshot.revision, requestId);
-      return false;
+    await throughConnectionLoss(engine, async maybeSaved => {
+      repeated = maybeSaved;
+      if (maybeSaved && await savedByThisCall(engine, sourceId, slug, enrichedAt)) return;
+      await assertEvidence(engine);
+      await saveEnrichedPage(ctx, slug, content, snapshot.revision, requestId, assertEvidence);
     });
   } catch (error) {
+    if (error instanceof EvidenceNarrowedError) {
+      ctx.result.pages_skipped_evidence_narrowed = (ctx.result.pages_skipped_evidence_narrowed ?? 0) + 1;
+      // An earlier try may have been accepted and still publish, so its record stays.
+      if (!repeated) await end();
+      return;
+    }
     // An accepted write still publishes: the record stays until the page has changed.
     if (acceptedPendingReceipt(error)) throw error;
-    if (!isLostAnswer(error)) {
+    // Only a typed refusal is a known result; after any other database error the call stays recorded, so it is not paid for again.
+    if (error instanceof OperationError && !isLostAnswer(error)) {
       await end();
       throw error;
     }
@@ -619,13 +629,11 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
     throw paidCallUnknown(paid, slug);
   }
   await end();
-  if (narrowed) {
-    ctx.result.pages_skipped_evidence_narrowed = (ctx.result.pages_skipped_evidence_narrowed ?? 0) + 1;
-    return;
-  }
   ctx.result.pages_enriched++;
   ctx.done.add(completedKey(sourceId, slug));
 }
+
+class EvidenceNarrowedError extends Error {}
 
 /** The stored form of "the model had nothing to say about this page"; another model may answer differently. */
 const skipAnswer = (model: string): string => JSON.stringify({ skip: true, model });
@@ -641,10 +649,11 @@ async function savedByThisCall(engine: BrainEngine, sourceId: string, slug: stri
   return stored != null && new Date(stored as string | Date).getTime() === new Date(enrichedAt).getTime();
 }
 
-async function saveEnrichedPage(ctx: EnrichOneCtx, slug: string, content: string, revision: string, requestId: string): Promise<void> {
+async function saveEnrichedPage(ctx: EnrichOneCtx, slug: string, content: string, revision: string, requestId: string,
+  beforeAdmit: (tx: BrainEngine) => Promise<void>): Promise<void> {
   const { engine, sourceId } = ctx;
   if (ctx.maintenance) {
-    await publishMaintenancePage(engine, ctx.maintenance, slug, content, { expectedRevision: revision });
+    await publishMaintenancePage(engine, ctx.maintenance, slug, content, { expectedRevision: revision, beforeAdmit });
     return;
   }
   const putPageOp = operations.find((o) => o.name === 'put_page');

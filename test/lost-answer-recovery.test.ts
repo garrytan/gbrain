@@ -30,12 +30,13 @@ import type { ChronicleEventProposal } from '../src/core/chronicle/extract-event
 import { runEnrichCore } from '../src/commands/enrich.ts';
 import { runImport } from '../src/commands/import.ts';
 import { makeEnrichHandler } from '../src/core/minions/handlers/enrich.ts';
+import { makeImportHandler } from '../src/core/minions/handlers/import.ts';
 import { jobAdmissionUnknown } from '../src/core/engine-sql/jobs.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { jobRefusal } from '../src/core/minions/refusal.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { settledTransaction, throughConnectionLoss } from '../src/core/settled-transaction.ts';
-import { beginPaidCall, mayAskAgain, readPaidCall, savePaidAnswer, type PaidCallKey } from '../src/core/ai/paid-call.ts';
+import { beginPaidCall, mayAskAgain, readPaidCall, savePaidAnswer, sweepPaidCalls, type PaidCallKey } from '../src/core/ai/paid-call.ts';
 import { LockStolenError } from '../src/core/db-lock.ts';
 import { invokeAI } from '../src/core/ai/invocation-guard.ts';
 import { jobSpendAuthorization, runWithJobSpend } from '../src/core/minions/spend-authorization.ts';
@@ -122,7 +123,7 @@ describe('job admission', () => {
 
     lost.drops.push('after');
     const restarted = Object.create(lost.engine, { executeRaw: { value: async (sql: string, params?: unknown[]) =>
-      sql.includes('pg_postmaster_start_time') ? [{ server: 'another start' }] : engine.executeRaw(sql, params) } }) as BrainEngine;
+      engine.executeRaw(sql, sql.includes('txid_status') ? [params![0], 'another start'] : params) } }) as BrainEngine;
     await expect(settledTransaction(restarted, async tx => {
       runs++;
       await tx.executeRaw("INSERT INTO config (key, value) VALUES ('lost.answer.restart','1')");
@@ -154,6 +155,11 @@ const events = async (engine: BrainEngine) => (await engine.executeRaw<{ what: s
 const stored = (engine: BrainEngine) => engine.executeRaw<{ phase: string; state: string; result_body: string | null }>(
   "SELECT phase, state, result_body FROM model_batch_items WHERE phase IN ('chronicle','enrich') ORDER BY id");
 const pageId = async (engine: BrainEngine, slug: string) => Number((await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug=$1', [slug]))[0]!.id);
+
+async function purgeClaim(b: ManagedBrain): Promise<void> {
+  const [fact] = await b.engine.executeRaw<{ id: number; hash: string }>('SELECT id, gbrain_fact_fingerprint(fact) AS hash FROM facts WHERE fact=$1', [CLAIM]);
+  await operationsByName.purge_fact!.handler(b.ctx, { id: Number(fact!.id), confirm: fact!.hash.slice(0, 8), reason: 'test purge' });
+}
 
 async function meeting(b: ManagedBrain): Promise<void> {
   await b.engine.setConfig('chronicle.auto_settle_seconds', '0');
@@ -227,6 +233,16 @@ describe('timeline extraction', () => {
     await b.engine.executeRaw("UPDATE model_batch_items SET updated_at=now()-interval '1 hour'");
     await ready(b.engine);
     const judge = async () => { calls++; return { events: [event(CLAIM)] }; };
+    // A worker killed while it records that outcome leaves nothing half written: without the used-up attempts no backfill would revive the page.
+    const killed = lossy(b.engine).engine;
+    const transaction = killed.transaction;
+    Object.defineProperty(killed, 'transaction', { value: <T>(run: (tx: BrainEngine) => Promise<T>) => transaction(tx => run(Object.create(tx, { executeRaw: { value: async (sql: string, params?: unknown[]) => {
+      if (sql.includes('GREATEST(attempts')) throw new Error('worker killed');
+      return tx.executeRaw(sql, params);
+    } } }) as BrainEngine)) });
+    await runPhaseChronicle(killed, { judge }).catch(() => undefined);
+    expect((await row(b.engine)).reason).not.toBe('judge_outcome_unknown');
+    await ready(b.engine);
     await runPhaseChronicle(b.engine, { judge });
     expect(await row(b.engine)).toMatchObject({ state: 'failed', reason: 'judge_outcome_unknown' });
     expect(calls).toBe(1);
@@ -236,17 +252,38 @@ describe('timeline extraction', () => {
     expect(await events(b.engine)).toEqual([CLAIM]);
   }), 120_000);
 
-  test('a run whose row another run took over makes no call', () => brain(async b => {
+  test('a run whose row another run took over makes no call and leaves that run its attempt', () => brain(async b => {
     await meeting(b);
     let calls = 0;
-    const late = Object.create(lossy(b.engine).engine, { executeRaw: { configurable: true, writable: true, value: async (sql: string, params?: unknown[]) => {
-      const rows = await b.engine.executeRaw(sql, params);
-      if (sql.includes('SET attempts=attempts+1')) await b.engine.executeRaw('UPDATE chronicle_page_state SET attempts=attempts+1');
-      return rows;
-    } } }) as BrainEngine;
-    await runPhaseChronicle(late, { judge: async () => { calls++; return { events: [event(CLAIM)] }; } });
-    expect(calls).toBe(0);
-    expect(await stored(b.engine)).toEqual([]);
+    const takeOver = () => b.engine.executeRaw('UPDATE chronicle_page_state SET attempts=attempts+1');
+    for (const [i, when] of (['before', 'after'] as const).entries()) {
+      const late = Object.create(lossy(b.engine).engine, { executeRaw: { configurable: true, writable: true, value: async (sql: string, params?: unknown[]) => {
+        const counts = sql.includes('SET attempts=attempts+1');
+        if (counts && when === 'before') await takeOver();
+        const rows = await b.engine.executeRaw(sql, params);
+        if (counts && when === 'after') await takeOver();
+        return rows;
+      } } }) as BrainEngine;
+      await runPhaseChronicle(late, { judge: async () => { calls++; return { events: [event(CLAIM)] }; } });
+      expect({ when, calls }).toEqual({ when, calls: 0 });
+      expect(await stored(b.engine)).toEqual([]);
+      expect((await b.engine.executeRaw<{ attempts: number }>('SELECT attempts FROM chronicle_page_state'))[0]!.attempts).toBe([1, 3][i]!);
+      await ready(b.engine);
+    }
+  }), 120_000);
+
+  test('a claim purged from another page during the call never becomes an event, and the page is not paid for again on its own', () => brain(async b => {
+    await meeting(b);
+    await operationsByName.remember!.handler(b.ctx, { fact: CLAIM, entity: 'people/alice-example', provenance: 'test, 2026-12-22' });
+    let calls = 0;
+    const judge = async () => { calls++; await purgeClaim(b); return { events: [event(CLAIM)] }; };
+    await runPhaseChronicle(b.engine, { judge });
+    expect(await events(b.engine)).toEqual([]);
+    expect(await row(b.engine)).toMatchObject({ state: 'failed', reason: 'judge_outcome_unknown' });
+    expect(await stored(b.engine)).toMatchObject([{ state: 'asked', result_body: null }]);
+    await ready(b.engine);
+    await runPhaseChronicle(b.engine, { judge });
+    expect(calls).toBe(1);
   }), 120_000);
 
   test('only a provider failure and a deliberate stop allow a second call', () => {
@@ -305,11 +342,12 @@ describe('enrichment', () => {
     const id = await pageId(b.engine, PERSON);
     const [{ content_hash }] = await b.engine.executeRaw<{ content_hash: string }>('SELECT content_hash FROM pages WHERE id=$1', [id]) as [{ content_hash: string }];
     const key: PaidCallKey = { phase: 'enrich', sourceId: 'default', pageId: id, inputHash: content_hash };
-    expect(await beginPaidCall(b.engine, key, content_hash, async () => false)).toBeNull();
-    expect(await beginPaidCall(b.engine, key, 'an earlier version')).toBeNull();
+    expect(await beginPaidCall(b.engine, key, { contentHash: content_hash }, async () => false)).toBeNull();
+    expect(await beginPaidCall(b.engine, key, { contentHash: 'an earlier version' })).toBeNull();
+    expect(await beginPaidCall(b.engine, key, { contentHash: content_hash, purgeEpoch: '-1' })).toBeNull();
     expect(await stored(b.engine)).toEqual([]);
-    expect(await beginPaidCall(b.engine, key, content_hash)).toMatchObject({ contentHash: content_hash });
-    expect(await beginPaidCall(b.engine, key, content_hash)).toBeNull();
+    expect(await beginPaidCall(b.engine, key, { contentHash: content_hash })).toMatchObject({ contentHash: content_hash });
+    expect(await beginPaidCall(b.engine, key, { contentHash: content_hash })).toBeNull();
 
     expect(await enrich(b.engine, answer)).toMatchObject({ pages_enriched: 0, pages_failed: 0, pages_skipped_outcome_unknown: 1 });
     // The job was queued before that call, so the call is its own: its --force does not cover it.
@@ -353,7 +391,21 @@ describe('enrichment', () => {
     expect(calls).toBe(1);
   }), 120_000);
 
-  test('evidence purged while a save waits to be repeated is never published', () => brain(async b => {
+  test('a database error that is no lost connection while the evidence is checked keeps the call recorded', () => brain(async b => {
+    await person(b);
+    let calls = 0;
+    let slow = false;
+    const engine = Object.create(lossy(b.engine).engine, { executeRaw: { configurable: true, writable: true, value: async (sql: string, params?: unknown[]) => {
+      if (slow && sql.includes("SELECT 'page' AS kind")) throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+      return b.engine.executeRaw(sql, params);
+    } } }) as BrainEngine;
+    const synth = async () => { calls++; slow = true; return PROSE; };
+    expect(await enrich(engine, synth)).toMatchObject({ pages_enriched: 0, pages_failed: 1, pages_outcome_unknown: 1 });
+    expect(await enrich(b.engine, synth)).toMatchObject({ pages_skipped_outcome_unknown: 1 });
+    expect(calls).toBe(1);
+  }), 120_000);
+
+  test.each([[1, 'inside the admission'], [4, 'before the save is repeated']])('evidence purged after %i lost connection(s), %s, is never published', (drops) => brain(async b => {
     await person(b);
     const lost = lossy(b.engine);
     const purge = async () => {
@@ -361,15 +413,17 @@ describe('enrichment', () => {
         expected_revision: (await b.engine.readPageSnapshot(`notes/n${n}`, { sourceId: 'default' }))!.revision });
     };
     const transaction = lost.engine.transaction;
-    let left = 0; // the admission itself tries four times; the purge lands before the last of them
+    let left = 0; // one admission tries four times; the purge lands with the last lost connection
     Object.defineProperty(lost.engine, 'transaction', { configurable: true, writable: true, value: async (...args: Parameters<BrainEngine['transaction']>) => {
       if (left === 0) return transaction(...args);
       if (--left === 0) await purge();
       throw closed();
     } });
-    expect(await enrich(lost.engine, async () => { left = 4; return PROSE; })).toMatchObject({ pages_enriched: 0, pages_skipped_evidence_narrowed: 1 });
+    expect(await enrich(lost.engine, async () => { left = drops; return PROSE; })).toMatchObject({ pages_enriched: 0, pages_skipped_evidence_narrowed: 1 });
     expect(left).toBe(0);
     expect((await b.engine.getPage(PERSON, { sourceId: 'default' }))!.compiled_truth).not.toContain('leads the launch');
+    // A whole save whose answer was lost may still have been accepted, so its record stays.
+    expect((await stored(b.engine)).map(r => r.state)).toEqual(drops === 4 ? ['asked'] : []);
   }), 120_000);
 
   test('a save that was accepted but has not published yet keeps its record', () => brain(async b => {
@@ -390,16 +444,27 @@ describe('enrichment', () => {
     expect(calls).toBe(1);
   }), 120_000);
 
-  test('a spending cap whose settlement loses its connection still hands over the answer', () => brain(async ({ engine }) => {
+  const timedOut = Object.assign(new Error('write CONNECT_TIMEOUT 127.0.0.1:5432'), { code: 'CONNECT_TIMEOUT' });
+  test.each([
+    ['a lost connection and a slow new one', [closed(), timedOut], 'settled'],
+    ['an error that is no lost connection', [new Error('accounting refused')], 'pending'],
+  ] as const)('a spending cap that meets %s while it records the cost still hands over the answer', (_name, lose, status) => brain(async ({ engine }) => {
     const lost = lossy(engine);
+    const failures: Error[] = [];
+    const transaction = lost.engine.transaction;
+    Object.defineProperty(lost.engine, 'transaction', { configurable: true, writable: true, value: async (...args: Parameters<BrainEngine['transaction']>) => {
+      const failure = failures.shift();
+      if (failure) throw failure;
+      return transaction(...args);
+    } });
     const added = await new MinionQueue(engine).add('lost-answer-probe', {});
     const job = { ...added, spend_authorization: jobSpendAuthorization({ cap_usd: 5, cap_source: 'user', via: 'max_usd', consented_effects: ['paid'] }, { command: 'enrich' }) } as MinionJob;
     let calls = 0;
     const answer = await runWithJobSpend(lost.engine, job, {} as MinionJobContext, () => invokeAI(
       { kind: 'chat', model: 'anthropic:claude-sonnet-4-6', operation: 'enrich', maxInputTokens: 100, maxOutputTokens: 100 } as Parameters<typeof invokeAI>[0],
-      async () => { calls++; lost.drops.push('before'); return PROSE; }, () => ({ inputTokens: 100, outputTokens: 50 })));
+      async () => { calls++; failures.push(...lose); return PROSE; }, () => ({ inputTokens: 100, outputTokens: 50 })));
     expect({ answer, calls }).toEqual({ answer: PROSE, calls: 1 });
-    expect(await engine.executeRaw('SELECT status FROM mcp_spend_reservations')).toEqual([{ status: 'settled' }]);
+    expect(await engine.executeRaw('SELECT status FROM mcp_spend_reservations')).toEqual([{ status }]);
   }), 120_000);
 
   onPostgres('a lost save answer is settled without a second call', () => brain(async b => {
@@ -422,8 +487,8 @@ describe('the stored answer', () => {
   const keep = async (b: ManagedBrain, slug: string, inputHash = 'h1') => {
     const key: PaidCallKey = { phase: 'chronicle', sourceId: 'default', pageId: await pageId(b.engine, slug), inputHash };
     const [{ content_hash }] = await b.engine.executeRaw<{ content_hash: string }>('SELECT content_hash FROM pages WHERE id=$1', [key.pageId]) as [{ content_hash: string }];
-    const call = await beginPaidCall(b.engine, key, content_hash);
-    return { key, save: (text: string) => savePaidAnswer(b.engine, key, slug, call!, JSON.stringify({ events: [event(text)] }), async () => undefined) };
+    const call = await beginPaidCall(b.engine, key, { contentHash: content_hash });
+    return { key, save: (text: string) => savePaidAnswer(b.engine, key, slug, call!, JSON.stringify({ events: [event(text)] })) };
   };
   const texts = async (engine: BrainEngine) => (await stored(engine)).filter(r => r.result_body !== null).length;
 
@@ -445,12 +510,9 @@ describe('the stored answer', () => {
     await put(b, 'meetings/other', content('Other.'));
     await (await keep(b, MEETING)).save(CLAIM);
     await (await keep(b, 'meetings/other')).save('An unrelated decision');
-    const saved = await operationsByName.remember!.handler(b.ctx, { fact: CLAIM, entity: 'people/alice-example', provenance: 'test, 2026-12-22' }) as { fact_id?: number; id?: number };
-    const [fact] = await b.engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1', [CLAIM]);
-    expect(fact, JSON.stringify(saved)).toBeDefined();
+    await operationsByName.remember!.handler(b.ctx, { fact: CLAIM, entity: 'people/alice-example', provenance: 'test, 2026-12-22' });
     const running = await keep(b, 'meetings/other', 'h2');
-    const [{ fact_hash }] = await b.engine.executeRaw<{ fact_hash: string }>('SELECT gbrain_fact_fingerprint(fact) AS fact_hash FROM facts WHERE id=$1', [fact!.id]) as [{ fact_hash: string }];
-    await operationsByName.purge_fact!.handler(b.ctx, { id: Number(fact!.id), confirm: fact_hash.slice(0, 8), reason: 'test purge' });
+    await purgeClaim(b);
     await running.save(CLAIM); // asked before the purge, answered after it
     const left = await stored(b.engine);
     expect(JSON.stringify(left)).not.toContain('quartz-heron');
@@ -481,6 +543,18 @@ describe('the stored answer', () => {
     }
   }), 120_000);
 
+  test('an answer that turns seven days old while the sweep runs stays known as paid', () => brain(async b => {
+    await put(b, MEETING, content());
+    await (await keep(b, MEETING)).save(CLAIM);
+    let aged = false;
+    await sweepPaidCalls(Object.create(b.engine, { executeRaw: { value: async (sql: string, params?: unknown[]) => {
+      const rows = await b.engine.executeRaw(sql, params);
+      if (!aged) { aged = true; await b.engine.executeRaw("UPDATE model_batch_items SET updated_at=now()-interval '8 days'"); }
+      return rows;
+    } } }) as BrainEngine);
+    expect(await stored(b.engine)).toHaveLength(1);
+  }), 120_000);
+
   test('removing the source, a new page version and seven unused days clear it; the batch check never reports it', () => brain(async b => {
     await put(b, MEETING, content());
     await (await keep(b, MEETING, 'h1')).save(CLAIM);
@@ -507,7 +581,7 @@ describe('import', () => {
     expect((await links()).length).toBe(1);
   }), 120_000);
 
-  test('a lost save is repeated for Markdown without embeddings, and never when that could pay for embeddings again', async () => {
+  test('a lost save is repeated with the embeddings already paid for, before the commit and around it, also inside an import job', async () => {
     const engine = new PGLiteEngine();
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-lost-import-'));
     try {
@@ -516,14 +590,23 @@ describe('import', () => {
       configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: { OPENAI_API_KEY: 'sk-test' } });
       const lost = lossy(engine);
       let embeds = 0;
+      let drops: ('before' | 'after')[] = [];
       __setEmbedTransportForTests((async ({ values }: { values: string[] }) => {
         embeds++;
-        lost.drops.push('before');
+        lost.drops.push(...drops);
         return { embeddings: values.map(() => Array(1536).fill(0.01)), usage: { tokens: 0 } };
       }) as unknown as Parameters<typeof __setEmbedTransportForTests>[0]);
       writeFileSync(join(dir, 'a.md'), '---\ntype: note\ntitle: A\n---\n\nPaid text.\n');
-      expect(await runImport(lost.engine, [dir, '--workers', '1'], { sourceId: 'default', noExtract: true })).toMatchObject({ imported: 0, errors: 1 });
+      drops = ['before', 'before'];
+      expect(await runImport(lost.engine, [dir, '--workers', '1'], { sourceId: 'default', noExtract: true })).toMatchObject({ imported: 1, errors: 0 });
       expect(embeds).toBe(1);
+
+      writeFileSync(join(dir, 'a.md'), '---\ntype: note\ntitle: A\n---\n\nOther paid text.\n');
+      drops = ['after'];
+      const signal = new AbortController().signal;
+      await makeImportHandler(lost.engine)({ data: { dir, sourceId: 'default' }, signal } as unknown as MinionJobContext);
+      expect(embeds).toBe(2);
+      expect((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM content_chunks WHERE embedding IS NOT NULL'))[0]!.n).toBe(1);
 
       writeFileSync(join(dir, 'a.md'), '---\ntype: note\ntitle: A\n---\n\nFree text.\n');
       const page = lost.engine.transaction;
@@ -534,7 +617,7 @@ describe('import', () => {
         throw closed();
       } });
       expect(await runImport(lost.engine, [dir, '--no-embed', '--workers', '1'], { sourceId: 'default', noExtract: true })).toMatchObject({ imported: 1, errors: 0 });
-      expect({ dropped, embeds }).toEqual({ dropped: true, embeds: 1 });
+      expect({ dropped, embeds }).toEqual({ dropped: true, embeds: 2 });
     } finally {
       __setEmbedTransportForTests(null);
       resetGateway();

@@ -9,14 +9,14 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { BrainEngine } from './engine.ts';
 import { provesNotAdmitted } from './ops/contract.ts';
-import { getCode, isConnectionLoss, isServerRefusingConnections, isVanishedSocketError } from './retry-matcher.ts';
+import { getCode, isConnectTimeoutError, isConnectionLoss, isServerRefusingConnections, isVanishedSocketError } from './retry-matcher.ts';
 
 /** The pauses between looks at the database, about 45 seconds in all: a restart or failover fits, a lasting outage does not hang a job. */
 export const SETTLE_PAUSES_MS: readonly number[] = [100, 300, 900, 2000, 4000, 8000, 10_000, 20_000];
 
-/** The connection dropped, or the server refuses new ones. */
+/** The connection dropped, or a new one is refused or times out. */
 export function isLostConnection(error: unknown): boolean {
-  return isConnectionLoss(error) || isServerRefusingConnections(error) || isVanishedSocketError(error);
+  return isConnectionLoss(error) || isServerRefusingConnections(error) || isVanishedSocketError(error) || isConnectTimeoutError(error);
 }
 
 /** A lost connection, or a managed write that gave up re-reading its request. */
@@ -74,9 +74,9 @@ async function transactionStatus(engine: BrainEngine, xid: string, server: strin
     await delay(pause);
     await engine.reconnect({ error }).catch(() => undefined);
     try {
-      const [now] = await engine.executeRaw<{ server: string }>('SELECT pg_postmaster_start_time()::text AS server');
-      if (now?.server !== server) return 'unknown';
-      const [row] = await engine.executeRaw<{ status: string | null }>('SELECT txid_status($1::text::bigint) AS status', [xid]);
+      // One statement, so the server that answers is the one whose start time is compared.
+      const [row] = await engine.executeRaw<{ status: string | null }>(
+        'SELECT CASE WHEN pg_postmaster_start_time()::text = $2::text THEN txid_status($1::text::bigint) END AS status', [xid, server]);
       if (row?.status === 'committed' || row?.status === 'aborted') return row.status;
       if (row?.status !== 'in progress') return 'unknown';
     } catch (readError) {

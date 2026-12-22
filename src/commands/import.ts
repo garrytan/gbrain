@@ -766,7 +766,7 @@ export async function runImport(
         : await importFile(eng, filePath, importRelPath, { noEmbed, sourceId, activePack: importActivePack, bodyPolicy, firstCommitAt: firstCommits?.get(filePath), history: opts.history?.(filePath) }));
       // A connection lost around the save says nothing about it: importing the file again reads the stored page first, so
       // `unchanged` on that second look means the save landed. Only for Markdown without embeddings: any other
-      // file could pay a provider again, so it is reported and the next run settles it.
+      // file could pay a provider again. importFromContent repeats the save itself once it has paid for embeddings.
       const result = settled?.status === 'fulfilled' ? settled.value
         : await throughConnectionLoss<ImportResult>(eng, async maybeSaved => {
           if (!maybeSaved && settled) throw settled.reason;

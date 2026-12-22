@@ -26,11 +26,12 @@
 import type { BrainEngine } from '../engine.ts';
 import { BudgetTracker, type PricingOverrides } from '../budget/budget-tracker.ts';
 import { recordOnTracker } from '../ai/budget-record.ts';
-import { beginPaidCall, endPaidCall, mayAskAgain, readPaidCall, savePaidAnswer, type PaidCall, type PaidCallKey } from '../ai/paid-call.ts';
+import { beginPaidCall, endPaidCall, mayAskAgain, readPaidCall, readPurgeEpoch, savePaidAnswer, type PaidCall, type PaidCallKey } from '../ai/paid-call.ts';
 import { getCurrentBudgetTracker, withBudgetTracker } from '../ai/gateway.ts';
 import type { ExtractAtomsCostGate } from '../cycle/extract-atoms-cost-gate.ts';
 import type { MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 import type { Page } from '../types.ts';
+import type { PageSnapshot } from '../page-state/types.ts';
 import { isSegmentedPage, withoutBody } from '../page-body/page-shape.ts';
 import { bodyBlocks, truthLead } from '../page-body/segment-blocks.ts';
 import { DAY_HEADER_RE } from '../conversation-parser/parse.ts';
@@ -263,6 +264,12 @@ function classifyJudge(result: ChronicleJudgeResult | null, thrown: unknown): Ju
   return null;
 }
 
+/** The page as the judge reads it: a segmented page's window, else the page itself. */
+async function judgePage(engine: BrainEngine, snapshot: PageSnapshot): Promise<Awaited<ReturnType<typeof segmentedJudgePage>>> {
+  return isSegmentedPage(snapshot.page) ? segmentedJudgePage(engine, snapshot.page)
+    : { page: snapshot.page, lastMessage: undefined, bodyTruncated: (snapshot.page.compiled_truth ?? '').length > JUDGE_BODY_CHARS };
+}
+
 /** Run one claimed row. The caller claimed it (lease) and owns its outcome. */
 export async function executeChronicleRow(ctx: ChronicleExecContext, row: ChronicleLedgerRow): Promise<ChronicleRowOutcome> {
   const { engine, settings } = ctx;
@@ -270,6 +277,7 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
   const done = (state: ChronicleLedgerRow['state'], reason: string | null, extra: Partial<Extract<ChronicleRowOutcome, { kind: 'done' }>> = {}): ChronicleRowOutcome =>
     ({ kind: 'done', state, reason, judged: false, written: 0, retired: 0, costUsd: 0, unpriced: false, dropped: {}, ...extra });
 
+  const purgeEpoch = await readPurgeEpoch(engine, row.source_id);
   const snapshot = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id });
   if (!snapshot || Number(snapshot.page.id) !== Number(row.page_id)) {
     await finish(engine, row, row.attempts, { state: 'skipped', reason: 'page_missing', nextAttemptAt: null });
@@ -295,8 +303,7 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
     await finish(engine, row, row.attempts, { state: 'skipped', reason: 'no_extract', nextAttemptAt: null });
     return done('skipped', 'no_extract');
   }
-  const { page, lastMessage, bodyTruncated } = isSegmentedPage(snapshot.page) ? await segmentedJudgePage(engine, snapshot.page)
-    : { page: snapshot.page, lastMessage: undefined, bodyTruncated: (snapshot.page.compiled_truth ?? '').length > JUDGE_BODY_CHARS };
+  const { page, lastMessage, bodyTruncated } = await judgePage(engine, snapshot);
   const auto = row.trigger === 'auto';
   const eligible = isChronicleEligible({
     type: page.type, slug: page.slug, body: page.compiled_truth ?? '',
@@ -317,14 +324,25 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
 
   const judgeCtx = chronicleJudgeContext(page, lastMessage);
   const invite = endedInviteProposal(page, judgeCtx.attendees, now);
-  const judgedInput = chronicleJudgedInput(judgeCtx.input,
-    { visibility: pin.visibility, incarnation: pin.incarnation, tz: ctx.tz, maxEvents: settings.maxEventsPerPage });
+  const inputOf = (input: typeof judgeCtx.input, of: ChronicleDepthPin) => chronicleJudgedInput(input,
+    { visibility: of.visibility, incarnation: of.incarnation, tz: ctx.tz, maxEvents: settings.maxEventsPerPage });
+  const judgedInput = inputOf(judgeCtx.input, pin);
   const cutoff = chronicleEventCutoff(judgeCtx, ctx.tz, now);
   // #8972: a revision changed only where the judge does not read (a long page's tail) would pay for the same answer.
   if (!invite && await judgedOnSameInput(engine, row, [judgedInput.inputHash, cutoffInputHash(judgedInput.inputHash, cutoff)])) {
     await finish(engine, row, row.attempts, { state: 'skipped', reason: 'judge_input_unchanged', nextAttemptAt: null, judged: judgedInput });
     return done('skipped', 'judge_input_unchanged');
   }
+  /** The page was paid for but its answer is gone: its attempts are used up, so nothing but a new backfill picks it up again. */
+  const paidForNothing = async (attempt: number, extra: Parameters<typeof done>[2] = {}, cost: { costUsd?: number | null; unpriced?: boolean } = {}) => {
+    await settledTransaction(engine, async tx => {
+      await finish(tx, row, attempt, { state: 'failed', reason: 'judge_outcome_unknown', nextAttemptAt: null, judged: judgedInput, ...cost });
+      await tx.executeRaw(
+        `UPDATE chronicle_page_state SET attempts=GREATEST(attempts, COALESCE(max_attempts, 0), $5::int)
+          WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4 AND state='failed' AND reason='judge_outcome_unknown'`, [...key(row), CHRONICLE_DEFAULTS.maxAttempts]);
+    }, { unknown: (_value, error) => error as Error });
+    return done('failed', 'judge_outcome_unknown', extra);
+  };
   // The question is asked once per input, whichever revision or attempt asks it.
   const paid: PaidCallKey | null = invite ? null : { phase: 'chronicle', sourceId: row.source_id, pageId: Number(row.page_id), inputHash: judgedInput.inputHash };
   const earlier: PaidCall = paid ? await readPaidCall(engine, paid) : { state: 'new' };
@@ -335,12 +353,7 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
       await setNextAttempt(engine, row, until);
       return { kind: 'waiting', reason: 'judge_running' };
     }
-    await finish(engine, row, row.attempts, { state: 'failed', reason: 'judge_outcome_unknown', nextAttemptAt: null, judged: judgedInput });
-    // Its attempts are used up, so nothing but a new backfill picks the page up again.
-    await engine.executeRaw(
-      `UPDATE chronicle_page_state SET attempts=GREATEST(attempts, COALESCE(max_attempts, 0), $5::int)
-        WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4 AND state='failed'`, [...key(row), CHRONICLE_DEFAULTS.maxAttempts]);
-    return done('failed', 'judge_outcome_unknown');
+    return paidForNothing(row.attempts);
   }
   if (!invite && auto && earlier.state === 'new') {
     const prior = await failedAttemptsOnSameInput(engine, row, judgedInput.inputHash);
@@ -356,8 +369,10 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
   }
   rethrowIfAborted(ctx.signal, 'chronicle_extract aborted');
   const attempts = campaignAttempt(row) ? row.attempts : (await engine.executeRaw<{ attempts: number }>(
-    `UPDATE chronicle_page_state SET attempts=attempts+1 WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4 RETURNING attempts`,
-    [...key(row)]))[0].attempts;
+    `UPDATE chronicle_page_state SET attempts=attempts+1 WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4 AND attempts=$5 RETURNING attempts`,
+    [...key(row), row.attempts]))[0]?.attempts;
+  // This run outlived its lease and another one counted its own attempt: the row is that run's now.
+  if (attempts === undefined) return { kind: 'waiting', reason: 'judge_running' };
   const maxAttempts = rowMaxAttempts(row);
   // #6199: a campaign row runs under its stamped cap, whatever the settings or gate say now.
   const stampedCap = row.pricing_policy === CAMPAIGN_PRICING_POLICY && row.attempt_cap_usd != null ? Number(row.attempt_cap_usd) : undefined;
@@ -372,7 +387,7 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
   const parent = getCurrentBudgetTracker();
   rethrowIfAborted(ctx.signal, 'chronicle_extract aborted');
   // A run that outlived its lease finds the row taken over (another attempt, or an outcome) and makes no call.
-  const ticket = paid && earlier.state === 'new' ? await beginPaidCall(engine, paid, row.content_hash, async tx => (await tx.executeRaw(
+  const ticket = paid && earlier.state === 'new' ? await beginPaidCall(engine, paid, { contentHash: row.content_hash, purgeEpoch }, async tx => (await tx.executeRaw(
     `SELECT 1 FROM chronicle_page_state WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4 AND attempts=$5 AND state IN ('pending','failed') FOR UPDATE`,
     [...key(row), attempts])).length > 0) : null;
   if (paid && earlier.state === 'new' && !ticket) return { kind: 'waiting', reason: 'judge_running' };
@@ -412,7 +427,16 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
     return done(failure.state, failure.reason, { ...judged, malformed: failure.malformed });
   }
 
-  if (paid && ticket) await savePaidAnswer(engine, paid, row.slug, ticket, JSON.stringify({ events: result?.events ?? [] }), tx => recordCost(tx, row, attempts, spend.costUsd));
+  if (paid && ticket) await savePaidAnswer(engine, paid, row.slug, ticket, JSON.stringify({ events: result?.events ?? [] }), {
+    also: tx => recordCost(tx, row, attempts, spend.costUsd),
+    // An edit below what the model reads leaves the question as it was.
+    async sameInput(tx) {
+      const current = await tx.readPageSnapshot(row.slug, { sourceId: row.source_id });
+      if (!current || Number(current.page.id) !== Number(row.page_id)) return false;
+      const read = await judgePage(tx, current);
+      return inputOf(chronicleJudgeContext(read.page, read.lastMessage).input, await pinDepth(tx, current)).inputHash === judgedInput.inputHash;
+    },
+  });
 
   const proposals = result?.events ?? [];
   const built = buildChronicleEvents(proposals, judgeCtx,
@@ -423,7 +447,7 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
   let generation;
   try {
     generation = await throughConnectionLoss(engine, () => publishChronicleGeneration(engine, {
-      sourceId: row.source_id, pin, decisionRequestId: row.request_id, maintenance: ctx.maintenance, signal: ctx.signal,
+      sourceId: row.source_id, pin: paid ? { ...pin, purgeEpoch } : pin, decisionRequestId: row.request_id, maintenance: ctx.maintenance, signal: ctx.signal,
       events: invite ? markInviteEvents(events) : events, replaces: replacesPreviousGeneration(built, truncated),
     }));
   } catch (error) {
@@ -431,6 +455,9 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
     console.warn(`[chronicle] ${row.slug}: publishing events failed (${error instanceof Error ? error.message : String(error)}); the row retries with backoff. Run now: gbrain dream --phase chronicle`);
     await finish(engine, row, attempts, { state: 'failed', reason: 'publish_error', nextAttemptAt: backoff(attempts, now, maxAttempts), ...cost });
     return done('failed', 'publish_error', { ...judged, dropped });
+  }
+  if (generation.superseded && paid && await readPurgeEpoch(engine, row.source_id) !== purgeEpoch) {
+    return paidForNothing(attempts, { ...judged, written: generation.written.length, dropped }, cost);
   }
   if (generation.superseded) {
     await finish(engine, row, attempts, { state: 'skipped', reason: 'superseded', nextAttemptAt: null, events: generation.written, judged: invite ? undefined : judgedInput, ...cost });

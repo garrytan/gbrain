@@ -153,7 +153,7 @@ export async function publishChronicleGeneration(engine: BrainEngine, opts: {
   const result: ChronicleGenerationResult = { written: [], retired: [], protected: [] };
   if (opts.signal?.aborted) { const e = new Error('aborted'); e.name = 'AbortError'; throw e; }
   const key = { kind: CHRONICLE_EVENT_KIND, sourceId, ownerKey: chronicleOwnerKey(depthSlug) };
-  const context: ChronicleGenerationContext = { decisionRequestId: opts.decisionRequestId };
+  const context: ChronicleGenerationContext = { decisionRequestId: opts.decisionRequestId, ...(pin?.purgeEpoch != null ? { purgeEpoch: pin.purgeEpoch } : {}) };
   let input: InputState | null = null;
   const items: ProposedItem[] = [];
   const members = new Map<string, { event: BuiltChronicleEvent; verdict: Extract<TargetVerdict, { write: true }>; markdown: string }>();
