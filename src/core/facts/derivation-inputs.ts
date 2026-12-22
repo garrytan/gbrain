@@ -12,6 +12,7 @@
 
 import type { BrainEngine } from '../engine.ts';
 import { noteBelief } from '../belief/ledger.ts';
+import { RETENTION_CASCADE_PAGE_SQL } from '../engine-sql/derived-purge-filter.ts';
 import { extractedFromPageSql } from './gone-page-facts.ts';
 
 /** A row reference: `table` is the owning table name, `id` its primary key (stringified). */
@@ -50,8 +51,20 @@ export interface DerivedRow { table: string; id: string; depth: number }
  * `limit` rows and `maxDepth` hops. `truncated` is true when a bound stopped
  * the walk; the caller reports the remainder as unverified.
  */
+export type DerivedPageFilter = (candidatePageIds: readonly number[], cascadedPageIds: readonly number[]) => Promise<Set<number>>;
+
+export interface DerivedWalkOpts {
+  limit?: number;
+  maxDepth?: number;
+  excludeOwnOf?: { sourceId: string; slugs: readonly string[]; pageIds?: readonly number[]; includeUnfencedAbout?: boolean };
+  /** #13501: Retention expiry only cascades to restatements (atoms/events) and synthesized concepts, stopping at live entity/pattern/note pages. */
+  retentionOnlyRestatements?: boolean;
+  /** #13501: Explicit purge filter returning the subset of candidate page IDs that carry or may carry purged content. */
+  filterPageIds?: DerivedPageFilter;
+}
+
 export async function derivedRowsFrom(engine: BrainEngine, inputs: readonly DerivationRef[],
-  opts: { limit?: number; maxDepth?: number; excludeOwnOf?: { sourceId: string; slugs: readonly string[]; pageIds?: readonly number[]; includeUnfencedAbout?: boolean } } = {}): Promise<{ rows: DerivedRow[]; truncated: boolean }> {
+  opts: DerivedWalkOpts = {}): Promise<{ rows: DerivedRow[]; truncated: boolean }> {
   const limit = opts.limit ?? 1_000, maxDepth = opts.maxDepth ?? 8;
   const seen = new Set(inputs.map(i => `${i.table}:${i.id}`));
   const ownSource = opts.excludeOwnOf && (opts.excludeOwnOf.slugs.length > 0 || (opts.excludeOwnOf.pageIds?.length ?? 0) > 0)
@@ -59,10 +72,22 @@ export async function derivedRowsFrom(engine: BrainEngine, inputs: readonly Deri
   const ownSlugs = opts.excludeOwnOf?.slugs ?? [];
   const ownPageIds = opts.excludeOwnOf?.pageIds ?? [];
   const includeUnfencedAbout = opts.excludeOwnOf?.includeUnfencedAbout === true;
+  const retentionPageClause = opts.retentionOnlyRestatements
+    ? `(d.derived_table <> 'pages' OR EXISTS (
+        SELECT 1 FROM pages dp
+         WHERE dp.id = (CASE WHEN d.derived_id ~ '^[0-9]{1,18}$' THEN d.derived_id::bigint END)
+           AND ${RETENTION_CASCADE_PAGE_SQL('dp')}
+      ))`
+    : '';
+  const cascadedPageIds = new Set<number>();
+  for (const i of inputs) {
+    if (i.table === 'pages' && /^\d+$/.test(String(i.id))) cascadedPageIds.add(Number(i.id));
+  }
+  const sparedAtCascadeSize = new Map<string, number>();
   const rows: DerivedRow[] = [];
   let frontier = inputs.map(refKey);
   for (let depth = 1; frontier.length && depth <= maxDepth; depth++) {
-    const fetchLimit = (limit - rows.length) + seen.size + 1;
+    const fetchLimit = (limit - rows.length) + seen.size + sparedAtCascadeSize.size + 1;
     const frontierJson = JSON.stringify(frontier.map(f => ({ input_table: f.table, input_id: f.id })));
     const next = await engine.executeRaw<{ derived_table: string; derived_id: string }>(
       ownSource
@@ -88,18 +113,41 @@ export async function derivedRowsFrom(engine: BrainEngine, inputs: readonly Deri
            WHERE own.id=(CASE WHEN d.derived_id ~ '^[0-9]{1,18}$' THEN d.derived_id::bigint END)
              AND own.page_id=ANY($5::int[])
         ))
-      )
+      )${retentionPageClause ? ` AND ${retentionPageClause}` : ''}
       ORDER BY d.derived_table,d.derived_id LIMIT $2`
         : `SELECT DISTINCT d.derived_table,d.derived_id
       FROM derivation_inputs d JOIN jsonb_to_recordset($1::text::jsonb) AS f(input_table text,input_id text)
         ON d.input_table=f.input_table AND d.input_id=f.input_id
+      ${retentionPageClause ? `WHERE ${retentionPageClause}` : ''}
       ORDER BY d.derived_table,d.derived_id LIMIT $2`,
       ownSource ? [frontierJson, fetchLimit, ownSource, ownSlugs, ownPageIds, includeUnfencedAbout] : [frontierJson, fetchLimit],
     );
+    let keepPageIds: Set<number> | null = null;
+    if (opts.filterPageIds) {
+      const candidateIds: number[] = [];
+      for (const r of next) {
+        if (r.derived_table !== 'pages' || !/^\d+$/.test(r.derived_id)) continue;
+        const key = `pages:${r.derived_id}`;
+        if (seen.has(key)) continue;
+        if (sparedAtCascadeSize.get(key) === cascadedPageIds.size) continue;
+        candidateIds.push(Number(r.derived_id));
+      }
+      keepPageIds = candidateIds.length ? await opts.filterPageIds(candidateIds, [...cascadedPageIds]) : new Set<number>();
+    }
     frontier = [];
     for (const r of next) {
       const key = `${r.derived_table}:${r.derived_id}`;
       if (seen.has(key)) continue;
+      if (opts.filterPageIds && r.derived_table === 'pages' && /^\d+$/.test(r.derived_id)) {
+        const pid = Number(r.derived_id);
+        if (sparedAtCascadeSize.get(key) === cascadedPageIds.size) continue;
+        if (!keepPageIds!.has(pid)) {
+          sparedAtCascadeSize.set(key, cascadedPageIds.size);
+          continue;
+        }
+        sparedAtCascadeSize.delete(key);
+        cascadedPageIds.add(pid);
+      }
       seen.add(key);
       if (rows.length >= limit) return { rows, truncated: true };
       rows.push({ table: r.derived_table, id: r.derived_id, depth });

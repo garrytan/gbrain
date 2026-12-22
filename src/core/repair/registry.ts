@@ -54,6 +54,7 @@ import { embeddingEffectsRepair } from './embedding-effects.ts';
 import { googleFileModesRepair } from './google-file-modes.ts';
 import { staleAtomsRepair } from './stale-atoms.ts';
 import { atomsRestoreRepair } from './atoms-restore.ts';
+import { hiddenDerivedPagesRepair } from './hidden-derived-pages.ts';
 import { atomFenceRowsRepair } from './atom-fence-rows.ts';
 import { extractorFactsRepair } from './extractor-facts.ts';
 import { unwithdrawnFactsRepair } from './unwithdrawn-facts.ts';
@@ -238,6 +239,13 @@ const SPECS: Record<RepairKind, Omit<RepairKindSpec, 'kind'>> = {
       + 'generations are kept. Preview-bound: --apply --expect <hash> restores exactly the previewed set (managed: one revision-bound request per atom '
       + 'that writes the canonical file back, its request id in the outcome); an atom that changed since reports changed_since_preview and stays deleted. '
       + 'The purge holds these atoms for 30 days after deletion. Runs only when named; never on upgrade.',
+  },
+  'hidden-derived-pages': {
+    handler: hiddenDerivedPagesRepair, embeds: 'effect', checks: [], explicit_only: true, preview_bound: true,
+    summary: 'Restore standalone derived pages (dream patterns, entity pages, saved answers, notes) wrongly hidden by an input-purge cascade, '
+      + 'and clear stale needs_rederive marks left on restored pages (#13501). Preview prints exact restorable and held counts with a preview hash; '
+      + '--apply --expect <hash> restores exactly the previewed set and their own non-purged facts/takes, while keeping synthesized concepts, '
+      + 'restatements (atoms/events), and any page referencing explicit page_purges or fact_purges tombstones hidden. Runs only when named; never on upgrade.',
   },
   'atom-fence-rows': {
     handler: atomFenceRowsRepair, embeds: 'effect', checks: ['atom_fence_rows'], explicit_only: true, preview_bound: true,

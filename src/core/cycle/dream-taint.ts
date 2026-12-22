@@ -79,3 +79,58 @@ export function patternsDerivation(submitted: Array<{ taint?: TaintInput }>): De
   const trust = derivedWriteTrust({ channel: 'derive:patterns', inputs, lowerTo: inputs.length < submitted.length ? ['unknown'] : [] });
   return { trust, inputs, declaration: declareDerivation(trust, inputs) };
 }
+
+const WIKILINK_RE = /\[\[([^\[\]|#]+)(?:[|#][^\[\]]*)?\]\]/g;
+
+/** Extract normalized cited reflection slugs from markdown text (wikilinks and boundary-matched slug mentions). */
+export function extractCitedSlugs(text: string, candidates: readonly string[]): Set<string> {
+  const cited = new Set<string>();
+  if (!text || !candidates.length) return cited;
+  const candidateByLower = new Map<string, string>();
+  for (const slug of candidates) {
+    const lower = slug.trim().toLowerCase();
+    if (lower) candidateByLower.set(lower, slug);
+  }
+  for (const match of text.matchAll(WIKILINK_RE)) {
+    const raw = (match[1] ?? '').trim().replace(/\.md$/i, '').toLowerCase();
+    const hit = candidateByLower.get(raw);
+    if (hit) cited.add(hit);
+  }
+  const lowerText = text.toLowerCase();
+  for (const [lowerSlug, slug] of candidateByLower) {
+    if (cited.has(slug)) continue;
+    let idx = lowerText.indexOf(lowerSlug);
+    while (idx >= 0) {
+      const before = idx > 0 ? lowerText[idx - 1]! : '';
+      const after = idx + lowerSlug.length < lowerText.length ? lowerText[idx + lowerSlug.length]! : '';
+      const boundaryBefore = !before || !/[a-z0-9_/-]/.test(before);
+      const boundaryAfter = !after || !/[a-z0-9_/-]/.test(after);
+      if (boundaryBefore && boundaryAfter) {
+        cited.add(slug);
+        break;
+      }
+      idx = lowerText.indexOf(lowerSlug, idx + 1);
+    }
+  }
+  return cited;
+}
+
+/**
+ * #13501: Per-page derivation for a pattern page written during a patterns pass.
+ * Trust tier stays conservative over every reflection placed in the prompt (ENG-3),
+ * while recorded `derivation_inputs` narrow to the reflections the page actually cites
+ * (falling back fail-closed to all submitted reflections if the page cites none).
+ */
+export function patternsPageDerivation(
+  submitted: Array<{ slug: string; taint?: TaintInput }>,
+  pageText: string,
+): Derivation & { declaration: DerivationDeclaration } {
+  const allInputs = submitted.flatMap(r => (r.taint ? [r.taint] : []));
+  const trust = derivedWriteTrust({ channel: 'derive:patterns', inputs: allInputs, lowerTo: allInputs.length < submitted.length ? ['unknown'] : [] });
+  const citedSlugs = extractCitedSlugs(pageText, submitted.map(r => r.slug));
+  const citedInputs = citedSlugs.size
+    ? submitted.filter(r => citedSlugs.has(r.slug)).flatMap(r => (r.taint ? [r.taint] : []))
+    : [];
+  const inputs = citedInputs.length ? citedInputs : allInputs;
+  return { trust, inputs, declaration: declareDerivation(trust, inputs) };
+}
