@@ -133,9 +133,7 @@ const extract_facts: Operation = {
     // wrong-timestamp bug the param exists to fix.
     let validFrom: Date | undefined;
     if (p.valid_from !== undefined && p.valid_from !== null) {
-      const { loadDateReading } = await import('../date-reading.ts');
-      const { readWrittenDate } = await import('../written-date.ts');
-      const d = readWrittenDate(String(p.valid_from), await loadDateReading(ctx.engine))?.date;
+      const d = await (await import('../date-reading.ts')).readDateInput(ctx.engine, String(p.valid_from));
       if (!d) {
         throw invalidParam(ctx, 'extract_facts', 'valid_from',
           `invalid valid_from: "${String(p.valid_from)}" — expected a parseable ISO 8601 datetime`,

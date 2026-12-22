@@ -828,6 +828,7 @@ src/core/write-gate-scan.ts	SPECS	field	STREAM
 src/core/write-gate-scan.ts	SPECS	sql	STREAM	
 src/core/write-gate.ts	assessPageForGate	field	STREAM	
 src/core/write-through.ts	writePageThrough	call:serializePageToMarkdown	SEGW	
+src/core/written-date-report.ts	scanWrittenDates	sql	INLINE	sync notice and doctor effective_date_health (#13158): the SQL reads inline pages only and returns their facts tables and dated lines, never a whole body
 src/eval/brainbench/metrics/trust-reads.ts	canaryHeld	sql	STREAM	
 src/eval/brainbench/metrics/trust-reads.ts	canaryPersisted	sql	STREAM	
 src/eval/chronicle/harness.ts	seedChronicleEvalCorpus	call:putPage	SEGW	

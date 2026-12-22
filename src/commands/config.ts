@@ -1337,14 +1337,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       }
     }
 
-    if (key === 'brain.date_order') {
-      const { DATE_ORDERS, isDateOrder } = await import('../core/written-date.ts');
-      if (!isDateOrder(value)) {
-        console.error(`[config] brain.date_order must be ${DATE_ORDERS.join(' or ')} (got '${value}'). Nothing was written.`);
-        process.exit(1);
-      }
-    }
-
+    if (key === 'brain.date_order') (await import('./config/date-order-value.ts')).refuseUnknownDateOrder(value); // #13158
     // #5363: the consolidate phase falls back to 0.85 on a malformed value;
     // refuse it here, where the operator can fix it.
     if (key === 'cycle.consolidate.cluster_threshold') {

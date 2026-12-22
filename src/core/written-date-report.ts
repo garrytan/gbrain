@@ -9,14 +9,14 @@ import type { Notice } from './agent-output.ts';
 import { computeEffectiveDate, formatBrainDay, pageDateNotes, type PageDateNote } from './effective-date.ts';
 import { parseFrontmatter } from './backfill-effective-date.ts';
 import { loadDateReading } from './date-reading.ts';
-import { factsFenceView } from './facts-fence.ts';
+import { parseFactsFence } from './facts-fence.ts';
 import { readFactDateCell } from './facts/extract-from-fence.ts';
 import { isDatedTimelineLine } from './timeline-citations.ts';
 import { readWrittenDate, type DateReading } from './written-date.ts';
 
 export const WRITTEN_DATE_UNCLEAR = 'written_date_unclear';
 export const WRITTEN_DATE_DOCS = 'docs/guides/time-aware-recall.md#dates-you-write';
-/** Newest pages one scan reads: every page's date fields, and the bodies of the pages with a facts table or a dated line. */
+/** Newest pages one scan reads: their date fields, and the facts tables and dated lines of their bodies. */
 export const WRITTEN_DATE_PAGES = 20_000;
 export const WRITTEN_DATE_BODY_PAGES = 1_000;
 const EXAMPLES = 3;
@@ -80,14 +80,15 @@ export async function scanWrittenDates(engine: BrainEngine, scope: { sourceIds?:
     if (current && current !== stored) add(report.pages_moved, `${page.slug} (stored ${stored}, its ${now.source === 'filename' ? 'filename' : 'date field'} says ${current})`);
   }
 
-  const tables = await engine.executeRaw<{ source_id: string; slug: string; compiled_truth: string | null; timeline: string | null }>(
-    `SELECT p.source_id, p.slug, p.compiled_truth, p.timeline FROM pages p
-      WHERE ${scoped} AND p.body_storage = 'inline' AND (EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug AND f.row_num IS NOT NULL)
-        OR (COALESCE($2::text[]::text, $3::text) IS NOT NULL AND strpos(COALESCE(p.compiled_truth, '') || COALESCE(p.timeline, ''), 'gbrain:facts:begin') > 0))
-      ORDER BY p.id DESC LIMIT ${WRITTEN_DATE_BODY_PAGES}`, bound);
+  // Both reads return only the facts tables and the dated lines, never a whole body, and only of inline pages.
+  const tables = await engine.executeRaw<{ source_id: string; slug: string; tables: string[] }>(
+    `SELECT source_id, slug, ARRAY(SELECT (regexp_matches(body, '(<!--- gbrain:facts:begin -->.*?<!--- gbrain:facts:end -->)', 'g'))[1]) AS tables
+       FROM (SELECT p.source_id, p.slug, COALESCE(p.compiled_truth, '') || E'\\n' || COALESCE(p.timeline, '') AS body FROM pages p
+         WHERE ${scoped} AND p.body_storage = 'inline' AND (EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug AND f.row_num IS NOT NULL)
+           OR (COALESCE($2::text[]::text, $3::text) IS NOT NULL AND strpos(COALESCE(p.compiled_truth, '') || COALESCE(p.timeline, ''), 'gbrain:facts:begin') > 0))
+         ORDER BY p.id DESC LIMIT ${WRITTEN_DATE_BODY_PAGES}) p`, bound);
   for (const page of tables) {
-    const view = factsFenceView(page);
-    const rows = [...view.body.facts, ...view.timeline.facts]
+    const rows = page.tables.flatMap(table => parseFactsFence(table).facts)
       .filter(row => [row.validFrom, row.validUntil].some(cell => cell && /\d/.test(cell) && !readWrittenDate(cell)?.settled));
     if (!rows.length) continue;
     const stored = new Map((await engine.executeRaw<{ row_num: number; valid_from: string | null; valid_until: string | null }>(
@@ -106,16 +107,14 @@ export async function scanWrittenDates(engine: BrainEngine, scope: { sourceIds?:
     }
   }
 
-  const lines = await engine.executeRaw<{ slug: string; body: string }>(
-    `SELECT slug, body FROM (SELECT p.slug, COALESCE(p.compiled_truth, '') || E'\\n' || COALESCE(p.timeline, '') AS body FROM pages p
-      WHERE ${scoped} AND p.body_storage = 'inline' ORDER BY p.id DESC LIMIT ${WRITTEN_DATE_BODY_PAGES}) p
-      WHERE body ~ E'(^|\\n)[ \\t]*(- *)?[*][*][^*\\n]*[0-9][^*\\n]*[*][*][ \\t]*[|–—-]'`, bound);
-  for (const page of lines) {
-    for (const line of page.body.split('\n')) {
-      const text = isDatedTimelineLine(line) ? undefined : DATED_LINE_RE.exec(line)?.[1]?.trim();
-      const read = text ? readWrittenDate(text, dates) : null;
-      if (read?.wholeDay && !read.loose) add(report.timeline_skipped, `${page.slug} (${text})`);
-    }
+  const lines = await engine.executeRaw<{ slug: string; line: string }>(
+    `SELECT slug, (regexp_matches(body, '^([ \\t]*(?:- *)?[*][*][^*\\n]*[0-9][^*\\n]*[*][*][ \\t]*[|–—-][^\\n]{0,40})', 'gn'))[1] AS line
+       FROM (SELECT p.slug, COALESCE(p.compiled_truth, '') || E'\\n' || COALESCE(p.timeline, '') AS body FROM pages p
+         WHERE ${scoped} AND p.body_storage = 'inline' ORDER BY p.id DESC LIMIT ${WRITTEN_DATE_BODY_PAGES}) p`, bound);
+  for (const { slug, line } of lines) {
+    const text = isDatedTimelineLine(line) ? undefined : DATED_LINE_RE.exec(line)?.[1]?.trim();
+    const read = text ? readWrittenDate(text, dates) : null;
+    if (read?.wholeDay && !read.loose) add(report.timeline_skipped, `${slug} (${text})`);
   }
   return report;
 }

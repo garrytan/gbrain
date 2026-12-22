@@ -4,7 +4,7 @@
  */
 import type { BrainEngine } from './engine.ts';
 import { isValidTimeZone } from './effective-date.ts';
-import { DATE_ORDERS, isDateOrder, type DateOrder, type DateReading } from './written-date.ts';
+import { DATE_ORDERS, isDateOrder, readWrittenDate, type DateOrder, type DateReading } from './written-date.ts';
 
 type ConfigReader = Pick<BrainEngine, 'getConfig'>;
 
@@ -33,4 +33,9 @@ async function loadDateOrder(engine: ConfigReader): Promise<DateOrder | undefine
 export async function loadDateReading(engine: ConfigReader): Promise<DateReading> {
   const [timeZone, dateOrder] = await Promise.all([loadBrainTimeZone(engine), loadDateOrder(engine)]);
   return { timeZone, dateOrder };
+}
+
+/** One date a caller gave as text, read as this brain reads a page's; undefined when it names none. */
+export async function readDateInput(engine: ConfigReader, text: string): Promise<Date | undefined> {
+  return readWrittenDate(text, await loadDateReading(engine))?.date;
 }
