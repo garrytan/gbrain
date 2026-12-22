@@ -307,7 +307,7 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
   const onDisk = p.targetHash === p.inputHash ? readImportBytes(path) : null;
   if (onDisk && sha256(onDisk) !== p.targetHash) throw targetChanged();
   const kept = !onDisk || code || image || dbOnly ? onDisk
-    : keptImportFile(onDisk, { sourcePath: p.sourcePath, slug: row.slug, page: ready.parsedPage!, tags, snapshot, activePack: p.activePack, infers: true });
+    : keptImportFile(onDisk, { sourcePath: p.sourcePath, slug: row.slug, page: ready.parsedPage!, beforeOverlay: ready.beforeOverlay, tags, snapshot, activePack: p.activePack, infers: true });
   const published = kept ?? (dbOnly ? content : rendered);
   const ownerCommits = kept !== null && !image && belongsToGitCheckout(root) && secretOnlyInRawText(kept.toString(), String(dbOnly ? content : rendered))
     && !await committedBlob(root, path);

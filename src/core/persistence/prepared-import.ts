@@ -20,6 +20,8 @@ export interface PreparedImportApplied { pageId?: number; sealed: boolean; chunk
 export interface PreparedContentImport {
   slug: string;
   parsedPage: ParsedPage;
+  /** #13398: the page's text before its withdrawn facts were struck and its purged rows left out, which renders the whole table again. */
+  beforeOverlay?: Pick<ParsedPage, 'compiled_truth' | 'timeline'>;
   observedRevision: string | null;
   noop: boolean;
   /** The imported content hash, when apply writes the page (`coordinated` callers verify their read-back against it). */
