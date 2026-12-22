@@ -16,7 +16,6 @@ set -euo pipefail
   exit 1
 }
 messages="$HOME/Library/Messages"
-[ ! -e "$messages/chat.db" ] || { echo "there is already a Messages database here; nothing was changed" >&2; exit 1; }
 
 repo="$(cd "$(dirname "$0")/../../.." && pwd)"
 work="$(mktemp -d)"
@@ -36,6 +35,12 @@ die() { echo "FAILED: $*" >&2; exit 1; }
 designated() { codesign -d -r- "$app" 2>&1 | grep '^designated'; }
 
 step "a made-up Messages database"
+# macOS makes an empty database on a new machine. One with messages in it is somebody's, and stops the run.
+if [ -e "$messages/chat.db" ]; then
+  [ "$(sqlite3 -readonly "$messages/chat.db" 'SELECT count(*) FROM message')" = 0 ] || die "there are already messages here; nothing was changed"
+  mkdir "$work/empty-messages"
+  find "$messages" -mindepth 1 -maxdepth 1 -exec mv {} "$work/empty-messages/" \;
+fi
 mkdir -p "$messages/Attachments/a/1" "$messages/Attachments/b/2" "$messages/Attachments/c/3"
 python3 - "$messages" "$work" <<'PY'
 import sqlite3, sys

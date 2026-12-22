@@ -1136,6 +1136,13 @@
         "thinClient": "refuse",
         "thinClientRoutedSubcommands": []
       },
+      "imessage-attachment": {
+        "hasSwitchCase": true,
+        "phase": "post-connect",
+        "preConnectRules": [],
+        "thinClient": "refuse",
+        "thinClientRoutedSubcommands": []
+      },
       "import": {
         "hasSwitchCase": true,
         "phase": "post-connect",
