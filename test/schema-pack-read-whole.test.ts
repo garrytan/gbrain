@@ -90,6 +90,11 @@ describe('what cannot be placed is refused with its line', () => {
     ['a # inside quotes in a value YAML cannot read', `${HEAD}description: Note: "farmer #42 needs a bed" # note\n${TYPES}`, 5],
     ['a # inside single quotes in a value YAML cannot read', `${HEAD}description: Note: 'farmer #42' # note\n${TYPES}`, 5],
     ['a # inside quotes in a value YAML would cut there', `${HEAD}description: See "issue # 4" before filing\n${TYPES}`, 5],
+    ['a # inside single quotes in a rule', `${HEAD}link_types:\n  - name: grown_in\n    inference:\n      regex: ^see 'issue #42'$\n`, 8],
+    ['a # inside quotes that close far away', `${HEAD}description: See "issue #42 ${'z'.repeat(5000)}" before filing\n${TYPES}`, 5],
+    ['a comma and a # inside quotes in a list over several lines', `${HEAD}takes_kinds: [\n  fact,\n  See "beds, plots # 4" x\n]\n${TYPES}`, 7],
+    ['a mistake below a bare value that could be read', `${HEAD}description: Note: old beds\n${TYPES.replace('    primitive: temporal', '     primitive: temporal')}`, 11],
+    ['a second document that starts with dashes', `${HEAD}description: a\n---\n---#42 additional data\n`, 6],
     ['a block of text repeated through an anchor, which YAML gives a line break', `${HEAD}link_types:\n  - name: grown_in\n    inference:\n      regex: &p |\n        ^bed$\n  - name: next_to\n    inference:\n      regex: *p\n`, 8],
     ['an explicit null document', `${HEAD}description: a\n--- null\n`, 6],
     ...['0x20000000000001', '9007199254740993', '1.00000000000000000001'].map(n => [`the number ${n}, whose digits would be rounded`, `${HEAD}page_types:\n  - name: bed\n    primitive: entity\n    subtypes:\n      - name: old\n        when:\n          frontmatter_field: external_id\n          frontmatter_value: ${n}\n`, 12] as [string, string, number]),
@@ -119,7 +124,7 @@ describe('what cannot be placed is refused with its line', () => {
 });
 
 test('numbers with no lost digit are read', () => {
-  for (const [written, value] of [['0x10', 16], ['1e3', 1000], ['1.50', 1.5], ['-0.10', -0.1], ['9007199254740991', 9007199254740991], ['&n 12', 12]] as const) expect(parseYamlMini(`a: ${written}\n`)).toEqual({ a: value });
+  for (const [written, value] of [['0x10', 16], ['1e3', 1000], ['1.50', 1.5], ['-0.10', -0.1], ['9007199254740991', 9007199254740991], ['&n 12', 12], ['# was 15\n  12', 12]] as const) expect(parseYamlMini(`a: ${written}\n`)).toEqual({ a: value });
 });
 
 describe('a bare value older releases read, and YAML does not, keeps its text', () => {

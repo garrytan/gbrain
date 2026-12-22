@@ -175,18 +175,16 @@ const MAX_QUOTED_VALUES = 1000;
 
 function loadQuotingBareValues(content: string): unknown {
   const lines = content.split(/(\r\n|\r|\n)/);
-  const quoted = new Set<number>();
-  let first: unknown = null;
+  const quoted = new Map<number, unknown>();
   for (;;) {
     try {
       return loadOneDocument(lines.join(''));
     } catch (e) {
-      first ??= e;
       const at = e instanceof YAMLException && e.mark && e.reason !== DUPLICATE_KEY ? e.mark.line * 2 : -1;
       const m = /^(\s*(?:-\s+)*(?:[\w./-]+:\s+)?)([^\s"'#|>].*)$/.exec(lines[at] ?? '');
       // Before a `#`, a quote makes it unclear whether the text or a comment goes on; guessing could cut the value.
-      if (!m || m[1]!.trim() === '' || /["'].*\s#/.test(m[2]!) || quoted.has(at) || quoted.size >= MAX_QUOTED_VALUES) throw new Error(whereAndWhy(first));
-      quoted.add(at);
+      if (!m || m[1]!.trim() === '' || /["'].*\s#/.test(m[2]!) || quoted.has(at) || quoted.size >= MAX_QUOTED_VALUES) throw new Error(whereAndWhy(quoted.get(at) ?? quoted.get(at - 2) ?? e));
+      quoted.set(at, e);
       lines[at] = `${m[1]}${JSON.stringify(m[2]!.replace(/\s+#.*$/, '').trimEnd())}`;
     }
   }
@@ -207,9 +205,13 @@ function loadOneDocument(content: string): unknown {
           starts.push(state.position);
           return;
         }
-        const start = starts.pop()!;
+        const opened = starts.pop()!;
         if (state.kind !== 'scalar') return;
-        const text = state.input.slice(start, state.position).trim();
+        const before = /(?:\s|#[^\r\n]*[\r\n])*/y;
+        before.lastIndex = opened;
+        before.exec(state.input);
+        const start = before.lastIndex;
+        const text = state.input.slice(start, state.position).trimEnd();
         const refuse = (why: string): never => { throw new Error(`line ${lineAt(start + 1)}: ${why}`); };
         if (typeof state.result === 'number' && !readsExactly(text, state.result)) refuse(LONG_NUMBER);
         // The line break that ends a `|` or `>` block has never been part of a pack value.
@@ -218,10 +220,14 @@ function loadOneDocument(content: string): unknown {
           state.result = state.result.replace(/\n+$/, '');
         }
         // `See "issue # 4" first` is `See "issue` in YAML, and the rest would be gone after the next write.
-        if (/^[^"'|>]/.test(text) && text.split('"').length % 2 === 0) {
-          const end = start + state.input.slice(start, state.position).trimEnd().length;
-          if (/^[ \t]+#.*"/.test(state.input.slice(end, end + 1000))) refuse('a `#` inside quotes starts a comment here; put the whole value in quotes');
-        }
+        const comment = /[ \t]+#[^\r\n]*/y;
+        comment.lastIndex = start + text.length;
+        const rest = /^["'|>]/.test(text) ? null : comment.exec(state.input);
+        if (!rest) return;
+        // Counted from the start of the line, because inside `[ ]` a comma in the quotes has already split the text.
+        const line = Math.max(state.input.lastIndexOf('\n', start - 1), state.input.lastIndexOf('\r', start - 1)) + 1;
+        const quote = openQuote(state.input.slice(line, start) + text);
+        if (quote && rest[0].includes(quote)) refuse('a `#` inside quotes starts a comment here; put the whole value in quotes');
       },
     });
   } catch (e) {
@@ -238,7 +244,7 @@ function loadOneDocument(content: string): unknown {
   }
   // A closing `---` or `...` opens nothing, but `--- null` is a document that would be gone after the next write.
   const rest = documents.length > 1 ? content.slice(documents[1]!).split(/\r\n|\r|\n/) : [];
-  if (rest.some(line => !/^\s*(?:(?:---|\.\.\.)\s*)?(?:#.*)?$/.test(line))) throw new Error(`line ${lineAt(documents[1]!)}: a second document starts here; keep one`);
+  if (values.slice(1).some(value => value !== null) || rest.some(line => !/^\s*(?:(?:---|\.\.\.)(?=\s|$)\s*)?(?:#.*)?$/.test(line))) throw new Error(`line ${lineAt(documents[1]!)}: a second document starts here; keep one`);
   return values[0] ?? null;
 }
 
@@ -248,6 +254,16 @@ function whereAndWhy(e: unknown): string {
     : e.reason === 'unknown escape sequence' ? 'a double-quoted value has a backslash escape YAML does not know; use single quotes for literal text'
     : e.reason?.includes('implicit key') ? 'this line, or the one above it, is not `key: value`' : e.reason;
   return `${e.mark ? `line ${e.mark.line + 1}: ` : ''}${reason}`;
+}
+
+/** The quote still open at the end of an unquoted value; one after a letter is an apostrophe. */
+function openQuote(text: string): string {
+  let open = '';
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (open) { if (c === open) open = ''; } else if (c === '"' || (c === "'" && !/[\p{L}\p{N}]/u.test(text[i - 1] ?? ''))) open = c;
+  }
+  return open;
 }
 
 /** Whether the number holds every digit written; a long id would come back rounded and no longer match its page. */
