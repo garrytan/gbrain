@@ -18,6 +18,7 @@ import { registerLocalWriter } from '../../src/core/persistence/identity.ts';
 import { verifyFactPurge, type PurgeReceipt } from '../../src/core/facts/purge-verify.ts';
 import { planFactPurge } from '../../src/core/facts/purge.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
+import { createSegmentedPage } from '../helpers/segmented-page.ts';
 import { withEnv } from '../helpers/with-env.ts';
 
 const DB_URL = process.env.DATABASE_URL;
@@ -192,6 +193,25 @@ describe.skipIf(!DB_URL)('purge_fact mirrored timeline_entries cascade (Native P
         status: 'incomplete',
         remaining: 1,
       });
+    });
+  }, 60_000);
+
+  test('a paraphrased add_timeline_entry bullet left in inline or segmented page text keeps the purge and its --status incomplete on PG', async () => {
+    await withEnv({ GBRAIN_HOME: homeDir }, async () => {
+      const rem = await callOp(engine, tempRoot, 'remember', { entity: 'people/devon-example', fact: 'Acme Example plans a second office (PG-BODY-MARKER-E5).', provenance: 'synth-e', visibility: 'world', request_id: randomUUID() });
+      const id = Number(rem.fact_id ?? rem.id);
+      for (const slug of ['notes/pg-marker', 'notes/pg-longer-id']) await importFromContent(engine, slug, `---\ntype: "note"\ntitle: "${slug}"\n---\n# Note\n\nBody.\n`, { noEmbed: true, sourceId: 'default' });
+      await callOp(engine, tempRoot, 'add_timeline_entry', { slug: 'notes/pg-marker', date: '2026-12-22', source: 'event_fact', summary: 'Expansion talk reworded', detail: `fact_id=${id}`, request_id: randomUUID() });
+      await callOp(engine, tempRoot, 'add_timeline_entry', { slug: 'notes/pg-longer-id', date: '2026-12-22', source: 'event_fact', summary: 'Another fact', detail: `fact_id=${id}0`, request_id: randomUUID() });
+      await createSegmentedPage(engine, { slug: 'notes/pg-segmented', truth: '# Segmented\n', timeline: `- **2026-12-22** | event_fact — Reworded\n  fact_id=${id}\n` });
+
+      const dry = await callOp<{ confirm_token: string; expected_revision: string }>(engine, tempRoot, 'purge_fact', { id, dry_run: true });
+      const requestId = randomUUID();
+      const done = await callOp<PurgeReceipt>(engine, tempRoot, 'purge_fact', { id, confirm: dry.confirm_token, expected_revision: dry.expected_revision, reason: 'Page text marker check', request_id: requestId });
+      const items = [{ slug: 'notes/pg-marker' }, { slug: 'notes/pg-segmented' }];
+      expect(done).toMatchObject({ completion: 'incomplete', exit_code: 75 });
+      expect(done.stores.find((s) => s.store === 'page_fact_markers')).toMatchObject({ status: 'incomplete', remaining: 2, items });
+      expect(await callOp(engine, tempRoot, 'purge_fact', { status: true, request_id: requestId })).toMatchObject({ completion: 'incomplete', exit_code: 75, fact_markers: { status: 'incomplete', items } });
     });
   }, 60_000);
 });

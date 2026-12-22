@@ -591,8 +591,14 @@ fact's 8-character token; without a terminal it needs `--yes` and
 `--request-id`. `--match "<text>"` lists candidate ids and never purges.
 `--status --request-id <id>` reports completion: `committed` (effects such as
 the file rewrite still running, exit 10), `complete` (exit 0) or `incomplete`
-(an effect failed or a swept store still holds the claim, exit 75; retry with
-the same request id).
+(an effect failed, a swept store still holds the claim, or a page's text still
+carries the fact's timeline entry, exit 75; retry with the same request id).
+
+Purge deletes timeline rows that mirror the fact (detail `fact_id=<id>`), but not
+the bullet such an entry left in a page's text, which would file the row again.
+A live page with a line reading `fact_id=<id>` is reported as `page_fact_markers`
+with its slug, and the purge stays `incomplete`. Edit the entry out of each named
+page, then run `--status` again. Saved versions of the page can still hold it.
 
 **The receipt lists residuals first.** Purge removes content from live stores;
 it is not physical erasure. Out of its reach, and named in every receipt: the

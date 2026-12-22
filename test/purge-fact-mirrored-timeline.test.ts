@@ -18,6 +18,8 @@ import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { verifyFactPurge, type PurgeReceipt } from '../src/core/facts/purge-verify.ts';
 import { planFactPurge } from '../src/core/facts/purge.ts';
 import { replayPurgesInRestore, type PurgeMirrorLine } from '../src/core/belief/purge-mirror.ts';
+import { createSegmentedPage } from './helpers/segmented-page.ts';
+import { SEGMENT_MAX_BYTES } from '../src/core/page-body/limits.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const opsByName = new Map(operations.map((o) => [o.name, o]));
@@ -407,6 +409,63 @@ describe('purge_fact mirrored timeline_entries cascade (PGLite)', () => {
       expect((await engine.executeRaw(`SELECT derived_id FROM needs_rederive WHERE derived_table='pages' AND derived_id=$1`, [String(derivedChild!.id)])).length).toBe(1);
       expect((await engine.executeRaw(`SELECT slug FROM pages WHERE source_id='default' AND search_vector @@ plainto_tsquery('english', 'REPLAYVECTOR77')`)).length).toBe(0);
       expect((await engine.searchKeyword('REPLAYVECTOR77', { sourceId: 'default' })).length).toBe(0);
+    });
+  }, 30_000);
+
+  type Purged = PurgeReceipt & { completion: string; exit_code: number; request_id: string };
+  type Status = { completion: string; exit_code: number; fact_markers?: { status: string; items?: unknown[] }; next?: string[] };
+
+  async function purgeMirrored(id: number): Promise<{ dry: PurgeReceipt; done: Purged; again: () => Promise<Status>; status: () => Promise<Status> }> {
+    const dry = await callOp(engine, 'purge_fact', { id, dry_run: true }) as unknown as PurgeReceipt & { confirm_token: string; expected_revision: string };
+    const params = { id, confirm: dry.confirm_token, expected_revision: dry.expected_revision, reason: 'Page text marker check', request_id: randomUUID() };
+    const done = await callOp(engine, 'purge_fact', params) as unknown as Purged;
+    return { dry, done, again: () => callOp<Status>(engine, 'purge_fact', params), status: () => callOp<Status>(engine, 'purge_fact', { status: true, request_id: params.request_id }) };
+  }
+
+  test('a paraphrased add_timeline_entry bullet left in the page text keeps the purge incomplete until it is edited out', async () => {
+    await withEnv({ GBRAIN_HOME: homeDir }, async () => {
+      const remH = await callOp(engine, 'remember', { entity: 'people/alice-example', fact: 'Acme Example plans a second office (BODY-MARKER-H8).', provenance: 'synth-h', visibility: 'world', request_id: randomUUID() });
+      const factIdH = Number(remH.fact_id ?? remH.id);
+      await callOp(engine, 'add_timeline_entry', { slug: 'people/bob-example', date: '2026-12-22', source: 'event_fact', summary: 'Expansion talk reworded PARAPHRASE88', detail: `fact_id=${factIdH}`, request_id: randomUUID() });
+      await callOp(engine, 'add_timeline_entry', { slug: 'people/alice-example', date: '2026-12-22', source: 'event_fact', summary: 'Prefix neighbour in page text', detail: `fact_id=${factIdH}0`, request_id: randomUUID() });
+      const bob = await engine.getPage('people/bob-example', { sourceId: 'default' });
+      const bullet = /^- \*\*2026-12-22\*\*[^\n]*PARAPHRASE88\n\s+fact_id=\d+$/m.exec(`${bob!.compiled_truth}\n${bob!.timeline}`)?.[0];
+      expect(bullet).toBeTruthy();
+
+      const { dry, done, again, status } = await purgeMirrored(factIdH);
+      expect({ completion: done.completion, exit_code: done.exit_code }).toEqual({ completion: 'incomplete', exit_code: 75 });
+      expect(dry.residuals.find((r) => r.store === 'page_fact_markers')).toMatchObject({ remaining: 1, items: [{ slug: 'people/bob-example' }] });
+      expect(done.stores.find((s) => s.store === 'mirrored_timeline_entries')).toMatchObject({ status: 'deleted', removed: 1 });
+      expect(done.residuals.find((r) => r.store === 'page_fact_markers')).toMatchObject({ status: 'incomplete', reason: 'source_prose', remaining: 1, items: [{ slug: 'people/bob-example' }] });
+      for (const later of [await status(), await again()]) {
+        expect(later).toMatchObject({ completion: 'incomplete', exit_code: 75, fact_markers: { status: 'incomplete', items: [{ slug: 'people/bob-example' }] } });
+        expect(later.next?.join('\n')).toContain('people/bob-example');
+      }
+
+      const page = await callOp<{ revision: string }>(engine, 'get_page', { slug: 'people/bob-example', include_content: true });
+      await callOp(engine, 'edit_page', { slug: 'people/bob-example', edits: [{ old_text: bullet!, new_text: '' }], expected_revision: page.revision, request_id: randomUUID() });
+      const after = await status();
+      expect(after.fact_markers).toMatchObject({ status: 'not_present' });
+      expect(after.completion).not.toBe('incomplete');
+      expect(after.exit_code).not.toBe(75);
+    });
+  }, 30_000);
+
+  test('a marker line in a segmented page keeps the purge incomplete, also when a segment cut splits it, and a longer id does not', async () => {
+    await withEnv({ GBRAIN_HOME: homeDir }, async () => {
+      const remI = await callOp(engine, 'remember', { entity: 'people/alice-example', fact: 'Acme Example hires a second lead (SEGMENT-MARKER-I9).', provenance: 'synth-i', visibility: 'world', request_id: randomUUID() });
+      const factIdI = Number(remI.fact_id ?? remI.id);
+      const marker = `fact_id=${factIdI}`;
+      await createSegmentedPage(engine, { slug: 'notes/segmented-split', truth: '# Split\n', timeline: `${' '.repeat(SEGMENT_MAX_BYTES - 4)}${marker}` });
+      await createSegmentedPage(engine, { slug: 'notes/segmented-line', truth: '# Line\n', timeline: `- **2026-12-22** | event_fact — Reworded hire\n  ${marker}\n- **2026-12-23** | event_fact — Later\n` });
+      await createSegmentedPage(engine, { slug: 'notes/segmented-region-end', truth: `# Region end\n\n${marker}`, timeline: '0\n' });
+      await createSegmentedPage(engine, { slug: 'notes/segmented-longer', truth: '# Longer\n', timeline: `  ${marker}0\nsee ${marker}\n` });
+
+      const { done, status } = await purgeMirrored(factIdI);
+      const slugs = (done.stores.find((s) => s.store === 'page_fact_markers')?.items as Array<{ slug: string }>).map((i) => i.slug).sort();
+      expect(slugs).toEqual(['notes/segmented-line', 'notes/segmented-region-end', 'notes/segmented-split']);
+      expect(done).toMatchObject({ completion: 'incomplete', exit_code: 75 });
+      expect(await status()).toMatchObject({ completion: 'incomplete', exit_code: 75 });
     });
   }, 30_000);
 });

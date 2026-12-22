@@ -630,10 +630,10 @@ export async function vacuumPurgedTables(raw: EngineRawRead, withQueryCache: boo
     : 'VACUUM facts, takes, timeline_entries, pages, content_chunks, page_versions, persistence_requests');
 }
 
-/** The page text stores a page purge's receipt searches for the purged page's claims. */
-export type PageProseStore = 'pages' | 'content_chunks' | 'page_versions' | 'timeline_entries';
+/** The page text stores a purge receipt searches: for a purged page's claims, or (`page_fact_markers`) for a purged fact's `fact_id=<id>` lines. */
+export type PageProseStore = 'pages' | 'content_chunks' | 'page_versions' | 'timeline_entries' | 'page_fact_markers';
 
-/** `$1` the source, `$2` the lowered needles; each lists the live pages whose own text in that store states one. */
+/** `$1` the source, `$2` the lowered needles (`page_fact_markers`: pageFactMarkerPattern); each lists the live pages whose own text in that store states one. */
 const PROSE_IN: Record<PageProseStore, string> = {
   pages: `SELECT * FROM (SELECT DISTINCT p.slug FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NULL
         AND EXISTS (SELECT 1 FROM unnest($2::text[]) n WHERE strpos(lower(p.compiled_truth),n)>0 OR strpos(lower(COALESCE(p.timeline,'')),n)>0)) q ORDER BY slug COLLATE "C" LIMIT 20`,
@@ -643,7 +643,12 @@ const PROSE_IN: Record<PageProseStore, string> = {
         AND EXISTS (SELECT 1 FROM unnest($2::text[]) n WHERE strpos(lower(v.compiled_truth),n)>0 OR strpos(lower(COALESCE(v.timeline,'')),n)>0)) q ORDER BY slug COLLATE "C" LIMIT 20`,
   timeline_entries: `SELECT * FROM (SELECT DISTINCT p.slug FROM timeline_entries t JOIN pages p ON p.id=t.page_id WHERE p.source_id=$1
         AND EXISTS (SELECT 1 FROM unnest($2::text[]) n WHERE strpos(lower(t.summary),n)>0 OR strpos(lower(COALESCE(t.detail,'')),n)>0)) q ORDER BY slug COLLATE "C" LIMIT 20`,
+  page_fact_markers: `SELECT * FROM (SELECT DISTINCT p.slug FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NULL
+        AND ((strpos(p.compiled_truth,'fact_id=')>0 AND p.compiled_truth ~ ANY($2::text[])) OR (strpos(p.timeline,'fact_id=')>0 AND p.timeline ~ ANY($2::text[])))) q ORDER BY slug COLLATE "C" LIMIT 20`,
 };
+
+/** The PostgreSQL pattern of a whole line that reads one of the `fact_id=<id>` markers, blanks around it apart. */
+export const pageFactMarkerPattern = (markers: readonly string[]): string => `(^|\\n)\\s*(${markers.join('|')})\\s*(\\n|$)`;
 
 /** purgePageReceipt: the first 20 slugs, in order, of the source's live pages whose text in `store` states one of the lowered needles. */
 export async function listPageProseHits(raw: EngineRawRead, store: PageProseStore, sourceId: string, loweredNeedles: string[]): Promise<Array<{ slug: string }>> {
