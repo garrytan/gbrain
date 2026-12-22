@@ -194,6 +194,55 @@ function parseSourceFlag(args: string[]): string | null {
   return null;
 }
 
+async function uploadAndRecordGuarded(
+  engine: BrainEngine,
+  storage: StorageBackend,
+  p: {
+    filePath: string; storagePath: string; pageSlug: string | null; filename: string;
+    mimeType: string | null; sizeBytes: number; hash: string; contentHash: string;
+    sourceId: string; targetPageId: number | null; exclusive: boolean;
+    claimRollback: Awaited<ReturnType<typeof ensureUnboundOwnerClaimed>>;
+    metadata: Record<string, unknown>;
+  },
+): Promise<OperationError | null> {
+  let uploadedNewObject = false;
+  try {
+    await uploadUnchangedFile(storage, p.storagePath, p.filePath, p.hash, p.mimeType || undefined, { exclusive: p.exclusive });
+    uploadedNewObject = p.exclusive;
+  } catch (uploadErr) {
+    if (p.exclusive && isStorageAlreadyExistsError(uploadErr) && await storedObjectMatchesHash(storage, p.storagePath, p.hash, p.sizeBytes)) {
+      // Pre-existing untracked object has identical bytes — adopt it without overwriting.
+    } else {
+      await releaseUnboundOwnerClaim(engine, p.claimRollback);
+      if (isStorageAlreadyExistsError(uploadErr)) return storagePathExistsError(p.storagePath);
+      throw uploadErr;
+    }
+  }
+  let written: boolean;
+  try {
+    written = await upsertGuardedFileRow(engine, {
+      pageSlug: p.pageSlug, filename: p.filename, storagePath: p.storagePath, mimeType: p.mimeType,
+      sizeBytes: p.sizeBytes, contentHash: p.contentHash, sourceId: p.sourceId, targetPageId: p.targetPageId,
+      metadata: p.metadata,
+    });
+  } catch (dbErr) {
+    await releaseUnboundOwnerClaim(engine, p.claimRollback);
+    rethrowCapabilityRefusal(dbErr);
+    if (uploadedNewObject && await isStoragePathUnrecorded(engine, p.storagePath)) {
+      try {
+        await storage.delete(p.storagePath);
+      } catch { // silent-read-ok: best-effort cleanup of a newly uploaded object after DB error
+      }
+    }
+    throw dbErr;
+  }
+  if (!written) {
+    await releaseUnboundOwnerClaim(engine, p.claimRollback);
+    return storagePathConcurrentClaimError(p.storagePath, { bytesReplaced: !p.exclusive });
+  }
+  return null;
+}
+
 async function upsertGuardedFileRow(
   engine: BrainEngine,
   p: { pageSlug: string | null; filename: string; storagePath: string; mimeType: string | null; sizeBytes: number; contentHash: string; sourceId: string; targetPageId: number | null; metadata: Record<string, unknown> },
@@ -301,48 +350,14 @@ async function uploadFile(engine: BrainEngine, args: string[]) {
   }
 
   const claimRollback = await ensureUnboundOwnerClaimed(engine, ownership, { storagePath, sourceId, targetPageId, pageSlug, filename });
-  const exclusive = ownership.kind === 'free';
-  let uploadedNewObject = false;
   const method = stat.size >= SIZE_THRESHOLD ? 'TUS resumable' : 'standard';
   console.log(`Uploading ${humanSize(stat.size)} via ${method}...`);
-  try {
-    await uploadUnchangedFile(storage, storagePath, filePath, hash, mimeType || undefined, { exclusive });
-    uploadedNewObject = exclusive;
-  } catch (uploadErr) {
-    if (exclusive && isStorageAlreadyExistsError(uploadErr) && await storedObjectMatchesHash(storage, storagePath, hash, stat.size)) {
-      // Pre-existing untracked object has identical bytes — adopt it without overwriting.
-    } else {
-      await releaseUnboundOwnerClaim(engine, claimRollback);
-      if (isStorageAlreadyExistsError(uploadErr)) throw storagePathExistsError(storagePath);
-      throw uploadErr;
-    }
-  }
-
-  // files.metadata is JSONB — bind a real object via executeRawJsonb instead
-  // of casting a string into ::jsonb (the #2339 double-encode class).
-  // #4910: stamp the lane so readers (doctor image_assets, files verify)
-  // know storage_path is a bucket key; the upsert merges metadata so a
-  // legacy `{}` row heals on its next content change.
-  let written: boolean;
-  try {
-    written = await upsertGuardedFileRow(engine, {
-      pageSlug, filename, storagePath, mimeType, sizeBytes: stat.size, contentHash: hash, sourceId, targetPageId,
-      metadata: { storage: storageConfig.backend },
-    });
-  } catch (dbErr) {
-    await releaseUnboundOwnerClaim(engine, claimRollback);
-    rethrowCapabilityRefusal(dbErr);
-    if (uploadedNewObject && await isStoragePathUnrecorded(engine, storagePath)) {
-      try {
-        await storage.delete(storagePath);
-      } catch { /* best effort cleanup */ }
-    }
-    throw dbErr;
-  }
-  if (!written) {
-    await releaseUnboundOwnerClaim(engine, claimRollback);
-    throw storagePathConcurrentClaimError(storagePath, { bytesReplaced: !exclusive });
-  }
+  const conflict = await uploadAndRecordGuarded(engine, storage, {
+    filePath, storagePath, pageSlug, filename, mimeType, sizeBytes: stat.size, hash, contentHash: hash,
+    sourceId, targetPageId, exclusive: ownership.kind === 'free', claimRollback,
+    metadata: { storage: storageConfig.backend },
+  });
+  if (conflict) throw conflict;
 
   console.log(`Uploaded: ${storagePath} (${humanSize(stat.size)})`);
 }
@@ -551,47 +566,14 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
   if (ownership.kind === 'conflict') throw ownership.error;
 
   const claimRollback = await ensureUnboundOwnerClaimed(engine, ownership, { storagePath, sourceId, targetPageId, pageSlug, filename });
-  const exclusive = ownership.kind === 'free';
-  let uploadedNewObject = false;
   const method = stat.size >= SIZE_THRESHOLD ? 'TUS resumable' : 'standard';
   console.error(`Uploading ${humanSize(stat.size)} via ${method}...`);
-  try {
-    await uploadUnchangedFile(storage, storagePath, filePath, hash, mimeType || undefined, { exclusive });
-    uploadedNewObject = exclusive;
-  } catch (uploadErr) {
-    if (exclusive && isStorageAlreadyExistsError(uploadErr) && await storedObjectMatchesHash(storage, storagePath, hash, stat.size)) {
-      // Pre-existing untracked object has identical bytes — adopt it without overwriting.
-    } else {
-      await releaseUnboundOwnerClaim(engine, claimRollback);
-      if (isStorageAlreadyExistsError(uploadErr)) throw storagePathExistsError(storagePath);
-      throw uploadErr;
-    }
-  }
-
-  // Record in DB before writing the .redirect.yaml pointer so a concurrent
-  // ownership conflict never leaves a pointer referencing another page's blob.
-  // files.metadata is JSONB — pass the object via executeRawJsonb with an
-  // explicit ::jsonb cast so post-v0.31 reads see an actual object (D1 wave).
-  let written: boolean;
-  try {
-    written = await upsertGuardedFileRow(engine, {
-      pageSlug, filename, storagePath, mimeType, sizeBytes: stat.size, contentHash: 'sha256:' + hash, sourceId, targetPageId,
-      metadata: { storage: backend, ...(fileType ? { type: fileType } : {}), upload_method: method },
-    });
-  } catch (dbErr) {
-    await releaseUnboundOwnerClaim(engine, claimRollback);
-    rethrowCapabilityRefusal(dbErr);
-    if (uploadedNewObject && await isStoragePathUnrecorded(engine, storagePath)) {
-      try {
-        await storage.delete(storagePath);
-      } catch { /* best effort cleanup */ }
-    }
-    throw dbErr;
-  }
-  if (!written) {
-    await releaseUnboundOwnerClaim(engine, claimRollback);
-    throw storagePathConcurrentClaimError(storagePath, { bytesReplaced: !exclusive });
-  }
+  const conflict = await uploadAndRecordGuarded(engine, storage, {
+    filePath, storagePath, pageSlug, filename, mimeType, sizeBytes: stat.size, hash, contentHash: 'sha256:' + hash,
+    sourceId, targetPageId, exclusive: ownership.kind === 'free', claimRollback,
+    metadata: { storage: backend, ...(fileType ? { type: fileType } : {}), upload_method: method },
+  });
+  if (conflict) throw conflict;
 
   // Create .redirect.yaml pointer in the brain repo
   let pointerPath: string | null = null;
@@ -756,47 +738,13 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
       throw claimErr;
     }
 
-    const exclusive = ownership.kind === 'free';
-    let uploadedNewObject = false;
-    try {
-      await uploadUnchangedFile(storage, storagePath, filePath, hash, mimeType || undefined, { exclusive });
-      uploadedNewObject = exclusive;
-    } catch (uploadErr) {
-      if (exclusive && isStorageAlreadyExistsError(uploadErr) && await storedObjectMatchesHash(storage, storagePath, hash, stat.size)) {
-        // Pre-existing untracked object has identical bytes — adopt it without overwriting.
-      } else {
-        await releaseUnboundOwnerClaim(engine, claimRollback);
-        if (isStorageAlreadyExistsError(uploadErr)) {
-          console.error(`  CONFLICT ${storagePath}: ${storagePathExistsError(storagePath).message}`);
-          conflicts++;
-          continue;
-        }
-        throw uploadErr;
-      }
-    }
-
-    // files.metadata is JSONB — bind a real object via executeRawJsonb instead
-    // of casting a string into ::jsonb (the #2339 double-encode class).
-    let written: boolean;
-    try {
-      written = await upsertGuardedFileRow(engine, {
-        pageSlug, filename, storagePath, mimeType, sizeBytes: stat.size, contentHash: hash, sourceId, targetPageId,
-        metadata: { storage: storageConfig.backend },
-      });
-    } catch (dbErr) {
-      await releaseUnboundOwnerClaim(engine, claimRollback);
-      rethrowCapabilityRefusal(dbErr);
-      if (uploadedNewObject && await isStoragePathUnrecorded(engine, storagePath)) {
-        try {
-          await storage.delete(storagePath);
-        } catch { // silent-read-ok: best-effort cleanup of a newly uploaded object after DB error
-        }
-      }
-      throw dbErr;
-    }
-    if (!written) {
-      await releaseUnboundOwnerClaim(engine, claimRollback);
-      console.error(`  CONFLICT ${storagePath}: ${storagePathConcurrentClaimError(storagePath, { bytesReplaced: !exclusive }).message}`);
+    const conflict = await uploadAndRecordGuarded(engine, storage, {
+      filePath, storagePath, pageSlug, filename, mimeType, sizeBytes: stat.size, hash, contentHash: hash,
+      sourceId, targetPageId, exclusive: ownership.kind === 'free', claimRollback,
+      metadata: { storage: storageConfig.backend },
+    });
+    if (conflict) {
+      console.error(`  CONFLICT ${storagePath}: ${conflict.message}`);
       conflicts++;
       continue;
     }
