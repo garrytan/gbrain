@@ -18,12 +18,13 @@
 import { createHash } from 'node:crypto';
 import { slugifySegment } from '../sync.ts';
 import type { BrainEngine } from '../engine.ts';
-import { daySignature } from './archive-message-id.ts';
+import { archiveMessageId, daySignature } from './archive-message-id.ts';
 import type { ArchiveLedgerEntry } from './archive.ts';
 import type { ParsedSession, TranscriptFormat, TranscriptMessage } from './types.ts';
-import { transcriptFullId, transcriptSlugId } from './types.ts';
+import { fileHasTimes, transcriptFullId, transcriptSlugId } from './types.ts';
 import { renderPartContent, renderSessionParts, type ImportRedactionPattern, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
-import { keepSavedTurns, readSavedTurns } from './saved-turns.ts';
+import type { KnownRedaction } from './known-secrets.ts';
+import { holdsContextMarks, keepSavedTurns, readSavedTurns, sameWords } from './saved-turns.ts';
 import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
 import { TRANSCRIPT_LANE_SCAN_OPTS, redactFindings, type EchoDictionary } from '../secret-scan.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
@@ -219,21 +220,27 @@ export interface SavedDay {
   /** The messages the day holds once it is written, and their times when the chat format records none (pinLedgerDays). */
   ids: string[];
   times?: string[];
+  /** The ledger's `reread` for the day once it is written. */
+  reread: boolean;
   /** Part pages the day has now. */
   parts: number;
   /** 'waiting': a write of the day is not published yet, so its page is not the newest. 'kept': the chat has nothing its page lacks, or no page of the day is live. */
   state: 'write' | 'waiting' | 'kept';
 }
 
+/** Stands in a day's `ids` for turns only its page has when no id of theirs is known. */
+const ONLY_ON_PAGE = 'only-on-page';
+
 /**
  * The day to write: the chat's messages (`own` their ids), with the turns of the day's page that the chat no longer holds
- * (saved-turns.ts). The page is read when the ledger names a message or a count the chat falls short of, or has no ids.
+ * (saved-turns.ts). The page is read unless the ledger shows that the chat alone gives the same day: it names every message
+ * (`ids`), the chat has them all, and the page knows nothing more (`reread` is false; a row from an older version does not say).
  */
 export async function keepSavedDay(engine: BrainEngine, before: ArchiveLedgerEntry | undefined, input: ArchiveDayInput, session: ParsedSession, own: string[],
-  redact: (session: ParsedSession) => RedactedSession): Promise<SavedDay> {
+  redact: (session: ParsedSession) => RedactedSession, explains: KnownRedaction['explains']): Promise<SavedDay> {
   const { messages } = input.slice;
   const times = session.messages[0]?.position === undefined ? undefined : messages.map(m => m.timestamp);
-  const write: SavedDay = { before, input, ids: own, ...(times ? { times } : {}), parts: before?.parts ?? 0, state: 'write' };
+  const write: SavedDay = { before, input, ids: own, ...(times ? { times } : {}), reread: holdsContextMarks(messages), parts: before?.parts ?? 0, state: 'write' };
   if (!before) return write;
   const filtered = new Set(session.filteredMessageIds);
   const gone = before.ids?.filter(id => !own.includes(id) && !filtered.has(id)) ?? [];
@@ -241,23 +248,34 @@ export async function keepSavedDay(engine: BrainEngine, before: ArchiveLedgerEnt
   const lost = before.ids ? gone.length > 0 : fewer;
   // An older copy of a session can hold a turn that was taken back since: it adds nothing to a page that is there.
   const partial = (session.meta.raw as { partial_copy?: unknown } | undefined)?.partial_copy === true;
-  if (!lost && !fewer && before.ids && (before.hash || (before.pending && !partial))) return write;
+  if (before.ids && before.reread === false && !gone.length && !fewer && (before.hash || (before.pending && !partial))) return write;
   if (before.pending) return { ...write, state: 'waiting' };
   if (partial && before.hash) return { ...write, state: 'kept' };
   const saved = before.slug ? await readSavedTurns(engine, before.source_id, before.slug, archiveDayId(input.harness, input.conversationKey, input.day, 1).slice(0, -1)) : null;
   if (!saved) return { ...write, state: lost && before.hash ? 'kept' : 'write' };
   if (partial) return { ...write, state: 'kept', before: { ...before, hash: 'unknown', messages: saved.turns.length, source: undefined } };
-  const merged = keepSavedTurns(saved, session, input.redacted, redact, input.slice.indexes);
+  // After a refused write the ledger can name messages that were never saved.
+  const sure = before.hash && before.hash !== 'unknown' ? before.ids : undefined;
+  const named = new Set(sure);
+  // A row from before ids went by place (pinLedgerDays) dates the chat's last message by its last activity then, the page's last time.
+  const lastTime = fileHasTimes(session) ? undefined : saved.lastTime;
+  const known = sure && ((m: TranscriptMessage) => named.has(archiveMessageId(m)) || (m.position !== undefined && named.has(archiveMessageId({ ...m, position: undefined })))
+    || (lastTime !== undefined && named.has(archiveMessageId({ ...m, position: undefined, timestamp: lastTime }))));
+  const merged = keepSavedTurns(saved, session, input.redacted, redact, { only: input.slice.indexes, known, explains });
   const parts = Math.max(write.parts, saved.parts);
   if (!merged) return { ...write, parts };
-  const known = (ids: string[]) => ({ ids: [...ids, ...own.filter(id => !ids.includes(id))], ...(times ? { times: [...ids.map(id => before.times?.[before.ids!.indexOf(id)] ?? times[0]!), ...times.filter((_, i) => !ids.includes(own[i]!))] } : {}) });
-  if (!merged.added && !merged.removed) {
-    if (before.hash && own.every(id => before.ids?.includes(id))) return { ...write, state: 'kept' };
-    // After a refused write the ledger names messages that may never have been saved, so a log that holds others than `source` is read again (daysMissingTurns).
-    return { ...write, state: 'kept', before: { ...before, ...known(before.ids ?? []), ...(before.hash ? {} : { hash: 'unknown', messages: saved.turns.length }), source: daySignature(own) } };
+  const { messages: all } = merged.redacted.session;
+  const beside = (ids: string[]) => ({ ids: [...ids, ...own.filter(id => !ids.includes(id))], ...(times ? { times: [...ids.map(id => before.times?.[before.ids?.indexOf(id) ?? -1] ?? times[0]!), ...times.filter((_, i) => !ids.includes(own[i]!))] } : {}) });
+  const reread = merged.kept > 0 || holdsContextMarks(all);
+  const next: SavedDay = { ...write, reread, parts, input: { ...input, redacted: merged.redacted, slice: { day: input.day, messages: all, indexes: all.map((_, i) => i) } } };
+  const readers = (list?: string[]) => JSON.stringify([...(list ?? [])].sort());
+  if (!merged.added && !merged.removed && sameWords(saved, all) && readers(saved.readableBy) === readers(input.readableBy)) {
+    if (before.hash && own.every(id => before.ids?.includes(id))) return { ...next, state: 'kept' };
+    // The ledger does not name every message of the page for certain, so a log that holds others than `source` is read again (daysMissingTurns).
+    return { ...next, state: 'kept', before: { ...before, ...beside(before.ids ?? []), reread, ...(before.hash ? {} : { hash: 'unknown', messages: saved.turns.length }), source: daySignature(own) } };
   }
-  const all = merged.redacted.session.messages;
-  return { ...write, ...known(before.hash && before.hash !== 'unknown' && merged.kept ? gone : []), parts, input: { ...input, redacted: merged.redacted, slice: { day: input.day, messages: all, indexes: all.map((_, i) => i) } } };
+  // An id the chat does not have tells an older gbrain, which does not know `reread`, to leave the page as it is.
+  return { ...next, ...beside(!merged.kept ? [] : sure && gone.length ? gone : [ONLY_ON_PAGE]) };
 }
 
 export interface DayIndexEntry { slug: string; harness: string; messages: number }

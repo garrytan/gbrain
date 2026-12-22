@@ -70,6 +70,7 @@ import { daysMissingTurns, pinLedgerDays } from './archive-day-pins.ts';
 import { collectDayVoiceLinks, upsertPageVoiceRefLinks, type VoiceRefLinkInput } from '../voice-ref/index.ts';
 import { loadImportRedactionPatterns, PAGE_CEILING_FILL, redactSession, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
 import { deleteStaleTranscriptPart, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
+import { redactAgain, type KnownRedaction } from './known-secrets.ts';
 import {
   addDays, assertTimeZone, keepSavedDay, localDay, renderArchiveDay, renderDayIndex, sliceSessionByDay, conversationHash8,
   type ArchiveChannel, type DayIndexEntry,
@@ -170,6 +171,8 @@ export interface ArchiveLedgerEntry {
   /** Identities (archiveMessageId) of the messages the page holds; a rewrite that would drop one is kept instead. */
   ids?: string[];
   times?: string[]; // each id's time, when the format records none (pinLedgerDays)
+  /** The page may hold turns, or know secrets, that the source alone no longer shows: it is read before it is written again unless this is false. */
+  reread?: boolean;
   /** Signature of the source's message identities for the day when it was written; backfill skips a finished day whose source still matches. */
   source?: string;
   /** Version of the redaction rules (built-in detectors and the user's patterns) the day was written under; backfill re-checks a day written under other rules. */
@@ -980,14 +983,15 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       for (const o of outcomes) Object.assign(o, { status: 'error', code: 'archive_day_missing', message: 'the conversation could not be read again for this run' });
       continue;
     }
-    let redacted: RedactedSession;
+    let secrets: KnownRedaction;
     try {
-      redacted = redact(conv.session);
+      secrets = await redactAgain(engine, { lane: 'archive', sourceId, harness: conv.harness, id: hash }, conv.session, redact, { write: !dryRun });
     } catch (err) {
       const message = 'Redaction failed for this session, so its days were held, not written: ' + (err instanceof Error ? err.message : String(err)).slice(0, 200);
       for (const o of outcomes) await hold(o, { code: 'archive_redaction_failed', message }, prior(o.day));
       continue;
     }
+    const { redacted } = secrets;
     const readableBy = await readersFor(engine, privacy, conv, groups);
     const slices = new Map(sliceSessionByDay(redacted.session.messages, tz.timezone).map(s => [s.day, s]));
     if ((conv.session.meta.raw as { unclear_removals?: number } | undefined)?.unclear_removals) unclear.add(hash);
@@ -1001,10 +1005,10 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       const lastTs = slice.messages[slice.messages.length - 1]?.timestamp;
       const quiet = quietMs === 0 || (!!lastTs && now.getTime() - Date.parse(lastTs) >= quietMs);
       const hold: DayWrite['hold'] = opts.mode === 'backfill' ? 'backfill' : (embedLive || complete || quiet ? 'release' : 'open');
-      const { before, input: dayInput, ids, times, parts: partsNow, state } = await keepSavedDay(engine, prior(outcome.day), {
+      const { before, input: dayInput, ids, times, reread, parts: partsNow, state } = await keepSavedDay(engine, prior(outcome.day), {
         harness: conv.harness, conversationKey: conv.conversationKey, ...(conv.scopeKey ? { scopeKey: conv.scopeKey } : {}), channel: conv.channel, day: outcome.day, timezone: tz.timezone,
         redacted, slice, complete, partTargetBytes: pageCeiling, readableBy, owner: (ownerStamp ?? undefined) as SpeakerOwnerStamp | undefined, ...(patterns.length ? { redactionPatterns: patterns } : {}),
-      }, conv.session, own, redact);
+      }, conv.session, own, redact, secrets.explains);
       if (state === 'waiting') { outcome.status = 'accepted'; continue; }
       let rendered = renderArchiveDay(dayInput);
       let contentHash = sha256(rendered.parts.map(p => p.content).join('\u0000'));
@@ -1022,6 +1026,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       const olderCopy = (conv.session.meta.raw as { partial_copy?: unknown } | undefined)?.partial_copy === true && !!before?.hash && before.hash !== contentHash;
       if (state === 'kept' || olderCopy) {
         if (!dryRun && (justPublished || before !== prior(outcome.day))) await writeLedger(engine, before!);
+        if (!dryRun && hold === 'release' && before?.slug) await releaseOpenDayHold(engine, sourceId, [before.slug, ...Array.from({ length: partsNow - 1 }, (_, i) => before.slug + '-p' + (i + 2))]);
         outcome.status = 'kept';
         outcome.message = 'the source no longer holds every message the archive wrote for this day (a reset or compaction); the archived page is kept';
         continue;
@@ -1032,7 +1037,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         if (voiceLinks.length > 0) await upsertPageVoiceRefLinks(engine, { sourceId, slug: rendered.baseSlug, links: voiceLinks });
         outcome.status = 'unchanged';
         const moved = ids.some(id => !before.ids?.includes(id)); // the same page from a log that was shortened
-        if (justPublished || moved || before.redaction !== redactionVersion) await writeLedger(engine, { ...before, ...(moved ? { ids, ...(times ? { times } : {}), source: daySignature(own) } : {}), redaction: redactionVersion });
+        if (justPublished || moved || before.redaction !== redactionVersion) await writeLedger(engine, { ...before, ...(moved ? { ids, ...(times ? { times } : {}), reread, source: daySignature(own) } : {}), redaction: redactionVersion });
         if (hold === 'release') await releaseOpenDayHold(engine, sourceId, rendered.parts.map(p => p.slug));
         if (justPublished && voiceLinks.length > 0 && opts.mode === 'run' && !privacy.shared && !(context?.config && isThinClient(context.config))) {
           await (await import('../episodes/live-hooks.ts')).emitLiveArchiveVoiceEpisodesBestEffort({ engine, remote: context ? context.remote : false, brainId: context?.brainId, mode: opts.mode, dryRun, shared: privacy.shared, sourceId, slug: rendered.baseSlug, harness: conv.harness, voiceTurns });
@@ -1051,7 +1056,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         harness: conv.harness,
         ...(redacted.session.meta.raw ? { raw: redacted.session.meta.raw } : {}),
         ...(voiceLinks.length > 0 ? { voiceLinks, voiceTurns } : {}),
-        ledger: { source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day, hash: contentHash, complete, slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages, ids, ...(times ? { times } : {}), source: daySignature(own), redaction: redactionVersion },
+        ledger: { source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day, hash: contentHash, complete, slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages, ids, ...(times ? { times } : {}), reread, source: daySignature(own), redaction: redactionVersion },
         hold,
         staleSlugs: renamed.length ? renamed : Array.from({ length: Math.max(0, partsNow - rendered.parts.length) }, (_, i) => rendered.baseSlug + '-p' + (rendered.parts.length + i + 1)),
       });

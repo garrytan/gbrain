@@ -192,7 +192,7 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     touch('2026-11-10T13:00:00Z');
     expect(await statuses('2026-11-10T14:00:00Z')).toEqual([['2026-11-10', 'written', 4]]);
     expect(await turns()).toEqual(['after a reset', 'first answer', 'first question', 'second question']);
-    expect(await statuses('2026-11-10T15:00:00Z')).toEqual([['2026-11-10', 'kept', 1]]);
+    expect(await statuses('2026-11-10T15:00:00Z')).toEqual([['2026-11-10', 'kept', 4]]);
   }, 120_000);
 
   test('a day an earlier release archived keeps its turns when the log was reset and grew to as many messages', async () => {

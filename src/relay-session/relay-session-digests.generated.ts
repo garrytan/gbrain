@@ -23,7 +23,7 @@ export const RELAY_V2_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["src/core/secret-scan-stream.ts", "3380d2f6f6196864ff2ed3b86ebdc60f4c67bbfdc0d1cbcee6dd02c84e2c9cdc"],
   ["src/core/secret-scan-transcript.ts", "6687a2e30a0276411dd30da169434f6e4f58ef09eb457d27042c2b200412c85d"],
   ["src/core/secret-scan-work.ts", "c6e9fb62214d63bb35a131cc70bfc9035fa36700bdb6ea06030cf5e9bd1bbbbe"],
-  ["src/core/secret-scan.ts", "a847b884e53617e201a1fbc10ad12a61500658877326b3bef5d33534d35cb161"],
+  ["src/core/secret-scan.ts", "4adce016095b7b59a6ddd2a627b8c7db77424d043a1f86fa93cdf1f231ac95c1"],
   ["src/core/spawn.ts", "18de2d70a3767e6d471818001330eea2488fe2b08a2aaf775f10d70604c3392f"],
   ["src/core/timing-safe.ts", "a65016895a03bde189321233737790a784a03c142972963a9800661abc930fba"],
   ["src/core/url-redact.ts", "abc36966654bd63bbb014781f97583957a47f4e788b0f35dc68a844152e1e5b6"],

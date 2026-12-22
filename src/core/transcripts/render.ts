@@ -127,6 +127,17 @@ export interface RedactedSession {
   imperativeFlags?: readonly boolean[];
   /** Session-wide claimed secret echo dictionary from redactSession, reused for metadata redaction. */
   echoValues?: EchoDictionary;
+  /** Per message: where the secrets stood in its text (well-formed, `sanitizeForJsonb`). User patterns are not listed. */
+  spans?: ReadonlyArray<readonly RedactedSpan[]>;
+}
+
+/** Start, end and rule of one redacted secret. */
+export type RedactedSpan = [from: number, to: number, rule: string];
+
+let known: WeakMap<TranscriptMessage, readonly RedactedSpan[]> | undefined;
+/** Places in a message that are redacted whatever the rules find there now (known-secrets.ts). */
+export function setKnownSpans(message: TranscriptMessage, spans: readonly RedactedSpan[]): void {
+  (known ??= new WeakMap()).set(message, spans);
 }
 
 export type ImportRedactionPattern = { regex: RegExp; source: string };
@@ -221,9 +232,11 @@ export function redactSession(
     // rules (see doc comment above); the shared scanner keeps all off by default.
     planRedaction(sanitizeForJsonb(text), { ...TRANSCRIPT_LANE_SCAN_OPTS, leadingDangling, echoValues });
 
-  const apply = (p: RedactionPlan): string => {
+  const apply = (p: RedactionPlan, into?: RedactedSpan[][]): string => {
     redactionCount += p.redactions.length;
-    let out = applyRedaction(p);
+    const spans: RedactedSpan[] = [];
+    let out = applyRedaction(p, spans);
+    into?.push(spans);
     for (const { regex } of patterns) {
       out = out.replace(regex, () => {
         redactionCount++;
@@ -237,8 +250,9 @@ export function redactSession(
   const imperativeFlags: boolean[] = [];
   const turns = scanOnlyTurns(session);
   let leading: DanglingForm | null = null;
-  const planMessage = (text: string) => {
+  const planMessage = (text: string, spans?: readonly RedactedSpan[]) => {
     const planned = plan(text, leading);
+    if (spans) planned.claimed = [...planned.claimed, ...spans.map(([abs, end, pattern]) => ({ abs, end, pattern }))].sort((a, b) => a.abs - b.abs || b.end - a.end);
     leading = trailingDanglingLabel(planned.text, TRANSCRIPT_LANE_SCAN_OPTS);
     return planned;
   };
@@ -250,7 +264,7 @@ export function redactSession(
     // Speaker labels are persisted into the anchor line, so they get the
     // same redaction as bodies (a secret or private name in a display name
     // must not bypass the scan).
-    return { m, text: planMessage(m.text), speaker: m.speaker ? plan(m.speaker) : undefined };
+    return { m, text: planMessage(m.text, known?.get(m)), speaker: m.speaker ? plan(m.speaker) : undefined };
   });
   for (const text of turns?.get(undefined) ?? []) planMessage(text);
   const titlePlan = session.meta.title ? plan(session.meta.title) : undefined;
@@ -269,9 +283,10 @@ export function redactSession(
   }
 
   // Phase 2: apply with the complete dictionary.
+  const spans: RedactedSpan[][] = [];
   const messages = planned.map(({ m, text, speaker }) => ({
     ...m,
-    text: apply(text),
+    text: apply(text, spans),
     ...(speaker ? { speaker: apply(speaker) } : {}),
   }));
   const meta = { ...session.meta };
@@ -282,7 +297,7 @@ export function redactSession(
     meta.raw = raw;
   }
 
-  return { session: { meta, messages }, redactionCount, imperativesFlagged, imperativeFlags, ...(echoValues.size ? { echoValues } : {}) };
+  return { session: { meta, messages }, redactionCount, imperativesFlagged, imperativeFlags, spans, ...(echoValues.size ? { echoValues } : {}) };
 }
 
 // ── Rendering ────────────────────────────────────────────────────────────────

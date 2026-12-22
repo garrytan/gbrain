@@ -3,7 +3,7 @@ bump: patch
 important: data-loss
 ---
 
-**Importing a chat again never removes turns that are already saved.**
+**Importing a shortened chat file again keeps the turns that are already saved.**
 
 ### Fixed
 
