@@ -387,8 +387,7 @@ const put_page: Operation = {
     }
     (await import('../persistence/page-visibility.ts')).assertSubmittedReaders(ctx.remote, p.slug, p.content);
     const { copyWriteAdvisoryMarkers } = await import('../persistence/page-advisories.ts');
-    const { withoutDocumentImportClaim } = await import('../persistence/content-author-schema.ts');
-    return submitPageMutation(ctx, { operation: 'put_page', params: withoutDocumentImportClaim(p), unsourcedForkGuard: true, includeDanglingLinks: true }).then(async result => (await noteSuppressedSourceFlip(ctx, sourceId, p), result)).then(funnelPassThrough('save')).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error)).then(async result => copyWriteAdvisoryMarkers(ctx, result, await withImplicitPlacement(ctx, sourceId, p, await withIgnoredPrivacyLabelNotice(ctx, sourceId, p, result))));
+    return submitPageMutation(ctx, { operation: 'put_page', params: p, unsourcedForkGuard: true, includeDanglingLinks: true }).then(async result => (await noteSuppressedSourceFlip(ctx, sourceId, p), result)).then(funnelPassThrough('save')).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error)).then(async result => copyWriteAdvisoryMarkers(ctx, result, await withImplicitPlacement(ctx, sourceId, p, await withIgnoredPrivacyLabelNotice(ctx, sourceId, p, result))));
   },
   cliHints: { name: 'put', positional: ['slug'], stdin: 'content' },
 };

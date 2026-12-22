@@ -37,10 +37,9 @@ export const CONNECTOR_AUTHOR_PREFIX = 'connector:';
  * imported again.
  */
 export const DOCUMENT_IMPORT_AUTHOR = 'import-document';
-/** A caller's put_page params without the importer's name in `ingested_via`: only the importer itself may declare it (#13341). */
-export function withoutDocumentImportClaim(p: Record<string, unknown>): Record<string, unknown> {
-  const { ingested_via: channel, ...rest } = p;
-  return channel === DOCUMENT_IMPORT_AUTHOR ? rest : p;
+/** Drops the importer's name from a page write that is not the import itself: any caller can pass back the `ingested_via` it read (#13341). */
+export function dropDocumentImportClaim(intent: Record<string, unknown>): void {
+  for (const key of ['ingested_via', 'content_author']) if (intent[key] === DOCUMENT_IMPORT_AUTHOR) delete intent[key];
 }
 /**
  * The backfill's author for a page the rule before GST-4056 trusted only through its first-ingest stamp (the live

@@ -42,6 +42,7 @@ import { assertPurgeParams } from './purge-params.ts';
 import type { Principal, WriteRequest } from './model.ts';
 import { normalizeSubagentPageInput, stripPageTextNul, undeclaredPageTypeWarning, type PageTypeWarning } from './page-input.ts';
 import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-guard.ts';
+import { dropDocumentImportClaim } from './content-author-schema.ts';
 import { decideUnboundWrite, isUnboundSourcePage } from './unbound-source.ts';
 import { assertRestoreOrigin } from './detached-pages.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
@@ -274,6 +275,8 @@ export type PageMutationInput = {
   stagedBody?: true;
   unsourcedForkGuard?: true;
   serverComposed?: true;
+  /** #13341: set by document import only; any other write that names the importer as its author loses that name. */
+  documentImport?: true;
   includeDanglingLinks?: true;
 };
 
@@ -511,7 +514,7 @@ export async function preparePageAdmission(ctx: OperationContext,
     /** pages-02: put_page's handler (and put_pages, and commit_page_upload for a new page, when the caller named no source) asks for the unsourced-put fork refusal, applied to a fresh request after the write authority. */
     unsourcedForkGuard?: true;
     /** GST-4024: the page text is rebuilt by the server from the stored page; the operation screened the caller's own text (secrets.on_write). */
-    serverComposed?: true }
+    serverComposed?: true; documentImport?: true }
 ): Promise<{ prior: WriteRequest; admission?: undefined; typeWarning?: undefined; slugAdvisory?: undefined; secretsRedacted?: undefined; precheck?: undefined }
   | { prior?: undefined; admission: WriteAdmission; typeWarning: PageTypeWarning | null; slugAdvisory: string | null; secretsRedacted: SecretsRedacted | null; precheck?: { snapshot: PageSnapshot | null; binding: WorktreeBinding | null } }> {
   // A body over the page ceiling can never be admitted: refuse it as a caller error before the journal
@@ -631,6 +634,7 @@ export async function preparePageAdmission(ctx: OperationContext,
   const intent = ['takes_add','takes_update','takes_supersede','takes_resolve','takes_remove'].includes(input.operation)
     ? await (await import('./takes-prepare.ts')).normalizeTakesIntent(ctx,p) : { ...p };
   delete intent.request_id;
+  if (!input.documentImport) dropDocumentImportClaim(intent);
   // #5969 (D3): read before normalization; a replay carries the section its first admission read.
   if (input.operation === 'put_page' && input.managedFileImport !== true && p.kind === undefined && typeof p.content === 'string') {
     intent.timeline_section = isTimelineSection(input.timelineSection) ? input.timelineSection : timelineSectionOf(p.content, slug);

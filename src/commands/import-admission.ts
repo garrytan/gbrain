@@ -237,6 +237,7 @@ export async function admitConvertedDocumentFile(
     };
     const response = await submitPageMutation(ctx, {
       operation: 'put_page',
+      documentImport: true,
       params: {
         slug: targetSlug,
         content: serialized.markdown,

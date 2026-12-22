@@ -156,7 +156,7 @@ for (const kind of testBackends()) {
         const put = async (content: string) => ({ slug: SLUG, request_id: randomUUID(), content, source_kind: 'document-import',
           source_uri: 'prices.csv', ingested_via: 'import-document', expected_revision: await revisionOf(engine) });
         const markdown = serializePageToMarkdown(await pageOf(engine), []).trimEnd();
-        await submitPageMutation(ctx, { operation: 'put_page', params: await put(markdown.replace('| Widget | 15 |', '| Widget | queued |')) });
+        await submitPageMutation(ctx, { operation: 'put_page', documentImport: true, params: await put(markdown.replace('| Widget | 15 |', '| Widget | queued |')) });
         expect(await inBoth('| Widget | queued |')).toEqual([true, true]);
         expect((await importFolder(engine, dir)).counts).toEqual({ imported: 1, skipped: 0, errors: 0 });
         expect(await inBoth('| Widget | 15 |')).toEqual([true, true]);
@@ -164,6 +164,23 @@ for (const kind of testBackends()) {
         for (const remote of [false, true]) {
           const remark = `${REMARK} Written by a ${remote ? 'remote' : 'local'} caller.`;
           await operationsByName.put_page!.handler({ ...ctx, remote }, await put(`${markdown}\n\n${remark}\n`));
+          expect((await importFolder(engine, dir)).counts).toEqual({ imported: 0, skipped: 1, errors: 0 });
+          expect(await inBoth(remark)).toEqual([true, true]);
+        }
+
+        const write = async (operation: string, params: Record<string, unknown>) => {
+          const { page, revision } = (await engine.readPageSnapshot(SLUG, { sourceId: 'default' }))!;
+          expect(page.ingested_via).toBe('import-document');
+          await operationsByName[operation]!.handler(ctx, { slug: SLUG, request_id: randomUUID(), expected_revision: revision,
+            ingested_via: page.ingested_via, ...params });
+        };
+        for (const [operation, remark, params] of [
+          ['edit_page', 'Written with edit_page.', { edits: [{ old_text: 'Widget', new_text: 'Widget (Written with edit_page.)' }] }],
+          ['capture', 'Written with capture.', { content: `${markdown}\n\nWritten with capture.\n` }],
+          ['put_page', 'Written with content_author.', { content: `${markdown}\n\nWritten with content_author.\n`, content_author: 'import-document' }],
+        ] as const) {
+          await submitPageMutation(ctx, { operation: 'put_page', documentImport: true, params: await put(markdown) });
+          await write(operation, params);
           expect((await importFolder(engine, dir)).counts).toEqual({ imported: 0, skipped: 1, errors: 0 });
           expect(await inBoth(remark)).toEqual([true, true]);
         }
