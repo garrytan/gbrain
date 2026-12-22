@@ -4,19 +4,18 @@
  * {@link loadRustEngineAddon}.
  *
  * Order:
- *   1. GBRAIN_RUST_ENGINE_ADDON (an absolute path to a build you made with `bun run rust:build`) is the development
- *      override. It skips only the release checksum pin; engine_abi and target are still checked.
- *   2. An addon at `<home>/engines/rust/<engine_build>/<target>-<sha256>.node` whose SHA-256 equals the cached manifest of this
- *      gbrain version (`<home>/engines/rust/manifest-<version>.json`) loads. Releases up to
- *      LAST_RUST_ENGINE_RELEASE (retired-rust-engine.ts) installed both; later releases publish no addon.
- *   3. Otherwise it refuses with rust_engine_addon_missing (not_installed). It never reaches the network.
+ *   1. GBRAIN_RUST_ENGINE_ADDON may name a build in this checkout's own rust/target/addon/ (`bun run rust:build`). Any other
+ *      path is refused unopened: it is an addon some release left behind.
+ *   2. Otherwise it refuses with rust_engine_addon_missing (not_installed), also when `<home>/engines/rust/` still holds an
+ *      addon of an older release and a manifest that names this version. Only a caller that passes `version` itself (the
+ *      tests) reaches the cached addon, checked against `<home>/engines/rust/manifest-<version>.json`.
  *
  * Every failure is `rust_engine_addon_missing` or `rust_engine_addon_mismatch`, raised before the brain is touched.
  * The addon is loaded with process.dlopen from a computed path: a literal `require('x.node')` would be bundled
  * into compiled executables, and the addon must not be inside them.
  */
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { gbrainPath } from '../config.ts';
 import { VERSION } from '../../version.ts';
 import { defaultComputeDigest } from '../binary-self-update.ts';
@@ -63,6 +62,9 @@ export function defaultRustAddonLoaderDeps(): RustAddonLoaderDeps {
     },
   };
 }
+
+/** Where `bun run rust:build` puts this checkout's addon: the only folder GBRAIN_RUST_ENGINE_ADDON may name a file in. */
+const CHECKOUT_BUILD_DIR = resolve(import.meta.dir, '..', '..', '..', 'rust', 'target', 'addon');
 
 /** `<home>/engines/rust/manifest-<version>.json`: the release manifest that names the cached addon. */
 export function cachedManifestPath(rustDir: string, version: string): string {
@@ -189,6 +191,9 @@ function loadAddonAndFile(overrides: Partial<RustAddonLoaderDeps>): { addon: Rus
     if (!isAbsolute(override) || !existsSync(override)) {
       throw addonMissing('override_not_found', `GBRAIN_RUST_ENGINE_ADDON is ${override}, which is not an existing absolute path to an addon file.`);
     }
+    if (overrides.env === undefined && dirname(resolve(override)) !== CHECKOUT_BUILD_DIR) {
+      throw addonMissing('not_installed', `GBRAIN_RUST_ENGINE_ADDON is ${override}, which is not a build of this checkout, so it was not opened. ${RETIRED_RUST_ENGINE_MESSAGE}`);
+    }
     const target = deps.target;
     if (!target) throw addonMissing('unsupported_target', 'This machine\'s platform could not be identified, so no Rust engine addon can be chosen for it.');
     return load(override, { target }, deps);
@@ -199,6 +204,7 @@ function loadAddonAndFile(overrides: Partial<RustAddonLoaderDeps>): { addon: Rus
     throw addonMissing('unsupported_target', `No Rust engine addon is published for ${target ?? 'this platform'}; releases carry ${RELEASE_ADDON_TARGETS.join(' and ')}.`);
   }
 
+  if (overrides.version === undefined) throw addonMissing('not_installed', `gbrain v${deps.version} opens no installed Rust engine addon. ${RETIRED_RUST_ENGINE_MESSAGE}`);
   const manifestPath = cachedManifestPath(deps.rustDir, deps.version);
   const manifestIdentity = addonFileIdentity(manifestPath); // before the read: a manifest replaced after it is seen as changed later, never the other way round
   const cached = readCachedManifest(deps.rustDir, deps.version);

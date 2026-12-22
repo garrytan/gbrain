@@ -1,14 +1,14 @@
 /**
  * The first Rust engine is retired: `gbrain engine install rust` refuses, an upgrade says so to a brain that uses Rust,
- * and an addon an earlier release installed is still reported and loadable. The installer itself, src/core/rust-engine/addon-install.ts,
+ * and an addon an earlier release installed is still reported but never opened. The installer itself, src/core/rust-engine/addon-install.ts,
  * is gone.
  *
  * Authoring gate (docs/TESTING.md):
  * 1. Protects: the install command and the post-upgrade step answer `rust_engine_retired`, name the last release that
  *    can open a Rust brain and the way back to PGLite or Postgres, and touch neither the network nor the gbrain home;
- *    a PGLite or Postgres brain hears nothing.
+ *    a PGLite or Postgres brain hears nothing. No addon a release left behind is opened, in either place the loader knows.
  * 2. Credible regressions: the refusal losing the release or the way out; an upgrade failing over a Rust brain or
- *    warning a PGLite one; the loader sending a user to an install that can only refuse.
+ *    warning a PGLite one; old native code running against a brain because a version happens to match; the loader sending a user to an install that can only refuse.
  * 3. Why not already covered: rust-engine-addon-loader.test.ts covers the loader's order and checks, not what a user of
  *    the retired engine is told.
  * 4. Production seam: `RustAddonStatusDeps`, `RustAddonLoaderDeps`, and the injected `usesRust` and `log`. The
@@ -162,4 +162,19 @@ test.skipIf(!HAVE_ADDON)('the real addon in an installed release layout loads wi
   const load = await loadRustEngineAddon({ env: {}, rustDir: installed(bytes, BUILT_TARGET!, engineBuild), version: VERSION, target: BUILT_TARGET });
   expect(load.ok).toBe(true);
   if (load.ok) expect(load.addon.engineBuild).toBe(engineBuild);
+});
+
+test('an addon a release left behind is not opened, not even by a matching version or a path in the environment', async () => {
+  const opened: string[] = [], open = (path: string): never => { opened.push(path); throw new Error('opened'); };
+  const home = tmp(), rustDir = join(home, '.gbrain', 'engines', 'rust'), bytes = new Uint8Array([1, 2, 3]), left = addonPath(rustDir, BUILD, TARGET, sha256(bytes));
+  mkdirSync(join(rustDir, BUILD), { recursive: true });
+  writeFileSync(left, bytes);
+  for (const version of ['0.60.784.0', LAST_RUST_ENGINE_RELEASE, GBRAIN_VERSION]) writeFileSync(cachedManifestPath(rustDir, version), JSON.stringify({
+    gbrain_version: version, engine_abi: RUST_ENGINE_ABI, engine_build: BUILD, targets: { [TARGET]: { asset: rustAddonAssetName(TARGET), sha256: sha256(bytes), bytes: bytes.byteLength } },
+  }));
+  for (const GBRAIN_RUST_ENGINE_ADDON of [undefined, left]) await withEnv({ GBRAIN_HOME: home, GBRAIN_RUST_ENGINE_ADDON }, async () => {
+    for (const where of [{}, { rustDir }]) expect(await loadRustEngineAddon({ ...where, target: TARGET, computeDigest: open, dlopen: open })).toMatchObject({ ok: false, code: 'rust_engine_addon_missing', reason: 'not_installed', message: expect.stringContaining('retired') });
+  });
+  expect(opened).toEqual([]);
+  expect(readFileSync(left)).toEqual(Buffer.from(bytes));
 });
