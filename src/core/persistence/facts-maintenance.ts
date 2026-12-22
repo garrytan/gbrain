@@ -957,36 +957,41 @@ function sameSignature(a: FactEmbeddingSignature | null | undefined, b: FactEmbe
 /**
  * #6048: admit the refused requests' retained facts as `followUp` with
  * `withdrawn: 'skip'`, or return null (nothing admitted) while any refused page
- * still fails the canonical file check. While a refresh holds the checkout, a
- * file may already be at a commit the database has not imported, so a refresh
- * holding it before the pages are read, or once a check has failed, is the
- * refusal instead. Each refused request must still be
- * authorized under its stored authority and its page under the current writer
- * grant; facts target the page's current revision and are never wider than the
+ * still fails the canonical file check. A refresh moves the file before it
+ * imports the page, so a failed check is the refresh's refusal while one holds
+ * the checkout, and is repeated when the page has moved since it was read (the
+ * import landed in between). Each refused request must still be authorized
+ * under its stored authority and its page under the current writer grant;
+ * facts target the page's current revision and are never wider than the
  * current default visibility. No extraction runs again.
  */
 async function readmitRefusedFacts(engine: BrainEngine, followUp: ManagedFactsSession, refused: WriteRequest[]): Promise<WriteRequest[] | null> {
   const { sourceId, remote } = followUp.authority;
   const activePack = (await loadActivePackForEngine(engine, { remote, sourceId }).catch(() => null))?.manifest;
   const narrowed = await retainedVisibility(engine);
-  const refuseWhileRefreshing = async () => {
-    const refresh = await factsWriteRefreshRefusal(engine, sourceId);
-    if (refresh) throw refresh;
+  const readPageMatchingFile = async (slug: string) => {
+    let page = await engine.readPageSnapshot(slug, { sourceId });
+    while (page) {
+      try {
+        await prepareFileTarget(engine, { source_id: sourceId, worktree_id: followUp.binding?.worktree_id ?? null, slug }, page, null, undefined, { activePack, remote });
+        return page;
+      } catch (refusal) {
+        if (!(refusal instanceof OperationError)) throw refusal;
+        const refresh = await factsWriteRefreshRefusal(engine, sourceId);
+        if (refresh) throw refresh;
+        const current = await engine.readPageSnapshot(slug, { sourceId });
+        if (current?.revision === page.revision) return null;
+        page = current;
+      }
+    }
+    return null;
   };
-  await refuseWhileRefreshing();
   const entities: ManagedFactsEntityInput[] = [];
   for (const row of refused) {
     await authorizeStoredRequest(engine, row);
     await authorizeWrite(engine, followUp.authority, 'extract_facts', row.slug);
-    const page = await engine.readPageSnapshot(row.slug, { sourceId });
+    const page = await readPageMatchingFile(row.slug);
     if (!page) return null;
-    try {
-      await prepareFileTarget(engine, { source_id: sourceId, worktree_id: followUp.binding?.worktree_id ?? null, slug: row.slug }, page, null, undefined, { activePack, remote });
-    } catch (refusal) {
-      if (!(refusal instanceof OperationError)) throw refusal;
-      await refuseWhileRefreshing();
-      return null;
-    }
     const { expected_revision: _refusedRevision, facts, ...kept } = row.intent as ManagedFactIntent;
     entities.push({ slug: row.slug, pageId: page.page.id, intent: { ...kept, batchKey: followUp.batchKey, withdrawn: 'skip', expected_revision: page.revision,
       facts: facts!.map(narrowed) } });

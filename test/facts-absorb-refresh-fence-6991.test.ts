@@ -301,8 +301,8 @@ for (const backend of testBackends()) {
       });
     }, 60_000);
 
-    test('a retry that only re-admits paid-for facts is not refused when the import lands while its file is being checked', async () => {
-      await withManagedFactsJob('readmit-import-lands', async ({ root, sourceId, job }) => {
+    for (const [when, during] of [['the import lands', false], ['a whole refresh runs', true]] as const) test(`a retry that only re-admits paid-for facts is not refused when ${when} while its file is being checked`, async () => {
+      await withManagedFactsJob(`readmit-${during ? 'whole-refresh' : 'import-lands'}`, async ({ root, sourceId, job }) => {
         const slug = 'people/alice-example', file = join(root, 'people/alice-example.md');
         const truth = async (compiled_truth: string) => {
           await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
@@ -314,13 +314,13 @@ for (const backend of testBackends()) {
         await truth('A registered person.');
         expect((await drive(job.id, ended)).status).toBe('dead');
         expect(await new MinionQueue(engine).retryJob(job.id)).not.toBeNull();
-        const refresh = await refreshStarts(sourceId);
+        const refresh = during ? '' : await refreshStarts(sourceId);
         let landed = false;
         const importLands = async () => {
           if (landed) return;
           landed = true;
           await truth('The registered person, as the refresh target has her.');
-          await refreshEnds(refresh);
+          await refreshEnds(refresh || await refreshStarts(sourceId));
         };
         const readPageSnapshot = engine.readPageSnapshot;
         const spy = spyOn(engine, 'readPageSnapshot').mockImplementation((async function (this: BrainEngine, target: string, opts: never) {
