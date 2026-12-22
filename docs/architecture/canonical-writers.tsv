@@ -206,7 +206,7 @@ src/core/skillpack/init-scaffold.ts	0	filesystem_guard	Pack and brain-pack scaff
 src/core/skillpack/installer.ts	0	filesystem_guard	Install overwrite, managed resolver updates and uninstall refuse managed roots before lockfiles or partial skill writes, with final sink checks.
 src/core/skillpack/reference.ts	0	filesystem_guard	Reference clean-hunk application preflights every destination before partial changes and checks each final text sink.
 src/core/skillpack/doctor.ts	0	filesystem_guard	Doctor auto-fixes preflight their complete write plan before creating any remediation files and recheck final destinations.
-src/core/skillpack/harvest.ts	0	filesystem_guard	Harvest refuses managed output roots before copies, with guarded rollback deletions and bundle-manifest updates.
+src/core/skillpack/harvest.ts	0	filesystem_guard	Harvest refuses managed output roots before copies, and guards bundle-manifest updates. It scans host files in a temp folder first and never deletes a file in the output root.
 src/core/skillpack/migrate-fence.ts	0	filesystem_guard	Resolver migration refuses managed workspaces before any skill copies or fence rewrite; copy and rewrite sinks remain guarded.
 src/core/skillpack/scrub-legacy.ts	0	filesystem_guard	Legacy resolver scrubbing checks the actual destination before rewriting instructions.
 src/core/skillpack/endorse.ts	0	filesystem_guard	Endorsement output and temporary paths are guarded before replacement or downstream Git effects.
