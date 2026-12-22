@@ -11,7 +11,7 @@ import { readLocalWriter, currentVerifiedLocalWriter, takeRegisteredWriterRow, v
 import { authorizedSlug, type Principal, type SqlEngine, type WriteAuthority, type WriteRequest } from './model.ts';
 import { canonicalSkillOperation } from './protocol.ts';
 import { authorizePageVisibility, excludesPrivateWritesAtAdmission } from './page-visibility.ts';
-import { currentCallerAccess } from '../search/private-visibility.ts';
+import { currentCallerAccess, ownerWidened } from '../search/private-visibility.ts';
 import { parseStoredActor, storedActorIdentity } from '../access/actor.ts';
 import { ownerSpeaksForItself, sameAttestedActor } from '../access/member-facts.ts';
 import { perCallWriteSource, storedPerCallWriteSource } from '../access/attest-sources.ts';
@@ -40,7 +40,7 @@ function liveDelegation(row: Record<string, unknown>, jobId: unknown): readonly 
   return mode === 'job' && listed === null && key !== undefined ? [`wiki/agents/${key}/*`] : [];
 }
 /** GST-2091: the page writes the brain owner's own credential may make to a private page it reads. */
-const OWNER_PRIVATE_WRITES = new Set(['put_page', 'edit_page', 'append_page']);
+const OWNER_PRIVATE_WRITES = new Set(['put_page', 'capture', 'edit_page', 'append_page']);
 function skillWrite(operation: string): boolean {
   return ['put_skill', 'delete_skill', 'adopt_skillpack'].includes(canonicalSkillOperation(operation));
 }
@@ -91,6 +91,10 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
   };
   const owner = access?.remotePolicy?.ownerMember;
   if (owner && OWNER_PRIVATE_WRITES.has(operation) && hasScope(a.scopes, 'write') && ownerSpeaksForItself(ctx)) a.ownerWrite = `member:${owner}`;
+  if (ctx.remote !== false && ownerWidened()) {
+    a.ownerWidened = true;
+    if (ctx.takesHoldersAllowList === undefined) a.ownerTakesKept = true;
+  }
   if (ctx.auth?.sourceId != null && ctx.auth.sourceId !== sourceId && !a.attestedSource) deny('The source is outside this writer grant.');
   if (!prefixAllowed(a.slugPrefixes, slug)) deny('The target is outside this writer grant.');
   await authorizeWrite(ctx.engine, a, operation, slug);
