@@ -256,12 +256,30 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     }
   };
 
+  const keptUnverified: Array<{ slug: string; channelId: string; day: string; command: string }> = [];
+  const isDeletedPlaceholder = (m: SlackMessage): boolean =>
+    m.subtype === 'tombstone' || m.subtype === 'message_deleted' || m.hidden === true;
+  const isRealEvidenceMessage = (m: SlackMessage): boolean =>
+    !skippedMessage(m, cfg.skip) && !isDeletedPlaceholder(m);
+  const noteKeptUnverified = (channelId: string, day: string, slug: string) => {
+    if (keptUnverified.some(k => k.slug === slug)) return;
+    const command = `gbrain delete ${slug} --source ${sourceId}`;
+    keptUnverified.push({ slug, channelId, day, command });
+    process.stderr.write(`[slack] ${sourceId}: kept ${slug} (no earlier real message in channel ${channelId} to tell true deletion from Slack retention; remove with: ${command})\n`);
+  };
+
   /** One day read again on its own (a held day, or a day of a channel that became private). */
-  const rebuildDay = async (info: SlackChannelInfo, day: string) => {
+  const rebuildDay = async (info: SlackChannelInfo, day: string, allowDelete: () => Promise<boolean>) => {
     const messages = (await api!.history(info.id, slackDayStartMs(day, cfg.timezone) / 1000, slackDayStartMs(nextSlackDay(day), cfg.timezone) / 1000, signal))
       .filter(m => !skippedMessage(m, cfg.skip));
     if (messages.length) await publishDay(info, day, messages, slackDayFingerprint({ channel: info, messages, privateOnly: cfg.privateOnly }));
-    else if (state.channels[info.id]!.days[day] || await pageExists(slugifyPath(slackPagePath(info.id, day)))) await deleteDay(info.id, day);
+    else {
+      const slug = slugifyPath(slackPagePath(info.id, day));
+      if (state.channels[info.id]!.days[day] || await pageExists(slug)) {
+        if (await allowDelete()) await deleteDay(info.id, day);
+        else noteKeptUnverified(info.id, day, slug);
+      }
+    }
   };
 
   const pageExists = async (slug: string) =>
@@ -277,11 +295,34 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     const from = Date.parse(window.from);
     const to = Date.parse(window.to);
     const byDay = new Map<string, SlackMessage[]>();
+    let oldestRealMs = Infinity;
     for (const m of await api!.history(channelId, from / 1000, to / 1000, signal)) {
       if (skippedMessage(m, cfg.skip)) continue;
-      const day = slackDayKey(Number(m.ts) * 1000, cfg.timezone);
+      const ms = Number(m.ts) * 1000;
+      if (isRealEvidenceMessage(m) && ms < oldestRealMs) oldestRealMs = ms;
+      const day = slackDayKey(ms, cfg.timezone);
       byDay.set(day, [...byDay.get(day) ?? [], m]);
     }
+    let emptyBeforeMs = -Infinity;
+    const hasRealMessageBefore = async (day: string): Promise<boolean> => {
+      const start = slackDayStartMs(day, cfg.timezone);
+      if (oldestRealMs < start) return true;
+      if (start <= emptyBeforeMs) return false;
+      const beforeSec = start / 1000;
+      const resolved = api!.findEarlierMessageMs
+        ? await api!.findEarlierMessageMs(channelId, beforeSec, isRealEvidenceMessage, signal)
+        : await api!.history(channelId, 0, beforeSec, signal).then(ms => {
+            let best = -Infinity;
+            for (const m of ms) if (Number(m.ts) < beforeSec && isRealEvidenceMessage(m)) best = Math.max(best, Number(m.ts) * 1000);
+            return best > -Infinity ? best : null;
+          });
+      if (resolved !== null) {
+        if (resolved < oldestRealMs) oldestRealMs = resolved;
+        return true;
+      }
+      if (start > emptyBeforeMs) emptyBeforeMs = start;
+      return false;
+    };
     for (const [day, messages] of [...byDay].sort(([a], [b]) => a.localeCompare(b))) {
       const key = `${channelId}/${day}`;
       if (!holds.shouldAttempt(key) || slackDayStartMs(day, cfg.timezone) < from) continue;
@@ -289,16 +330,20 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       if (!opts.full && ch.days[day]?.fp === fp) continue;
       await handle(key, () => publishDay(info, day, messages, fp), slugifyPath(slackPagePath(channelId, day)));
     }
-    for (const day of Object.keys(ch.days)) {
+    for (const day of Object.keys(ch.days).sort()) {
       const start = slackDayStartMs(day, cfg.timezone);
       if (byDay.has(day) || start < from || start >= to) continue;
-      await handle(`${channelId}/${day}`, () => deleteDay(channelId, day), slugifyPath(ch.days[day]!.path));
+      const slug = slugifyPath(ch.days[day]!.path);
+      await handle(`${channelId}/${day}`, async () => {
+        if (await hasRealMessageBefore(day)) await deleteDay(channelId, day);
+        else noteKeptUnverified(channelId, day, slug);
+      }, slug);
     }
-    // Days held by an earlier run and now outside the window are read again on their own.
+    // Days held by an earlier run and now outside the window are read again on their own without deleting aged-out days.
     for (const key of holds.dueHeldKeys()) {
       const day = key.startsWith(`${channelId}/`) ? key.slice(channelId.length + 1) : null;
       if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day) || byDay.has(day)) continue;
-      await handle(key, () => rebuildDay(info, day), slugifyPath(slackPagePath(channelId, day)));
+      await handle(key, () => rebuildDay(info, day, () => hasRealMessageBefore(day)), slugifyPath(slackPagePath(channelId, day)));
     }
     const horizon = closeCoverageWindow(ch, cfg.lookbackDays);
     for (const day of Object.keys(ch.days)) if (slackDayStartMs(nextSlackDay(day), cfg.timezone) <= horizon) delete ch.days[day];
@@ -336,5 +381,6 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     ...(summary.status === 'partial' ? { filesImported: summary.added + summary.modified,
       reason: summary.failedFiles > 0 ? 'connector_item_failures' as const : signal?.aborted ? 'timeout' as const : 'connector_partial' as const } : {}),
     ...connectorHoldsResult(sourceId, holds.summary()),
+    ...(keptUnverified.length ? { slackKeptUnverified: keptUnverified } : {}),
   };
 }

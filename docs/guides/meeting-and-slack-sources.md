@@ -204,9 +204,15 @@ lines.
 
 A day whose messages changed (an edit, a deletion, a new thread reply inside
 the lookback) is rebuilt whole, and the facts extracted from the old page are
-retired. A day emptied upstream is deleted and its facts are retired. Renaming
-a channel changes the title of pages rebuilt after the rename, never their
-path.
+retired. A fully emptied day is deleted and its facts are retired when an
+earlier non-placeholder message still exists in the channel (proving the day
+did not age out of Slack retention). When no earlier real message exists in the
+channel — including after Slack retention (even custom retention shorter than
+`lookbackDays`) or when an entire channel prefix was deleted — gbrain cannot
+tell true deletion from retention, so it keeps the archived page, reports it in
+the sync result, and prints `gbrain delete <slug> --source <id>` so you can
+remove it explicitly. Renaming a channel changes the title of pages rebuilt
+after the rename, never their path.
 
 Coverage limit: a reply to a thread that started before the lookback window is
 not imported unless it was also sent to the channel. Raise `--lookback-days`
