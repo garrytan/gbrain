@@ -3,9 +3,6 @@
  * coverage (page_extraction_state, v358).
  */
 import type { BrainEngine } from '../engine.ts';
-import type { SqlEngine } from '../persistence/model.ts';
-import { isMissingSchemaObject } from '../utils.ts';
-import { inlineRegions } from '../page-body/tail-digest.ts';
 import {
   DERIVED_COVERAGE_PIPELINE_VERSION,
   isContentCoveredOutcome,
@@ -17,102 +14,12 @@ import {
 
 export const FACTS_DURABLE_SINCE_KEY = 'derived.facts_durable_since_at';
 
-const REQUIRED_V358_COVERAGE_COLUMNS = [
-  'covered_revision',
-  'covered_extractable_hash',
-  'policy_hash',
-  'lineage_hash',
-  'outcome',
-  'last_attempted_revision',
-  'last_attempted_at',
-  'first_pending_at',
-  'next_retry_at',
-  'consecutive_failures',
-  'failure_budget_spent',
-  'last_error_code',
-  'in_flight_owner',
-  'in_flight_lease_expires_at',
-  'in_flight_attempt_id',
-  'in_flight_idempotency_key',
-  'dispatched_at',
-  'provider_batch_ref',
-  'authority_request_id',
-  'write_policy',
-] as const;
-
-const DERIVED_COVERAGE_TABLES = ['page_extraction_state', 'guest_sources', 'guest_marks'] as const;
-const DERIVED_COVERAGE_COLUMNS = [
-  ...REQUIRED_V358_COVERAGE_COLUMNS,
-  'watermark_updated_at',
-] as const;
-
-export function isMissingDerivedCoverageSchemaError(err: unknown): boolean {
-  return isMissingSchemaObject(err, 'table', DERIVED_COVERAGE_TABLES)
-    || isMissingSchemaObject(err, 'column', DERIVED_COVERAGE_COLUMNS);
-}
-
-const SCHEMA_FALSE_TTL_MS = 30_000;
-const DERIVED_COVERAGE_SCHEMA_SYM = Symbol('gbrain.derivedCoverageSchema');
-
-type EngineWithSchemaCache = object & { [DERIVED_COVERAGE_SCHEMA_SYM]?: { ok: boolean; at: number } };
-
-function rootEngineOf(engine: Pick<SqlEngine, 'executeRaw'>): EngineWithSchemaCache {
-  let cur: object = engine;
-  for (let depth = 0; depth < 8; depth++) {
-    if (
-      !Object.prototype.hasOwnProperty.call(cur, '_pageTransaction')
-      || (cur as { _pageTransaction?: unknown })._pageTransaction !== true
-    ) break;
-    const proto = Object.getPrototypeOf(cur);
-    if (!proto || proto === Object.prototype) break;
-    cur = proto;
-  }
-  return cur as EngineWithSchemaCache;
-}
-
-export function isDerivedCoverageSchemaCachedMissing(engine: Pick<SqlEngine, 'executeRaw'>): boolean {
-  const cached = rootEngineOf(engine)[DERIVED_COVERAGE_SCHEMA_SYM];
-  return cached !== undefined && !cached.ok && Date.now() - cached.at < SCHEMA_FALSE_TTL_MS;
-}
-
-export function markDerivedCoverageSchemaMissing(engine: Pick<SqlEngine, 'executeRaw'>): void {
-  rootEngineOf(engine)[DERIVED_COVERAGE_SCHEMA_SYM] = { ok: false, at: Date.now() };
-}
-
-/**
- * Non-aborting v358 schema probe (pg_catalog only — never raises 42P01/42703 or aborts a transaction with 25P02).
- * Caches true permanently per root engine and false for 30s so rolling upgrades pick up v358 without restart.
- */
-export async function probeDerivedCoverageSchemaSql(engine: Pick<SqlEngine, 'executeRaw'>): Promise<boolean> {
-  const root = rootEngineOf(engine);
-  const cached = root[DERIVED_COVERAGE_SCHEMA_SYM];
-  if (cached) {
-    if (cached.ok) return true;
-    if (Date.now() - cached.at < SCHEMA_FALSE_TTL_MS) return false;
-  }
-  const [row] = await engine.executeRaw<{ col_count: number }>(
-    `SELECT COUNT(DISTINCT a.attname)::int AS col_count
-       FROM pg_catalog.pg_class c
-       JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
-      WHERE c.relname = 'page_extraction_state'
-        AND c.relkind IN ('r', 'p')
-        AND pg_catalog.pg_table_is_visible(c.oid)
-        AND NOT a.attisdropped
-        AND a.attname = ANY($1::text[])`,
-    [[...REQUIRED_V358_COVERAGE_COLUMNS]],
-  );
-  const ok = Number(row?.col_count ?? 0) === REQUIRED_V358_COVERAGE_COLUMNS.length;
-  root[DERIVED_COVERAGE_SCHEMA_SYM] = { ok, at: Date.now() };
-  return ok;
-}
-
 export interface DueDerivedPageRow {
   page_id: number;
   source_id: string;
   slug: string;
   type: string;
   knowledge_revision: string;
-  pipeline_version: number;
   outcome: DerivedCoverageOutcome | null;
   covered_revision: string | null;
   last_attempted_revision: string | null;
@@ -152,10 +59,9 @@ export interface CutCFactsReceiptProbe {
   inProgress: boolean;
   terminalFailure: boolean;
   matchedCount: number;
-  source: 'completed_job' | 'managed_facts_completion' | 'remote_batch_item' | 'watermark' | 'none';
+  source: 'completed_job' | 'remote_batch_item' | 'watermark' | 'none';
   batchState: string | null;
   itemState: string | null;
-  needsBatchChainVerification?: boolean;
 }
 
 function isoOrNull(v: unknown): string | null {
@@ -282,7 +188,6 @@ export async function discoverDueDerivedPagesSql(
               p.slug,
               p.type,
               p.knowledge_revision::text AS knowledge_revision,
-              COALESCE(s.pipeline_version, 1) AS pipeline_version,
               s.outcome,
               s.covered_revision,
               s.last_attempted_revision,
@@ -354,7 +259,6 @@ export async function discoverDueDerivedPagesSql(
               p.slug,
               p.type,
               p.knowledge_revision::text AS knowledge_revision,
-              COALESCE(s.pipeline_version, 1) AS pipeline_version,
               s.outcome,
               s.covered_revision,
               s.last_attempted_revision,
@@ -423,10 +327,7 @@ export async function discoverDueDerivedPagesSql(
             OR (
               s.outcome IN ('budget_exhausted', 'ambiguous_held')
               AND (
-                (
-                  s.last_attempted_revision IS DISTINCT FROM p.knowledge_revision::text
-                  AND COALESCE(s.write_policy->>'authority_revision', s.write_policy->>'pending_revision') IS DISTINCT FROM p.knowledge_revision::text
-                )
+                s.last_attempted_revision IS DISTINCT FROM p.knowledge_revision::text
                 OR s.pipeline_version < $2::integer
               )
             )
@@ -447,7 +348,6 @@ export async function discoverDueDerivedPagesSql(
     slug: String(r.slug),
     type: String(r.type),
     knowledge_revision: String(r.knowledge_revision),
-    pipeline_version: Number(r.pipeline_version ?? 1),
     outcome: r.outcome == null ? null : (String(r.outcome) as DerivedCoverageOutcome),
     covered_revision: r.covered_revision == null ? null : String(r.covered_revision),
     last_attempted_revision: r.last_attempted_revision == null ? null : String(r.last_attempted_revision),
@@ -535,8 +435,6 @@ export async function probeCutCFactsReceiptsSql(
     bodySha256?: string | null;
     bodySha256Candidates?: readonly string[] | null;
     providerBatchRef?: string | null;
-    authorityRequestId?: string | null;
-    segmented?: boolean;
   },
 ): Promise<CutCFactsReceiptProbe> {
   const [completedJob] = await engine.executeRaw<{ cnt: string | number }>(
@@ -647,67 +545,6 @@ export async function probeCutCFactsReceiptsSql(
     }
   }
 
-  if (!params.segmented) {
-    const completions = await engine.executeRaw<{ state: string; entity_requests: number }>(`
-      SELECT state,
-             COALESCE((outcome->>'entity_requests')::int, 0) AS entity_requests
-        FROM persistence_requests
-       WHERE source_id = $1::text
-         AND slug = '__managed_facts_complete__'
-         AND operation = 'extract_facts'
-         AND created_at >= $2::timestamptz
-         AND intent IS NOT NULL
-         AND intent->>'segmentedWindowKey' IS NULL
-         AND (
-           ($5::text IS NOT NULL AND intent->>'originalRequestId' = $5::text)
-           OR (
-             $5::text IS NULL
-             AND intent->>'originalRequestId' IS NULL
-             AND intent->'origin'->>'pageId' = $3::text
-             AND intent->'origin'->>'slug' = $4::text
-           )
-         )
-       ORDER BY sequence ASC
-       LIMIT 20
-    `, [params.sourceId, params.dispatchedAt, String(params.pageId), params.slug, params.authorityRequestId ?? null]);
-    if (completions.length > 0) {
-      const inProgressRow = completions.find((r) =>
-        r.state === 'queued'
-        || r.state === 'deferred'
-        || r.state === 'running'
-        || r.state === 'recovering',
-      );
-      if (inProgressRow) {
-        return {
-          landed: false, inProgress: true, terminalFailure: false,
-          matchedCount: 0,
-          source: 'managed_facts_completion',
-          batchState: inProgressRow.state, itemState: null,
-        };
-      }
-      const rootRow = completions[0]!;
-      const hasFailedSibling = completions.some((r) => r.state !== 'committed');
-      if (rootRow.state === 'committed' && !hasFailedSibling) {
-        return {
-          landed: true, inProgress: false, terminalFailure: false,
-          matchedCount: Math.max(1, Number(rootRow.entity_requests ?? 0)),
-          source: 'managed_facts_completion',
-          batchState: null, itemState: null,
-        };
-      }
-      const committedFollowUp = [...completions].reverse().find((r) => r.state === 'committed');
-      if (committedFollowUp && params.authorityRequestId) {
-        return {
-          landed: false, inProgress: false, terminalFailure: false,
-          matchedCount: Math.max(1, Number(committedFollowUp.entity_requests ?? 0)),
-          source: 'managed_facts_completion',
-          batchState: null, itemState: null,
-          needsBatchChainVerification: true,
-        };
-      }
-    }
-  }
-
   const shaCandidates = params.bodySha256Candidates?.length
     ? [...params.bodySha256Candidates]
     : (params.bodySha256 ? [params.bodySha256] : []);
@@ -746,64 +583,37 @@ export async function resetHeldDerivedCoverageForRetrySql(
     sourceId?: string | null;
     slug?: string | null;
     expectedRevision?: string | null;
-    expectedAuthorityRequestId?: string | null;
-    expectedExtractableHash?: string | null;
-    computeExtractableHash?: (compiledTruth: string) => string;
     pipeline?: DerivedPipeline;
     mode?: 'all' | 'transient_budget_only';
     jobId?: number | string | null;
   },
 ): Promise<number> {
-  if (!(await probeDerivedCoverageSchemaSql(engine))) return 0;
   const pipeline = params.pipeline ?? 'facts_backstop';
   const mode = params.mode ?? 'all';
   const sameOwner = params.jobId != null ? `job:${params.jobId}` : null;
   const expectedRev = params.expectedRevision ?? null;
-  const expectedAuthId =
-    params.expectedAuthorityRequestId && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(params.expectedAuthorityRequestId)
-      ? params.expectedAuthorityRequestId
-      : null;
 
   return engine.transaction(async (tx) => {
     let targetPageId = params.pageId ?? null;
     let liveRev: string | null = null;
-    let liveBodyStorage: string | null = null;
-    let liveBodyGen: string | null = null;
     if (targetPageId != null) {
-      const [live] = await tx.executeRaw<{ id: number; rev: string | null; body_storage: string | null; body_generation: number | null }>(
-        `SELECT id, knowledge_revision::text AS rev, body_storage, body_generation FROM pages WHERE id = $1::integer AND deleted_at IS NULL FOR SHARE`,
+      const [live] = await tx.executeRaw<{ id: number; rev: string | null }>(
+        `SELECT id, knowledge_revision::text AS rev FROM pages WHERE id = $1::integer AND deleted_at IS NULL FOR SHARE`,
         [targetPageId],
       );
       if (!live) return 0;
       liveRev = live.rev;
-      liveBodyStorage = live.body_storage;
-      liveBodyGen = live.body_generation == null ? null : String(live.body_generation);
     } else if (params.slug) {
-      const [live] = await tx.executeRaw<{ id: number; rev: string | null; body_storage: string | null; body_generation: number | null }>(
-        `SELECT id, knowledge_revision::text AS rev, body_storage, body_generation FROM pages WHERE source_id = $1::text AND slug = $2::text AND deleted_at IS NULL FOR SHARE`,
+      const [live] = await tx.executeRaw<{ id: number; rev: string | null }>(
+        `SELECT id, knowledge_revision::text AS rev FROM pages WHERE source_id = $1::text AND slug = $2::text AND deleted_at IS NULL FOR SHARE`,
         [params.sourceId ?? 'default', params.slug],
       );
       if (!live) return 0;
       targetPageId = Number(live.id);
       liveRev = live.rev;
-      liveBodyStorage = live.body_storage;
-      liveBodyGen = live.body_generation == null ? null : String(live.body_generation);
     }
     if (targetPageId == null) return 0;
-
-    let liveExtractableHash = params.expectedExtractableHash ?? null;
-    if (
-      liveExtractableHash == null
-      && expectedRev !== null
-      && liveRev !== null
-      && liveRev !== expectedRev
-      && liveBodyStorage !== 'segmented'
-      && params.computeExtractableHash
-    ) {
-      const { truth } = await inlineRegions(tx, targetPageId);
-      liveExtractableHash = params.computeExtractableHash(truth);
-    }
-    const liveSegmentedGen = liveBodyStorage === 'segmented' ? liveBodyGen : null;
+    if (expectedRev !== null && liveRev !== expectedRev) return 0;
 
     const rows = await tx.executeRaw<{ page_id: number }>(
       `UPDATE page_extraction_state
@@ -822,37 +632,7 @@ export async function resetHeldDerivedCoverageForRetrySql(
               updated_at = now()
         WHERE page_id = $1::integer
           AND pipeline = $2::text
-          AND (
-            $5::text IS NULL
-            OR (
-              $6::text = $5::text
-              AND (
-                COALESCE(last_attempted_revision, covered_revision) IS NULL
-                OR COALESCE(last_attempted_revision, covered_revision) = $5::text
-                OR write_policy->>'authority_revision' = $5::text
-                OR write_policy->>'pending_revision' = $5::text
-              )
-            )
-            OR (
-              $6::text IS NOT NULL
-              AND (
-                last_attempted_revision = $5::text
-                OR (last_attempted_revision IS NOT NULL AND write_policy->>'claimed_revision' = $5::text)
-              )
-              AND (
-                write_policy->>'authority_revision' = $6::text
-                OR write_policy->>'pending_revision' = $6::text
-                OR ($7::text IS NOT NULL AND write_policy->>'authority_extractable_hash' = $7::text)
-                OR ($9::text IS NOT NULL AND write_policy->>'authority_body_generation' = $9::text)
-              )
-            )
-            OR (
-              $6::text IS NOT NULL
-              AND $8::uuid IS NOT NULL
-              AND authority_request_id = $8::uuid
-              AND write_policy->>'authority_revision' = $6::text
-            )
-          )
+          AND ($5::text IS NULL OR COALESCE(last_attempted_revision, covered_revision) IS NULL OR COALESCE(last_attempted_revision, covered_revision) = $5::text)
           AND NOT (
             in_flight_attempt_id IS NOT NULL
             AND in_flight_lease_expires_at > now()
@@ -869,7 +649,7 @@ export async function resetHeldDerivedCoverageForRetrySql(
             )
           )
         RETURNING page_id`,
-      [targetPageId, pipeline, mode, sameOwner, expectedRev, liveRev, liveExtractableHash, expectedAuthId, liveSegmentedGen],
+      [targetPageId, pipeline, mode, sameOwner, expectedRev],
     );
     return rows.length;
   });
@@ -949,187 +729,4 @@ export async function clearExtractionReceiptLegacySql(
       WHERE page_id = $1 AND pipeline = $2`,
     [pageId, pipeline],
   );
-}
-
-/**
- * Stranded recovery skip optimization: returns true when durable coverage already
- * proves the page should not be automatically requeued (live lease, Cut C mark,
- * held/reconciling, or terminally covered for the job's revision).
- */
-export async function hasBlockedDerivedCoverageForStrandedRetrySql(
-  engine: BrainEngine,
-  pageId: number,
-  revision?: string | null,
-  pipeline: DerivedPipeline = 'facts_backstop',
-): Promise<boolean> {
-  if (!(await probeDerivedCoverageSchemaSql(engine))) return false;
-  const rev = revision ?? null;
-  const [row] = await engine.executeRaw<{ blocked: boolean }>(
-    `SELECT EXISTS (
-       SELECT 1
-         FROM page_extraction_state s
-         JOIN pages p ON p.id = s.page_id AND p.deleted_at IS NULL
-        WHERE s.page_id = $1::integer
-          AND s.pipeline = $2::text
-          AND (
-            (s.in_flight_attempt_id IS NOT NULL AND s.in_flight_lease_expires_at > now())
-            OR (
-              (s.dispatched_at IS NOT NULL OR s.provider_batch_ref IS NOT NULL)
-              AND (
-                $3::text IS NULL
-                OR s.last_attempted_revision = $3::text
-                OR s.write_policy->>'authority_revision' = $3::text
-                OR s.write_policy->>'pending_revision' = $3::text
-                OR s.last_attempted_revision = p.knowledge_revision::text
-                OR s.write_policy->>'authority_revision' = p.knowledge_revision::text
-                OR s.write_policy->>'pending_revision' = p.knowledge_revision::text
-              )
-            )
-            OR (
-              s.outcome IN ('ambiguous_held', 'uncertain_reconciling', 'budget_exhausted')
-              AND (
-                $3::text IS NULL
-                OR s.last_attempted_revision = $3::text
-                OR s.write_policy->>'authority_revision' = $3::text
-                OR s.write_policy->>'pending_revision' = $3::text
-                OR s.last_attempted_revision = p.knowledge_revision::text
-                OR s.write_policy->>'authority_revision' = p.knowledge_revision::text
-                OR s.write_policy->>'pending_revision' = p.knowledge_revision::text
-              )
-            )
-            OR (
-              s.outcome IN ('covered_populated', 'covered_empty', 'partial_truncated', 'skipped_policy')
-              AND s.covered_revision = COALESCE($3::text, p.knowledge_revision::text)
-            )
-          )
-     ) AS blocked`,
-    [pageId, pipeline, rev],
-  );
-  return Boolean(row?.blocked);
-}
-
-/**
- * Dead-absorb retry skip predicate: returns true when durable coverage blocks
- * automated dead-job resubmission (ambiguous_held, uncertain_reconciling, live lease,
- * active Cut C dispatch/batch mark, terminal covered, or non-transient write_refused/unrecoverable
- * budget_exhausted). Allows transient budget_exhausted with no Cut C state so recovery can unhold it.
- */
-export type DeadRetryCoverageDisposition = 'eligible' | 'blocked' | 'covered';
-
-export async function classifyDerivedCoverageForDeadRetrySql(
-  engine: BrainEngine,
-  target: number | { pageId?: number | null; sourceId?: string | null; slug?: string | null },
-  revision?: string | null,
-  pipeline: DerivedPipeline = 'facts_backstop',
-): Promise<DeadRetryCoverageDisposition> {
-  if (!(await probeDerivedCoverageSchemaSql(engine))) return 'eligible';
-  const pageId = typeof target === 'number' ? target : (target.pageId ?? null);
-  const sourceId = typeof target === 'number' ? null : (target.sourceId ?? 'default');
-  const slug = typeof target === 'number' ? null : (target.slug ?? null);
-  if (pageId === null && !slug) return 'eligible';
-  const rev = revision ?? null;
-  const [row] = await engine.executeRaw<{ state: DeadRetryCoverageDisposition }>(
-    `SELECT CASE
-       WHEN (
-         (s.in_flight_attempt_id IS NOT NULL AND s.in_flight_lease_expires_at > now())
-         OR (
-           (s.dispatched_at IS NOT NULL OR s.provider_batch_ref IS NOT NULL)
-           AND (
-             $3::text IS NULL
-             OR s.last_attempted_revision = $3::text
-             OR s.write_policy->>'authority_revision' = $3::text
-             OR s.write_policy->>'pending_revision' = $3::text
-             OR s.write_policy->>'claimed_revision' = $3::text
-             OR s.last_attempted_revision = p.knowledge_revision::text
-             OR s.write_policy->>'authority_revision' = p.knowledge_revision::text
-             OR s.write_policy->>'pending_revision' = p.knowledge_revision::text
-           )
-         )
-         OR (
-           s.outcome IN ('ambiguous_held', 'uncertain_reconciling')
-           AND (
-             $3::text IS NULL
-             OR s.last_attempted_revision = $3::text
-             OR s.write_policy->>'authority_revision' = $3::text
-             OR s.write_policy->>'pending_revision' = $3::text
-             OR s.write_policy->>'claimed_revision' = $3::text
-             OR s.last_attempted_revision = p.knowledge_revision::text
-             OR s.write_policy->>'authority_revision' = p.knowledge_revision::text
-             OR s.write_policy->>'pending_revision' = p.knowledge_revision::text
-           )
-         )
-         OR (
-           s.outcome = 'budget_exhausted'
-           AND COALESCE(s.last_error_code, '') IN ('write_refused', 'unrecoverable')
-           AND (
-             $3::text IS NULL
-             OR s.last_attempted_revision = $3::text
-             OR s.write_policy->>'authority_revision' = $3::text
-             OR s.write_policy->>'pending_revision' = $3::text
-             OR s.write_policy->>'claimed_revision' = $3::text
-             OR s.last_attempted_revision = p.knowledge_revision::text
-             OR s.write_policy->>'authority_revision' = p.knowledge_revision::text
-             OR s.write_policy->>'pending_revision' = p.knowledge_revision::text
-           )
-         )
-       ) THEN 'blocked'
-       WHEN (
-         s.outcome IN ('covered_populated', 'covered_empty', 'partial_truncated', 'skipped_policy')
-         AND (
-           s.covered_revision = COALESCE($3::text, p.knowledge_revision::text)
-           OR ($3::text IS NOT NULL AND s.covered_revision = p.knowledge_revision::text)
-         )
-       ) THEN 'covered'
-       ELSE 'eligible'
-     END AS state
-       FROM page_extraction_state s
-       JOIN pages p ON p.id = s.page_id AND p.deleted_at IS NULL
-      WHERE (
-              ($1::integer IS NOT NULL AND s.page_id = $1::integer)
-              OR ($1::integer IS NULL AND p.source_id = $4::text AND p.slug = $5::text)
-            )
-        AND s.pipeline = $2::text
-      LIMIT 1`,
-    [pageId, pipeline, rev, sourceId, slug],
-  );
-  return row?.state ?? 'eligible';
-}
-
-export async function isDerivedCoverageBlockedForDeadRetrySql(
-  engine: BrainEngine,
-  target: number | { pageId?: number | null; sourceId?: string | null; slug?: string | null },
-  revision?: string | null,
-  pipeline: DerivedPipeline = 'facts_backstop',
-): Promise<boolean> {
-  return (await classifyDerivedCoverageForDeadRetrySql(engine, target, revision, pipeline)) !== 'eligible';
-}
-
-/**
- * Detects PostgreSQL RLS hiding rows from SELECT on page_extraction_state (or guest_sources/guest_marks),
- * where PostgreSQL returns [] instead of SQLSTATE 42501.
- */
-export async function isDerivedCoverageRlsHiddenSql(
-  engine: BrainEngine,
-): Promise<{ hidden: boolean; tables: string[] }> {
-  const rows = await engine.executeRaw<{ tbl: string }>(
-    `SELECT t.tbl
-       FROM (VALUES ('page_extraction_state'), ('guest_sources'), ('guest_marks')) AS t(tbl)
-      WHERE pg_catalog.to_regclass(t.tbl) IS NOT NULL
-        AND pg_catalog.row_security_active(pg_catalog.to_regclass(t.tbl))
-        AND NOT EXISTS (
-          SELECT 1
-            FROM pg_catalog.pg_policy pol
-           WHERE pol.polrelid = pg_catalog.to_regclass(t.tbl)
-             AND pol.polpermissive
-             AND pol.polcmd::text IN ('*', 'r')
-             AND EXISTS (
-               SELECT 1
-                 FROM pg_catalog.unnest(pol.polroles) AS r(id)
-                WHERE CASE WHEN r.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(r.id, 'USAGE') END
-             )
-        )`,
-    [],
-  );
-  const tables = rows.map(r => String(r.tbl));
-  return { hidden: tables.length > 0, tables };
 }
