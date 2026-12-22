@@ -3206,7 +3206,6 @@
     "demo_verification_failed": 1,
     "derived_cap_exhausted": 1,
     "destination_not_ready": 1,
-    "direct_database_mismatch": 1,
     "dirty_tree": 1,
     "doctor_alert_act": 17,
     "doctor_alert_unknown": 18,
