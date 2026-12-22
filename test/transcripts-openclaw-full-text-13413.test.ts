@@ -622,7 +622,7 @@ for (const backend of testBackends()) for (const mode of ['database', 'coordinat
       expect(await text('2026-10-01') + second).not.toMatch(/truncated|omitted/);
       const held = await engine.executeRaw<{ reason: string }>("SELECT b.reason FROM page_embedding_budget b JOIN pages p ON p.id = b.page_id WHERE p.slug LIKE 'conversations/openclaw/2026-10-%' AND b.state = 'held'");
       expect(held.map(h => h.reason)).toEqual(['archive_backfill', 'archive_backfill']);
-      expect(JSON.parse((await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY))!)).toMatchObject({ done: true, openclaw_text: { [thisMachine()]: 1 } });
+      expect(JSON.parse((await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY))!)).toMatchObject({ done: true, openclaw_text: { [await env(async () => thisMachine())]: 1 } });
       sim.calls = [];
       expect((await upkeep()).backfill).toBeUndefined();
       expect(sim.calls.filter(([m]) => m === 'sessions.list').length).toBe(2);
