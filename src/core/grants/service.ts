@@ -1,6 +1,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { sqlQueryForEngine, type SqlQuery } from '../sql-query.ts';
-import { GrantError, grantFromRow, normalizeGrantBrain, validateClientGrant, type ClientGrant, type GrantPatch, type GrantValidationContext, type InactiveGrantSources } from './model.ts';
+import { GrantError, grantFromRow, normalizeGrantBrain, storedClientGrant, validateClientGrant, type ClientGrant, type GrantPatch, type GrantValidationContext, type InactiveGrantSources } from './model.ts';
+import { hasAnyWorkScope } from '../scope.ts';
 import { catalogProvenance, grantCatalog, type CatalogProvenance } from './profiles.ts';
 
 export type GrantDatabase = BrainEngine | SqlQuery;
@@ -106,6 +107,7 @@ export async function readClientCatalogProvenance(db: GrantDatabase, clientId: s
 
 /** Called after validation. Never exposes the credential in the audit document. */
 export async function insertClientGrant(sql: SqlQuery, grant: ClientGrant, metadata: GrantClientMetadata, actor = 'operator'): Promise<void> {
+  grant = storedClientGrant(grant);
   const { assertScopeSourceGrant, clientGrantReads } = await import('../access/attest-sources.ts');
   await assertScopeSourceGrant(sql, null, clientGrantReads(grant));
   await sql`
@@ -132,6 +134,7 @@ export async function insertClientGrant(sql: SqlQuery, grant: ClientGrant, metad
     ) INSERT INTO oauth_grant_audit (client_id, actor, action, revision, before_grant, after_grant)
       SELECT client_id, ${actor}, 'register', ${grant.revision}, NULL, ${auditDocument(grant, null)}::text::jsonb FROM created
   `;
+  if (grant.sourcesNone === true) await sql`UPDATE oauth_clients SET source_grant = 'none' WHERE client_id = ${grant.clientId}`;
   await stampReadShared(sql, grant.clientId, grant.readShared === true, grant.revision, false);
 }
 
@@ -168,9 +171,10 @@ export async function rescopeClientGrantInTransaction(db: GrantDatabase, clientI
   if (opts.repair && patch.scopes?.includes('agent') && before.repairReasons.length > 0) {
     changes.scopes = [...new Set([...before.scopes, 'agent'])];
   }
-  const after: ClientGrant = { ...before, ...changes, revision: before.revision + 1, repairReasons: [] };
+  let after: ClientGrant = { ...before, ...changes, revision: before.revision + 1, repairReasons: [] };
   if (changes.sourceId != null && changes.sourcesNone === undefined) after.sourcesNone = false;
   after.boundBrainId = normalizeGrantBrain(after.boundBrainId);
+  after = storedClientGrant(after);
   if (after.sourcesNone === true && after.readShared === true && patch.readShared !== true) throw (await import('./read-shared.ts')).readSharedNoSourceRefusal('client', before.clientId);
   const { activeSourceIds, inactiveSources } = await readGrantSourceState(db, after, opts.includeInactiveSourceDiagnostics);
   try {
@@ -189,7 +193,16 @@ export async function rescopeClientGrantInTransaction(db: GrantDatabase, clientI
   }
   if (opts.dryRun) return { before, after, revision: before.revision, dryRun: true };
   await persistGrant(sql, before, after, opts.actor, opts.repair ? 'repair' : 'rescope');
+  if (hasAnyWorkScope(before.scopes) !== hasAnyWorkScope(after.scopes)) await dropClientAuthorizations(sql, clientId);
   return { before, after, revision: after.revision, dryRun: false };
+}
+
+/** A client moving between memory and work starts over: nothing issued under the other kind of grant survives. */
+async function dropClientAuthorizations(sql: SqlQuery, clientId: string): Promise<void> {
+  await sql`DELETE FROM oauth_codes WHERE client_id = ${clientId}`;
+  await sql`DELETE FROM oauth_tokens WHERE client_id = ${clientId}`;
+  const [table] = await sql`SELECT to_regclass('oauth_refresh_rotations') IS NOT NULL AS ready`;
+  if (table?.ready === true) await sql`DELETE FROM oauth_refresh_rotations WHERE client_id = ${clientId}`;
 }
 
 /**

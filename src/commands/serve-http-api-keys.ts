@@ -16,7 +16,7 @@ import { cliRenderContext, toAgentError, type Action } from '../core/agent-outpu
 import { grantFromTokenRow } from '../core/grants/model.ts';
 import { opError } from '../core/ops/contract.ts';
 import { sqlQueryForEngine } from '../core/sql-query.ts';
-import { ALLOWED_SCOPES_LIST, isScope, localCliOnlyScopeViolation } from '../core/scope.ts';
+import { ALLOWED_SCOPES_LIST, hasAnyWorkScope, isScope, localCliOnlyScopeViolation } from '../core/scope.ts';
 import { isValidSourceId } from '../core/source-id.ts';
 import { isValidHolder } from '../core/takes-fence.ts';
 import { mintLegacyToken, revokeLegacyTokenById, TOKEN_ID_RE } from '../core/token-mint.ts';
@@ -163,9 +163,9 @@ export function mountAdminApiKeys(app: Express, requireAdmin: RequestHandler, en
       const minted = await mintLegacyToken(engine, { name: request.name, scopes: request.scopes, takesHolders: request.takesHolders, ...(request.sources ? { sourceGrant: request.sources } : {}), ...(request.readShared ? { readShared: true } : {}) });
       res.json({
         id: minted.id, name: minted.name, token: minted.token,
-        scopes_applied: request.scopes,
-        sources_applied: request.sources ?? 'default',
-        read_shared: request.readShared === true,
+        scopes_applied: minted.scopes,
+        sources_applied: hasAnyWorkScope(minted.scopes) ? [] : request.sources ?? 'default',
+        read_shared: !hasAnyWorkScope(minted.scopes) && request.readShared === true,
         takes_holders_applied: request.takesHolders,
         defaults_applied: request.defaultsApplied,
       });

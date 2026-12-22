@@ -81,6 +81,9 @@ export async function readInstructionContent(engine: { getConfig(key: string): P
   };
 }
 
+/** The whole handshake text of a work-only connection: no deployment identity, readiness or memory guidance. */
+export const WORK_ONLY_INSTRUCTIONS = 'This connection is limited to work_* tools. It has no access to memory, pages, sources or settings.';
+
 const ALL: CallablePredicate = () => true;
 const DEFAULT_REFERENCES: InstructionReferences = { namesRow: true, records: false };
 

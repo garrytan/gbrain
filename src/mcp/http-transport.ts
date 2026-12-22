@@ -26,13 +26,13 @@
  */
 
 import { createHash } from 'crypto';
-import { hasScope, operationScopesAllowed, workIsolatedScopes } from '../core/scope.ts';
+import { hasAnyWorkScope, hasScope, isWorkOnly, operationScopesAllowed, workIsolatedScopes } from '../core/scope.ts';
 import { createSkillResources } from './skill-resources.ts';
 import { CAPABILITIES_URI } from './capabilities.ts';
 import { resolveAuthCapabilities } from '../core/harness/capabilities.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { buildVisibleToolDefs } from './tool-defs.ts';
-import { MCP_SERVER_DESCRIPTION, readInstructionContent, resolveMcpInstructions } from './instructions.ts';
+import { MCP_SERVER_DESCRIPTION, readInstructionContent, resolveMcpInstructions, WORK_ONLY_INSTRUCTIONS } from './instructions.ts';
 import { httpInstructionTools } from './initialize-context.ts';
 import { ambientOptsFrom, writebackCaller } from '../core/facts/writeback-config.ts';
 import { resolveAgentWriteback } from '../core/facts/writeback-settings.ts';
@@ -325,7 +325,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
         principal: { kind: 'legacy_token', id: rowId },
         ...withAttestRight(binding, row, 'legacy'),
         clientName: rowName,
-        scopes: workIsolatedScopes(grant.scopes),
+        scopes: workIsolatedScopes(grant.scopes), ...(hasAnyWorkScope(grant.scopes) ? { workOnly: true } : {}),
         sourceId,
         ...(grant.allowedOperations === null ? {} : { allowedOperations: grant.allowedOperations }),
         ...(allowedSources ? { allowedSources } : {}), ...privatePagesAuth(grant), ...readShared,
@@ -482,7 +482,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
               serverInfo: { name: 'gbrain', version: VERSION, description: MCP_SERVER_DESCRIPTION },
               capabilities: { tools: {}, resources: {} },
               // #4748: contract (+ opt-in writeback section) + deployment identity.
-              instructions: resolveMcpInstructions(fileConfig, process.env, {
+              instructions: isWorkOnly(auth.auth) ? WORK_ONLY_INSTRUCTIONS : resolveMcpInstructions(fileConfig, process.env, {
                 writeback: ambientOptsFrom(writeback, { remember: canWriteOp('remember'), extractFacts: canWriteOp('extract_facts'), ...writebackCaller(auth.auth, writeback.enabled ? await engine.getConfig(OWNER_MEMBER_KEY).catch(() => null) : null) }),
                 tools: await httpInstructionTools(engine, fileConfig, { ops: surfacedOps, surface, surfaceCeiling: surface, auth: auth.auth!, allowedOps: surfaceAllowedOps }), // F1
                 ...await readInstructionContent(engine),
@@ -500,6 +500,10 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
         return new Response(null, { status: 204, headers: corsHeaders(origin) });
       }
 
+      if ((method === 'resources/list' || method === 'resources/read') && isWorkOnly(auth.auth)) {
+        logRequest(auth.tokenName!, method, 'error', Date.now() - startedMs);
+        return Response.json({ jsonrpc: '2.0', id, error: { code: -32600, message: WORK_ONLY_INSTRUCTIONS } }, { headers: corsHeaders(origin) });
+      }
       if (method === 'resources/list' || method === 'resources/read') {
         const resources = createSkillResources(engine, async () => ({ remote: true, transport: 'http',
           auth: auth.auth!, sourceId: auth.sourceId ?? 'default', allowedOps: surfaceAllowedOps, surface, config: operationConfig }));

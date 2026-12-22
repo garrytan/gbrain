@@ -1,7 +1,7 @@
 import type { BrainEngine } from '../core/engine.ts';
 import express, { type Express, type Request, type Response, type RequestHandler } from 'express';
 import { normalizeScopesInput } from '../core/scope.ts';
-import { GRANT_PROFILES, GrantError, grantFromRow, normalizeGrantBrain, type ClientGrant, type GrantPatch } from '../core/grants/model.ts';
+import { GRANT_PROFILES, GrantError, grantFromRow, normalizeGrantBrain, storedClientGrant, type ClientGrant, type GrantPatch } from '../core/grants/model.ts';
 import { grantValidationContext, validateClientGrant, resolveGrantProfile, grantCatalog, readClientGrant, rescopeClientGrant, delegationReasons } from '../core/grants/service.ts';
 import { provisionHarnessGrant } from './mcp-provision.ts';
 import { publicHarnessMetadata } from '../core/harness/registry.ts';
@@ -86,8 +86,8 @@ export function parseAdminGrantRequest(body: Record<string, unknown>, existing?:
 }
 
 export async function previewNewAdminGrant(engine: BrainEngine, name: string, patch: GrantPatch, legacy: { sourceId: string; federatedRead?: string[]; scopes: string }): Promise<ClientGrant> {
-  const grant = { ...grantFromRow({ client_id: '(assigned on registration)', client_name: name, source_id: legacy.sourceId,
-    federated_read: legacy.federatedRead ?? [legacy.sourceId], scope: legacy.scopes, delegated_namespace: 'job', delegated_slug_prefixes: null }), ...patch };
+  const grant = storedClientGrant({ ...grantFromRow({ client_id: '(assigned on registration)', client_name: name, source_id: legacy.sourceId,
+    federated_read: legacy.federatedRead ?? [legacy.sourceId], scope: legacy.scopes, delegated_namespace: 'job', delegated_slug_prefixes: null }), ...patch });
   grant.boundBrainId = normalizeGrantBrain(grant.boundBrainId);
   validateClientGrant(grant, await grantValidationContext(engine));
   return grant;

@@ -8,16 +8,22 @@ import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { buildServeHttpApp } from '../src/commands/serve-http.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { rescopeLegacyToken } from '../src/core/grants/legacy-token.ts';
 import { rescopeClientGrant } from '../src/core/grants/service.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { operations } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
+import { drainWakes } from '../src/core/wakeshift/drain.ts';
+import { WRITE_SETTLED } from '../src/core/wakeshift/events.ts';
+import { startHttpTransport } from '../src/mcp/http-transport.ts';
 import { authorizeAsOwner, TEST_PKCE_CHALLENGE, TEST_PKCE_VERIFIER } from './helpers/oauth.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
 const MARK = 'zanzibar-lighthouse-7731';
+const IDENTITY = 'Example Works deployment 4417';
 const CALLBACK = 'http://127.0.0.1:8989/oauth/callback';
 const MIXES = ['read work_read', 'read write work_claim', 'admin work_verify', 'read write admin work_report'];
 
@@ -28,19 +34,29 @@ for (const kind of testBackends()) {
     let provider: GBrainOAuthProvider;
     let server: Server;
     let base: string;
+    let bearerServer: Awaited<ReturnType<typeof startHttpTransport>>;
+    let bearerBase: string;
     let n = 0;
+    const ENV = { GBRAIN_MCP_INSTRUCTIONS: IDENTITY, GBRAIN_OAUTH_TOKEN_RATE_LIMIT_MAX: '500' };
+    const envBefore = Object.fromEntries(Object.keys(ENV).map(k => [k, process.env[k]]));
 
     beforeAll(async () => {
       if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
       else { engine = new PGLiteEngine(); await engine.connect({ engine: 'pglite' } as never); await engine.initSchema(); close = () => engine.disconnect(); }
       await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: `Alice Example keeps the ${MARK} note.`, timeline: '', frontmatter: {} } as never);
       provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
+      Object.assign(process.env, ENV);
       const app = express();
       await buildServeHttpApp(app, engine, { port: 0, tokenTtl: 3600, enableDcr: false, surface: 'full' } as never);
       server = await new Promise<Server>(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
       base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('board-example', 'Board Example', '{"federated": true}'::jsonb) ON CONFLICT DO NOTHING`);
+      bearerServer = await startHttpTransport({ port: 0, engine, surface: 'full' } as never);
+      bearerBase = `http://127.0.0.1:${bearerServer.port}`;
     }, 120_000);
     afterAll(async () => {
+      for (const [k, v] of Object.entries(envBefore)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      bearerServer?.stop(true);
       server?.closeAllConnections();
       await new Promise<void>(resolve => server ? server.close(() => resolve()) : resolve());
       await close?.();
@@ -62,8 +78,8 @@ for (const kind of testBackends()) {
     }
     const exchange = (client: { clientId: string; clientSecret: string }, code: string) =>
       askToken(client, { grant_type: 'authorization_code', code, code_verifier: TEST_PKCE_VERIFIER, redirect_uri: CALLBACK });
-    async function mcp(token: string, method: string, params: unknown) {
-      const res = await fetch(`${base}/mcp`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    async function mcp(token: string, method: string, params: unknown, at = base) {
+      const res = await fetch(`${at}/mcp`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
       return res.text();
     }
@@ -76,6 +92,7 @@ for (const kind of testBackends()) {
       return { page: page.includes(MARK), pages: pages.includes('people/alice-example'), lists: /"name":"(get_page|put_page|list_pages)"/.test(listed), ingest: ingest.status };
     }
     const NOTHING = { page: false, pages: false, lists: false, ingest: 403 };
+    const REVOKED = { ...NOTHING, ingest: 401 };
     const FULL = { page: true, pages: true, lists: true, ingest: 202 };
     async function expectNoMemory(answer: { access_token?: string; refresh_token?: string }) {
       if (answer.access_token) expect(await reach(answer.access_token)).toEqual(NOTHING);
@@ -132,11 +149,28 @@ for (const kind of testBackends()) {
 
       for (const id of [machine.clientId, client.clientId]) await rescopeClientGrant(engine, id, { scopes: ['read', 'write', 'work_claim'] }, { actor: 'operator:cli' });
 
-      expect(await reach(issued.access_token!)).toEqual(NOTHING);
-      expect(await reach(signedIn.access_token!)).toEqual(NOTHING);
+      expect(await reach(issued.access_token!)).toEqual(REVOKED);
+      expect(await reach(signedIn.access_token!)).toEqual(REVOKED);
       const refreshed = await askToken(client, { grant_type: 'refresh_token', refresh_token: signedIn.refresh_token! });
       await expectNoMemory(refreshed);
       expect(refreshed.access_token).toBeUndefined();
+    });
+
+    test('moving a client between memory and work, either way, removes every token and code it held', async () => {
+      const held = async (id: string) => (await engine.executeRaw<{ n: number }>(`SELECT ((SELECT count(*) FROM oauth_tokens WHERE client_id = $1) + (SELECT count(*) FROM oauth_codes WHERE client_id = $1)
+        + (SELECT count(*) FROM oauth_refresh_rotations WHERE client_id = $1))::int AS n`, [id]))[0]!.n;
+      for (const [from, to] of [['read write', 'work_read'], ['work_read', 'read write'], ['work_read', 'read write admin']] as const) {
+        const { client, code } = await signIn(from, from.split(' '));
+        const first = await exchange(client, code);
+        const second = await askToken(client, { grant_type: 'refresh_token', refresh_token: first.refresh_token! });
+        expect(await held(client.clientId)).toBeGreaterThan(3);
+        await rescopeClientGrant(engine, client.clientId, { scopes: to.split(' ') }, { actor: 'operator:cli' });
+        expect(await held(client.clientId)).toBe(0);
+        for (const token of [first, second]) {
+          expect(await reach(token.access_token!)).toEqual(REVOKED);
+          expect((await askToken(client, { grant_type: 'refresh_token', refresh_token: token.refresh_token! })).access_token).toBeUndefined();
+        }
+      }
     });
 
     test('a narrowed token stored before this rule existed reaches nothing', async () => {
@@ -144,6 +178,104 @@ for (const kind of testBackends()) {
       const issued = await askToken(client, { grant_type: 'client_credentials' });
       await engine.executeRaw(`UPDATE oauth_tokens SET scopes = '{read,write}' WHERE client_id = $1`, [client.clientId]);
       expect(await reach(issued.access_token!)).toEqual(NOTHING);
+    });
+
+    /** What this token learns about its own grant and the brain from the resource and handshake methods. */
+    async function describes(token: string, at = base) {
+      const listed = await mcp(token, 'resources/list', {}, at);
+      const read = await mcp(token, 'resources/read', { uri: 'gbrain://capabilities' }, at);
+      const start = await mcp(token, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'probe', version: '1' } }, at);
+      return { lists: listed.includes('gbrain://capabilities'), capabilities: read.includes('"contents"'), source: (listed + read + start).includes('board-example'), identity: start.includes(IDENTITY) };
+    }
+    const SILENT = { lists: false, capabilities: false, source: false, identity: false };
+
+    test('a work grant is stored with no memory scope, source or private read, so an older server has nothing to grant or describe', async () => {
+      const memory = 'source_id, federated_read, source_grant, private_pages, private_facts, read_shared_revision, bound_slug_prefixes';
+      const none = { source_id: null, federated_read: [], source_grant: 'none', private_pages: 'none', private_facts: 'none', read_shared_revision: null };
+      const stored = async (id: string) => (await engine.executeRaw<Record<string, unknown>>(`SELECT scope, ${memory} FROM oauth_clients WHERE client_id = $1`, [id]))[0]!;
+      const token = async (id: string) => (await engine.executeRaw<Record<string, unknown>>(`SELECT scopes, ${memory.replace(', bound_slug_prefixes', '')} FROM access_tokens WHERE id = $1::uuid`, [id]))[0]!;
+      const wide = { federatedRead: ['default', 'board-example'], privatePages: 'granted_sources', privateFacts: 'granted_sources', readShared: true, boundSlugPrefixes: ['people/'] } as const;
+      for (const scopes of MIXES) {
+        const work = scopes.split(' ').filter(s => s.startsWith('work_'));
+        const born = await register(scopes);
+        expect(await stored(born.clientId)).toEqual({ scope: work.join(' '), ...none, bound_slug_prefixes: null });
+        const later = await register('read write');
+        await rescopeClientGrant(engine, later.clientId, { ...wide, federatedRead: [...wide.federatedRead], boundSlugPrefixes: [...wide.boundSlugPrefixes] }, { actor: 'operator:cli' });
+        const change = await rescopeClientGrant(engine, later.clientId, { scopes: scopes.split(' ') }, { actor: 'operator:cli' });
+        expect(change.after.scopes).toEqual(work);
+        expect(await stored(later.clientId)).toEqual({ scope: work.join(' '), ...none, bound_slug_prefixes: null });
+        const minted = await mintLegacyToken(engine, { name: `token-${++n}`, scopes: scopes.split(' '), takesHolders: ['world'], sourceGrant: ['default', 'board-example'], readShared: true });
+        expect(minted.scopes).toEqual(work);
+        expect(await token(minted.id)).toEqual({ scopes: work, ...none });
+        const plain = await mintLegacyToken(engine, { name: `token-${++n}`, scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: ['default', 'board-example'], readShared: true });
+        await rescopeLegacyToken(engine, { privatePages: 'granted_sources', privateFacts: 'granted_sources', target: { id: plain.id }, reset: [], refreshOperations: false, allNew: false, dryRun: false, json: false, scopes: scopes.split(' ') });
+        expect(await token(plain.id)).toEqual({ scopes: work, ...none });
+        expect(await reach(plain.token)).toEqual(NOTHING);
+      }
+      expect(await stored((await register('read write admin')).clientId)).toMatchObject({ scope: 'read write admin', source_id: 'default', federated_read: ['default'], source_grant: null });
+    });
+
+    test('work logins, and tokens a work-limited client emptied, learn nothing from resources or the handshake', async () => {
+      const older = await provider.registerClientManual(`client-${++n}`, ['client_credentials'], 'read write', [], 'board-example', ['board-example']) as { clientId: string; clientSecret: string };
+      const emptied = (await askToken(older, { grant_type: 'client_credentials' })).access_token!;
+      expect(await describes(emptied)).toEqual({ lists: true, capabilities: true, source: true, identity: true });
+      await engine.executeRaw(`UPDATE oauth_clients SET scope = 'work_read', private_pages = 'granted_sources' WHERE client_id = $1`, [older.clientId]);
+      const work = (await askToken(older, { grant_type: 'client_credentials' })).access_token!;
+      const bearer = await mintLegacyToken(engine, { name: `token-${++n}`, scopes: ['read', 'work_read'], takesHolders: ['world'], sourceGrant: ['board-example'] });
+      expect(await describes(emptied)).toEqual(SILENT);
+      expect(await describes(work)).toEqual(SILENT);
+      expect(await describes(bearer.token)).toEqual(SILENT);
+      expect(await describes(bearer.token, bearerBase)).toEqual(SILENT);
+      expect(await mcp(bearer.token, 'tools/call', { name: 'get_page', arguments: { slug: 'people/alice-example' } }, bearerBase)).not.toContain(MARK);
+
+      const plain = await mintLegacyToken(engine, { name: `token-${++n}`, scopes: ['read'], takesHolders: ['world'], sourceGrant: ['board-example'] });
+      for (const at of [base, bearerBase]) expect(await describes(plain.token, at)).toEqual({ lists: true, capabilities: true, source: true, identity: true });
+      const ordinary = await register('read write');
+      const empty = await askToken(ordinary, { grant_type: 'client_credentials', scope: 'sources_admin' });
+      expect(empty.scope).toBe('');
+      expect(await describes(empty.access_token!)).toMatchObject({ lists: true, capabilities: true });
+    });
+
+    test('a token emptied by a work limit is refused every remote operation and lists none', async () => {
+      const client = await register('read write admin');
+      const emptied = (await askToken(client, { grant_type: 'client_credentials' })).access_token!;
+      await engine.executeRaw(`UPDATE oauth_clients SET scope = 'work_claim' WHERE client_id = $1`, [client.clientId]);
+      expect(await mcp(emptied, 'tools/list', {})).not.toContain('"inputSchema"');
+      const allowed: string[] = [];
+      for (const op of operations.filter(o => !o.localOnly)) if (!(await mcp(emptied, 'tools/call', { name: op.name, arguments: {} })).includes('"isError":true')) allowed.push(op.name);
+      expect(allowed).toEqual([]);
+    }, 120_000);
+
+    test('a token issued with a work scope stays out of memory after its client loses that scope', async () => {
+      for (const [issued, current] of [['read,work_read', 'read'], ['read,write,work_claim', 'read write'], ['admin,work_verify', 'admin']] as const) {
+        const client = await register(current);
+        const token = (await askToken(client, { grant_type: 'client_credentials' })).access_token!;
+        expect((await reach(token)).page).toBe(true);
+        await engine.executeRaw('UPDATE oauth_tokens SET scopes = $2::text[] WHERE client_id = $1', [client.clientId, `{${issued}}`]);
+        expect(await reach(token)).toEqual(NOTHING);
+        expect(await describes(token)).toEqual(SILENT);
+      }
+    });
+
+    test('a watch opened before its login was limited to work ends without a notification', async () => {
+      const client = await register('read write');
+      const minted = await mintLegacyToken(engine, { name: `token-${++n}`, scopes: ['read', 'write'], takesHolders: ['world'] });
+      const kept = await register('read write');
+      const user: Record<string, string> = {};
+      for (const [kindOf, id] of [['oauth_client', client.clientId], ['legacy_token', minted.id], ['oauth_client', kept.clientId]] as const) {
+        user[id] = crypto.randomUUID().replaceAll('-', '');
+        await engine.executeRaw(`INSERT INTO wake_subscriptions (event, target, target_ref, principal_kind, principal_id, wake_user, ws_subscription_id, state, expires_at, next_attempt_at)
+          VALUES ($1, $2, $2, $3, $4, $5, $5, 'open', now() + interval '1 hour', now() - interval '1 minute')`, [WRITE_SETTLED, crypto.randomUUID(), kindOf, id, user[id]]);
+      }
+      await engine.executeRaw(`UPDATE oauth_clients SET scope = 'work_read' WHERE client_id = $1`, [client.clientId]);
+      await engine.executeRaw(`UPDATE access_tokens SET scopes = '{work_read}' WHERE id = $1::uuid`, [minted.id]);
+      const sent: string[] = [];
+      await drainWakes(engine, { runtime: { file: {}, api: {
+        emit: async (e: { to: Array<{ user: string }> }) => { sent.push(e.to[0]!.user); return { matched: 1, duplicate: false }; },
+        end: async () => ({ ended: true }), forget: async () => ({ forgotten: true }) } } as never });
+      expect(sent).toEqual([user[kept.clientId]!]);
+      const rows = await engine.executeRaw<{ principal_id: string; state: string }>('SELECT principal_id, state FROM wake_subscriptions');
+      expect(Object.fromEntries(rows.map(r => [r.principal_id, r.state]))).toEqual({ [client.clientId]: 'ended', [minted.id]: 'ended', [kept.clientId]: 'delivered' });
     });
 
     test('a client without a work scope still narrows, refreshes and reaches memory as before', async () => {

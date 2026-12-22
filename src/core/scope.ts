@@ -221,6 +221,19 @@ export function workIsolatedScopes(scopes: readonly string[]): string[] {
   return hasAnyWorkScope(scopes) ? scopes.filter((s) => WORK_SCOPES.has(s as Scope)) : [...scopes];
 }
 
+/** CLI only: the scopes that will be stored for `requested`, saying on stderr which ones a work_* scope drops. */
+export function storedScopesForCli(requested: readonly string[]): string[] {
+  const stored = workIsolatedScopes(requested);
+  const dropped = requested.filter((s) => !stored.includes(s));
+  if (dropped.length > 0) console.error(`Note: a work scope can't be combined with other scopes. Storing ${stored.join(' ')}; not granting ${dropped.join(' ')}.`);
+  return stored;
+}
+
+/** Whether a credential is limited to work: it holds a work_* scope, or its client or stored token does and left it with none. */
+export function isWorkOnly(auth: { scopes: readonly string[]; workOnly?: boolean } | null | undefined): boolean {
+  return !!auth && (auth.workOnly === true || hasAnyWorkScope(auth.scopes));
+}
+
 export function isWorkOperation(name: string): boolean {
   return Object.prototype.hasOwnProperty.call(WORK_OPERATION_REQUIRED_SCOPE, name);
 }

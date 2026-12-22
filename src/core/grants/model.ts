@@ -1,4 +1,4 @@
-import { assertAllowedScopes, hasScope, parseScopeString, workIsolatedScopes } from '../scope.ts';
+import { assertAllowedScopes, hasAnyWorkScope, hasScope, parseScopeString, workIsolatedScopes } from '../scope.ts';
 import { coerceLegacyPermissions, normalizeTokenScopes, parseLegacyOperationGrant, parseLegacyTokenScope, parseTakesHoldersAllowList } from '../legacy-token-scope.ts';
 import { NO_SOURCES, isValidSourceId } from '../source-id.ts';
 import { isMcpSurface } from '../mcp-surface-names.ts';
@@ -87,11 +87,24 @@ export class GrantError extends Error {
 
 export function intersectGrantedScopes(issued: readonly string[], current: readonly string[]): string[] {
   // Intersect capabilities, not spelling: issued admin ∩ current write = write/read.
+  // Either side holding a work scope carries only its work scopes, so a stored mixed set never regains the rest.
+  issued = workIsolatedScopes(issued);
   const effective = issued.filter(scope => hasScope(current, scope));
   for (const scope of workIsolatedScopes(current)) {
     if (hasScope(issued, scope) && !hasScope(effective, scope)) effective.push(scope);
   }
   return effective;
+}
+
+/**
+ * The grant as stored. A work_* scope drops every other scope and everything that only a memory grant uses: sources,
+ * private reads, path limits and delegation. An older server then finds nothing to grant, or to describe.
+ */
+export function storedClientGrant(grant: ClientGrant): ClientGrant {
+  if (!hasAnyWorkScope(grant.scopes)) return grant;
+  return { ...grant, scopes: workIsolatedScopes(grant.scopes), sourceId: null, federatedRead: [], sourcesNone: true, readShared: false,
+    privatePages: 'none', privateFacts: 'none', boundSlugPrefixes: null, boundTools: null, boundSourceId: null, boundBrainId: null,
+    delegatedSlugPrefixes: null, delegatedNamespace: 'job' };
 }
 
 export function stringArray(value: unknown): string[] | null {
