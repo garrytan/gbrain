@@ -195,7 +195,7 @@ describe('gbrain migrate continues only when the target is still what the first 
   }, 180_000);
 
   test.each([
-    ['an entry added to a page the first run did not reach', async (target: PGLiteEngine): Promise<unknown> => {
+    ['an entry added to a page the first run did not reach', async (target: PGLiteEngine): Promise<void> => {
       await source.putPage('notes/new', note('same'));
       const [{ created_at, updated_at }] = await source.executeRaw<{ created_at: string; updated_at: string }>("SELECT created_at, updated_at FROM pages WHERE slug = 'notes/new'");
       await target.putPage('notes/new', note('same'));
@@ -208,9 +208,10 @@ describe('gbrain migrate continues only when the target is still what the first 
     ['a tag added to a copied page', (target: PGLiteEngine) => target.addTag('notes/kept', 'only-here'), 'notes/kept'],
     ['a fact', async (target: PGLiteEngine) => { await target.insertFact({ fact: 'synthetic fact only here', kind: 'fact', source: 'test' }, { source_id: 'default' }); }, 'facts table has 1 row(s)'],
     ['a muted sender', (target: PGLiteEngine) => target.executeRaw("INSERT INTO loop_suppressions (source_id, kind, value) VALUES ('default', 'sender', 'alice@example.com')"), 'loop_suppressions table has 1 row(s)'],
+    ['a link made by hand', (target: PGLiteEngine) => target.addLink('notes/kept', 'notes/edited', 'why they belong together', 'mentions', 'manual'), 'links table has 1 row(s)'],
   ])('%s, only on the target', async (_what, write, named) => {
     await interruptedRun();
-    await onTarget(write);
+    await onTarget<unknown>(write);
     await expectRefused(named);
   }, 180_000);
 
@@ -223,12 +224,13 @@ describe('gbrain migrate continues only when the target is still what the first 
     expect(await onTarget((target) => target.executeRaw('SELECT fact FROM facts'))).toEqual([{ fact: 'synthetic fact only here' }]);
   }, 180_000);
 
-  test('facts and muted senders the first run copied do not block the retry', async () => {
+  test('facts, muted senders and links the first run copied do not block the retry', async () => {
     await source.insertFact({ fact: 'synthetic fact', kind: 'fact', source: 'test' }, { source_id: 'default' });
     await source.executeRaw("INSERT INTO loop_suppressions (source_id, kind, value) VALUES ('default', 'sender', 'alice@example.com')");
+    await source.addLink('notes/kept', 'notes/edited', 'why they belong together', 'mentions', 'manual');
     await interruptedRun();
     expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
-    expect(await onTarget((target) => target.executeRaw('SELECT (SELECT count(*)::int FROM facts) AS facts, (SELECT count(*)::int FROM loop_suppressions) AS mutes'))).toEqual([{ facts: 1, mutes: 1 }]);
+    expect(await onTarget((target) => target.executeRaw('SELECT (SELECT count(*)::int FROM facts) AS facts, (SELECT count(*)::int FROM loop_suppressions) AS mutes, (SELECT count(*)::int FROM links) AS links'))).toEqual([{ facts: 1, mutes: 1, links: 1 }]);
   }, 180_000);
 
   test('page names that JavaScript objects already use are recorded like any other', async () => {
@@ -238,12 +240,12 @@ describe('gbrain migrate continues only when the target is still what the first 
     expect(output.join('\n')).toContain('Migrating 1 pages (6 total, 5 already done)');
   }, 180_000);
 
-  test('a setting that opens private pages and was removed on the source since keeps the brain where it is', async () => {
-    await source.setConfig('search.remote_private_pages', 'visible');
+  test.each([['search.remote_private_pages', 'visible'], ['access.requester_scope_enforce', 'false']])('%s, removed on the source since, keeps the brain where it is', async (key, value) => {
+    await source.executeRaw('INSERT INTO config (key, value) VALUES ($1, $2)', [key, value]);
     await interruptedRun();
-    await source.unsetConfig('search.remote_private_pages');
+    await source.executeRaw('DELETE FROM config WHERE key = $1', [key]);
     expect(await migrate()).toEqual({ exit: 1, engine: 'postgres' });
-    expect(output.join('\n')).toContain('the target has the setting search.remote_private_pages and the source does not');
+    expect(output.join('\n')).toContain(`the target has the setting ${key} and the source does not`);
   }, 180_000);
 
   test('two pages whose names look the same with their source in front are kept apart', async () => {

@@ -1180,7 +1180,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
         const key = f.source_id === 'default' ? f.slug : `${f.source_id}::${f.slug}`;
         console.error(`  - ${key}: ${f.reason}`);
       }
-      console.error('Re-run `gbrain migrate` to retry the failed pages (already-copied pages resume via the manifest).');
+      console.error('Re-run `gbrain migrate` to retry the failed pages (already-copied pages resume via the manifest). If you correct a failed page first, re-run with --force.');
       // Non-fatal so the run still copies links + config for everything that
       // DID land, but the process must exit non-zero — a partial migration
       // must never look identical to a clean one.
@@ -1347,7 +1347,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       current ? '' : 'the target does not match the source',
     ].filter(Boolean).join('; ');
     console.log(`\nMigration completed with errors. ${parts}. See failure list above.`);
-    console.log(`Config NOT switched — still using engine: ${config.engine}. Re-run \`gbrain migrate --to ${opts.targetEngine}\` to retry; already-copied pages resume via the manifest.`);
+    console.log(`Config NOT switched — still using engine: ${config.engine}.${current ? ` Re-run \`gbrain migrate --to ${opts.targetEngine}\` to retry; already-copied pages resume via the manifest.` : ''}`);
   } else {
     console.log(`\nMigration complete. ${migrated} pages transferred.`);
     console.log(`Config updated to engine: ${opts.targetEngine}`);

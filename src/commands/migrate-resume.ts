@@ -23,12 +23,12 @@ async function readPages(engine: BrainEngine, side: 'source' | 'target', ref?: M
   const version = side === 'target' ? `''` : `md5(concat_ws('|', p.id, p.knowledge_revision, ${EPOCH('p.ingested_at')}, ${EPOCH('p.effective_date')},
             md5(ROW(p.page_kind, p.source_path, p.effective_date_source, p.import_filename, p.source_kind, p.source_uri, p.ingested_via, p.content_author)::text),
             (SELECT md5(string_agg(md5(te::text), ',' ORDER BY te.id)) FROM timeline_entries te WHERE te.page_id = p.id),
+            -- chunk-visibility-ok: digest for change detection, no text leaves the database
             (SELECT md5(string_agg(md5(ROW(c.id, c.chunk_index, c.chunk_text, c.chunk_source, c.model, c.token_count, md5(c.embedding::text), md5(c.embedding_image::text),
                       c.modality, c.language, c.symbol_name, c.symbol_type, c.start_line, c.end_line, c.parent_symbol_path, c.doc_comment, c.symbol_name_qualified)::text), ',' ORDER BY c.id))
                FROM content_chunks c WHERE c.page_id = p.id)))`;
   const rows = await engine.executeRaw<{ source_id: string; slug: string; version: string; state: string; rows: string | null }>(
-    `-- chunk-visibility-ok: digest for change detection, no text leaves the database
-     SELECT p.source_id, p.slug, ${version} AS version,
+    `SELECT p.source_id, p.slug, ${version} AS version,
             md5(concat_ws('|', p.content_hash, ${EPOCH('p.updated_at')}, ${EPOCH('p.created_at')}, md5(p.type), md5(p.title), md5(p.frontmatter::text))) AS state,
             (SELECT string_agg(r.digest, ',' ORDER BY r.digest) FROM (
                SELECT 't' || md5(t.tag) AS digest FROM tags t WHERE t.page_id = p.id
@@ -76,18 +76,20 @@ async function differences(source: BrainEngine, target: BrainEngine, manifest: M
   };
 }
 
-/** The tables the copier empties and fills again on every run, with what names a row on both brains. */
-const REFILLED_TABLES = {
-  facts: `id || '|' || source_id || '|' || md5(fact)`,
-  open_loops: `source_id || '|' || md5(dedup_key)`,
-  loop_suppressions: `source_id || '|' || kind || '|' || md5(value)`,
-  files: `md5(storage_path) || '|' || content_hash`,
+/** What the copier removes from the target and copies again on every run, with what names a row on both brains. Derived links are left out: the brain rebuilds them from its pages. */
+const REFILLED_ROWS = {
+  facts: `SELECT id || '|' || source_id || '|' || md5(fact) AS name FROM facts`,
+  open_loops: `SELECT source_id || '|' || status || '|' || md5(dedup_key) AS name FROM open_loops`,
+  loop_suppressions: `SELECT source_id || '|' || kind || '|' || md5(value) AS name FROM loop_suppressions`,
+  files: `SELECT md5(storage_path) || '|' || content_hash AS name FROM files`,
+  links: `SELECT md5(json_build_array(f.source_id, f.slug, t.source_id, t.slug, l.link_type, COALESCE(l.context, ''))::text) AS name
+            FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id WHERE l.link_source = 'manual'`,
 };
 
 /** The first of those tables in which the target has rows the source does not, which a refill would erase. */
 async function targetOnlyRows(source: BrainEngine, target: BrainEngine): Promise<string | null> {
-  for (const [table, name] of Object.entries(REFILLED_TABLES)) {
-    const read = (engine: BrainEngine) => engine.executeRaw<{ name: string }>(`SELECT ${name} AS name FROM ${table}`);
+  for (const [table, sql] of Object.entries(REFILLED_ROWS)) {
+    const read = (engine: BrainEngine) => engine.executeRaw<{ name: string }>(sql);
     const held = await read(target);
     if (held.length === 0) continue;
     const onSource = new Set((await read(source)).map((row) => row.name)), count = held.filter((row) => !onSource.has(row.name)).length;

@@ -205,12 +205,14 @@ function targetPolicyMismatchReason(
 /**
  * A read-policy setting that only the target has once the source's settings are copied over it. It would apply after the
  * switch although the source does not have it, such as `search.remote_private_pages` = visible from an earlier run.
+ * The restriction flag and the derived sharing state are the database's own bookkeeping, not settings a person chose.
  * Returns what to tell the user, or null.
  */
 export async function leftoverReadPolicySetting(source: BrainEngine, target: BrainEngine): Promise<string | null> {
   const sourceCfg = await readConfigMapNoMutate(source), targetCfg = await readConfigMapNoMutate(target);
   if (!sourceCfg.ok || !targetCfg.ok) return `the ${sourceCfg.ok ? 'target' : 'source'} config table cannot be read`;
-  const key = [...targetCfg.map.keys()].find((name) => isReadPolicyConfigKey(name) && !SERVES_POLICY_KEYS.has(name) && name !== ACCESS_RESTRICTIONS_KEY && !sourceCfg.map.has(name));
+  const key = [...targetCfg.map.keys()].find((name) => (isReadPolicyConfigKey(name) || SERVES_POLICY_KEYS.has(name))
+    && name !== ACCESS_RESTRICTIONS_KEY && name !== SERVES_DERIVED_KEY && name !== SERVES_SINCE_KEY && !sourceCfg.map.has(name));
   return key === undefined ? null : `the target has the setting ${key} and the source does not (an earlier run may have copied it); remove it there, or migrate to an empty brain`;
 }
 
