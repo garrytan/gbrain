@@ -43,6 +43,7 @@ import { fallbackSlugify } from '../entities/resolve.ts';
 import { namedEntity } from './entity-anchor.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { escapeLikePattern } from '../cjk.ts';
+import { requestSignal } from '../request-signal.ts';
 import { supportsHnswIterativeScan } from '../vector-index.ts';
 import { VECTOR_EXTENSION_VERSION_SQL } from './vector-statement.ts';
 import { withVectorSettings } from './vector-settings.ts';
@@ -387,7 +388,8 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
     return engine.transaction(async tx => {
       const iterative = mode !== 'off'
         && supportsHnswIterativeScan((await tx.executeRaw<{ extversion: string }>(VECTOR_EXTENSION_VERSION_SQL))[0]?.extversion);
-      const read = (sql: string) => tx.executeRaw<Row>(sql, bound, { jitOff: true });
+      // Inside a transaction a statement takes no request signal by itself; without it an abandoned read keeps running on the server.
+      const read = (sql: string) => tx.executeRaw<Row>(sql, bound, { jitOff: true, signal: requestSignal() });
       return withVectorSettings((s, v) => tx.executeRaw(s, v), iterative, opts.depth.cosine, NEAREST_SCAN_ROWS, async () => {
         // Without the iterative scan the index hands over ef_search facts and stops, so the policy stays in the scan. A walk
         // that ends short may have stopped at its bound among facts the caller may not read; the whole statement decides then.
@@ -397,7 +399,7 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
         }
         return read(whole);
       }, undefined, mode);
-    });
+    }, { readOnly: true });
   };
   const entityFacts = async (): Promise<Row[]> => {
     let named = opts.resolvedEntity;

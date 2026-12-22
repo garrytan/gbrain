@@ -17,6 +17,7 @@ import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { factVisibilitySql } from '../src/core/access/member-facts.ts';
 import { projectionEligibleSql } from '../src/core/eligibility/sql.ts';
 import { withEngineScope } from '../src/core/engine-scope.ts';
+import { withRequestSignal } from '../src/core/request-signal.ts';
 import { listFactsKeyset, listFactsSince } from '../src/core/engine-sql/facts.ts';
 import { renderFragment } from '../src/core/engine-sql/fragment.ts';
 import { LATEST_VERSION } from '../src/core/migrate.ts';
@@ -53,7 +54,7 @@ function watched(engine: BrainEngine, see: (s: Sent) => unknown[] | undefined): 
         return async (sql: string, params: unknown[] = [], ...rest: unknown[]) =>
           see({ sql, params }) ?? await (value as (...a: unknown[]) => Promise<unknown[]>).call(target, sql, params, ...rest);
       }
-      if (key === 'transaction') return (fn: (tx: BrainEngine) => Promise<unknown>) => target.transaction(tx => fn(watched(tx, see)));
+      if (key === 'transaction') return (fn: (tx: BrainEngine) => Promise<unknown>, opts?: Parameters<BrainEngine['transaction']>[1]) => target.transaction(tx => fn(watched(tx, see)), opts);
       return typeof value === 'function' ? value.bind(target) : value;
     },
   });
@@ -260,6 +261,48 @@ for (const backend of testBackends()) describe(`fact reads check the read policy
     expect(facts('trusted local worldOnly=false excludePrivate=false {"suppressFlagged":true}')).not.toContain(flagged);
     expect(facts('trusted local worldOnly=false excludePrivate=false {}').filter(f => /notes\/(deleted|quarantined|rederive) /.test(f))).toEqual([]);
   }, 240_000);
+
+  test('a full index walk returns admitted facts only, past nearer facts the caller may not read', async () => {
+    // The query is the vector of fact 3, a world row of a private page.
+    const nearHidden = Float32Array.from({ length: query.length }, (_, i) => Math.sin((i + 1) * (1 + 3 / 400)));
+    const sent: string[] = [];
+    const { candidates } = await collectFactCandidates(watched(engine, s => { sent.push(s.sql); return undefined; }), 'zzz', { sourceIds: [RANKED], worldOnly: true, excludePrivate: true }, nearHidden,
+      { depth: { ...DEPTH, cosine: 10 }, resolvedEntity: null });
+    const admitted = new Set((await engine.executeRaw<{ id: number | string }>(`SELECT f.id FROM facts f WHERE f.source_id = $1 AND f.expired_at IS NULL
+      AND ${factVisibilitySql('f', ['world'])} AND ${privateProvenanceFilterUnderPolicy('f')} AND ${projectionEligibleSql('facts', 'f', {})}`, [RANKED])).map(r => Number(r.id)));
+    expect(sent.filter(sql => sql.includes('arm_distance')).length).toBe(1);
+    expect(sent.filter(sql => /ORDER BY f\.embedding <=>/.test(sql))).toEqual([]);
+    expect(candidates.length).toBe(10);
+    expect(candidates.filter(c => !admitted.has(Number(c.id)))).toEqual([]);
+    const { candidates: unscoped } = await collectFactCandidates(engine, 'zzz', { sourceIds: [RANKED], worldOnly: false, excludePrivate: false }, nearHidden, { depth: { ...DEPTH, cosine: 1 }, resolvedEntity: null });
+    expect(unscoped.map(c => [c.fact, admitted.has(Number(c.id))])).toEqual([['Quarterly roadmap milestone 3', false]]);
+  }, 60_000);
+
+  if (backend === 'postgres') test('a request that ends cancels the nearest-facts read it was waiting on', async () => {
+    const request = new AbortController();
+    let release!: () => void, locked!: () => void;
+    const released = new Promise<void>(r => { release = r; }), holding = new Promise<void>(r => { locked = r; });
+    const blocker = engine.transaction(async tx => { await tx.executeRaw('LOCK TABLE facts IN ACCESS EXCLUSIVE MODE'); locked(); await released; });
+    await holding;
+    try {
+      // `the` holds no content term, so only the cosine arm reads facts.
+      const read = withRequestSignal(request.signal, () => collectFactCandidates(engine, 'the', { sourceIds: [RANKED], worldOnly: true, excludePrivate: true }, query, { depth: DEPTH, resolvedEntity: null }))
+        .then(() => 'returned', () => 'cancelled');
+      const waiting = async () => Number((await engine.executeRaw<{ n: number | string }>(`SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`))[0]!.n);
+      const until = async (blocked: boolean) => { for (let i = 0; i < 250 && (await waiting() > 0) !== blocked; i++) await Bun.sleep(20); return await waiting() > 0; };
+      expect(await until(true)).toBe(true);
+      request.abort();
+      expect(await until(false)).toBe(false);
+      expect(await read).toBe('cancelled');
+    } finally {
+      release();
+      await blocker;
+    }
+    // A live request reads normally, inside a caller's own transaction too.
+    const pool = (e: BrainEngine) => withRequestSignal(new AbortController().signal, () => collectFactCandidates(e, 'zzz', { sourceIds: [RANKED], worldOnly: true, excludePrivate: true }, query, { depth: DEPTH, resolvedEntity: null }));
+    expect((await pool(engine)).candidates.length).toBe(DEPTH.cosine);
+    expect((await engine.transaction(pool)).candidates.length).toBe(DEPTH.cosine);
+  }, 30_000);
 
   test('a walk that ends short of its limit falls back to the statement that checks every fact', async () => {
     const scope: FactPoolScope = { sourceIds: [RANKED], worldOnly: true, excludePrivate: true };
