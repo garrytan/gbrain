@@ -1271,13 +1271,14 @@ sources:
 Hand-written v2 atom.
 `,
       });
-      await engine.putPage('atoms/2026-06-21/curated-with-source-slug', {
+      const curatedStalePage = await engine.putPage('atoms/2026-06-21/curated-with-source-slug', {
         type: 'atom',
         title: 'Curated With Source Slug',
         compiled_truth: 'Curated body.',
         frontmatter: { type: 'atom', atom_owner: 'curated', source_slug: 'notes/gone-origin', source_hash: 'aaaaaaaaaaaaaaaa' },
       }, { sourceId: SRC });
       expect(await staleAtoms(engine, [SRC])).toEqual([]);
+      expect(await staleAtoms(engine, [SRC], curatedStalePage.id)).toEqual([]);
 
       // 2b. retireApprovedAtoms never retires or reports a protected curated atom
       const retiredCurated = await retireApprovedAtoms(
