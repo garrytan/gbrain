@@ -15,12 +15,12 @@ import { FileVaultBackend } from '../core/creds/vault.ts';
 import { promptLineStderr, promptYesNo } from '../core/interaction.ts';
 import { opError } from '../core/ops/contract.ts';
 import { readStdinPayload } from '../core/stdin-read.ts';
-import { assertAccount, editRules, InputError, readRules, slotOf, type Principal, type ServiceRules } from '../service-connect/grants.ts';
+import { assertAccount, checkChange, editRules, InputError, readRules, slotOf, type Principal, type ServiceRules } from '../service-connect/grants.ts';
 import { assertSwitchedOn, login, logout, saveKey, type LoginOptions } from '../service-connect/login.ts';
 import { serveServices } from '../service-connect/main.ts';
 import { ownerRefusal } from '../service-connect/refusal.ts';
 import { withoutSecret, withService } from '../service-connect/runtime.ts';
-import { endWrite, lostWrites } from '../service-connect/writes.ts';
+import { clearWrite, lostWrites } from '../service-connect/writes.ts';
 
 const HELP = `gbrain services: connect a service once, then choose which agents may use it
 
@@ -130,6 +130,9 @@ async function signIn(url: URL, answer: Parameters<LoginOptions['signIn']>[1], p
   return answer.pasted(pasted ?? '');
 }
 
+/** Text from a service, without characters that hide or reorder what the owner reads. */
+const visible = (text: string) => text.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '\ufffd');
+
 async function listing() {
   const rules = readRules();
   const saved = await new FileVaultBackend().list();
@@ -151,12 +154,15 @@ async function run(sub: string, name: string, v: Values): Promise<{ doc: object;
       const before = readRules().services.find(s => s.name === name);
       if (before && before.url !== v.url) throw usageError(`${name} already has the address ${before.url}.`, `Remove it first with gbrain services remove ${name}, or use another name.`);
       if (!before) {
+        const add = (r: ServiceRules) => { r.services.push({ name, url: v.url! }); };
+        checkChange(add);
         await confirmed(`Approve ${v.url} as the address of ${name}?`, v);
-        await editRules(r => { r.services.push({ name, url: v.url! }); });
+        await editRules(add);
       }
       return { doc: { service: { name, url: v.url } }, lines: [`${name} is approved at ${v.url}.`, `Next: gbrain services login ${name} --account <name>`] };
     }
     case 'login': {
+      assertAccount(v.account!);
       const url = urlOf(readRules(), name);
       assertSwitchedOn({ name, url, account: v.account! });
       if (v['key-stdin']) {
@@ -169,14 +175,14 @@ async function run(sub: string, name: string, v: Values): Promise<{ doc: object;
       const scopes = entry.meta.scopes ?? [];
       return {
         doc: { credential: entry.id, scopes, renews: entry.secret.refresh_token !== undefined },
-        lines: [`Logged in to ${name} as ${v.account}.`, `Permissions the service gave: ${scopes.join(', ') || 'it did not say'}.`,
+        lines: [`Logged in to ${name} as ${v.account}.`, `Permissions the service gave: ${visible(scopes.join(', ')) || 'it did not say'}.`,
           ...(entry.secret.refresh_token ? [] : ['The service gave no way to renew this login, so you will have to log in again when it runs out.'])],
       };
     }
     case 'tools': {
       assertAccount(v.account!);
       const tools = await withService(vault, { name, url: urlOf(readRules(), name), account: v.account! }, async (_client, found, secret) => withoutSecret(found.map(t => ({ name: t.name, read_only: t.annotations?.readOnlyHint === true })), secret));
-      return { doc: { tools }, lines: tools.map(t => `${t.read_only ? 'reads  ' : 'changes'}  ${t.name}`) };
+      return { doc: { tools }, lines: tools.map(t => `${t.read_only ? 'reads  ' : 'changes'}  ${visible(t.name)}`) };
     }
     case 'allow': {
       assertAccount(v.account!);
@@ -186,9 +192,11 @@ async function run(sub: string, name: string, v: Values): Promise<{ doc: object;
       if (tools.length + writes.length === 0) throw usageError('Neither --tools nor --writes names a tool.', `See the tools with gbrain services tools ${name} --account ${v.account}.`);
       urlOf(readRules(), name);
       const grant = { ...principal(v), service: name, account: v.account!, tools, ...(writes.length ? { writes } : {}) };
+      const allow = (r: ServiceRules) => { r.grants = [...r.grants.filter(g => slotOf(g) !== slotOf(grant)), grant]; };
+      checkChange(allow);
       const may = [...(tools.length ? [`read ${tools.join(', ')}`] : []), ...(writes.length ? [`CHANGE DATA with ${writes.join(', ')}`] : [])].join(' and ');
       await confirmed(`Let ${grant.client} ${may} in ${name}, account ${grant.account}, for ${grant.user} on brain ${grant.brain}?`, v);
-      await editRules(r => { r.grants = [...r.grants.filter(g => slotOf(g) !== slotOf(grant)), grant]; });
+      await editRules(allow);
       return { doc: { grant }, lines: [`In ${name}, ${grant.client} may now ${may}, and nothing else.`] };
     }
     case 'deny': {
@@ -222,17 +230,19 @@ async function run(sub: string, name: string, v: Values): Promise<{ doc: object;
     }
     case 'writes': {
       const writes = lostWrites();
-      return { doc: { writes }, lines: writes.length === 0 ? ['Every change has a known result.'] : [
+      return { doc: { writes: writes.map(({ id, note, path }) => ({ id, ...(note ?? { unreadable: path }) })) }, lines: writes.length === 0 ? ['Every change has a known result.'] : [
         'Nobody knows whether these changes happened. Check each one in its service, then allow the tool again:',
-        ...writes.map(w => `  ${w.at}  ${w.service}__${w.tool}  account ${w.account}, by ${w.client}  gbrain services clear-write ${w.id}`),
+        ...writes.map(w => `  ${w.note ? `${w.note.at}  ${w.note.service}__${w.note.tool}  account ${w.note.account}, by ${w.note.client}` : `unreadable note ${w.path}`}  gbrain services clear-write ${w.id}`),
       ] };
     }
     case 'clear-write': {
       const write = lostWrites().find(w => w.id === name);
       if (!write) throw usageError(`No change with an unknown result has the id ${name}.`, 'See them with gbrain services writes.');
-      await confirmed(`Did you open ${write.service} as ${write.account} and look for what ${write.client} changed with ${write.tool} around ${write.at}? After this, agents may use ${write.tool} again.`, v);
-      await endWrite(write.id);
-      return { doc: { cleared: write }, lines: [`Agents may use ${write.tool} of ${write.service} again. If the change is missing, ask the agent to make it again.`] };
+      const n = write.note;
+      await confirmed(n ? `Did you open ${n.service} as ${n.account} and look for what ${n.client} changed with ${n.tool} around ${n.at}? After this, agents may use ${n.tool} again.`
+        : 'This note can\'t be read. Did you look in your services for a change with an unknown result? After this, agents may use the tool again.', v);
+      clearWrite(write);
+      return { doc: { cleared: { id: write.id, ...n } }, lines: [`Agents may use ${n ? `${n.tool} of ${n.service}` : 'the tool'} again. If the change is missing, ask the agent to make it again.`] };
     }
     default: {
       const doc = await listing();

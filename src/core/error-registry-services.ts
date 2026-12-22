@@ -16,7 +16,7 @@ export const SERVICE_CODES = {
   service_tool_not_read_only: { class: 'caller', actor: 'user', summary: "The tool can change data in the service, and the owner's rule doesn't name it as one that may." },
   service_tool_unknown: { class: 'caller', summary: "The connected service has no tool with this name." },
   service_unavailable: { class: 'retryable', summary: "The connected service or its sign-in server did not answer, so the call was not sent." },
-  service_write_in_progress: { class: 'retryable', summary: "The same change is being sent to the service right now, by this or another agent, so it was not sent a second time." },
-  service_write_record_invalid: { class: 'caller', actor: 'user', summary: "The record of changes (~/.gbrain/service-writes.json) can't be read, so GBrain can't tell what was already sent and sends no change. Reading still works." },
+  service_write_in_progress: { class: 'retryable', summary: "This or another agent is making a change with the same tool on the same account right now. They go one at a time, so this one was not sent." },
+  service_write_not_recorded: { class: 'caller', actor: 'user', summary: "The note that keeps a change from being sent twice (~/.gbrain/service-writes/) couldn't be saved, so no change was sent. Reading still works." },
   service_write_unconfirmed: { class: 'caller', actor: 'user', summary: "The answer to an earlier change with this tool was lost, so no agent may use the tool until the owner has checked the service and run gbrain services clear-write." },
 } as const satisfies Record<string, CodeEntry>;

@@ -4,7 +4,7 @@
  * CLI, real agents over stdio, and a made-up tracker that counts what arrives.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -21,8 +21,9 @@ describe('service connect writes', () => {
   let other: Tracker;
   let open: Client[];
   const env = () => ({ PATH: process.env.PATH ?? '', HOME: home, GBRAIN_HOME: home });
-  const record = () => join(home, '.gbrain', 'service-writes.json');
-  const notes = () => JSON.parse(readFileSync(record(), 'utf8')).writes as Array<Record<string, unknown>>;
+  const folder = () => join(home, '.gbrain', 'service-writes');
+  const files = () => existsSync(folder()) ? readdirSync(folder()).filter(f => f.endsWith('.json')).map(f => join(folder(), f)) : [];
+  const notes = () => files().map(f => JSON.parse(readFileSync(f, 'utf8')) as Record<string, unknown>);
 
   async function run(...args: string[]) {
     const child = Bun.spawn([process.execPath, CLI, 'services', ...args], { env: env(), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
@@ -45,14 +46,18 @@ describe('service connect writes', () => {
     return r.isError ? body.code as string : body as Record<string, unknown>;
   }
   const create = (c: Client, title: string, signal?: AbortSignal) => call(c, 'tracker__create_issue', { title }, signal);
+  /** An agent that speaks the protocol by hand, for what no careful client does. */
+  function raw() {
+    const child = Bun.spawn([process.execPath, CLI, 'services', 'serve', '--client', 'claude-code'], { env: env(), stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });
+    const send = (message: object) => { child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`); void child.stdin.flush(); };
+    send({ id: 'hello', method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'raw', version: '0' } } });
+    send({ method: 'notifications/initialized' });
+    return { child, send, create: (id: number, title: string) => send({ id, method: 'tools/call', params: { name: 'tracker__create_issue', arguments: { title } } }) };
+  }
   const arrived = async (n: number) => { while (tracker.calls.length < n) await Bun.sleep(10); };
 
-  beforeEach(async () => {
-    home = mkdtempSync(join(tmpdir(), 'service-writes-'));
-    mkdirSync(join(home, '.gbrain'), { mode: 0o700 });
-    tracker = startTracker();
-    other = startTracker();
-    open = [];
+  /** The rules and keys, written directly, so a test can also take them away faster than the CLI starts. */
+  async function setUp() {
     const vault = new FileVaultBackend(join(home, '.gbrain', 'credentials.json'));
     for (const provider of ['tracker', 'other']) {
       await vault.put({ id: `${provider}:work`, provider, kind: 'bearer', client_ref: 'byo', secret: { token: TRACKER_TOKEN }, meta: { account: 'work', connected_at: '2026-12-22T00:00:00.000Z', service_login: { service_url: (provider === 'tracker' ? tracker : other).url } } });
@@ -64,6 +69,15 @@ describe('service connect writes', () => {
         { ...rule, client, service: 'tracker', tools: ['list_issues'], writes: ['create_issue', 'close_issue'] },
         { ...rule, client, service: 'other', tools: ['list_issues'] },
       ]) }), { mode: 0o600 });
+  }
+
+  beforeEach(async () => {
+    home = mkdtempSync(join(tmpdir(), 'service-writes-'));
+    mkdirSync(join(home, '.gbrain'), { mode: 0o700 });
+    tracker = startTracker();
+    other = startTracker();
+    open = [];
+    await setUp();
   });
   afterEach(async () => {
     await Promise.allSettled(open.map(c => c.close()));
@@ -75,8 +89,9 @@ describe('service connect writes', () => {
     const { c } = await connect();
     expect(await create(c, 'First')).toEqual({ id: 'DEMO-4', title: 'First' });
     expect(await create(c, 'First')).toEqual({ id: 'DEMO-4', title: 'First' });
-    await Promise.all([create(c, 'Second'), create(c, 'Third')]);
-    expect(tracker.calls.map(x => (x.args as { title: string }).title).sort()).toEqual(['First', 'First', 'Second', 'Third']);
+    tracker.setMode('slow_call');
+    expect((await Promise.all([create(c, 'Second'), create(c, 'Third')])).filter(r => r === 'service_write_in_progress')).toHaveLength(1);
+    expect(tracker.calls).toHaveLength(3);
     expect(await call(c, 'other__create_issue', { title: 'x' })).toBe('service_not_granted');
     expect(other.calls).toHaveLength(0);
     while (notes().length) await Bun.sleep(10);
@@ -104,8 +119,8 @@ describe('service connect writes', () => {
     expect(tracker.calls).toHaveLength(1);
     expect(await call(codex.c, 'tracker__list_issues', {})).toBeArray();
 
-    expect(readFileSync(record(), 'utf8')).not.toContain('Private');
-    expect(statSync(record()).mode & 0o777).toBe(0o600);
+    expect(readFileSync(files()[0]!, 'utf8')).not.toContain('Private');
+    expect(statSync(files()[0]!).mode & 0o777).toBe(0o600);
     const { writes } = JSON.parse((await must('writes', '--json')).out);
     expect(writes).toEqual([{ id: expect.any(String), service: 'tracker', account: 'work', tool: 'create_issue', user: 'owner', brain: 'host', client: 'claude-code', at: expect.any(String) }]);
     const asked = await run('clear-write', writes[0].id);
@@ -123,6 +138,7 @@ describe('service connect writes', () => {
     await arrived(1);
     const codex = await connect('codex');
     expect(await create(codex.c, 'Once')).toBe('service_write_in_progress');
+    expect(await create(codex.c, 'Once, reworded')).toBe('service_write_in_progress');
     process.kill(claude.pid, 'SIGKILL');
     expect(await lost).toBe('gone');
     tracker.setMode('ok');
@@ -163,13 +179,118 @@ describe('service connect writes', () => {
     expect(tracker.calls).toHaveLength(1);
   });
 
-  test('a record that can\'t be read stops changes and nothing else', async () => {
-    writeFileSync(record(), '{"version":1,"writes":[', { mode: 0o600 });
+  test('a note that can\'t be read or can\'t be saved stops the change and nothing else', async () => {
     const { c } = await connect();
-    expect(await create(c, 'x')).toBe('service_write_record_invalid');
-    expect(tracker.calls).toHaveLength(0);
+    tracker.setMode('drop_after_call');
+    expect(await create(c, 'Once')).toBe('service_result_unknown');
+    tracker.setMode('ok');
+    writeFileSync(files()[0]!, '{"id":"');
+    expect(await create(c, 'Again')).toBe('service_write_in_progress');
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(files()[0]!, old, old);
+    expect(await create(c, 'Again')).toBe('service_write_unconfirmed');
+    expect(await call(c, 'tracker__close_issue', { id: 'DEMO-1' })).toEqual({ id: 'DEMO-4' });
+    const [{ id }] = JSON.parse((await must('writes', '--json')).out).writes;
+    await must('clear-write', id, '--yes');
+    expect(await create(c, 'Again')).toEqual({ id: 'DEMO-4', title: 'Again' });
+
+    const sent = tracker.calls.length;
+    while (files().length) await Bun.sleep(10);
+    rmSync(folder(), { recursive: true });
+    writeFileSync(folder(), '');
+    expect(await create(c, 'x')).toBe('service_write_not_recorded');
+    expect(tracker.calls).toHaveLength(sent);
     expect(await call(c, 'tracker__list_issues', {})).toBeArray();
-    expect(readFileSync(record(), 'utf8')).toBe('{"version":1,"writes":[');
+  });
+
+  test('a note keeps blocking when it can\'t be marked as lost, after a clock jump, and when its process number is used again', async () => {
+    tracker.setMode('hang_with_stream');
+    const { c } = await connect();
+    const stop = new AbortController();
+    const lost = create(c, 'Once', stop.signal).catch(() => 'gone');
+    await arrived(1);
+    chmodSync(folder(), 0o500);
+    stop.abort();
+    await lost;
+    tracker.setMode('ok');
+    try { expect(await create(c, 'Once, reworded')).toBe('service_write_in_progress'); } finally { chmodSync(folder(), 0o700); }
+    const change = (over: object) => writeFileSync(files()[0]!, JSON.stringify({ ...notes()[0], ...over }));
+    change({ pid: process.pid, at: new Date(Date.now() + 3_600_000).toISOString() });
+    expect(await create(c, 'Once, reworded')).toBe('service_write_unconfirmed');
+    expect(JSON.parse((await must('writes', '--json')).out).writes).toHaveLength(1);
+    change({ pid: process.pid, at: new Date().toISOString() });
+    expect(await create(c, 'Once, reworded')).toBe('service_write_in_progress');
+    expect(tracker.calls).toHaveLength(1);
+  });
+
+  test('an answer nobody reads any more leaves the change unconfirmed', async () => {
+    tracker.setMode('late_answer');
+    const agent = raw();
+    agent.create(1, 'Once');
+    await arrived(1);
+    await agent.child.stdin.end();
+    await agent.child.exited;
+    expect(notes()).toMatchObject([{ tool: 'create_issue', lost: true }]);
+    const next = await connect();
+    expect(await create(next.c, 'Once')).toBe('service_write_unconfirmed');
+    expect(tracker.calls).toHaveLength(1);
+  });
+
+  test.each([
+    ['request 0 is cancelled', 0, false],
+    ['a second request uses the same id', 5, true],
+  ])('a cancelled change is unconfirmed when %s', async (_what, id, twice) => {
+    tracker.setMode('late_answer');
+    const agent = raw();
+    agent.create(id, 'Once');
+    await arrived(1);
+    if (twice) agent.send({ id, method: 'ping' });
+    agent.send({ method: 'notifications/cancelled', params: { requestId: id } });
+    while (!notes()[0]?.lost) await Bun.sleep(10);
+    await Bun.sleep(1_000);
+    agent.create(id + 1, 'Once, reworded');
+    await Bun.sleep(1_000);
+    expect(notes()).toMatchObject([{ lost: true }]);
+    expect(tracker.calls).toHaveLength(1);
+    agent.child.kill();
+    await agent.child.exited;
+  });
+
+  test('an answer too deep to clean of the key counts as lost', async () => {
+    tracker.setMode('deep_answer');
+    const { c } = await connect();
+    expect(await create(c, 'Once')).toBe('service_result_unknown');
+    tracker.setMode('ok');
+    expect(await create(c, 'Once')).toBe('service_write_unconfirmed');
+    expect(tracker.calls).toHaveLength(1);
+  });
+
+  test('a service that turns the change away with an HTTP error frees the tool, and the agent is told to look first', async () => {
+    tracker.setMode('busy_call');
+    const { c } = await connect();
+    expect(await create(c, 'Once')).toBe('service_refused');
+    expect(said).toContain('HTTP status 429');
+    tracker.setMode('ok');
+    expect(await create(c, 'Once')).toEqual({ id: 'DEMO-4', title: 'Once' });
+  });
+
+  test.each([
+    ['the rule is removed', 'services.json', 'service_not_granted'],
+    ['the owner logs out', 'credentials.json', 'service_not_connected'],
+  ])('nothing is sent when %s while the service is still answering', async (_what, file, code) => {
+    for (const [name, input] of [['tracker__create_issue', { title: 'Once' }], ['tracker__list_issues', {}]] as const) {
+      const { c } = await connect();
+      tracker.setMode('slow_list');
+      const before = tracker.requests.length;
+      const answer = call(c, name, input);
+      while (!tracker.requests.slice(before).includes('tools/list')) await Bun.sleep(5);
+      rmSync(join(home, '.gbrain', file));
+      expect(await answer).toBe(code);
+      expect(tracker.calls).toHaveLength(0);
+      expect(files()).toHaveLength(0);
+      tracker.setMode('ok');
+      await setUp();
+    }
   });
 
   test('taking a change away works on a running agent, and a rule can\'t name a tool twice', async () => {

@@ -18,11 +18,14 @@ export interface GrantedService { name: string; url: string; account: string; to
 const MAX_BYTES = 256 * 1024;
 const SERVICE_NAME = /^[a-z][a-z0-9-]{0,47}$/;
 /** The vault's own spelling, so a rule can't quietly reach an account it doesn't spell out. */
-const ACCOUNT = /^[^\s,:\x00-\x1f\x7f]{1,128}$/;
+const ACCOUNT = /^[^\s,:\p{C}]{1,128}$/u;
+/** What the owner is asked about has to look like what it is, so no spaces and no characters that hide or reorder text. */
+const NAME = /^[^\s,\p{C}]{1,256}$/u;
+const ADDRESS = /^[\x21-\x7e]{1,256}$/;
 /** What the owner gave can't become a rule. */
 export class InputError extends Error {}
 
-const isText = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '' && v.length <= 256;
+const isName = (v: unknown): v is string => typeof v === 'string' && NAME.test(v);
 
 export const servicesPath = () => gbrainPath('services.json');
 
@@ -31,17 +34,17 @@ function checked(raw: { version?: unknown; services?: unknown; grants?: unknown 
   if (raw?.version !== 1 || !Array.isArray(raw.services) || !Array.isArray(raw.grants)) throw new InputError('expected version 1 with services and grants lists');
   const names = new Set<string>();
   for (const s of raw.services as Array<Record<string, unknown>>) {
-    if (typeof s?.name !== 'string' || !SERVICE_NAME.test(s.name) || !isText(s.url)) throw new InputError('every service needs a lowercase name and a url');
+    if (typeof s?.name !== 'string' || !SERVICE_NAME.test(s.name) || typeof s.url !== 'string' || !ADDRESS.test(s.url)) throw new InputError('every service needs a lowercase name and a url in plain characters');
     if (names.has(s.name)) throw new InputError(`service ${s.name} is listed twice`);
     try { assertSecureEndpoint(s.url); } catch (e) { throw new InputError(`the address of ${s.name} can't be used: ${(e as Error).message}`); }
     names.add(s.name);
   }
   const seen = new Set<string>();
   for (const g of raw.grants as Array<Partial<Record<keyof ServiceGrant, unknown>>>) {
-    if (!g || ![g.user, g.brain, g.client, g.service, g.account].every(isText) || !Array.isArray(g.tools) || !g.tools.every(isText)) {
-      throw new InputError('every grant needs user, brain, client, service, account and a tools list');
+    if (!g || ![g.user, g.brain, g.client, g.service, g.account].every(isName) || !Array.isArray(g.tools) || !g.tools.every(isName)) {
+      throw new InputError('every grant needs user, brain, client, service, account and a tools list, all without spaces or hidden characters');
     }
-    if (g.writes !== undefined && (!Array.isArray(g.writes) || !g.writes.every(isText))) throw new InputError('writes must be a list of tools');
+    if (g.writes !== undefined && (!Array.isArray(g.writes) || !g.writes.every(isName))) throw new InputError('writes must be a list of tools, without spaces or hidden characters');
     const both = (g.writes as string[] | undefined)?.find(t => (g.tools as string[]).includes(t));
     if (both) throw new InputError(`${both} is listed as a tool that reads and as one that changes data`);
     if (!names.has(g.service as string)) throw new InputError(`a grant names the unknown service ${g.service}`);
@@ -68,6 +71,13 @@ export function readRules(path = servicesPath()): ServiceRules {
   } catch (e) {
     throw ownerRefusal('service_grants_invalid', `The service rules file can't be used: ${e instanceof SyntaxError ? 'invalid JSON' : (e as Error).message}.`, 'Ask the owner to correct ~/.gbrain/services.json.');
   }
+}
+
+/** Throws if `change` can't be made. Runs before the owner is asked, so the question never shows something that isn't a valid name. */
+export function checkChange(change: (rules: ServiceRules) => void): void {
+  const rules = readRules();
+  change(rules);
+  checked(rules);
 }
 
 /** Change the rules under a lock. The result is checked before it replaces the file, and a broken file is never overwritten. */
