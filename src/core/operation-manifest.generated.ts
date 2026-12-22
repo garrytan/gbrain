@@ -7884,6 +7884,20 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "With since: also facts with no event date saved inside the window.",
         "fullSurfaceOnly": true
       },
+      "since_by": {
+        "type": "string",
+        "enum": [
+          "event",
+          "saved"
+        ],
+        "description": "With since: event time (default) or save time, oldest page first; resume_after gives the next page.",
+        "fullSurfaceOnly": true
+      },
+      "after_fact_id": {
+        "type": "integer",
+        "description": "resume_after.after_fact_id of the previous since_by saved page.",
+        "fullSurfaceOnly": true
+      },
       "session_id": {
         "type": "string",
         "description": "This session's facts."

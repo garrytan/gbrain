@@ -34,6 +34,7 @@ import { dirname, join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { gbrainPath } from './config.ts';
 import { assertNoSymlinks } from './agent-install/state.ts';
+import type { SavedPoint } from './facts/saved-page.ts';
 
 export type CursorVariant = 'briefing' | 'watch';
 
@@ -48,10 +49,7 @@ interface CursorRecord {
 }
 
 /** The `(created_at, id)` of a delivered fact, created_at at column (microsecond) precision. */
-export interface RecallResumePoint {
-  createdAt: string;
-  id: number;
-}
+export type RecallResumePoint = SavedPoint;
 
 /**
  * Where `--since-last-run` picks up: `since` (inclusive wall clock) and, when

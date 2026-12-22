@@ -404,6 +404,9 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
   recall: {
     grep: 'A substring filter that only narrows the facts returned; gbrain\'s connection check passes it.',
     limit: 'Caps rows per arm at 100; gbrain\'s connection check passes it.',
+    include_undated: 'gbrain recall --today and --since-last-run send it from a thin client; it only keeps facts with no event date, which a recall without since already returns.',
+    since_by: 'gbrain recall --since-last-run sends it from a thin client; it only picks which date of a fact the since window is measured on.',
+    after_fact_id: 'gbrain recall --since-last-run sends back the resume_after of a since_by page; it only skips facts of that window.',
     source_ids: NARROW,
     max_chars: 'Only cuts the reply to whole facts and results within the cap, so a client with a response size limit can bound it; it reads nothing more.',
   },

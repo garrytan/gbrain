@@ -126,7 +126,11 @@ Retrieve saved facts and (with `query`) budget-packed page snippets.
   of the frozen contract.) The window
   is measured on event time (`valid_from`); a fact with an unknown event date
   is left out unless `include_undated: true` (additive, full surface, #10288),
-  which also returns undated facts saved inside the window. It composes with
+  which also returns undated facts saved inside the window. `since_by: "saved"`
+  (additive, full surface, #13356) measures the window on when each fact was
+  saved, returns the oldest page first and echoes `since_by` and `read_at`; a
+  full page adds `resume_after: { since, after_fact_id }`, which the caller
+  passes back for the next page. `since` composes with
   `entity` and `session_id` in the same query, before the per-arm limit. An
   unparseable value is rejected with `invalid_params`.
 - `limit` is a PER-ARM cap (facts and search results each).

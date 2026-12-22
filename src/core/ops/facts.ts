@@ -65,6 +65,7 @@ import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
 import { parseSinceParam } from '../facts/since-parse.ts';
 import { callerSessionKey } from '../access/member-facts.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
+import { readSavedWindow, savedWindowStart, type SavedWindow } from './recall-saved-window.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import { groupFactsByEntity, parseQuestionParam, QUESTION_MAX_CHARS, questionRecallNotices, rankFactsByQuestion, namesakesOrMerge, unlinkedNamesakes, type EntityCandidate, type QuestionRecall } from '../facts/question-recall.ts';
 
@@ -320,6 +321,8 @@ const recall: Operation = {
     source_ids: { ...SOURCE_IDS_PARAM, fullSurfaceOnly: true },
     since: { type: 'string', description: 'ISO 8601 or "8 hours ago".' },
     include_undated: { type: 'boolean', description: 'With since: also facts with no event date saved inside the window.', fullSurfaceOnly: true },
+    since_by: { type: 'string', enum: ['event', 'saved'], description: 'With since: event time (default) or save time, oldest page first; resume_after gives the next page.', fullSurfaceOnly: true },
+    after_fact_id: { type: 'integer', description: 'resume_after.after_fact_id of the previous since_by saved page.', fullSurfaceOnly: true },
     session_id: { type: 'string', description: "This session's facts." },
     include_expired: { type: 'boolean', description: 'Also expired; question ranks them.', fullSurfaceOnly: true },
     supersessions: { type: 'boolean', description: 'Supersession log only.', fullSurfaceOnly: true },
@@ -441,6 +444,8 @@ const recall: Operation = {
       ? queryOps.cleanQuery.slice(0, QUESTION_MAX_CHARS) : null);
     const pageQuery = queryText ?? (explicitQuestion && noFactSelector ? explicitQuestion : null);
     let ranking: QuestionRecall | null = null;
+    const savedStart = savedWindowStart(p, since, question);
+    let savedWindow: SavedWindow | null = null;
     // Shared per-source opts for the fact-list arms (visibility, grep and the
     // audit exclusion all filter at the ENGINE level, before each source's
     // LIMIT, so a hidden newest row never consumes a slot).
@@ -467,6 +472,9 @@ const recall: Operation = {
         // valid_until) — ontology supersessions carry valid_until only.
         (rec) => rec.expired_at ?? rec.valid_until ?? rec.created_at,
       );
+    } else if (savedStart) {
+      savedWindow = await readSavedWindow(ctx, factSources, savedStart, limit, entityParam, { ...listOpts, sessionId: sessionParam ?? undefined });
+      ({ rows, ambiguousEntity, mergedSources } = savedWindow);
     } else if (since) {
       // Composed window: `since` ANDs onto `entity` and/or `session_id` in
       // ONE engine query, so the time cutoff lands before the SQL LIMIT. The
@@ -515,7 +523,7 @@ const recall: Operation = {
     // engines, keyed on `source` not `fact` text) — this client-side
     // filter is belt-and-braces defense in depth, not the primary guard.
     rows = rows.filter((r) => !(AUDIT_ROW_SOURCES as readonly string[]).includes(r.source));
-    if (p.supersessions !== true && !ranking) rows = await applySlotEnds(ctx.engine, factScope, rows, { activeOnly: !includeExpired, entities: entityParam ? factSources.map(src => ({ source_id: src, slugs: [...new Set(rows.flatMap(r => (r.source_id === src && r.entity_slug ? [r.entity_slug] : [])))] })) : undefined }); // GST-3170: read-time slot ends
+    if (p.supersessions !== true && !ranking) rows = await applySlotEnds(ctx.engine, factScope, rows, { activeOnly: !includeExpired && !savedWindow, entities: entityParam ? factSources.map(src => ({ source_id: src, slugs: [...new Set(rows.flatMap(r => (r.source_id === src && r.entity_slug ? [r.entity_slug] : [])))] })) : undefined }); // GST-3170: read-time slot ends
 
     // Engines apply grep in SQL (pre-limit). This client-side pass stays only
     // as the filter for the supersessions branch, which bypasses FactListOpts.
@@ -648,7 +656,7 @@ const recall: Operation = {
         ...(ranking ? { relevance: ranking.relevance.get(r.id), ...(ranking.weighting ? { rank_score: ranking.weighting.rank.get(r.id), confidence_factor: ranking.weighting.factor.get(r.id) } : {}) } : {}),
       })), f => f.id), { excludePrivate, minTrust: eligibility.floor, suppressFlagged: eligibility.suppressFlagged }, () => { observedUnavailable = true; }), { remote: worldOnlyFacts(ctx.remote), excludePrivate, eligibility }, contested),
       total: packedFacts.length,
-      facts_order: ranking ? 'relevance' : 'newest',
+      facts_order: ranking ? 'relevance' : 'newest', ...savedWindow?.fields,
       ...(quoted.withheld ? { facts_degraded: { reason: 'saved_facts_withheld' } } : ranking?.degraded || contested.degraded || observedUnavailable
         ? { facts_degraded: { ...(observedUnavailable ? { reason: 'fact_observed_date_unavailable' } : {}), ...contested.degraded, ...ranking?.degraded } } : {}),
       ...(chunkDateUnavailable ? { date_header_unavailable: true } : {}), ...(ranking?.calibration ? { facts_calibration: ranking.calibration } : {}), ...(ranking?.belowFloor ? { facts_below_floor: ranking.belowFloor } : {}),
