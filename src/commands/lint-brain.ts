@@ -82,7 +82,8 @@ function relativeStrictlyInside(rel: string): boolean {
 export function collectSymlinkHops(targetPath: string): SymlinkHop[] {
   const absRaw = isAbsolute(targetPath) ? targetPath : `${process.cwd()}${sep}${targetPath}`;
   const { root } = parse(absRaw);
-  const segments = absRaw.slice(root.length).split(/[\\/]+/).filter(s => s !== '' && s !== '.');
+  const segmentSplitRe = sep === '\\' ? /[\\/]+/ : /\/+/;
+  const segments = absRaw.slice(root.length).split(segmentSplitRe).filter(s => s !== '' && s !== '.');
   const hops: SymlinkHop[] = [];
   let osCur = root;
 

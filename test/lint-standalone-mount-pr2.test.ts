@@ -289,6 +289,47 @@ describe('PR 1 p3 follow-ups: gitIgnoresDir, list/blockquote fences, parseSource
     const topCollapsed = collapseBlankLinesOutsideFences(topLevelWithIndentedFence);
     expect(topCollapsed.endsInFence).toBe(false);
     expect(topCollapsed.text).toBe(topLevelWithIndentedFence);
+
+    const deeplyNestedListFence = [
+      'Sure! Here is a nested list example.',
+      '',
+      '- a',
+      '  - b',
+      '    - ```sh',
+      '      foo',
+      '      ```',
+      '',
+      '```',
+      'x',
+      '',
+      '',
+      '',
+      'y',
+      '```',
+      '',
+    ].join('\n');
+    expect(collapseBlankLinesOutsideFences(deeplyNestedListFence)).toEqual({
+      text: deeplyNestedListFence,
+      endsInFence: false,
+    });
+    expect(fixContent(deeplyNestedListFence)).toContain('```\nx\n\n\n\ny\n```');
+
+    const unclosedIndentedBeforeTopFence = [
+      '    ```',
+      '',
+      '```',
+      'x',
+      '',
+      '',
+      '',
+      'y',
+      '```',
+      '',
+    ].join('\n');
+    expect(collapseBlankLinesOutsideFences(unclosedIndentedBeforeTopFence)).toEqual({
+      text: unclosedIndentedBeforeTopFence,
+      endsInFence: false,
+    });
   });
 
   test('double-encoded JSON string source config still enforces strategy=code via shared parseSourceConfig', async () => {
@@ -1385,6 +1426,16 @@ describe('PR 2 standalone CLI runLint DB/mount scope & PersistenceConsumer datas
         }
       } finally {
         await directClassic.disconnect();
+      }
+
+      // 9. POSIX paths containing literal backslashes still inspect every symlink hop (cross-source & cross-brain)
+      if (process.platform !== 'win32') {
+        const slashDir = join(hostSrcA, 'dir\\slash');
+        mkdirSync(slashDir, { recursive: true });
+        symlinkSync(join(outside, 'victim.md'), join(slashDir, 'escape.md'));
+        symlinkSync(join(workBRepo, 'notes', 'b1.md'), join(workARepo, 'link\\to-workb.md'));
+        await expect(runLint([join(slashDir, 'escape.md'), '--fix'])).rejects.toMatchObject({ code: 'source_changed' });
+        await expect(runLint([join(workARepo, 'link\\to-workb.md'), '--fix'])).rejects.toMatchObject({ code: 'source_changed' });
       }
 
       // 7. Symlink from outside into an unsafe mount ($HOME) propagates unsafe_mount_boundary fail-closed

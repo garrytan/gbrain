@@ -79,7 +79,7 @@ export function findWrappingMarkdownFence(content: string): WrapperFenceMatch | 
 }
 
 const BLOCKQUOTE_STEP_RE = /^ {0,3}> ?/;
-const LIST_MARKER_PREFIX_RE = /^( {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+)(.*)$/;
+const LIST_MARKER_PREFIX_RE = /^((?:[-+*]|\d{1,9}[.)])[ \t]+)(.*)$/;
 const FENCE_TOKEN_RE = /^(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE_TOKEN_RE = /^(`{3,}|~{3,})[ \t]*$/;
 
@@ -129,18 +129,17 @@ function matchFenceOpen(line: string): ActiveFence | null {
   let openIndent = top.indent;
   let minContentIndent = top.indent >= 4 ? 1 : 0;
 
-  if (top.indent <= 3) {
-    const lm = LIST_MARKER_PREFIX_RE.exec(afterBq);
-    if (lm) {
-      let markerCols = 0;
-      for (const ch of lm[1]!) {
-        markerCols += ch === '\t' ? 4 - (markerCols % 4) : 1;
-      }
-      const afterMarker = measureLeadingIndent(lm[2]!);
-      candidate = afterMarker.rest;
-      openIndent = markerCols + afterMarker.indent;
-      minContentIndent = 1;
+  while (true) {
+    const lm = LIST_MARKER_PREFIX_RE.exec(candidate);
+    if (!lm) break;
+    let markerCols = openIndent;
+    for (const ch of lm[1]!) {
+      markerCols += ch === '\t' ? 4 - (markerCols % 4) : 1;
     }
+    const afterMarker = measureLeadingIndent(lm[2]!);
+    candidate = afterMarker.rest;
+    openIndent = markerCols + afterMarker.indent;
+    minContentIndent = 1;
   }
 
   const fm = FENCE_TOKEN_RE.exec(candidate);
@@ -165,6 +164,7 @@ function isMatchingFenceClose(line: string, fence: ActiveFence): boolean {
   const { bqDepth, rest: afterBq } = stripBlockquotes(line);
   if (bqDepth !== fence.bqDepth) return false;
   const { indent, rest } = measureLeadingIndent(afterBq);
+  if (fence.minContentIndent > 0 && indent < fence.minContentIndent) return false;
   if (indent > fence.openIndent + 3) return false;
   const cm = FENCE_CLOSE_TOKEN_RE.exec(rest);
   return Boolean(cm && cm[1]![0] === fence.char && cm[1]!.length >= fence.len);
