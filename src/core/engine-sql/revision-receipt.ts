@@ -107,12 +107,6 @@ export function canonicalPageId(v: unknown): string | null {
   return typeof v === 'string' && /^[1-9][0-9]*$/.test(v) ? v : null;
 }
 
-function normalizePathToSlugCandidates(rawPath: string): { normalizedPath: string; slugCandidate: string } {
-  const normalizedPath = rawPath.replace(/\\/g, '/').replace(/^\/+/, '').trim();
-  const slugCandidate = normalizeSlug(normalizedPath.replace(/\.md$/i, ''));
-  return { normalizedPath, slugCandidate };
-}
-
 export async function readSourceReceiptMetaSql(
   engine: BrainEngine,
   sourceId: string,
@@ -178,15 +172,8 @@ export async function readSourcePagesForReceiptSql(
   let pathList: string[] | null = null;
   let slugList: string[] | null = null;
   if (opts.paths && opts.paths.length > 0) {
-    const pathSet = new Set<string>();
-    const slugSet = new Set<string>();
-    for (const raw of opts.paths) {
-      const { normalizedPath, slugCandidate } = normalizePathToSlugCandidates(raw);
-      pathSet.add(normalizedPath);
-      slugSet.add(slugCandidate);
-    }
-    pathList = [...pathSet];
-    slugList = [...slugSet];
+    pathList = [...new Set(opts.paths)];
+    slugList = [...new Set(opts.paths.map((path) => path.replace(/\.md$/, '')))];
   }
 
   const [cntRow] = await engine.executeRaw<{ cnt: string }>(
@@ -518,10 +505,11 @@ export async function readWriteRequestAndEffectsSql(
   engine: BrainEngine,
   sourceId: string,
   writeRequestId: string | null,
-): Promise<{ request: WriteRequestReceiptRow | null; effects: PersistenceEffectRow[] }> {
-  if (!writeRequestId) return { request: null, effects: [] };
+): Promise<{ request: WriteRequestReceiptRow | null; effects: PersistenceEffectRow[]; ambiguous: boolean }> {
+  const none = { request: null, effects: [], ambiguous: false };
+  if (!writeRequestId) return none;
   const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(writeRequestId);
-  if (!isUuid) return { request: null, effects: [] };
+  if (!isUuid) return none;
   const matches = await engine.executeRaw<WriteRequestReceiptRow>(
     `SELECT id::text AS id, request_id::text AS request_id, source_id,
             source_incarnation::text AS source_incarnation, slug, state, error_code,
@@ -531,8 +519,9 @@ export async function readWriteRequestAndEffectsSql(
      LIMIT 2`,
     [sourceId, writeRequestId],
   );
-  const req = matches.length === 1 ? matches[0] : undefined;
-  if (!req) return { request: null, effects: [] };
+  if (matches.length > 1) return { ...none, ambiguous: true };
+  const [req] = matches;
+  if (!req) return none;
   const effects = await engine.executeRaw<PersistenceEffectRow>(
     `SELECT kind,
             CASE WHEN state = 'failed' AND (data ? 'settled') THEN 'committed' ELSE state END AS state,
@@ -543,7 +532,7 @@ export async function readWriteRequestAndEffectsSql(
      WHERE request_id = $1::uuid`,
     [req.id],
   );
-  return { request: req, effects };
+  return { request: req, effects, ambiguous: false };
 }
 
 export async function readSourcePendingOrFailedEffectsSql(

@@ -27,14 +27,12 @@ function optNonEmptyString(v: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+/** Strings are returned exactly as given: a path may begin or end with a space, and trimming it would name another file. */
 function optStringArray(v: unknown): string[] | undefined {
   if (v === undefined || v === null) return undefined;
-  if (typeof v === 'string') {
-    const trimmed = v.trim();
-    return trimmed.length > 0 ? [trimmed] : undefined;
-  }
+  if (typeof v === 'string') return v.trim().length > 0 ? [v] : undefined;
   if (!Array.isArray(v)) throw opError('invalid_params', 'Expected an array of strings.', 'Pass an array of path or effect strings.');
-  const items = v.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map((x) => x.trim());
+  const items = v.filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
   return items.length > 0 ? items : undefined;
 }
 
@@ -181,7 +179,7 @@ const replay_revision_effects: Operation = {
     if (!isValidSourceId(rawSource)) {
       throw opError('invalid_params', `Invalid source_id: ${rawSource}`, 'Pass a valid source id (lowercase alphanumeric, dashes, underscores).');
     }
-    const rawEffects = optStringArray(params.effects);
+    const rawEffects = optStringArray(params.effects)?.map((e) => e.trim());
     const effects = rawEffects?.map((e) => {
       if (!VALID_EFFECTS.has(e)) {
         throw opError('invalid_params', `Unknown effect: ${e}`, 'Valid effects are: git, worktree, index, embed, facts_backstop, loops.');

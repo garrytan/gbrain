@@ -380,6 +380,21 @@ export async function proveReceiptDescribesReturnedRow(engine: BrainEngine, pref
   await addPage(spaced, 'spaced', ' x.md');
   expect((await receipt(spaced, ['x.md', 'spaced'])).paths[0]!.reason_code).toBe('raw_data_not_cleared');
 
+  const neighbor = await addSource('neighbor');
+  const spacedGone = await addPage(neighbor, 'spaced-gone', ' x.md', 'deleted');
+  await addResidue(spacedGone);
+  const plain = await addPage(neighbor, 'x', 'x.md');
+  const both = await receipt(neighbor, [' x.md', 'x.md']);
+  expect(both.paths.map((p) => [p.path, p.page_id, p.reason_code])).toEqual([
+    [' x.md', `pg-${spacedGone}`, 'raw_data_not_cleared'],
+    ['x.md', `pg-${plain}`, null],
+  ]);
+  expect((await receipt(neighbor)).paths.map((p) => p.path).sort()).toEqual([' x.md', 'x.md']);
+  expect((await receipt(neighbor, ['x.md '])).paths[0]!.status).toBe('absent');
+  await addPage(neighbor, 'elsewhere', 'moved/elsewhere.md');
+  expect((await receipt(neighbor, ['elsewhere.md'])).paths[0]!.status).toBe('absent');
+  expect((await receipt(neighbor, ['elsewhere'])).paths[0]!.status).toBe('indexed');
+
   const effects = await addSource('effects');
   await addPage(effects, 'custom', 'x.md');
   await addPage(effects, 'x', 'elsewhere.md');
@@ -432,7 +447,10 @@ export async function proveReceiptDescribesReturnedRow(engine: BrainEngine, pref
   expect([byAuthor.verdict, byAuthor.write_request_id]).toEqual(['pass', author.requestId]);
   const byImpostor = await receipt(claimed, ['claimed.md'], { expected_write_request_id: impostor.id });
   expect([byImpostor.verdict, byImpostor.write_request_id]).toEqual(['fail_closed', null]);
-  expect((await receipt(claimed, ['claimed.md'], { expected_write_request_id: author.id })).verdict).toBe('fail_closed');
+  for (const ids of [{ expected_write_request_id: author.id }, { write_request_id: author.id, expected_write_request_id: author.id }]) {
+    const ambiguous = await receipt(claimed, ['claimed.md'], ids);
+    expect([ambiguous.verdict, ambiguous.write_request_id]).toEqual(['fail_closed', null]);
+  }
 
   const reuse = await addSource('reuse');
   await q(
@@ -485,10 +503,34 @@ export async function proveReceiptDescribesReturnedRow(engine: BrainEngine, pref
           ? q(`UPDATE pages SET source_path = 'moved.md' WHERE id = $1`, [pageId])
           : q(`UPDATE pages SET compiled_truth = 'edited', content_hash = $1 WHERE id = $2`, [sha('edited'), pageId]),
     );
-    const request = { source_id: source, paths: ['pending.md'], embedding_enabled: false, dry_run: false, caller: { principals: ['owner:local'], role: 'owner' as const, remote: false } };
+    const request = { source_id: source, paths: ['missing.md', 'pending.md'], embedding_enabled: false, dry_run: false, caller: { principals: ['owner:local'], role: 'owner' as const, remote: false } };
     let sideEffects = 0;
     const refused = await replayRevisionEffects(drifting, request, { executor: async () => void (sideEffects += 1) });
     expect([refused.refused, refused.refusal_reason, refused.executed_count, sideEffects]).toEqual([true, 'replay_target_changed_or_busy', 0, 0]);
     expect(await q(`SELECT path FROM op_checkpoint_paths WHERE fingerprint LIKE 'replay-revision:' || $1 || ':%'`, [source])).toEqual([]);
   }
+
+  const replayLive = (source: string, paths?: string[]) => ({
+    source_id: source, paths, embedding_enabled: false, dry_run: false, caller: { principals: ['owner:local'], role: 'owner' as const, remote: false },
+  });
+  const labels = await addSource('labels');
+  await addPage(labels, 'custom-b', 'b.md');
+  await q(`UPDATE pages SET source_path = NULL WHERE id = $1`, [await addPage(labels, 'x', 'x-old.md')]);
+  const twin = await addPage(labels, 'b', 'x.md');
+  const shadow = await addPage(labels, 'shadow', `pg-${twin}`, 'unindexed');
+  const listed = await receipt(labels);
+  expect(new Set(listed.paths.map((p) => p.path)).size).toBe(4);
+  await q(`DELETE FROM page_projection_jobs WHERE source_incarnation = (SELECT incarnation FROM sources WHERE id = $1)`, [labels]);
+  await replayRevisionEffects(engine, replayLive(labels));
+  expect(await q(`SELECT j.slug FROM page_projection_jobs j JOIN sources s ON s.incarnation = j.source_incarnation WHERE s.id = $1`, [labels])).toEqual([{ slug: 'shadow' }]);
+  expect(listed.paths.find((p) => p.page_id === `pg-${shadow}`)!.path).toBe(`pg-${twin}`);
+
+  const erased = await addSource('erased');
+  await addPurge(erased, 'gone', '1 minute');
+  await q(`INSERT INTO facts (source_id, entity_slug, fact, kind, source) VALUES ($1, 'gone', 'Synthetic residue', 'preference', 'test')`, [erased]);
+  let cleanups = 0;
+  expect((await receipt(erased, ['gone.md'])).paths[0]!.status).toBe('deleted');
+  expect((await receipt(erased, [' gone.md'])).paths[0]!.status).toBe('absent');
+  const cleanup = await replayRevisionEffects(engine, replayLive(erased, ['gone.md']), { executor: async () => void (cleanups += 1) });
+  expect([cleanup.refused, cleanup.refusal_reason, cleanup.planned_actions.length, cleanups]).toEqual([true, 'replay_page_missing', 1, 0]);
 }

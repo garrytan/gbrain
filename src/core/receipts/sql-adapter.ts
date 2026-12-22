@@ -677,10 +677,12 @@ interface DescribedPage {
 function resolveBoundWriteRequestId(args: {
   req: RevisionReceiptRequest;
   reqRow: WriteRequestReceiptRow | null;
+  ambiguous: boolean;
   sourceIncarnation: string;
   described: DescribedPage[];
 }): string | null {
   const { req, reqRow } = args;
+  if (args.ambiguous) return null;
   if (reqRow) {
     if (reqRow.state !== 'committed' || reqRow.source_incarnation !== args.sourceIncarnation) return null;
     const bound = args.described.some(({ row, purge }) => {
@@ -704,8 +706,8 @@ interface ReceiptTarget {
 
 /**
  * One target per requested path. The pages whose stored source_path is exactly that path answer for it, live before
- * tombstones; the page at the path's slug counts only when no page is or was at the path, so a page elsewhere never
- * stands in for one that was deleted here.
+ * tombstones. When no page is or was at the path, a request without `.md` names a slug, and `<slug>.md` answers only for a
+ * page with no stored path, so a page elsewhere never stands in for the file that was asked about.
  */
 function resolveRequestedTargets(requestedPaths: string[], pageRows: PageReceiptRow[]): ReceiptTarget[] {
   const byPath = new Map<string, PageReceiptRow[]>();
@@ -716,7 +718,8 @@ function resolveRequestedTargets(requestedPaths: string[], pageRows: PageReceipt
   }
   return requestedPaths.map((path) => {
     const slug = pathToSlug(path);
-    const named = bySlug.get(slug);
+    const bySlugName = bySlug.get(path.replace(/\.md$/, ''));
+    const named = path.endsWith('.md') && bySlugName?.source_path ? undefined : bySlugName;
     const rows = byPath.get(path) ?? (named ? [named] : []);
     const live = rows.find((r) => !r.deleted_at);
     return { path, slug, live, deleted: live ? [] : rows };
@@ -736,13 +739,14 @@ function targetSlugs(target: ReceiptTarget): string[] {
 function listSourceTargets(pageRows: PageReceiptRow[], purgedWithResidue: string[]): ReceiptTarget[] {
   const taken = new Set<string>();
   const claim = (candidates: string[], fallback: string): string => {
-    const label = candidates.find((l) => !taken.has(l)) ?? fallback;
+    let label = candidates.find((l) => !taken.has(l)) ?? fallback;
+    for (let n = 2; taken.has(label); n += 1) label = `${fallback}-${n}`;
     taken.add(label);
     return label;
   };
   const labels = new Map<PageReceiptRow, string>();
   for (const row of [...pageRows.filter((r) => !r.deleted_at), ...pageRows.filter((r) => r.deleted_at)]) {
-    labels.set(row, claim([...(row.source_path ? [normalizePath(row.source_path)] : []), `${row.slug}.md`], `pg-${row.id}`));
+    labels.set(row, claim([...(row.source_path ? [row.source_path] : []), `${row.slug}.md`], `pg-${row.id}`));
   }
   return [
     ...pageRows.map((row) => ({
@@ -783,7 +787,7 @@ async function buildReceiptInSnapshot(
   pageClock: string,
 ): Promise<ReceiptWithPages> {
   const nowIso = new Date().toISOString();
-  const requestedPaths = (req.paths ?? []).map(normalizePath).filter(Boolean);
+  const requestedPaths = (req.paths ?? []).filter((path) => path.trim().length > 0);
   const requestedRevision = req.revision && req.revision.trim().length > 0 ? req.revision.trim() : 'HEAD';
   const callerPrincipals = req.caller.principals.length > 0 ? [...req.caller.principals] : ['anonymous'];
 
@@ -875,6 +879,10 @@ async function buildReceiptInSnapshot(
   const embedEnabled = req.embedding_enabled ?? false;
   const pathEntries: RevisionReceiptPathEntry[] = [];
   const described: DescribedPage[] = [];
+  const emit = (entry: RevisionReceiptPathEntry, page: DescribedPage = {}): void => {
+    pathEntries.push(entry);
+    described.push(page);
+  };
   const holdsAndSkips: HoldOrSkipSummaryEntry[] = [];
   const matchedHolds = new Set<HoldOrSkipSummaryEntry>();
   const counters: LiveEvalCounters = {
@@ -892,14 +900,12 @@ async function buildReceiptInSnapshot(
       matchedHolds.add(hold);
       const pathHold: HoldOrSkipSummaryEntry = { ...hold, path: p };
       holdsAndSkips.push(pathHold);
-      described.push({ row: live });
-      pathEntries.push(buildHeldPathEntry({ path: p, hold: pathHold, live, headRevision, embedEnabled }));
+      emit(buildHeldPathEntry({ path: p, hold: pathHold, live, headRevision, embedEnabled }), { row: live });
       continue;
     }
 
     if (live) {
-      described.push({ row: live });
-      pathEntries.push(
+      emit(
         evaluateLivePathEntry({
           path: p,
           live,
@@ -910,6 +916,7 @@ async function buildReceiptInSnapshot(
           revisionMatchesHead,
           counters,
         }),
+        { row: live },
       );
       continue;
     }
@@ -917,7 +924,8 @@ async function buildReceiptInSnapshot(
     const deletedEntries: Array<{ entry: RevisionReceiptPathEntry; page: DescribedPage }> = [];
     for (const deletedRow of deleted.length > 0 ? deleted : [undefined]) {
       // A purge removes the page row, so one recorded beside a tombstone belongs to an earlier page at that slug.
-      const purgeRow = deletedRow ? undefined : purgeMap.get(slug);
+      // Purges keep only the slug, so a path spelled differently from its normal form cannot be tied to one.
+      const purgeRow = deletedRow || normalizePath(p) !== p ? undefined : purgeMap.get(slug);
       if (!deletedRow && !purgeRow) continue;
       const entry = await evaluateDeletedPathEntry(engine, {
         path: p,
@@ -934,12 +942,11 @@ async function buildReceiptInSnapshot(
     }
     const deletedEntry = deletedEntries.find((e) => !e.entry.deletion_proof?.verified_absent) ?? deletedEntries[0];
     if (deletedEntry) {
-      described.push(deletedEntry.page);
-      pathEntries.push(deletedEntry.entry);
+      emit(deletedEntry.entry, deletedEntry.page);
       continue;
     }
 
-    pathEntries.push({
+    emit({
       path: p,
       page_id: null,
       bound_revision: null,
@@ -966,6 +973,7 @@ async function buildReceiptInSnapshot(
   const resolvedWriteRequestId = resolveBoundWriteRequestId({
     req,
     reqRow,
+    ambiguous: wreqLookup.ambiguous,
     sourceIncarnation: sourceMeta.incarnation,
     described,
   });

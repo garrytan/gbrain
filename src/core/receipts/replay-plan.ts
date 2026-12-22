@@ -9,6 +9,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
+import { DerivedLinkLockBusyError, withDerivedLinkLockTimeout } from '../derived-link-lock.ts';
 import { lockReplayTargetTxSql, queueReplayProjectionJobTxSql } from '../engine-sql/revision-receipt.ts';
 import type { WorkLeaseSqlExec } from '../engine-sql/work-lease.ts';
 import { JobEffectCheckpoint } from '../work-lease/effect-checkpoint.ts';
@@ -25,6 +26,9 @@ import {
 } from './types.ts';
 
 class ReplayTargetChangedError extends Error {}
+
+/** Below Postgres's 1 s deadlock_timeout, so a replay that meets another writer's lock always backs off before that writer is cancelled. */
+const REPLAY_LOCK_TIMEOUT_MS = 250;
 
 export type ReplayEffectExecutor = (action: ReplayEffectAction, tx: WorkLeaseSqlExec) => Promise<void>;
 
@@ -225,24 +229,32 @@ export async function replayRevisionEffects(
         results.push({ ...action, status: 'refused' });
         continue;
       }
+      const page = action.path === null ? null : pages.get(action.path);
+      if (page === undefined) {
+        refusedAny = true;
+        refusalReason = refusalReason ?? 'replay_page_missing';
+        results.push({ ...action, status: 'refused' });
+        continue;
+      }
 
       const outcome = await ckpt.runIdempotentEffect({
         checkpointKey: ckptKey,
         effectKey: action.effect_key,
         lease: acq.handle,
-        run: async (tx) => {
-          const current = await lockReplayTargetTxSql(tx, {
-            sourceId: receipt.source_id,
-            sourceIncarnation: receipt.source_incarnation,
-            lastCommit: receipt.checkpoint_coverage.git_published_rev,
-            page: (action.path !== null && pages.get(action.path)) || null,
-          });
-          if (!current) throw new ReplayTargetChangedError();
-          if (opts.executor) await opts.executor(action, tx);
-          else await queueReplayProjectionJobTxSql(tx, receipt.source_id, targetPageId!, 'replay_revision_effects');
-        },
+        run: (tx) =>
+          withDerivedLinkLockTimeout(tx, REPLAY_LOCK_TIMEOUT_MS, async () => {
+            const current = await lockReplayTargetTxSql(tx, {
+              sourceId: receipt.source_id,
+              sourceIncarnation: receipt.source_incarnation,
+              lastCommit: receipt.checkpoint_coverage.git_published_rev,
+              page,
+            });
+            if (!current) throw new ReplayTargetChangedError();
+            if (opts.executor) await opts.executor(action, tx);
+            else await queueReplayProjectionJobTxSql(tx, receipt.source_id, targetPageId!, 'replay_revision_effects');
+          }),
       }).catch((err: unknown) => {
-        if (err instanceof ReplayTargetChangedError) return null;
+        if (err instanceof ReplayTargetChangedError || err instanceof DerivedLinkLockBusyError) return null;
         throw err;
       });
       if (outcome === null) {

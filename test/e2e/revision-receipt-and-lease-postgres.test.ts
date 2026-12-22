@@ -367,7 +367,7 @@ describe.skipIf(!hasDatabase)('T-PG-1: live Postgres revision receipts and monot
     expect(raced.verdict).toBe('fail_closed');
   });
 
-  test('live Postgres replay refuses a page another writer holds instead of waiting on it, and runs once the page is free', async () => {
+  test('live Postgres replay refuses a page, queued job or new job another writer holds instead of waiting on it, and runs once it is free', async () => {
     const [page] = await engine.executeRaw<{ id: number }>(
       `INSERT INTO pages (source_id, slug, source_path, type, title, compiled_truth, content_hash)
        VALUES ('default', 'notes/pg-busy', 'notes/pg-busy.md', 'note', 'Busy', 'busy', $1) RETURNING id`,
@@ -382,11 +382,23 @@ describe.skipIf(!hasDatabase)('T-PG-1: live Postgres revision receipts and monot
         dry_run: false,
         caller: { principals: ['owner:pg-test'], role: 'owner', remote: false },
       });
-    const whileHeld = await engine.transaction(async (tx) => {
-      await tx.executeRaw(`SELECT 1 FROM pages WHERE id = $1 FOR UPDATE`, [page!.id]);
-      return Promise.race([replay(), new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000))]);
-    });
-    expect([whileHeld?.refused, whileHeld?.refusal_reason, whileHeld?.executed_count]).toEqual([true, 'replay_target_changed_or_busy', 0]);
+    const job = `source_incarnation = (SELECT incarnation FROM sources WHERE id = 'default') AND slug = 'notes/pg-busy'`;
+    const holds: Array<(tx: BrainEngine) => Promise<unknown>> = [
+      (tx) => tx.executeRaw(`SELECT 1 FROM pages WHERE id = $1 FOR UPDATE`, [page!.id]),
+      (tx) => tx.executeRaw(`UPDATE page_projection_jobs SET updated_at = now() WHERE ${job} RETURNING 1`),
+      async (tx) => {
+        await engine.executeRaw(`DELETE FROM page_projection_jobs WHERE ${job}`);
+        return tx.executeRaw(`INSERT INTO page_projection_jobs (source_incarnation, slug, revision, reason)
+          SELECT s.incarnation, p.slug, p.knowledge_revision, 'canonical_change' FROM pages p JOIN sources s ON s.id = p.source_id WHERE p.id = $1 RETURNING 1`, [page!.id]);
+      },
+    ];
+    for (const hold of holds) {
+      const whileHeld = await engine.transaction(async (tx) => {
+        expect(await hold(tx)).toHaveLength(1);
+        return Promise.race([replay(), new Promise<null>((resolve) => setTimeout(() => resolve(null), 900))]);
+      });
+      expect([whileHeld?.refused, whileHeld?.refusal_reason, whileHeld?.executed_count]).toEqual([true, 'replay_target_changed_or_busy', 0]);
+    }
     const afterwards = await replay();
     expect([afterwards.refused, afterwards.executed_count]).toEqual([false, 1]);
   });
