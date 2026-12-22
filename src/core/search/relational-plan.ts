@@ -38,7 +38,7 @@
  * Tested in test/relational-plan.test.ts.
  */
 
-import { LINK_SIGNATURES, linkFamily, MAX_CHAIN_HOPS, type ChainHop } from './relational-chain.ts';
+import { LINK_SIGNATURES, linkFamily, MAX_CHAIN_HOPS, type ChainHop, type ChainSignatureMap, type LinkTypeChainDeclaration } from './relational-chain.ts';
 import { parseRelationalQuery } from './relational-intent.ts';
 import { relationSemantics, type EdgeStatusFilter } from '../link-validity.ts';
 
@@ -60,7 +60,7 @@ export type PlanResult =
 
 type Form = 'verb' | 'passive' | 'agent' | 'out' | 'co';
 
-interface LexEntry {
+export interface LexEntry {
   words: string[];
   rel: string;
   form: Form;
@@ -72,6 +72,21 @@ const w = (s: string) => s.split(' ');
 
 function entries(rel: string, form: Form, phrases: string[], needsAux = false): LexEntry[] {
   return phrases.map(p => ({ words: w(p), rel, form, ...(needsAux ? { needsAux } : {}) }));
+}
+
+
+/** Planner lexicon entries declared by pack chain signatures. Pack authors own phrase precision; extraction is unaffected. */
+export function chainLexiconWithLinkTypes(linkTypes: readonly LinkTypeChainDeclaration[] | null | undefined): LexEntry[] {
+  const out: LexEntry[] = [];
+  for (const lt of linkTypes ?? []) {
+    const q = lt.chain?.question;
+    if (!q) continue;
+    out.push(...entries(lt.name, 'verb', q.verbs ?? []));
+    out.push(...entries(lt.name, 'passive', q.passives ?? []));
+    out.push(...entries(lt.name, 'agent', q.agents ?? []));
+    out.push(...entries(lt.name, 'out', q.out ?? []));
+  }
+  return out;
 }
 
 const LEXICON: LexEntry[] = [
@@ -137,6 +152,7 @@ const HEAD_TYPES: Readonly<Record<string, string>> = {
   companies: 'company', company: 'company', startups: 'company', startup: 'company', firms: 'company', firm: 'company',
   businesses: 'company', organizations: 'company', funds: 'company', fund: 'company', vcs: 'company',
   meetings: 'meeting', meeting: 'meeting', events: 'meeting',
+  projects: 'project', project: 'project', deals: 'deal', deal: 'deal',
 };
 const REFUSE: Readonly<Record<string, string>> = {
   and: 'coordination', or: 'coordination', nor: 'coordination', but: 'coordination',
@@ -173,18 +189,20 @@ function tokenize(q: string): Tok[] {
 interface Rel { entry: LexEntry; from: number; to: number }
 
 /** Plan a multi-relation question, or say why not. */
-export function parseRelationalPlan(query: string): PlanResult {
+export function parseRelationalPlan(query: string, opts: { signatures?: ChainSignatureMap; extraLexicon?: LexEntry[] } = {}): PlanResult {
   if (!query || query.length > 512) return { kind: 'not_applicable' };
   const toks = tokenize(query);
   let lead = 0;
   while (lead < toks.length && POLITE.has(toks[lead].lower)) lead++;
   const hasAux = toks.some(t => AUX.has(t.lower));
 
+  const signatures = opts.signatures ?? LINK_SIGNATURES;
+  const lexicon = opts.extraLexicon?.length ? [...LEXICON, ...opts.extraLexicon].sort((a, b) => b.words.length - a.words.length) : LEXICON;
   const rels: Rel[] = [];
   const used = new Array<boolean>(toks.length).fill(false);
   for (let i = 0; i < toks.length; i++) {
     if (used[i]) continue;
-    for (const e of LEXICON) {
+    for (const e of lexicon) {
       if (i + e.words.length > toks.length) continue;
       if (!e.words.every((word, j) => toks[i + j].lower === word)) continue;
       if (e.needsAux && !hasAux) continue;
@@ -320,7 +338,8 @@ export function parseRelationalPlan(query: string): PlanResult {
   // Type coherence along the chain, then the head noun on the last hop.
   let types: Set<string> | null = null;
   for (const h of hops) {
-    const sig = LINK_SIGNATURES[h.linkTypes[0]];
+    const sig = signatures[h.linkTypes[0]];
+    if (!sig) return { kind: 'unsupported', reason: `the relation ${h.linkTypes[0]} has no chain signature` };
     const entry = new Set(h.toward === 'object' ? sig.subject : sig.object);
     if (types && ![...types].some(t => entry.has(t))) return { kind: 'unsupported', reason: 'the relations do not chain (page types disagree)' };
     types = new Set(h.toward === 'object' ? sig.object : sig.subject);

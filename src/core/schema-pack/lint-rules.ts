@@ -168,6 +168,19 @@ export const linkTypesUndeclared: LintRule = (manifest) => {
         hint: `add a page_type for '${lt.inference.target_type}' OR remove inference.target_type`,
       });
     }
+    for (const [field, types] of [['subject_types', lt.chain?.subject_types], ['object_types', lt.chain?.object_types]] as const) {
+      for (const type of types ?? []) {
+        if (typeNames.has(type)) continue;
+        issues.push({
+          rule: 'link_types_undeclared_chain_type',
+          severity: 'error',
+          message: `link_type '${lt.name}' chain.${field} references '${type}' which is not a declared page_type`,
+          pack: manifest.name,
+          link: lt.name,
+          hint: `add a page_type for '${type}' OR remove it from chain.${field}`,
+        });
+      }
+    }
   }
   return issues;
 };

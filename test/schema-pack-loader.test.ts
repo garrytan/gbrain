@@ -83,6 +83,25 @@ describe('manifest-v1: parse + validate', () => {
       name: 'TestPack',
     })).toThrow(/lowercase slug-shape/);
   });
+
+  test('accepts a link-type chain signature', () => {
+    const result = parseSchemaPackManifest(minimalManifest({
+      link_types: [{
+        name: 'built',
+        chain: { subject_types: ['company'], object_types: ['project'] },
+      }],
+    } as Partial<SchemaPackManifest>));
+    expect(result.link_types[0]?.chain).toEqual({ subject_types: ['company'], object_types: ['project'] });
+  });
+
+  test('rejects an empty or unknown-keyed chain signature', () => {
+    expect(() => parseSchemaPackManifest(minimalManifest({
+      link_types: [{ name: 'built', chain: { subject_types: [], object_types: ['project'] } }],
+    } as Partial<SchemaPackManifest>))).toThrow(/manifest validation failed/);
+    expect(() => parseSchemaPackManifest(minimalManifest({
+      link_types: [{ name: 'built', chain: { subject_types: ['company'], object_types: ['project'], extra: true } }],
+    } as unknown as Partial<SchemaPackManifest>))).toThrow(/manifest validation failed/);
+  });
 });
 
 describe('manifest-v1: sha8 + identity', () => {

@@ -52,6 +52,30 @@ const LinkTypeSchema = z.object({
   temporal: z.enum(['state', 'event']).optional(),
   /** `one_per_from`: a page holds at most one live relationship of this type; a newer dated start closes the older one (docs/guides/temporal-edges.md). */
   cardinality: z.enum(['many', 'one_per_from']).optional(),
+  /**
+   * Optional typed-chain signature. `subject_types` are the page types that
+   * perform the verb and `object_types` the page types it applies to
+   * (company built project → subject company, object project). Chain
+   * traversal uses this to orient edges stored from either endpoint.
+   * Built-in chain relations keep their core signatures; this field adds
+   * pack-specific verbs rather than overriding them.
+   */
+  chain: z.object({
+    subject_types: z.array(z.string().min(1)).min(1),
+    object_types: z.array(z.string().min(1)).min(1),
+    /**
+     * Optional precision-reviewed natural-language phrases for the multi-hop
+     * planner. These do not affect extraction. Forms follow the chain
+     * signature: active verbs have the subject acting on the object; passives
+     * invert it; agents name the subject; outgoing nouns name the object.
+     */
+    question: z.object({
+      verbs: z.array(z.string().min(1)).optional(),
+      passives: z.array(z.string().min(1)).optional(),
+      agents: z.array(z.string().min(1)).optional(),
+      out: z.array(z.string().min(1)).optional(),
+    }).strict().optional(),
+  }).strict().optional(),
 }).strict();
 
 /**

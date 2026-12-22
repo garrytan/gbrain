@@ -18,7 +18,7 @@ import { cutLinkPage, finishLinkPage, linkId, parseLinkListing, reportLinkPage }
 
 import { opError, type Operation } from './contract.ts';
 import type { Action } from '../agent-output.ts';
-import { chainStoredEdge, presentEdgeContext, resolveChainAnchors, runRelationalChain, validateChainHops, type ChainEvidenceEdge, type ChainPlan } from '../search/relational-chain.ts';
+import { chainSignaturesWithLinkTypes, chainStoredEdge, DEFAULT_CHAIN_LIMITS, presentEdgeContext, resolveChainAnchors, runRelationalChain, validateChainHops, type ChainEvidenceEdge, type ChainPlan } from '../search/relational-chain.ts';
 import { storedEdge, worldLinkContexts } from '../eligibility/fence-overlay.ts';
 import { invalidParam, paramUse, readFix } from './op-fix.ts';
 import {
@@ -586,7 +586,9 @@ const DEFAULT_TRAVERSE_DEPTH = 5;
  * successful result carrying a `relational_chain` notice with the next call.
  */
 async function traverseChain(ctx: OperationContext, p: Record<string, unknown>, slug: string) {
-  const parsed = validateChainHops(p.hops);
+  const activePack = await loadActivePackForWriteVocabulary(ctx);
+  const signatures = chainSignaturesWithLinkTypes(activePack?.manifest.link_types);
+  const parsed = validateChainHops(p.hops, signatures);
   if (!parsed.ok) {
     throw opError('invalid_params', `traverse_graph: ${parsed.path}: ${parsed.problem}.`,
       `Fix ${parsed.path} and retry; omit hops to walk the graph without a chain.`);
@@ -596,7 +598,7 @@ async function traverseChain(ctx: OperationContext, p: Record<string, unknown>, 
   reportTemporal(ctx, 'traverse_graph', p, temporal, null);
   const anchors = await resolveChainAnchors(ctx.engine, slug, policy);
   const plan: ChainPlan = { hops: parsed.hops, excludeAnchor: false };
-  const { rows, diagnostics } = await runRelationalChain(ctx.engine, anchors, plan, temporal.disabled ? policy : { ...policy, temporal });
+  const { rows, diagnostics } = await runRelationalChain(ctx.engine, anchors, plan, temporal.disabled ? policy : { ...policy, temporal }, DEFAULT_CHAIN_LIMITS, signatures);
   const remote = appliesRemoteReadPolicy(ctx.remote);
   const edge = (e: ChainEvidenceEdge) => ({ ...e, context: presentEdgeContext(e.context, remote) });
   const answers = rows.filter(r => r.role === 'answer');

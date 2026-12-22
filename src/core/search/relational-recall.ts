@@ -42,8 +42,8 @@ import { boundedBodyPrefixSql, overlaidBoundedRows } from '../page-window/bounde
 import { parseRelationalQuery, type RelationalQuery, type RelationVocab } from './relational-intent.ts';
 import { edgeValidityEnabled, normalizeStrictUtcTimestamp, parseStrictUtcMicros, strictUtcCutoffDay, temporalRelationshipFilterSql, type EdgeTemporalOpts } from '../link-validity.ts';
 import { stampEvidence, type EvidenceOpts } from './evidence.ts';
-import { parseRelationalPlan } from './relational-plan.ts';
-import { chainStoredEdge, LINK_SIGNATURES, presentEdgeContext, resolveChainAnchors, runRelationalChain, type ChainAnchor, type ChainDiagnostics, type ChainStatus, type RelationalChainRow } from './relational-chain.ts';
+import { chainLexiconWithLinkTypes, parseRelationalPlan } from './relational-plan.ts';
+import { chainSignaturesWithLinkTypes, chainStoredEdge, DEFAULT_CHAIN_LIMITS, LINK_SIGNATURES, presentEdgeContext, resolveChainAnchors, runRelationalChain, type ChainAnchor, type ChainDiagnostics, type ChainStatus, type RelationalChainRow } from './relational-chain.ts';
 import { worldLinkContexts } from '../eligibility/fence-overlay.ts';
 import { chunkGenerationProbe, chunkManifestReads, protectedBodyFilter, protectedTakesFilter, requiresSafeChunks, safeChunksFilter } from './safe-chunks.ts';
 import { ownerOnlyTakeAllowedSql, ownerWidened, privatePagesFilterForCaller } from './private-visibility.ts';
@@ -51,6 +51,7 @@ import { rankingLinkSql } from '../link-ranking-policy.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { takeHitRowToHit } from '../utils.ts';
 import { isTimeoutError } from './hybrid/degraded.ts';
+import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
 
 export interface RelationalArmOpts extends PageReadPolicy {
   sourceId?: string;
@@ -577,7 +578,16 @@ async function planChain(
   opts: RelationalArmOpts,
   meta: RelationalArmMeta,
 ): Promise<SearchResult[] | null | 'unsupported'> {
-  const result = parseRelationalPlan(query);
+  let signatures = LINK_SIGNATURES;
+  let extraLexicon: ReturnType<typeof chainLexiconWithLinkTypes> = [];
+  try {
+    const pack = await loadActivePackForEngine(engine, { remote: true, sourceId: opts.sourceId });
+    signatures = chainSignaturesWithLinkTypes(pack.manifest.link_types);
+    extraLexicon = chainLexiconWithLinkTypes(pack.manifest.link_types);
+  } catch {
+    // Pack resolution is best-effort on the search hot path; the core chain vocabulary remains available.
+  }
+  const result = parseRelationalPlan(query, { signatures, extraLexicon });
   if (result.kind === 'not_applicable') return null;
   meta.kind = 'chain';
   if (result.kind === 'unsupported') {
@@ -603,7 +613,7 @@ async function planChain(
     const chainEngine = hasBounds
       ? { relationalChainHop: (frontier: number[], hopOpts: ChainHopOpts) => cutoffChainHop(engine, frontier, hopOpts, bounds, ++hopIndex === plan.hops.length) }
       : engine;
-    const { rows, diagnostics } = await runRelationalChain(chainEngine, anchors, { hops: plan.hops, excludeAnchor: plan.excludeAnchor }, temporal ? { ...scopedOpts, temporal } : scopedOpts);
+    const { rows, diagnostics } = await runRelationalChain(chainEngine, anchors, { hops: plan.hops, excludeAnchor: plan.excludeAnchor }, temporal ? { ...scopedOpts, temporal } : scopedOpts, DEFAULT_CHAIN_LIMITS, signatures);
     meta.plan = {
       status: diagnostics.status, anchor: plan.anchor, anchor_slugs: anchors.map(a => a.slug),
       hops: diagnostics.per_hop, answers: rows.filter(r => r.role === 'answer').length,

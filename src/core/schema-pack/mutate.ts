@@ -710,6 +710,7 @@ export interface AddLinkTypeOpts {
   name: string;
   inverse?: string;
   inference?: { regex?: string; page_type?: string; target_type?: string };
+  chain?: { subject_types: string[]; object_types: string[]; question?: { verbs?: string[]; passives?: string[]; agents?: string[]; out?: string[] } };
 }
 
 function buildAddLinkTypeMutator(opts: AddLinkTypeOpts): (m: SchemaPackManifest) => SchemaPackManifest {
@@ -728,6 +729,7 @@ function buildAddLinkTypeMutator(opts: AddLinkTypeOpts): (m: SchemaPackManifest)
       name: opts.name,
       ...(opts.inverse ? { inverse: opts.inverse } : {}),
       ...(opts.inference ? { inference: opts.inference } : {}),
+      ...(opts.chain ? { chain: opts.chain } : {}),
     } as PackLinkType;
     return { ...m, link_types: [...m.link_types, newLink] };
   };
@@ -856,6 +858,7 @@ function buildBatchMutator(
           name: m.name as string,
           inverse: m.inverse as string | undefined,
           inference: m.inference as { regex?: string; page_type?: string; target_type?: string } | undefined,
+          chain: m.chain as { subject_types: string[]; object_types: string[]; question?: { verbs?: string[]; passives?: string[]; agents?: string[]; out?: string[] } } | undefined,
         }),
         auditContext: { type: m.name as string },
       };

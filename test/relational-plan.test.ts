@@ -9,7 +9,8 @@
  * stay `not_applicable` so the one-hop parser keeps them.
  */
 import { describe, test, expect } from 'bun:test';
-import { parseRelationalPlan, isRelationalQuery } from '../src/core/search/relational-plan.ts';
+import { chainLexiconWithLinkTypes, parseRelationalPlan, isRelationalQuery } from '../src/core/search/relational-plan.ts';
+import { chainSignaturesWithLinkTypes } from '../src/core/search/relational-chain.ts';
 import { cpuMs } from './helpers/cpu-time.ts';
 
 type Hop = [string, 'object' | 'subject'];
@@ -158,5 +159,25 @@ describe('isRelationalQuery', () => {
     expect(isRelationalQuery(q, true)).toBe(true);
     expect(isRelationalQuery(q, false)).toBe(false);
     expect(isRelationalQuery('who invested in widget-co', false)).toBe(true);
+  });
+});
+
+describe('pack-supplied chain lexicon', () => {
+  test('custom chain phrases plan in signature order', () => {
+    const linkTypes = [
+      { name: 'built', chain: { subject_types: ['company'], object_types: ['project'], question: { verbs: ['built'] } } },
+      { name: 'reference_for', chain: { subject_types: ['project'], object_types: ['deal'], question: { verbs: ['support'] } } },
+    ];
+    const r = parseRelationalPlan('Which deals do the projects Acme Example built support?', {
+      signatures: chainSignaturesWithLinkTypes(linkTypes),
+      extraLexicon: chainLexiconWithLinkTypes(linkTypes),
+    });
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Acme Example',
+      hops: [
+        { linkTypes: ['built'], toward: 'object' },
+        { linkTypes: ['reference_for'], toward: 'object' },
+      ],
+    } });
   });
 });

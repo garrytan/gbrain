@@ -40,8 +40,34 @@ export const LINK_SIGNATURES: Readonly<Record<string, { subject: readonly string
   yc_partner: { subject: ['person'], object: ['company'] },
 };
 
-/** Link types a chain hop may walk (the ones with a signature). */
+/** Link types a chain hop may walk by default (the core relations with a signature). */
 export const CHAIN_LINK_TYPES: readonly string[] = Object.keys(LINK_SIGNATURES);
+
+export type ChainSignatureMap = Readonly<Record<string, { subject: readonly string[]; object: readonly string[] }>>;
+
+export interface LinkTypeChainDeclaration {
+  name: string;
+  chain?: {
+    subject_types: string[];
+    object_types: string[];
+    question?: { verbs?: string[]; passives?: string[]; agents?: string[]; out?: string[] };
+  };
+}
+
+/**
+ * Core chain signatures plus pack-declared custom verbs. A schema pack can
+ * add a signature for a new verb with `link_types[].chain`; it cannot
+ * override the core semantics of built-in relations, whose query planner and
+ * temporal behavior depend on those signatures.
+ */
+export function chainSignaturesWithLinkTypes(linkTypes: readonly LinkTypeChainDeclaration[] | null | undefined): ChainSignatureMap {
+  const out: Record<string, { subject: readonly string[]; object: readonly string[] }> = { ...LINK_SIGNATURES };
+  for (const lt of linkTypes ?? []) {
+    if (!lt.chain || LINK_SIGNATURES[lt.name]) continue;
+    out[lt.name] = { subject: [...lt.chain.subject_types], object: [...lt.chain.object_types] };
+  }
+  return Object.freeze(out);
+}
 
 /** Relations that share one meaning for chain purposes. */
 const LINK_FAMILIES: Readonly<Record<string, readonly string[]>> = {
@@ -192,10 +218,11 @@ export async function runRelationalChain(
   plan: ChainPlan,
   policy: PageReadPolicy & { temporal?: EdgeTemporalOpts },
   limits: ChainLimits = DEFAULT_CHAIN_LIMITS,
+  signatures: ChainSignatureMap = LINK_SIGNATURES,
 ): Promise<{ rows: RelationalChainRow[]; diagnostics: ChainDiagnostics }> {
   const diagnostics: ChainDiagnostics = { status: 'fired', per_hop: [], cap_hit: null };
   if (anchors.length === 0) return { rows: [], diagnostics: { ...diagnostics, status: 'anchor_not_found' } };
-  const degreeLinkTypes = [...CHAIN_LINK_TYPES];
+  const degreeLinkTypes = Object.keys(signatures);
   let paths: PathRec[] = anchors.map(a => ({
     source_id: a.source_id, ids: [a.page_id], slugs: [a.slug], edges: [], weight: 1, key: a.slug,
   }));
@@ -213,7 +240,7 @@ export async function runRelationalChain(
       if (n.paths.length > limits.pathsPerNode) diagnostics.cap_hit ??= { cap: 'paths', hop: i + 1 };
       paths.push(...n.paths.slice(0, limits.pathsPerNode));
     }
-    const sig = signatureFor(hop.linkTypes);
+    const sig = signatureFor(hop.linkTypes, signatures);
     const edges = await engine.relationalChainHop(nodes.map(n => n.id), {
       ...policy,
       ...(hop.status && policy.temporal ? { temporal: { ...policy.temporal, status: hop.status } } : {}),
@@ -305,12 +332,12 @@ export async function runRelationalChain(
   return { rows, diagnostics };
 }
 
-function signatureFor(linkTypes: string[]): { subject: string[]; object: string[] } {
+function signatureFor(linkTypes: string[], signatures: ChainSignatureMap = LINK_SIGNATURES): { subject: string[]; object: string[] } {
   const subject = new Set<string>();
   const object = new Set<string>();
   for (const lt of linkTypes) {
-    const sig = LINK_SIGNATURES[lt];
-    if (!sig) throw new Error(`relational chain: link type "${lt}" has no signature; chain link types are ${CHAIN_LINK_TYPES.join(', ')}`);
+    const sig = signatures[lt];
+    if (!sig) throw new Error(`relational chain: link type "${lt}" has no signature; chain link types are ${Object.keys(signatures).join(', ')}`);
     sig.subject.forEach(t => subject.add(t));
     sig.object.forEach(t => object.add(t));
   }
@@ -347,7 +374,7 @@ export function presentEdgeContext(context: string | null, remote: boolean): str
 }
 
 /** Validate an agent-supplied chain: 1-3 hops over chain link types. Returns the problem or the plan. */
-export function validateChainHops(raw: unknown): { ok: true; hops: ChainHop[] } | { ok: false; path: string; problem: string } {
+export function validateChainHops(raw: unknown, signatures: ChainSignatureMap = LINK_SIGNATURES): { ok: true; hops: ChainHop[] } | { ok: false; path: string; problem: string } {
   if (!Array.isArray(raw) || raw.length === 0) return { ok: false, path: 'hops', problem: 'hops must be a non-empty array of {link_type, toward}' };
   if (raw.length > MAX_CHAIN_HOPS) return { ok: false, path: 'hops', problem: `at most ${MAX_CHAIN_HOPS} hops are supported (got ${raw.length})` };
   const hops: ChainHop[] = [];
@@ -355,8 +382,8 @@ export function validateChainHops(raw: unknown): { ok: true; hops: ChainHop[] } 
     const h = raw[i] as Record<string, unknown> | null;
     const lt = h && typeof h === 'object' ? h.link_type : undefined;
     const toward = h && typeof h === 'object' ? h.toward : undefined;
-    if (typeof lt !== 'string' || !LINK_SIGNATURES[lt]) {
-      return { ok: false, path: `hops[${i}].link_type`, problem: `${JSON.stringify(lt ?? null)} is not a chain link type; use one of ${CHAIN_LINK_TYPES.join(', ')}` };
+    if (typeof lt !== 'string' || !signatures[lt]) {
+      return { ok: false, path: `hops[${i}].link_type`, problem: `${JSON.stringify(lt ?? null)} is not a chain link type; use one of ${Object.keys(signatures).join(', ')}` };
     }
     if (toward !== 'object' && toward !== 'subject') {
       return { ok: false, path: `hops[${i}].toward`, problem: `${JSON.stringify(toward ?? null)} must be "object" (subject → object, e.g. investor → company) or "subject" (object → subject, e.g. company → founder)` };

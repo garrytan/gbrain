@@ -13,7 +13,7 @@
 
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { runRelationalChain, linkFamily, type ChainAnchor, type ChainPlan } from '../src/core/search/relational-chain.ts';
+import { chainSignaturesWithLinkTypes, DEFAULT_CHAIN_LIMITS, runRelationalChain, linkFamily, validateChainHops, type ChainAnchor, type ChainPlan } from '../src/core/search/relational-chain.ts';
 import { QUARANTINE_KEY } from '../src/core/quarantine.ts';
 
 let eng: PGLiteEngine;
@@ -157,6 +157,31 @@ describe('runRelationalChain', () => {
     expect(later.diagnostics).toMatchObject({ status: 'empty_hop', empty_hop: 2 });
     const none = await runRelationalChain(eng, [], investedThenFounders, {});
     expect(none.diagnostics.status).toBe('anchor_not_found');
+  });
+
+
+  test('pack-declared chain signatures validate and orient custom verbs', async () => {
+    await eng.putPage('companies/vendor-example', { type: 'company' as never, title: 'vendor', compiled_truth: 'vendor', timeline: '' });
+    await eng.putPage('projects/tool-example', { type: 'project' as never, title: 'tool', compiled_truth: 'tool', timeline: '' });
+    await eng.putPage('deals/deal-example', { type: 'deal' as never, title: 'deal', compiled_truth: 'deal', timeline: '' });
+    await eng.addLink('companies/vendor-example', 'projects/tool-example', 'vendor built tool', 'built', 'markdown');
+    await eng.addLink('projects/tool-example', 'deals/deal-example', 'tool is proof for deal', 'reference_for', 'markdown');
+    const signatures = chainSignaturesWithLinkTypes([
+      { name: 'built', chain: { subject_types: ['company'], object_types: ['project'] } },
+      { name: 'reference_for', chain: { subject_types: ['project'], object_types: ['deal'] } },
+    ]);
+    expect(validateChainHops([{ link_type: 'built', toward: 'object' }]).ok).toBe(false);
+    expect(validateChainHops([
+      { link_type: 'built', toward: 'object' },
+      { link_type: 'reference_for', toward: 'object' },
+    ], signatures)).toMatchObject({ ok: true });
+    const { rows, diagnostics } = await runRelationalChain(eng, [await anchor('companies/vendor-example')], {
+      hops: [{ linkTypes: ['built'], toward: 'object' }, { linkTypes: ['reference_for'], toward: 'object' }], excludeAnchor: false,
+    }, {}, DEFAULT_CHAIN_LIMITS, signatures);
+    expect(diagnostics.status).toBe('fired');
+    const deal = rows.find(r => r.role === 'answer' && r.slug === 'deals/deal-example');
+    expect(deal?.best_path.nodes).toEqual(['companies/vendor-example', 'projects/tool-example', 'deals/deal-example']);
+    expect(deal?.best_path.edges.map(e => e.link_type)).toEqual(['built', 'reference_for']);
   });
 
   test('identical inputs give identical output (order, scores, paths)', async () => {
