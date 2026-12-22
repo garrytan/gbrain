@@ -206,14 +206,15 @@ Default behavior:
 - Privacy linter runs against `~/.gbrain/harvest-private-patterns.txt`
   (plus built-in defaults — the canonical private fork name, email
   addresses, Slack channels; see `src/core/skillpack/harvest-lint.ts`)
-- The scan runs on a private copy, before anything is written. On any
-  match → exit non-zero with gbrain unchanged
+- Host files are scanned in a private copy, along with existing gbrain
+  files the harvest would newly publish, before anything is written. On
+  any match → exit non-zero with gbrain unchanged
 - `openclaw.plugin.json` updated to add the slug, sorted
 
 Outcomes:
 - `harvested` — success, manifest updated, files in gbrain's tree
 - `lint_failed` — privacy linter caught something. Go back to Phase 3,
-  scrub the host file, retry.
+  scrub the file each hit names (it can be one in gbrain), retry.
 - `slug_collision` — either of two cases; the error message says which:
   - gbrain already has a skill at that slug. Use a different slug, or
     pass `--overwrite-local` to add only the files gbrain is missing.
