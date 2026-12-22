@@ -9,6 +9,7 @@ import type { BrainEngine } from '../engine.ts';
 import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
 import type { DerivedViewsCleared } from '../receipts/types.ts';
 import { chunkGenerationFilter } from '../search/safe-chunks.ts';
+import type { PageKind } from '../types.ts';
 import { normalizeSlug } from '../utils.ts';
 import { holdReachCte } from '../write-gate-binding.ts';
 import { currentSpaceChunkFragment } from './chunks.ts';
@@ -317,34 +318,30 @@ export async function readChunkEvidenceByPageIdsSql(
   );
 }
 
-export interface RecordedVectorInputs {
-  id: number;
-  source_id: string;
-  slug: string;
+export interface StoredPageChunks {
+  page_kind: PageKind;
   title: string;
   mode: string | null;
   corpus_generation: string | null;
-  segmented: boolean;
-  chunks: Array<{ chunk_text: string; chunk_source: string | null; occurrence_id: number | null; embedding_input_hash: string | null }>;
+  chunks: Array<{ chunk_text: string; chunk_source: string | null; embedding_input_hash: string | null }>;
 }
 
 /** The pages' current chunks in order, each with the embedding input recorded when its vector was written, and what that input is made from. */
-export async function readRecordedVectorInputsSql(engine: BrainEngine, pageIds: number[]): Promise<RecordedVectorInputs[]> {
-  if (pageIds.length === 0) return [];
-  const q = renderFragment(sqlFragment`SELECT p.id, p.source_id, p.slug, p.title, p.contextual_retrieval_mode AS mode, p.corpus_generation, p.body_storage = 'segmented' AS segmented,
-            cc.chunk_text, cc.chunk_source, cc.occurrence_id, cc.embedding_input_hash
+export async function readStoredChunksSql(engine: BrainEngine, pageIds: number[]): Promise<Map<number, StoredPageChunks>> {
+  if (pageIds.length === 0) return new Map();
+  const q = renderFragment(sqlFragment`SELECT p.id, p.page_kind, p.title, p.contextual_retrieval_mode AS mode, p.corpus_generation,
+            cc.chunk_text, cc.chunk_source, cc.embedding_input_hash
      FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
      WHERE cc.page_id = ANY(${pageIds}::int[]) AND ${trustedSql(chunkGenerationFilter('p', 'cc'))}
      ORDER BY p.id, cc.chunk_index`);
-  const rows = await engine.executeRaw<Omit<RecordedVectorInputs, 'chunks'> & RecordedVectorInputs['chunks'][number]>(q.text, q.params);
-  const pages = new Map<number, RecordedVectorInputs>();
-  for (const { chunk_text, chunk_source, occurrence_id, embedding_input_hash, ...page } of rows) {
-    const id = Number(page.id);
-    const entry = pages.get(id) ?? { ...page, id, chunks: [] };
-    pages.set(id, entry);
-    entry.chunks.push({ chunk_text, chunk_source, occurrence_id: occurrence_id === null ? null : Number(occurrence_id), embedding_input_hash });
+  const rows = await engine.executeRaw<Omit<StoredPageChunks, 'chunks'> & StoredPageChunks['chunks'][number] & { id: number }>(q.text, q.params);
+  const pages = new Map<number, StoredPageChunks>();
+  for (const { id, chunk_text, chunk_source, embedding_input_hash, ...page } of rows) {
+    const entry = pages.get(Number(id)) ?? { ...page, chunks: [] };
+    pages.set(Number(id), entry);
+    entry.chunks.push({ chunk_text, chunk_source, embedding_input_hash });
   }
-  return [...pages.values()];
+  return pages;
 }
 
 export async function readNeedsRederivePageIdsSql(

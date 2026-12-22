@@ -296,6 +296,8 @@ export async function proveReceiptEvidenceIdentity(engine: BrainEngine, sourceId
   expect((await receipt(['a.md'], { source_id: dbOnly, revision: first.resolved_revision! })).verdict).toBe('pass');
   await engine.executeRaw(`UPDATE pages SET compiled_truth = 'two', content_hash = $1 WHERE id = $2`, [sha('two'), dbPage]);
   await seal(dbPage);
+  expect((await receipt(['a.md'], { source_id: dbOnly })).paths[0]!.reason_code).toBe('index_stale');
+  await engine.executeRaw(`UPDATE content_chunks SET chunk_text = 'two', search_vector = to_tsvector('english', 'two') WHERE page_id = $1`, [dbPage]);
   expect((await receipt(['a.md'], { source_id: dbOnly, revision: first.resolved_revision! })).verdict).toBe('incomplete');
   expect((await receipt(['a.md'], { source_id: dbOnly })).verdict).toBe('pass');
 }

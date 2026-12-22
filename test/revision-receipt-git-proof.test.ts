@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { reembedPageWithContextualRetrieval } from '../src/core/contextual-retrieval-service.ts';
+import { healOversizedPageChunks } from '../src/core/embed-oversize-heal.ts';
 import { runSchemaTransition } from '../src/core/embedding-migration.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
 import { reconcileContextualEmbeddingInputs } from '../src/core/page-state/contextual-proof.ts';
@@ -26,6 +27,7 @@ import { provesWholeSource } from '../src/core/receipts/verdict.ts';
 import { setRowTier } from '../src/core/trust/page-handlers.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const git = (root: string, ...args: string[]) =>
   execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -38,7 +40,7 @@ const commit = (root: string) => {
   git(root, 'commit', '-qm', 'notes', '--allow-empty');
 };
 /** What the receipt says beside its fields whenever it compared files. */
-const COMPARED = 'Markdown files were compared with their pages by text, title and stored details, and images by their bytes. A pass does not mean that a Markdown file has the same bytes: its formatting may differ. A page over 1 MiB is the exception: it passes only when its file has exactly the bytes gbrain writes for it.';
+const COMPARED = 'Markdown files were compared with their pages by text, title and stored details, and images by their bytes. A pass does not mean that a Markdown file has the same bytes: its formatting may differ.';
 /** Runs with `model` as the configured embedding model. */
 const withModel = async (model: string, dims: number, run: () => Promise<void>) => {
   configureGateway({ embedding_model: model, embedding_dimensions: dims, env: {} });
@@ -629,6 +631,117 @@ for (const backend of testBackends()) {
         expect((await summary(engine, ['notes/kept.md'])).verdict).toBe('pass');
         await drainProjections(engine, { limit: 10 });
         expect(await summary(engine, ['notes/plan.md'])).toMatchObject({ verdict: 'pass', paths: proven });
+      }), 120_000);
+
+    test('a page whose stored chunks are not the ones gbrain would build now never passes, not even after its queued rebuild was lost', () => {
+      const plan = note('Plan', `The first plan.
+
+\`\`\`ts
+export function example(): number { return 1; }
+\`\`\`
+
+## Facts
+
+<!--- gbrain:facts:begin -->
+| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | Keeps a synthetic blue bicycle | fact | 1.0 | world | high | 2026-01-01 |  | test |  |
+<!--- gbrain:facts:end -->
+
+<!-- timeline -->
+
+- 2026-01-02: The plan was written.`);
+      return brain({ ...PLAIN, 'notes/plan.md': plan }, async ({ engine }) => {
+        const [{ dims }] = (await engine.executeRaw<{ dims: number }>(`SELECT atttypmod AS dims FROM pg_attribute WHERE attrelid = 'content_chunks'::regclass AND attname = 'embedding'`)) as [{ dims: number }];
+        const model = 'provider-a:model-a';
+        const chunks = () => engine.executeRaw<{ id: number; source: string }>(`SELECT cc.id, cc.chunk_source AS source FROM content_chunks cc JOIN pages p ON p.id = cc.page_id WHERE p.slug = 'notes/plan' ORDER BY cc.chunk_index`);
+        const jobs = () => engine.executeRaw(`SELECT slug FROM page_projection_jobs`);
+        const embed = async () => {
+          const r = await receipt(engine, ['notes/plan.md'], { embedding_enabled: true, embedding_signature: `${model}:${dims}` });
+          const evidence = r.paths[0]!.applied_evidence!;
+          return [r.verdict, r.paths[0]!.reason_code, evidence.index.matched, evidence.embed.matched, r.effects.index.state, r.effects.embed.state, r.checkpoint_coverage.complete];
+        };
+        const current = ['pass', null, true, true, 'complete', 'complete', true];
+        const stale = ['incomplete', 'index_stale', false, false, 'pending', 'pending', false];
+        const rebuild = async () => {
+          await replayRevisionEffects(engine, { source_id: 'default', paths: ['notes/plan.md'], effects: ['index'], dry_run: false, embedding_enabled: false, caller: { principals: ['owner:local'], role: 'owner', remote: false } });
+          expect((await drainProjections(engine, { limit: 10 })).rebuilt).toBe(1);
+          await storeVectors(engine, model, dims);
+        };
+
+        await storeVectors(engine, model, dims);
+        expect((await chunks()).map(({ source }) => source)).toEqual(['compiled_truth', 'timeline', 'fenced_code']);
+        expect(await embed()).toEqual(current);
+
+        const [fact] = await engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE source_id = 'default'`);
+        await setRowTier(engine, { table: 'facts', id: Number(fact!.id), sourceId: 'default', tier: 'external_untrusted', note: { reason: 'example' } });
+        expect(await jobs()).toHaveLength(1);
+        expect(await embed()).toEqual(stale);
+        await direct(engine, `UPDATE pages SET updated_at = updated_at WHERE slug = 'notes/plan'`);
+        expect(await jobs()).toEqual([]);
+        expect(await embed()).toEqual(stale);
+        expect(await summary(engine, ['notes/plan.md'])).toMatchObject({ verdict: 'incomplete', paths: [['notes/plan.md', 'embedding_pending', true, 'index_stale']] });
+        expect((await summary(engine, ['notes/kept.md'])).verdict).toBe('pass');
+        await rebuild();
+        expect(await embed()).toEqual(current);
+
+        const stored = await chunks();
+        await direct(engine, `UPDATE content_chunks SET chunk_text = chunk_text || ' More.', embedded_text_hash = md5(chunk_text || ' More.') WHERE id = $1`, [stored[0]!.id]);
+        expect(await embed()).toEqual(stale);
+        await direct(engine, `UPDATE pages SET text_projection_revision = knowledge_revision WHERE slug = 'notes/plan'`);
+        await rebuild();
+        expect(await embed()).toEqual(current);
+        await direct(engine, `DELETE FROM content_chunks WHERE id = $1`, [(await chunks()).at(-1)!.id]);
+        await direct(engine, `UPDATE pages SET text_projection_revision = knowledge_revision WHERE slug = 'notes/plan'`);
+        expect(await embed()).toEqual(stale);
+      });
+    }, 120_000);
+
+    test('chunks that embedding split for a smaller model still count, and a page over 1 MiB is never proven', () => {
+      const long = `The long plan.\n\n\`\`\`ts\nexport const example = '${'synthetic '.repeat(400)}';\n\`\`\``;
+      const big = `${'A synthetic line of a page that is stored in segments.\n\n'.repeat(22_000)}The end.`;
+      return withEnv({ GBRAIN_MAX_CHUNK_TOKENS: '256' }, () =>
+        brain({ ...PLAIN, 'notes/plan.md': note('Plan', long), 'notes/big.md': note('Big', big) }, async ({ engine }) => {
+          await drainProjections(engine, { limit: 10 });
+          expect((await summary(engine, ['notes/plan.md'])).verdict).toBe('pass');
+          expect((await healOversizedPageChunks(engine, 'notes/plan', { sourceId: 'default' })).changed).toBe(true);
+          expect((await summary(engine, ['notes/plan.md'])).verdict).toBe('pass');
+          const r = await receipt(engine, ['notes/big.md']);
+          expect(r.paths.map((p) => [p.status, p.reason_code, p.revision_matched, p.replay_eligible, p.applied_evidence!.index.state])).toEqual([['embedding_pending', 'index_text_not_checked', true, false, 'pending']]);
+          expect([r.verdict, r.effects.index.state]).toEqual(['incomplete', 'pending']);
+        }));
+    }, 180_000);
+
+    test('no effect reads complete for a file that was never imported, a name nothing has, or a commit that is not synced yet', () =>
+      brain(PLAIN, async ({ engine, root }) => {
+        const [{ dims }] = (await engine.executeRaw<{ dims: number }>(`SELECT atttypmod AS dims FROM pg_attribute WHERE attrelid = 'content_chunks'::regclass AND attname = 'embedding'`)) as [{ dims: number }];
+        const model = 'provider-a:model-a';
+        await storeVectors(engine, model, dims);
+        const ask = async (paths: string[], revision?: string) => {
+          const r = await receipt(engine, paths, { revision, embedding_enabled: true, embedding_signature: `${model}:${dims}` });
+          const { git: published, worktree, index, embed } = r.effects;
+          return [r.verdict, r.paths.at(-1)!.reason_code, r.checkpoint_coverage.complete, published.state, worktree.state, worktree.error_code, index.state, embed.state];
+        };
+        const replayed = async (paths: string[]) =>
+          (await replayRevisionEffects(engine, { source_id: 'default', paths, dry_run: false, embedding_enabled: false, caller: { principals: ['owner:local'], role: 'owner', remote: false } })).planned_actions;
+        expect(await ask(['notes/plan.md'])).toEqual(['pass', null, true, 'complete', 'complete', null, 'complete', 'complete']);
+
+        write(root, 'notes/other.md', note('Other', 'Never imported.'));
+        commit(root);
+        await engine.setConfig('sync.exclude', 'notes/other.md');
+        await sync(engine);
+        await engine.unsetConfig('sync.exclude');
+        for (const paths of [['notes/other.md'], ['notes/plan.md', 'notes/other.md']]) {
+          expect(await ask(paths)).toEqual(['incomplete', 'file_not_imported', false, 'complete', 'pending', 'file_not_imported', 'pending', 'pending']);
+          expect(await replayed(paths)).toEqual([]);
+        }
+        expect(await ask(['notes/plan.md', 'notes/nowhere.md'])).toEqual(['incomplete', 'path_not_found', false, 'pending', 'pending', 'path_not_found', 'pending', 'pending']);
+        expect(await replayed(['notes/nowhere.md'])).toEqual([]);
+
+        write(root, 'notes/plan.md', note('Plan', 'The next plan.'));
+        expect(await ask(['notes/plan.md'])).toEqual(['incomplete', 'text_not_in_file', false, 'complete', 'pending', 'text_not_in_file', 'complete', 'complete']);
+        commit(root);
+        expect(await ask(['notes/plan.md'], git(root, 'rev-parse', 'HEAD'))).toEqual(['incomplete', 'revision_not_head', false, 'pending', 'pending', 'revision_not_head', 'pending', 'pending']);
       }), 120_000);
 
     test('a page that a purge of a shared fact also changed waits for its file, and stays unproven when gbrain leaves that file alone', async () => {

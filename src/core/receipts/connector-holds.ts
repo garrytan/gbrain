@@ -32,7 +32,8 @@ export async function readConnectorHolds(engine: BrainEngine, source: SourceRece
     // silent-read-ok: the receipt says that the state could not be read.
     return [hold('connector_state_unreadable', null)];
   }
-  if (state === null) return source.last_sync_at === null ? [] : [hold('connector_state_not_found', null)];
+  // Not even a source that never finished a sync is excused: a sync that brought in only part of its items leaves no finish time.
+  if (state === null) return [hold('connector_state_not_found', null)];
   const items = Object.values((state.item_holds as { items?: Record<string, ItemHoldRecord> } | undefined)?.items ?? {});
   const reach = await readHeldSlugReachSql(engine, source.id, [...new Set(items.flatMap(({ slug }) => slug ?? []))]);
   return items.map(({ code, slug }) => hold(code, slug, slug ? reach.get(slug) : undefined));

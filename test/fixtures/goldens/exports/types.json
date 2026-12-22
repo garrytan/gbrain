@@ -10503,6 +10503,7 @@
           "actsWhenTrue?: boolean | undefined",
           "anyOf?: ParamDef[] | undefined",
           "appliesWith?: string | undefined",
+          "cliExactItems?: boolean | undefined",
           "cliKeyValue?: boolean | undefined",
           "cliRange?: readonly [string, string] | undefined",
           "default?: unknown",

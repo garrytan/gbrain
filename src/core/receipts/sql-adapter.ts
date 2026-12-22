@@ -52,7 +52,7 @@ import {
 } from './types.ts';
 import { readConnectorHolds } from './connector-holds.ts';
 import { PlainFolder, RevisionFiles, type FileMismatch } from './revision-files.ts';
-import { readPagesWithProvenVectors } from './vector-inputs.ts';
+import { checkStoredChunks, type StoredChunksCheck } from './stored-chunks.ts';
 import { judgeEvidence } from './verdict.ts';
 
 function normalizePath(p: string): string {
@@ -226,13 +226,13 @@ function evaluateLivePathEntry(args: {
   awaitingRebuild: boolean;
   embedEnabled: boolean;
   customEmbedding: boolean;
-  vectorsProven: boolean;
+  stored: StoredChunksCheck | undefined;
   headRevision: string;
   mismatch: RevisionMismatch | null;
   diskMismatch: RevisionMismatch | null;
   counters: LiveEvalCounters;
 }): RevisionReceiptPathEntry {
-  const { live, chunks, embedEnabled, counters } = args;
+  const { live, chunks, stored, embedEnabled, counters } = args;
   const customEmbedding = args.customEmbedding || (chunks?.other_column_chunks ?? 0) > 0;
   const expectedSha = readContentSha256(live);
   const revSuffix = live.knowledge_revision.slice(0, 12);
@@ -240,10 +240,12 @@ function evaluateLivePathEntry(args: {
     live.text_projection_revision !== null && live.text_projection_revision === live.knowledge_revision;
 
   let indexState: PathAppliedEvidence['index'];
-  if (!chunks || chunks.total_chunks === 0) {
+  const rebuildDue = args.awaitingRebuild || !projMatches || (chunks !== undefined && chunks.indexed_chunks < chunks.total_chunks);
+  const textUnchecked = !rebuildDue && stored?.text === 'unchecked';
+  if (!chunks || chunks.total_chunks === 0 || textUnchecked) {
     counters.anyIndexPending = true;
     indexState = { state: 'pending', applied_version: null, applied_content_sha256: null, matched: false };
-  } else if (args.awaitingRebuild || !projMatches || chunks.indexed_chunks < chunks.total_chunks) {
+  } else if (rebuildDue || stored?.text !== 'current') {
     counters.anyIndexPending = true;
     indexState = {
       state: 'stale',
@@ -297,9 +299,9 @@ function evaluateLivePathEntry(args: {
     } else if (chunks.other_model_chunks > 0) {
       counters.anyEmbedPending = true;
       embedState = { state: 'pending', applied_version: null, applied_content_sha256: null, model_id: chunks.latest_model, matched: false };
-    } else if (!args.vectorsProven) {
+    } else if (indexState.state !== 'applied' || !stored?.vectorsProven) {
       counters.anyEmbedPending = true;
-      counters.anyVectorUnproven = true;
+      counters.anyVectorUnproven ||= indexState.state === 'applied';
       embedState = { state: 'pending', applied_version: null, applied_content_sha256: null, model_id: null, matched: false };
     } else {
       const modelId = chunks.latest_model ?? 'default-embedding';
@@ -336,8 +338,9 @@ function evaluateLivePathEntry(args: {
     replayEligible = !customEmbedding && !unproven;
   } else {
     status = 'embedding_pending';
-    reasonCode = indexState.state === 'stale' ? 'index_stale' : 'index_pending';
-    replayEligible = true;
+    const noChunks = !chunks || chunks.total_chunks === 0;
+    reasonCode = indexState.state === 'stale' ? 'index_stale' : noChunks ? 'index_pending' : 'index_text_not_checked';
+    replayEligible = indexState.state === 'stale' || noChunks;
   }
 
   return {
@@ -353,6 +356,17 @@ function evaluateLivePathEntry(args: {
     applied_evidence: { expected_content_sha256: expectedSha, index: indexState, embed: embedState },
     deletion_proof: null,
   };
+}
+
+/** An index or embedding effect reads complete for a revision only when it holds for everything asked for, as that revision has it. */
+function countUnprovenEntries(counters: LiveEvalCounters, entries: RevisionReceiptPathEntry[], anyHold: boolean, embedEnabled: boolean): void {
+  const unproven = anyHold || entries.some((entry) => !entry.revision_matched);
+  const left = entries.flatMap(({ deletion_proof }) => (deletion_proof ? [deletion_proof.derived_views_cleared] : []));
+  counters.anyIndexPending ||= unproven || left.some((views) => !views.chunks);
+  if (embedEnabled && (unproven || left.some((views) => !views.vectors))) {
+    counters.anyEmbedApplicable = true;
+    counters.anyEmbedPending = true;
+  }
 }
 
 /**
@@ -448,9 +462,10 @@ function buildReceiptEffects(args: {
   wreqRequest: WriteRequestReceiptRow | null;
   wreqEffects: PersistenceEffectRow[];
   sourcePendingEffects: PersistenceEffectRow[];
-  mismatch: RevisionMismatch | null;
-  /** What comparing the pages with their files on disk found, or null when no page has one that could differ. */
-  disk: { mismatch: RevisionMismatch | null } | null;
+  /** Why the files at the revision do not carry what was asked for, or null when they do. */
+  mismatch: string | null;
+  /** The same for the files on disk; null when nothing asked for has a file that could differ. */
+  disk: { mismatch: string | null } | null;
   coverageGap: CoverageGap | null;
   skippedCommit: { reason: string | null; updated_at: string } | undefined;
 }): RevisionReceiptEffects {
@@ -905,7 +920,7 @@ const COVERAGE_NOTES: Record<CoverageGap, string> = {
 
 function receiptNotes(twins: Map<string, string[]>, customColumns: string[], counters: LiveEvalCounters, coverageGap: CoverageGap | null, filesCompared: boolean): string[] {
   return [
-    ...(filesCompared ? ['Markdown files were compared with their pages by text, title and stored details, and images by their bytes. A pass does not mean that a Markdown file has the same bytes: its formatting may differ. A page over 1 MiB is the exception: it passes only when its file has exactly the bytes gbrain writes for it.'] : []),
+    ...(filesCompared ? ['Markdown files were compared with their pages by text, title and stored details, and images by their bytes. A pass does not mean that a Markdown file has the same bytes: its formatting may differ.'] : []),
     ...[...twins].map(([path, slugs]) => `${slugs.length} pages are recorded for ${path}: ${slugs.join(', ')}. Name the one you mean by its slug.`),
     ...(customColumns.length > 0
       ? [`Embeddings cannot be proven in this brain because of its custom embedding column (${customColumns.join(', ')}): a chunk does not record which model filled which column.${customColumns.includes(DROPPED_COLUMN) ? ' A dropped column still counts, and this stays so: a vector from before it was dropped can look current, and Postgres no longer says what the column held.' : ''}`]
@@ -1027,8 +1042,8 @@ async function buildReceiptInSnapshot(
     readSourcePendingOrFailedEffectsSql(engine, req.source_id, sourceMeta.incarnation, sourceWide ? null : slugs),
   ]);
 
-  const provenVectors = embeddingSpace && !customEmbedding ? await readPagesWithProvenVectors(engine, livePageIds, embeddingSpace.model) : new Set<number>();
   const livePages = targets.flatMap(({ live }) => (live ? [live] : []));
+  const storedChunks = await checkStoredChunks(engine, req.source_id, livePages, customEmbedding ? null : (embeddingSpace?.model ?? null));
   // In a source that names no folder, a page that records a file came from one that gbrain can no longer place.
   const unplaced: Array<[number, RevisionMismatch]> = files === null ? livePages.filter((page) => page.source_path !== null).map((page) => [page.id, 'no_checkout']) : [];
   const compared = files === null || typeof files === 'string' ? null : await files.compare(engine, livePages);
@@ -1078,7 +1093,7 @@ async function buildReceiptInSnapshot(
           awaitingRebuild: awaitingRebuild.has(live.id),
           embedEnabled,
           customEmbedding,
-          vectorsProven: provenVectors.has(live.id),
+          stored: storedChunks.get(live.id),
           headRevision,
           mismatch,
           diskMismatch: compared?.disk.get(live.id) ?? null,
@@ -1118,6 +1133,10 @@ async function buildReceiptInSnapshot(
     holdsAndSkips.push(entry);
   }
 
+  const noPage = pathEntries.filter((entry, i) => described[i]!.row === undefined && entry.status !== 'deleted');
+  countUnprovenEntries(counters, pathEntries, holdsAndSkips.length > 0, embedEnabled);
+  const outsideRevision = readable ? noPage.find((entry) => !readable.has(entry.path)) : undefined;
+
   const reqRow = wreqLookup.request;
   const resolvedWriteRequestId = resolveBoundWriteRequestId({
     req,
@@ -1141,8 +1160,12 @@ async function buildReceiptInSnapshot(
     wreqRequest: reqRow,
     wreqEffects: wreqLookup.effects,
     sourcePendingEffects,
-    mismatch: unreadable ?? (files instanceof PlainFolder ? null : ([...uncommitted.values()][0] ?? null)),
-    disk: unreadable ? { mismatch: unreadable } : livePages.length > 0 && (compared || unplaced.length > 0) ? { mismatch: [...(compared?.disk ?? mismatches).values()][0] ?? null } : null,
+    mismatch: unreadable ?? (files instanceof PlainFolder ? null : ([...uncommitted.values()][0] ?? outsideRevision?.reason_code ?? null)),
+    disk: unreadable
+      ? { mismatch: unreadable }
+      : noPage.length > 0 || (livePages.length > 0 && (compared || unplaced.length > 0))
+        ? { mismatch: [...(compared?.disk ?? mismatches).values()][0] ?? noPage[0]?.reason_code ?? null }
+        : null,
     coverageGap,
     skippedCommit,
   });

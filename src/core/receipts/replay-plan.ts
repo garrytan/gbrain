@@ -119,8 +119,11 @@ export function planReplayActions(
 
   // Source-level pending/failed effects with no per-path action already planned.
   const effectNames: RevisionEffectName[] = ['git', 'worktree', 'index', 'embed', 'facts_backstop', 'loops'];
+  const withoutPage = new Set([...receipt.paths.filter((p) => p.page_id === null && p.status !== 'deleted'), ...receipt.holds_and_skips].map(({ reason_code }) => reason_code));
   for (const name of effectNames) {
     const eff = receipt.effects[name];
+    // Pending only because an entry above is unproven: that entry was planned there, or has nothing to replay.
+    if (eff.error_code === null ? name === 'index' || name === 'embed' : withoutPage.has(eff.error_code)) continue;
     if (eff.state === 'pending' || eff.state === 'failed') {
       const hasPathAction = actions.some((a) => a.effect === name);
       if (!hasPathAction) {

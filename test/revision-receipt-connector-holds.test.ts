@@ -60,3 +60,36 @@ for (const backend of testBackends()) for (const bound of [false, true]) {
       expect((await receipt(engine, f.id)).holds).toEqual([[`${issue(1)}.md`, 'http_4xx']]);
     }), 180_000);
 }
+
+for (const backend of testBackends()) for (const bound of [false, true]) {
+  test(`[${backend}] a connector whose record of failed items is gone never passes, although no sync of it ever finished (${bound ? 'claimed' : 'unclaimed'} source)`, () =>
+    withEnv(env, async () => {
+      const engine = engines.find((e) => e.kind === backend)!;
+      const config = { ...githubConfig, federated: false };
+      const f = bound ? await boundSource(engine, config) : await source(engine, config);
+      let changed = false;
+      const item = (number: number) => ({ ...issueFixture, number, title: `Issue ${number}`, ...(changed && number === 1 ? { body: 'Changed upstream.', updated_at: '2026-02-02T00:00:00Z' } : {}) });
+      const fetchImpl = async (url: string) => {
+        const { pathname } = new URL(url);
+        if (pathname.endsWith('/issues')) return json([item(1), item(2)]);
+        if (pathname.endsWith('/pulls') || pathname.endsWith('/comments')) return json([]);
+        const number = Number(/\/issues\/(\d+)$/.exec(pathname)?.[1]);
+        if (number) return number === 2 || changed ? json({ message: 'gone' }, 410) : json(item(number));
+        return json({ full_name: 'acme-example/app', private: true, default_branch: 'main' });
+      };
+      const run = async () => {
+        await runGitHubSync(engine, f.id, parseGitHubSourceConfig(config, f.dir), options, fetchImpl as never);
+        if (bound) await settleConnectorWrites(engine, f.id);
+        await drainProjections(engine, {});
+      };
+      await run();
+      changed = true;
+      await run();
+      expect(await engine.executeRaw(`SELECT last_sync_at FROM sources WHERE id = $1`, [f.id])).toEqual([{ last_sync_at: null }]);
+      const path = `${issue(1)}.md`;
+      expect(await receipt(engine, f.id, [path])).toEqual({ verdict: 'incomplete', paths: [[path, 'held', 'http_4xx']], holds: [[path, 'http_4xx']] });
+      await engine.executeRaw(`UPDATE sources SET config = config || '{"gh_repos":"acme-example/app,acme-example/other"}'::jsonb WHERE id = $1`, [f.id]);
+      const lost = await receipt(engine, f.id, [path]);
+      expect([lost.verdict, lost.holds.map(([, reason]) => reason)]).toEqual(['incomplete', ['connector_state_not_found']]);
+    }), 180_000);
+}

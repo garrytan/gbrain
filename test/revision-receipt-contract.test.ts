@@ -29,6 +29,7 @@ import { planReplayActions } from '../src/core/receipts/replay-plan.ts';
 import { canonicalPageId, readSourceHoldsSql } from '../src/core/engine-sql/revision-receipt.ts';
 import { proveExactReceiptBinding, proveReceiptDescribesReturnedRow, proveReceiptEvidenceIdentity, proveLocalCommandKeepsSourcesApart, proveReceiptRefusesWhatItCannotTie } from './helpers/revision-receipt-exact-binding.ts';
 import { operationsByName } from '../src/core/operations.ts';
+import { opStructuredValue } from '../src/cli/op-param-values.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { enforceReadTrustFloor, OP_READ_TRUST } from '../src/core/eligibility/registry.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
@@ -1547,4 +1548,13 @@ describe('T-RC-2..5: live PGLite SQL adapter, deletion proof, unauthorized zero-
     const holds = await readSourceHoldsSql(stub, 'default', randomUUID());
     expect(holds.map((h) => h.page_ids)).toEqual([['9007199254740992'], ['9007199254740993']]);
   });
+});
+
+test('a path given on the command line is never trimmed into the name of another file', () => {
+  for (const name of ['get_revision_receipt', 'replay_revision_effects']) {
+    const paths = (text: string) => opStructuredValue('paths', operationsByName[name]!.params.paths!, text);
+    expect(paths('note.md,notes/other.md')).toEqual(['note.md', 'notes/other.md']);
+    expect(paths('[" note.md","a,b.md"]')).toEqual([' note.md', 'a,b.md']);
+    for (const text of [' note.md', 'note.md ', 'note.md, other.md', ' ']) expect(() => paths(text)).toThrow('starts or ends with a space');
+  }
 });

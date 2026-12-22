@@ -178,7 +178,14 @@ export function opStructuredValue(key: string, def: ParamDef, value: unknown): u
     if (end < start) throw usageError(`${flag} ${inertText(text, 40)} ends before it starts.`, `Pass ${flag} N-M with N <= M, e.g. ${flag} 100-140.`);
     return { [def.cliRange[0]]: start, [def.cliRange[1]]: end - start + 1 };
   }
-  if (def.type === 'array' && def.items?.type === 'string' && !text.trimStart().startsWith('[')) return text.split(',').map(v => v.trim()).filter(Boolean);
+  if (def.type === 'array' && def.items?.type === 'string' && !text.trimStart().startsWith('[')) {
+    const spaced = def.cliExactItems ? text.split(',').find(v => v !== v.trim()) : undefined;
+    if (spaced !== undefined) {
+      throw usageError(`${flag} got '${inertText(spaced, 60)}', which starts or ends with a space.`,
+        `Remove the space, or pass a JSON array if it belongs to the name, e.g. ${flag} '${JSON.stringify([spaced])}'.`);
+    }
+    return text.split(',').map(v => v.trim()).filter(Boolean);
+  }
   const jsonError = () => def.cliRange
     ? usageError(`${flag} takes a range N-M (inclusive) or N, or a JSON object.`, `Pass ${flag} 100-140, or ${flag} '{"${def.cliRange[0]}":100,"${def.cliRange[1]}":41}'.`)
     : usageError(`${flag} requires a JSON ${def.type}.`, `Pass JSON, e.g. ${flag} '${def.type === 'array' ? '["a","b"]' : '{"key":"value"}'}'.`);
