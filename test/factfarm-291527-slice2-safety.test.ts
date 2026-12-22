@@ -43,6 +43,7 @@ import { carryOverDuplicateSupport, retireDuplicateFact } from '../src/core/fact
 import { duplicateFactsRepair, findDuplicateFacts } from '../src/core/repair/duplicate-facts.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { reanchorSurvivingSupports } from '../src/core/persistence/derived-facts.ts';
+import { moveSlugBindings } from '../src/core/page-state/rename-alias.ts';
 import { runPhaseLearningDerive } from '../src/core/learning/derive.ts';
 import { readLearned } from '../src/core/learning/read.ts';
 import { undoItems } from '../src/core/learning/decide.ts';
@@ -1722,6 +1723,137 @@ for (const backend of testBackends()) {
       const afterRecord = await kept();
       expect(afterRecord.map(f => f.source_markdown_slug)).toEqual([anchor]);
       expect(readSupportEvidence(afterRecord[0]!.write_origin).map(s => s.slug)).toEqual([later]);
+    });
+
+    // P7-OV-3 / P7-OV-5 / P7-OV-6: support follows the page that gave it through delete, restore, rename and purge.
+    const P7_CLAIM = 'Alice Example restores vintage radios.';
+    const p7Row = { entity_slug: ALICE, fact: P7_CLAIM, kind: 'fact' as const, visibility: 'world' as const, source: CONV_SOURCE };
+
+    async function seedP7(prefix: string, names: readonly string[]) {
+      const slugs = names.map(n => `conversations/${prefix}-${n}`);
+      for (const slug of slugs) {
+        await seedConversationPage(slug, `${P7_CLAIM}\n\nNotes for ${slug}.`);
+        await publishConv(SRC, slug, [p7Row], { scope: 'full' });
+      }
+      return slugs;
+    }
+
+    async function pageOp(op: 'delete_page' | 'restore_page', slug: string, params: Record<string, unknown> = {}) {
+      const snapshot = op === 'restore_page' ? await engine.readPageSnapshot(slug, { sourceId: SRC, includeDeleted: true }) : null;
+      const res = await dispatchToolCall(engine, op, { slug, ...(op === 'delete_page' ? { force: true } : { expected_revision: snapshot!.revision }), ...params }, { remote: false, sourceId: SRC });
+      expect({ op, slug, error: res.isError ? res.content[0]!.text : null }).toEqual({ op, slug, error: null });
+    }
+
+    async function p7State() {
+      const rows = await engine.executeRaw<{ id: number; slug: string | null; write_origin: unknown }>(
+        `SELECT id::int AS id, source_markdown_slug AS slug, write_origin FROM facts WHERE source_id = $1 AND fact = $2 AND expired_at IS NULL AND superseded_by IS NULL ORDER BY id`, [SRC, P7_CLAIM]);
+      const purges = await engine.executeRaw(`SELECT 1 FROM fact_purges WHERE source_id = $1 AND fact_hash = gbrain_fact_fingerprint($2)`, [SRC, P7_CLAIM]);
+      return {
+        anchors: rows.map(r => r.slug),
+        support: rows.flatMap(r => readSupportEvidence(r.write_origin).map(s => s.slug)).sort(),
+        recalled: (await recallActive(ALICE)).facts.filter(f => f.fact === P7_CLAIM).length,
+        purged: purges.length > 0,
+      };
+    }
+
+    test('P7-OV-5a (delete A, restore A, purge B keeps the claim on A; purging A as well then removes it)', async () => {
+      const [a, b] = await seedP7('p7-ov5a', ['a', 'b']) as [string, string];
+      await pageOp('delete_page', a);
+      expect(await p7State()).toEqual({ anchors: [b], support: [a], recalled: 1, purged: false });
+      await pageOp('restore_page', a);
+      await pageOp('delete_page', b, { purge: true });
+      expect(await p7State()).toEqual({ anchors: [a], support: [], recalled: 1, purged: false });
+      await pageOp('delete_page', a, { purge: true });
+      expect(await p7State()).toEqual({ anchors: [], support: [], recalled: 0, purged: true });
+    });
+
+    test('P7-OV-5b (delete A, purge B, restore A brings the claim back)', async () => {
+      const [a, b] = await seedP7('p7-ov5b', ['a', 'b']) as [string, string];
+      await pageOp('delete_page', a);
+      await pageOp('delete_page', b, { purge: true });
+      expect(await p7State()).toEqual({ anchors: [a], support: [], recalled: 0, purged: false });
+      await pageOp('restore_page', a);
+      expect(await p7State()).toEqual({ anchors: [a], support: [], recalled: 1, purged: false });
+    });
+
+    test('P7-OV-5c (a third page soft-deleted while the claim moves still counts once restored)', async () => {
+      const [a, b, c] = await seedP7('p7-ov5c', ['a', 'b', 'c']) as [string, string, string];
+      await pageOp('delete_page', c);
+      await pageOp('delete_page', a, { purge: true });
+      expect(await p7State()).toEqual({ anchors: [b], support: [c], recalled: 1, purged: false });
+      await pageOp('restore_page', c);
+      await pageOp('delete_page', b, { purge: true });
+      expect(await p7State()).toEqual({ anchors: [c], support: [], recalled: 1, purged: false });
+    });
+
+    test('P7-OV-5d (one retention run that purges every supporting page leaves no row behind, in either slug order)', async () => {
+      for (const deleteOrder of [[0, 1], [1, 0]] as const) {
+        const slugs = await seedP7(`p7-ov5d${deleteOrder[0]}`, ['a', 'b']);
+        for (const i of deleteOrder) await pageOp('delete_page', slugs[i]!);
+        await engine.executeRaw(`UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE source_id = $1 AND slug = ANY($2::text[])`, [SRC, slugs]);
+        const purged = await purgeDeletedPagesCoordinated(engine, 72, { allowBulkPurge: true });
+        expect([...purged.slugs].sort()).toEqual([...slugs].sort());
+        expect({ ...await p7State(), purged: false }).toEqual({ anchors: [], support: [], recalled: 0, purged: false });
+        await engine.executeRaw(`DELETE FROM fact_purges WHERE source_id = $1`, [SRC]);
+      }
+    });
+
+    test('P7-OV-5e (re-extracting an unchanged page keeps the support of a soft-deleted one, whichever page held the claim)', async () => {
+      const [a, b] = await seedP7('p7-ov5e', ['a', 'b']) as [string, string];
+      await pageOp('delete_page', a);
+      await publishConv(SRC, b, [p7Row], { scope: 'full' });
+      expect(await p7State()).toEqual({ anchors: [b], support: [a], recalled: 1, purged: false });
+      await pageOp('restore_page', a);
+      await pageOp('delete_page', b, { purge: true });
+      // B held a copy of its own (expired by the re-extraction), so its explicit purge records a tombstone; A's claim stays.
+      expect(await p7State()).toEqual({ anchors: [a], support: [], recalled: 1, purged: true });
+    });
+
+    test('P7-OV-5f (re-extracting the live holder never parks a second copy on a soft-deleted page, so purging that page keeps the claim)', async () => {
+      const [a, b] = await seedP7('p7-ov5f', ['a', 'b']) as [string, string];
+      await pageOp('delete_page', b);
+      await publishConv(SRC, a, [p7Row], { scope: 'full' });
+      expect(await p7State()).toEqual({ anchors: [a], support: [b], recalled: 1, purged: false });
+      await pageOp('delete_page', b, { purge: true });
+      await publishConv(SRC, a, [p7Row], { scope: 'full' });
+      expect(await p7State()).toEqual({ anchors: [a], support: [], recalled: 1, purged: false });
+    });
+
+    test('P7-OV-6 (support follows a renamed page, so an unrelated page reusing the old slug never receives the claim and purging every holder removes it)', async () => {
+      const [a, b] = await seedP7('p7-ov6', ['a', 'b']) as [string, string];
+      const renamed = 'conversations/p7-ov6-renamed';
+      expect(await engine.updateSlug(b, renamed, { sourceId: SRC })).toBe(1);
+      expect(await p7State()).toEqual({ anchors: [a], support: [renamed], recalled: 1, purged: false });
+      await seedConversationPage(b, 'Unrelated weather notes.');
+      await pageOp('delete_page', a, { purge: true });
+      expect(await p7State()).toEqual({ anchors: [renamed], support: [], recalled: 1, purged: false });
+      await pageOp('delete_page', renamed, { purge: true });
+      expect(await p7State()).toEqual({ anchors: [], support: [], recalled: 0, purged: true });
+    });
+
+    test('P7-OV-6b (a rename that merges two supporting pages keeps one entry at the narrower visibility)', async () => {
+      const [a, b, c] = await seedP7('p7-ov6b', ['a', 'b', 'c']) as [string, string, string];
+      await engine.executeRaw(
+        `UPDATE facts SET write_origin = jsonb_set(write_origin, '{support_evidence,0,visibility}', '"private"') WHERE source_id = $1 AND fact = $2 AND source_markdown_slug = $3`, [SRC, P7_CLAIM, a]);
+      await maintenanceTransaction(engine, tx => moveSlugBindings(tx, SRC, b, c));
+      const [row] = await engine.executeRaw<{ write_origin: unknown }>(`SELECT write_origin FROM facts WHERE source_id = $1 AND fact = $2`, [SRC, P7_CLAIM]);
+      expect(readSupportEvidence(row!.write_origin)).toEqual([{ slug: c, visibility: 'private' }]);
+    });
+
+    test('P7-OV-3 (moving a fact to a less trusted page lowers what was derived from it)', async () => {
+      const [a, c] = ['conversations/p7-ov3-a', 'conversations/p7-ov3-c'];
+      for (const slug of [a, c]) await seedConversationPage(slug, `${P7_CLAIM}\n\nNotes for ${slug}.`);
+      await engine.executeRaw(`UPDATE pages SET trust_tier = 'external_untrusted' WHERE source_id = $1 AND slug = $2`, [SRC, c]);
+      for (const slug of [a, c]) await publishConv(SRC, slug, [p7Row], { scope: 'full' });
+      const [f1] = (await activeFactsFor(ALICE)).filter(f => f.fact === P7_CLAIM);
+      expect(f1!.source_markdown_slug).toBe(a);
+      const derived = await engine.insertFact({ fact: 'Alice Example has a workshop.', kind: 'fact', entity_slug: ALICE, visibility: 'world', source: 'synthesis:derived' }, { source_id: SRC });
+      await engine.executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id) VALUES ('facts', $1, 'facts', $2)`, [String(derived.id), String(f1!.id)]);
+      const tiers = async () => (await engine.executeRaw<{ id: number; trust_tier: string }>(
+        `SELECT id::int AS id, trust_tier FROM facts WHERE id = ANY($1::bigint[]) AND expired_at IS NULL ORDER BY id`, [[f1!.id, derived.id]])).map(r => r.trust_tier);
+      expect(await tiers()).toEqual(['unknown', 'unknown']);
+      await pageOp('delete_page', a, { purge: true });
+      expect(await tiers()).toEqual(['external_untrusted', 'external_untrusted']);
     });
 
     test('P4-RT-3 (findDuplicateFacts transitive clustering preserves distinct dated kind=event rows when an older undated/fact copy shares the fingerprint)', async () => {

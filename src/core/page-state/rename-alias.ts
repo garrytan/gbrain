@@ -4,6 +4,7 @@ import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
 import { carryHoldsToPage } from '../write-gate-binding.ts';
 import { withTrustKeep } from '../persistence/context.ts';
+import { MOVE_SUPPORT_EVIDENCE_SLUG_SQL } from '../persistence/derived-facts.ts';
 
 /**
  * Record `old -> new` in slug_aliases when a page is renamed, inside the
@@ -76,7 +77,7 @@ export async function recordSlugLineAlias(tx: Pick<BrainEngine, 'transaction'>, 
 /**
  * Move the slug-keyed rows that belong to a renamed page (#5431): facts about
  * it (`entity_slug`), facts read from its `## Facts` fence
- * (`source_markdown_slug`), its free-text search aliases (`page_aliases`), and
+ * (`source_markdown_slug`), the support it gives facts kept on other pages, its free-text search aliases (`page_aliases`), and
  * its fact withdrawals (a forgotten claim stays forgotten), and the places the
  * secret store redactor recorded on it (GST-2988: the purge cascade and a backup
  * restore find a page's originals by slug). Runs inside the
@@ -114,6 +115,7 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
        AND EXISTS (SELECT 1 FROM facts o WHERE o.source_id = $1 AND o.source_markdown_slug = $2 AND o.row_num = f.row_num)`),
     savepoint => dropRekeyDuplicates(savepoint, sourceId, { where: 'f.source_markdown_slug = $2', entity: 'f.entity_slug', sms: '$3::text', params: [oldSlug, newSlug] }),
     sql(`UPDATE facts SET source_markdown_slug = $3 WHERE source_id = $1 AND source_markdown_slug = $2`),
+    sql(MOVE_SUPPORT_EVIDENCE_SLUG_SQL),
     sql(`DELETE FROM page_aliases a WHERE a.source_id = $1 AND a.slug = $3
        AND EXISTS (SELECT 1 FROM page_aliases o WHERE o.source_id = $1 AND o.slug = $2 AND o.alias_norm = a.alias_norm AND o.origin = a.origin)`),
     sql(`UPDATE page_aliases SET slug = $3 WHERE source_id = $1 AND slug = $2`),

@@ -26,8 +26,14 @@ export interface SupportAttachment {
   visibility: FactVisibility;
 }
 
+/**
+ * Why a page stops holding its facts. `page: 'restorable'` is a soft delete: its
+ * entries stay recorded and count again on a restore. `page: 'purged'` removes
+ * it, with the pages in `leaving`. Without `page`, the page was re-extracted.
+ */
 export type SupportRetirement =
-  | { mode: 'full' }
+  | { mode: 'full'; page?: 'restorable' }
+  | { mode: 'full'; page: 'purged'; leaving?: ReadonlySet<string> }
   | { mode: 'segments'; replace: readonly string[]; live: readonly string[] | null };
 
 /**
@@ -71,7 +77,7 @@ export function readSupportEvidence(writeOrigin: unknown): FactSupportEntry[] {
   const raw = obj[SUPPORT_EVIDENCE_KEY];
   if (!Array.isArray(raw)) return [];
   const out: FactSupportEntry[] = [];
-  const seen = new Set<string>();
+  const seen = new Map<string, FactSupportEntry>();
   for (const item of raw) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const rec = item as Record<string, unknown>;
@@ -87,8 +93,12 @@ export function readSupportEvidence(writeOrigin: unknown): FactSupportEntry[] {
     const visibility: FactVisibility | undefined = rec.visibility === 'world' || rec.visibility === 'private' ? rec.visibility : undefined;
     const entry: FactSupportEntry = { slug: rec.slug, ...(win ? { window: win } : {}), ...(visibility ? { visibility } : {}) };
     const k = supportEntryKey(entry);
-    if (seen.has(k)) continue;
-    seen.add(k);
+    const prev = seen.get(k);
+    if (prev) {
+      if (visibility === 'private') prev.visibility = 'private';
+      continue;
+    }
+    seen.set(k, entry);
     out.push(entry);
   }
   return out;
@@ -211,20 +221,60 @@ export function pruneRetiredSupportEntries(
 
 /**
  * Order surviving support candidates for ownership re-anchoring: same-page
- * surviving windows first, then live cross-page supports in recorded order.
+ * surviving windows first, then live cross-page supports in recorded order,
+ * then the soft-deleted pages a purge may fall back to.
  */
 export function orderedSurvivingSupports(
   writeOrigin: unknown,
   slug: string,
   retirement: SupportRetirement,
   liveCrossPageSlugs: ReadonlySet<string>,
+  deletedCrossPageSlugs: ReadonlySet<string>,
 ): FactSupportEntry[] {
-  const supports = readSupportEvidence(writeOrigin).filter(entry => {
-    if (isEntryRetiredBy(entry, slug, retirement)) return false;
-    if (entry.slug !== slug && !liveCrossPageSlugs.has(entry.slug)) return false;
-    return true;
-  });
+  const supports = readSupportEvidence(writeOrigin).filter(entry => !isEntryRetiredBy(entry, slug, retirement));
   const samePage = supports.filter(e => e.slug === slug && e.window !== undefined);
-  const other = supports.filter(e => !(e.slug === slug && e.window !== undefined));
-  return [...samePage, ...other];
+  const live = supports.filter(e => e.slug !== slug && liveCrossPageSlugs.has(e.slug));
+  const deleted = supports.filter(e => e.slug !== slug && deletedCrossPageSlugs.has(e.slug));
+  return [...samePage, ...live, ...deleted];
+}
+
+/** The support a re-anchored fact keeps: every entry on a page that still exists, less the chosen anchor and what `slug` retired. */
+export function remainingSupports(
+  row: { write_origin: unknown; source_window: unknown; visibility: FactVisibility },
+  slug: string,
+  retirement: SupportRetirement,
+  existingCrossPageSlugs: ReadonlySet<string>,
+  chosen: FactSupportEntry,
+): FactSupportEntry[] {
+  const restorable = retirement.mode === 'full' && retirement.page === 'restorable';
+  const kept = readSupportEvidence(row.write_origin).filter(entry => entry.slug === slug
+    ? restorable || !isEntryRetiredBy(entry, slug, retirement)
+    : existingCrossPageSlugs.has(entry.slug));
+  const displaced: FactSupportEntry[] = [];
+  if (restorable) {
+    let window: SourceWindow | null = null;
+    try { window = parseSourceWindow(row.source_window); } catch { window = null; }
+    displaced.push({ slug, ...(window ? { window } : {}), visibility: row.visibility });
+  }
+  return mergeSupportEntries(kept, displaced, chosen);
+}
+
+/** A retired fact no page took over, with the support soft-deleted pages still give it. */
+export interface DormantSupport {
+  fact: string;
+  entity_slug: string | null;
+  visibility: FactVisibility;
+  attributed_to: string | null;
+  supports: FactSupportEntry[];
+}
+
+/** Attachments that carry dormant support onto the rows a re-extraction wrote for the same claims. */
+export function dormantAttachments(
+  dormant: readonly DormantSupport[],
+  rows: ReadonlyArray<{ id: number; fact: string; entity_slug?: string | null; visibility?: FactVisibility; attributed_to?: string | null }>,
+): SupportAttachment[] {
+  return rows.flatMap(row => dormant
+    .filter(d => d.fact === row.fact && d.entity_slug === (row.entity_slug ?? null)
+      && d.visibility === (row.visibility ?? 'private') && d.attributed_to === (row.attributed_to ?? null))
+    .flatMap(d => d.supports.map(s => ({ factId: row.id, slug: s.slug, window: s.window ?? null, visibility: s.visibility ?? d.visibility }))));
 }

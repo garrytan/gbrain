@@ -905,7 +905,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
     validate, apply: async (tx, preimage) => {
       if (snapshot && snapshot.page.deleted_at == null) {
         await tx.createVersion(row.slug, preimage ? { ...source, preimage } : source); await tx.softDeletePage(row.slug, source);
-        await reanchorSurvivingSupports(tx, row.source_id, row.slug, { mode: 'full' });
+        await reanchorSurvivingSupports(tx, row.source_id, row.slug, { mode: 'full', page: 'restorable' });
         await recordSyncDeleteTombstone(tx, row, p); // #7130: the automatic purge holds this tombstone
       }
       await releaseHold(tx);

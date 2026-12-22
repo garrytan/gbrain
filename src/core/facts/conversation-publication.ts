@@ -97,7 +97,7 @@ import { decideFactWrite, recordFlaggedRow } from '../write-gate-store.ts';
 import { sourceWindowKey, type SourceWindow } from '../page-body/derivations.ts';
 import { bytesToHex, clearWholePageProgress, hexToBytes, hydrateStagedFactRow, isValidStagedSegmentOutput, upsertWholePageDerivationsSafe, validateManagedSegmentsPublication, validateManagedWholePageProgress, WHOLE_PAGE_OCCURRENCE_ID, WHOLE_PAGE_PROGRESS_KIND, wholePageProgressDerivationInput, wholePageStagedDerivationInput, type BudgetCutPage, type ManagedWholePageProgress, type StagedSegmentEntry } from './conversation-page-progress.ts';
 import { findCaptureDuplicate } from './capture-dedup.ts';
-import { displacedMoveDestinations, supportEntryKey, type SupportAttachment, type SupportRetirement } from './support-evidence.ts';
+import { displacedMoveDestinations, dormantAttachments, supportEntryKey, type DormantSupport, type SupportAttachment, type SupportRetirement } from './support-evidence.ts';
 import { normalizeSlot } from './slots.ts';
 import { unbackedEntitySql } from './withdrawal-schema.ts';
 import { CONVERSATION_SLOT_SQL, valueHash } from '../chronicle/ontology.ts';
@@ -796,8 +796,9 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
     : segments && !blockSegmentRetire && (segments.replace.length > 0 || segments.live !== null)
       ? { mode: 'segments', replace: segments.replace, live: segments.live }
       : null;
+  const dormant: DormantSupport[] = [];
   if (retirement) {
-    await withWriteTrust(tx, derivation.trust, () => reanchorSurvivingSupports(tx, sourceId, slug, retirement));
+    await withWriteTrust(tx, derivation.trust, () => reanchorSurvivingSupports(tx, sourceId, slug, retirement, dormant));
   }
   // Only bypass same-page capture dedup when this publication is retiring prior rows of slug; gate-blocked and window-only batches deduplicate against retained rows.
   const scope = { engine: tx, sourceId, lane: CONVERSATION_FACTS_SOURCE_PREFIX, sessionId: null, anchor: null, ...(replacingPage ? { replacingPage: slug } : {}) };
@@ -849,6 +850,10 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
       writeResult = { deleted: retiredWindows + outcomes.length, ...await insertConversationFacts(tx, sourceId, slug, published.map(({ row }) => row), { skipRelinkCarry: true }) };
     }
     if (supportedDuplicates.length) await recordSupportEvidence(tx, sourceId, supportedDuplicates);
+    const written = published.filter((_, i) => !writeResult.purged.has(i) && !writeResult.superseded.has(i));
+    if (dormant.length && writeResult.ids.length === written.length) {
+      await recordSupportEvidence(tx, sourceId, dormantAttachments(dormant, written.map(({ row }, i) => ({ ...row, id: writeResult.ids[i]! }))));
+    }
     if (retirement) await pruneSupportEvidenceForPage(tx, sourceId, slug, retirement, retainedSupportByFactId);
     return writeResult;
   });

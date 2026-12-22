@@ -4,6 +4,8 @@ import { maintenanceTransaction } from './attribution.ts';
 import { withTrustKeep } from './context.ts';
 import { managedPersistenceEnabled } from './ownership.ts';
 import { deriveTrust, recordTaintEdges } from '../trust/taint.ts';
+import { propagateFactLowering } from '../trust/propagation.ts';
+import { storedTrustTier, type TrustTier } from '../trust/tier.ts';
 import { applyGateDecision, derivedGateConfig, derivedGateInput, emptyGateTally, type GateTally } from '../trust/derived-gate.ts';
 import { decideFactWrite, recordFlaggedRow } from '../write-gate-store.ts';
 import { inheritRelinkedEntities } from '../facts/conversation-relink-carry.ts';
@@ -23,9 +25,11 @@ import {
   orderedSurvivingSupports,
   pruneRetiredSupportEntries,
   readSupportEvidence,
+  remainingSupports,
   remapMovedSupportEntries,
   supportListEqual,
   writeOriginWithSupport,
+  type DormantSupport,
   type FactSupportEntry,
   type SupportAttachment,
   type SupportRetirement,
@@ -289,6 +293,13 @@ export async function moveSupportEvidenceWindows(
     remapMovedSupportEntries(current, slug, moveMap, { slug: row.source_markdown_slug, window: row.source_window }));
 }
 
+/** A renamed page keeps the support it gave ($1 source, $2 old slug, $3 new slug). Run by `moveSlugBindings` with the page's other slug-keyed rows. */
+export const MOVE_SUPPORT_EVIDENCE_SLUG_SQL = `UPDATE facts f SET write_origin = jsonb_set(f.write_origin, '{${SUPPORT_EVIDENCE_KEY}}', (
+      SELECT jsonb_agg(CASE WHEN se.entry->>'slug' = $2 THEN jsonb_set(se.entry, '{slug}', to_jsonb($3::text)) ELSE se.entry END ORDER BY se.ord)
+        FROM jsonb_array_elements(f.write_origin->'${SUPPORT_EVIDENCE_KEY}') WITH ORDINALITY AS se(entry, ord)))
+   WHERE f.source_id = $1 AND jsonb_typeof(f.write_origin->'${SUPPORT_EVIDENCE_KEY}') = 'array'
+     AND f.write_origin->'${SUPPORT_EVIDENCE_KEY}' @> jsonb_build_array(jsonb_build_object('slug', $2::text))`;
+
 /**
  * Remove stale support entries belonging to `slug` when `slug` (or a subset of
  * its windows) is re-extracted without re-asserting those facts.
@@ -308,19 +319,26 @@ export async function pruneSupportEvidenceForPage(
  * Before clearing conversation facts on `(sourceId, slug)`, re-anchor any
  * active, non-withdrawn retiring fact that still has a live, non-withdrawn
  * surviving support (another live window on `slug` or another non-deleted page).
- * Updates `derivation_inputs` atomically on cross-page ownership transfer.
+ * Updates `derivation_inputs` atomically on cross-page ownership transfer, and
+ * lowers what was derived from a fact whose new page is less trusted.
+ *
+ * A purge that leaves no live support moves the claim to a soft-deleted page
+ * that still states it: hidden until a restore, and purged when that page is.
+ * A re-extraction reports such support in `dormant` for its own rows to carry.
  */
 export async function reanchorSurvivingSupports(
   tx: BrainEngine,
   sourceId: string,
   slug: string,
   retirement: SupportRetirement,
+  dormant?: DormantSupport[],
 ): Promise<number[]> {
   const rows = await tx.executeRaw<{
     id: number | string;
     fact: string;
     visibility: FactVisibility;
     entity_slug: string | null;
+    attributed_to: string | null;
     dimension: string | null;
     value_hash: string | null;
     valid_from: Date | string | null;
@@ -330,7 +348,7 @@ export async function reanchorSurvivingSupports(
     source_session: string | null;
     context: string | null;
   }>(
-    `SELECT id, fact, visibility, entity_slug, dimension, value_hash, valid_from, source_window, trust_tier, write_origin, source_session, context
+    `SELECT id, fact, visibility, entity_slug, attributed_to, dimension, value_hash, valid_from, source_window, trust_tier, write_origin, source_session, context
        FROM facts
       WHERE source_id = $1 AND source_markdown_slug = $2
         AND source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%'
@@ -351,7 +369,9 @@ export async function reanchorSurvivingSupports(
 
   const crossPageSlugs = [...new Set(retiringRows.flatMap(row =>
     readSupportEvidence(row.write_origin).filter(e => e.slug !== slug).map(e => e.slug)))];
-  const livePages = new Map<string, { id: number; trustTier: string | null }>();
+  const targetPages = new Map<string, { id: number; trustTier: string | null }>();
+  const liveSlugs = new Set<string>(), deletedSlugs = new Set<string>(), existingSlugs = new Set<string>();
+  const purge = retirement.mode === 'full' && retirement.page === 'purged' ? retirement : null;
   const isFenceKeyUniqueViolation = (err: unknown): boolean => {
     if (!err || typeof err !== 'object') return false;
     const rec = err as { code?: unknown; constraint?: unknown; constraint_name?: unknown; message?: unknown; cause?: unknown };
@@ -366,10 +386,9 @@ export async function reanchorSurvivingSupports(
   if (crossPageSlugs.length) {
     // Lock candidate pages in ascending id order FOR SHARE so a concurrent softDeletePage/DELETE
     // cannot delete a chosen target page mid-reanchor (eliminating deleted-target TOCTOU).
-    const pages = await tx.executeRaw<{ id: number | string; slug: string; trust_tier: string | null; eligible_target: boolean }>(
-      `SELECT id, slug, trust_tier,
-              (deleted_at IS NULL
-                AND NOT (COALESCE(frontmatter, '{}'::jsonb) ? '${QUARANTINE_KEY}')
+    const pages = await tx.executeRaw<{ id: number | string; slug: string; trust_tier: string | null; deleted: boolean; eligible_target: boolean }>(
+      `SELECT id, slug, trust_tier, deleted_at IS NOT NULL AS deleted,
+              (NOT (COALESCE(frontmatter, '{}'::jsonb) ? '${QUARANTINE_KEY}')
                 AND ${REDERIVE_READABLE_SQL}
                 AND NOT EXISTS (
                   SELECT 1 FROM needs_rederive nr
@@ -383,24 +402,30 @@ export async function reanchorSurvivingSupports(
       [sourceId, [...crossPageSlugs, slug]],
     );
     for (const p of pages) {
-      if (p.slug === slug) retiringPageId = Number(p.id);
-      else if (p.eligible_target === true) livePages.set(p.slug, { id: Number(p.id), trustTier: p.trust_tier });
+      if (p.slug === slug) { retiringPageId = Number(p.id); continue; }
+      existingSlugs.add(p.slug);
+      if (p.eligible_target !== true || (p.deleted && purge?.leaving?.has(p.slug))) continue;
+      (p.deleted ? deletedSlugs : liveSlugs).add(p.slug);
+      targetPages.set(p.slug, { id: Number(p.id), trustTier: p.trust_tier });
     }
   }
-  const liveCrossSet = new Set(livePages.keys());
 
   const reanchored: number[] = [];
+  const moved: Array<{ id: number; tier: TrustTier }> = [];
   for (const row of retiringRows) {
     const id = Number(row.id);
-    const ordered = orderedSurvivingSupports(row.write_origin, slug, retirement, liveCrossSet);
-    if (!ordered.length) continue;
+    const ordered = orderedSurvivingSupports(row.write_origin, slug, retirement, liveSlugs, purge ? deletedSlugs : new Set());
+    if (!ordered.length) {
+      const supports = readSupportEvidence(row.write_origin).filter(e => deletedSlugs.has(e.slug));
+      if (supports.length) dormant?.push({ fact: row.fact, entity_slug: row.entity_slug, visibility: row.visibility, attributed_to: row.attributed_to, supports });
+      continue;
+    }
 
     for (let chosenIdx = 0; chosenIdx < ordered.length; chosenIdx++) {
       const chosen = ordered[chosenIdx]!;
-      const remaining = ordered.filter((_, i) => i !== chosenIdx);
-      const nextOrigin = writeOriginWithSupport(row.write_origin, remaining);
+      const nextOrigin = writeOriginWithSupport(row.write_origin, remainingSupports(row, slug, retirement, existingSlugs, chosen));
       const isSamePage = chosen.slug === slug && Boolean(chosen.window);
-      const chosenPage = isSamePage ? null : livePages.get(chosen.slug);
+      const chosenPage = isSamePage ? null : targetPages.get(chosen.slug);
       if (!isSamePage && !chosenPage) continue;
 
       const nextVisibility: FactVisibility = row.visibility === 'private' || chosen.visibility === 'private' ? 'private' : 'world';
@@ -508,10 +533,12 @@ export async function reanchorSurvivingSupports(
           [String(id), retiredInputIds],
         );
         await recordDerivationInputs(tx, { table: 'facts', id, sourceId }, [{ table: 'pages', id: chosenPage.id }]);
+        moved.push({ id, tier: storedTrustTier(row.trust_tier) });
       }
       reanchored.push(id);
       break;
     }
   }
+  if (moved.length) await propagateFactLowering(tx, moved);
   return reanchored;
 }

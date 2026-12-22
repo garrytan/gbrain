@@ -1382,7 +1382,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     noop: !snapshot || snapshot.page.deleted_at != null, apply: async tx => {
       if (snapshot && snapshot.page.deleted_at == null) {
         await tx.createVersion(row.slug, { sourceId: row.source_id });
-        await tx.softDeletePage(row.slug, { sourceId: row.source_id }); await (await import('./derived-facts.ts')).reanchorSurvivingSupports(tx, row.source_id, row.slug, { mode: 'full' });
+        await tx.softDeletePage(row.slug, { sourceId: row.source_id }); await (await import('./derived-facts.ts')).reanchorSurvivingSupports(tx, row.source_id, row.slug, { mode: 'full', page: 'restorable' });
       }
       return { status: 'soft_deleted', slug: row.slug, source_id: row.source_id, noop: !snapshot || snapshot.page.deleted_at != null };
     } };

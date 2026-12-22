@@ -2060,6 +2060,25 @@
               "string",
               "string"
             ],
+            "sql": "UPDATE facts f SET write_origin = jsonb_set(f.write_origin, '{support_evidence}', ( SELECT jsonb_agg(CASE WHEN se.entry->>'slug' = $1 THEN jsonb_set(se.entry, '{slug}', to_jsonb($2::text)) ELSE se.entry END ORDER BY se.ord) FROM jsonb_array_elements(f.write_origin->'support_evidence') WITH ORDINALITY AS se(entry, ord))) WHERE f.source_id = $3 AND jsonb_typeof(f.write_origin->'support_evidence') = 'array' AND f.write_origin->'support_evidence' @> jsonb_build_array(jsonb_build_object('slug', $4::text))",
+            "textSha256": "cadb05946cebcb8da55d82a2f2be31a3bd7afeb89c81694310def3cad2b3339a"
+          },
+          {
+            "event": "savepoint-release",
+            "lane": "tx>sp"
+          },
+          {
+            "event": "savepoint",
+            "lane": "tx>sp"
+          },
+          {
+            "lane": "tx>sp",
+            "params": [
+              "string",
+              "string",
+              "string",
+              "string"
+            ],
             "sql": "DELETE FROM page_aliases a WHERE a.source_id = $1 AND a.slug = $2 AND EXISTS (SELECT 1 FROM page_aliases o WHERE o.source_id = $3 AND o.slug = $4 AND o.alias_norm = a.alias_norm AND o.origin = a.origin)",
             "textSha256": "584810386449ba564be21a2affc996de1fac7f8fb089faa941936b9827a1b85d"
           },
