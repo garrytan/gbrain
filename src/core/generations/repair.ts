@@ -68,7 +68,7 @@ export function generationsPreviewArgv(
 ): string[] {
   const useHeld = mode === 'release-held' || (mode === 'cleanup' && (opts?.held === true || Boolean(generationAdapter(target.kind)?.fence)));
   return ['gbrain', 'repair', 'generations', '--kind', target.kind, '--mode', mode, ...(target.sourceId ? ['--source', target.sourceId] : []),
-    ...(target.ownerKey ? ['--key', target.ownerKey] : useHeld ? ['--held'] : ['--since', `${restoreDaysHint()}d`]), '--json'];
+    ...(target.ownerKey ? ['--key', target.ownerKey, ...(mode === 'cleanup' && opts?.held === true ? ['--held'] : [])] : useHeld ? ['--held'] : ['--since', `${restoreDaysHint()}d`]), '--json'];
 }
 
 const usage = (message: string, suggestion: string, selection: Partial<GenerationsSelection>) => opError('invalid_params', message, suggestion,
@@ -381,13 +381,24 @@ async function applyEntry(ctx: OperationContext, adapter: GenerationAdapter<unkn
       });
     }
     if (managed) return releaseManaged(ctx.engine, adapter, key, approved, row.proposal, partial);
-    const outcome = await publishGeneration(ctx.engine, adapter, {
-      key,
-      items: row.proposal,
-      ...(partial ? { partial: true } : {}),
-      runId: `release:${approved.hold_id}`,
-      release: { holdId: approved.hold_id, reason: approved.reason },
-    });
+    const [inspected] = await listHeldGenerationsForInspect(ctx.engine.executeRaw.bind(ctx.engine), [approved.source_id], { kind: adapter.kind, filter: { id: approved.id } });
+    if (!inspected || inspected.hold_id !== approved.hold_id) return changed('the held result changed or was released since the preview');
+    if (inspected.origin_slug !== null && inspected.origin_live !== true) return changed(`origin page ${inspected.origin_slug} is no longer live`);
+    let outcome: Awaited<ReturnType<typeof publishGeneration>>;
+    try {
+      outcome = await publishGeneration(ctx.engine, adapter, {
+        key,
+        items: row.proposal,
+        ...(partial ? { partial: true } : {}),
+        runId: `release:${approved.hold_id}`,
+        release: { holdId: approved.hold_id, reason: approved.reason },
+      });
+    } catch (error) {
+      if (error instanceof OperationError && error.code === 'generation_fenced') {
+        return changed(`${approved.owner_key}: ${error.message}`);
+      }
+      throw error;
+    }
     if (outcome.state === 'held') return { applied: false, outcome: 'refused', reason: `${approved.owner_key}: still held (${outcome.reason})` };
     return { applied: true, outcome: 'released', detail: { generation: outcome.generation, ...(outcome.state === 'published' ? { retired: outcome.retired.length } : {}) } };
   }
@@ -560,8 +571,8 @@ export async function prepareGenerationRestore(engine: BrainEngine, row: WriteRe
 /** #9842/#13086: the managed release rule, shared by doctor, release-held preview, and apply so they never disagree. */
 export const MANAGED_RELEASE_SUPPORTED_ONLY = 'a managed release publishes atom page keys and chronicle_event depth keys only';
 export const managedReleasable = (kind: string, ownerKey: string): boolean =>
-  (kind === 'atom' && ownerKey.startsWith('source_slug:'))
-  || (kind === 'chronicle_event' && ownerKey.startsWith('depth:'));
+  (kind === 'atom' && ownerKey.startsWith('source_slug:') && ownerKey.length > 'source_slug:'.length)
+  || (kind === 'chronicle_event' && ownerKey.startsWith('depth:') && ownerKey.length > 'depth:'.length);
 
 /** Kinds whose adapters cannot publish from `derived_generations.proposal` without live producer context. */
 const NON_SELF_CONTAINED_RELEASE_KINDS = new Set<string>([
@@ -578,6 +589,7 @@ export function syncReleaseHeldRefusal(
   if (row.items === null) return `${row.owner_key}: no retained proposal`;
   if (opts.managed && !managedReleasable(row.kind, row.owner_key)) return `${row.owner_key}: ${MANAGED_RELEASE_SUPPORTED_ONLY}`;
   if (!opts.managed && NON_SELF_CONTAINED_RELEASE_KINDS.has(row.kind)) return `${row.owner_key}: release-held is not supported for ${row.kind} holds without a fresh producer run`;
+  if (row.origin_slug === null && (row.owner_key === 'source_slug:' || row.owner_key === 'depth:' || row.owner_key.startsWith('page:'))) return `${row.owner_key}: malformed origin key`;
   if (row.origin_slug !== null && row.origin_live !== true) return `${row.owner_key}: origin page ${row.origin_slug} is gone; the held result cannot publish`;
   if (reason === 'oversize' && row.items > opts.maxItems) return `${row.owner_key}: oversize until generations.max_items is raised`;
   return null;
@@ -630,8 +642,16 @@ async function releaseManaged(engine: BrainEngine, adapter: GenerationAdapter<un
   if (!page?.content_hash) return refused(`origin page ${slug} is gone; the held result cannot publish`);
   assertInlineBody(page, 'repair generations release-held');
   const origin = await atoms.readAtomOrigin(engine, session, { kind: 'page', slug, content: page.compiled_truth, contentHash: page.content_hash });
-  const outcome = await atoms.publishManagedAtomGeneration(engine, session, origin, proposal.map(item => ({ slug: item.key, content: item.content, links: [] })),
-    { key, content: page.compiled_truth, runId: `release:${approved.hold_id}`, release: { holdId: approved.hold_id, reason: approved.reason }, ...(partial ? { partial: true } : {}) });
+  let outcome: Awaited<ReturnType<typeof atoms.publishManagedAtomGeneration>>;
+  try {
+    outcome = await atoms.publishManagedAtomGeneration(engine, session, origin, proposal.map(item => ({ slug: item.key, content: item.content, links: [] })),
+      { key, content: page.compiled_truth, runId: `release:${approved.hold_id}`, release: { holdId: approved.hold_id, reason: approved.reason }, ...(partial ? { partial: true } : {}) });
+  } catch (error) {
+    if (error instanceof OperationError && error.code === 'generation_fenced') {
+      return { applied: false, outcome: 'changed_since_preview', reason: `${approved.owner_key}: ${error.message}` };
+    }
+    throw error;
+  }
   if (outcome.state === 'held') return refused(`still held (${outcome.reason})`);
   const failed = outcome.receipts.filter(receipt => receipt.state !== 'committed');
   if (failed.length) return refused(`${failed.length} request(s) of the release did not commit (${failed.map(receipt => receipt.request_id).join(', ')})`);

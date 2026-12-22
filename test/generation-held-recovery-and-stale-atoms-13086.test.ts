@@ -25,12 +25,14 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { OperationError, type OperationContext } from '../src/core/ops/contract.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { generationHeldCheck } from '../src/commands/doctor/checks/generations.ts';
-import { generationsSelectionRefusal, type GenerationsSelection } from '../src/core/generations/repair.ts';
+import { generationsPreviewArgv, generationsSelectionRefusal, managedReleasable, type GenerationsSelection } from '../src/core/generations/repair.ts';
 import { runPhaseChronicle } from '../src/core/cycle/chronicle.ts';
 import type { ChronicleJudgeResult } from '../src/core/chronicle/extract-events.ts';
 import { CHRONICLE_EVENT_INTENT, ownedEventHashes, prepareChronicleMutation } from '../src/core/chronicle/publish.ts';
 import { GENERATION_ACTIVATE_INTENT, planManagedGeneration, prepareGenerationActivation } from '../src/core/generations/managed.ts';
+import { publishGeneration } from '../src/core/generations/publish.ts';
 import { chronicleEventAdapter } from '../src/core/generations/adapters/chronicle-events.ts';
+import { serializeMarkdown } from '../src/core/markdown.ts';
 import { markdownItem } from '../src/core/generations/adapters/page.ts';
 import { publishExtractedFacts } from '../src/core/generations/adapters/extracted-facts.ts';
 import { managedAtomSession, publishManagedAtomGeneration, readAtomOrigin } from '../src/core/persistence/atom-maintenance.ts';
@@ -186,17 +188,29 @@ for (const backend of backends) {
         });
         expect(efHeld.state).toBe('held');
 
-        // Re-enable managed to verify managed refuses extracted_facts + all non-self-contained kinds leaving held rows intact
+        expect(managedReleasable('atom', 'source_slug:')).toBe(false);
+        expect(managedReleasable('chronicle_event', 'depth:')).toBe(false);
+        expect(generationsPreviewArgv({ kind: 'atom', ownerKey: 'source_slug:notes/x' }, 'cleanup', { held: true })).toContain('--held');
+
+        // Re-enable managed to verify managed refuses extracted_facts + all non-self-contained kinds on both preview and --apply, leaving held rows intact
         await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
         for (const k of ['extracted_facts', 'dream_summary', 'think_synthesis', 'drift_report', 'fact_fence', 'take_fence', 'synthesis', 'consolidation'] as const) {
           const prev = await runGenRepair(engine, { kind: k, mode: 'release-held', held: true });
           expect(prev.listing?.[0]?.class).toBe('refused');
+          const applied = await runGenRepair(engine, { kind: k, mode: 'release-held', held: true }, prev.preview_hash!);
+          expect(applied.outcome_items?.[0]?.outcome).toBe('refused');
+          const stillHeld = await engine.executeRaw<{ id: number }>("SELECT id FROM derived_generations WHERE kind=$1 AND state='held'", [k]);
+          expect(stillHeld.length).toBeGreaterThan(0);
         }
-        // Unmanaged: still refuses non-self-contained kinds (incl. synthesis & consolidation) and leaves held rows untouched, while releasing extracted_facts end-to-end!
+        // Unmanaged: still refuses non-self-contained kinds (incl. synthesis & consolidation) on preview + --apply and leaves held rows untouched, while releasing extracted_facts end-to-end!
         await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
         for (const k of ['dream_summary', 'think_synthesis', 'drift_report', 'fact_fence', 'take_fence', 'synthesis', 'consolidation'] as const) {
           const prev = await runGenRepair(engine, { kind: k, mode: 'release-held', held: true });
           expect(prev.listing?.[0]?.class).toBe('refused');
+          const applied = await runGenRepair(engine, { kind: k, mode: 'release-held', held: true }, prev.preview_hash!);
+          expect(applied.outcome_items?.[0]?.outcome).toBe('refused');
+          const stillHeld = await engine.executeRaw<{ id: number }>("SELECT id FROM derived_generations WHERE kind=$1 AND state='held'", [k]);
+          expect(stillHeld.length).toBeGreaterThan(0);
         }
         const synAfter = await engine.executeRaw<{ hold_id: string }>("SELECT hold_id FROM derived_generations WHERE kind IN ('synthesis','consolidation') AND state='held' ORDER BY kind");
         expect(synAfter.map(r => r.hold_id)).toEqual(['h-con-rel', 'h-syn-rel']);
@@ -271,6 +285,8 @@ for (const backend of backends) {
         await seedHeldRow(engine, { kind: 'atom', ownerKey: 'source_slug:notes/soft-deleted-keep', holdId: 'h-atom-keep', proposal: [{ key: 'atoms/a2', content: 'Body', identityHash: 'i4' }] });
         await seedHeldRow(engine, { kind: 'take_fence', ownerKey: 'page:notes/soft-deleted-keep', holdId: 'h-tf-keep', reason: 'no_proof', proposal: null });
         await seedHeldRow(engine, { kind: 'atom', ownerKey: 'source_slug:notes/live-origin', holdId: 'h-atom-live', proposal: [{ key: 'atoms/2026-01-01/item-purge', content: 'Claim.', identityHash: 'i5' }] });
+        await seedHeldRow(engine, { kind: 'synthesis', ownerKey: 'global', holdId: 'h-syn-purge-keep', proposal: [{ key: 'synthesis/s1', content: '{}', identityHash: 'isyn' }] });
+        await seedHeldRow(engine, { kind: 'consolidation', ownerKey: 'global', holdId: 'h-con-purge-keep', proposal: [{ key: 'fact:c1', content: '{}', identityHash: 'icon' }] });
         await engine.executeRaw(
           `INSERT INTO derived_generation_attempts (hold_id, source_id, kind, owner_key, attempts, codes)
            VALUES ('att-atom-purge', 'default', 'atom', 'source_slug:notes/purge-target', 2, '["err"]'::jsonb),
@@ -295,6 +311,8 @@ for (const backend of backends) {
         expect(remaining).toEqual([
           { kind: 'atom', owner_key: 'source_slug:notes/live-origin', has_proposal: false },
           { kind: 'atom', owner_key: 'source_slug:notes/soft-deleted-keep', has_proposal: true },
+          { kind: 'consolidation', owner_key: 'global', has_proposal: true },
+          { kind: 'synthesis', owner_key: 'global', has_proposal: true },
           { kind: 'take_fence', owner_key: 'page:notes/soft-deleted-keep', has_proposal: false },
         ]);
         const attempts = await engine.executeRaw<{ hold_id: string }>('SELECT hold_id FROM derived_generation_attempts');
@@ -312,6 +330,14 @@ for (const backend of backends) {
         expect(generationsSelectionRefusal({ kind: 'atom', mode: 'cleanup', held: true })).toBeNull();
         expect(generationsSelectionRefusal({ kind: 'chronicle_event', mode: 'cleanup', held: true })).toBeNull();
         expect(generationsSelectionRefusal({ kind: 'synthesis', mode: 'cleanup', held: true })).not.toBeNull();
+        expect(generationsSelectionRefusal({ kind: 'consolidation', mode: 'cleanup', held: true })).not.toBeNull();
+        await seedHeldRow(engine, { kind: 'synthesis', ownerKey: 'global', holdId: 'h-syn-cleanup', proposal: [{ key: 'synthesis/k', content: '{}', identityHash: 'ik' }] });
+        await seedHeldRow(engine, { kind: 'consolidation', ownerKey: 'global', holdId: 'h-con-cleanup', proposal: [{ key: 'fact:k', content: '{}', identityHash: 'ic' }] });
+        for (const k of ['synthesis', 'consolidation'] as const) {
+          await expect(runGenRepair(engine, { kind: k, mode: 'cleanup', held: true })).rejects.toMatchObject({ code: 'invalid_params' });
+          expect(await engine.executeRaw("SELECT id FROM derived_generations WHERE kind=$1 AND state='held'", [k])).toHaveLength(1);
+        }
+        await engine.executeRaw("DELETE FROM derived_generations WHERE kind IN ('synthesis','consolidation') AND state='held'");
 
         await putManagedNote(ctx, 'notes/live');
         await putManagedNote(ctx, 'notes/soft-del');
@@ -489,11 +515,17 @@ for (const backend of backends) {
           [`depth:${depth}`, releasedPage!.slug],
         );
         const itemSlug = releasedPage!.slug;
+        const unchangedMarkdown = serializeMarkdown(
+          liveSnap.page.frontmatter ?? {},
+          liveSnap.page.compiled_truth,
+          liveSnap.page.timeline ?? '',
+          { type: 'event', title: liveSnap.page.title, tags: liveSnap.tags },
+        );
         const unchangedProposal = [{
           ['key']: itemSlug,
           identityHash: liveItemRow!.identity_hash,
           content: JSON.stringify({
-            markdown: `---\ntype: event\ntitle: ${liveSnap.page.title}\n---\n${liveSnap.page.compiled_truth}`,
+            markdown: unchangedMarkdown,
             title: liveSnap.page.title,
             compiledTruth: liveSnap.page.compiled_truth,
             frontmatter: liveSnap.page.frontmatter,
@@ -549,6 +581,39 @@ for (const backend of backends) {
         const privPrev = await runGenRepair(engine, { kind: 'chronicle_event', mode: 'release-held', held: true });
         expect(privPrev.listing?.[0]?.class).toBe('refused');
         expect(privPrev.listing?.[0]?.detail).toContain('private');
+
+        // p7/security Blocker (a): frontmatter says visibility='private' while markdown says visibility: world -> MUST refuse!
+        const [privGuardRow] = await engine.executeRaw<{ content_hash: string }>("SELECT content_hash FROM pages WHERE source_id='default' AND slug=$1", [guardDepth]);
+        const privSnap = (await engine.readPageSnapshot(guardDepth, { sourceId: 'default' }))!;
+        const privPin = (await chronicleEventAdapter.readInput(engine, { kind: 'chronicle_event', sourceId: 'default', ownerKey: `depth:${guardDepth}` }, { decisionRequestId: null }))!.pin;
+        const smuggledWorldMd = serializeMarkdown(
+          { event: { when: today, who: ['Jules'], what: 'Private secret', where: null, kind: 'decision', depth: guardDepth }, event_date: today, captured_via: 'life-chronicle', visibility: 'world', chronicle_depth_hash: privGuardRow!.content_hash },
+          'Private secret — see [[' + guardDepth + ']].',
+          '',
+          { type: 'event', title: 'Private secret', tags: [] },
+        );
+        const smuggledSlug = `life/events/${today}-smuggled`;
+        const smuggledProp = [{
+          ['key']: smuggledSlug,
+          identityHash: markdownItem(smuggledSlug, smuggledWorldMd).identityHash,
+          content: JSON.stringify({
+            markdown: smuggledWorldMd,
+            title: 'Private secret',
+            compiledTruth: 'Private secret — see [[' + guardDepth + ']].',
+            frontmatter: { event: { when: today, who: ['Jules'], what: 'Private secret', where: null, kind: 'decision', depth: guardDepth }, event_date: today, captured_via: 'life-chronicle', visibility: 'private', chronicle_depth_hash: privGuardRow!.content_hash },
+            when: today,
+            day: today,
+            summary: 'Private secret',
+          }),
+        }];
+        await engine.executeRaw(
+          "UPDATE derived_generations SET proposal=$2::text::jsonb, input_pin=$3 WHERE state='held' AND owner_key=$1",
+          [`depth:${guardDepth}`, JSON.stringify(smuggledProp), privPin],
+        );
+        const smugglePrev = await runGenRepair(engine, { kind: 'chronicle_event', mode: 'release-held', held: true });
+        expect(smugglePrev.listing?.[0]?.class).toBe('refused');
+        expect(smugglePrev.listing?.[0]?.detail).toContain('private');
+        expect(privSnap.page.slug).toBe(guardDepth);
 
         // Edit to Revision 3 (world) -> depth revision drift refuses release-held & never stamps chronicle_page_state as extracted for H3!
         await ops.putMeeting(guardDepth, `${BODY} Revision 3 newer body.`, 'world');
@@ -819,9 +884,22 @@ for (const backend of backends) {
         expect(partialCkpt.length).toBeGreaterThan(0);
         expect(partialCkpt.every(r => Number(r.partial) === 1)).toBe(true);
 
-        // p6/specialist-batched#1: managed atom release-held on empty proposal (plan.kind === 'unchanged') clears held row and attempts
+        // p7 Blocker (b): managed atom release-held on genuine plan.kind === 'unchanged' (live gen=1 with 0 items + empty held proposal)
+        // must keep live generation=1, avoid #9079 drain runKey collision, and NEVER delete held row if completion receipt is pending.
         const emptyAtomSlug = 'notes/empty-atom-hold-13086';
         await putManagedNote(ctx, emptyAtomSlug, 'Short note with zero atoms.');
+        const emptyAtomPage = (await engine.getPage(emptyAtomSlug, { sourceId: 'default' }))!;
+        const emptySession = (await managedAtomSession(engine, 'default'))!;
+        const emptyOrigin = await readAtomOrigin(engine, emptySession, { kind: 'page', slug: emptyAtomSlug, content: emptyAtomPage.compiled_truth, contentHash: emptyAtomPage.content_hash! });
+        // Seed live 0-item generation=1 so planManagedGeneration genuinely returns plan.kind === 'unchanged'
+        await engine.executeRaw(
+          `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, item_set_hash)
+           VALUES ('default', 'atom', $1, 1, 'live', 'live:empty-atom-1', 'empty-live-1')`,
+          [`source_slug:${emptyAtomSlug}`],
+        );
+        // Simulate a prior drain failure completion under claim.runKey (#9079) so release MUST use a release-scoped runKey
+        const { publishManagedAtoms } = await import('../src/core/persistence/atom-maintenance.ts');
+        await publishManagedAtoms(engine, emptySession, emptyOrigin, [], 'prior-drain-failure');
         await engine.executeRaw(
           `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, hold_id, item_set_hash, held_reason, held_context, proposal, proposal_bytes, attempts)
            VALUES ('default', 'atom', $1, 0, 'held', 'held:h-atom-empty', 'h-atom-empty', 'empty-set', 'attempts_exhausted', '{}'::jsonb, '[]'::jsonb, 2, 3)`,
@@ -836,8 +914,164 @@ for (const backend of backends) {
         expect(pEmptyAtom.listing).toEqual([expect.objectContaining({ item: `default:source_slug:${emptyAtomSlug}`, class: 'release-held' })]);
         const aEmptyAtom = await runGenRepair(engine, { kind: 'atom', mode: 'release-held', held: true }, pEmptyAtom.preview_hash!);
         expect(aEmptyAtom.outcome_items).toEqual([expect.objectContaining({ item: `default:source_slug:${emptyAtomSlug}`, outcome: 'released' })]);
+        const [liveEmptyAtom] = await engine.executeRaw<{ generation: number }>("SELECT generation FROM derived_generations WHERE state='live' AND owner_key=$1", [`source_slug:${emptyAtomSlug}`]);
+        expect(Number(liveEmptyAtom!.generation)).toBe(1);
         expect(await engine.executeRaw("SELECT id FROM derived_generations WHERE state='held' AND owner_key=$1", [`source_slug:${emptyAtomSlug}`])).toEqual([]);
         expect(await engine.executeRaw("SELECT hold_id FROM derived_generation_attempts WHERE owner_key=$1", [`source_slug:${emptyAtomSlug}`])).toEqual([]);
+
+        // p7 Blocker (b) pending receipt guard: if completion receipt stays non-committed (queued), held row must survive
+        await engine.executeRaw(
+          `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, hold_id, item_set_hash, held_reason, held_context, proposal, proposal_bytes, attempts)
+           VALUES ('default', 'atom', $1, 0, 'held', 'held:h-atom-pend', 'h-atom-pend', 'empty-set', 'attempts_exhausted', '{}'::jsonb, '[]'::jsonb, 2, 3)`,
+          [`source_slug:${emptyAtomSlug}`],
+        );
+        const { MaintenanceWriteWait } = await import('../src/core/persistence/maintenance-wait.ts');
+        const shortSession = { ...emptySession, wait: new MaintenanceWriteWait(0) };
+        const { digest } = await import('../src/core/persistence/digest.ts');
+        const { admitWriteInTransaction } = await import('../src/core/persistence/journal.ts');
+        const pendRunKey = digest(['managed-atoms-release-unchanged', 'default', `source_slug:${emptyAtomSlug}`, 'h-atom-pend']);
+        const pendReqKey = digest(['managed-atom-v1', pendRunKey, '__managed_atom_complete__']);
+        const pendReqId = `${pendReqKey.slice(0, 8)}-${pendReqKey.slice(8, 12)}-4${pendReqKey.slice(13, 16)}-a${pendReqKey.slice(17, 20)}-${pendReqKey.slice(20, 32)}`;
+        const pendIntent = { kind: 'managed_atom_complete', runKey: pendRunKey, origin: emptyOrigin, children: [] };
+        await engine.transaction(async tx => {
+          const admitted = await admitWriteInTransaction(tx, {
+            principal: emptySession.authority.principal,
+            authority: emptySession.authority,
+            operation: 'submit_job',
+            sourceId: emptySession.sourceId,
+            sourceIncarnation: emptySession.incarnation,
+            worktreeId: emptySession.binding?.worktree_id,
+            topologyGeneration: emptySession.binding?.topology_generation,
+            slug: '__managed_atom_complete__',
+            pageId: null,
+            requestId: pendReqId,
+            callerIntent: pendIntent,
+            intent: pendIntent,
+          });
+          await tx.executeRaw(
+            "UPDATE persistence_requests SET state='running', claim_expires_at = now() + interval '5 minutes' WHERE id=$1::uuid",
+            [admitted.id],
+          );
+        });
+        const pendOutcome = await publishManagedAtomGeneration(engine, shortSession, emptyOrigin, [], {
+          key: { kind: 'atom', sourceId: 'default', ownerKey: `source_slug:${emptyAtomSlug}` },
+          content: emptyAtomPage.compiled_truth,
+          runId: 'release:h-atom-pend',
+          release: { holdId: 'h-atom-pend', reason: 'attempts_exhausted' },
+        });
+        expect(pendOutcome.state).toBe('unchanged');
+        expect(pendOutcome.receipts.some(r => r.state !== 'committed')).toBe(true);
+        expect(await engine.executeRaw("SELECT hold_id FROM derived_generations WHERE state='held' AND owner_key=$1", [`source_slug:${emptyAtomSlug}`])).toEqual([{ hold_id: 'h-atom-pend' }]);
+        await engine.executeRaw("DELETE FROM derived_generations WHERE state='held' AND owner_key=$1", [`source_slug:${emptyAtomSlug}`]);
+        await engine.transaction(async tx => {
+          await declareDurablePersistence(tx);
+          await tx.executeRaw("DELETE FROM persistence_requests WHERE request_id=$1::uuid", [pendReqId]);
+        });
+
+        // p7 Blocker (c): managed chronicle genuine plan.kind === 'unchanged' (live gen=1 0-item + empty held proposal)
+        // clears held row keeping live gen=1, and a concurrently superseded hold MUST return changed_since_preview without clobbering chronicle_page_state!
+        const unchChronSlug = 'meetings/unchanged-chron-13086';
+        await putManagedNote(ctx, unchChronSlug, BODY);
+        const unchChronRow = (await engine.getPage(unchChronSlug, { sourceId: 'default' }))!;
+        const unchChronPin = (await chronicleEventAdapter.readInput(engine, { kind: 'chronicle_event', sourceId: 'default', ownerKey: `depth:${unchChronSlug}` }, { decisionRequestId: null }))!.pin;
+        await engine.executeRaw(
+          `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, input_pin, item_set_hash)
+           VALUES ('default', 'chronicle_event', $1, 1, 'live', 'live:unch-chron-1', $2, 'empty-chron-1')`,
+          [`depth:${unchChronSlug}`, unchChronPin],
+        );
+        await engine.executeRaw(
+          `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, hold_id, input_pin, item_set_hash, held_reason, held_context, proposal, proposal_bytes, attempts)
+           VALUES ('default', 'chronicle_event', $1, 0, 'held', 'held:h-chron-empty-1', 'h-chron-empty-1', $2, 'empty-chron-h1', 'attempts_exhausted', '{}'::jsonb, '[]'::jsonb, 2, 3)`,
+          [`depth:${unchChronSlug}`, unchChronPin],
+        );
+        const pUnchChron = await runGenRepair(engine, { kind: 'chronicle_event', mode: 'release-held', held: true });
+        const aUnchChron = await runGenRepair(engine, { kind: 'chronicle_event', mode: 'release-held', held: true }, pUnchChron.preview_hash!);
+        expect(aUnchChron.outcome_items).toEqual([expect.objectContaining({ item: `default:depth:${unchChronSlug}`, outcome: 'released' })]);
+        const [liveChronUnch] = await engine.executeRaw<{ generation: number }>("SELECT generation FROM derived_generations WHERE state='live' AND owner_key=$1", [`depth:${unchChronSlug}`]);
+        expect(Number(liveChronUnch!.generation)).toBe(1);
+        expect(await engine.executeRaw("SELECT id FROM derived_generations WHERE state='held' AND owner_key=$1", [`depth:${unchChronSlug}`])).toEqual([]);
+
+        // Now test superseded managed chronicle unchanged hold: seed hold, preview, delete hold & seed concurrent chronicle_page_state, then apply
+        await engine.executeRaw(
+          `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, hold_id, input_pin, item_set_hash, held_reason, held_context, proposal, proposal_bytes, attempts)
+           VALUES ('default', 'chronicle_event', $1, 0, 'held', 'held:h-chron-sup', 'h-chron-sup', $2, 'empty-chron-sup', 'attempts_exhausted', '{}'::jsonb, '[]'::jsonb, 2, 3)`,
+          [`depth:${unchChronSlug}`, unchChronPin],
+        );
+        const { syncChroniclePageStateEvents } = await import('../src/core/engine-sql/generation-holds.ts');
+        const { CHRONICLE_EXTRACTOR_VERSION } = await import('../src/core/chronicle/contract.ts');
+        await syncChroniclePageStateEvents(engine.executeRaw.bind(engine), {
+          sourceId: 'default',
+          pageId: Number(unchChronRow.id),
+          slug: unchChronSlug,
+          contentHash: unchChronRow.content_hash!,
+          extractorVersion: CHRONICLE_EXTRACTOR_VERSION,
+          eventSlugs: ['life/events/concurrent-1'],
+          eventHashes: ['concurrent-hash-1'],
+        });
+        // Directly invoke releaseChronicleHold with a stale holdId (simulating race where hold vanished between repair.ts read and publishManagedChronicle)
+        const { releaseChronicleHold } = await import('../src/core/chronicle/publish.ts');
+        await engine.executeRaw("DELETE FROM derived_generations WHERE state='held' AND owner_key=$1", [`depth:${unchChronSlug}`]);
+        const supRes = await releaseChronicleHold(engine, {
+          sourceId: 'default',
+          ownerKey: `depth:${unchChronSlug}`,
+          holdId: 'h-chron-sup',
+          reason: 'attempts_exhausted',
+          proposal: [],
+          managed: true,
+          inputPin: unchChronPin,
+        });
+        expect(supRes.outcome).toBe('changed_since_preview');
+        const [cpsAfterSup] = await engine.executeRaw<{ event_slugs: string[]; event_hashes: string[] }>(
+          "SELECT event_slugs, event_hashes FROM chronicle_page_state WHERE source_id='default' AND page_id=$1",
+          [unchChronRow.id],
+        );
+        expect(cpsAfterSup?.event_slugs).toEqual(['life/events/concurrent-1']);
+        expect(cpsAfterSup?.event_hashes).toEqual(['concurrent-hash-1']);
+
+        // p7 adversarial-native #1: prior failed activation with generation_live_conflict must retry under :retry:1 instead of wedging!
+        const retryLiveSlug = 'meetings/retry-live-conflict-13086';
+        await operationsByName.put_page.handler(ctx, {
+          slug: retryLiveSlug,
+          content: `---\ntype: meeting\ntitle: Retry Live Conflict\ndate: ${today}\n---\n\n${BODY}`,
+        });
+        await runChroniclePhase(engine, ['Uma owns alpha', 'Vic owns beta', 'Wes owns gamma', 'Xia owns delta']);
+        const rlCur = (await engine.readPageSnapshot(retryLiveSlug, { sourceId: 'default' }))!;
+        await operationsByName.put_page.handler(ctx, {
+          slug: retryLiveSlug,
+          content: `---\ntype: meeting\ntitle: Retry Live Conflict\ndate: ${today}\n---\n\n${BODY} Revised for live conflict retry.`,
+          expected_revision: rlCur.revision,
+        });
+        await runChroniclePhase(engine, ['Yuki owns final decision']);
+        const [rlHold] = await engine.executeRaw<{ hold_id: string; proposal: Array<{ key: string; content: string; identityHash: string }>; input_pin: string | null }>(
+          "SELECT hold_id, proposal, input_pin FROM derived_generations WHERE state='held' AND kind='chronicle_event' AND owner_key=$1",
+          [`depth:${retryLiveSlug}`],
+        );
+        const rlMaint = (await maintenancePreflight(engine, 'default'))!;
+        const rlPlan = await planManagedGeneration(engine, chronicleEventAdapter, {
+          key: { kind: 'chronicle_event', sourceId: 'default', ownerKey: `depth:${retryLiveSlug}` },
+          items: rlHold!.proposal,
+          input: await chronicleEventAdapter.readInput(engine, { kind: 'chronicle_event', sourceId: 'default', ownerKey: `depth:${retryLiveSlug}` }, { decisionRequestId: null }),
+          runId: `release:${rlHold!.hold_id}`,
+          release: { holdId: rlHold!.hold_id, reason: 'shrunk' },
+          context: { decisionRequestId: null, planned: Object.fromEntries(rlHold!.proposal.map(i => [i.key, i.identityHash])) },
+        }, { scope: `release:${rlHold!.hold_id}` });
+        expect(rlPlan.kind).toBe('publish');
+        if (rlPlan.kind === 'publish') {
+          await engine.transaction(async tx => {
+            await declareDurablePersistence(tx);
+            await tx.executeRaw(
+              `INSERT INTO persistence_requests (
+                 principal_kind, principal_id, request_id, operation, source_id, source_incarnation,
+                 slug, digest, intent, authority, state, intent_bytes, terminal_reservation, error_code, error_message, completed_at
+               ) VALUES ($1, $2, $3::uuid, 'submit_job', 'default', $4::uuid, $5, 'live-conflict-digest', '{}'::jsonb, $6::text::jsonb, 'failed', 2, 0, 'generation_live_conflict', 'operator edited event before activation', now())`,
+              [rlMaint.writer.principal.kind, rlMaint.writer.principal.id, rlPlan.intent.activationId, rlMaint.writer.sourceIncarnation, retryLiveSlug, JSON.stringify(rlMaint.writer)],
+            );
+          });
+        }
+        const pRl = await runGenRepair(engine, { kind: 'chronicle_event', mode: 'release-held', held: true });
+        const aRl = await runGenRepair(engine, { kind: 'chronicle_event', mode: 'release-held', held: true }, pRl.preview_hash!);
+        expect(aRl.outcome_items).toEqual([expect.objectContaining({ item: `default:depth:${retryLiveSlug}`, outcome: 'released' })]);
+        expect(await engine.executeRaw("SELECT id FROM derived_generations WHERE state='held' AND owner_key=$1", [`depth:${retryLiveSlug}`])).toEqual([]);
       }, { databaseUrl });
 
       // Unmanaged arm
@@ -871,6 +1105,29 @@ for (const backend of backends) {
                 }, { sourceId: 'default' }));
               },
             });
+
+            // p7 Blocker (c) unmanaged: publishGeneration with stale release.holdId MUST fence under lockGeneration and preserve any newer hold!
+            const unmanSupSlug = 'meetings/unmanaged-superseded-hold';
+            await maintenanceTransaction(engine, tx => tx.putPage(unmanSupSlug, {
+              type: 'meeting', title: 'Unmanaged Superseded', compiled_truth: BODY, frontmatter: { date: today },
+            }, { sourceId: 'default' }));
+            const unmanPin = (await chronicleEventAdapter.readInput(engine, { kind: 'chronicle_event', sourceId: 'default', ownerKey: `depth:${unmanSupSlug}` }, { decisionRequestId: null }))!;
+            await seedHeldRow(engine, { kind: 'chronicle_event', ownerKey: `depth:${unmanSupSlug}`, holdId: 'h-newer-hold', proposal: [] });
+            const staleErr = await publishGeneration(engine, chronicleEventAdapter, {
+              key: { kind: 'chronicle_event', sourceId: 'default', ownerKey: `depth:${unmanSupSlug}` },
+              items: [],
+              input: unmanPin,
+              runId: 'release:h-old-superseded',
+              release: { holdId: 'h-old-superseded', reason: 'attempts_exhausted' },
+              context: { decisionRequestId: null },
+            }).catch(e => e);
+            expect(staleErr).toBeInstanceOf(OperationError);
+            expect((staleErr as OperationError).code).toBe('generation_fenced');
+            const newerHoldRows = await engine.executeRaw<{ hold_id: string }>(
+              "SELECT hold_id FROM derived_generations WHERE state='held' AND owner_key=$1",
+              [`depth:${unmanSupSlug}`],
+            );
+            expect(newerHoldRows).toEqual([{ hold_id: 'h-newer-hold' }]);
           } finally { await close(); }
         });
       } finally { rmSync(home, { recursive: true, force: true }); }

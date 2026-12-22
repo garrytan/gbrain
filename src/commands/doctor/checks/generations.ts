@@ -15,6 +15,7 @@
  *   with their activation id and never retired automatically. Either warns; nothing here writes.
  */
 import type { BrainEngine } from '../../../core/engine.ts';
+import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
 import type { Check } from '../../doctor.ts';
 import { agentFix } from '../check-fix.ts';
 import { readGenerationsConfig } from '../../../core/generations/config.ts';
@@ -177,6 +178,7 @@ export async function generationHeldCheck(engine: BrainEngine, sourceIds?: strin
       message: `${count} derived result(s) were held instead of published (${summary}), but none are releasable right now (${refusalReasons.join('; ')}). `
         + 'The previous generation of each key stays live and nothing was retired; these holds clear when their origin page or setting allows the producer to publish a valid successor.' };
   } catch (error) {
+    rethrowCapabilityRefusal(error);
     return { name: 'generation_held', status: 'warn', details: { count: 'unknown' },
       message: `Held generations could not be inspected: ${error instanceof Error ? error.message : String(error)}. Health is unknown.` };
   }

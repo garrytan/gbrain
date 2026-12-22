@@ -31,7 +31,7 @@ import { atomGenerationAdapter, atomOwnerKey, atomPagePin, type AtomGenerationCo
 import { markdownItem } from '../generations/adapters/page.ts';
 import { assertMemberPending, GENERATION_ACTIVATE_SLUG, listPendingMembers, memberRequestId, planManagedGeneration,
   recordActivation, settleMember, type ActivationIntent } from '../generations/managed.ts';
-import { generationKeyLock, lockGeneration } from '../generations/publish.ts';
+import { generationFenced, generationKeyLock, lockGeneration } from '../generations/publish.ts';
 import { lockGenerationKey } from '../engine-sql/fence-holds.ts';
 import { clearHeldGenerationRow } from '../engine-sql/generation-holds.ts';
 import { PageSourceMissingError } from '../page-state/guards.ts';
@@ -404,12 +404,18 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
     approved: generation.approved, release: generation.release, expectedGeneration: generation.expectedGeneration }, { retiredBy: ATOM_RETIRED_BY_REEXTRACT, scope: generation.approved ? null : claim.runKey, locator: generation.locator ?? (effectiveOrigin.kind === 'transcript' ? effectiveOrigin.locator : null) });
   if (plan.kind === 'held') return { state: 'held', reason: plan.outcome.reason, holdId: plan.outcome.holdId, receipts: [] };
   if (plan.kind === 'unchanged') {
-    const receipts = generation.approved ? [] : await publishManagedAtoms(engine, session, effectiveOrigin, [], undefined, undefined, undefined, preparedAtoms.length > 0 ? generation.key : undefined);
-    if (generation.release) {
-      await engine.transaction(async tx => {
+    const unchangedRunKey = generation.release
+      ? digest(['managed-atoms-release-unchanged', generation.key.sourceId, generation.key.ownerKey, generation.release.holdId])
+      : undefined;
+    const receipts = generation.approved ? [] : await publishManagedAtoms(engine, session, effectiveOrigin, [], undefined, undefined, undefined, preparedAtoms.length > 0 ? generation.key : undefined, unchangedRunKey);
+    if (generation.release && receipts.every(r => r.state === 'committed')) {
+      const cleared = await engine.transaction(async tx => {
         await lockGenerationKey(tx.executeRaw.bind(tx), generationKeyLock(generation.key));
-        await clearHeldGenerationRow(tx.executeRaw.bind(tx), generation.key, generation.release!.holdId);
+        return clearHeldGenerationRow(tx.executeRaw.bind(tx), generation.key, generation.release!.holdId);
       });
+      if (!cleared) {
+        throw generationFenced('stale_generation', generation.key, `held generation ${generation.release.holdId} was already released or superseded`);
+      }
     }
     return { state: 'unchanged', receipts };
   }
@@ -700,9 +706,9 @@ export interface ManagedAtomRetirement {
 
 export async function publishManagedAtoms(engine: BrainEngine, session: ManagedAtomSession, origin: AtomOrigin,
   atoms: Array<{ slug: string; content: string; links: LinkBatchInput[]; requestedVisibility?: string; generationKey?: GenerationKey; expectedTarget?: { pageId: number | null; revision: string | null } }>,
-  failure?: string, reviewedRetirements?: ManagedAtomRetirement[], heldAttempts?: number, retainedGenerationKey?: GenerationKey): Promise<WriteReceipt[]> {
+  failure?: string, reviewedRetirements?: ManagedAtomRetirement[], heldAttempts?: number, retainedGenerationKey?: GenerationKey, runKeyOverride?: string): Promise<WriteReceipt[]> {
   const claim = atomClaim(session, origin);
-  const key = claim.runKey;
+  const key = runKeyOverride ?? claim.runKey;
   const advance = claim.checkpointKey ? { checkpointKey: claim.checkpointKey, expectedCheckpoint: claim.expectedCheckpoint ?? null } : {};
   const originTrust = atoms.length
     ? (await deriveTrust(engine, origin.kind === 'page' && origin.pageId !== null ? [{ table: 'pages', id: origin.pageId }] : [], { channel: 'derive:atoms' })).trust
