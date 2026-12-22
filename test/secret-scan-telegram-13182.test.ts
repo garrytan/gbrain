@@ -12,12 +12,14 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { NAMED_SECRET_RULES, TRANSCRIPT_LANE_SCAN_OPTS, patternSince, redactFindings, scanText, type ScanOpts } from '../src/core/secret-scan.ts';
+import { NAMED_SECRET_RULES, TRANSCRIPT_LANE_SCAN_OPTS, redactFindings, scanText, type ScanOpts } from '../src/core/secret-scan.ts';
 import { resolveSecretRules } from '../src/core/secret-spans.ts';
-import { alnum, hex } from './helpers/provider-keys.ts';
+import { alnum } from './helpers/provider-keys.ts';
 import { FAKE_TELEGRAM_TOKEN, TELEGRAM_RULE, base64url, telegramBody, telegramToken } from './helpers/telegram-tokens.ts';
 import { cpuMs } from './helpers/cpu-time.ts';
 
+/** `n` fixed hex digits, always with letters and digits. */
+const hex = (n: number) => createHash('sha256').update(`acme-example-${n}`).digest('hex').slice(0, n);
 const BROAD: ScanOpts = { highEntropy: true, labeledCredentials: true };
 const OPTION_SETS: Array<[string, ScanOpts]> = [['default', {}], ['broad', BROAD], ['transcript lane', TRANSCRIPT_LANE_SCAN_OPTS]];
 const API = ['https:', '', 'api.telegram.org', ''].join('/');
@@ -81,11 +83,9 @@ describe('#13182 telegram_bot_token', () => {
     expect(patterns(`old ${telegramToken()} new ${telegramToken('55555')}`)).toEqual([TELEGRAM_RULE, TELEGRAM_RULE]);
   });
 
-  test('it is a named rule: the default of `repair secret-spans`, allowable by rule, and dated for push refusals', () => {
+  test('it is a named rule: the default of `repair secret-spans`, and allowable by rule', () => {
     expect(NAMED_SECRET_RULES).toContain(TELEGRAM_RULE);
     expect(resolveSecretRules().rules).toContain(TELEGRAM_RULE);
-    expect(patternSince(TELEGRAM_RULE)).toMatch(/^\d+\.\d+\.\d+\.\d+$/);
-    expect(scanText(FAKE_TELEGRAM_TOKEN)[0]!.since).toBe(patternSince(TELEGRAM_RULE));
   });
 
   test('near misses fire no rule in any lane', () => {

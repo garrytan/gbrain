@@ -1526,9 +1526,13 @@ of a segmented page, which is restaged in place), timeline rows of the page or
 its event page, fact rows held by the page or naming it with no holding page,
 take rows, the context of its outgoing links and every string value of its raw
 data. A value found by a rule in one place is also replaced where it appears
-bare elsewhere on the same page (an echo). A key glued to an existing marker is
-replaced too, and text that is already only markers is left alone, so a second
-preview of an applied page is empty.
+bare elsewhere on the same page (an echo). Only the
+credential itself is replaced: a path, host or word beside it stays, here and in
+the page's older versions. An existing marker is never changed, so repairing a
+page twice keeps every value restorable with `gbrain secrets restore`; a key
+glued to a marker is replaced on its own. A second preview of an applied page
+with the same rules is empty. A credential run together with other words, with
+nothing between them, can be missed; `gbrain put` the page to remove it.
 
 The preview lists each page with its spans per rule and, for each changed
 field, the first 64 bits of its old and new SHA-256 and a hash of the span

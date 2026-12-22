@@ -7,9 +7,9 @@ important: security
 
 ### Fixed
 - The secret scanner had no rule for Telegram bot tokens, so a token pasted into a Hermes chat was stored unredacted, `gbrain transcripts audit-secrets` did not list the page and `gbrain repair secret-spans` reported it clean. The new `telegram_bot_token` rule covers the bare token, assignments, JSON, `Bearer` headers and `/bot<token>/` API URLs in every lane that scans for secrets (#13182).
-- A `Bearer <id>:<secret>` header and an unquoted `KEY=<id>:<secret>` value are now redacted whole. They were missed, or lost only the part before the colon. `gbrain sources push` can now refuse a file for such a `Bearer` header too.
-- After `gbrain repair secret-spans` redacted a page, the audit could list it again because it read a marker such as `<REDACTED:github_token:ss_...>` as a new credential.
-- `gbrain repair secret-spans` and a push that redacts secrets no longer rewrite ordinary characters elsewhere. When two rules claimed one credential in pieces, as in a `Bearer` header whose key ended a sentence, the leftover `.` or `/` was replaced throughout the page's older versions or the unpushed files.
+- A `Bearer <id>:<secret>` header and a random-looking unquoted `API_KEY=<id>:<secret>` value are now redacted whole. They were missed, or lost only the part before the colon. `gbrain sources push` can now refuse a file for such a `Bearer` header too.
+- Running `gbrain repair secret-spans` twice could damage a marker such as `<REDACTED:github_token:ss_...>`, after which `gbrain secrets restore` could not put the original back, and the audit could list a redacted page again. A marker is now never changed.
+- `gbrain repair secret-spans` and a push that redacts secrets replace only the credential itself. Text beside it (a `.`, a `/`, a URL path) used to be redacted too, and the same characters were then replaced in the page's older versions or the other unpushed files.
 
 ### Changed
 - `gbrain repair secret-spans` now warns, on the preview and the apply, to replace each real credential where it was issued, and lists the copies it does not rewrite. They are page files and Git history, earlier backups and exports, write receipts, older versions of a large page, and an older version whose credential is no longer on the live page. The docs said retained page versions were never rewritten; inline ones are.

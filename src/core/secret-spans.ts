@@ -16,7 +16,7 @@
  */
 import { createHash } from 'node:crypto';
 import { opError } from './ops/contract.ts';
-import { applyRedaction, NAMED_SECRET_RULES, planRedaction, redactFindings, type EchoDictionary, type RedactionPlan, type ScanOpts } from './secret-scan.ts';
+import { applyRedaction, NAMED_SECRET_RULES, planRedaction, type EchoDictionary, type RedactionPlan, type ScanOpts } from './secret-scan.ts';
 
 /** The opt-in heuristics: selectable by name, never part of the default rule set. */
 export const BROAD_SECRET_RULES: readonly string[] = ['high_entropy_assignment', 'labeled_credential'];
@@ -57,8 +57,8 @@ export interface SecretSpan {
   end: number;
   rule: string;
   echo: boolean;
-  /** Set when other claims touch this one: the whole stretch, `start` to `end`, of which this span is a piece. */
-  within?: { start: number; end: number };
+  /** A credential only at this spot (a short password beside another claim): never searched for in other copies. */
+  hereOnly?: boolean;
 }
 
 export interface FieldRedaction {
@@ -105,7 +105,7 @@ function spansOf(text: string, claimed: RedactionPlan['claimed'], echo: EchoDict
   for (const c of claimed) {
     if (c.end <= cur) continue;
     if (c.abs > cur) gap(cur, c.abs);
-    out.push({ start: Math.max(c.abs, cur), end: c.end, rule: c.pattern, echo: false });
+    out.push({ start: Math.max(c.abs, cur), end: c.end, rule: c.pattern, echo: false, ...(c.hereOnly ? { hereOnly: true } : {}) });
     cur = c.end;
   }
   gap(cur, text.length);
@@ -113,44 +113,39 @@ function spansOf(text: string, claimed: RedactionPlan['claimed'], echo: EchoDict
 }
 
 /**
- * Sets `within` on each span that belongs to a stretch of touching claims. Overlapping rules claim one credential in
- * pieces, so `claims` is every claim of the text, the ones no span was kept for included. Both lists are in text order.
+ * The spans to replace in another copy of redacted text (a retained version, another blob, a local edit): the copy's
+ * own claims of a redacted value (`own`), and between them every value of `known` wherever it appears bare, longest
+ * first. `known` holds whole credentials only, so ordinary text beside one is never replaced.
  */
-export function markPieces<T extends Pick<SecretSpan, 'start' | 'end' | 'within'>>(claims: ReadonlyArray<{ start: number; end: number }>, spans: T[]): T[] {
-  const stretches: Array<{ start: number; end: number; claims: number }> = [];
-  for (const { start, end } of claims) {
-    const last = stretches.at(-1);
-    if (last && start <= last.end) { last.end = Math.max(last.end, end); last.claims++; } else stretches.push({ start, end, claims: 1 });
+export function copySpans(text: string, own: ReadonlyArray<{ start: number; end: number; rule: string }>, known: ReadonlyMap<string, string>): Array<{ start: number; end: number; rule: string }> {
+  const values = [...known].sort((a, b) => b[0].length - a[0].length);
+  const head = values.length ? Math.min(16, ...values.map(([value]) => value.length)) : 0;
+  const byHead = new Map<string, Array<[string, string]>>();
+  for (const entry of values) {
+    const list = byHead.get(entry[0].slice(0, head));
+    if (list) list.push(entry); else byHead.set(entry[0].slice(0, head), [entry]);
   }
-  let at = 0;
-  for (const span of spans) {
-    while (at < stretches.length && stretches[at]!.end <= span.start) at++;
-    const stretch = stretches[at];
-    if (stretch && stretch.claims > 1 && stretch.start <= span.start && span.end <= stretch.end) span.within = { start: stretch.start, end: stretch.end };
-  }
-  return spans;
-}
-
-/**
- * The texts to look for in other copies (retained versions, other blobs), longest first, each with its spans to replace.
- * A credential claimed in pieces is looked for as the whole stretch, because a piece (a `/`, an `https://`) can be
- * ordinary text elsewhere; a piece a named rule claims by itself (a vendor key) is looked for alone too.
- */
-export function copiesToFind(sources: Iterable<{ text: string; spans: ReadonlyArray<Pick<SecretSpan, 'start' | 'end' | 'rule' | 'within'>> }>): Array<{ text: string; spans: Array<{ start: number; end: number; rule: string }> }> {
-  const copies = new Map<string, Array<{ start: number; end: number; rule: string }>>();
-  for (const { text, spans } of sources) {
-    for (const span of spans) {
-      const value = text.slice(span.start, span.end);
-      const alone = !span.within || MARKER_ONLY.test(redactFindings(value).text);
-      if (alone && !copies.has(value)) copies.set(value, [{ start: 0, end: value.length, rule: span.rule }]);
-      if (!span.within) continue;
-      const { start, end } = span.within;
-      const stretch = text.slice(start, end);
-      if (copies.has(stretch)) continue;
-      copies.set(stretch, spans.filter(piece => piece.within?.start === start).map(piece => ({ start: piece.start - start, end: piece.end - start, rule: piece.rule })));
+  const firsts = new Set(values.map(([value]) => value.charCodeAt(0)));
+  const out: Array<{ start: number; end: number; rule: string }> = [];
+  const gap = (from: number, to: number) => {
+    if (!head) return;
+    for (let at = from; at + head <= to;) {
+      const hit = firsts.has(text.charCodeAt(at))
+        ? byHead.get(text.slice(at, at + head))?.find(([value]) => at + value.length <= to && text.startsWith(value, at)) : undefined;
+      if (!hit) { at++; continue; }
+      out.push({ start: at, end: at + hit[0].length, rule: hit[1] });
+      at += hit[0].length;
     }
+  };
+  let cur = 0;
+  for (const span of [...own].sort((a, b) => a.start - b.start)) {
+    if (span.start < cur) continue;
+    gap(cur, span.start);
+    out.push(span);
+    cur = span.end;
   }
-  return [...copies].map(([text, spans]) => ({ text, spans })).sort((a, b) => b.text.length - a.text.length);
+  gap(cur, text.length);
+  return out;
 }
 
 function splice(text: string, spans: readonly SecretSpan[]): string {
@@ -176,9 +171,8 @@ export function redactFields(fields: ReadonlyArray<{ key: string; text: string }
   const echo: EchoDictionary = new Map([...shared].filter(([value, rule]) => selected.has(rule) && !MARKER_ONLY.test(value) && !allowed(value)));
   return fields.map((field, i) => {
     const plan = plans[i]!;
-    const claims = plan.claimed.filter(c => !MARKER_ONLY.test(field.text.slice(c.abs, c.end)));
-    const claimed = claims.filter(c => selected.has(c.pattern) && !allowed(field.text.slice(c.abs, c.end)));
-    const spans = markPieces(claims.map(c => ({ start: c.abs, end: c.end })), spansOf(field.text, claimed, echo));
+    const claimed = plan.claimed.filter(c => selected.has(c.pattern) && !MARKER_ONLY.test(field.text.slice(c.abs, c.end)) && !allowed(field.text.slice(c.abs, c.end)));
+    const spans = spansOf(field.text, claimed, echo);
     const next = spans.length ? splice(field.text, spans) : field.text;
     const proven = wellFormed(field.text, spans) && applyRedaction({ ...plan, claimed, echoValues: echo }) === next;
     return { key: field.key, next, spans, old_sha256: sha256Text(field.text), new_sha256: sha256Text(next), proven,

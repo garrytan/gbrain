@@ -32,7 +32,7 @@ interface EntryRow {
   value_mac: string; status: EntryStatus; created_at: string;
 }
 
-export interface SealResult { id: string; created: boolean; key_id: string; key_created?: string }
+export interface SealResult { id: string; /** The rule the entry was sealed under, which its marker names. */ rule: string; created: boolean; key_id: string; key_created?: string }
 export interface SecretEntryInsert { id: string; sourceId: string; rule: string; ciphertext: string; nonce: string; tag: string; keyId: string; keyHost: string; valueMac: string }
 export type SecretEntryConflictTarget = 'source_value' | 'any';
 
@@ -63,18 +63,18 @@ export async function seal(engine: BrainEngine, input: { sourceId: string; rule:
   if (!input.value) throw opError('invalid_params', 'An empty value cannot be sealed.', 'Pass the span the scanner matched.');
   const key = currentKey({ create: true })!;
   const mac = macOf(key.key, input.value);
-  const found = await engine.executeRaw<{ id: string }>('SELECT id FROM secret_store WHERE source_id=$1 AND value_mac=$2', [input.sourceId, mac]);
-  if (found[0]) return { id: found[0].id, created: false, key_id: key.id, ...(key.created ? { key_created: key.id } : {}) };
+  const found = await engine.executeRaw<{ id: string; rule: string }>('SELECT id,rule FROM secret_store WHERE source_id=$1 AND value_mac=$2', [input.sourceId, mac]);
+  if (found[0]) return { ...found[0], created: false, key_id: key.id, ...(key.created ? { key_created: key.id } : {}) };
   const id = `ss_${randomBytes(6).toString('hex')}`;
   const nonce = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key.key, nonce, { authTagLength: 16 });
   cipher.setAAD(aad(id, input.sourceId, input.rule));
   const ciphertext = Buffer.concat([cipher.update(input.value, 'utf8'), cipher.final()]);
   const inserted = await insertSecretEntry(engine, { id, sourceId: input.sourceId, rule: input.rule, ciphertext: ciphertext.toString('base64'), nonce: nonce.toString('base64'), tag: cipher.getAuthTag().toString('base64'), keyId: key.id, keyHost: storeHost(), valueMac: mac }, 'source_value');
-  const winner = inserted[0]?.id
-    ?? (await engine.executeRaw<{ id: string }>('SELECT id FROM secret_store WHERE source_id=$1 AND value_mac=$2', [input.sourceId, mac]))[0]?.id;
+  const winner = inserted[0] ? { id: inserted[0].id, rule: input.rule }
+    : (await engine.executeRaw<{ id: string; rule: string }>('SELECT id,rule FROM secret_store WHERE source_id=$1 AND value_mac=$2', [input.sourceId, mac]))[0];
   if (!winner) throw opError('secret_store_unwritable', 'The secret store row could not be written or read back.', 'Run gbrain doctor --json and check the database.');
-  return { id: winner, created: winner === id, key_id: key.id, ...(key.created ? { key_created: key.id } : {}) };
+  return { id: winner.id, rule: winner.rule, created: winner.id === id, key_id: key.id, ...(key.created ? { key_created: key.id } : {}) };
 }
 
 /**

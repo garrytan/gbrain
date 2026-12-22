@@ -20,9 +20,6 @@
  * Every quantifier is bounded, so each start does constant work.
  */
 
-/** The gbrain version that added `telegram_bot_token`. */
-export const TELEGRAM_SINCE = '0.60.882.0';
-
 const BODY_CHARS = 35;
 const TELEGRAM_VALUE = `([0-9]{5,16}(?::|%3[Aa])A[A-Za-z0-9_-]{${BODY_CHARS - 1}}(?![A-Za-z0-9_-]))`;
 const TELEGRAM_HEAD = '(?:bot)?(?=[0-9]{5})(?<!\\barn:[A-Za-z0-9:-]{1,64})';
@@ -31,7 +28,7 @@ const BEARER_ATOM = '(?:[A-Za-z0-9._~+/=-]|\\\\/)';
 const BEARER_VALUE = `[Bb](?:earer|EARER)\\s+)(${BEARER_ATOM}{1,512}(?::${BEARER_ATOM}{1,2048}){1,4}(?<!\\.))`;
 
 /** One dictionary-like piece: a word, CamelCase words, capitals or a number, with trailing digits. */
-const WORD_RE = /^(?:[A-Z]?[a-z]+(?:[A-Z][a-z]+)*|[A-Z]+)?[0-9]{0,8}$/;
+const WORD_RE = /^(?:[A-Z]?[a-z]+(?:[A-Z][a-z]+)*[A-Z]?|[A-Z]+)?[0-9]{0,8}$/;
 const UUID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 /** What follows the colon of a `host:port/path`, a `scheme://` or a `key:<ISO time>`. */
 const REFERENCE_RE = /^(?:[0-9]{2,5}\/|\/\/|[0-9]{4}-?[0-9]{2}-?[0-9]{2}T[0-9])/;
@@ -39,7 +36,7 @@ const DIGEST_NAME_RE = /^(?:sha|md|blake)[0-9]/i;
 const MIN_SECRET_CHARS = 16;
 const MIN_DISTINCT_CHARS = 8;
 
-const isWords = (s: string): boolean => s.split(/[-_./~+=]+/).every((piece) => WORD_RE.test(piece));
+export const isWords = (s: string): boolean => s.split(/[-_./~+=]+/).every((piece) => WORD_RE.test(piece));
 
 function telegramBodyIsRandom(value: string): boolean {
   const body = value.slice(-BODY_CHARS);
@@ -81,7 +78,6 @@ export function colonCredentialPatterns(escapeBoundary: string) {
       escaped: `(${escapeBoundary}${TELEGRAM_HEAD})${TELEGRAM_VALUE}`,
       precheck: (line: string) => TELEGRAM_PRECHECK_RE.test(line),
       validate: telegramBodyIsRandom,
-      since: TELEGRAM_SINCE,
     },
     {
       name: 'bearer',

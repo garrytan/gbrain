@@ -117,7 +117,8 @@ export { createScanWork, type ScanWork } from './secret-scan-work.ts';
 import { COOKIE_PRECHECK_RE, ECHO_MAX_UNIQUE_COOKIE, cookieHeaderValues, curlContinues } from './secret-scan-cookie.ts';
 import { compileTranscriptPatterns } from './secret-scan-transcript.ts';
 import { previewLineSpans, shareLinkPatterns, shareLinkValueForms } from './secret-scan-share-links.ts';
-import { ASSIGNMENT_COLON_GATES, assignmentColonSource, colonCredentialPatterns } from './secret-scan-colon.ts';
+import { continuesClaim, freeRanges, leftoverClaims, markerBitmaps, markersFor } from './secret-scan-marker.ts';
+import { ASSIGNMENT_COLON_GATES, assignmentColonSource, colonCredentialPatterns, isWords } from './secret-scan-colon.ts';
 export { TRANSCRIPT_LANE_SCAN_OPTS, trailingDanglingLabel } from './secret-scan-labeled.ts';
 
 // ── Patterns ────────────────────────────────────────────────────────────────
@@ -196,17 +197,10 @@ interface CorePattern {
   since?: string;
 }
 
-/**
- * `since` for the rules added or changed by the security fix wave
- * (`digitalocean`, `url_credentials`, `basic_auth`, truncated/split
- * `private_key_pem` bodies).
- */
+/** `since` for the rules the security fix wave added or changed (`digitalocean`, `url_credentials`, `basic_auth`, split `private_key_pem` bodies). */
 const SECURITY_WAVE_SINCE = '0.60.31.0';
 
-/**
- * `since` for the AI-provider key rules added by #7959 (`openrouter`, `groq`,
- * `xai`, `perplexity`, `replicate`).
- */
+/** `since` for the AI-provider key rules added by #7959 (`openrouter`, `groq`, `xai`, `perplexity`, `replicate`). */
 const PROVIDER_KEYS_SINCE = '0.60.502.0';
 
 /**
@@ -758,6 +752,10 @@ export function correctedEntropy(s: string, work?: ScanWork): number {
   return bits + (counts.size - 1) / (2 * s.length * Math.LN2);
 }
 
+/** The digit, non-digit and entropy gates of `high_entropy_assignment`. */
+const clearsEntropyGate = (value: string, work?: ScanWork): boolean =>
+  HIGH_ENTROPY_REQUIRES_DIGIT_RE.test(value) && HIGH_ENTROPY_REQUIRES_NON_DIGIT_RE.test(value) && correctedEntropy(value, work) >= HIGH_ENTROPY_MIN_BITS_PER_CHAR;
+
 /** Shannon entropy in bits/char. Exported for tests. */
 export function shannonEntropy(s: string): number {
   if (s.length === 0) return 0;
@@ -801,6 +799,8 @@ interface RawHit extends LineSpan {
   from: number;
   lineText: string;
   spans: LineSpans;
+  /** A credential only where it stands (a short password left over from a wider match), never searched for elsewhere. */
+  hereOnly?: boolean;
   /**
    * private_key_pem FORWARD claims only: the header-only value the pre-wave
    * scanner reported for the same key (its fingerprint was the allowlist key).
@@ -869,25 +869,15 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
   const pem = pemClaims(text);
   const hits: RawHit[] = scanPemBlocks(text, pem);
   const lines = text.split('\n');
-  // No per-line length cap, deliberately: a secret on a 1 MB minified line
-  // must still be found and redacted, so long lines are scanned in full.
-  // What keeps that bounded is (a) every pattern doing constant work per
-  // candidate occurrence — the shapes whose value class could otherwise run
-  // to end-of-line and backtrack (db_url_credentials, jwt,
-  // high_entropy_assignment, and the PEM walks over the whole text) carry
-  // bounded quantifiers, and jwt's boundary excludes `-` so a `-` run is
-  // never a fresh start — and (b) each catch-all's `precheck`, a substring
-  // test that skips its regex on lines without the anchor. The overlap check
-  // and the union split are O(value) per hit (claimed-char bitmap) and the
-  // preview window is O(log hits) per hit (binary search over the sorted
-  // spans), so a line with tens of thousands of hits costs O(hits × value),
-  // not O(hits²) — and preview rendering is windowed (buildPreview), not
-  // O(hits × line).
+  // No per-line length cap, deliberately: a secret on a 1 MB minified line must still be found, so long lines are
+  // scanned in full. What bounds that: every pattern does constant work per candidate (bounded quantifiers on each
+  // value class that could run to end-of-line, and jwt's boundary excludes `-`), each catch-all's `precheck` skips its
+  // regex on lines without the anchor, the overlap check and the union split are O(value) per hit (claimed-char
+  // bitmap), and a preview is O(log hits) per hit and windowed (buildPreview), so a line with tens of thousands of
+  // hits costs O(hits × value), not O(hits²) or O(hits × line).
   //
-  // `offset` is the absolute start of the current line (the `+ 1` is the
-  // `\n` split away); each hit records `abs = offset + start` so
-  // redactFindings can splice the text once instead of searching it per
-  // value.
+  // `offset` is the absolute start of the current line (the `+ 1` is the `\n` split away); each hit records
+  // `abs = offset + start` so redactFindings can splice the text once instead of searching it per value.
   let offset = 0;
   // W4.1: Markdown table state for the labeled lane (credential columns of the table being scanned).
   const table = opts.labeledCredentials === true ? newTableScanState() : null;
@@ -910,19 +900,33 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
     if (work) { work.linesScanned++; work.lineChars += line.length; }
     const spans: LineSpans = { all: [] };
     let escaped: boolean | undefined;
-    // Claimed-character bitmap behind the first-wins dedupe: allocated on the
-    // line's FIRST hit only (most lines have none), then O(value) to test and
-    // to mark. Same answer as scanning every prior span for an intersection.
+    // Claimed-character bitmap behind the first-wins dedupe: allocated on the line's FIRST hit only, then O(value).
     let taken: Uint8Array | null = null;
-    const claim = (pattern: string, value: string, start: number, from: number): void => {
+    // A match that reaches into a marker or an earlier claim keeps only what is a credential of its own.
+    const maps = markerBitmaps(line);
+    let edges: Map<number, string> | null = null; // the rule of the claim that starts or ends at a position
+    const claimLeftovers = (p: Pick<CompiledPattern, 'name' | 'validate'>, start: number, end: number, from: number, markers: Uint8Array | null): boolean => {
+      const rule = { name: p.name, looksRandom: (text: string) => clearsEntropyGate(text, work) || (text.length >= 16 && correctedEntropy(text, work) >= HIGH_ENTROPY_MIN_BITS_PER_CHAR && HIGH_ENTROPY_REQUIRES_NON_DIGIT_RE.test(text)), ...(p.validate ? { validate: (text: string) => p.validate!(text, line.slice(from, start)) } : {}) };
+      let found = false;
+      for (const [a, b] of freeRanges(taken, markers, start, end)) {
+        const after = edges?.get(a), exact = markers !== null || after === 'telegram_bot_token' || edges?.get(b) === 'telegram_bot_token';
+        for (const left of leftoverClaims(line, a, b, rule, after, exact, isWords)) {
+          taken ??= new Uint8Array(line.length);
+          claim(p.name, line.slice(left.start, left.end), left.start, from, !left.alone);
+          found = true;
+        }
+      }
+      return found;
+    };
+    const claim = (pattern: string, value: string, start: number, from: number, hereOnly = false): void => {
       if (work) work.claims++;
+      (edges ??= new Map()).set(start, pattern).set(start + value.length, pattern);
       taken!.fill(1, start, start + value.length);
-      // A hit entirely inside a private-key claim (a vendor-shaped run in a
-      // key body on a line the claim only partly covers) still takes its
-      // characters for the first-wins dedupe but is not reported.
+      // A hit entirely inside a private-key claim (a vendor-shaped run in a key body on a line the claim only partly
+      // covers) still takes its characters for the first-wins dedupe but is not reported.
       if (pem.length > 0 && insideClaim(pem, lineStart + start, lineStart + start + value.length)) return;
       spans.all.push({ pattern, value, start });
-      hits.push({ pattern, value, start, abs: lineStart + start, from: lineStart + from, line: i + 1, lineText: line, spans });
+      hits.push({ pattern, value, start, abs: lineStart + start, from: lineStart + from, line: i + 1, lineText: line, spans, ...(hereOnly ? { hereOnly } : {}) });
     };
     for (const p of patterns) {
       if (p.continuation && p.continuation !== dangling) continue;
@@ -941,14 +945,23 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
         const end = start + value.length;
         // Zero-width safety: never loop forever on a pathological pattern.
         if (m[0].length === 0) p.re.lastIndex++;
-        // The entropy gate judges the WHOLE matched value (the rule fired on
-        // the assignment's value), before any overlap split.
-        // A rejected assignment value resumes the scan at the value's start: an
-        // encoded URL value (`token%3Dhttps%3A%2F%2F…`) can span a later
-        // `password=` on the same line, which must still be found (#8265).
-        if (p.entropyGated && (!HIGH_ENTROPY_REQUIRES_DIGIT_RE.test(value) || !HIGH_ENTROPY_REQUIRES_NON_DIGIT_RE.test(value))) { p.re.lastIndex = start; continue; }
+        const markers = maps && markersFor(p.name, maps);
+        if (markers && anyTaken(markers, start, end)) {
+          if (!claimLeftovers(p, start, end, m.index, markers) && p.entropyGated) p.re.lastIndex = start;
+          continue;
+        }
+        // The label is a rule name inside a marker, and other text lies between that marker and the value.
+        if (maps?.stored[m.index] && !maps.stored[start - 1]) {
+          claimLeftovers({ name: p.name }, start, end, m.index, maps.stored);
+          p.re.lastIndex = start;
+          continue;
+        }
+        if (p.name === 'labeled_credential' && (maps?.stored[start - 2] || edges?.get(start - 1) === 'telegram_bot_token') && continuesClaim(line, start, end)) continue;
+        // The entropy gate judges the WHOLE matched value (the rule fired on the assignment's value), before any overlap
+        // split. A rejected value resumes the scan at its start: an encoded URL value (`token%3Dhttps%3A%2F%2F…`) can
+        // span a later `password=` on the same line, which must still be found (#8265).
         if (p.entropyGated) {
-          if (correctedEntropy(value, work) < HIGH_ENTROPY_MIN_BITS_PER_CHAR) { p.re.lastIndex = start; continue; }
+          if (!clearsEntropyGate(value, work)) { p.re.lastIndex = start; continue; }
           if (work) work.gatePassed++;
         }
         if (p.validate) {
@@ -962,35 +975,22 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
           taken = new Uint8Array(line.length);
         } else if (anyTaken(taken, start, end)) {
           if (work) work.unionSplits++;
-          // UNION COVERAGE. An earlier pattern already claimed part of this
-          // span. Attribution stays first-wins — a FULLY covered span is
-          // skipped, so `Bearer <vendor key>` reports the vendor only — but
-          // every still-unclaimed sub-range of the later span is claimed as
-          // a hit of the later pattern (value = that slice), so nothing a
-          // pattern matched is ever left in the output. Discarding the whole
-          // later span shipped the entire PASSWORD of a database URL whose
-          // username happened to be a vendor-shaped id (the id was claimed,
-          // the surrounding `db_url_credentials` span was dropped).
-          for (let a = start, k = start; k <= end; k++) {
-            if (k < end && !taken[k]) continue;
-            if (a < k) claim(p.name, line.slice(a, k), a, m.index);
-            a = k + 1;
-          }
+          // UNION COVERAGE. An earlier claim keeps its attribution and a credential in the rest of this span is claimed too
+          // (the PASSWORD of a database URL whose username is a vendor-shaped id); ordinary text in the rest stays.
+          claimLeftovers(p, start, end, m.index, null);
           continue;
         }
         claim(p.name, value, start, m.index);
       }
     }
-    for (const c of cells) if (!taken || !anyTaken(taken, c.start, c.start + c.value.length)) { taken ??= new Uint8Array(line.length); claim('labeled_credential', c.value, c.start, c.start); }
+    for (const c of cells) if ((!taken || !anyTaken(taken, c.start, c.start + c.value.length)) && !(maps && anyTaken(maps.stored, c.start, c.start + c.value.length))) { taken ??= new Uint8Array(line.length); claim('labeled_credential', c.value, c.start, c.start); }
     // GST-2768: cookie values (transcript lane), union coverage around anything already claimed.
     if (opts.transcriptRules === true && COOKIE_PRECHECK_RE.test(line)) {
       for (const c of cookieHeaderValues(line, inCurl)) {
+        const end = c.start + c.value.length, markers = maps?.stored ?? null;
+        if ((taken && anyTaken(taken, c.start, end)) || (markers && anyTaken(markers, c.start, end))) { claimLeftovers({ name: 'cookie_header' }, c.start, end, c.from, markers); continue; }
         taken ??= new Uint8Array(line.length);
-        for (let a = c.start, k = c.start, end = c.start + c.value.length; k <= end; k++) {
-          if (k < end && !taken[k]) continue;
-          if (a < k) claim('cookie_header', line.slice(a, k), a, c.from);
-          a = k + 1;
-        }
+        claim('cookie_header', c.value, c.start, c.from);
       }
     }
   }
@@ -1138,11 +1138,11 @@ export function scanText(text: string, opts: ScanOpts = {}): SecretFinding[] {
  * its span with `finding: null`, so the windowed scan (secret-scan-stream.ts)
  * can still drop a seam's partial copy of it.
  */
-export function scanTextSpans(text: string, opts: ScanOpts = {}): Array<{ start: number; end: number; from: number; finding: SecretFinding | null }> {
+export function scanTextSpans(text: string, opts: ScanOpts = {}): Array<{ start: number; end: number; from: number; hereOnly: boolean; finding: SecretFinding | null }> {
   const allowlist = opts.allowlist ?? [];
   return scanInternal(text, opts).map((hit) => {
     const fullHex = sha256Hex(hit.value);
-    return { start: hit.abs, end: hit.abs + hit.value.length, from: hit.from, finding: valueAllowlisted(fullHex, allowlist) ? null : toFinding(hit, fullHex) };
+    return { start: hit.abs, end: hit.abs + hit.value.length, from: hit.from, hereOnly: hit.hereOnly === true, finding: valueAllowlisted(fullHex, allowlist) ? null : toFinding(hit, fullHex) };
   });
 }
 
@@ -1346,7 +1346,7 @@ export interface RedactionPlan {
   /** The original text (splice input). */
   text: string;
   /** Claimed spans, sorted by absolute offset. */
-  claimed: Array<{ abs: number; end: number; pattern: string }>;
+  claimed: Array<{ abs: number; end: number; pattern: string; hereOnly?: boolean }>;
   /** The caller's work counters, carried to `applyRedaction` (echo sweeps are counted there). */
   work?: ScanWork;
 }
@@ -1388,8 +1388,8 @@ export function planRedaction(text: string, opts: RedactOpts = {}): RedactionPla
     const fullHex = sha256Hex(hit.value);
     if (valueAllowlisted(fullHex, allowlist)) continue;
     redactions.push(toFinding(hit, fullHex));
-    claimed.push({ abs: hit.abs, end: hit.abs + hit.value.length, pattern: hit.pattern });
-    addEchoValue(echoValues, hit.pattern, hit.value);
+    claimed.push({ abs: hit.abs, end: hit.abs + hit.value.length, pattern: hit.pattern, ...(hit.hereOnly ? { hereOnly: true } : {}) });
+    if (!hit.hereOnly) addEchoValue(echoValues, hit.pattern, hit.value);
   }
   claimed.sort((a, b) => a.abs - b.abs);
   return { redactions, echoValues, text, claimed, ...(opts.work ? { work: opts.work } : {}) };

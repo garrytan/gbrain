@@ -995,9 +995,8 @@ Each finding carries:
 - **rule ... since**: the gbrain version that added or changed the rule
   (v0.60.31.0 for `url_credentials`, `basic_auth`, `digitalocean` and
   private keys whose `BEGIN` or `END` line is missing; v0.60.502.0 for
-  `openrouter`, `groq`, `xai`, `perplexity` and `replicate`; v0.60.882.0 for
-  `telegram_bot_token`). A push that worked before an upgrade and fails after it names
-  the version here.
+  `openrouter`, `groq`, `xai`, `perplexity` and `replicate`). A push that
+  worked before an upgrade and fails after it names the version here.
 - **allow this finding**: the exact command that appends the fingerprint to
   the `.gbrain-scan-allow` file at the repository root. The path is absolute
   and quoted, so the command works from any directory.

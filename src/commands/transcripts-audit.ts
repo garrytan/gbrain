@@ -58,7 +58,7 @@ export async function runTranscriptsAuditSecrets(engine: BrainEngine, args: stri
     ...(ruleArgs ? [{ action: 'redact', argv: ['gbrain', 'repair', 'secret-spans', '--source', '<source_id>', '--slug', '<slug>', ...ruleArgs],
       inputs: [{ name: 'source_id', how: 'The `source_id` of that page in `pages` above.' }, ...slug],
       why: `Preview replacing the credential with a marker in the live page, its chunks and facts, and its inline retained versions; the preview prints the apply command and what it leaves unchanged.${notCovered}` }] : []),
-    { action: 'edit', argv: ['gbrain', 'put', '<slug>'], inputs: slug, why: 'Rewrite the page with the credential removed (page content on stdin); the rest of the conversation stays searchable.' },
+    { action: 'edit', argv: ['gbrain', 'put', '<slug>'], inputs: slug, why: 'Rewrite the page with the credential removed (page content on stdin); the rest of the conversation stays searchable.' + (ruleArgs ? '' : notCovered) },
     { action: 'remove', next: 'ask_user', argv: ['gbrain', 'delete', '<slug>', '--purge'], inputs: slug, why: 'Purging a conversation page loses the whole session with no recovery window; ask the user before running it.' },
     { action: 'rotate', next: 'ask_user', why: 'A credential that reached a page may also sit in git history, synced copies or exports; ask the user to replace it where it was issued, which no redaction can do for them (SECURITY.md, "If a secret reached the brain").' },
   ];

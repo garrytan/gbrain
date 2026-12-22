@@ -101,26 +101,13 @@ export const ASSIGNMENT_UNQUOTED_SOURCE = (key: string) =>
   `|(?<!%3[AaDd])[A-Za-z0-9+/_=\\-!#$%*@^~.?<>]{11,4095}[A-Za-z0-9+/_=\\-#$%*@^~<>])`;
 /** The legacy (pre-punctuation) value class, whole-value form. */
 const LEGACY_ASSIGNMENT_VALUE_RE = /^[A-Za-z0-9+/_=-]+$/;
-/** The tail of a store-backed redaction marker (`<REDACTED:github_token:ss_…>`), whose rule name reads as an assignment key. */
-const STORE_MARKER_TAIL_RE = /^ss_[0-9a-f]{12}>/;
-/** Shortest text after that tail that can be a credential of its own (the rule's value floor). */
-const ASSIGNMENT_MIN_CHARS = 12;
-/** A URL path or markup after a marker (`/sendMessage?chat_id=123`): a separator, then only words, numbers and words with trailing digits. */
-const PLAIN_CONTINUATION_RE = /^(?:(?:[^A-Za-z0-9%]|%[0-9A-Fa-f]{2}|%(?![0-9A-Fa-f]{2}))[A-Za-z]*[0-9]*)*$/;
 /** A dotted member path in code (`process.env.DB_PASSWORD_2`): every segment an identifier. */
 const DOTTED_IDENTIFIER_RE = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/;
-
-function isMarkerTail(value: string, head: string): boolean {
-  if (!/[a-z0-9]:$/.test(head) || !STORE_MARKER_TAIL_RE.test(value)) return false;
-  const rest = value.replace(STORE_MARKER_TAIL_RE, '');
-  return rest.length < ASSIGNMENT_MIN_CHARS || !HIGH_ENTROPY_REQUIRES_DIGIT_RE.test(rest) || PLAIN_CONTINUATION_RE.test(rest);
-}
 
 /**
  * Assignment-value validate: reject values that are references, not secrets
  * — a URL (`scheme://`), a relative or home path (`./`, `~/`), a shell
- * expansion (`${`, `$(`), an already-redacted token (its marker or the tail of
- * a store-backed one), an absolute path (`/`
+ * expansion (`${`, `$(`), an already-redacted token, an absolute path (`/`
  * plus a character outside the legacy class, such as the `.` of a file
  * name), and a dotted member path whose every segment is an identifier
  * (`process.env.X`, `config.secrets.key2`: the `.` admitted for passwords
@@ -128,15 +115,11 @@ function isMarkerTail(value: string, head: string): boolean {
  * value still fires: one random base64 secret in 64 starts with `/`, and the
  * legacy rule redacted those. A dotted password whose every segment starts
  * with a letter is the accepted miss.
- *
- * The marker tail is exempt only where a marker puts it (unquoted, right after
- * the rule name's `:`), and only while what follows it could not be a
- * credential: a key glued to a marker is still a key (#13182).
  */
-export function assignmentValueIsSecretShaped(value: string, head: string): boolean {
+export function assignmentValueIsSecretShaped(value: string): boolean {
   if (/^[A-Za-z][A-Za-z0-9+.-]{0,31}:\/\//.test(value)) return false;
   if (/^[A-Za-z][A-Za-z0-9+.-]{0,31}%3A%2F%2F/i.test(value) && !/%40/i.test(value)) return false;
   if (value.startsWith('./') || value.startsWith('~/') || value.startsWith('${') || value.startsWith('$(')) return false;
-  if (value.startsWith('<REDACTED:') || isMarkerTail(value, head) || DOTTED_IDENTIFIER_RE.test(value)) return false;
+  if (value.startsWith('<REDACTED:') || DOTTED_IDENTIFIER_RE.test(value)) return false;
   return !(value.startsWith('/') && !LEGACY_ASSIGNMENT_VALUE_RE.test(value));
 }

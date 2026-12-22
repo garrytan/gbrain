@@ -24,11 +24,12 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resolveRepairScope } from '../src/core/repair/core.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
+import { applyRestore, previewRestore } from '../src/core/secret-store/restore.ts';
 import { auditTranscriptSecrets } from '../src/core/transcripts/secret-audit.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { buildHermesFixture } from './fixtures/transcripts/hermes-fixture-builder.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
-import { FAKE_TELEGRAM_TOKEN as TOKEN, TELEGRAM_RULE } from './helpers/telegram-tokens.ts';
+import { FAKE_TELEGRAM_TOKEN as TOKEN, TELEGRAM_RULE, telegramBody, telegramToken } from './helpers/telegram-tokens.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -103,6 +104,13 @@ function expectNoToken(name: string, reads: Record<string, string>): void {
   for (const [read, text] of Object.entries(reads)) expect({ name, read, leaked: text.includes(TOKEN.split(':')[1]!), error: text.includes('"isError":true') }).toEqual({ name, read, leaked: false, error: false });
 }
 
+async function repair(engine: BrainEngine, slug: string, rules?: string[]): Promise<void> {
+  const scope = await resolveRepairScope(engine, 'default');
+  const run = async (apply: boolean, expectHash?: string) => (await repairRunner(engine, { apply, logger }))
+    .run('secret-spans', scope, { explicit: true, sourceFlag: 'default', slugs: [slug], ...(rules ? { rules } : {}), ...(expectHash ? { expect: expectHash } : {}) });
+  await run(true, (await run(false)).preview_hash);
+}
+
 describe('#13182 a Telegram bot token pasted into a Hermes chat', () => {
   test('transcripts ingest: no table stores the token, and search and get_page return the marker', () => withEnv({ GBRAIN_HOME: home }, async () => {
     for (const { name, engine } of engines) {
@@ -161,13 +169,15 @@ describe('#13182 a Telegram bot token pasted into a Hermes chat', () => {
     }
   }), 120_000);
 
-  for (const rules of [undefined, ['high_entropy_assignment', TELEGRAM_RULE], ['high_entropy_assignment']]) test(`text beside a claimed token is not rewritten elsewhere in retained versions (rules: ${rules?.join() ?? 'default'})`, () => withEnv({ GBRAIN_HOME: home }, async () => {
+  for (const rules of [undefined, ['high_entropy_assignment', TELEGRAM_RULE], ['high_entropy_assignment']]) test(`text beside a claimed token is not rewritten here or in retained versions (rules: ${rules?.join() ?? 'default'})`, () => withEnv({ GBRAIN_HOME: home }, async () => {
     for (const { name, engine } of engines) {
+      const token = telegramToken('9876543210', telegramBody());
       const tokenRule = !rules || rules.includes(TELEGRAM_RULE);
       const slug = `notes/bot-header-13182-${rules?.length ?? 0}`;
       const page = (body: string) => importFromContent(engine, slug, `---\ntype: note\ntitle: bot header\n---\n\n${body}\n`, { noEmbed: true, sourceId: 'default' });
-      const older = 'Read https://docs.example/setup and/or docs/usage before 2026/12/22.';
-      const header = `Authorization: Bearer ${TOKEN}/\n\nhttps://${TOKEN}@api.example/v1\n\nTOKEN=${TOKEN}/`;
+      const older = 'Read https://docs.example/setup and/or /api/v1/users/profile, /sendMessage, :error_invalid_token_401 or .example.com/v1/health before 2026/12/22.';
+      const header = [`Authorization: Bearer ${token}/`, `https://${token}@api.example/v1`, `TOKEN=${token}/`, `Bearer ${token}/api/v1/users/profile`, `Bearer ${token}:error_invalid_token_401`,
+        `Bearer ${token}.example.com/v1/health`, `TOKEN=${token}/sendMessage`, `TOKEN="${token}/sendMessage"`].join('\n\n');
       await page(older);
       await engine.createVersion(slug, { sourceId: 'default' });
       await page(`${header}\n\n${older}`);
@@ -176,21 +186,50 @@ describe('#13182 a Telegram bot token pasted into a Hermes chat', () => {
         `SELECT compiled_truth AS body FROM page_versions WHERE page_id=(SELECT id FROM pages WHERE source_id='default' AND slug=$1) ORDER BY id`, [slug])).map((row) => row.body.trim());
       const before = await versions();
       expect(before.filter((body) => body === older).length, name).toBeGreaterThan(0);
+      await repair(engine, slug, rules);
+      const expected = (body: string) => tokenRule ? body.replaceAll(token, MARKER) : body;
+      const plain = (body: string) => body.replace(/:ss_[0-9a-f]{12}>/g, '>');
+      expect((await versions()).map(plain), name).toEqual(before.map(expected));
+      expect(plain((await engine.getPage(slug, { sourceId: 'default' }))!.compiled_truth.trim()), name).toBe(expected(`${header}\n\n${older}`));
+    }
+  }), 120_000);
 
-      const scope = await resolveRepairScope(engine, 'default');
-      const run = (apply: boolean, expectHash?: string) => repairRunner(engine, { apply, logger })
-        .then((runner) => runner.run('secret-spans', scope, { explicit: true, sourceFlag: 'default', slugs: [slug], ...(rules ? { rules } : {}), ...(expectHash ? { expect: expectHash } : {}) }));
-      await run(true, (await run(false)).preview_hash);
-      const after = await versions();
-      expect(after.length, name).toBe(before.length);
-      before.forEach((body, i) => {
-        if (!body.includes(TOKEN)) expect(after[i], name).toBe(body);
-        else {
-          expect(after[i]!.includes(TOKEN), name).toBe(!tokenRule);
-          expect(after[i], name).toEndWith(older);
-        }
-      });
-      if (tokenRule) expect((await engine.getPage(slug, { sourceId: 'default' }))!.compiled_truth, name).not.toContain(TOKEN);
+  test('repairing twice and restoring every entry gives back the page and its versions byte for byte', () => withEnv({ GBRAIN_HOME: home }, async () => {
+    for (const { name, engine } of engines) {
+      const [a, b, c] = [1, 2, 3].map(() => telegramToken('9876543210', telegramBody())) as [string, string, string];
+      const github = ['ghp', 'q7Rk2mZx9Lp4Vt8Nw3Bc6Hd1Jf5Gs0AyUe2T'].join('_').slice(0, 40);
+      const pass = ['Super', 'Secret', '99!'].join('');
+      const glued = ['xy95q7ab', 'CXLMNi12t7QR'].join('');
+      const slug = 'conversations/sessions/2026-01-03-round-trip-13182';
+      const body = [
+        `db ${['postgres:', '', `admin:${pass}@db1.example.com`, 'prod2'].join('/')}`,
+        `web ${['https:', '', `user:${pass}@api.example`, 'v1'].join('/')} and ${['https:', '', `user:${a}@api.example`, 'v1'].join('/')}`,
+        `login: ${['https:', '', `${b}@example.com`].join('/')}`,
+        `credentials: ${github},${a}`,
+        `login: ${a}${'|'}${github}`,
+        `TOKEN="${c}${'!'}${glued}"`,
+        `Bearer ${a}/api/v1/users/profile`,
+        `${API}bot${b}/getFile?file_id=BQACAgIAAxkBAAIBZ2a3b4c5`,
+        'Nothing else changes: /api/v1/users/profile, db1.example.com/prod2 and 2026-01-03T10:11:12Z.',
+      ].join('\n\n');
+      await importFromContent(engine, slug, `---\ntype: conversation\ntitle: round trip\n---\n\n${body}\n`, { noEmbed: true, sourceId: 'default' });
+      await engine.createVersion(slug, { sourceId: 'default' });
+      const read = async () => (await engine.getPage(slug, { sourceId: 'default' }))!.compiled_truth;
+      const original = await read();
+      await repair(engine, slug);
+      const once = await read();
+      for (const secret of [a, b, c, github, pass]) expect(once.includes(secret), name).toBe(false);
+      const markers = once.match(/<REDACTED:[a-z_]+:ss_[0-9a-f]{12}>/g)!;
+      await repair(engine, slug, ['high_entropy_assignment', 'labeled_credential', TELEGRAM_RULE, 'url_credentials', 'db_url_credentials', 'bearer', 'github_token']);
+      const twice = await read();
+      expect(twice, name).not.toContain(glued);
+      expect(twice.match(/<REDACTED:[a-z_]+:ss_[0-9a-f]{12}>/g), name).toEqual(expect.arrayContaining(markers));
+      expect(twice.replace(/<REDACTED:[a-z_]+:ss_[0-9a-f]{12}>/g, ''), name).not.toMatch(/REDACTED|ss_/);
+      expect(twice, name).toContain('/getFile?file_id=BQACAgIAAxkBAAIBZ2a3b4c5');
+      expect(twice, name).toContain('db1.example.com/prod2\n');
+      expect((await auditTranscriptSecrets(engine)).pages.filter((page) => page.slug === slug), name).toEqual([]);
+      for (const id of new Set(twice.match(/ss_[0-9a-f]{12}/g)!)) await applyRestore(engine, id, (await previewRestore(engine, id)).hash, 'test');
+      expect(await read(), name).toBe(original);
     }
   }), 120_000);
 });

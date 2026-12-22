@@ -56,7 +56,8 @@ import { isQuarantined } from '../quarantine.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { contentHash } from '../utils.ts';
 import { createAuditWriter } from '../audit/audit-writer.ts';
-import { copiesToFind, redactFields, residualMatches, resolveSecretRules, spanCounts, type FieldRedaction, type SecretRuleSet } from '../secret-spans.ts';
+import { planRedaction } from '../secret-scan.ts';
+import { copySpans, redactFields, residualMatches, resolveSecretRules, spanCounts, type FieldRedaction, type SecretRuleSet } from '../secret-spans.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { allowedMatcher, markerOf, recordOccurrence, seal } from '../secret-store/store.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairListing, type RepairPlan, type RepairScope } from './core.ts';
@@ -381,7 +382,7 @@ async function writePage(tx: BrainEngine, planned: Planned): Promise<{ unsealed:
  * and gives the page's inline retained versions the same markers, so the database holds the value only in the store.
  * Runs in the caller's transaction after the plan was rechecked; the proof already ran on the planned spans.
  */
-async function bindToStore(tx: BrainEngine, planned: Planned, createdBy: string, origin: 'repair' | 'publish_rebuild' = 'repair'): Promise<{ entries: Map<string, { id: string; rule: string }>; versions: number; segmented_versions: number }> {
+async function bindToStore(tx: BrainEngine, planned: Planned, rules: SecretRuleSet, createdBy: string, origin: 'repair' | 'publish_rebuild' = 'repair'): Promise<{ entries: Map<string, { id: string; rule: string }>; versions: number; segmented_versions: number }> {
   const { page } = planned.read;
   const entries = new Map<string, { id: string; rule: string }>();
   for (const [index, result] of planned.results.entries()) {
@@ -393,10 +394,10 @@ async function bindToStore(tx: BrainEngine, planned: Planned, createdBy: string,
       const value = text.slice(span.start, span.end);
       let entry = entries.get(value);
       if (!entry) {
-        entry = { id: (await seal(tx, { sourceId: page.source_id, rule: span.rule, value })).id, rule: span.rule };
+        entry = await seal(tx, { sourceId: page.source_id, rule: span.rule, value });
         entries.set(value, entry);
       }
-      parts.push(text.slice(at, span.start), markerOf(span.rule, entry.id));
+      parts.push(text.slice(at, span.start), markerOf(entry.rule, entry.id));
       at = span.end;
     }
     parts.push(text.slice(at));
@@ -406,19 +407,24 @@ async function bindToStore(tx: BrainEngine, planned: Planned, createdBy: string,
         preFieldSha256: result.old_sha256, createdBy });
     }
   }
-  // Retained versions: every stored copy of a value becomes its marker (longest value first, so a value inside another
-  // keeps the longer one's marker). Matched here, never in SQL.
-  const copies = copiesToFind(planned.results.map((result, index) => ({ text: planned.read.fields[index]!.text, spans: result.spans }))).map(({ text, spans }) => {
-    const parts: string[] = [];
-    let at = 0;
-    for (const span of spans) {
+  // Retained versions: a value found on the live page becomes its marker wherever it stands (longest first), and a
+  // credential only where it stood (`hereOnly`) where the scanner claims it again. Matched here, never in SQL.
+  const known = new Map<string, string>();
+  for (const [index, result] of planned.results.entries()) {
+    for (const span of result.spans) if (!span.hereOnly) known.set(planned.read.fields[index]!.text.slice(span.start, span.end), span.rule);
+  }
+  const values = [...entries.keys()];
+  const swap = (text: string) => {
+    if (!values.some(value => text.includes(value))) return text;
+    const own = planRedaction(text, rules.scan).claimed.map(claim => ({ start: claim.abs, end: claim.end, rule: claim.pattern })).filter(span => entries.has(text.slice(span.start, span.end)));
+    let out = '', at = 0;
+    for (const span of copySpans(text, own, known)) {
       const entry = entries.get(text.slice(span.start, span.end))!;
-      parts.push(text.slice(at, span.start), markerOf(entry.rule, entry.id));
+      out += text.slice(at, span.start) + markerOf(entry.rule, entry.id);
       at = span.end;
     }
-    return { text, replacement: parts.join('') + text.slice(at) };
-  });
-  const swap = (text: string) => copies.reduce((out, copy) => out.split(copy.text).join(copy.replacement), text);
+    return out + text.slice(at);
+  };
   let versions = 0, segmented = 0;
   for (const row of await listVersionBodiesForRedaction(tx, page.id)) {
     if (row.body_storage === 'segmented') { segmented++; continue; }
@@ -548,7 +554,7 @@ export async function redactPageForPublish(engine: BrainEngine, sourceId: string
       if (!changedOf(planned).length) return { outcome: 'clean' };
       const refusal = await planRefusal(tx, planned);
       if (refusal) return { outcome: refusal };
-      const bound = await bindToStore(tx, planned, 'publish redact', 'publish_rebuild');
+      const bound = await bindToStore(tx, planned, rules, 'publish redact', 'publish_rebuild');
       const { unsealed } = await writePage(tx, planned);
       audit.log({ ts: new Date().toISOString(), kind: 'publish-redact', source_id: sourceId, slug, page_id: read.page.id, store_entries: [...bound.entries.values()].map(entry => entry.id).sort(),
         fields: changedOf(planned).map(result => result.key), versions_redacted: bound.versions });
@@ -648,7 +654,7 @@ export const secretSpansRepair: RepairHandler = {
           if (read.page.id !== page.id || planned.digest !== page.digest) return { refused: 'changed_since_preview' };
           const refusal = await planRefusal(tx, planned);
           if (refusal) return { refused: refusal };
-          const bound = await bindToStore(tx, planned, 'repair secret-spans');
+          const bound = await bindToStore(tx, planned, rules, 'repair secret-spans');
           const { unsealed } = await writePage(tx, planned);
           const [after] = await tx.executeRaw<{ revision: string }>('SELECT knowledge_revision::text AS revision FROM pages WHERE id=$1', [page.id]);
           const receipt = { kind: 'secret-spans', hash, source_id: page.source_id, slug: page.slug, page_id: page.id, revision_before: page.revision,
