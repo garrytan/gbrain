@@ -3739,7 +3739,7 @@
     "service_tool_unknown": 1,
     "service_unavailable": 1,
     "service_write_in_progress": 1,
-    "service_write_record_invalid": 1,
+    "service_write_not_recorded": 1,
     "service_write_unconfirmed": 1,
     "settle_mismatch": 1,
     "setup_harness_unsupported": 2,

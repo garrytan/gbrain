@@ -6648,14 +6648,14 @@ More: [docs/ENGINES.md#serve-unhealthy-exit](../../docs/ENGINES.md#serve-unhealt
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The same change is being sent to the service right now, by this or another agent, so it was not sent a second time. | A temporary condition (a lock, a pending write, a rate limit); the same request can succeed later. | Wait briefly, then retry the same request (writes: reuse the same request_id). | agent | `repeat the read that failed` | 1 | yes |
+| This or another agent is making a change with the same tool on the same account right now. They go one at a time, so this one was not sent. | A temporary condition (a lock, a pending write, a rate limit); the same request can succeed later. | Wait briefly, then retry the same request (writes: reuse the same request_id). | agent | `repeat the read that failed` | 1 | yes |
 
-<a id="service_write_record_invalid"></a>
-### service_write_record_invalid
+<a id="service_write_not_recorded"></a>
+### service_write_not_recorded
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The record of changes (~/.gbrain/service-writes.json) can't be read, so GBrain can't tell what was already sent and sends no change. Reading still works. | The request itself was wrong or no longer matches the brain; nothing was changed. | Correct the request using the message above, then retry. | user | `repeat the read that failed` | 1 | no |
+| The note that keeps a change from being sent twice (~/.gbrain/service-writes/) couldn't be saved, so no change was sent. Reading still works. | The request itself was wrong or no longer matches the brain; nothing was changed. | Correct the request using the message above, then retry. | user | `repeat the read that failed` | 1 | no |
 
 <a id="service_write_unconfirmed"></a>
 ### service_write_unconfirmed

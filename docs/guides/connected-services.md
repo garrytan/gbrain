@@ -45,14 +45,16 @@ gbrain services allow tracker --account work --client codex --tools list_issues,
 
 This replaces the agent's earlier rule for the service, so name everything it may use. The question you approve says `CHANGE DATA`. The agent's own approval still works: GBrain marks these tools as changing data, whatever the service says.
 
-**A change is sent once.** Before GBrain sends it, it writes a note to `~/.gbrain/service-writes.json`: the time, the agent and the tool, never the content. If the answer is lost, nobody knows whether the change happened. That tool then stops working on that account, for every agent, because an agent often repeats a request in other words. Reading and other tools go on. The message names the account, the tool and the time, so you know what to look for in the service.
+**A change is sent once.** Before GBrain sends it, it saves a note in `~/.gbrain/service-writes/`: the time, the agent and the tool, never the content. The note goes away when the agent has the answer. Until then, no agent can use that tool on that account, so changes with one tool go one at a time.
+
+If the answer is lost, nobody knows whether the change happened. This also counts when the agent cancels, or closes the connection before the answer arrives. The tool then stays blocked, because an agent often repeats a request in other words. Reading and other tools go on. The message names the account, the tool and the time, so you know what to look for in the service.
 
 ```bash
 gbrain services writes             # what has an unknown result
 gbrain services clear-write <id>   # after you looked in the service itself
 ```
 
-GBrain can't stop a repeat when the service answered. If the service reports an error, or an agent asks for the same change again later, the agent decides, with your approval if it asks for one.
+GBrain can't stop a repeat after the service answered. If the service reports an error, or an agent asks for the same change again later, the agent decides, with your approval if it asks for one.
 
 ## Take access away
 
@@ -66,7 +68,7 @@ Each one works at the agent's next call. You don't have to restart anything.
 
 ## Rules
 
-- **A rule must match exactly:** person, brain, agent, service, account and tool. There are no wildcards. If the rules file (`~/.gbrain/services.json`) is damaged, no agent may use anything.
+- **A rule must match exactly:** person, brain, agent, service, account and tool. There are no wildcards. Names of agents, people and tools can't contain spaces or hidden characters, so the question you approve can't be made to look like another one. If the rules file (`~/.gbrain/services.json`) is damaged, no agent may use anything.
 - **Reading unless you say otherwise.** A tool that the service doesn't mark as read-only is refused, unless you named it in `--writes`. The service decides what it marks, so name only tools you know.
 - **Several brains:** name one with `--brain`, in the rule and in the agent's command. GBrain doesn't guess from the folder or the environment.
 - **Several people:** `--user` keeps their rules apart. Without it, the rule belongs to `owner`.

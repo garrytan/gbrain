@@ -4,5 +4,5 @@
 
 ### Added
 - `gbrain services allow --writes <tools>` names the tools an agent may use to change data. Every other tool that isn't read-only stays refused. Your agent sees these tools marked as changing data, so its own approval still asks.
-- GBrain keeps a note on disk before it sends a change. If the answer is lost, that tool stops on that account for every agent until you have checked the service and run `gbrain services clear-write <id>`. `gbrain services writes` shows what is open. Notes never hold the content of a change.
+- GBrain saves a note on disk before it sends a change, and changes with one tool go one at a time. If the answer is lost, that tool stops on that account for every agent until you have checked the service and run `gbrain services clear-write <id>`. `gbrain services writes` shows what is open. Notes never hold the content of a change.
 - When a service that was down answers again, an agent can get its tools back without a restart.
