@@ -39,7 +39,6 @@ import {
   renewDerivedCoverageLeaseSql,
   resetHeldDerivedCoverageForRetrySql,
   SHUTDOWN_POST_DISPATCH,
-  SHUTDOWN_RETRY,
   type DerivedCoverageOutcome,
   type DerivedCoverageRow,
   type DerivedCoverageWritePolicy,
@@ -347,7 +346,7 @@ export async function markUnmanagedInProcessFactsPending(
  * (claimAndReconcileFactsAttempt); a request timeout, a lost lock or a second interruption keeps the conservative hold.
  */
 export function postDispatchAbortCode(claimed: DerivedCoverageRow | null, ownShutdown: boolean): string {
-  return ownShutdown && claimed !== null && claimed.last_error_code !== SHUTDOWN_RETRY ? SHUTDOWN_POST_DISPATCH : 'aborted_post_dispatch';
+  return ownShutdown && claimed !== null && claimed.write_policy?.shutdown_retry_used !== true ? SHUTDOWN_POST_DISPATCH : 'aborted_post_dispatch';
 }
 
 /** An AbortError, or an error a provider client wrapped around one. */

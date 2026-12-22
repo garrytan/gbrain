@@ -479,7 +479,8 @@ export async function runFactsBackstop(
     // minions infra), preserving prior behavior + absorb-log visibility.
     const { isShortLivedCliProcess } = await import('./cli-process-mode.ts');
     const shortLived = isShortLivedCliProcess();
-    if (shortLived || ctx.durable) {
+    const { factsJobWillRun, signalFactsJobQueued } = await import('./drain-signal.ts');
+    if (shortLived || (ctx.durable && factsJobWillRun(ctx.engine))) {
       try {
         const { MinionQueue } = await import('../minions/queue.ts');
         const { createHash } = await import('node:crypto');
@@ -552,7 +553,7 @@ export async function runFactsBackstop(
             backoff_delay: 60_000,
           },
         );
-        if (!shortLived) (await import('./drain-signal.ts')).signalFactsJobQueued(ctx.engine);
+        if (!shortLived) signalFactsJobQueued(ctx.engine);
         return { mode: 'queue', enqueued: true, queueDepth: 0 };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -610,7 +611,9 @@ export async function runFactsBackstop(
     ctx = { ...ctx, model: queueModel, visibility: resolvedVisibility, policyHash: effectiveQueuePolicyHash };
     const { getFactsQueue } = await import('./queue.ts');
     const queue = getFactsQueue();
-    const enqueued = queue.enqueue(async (signal) => {
+    const { outsideSourceFilesystem } = await import('../minions/source-filesystem.ts');
+    // The extraction outlives the sync that queued it, so it must not inherit that sync's checkout lock.
+    const enqueued = outsideSourceFilesystem(() => queue.enqueue(async (signal) => {
       try {
         await runInProcessQueuedExtractionWithCoverage(ctx.engine, {
           unmanaged: pendingRes.unmanaged,
@@ -630,7 +633,7 @@ export async function runFactsBackstop(
         const { writeFactsAbsorbFailure } = await import('./absorb-log.ts');
         await writeFactsAbsorbFailure(ctx.engine, parsedPage.slug, err, ctx.sourceId);
       }
-    }, ctx.sessionId ?? parsedPage.slug);
+    }, ctx.sessionId ?? parsedPage.slug));
 
     if (enqueued < 0) {
       // -1 means the queue is shutting down OR cap-overflow drop fired.

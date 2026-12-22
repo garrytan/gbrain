@@ -6,9 +6,25 @@
  * job waits for its worker.
  */
 import type { BrainEngine } from '../engine.ts';
+import { queueWorkerAlive } from '../minions/no-worker.ts';
 
 const LISTENERS = Symbol('gbrain.factsJobQueued');
-type SignalHost = BrainEngine & { [LISTENERS]?: Set<() => void> };
+const DRAIN_OFF = Symbol('gbrain.factsDrainOff');
+type SignalHost = BrainEngine & { [LISTENERS]?: Set<() => void>; [DRAIN_OFF]?: boolean };
+
+/** Records whether the resident owner of this PGLite brain runs no facts drain (GBRAIN_SWEEP=0). */
+export function setFactsDrainOff(engine: BrainEngine, off: boolean): void {
+  (engine as SignalHost)[DRAIN_OFF] = off;
+}
+
+/**
+ * Whether something will run a facts-absorb job a long-lived process queues now: this PGLite brain's own drain, or a job
+ * worker registered on this host. Otherwise the caller extracts in-process, so the facts never wait on a worker nobody
+ * started. A worker on another host is not seen, and an unreadable worker registry counts as none.
+ */
+export function factsJobWillRun(engine: BrainEngine): boolean {
+  return engine.kind === 'pglite' ? (engine as SignalHost)[DRAIN_OFF] !== true : queueWorkerAlive('default') === true;
+}
 
 export function onFactsJobQueued(engine: BrainEngine, listener: () => void): () => void {
   const host: SignalHost = engine;

@@ -22,7 +22,7 @@ import { MinionQueue } from '../src/core/minions/queue.ts';
 import { runServe, type ServeOptions } from '../src/commands/serve.ts';
 import { _resetStdoutRedirectForTests } from '../src/core/console-prefix.ts';
 import { FACTS_DRAIN_MAX_GAP_MS, FACTS_DRAIN_TICK_MS, startFactsDrainScheduler } from '../src/core/facts/drain-scheduler.ts';
-import { signalFactsJobQueued } from '../src/core/facts/drain-signal.ts';
+import { factsJobWillRun, signalFactsJobQueued } from '../src/core/facts/drain-signal.ts';
 import type { FactsDrainRunResult } from '../src/core/facts/drain.ts';
 import { __resetFactsDrainNoticesForTests } from '../src/core/facts/drain.ts';
 import type { ChatResult } from '../src/core/ai/gateway.ts';
@@ -228,6 +228,7 @@ describe('#13122: a job queued in this process is drained soon', () => {
     off.signal();
     await wait(60);
     expect([stopped.runs, pg.runs, off.runs]).toEqual([[], [], []]);
+    expect([factsJobWillRun(stopped.engine), factsJobWillRun(off.engine)]).toEqual([true, false]);
     await pg.s.stop();
     await off.s.stop();
   });

@@ -2,6 +2,7 @@
  * #13122: facts owed by a sync or connector run must survive the long-lived process that ran it (PGLite + PostgreSQL 16).
  *
  * - a sync inside serve, MCP sync_brain (remote) and a connector publish leave one durable facts-absorb job and make no model call themselves
+ * - with nothing to run that job (no worker on Postgres, the drain off on PGLite), the process extracts itself, outside the sync's checkout lock
  * - a facts-absorb call our own shutdown interrupts is retried once, budget-counted; a second interruption or an unexplained crash is held
  * - a wrapped AbortError after dispatch counts as an aborted paid call, not a free deferral
  * - Cut C receipts: an in-progress completion keeps its write authority, an explicit completion must match the read revision, and both the
@@ -36,11 +37,13 @@ import {
   reconcileDueFactsPages,
 } from '../src/core/facts/durable-coverage.ts';
 import { __resetShortLivedCliForTests } from '../src/core/facts/cli-process-mode.ts';
+import { startFactsDrainScheduler } from '../src/core/facts/drain-scheduler.ts';
 import { getFactsQueue, __resetFactsQueueForTests } from '../src/core/facts/queue.ts';
 import { runFactsDrain, __resetFactsDrainNoticesForTests } from '../src/core/facts/drain.ts';
 import { buildJobContext } from '../src/core/minions/job-context.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
+import { registerWorker } from '../src/core/minions/worker-registry.ts';
 import { digest } from '../src/core/persistence/digest.ts';
 import { writerStamp } from '../src/core/persistence/writer-versions.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -64,6 +67,7 @@ for (const backend of testBackends()) {
     let home: string;
     let calls = 0;
     let n = 0;
+    let stopWorker: () => void = () => {};
 
     beforeAll(async () => {
       home = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-owed-facts-')));
@@ -91,9 +95,14 @@ for (const backend of testBackends()) {
       configureGateway({ chat_model: 'anthropic:claude-haiku-4-5', embedding_disabled: true, env: { ANTHROPIC_API_KEY: 'sk-ant-test' } } as never);
       calls = 0;
       __setChatTransportForTests(async () => { calls++; return chatReply(); });
+      // Postgres jobs need a worker; this one is only registered, runNextJob does its work.
+      if (backend === 'postgres') await withEnv({ GBRAIN_HOME: home }, async () => {
+        stopWorker = registerWorker({ pid: process.pid, queue: 'default', nice_requested: null, nice_effective: null, started_at: Date.now() });
+      });
     });
 
     afterEach(async () => {
+      stopWorker();
       await getFactsQueue().shutdown();
       __resetFactsQueueForTests();
       __resetFactsDrainNoticesForTests();
@@ -247,9 +256,9 @@ for (const backend of testBackends()) {
 
     test('a connector publish on an unmanaged brain leaves a durable job for the page it published', async () => {
       const page = await insertPage('meetings/connector-example');
-      await afterConnectorPublish(
+      await withEnv({ GBRAIN_HOME: home }, () => afterConnectorPublish(
         { engine, sourceId: 'default', managed: false, tag: 'example', summary: { pagesAffected: [page.slug] } } as never,
-        { noEmbed: true } as never);
+        { noEmbed: true } as never));
       await getFactsQueue().shutdown();
       expect(calls).toBe(0);
       expect((await jobs()).map(j => [j.status, j.data.slug, j.data.revision])).toEqual([['waiting', page.slug, page.revision]]);
@@ -257,6 +266,26 @@ for (const backend of testBackends()) {
       expect(calls).toBe(1);
       expect(await harborFacts()).toBe(1);
     });
+
+    test('with nothing to run a job, the process extracts itself and the facts land after the sync released its checkout lock', async () => {
+      stopWorker();
+      const drain = (sweep: string) => startFactsDrainScheduler(engine, { owner: 'serve', env: { GBRAIN_SWEEP: sweep }, setInterval: () => 0, clearInterval: () => {} }).stop();
+      if (backend === 'pglite') await drain('0');
+      try {
+        let answer!: () => void;
+        const syncEnded = new Promise<void>(resolve => { answer = resolve; });
+        __setChatTransportForTests(async () => { calls++; await syncEnded; return chatReply(); });
+        const sourceId = await meetingSync();
+        expect(await jobs()).toEqual([]);
+        answer();
+        await withEnv({ GBRAIN_HOME: home }, () => getFactsQueue().drainPending({ timeout: 10_000 }));
+        expect(calls).toBeGreaterThan(0);
+        expect(await engine.executeRaw("SELECT summary FROM ingest_log WHERE source_type = 'facts:absorb'")).toEqual([]);
+        expect(await aliceFacts(sourceId)).toBe(1);
+      } finally {
+        if (backend === 'pglite') await drain('1');
+      }
+    }, 60_000);
 
     test('a call interrupted by our own shutdown is retried once and lands', async () => {
       const page = await queuedPage('notes/shutdown-once');
@@ -283,6 +312,40 @@ for (const backend of testBackends()) {
       answering();
       expect(String((await runNextJob()).error?.message)).toContain('facts_coverage_ambiguous_held');
       expect(calls).toBe(2);
+    });
+
+    test('a free deferral between two shutdowns does not allow a third paid call', async () => {
+      const page = await queuedPage('notes/shutdown-defer-shutdown');
+      await interruptedRun();
+      const claimed = await claimAndReconcileFactsAttempt(engine, {
+        pageId: page.id, sourceId: 'default', slug: page.slug, readRevision: page.revision, extractableHash: page.hash,
+        policyHash: (await coverage(page.id)).policy_hash!, segmented: false, bodySha256: null, owner: 'w1',
+      });
+      if (claimed.action !== 'proceed') throw new Error(`expected proceed, got ${claimed.action}`);
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: page.id, pipeline: 'facts_backstop', readRevision: page.revision, attemptId: claimed.attemptId, outcome: 'deferred', errorCode: 'writer_lock_unavailable', retryDelayMs: 0,
+      });
+      await interruptedRun();
+      expect((await coverage(page.id)).last_error_code).toBe('aborted_post_dispatch');
+      answering();
+      expect(String((await runNextJob()).error?.message)).toContain('facts_coverage_ambiguous_held');
+      expect(calls).toBe(2);
+    });
+
+    test('new content, and an operator retry, each get their own shutdown retry', async () => {
+      const page = await queuedPage('notes/shutdown-retry-reset');
+      await interruptedRun();
+      answering();
+      expect((await runNextJob()).error).toBeNull();
+      expect((await coverage(page.id)).write_policy?.shutdown_retry_used).toBeUndefined();
+
+      const held = await queuedPage('notes/shutdown-retry-operator');
+      await interruptedRun();
+      await interruptedRun();
+      await runNextJob();
+      expect((await coverage(held.id)).outcome).toBe('ambiguous_held');
+      expect(await resetHeldDerivedCoverageForRetrySql(engine, { pageId: held.id, sourceId: 'default', expectedRevision: held.revision, mode: 'all' })).toBeTruthy();
+      expect((await coverage(held.id)).write_policy?.shutdown_retry_used).toBeUndefined();
     });
 
     test('a kill during the retry call holds; a kill before it was sent retries for free', async () => {

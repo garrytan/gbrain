@@ -17,7 +17,7 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
-import { onFactsJobQueued } from './drain-signal.ts';
+import { onFactsJobQueued, setFactsDrainOff } from './drain-signal.ts';
 import { runFactsDrain, type FactsDrainOwner, type FactsDrainRunResult } from './drain.ts';
 
 export const FACTS_DRAIN_TICK_MS = 10 * 60_000;
@@ -61,6 +61,7 @@ export function startFactsDrainScheduler(engine: BrainEngine, opts: FactsDrainSc
   const now = opts.now ?? Date.now;
   const run = opts.run ?? runFactsDrain;
   const enabled = engine.kind === 'pglite' && opts.env?.GBRAIN_SWEEP !== '0';
+  if (engine.kind === 'pglite') setFactsDrainOff(engine, !enabled);
   const abort = new AbortController();
   let lastRunAt = now();
   let lastTickAt = now();

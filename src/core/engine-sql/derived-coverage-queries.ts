@@ -812,6 +812,7 @@ export async function resetHeldDerivedCoverageForRetrySql(
               failure_budget_spent = 0,
               consecutive_failures = 0,
               last_error_code = NULL,
+              write_policy = write_policy - 'shutdown_retry_used',
               next_retry_at = NULL,
               first_pending_at = now(),
               dispatched_at = NULL,

@@ -28,6 +28,8 @@ export interface DerivedCoverageWritePolicy {
   origin_kind?: string;
   pending_revision?: string;
   claimed_revision?: string;
+  /** #13122: this content's one retry of a call our own shutdown interrupted was used. Outlives deferrals; dropped once the content or policy changes, is covered, or an operator retries. */
+  shutdown_retry_used?: true;
   authority_revision?: string;
   authority_extractable_hash?: string;
   authority_body_generation?: number;
@@ -126,6 +128,12 @@ function carriedClaimedRevision(existing: DerivedCoverageRow, readRevision: stri
   if (isContentCoveredOutcome(existing.outcome) || existing.write_policy?.authority_revision) return {};
   const original = existing.write_policy?.claimed_revision ?? existing.last_attempted_revision ?? existing.write_policy?.pending_revision;
   return original && original !== readRevision ? { claimed_revision: original } : {};
+}
+
+function withoutShutdownRetryUsed(policy: DerivedCoverageWritePolicy | null): DerivedCoverageWritePolicy | null {
+  if (!policy?.shutdown_retry_used) return policy;
+  const { shutdown_retry_used: _used, ...rest } = policy;
+  return rest;
 }
 
 export function policyScopeRevision(wp: DerivedCoverageWritePolicy | null | undefined): string | null {
@@ -326,9 +334,8 @@ export function transitionMarkPending(
 
   const mergePreservingClaimed = (policy: DerivedCoverageWritePolicy | null): DerivedCoverageWritePolicy | null => {
     if (!policy) return existing.write_policy;
-    return existing.write_policy?.claimed_revision
-      ? { claimed_revision: existing.write_policy.claimed_revision, ...policy }
-      : policy;
+    const { claimed_revision, shutdown_retry_used } = existing.write_policy ?? {};
+    return { ...(claimed_revision ? { claimed_revision } : {}), ...(shutdown_retry_used ? { shutdown_retry_used } : {}), ...policy };
   };
 
   if (isHeldOutcome(existing.outcome) && sameContentScope && samePolicy) {
@@ -813,8 +820,8 @@ export function transitionClaimLease(
       ? { claimed_revision: existing.write_policy?.claimed_revision ?? existing.last_attempted_revision }
       : {};
     const basePolicyWithoutClaimed: DerivedCoverageWritePolicy | null =
-      existing.write_policy && scopeChanged && !keepsClaimedRevision && 'claimed_revision' in existing.write_policy
-        ? (({ claimed_revision: _drop, ...rest }) => rest)(existing.write_policy)
+      existing.write_policy && scopeChanged && !keepsClaimedRevision
+        ? (({ claimed_revision: _revision, shutdown_retry_used: _used, ...rest }) => rest)(existing.write_policy)
         : existing.write_policy;
     const unmanagedPendingPolicy = !basePolicyWithoutClaimed?.authority_revision
       ? { pending_revision: input.readRevision }
@@ -1063,7 +1070,7 @@ export function transitionRecordOutcome(
         dispatched_at: null,
         provider_batch_ref: null,
         authority_request_id: (input.outcome === 'skipped_policy' || input.clearAuthority) ? null : base.authority_request_id,
-        write_policy: (input.outcome === 'skipped_policy' || input.clearAuthority) ? null : base.write_policy,
+        write_policy: (input.outcome === 'skipped_policy' || input.clearAuthority) ? null : withoutShutdownRetryUsed(base.write_policy),
         updated_at: clock.nowIso,
       },
       result: { applied: true, outcome: input.outcome },
@@ -1247,6 +1254,7 @@ export function transitionGrantShutdownRetry(
     || existing.in_flight_attempt_id !== attemptId
     || !isLiveLease(existing, clock.nowMs)
     || existing.last_error_code !== SHUTDOWN_POST_DISPATCH
+    || existing.write_policy?.shutdown_retry_used === true
     || existing.provider_batch_ref !== null
   ) {
     return { write: null, result: null };
@@ -1256,6 +1264,7 @@ export function transitionGrantShutdownRetry(
     outcome: 'pending',
     dispatched_at: null,
     last_error_code: SHUTDOWN_RETRY,
+    write_policy: { ...(existing.write_policy ?? {}), shutdown_retry_used: true },
     updated_at: clock.nowIso,
   };
   return { write: next, result: next };
