@@ -47,7 +47,7 @@ function readEnvRefusal(operation: string, holder: LockHolderInfo, differences: 
     ...(changed.length ? [`${list(changed)} ${changed.length > 1 ? 'have' : 'has'} a different value in each: use the serve's value here`] : []),
   ].join('. ');
   return opError('pglite_busy', `The running gbrain serve${holder.pid ? ` (PID ${holder.pid})` : ''} holds this brain, and ${operation} could answer differently there: ${list(differences.map(d => d.name))} differ${differences.length > 1 ? '' : 's'} between this shell and that server.`,
-    `${how}. Or call the ${operation} tool on the connected gbrain MCP server, which answers with the server's own settings. There is no need to stop the server.${operation === 'search' ? ' A keyword search (--match keyword) uses no provider, so provider keys may differ.' : ''}`,
+    `${how}. Or call the ${operation} tool on the connected gbrain MCP server, which answers with the server's own settings. There is no need to stop the server.${operation === 'search' ? ' A search with match set to keyword uses no provider, so provider keys may differ.' : ''}`,
     { reason: 'live_serve', detail: `read_env_differs=${differences.map(d => d.name).join(',')}`, retryable: false, docs: 'docs/ENGINES.md#pglite-live-serve' });
 }
 
