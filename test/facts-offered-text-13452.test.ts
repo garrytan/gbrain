@@ -20,6 +20,9 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { __resetShortLivedCliForTests, markShortLivedCliProcess } from '../src/core/facts/cli-process-mode.ts';
 import { __resetFactsDrainNoticesForTests } from '../src/core/facts/drain.ts';
 import { __resetFactsQueueForTests, getFactsQueue } from '../src/core/facts/queue.ts';
+import { runMeetingsSync } from '../src/core/meetings/meetings-source.ts';
+import { parseMeetingsSourceConfig } from '../src/core/meetings/source-config.ts';
+import type { MeetingProvider, MeetingRecord } from '../src/core/meetings/types.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { MinionWorker } from '../src/core/minions/worker.ts';
@@ -192,6 +195,30 @@ for (const backend of testBackends()) {
       git('add', '-A');
       git('commit', '-qm', 'tag');
       await withEnv({ GBRAIN_HOME: home }, () => runSync(engine, ['--source', 'default', '--no-pull', '--no-embed', '--no-extract']));
+      await drainTwice();
+      expect(sent).toEqual([]);
+    }, 60_000);
+
+    test('a connector sync with --no-extract ends the offer when only the link of a meeting changed', async () => {
+      const now = Date.parse('2026-06-15T12:00:00Z');
+      const meeting: MeetingRecord = { id: 'mtg-aaa111', title: 'Weekly planning', startedAt: '2026-06-14T09:00:00Z', durationSec: 1800,
+        attendees: [{ email: 'alice@example.invalid', name: 'Alice Example' }, { email: 'bob@example.invalid', name: 'Bob Example' }],
+        organizerEmail: 'alice@example.invalid', summary: `${OFFERED} ${OFFERED}`, actionItems: [], keywords: [], transcript: null, url: null, isFinal: true };
+      const provider: MeetingProvider = {
+        name: 'fireflies',
+        probe: async () => ({ userId: 'user-1', email: 'alice@example.invalid', name: 'Alice Example' }),
+        listMeetings: async ({ fromDate, toDate, skip }) => skip === 0 && meeting.startedAt >= fromDate && meeting.startedAt < toDate ? [meeting] : [],
+        fetchMeeting: async () => ({ ...meeting }),
+      };
+      const config = { kind: 'meetings', m_provider: 'fireflies', m_record: 'database', federated: false };
+      await engine.executeRaw("DELETE FROM sources WHERE id = 'meetings-example'");
+      await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('meetings-example', 'meetings-example', $1::text::jsonb)", [JSON.stringify(config)]);
+      const syncMeetings = (opts: { noExtract: boolean; full?: boolean }) => withEnv({ GBRAIN_HOME: home }, () =>
+        runMeetingsSync(engine, 'meetings-example', parseMeetingsSourceConfig(config, ''), { noEmbed: true, noSchemaPack: true, ...opts }, { provider, now: () => now }));
+      await syncMeetings({ noExtract: false });
+      expect(await jobs()).toEqual([{ status: 'waiting', error_text: null, skipped: null }]);
+      meeting.url = 'https://meetings.example.invalid/view/mtg-aaa111';
+      expect((await syncMeetings({ noExtract: true, full: true })).modified).toBe(1);
       await drainTwice();
       expect(sent).toEqual([]);
     }, 60_000);
