@@ -30,6 +30,7 @@ import { dirname } from 'path';
 import { loadConfig, toEngineConfig, gbrainPath } from '../core/config.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import type { BrainEngine } from '../core/engine.ts';
+import { adoptBrainFtsLanguage } from '../core/fts-language-stamp.ts';
 import { BrainWriter } from '../core/output/writer.ts';
 import {
   getDefaultRegistry,
@@ -851,6 +852,7 @@ async function connect(): Promise<BrainEngine> {
   }
   const engine = await createEngine(toEngineConfig(config));
   await engine.connect(toEngineConfig(config));
+  await adoptBrainFtsLanguage(engine);
   return engine;
 }
 

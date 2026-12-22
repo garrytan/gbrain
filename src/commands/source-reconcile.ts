@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
+import { adoptBrainFtsLanguage } from '../core/fts-language-stamp.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { flushDirectory } from '../core/fs-durable.ts';
 import { finishCliTeardown, setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
@@ -287,6 +288,7 @@ export async function runReconcileCli(args: string[], connected?: BrainEngine): 
           owned = await createEngine(toEngineConfig(config));
         }
         await owned.connect(toEngineConfig(config));
+        await adoptBrainFtsLanguage(owned);
       }
       const engine = isPreview
         ? (await import('../core/read-only-engine.ts')).createReadOnlyEngine(connected ?? owned!, 'source-reconcile:' + parsed.operation)

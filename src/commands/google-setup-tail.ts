@@ -12,6 +12,7 @@
  */
 
 import type { BrainEngine } from '../core/engine.ts';
+import { adoptBrainFtsLanguage } from '../core/fts-language-stamp.ts';
 import { deriveSourceId } from '../core/google/types.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 
@@ -41,6 +42,7 @@ export async function runGoogleSetupTail(input: SetupTailInput): Promise<void> {
   const engineConfig = toEngineConfig(cfg);
   const engine: BrainEngine = await createEngine(engineConfig);
   await engine.connect(engineConfig);
+  await adoptBrainFtsLanguage(engine);
   try {
     // ── Step 2: source registration (idempotent) ──
     const rows = await engine.executeRaw<{ id: string; config: unknown }>(

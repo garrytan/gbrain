@@ -4,8 +4,8 @@
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  * 1. Protects: keyword search from a process without the variable finds words of a Portuguese brain, through the CLI,
- *    a mount and a schema replay, which also keeps the trigger functions Portuguese; a set variable still wins; a
- *    database without the schema leaves the default.
+ *    a mount, a command or hook that opens its own connection, and a schema replay, which also keeps the trigger
+ *    functions Portuguese; a set variable still wins; a database without the schema leaves the default.
  * 2. Fails when: a startup path skips adoptBrainFtsLanguage, so queries (or initSchema's templates) use 'english'.
  * 3. Existing coverage: test/fts-language*.test.ts set the variable in the process under test.
  * 4. Seams: none. PGLite always, Postgres when DATABASE_URL is set (test/postgres-unit-arms.txt lane).
@@ -13,10 +13,12 @@
  * Serial: the language is process-wide state.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runGoogleSetupTail } from '../src/commands/google-setup-tail.ts';
 import { loadRegistry } from '../src/core/brain-registry.ts';
+import { disposeReflex, getDirectPostgresEngine } from '../src/core/context/reflex.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { adoptBrainFtsLanguage } from '../src/core/fts-language-stamp.ts';
 import { getFtsLanguage, resetFtsLanguageCache } from '../src/core/fts-language.ts';
@@ -111,6 +113,28 @@ for (const backend of testBackends()) {
         await registry.disconnectAll();
         if (!databaseUrl) await engine.connect({ database_path: mount.database_path as string });
       }
+    }, 60_000);
+
+    test('gbrain google setup, which opens its own connection, imports in the brain\'s language', async () => {
+      if (!databaseUrl) await engine.disconnect();
+      mkdirSync(join(home, '.gbrain'), { recursive: true });
+      writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify(mount));
+      try {
+        await withEnv({ ...UNSET, GBRAIN_HOME: home, HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+          await expect(runGoogleSetupTail({ account: 'alice@example.com', json: true, args: [] })).rejects.toThrow('alice@example.com');
+          expect(getFtsLanguage()).toBe('portuguese');
+        });
+      } finally {
+        if (!databaseUrl) await engine.connect({ database_path: mount.database_path as string });
+      }
+    }, 60_000);
+
+    if (databaseUrl) test('an agent hook that opens Postgres itself searches in the brain\'s language', async () => {
+      await withEnv(UNSET, async () => {
+        const direct = await getDirectPostgresEngine({ engine: 'postgres', database_url: mount.database_url as string });
+        try { expect(await slugs(direct!, 'brincar')).toEqual(['notes/parque']); }
+        finally { await disposeReflex(); }
+      });
     }, 60_000);
   });
 }

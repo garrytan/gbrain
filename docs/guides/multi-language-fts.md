@@ -113,6 +113,9 @@ command runs, or Postgres will reject the trigger recreation with
 - `GBRAIN_FTS_LANGUAGE` is needed to create a brain in another language and to
   change it. Elsewhere, leave it unset or set it to the brain's language: a
   different value searches the index with the wrong tokenizer.
+- Before this default, a process without the variable saved page titles and
+  timelines in `english`. If one wrote to a brain in another language, run
+  `gbrain reindex-search-vector --yes` once.
 - To go back to English, set the variable:
   `GBRAIN_FTS_LANGUAGE=english gbrain reindex-search-vector --yes`. Without it,
   the command rebuilds the index in the brain's current language.
