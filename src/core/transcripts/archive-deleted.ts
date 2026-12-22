@@ -11,6 +11,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
+import { git } from '../git/git-run.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { effectiveSource, ledgerKey, readArchiveLedger, writeLedger, type ArchiveLedgerEntry, type ArchiveRunResult } from './archive.ts';
 
@@ -43,8 +44,29 @@ type DayId = Pick<ArchiveLedgerEntry, 'harness' | 'conversation_key_hash' | 'day
 export const dayKey = (day: DayId) => `${day.harness}.${day.conversation_key_hash}.${day.day}`;
 
 /**
- * Of the recorded days, those whose first page is gone, or with `everyPart`, any of their pages. In a git checkout
- * (`root`) the file decides, because the page can be one sync behind it; a page deleted in the brain is gone either way.
+ * Of these pages whose file is not in the checkout, those Git has a say about: `tracked` still belongs to the current
+ * commit (an unfinished clone, a sparse checkout, an uncommitted removal), `removed` was taken out by a commit, also one
+ * another computer made. A checkout without a readable commit says nothing.
+ */
+function missingFiles(root: string, slugs: string[]): { tracked: Set<string>; removed: Set<string> } {
+  const files = [...new Set(slugs)].map(slug => `${slug}.md`);
+  const list = (args: string[], of: string[]): Set<string> => {
+    const out = new Set<string>();
+    for (let i = 0; i < of.length; i += 500) {
+      const run = git(root, ['--literal-pathspecs', ...args, '--', ...of.slice(i, i + 500)]);
+      if (run.code === 0) for (const file of run.stdout.split('\0')) if (file) out.add(file.trim().replace(/\.md$/, ''));
+    }
+    return out;
+  };
+  const tracked = list(['ls-tree', '-z', '--name-only', 'HEAD'], files);
+  return { tracked, removed: list(['log', '-z', '--relative', '--no-renames', '--diff-filter=D', '--name-only', '--format=', 'HEAD'], files.filter(file => !tracked.has(file.slice(0, -'.md'.length)))) };
+}
+
+/**
+ * Of the recorded days, those whose first page is gone, or with `everyPart`, any of their pages. The brain decides. In a
+ * git checkout (`root`) the brain can be one sync behind, so there a file that a commit removed is gone too, and a page
+ * the brain does not have is not gone while the current commit holds its file. A file that is only missing proves
+ * nothing: its folder may not be there.
  */
 export async function deletedDays(engine: BrainEngine, days: ArchiveLedgerEntry[], root: string | null, everyPart = false): Promise<Set<ArchiveLedgerEntry>> {
   const slugsOf = (day: ArchiveLedgerEntry) => (everyPart ? partsOf(day) : [day.slug!]);
@@ -53,9 +75,14 @@ export async function deletedDays(engine: BrainEngine, days: ArchiveLedgerEntry[
   for (const sourceId of new Set(recorded.map(day => day.source_id))) {
     const own = recorded.filter(day => day.source_id === sourceId);
     const states = await pageStates(engine, sourceId, own.flatMap(slugsOf));
+    const absent = new Set(root ? own.flatMap(slugsOf).filter(slug => states.get(slug) !== 'deleted' && !existsSync(join(root, `${slug}.md`))) : []);
+    const files = root && absent.size ? missingFiles(root, [...absent]) : null;
+    const removed = (slug: string) => {
+      if (!root) return !states.has(slug);
+      return states.has(slug) ? !!files?.removed.has(slug) : absent.has(slug) && !files?.tracked.has(slug);
+    };
     // A row of an update accepted by an earlier release does not say that the day was saved before; its deleted page does.
-    const gone = (day: ArchiveLedgerEntry, slug: string) => states.get(slug) === 'deleted'
-      || (savedParts(day) > 0 && (root ? !existsSync(join(root, `${slug}.md`)) : !states.has(slug)));
+    const gone = (day: ArchiveLedgerEntry, slug: string) => states.get(slug) === 'deleted' || (savedParts(day) > 0 && removed(slug));
     const missing = own.filter(day => slugsOf(day).some(slug => gone(day, slug)));
     const moved = await movedDays(engine, sourceId, missing);
     for (const day of missing) if (!moved.has(day)) out.add(day);
