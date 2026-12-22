@@ -432,6 +432,7 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
               throw error instanceof LiveServeLockError ? error : new LegacyOwnerUnverifiedError(canonical, typeof metadata?.pid === 'number' ? metadata.pid : null, LEGACY_UNVERIFIED_WHY[unverified]);
             }
             if (isProcessAlive(metadata!.pid!)) throw busy(lockDir);
+            await runProcessPgliteCreateGuard(canonical, 'taking-over');
             reaped = true;
           }
         }

@@ -15,7 +15,7 @@ import { configPath, gbrainPath, isThinClient, loadConfigFileOnly } from '../../
 import { tryLoadConfig } from '../../cli/safe-config.ts';
 import { inspectPgliteDatabasePath } from '../../core/pglite-path-guard.ts';
 import { opError, OperationError } from '../../core/ops/contract.ts';
-import { installPgliteCreateGuard } from '../../core/pglite-create-guard.ts';
+import { installPgliteCreateGuard, type PgliteLockStage } from '../../core/pglite-create-guard.ts';
 import { pgliteLockDirFor } from '../../core/pglite-lock.ts';
 import { registeredManagedRoots } from '../../core/persistence/root-registry.ts';
 import { configuredEngine } from '../init-existing-engine.ts';
@@ -26,7 +26,7 @@ import { probeStatus, statusFix, type StatusModeState } from '../../mcp/status-m
  * PGLite's own `PG_VERSION` marker (an empty mount point an unmounted drive leaves, or a folder holding only
  * stray files). A path that is a plain file (a graduated brain's tombstone) is not this check's to judge.
  */
-function connectWouldCreate(dir: string): boolean {
+export function connectWouldCreate(dir: string): boolean {
   // One stat, no existence pre-test: a path that cannot be stat'ed (gone, or vanished mid-check as a drive unmounts) is
   // refused as missing, never read as "the brain is there".
   let st;
@@ -199,13 +199,13 @@ export function refuseRecreatingBrain(dir: string, command: string, locked: bool
  * no earlier lock folder is in the way (`acquireLock` may refuse over one and try again, having built nothing). Without that
  * record a first use cannot be told from an unmounted drive, so a datastore nobody asked for is not built.
  */
-export function guardDatastoreOpen(dir: string, command: string, locked: boolean): void {
-  refuseRecreatingBrain(dir, command, locked);
+export function guardDatastoreOpen(dir: string, command: string, locked: PgliteLockStage): void {
+  refuseRecreatingBrain(dir, command, locked !== false);
   const lockDir = join(dir, '.gbrain-lock');
   const present = !connectWouldCreate(dir);
   if (present) seenDatastores.add(dir);
   const asked = consentedCreates.has(lockDir);
-  if (!(present || (locked && !existsSync(lockDir))) || !(asked || isConfiguredBrain(dir))) return;
+  if (!(present || (locked && (locked === 'taking-over' || !existsSync(lockDir)))) || !(asked || isConfiguredBrain(dir))) return;
   if (!recordOpened(dir) && !present && !asked) throw refusalFor(configuredBrains.get(lockDir)!, command);
 }
 

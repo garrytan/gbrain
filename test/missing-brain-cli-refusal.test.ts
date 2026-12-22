@@ -5,7 +5,7 @@
  * Real CLI subprocesses with a hermetic home; one brain is initialised and moved aside per case.
  */
 import { afterAll, beforeAll, describe, expect, test as testRaw } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { statusReasonForError } from '../src/commands/serve-status.ts';
@@ -15,6 +15,7 @@ import { guardDatastoreOpen } from '../src/commands/doctor/missing-brain.ts';
 import { setProcessPgliteCreateGuard } from '../src/core/pglite-create-guard.ts';
 import { acquireLock, releaseLock } from '../src/core/pglite-lock.ts';
 import { runCli } from './helpers/cli-spawn.ts';
+import { deadPid } from './helpers/dead-pid.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const test = (name: string, fn: () => Promise<void>) => testRaw(name, fn, 300_000);
@@ -314,6 +315,19 @@ describe('#12353 the first run after an upgrade, when this home has no record of
     const r = await run(['stats']);
     expect(r.stdout + r.stderr).toContain('brain_missing');
     expect(existsSync(path)).toBe(false); // the lock file taken for the check may stay
+    // A dead owner's lock from before the kernel lock, left in the folder under the mount: taking it over must not skip the check.
+    const stale = join(path, '.gbrain-lock');
+    mkdirSync(stale, { recursive: true });
+    const linux = process.platform === 'linux';
+    writeFileSync(join(stale, 'lock'), JSON.stringify({ pid: deadPid(), acquired_at: 1, pid_ns: linux ? readlinkSync('/proc/self/ns/pid') : null, boot_id: linux ? readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() : null }));
+    const taken = await run(['stats']);
+    expect(taken.stdout + taken.stderr).toContain('brain_missing');
+    expect(existsSync(join(path, 'PG_VERSION'))).toBe(false);
+    rmSync(path, { recursive: true });
+    // The command the refusal names builds a new brain there.
+    const asked = await run(['init', '--pglite', '--no-embedding', '--db-only', '--path', path]);
+    expect(asked.exitCode, asked.stderr).toBe(0);
+    expect(existsSync(join(path, 'PG_VERSION'))).toBe(true);
   });
 
   test('init --prefer-postgres falling back to PGLite leaves the same record as init --pglite', async () => {

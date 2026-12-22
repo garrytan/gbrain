@@ -41,16 +41,15 @@ export function reportKeptRustBrain(config: GBrainConfig, jsonOutput: boolean): 
  * asks for a brain there, so init builds a new one and says so; a plain re-run asks for nothing and is refused.
  */
 export async function admitPgliteInitPath(dir: string, explicit: boolean, jsonOutput: boolean): Promise<void> {
-  const { consentToCreateDatastore, isConfiguredBrain, refuseRecreatingBrain } = await import('./doctor/missing-brain.ts');
+  const { connectWouldCreate, consentToCreateDatastore, isConfiguredBrain, refuseRecreatingBrain } = await import('./doctor/missing-brain.ts');
   const canonical = dirname(pgliteLockDirFor(dir));
-  let replacing = false;
   try {
     refuseRecreatingBrain(canonical, 'init', true);
   } catch (error) {
     if (!(error instanceof OperationError)) throw error;
     if (!explicit) exitCliError(error, 'init', { json: jsonOutput, legacy: { status: 'error', reason: error.reason, message: error.message } });
     console.error(`[init] The brain that was at ${dir} is not there; creating a new, empty one. Notes from the old brain are not in it.`);
-    replacing = true;
   }
-  if (replacing || !isConfiguredBrain(canonical)) consentToCreateDatastore(dir);
+  // A brain that is there now was not asked to be replaced, should it go while init waits for its lock.
+  if ((explicit && connectWouldCreate(canonical)) || !isConfiguredBrain(canonical)) consentToCreateDatastore(dir);
 }

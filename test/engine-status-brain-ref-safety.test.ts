@@ -56,8 +56,8 @@ describe('the PGLite lock is unchanged', () => {
       registerPgliteReopen: digest(functionText(lifecycle, 'export function registerPgliteReopen(')),
       notifyPgliteOpened: digest(functionText(lifecycle, 'export function notifyPgliteOpened(')),
     }).toEqual({
-      // acquireLock and inspectHolderMetadata changed on purpose: GST-5088 verifies the kernel-v1 OS lock during read-only holder inspection (preventing stale post-SIGKILL serve metadata on PID reuse) and retries once on a transient LiveServeLockError miss; GST-6295 waits with bounded backoff when a held serve wrote a fresh owner-matched .gbrain-lock/closing hint instead of failing fast mid-teardown; #12353 asks the CLI's create guard before the wait and again under the kernel lock. The other digests stay master's.
-      acquireLock: '4fd3acb28b37979f',
+      // acquireLock and inspectHolderMetadata changed on purpose: GST-5088 verifies the kernel-v1 OS lock during read-only holder inspection (preventing stale post-SIGKILL serve metadata on PID reuse) and retries once on a transient LiveServeLockError miss; GST-6295 waits with bounded backoff when a held serve wrote a fresh owner-matched .gbrain-lock/closing hint instead of failing fast mid-teardown; #12353 asks the CLI's create guard before the wait, again under the kernel lock, and as it takes over a dead owner's older lock folder. The other digests stay master's.
+      acquireLock: 'b3e96ab781ea4e09',
       acquireKernelLockOnly: '032f1bcef451a37c',
       releaseLock: 'ba777d1371424ba4',
       inspectHolderMetadata: '300b297dba3a8d26',
