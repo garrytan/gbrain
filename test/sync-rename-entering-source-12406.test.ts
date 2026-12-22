@@ -351,6 +351,33 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
       expect(await events(old.id)).toBe(1);
     }, 120_000);
 
+    for (const [what, replace] of [
+      ['a symlink', () => { rmSync(join(repo, 'archive/plan.md')); symlinkSync('notes.md', join(repo, 'archive/plan.md')); }],
+      ['a draft', () => write('archive/plan.md', '---\nslug: wrong-slug\n---\n# Draft\n\nAn unrelated draft.\n')],
+    ] as const) test(`${what} that stands in for the waiting file for one sync, uncommitted, does not end its rename`, async () => {
+      write('archive/old.md', original);
+      commit('an old page');
+      await sync(archive, 'archive');
+      const old = (await pages(archive)).find(page => page.source_path === 'old.md')!;
+      await addEvent(old.id);
+      move('archive/old.md', 'archive/plan.md');
+      commit('rename it');
+      expect((await sync(archive, 'archive')).held).toMatchObject([{ path: 'plan.md' }]);
+      write('archive/old.md', original);
+      commit('keep a copy at the old path');
+      replace();
+      await sync(archive, 'archive');
+      git('restore', 'archive/plan.md');
+      write('archive/plan.md', fixed);
+      commit('fix it');
+      await sync(archive, 'archive');
+      git('rm', '-q', 'archive/old.md');
+      commit('remove the copy');
+      await sync(archive, 'archive', { full: true });
+      expect((await pages(archive)).find(page => page.source_path === 'plan.md')?.id).toBe(old.id);
+      expect(await events(old.id)).toBe(1);
+    }, 120_000);
+
     test('an identical copy of a file hidden by a sparse checkout keeps the page when the hidden file is removed', async () => {
       const text = '---\nid: note-example\n---\n# Note\n\nThe archived note.\n';
       write('archive/away/note.md', text);

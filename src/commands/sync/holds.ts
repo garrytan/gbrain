@@ -340,14 +340,15 @@ export async function wouldHoldFields(engine: BrainEngine, holds: LegacyHolds | 
 
 /**
  * #12406: a held rename was undone when its from-path is committed again with the page's own id, title and text, and the
- * file at its to-path shares none of them. The hold then no longer moves the page onto that unrelated file. Short of this
- * proof (a new or edited file at the from-path, a to-path that moved on, a page too large to compare) the rename stays pending.
+ * file committed at its to-path shares none of them. The hold then no longer moves the page onto that unrelated file. Short of
+ * this proof (either file missing or edited since HEAD, a new file at the from-path, a page too large to compare) the rename
+ * stays pending.
  */
 export async function forgetUndoneRenames(engine: BrainEngine, holds: LegacyHolds, root: string): Promise<void> {
   const existing = holds.existing as Map<string, GitHoldRecord>;
   for (const [path, record] of existing) {
     const { rename_from: origin, ...meta } = record.meta;
-    if (!origin || isCodeFilePath(path) || !isUnchangedSinceHead(root, origin.sourcePath)) continue;
+    if (!origin || isCodeFilePath(path) || ![origin.sourcePath, path].every(at => isUnchangedSinceHead(root, at))) continue;
     const page = await engine.getPage(origin.slug, { sourceId: holds.sourceId });
     if (page?.id !== origin.pageId || page.body_storage === 'segmented') continue;
     const [before, now] = [origin.sourcePath, path].map(at => pageFacts(root, at));
