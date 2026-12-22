@@ -46,13 +46,19 @@ export async function managedBrain(run: (brain: ManagedBrain) => Promise<void>,
  * the checkout next starts from pages whose files are committed. A put returns once its row commits; its Git publication
  * lands later, and `disposePersistenceConsumer` right after the put can leave the file untracked: a working-tree-only
  * page, which a later full pass deletes once its file is gone (a different case from a page whose file left Git's checkout).
+ * A multi-page effect commits one page after another, so the limit restarts whenever one moves on to its next page.
  */
 export async function settleManagedGitEffects(engine: BrainEngine, sourceId = 'default'): Promise<void> {
-  const deadline = performance.now() + testWaitMs(30_000);
+  let deadline = performance.now() + testWaitMs(30_000);
+  let position = '';
   for (;;) {
     await runPersistenceEffects(engine, { engine: engine.kind }, { hostId: localHostId(), limit: 10 });
-    const open = await engine.executeRaw("SELECT 1 FROM persistence_effects WHERE source_id=$1 AND kind='git' AND state<>'committed'", [sourceId]);
+    const open = await engine.executeRaw<{ position: string }>(
+      `SELECT concat_ws(' ', id, data->>'after_slug', data->>'deleted_target_done') AS position
+         FROM persistence_effects WHERE source_id=$1 AND kind='git' AND state<>'committed' ORDER BY id`, [sourceId]);
     if (!open.length) return;
+    const now = open.map(effect => effect.position).join('\n');
+    if (now !== position) { position = now; deadline = performance.now() + testWaitMs(30_000); }
     if (performance.now() > deadline) throw new Error(`${open.length} Git effect(s) of ${sourceId} still open after the wait`);
     await Bun.sleep(50);
   }
