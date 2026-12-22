@@ -34,6 +34,8 @@ const lastCommit = async (engine: BrainEngine) => (await engine.executeRaw<{ las
 const embed = (engine: BrainEngine, paths: string[]) => engine.executeRaw(`UPDATE content_chunks SET embedded_at=now(), embedding=(SELECT ('['||string_agg('0.1',',')||']')::vector
     FROM generate_series(1,(SELECT atttypmod FROM pg_attribute WHERE attrelid='content_chunks'::regclass AND attname='embedding')))
   WHERE page_id IN (SELECT id FROM pages WHERE source_path=ANY($1::text[]))`, [paths]);
+const embeddedCode = async (engine: BrainEngine) => (await engine.executeRaw<{ path: string }>(`SELECT DISTINCT p.source_path AS path FROM pages p JOIN content_chunks c ON c.page_id=p.id
+  WHERE c.embedding IS NOT NULL AND p.source_path=ANY($1::text[]) ORDER BY 1`, [CODE])).map(row => row.path);
 const patchObligations = (engine: BrainEngine, patch: Record<string, unknown>) => engine.executeRaw(
   `UPDATE op_checkpoints SET completed_keys=jsonb_build_array(jsonb_set(completed_keys->0,'{obligations}',(completed_keys->0->'obligations')||$2::text::jsonb)) WHERE op=$1`,
   [MANAGED_SYNC_PASS_OP, JSON.stringify(patch)]);
@@ -51,6 +53,7 @@ for (const backend of testBackends()) {
     expect((await sync(engine)).status).toBe('first_sync');
     for (const embedded of [[], CODE.slice(0, 1), CODE]) {
       await embed(engine, embedded);
+      expect(await embeddedCode(engine)).toEqual([...embedded].sort());
       expect({ embedded: embedded.length, ...await sync(engine, true) }).toEqual({ embedded: embedded.length, status: 'synced', reason: null, remaining: 0 });
       expect(await sync(engine)).toEqual({ status: 'up_to_date', reason: null, remaining: 0 });
     }
