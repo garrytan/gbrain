@@ -193,7 +193,9 @@ const fromPair = (status: string) => (status === 'stale' ? 'superseded' : status
 function pairOf(row: TrustProposalRow): PairProposal | null {
   if ((row.action !== 'supersede_fact') || row.related_id === null) return null;
   const supersede = row.after_state.supersede as { before?: unknown; after?: unknown } | undefined;
+  const filed = (row.before_state.visibility as { from?: unknown } | undefined)?.from;
   return {
+    ...(typeof filed === 'string' ? { filed_visibility: filed } : {}),
     id: row.id, source_id: row.source_id, old_fact_id: row.target_id, new_fact_id: row.related_id, status: toPair(row.status) as PairProposal['status'],
     before_state: supersede?.before ? JSON.stringify(supersede.before) : null, after_state: supersede?.after ? JSON.stringify(supersede.after) : null,
   };

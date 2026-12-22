@@ -43,7 +43,7 @@ import type { WriteReceipt } from '../persistence/types.ts';
 import { cliRenderContext } from '../agent-output.ts';
 import { pollCommand } from '../persistence/write-wait.ts';
 import { noteBelief } from '../belief/ledger.ts';
-import { beliefStreamSlugs, lockedBeliefBatch } from '../belief/writers.ts';
+import { lockedBeliefBatch } from '../belief/writers.ts';
 import { fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody, type StoredBody } from './file-body-guard.ts';
 
 export const DECIDE_PROPOSAL_OPERATION = 'decide_proposal';
@@ -87,7 +87,9 @@ export interface ProposalActionResult {
  * trust_proposals, trust/supersede-handlers.ts TRUST_PAIR_STORE). `onAccept` /
  * `onUndo` run inside the same transaction after the facts change.
  */
-export type PairProposal = Pick<ProposalRow, 'id' | 'source_id' | 'old_fact_id' | 'new_fact_id' | 'status' | 'before_state' | 'after_state'>;
+export type PairProposal = Pick<ProposalRow, 'id' | 'source_id' | 'old_fact_id' | 'new_fact_id' | 'status' | 'before_state' | 'after_state'>
+  /** Both facts' visibility when the proposal was filed, where the store recorded it: a trust proposal whose accept widens the new fact. */
+  & { filed_visibility?: string };
 export interface PairProposalStore {
   name: string;
   get(engine: BrainEngine, id: number, lock?: boolean): Promise<PairProposal | null>;
@@ -195,16 +197,20 @@ export function planUndoFence(body: string, fence: FenceState, after: FenceState
  * the pair, so it does not refuse. A proposal accepted before the scope was recorded refuses when the pair no longer
  * matches in a way that could revive a fact that now belongs to someone else or became more visible.
  */
-export function undoRefusal(state: { before: SupersedeState; after: SupersedeState }, oldF: PairFact | null, newF: PairFact | null): string | null {
+export function undoRefusal(state: { before: SupersedeState; after: SupersedeState }, oldF: PairFact | null, newF: PairFact | null,
+  proposal?: Pick<PairProposal, 'source_id' | 'filed_visibility'>): string | null {
   if (!oldF || !newF) return 'fact_missing';
   const { old, new: fresh } = state.after;
   const samePerson = oldF.entity_slug === newF.entity_slug;
-  const recorded = (f: FactFields): FactFields => samePerson && old.entity_slug === fresh.entity_slug ? { ...f, entity_slug: undefined } : f;
+  const renamed = samePerson && !!oldF.entity_slug && !!old.entity_slug && old.entity_slug === fresh.entity_slug;
+  const recorded = (f: FactFields): FactFields => renamed ? { ...f, entity_slug: oldF.entity_slug } : f;
   if (!sameFields(factFields(oldF), recorded(old))) return 'old_fact_changed';
   if (!sameFields(factFields(newF), recorded(fresh))) return 'new_fact_changed';
-  if (old.source_id === undefined && (!samePerson || oldF.source_id !== newF.source_id
-    || (oldF.visibility !== newF.visibility && oldF.visibility !== 'private'))) return 'pair_scope_changed';
-  return null;
+  if (old.source_id !== undefined) return null;
+  const sourceId = proposal?.source_id ?? oldF.source_id;
+  const exposed = proposal?.filed_visibility !== undefined ? oldF.visibility !== proposal.filed_visibility
+    : oldF.visibility !== newF.visibility && oldF.visibility !== 'private';
+  return !samePerson || oldF.source_id !== sourceId || newF.source_id !== sourceId || exposed ? 'pair_scope_changed' : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -215,12 +221,18 @@ const pairChanged = (id: number, during: string) => opError('revision_conflict',
   `Proposal ${id} or its facts changed while ${during} was prepared, so nothing was applied. Review its current status, then decide it again if it still applies.`,
   { fix: proposalsFix(`Shows proposal ${id}'s current status, read-only.`) });
 
+/** The pages whose keys an action holds: each fact's page (its belief stream) and its person, which a rename of the person also holds. */
+const pairPages = (...facts: Array<PairFact | null>): string[] =>
+  [...new Set(facts.flatMap((f) => f ? [f.source_markdown_slug, f.entity_slug] : []).filter((slug): slug is string => !!slug))];
+
 /**
- * #12003: both facts, locked for the rest of `tx`, are still exactly the ones the action was planned from, and a planned
- * accept still applies (a fact can end by the clock alone). Locked in id order, so two
- * actions on the same facts in opposite roles cannot deadlock.
+ * #12003: the proposal's status and both facts, locked for the rest of `tx`, are still what the action was planned from, and a
+ * planned accept still applies (a fact can end by the clock alone). The facts lock in id order, so two actions on the same
+ * facts in opposite roles cannot deadlock.
  */
-async function assertPairUnchanged(tx: BrainEngine, proposal: PairProposal, planned: { old: PairFact | null; new: PairFact | null }, accepting: boolean, during: string): Promise<void> {
+async function assertPairUnchanged(tx: BrainEngine, store: PairProposalStore, proposal: PairProposal, planned: { old: PairFact | null; new: PairFact | null },
+  accepting: boolean, during: string): Promise<void> {
+  if ((await store.get(tx, proposal.id, true))?.status !== proposal.status) throw pairChanged(proposal.id, during);
   const locked = new Map<number, PairFact | null>();
   for (const id of [proposal.old_fact_id, proposal.new_fact_id].sort((a, b) => a - b)) locked.set(id, await loadPairFact(tx, id, true));
   const oldF = locked.get(proposal.old_fact_id) ?? null, newF = locked.get(proposal.new_fact_id) ?? null;
@@ -268,8 +280,8 @@ function parseStates(p: PairProposal): { before: SupersedeState; after: Supersed
 // ---------------------------------------------------------------------------
 
 /** W1 #6783 §6.4: an unmanaged accept or undo runs in a belief batch over both facts' streams (the managed path's publication has its own). */
-async function recordedPair(tx: BrainEngine, proposal: PairProposal, action: ProposalAction, fn: () => Promise<void>): Promise<void> {
-  const slugs = await beliefStreamSlugs(tx, 'facts', [proposal.old_fact_id, proposal.new_fact_id]);
+async function recordedPair(tx: BrainEngine, proposal: PairProposal, facts: Array<PairFact | null>, action: ProposalAction, fn: () => Promise<void>): Promise<void> {
+  const slugs = pairPages(...facts);
   await lockedBeliefBatch(tx, { sourceId: proposal.source_id, slugs, op: DECIDE_PROPOSAL_OPERATION, remote: false, cause: { proposal: proposal.id, action } }, fn);
 }
 
@@ -365,9 +377,9 @@ async function acceptUnmanaged(engine: BrainEngine, proposal: PairProposal, stor
     let published = false;
     try {
       // The strike edits a managed fence without authoring the page: it keeps its trust tier (#5575 ENG-1).
-      await maintenanceTransaction(engine, (tx) => withTrustKeep(tx, ['pages'], async () => recordedPair(tx, fresh, 'accept', async () => {
+      await maintenanceTransaction(engine, (tx) => withTrustKeep(tx, ['pages'], async () => recordedPair(tx, fresh, [oldF, newF], 'accept', async () => {
         const revision = plan ? await mirrorBody(tx, slug!, fresh.source_id, plan.body, fileBody !== null, stored) : null;
-        await assertPairUnchanged(tx, fresh, { old: oldF, new: newF }, true, 'this accept');
+        await assertPairUnchanged(tx, store, fresh, { old: oldF, new: newF }, true, 'this accept');
         await expireOld(tx, fresh);
         await finishAccept(tx, fresh, before, plan ? fence(plan.after, revision) : null, store);
         if (plan && fileBody !== null) { publishFile(filePath!, plan.body, fileBody, slug!, fresh.source_id); published = true; }
@@ -389,7 +401,7 @@ async function undoUnmanaged(engine: BrainEngine, proposal: PairProposal, store:
     const states = parseStates(fresh);
     if (!states) return { id: fresh.id, action: 'undo', status: 'refused', reason: 'no_recorded_state' };
     const [oldF, newF] = await Promise.all([loadPairFact(engine, fresh.old_fact_id), loadPairFact(engine, fresh.new_fact_id)]);
-    const refusal = undoRefusal(states, oldF, newF);
+    const refusal = undoRefusal(states, oldF, newF, fresh);
     if (refusal) return { id: fresh.id, action: 'undo', status: 'refused', reason: refusal };
     const { before, after } = states;
     let plan: { body: string } | null = null;
@@ -411,9 +423,9 @@ async function undoUnmanaged(engine: BrainEngine, proposal: PairProposal, store:
     }
     let published = false;
     try {
-      await maintenanceTransaction(engine, (tx) => withTrustKeep(tx, ['pages'], async () => recordedPair(tx, fresh, 'undo', async () => {
+      await maintenanceTransaction(engine, (tx) => withTrustKeep(tx, ['pages'], async () => recordedPair(tx, fresh, [oldF, newF], 'undo', async () => {
         if (plan) await mirrorBody(tx, before.fence!.slug, fresh.source_id, plan.body, fileBody !== null, stored);
-        await assertPairUnchanged(tx, fresh, { old: oldF, new: newF }, false, 'this undo');
+        await assertPairUnchanged(tx, store, fresh, { old: oldF, new: newF }, false, 'this undo');
         await applyUndoDb(tx, fresh, before, after, store);
         if (plan && fileBody !== null) { publishFile(filePath!, plan.body, fileBody, before.fence!.slug, fresh.source_id); published = true; }
       })));
@@ -456,14 +468,11 @@ export async function prepareProposalMutation(engine: BrainEngine, row: WriteReq
   // #8060: a segmented page within PAGE_MAX_BYTES is read back whole and its fence written as a normal put (facts-prepare.ts);
   // DB-only and conversation-derived facts (#10895) have no markdown fence, so they never require reading a segmented body.
   const snapshot = needsWholeBody ? await wholeBodySnapshot(engine, rawSnapshot, 'decide_proposal') : rawSnapshot;
-  // The belief ledger records the new fact's tier change in its own stream, so that page key is held too.
-  const newStream = newF?.source_markdown_slug ?? newF?.entity_slug ?? null;
-  const pairKeys = newStream && newStream !== row.slug ? { additionalPageKeys: [{ sourceId: row.source_id, slug: newStream }] } : {};
+  // The belief ledger records the new fact's tier change in its own stream, so that page key is held too, as is the person's (pairPages).
+  const otherPages = pairPages(oldF, newF).filter((slug) => slug !== row.slug);
+  const pairKeys = otherPages.length ? { additionalPageKeys: otherPages.map((slug) => ({ sourceId: row.source_id, slug })) } : {};
   const during = `request ${row.request_id}`;
-  const unchanged = async (tx: BrainEngine, accepting = false) => {
-    if ((await store.get(tx, id, true))?.status !== proposal.status) throw pairChanged(id, during);
-    await assertPairUnchanged(tx, proposal, { old: oldF, new: newF }, accepting, during);
-  };
+  const unchanged = (tx: BrainEngine, accepting = false) => assertPairUnchanged(tx, store, proposal, { old: oldF, new: newF }, accepting, during);
   const pageFor = async (body: string): Promise<PreparedMutation | undefined> => {
     if (!snapshot) return undefined;
     const page = await preparePage(engine, { ...row, intent: { ...row.intent, content: serializePageToMarkdown({ ...snapshot.page, compiled_truth: body }, snapshot.tags), expected_revision: observedRevision, force: false } }, config);
@@ -499,7 +508,7 @@ export async function prepareProposalMutation(engine: BrainEngine, row: WriteReq
   }
   const states = parseStates(proposal);
   if (!states) return done({ id, action, status: 'refused', reason: 'no_recorded_state' });
-  const refusal = undoRefusal(states, oldF, newF);
+  const refusal = undoRefusal(states, oldF, newF, proposal);
   if (refusal) return done({ id, action, status: 'refused', reason: refusal });
   const { before, after } = states;
   let page: PreparedMutation | undefined;

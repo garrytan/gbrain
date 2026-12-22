@@ -29,6 +29,7 @@ import { parseFactsFence } from '../../src/core/facts-fence.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
 import { insertProposal } from '../../src/core/ai/decide/proposals-store.ts';
 import { applyProposalAction, type ProposalAction } from '../../src/core/facts/proposal-supersede.ts';
+import { maintenanceBeliefTransaction } from '../../src/core/belief/writers.ts';
 import { withCoordinatedWrite } from '../../src/core/persistence/context.ts';
 import { installFaultHook } from '../../src/core/persistence/fault-points.ts';
 import { claimWorktree } from '../../src/core/persistence/ownership.ts';
@@ -198,6 +199,12 @@ async function forEachChange(b: Brain, changes: Change[], check: (id: number, si
       [id, f!.source_id, f!.entity_slug, f!.visibility, f!.valid_from, f!.source_markdown_slug, f!.row_num, f!.source]);
   }
 }
+/** A recorded state as gbrain wrote it before #12003. */
+function withoutScope(state: object): object {
+  const copy = structuredClone(state) as Record<'old' | 'new', Record<string, unknown>>;
+  for (const key of ['source_id', 'entity_slug', 'visibility']) { delete copy.old[key]; delete copy.new[key]; }
+  return copy;
+}
 const accepted = async (b: Brain) => {
   const id = await b.propose();
   expect((await applyProposalAction(b.engine, id, 'accept', b.config)).status).toBe('accepted');
@@ -249,6 +256,8 @@ for (const backend of backends) for (const managed of [true, false]) {
 
     test('undo still works when both facts moved to one new person, as a page rename does', () => withBrain(backend, managed, async b => {
       const id = await accepted(b);
+      await b.write('UPDATE facts SET entity_slug=NULL WHERE id IN ($1,$2)', [b.oldId, b.newId]);
+      expect(await applyProposalAction(b.engine, id, 'undo', b.config)).toEqual({ id, action: 'undo', status: 'refused', reason: 'old_fact_changed' });
       await b.write("UPDATE facts SET entity_slug='people/alice-renamed' WHERE id IN ($1,$2)", [b.oldId, b.newId]);
       expect(await applyProposalAction(b.engine, id, 'undo', b.config)).toEqual({ id, action: 'undo', status: 'undone' });
       expect(await oldFact(b)).toEqual({ expired_at: null, superseded_by: null });
@@ -269,11 +278,7 @@ for (const backend of backends) for (const managed of [true, false]) {
     test('a proposal accepted before the scope was recorded is undone while its pair matches, and refused when undo could revive a moved or exposed fact', () => withBrain(backend, managed, async b => {
       const id = await accepted(b);
       const [row] = await b.engine.executeRaw<{ before_state: string; after_state: string }>('SELECT before_state, after_state FROM decide_proposals WHERE id=$1', [id]);
-      const legacy = (text: string) => {
-        const state = JSON.parse(text);
-        for (const key of ['source_id', 'entity_slug', 'visibility']) { delete state.old[key]; delete state.new[key]; }
-        return JSON.stringify(state);
-      };
+      const legacy = (text: string) => JSON.stringify(withoutScope(JSON.parse(text)));
       await b.engine.executeRaw('UPDATE decide_proposals SET before_state=$2, after_state=$3 WHERE id=$1', [id, legacy(row!.before_state), legacy(row!.after_state)]);
       await forEachChange(b, SCOPE, async (fact, side, change) => {
         // Only the new fact became world: the old one undo revives is still private.
@@ -283,6 +288,10 @@ for (const backend of backends) for (const managed of [true, false]) {
         expect(await applyProposalAction(b.engine, id, 'undo', b.config)).toEqual({ id, action: 'undo', status: 'refused', reason: 'pair_scope_changed' });
         expect(await b.state()).toEqual(left);
       });
+      const ids = [b.oldId, b.newId];
+      await b.write('UPDATE facts SET source_id=$3 WHERE id IN ($1,$2)', [...ids, b.other]);
+      expect(await applyProposalAction(b.engine, id, 'undo', b.config)).toEqual({ id, action: 'undo', status: 'refused', reason: 'pair_scope_changed' });
+      await b.write('UPDATE facts SET source_id=$3 WHERE id IN ($1,$2)', [...ids, b.sourceId]);
       await b.write("UPDATE facts SET visibility='world' WHERE id=$1", [b.newId]);
       expect(await applyProposalAction(b.engine, id, 'undo', b.config)).toEqual({ id, action: 'undo', status: 'undone' });
       expect(await oldFact(b)).toEqual({ expired_at: null, superseded_by: null });
@@ -304,6 +313,27 @@ for (const backend of backends) for (const managed of [true, false]) {
       expect(await visibility()).toBe('world');
       expect(await applyProposalAction(b.engine, id, 'undo', b.config, TRUST_PAIR_STORE)).toEqual({ id, action: 'undo', status: 'undone' });
       expect(await visibility()).toBe('private');
+
+      // The same proposal accepted before the scope was recorded: undo never brings back an old fact that became world.
+      await b.engine.executeRaw("UPDATE trust_proposals SET status='pending' WHERE id=$1", [id]);
+      expect((await applyProposalAction(b.engine, id, 'accept', b.config, TRUST_PAIR_STORE)).status).toBe('accepted');
+      const [row] = await b.engine.executeRaw<{ after_state: unknown }>('SELECT after_state FROM trust_proposals WHERE id=$1', [id]);
+      const after = (typeof row!.after_state === 'string' ? JSON.parse(row!.after_state) : row!.after_state) as { supersede: { before: object; after: object } };
+      await b.engine.executeRaw('UPDATE trust_proposals SET after_state=$2::text::jsonb WHERE id=$1',
+        [id, JSON.stringify({ ...after, supersede: { before: withoutScope(after.supersede.before), after: withoutScope(after.supersede.after) } })]);
+      await b.write("UPDATE facts SET visibility='world' WHERE id=$1", [o]);
+      const left = await b.state();
+      expect(await applyProposalAction(b.engine, id, 'undo', b.config, TRUST_PAIR_STORE)).toEqual({ id, action: 'undo', status: 'refused', reason: 'pair_scope_changed' });
+      expect(await b.state()).toEqual(left);
+      await b.write("UPDATE facts SET visibility='private' WHERE id=$1", [o]);
+      expect(await applyProposalAction(b.engine, id, 'undo', b.config, TRUST_PAIR_STORE)).toEqual({ id, action: 'undo', status: 'undone' });
+    }), 60_000);
+
+    test('accept and undo refuse when the proposal itself is decided before commit', () => withBrain(backend, managed, async b => {
+      const id = await b.propose();
+      await expectRefused(b, id, 'accept', async () => { await b.engine.executeRaw("UPDATE decide_proposals SET status='rejected' WHERE id=$1", [id]); });
+      const other = await accepted(b);
+      await expectRefused(b, other, 'undo', async () => { await b.engine.executeRaw("UPDATE decide_proposals SET status='undone' WHERE id=$1", [other]); });
     }), 60_000);
 
     if (backend === 'postgres') test('locks the two facts in id order, so a writer that locks them in id order never deadlocks with it', () => withBrain(backend, managed, async b => {
@@ -327,6 +357,36 @@ for (const backend of backends) for (const managed of [true, false]) {
           await tx`SELECT id FROM facts WHERE id = ${high!} FOR UPDATE`;
         });
         expect(await accept).toEqual({ id, action: 'accept', status: 'accepted' });
+      } finally { await sql.end(); }
+    }), 60_000);
+
+    if (backend === 'postgres' && !managed) test('a rename of the person that reaches the facts in another order never deadlocks with an accept', () => withBrain(backend, managed, async b => {
+      // Conversation facts: their page is not the person's, so only the person's page key orders the two writers.
+      for (const id of [b.newId, b.oldId]) {
+        await b.write("UPDATE facts SET source='cli:extract-conversation-facts:v2', source_markdown_slug='conversations/chat-example' WHERE id=$1", [id]);
+      }
+      const id = await b.propose(b.oldId, b.newId);
+      const sql = postgres(postgresUrl, { max: 2, prepare: false });
+      const waiting = async (count: number) => {
+        for (let waited = 0; ; waited += 25) {
+          const blocked = await sql`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+          if (blocked.length >= count) return;
+          if (waited > 15_000) throw new Error(`${blocked.length} of ${count} writers wait`);
+          await Bun.sleep(25);
+        }
+      };
+      try {
+        let rename!: Promise<unknown>, accept!: Promise<unknown>;
+        await sql.begin(async tx => {
+          await tx`SELECT id FROM facts WHERE id = ${b.newId} FOR UPDATE`;
+          rename = maintenanceBeliefTransaction(b.engine, { sourceId: b.sourceId, slugs: [SLUG, 'people/alice-renamed'], op: 'import_move' },
+            t => t.updateSlug(SLUG, 'people/alice-renamed', { sourceId: b.sourceId })).then(() => 'renamed', e => e);
+          await waiting(1);
+          accept = applyProposalAction(b.engine, id, 'accept', b.config).catch(e => e);
+          await waiting(2);
+        });
+        expect(await rename).toBe('renamed');
+        expect(await accept).toMatchObject({ code: 'revision_conflict' });
       } finally { await sql.end(); }
     }), 60_000);
   });
