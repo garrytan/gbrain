@@ -88,7 +88,11 @@ impl Test {
         let date = json!({ "date": "2025-06-01" });
         self.put("private/supper", "meeting", "Supper", "In Lisbon I met founder Carol Example, who builds batteries.", BATTERY, date.clone());
         self.put("private/lix-example", "person", "Lix Example", "Lix Example is someone else.", BATTERY, date.clone());
-        self.put("private/no", "note", "No", "My meeting with Lix Example in Lisbon was cancelled.", BATTERY, date);
+        self.put("private/no", "note", "No", "My meeting with Lix Example in Lisbon was cancelled.", BATTERY, date.clone());
+        // More than a step reads, so they would push out what the caller may read.
+        for n in 0..210 {
+            self.put(&format!("private/more-{n}"), "meeting", "More", "In Lisbon we met, and met again, in Lisbon.", BATTERY, date.clone());
+        }
     }
 
     fn ask(&self, who: &str, mode: Mode, stages: Option<&[&str]>) -> Answer {
@@ -151,7 +155,9 @@ fn hidden_pages_change_nothing_in_any_stage() {
         }
     }
     // The same pages matter to someone who may read them.
-    assert_eq!((names(&among.ask("alice", Mode::Hybrid, None)), names(&among.ask("bob", Mode::Hybrid, None))), (vec!["Alice Example"], vec!["Carol Example"]));
+    let (alice, bob) = (among.ask("alice", Mode::Hybrid, None), among.ask("bob", Mode::Hybrid, None));
+    assert_eq!((names(&alice), alice.complete, bob.complete), (vec!["Alice Example"], true, false));
+    assert_ne!(slugs(&alice), slugs(&bob));
 }
 
 #[test]
@@ -165,7 +171,8 @@ fn a_page_closed_while_the_question_is_answered_leaves_the_answer() {
         }
     };
     let search = gbrain_query::Search { watch: Some(&close), ..t.brain.search() };
-    let a = search.query(&Caller::member("alice"), &ask(Mode::Hybrid, None)).unwrap();
+    // Only the answer's own page is shown, and that one stays open.
+    let a = search.query(&Caller::member("alice"), &Ask { limit: 1, ..ask(Mode::Hybrid, None) }).unwrap();
     assert_eq!((times.load(Relaxed), names(&a)), (2, vec![]));
     let Verdict::Unsupported { missing } = a.steps.as_ref().unwrap().verdict.clone() else { panic!("{:?}", a.steps) };
     assert!(missing.contains("met you in Lisbon"), "{missing}");
