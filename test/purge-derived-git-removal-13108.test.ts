@@ -1160,6 +1160,8 @@ for (const backend of testBackends()) {
         const roBody = md('Unm Readonly', 'reflection', 'Readonly mirror body.');
         const roId = await putClassic('wiki/reflections/unm-ro', roBody);
         durableGitRepo(root, ['.']);
+        const syncedHead = (await gitAsync(root, 'rev-parse', 'HEAD')).trim();
+        await engine.executeRaw("UPDATE sources SET last_commit = $1 WHERE id = 'default'", [syncedHead]);
         // Soft-delete the derived pages as cascade-hidden tombstones, then add a live claimant for unm-claimed.md and edit unm-edited.md on disk
         for (const slug of ['wiki/reflections/unm-clean', 'wiki/reflections/unm-edited', 'wiki/reflections/unm-claimed', 'wiki/reflections/unm-ro']) {
           await engine.softDeletePage(slug, { sourceId: 'default' });
@@ -1859,6 +1861,41 @@ for (const backend of testBackends()) {
       const headFiles2 = (await gitAsync(root, 'ls-tree', '-r', '--name-only', 'HEAD')).trim().split('\n');
       expect(headFiles2).toContain(d2Slug + '.md');
       expect(headFiles2).not.toContain(a2Slug + '.md');
+
+      // Also verify claimed-worktree brain with persistence_brain.enabled = false (default PGLite / pre-activation Postgres):
+      // with last_commit = NULL and no sync provenance, a committed YAML-comment-only C2 edit MUST still be preserved.
+      await engine.transaction(async tx => {
+        await declarePersistenceProtocol(tx);
+        await tx.executeRaw("SELECT set_config('gbrain.topology_change', 'on', true)");
+        await tx.executeRaw("UPDATE persistence_brain SET enabled = false WHERE singleton = 1");
+      });
+      const a3Slug = 'notes/yaml-c2-disabled-src';
+      const d3Slug = 'wiki/reflections/yaml-c2-disabled-der';
+      await submitPageMutation(ctx, { operation: 'put_page', params: { slug: a3Slug, content: md('Yaml C2 Disabled Src', 'note', 'Source A3.'), source_id: 'default', request_id: randomUUID() } });
+      await submitPageMutation(ctx, { operation: 'put_page', params: { slug: d3Slug, content: md('Yaml C2 Disabled Der', 'reflection', 'Derived D3.'), source_id: 'default', request_id: randomUUID() } });
+      await settleManagedGitEffects(engine);
+      const a3Id = await pageIdOf(engine, a3Slug);
+      const d3Id = await pageIdOf(engine, d3Slug);
+      await engine.executeRaw(
+        "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('pages', $1, 'pages', $2, 'default')",
+        [String(d3Id), String(a3Id)],
+      );
+      const d3File = join(root, d3Slug + '.md');
+      const commented3 = readFileSync(d3File, 'utf8').replace('---\n', '---\n# COMMITTED YAML COMMENT WITH PERSISTENCE_BRAIN DISABLED\n');
+      writeFileSync(d3File, commented3);
+      await gitAsync(root, 'add', d3Slug + '.md');
+      await gitAsync(root, 'commit', '-m', 'user adds yaml comment on claimed worktree with persistence_brain disabled');
+      const snap3 = await engine.readPageSnapshot(a3Slug, { sourceId: 'default' });
+      await submitPageMutation(ctx, {
+        operation: 'delete_page',
+        params: { slug: a3Slug, source_id: 'default', purge: true, expected_revision: snap3!.revision, request_id: randomUUID() },
+      });
+      await settleManagedGitEffects(engine);
+      expect(existsSync(d3File)).toBe(true);
+      expect(readFileSync(d3File, 'utf8')).toBe(commented3);
+      const headFiles3 = (await gitAsync(root, 'ls-tree', '-r', '--name-only', 'HEAD')).trim().split('\n');
+      expect(headFiles3).toContain(d3Slug + '.md');
+      expect(headFiles3).not.toContain(a3Slug + '.md');
     }, { databaseUrl }), 120_000);
 
     test('strict push_only deleted_targets effect pushes door commit even when local @{upstream} tracking ref is missing', () => managedBrain(async ({ engine, ctx, root }) => {
