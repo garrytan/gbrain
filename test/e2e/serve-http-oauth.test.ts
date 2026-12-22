@@ -1649,7 +1649,7 @@ describeE2E('serve-http OAuth 2.1 E2E (v0.26.1 + v0.26.2 + v0.26.3)', () => {
     const { id, secret } = await ensureC45Client();
     const token = await mintFor(id, secret, 'read');
     // The client is shared with C4, whose search row must not stand in for this test's.
-    const seen = (await withSql(sql => sql`SELECT COALESCE(max(id), 0)::text AS id FROM mcp_request_log`))[0].id;
+    const [{ id: seen }] = await withSql<Array<{ id: string }>>(sql => sql`SELECT COALESCE(max(id), 0)::text AS id FROM mcp_request_log`);
 
     // WP3 amendment 13: under mcp.strict_params 'warn' (the default — this
     // server sets no override), an unknown argument on a successful call
