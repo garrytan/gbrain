@@ -219,9 +219,10 @@ lines.
 
 A day whose messages changed (an edit, a deletion, a new thread reply inside
 the lookback) is rebuilt whole, and the facts extracted from the old page are
-retired. A day emptied upstream is deleted and its facts are retired. Renaming
-a channel changes the title of pages rebuilt after the rename, never their
-path.
+retired. A day inside the lookback window that is emptied upstream is deleted
+and its facts are retired; an older day's page is kept, even by `--full`.
+Renaming a channel changes the title of pages rebuilt after the rename, never
+their path.
 
 Coverage limit: a reply to a thread that started before the lookback window is
 not imported unless it was also sent to the channel. Raise `--lookback-days`
