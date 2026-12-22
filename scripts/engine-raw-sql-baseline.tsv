@@ -50,7 +50,7 @@ src/commands/doctor/checks/captured-facts.ts	execute_raw	1
 src/commands/doctor/checks/connectors.ts	execute_raw	1
 src/commands/doctor/checks/consolidation-cycle.ts	execute_raw	2
 src/commands/doctor/checks/content-quality.ts	execute_raw	9
-src/commands/doctor/checks/conversation-outcomes.ts	execute_raw	3
+src/commands/doctor/checks/conversation-outcomes.ts	execute_raw	4	the doctor count of pages whose slash-command text was dropped (#13131) sits beside the check's three other reads and moves with them
 src/commands/doctor/checks/coordination-lock.ts	execute_raw	1
 src/commands/doctor/checks/core-health.ts	execute_raw	9
 src/commands/doctor/checks/core-memory.ts	execute_raw	1
