@@ -26,6 +26,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { Action, Notice } from '../agent-output.ts';
 import type { MinionJob } from '../minions/types.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { FACTS_DRAIN_KEYS, parseFactsDrainKey, type FactsDrainKey } from './drain-config.ts';
 export { FACTS_DRAIN_KEYS, validateFactsDrainConfigValue, type FactsDrainKey } from './drain-config.ts';
 
@@ -368,11 +369,24 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
     const queue = new MinionQueue(engine);
     await queue.promoteDelayed();
     await queue.handleStalled();
+    const { rethrowCapabilityRefusal } = await import('../engine-capability-refusal.ts');
     const { reconcileDueFactsPages } = await import('./durable-coverage.ts');
-    await reconcileDueFactsPages(engine, { limit: settings.maxJobs }).catch(() => undefined);
+    let reconcileError: string | null = null;
+    await reconcileDueFactsPages(engine, { limit: settings.maxJobs }).catch((e: unknown) => {
+      rethrowCapabilityRefusal(e);
+      reconcileError = e instanceof Error ? e.message : String(e);
+      log(`[gbrain notice facts_drain] Durable facts coverage reconcile error: ${reconcileError}`);
+    });
     const backlog = await factsDrainBacklog(engine);
     result.backlog_before = backlog.waiting;
-    if (backlog.waiting === 0) { result.backlog_after = 0; return finish('idle'); }
+    if (backlog.waiting === 0) {
+      result.backlog_after = 0;
+      if (reconcileError) {
+        state = await readFactsDrainState(engine);
+        return defer('error', 'reconcile_failed', `Durable facts coverage reconcile failed (${reconcileError}); run gbrain doctor --only facts_extraction_health.`);
+      }
+      return finish('idle');
+    }
 
     const { refreshGatewayEnvFromFilePlane, reconfigureGatewayWithEngine, withBudgetTracker } = await import('../ai/gateway.ts');
     refreshGatewayEnvFromFilePlane();
@@ -550,6 +564,7 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
     await save();
     return result;
   } catch (e) {
+    rethrowCapabilityRefusal(e);
     const message = e instanceof Error ? e.message : String(e);
     state ??= await readFactsDrainState(engine).catch(() => ({ version: 1 as const, runs: [] }));
     return defer('error', 'drain_error', `Automatic fact extraction failed before finishing its run: ${message}. Queued pages stay queued.`,
