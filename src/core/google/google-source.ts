@@ -58,7 +58,7 @@ import {
   type GmailReader,
 } from './google-clients.ts';
 import { GbrainioGmailReader } from './gbrainio-gmail.ts';
-import { applyTierFrontmatter, classifyThreadTier, entryHash, isPrivateThread, type IngestTier, type PrivateSenders } from './ingest-tiers.ts';
+import { applyTierFrontmatter, classifyThreadTier, entryHash, isPrivateAddress, isPrivateThread, type IngestTier, type PrivateSenders } from './ingest-tiers.ts';
 import { renderThreadPage, threadRelPath, withPrivateVisibility } from './google-render.ts';
 import { isPrivatePage } from '../search/private-visibility.ts';
 import { gmailRedactionOn, redactThreadBodies } from './gmail-redact.ts';
@@ -239,6 +239,17 @@ async function querySourceEmailPages(
   );
 }
 
+function pageFrontmatter(page: SourceEmailPage): Record<string, unknown> {
+  return (typeof page.frontmatter === 'string' ? JSON.parse(page.frontmatter) : page.frontmatter ?? {}) as Record<string, unknown>;
+}
+
+/** Whether a page that is not private names someone on the private-senders list. */
+function namesPrivateSender(deps: GoogleSyncDeps, page: SourceEmailPage): boolean {
+  const { participants } = pageFrontmatter(page);
+  return deps.privateSenders != null && !isPrivatePage(page) && Array.isArray(participants)
+    && participants.some((a) => isPrivateAddress(String(a), deps.privateSenders!));
+}
+
 /**
  * Whether a saved page holds a message its thread no longer shows: deleted, or now a draft, trash or spam message. Its
  * ids are `message_ids`, or on a page saved before those were recorded the ids its citations link to. When a page's ids
@@ -246,7 +257,7 @@ async function querySourceEmailPages(
  * is still in Gmail, so there only a message it reports as excluded counts.
  */
 async function holdsRemovedMessage(deps: GoogleSyncDeps, page: SourceEmailPage, thread: GmailThreadData): Promise<boolean> {
-  const fm = (typeof page.frontmatter === 'string' ? JSON.parse(page.frontmatter) : page.frontmatter ?? {}) as Record<string, unknown>;
+  const fm = pageFrontmatter(page);
   let ids = Array.isArray(fm.message_ids) ? fm.message_ids.map(String) : [];
   if (ids.length === 0) {
     const saved = await wholeBodySnapshot(deps.engine, await deps.engine.readPageSnapshot(page.slug, { sourceId: deps.sourceId }), 'Gmail saved message ids');
@@ -280,7 +291,8 @@ async function processThread(
   const settleUnrendered = async (): Promise<void> => {
     const pages = await querySourceEmailPages(deps, thread.threadId);
     const stalePages: SourceEmailPage[] = [];
-    for (const page of pages) if (await holdsRemovedMessage(deps, page, thread)) stalePages.push(page);
+    // A thread with a listed participant is written as private, so a page that still names one holds a message this answer no longer shows.
+    for (const page of pages) if (namesPrivateSender(deps, page) || await holdsRemovedMessage(deps, page, thread)) stalePages.push(page);
     if (pages.length > stalePages.length) await dropQueuedLoopsExtraction(deps, pages.map((p) => p.slug));
     if (pages.length > 0 && stalePages.length === 0) {
       deps.processedThreads.add(thread.threadId);

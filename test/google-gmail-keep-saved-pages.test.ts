@@ -247,6 +247,18 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     await box.expectAdditions(slug, true);
   }), 120_000);
 
+  test('a page that names a listed sender leaves when gbrain.io left that message out of the conversation', () => each(mode, async (engine) => {
+    const bob = second({ from: 'Bob Example <bob-example@example.invalid>' });
+    const box = await mailbox(engine, mode, [starred(), bob, PEER], { access: 'gbrainio' });
+    await box.sync();
+    await box.only();
+    const list = join(box.dir, '..', `${box.id}-private.txt`);
+    writeFileSync(list, 'bob-example@example.invalid\n');
+    await box.configure({ g_private_senders_file: list });
+    await box.sync([promo({ omitted: true }), PEER, reply]);
+    expect(await box.live()).toEqual([]);
+  }), 120_000);
+
   const renamed: Record<string, { access?: Access; before: Msg[]; after: Msg[] }> = {
     'an older message joins it': { before: [m2({ to: OWNER })], after: [m1({ to: OWNER }), m2({ to: OWNER })] },
     'gbrain.io cut the conversation and left out the first message': { access: 'gbrainio', before: [m1({ to: OWNER }), m2({ to: OWNER })],
