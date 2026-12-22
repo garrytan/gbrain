@@ -510,7 +510,7 @@ src/core/facts/proposal-supersede.ts	execute_raw	4
 src/core/facts/purge-overlay.ts	execute_raw	1
 src/core/facts/purge-reasons.ts	execute_raw	5
 src/core/facts/purge-verify.ts	execute_raw	2
-src/core/facts/purge.ts	execute_raw	40	GBRA-574 F #9674 (opened before this ratchet): +1 the purge plan reads whether a fact sits on an unbacked name tag; +1 #6333 the dry run reads the text of the rows it would remove, to name those that state a different claim
+src/core/facts/purge.ts	execute_raw	39	GBRA-574 F #9674 (opened before this ratchet): +1 the purge plan reads whether a fact sits on an unbacked name tag
 src/core/facts/reconcile-watermark.ts	execute_raw	2
 src/core/facts/relink-publish.ts	execute_raw	5
 src/core/facts/relink.ts	execute_raw	5
@@ -522,7 +522,7 @@ src/core/facts/stranded-recovery.ts	execute_raw	5	GST-6991: read-only inventory 
 src/core/facts/subject-infer.ts	execute_raw	1
 src/core/facts/unfenced-facts.ts	execute_raw	7	GST-3490 #10005: the sweep's unfenced read counts unfenceable rows on the server before reading only fenceable ones; moves behind a typed facts engine method with its area
 src/core/facts/withdrawal-discovery.ts	execute_raw	4
-src/core/facts/withdrawal.ts	execute_raw	16	+1 FF-9 otherFactsWithdrawn reads the other active facts a withdrawal would expire, so forget and learned_undo refuse before they reach a different claim (converts with facts withdrawal area)
+src/core/facts/withdrawal.ts	execute_raw	15
 src/core/facts/write-single.ts	execute_raw	2
 src/core/facts/writeback-audience.ts	execute_raw	2	reads access_tokens/oauth_clients for audience heuristic (GST-3180) and conditional INSERT ON CONFLICT DO NOTHING for brain.audience auto-stamp (#11372); no typed setConfigIfUnset engine method exists yet
 src/core/facts/writeback-settings.ts	execute_raw	1
@@ -598,7 +598,7 @@ src/core/import-file.ts	execute_raw	1
 src/core/import-identity.ts	execute_raw	1
 src/core/ingestion/applied-captures.ts	execute_raw	5
 src/core/learning/decide.ts	execute_raw	3	nightly learning PR 2: the learning_items ledger (v334) has no typed engine methods yet; keep and undo read item states, mark decided items and list the page versions after an enrich write
-src/core/learning/derive.ts	execute_raw	9	nightly learning PR 1: the learning_items ledger (v334) is a new table with no typed engine methods yet; the derive pass records ledger pointers with INSERT ... SELECT per kind, prunes pointers whose target is gone and reads the watermark window; PR 2 expires unseen pointers after 7 days and closes answered conflict questions; +3 FF-8 deriveFactLearningItems reads active fact rows and slot-end candidates to collapse exact duplicates and apply applySlotEnds
+src/core/learning/derive.ts	execute_raw	6	nightly learning PR 1: the learning_items ledger (v334) is a new table with no typed engine methods yet; the derive pass records ledger pointers with INSERT ... SELECT per kind, prunes pointers whose target is gone and reads the watermark window; PR 2 expires unseen pointers after 7 days and closes answered conflict questions
 src/core/learning/duplicates.ts	execute_raw	3	nightly learning PR 3: the learning_items ledger (v334) has no typed engine methods yet; the duplicate step records the top person groups' anchor pages (and counts them on a dry run); PR 2 closes duplicate questions the preview no longer offers
 src/core/learning/kinds.ts	execute_raw	1	nightly learning PR 1: the learning_items ledger (v334) is a new table with no typed engine methods yet; learningTablePresent probes to_regclass so a brain behind the migration skips cleanly
 src/core/learning/push.ts	execute_raw	1	nightly learning PR 2: the learning_items ledger (v334) has no typed engine methods yet; the session-start line counts unseen pending items

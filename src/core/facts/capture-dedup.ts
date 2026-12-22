@@ -45,7 +45,6 @@ import {
   evaluateDedupVeto, readDedupVetoMode,
   type DedupVetoContext, type DedupVetoMode, type DedupVetoResult,
 } from './idf-veto.ts';
-import { isSafeExactDuplicateMatch } from './exact-dedup-guard.ts';
 
 export const CAPTURE_LANES = ['hook:writeback', 'sweep:corpus', 'hook:compact'] as const;
 export const CAPTURE_DEDUP_WINDOW_MS = 15 * 60 * 1000;
@@ -293,7 +292,7 @@ export interface CaptureMatch { id: number; rule: 'same_entity' | 'named_entity'
 /** The exact-fingerprint drop rule (one bounded indexed read). */
 export async function findCaptureDuplicate(scope: CaptureScope, candidate: CaptureCandidate): Promise<CaptureMatch | null> {
   const visibilities = candidate.visibility === 'world' ? ['world'] : ['world', 'private'];
-  const rows = await scope.engine.executeRaw<{ id: number; fact: string; entity_slug: string | null; source: string; source_session: string | null; created_at: Date | string }>(
+  const rows = await scope.engine.executeRaw<{ id: number; entity_slug: string | null; source: string; source_session: string | null; created_at: Date | string }>(
     `WITH cand AS MATERIALIZED (
       SELECT *
       FROM facts WHERE source_id=$1 AND visibility=ANY($2::text[])
@@ -302,16 +301,14 @@ export async function findCaptureDuplicate(scope: CaptureScope, candidate: Captu
         AND ($5::text IS NULL OR source_markdown_slug IS DISTINCT FROM $5 OR source NOT LIKE 'cli:extract-conversation-facts%')
         AND NOT ${onOwnedMemoryPageSql('facts')}
     )
-    SELECT id,fact,entity_slug,source,source_session,created_at FROM cand facts
+    SELECT id,entity_slug,source,source_session,created_at FROM cand facts
     WHERE ${projectionEligibleSql('facts', 'facts', undefined)}
     ORDER BY created_at DESC, id DESC LIMIT ${CAPTURE_DEDUP_SCAN_LIMIT}`,
     [scope.sourceId, visibilities, candidate.fact, candidate.attributedTo ?? null, scope.replacingPage ?? null]);
   const conversation = canonicalConversationKey(scope.sessionId);
   const anchor = scope.anchor;
-  const timeMatched = anchor === null ? rows : rows.filter(row => Math.abs(new Date(row.created_at).getTime() - anchor.getTime()) <= CAPTURE_DEDUP_WINDOW_MS
+  const recent = anchor === null ? rows : rows.filter(row => Math.abs(new Date(row.created_at).getTime() - anchor.getTime()) <= CAPTURE_DEDUP_WINDOW_MS
     || conversation !== null && isCaptureLane(row.source) && canonicalConversationKey(row.source_session) === conversation);
-  const vetoMode = timeMatched.length ? await readDedupVetoMode(scope.engine) : 'on';
-  const recent = timeMatched.filter(row => isSafeExactDuplicateMatch(candidate.fact, row.fact, { vetoMode }));
   const same = recent.find(row => (row.entity_slug ?? null) === candidate.entitySlug);
   if (same) return { id: Number(same.id), rule: 'same_entity' };
   const others = recent.filter(row => row.entity_slug);
@@ -418,8 +415,7 @@ export type CollapsedHotFact<R extends CollapsibleFact> = R & { entity_slugs?: s
  * (fingerprint, entity) group; groups of different entities merge only when
  * the claim names one of them. Input order is preserved by representative.
  * A group holding claims from two different known speakers (user and
- * assistant) also splits by speaker, so one never hides the other, and claims
- * exact-dedup-guard.ts tells apart stay apart.
+ * assistant) also splits by speaker, so one never hides the other.
  */
 /** `members` (optional) receives raw row id -> emitted representative id, so delta can advance its facts keyset through raw rows. */
 export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainEngine, sourceId: string, rows: R[], members?: Map<number, number>, scope?: CollapseReadScope): Promise<CollapsedHotFact<R>[]> {
@@ -443,15 +439,7 @@ export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainE
       const key = speakers.size > 1 ? `${entityKey}\u0000${row.attributed_to ?? ''}` : entityKey;
       clusters.set(key, [...(clusters.get(key) ?? []), row]);
     }
-    for (const bucket of clusters.values()) {
-      const claims: R[][] = [];
-      for (const row of [...bucket].sort((a, b) => (a.fact < b.fact ? -1 : a.fact > b.fact ? 1 : a.id - b.id))) {
-        const match = claims.find(sc => sc.every(m => isSafeExactDuplicateMatch(row.fact, m.fact)));
-        if (match) match.push(row);
-        else claims.push([row]);
-      }
-      for (const claim of claims) for (const row of claim) clusterOf.set(row, claim);
-    }
+    for (const cluster of clusters.values()) for (const row of cluster) clusterOf.set(row, cluster);
   }
   const out: CollapsedHotFact<R>[] = [];
   const emitted = new Set<R[]>();

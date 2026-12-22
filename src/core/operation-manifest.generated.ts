@@ -266,11 +266,6 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "boolean",
         "description": "false: skip overnight rewording review.",
         "fullSurfaceOnly": true
-      },
-      "include_lookalikes": {
-        "type": "boolean",
-        "description": "true: also forget facts that differ only in a sign, comparison or path case.",
-        "fullSurfaceOnly": true
       }
     },
     "mutating": true,

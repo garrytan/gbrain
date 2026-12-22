@@ -15,8 +15,6 @@ import { factWithdrawalSubjectSql, onOwnedMemoryPageSql } from '../access/member
 import { ownedMemorySubjectSql, unbackedEntitySql } from './withdrawal-schema.ts';
 import { dropWithdrawnLabels } from '../people/purge.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
-import { isSafeExactDuplicateMatch } from './exact-dedup-guard.ts';
-import { readDedupVetoMode } from './idf-veto.ts';
 
 export interface WithdrawalCommit {
   withdrawn: boolean;
@@ -100,21 +98,16 @@ export async function planFactWithdrawal(engine: BrainEngine, id: number, source
   return { visibility, fact, fact_hash, subject, expired: expired === true, existing, affected, slugs };
 }
 
-/**
- * The other active facts that withdrawing fact `id` would expire with it (the same rows `expireFactsByWithdrawal`
- * reaches): `copies` state the same claim, `lookalikes` a different one with the same fingerprint (exact-dedup-guard.ts).
- */
-export async function otherFactsWithdrawn(engine: BrainEngine, id: number, sourceId: string): Promise<{ copies: number[]; lookalikes: number[] }> {
-  const rows = await engine.executeRaw<{ id: number | string; fact: string; claim: string }>(
-    `SELECT o.id, o.fact, t.fact AS claim
-       FROM (SELECT fact, visibility, gbrain_fact_fingerprint(fact) AS fact_hash, ${factWithdrawalSubjectSql('facts')} AS subject FROM facts WHERE id = $1 AND source_id = $2) t
+/** The other active facts that withdrawing fact `id` would expire with it: the rows `expireFactsByWithdrawal` reaches. */
+export async function otherFactsWithdrawn(engine: BrainEngine, id: number, sourceId: string): Promise<number[]> {
+  const rows = await engine.executeRaw<{ id: number | string }>(
+    `SELECT o.id
+       FROM (SELECT visibility, gbrain_fact_fingerprint(fact) AS fact_hash, ${factWithdrawalSubjectSql('facts')} AS subject FROM facts WHERE id = $1 AND source_id = $2) t
        JOIN facts o ON o.source_id = $2 AND o.visibility = t.visibility AND gbrain_fact_fingerprint(o.fact) = t.fact_hash AND o.id <> $1
         AND (t.subject = '*' OR o.entity_slug = t.subject OR (${unbackedEntitySql('o')} AND NOT ${ownedMemorySubjectSql('t.subject')}) OR (${onOwnedMemoryPageSql('o')} AND o.source_markdown_slug = t.subject))
         AND o.expired_at IS NULL AND (o.valid_until IS NULL OR o.valid_until > now()) AND NOT ${outcomeMarkerSql('o')}
       ORDER BY o.id`, [id, sourceId]);
-  const vetoMode = rows.length ? await readDedupVetoMode(engine) : 'on';
-  const same = (row: typeof rows[number]) => isSafeExactDuplicateMatch(row.claim, row.fact, { vetoMode });
-  return { copies: rows.filter(same).map(r => Number(r.id)), lookalikes: rows.filter(r => !same(r)).map(r => Number(r.id)) };
+  return rows.map(r => Number(r.id));
 }
 
 export async function recordFactWithdrawal(

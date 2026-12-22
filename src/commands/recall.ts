@@ -1240,7 +1240,7 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
   if (purge.routesToForgetPurge(args)) return purge.runForgetPurge(engine, args);
   const idArg = ids[0];
   if (!idArg) {
-    process.stderr.write('Usage: gbrain forget <fact-id> [--reason <text>] [--include-lookalikes] [--source <id>] [--request-id <uuid>] [--json]\n');
+    process.stderr.write('Usage: gbrain forget <fact-id> [--reason <text>] [--source <id>] [--request-id <uuid>] [--json]\n');
     process.exit(1);
   }
   const id = parseInt(idArg, 10);
@@ -1276,7 +1276,7 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
     if (await reportPersistenceCliError(error, json)) return;
     throw error;
   }
-  const params: Record<string, unknown> = { id: String(id), request_id: requestId, ...(reason !== undefined ? { reason } : {}), ...(args.includes('--include-lookalikes') ? { include_lookalikes: true } : {}) };
+  const params: Record<string, unknown> = { id: String(id), request_id: requestId, ...(reason !== undefined ? { reason } : {}) };
 
   // v0.33: thin-client routing. Without this, `gbrain forget <id>` on a
   // thin-client install would call the local fence helper against the empty

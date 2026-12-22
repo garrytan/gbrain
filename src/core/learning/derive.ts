@@ -35,7 +35,7 @@ import { CLAIM_CONFLICT_SWEEP_SQL, CONFLICT_BACKLOG_SQL, KEYLESS_THIN_CONTACTS_K
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { recordDuplicateQuestions } from './duplicates.ts';
 import { keylessThinContacts } from '../cycle/enrich-thin.ts';
-import { collapseFactReads } from '../facts/capture-dedup.ts';
+import { collapseCopies } from './copies.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
 import type { FactAttribution, FactRow } from '../engine.ts';
 
@@ -70,13 +70,12 @@ interface FactLearningCandidate {
   valid_until: Date | string | null;
   created_at: Date | string;
   expired_at: Date | string | null;
-  fact_fingerprint: string;
 }
 
 /**
- * Records one item per new fact: facts a newer slot value ended are skipped (applySlotEnds), copies of one claim count
- * once (collapseFactReads), and a claim a pending or kept item already stands for is not recorded again. Copies with
- * another visibility or page keep an item each, because a reader may see only one of them; `readLearned` shows one.
+ * Records one item per new fact: facts a newer slot value ended are skipped (applySlotEnds), copies count once
+ * (collapseCopies), and a claim a pending or kept item already stands for is not recorded again. Copies with another
+ * visibility or page keep an item each, because a reader may see only one of them; `readLearned` shows one.
  */
 async function deriveFactLearningItems(
   engine: BrainEngine,
@@ -98,8 +97,7 @@ async function deriveFactLearningItems(
       SELECT f.source_id,
              CASE WHEN ${FENCE_FACT_SQL} THEN 'you_wrote' ELSE 'fact_added' END AS learning_kind,
              f.id, f.entity_slug, f.fact, f.kind, f.visibility, f.source_markdown_slug, f.attributed_to,
-             f.dimension, f.valid_from, f.valid_until, f.created_at, f.expired_at,
-             gbrain_fact_fingerprint(f.fact) AS fact_fingerprint
+             f.dimension, f.valid_from, f.valid_until, f.created_at, f.expired_at
         FROM facts f
        WHERE f.created_at >= $1::timestamptz AND f.id > $2::bigint
          AND f.expired_at IS NULL AND f.superseded_by IS NULL
@@ -112,11 +110,10 @@ async function deriveFactLearningItems(
     afterId = candidates[candidates.length - 1]!.id;
 
     const sourceIds = [...new Set(candidates.map(r => r.source_id))];
-    const fingerprints = [...new Set(candidates.map(r => r.fact_fingerprint))];
+    const texts = [...new Set(candidates.map(r => r.fact))];
     const existingRaw = await engine.executeRaw<FactLearningCandidate & { id: number | string }>(`
       SELECT f.source_id, li.kind AS learning_kind, f.id, f.entity_slug, f.fact, f.kind, f.visibility, f.source_markdown_slug, f.attributed_to,
-             f.dimension, f.valid_from, f.valid_until, f.created_at, f.expired_at,
-             gbrain_fact_fingerprint(f.fact) AS fact_fingerprint
+             f.dimension, f.valid_from, f.valid_until, f.created_at, f.expired_at
         FROM learning_items li
         JOIN facts f ON f.id = li.target_id
        WHERE li.target_table = 'facts' AND li.kind IN ('fact_added', 'you_wrote')
@@ -124,7 +121,7 @@ async function deriveFactLearningItems(
          AND f.source_id = ANY($1::text[])
          AND f.expired_at IS NULL AND f.superseded_by IS NULL
          AND (f.valid_until IS NULL OR f.valid_until > now())
-         AND gbrain_fact_fingerprint(f.fact) = ANY($2::text[])`, [sourceIds, fingerprints]);
+         AND f.fact = ANY($2::text[])`, [sourceIds, texts]);
     const existingCandidates: FactLearningCandidate[] = existingRaw.map(r => ({ ...r, id: Number(r.id) }));
     const activeExisting = existingCandidates.length
       ? await applySlotEnds(
@@ -157,7 +154,7 @@ async function deriveFactLearningItems(
       const priorAccepted = acceptedByKind.get(learningKind) ?? [];
       const priorIds = new Set<number>([...existingIds, ...priorAccepted.map(r => r.id)]);
       const combined = [...(existingByKind.get(learningKind) ?? []), ...priorAccepted, ...afterSlots];
-      const collapsed = await collapseFactReads(engine, combined);
+      const collapsed = await collapseCopies(engine, combined);
       const audience = (r: FactLearningCandidate) => JSON.stringify([r.visibility, r.source_markdown_slug]);
       for (const shown of collapsed) {
         const groupIds = shown.collapsed_ids ?? [shown.id];

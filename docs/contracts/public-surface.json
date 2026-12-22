@@ -1600,7 +1600,6 @@
     "find_trajectory.until",
     "forget.fact_id",
     "forget.id",
-    "forget.include_lookalikes",
     "forget.reason",
     "forget.request_id",
     "forget.semantic_review",

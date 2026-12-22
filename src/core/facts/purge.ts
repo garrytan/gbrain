@@ -40,7 +40,6 @@ import { declareDurablePersistence } from '../persistence/protocol.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
 import { withCoordinatedWrite } from '../persistence/context.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
-import { isSafeExactDuplicateMatch } from './exact-dedup-guard.ts';
 import { requestAttribution } from '../persistence/attribution.ts';
 import { isTerminal, principalKey, type WriteRequest } from '../persistence/model.ts';
 import { retryWriteAdmission } from '../persistence/admission-retry.ts';
@@ -457,12 +456,6 @@ export async function purgeSegmentStorage(tx: BrainEngine, sourceId: string, cla
   return { texts, stagings: plan.stagings.length, parts, cancelled };
 }
 
-/** Of the fact rows a purge removes, those that state a different claim than the target and only share its fingerprint (exact-dedup-guard.ts). */
-async function purgedLookalikes(engine: BrainEngine, target: PurgeTarget, factIds: number[]): Promise<number[]> {
-  const rows = await engine.executeRaw<{ id: number | string; fact: string }>('SELECT id,fact FROM facts WHERE id=ANY($1::bigint[]) ORDER BY id', [factIds]);
-  return rows.filter(row => !isSafeExactDuplicateMatch(target.fact, row.fact)).map(row => Number(row.id));
-}
-
 interface PurgeParams { id: number; rawId: string; sourceId: string; reason: string | null; allSubjects: boolean; requestId: string; reasonScanLimit?: number }
 
 function parseParams(ctx: OperationContext, params: Record<string, unknown>): PurgeParams {
@@ -557,10 +550,6 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
   const trailers = await scanPurgeTrailers(ctx.engine, { sourceId: p.sourceId, claim: target.fact, rawId: p.rawId, ...(p.reasonScanLimit ? { limit: p.reasonScanLimit } : {}) });
   if (dryRun) {
     const receipt = await verifyFactPurge(ctx.engine, { target, plan, dryRun: true });
-    const lookalikes = await purgedLookalikes(ctx.engine, target, plan.factIds);
-    if (lookalikes.length) {
-      Object.assign(receipt, { lookalike_fact_ids: lookalikes, summary: `${receipt.summary} It would also remove ${lookalikes.map(id => `#${id}`).join(', ')}: ${lookalikes.length === 1 ? 'a fact that states' : 'facts that state'} something else and differ${lookalikes.length === 1 ? 's' : ''} only in a sign, comparison or path case. Purge only if the user agrees to lose ${lookalikes.length === 1 ? 'that one' : 'those'} too.` });
-    }
     return { dry_run: true, action: 'purge_fact', request_id: p.requestId, confirm_token: token, expected_revision: plan.revision, ...receipt };
   }
   if (!principal) throw new Error('unreachable');

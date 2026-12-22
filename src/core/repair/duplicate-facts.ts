@@ -35,8 +35,6 @@
 import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
-import { isSafeExactDuplicateMatch } from '../facts/exact-dedup-guard.ts';
-import { readDedupVetoMode } from '../facts/idf-veto.ts';
 import { RELINK_OPERATION } from '../facts/relink-publish.ts';
 import { factsFenceView, hasRepeatedFactsFenceMarker, parseFactsFenceFor, strikeFactRowInPage } from '../facts-fence.ts';
 import { fenceRewriteWarnings } from '../fence-shared.ts';
@@ -77,7 +75,6 @@ export interface DuplicateGroup {
 
 /** Every same-fingerprint group of active facts in these sources, in (source, visibility, fingerprint) order. Read-only. */
 export async function findDuplicateFacts(engine: BrainEngine, sourceIds: string[]): Promise<DuplicateGroup[]> {
-  const vetoMode = await readDedupVetoMode(engine);
   const rows = await engine.executeRaw<{ id: number | string; source_id: string; visibility: string; fp: string; fact: string; entity_slug: string | null;
     fenced: boolean; row_num: number | string | null; source_markdown_slug: string | null; speaker: string }>(`
     SELECT * FROM (
@@ -90,33 +87,22 @@ export async function findDuplicateFacts(engine: BrainEngine, sourceIds: string[
          AND f.superseded_by IS NULL AND COALESCE(f.source, '') <> ALL($2::text[])
     ) d WHERE d.n > 1
     ORDER BY d.source_id, d.visibility, d.fp, d.speaker, d.fenced DESC, d.created_at, d.id`, [sourceIds, [...AUDIT_ROW_SOURCES]]);
-  const clusters: Array<{ rowKey: string; members: Array<typeof rows[number]>; group: DuplicateGroup }> = [];
+  const groups: DuplicateGroup[] = [];
+  let key = '';
   for (const row of rows) {
     const dup: DuplicateRow = { id: Number(row.id), entity_slug: row.entity_slug, fence_page: row.fenced ? row.source_markdown_slug : null,
       row_num: row.row_num === null ? null : Number(row.row_num) };
     const rowKey = JSON.stringify([row.source_id, row.visibility, row.fp, row.speaker]);
-    let matched: typeof clusters[number] | undefined;
-    for (let i = clusters.length - 1; i >= 0 && clusters[i]!.rowKey === rowKey; i--) {
-      if (clusters[i]!.members.every(member => isSafeExactDuplicateMatch(row.fact, member.fact, { vetoMode }))) {
-        matched = clusters[i];
-        break;
-      }
-    }
-    if (!matched) {
-      clusters.push({
-        rowKey,
-        members: [row],
-        group: { source_id: row.source_id, visibility: row.visibility, fingerprint: row.fp, claim: row.fact, class: 'same_entity', kept: dup, retire: [], held: [], segmented: [], repeated_fence: [], fence_unreadable: [] },
-      });
+    if (rowKey !== key) {
+      key = rowKey;
+      groups.push({ source_id: row.source_id, visibility: row.visibility, fingerprint: row.fp, claim: row.fact, class: 'same_entity', kept: dup, retire: [], held: [], segmented: [], repeated_fence: [], fence_unreadable: [] });
       continue;
     }
-    matched.members.push(row);
-    const group = matched.group;
+    const group = groups[groups.length - 1]!;
     if (dup.entity_slug !== group.kept.entity_slug) group.class = 'cross_entity';
     const strikable = dup.fence_page === null || (group.kept.fence_page === dup.fence_page && group.kept.row_num !== null);
     (strikable ? group.retire : group.held).push(dup);
   }
-  const groups: DuplicateGroup[] = clusters.map(c => c.group).filter(g => g.retire.length + g.held.length > 0);
   const fenced = groups.flatMap(g => g.retire.flatMap(r => r.fence_page ? [[g.source_id, r.fence_page]] : []));
   if (!fenced.length) return groups;
   const segmented = new Set((await engine.executeRaw<{ source_id: string; slug: string }>(`SELECT p.source_id, p.slug FROM pages p

@@ -73,27 +73,24 @@ async function mark(engine: BrainEngine, ctx: OperationContext, ids: string[], s
 }
 
 export async function keepItems(engine: BrainEngine, ctx: OperationContext, sourceIds: string[] | null, which: 'all' | number[]): Promise<Decision[]> {
+  // `learned` shows the copies of one fact as one item, so keeping it settles the pending items of all of them.
   const copies = new Map<string, string[]>();
-  const items = which === 'all'
-    ? (await liveItems(engine, ctx, await callerFilters(engine, ctx), {
-      sourceIds, since: new Date(Date.now() - LEARNED_WINDOW_DAYS * 86_400_000), unseenOnly: false, limit: LEARNED_MAX_LIMIT, collapsedItemIds: copies,
-    })).filter(i => i.family === 'change')
-    : [...(await readable(engine, ctx, sourceIds, which)).values()];
+  const pending = await liveItems(engine, ctx, await callerFilters(engine, ctx), {
+    sourceIds, since: which === 'all' ? new Date(Date.now() - LEARNED_WINDOW_DAYS * 86_400_000) : new Date(0), unseenOnly: false, limit: LEARNED_MAX_LIMIT,
+    collapsedItemIds: copies, pendingFacts: true,
+  });
+  const items = which === 'all' ? pending.filter(i => i.family === 'change' && i.state === 'pending') : [...(await readable(engine, ctx, sourceIds, which)).values()];
   const out: Decision[] = which === 'all' ? [] : await missing(engine, ctx, sourceIds, which.map(String).filter(id => !items.some(i => i.id === id)));
   const keep: LearnedItem[] = [];
   for (const item of items) {
     if (!CHANGE_KINDS.includes(item.kind)) {
       out.push({ id: item.id, kind: item.kind, status: 'refused', reason: item.family === 'question' ? 'a question: answer it (learned-undo, or the commands the note shows)' : 'your own Facts fence row: edit it on the page' });
-    } else if (item.state === 'pending' || which === 'all') keep.push(item);
+    } else if (item.state === 'pending') keep.push(item);
     else out.push({ id: item.id, kind: item.kind, status: item.state === 'kept' ? 'already' : 'refused', reason: item.state });
   }
-  // `learned` shows one item per claim, so keeping all of them settles the items of the copies it stands for too.
-  const group = (item: LearnedItem) => copies.get(item.id) ?? [item.id];
-  const kept = await mark(engine, ctx, keep.flatMap(group), 'kept', ['pending']);
-  for (const item of keep) {
-    if (item.state !== 'pending' && !group(item).some(id => kept.has(id))) continue;
-    out.push({ id: item.id, kind: item.kind, status: ctx.dryRun ? 'dry_run' : group(item).some(id => kept.has(id)) ? 'kept' : 'already' });
-  }
+  const groups = [...copies.values()];
+  const kept = await mark(engine, ctx, [...new Set(keep.flatMap(item => [item.id, ...(groups.find(ids => ids.includes(item.id)) ?? [])]))], 'kept', ['pending']);
+  for (const item of keep) out.push({ id: item.id, kind: item.kind, status: ctx.dryRun ? 'dry_run' : kept.has(item.id) ? 'kept' : 'already' });
   return which === 'all' ? out : inRequestOrder(out, which);
 }
 

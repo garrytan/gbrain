@@ -8,7 +8,7 @@
 
 import type { BrainEngine, FactAttribution, FactRow } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
-import { collapseFactReads } from '../facts/capture-dedup.ts';
+import { collapseCopies } from './copies.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { ownerMemberId } from '../access/owner.ts';
@@ -94,17 +94,20 @@ const QUESTION_WINDOW_SQL = `($1::text[] IS NULL OR li.source_id = ANY($1::text[
  * The window's pointers of the given kinds, picked first; each target is then a keyed LATERAL lookup, so a stale row
  * estimate (a bulk insert with no ANALYZE since) cannot turn the target joins into a scan of every fact and proposal.
  */
-const windowed = (kinds: string, table: string) => `WITH li AS MATERIALIZED (SELECT * FROM learning_items li WHERE li.kind IN (${kinds}) AND li.target_table = '${table}' AND ${WINDOW_SQL})`;
+const windowed = (kinds: string, table: string, extra = '') => `WITH li AS MATERIALIZED (SELECT * FROM learning_items li WHERE li.kind IN (${kinds}) AND li.target_table = '${table}' AND ${WINDOW_SQL}${extra})`;
 
 type Row = Record<string, unknown> & { id: number | string; kind: LearningKind; state: string; source_id: string; subject_slug: string | null; prior_revision: string | null; created_at: string; shown_at: string | null };
 
-function queries(f: CallerFilters): Array<{ kinds: LearningKind[]; sql: string }> {
+/** Fact rows a keep reads: every pending one in the window, so no copy is left behind the display limit. */
+const PENDING_FACTS_READ = 100_000;
+
+function queries(f: CallerFilters, pendingFacts = false): Array<{ kinds: LearningKind[]; sql: string }> {
   return [
-    { kinds: ['fact_added', 'you_wrote'], sql: `${windowed("'fact_added', 'you_wrote'", 'facts')} SELECT ${ITEM_COLUMNS}, f.id AS fact_id, f.fact, f.source, f.entity_slug, f.source_markdown_slug,
+    { kinds: ['fact_added', 'you_wrote'], sql: `${pendingFacts ? windowed("'fact_added'", 'facts', " AND li.state = 'pending'") : windowed("'fact_added', 'you_wrote'", 'facts')} SELECT ${ITEM_COLUMNS}, f.id AS fact_id, f.fact, f.source, f.entity_slug, f.source_markdown_slug,
              f.kind AS fact_kind, f.visibility, f.attributed_to, f.dimension, f.valid_from, f.valid_until, f.created_at AS fact_created_at, f.expired_at
         FROM li JOIN LATERAL (SELECT * FROM facts f WHERE f.id = li.target_id OFFSET 0) f ON TRUE
        WHERE ${liveFactSql('f', f)}
-       ORDER BY li.created_at DESC, li.id DESC LIMIT CASE WHEN $5::bigint[] IS NULL THEN GREATEST($4::int * 4, 200) ELSE $4 END` },
+       ORDER BY li.created_at DESC, li.id DESC LIMIT ${pendingFacts ? `GREATEST($4::int, ${PENDING_FACTS_READ})` : 'CASE WHEN $5::bigint[] IS NULL THEN GREATEST($4::int * 4, 200) ELSE $4 END'}` },
     { kinds: ['conflict_found'], sql: `${windowed("'conflict_found'", 'decide_proposals')} SELECT ${ITEM_COLUMNS}, d.id AS proposal_id, n.id AS new_id, n.fact AS new_fact, n.source AS new_source,
              o.id AS old_id, o.fact AS old_fact, o.source AS old_source, n.entity_slug, COALESCE(n.source_markdown_slug, o.source_markdown_slug) AS slug
         FROM li JOIN LATERAL (SELECT * FROM decide_proposals d WHERE d.id = li.target_id OFFSET 0) d ON TRUE
@@ -157,12 +160,15 @@ const familyOf = (kind: LearningKind): LearnedItem['family'] =>
   CHANGE_KINDS.includes(kind) ? 'change' : QUESTION_KINDS.includes(kind) ? 'question' : 'informational';
 const read = (slug: unknown) => (typeof slug === 'string' && slug ? ['gbrain', 'get', slug] : undefined);
 
-/** The pointers in the window whose live target the caller can read, rendered, best first. */
+/**
+ * The pointers in the window whose live target the caller can read, rendered, best first; copies of one fact are one
+ * item, and `collapsedItemIds` receives the items it stands for. `pendingFacts` reads only the pending facts, all of them.
+ */
 export async function liveItems(engine: BrainEngine, ctx: OperationContext, f: CallerFilters,
-  window: { sourceIds: string[] | null; since: Date; unseenOnly: boolean; limit: number; ids?: number[]; collapsedItemIds?: Map<string, string[]> }): Promise<LearnedItem[]> {
+  window: { sourceIds: string[] | null; since: Date; unseenOnly: boolean; limit: number; ids?: number[]; collapsedItemIds?: Map<string, string[]>; pendingFacts?: boolean }): Promise<LearnedItem[]> {
   const params = [window.sourceIds, window.since.toISOString(), window.unseenOnly, window.limit, window.ids ?? null];
   const remoteRead = appliesRemoteReadPolicy(ctx.remote);
-  const fetched = await withLiveDuplicates(engine, f, window.sourceIds, remoteRead, (await Promise.all(queries(f).map(q => engine.executeRaw<Row>(q.sql, params)))).flat());
+  const fetched = await withLiveDuplicates(engine, f, window.sourceIds, remoteRead, (await Promise.all(queries(f, window.pendingFacts).map(q => engine.executeRaw<Row>(q.sql, params)))).flat());
   let rows = fetched;
   if (!window.ids?.length) {
     const factRows = fetched.filter(r => r.kind === 'fact_added' || r.kind === 'you_wrote');
@@ -200,7 +206,7 @@ export async function liveItems(engine: BrainEngine, ctx: OperationContext, f: C
           byFactId.set(a.id, list);
         }
         const own = new Map(afterSlots.map(a => [a.id, a]));
-        const collapsed = await collapseFactReads(engine, afterSlots, { excludePrivate: f.excludePrivate });
+        const collapsed = await collapseCopies(engine, afterSlots, { excludePrivate: f.excludePrivate });
         for (const shown of collapsed) {
           const rep = own.get(shown.id)!;
           survivingFacts.push(rep.row);
