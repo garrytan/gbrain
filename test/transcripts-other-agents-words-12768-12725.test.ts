@@ -394,6 +394,16 @@ for (const backend of testBackends()) describe(`[${backend}] pages (repo-less)`,
       expect(await day('claude-code')).toBeUndefined();
     });
 
+    test('a saved day the live run writes back keeps its content, which is what a purge record blocks it by', async () => {
+      await seed();
+      const texts = async () => (await archivedPages(engine)).filter(p => !p.slug.startsWith('conversations/days/')).map(p => [p.slug, p.body]);
+      const before = await texts();
+      const sourceId = await archiveSource();
+      for (const [slug] of before) await engine.deletePage(slug!, { sourceId });
+      expect((await nextDay(wrongDays('purged'))).errors).toEqual([]);
+      expect(await texts()).toEqual(before);
+    });
+
     test('new redaction rules rewrite a saved day only when they find something in it, whole messages and a teammate\'s included', async () => {
       await seed();
       const readers = wrongDays('redaction');

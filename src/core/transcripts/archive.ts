@@ -1051,7 +1051,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         continue;
       }
       const embeddingHold = hold === 'backfill' ? ARCHIVE_BACKFILL_HOLD_REASON : hold === 'open' ? ARCHIVE_OPEN_DAY_HOLD_REASON : undefined;
-      if (dayInput.savedSpeakers) ({ rendered, contentHash } = renderDay(Object.assign(dayInput, { savedSpeakers: false }))); // a write it needs anyway
+      if (dayInput.savedSpeakers && !before?.hash) ({ rendered, contentHash } = renderDay(Object.assign(dayInput, { savedSpeakers: false }))); // its write never landed
       if (embeddingHold) rendered = renderArchiveDay({ ...dayInput, embeddingHold });
       const renamed = before?.slug && before.slug !== rendered.baseSlug
         ? [before.slug, ...Array.from({ length: Math.max(0, (before.parts ?? 1) - 1) }, (_, i) => before.slug + '-p' + (i + 2))]
