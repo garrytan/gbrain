@@ -93,7 +93,9 @@ Run `allow`, `ask` or `deny` again to change a rule. A new rule replaces the one
 Two amounts for the same thing stay side by side when each still says something:
 
 - A smaller amount with a looser answer: up to 10 USD without asking, and up to 60 USD with asking.
-- An `ask` or `deny` that reaches further than the new rule. The reply then says which rule still answers first, and says so when the new rule changes no answer yet.
+- An `ask` or `deny` that reaches further than the new rule.
+
+A more specific rule still answers first where it applies, so `deny send` doesn't end `allow send --to known`. The reply lists what is left beside the new rule: rules that answer more loosely or more strictly, rules that allow more than the new limit, and a budget that no longer holds an action back because another rule allows it. It says so when the new rule changes no answer yet. To end one of those rules, set it again or remove it with `gbrain policy edit`.
 
 `--id <rule-id>` replaces the rule with that id, whatever it says.
 

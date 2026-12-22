@@ -6,7 +6,8 @@
 import { createHash } from 'node:crypto';
 import { evaluatePolicy, type PolicyQuery, type PolicyVerdict } from './evaluate.ts';
 import { formatLimit, type PolicyRule } from './fence.ts';
-import { narrowingGrid } from './narrowing.ts';
+import { RECIPIENT_CLASSES } from '../agent-verbs.ts';
+import { amountGrid, narrowingGrid, OTHER_MERCHANT } from './narrowing.ts';
 import { requiresApproval, strictness } from './table.ts';
 
 const merchantOf = (r: PolicyRule): string | undefined => r.merchant?.trim().toLowerCase();
@@ -34,9 +35,9 @@ export function restates(rule: PolicyRule, old: PolicyRule): boolean {
   return (old.decision === 'allow' || old.decision === rule.decision) && strict(rule) >= strict(old);
 }
 
-/** The answer when no budget has been used yet: what the rules themselves say. */
-function answer(rules: readonly PolicyRule[], q: PolicyQuery): PolicyVerdict & { strict: number } {
-  const verdict = evaluatePolicy(rules, q, new Map(rules.map(r => [r.id, { spent: 0, held: 0 }])));
+/** What the rules themselves say: no budget has been used yet, except that of `usedUp`. */
+function answer(rules: readonly PolicyRule[], q: PolicyQuery, usedUp?: string): PolicyVerdict & { strict: number } {
+  const verdict = evaluatePolicy(rules, q, new Map(rules.map(r => [r.id, { spent: r.id === usedUp ? r.limit?.amount ?? 0 : 0, held: 0 }])));
   const rule = rules.find(r => r.id === verdict.rule_id);
   return { ...verdict, strict: strictness(verdict.decision, requiresApproval({ decision: verdict.decision, verb: q.verb, mode: 'advisory', rule })) };
 }
@@ -55,41 +56,98 @@ export interface PlacedRule {
 export function placeRule(current: readonly PolicyRule[], named: PolicyRule, idNamed: boolean): PlacedRule {
   const replaced = current.filter(old => restates(named, old) || (idNamed && old.id === named.id));
   const kept = current.filter(old => !replaced.includes(old));
+  const taken = new Set(kept.map(old => old.id));
+  const says = JSON.stringify([named.verb, merchantOf(named), named.when, named.limit, windowOf(named)]);
   let rule = named;
-  if (kept.some(old => old.id === rule.id)) {
-    const says = JSON.stringify([rule.verb, merchantOf(rule), rule.when, rule.limit, windowOf(rule)]);
-    rule = { ...rule, id: `${rule.id.slice(0, 55)}-${createHash('sha256').update(says).digest('hex').slice(0, 8)}` };
-  }
-  // Of two allows that both cover an amount the first one answers, so a smaller, looser one goes before the larger one.
-  const before = current.findIndex(old => replaced.includes(old)
-    || (sameSubject(old, rule) && old.decision === 'allow' && old.limit && rule.limit && rule.limit.amount < old.limit.amount && strict(rule) < strict(old)));
-  const at = before === -1 ? kept.length : current.slice(0, before).filter(old => kept.includes(old)).length;
-  const rules = [...kept.slice(0, at), rule, ...kept.slice(at)];
-  return { rules, rule, replaced, ...beside(rules, rule) };
+  for (let n = 0; taken.has(rule.id); n++) rule = { ...named, id: `${named.id.slice(0, 55)}-${createHash('sha256').update(`${says}${n || ''}`).digest('hex').slice(0, 8)}` };
+  const at = (index: number) => [...kept.slice(0, index), rule, ...kept.slice(index)];
+  // Of two allows of one level that cover the same action the first one answers. The one about fewer actions goes first.
+  const order = kept.map(old => goesFirst(rule, old));
+  const from = order.lastIndexOf('old') + 1;
+  const to = order.includes('new') ? order.indexOf('new') : kept.length;
+  const place = current.findIndex(old => replaced.includes(old));
+  const inherited = place === -1 ? kept.length : current.slice(0, place).filter(old => kept.includes(old)).length;
+  // An order already in the policy can rule out both; then the place that loosens no other rule's answer is used.
+  const index = from <= to ? Math.min(to, Math.max(from, inherited)) : [to, from].find(i => loosened(current, at(i), rule, replaced).length === 0) ?? from;
+  const rules = at(index);
+  return { rules, rule, replaced, ...beside(current, rules, rule, replaced) };
 }
 
-function beside(rules: readonly PolicyRule[], rule: PolicyRule): Pick<PlacedRule, 'decides' | 'notes'> {
-  const same = rules.filter(r => sameSubject(r, rule));
-  const first = new Set<string>();
-  let decides = false;
-  for (const q of narrowingGrid(same) ?? []) {
-    if (q.verb !== rule.verb || q.merchant !== merchantOf(rule) || q.to !== rule.when) continue;
-    if (rule.limit && !(q.amount?.currency === rule.limit.currency && q.amount.amount <= rule.limit.amount)) continue;
-    const a = answer(same, q);
-    if (a.rule_id === rule.id) decides = true;
-    else if (a.rule_id && a.strict !== strict(rule)) first.add(a.rule_id);
-  }
+/** Which of two allows must stand first, or null when their order changes no answer. */
+function goesFirst(rule: PolicyRule, old: PolicyRule): 'new' | 'old' | null {
+  const level = (r: PolicyRule) => (r.merchant ? 0 : r.when || r.limit ? 1 : 2);
+  if (old.verb !== rule.verb || old.decision !== 'allow' || rule.decision !== 'allow' || level(old) !== level(rule) || strict(old) === strict(rule)) return null;
+  if (merchantOf(old) !== merchantOf(rule) || (old.when && rule.when && old.when !== rule.when)) return null;
+  if (old.limit && rule.limit && old.limit.currency !== rule.limit.currency) return null;
+  if (old.when !== rule.when) return rule.when ? 'new' : 'old';
+  const amount = (r: PolicyRule) => r.limit?.amount ?? Infinity;
+  if (amount(rule) !== amount(old)) return amount(rule) < amount(old) ? 'new' : 'old';
+  return strict(rule) > strict(old) ? 'new' : 'old';
+}
+
+/**
+ * Every kind of action at one merchant that the rules about this verb tell apart. `own`: the ones the new rule is about,
+ * not one that another rule names by its recipient. One merchant at a time keeps the size small in a full policy.
+ */
+function situations(rules: readonly PolicyRule[], rule: PolicyRule, merchant = merchantOf(rule) ?? OTHER_MERCHANT): Array<{ q: PolicyQuery; own: boolean }> {
+  const about = rules.filter(r => r.verb === rule.verb && (!r.merchant || merchantOf(r) === merchant));
+  const named = new Set(about.flatMap(r => (r.when ? [r.when] : [])));
+  const plain = RECIPIENT_CLASSES.filter(to => !named.has(to));
+  const own = (to: PolicyQuery['to']) => (rule.when ? to === rule.when : plain.length ? !!to && plain.includes(to) : to === undefined);
+  return [undefined, ...RECIPIENT_CLASSES].flatMap(to => amountGrid(about).map(amount => ({
+    q: { verb: rule.verb, merchant, ...(to ? { to } : {}), ...(amount ? { amount } : {}) }, own: own(to) })));
+}
+
+/** Recipient rules that stay but answer less strictly than before, because the new rule comes first. */
+function loosened(before: readonly PolicyRule[], after: readonly PolicyRule[], rule: PolicyRule, replaced: readonly PolicyRule[]): string[] {
+  const gone = new Set(replaced.map(r => r.id));
+  return [...new Set(situations([...before, rule], rule).filter(s => !s.own).flatMap(({ q }) => {
+    const was = before.find(r => r.id === answer(before, q).rule_id);
+    return was?.when && !gone.has(was.id) && answer(after, q).strict < answer(before, q).strict ? [was.id] : [];
+  }))];
+}
+
+/** Budgets that stay but no longer hold anything back once used up, because the new rule goes on allowing. */
+function outlived(before: readonly PolicyRule[], after: readonly PolicyRule[], rule: PolicyRule): string[] {
+  return after.filter(old => old.id !== rule.id && old.verb === rule.verb && windowOf(old) !== 'per_action' && old.decision === 'allow'
+    && situations(after, rule).some(({ q }) => answer(before, q).rule_id === old.id && answer(after, q, old.id).rule_id === rule.id
+      && answer(after, q, old.id).strict < answer(before, q, old.id).strict)).map(old => old.id);
+}
+
+const MAX_NAMED = 5;
+
+function beside(before: readonly PolicyRule[], rules: readonly PolicyRule[], rule: PolicyRule, replaced: readonly PolicyRule[]): Pick<PlacedRule, 'decides' | 'notes'> {
+  const stricter = new Set<string>();
+  const looser = new Set<string>();
   const above = new Set<string>();
-  for (const q of rule.limit ? narrowingGrid(rules.filter(r => r.verb === rule.verb)) ?? [] : []) {
-    if (q.verb !== rule.verb || (rule.merchant ? q.merchant !== merchantOf(rule) : q.merchant && rules.some(r => merchantOf(r) === q.merchant)) || (rule.when && q.to !== rule.when)) continue;
-    if (q.amount?.currency !== rule.limit!.currency || q.amount.amount <= rule.limit!.amount) continue;
+  const usedUp = new Set<string>();
+  let decides = false;
+  // A rule for everyone also covers each merchant that has a rule of its own, and that rule answers there.
+  const merchants = rule.merchant ? [merchantOf(rule)!] : [OTHER_MERCHANT, ...new Set(rules.flatMap(r => (r.verb === rule.verb && r.merchant ? [merchantOf(r)!] : [])))];
+  for (const merchant of merchants) for (const { q, own } of situations(rules, rule, merchant)) {
+    if ((rule.when && q.to !== rule.when) || (rule.limit && q.amount?.currency !== rule.limit.currency)) continue;
+    const covered = !rule.limit || q.amount!.amount <= rule.limit.amount;
     const a = answer(rules, q);
-    if (a.decision === 'allow' && a.rule_id) above.add(a.rule_id);
+    if (!covered) { if (a.decision === 'allow' && a.rule_id) above.add(a.rule_id); continue; }
+    if (a.rule_id === rule.id) decides ||= own;
+    else if (a.rule_id && a.strict < strict(rule)) looser.add(a.rule_id);
+    else if (a.rule_id && a.strict > strict(rule) && own) stricter.add(a.rule_id);
+    if (windowOf(rule) === 'per_action') continue;
+    const after = answer(rules, q, rule.id);
+    if (after.decision === 'allow' && after.rule_id) usedUp.add(after.rule_id);
   }
-  const line = (id: string) => describeRule(rules.find(r => r.id === id)!);
-  return { decides: decides || first.size === 0, notes: [
-    ...[...first].map(id => `Where both apply, this rule still answers first: ${line(id)}.`),
-    ...[...above].map(id => `More than ${formatLimit(rule.limit!)} is still allowed by: ${line(id)}.`),
+  const line = (says: string, ids: Iterable<string>): string[] => {
+    const named = [...ids].map(id => describeRule(rules.find(r => r.id === id)!));
+    const more = named.length - MAX_NAMED;
+    return named.length ? [`${says}: ${named.slice(0, MAX_NAMED).join('; ')}${more > 0 ? `; and ${more} more (gbrain policy show)` : ''}.`] : [];
+  };
+  return { decides: decides || (stricter.size === 0 && looser.size === 0), notes: [
+    ...line('Stricter, and still answering first where it applies', stricter),
+    ...line('Looser, and still answering first where it applies', looser),
+    ...line(`More than ${rule.limit ? formatLimit(rule.limit) : ''} is still allowed by`, [...above].filter(id => !looser.has(id))),
+    ...line('When this budget is used up, still allowed by', [...usedUp].filter(id => !looser.has(id) && !above.has(id))),
+    ...line('The new rule goes on allowing when this budget is used up', outlived(before, rules, rule)),
+    ...line('The new rule now answers before', loosened(before, rules, rule, replaced)),
   ] };
 }
 

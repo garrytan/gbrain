@@ -160,6 +160,9 @@ export async function applyPolicyChange(engine: BrainEngine, c: PolicyChange): P
   const current = await resolvePolicy(engine, c.scope);
   const digest = policyDigest(c.rules);
   if (current.state === 'ok' && current.approval?.digest === digest) return { status: 'unchanged', revision: current.served_revision };
+  // Rules that do not read back, such as two with one id, would be approved and then served from the record as malformed.
+  const readBack = parsePolicyFence(renderPolicyFence(c.rules));
+  if (!readBack.ok) throw opError('invalid_params', `The policy cannot be saved with this change: ${readBack.error.message}. Nothing was changed.`, 'Remove or change a rule with gbrain policy edit, then try again.');
   if (c.narrowingOnly && (current.state === 'ok' || current.state === 'none')
     && isNarrowing(current.state === 'ok' ? current.rules : null, c.rules, await enforcementMode(engine))) {
     const marker = ownerWriteAgentMarker(c.probe?.env);

@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runPolicy } from '../src/commands/policy.ts';
 import { runPolicyValidDoctor } from '../src/commands/doctor/checks/policy-valid.ts';
-import type { AgentVerb } from '../src/core/agent-verbs.ts';
+import type { AgentVerb, RecipientClass } from '../src/core/agent-verbs.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { ownerSessionProof, withOwnerProof, type TerminalProbe } from '../src/core/policy/authority.ts';
@@ -47,7 +47,7 @@ for (const backend of testBackends()) describe(`[${backend}] a new policy rule r
     /** The same command run by an agent, which only saves a pending revision; the owner then accepts it. */
     byAgent(...args: string[]): Promise<{ said: string; prompt: string }>;
     rules(): Promise<string[]>;
-    check(verb: AgentVerb, amount?: number, merchant?: string): Promise<string>;
+    check(verb: AgentVerb, amount?: number, merchant?: string, to?: RecipientClass): Promise<string>;
   }
   async function withBrain(run: (b: Brain) => Promise<void>): Promise<void> {
     await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
@@ -61,8 +61,8 @@ for (const backend of testBackends()) describe(`[${backend}] a new policy rule r
             return { said, prompt: await printed(async () => { await acceptRevision(engine, 'owner', (await resolvePolicy(engine, 'owner')).page_revision!, { probe: owner }); }) };
           },
           rules: async () => (await resolvePolicy(engine, 'owner')).rules.map(r => `${r.decision} ${r.merchant ?? r.when ?? '*'} ${r.limit?.amount ?? '-'}${r.approval ? ' unasked' : ''}`),
-          async check(verb, amount, merchant) {
-            const a = await checkPolicy(engine, { verb, ...(amount ? { amount: { amount, currency: 'USD' } } : {}), ...(merchant ? { merchant } : {}) }, ['owner']);
+          async check(verb, amount, merchant, to) {
+            const a = await checkPolicy(engine, { verb, ...(amount ? { amount: { amount, currency: 'USD' } } : {}), ...(merchant ? { merchant } : {}), ...(to ? { to } : {}) }, ['owner']);
             return a.decision === 'allow' && !a.requires_approval ? 'allow unasked' : a.decision;
           },
         });
@@ -137,9 +137,74 @@ for (const backend of testBackends()) describe(`[${backend}] a new policy rule r
     await b.policy('deny', 'spend', ...usd(100));
     const said = await b.policy('allow', 'spend', ...usd(60));
     expect(said).toContain('Rule saved, but it changes no answer yet: allow spend up to 60 USD');
-    expect(said).toContain('Where both apply, this rule still answers first: deny spend up to 100 USD (rule spend-upto-100usd)');
+    expect(said).toContain('Stricter, and still answering first where it applies: deny spend up to 100 USD (rule spend-upto-100usd)');
     expect([await b.check('spend', 40), await b.check('spend', 80)]).toEqual(['deny', 'deny']);
     expect(await b.policy('allow', 'spend', ...usd(60))).toContain('already saved');
+  }), 300_000);
+
+  test('a rule never takes the id of a rule that stays', () => withBrain(async b => {
+    await b.policy('deny', 'spend', '--merchant', 'A+');
+    await b.policy('allow', 'spend', '--merchant', 'a-19d29292', '--no-approval');
+    await b.policy('allow', 'spend', '--merchant', 'A');
+    const served = await resolvePolicy(b.engine, 'owner');
+    expect([served.state, new Set(served.rules.map(r => r.id)).size]).toEqual(['ok', 3]);
+    expect([await b.check('spend', 20, 'A+'), await b.check('spend', 20, 'a-19d29292'), await b.check('spend', 20, 'A')]).toEqual(['deny', 'allow unasked', 'allow']);
+    const twice: PolicyRule = { id: 'same', verb: 'book', decision: 'allow' };
+    await expect(applyPolicyChange(b.engine, { scope: 'owner', rules: [twice, twice], change: 'two of one id', probe: owner })).rejects.toMatchObject({ code: 'invalid_params' });
+    expect((await resolvePolicy(b.engine, 'owner')).page_revision).toBe(served.page_revision);
+  }), 300_000);
+
+  test('a rule for one kind of recipient and a rule for everyone keep to their own', () => withBrain(async b => {
+    await b.policy('allow', 'spend', ...usd(5));
+    await b.policy('allow', 'spend', '--to', 'new', ...usd(60));
+    await b.policy('allow', 'spend', ...usd(100), '--no-approval');
+    expect([await b.check('spend', 9, undefined, 'new'), await b.check('spend', 9, undefined, 'known')]).toEqual(['allow', 'allow unasked']);
+    await b.policy('allow', 'spend', '--to', 'known', ...usd(60), '--no-approval');
+    const lowered = await b.policy('allow', 'spend', '--to', 'known', ...usd(10));
+    expect(await b.check('spend', 9, undefined, 'known')).toBe('allow');
+    expect(lowered).toContain('More than 10 USD is still allowed by: allow spend up to 100 USD without asking each time (rule spend-upto-100usd)');
+  }), 300_000);
+
+  test('a lowered merchant limit names the general rule above it, also in a policy with many merchants', () => withBrain(async b => {
+    const many: PolicyRule[] = Array.from({ length: 40 }, (_, i) => ({ id: `m${i}`, verb: 'spend', decision: 'allow', merchant: `Example${i}`, limit: { amount: 100 + i, currency: 'USD' }, approval: 'none' }));
+    await applyPolicyChange(b.engine, { scope: 'owner', change: 'many', probe: owner, rules: [{ id: 'all', verb: 'spend', decision: 'allow', limit: { amount: 60, currency: 'USD' }, approval: 'none' },
+      { id: 'vendor', verb: 'spend', decision: 'allow', merchant: 'Vendor', limit: { amount: 50, currency: 'USD' }, approval: 'none' }, ...many] });
+    const said = await b.policy('allow', 'spend', '--merchant', 'Vendor', ...usd(10), '--no-approval');
+    expect(said).toContain('More than 10 USD is still allowed by: allow spend up to 60 USD without asking each time (rule all)');
+  }), 300_000);
+
+  test('a new deny or lower limit names every looser rule that still answers, for a recipient or a merchant', () => withBrain(async b => {
+    await b.policy('allow', 'send', '--to', 'known');
+    expect(await b.policy('deny', 'send')).toContain('Looser, and still answering first where it applies: allow send to known (rule send-known).');
+    expect([await b.check('send', undefined, undefined, 'known'), await b.check('send', undefined, undefined, 'new')]).toEqual(['allow unasked', 'deny']);
+    await b.policy('allow', 'spend', '--merchant', 'Acme', '--no-approval');
+    const acme = 'allow spend at Acme without asking each time (rule spend-acme)';
+    expect(await b.policy('deny', 'spend')).toContain(`Looser, and still answering first where it applies: ${acme}.`);
+    expect(await b.policy('allow', 'spend', ...usd(10), '--no-approval')).toContain(`More than 10 USD is still allowed by: ${acme}.`);
+    expect(await b.check('spend', 5000, 'Acme')).toBe('allow unasked');
+  }), 300_000);
+
+  test('an allow that ends a deny names the looser recipient rule the deny held back', () => withBrain(async b => {
+    await b.policy('allow', 'spend', '--to', 'new', '--no-approval');
+    await b.policy('deny', 'spend', ...usd(40));
+    expect(await b.check('spend', 5, undefined, 'new')).toBe('deny');
+    const raised = await b.policy('allow', 'spend', ...usd(100));
+    expect(raised).toContain('in place of deny spend up to 40 USD');
+    expect(raised).toContain('Looser, and still answering first where it applies: allow spend to new without asking each time (rule spend-new).');
+    expect(await b.check('spend', 5, undefined, 'new')).toBe('allow unasked');
+  }), 300_000);
+
+  test('more rules than fit one line are counted', () => withBrain(async b => {
+    const rules: PolicyRule[] = Array.from({ length: 7 }, (_, i) => ({ id: `m${i}`, verb: 'send', decision: 'allow', merchant: `Example${i}` }));
+    await applyPolicyChange(b.engine, { scope: 'owner', change: 'many', probe: owner, rules });
+    expect(await b.policy('deny', 'send')).toMatch(/Example0 .*Example4 .*; and 2 more \(gbrain policy show\)\./);
+  }), 300_000);
+
+  test('a budget and a limit per action: the reply says what goes on when the budget is used up', () => withBrain(async b => {
+    await b.policy('allow', 'spend', ...usd(40), '--no-approval');
+    expect(await b.policy('allow', 'spend', ...usd(150), '--window', 'week', '--no-approval')).toContain('When this budget is used up, still allowed by: allow spend up to 40 USD without asking each time (rule spend-upto-40usd).');
+    await b.policy('allow', 'book', ...usd(150), '--window', 'week', '--no-approval');
+    expect(await b.policy('allow', 'book', ...usd(40), '--no-approval')).toContain('The new rule goes on allowing when this budget is used up: allow book up to 150 USD per week without asking each time (rule book-upto-150usd-per-week).');
   }), 300_000);
 
   test('a policy that already holds two limits keeps both, is reported, and one command repairs it', () => withBrain(async b => {
