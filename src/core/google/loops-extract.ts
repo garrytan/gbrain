@@ -33,7 +33,7 @@ import { hasBulkCategory } from './gmail-categories.ts';
 import { stripFactsFence } from '../facts-fence.ts';
 import { stripTakesFence } from '../takes-fence.ts';
 import { isExcludedByLabels, loadLoopsExclusionPolicy, NO_EXCLUSION, pageLabelIds, type LoopsExclusionPolicy } from './loops-exclusion.ts';
-import { bareAddress, hasExcludedGmailPageLabel, isExcludedGmailMessage, isUnsentGmailDraft, type GmailMessageMeta, type GmailThreadData } from './types.ts';
+import { GMAIL_OMITTED_MARKER, bareAddress, hasExcludedGmailPageLabel, isExcludedGmailMessage, isUnsentGmailDraft, type GmailMessageMeta, type GmailThreadData } from './types.ts';
 import { resolveCounterparty, type ResolvedCounterparty } from './counterparty.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { deriveTrust } from '../trust/taint.ts';
@@ -384,7 +384,6 @@ function resolveLoopDedupKey(
 }
 
 const GMAIL_TRUNCATION_MARKER_RE = /(?:^|\n)\[truncated\](?:\n|$)/;
-const GMAIL_OMITTED_MARKER = '_message omitted by gbrain.io (conversation cut to fit)_';
 
 /**
  * True when ingestion or rendering omitted or truncated any message of this

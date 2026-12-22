@@ -59,7 +59,7 @@ import {
 } from './google-clients.ts';
 import { GbrainioGmailReader } from './gbrainio-gmail.ts';
 import { applyTierFrontmatter, classifyThreadTier, entryHash, isPrivateThread, type IngestTier, type PrivateSenders } from './ingest-tiers.ts';
-import { renderThreadPage, threadRelPath, withPrivateVisibility } from './google-render.ts';
+import { renderThreadPage, threadRelPath, withPrivateVisibility, withStoredReaders } from './google-render.ts';
 import { isPrivatePage } from '../search/private-visibility.ts';
 import { gmailRedactionOn, redactThreadBodies } from './gmail-redact.ts';
 import {
@@ -73,7 +73,7 @@ import {
 } from './types.ts';
 import { LOOPS_EXTRACT_WINDOW_DAYS, loopExtractionEligibility } from './loops-extract.ts';
 import { dropExcludedThreadLoops, repointThreadLoopPageSlugs, settleMuteRecheck } from '../loops/loops-store.ts';
-import { hasVisibleMessage, pagesWithAdditions, querySourceEmailPages, savedPagesRewriteTier, withStoredAdditions, type SourceEmailPage } from './gmail-saved-pages.ts';
+import { hasVisibleMessage, pagesWithAdditions, querySourceEmailPages, savedMessageSections, savedPagesRewriteTier, withStoredAdditions, type SourceEmailPage } from './gmail-saved-pages.ts';
 import { slugifyPath } from '../sync.ts';
 import { clearMuteRecheckCacheEntry, dropRemovedMessageLoops, hasMuteRecheckThread, markExcludedLlmCacheEntry } from './loop-detect.ts';
 import { recordGraceVerdict, recordWithheldVerdict, runLoopsCatchup, seedGraceBackfill, seedLoopRechecks, settleDueGraceHolds, type LoopsEnqueueReport } from './loop-catchup.ts';
@@ -300,7 +300,7 @@ async function processThread(
   // written again only when it must change (`savedPagesRewriteTier`).
   if (!rendered || tier === 'none') {
     const rewriteTier = savedPagesRewriteTier(priorPages, thread, deps.privateSenders ?? null);
-    rendered = rewriteTier ? renderThreadPage(thread, ownerStamp ?? undefined, { keepNoise: true }) : null;
+    rendered = rewriteTier ? renderThreadPage(thread, ownerStamp ?? undefined, { keepNoise: true, savedSections: await savedMessageSections(deps, priorPages, thread) }) : null;
     if (!rendered || !rewriteTier) {
       await settleUnrendered(priorPages);
       return thread;
@@ -309,6 +309,7 @@ async function processThread(
   }
   let markdown = tiered || tier !== 'full' ? applyTierFrontmatter(rendered.markdown, tier) : rendered.markdown;
   if (priorPages.some((p) => isPrivatePage(p))) markdown = withPrivateVisibility(markdown);
+  markdown = withStoredReaders(markdown, priorPages);
   const renderedSlug = slugifyPath(rendered.relPath);
   const withAdditions = priorPages.some((p) => p.slug !== renderedSlug) ? await pagesWithAdditions(deps, priorPages) : new Set<string>();
   // A page that carries more than the render keeps its slug, so what was added to it stays with it.

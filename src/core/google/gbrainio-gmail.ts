@@ -28,6 +28,7 @@ import { truncateUtf8 } from '../text-safe.ts';
 import { GoogleCursorExpiredError, type GmailListOptions } from './google-clients.ts';
 import { trimQuotedReply } from './google-render.ts';
 import {
+  GMAIL_OMITTED_MARKER,
   bareAddress,
   isExcludedGmailMessage,
   isUnsentGmailDraft,
@@ -324,7 +325,7 @@ export class GbrainioGmailReader {
       const bodyTruncated = rawBody.length > cap * 4 || bodyText.length > cap;
       if (bodyText.length > cap) bodyText = truncateUtf8(bodyText, cap) + '\n[truncated]';
       const omitted = row.omitted === true;
-      if (omitted && !bodyText) bodyText = '_message omitted by gbrain.io (conversation cut to fit)_';
+      if (omitted && !bodyText) bodyText = GMAIL_OMITTED_MARKER;
       const attachments = Array.isArray(row.attachments) ? (row.attachments as Array<Record<string, unknown>>) : null;
       const calendar = str(row.body_mime_type).toLowerCase().startsWith('text/calendar')
         || (attachments ?? []).some((a) => str(a.mime_type ?? a.mimeType).toLowerCase().startsWith('text/calendar'));

@@ -13,6 +13,7 @@
 import { createHash } from 'node:crypto';
 import { renderAttachmentInspection, threadAttachmentReceipts } from './attachment-receipts.ts';
 
+import { normalizeReaders } from '../access/principals.ts';
 import { emailCitation } from '../output/scaffold.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { speakerOwnerFromTurns, type SpeakerOwnerStamp } from '../identity/speaker-owner.ts';
@@ -281,7 +282,7 @@ function threadSender(m: GmailMessageMeta): string {
  * GST-3216: the account's own messages are the ones Gmail filed as SENT. A From line is set by the sender, so a
  * message that only shows one of the account's addresses is not one.
  */
-export function renderThreadPage(thread: GmailThreadData, owner?: SpeakerOwnerStamp, opts: { keepNoise?: boolean } = {}): RenderedPage | null {
+export function renderThreadPage(thread: GmailThreadData, owner?: SpeakerOwnerStamp, opts: { keepNoise?: boolean; savedSections?: ReadonlyMap<string, string> } = {}): RenderedPage | null {
   const visible = thread.messages.filter((m) => !isExcludedGmailMessage(m.labelIds));
   if (visible.length === 0) return null;
   const nonNoise = visible.filter((m) => !isNoiseSender(m.fromAddress));
@@ -343,6 +344,8 @@ export function renderThreadPage(thread: GmailThreadData, owner?: SpeakerOwnerSt
 
   const body: string[] = ['', neutralizeOutsideText(`# ${subject}`), ''];
   for (const m of visible) {
+    const saved = m.omitted ? opts.savedSections?.get(m.id) : undefined;
+    if (saved) { body.push(saved, ''); continue; }
     const cite = /^[A-Za-z0-9]{10,60}$/.test(m.id) ? emailCitation({
       account: visibleThread.account,
       messageId: m.id,
@@ -371,10 +374,21 @@ export function renderThreadPage(thread: GmailThreadData, owner?: SpeakerOwnerSt
  * keeps it private: tighten-only, whoever set the label.
  */
 export function withPrivateVisibility(markdown: string): string {
+  return withFrontmatterLine(markdown, 'visibility', 'private');
+}
+
+/** The rendered page naming only the readers every restricted page among `pages` lists; none in common leaves it readable by no remote caller. */
+export function withStoredReaders(markdown: string, pages: ReadonlyArray<{ frontmatter: unknown }>): string {
+  const lists = pages.map((p) => normalizeReaders(p.frontmatter)).filter((l) => l !== null);
+  if (lists.length === 0) return markdown;
+  return withFrontmatterLine(markdown, 'readable_by', JSON.stringify(lists.reduce((all, l) => all.filter((r) => l.includes(r)))));
+}
+
+function withFrontmatterLine(markdown: string, key: string, value: string): string {
   const match = /^---\n([\s\S]*?)\n---(\n|$)/.exec(markdown);
-  if (!match) return `---\nvisibility: private\n---\n${markdown}`;
-  const lines = match[1]!.split('\n').filter((line) => !/^visibility\s*:/.test(line));
-  return `---\n${[...lines, 'visibility: private'].join('\n')}\n---${markdown.slice(match[0].length - match[2]!.length)}`;
+  if (!match) return `---\n${key}: ${value}\n---\n${markdown}`;
+  const lines = match[1]!.split('\n').filter((line) => !new RegExp(`^${key}\\s*:`).test(line));
+  return `---\n${[...lines, `${key}: ${value}`].join('\n')}\n---${markdown.slice(match[0].length - match[2]!.length)}`;
 }
 
 // ── Calendar event page ──────────────────────────────────────────────────────

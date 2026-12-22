@@ -217,6 +217,8 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     expect(page.compiled_truth).toContain('Marigolds');
     await box.expectTextGone(page, 'Foxgloves');
     expect(page.visibility === 'private').toBe(visibility !== 'world');
+    const { readable_by: readers } = (await engine.readPageSnapshot(slug, { sourceId: box.id }))!.page.frontmatter;
+    expect(readers).toEqual(visibility === 'readable_by' ? ['member:alice-example'] : undefined);
     await box.expectAdditions(slug);
     const after = Object.fromEntries((await loops(engine, box.id)).map((l) => [l.dedup_key, l.status]));
     expect(after[`${T}:kept`]).toBe('open');
@@ -269,7 +271,10 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     expect((await box.only()).compiled_truth).toContain('Foxgloves');
     const newest = cut({ id: '18ffb00000000003', ms: NOW - 3_600_000, body: 'Another offer.' });
     await box.sync([cut({ omitted: true }), { ...second, labels: ['TRASH'] }, newest, peer]);
-    await box.expectTextGone(await box.only(), 'Foxgloves');
+    const page = await box.only();
+    await box.expectTextGone(page, 'Foxgloves');
+    expect(page.compiled_truth).toContain('Marigolds');
+    expect(page.compiled_truth).toContain('Another offer.');
   }), 120_000);
 
   test('a page saved with a draft label is written again without the draft', () => each(mode, async (engine) => {
@@ -416,6 +421,9 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
       expect([...await pagesWithAdditions(deps, pages)]).toEqual([slug]);
     }
     await segment('{"has_protected":false}');
+    await engine.executeRaw("UPDATE pages SET timeline_lead='Undated note' WHERE source_id=$1 AND slug=$2", [box.id, slug]);
+    expect([...await pagesWithAdditions(deps, pages)]).toEqual([slug]);
+    await engine.executeRaw('UPDATE pages SET timeline_lead=NULL WHERE source_id=$1 AND slug=$2', [box.id, slug]);
     expect([...await pagesWithAdditions(deps, pages)]).toEqual([]);
     await engine.executeRaw('DELETE FROM tags WHERE page_id=(SELECT id FROM pages WHERE source_id=$1 AND slug=$2)', [box.id, slug]);
     const result = await box.sync([m2({ to: OWNER })]);

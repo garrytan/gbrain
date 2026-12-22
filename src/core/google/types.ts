@@ -366,6 +366,9 @@ export interface GmailThreadAttachmentReceipts {
   }>;
 }
 
+/** The body a message gets when gbrain.io left its text out to fit the conversation. */
+export const GMAIL_OMITTED_MARKER = '_message omitted by gbrain.io (conversation cut to fit)_';
+
 export interface GmailThreadData {
   threadId: string;
   /** The connected account (authuser for deep links). */

@@ -3,8 +3,8 @@
  * when the thread shows none of its messages any more; a page that holds a removed message is rendered again from the
  * messages that remain, and one that carries more than the render keeps its slug.
  */
-import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
-import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
+import { FACTS_FENCE_BEGIN, stripFactsFence } from '../facts-fence.ts';
+import { TAKES_FENCE_BEGIN, stripTakesFence } from '../takes-fence.ts';
 import { MANAGED_LINK_SOURCES } from '../links-fence.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
@@ -13,7 +13,7 @@ import { slugifyPath } from '../sync.ts';
 import type { GoogleSyncDeps } from './sweep-shared.ts';
 import { isPrivateAddress, isPrivateThread, type PrivateSenders } from './ingest-tiers.ts';
 import { pageLabelIds } from './loops-exclusion.ts';
-import { hasExcludedGmailPageLabel, isExcludedGmailMessage, type GmailThreadData } from './types.ts';
+import { GMAIL_OMITTED_MARKER, hasExcludedGmailPageLabel, isExcludedGmailMessage, type GmailThreadData } from './types.ts';
 
 export interface SourceEmailPage {
   slug: string;
@@ -75,14 +75,31 @@ export function savedPagesRewriteTier(pages: SourceEmailPage[], thread: GmailThr
   return duplicates || pages.some((p) => holdsRemovedMessage(p, thread)) ? (listed ? 'private' : 'record') : null;
 }
 
-/** The slugs among these pages that carry more than the provider's render: a facts or takes fence, a fact, a take, a timeline entry, a tag, a link that is not gbrain's own, or an access rule that names the page. A page stored in segments records in `body_flags` whether it holds a fence. */
+/** The saved section of each message gbrain.io left the body out of (`omitted`), so a rewrite keeps text the answer does not carry. Every line a message could start a section with is escaped at render. */
+export async function savedMessageSections(deps: GoogleSyncDeps, pages: SourceEmailPage[], thread: GmailThreadData): Promise<Map<string, string>> {
+  const sections = new Map<string, string>();
+  const omitted = thread.messages.filter((m) => m.omitted);
+  if (omitted.length === 0) return sections;
+  const rows = await deps.engine.executeRaw<{ body: string | null }>(
+    'SELECT compiled_truth AS body FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL', [deps.sourceId, pages.map((p) => p.slug)]);
+  for (const { body } of rows) {
+    for (const section of stripTakesFence(stripFactsFence(body ?? '')).split(/^(?=## )/m)) {
+      const cite = section.split('\n')[2] ?? '';
+      const message = omitted.find((m) => cite.endsWith(`#inbox/${m.id})`));
+      if (message && !section.includes(GMAIL_OMITTED_MARKER)) sections.set(message.id, section.trimEnd());
+    }
+  }
+  return sections;
+}
+
+/** The slugs among these pages that carry more than the provider's render: a facts or takes fence, a fact, a take, a timeline entry, a tag, a link that is not gbrain's own, or an access rule that names the page. A page stored in segments records in `body_flags` whether it holds a fence and in `timeline_lead` how its timeline starts. */
 export async function pagesWithAdditions(deps: GoogleSyncDeps, pages: SourceEmailPage[]): Promise<Set<string>> {
   if (pages.length === 0) return new Set();
   const rows = await deps.engine.executeRaw<{ slug: string }>(
     `SELECT p.slug FROM pages p
       WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.deleted_at IS NULL
         AND (EXISTS (SELECT 1 FROM access_rules r WHERE r.source_id = p.source_id AND r.prefix = p.slug)
-          OR (p.body_storage = 'segmented' AND p.body_flags->>'has_protected' IS DISTINCT FROM 'false')
+          OR (p.body_storage = 'segmented' AND (p.body_flags->>'has_protected' IS DISTINCT FROM 'false' OR p.timeline_lead <> ''))
           OR strpos(p.compiled_truth, $3) > 0 OR strpos(p.compiled_truth, $4) > 0
           OR COALESCE(p.timeline, '') <> ''
           OR EXISTS (SELECT 1 FROM timeline_entries e WHERE e.page_id = p.id)
