@@ -4,8 +4,8 @@
  * upgrade stopped midway on the first statement that compared the wrong type, naming neither table nor column.
  * Before the schema blob replays (engine-sql/bootstrap.ts) and before a migration run (migrate.ts), every table here
  * that already exists must have every column gbrain has given it since it first created the table (v32 for OAuth,
- * v357 for the continuity ledger, v360 for reference libraries), with the same type. Otherwise schema setup refuses with
- * `foreign_table` and changes nothing: the table is another application's data, so moving it is the user's decision.
+ * v360 for reference libraries), with the same type. Otherwise schema setup refuses with `foreign_table` and changes
+ * nothing: the table is another application's data, so moving it is the user's decision.
  */
 import { opError, type OperationError } from './ops/contract.ts';
 
@@ -24,29 +24,6 @@ const OWNED_TABLE_COLUMNS: Record<string, ReadonlyArray<readonly [column: string
     ['code_hash', 'text'], ['client_id', 'text'], ['scopes', 'text[]'], ['code_challenge', 'text'],
     ['code_challenge_method', 'text'], ['redirect_uri', 'text'], ['state', 'text'], ['resource', 'text'],
     ['expires_at', 'bigint'], ['created_at', 'timestamp with time zone'],
-  ],
-  tasks: [
-    ['owner_id', 'text'], ['task_id', 'text'], ['source_id', 'text'], ['status', 'text'], ['title', 'text'],
-    ['summary', 'text'], ['correction_seq', 'integer'], ['lease_epoch', 'integer'], ['active_harness', 'text'],
-    ['rule_revision_digest', 'text'], ['constraints_json', 'jsonb'], ['requires_confirmed_send', 'boolean'],
-    ['created_at', 'timestamp with time zone'], ['updated_at', 'timestamp with time zone'],
-  ],
-  task_corrections: [
-    ['owner_id', 'text'], ['task_id', 'text'], ['correction_seq', 'integer'], ['actor_id', 'text'],
-    ['actor_device_id', 'text'], ['summary', 'text'], ['patch_json', 'jsonb'], ['rule_revision_digest', 'text'],
-    ['created_at', 'timestamp with time zone'],
-  ],
-  action_intents: [
-    ['owner_id', 'text'], ['intent_id', 'text'], ['task_id', 'text'], ['op_id', 'text'], ['channel', 'text'],
-    ['intent_kind', 'text'], ['audience_json', 'jsonb'], ['audience_sha256', 'text'], ['effect_slot', 'text'],
-    ['payload_json', 'jsonb'], ['payload_sha256', 'text'], ['state', 'text'], ['proposed_by_harness', 'text'],
-    ['proposed_correction_seq', 'integer'], ['proposed_rule_revision_digest', 'text'], ['approved_by', 'text'],
-    ['approved_at', 'timestamp with time zone'], ['approval_expires_at', 'timestamp with time zone'],
-    ['approved_correction_seq', 'integer'], ['approved_rule_revision_digest', 'text'], ['approved_lease_epoch', 'integer'],
-    ['approval_signature_ref', 'text'], ['claim_attempt', 'integer'], ['claimed_at', 'timestamp with time zone'],
-    ['claimed_by_harness', 'text'], ['claim_lease_expires_at', 'timestamp with time zone'],
-    ['provider_idempotency_key', 'text'], ['provider_receipt_json', 'jsonb'], ['failure_code', 'text'],
-    ['failure_detail', 'text'], ['created_at', 'timestamp with time zone'], ['updated_at', 'timestamp with time zone'],
   ],
   libraries: [
     ['library_id', 'text'], ['library_slug', 'text'], ['title', 'text'], ['backend', 'text'], ['endpoint', 'text'],
