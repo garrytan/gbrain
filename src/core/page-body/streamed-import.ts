@@ -43,7 +43,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { ImportResult } from '../import-file.ts';
 import type { PreparedContentImport } from '../persistence/prepared-import.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
-import { opError } from '../ops/contract.ts';
+import { opError, OperationError } from '../ops/contract.ts';
 import { BodyScanner, type BodyPiece, type BodyScan } from './body-scan.ts';
 import { FRONTMATTER_HEAD_MAX_BYTES, SEGMENT_MAX_BYTES, type PageBodyPolicy } from './limits.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
@@ -125,14 +125,16 @@ type StreamedImportOptions = {
     slug?: string;
     /** A managed sync rename: `snapshot` is the page at its old slug, which the publication moves here first; an implicit type follows the new path. */
     moved?: boolean;
+    /** Previous slug of a moving page so commit-time uniqueness excludes the page's own pre-rename row. */
+    renamedFromSlug?: string;
     prepare(prepared: StreamedPreparedImport): Promise<ImportResult> };
 };
 
 /** The write gate's input for a streamed page: the tier it assesses and the write's origin. */
 export type StreamedGateInput = Awaited<ReturnType<typeof ownerSourceGateInput>>;
 
-/** A coordinated streamed import ready to publish: no parsed body strings exist, only the page's frontmatter. */
-export type StreamedPreparedImport = Omit<PreparedContentImport, 'parsedPage'> & { frontmatter: Record<string, unknown> };
+/** A coordinated streamed import ready to publish: no parsed body strings exist, only the page's frontmatter and effective type. */
+export type StreamedPreparedImport = Omit<PreparedContentImport, 'parsedPage'> & { frontmatter: Record<string, unknown>; type: string };
 
 /** Today's refusal of a file over the single-string ceiling, naming the step that needs the whole body. */
 function hold(slug: string, size: number, reason: string): ImportResult {
@@ -409,7 +411,17 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
     return hold(slug, size, 'household write admission reads the stored page and the whole incoming one');
   }
   if (parsed.type === 'rule' || (existing && !existing.deleted_at && existing.type === 'rule')) return hold(slug, size, 'standing rule admission reads the stored page and the whole incoming one');
-  const atomDoc = (parsed.type === 'atom' || parsed.frontmatter.schema === 'atom/v2') ? (await import('../atoms/codec.ts')).admitAtomFrontmatter(parsed) : null;
+  let atomDoc: import('../atoms/schema.ts').AtomV2Document | null = null;
+  if (parsed.type === 'atom' || parsed.frontmatter.schema === 'atom/v2') {
+    try {
+      atomDoc = (await import('../atoms/codec.ts')).admitAtomFrontmatter(parsed);
+    } catch (error) {
+      if (opts.coordinated && error instanceof OperationError && (error.canonical ?? error.code) === 'invalid_atom_frontmatter') {
+        return { slug, status: 'skipped', chunks: 0, error: error.message, refusal: { code: 'invalid_atom_frontmatter', message: error.message } };
+      }
+      throw error;
+    }
+  }
   const typeClass = parsed.typeExplicit === true && opts.activePack ? classifyStoredType(parsed.type, opts.activePack) : null;
   const typeWarning = typeClass?.kind === 'alias_of' ? { kind: 'alias_of' as const, type: parsed.type, canonical: typeClass.canonical, directory: typeClass.directory }
     : typeClass?.kind === 'undeclared' ? { kind: 'undeclared' as const, type: parsed.type } : undefined;
@@ -455,7 +467,7 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
     && isEmbedSkipped(existing.frontmatter) === isEmbedSkipped(parsed.frontmatter) && !trustMarkerChanged(existing.frontmatter, parsed.frontmatter)) {
     await abort();
     const skipped: ImportResult = { slug, status: 'skipped', chunks: 0, ...(typeWarning ? { type_warning: typeWarning } : {}) };
-    return opts.coordinated ? opts.coordinated.prepare({ slug, observedRevision: opts.coordinated.snapshot?.revision ?? null, noop: true, result: skipped, frontmatter: parsed.frontmatter,
+    return opts.coordinated ? opts.coordinated.prepare({ slug, observedRevision: opts.coordinated.snapshot?.revision ?? null, noop: true, result: skipped, frontmatter: parsed.frontmatter, type: parsed.type,
       validate: async () => {}, apply: async () => {} }) : skipped;
   }
   const identity = opts.coordinated?.moved || opts.content ? { kind: 'none' as const }
@@ -499,11 +511,18 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
     ...(disposition.gate ? { gate: disposition.gate } : {}), ...(typeWarning ? { type_warning: typeWarning } : {}) };
   if (opts.coordinated) {
     let applied: { pageId: number; complete: boolean } | null = null;
-    return opts.coordinated.prepare({ slug, observedRevision: opts.coordinated.snapshot?.revision ?? null, noop: false, contentHash: hash, result: imported, frontmatter: parsed.frontmatter,
-      validate: async () => {
+    return opts.coordinated.prepare({ slug, observedRevision: opts.coordinated.snapshot?.revision ?? null, noop: false, contentHash: hash, result: imported, frontmatter: parsed.frontmatter, type: parsed.type,
+      validate: async tx => {
         const now = await lstat(input.filePath);
         if (now.size !== size || now.mtimeMs !== input.stat.mtimeMs) throw opError('source_changed', 'The input file changed after import preparation.',
           `${relativePath} changed after its import request was prepared, so the request published nothing. Import it again to publish the current bytes.`);
+        if (atomDoc?.atom_id) {
+          await (await import('../atoms/codec.ts')).assertNoLiveAtomIdConflict(tx, sourceId, atomDoc.atom_id, slug, {
+            lockInTx: true,
+            remote: Boolean(opts.content?.writer),
+            ...(opts.coordinated?.renamedFromSlug ? { excludeSlugs: [opts.coordinated.renamedFromSlug] } : {}),
+          });
+        }
       },
       apply: async (tx, preimage) => {
         applied = await apply(tx, preimage);

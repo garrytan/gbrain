@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { operationsByName } from '../src/core/operations.ts';
 import { ATOM_TYPES } from '../src/core/cycle/extract-atoms-schema.ts';
 import {
@@ -39,10 +43,17 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { publishGeneration } from '../src/core/generations/publish.ts';
 import { planManagedGeneration } from '../src/core/generations/managed.ts';
 import { atomGenerationAdapter, atomOwnerKey } from '../src/core/generations/adapters/atoms.ts';
+import { retireApprovedAtoms } from '../src/core/cycle/extract-atoms-generation.ts';
 import { markdownItem } from '../src/core/generations/adapters/page.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { claimWorktree } from '../src/core/persistence/ownership.ts';
+import { performManagedSync } from '../src/core/persistence/sync-run.ts';
+import { classifySyncFault } from '../src/core/persistence/sync-fault-class.ts';
+import { staleAtoms } from '../src/core/repair/stale-atoms.ts';
+import { PAGE_MAX_BYTES } from '../src/core/page-size-policy.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends, type TestBackend } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const SRC = 'default';
 const FP64_A = 'a'.repeat(64);
@@ -219,9 +230,9 @@ Original markdown body stays intact.
     const reparsed = parseAtomMarkdown(roundTrippedMd);
     expect(reparsed.atom).toEqual(parsed.atom);
     expect(reparsed.body).toBe(parsed.body);
-    // Lineage mirroring populates derived_from and source_slug from sources[].asset_page_slug
+    // Lineage mirroring populates derived_from from sources[].asset_page_slug without fabricating source_slug
     expect(reparsed.rawFrontmatter.derived_from).toEqual(['media/demo-1968-cut-a', 'notes/design-memo']);
-    expect(reparsed.rawFrontmatter.source_slug).toBe('media/demo-1968-cut-a');
+    expect(reparsed.rawFrontmatter.source_slug).toBeUndefined();
     expect(reparsed.rawFrontmatter.x_research_batch).toBe('pilot-01');
     expect(reparsed.rawFrontmatter.x_custom_nested).toEqual({ priority: 'high', tags: ['gesture', 'ui'] });
   });
@@ -555,7 +566,7 @@ describe('atom-preservation v2 protection & live atom_id_conflict (Postgres + PG
         const stored = await engine.getPage(slug1, { sourceId: SRC });
         expect(stored).not.toBeNull();
         expect(stored!.frontmatter.derived_from).toEqual(['media/demo-talk-cut-a']);
-        expect(stored!.frontmatter.source_slug).toBe('media/demo-talk-cut-a');
+        expect(stored!.frontmatter.source_slug).toBeUndefined();
 
         let dupErr: unknown;
         try {
@@ -744,7 +755,7 @@ describe('atom-preservation v2 protection & live atom_id_conflict (Postgres + PG
         const inferredStored = await engine.getPage('atoms/2026-06-21/inferred-good', { sourceId: SRC });
         expect(inferredStored!.type).toBe('atom');
         expect(inferredStored!.frontmatter.derived_from).toEqual(['media/private_clip']);
-        expect(inferredStored!.frontmatter.source_slug).toBe('media/private_clip');
+        expect(inferredStored!.frontmatter.source_slug).toBeUndefined();
 
         // 2. edit_page enforces nested-ACL refusal, lineage mirroring, and atom_id_conflict
         const editSlug = 'atoms/2026-06-21/edit-target';
@@ -780,7 +791,7 @@ describe('atom-preservation v2 protection & live atom_id_conflict (Postgres + PG
         });
         const edited = await engine.getPage(editSlug, { sourceId: SRC });
         expect(edited!.frontmatter.derived_from).toEqual(['media/clip-edited']);
-        expect(edited!.frontmatter.source_slug).toBe('media/clip-edited');
+        expect(edited!.frontmatter.source_slug).toBeUndefined();
 
         // 3. restore_page refuses resurrecting a tombstoned atom_id already claimed by another live atom
         const restoreSlugA = 'atoms/2026-06-21/restore-a';
@@ -884,7 +895,7 @@ describe('atom-preservation v2 protection & live atom_id_conflict (Postgres + PG
         await operationsByName.commit_page_upload!.handler(ctx, { upload_id: beginRes.upload_id });
         const stagedPage = await engine.getPage('atoms/2026-06-21/staged-ok', { sourceId: SRC });
         expect(stagedPage!.frontmatter.derived_from).toEqual(['media/staged-src']);
-        expect(stagedPage!.frontmatter.source_slug).toBe('media/staged-src');
+        expect(stagedPage!.frontmatter.source_slug).toBeUndefined();
 
         // 6. Direct importFromContent (sync path) mirrors normalized lineage and rejects live atom_id conflict
         await importFromContent(engine, 'atoms/2026-06-21/synced-atom', `---\ntype: atom\nschema: atom/v2\natom_id: atom:synced-1\nkind: observation\nsources:\n  - medium: text_passage\n    asset_page_slug: 'Notes/Private_Doc'\n---\nSynced.\n`, { sourceId: SRC, noEmbed: true, remote: false });
@@ -1132,4 +1143,332 @@ Body.
     expect(() => parseAtomFrontmatter({ schema: 'atom/v2', relations: [{ predicate: 'bogus', target: 'a', status: 'proposed' }] })).toThrow(OperationError);
     expect(() => parseAtomFrontmatter({ schema: 'atom/v2', relations: [{ predicate: 'supports', target: 'a', status: 'proposed', confidence: 2 }] })).toThrow(OperationError);
   });
+
+  // Pass 2 regression tests (added red-first before repair)
+  test('legacy schema-less v1 atoms tolerate string rights, non-v2 object sources, and shared generic id', () => {
+    expect(() => parseAtomFrontmatter({
+      type: 'atom',
+      rights: 'CC-BY-4.0',
+      sources: [{ title: 'Book', url: 'https://example.com' }],
+      id: 'shared-legacy-id',
+    })).not.toThrow();
+    const doc = parseAtomFrontmatter({
+      type: 'atom',
+      rights: 'CC-BY-4.0',
+      sources: [{ title: 'Book', url: 'https://example.com' }],
+      id: 'shared-legacy-id',
+    });
+    expect(doc.atom_id).toBeUndefined();
+    expect(doc.rights).toBeUndefined();
+    expect(doc.sources).toBeUndefined();
+  });
+
+  test('syncAtomOriginLineage inserts canonical derived_from even when non-canonical casing exists and never fabricates source_slug', () => {
+    const fm: Record<string, unknown> = {
+      derived_from: ['Assets/Secret'],
+    };
+    const changed = syncAtomOriginLineage(fm, {
+      sources: [{ medium: 'text_passage', asset_page_slug: 'Assets/Secret' }],
+    });
+    expect(changed).toBe(true);
+    expect(fm.derived_from).toContain('assets/secret');
+    expect(fm.source_slug).toBeUndefined();
+  });
+
+  test('parseAtomMarkdown rejects unrecoverable broken YAML instead of dropping frontmatter', () => {
+    const broken = `---
+type: atom
+schema: atom/v2
+sources: [unclosed
+---
+Body.
+`;
+    expect(() => parseAtomMarkdown(broken)).toThrow(OperationError);
+  });
+
+  test('citation ID round-trips quotes in docKey and small region decimals without scientific notation', async () => {
+    const quoted = formatCitationId({
+      scopeSlug: 'default',
+      fp16: FP16_A,
+      adapterId: 'text-v1',
+      docKey: "notes/o'brien",
+      fragment: { kind: 'lines', rev: 'r1', startLine: 1, endLine: 2 },
+    });
+    expect(quoted).not.toContain("'");
+    const parsedQuoted = parseCitationId(quoted);
+    expect(parsedQuoted?.docKey).toBe("notes/o'brien");
+    const dummyCtx = (compiledTruth: string) => ({
+      slug: 'compositions/test',
+      type: 'composition',
+      compiledTruth,
+      timeline: '',
+      frontmatter: {},
+      engine: {} as never,
+    });
+    expect(await citationValidator.validate(dummyCtx(`See ${quoted}.`))).toEqual([]);
+
+    const tinyRegion = formatCitationId({
+      scopeSlug: 'default',
+      fp16: FP16_A,
+      adapterId: 'image-v1',
+      docKey: 'img/frame',
+      fragment: { kind: 'region', rev: 'r1', region: { x: 1e-7, y: 0, w: 0.5, h: 0.5, unit: 'norm' } },
+    });
+    expect(tinyRegion.split('#')[1]).toBe('rev=r1;region=0.0000001,0,0.5,0.5,norm');
+    expect(parseCitationId(tinyRegion)?.fragment).toEqual({
+      kind: 'region',
+      rev: 'r1',
+      region: { x: 1e-7, y: 0, w: 0.5, h: 0.5, unit: 'norm' },
+    });
+  });
+
+  test('SYNC_FAULT_TABLE classifies invalid_atom_frontmatter and atom_id_conflict as page-class holds', () => {
+    expect(classifySyncFault({ code: 'invalid_atom_frontmatter' }).class).toBe('page');
+    expect(classifySyncFault({ code: 'atom_id_conflict' }).class).toBe('page');
+  });
 });
+
+for (const backend of testBackends()) {
+  describe(`atom/v2 Pass 2 runtime regressions (${backend})`, () => {
+    test('schema: atom/v2 rejects non-atom effective type; hand-written and curated atoms are never stale; legacy v1 shapes stay writable and syncable', () => withBrain(backend, async (engine) => {
+      const ctx = { engine, remote: false, config: {} } as never;
+      // 1. schema: atom/v2 on non-atom path without type: atom must be refused fail-closed
+      let nonAtomErr: unknown;
+      try {
+        await operationsByName.put_page!.handler(ctx, {
+          slug: 'notes/sneaky-v2',
+          source_id: SRC,
+          request_id: randomUUID(),
+          content: `---
+schema: atom/v2
+atom_id: atom:non-atom-1
+kind: observation
+---
+Should fail because effective type is concept.
+`,
+        });
+      } catch (err) {
+        nonAtomErr = err;
+      }
+      expect(nonAtomErr).toBeInstanceOf(OperationError);
+      expect((nonAtomErr as OperationError).code).toBe('invalid_atom_frontmatter');
+
+      // 2. Hand-written v2 atom citing missing asset AND curated atom with prior source_slug are never listed by staleAtoms
+      await operationsByName.put_page!.handler(ctx, {
+        slug: 'atoms/2026-06-21/hand-v2-missing-asset',
+        source_id: SRC,
+        request_id: randomUUID(),
+        content: `---
+type: atom
+schema: atom/v2
+atom_id: atom:hand-v2-1
+kind: observation
+sources:
+  - medium: video_shot
+    asset_page_slug: media/does-not-exist-yet
+    range_ms: [0, 1000]
+---
+Hand-written v2 atom.
+`,
+      });
+      await engine.putPage('atoms/2026-06-21/curated-with-source-slug', {
+        type: 'atom',
+        title: 'Curated With Source Slug',
+        compiled_truth: 'Curated body.',
+        frontmatter: { type: 'atom', atom_owner: 'curated', source_slug: 'notes/gone-origin', source_hash: 'aaaaaaaaaaaaaaaa' },
+      }, { sourceId: SRC });
+      expect(await staleAtoms(engine, [SRC])).toEqual([]);
+
+      // 2b. retireApprovedAtoms never retires or reports a protected curated atom
+      const retiredCurated = await retireApprovedAtoms(
+        engine,
+        { kind: 'atoms', sourceId: SRC, ownerKey: atomOwnerKey({ kind: 'page', slug: 'notes/gone-origin' }) },
+        ['atoms/2026-06-21/curated-with-source-slug'],
+        { retiredBy: 'extract-atoms', runId: 'run-curated-check' },
+      );
+      expect(retiredCurated).toEqual([]);
+      expect((await engine.getPage('atoms/2026-06-21/curated-with-source-slug', { sourceId: SRC }))?.deleted_at ?? null).toBeNull();
+
+      // 3. Legacy schema-less v1 atoms with string rights, non-v2 object sources, and shared generic id can be written & edited
+      for (const [slug, body] of [
+        ['atoms/legacy-a', `---
+type: atom
+id: shared-legacy-v1-id
+rights: CC-BY-4.0
+sources:
+  - title: Classic Book
+    url: https://example.com/book
+---
+First legacy atom.
+`],
+        ['atoms/legacy-b', `---
+type: atom
+id: shared-legacy-v1-id
+rights: MIT
+---
+Second legacy atom sharing generic id.
+`],
+      ] as const) {
+        await operationsByName.put_page!.handler(ctx, { slug, source_id: SRC, request_id: randomUUID(), content: body });
+      }
+      const legacySnap = await engine.readPageSnapshot('atoms/legacy-a', { sourceId: SRC });
+      await operationsByName.edit_page!.handler(ctx, {
+        slug: 'atoms/legacy-a',
+        source_id: SRC,
+        expected_revision: legacySnap!.revision,
+        request_id: randomUUID(),
+        edits: [{ old_text: 'First legacy atom.', new_text: 'First legacy atom edited.' }],
+      });
+
+      // 4. Prepared import validate (importFromContent with prepare callback) enforces atom_id_conflict under tx lock
+      let preparedImport: { validate: (tx: typeof engine) => Promise<void> } | undefined;
+      await importFromContent(engine, 'atoms/2026-06-21/prepared-dup', `---
+type: atom
+schema: atom/v2
+atom_id: atom:hand-v2-1
+kind: claim
+---
+Dup via prepare.
+`, {
+        sourceId: SRC,
+        noEmbed: true,
+        remote: false,
+        prepare: async value => { preparedImport = value; return value.result; },
+      });
+      expect(preparedImport).toBeDefined();
+      let prepDupErr: unknown;
+      try {
+        await engine.transaction(tx => preparedImport!.validate(tx));
+      } catch (err) {
+        prepDupErr = err;
+      }
+      expect(prepDupErr).toBeInstanceOf(OperationError);
+      expect((prepDupErr as OperationError).code).toBe('atom_id_conflict');
+
+      // 5. Oversized staged upload (> PAGE_MAX_BYTES) of a schema-less type: atom outside atoms/ enforces atom_id_conflict
+      await engine.setConfig('pages.segmented_storage', 'true');
+      const line = 'Segmented atom paragraph line for fast chunking.\n\n';
+      const pad = line.repeat(Math.ceil((PAGE_MAX_BYTES + 2048) / line.length));
+      const bigAtom = `---
+type: atom
+atom_id: atom:hand-v2-1
+---
+${pad}
+`;
+      const bigBuf = Buffer.from(bigAtom, 'utf8');
+      const begin = await operationsByName.begin_page_upload!.handler(ctx, {
+        slug: 'notes/huge-atom-dup',
+        mode: 'create',
+        source_id: SRC,
+        total_bytes: bigBuf.length,
+        sha256: createHash('sha256').update(bigBuf).digest('hex'),
+        request_id: randomUUID(),
+      }) as { upload_id: string };
+      const chunkSize = 3_900_000;
+      const commitLarge = async (upload_id: string) => {
+        for (let attempt = 0; ; attempt++) {
+          try {
+            return await operationsByName.commit_page_upload!.handler(ctx, { upload_id, wait_ms: 30_000 });
+          } catch (error) {
+            if (!(error instanceof OperationError) || error.code !== 'write_pending' || attempt > 20) throw error;
+          }
+        }
+      };
+      for (let off = 0, part = 0; off < bigBuf.length; off += chunkSize, part++) {
+        const slice = bigBuf.subarray(off, Math.min(off + chunkSize, bigBuf.length));
+        await operationsByName.upload_page_part!.handler(ctx, {
+          upload_id: begin.upload_id,
+          part,
+          text: slice.toString('utf8'),
+          part_sha256: createHash('sha256').update(slice).digest('hex'),
+        });
+      }
+      let bigDupErr: unknown;
+      try {
+        await commitLarge(begin.upload_id);
+      } catch (err) {
+        bigDupErr = err;
+      }
+      expect(bigDupErr).toBeInstanceOf(OperationError);
+      expect((bigDupErr as OperationError).code).toBe('atom_id_conflict');
+
+      // 6. Unread segmented restore refuses stored pre-upgrade atom with forbidden nested rights.visibility
+      const bigOk = `---
+type: atom
+atom_id: atom:unread-restore-test
+---
+${pad}
+`;
+      const okBuf = Buffer.from(bigOk, 'utf8');
+      const beginOk = await operationsByName.begin_page_upload!.handler(ctx, {
+        slug: 'atoms/2026-06-21/big-restore-bad',
+        mode: 'create',
+        source_id: SRC,
+        total_bytes: okBuf.length,
+        sha256: createHash('sha256').update(okBuf).digest('hex'),
+        request_id: randomUUID(),
+      }) as { upload_id: string };
+      for (let off = 0, part = 0; off < okBuf.length; off += chunkSize, part++) {
+        const slice = okBuf.subarray(off, Math.min(off + chunkSize, okBuf.length));
+        await operationsByName.upload_page_part!.handler(ctx, {
+          upload_id: beginOk.upload_id,
+          part,
+          text: slice.toString('utf8'),
+          part_sha256: createHash('sha256').update(slice).digest('hex'),
+        });
+      }
+      await commitLarge(beginOk.upload_id);
+      await engine.executeRaw(
+        `UPDATE pages SET frontmatter = frontmatter || '{"rights":{"visibility":"restricted"}}'::jsonb WHERE source_id=$1 AND slug=$2`,
+        [SRC, 'atoms/2026-06-21/big-restore-bad'],
+      );
+      const bigSnap = await engine.readPageSnapshot('atoms/2026-06-21/big-restore-bad', { sourceId: SRC });
+      await operationsByName.delete_page!.handler(ctx, { slug: 'atoms/2026-06-21/big-restore-bad', source_id: SRC, expected_revision: bigSnap!.revision, request_id: randomUUID() });
+      const bigDelSnap = await engine.readPageSnapshot('atoms/2026-06-21/big-restore-bad', { sourceId: SRC, includeDeleted: true });
+      let unreadRestoreErr: unknown;
+      try {
+        await operationsByName.restore_page!.handler(ctx, { slug: 'atoms/2026-06-21/big-restore-bad', source_id: SRC, expected_revision: bigDelSnap!.revision, request_id: randomUUID() });
+      } catch (err) {
+        unreadRestoreErr = err;
+      }
+      expect(unreadRestoreErr).toBeInstanceOf(OperationError);
+      expect((unreadRestoreErr as OperationError).code).toBe('invalid_atom_frontmatter');
+    }));
+
+    test('managed sync holds malformed and conflicting atom files while importing unrelated files and legacy v1 atoms cleanly', () => withBrain(backend, async (engine) => {
+      const home = mkdtempSync(join(tmpdir(), 'gbrain-atom-sync-'));
+      const root = join(home, 'repo');
+      mkdirSync(join(root, 'atoms'), { recursive: true });
+      mkdirSync(join(root, 'people'), { recursive: true });
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'pipe' });
+      const env = { GBRAIN_HOME: home };
+      try {
+        git('init', '-q');
+        writeFileSync(join(root, 'people', 'zed-example.md'), '---\ntype: person\ntitle: Zed Example\n---\nZed is an example person.\n');
+        writeFileSync(join(root, 'atoms', 'bad-atom.md'), '---\ntype: atom\nschema: atom/v2\natom_id: atom:bad-sync\nrights:\n  visibility: private\n---\nNested ACL.\n');
+        writeFileSync(join(root, 'atoms', 'dup-a.md'), '---\ntype: atom\nschema: atom/v2\natom_id: atom:sync-shared\nkind: claim\n---\nFirst claim.\n');
+        writeFileSync(join(root, 'atoms', 'dup-b.md'), '---\ntype: atom\nschema: atom/v2\natom_id: atom:sync-shared\nkind: claim\n---\nSecond claim.\n');
+        writeFileSync(join(root, 'atoms', 'legacy-1.md'), '---\ntype: atom\nid: legacy-dup-id\nrights: CC-BY-4.0\nsources:\n  - title: Notes\n    url: https://example.com\n---\nLegacy one.\n');
+        writeFileSync(join(root, 'atoms', 'legacy-2.md'), '---\ntype: atom\nid: legacy-dup-id\n---\nLegacy two.\n');
+        git('add', '-A');
+        git('-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'seed');
+        await disposePersistenceConsumer(engine);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        await engine.executeRaw('UPDATE sources SET local_path=$1 WHERE id=$2', [root, SRC]);
+        await withEnv(env, () => claimWorktree(engine, SRC, root));
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        const res = await withEnv(env, () => performManagedSync(engine, { sourceId: SRC, noPull: true, noEmbed: true, noExtract: true }));
+        expect(res.status).toBe('first_sync');
+        expect(await engine.getPage('people/zed-example', { sourceId: SRC })).not.toBeNull();
+        expect(await engine.getPage('atoms/legacy-1', { sourceId: SRC })).not.toBeNull();
+        expect(await engine.getPage('atoms/legacy-2', { sourceId: SRC })).not.toBeNull();
+        expect(await engine.getPage('atoms/dup-a', { sourceId: SRC })).not.toBeNull();
+        expect(await engine.getPage('atoms/bad-atom', { sourceId: SRC })).toBeNull();
+        expect(await engine.getPage('atoms/dup-b', { sourceId: SRC })).toBeNull();
+      } finally {
+        await disposePersistenceConsumer(engine);
+        rmSync(home, { recursive: true, force: true });
+      }
+    }), 120_000);
+  });
+}

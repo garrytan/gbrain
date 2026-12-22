@@ -137,7 +137,7 @@ export async function retireApprovedAtoms(engine: BrainEngine, key: GenerationKe
   opts: { retiredBy: DerivedRetiredBy; runId: string; expectedGeneration?: number; managed?: { session: ManagedAtomSession; origin: AtomOrigin; replacement?: { activationId?: string; generationKey?: GenerationKey; origin: AtomOrigin } } }): Promise<string[]> {
   if (!slugs.length) return [];
   const rows = await atomGenerationAdapter.readItems(engine, key, slugs);
-  const live = slugs.filter(slug => rows.get(slug)?.live);
+  const live = slugs.filter(slug => rows.get(slug)?.live && !rows.get(slug)?.protected);
   if (!live.length) return [];
   const approved = { retire: live, retiredBy: opts.retiredBy, expect: Object.fromEntries(live.map(slug => [slug, rows.get(slug)!.identityHash])) };
   if (opts.managed) {

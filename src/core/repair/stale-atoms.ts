@@ -43,6 +43,7 @@ import { preparePageMutation } from '../persistence/page-prepare.ts';
 import { bumpAtomGeneration, managedAtomCompletedSql, managedAtomSession, publishManagedAtomGeneration, type AtomOrigin } from '../persistence/atom-maintenance.ts';
 import { atomGenerationAdapter, atomOwnerKey, readAtomInput } from '../generations/adapters/atoms.ts';
 import { atomOriginSlugSql } from '../persistence/atom-origin.ts';
+import { asciiLowerSql, edgeTrimSql } from '../edge-whitespace.ts';
 import { stampDerivedRetirement } from '../persistence/derived-retirement-hold.ts';
 import { publishGeneration } from '../generations/publish.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
@@ -94,6 +95,7 @@ export async function staleAtoms(db: BrainEngine, sourceIds: string[], atomId?: 
        WHERE a.source_id=ANY($1::text[]) AND a.type='atom' AND a.deleted_at IS NULL
          AND NULLIF(a.frontmatter->>'source_slug','') IS NOT NULL
          AND NULLIF(a.frontmatter->>'imported_from','') IS NULL
+         AND ${asciiLowerSql(edgeTrimSql("COALESCE(a.frontmatter->>'atom_owner','')"))} <> 'curated'
          AND ($2::int IS NULL OR a.id=$2::int)
     ), classified AS (
       SELECT atom.*, CASE

@@ -283,9 +283,9 @@ export function originConflictHold(entry: Pick<SyncEntry, 'path' | 'sourcePath' 
 /** #5988: the hold of a file over the sync read bound, whose content is never read (#6529: shared with the image freeze). */
 /** Wave B: the hold for a file its streamed preparation refused, by the receipt's content-refusal code and message. */
 export function streamedRefusalHold(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld'>, slug: string, pageId: number | null,
-  done: Pick<WriteRequest, 'error_code' | 'error_message'>, blobOid: string | null | undefined): HeldEntry {
-  const held = heldEntry(entry, slug, pageId, { code: done.error_code as ContentRefusal['code'], message: done.error_message ?? 'The streamed import refused this file.' },
-    null, blobOid ? { oid: blobOid } : null);
+  done: Pick<WriteRequest, 'error_code' | 'error_message'>, blobOid: string | null | undefined, content: string | null = null): HeldEntry {
+  const held = heldEntry(entry, slug, pageId, { code: done.error_code as ContentRefusal['code'], message: done.error_message ?? 'The import refused this file.' },
+    content, blobOid ? { oid: blobOid } : null);
   return held.code === 'file_too_large' ? { ...held, meta: { ...held.meta, streamed: { gbrain_version: VERSION } } } : held;
 }
 

@@ -31,15 +31,16 @@ Legacy `atom_type` (`insight`, `anecdote`, `quote`, `framework`, `statistic`, `s
 ### Extension Namespace & Preservation
 
 - Unknown keys prefixed with `x_` (`/^x_[a-z0-9_]+$/i`) round-trip losslessly through parsing, serialization, and `preserveAtomFrontmatter`.
-- Explicitly curated or revisited atoms carry `atom_owner: "curated"`. Both `isExtractorOwnedAtom` and `extractorOwnedAtomSql` treat `atom_owner: "curated"` as non-extractor-owned even when legacy extraction markers (`managed_extraction`, `extracted_by`, `dream_generated`) are still present, preventing re-extraction from retiring or overwriting human edits.
-- Live duplicate `atom_id` assignments within a source are refused with `atom_id_conflict` (exit 2) while soft-deleted tombstones and same-slug updates are permitted.
+- Explicitly curated or revisited atoms carry `atom_owner: "curated"`. Both `isExtractorOwnedAtom` and `extractorOwnedAtomSql` treat `atom_owner: "curated"` as non-extractor-owned even when legacy extraction markers (`managed_extraction`, `extracted_by`, `dream_generated`) are still present, preventing re-extraction and `repair stale-atoms` from retiring or overwriting human edits.
+- Pages declaring `schema: "atom/v2"` must resolve to `type: "atom"` (`invalid_atom_frontmatter` otherwise), while legacy schema-less `atom/v1` pages keep their existing lenient compatibility (tolerating custom `id`, `rights`, and non-v2 `sources` values while still rejecting nested `rights.visibility` / `rights.readable_by`).
+- Live duplicate `atom_id` assignments within a source are refused with `atom_id_conflict` (exit 2, with unreadable owner slugs redacted) across inline, prepared, streamed, restore, revert, and sync write paths while permitting soft-deleted tombstones and same-slug updates. In managed sync, `invalid_atom_frontmatter` and `atom_id_conflict` are page-class holds so one bad or conflicting atom file never blocks unrelated files.
 
 ### Access Control vs. Publication Rights
 
 - **Top-level `visibility` (`"private" | "world"`) and top-level `readable_by` are the sole read-ACL fields.**
 - Nested `rights.visibility` and `rights.readable_by` are rejected fail-closed with `invalid_atom_frontmatter` (`reason: "nested_acl_forbidden"`, exit 2).
 - `rights.publication` is strictly additive (`"internal-only" | "review-required" | "publishable"`) and defaults fail-closed to `"internal-only"` when omitted. Automated preservation never loosens a stricter publication setting.
-- Every `sources[].asset_page_slug` is mirrored into `derived_from` (and `source_slug` when unset) so existing origin-lineage checks in `private-visibility.ts` and `atom-origin.ts` hide derived atoms whenever an underlying source asset becomes restricted or revoked.
+- Every canonicalized `sources[].asset_page_slug` is mirrored into `derived_from` (without synthesizing `source_slug` on hand-written atoms) so existing origin-lineage checks in `private-visibility.ts` hide derived atoms whenever a referenced asset page is restricted or revoked; source-asset rename tracking across `derived_from` is deferred to the PR 2 migration so `private-visibility.ts` stays byte-pinned with the Rust engine privacy query.
 
 ## Versioned Locators & Canonical `cit:v1:` URIs
 
@@ -63,7 +64,7 @@ cit:v1:<scope_slug>:<fp16>:<adapter_id>:<pct_doc_key>#<locator_canonical>
 
 ## Planned Rollout Sequence
 
-1. **PR 1 — `atom/v2` Codec, Preservation & Design Spec:** `src/core/atoms/`, `cit:v1:` citation validator support, `atom-preservation.ts` curation protection (TS/SQL parity), `invalid_atom_frontmatter` & `atom_id_conflict` error codes, and this design document.
+1. **PR 1 — `atom/v2` Codec, Preservation & Design Spec:** `src/core/atoms/`, `cit:v1:` citation validator support, `atom-preservation.ts` curation protection (TS/SQL parity) and `repair stale-atoms` curated exclusion, unified atom write admission and page-class sync holds (`invalid_atom_frontmatter`, `atom_id_conflict`), and this design document.
 2. **PR 2 — Playable-Evidence Vertical Slice:** Disposable `media_editions`, `media_segments` (`tsvector` GIN on Postgres & PGLite), and `playback_tickets` migration with RLS and deletion inventory; `derivedPageSql` default-private handling for `media_asset` and `composition`; CLI-only `media_ingest` (SRT/VTT/JSONL + local ASR IPC + consent-gated cloud ASR) and `media_status`; `search`/`query` `media_moment` rows + `DegradedStamp`; `evidence_play`/`evidence_cite` with `playback-resolver-v1` and live ACL recheck at ticket redemption.
 3. **PR 3 — Intentional Promotion, Revisit & Typed Links:** `atom_promote`, `atom_revisit` (uses, append-only corrections, stale-edition realignment, proposal review), 11-predicate bidirectional links on `links` + Git-canonical `proposed_links[]`, deterministic zero-LLM link suggestions, and `delete --purge` cascade verification.
 4. **PR 4 — Pluggable Visual/OCR Adapter (`visual-adapter-v1`):** CLI-only opt-in NDJSON subprocess adapter with consent (exit 3) and budget stop (exit 11), visual-vs-narrated channel separation, `archival_origin: "unknown"` preservation, and cross-modal retrieval over a captions-only baseline.

@@ -29,14 +29,24 @@ export async function findLiveAtomIdConflict(
   sourceId: string,
   atomId: string,
   currentSlug: string,
+  extraExcludeSlugs: readonly string[] = [],
 ): Promise<string | null> {
+  const excluded = [...new Set([currentSlug, ...extraExcludeSlugs])];
+  const canonicalId = atomId.trim();
   const { text, params } = renderFragment(sqlFragment`SELECT slug
      FROM pages
      WHERE source_id = ${sourceId}
        AND type = 'atom'
        AND deleted_at IS NULL
-       AND slug <> ${currentSlug}
-       AND COALESCE(NULLIF(${trustedSql(TRIMMED_ATOM_ID_SQL)}, ''), NULLIF(${trustedSql(TRIMMED_ID_SQL)}, '')) = ${atomId.trim()}
+       AND NOT (slug = ANY(${excluded}::text[]))
+       AND (
+         NULLIF(${trustedSql(TRIMMED_ATOM_ID_SQL)}, '') = ${canonicalId}
+         OR (
+           COALESCE(frontmatter->>'schema', '') = 'atom/v2'
+           AND NULLIF(${trustedSql(TRIMMED_ATOM_ID_SQL)}, '') IS NULL
+           AND NULLIF(${trustedSql(TRIMMED_ID_SQL)}, '') = ${canonicalId}
+         )
+       )
      LIMIT 1`);
   const rows = await exec.executeRaw<{ slug: string }>(text, params);
   return rows[0]?.slug ?? null;

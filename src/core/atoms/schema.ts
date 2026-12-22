@@ -301,9 +301,10 @@ export function stricterPublicationRights(a: PublicationRights, b: PublicationRi
   return PUBLICATION_RIGHTS_RANK[a] >= PUBLICATION_RIGHTS_RANK[b] ? a : b;
 }
 
-export function validateAtomRights(raw: unknown): AtomRights | undefined {
+export function validateAtomRights(raw: unknown, strict = true): AtomRights | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (!isPlainObject(raw)) {
+    if (!strict) return undefined;
     invalidAtomFrontmatter('invalid_rights', 'Atom frontmatter rights must be an object with a publication field.');
   }
   if (Object.prototype.hasOwnProperty.call(raw, 'visibility') || Object.prototype.hasOwnProperty.call(raw, 'readable_by')) {
@@ -314,9 +315,10 @@ export function validateAtomRights(raw: unknown): AtomRights | undefined {
   }
   const pub = raw.publication;
   if (pub === undefined || pub === null) {
-    return { publication: 'internal-only' };
+    return strict ? { publication: 'internal-only' } : undefined;
   }
   if (typeof pub !== 'string' || !PUBLICATION_RIGHTS_SET.has(pub)) {
+    if (!strict) return undefined;
     invalidAtomFrontmatter(
       'invalid_rights',
       `Invalid rights.publication "${String(pub)}"; expected one of: ${PUBLICATION_RIGHTS.join(', ')}.`,

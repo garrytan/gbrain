@@ -287,9 +287,18 @@ export interface CitationIdParts {
   fragment: CitationFragment;
 }
 
-/** Percent-encodes citation delimiters (%, :, #, ;, =, brackets, and any Unicode whitespace) as valid UTF-8 while keeping / readable. */
+/** Percent-encodes citation delimiters (%, :, #, ;, =, brackets, quotes, and any Unicode whitespace) as valid UTF-8 while keeping / readable. */
 export function encodeCitationToken(raw: string): string {
-  return raw.replace(/[%:#;=\s()[\]<>]/g, ch => (ch === '(' ? '%28' : ch === ')' ? '%29' : encodeURIComponent(ch)));
+  return raw.replace(/[%:#;=\s()[\]<>'"]/g, ch => (
+    ch === '(' ? '%28' : ch === ')' ? '%29' : ch === "'" ? '%27' : ch === '"' ? '%22' : encodeURIComponent(ch)
+  ));
+}
+
+function formatDecimalCoord(n: number): string {
+  if (Number.isInteger(n)) return String(n);
+  const s = String(n);
+  if (!/[eE]/.test(s)) return s;
+  return n.toFixed(12).replace(/\.?0+$/, '');
 }
 
 export function decodeCitationToken(encoded: string): string {
@@ -374,7 +383,7 @@ export function formatCitationId(parts: CitationIdParts): string {
     if (f.region) {
       validateImageRegion(f.region);
       const r = f.region;
-      segs.push('region=' + r.x + ',' + r.y + ',' + r.w + ',' + r.h + (r.unit ? ',' + r.unit : ''));
+      segs.push('region=' + [r.x, r.y, r.w, r.h].map(formatDecimalCoord).join(',') + (r.unit ? ',' + r.unit : ''));
     }
     frag = segs.join(';');
   }

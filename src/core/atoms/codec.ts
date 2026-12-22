@@ -205,8 +205,12 @@ function tryLegacyV1<T>(strict: boolean, fn: () => T): T | undefined {
   }
 }
 
+const V2_SOURCE_KEYS = ['medium', 'asset_page_slug', 'citation_id', 'range_ms', 'line_range', 'char_range', 'byte_range', 'region', 'edition_id', 'fingerprint'] as const;
+
 function isStructuredSourcesArray(raw: unknown): raw is Record<string, unknown>[] {
-  return Array.isArray(raw) && raw.length > 0 && raw.every(item => isPlainObject(item));
+  return Array.isArray(raw)
+    && raw.length > 0
+    && raw.every(item => isPlainObject(item) && V2_SOURCE_KEYS.some(key => Object.prototype.hasOwnProperty.call(item, key)));
 }
 
 /**
@@ -241,10 +245,10 @@ export function parseAtomFrontmatter(raw: Record<string, unknown>): AtomV2Docume
       invalidAtomFrontmatter('invalid_schema', 'Atom "atom_id" must be a non-empty string.');
     }
     atom_id = raw.atom_id.trim();
-  } else if (raw.id !== undefined && raw.id !== null) {
+  } else if (strict && raw.id !== undefined && raw.id !== null) {
     if (typeof raw.id === 'string' && raw.id.trim() !== '') {
       atom_id = raw.id.trim();
-    } else if (strict) {
+    } else {
       invalidAtomFrontmatter('invalid_schema', 'Atom "atom_id" / "id" must be a non-empty string.');
     }
   }
@@ -304,7 +308,7 @@ export function parseAtomFrontmatter(raw: Record<string, unknown>): AtomV2Docume
 
   const interpretations = tryLegacyV1(strict, () => parseInterpretations(raw.interpretations));
   const corrections = tryLegacyV1(strict, () => parseCorrections(raw.corrections));
-  const rights = validateAtomRights(raw.rights);
+  const rights = validateAtomRights(raw.rights, strict);
   const relations = tryLegacyV1(strict, () => parseRelations('relations', raw.relations));
   const proposed_links = tryLegacyV1(strict, () => parseRelations('proposed_links', raw.proposed_links));
 
@@ -358,9 +362,10 @@ export function parseAtomFrontmatter(raw: Record<string, unknown>): AtomV2Docume
 
 /**
  * Mirrors canonicalized `sources[].asset_page_slug` (`normalizeSlug(s.trim())`) into
- * `frontmatter.derived_from` (union, deduplicated) and sets `frontmatter.source_slug` when unset,
- * so GBrain origin-lineage ACL checks hide atoms automatically whenever any backing source asset
- * is private, revoked, or narrowed.
+ * `frontmatter.derived_from` using exact stored-slug membership (stripping trailing `.md`
+ * to match SQL lineage lookups), so GBrain origin-lineage ACL checks hide atoms automatically
+ * whenever any backing source asset is private, revoked, or narrowed. Never fabricates
+ * `frontmatter.source_slug` (which marks single-origin extractor ownership for `repair stale-atoms`).
  */
 export function syncAtomOriginLineage(
   frontmatter: Record<string, unknown>,
@@ -380,11 +385,11 @@ export function syncAtomOriginLineage(
     : Array.isArray(existingDerived)
       ? existingDerived.filter((item): item is string => typeof item === 'string' && item.trim() !== '').map(item => item.trim())
       : [];
-  const seenNormalized = new Set(rawList.map(item => normalizeSlug(item)));
+  const exactPresent = new Set(rawList.map(item => item.replace(/\.md$/, '')));
   const merged = [...rawList];
   for (const slug of assetSlugs) {
-    if (!seenNormalized.has(slug)) {
-      seenNormalized.add(slug);
+    if (!exactPresent.has(slug)) {
+      exactPresent.add(slug);
       merged.push(slug);
       changed = true;
     }
@@ -393,12 +398,6 @@ export function syncAtomOriginLineage(
     || (Array.isArray(existingDerived) && existingDerived.length !== rawList.length);
   if (changed || droppedEmpty || !Object.prototype.hasOwnProperty.call(frontmatter, 'derived_from')) {
     frontmatter.derived_from = merged;
-    changed = true;
-  }
-
-  const existingSourceSlug = frontmatter.source_slug;
-  if (typeof existingSourceSlug !== 'string' || existingSourceSlug.trim() === '') {
-    frontmatter.source_slug = assetSlugs[0]!;
     changed = true;
   }
 
@@ -459,7 +458,11 @@ export function parseAtomMarkdown(content: string): ParsedAtomMarkdown {
   if (offset === 0 && /^---\r?(?:\n|$)/.test(content)) {
     invalidAtomFrontmatter('invalid_schema', 'Unclosed YAML frontmatter block in atom markdown.');
   }
-  const head = parseMarkdownHead(content);
+  const head = parseMarkdownHead(content, { validate: true });
+  const fatalYaml = head.errors?.find(e => e.code === 'YAML_PARSE' && !e.recoverable);
+  if (fatalYaml) {
+    invalidAtomFrontmatter('invalid_schema', `Invalid YAML frontmatter in atom markdown: ${fatalYaml.message}`);
+  }
   const rawFrontmatter = isPlainObject(head.frontmatter) ? head.frontmatter : {};
   const atom = parseAtomFrontmatter(rawFrontmatter);
   const body = offset > 0 ? content.slice(offset) : content;
@@ -478,6 +481,8 @@ export interface AtomIdConflictOptions {
   remote?: boolean;
   /** Authoritative slug-disclosure predicate (e.g. `slugDisclosable(tx, authority, conflictSlug)`). */
   disclosable?: (conflictSlug: string) => Promise<boolean>;
+  /** Additional slugs belonging to the same moving page (e.g. rename source before updateSlug). */
+  excludeSlugs?: readonly string[];
 }
 
 
@@ -499,7 +504,7 @@ export async function assertNoLiveAtomIdConflict(
   if (opts.lockInTx) {
     await lockAtomIdInTx(exec, sourceId, canonicalId);
   }
-  const conflictSlug = await findLiveAtomIdConflict(exec, sourceId, canonicalId, currentSlug);
+  const conflictSlug = await findLiveAtomIdConflict(exec, sourceId, canonicalId, currentSlug, opts.excludeSlugs);
   if (!conflictSlug) return;
   const canDisclose = opts.disclosable
     ? await opts.disclosable(conflictSlug)
@@ -529,6 +534,9 @@ export function admitAtomFrontmatter(
 ): AtomV2Document | null {
   const isAtom = parsed.type === 'atom' || parsed.frontmatter.schema === ATOM_SCHEMA_V2;
   if (!isAtom) return null;
+  if (parsed.frontmatter.schema === ATOM_SCHEMA_V2 && parsed.type !== 'atom') {
+    invalidAtomFrontmatter('invalid_schema', `Pages declaring schema "atom/v2" must have type "atom" (resolved type was "${String(parsed.type ?? 'unknown')}"); set type: atom or place under atoms/.`);
+  }
   const atom = parseAtomFrontmatter(parsed.frontmatter);
   if (atom.atom_id && typeof parsed.frontmatter.atom_id === 'string' && parsed.frontmatter.atom_id !== atom.atom_id) {
     parsed.frontmatter.atom_id = atom.atom_id;
@@ -539,13 +547,43 @@ export function admitAtomFrontmatter(
   return atom;
 }
 
-/** Extracts canonical `atom_id` from an atom page's frontmatter (for restore/streamed validation). */
+/** Read-only screen check for import-screen.ts (never mutates parsed.frontmatter). */
+export function validateAtomFrontmatterForScreen(
+  parsed: { type?: unknown; frontmatter: Record<string, unknown> },
+): AtomV2Document | null {
+  const isAtom = parsed.type === 'atom' || parsed.frontmatter.schema === ATOM_SCHEMA_V2;
+  if (!isAtom) return null;
+  if (parsed.frontmatter.schema === ATOM_SCHEMA_V2 && parsed.type !== 'atom') {
+    invalidAtomFrontmatter('invalid_schema', `Pages declaring schema "atom/v2" must have type "atom" (resolved type was "${String(parsed.type ?? 'unknown')}"); set type: atom or place under atoms/.`);
+  }
+  return parseAtomFrontmatter(parsed.frontmatter);
+}
+
+/**
+ * Validates stored frontmatter before an unread segmented or guest restore clears `deleted_at`.
+ * Refuses fail-closed if the stored atom violates v2/ACL rules or lacks mirrored `derived_from`
+ * lineage that an unread/guest restore cannot rewrite.
+ */
+export function assertStoredAtomRestorable(type: unknown, frontmatter: unknown): void {
+  const fm = isPlainObject(frontmatter) ? frontmatter : null;
+  if (type !== 'atom' && fm?.schema !== ATOM_SCHEMA_V2) return;
+  const copy = structuredClone(fm ?? {});
+  const atom = validateAtomFrontmatterForScreen({ type, frontmatter: copy });
+  if (atom?.sources && atom.sources.length > 0 && syncAtomOriginLineage(copy, atom)) {
+    invalidAtomFrontmatter(
+      'invalid_schema',
+      'Stored atom frontmatter is missing canonical derived_from lineage for sources[].asset_page_slug and cannot be restored without rewriting frontmatter.',
+    );
+  }
+}
+
+/** Extracts canonical `atom_id` from an atom page's frontmatter (explicit `atom_id`, or `id` only on `schema: atom/v2`). */
 export function extractAtomIdFromFrontmatter(frontmatter: unknown): string | null {
   if (!isPlainObject(frontmatter)) return null;
   if (typeof frontmatter.atom_id === 'string' && frontmatter.atom_id.trim() !== '') {
     return frontmatter.atom_id.trim();
   }
-  if (typeof frontmatter.id === 'string' && frontmatter.id.trim() !== '') {
+  if (frontmatter.schema === ATOM_SCHEMA_V2 && typeof frontmatter.id === 'string' && frontmatter.id.trim() !== '') {
     return frontmatter.id.trim();
   }
   return null;
@@ -609,45 +647,4 @@ export function refuseBatchAtomIdConflicts(
   }
 }
 
-/**
- * Direct standalone helper for validating an incoming markdown write when it declares `type: atom`
- * or `schema: atom/v2`. Never rewrites markdown whose YAML frontmatter is unclosed or structurally invalid.
- */
-export async function validateAtomWriteAdmission(
-  exec: RawQuery,
-  opts: {
-    sourceId: string;
-    slug: string;
-    content: string;
-    priorType?: string | null;
-    mirrorLineage?: boolean;
-    remote?: boolean;
-    disclosable?: (conflictSlug: string) => Promise<boolean>;
-  },
-): Promise<string | null> {
-  const offset = frontmatterBodyOffset(opts.content);
-  const head = parseMarkdownHead(opts.content, { validate: true });
-  if (offset === 0 && /^---\r?(?:\n|$)/.test(opts.content)) return null;
-  if (head.errors && head.errors.length > 0) return null;
-  const raw = isPlainObject(head.frontmatter) ? head.frontmatter : {};
-  const declaredType = typeof raw.type === 'string' ? raw.type.trim() : undefined;
-  const normSlug = normalizeSlug(opts.slug);
-  const isAtom = declaredType === 'atom'
-    || (declaredType === undefined && (opts.priorType === 'atom' || normSlug.startsWith('atoms/')))
-    || raw.schema === ATOM_SCHEMA_V2;
-  if (!isAtom) return null;
 
-  const atom = parseAtomFrontmatter(raw);
-  if (atom.atom_id) {
-    await assertNoLiveAtomIdConflict(exec, opts.sourceId, atom.atom_id, opts.slug, {
-      remote: opts.remote,
-      disclosable: opts.disclosable,
-    });
-  }
-  if (!opts.mirrorLineage || !atom.sources || atom.sources.length === 0) return null;
-
-  const updatedRaw = structuredClone(raw);
-  if (!syncAtomOriginLineage(updatedRaw, atom)) return null;
-  const body = offset > 0 ? opts.content.slice(offset) : opts.content;
-  return dataFrontmatter.stringify(body, updatedRaw);
-}
