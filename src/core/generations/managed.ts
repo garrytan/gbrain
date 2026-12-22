@@ -30,6 +30,7 @@ import { readGenerationsConfig, restoreDaysHint } from './config.ts';
 import type { GenerationAdapter, GenerationKey, InputState, ProposedItem } from './contract.ts';
 import { proofHolds, type EmptySourceProof } from './proofs.ts';
 import { CHRONICLE_EXTRACTOR_VERSION } from '../chronicle/contract.ts';
+import { lockGenerationKey } from '../engine-sql/fence-holds.ts';
 import { heldGenerationStillActive, readLiveDepthPageForChronicleSync, readLivePageContentHashes, syncChroniclePageStateEvents } from '../engine-sql/generation-holds.ts';
 import { activateGeneration, bumpValve, exhaustedHold, generationKeyLock, generationFenced, liveConflict, planPublication, publishOperationId,
   readLiveGeneration, recordHeld, requestSetHash, type LedgerItem, type PublishOutcome, type PublishRequest } from './publish.ts';
@@ -112,7 +113,7 @@ export async function planManagedGeneration<C>(engine: BrainEngine, adapter: Gen
   if (plan.kind === 'held') {
     // Under the key lock an activation takes: a release that reads the hold as complete never consumes one turned partial meanwhile.
     const outcome = await engine.transaction(async tx => {
-      await tx.executeRaw('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [generationKeyLock(request.key)]);
+      await lockGenerationKey(tx.executeRaw.bind(tx), generationKeyLock(request.key));
       return recordHeld(tx, request.key, config, effectivePlanned as PublishRequest<unknown>, setHash, plan.reason, plan.context);
     });
     return { kind: 'held', outcome: outcome as Extract<PublishOutcome, { state: 'held' }> };
