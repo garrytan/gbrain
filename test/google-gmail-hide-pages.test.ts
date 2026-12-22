@@ -530,16 +530,71 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     }
   }), 120_000);
 
-  test('a closed hidden copy does not close the page its owner sees', () => each(mode, async (engine) => {
-    const box = await mailbox(engine, mode, [m1({ to: OWNER }), m2({ to: OWNER }), PEER]);
+  for (const gate of ['visibility: private', 'readable_by: ["member:bob-example"]', 'an access rule']) test(`mail that was on a closed page only is not readable on another page of its thread (${gate})`, () => each(mode, async (engine) => {
+    const [a, b, c] = [m1({ to: OWNER }), m2({ to: OWNER }), m2({ id: M3, to: OWNER, ms: NOW - 3_600_000, body: 'Lilies go last.' })];
+    const box = await mailbox(engine, mode, [a, b, PEER]);
     await box.sync();
-    const old = (await box.only()).slug;
-    await box.sync([m2({ to: OWNER }), PEER]);
+    const open = (await box.only()).slug;
+    await box.sync([b, PEER]);
+    const closed = (await box.only()).slug;
+    expect(closed).not.toBe(open);
+    if (gate === 'an access rule') {
+      await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT DO NOTHING', [box.id]);
+      await engine.executeRaw("INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, 'one-page', $2, ARRAY['bob-example'], 1)", [box.id, closed]);
+      await direct(engine, () => engine.executeRaw('UPDATE pages SET folder_rule_ids = gbrain_access_folder_rules(source_id, slug) WHERE source_id = $1', [box.id]));
+    } else await box.op('put_page', { slug: closed, content: serializePageToMarkdown((await engine.getPage(closed, { sourceId: box.id }))!, []).replace('---\n', `---\n${gate}\n`) });
+    await box.sync([b, c, PEER]);
+    const dana: Partial<CallerAccess> = { identity: ['member:dana-example'], owner: false, hidePrivate: true };
+    const leaks = async () => (await Promise.all([open, closed].map((slug) => shows(box, slug, 'Lilies', dana)))).flat();
+    expect(await leaks()).toEqual([]);
+    await box.sync([{ ...b, labels: ['TRASH'] }, { ...c, labels: ['TRASH'] }, PEER]);
+    await box.op('restore_page', { slug: open, ...(mode === 'managed' ? {} : { detach: true }) });
+    await box.op('add_tag', { slug: open, tag: 'keep-me' });
+    for (const mail of [[b, c, PEER], [b, c, promo({ id: '18ffb0000000000c', ms: NOW - 60_000, body: 'Lilies again.' }), PEER]]) {
+      await box.sync(mail);
+      expect((await box.only()).compiled_truth).toContain('Lilies');
+      expect(await leaks()).toEqual([]);
+    }
+  }), 120_000);
+
+  test('mail that comes back while a purge runs keeps its page', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [starred(), PEER], { tiers: true });
+    await box.sync();
+    const { slug } = await box.only();
+    await box.addToPage(slug);
+    await box.sync([promo({ labels: ['TRASH'] }), PEER]);
+    await age(engine, box.id);
+    const read = engine.executeRaw;
+    let reads = 0;
+    engine.executeRaw = async function (this: BrainEngine, sql: string, params?: unknown[]) {
+      const rows = await read.call(this, sql, params);
+      if (sql.includes('SELECT p.id FROM op_checkpoints ghp JOIN pages p ON') && ++reads === 2) {
+        engine.executeRaw = read;
+        await box.sync([promo(), PEER]);
+      }
+      return rows;
+    } as typeof read;
+    try {
+      const purged = await purgeDeletedPagesCoordinated(engine, 72, { automatic: true });
+      expect([reads, purged.slugs, purged.failed]).toEqual([2, [], 0]);
+    } finally { engine.executeRaw = read; }
+    await box.op('restore_page', { slug, ...(mode === 'managed' ? {} : { detach: true }) });
+    expect((await box.only()).compiled_truth).toContain('tulips');
+  }), 120_000);
+
+  if (mode === 'unmanaged') test('an edit saved in the file while a sync writes the page is kept', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [m1({ to: OWNER }), PEER]);
+    await box.sync();
     const page = await box.only();
-    expect(page.slug).not.toBe(old);
-    await direct(engine, () => engine.executeRaw("UPDATE pages SET frontmatter = frontmatter || '{\"visibility\":\"private\"}' WHERE source_id=$1 AND slug=$2", [box.id, old]));
-    await box.sync([m2({ to: OWNER }), m2({ id: M3, to: OWNER, ms: NOW - 3_600_000, body: 'Lilies go last.' }), PEER]);
-    expect(await shows(box, page.slug, 'Lilies')).toContain('get_page');
+    const settle = gmailHistory.settleGmailHistory;
+    const spy = spyOn(gmailHistory, 'settleGmailHistory').mockImplementation(async (...args) => {
+      if (args[2] === page.slug) writeFileSync(join(box.dir, page.source_path!), `${box.fileText(page)}\nOnly written on disk.\n`);
+      return settle(...args);
+    });
+    try { await box.sync([m1({ to: OWNER }), m2({ to: OWNER }), PEER]).catch(() => {}); } finally { spy.mockRestore(); }
+    expect(box.fileText(page)).toContain('Only written on disk.');
+    await box.sync([m1({ to: OWNER }), m2({ to: OWNER }), PEER]).catch(() => {});
+    expect(box.fileText(page)).toContain('Only written on disk.');
   }), 120_000);
 
   test('a page under an access rule for it alone keeps its address when its first message is erased', () => each(mode, async (engine) => {

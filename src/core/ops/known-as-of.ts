@@ -15,7 +15,7 @@ import { parseKnownAsOf, readPageAtTime, remoteMayRead, type PageAtTime, type Pa
 import { sanitizeRemoteBody } from '../remote-body.ts';
 import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
-import { appliesRemoteReadPolicy, callerIsOwner, callerReadersAllow, isPrivatePage, ownerFenceView, privatePagesFilterForCaller, remoteReadFloorSql, resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, callerIsOwner, callerReadersAllow, ownerFenceView, privatePagesFilterForCaller, remoteReadFloorSql, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { unifiedDiff } from '../skillpack/diff-text.ts';
 import { fenceTranscriptText, quotesStored } from '../search/transcript-quote.ts';
 import { isOperatorAuthoredMeetingEdition } from '../search/operator-meetings.ts';
@@ -108,7 +108,7 @@ async function readable(ctx: OperationContext, read: PageAtTime, intervals: Page
   const out: GatedInterval[] = [];
   for (const i of intervals) {
     const ownerSees = ownerLifetime !== undefined && i.lifetime === ownerLifetime && (i.page ? callerReadersAllow(i.page.frontmatter, i.slug) : i.event.visibility === 'world');
-    if (!ownerSees && ((i.page && isPrivatePage(i.page)) || !(await remoteMayRead(ctx.engine, read.page_id, i)))) continue;
+    if (!ownerSees && ((i.page && !callerReadersAllow(i.page.frontmatter, i.slug)) || !(await remoteMayRead(ctx.engine, read.page_id, i)))) continue;
     const view = quarantine(i.page?.frontmatter);
     const held = { sourceId: live.source_id, slug: live.slug };
     out.push(view?.body_omitted && i.page

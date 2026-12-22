@@ -15,6 +15,7 @@ import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { hasExcludedGmailPageLabel, isExcludedGmailMessage, type GmailThreadData } from './types.ts';
 import { pageLabelIds } from './loops-exclusion.ts';
 import { ruleCovers, ruleCoversSql } from '../access/folder-rules.ts';
+import { withStoredAccess } from './google-render.ts';
 
 export const GOOGLE_HIDDEN_OP = 'google-hidden-page';
 
@@ -53,7 +54,7 @@ export async function hiddenGooglePageIds(engine: Pick<BrainEngine, 'executeRaw'
   return new Set(rows.map((row) => Number(row.id)));
 }
 
-/** Page ids the automatic purge leaves alone. */
+/** Page ids the automatic purge leaves alone. It asks again in the transaction that deletes, since a sync can hold a page while a purge runs. */
 export async function keptGooglePageIds(engine: Pick<BrainEngine, 'executeRaw'>, olderThanHours: number): Promise<number[]> {
   const rows = await engine.executeRaw<{ id: number | string }>(`SELECT p.id FROM op_checkpoints ghp JOIN pages p ON ${googleHiddenRecordSql('p')}
     WHERE ghp.completed_keys->0->>'removed_at' IS NULL OR (ghp.completed_keys->0->>'removed_at')::timestamptz >= now() - ($1 || ' hours')::interval`,
@@ -96,11 +97,28 @@ export async function threadPages(engine: Pick<BrainEngine, 'executeRaw'>, sourc
 /**
  * The path a thread's page is written to: the one it already has, so losing its first message does not move it away from
  * its additions and the links to it. A page that shows a removed message and holds no additions is left behind for the
- * purge, unless an access rule covers it and not `rendered`, the path a new page would get.
+ * purge. When an access rule covers a page of the thread and not that path, the page every such rule covers is used.
  */
 export function threadPagePath(pages: readonly ThreadPage[], rendered: string, thread: GmailThreadData): string {
   const own = pages.find((p) => p.state === 'live' && `${p.slug}.md` === rendered) ?? pages[0];
-  return own && (own.added || !showsRemovedMail(own, thread) || own.rules.some((rule) => rule !== '' && !ruleCovers(rendered.slice(0, -'.md'.length), rule))) ? own.source_path ?? `${own.slug}.md` : rendered;
+  const pathOf = (p: ThreadPage) => p.source_path ?? `${p.slug}.md`;
+  const path = own && (own.added || !showsRemovedMail(own, thread)) ? pathOf(own) : rendered;
+  if (!escapesRule(pages, path)) return path;
+  const covered = [...own ? [own] : [], ...pages].find((p) => !escapesRule(pages, pathOf(p)));
+  return covered ? pathOf(covered) : path;
+}
+
+/** Whether an access rule covers a stored page of the thread and not `path`. */
+const escapesRule = (pages: readonly ThreadPage[], path: string): boolean =>
+  pages.some((p) => p.rules.some((rule) => rule !== '' && !ruleCovers(path.slice(0, -'.md'.length), rule)));
+
+/**
+ * The thread's render for `path`, with the limits of every stored page of the thread, hidden ones too: mail that was
+ * only on a closed page must not become readable on another one. Closed to every reader when an access rule covers one
+ * of those pages and not `path`.
+ */
+export function withThreadAccess(markdown: string, path: string, pages: readonly ThreadPage[]): string {
+  return withStoredAccess(markdown, escapesRule(pages, path) ? [...pages, { type: 'email', frontmatter: { visibility: 'private', readable_by: [] } }] : pages);
 }
 
 /** `showsRemovedMail`, or an older page that does not record which messages it shows. */

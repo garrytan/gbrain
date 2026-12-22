@@ -7,7 +7,7 @@ important: data-loss
 - Gmail sync soft-deletes every page it takes away, also on a brain without the managed writer. While mail of the thread is still in Gmail, the automatic purge leaves the hidden page alone.
 - A thread whose first message was removed keeps its page, at the same address, when something was added to it. It used to get a new page without the additions. A very large page now takes such changes too.
 - A page whose mail left Gmail is purged after the retention window as before. It can be restored until then, together with what was added to it, and it is kept when the mail comes back in time.
-- A page's list of readers (`readable_by`) stays on it when new mail arrives. Sync used to replace it with `visibility: private`.
+- A page's list of readers (`readable_by`) stays on it when new mail arrives. Sync used to replace it with `visibility: private`. When a thread has several saved pages, hidden ones included, new mail gets the limits of all of them.
 - Only the owner can read a page that a Google sync hid. `include_deleted` shows it to nobody else, and a restore gives the readers back.
 - Facts and takes saved on an email page are no longer sent to the model that looks for open loops.
 - Google Calendar and Contacts pages that a sync takes away are hidden in the same way and purged after the retention window. What you added to a removed contact does not go to the next contact of the same name.

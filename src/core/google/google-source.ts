@@ -57,9 +57,9 @@ import {
 } from './google-clients.ts';
 import { GbrainioGmailReader } from './gbrainio-gmail.ts';
 import { applyTierFrontmatter, classifyThreadTier, entryHash, isPrivateThread, type IngestTier, type PrivateSenders } from './ingest-tiers.ts';
-import { renderThreadPage, threadRelPath, withStoredAccess } from './google-render.ts';
+import { renderThreadPage, threadRelPath } from './google-render.ts';
 import { gmailRedactionOn, redactThreadBodies } from './gmail-redact.ts';
-import { googleHiddenRecordSql, holdHiddenGmailPages, mayShowRemovedMail, releaseHiddenGmailPages, showsRemovedMail, threadPagePath, threadPages, type ThreadPage } from './hidden-pages.ts';
+import { googleHiddenRecordSql, holdHiddenGmailPages, mayShowRemovedMail, releaseHiddenGmailPages, showsRemovedMail, threadPagePath, threadPages, withThreadAccess, type ThreadPage } from './hidden-pages.ts';
 import { OperationError } from '../ops/contract.ts';
 import {
   ALL_GOOGLE_SERVICES,
@@ -223,10 +223,10 @@ const BACKFILL_BATCH_THREADS = 25;
 /**
  * Hides saved pages of a thread that its mail no longer goes to. While mail of the thread is still in Gmail, what is hidden
  * is what the page would show today plus what a person added, so a message that left Gmail, or text redaction now covers,
- * is written out first. A page that shows a removed message and holds nothing a person added, or whose thread left Gmail
+ * is written out first, with the limits of every page in `saved`. A page that shows a removed message and holds nothing a person added, or whose thread left Gmail
  * entirely, is purged a retention window later.
  */
-async function hideThreadPages(deps: GoogleSyncDeps, thread: GmailThreadData, fetched: GmailThreadData, pages: ThreadPage[], activePack: ActivePack, summary: GoogleSyncSummary): Promise<number> {
+async function hideThreadPages(deps: GoogleSyncDeps, thread: GmailThreadData, fetched: GmailThreadData, pages: ThreadPage[], saved: ThreadPage[], activePack: ActivePack, summary: GoogleSyncSummary): Promise<number> {
   const live = pages.filter((p) => p.state === 'live');
   const hidden = pages.filter((p) => p.state === 'hidden');
   const left = (p: ThreadPage) => thread.messages.length === 0 || (!p.added && showsRemovedMail(p, thread));
@@ -234,7 +234,7 @@ async function hideThreadPages(deps: GoogleSyncDeps, thread: GmailThreadData, fe
   await holdHiddenGmailPages(deps.engine, deps.sourceId, hidden.filter((p) => !left(p)).map((p) => p.slug));
   const redacted = thread.messages.some((m, i) => m.bodyText !== fetched.messages[i]?.bodyText);
   for (const p of [...live, ...hidden]) {
-    if (left(p) || !(redacted || mayShowRemovedMail(p, thread)) || !await rewriteForHiding(deps, thread, p, activePack)) continue;
+    if (left(p) || !(redacted || mayShowRemovedMail(p, thread)) || !await rewriteForHiding(deps, thread, p, saved, activePack)) continue;
     noteRemovedMail(summary, p, thread);
     if (p.state === 'hidden') await hidePages(deps, [{ ...p, mailInGmail: true }]);
   }
@@ -246,13 +246,14 @@ function noteRemovedMail(summary: GoogleSyncSummary, page: ThreadPage | undefine
 }
 
 /** Writes the thread's current mail over `page`, at the tier that opts out of every model read. False when the page can't take it. */
-async function rewriteForHiding(deps: GoogleSyncDeps, thread: GmailThreadData, page: ThreadPage, activePack: ActivePack): Promise<boolean> {
+async function rewriteForHiding(deps: GoogleSyncDeps, thread: GmailThreadData, page: ThreadPage, saved: ThreadPage[], activePack: ActivePack): Promise<boolean> {
   const rendered = renderThreadPage(thread, undefined, { noise: true });
   if (!rendered) return false;
-  const markdown = withStoredAccess(applyTierFrontmatter(rendered.markdown, 'record'), [page]);
+  const path = page.source_path ?? `${page.slug}.md`;
+  const markdown = withThreadAccess(applyTierFrontmatter(rendered.markdown, 'record'), path, saved);
   const summary = { pagesAffected: [] as string[], added: 0, modified: 0, chunksCreated: 0 } as unknown as GoogleSyncSummary;
   try {
-    return await importRendered(deps, threadPagePath([page], rendered.relPath, thread), markdown, activePack, summary, new Set(),
+    return await importRendered(deps, path, markdown, activePack, summary, new Set(),
       { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) }) !== null;
   } catch (e) {
     if (!(e instanceof OperationError) || (e.code !== 'connector_fence_below_timeline' && e.code !== 'file_database_drift')) throw e;
@@ -281,7 +282,7 @@ async function processThread(
     const saved = await threadPages(deps.engine, deps.sourceId, thread.threadId);
     const stalePages = saved.filter((p) => p.state === 'live');
     if (stalePages.length > 0) await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, stalePages.map((p) => p.slug), null);
-    summary.deleted += await hideThreadPages(deps, thread, fetched, saved, activePack, summary);
+    summary.deleted += await hideThreadPages(deps, thread, fetched, saved, saved, activePack, summary);
     seen.excludedSettled = true;
     const hadGraceHold = Boolean(deps.loopState?.loop_grace_holds?.[thread.threadId]);
     deps.processedThreads.add(thread.threadId);
@@ -330,9 +331,7 @@ async function processThread(
     markdown = applyTierFrontmatter(markdown, tier);
   }
   const relPath = threadPagePath(saved, rendered.relPath, thread);
-  // The limits of the pages it replaces; a hidden one's only when there is no live one, which its owner may have opened since.
-  const live = saved.filter((p) => p.state === 'live');
-  markdown = withStoredAccess(markdown, live.length > 0 ? live : saved);
+  markdown = withThreadAccess(markdown, relPath, saved);
   const importOut: { pendingWriteId?: string } = {};
   const slug = await importRendered(deps, relPath, markdown, activePack, summary, countedSlugs,
     { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) }, undefined, importOut);
@@ -353,7 +352,7 @@ async function processThread(
       const outcome = deps.managed.writeOutcome(importOut.pendingWriteId);
       if (outcome === 'committed') {
         await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, movedPages.map((p) => p.slug), slug);
-        summary.deleted += await hideThreadPages(deps, thread, fetched, movedPages, activePack, summary);
+        summary.deleted += await hideThreadPages(deps, thread, fetched, movedPages, saved, activePack, summary);
         seen.deletedSlugs = new Set(movedPages.map((p) => p.slug));
       } else {
         seen.movedPending = true;
@@ -366,7 +365,7 @@ async function processThread(
       }
     } else {
       await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, movedPages.map((p) => p.slug), slug);
-      summary.deleted += await hideThreadPages(deps, thread, fetched, movedPages, activePack, summary);
+      summary.deleted += await hideThreadPages(deps, thread, fetched, movedPages, saved, activePack, summary);
       seen.deletedSlugs = new Set(movedPages.map((p) => p.slug));
     }
   }

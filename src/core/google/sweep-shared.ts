@@ -337,6 +337,7 @@ export async function importRendered(
     `${slug}: the checkout file has an edit not retained in the database, or changed during import. The file was not replaced. If the file is newer, run gbrain sync --source ${deps.sourceId}; if the database is newer, re-save its page with write-through on; if both changed, ask the user which version to keep before retrying.`,
     'Import the newer file with gbrain sync, or ask the user which version to keep; the item is held until then.');
   if (guard && !guard.ok) throw drift();
+  const edited = () => guard?.ok === true && (existsSync(filePath) ? readFileSync(filePath, 'utf8') : null) !== guard.expectedFileBytes;
   const before = databaseOnly ? !!existing : existsSync(filePath);
   // Temp-write → import → rename: a failed import never destroys the
   // previously-good page (github-source pattern).
@@ -361,10 +362,12 @@ export async function importRendered(
       if (done.status === 'error' || done.error) {
         throw new Error(done.error ?? `Import failed for ${relPath}`);
       }
-      if (guard?.ok && (existsSync(filePath) ? readFileSync(filePath, 'utf8') : null) !== guard.expectedFileBytes) throw drift();
+      if (edited()) throw drift();
       await settleGmailHistory(tx, deps.sourceId, done.slug);
       return done;
     });
+    // An edit saved while the transaction ran stays in the file, and the next sync holds it.
+    if (edited()) throw drift();
     if (guard?.ok) renameSync(tmpPath, filePath);
     if (result.status === 'imported') {
       summary.pagesAffected.push(result.slug);

@@ -310,7 +310,7 @@ interface RecordedExpiry { slugs: string[]; exclude: number[]; blocked: DeletedP
  * delete (`exclude`). A content failure counts toward the shared purge park (purge-parks.ts), so after
  * PURGE_PARK_LIMIT failures it is parked and skipped, like the managed purge's; a transient one is retried next run.
  */
-async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: number, retryParked: boolean, held: ReadonlySet<number>, only?: PurgeFilter, breakerAllowed?: ReadonlySet<string>): Promise<RecordedExpiry> {
+async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: number, retryParked: boolean, held: ReadonlySet<number>, only?: PurgeFilter, breakerAllowed?: ReadonlySet<string>, automatic = false): Promise<RecordedExpiry> {
   assertPurgeAge(olderThanHours);
   const hours = String(Math.floor(olderThanHours));
   const { parkUncarriedInPurge } = await import('../repair/origin-carry.ts');
@@ -344,7 +344,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
             const eligible = await tx.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE id = $1 AND deleted_at IS NOT NULL AND deleted_at < now() - ($2 || ' hours')::interval AND ${identityDowngradePurgeHold('pages')} AND ${atomRetirementPurgeHold('pages')} AND ${derivedRetirementPurgeHold('pages')} AND ${derivedOriginPurgeHold('pages')}
               AND ($3::text IS NULL OR floor(extract(epoch FROM deleted_at)*1000000)::bigint::text = $3) FOR UPDATE`,
               [row.id, hours, only ? row.deleted_us : null]);
-            if (!eligible.length) return false;
+            if (!eligible.length || (automatic && (await keptGooglePageIds(tx, olderThanHours)).includes(row.id))) return false;
             const refInputs = await readReferencedPageDerivationInputs(tx, row.source_id, row.slug, row.id, { includeUnfencedAbout: true });
             const purgedInputs: DerivationRef[] = [{ table: 'pages', id: row.id }, ...refInputs.inputs];
             const purgedHere = new Set(refInputs.inputs.map(i => `${i.table}:${i.id}`));
@@ -732,7 +732,7 @@ async function runCoordinatedPurgeWaves(
   selection: PurgeSelection,
   deferral: Awaited<ReturnType<typeof DreamWriteDeferralPass.start>>,
   reconciledFailures: ReadonlySet<string>,
-  opts: { automatic?: boolean; deleteOnly?: PurgeFilter; owed?: ReadonlySet<number> },
+  opts: { automatic?: boolean; hours: number; deleteOnly?: PurgeFilter; owed?: ReadonlySet<number> },
   acc: { slugs: string[]; blocked: DeletedPagePurge['blocked']; reparked: DerivedOriginPark[]; deferred: number; failed: number; capacityDeferred: number },
 ): Promise<void> {
   const share = resolveAdmissionOrigin() === 'background' ? await readBackgroundPauseShare(engine) : 1;
@@ -820,7 +820,7 @@ async function runCoordinatedPurgeWaves(
           waitMs: maintenancePublishWaitMs(),
           params: {
             slug: row.slug, source_id: row.source_id, purge: true,
-            ...(opts.owed?.has(Number(snapshot.page.id)) ? {} : { retention: true }),
+            ...(opts.owed?.has(Number(snapshot.page.id)) ? {} : { retention: true, ...(opts.automatic ? { google_hold_hours: opts.hours } : {}) }),
             expected_revision: snapshot.revision, request_id: randomUUID(),
           },
         };
@@ -934,7 +934,7 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
     // GST-2766: a page an owner purge is owed for is left out of both expiries and purged as that purge, tombstones included.
     const owed = [...opts.owed ?? []].filter(id => !kept.some(row => row.id === id));
     const silent = opts.automatic ? await silentlyKept(engine, olderThanHours) : [];
-    const recorded = await expireRecordedTombstones(engine, olderThanHours, opts.retryParked === true, new Set([...kept.map(row => row.id), ...owed, ...silent]), opts.only, opts.breakerAllowed);
+    const recorded = await expireRecordedTombstones(engine, olderThanHours, opts.retryParked === true, new Set([...kept.map(row => row.id), ...owed, ...silent]), opts.only, opts.breakerAllowed, opts.automatic);
     const exclude = [...recorded.exclude, ...kept.map(row => row.id), ...owed, ...silent];
     const reparked = [...recorded.reparked];
     const rebuiltBySource = new Map<string, { slugs: Set<string>; unsealed: Set<string>; pages: Map<string, RewrittenDerivedPage>; scrubbedBySlug: Record<string, ScrubbedFactMarker[]> }>();
@@ -999,7 +999,9 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
         [hoursStr, exclude, approved ?? null],
       );
       const doomedBySource = new Map<string, Array<{ id: number; slug: string }>>();
+      const heldSince = new Set(opts.automatic ? await keptGooglePageIds(tx, olderThanHours) : []);
       for (const d of doomed) {
+        if (heldSince.has(Number(d.id))) continue;
         const list = doomedBySource.get(d.source_id) ?? [];
         list.push({ id: Number(d.id), slug: d.slug });
         doomedBySource.set(d.source_id, list);
@@ -1133,7 +1135,7 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
     if (candidate) await recordPurgeFailure(engine, { source_id: candidate.source_id, slug: candidate.slug, deleted_us: candidate.deleted_us, code: entry.code, reason: entry.message });
   }
   const acc = { slugs, blocked, reparked, deferred, failed, capacityDeferred };
-  await runCoordinatedPurgeWaves(engine, config, selection, deferral, reconciledFailures, { automatic: opts.automatic, deleteOnly, owed: opts.owed }, acc);
+  await runCoordinatedPurgeWaves(engine, config, selection, deferral, reconciledFailures, { automatic: opts.automatic, hours: Math.max(0, Math.floor(olderThanHours)), deleteOnly, owed: opts.owed }, acc);
   ({ deferred, failed, capacityDeferred } = acc);
   const failures = blocked.filter(b => !b.code || !DEFERRAL_CODES.has(b.code) && b.code !== 'writer_not_active' && b.code !== 'purge_parked' && b.code !== 'write_capacity_deferred' && b.code !== 'sync_delete_unreviewed' && b.code !== DREAM_WRITE_DEFERRED_CODE && b.code !== 'write_pending');
   const error = failed > 0 ? { class: 'ManagedPurgeFailed', code: 'managed_purge_failed',

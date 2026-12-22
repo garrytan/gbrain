@@ -515,6 +515,9 @@ calendar pages."*
     older one. Star the newest message to get the page back.
   - Text you wrote into the page yourself isn't kept this way. New mail
     replaces the page's text, and yours then stays in its version history only.
+  - When a thread has several saved pages, hidden ones included, new mail is
+    only readable by people who may read all of them. To open such a thread,
+    change the limits on the hidden page too, or purge it.
   - Contacts and calendar pages are hidden the same way when the contact or
     event goes away, and purged after 72 hours.
   - `gbrain restore <slug> --source-id <id>` brings a hidden page back
