@@ -294,10 +294,15 @@ describe('what it cannot read', () => {
   });
 
   test('a number in the frontmatter that would be rounded keeps every digit in the Markdown', () => {
-    const [[key, value], index] = pageRows(1, 'default', 'a', { frontmatter: { acct: 'N', list: [1, 2.5, 1e3], rate: 0.1, year: 2026, max: 9007199254740991, half: 'H' } }) as [[string, string], [string, string]];
-    const { root, lines } = exported('exact-numbers', [OPEN, [key, value.replace('"N"', '9007199254740993').replace('"H"', '0.50')], index]);
-    expect(parseMarkdown(readFileSync(join(root, 'pages', 'default', 'a.md'), 'utf8'), 'a.md').frontmatter).toEqual({ acct: '9007199254740993', list: [1, 2.5, 1000], rate: 0.1, year: 2026, max: 9007199254740991, half: 0.5, visibility: 'private' });
+    const [[key, value], index] = pageRows(1, 'default', 'a', { frontmatter: { acct: 'N', list: [1, 2.5, 1e3], rate: 0.1, year: 2026, max: 9007199254740991, half: 'H', tiny: 'T', large: 1e21, huge: 'G' } }) as [[string, string], [string, string]];
+    const { root, lines } = exported('exact-numbers', [OPEN, [key, value.replace('"N"', '9007199254740993').replace('"H"', '0.50').replace('"G"', '1e400').replace('"T"', `0.${'0'.repeat(325)}1`)], index]);
+    expect(parseMarkdown(readFileSync(join(root, 'pages', 'default', 'a.md'), 'utf8'), 'a.md').frontmatter).toEqual({ acct: '9007199254740993', list: [1, 2.5, 1000], rate: 0.1, year: 2026, max: 9007199254740991, half: 0.5, tiny: `0.${'0'.repeat(325)}1`, large: 1e21, huge: '1e400', visibility: 'private' });
     expect(lines('pages')).toHaveLength(1);
+  });
+
+  test('a page whose text an import would divide otherwise is listed', () => {
+    const { summary } = exported('timeline-line', [OPEN, ...pageRows(1, 'default', 'a', { compiled_truth: 'First\n<!-- timeline -->\nSecond', timeline: 'Real' }), ...pageRows(2, 'default', 'b', { compiled_truth: '\nFirst\n\n---\n\nSecond\n', timeline: 'Real' }), ...pageRows(3, 'default', 'c', { compiled_truth: 'First\n\n## Timeline\n- 2026-01-01 | met' })]);
+    expect(summary.text_read_as_timeline).toEqual([{ id: 1, source_id: 'default', slug: 'a' }]);
   });
 
   test('no fact or take of a page comes back with it, and its text is kept as it was stored', async () => {
@@ -319,16 +324,19 @@ describe('what it cannot read', () => {
     };
     const { root, summary } = exported('tables', [OPEN, ...Object.entries(pages).flatMap(([slug, page], i) => pageRows(i + 1, 'default', slug, page))]);
     const stored = readFileSync(join(root, 'pages-with-tables.jsonl'), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line)), withTables = Object.keys(pages).slice(0, 7);
-    expect(summary.tables_left_out.map(page => page.slug)).toEqual(withTables);
+    expect(summary.tables_left_out.map(page => [page.slug, page.rows])).toEqual([3, 2, 1, 1, 1, 1, 1].map((rows, i) => [withTables[i]!, rows]));
+    expect(summary.tables_left_out_total).toEqual({ pages: 7, rows: 10 });
     expect(stored).toEqual(withTables.map((slug, i) => ({ id: i + 1, source_id: 'default', slug, timeline: '', ...pages[slug] })));
     const texts = Object.keys(pages).map(slug => readFileSync(join(root, 'pages', 'default', `${slug}.md`), 'utf8'));
     expect(texts.join('')).not.toMatch(/Ambermarble|gbrain:/);
+    expect(texts.map(text => /^> The facts and takes in the tables of this page \((\d) rows\) were not imported .* on the line with "id":(\d)\. /m.exec(text)?.slice(1))).toEqual([['3', '1'], ['2', '2'], ['1', '3'], ['1', '4'], ['1', '5'], ['1', '6'], ['1', '7'], undefined]);
     for (const kept of ['Intro a', 'Middle a', 'End a', 'Intro b', 'End b', 'Intro c', 'met', 'Intro d', 'Intro f', 'End f', 'Intro g', 'End g', 'Intro h', 'Intro i, which has no table']) expect(texts.join('')).toContain(kept);
     mkdirSync(home);
     const gbrain = async (...args: string[]): Promise<string> => { const run = await runCli(args, { home, cwd: home, timeoutMs: 110_000 }); expect(run.exitCode, run.stderr).toBe(0); return run.stdout; };
     await gbrain('init', '--pglite', '--no-embedding');
     expect(JSON.parse(await gbrain('import', join(root, 'pages', 'default'), '--source', 'default', '--no-embed', '--json'))).toMatchObject({ imported: 8, skipped: 0, errors: 0 });
     expect((await gbrain('recall', '--grep', 'Ambermarble', '--json')) + (await gbrain('takes', 'list', '--json')) + (await gbrain('search', 'Ambermarble', '--json'))).not.toContain('Ambermarble ');
+    expect(await gbrain('get', 'people/a')).toContain('(3 rows) were not imported from the old brain');
     // Nobody but the owner sees the pages until the owner opens them.
     for (const member of ['owner-example', 'member-example']) await gbrain('access', 'member', 'add', member);
     await gbrain('access', 'owner', 'set', 'owner-example');

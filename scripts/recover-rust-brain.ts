@@ -134,7 +134,10 @@ export interface RecoverSummary {
   /** Pages `gbrain import` would skip or save under another slug, so they are in `_by-id/` and have to be saved by hand. */
   pages_by_id: Array<{ id: number; source_id: string; slug: string; file: string }>;
   /** Pages whose Markdown lacks its facts or takes table, so that an import cannot make a fact current again that the brain says ended. pages-with-tables.jsonl has their text as it was stored. */
-  tables_left_out: Array<{ id: number; source_id: string; slug: string }>;
+  tables_left_out: Array<{ id: number; source_id: string; slug: string; rows: number }>;
+  tables_left_out_total: { pages: number; rows: number };
+  /** Pages whose text holds a line that gbrain reads as the start of the timeline. An import keeps all of the text, but puts what follows that line in the timeline. */
+  text_read_as_timeline: Array<{ id: number; source_id: string; slug: string }>;
   /** Records per type, one line each in records/<type>.jsonl. */
   exported: Record<string, number>;
   /** Lines of records/index-entries.jsonl. */
@@ -147,7 +150,7 @@ export interface RecoverSummary {
 interface StoreFormat { format_version: number; schema_version: number; brain_id: string }
 export const newSummary = (format: StoreFormat): RecoverSummary => ({
   export_version: EXPORT_VERSION, complete: false, format_version: format.format_version, schema_version: format.schema_version, brain_id: format.brain_id, shadow_copy: false, records: 0,
-  pages: { live: 0, deleted: 0 }, pages_by_id: [], tables_left_out: [], exported: {}, index_entries: 0, secrets_omitted: {}, unreadable: [],
+  pages: { live: 0, deleted: 0 }, pages_by_id: [], tables_left_out: [], tables_left_out_total: { pages: 0, rows: 0 }, text_read_as_timeline: [], exported: {}, index_entries: 0, secrets_omitted: {}, unreadable: [],
 });
 
 interface Body { generation: number; bytes: number | null }
@@ -310,10 +313,20 @@ function withoutTables(text: string): string {
   return left;
 }
 
-/** The numbers of a page's frontmatter that JavaScript would round, as text: `9007199254740993` is an account, not a quantity. */
-function exactNumbers(value: Buffer): unknown {
+/** How many rows of tables `text` has: its lines that open with a pipe, without the two that head each table. */
+const rowsIn = (text: string): number => (text.match(/^[ \t]*\|/gm)?.length ?? 0) - 2 * (text.match(/^[ \t]*\|[ \t:|-]*-[ \t:|-]*$/gm)?.length ?? 0);
+
+/** A number as its digits and the place of the last one, so that `2.50` is `2.5` and `1e3` is `1000`. */
+function decimal(number: string): string {
+  const [, sign = '', whole = number, part = '', exponent = '0'] = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(number) ?? [];
+  const digits = (whole + part).replace(/^0+/, ''), kept = digits.replace(/0+$/, '');
+  return kept && `${sign}${kept}e${Number(exponent) - part.length + digits.length - kept.length}`;
+}
+
+/** A page's frontmatter, with each number JavaScript would change as text: `9007199254740993` is an account, not a quantity. */
+function exactFrontmatter(value: Buffer): unknown {
   const reviver = function (this: unknown, _: string, held: unknown, context?: { source?: string }): unknown {
-    return typeof held === 'number' && (context?.source?.replace(/e.*$/i, '').replace(/\D/g, '').replace(/^0+/, '').length ?? 0) > 15 && String(held) !== context!.source ? context!.source : held;
+    return typeof held === 'number' && context?.source !== undefined && decimal(context.source) !== decimal(String(held)) ? context.source : held;
   };
   return (JSON.parse(value.toString('utf8'), reviver) as Record<string, unknown>).frontmatter;
 }
@@ -419,11 +432,16 @@ function exportPage(table: RedbTable, ctx: Context, out: Output, summary: Recove
   const deleted = record.deleted_at_us != null;
   try {
     const body = bodyOf(table, ctx, record), { id, source_id, slug } = record;
-    const page = { ...record, frontmatter: exactNumbers(value), compiled_truth: withoutTables(body.truth), timeline: withoutTables(body.timeline) } as unknown as Page;
+    const page = { ...record, frontmatter: exactFrontmatter(value), compiled_truth: withoutTables(body.truth), timeline: withoutTables(body.timeline) } as unknown as Page;
     if (page.compiled_truth !== body.truth || page.timeline !== body.timeline) {
-      summary.tables_left_out.push({ id, source_id, slug });
+      const rows = rowsIn(`${body.truth}\n${body.timeline}`) - rowsIn(`${page.compiled_truth}\n${page.timeline}`);
+      summary.tables_left_out.push({ id, source_id, slug, rows });
+      summary.tables_left_out_total.pages++;
+      summary.tables_left_out_total.rows += rows;
+      page.compiled_truth = `> The facts and takes in the tables of this page (${rows} rows) were not imported from the old brain, because some may have been withdrawn or replaced. They and the whole text of the page as it was stored are in the file pages-with-tables.jsonl of the export, on the line with "id":${id}. Save one again only after the owner has confirmed it.\n\n${page.compiled_truth}`;
       out.line('../pages-with-tables', JSON.stringify({ id, source_id, slug, compiled_truth: body.truth, timeline: body.timeline }));
     }
+    if (parseMarkdown(serializePageToMarkdown(page, []), 'page.md').compiled_truth.trim() !== page.compiled_truth.trim()) summary.text_read_as_timeline.push({ id, source_id, slug });
     const file = out.page(deleted ? 'deleted-pages' : 'pages', record, overrides => serializePageToMarkdown(page, record.tags ?? [], { frontmatterOverrides: { ...overrides, visibility: 'private' } }));
     if (file) summary.pages_by_id.push({ id: record.id, source_id: record.source_id, slug: record.slug, file });
     summary.pages[deleted ? 'deleted' : 'live']++;
@@ -433,11 +451,13 @@ function exportPage(table: RedbTable, ctx: Context, out: Output, summary: Recove
 const README = (s: RecoverSummary): string => `This folder holds everything that could be read from a brain of the retired first Rust engine (brain ${s.brain_id}, store format ${s.format_version}).
 It is private: it holds the full text of the brain and its settings. The script does not say who could read what in the old brain, so treat all of it as yours alone.
 
-pages/<source>/             live pages as Markdown. Import them with: gbrain import <this folder>/pages/<source> --source <source>
+pages/<source>/             live pages as Markdown. Import them into a new, empty brain, never into one you use: a page with the same name would be replaced.
+                            The guide has the commands that make one: ${DOCS}#what-you-get
                             Register each source other than default first. Each page is marked visibility: private.
                             After the import your agent finds none of them, and the brain looks empty to it, until you name yourself as its owner:
                             ${AGENT}
-pages-with-tables.jsonl     the text, as it was stored, of each page that had a table of facts or takes${s.tables_left_out.length ? ` (${s.tables_left_out.length} here)` : ' (none here)'}. The tables are not in the Markdown, because an import would make every row current again.
+pages-with-tables.jsonl     the text, as it was stored, of each page that had a table of facts or takes${s.tables_left_out.length ? ` (${s.tables_left_out_total.pages} pages with ${s.tables_left_out_total.rows} rows here)` : ' (none here)'}. The tables are not in the Markdown, because an import would make every row current again.
+                            Each of those pages says so in its first line. Save a fact or take again only after the owner has confirmed that one. Never save them all at once.
 deleted-pages/<source>/     pages that were deleted. Do not import them unless you want them back.
 .../_by-id/<source>/        pages gbrain import cannot take under their own name${s.pages_by_id.length ? ` (${s.pages_by_id.length} here, listed in manifest.json under pages_by_id)` : ' (none here)'}. Save each one with: gbrain put '<slug>' --source <source> < <file>
 records/<type>.jsonl        every record as JSON, one per line, pages included, with every field and id the engine stored. gbrain cannot import these files.
@@ -445,7 +465,7 @@ records/index-entries.jsonl lookup entries, counters and vectors, which repeat t
 backup-files/               only for a backup: the other files it held, such as the notes folder.
 manifest.json               the layout version, the record counts, what was left out or unreadable, and the size and SHA-256 of every file.
 
-Times ending in _us are microseconds since 1970. The status of a fact or a take says what the brain itself recorded: withdrawn_or_expired, inactive, or unknown when nothing says it ended. Unknown does not mean it is still true.
+Times ending in _us are microseconds since 1970; -9223372036854775808 means no date was known. The status of a fact or a take says what the brain itself recorded: withdrawn_or_expired, inactive, or unknown when nothing says it ended. Unknown does not mean it is still true.
 More: ${DOCS} in the gbrain repository.
 `;
 
@@ -499,6 +519,7 @@ async function main(argv: string[]): Promise<number> {
     const s = await recoverRustBrain(rest[0]!, to);
     console.log(JSON.stringify({ output: resolve(to), ...s, unreadable: s.unreadable.length }, null, 2));
     if (s.pages_by_id.length > 0) console.error(`${s.pages_by_id.length} page(s) are in _by-id/, because gbrain import would skip them or save them under another name. manifest.json lists them under pages_by_id. How to save them: ${DOCS}`);
+    if (s.tables_left_out_total.pages > 0) console.error(`${s.tables_left_out_total.pages} page(s) had tables of facts or takes, ${s.tables_left_out_total.rows} row(s) in all, which are not in the Markdown and will not be imported. How to save them again: ${DOCS}#facts-and-takes`);
     if (s.unreadable.length > 0) console.error(`${s.unreadable.length} record(s) could not be read. Everything else was exported. They are listed in ${join(resolve(to), 'manifest.json')}; keep the old brain folder.`);
     console.error(`Every page is marked private. After an import your agent finds none of them, and the brain looks empty to it, until you name yourself as its owner: ${AGENT}`);
     return s.unreadable.length === 0 ? 0 : 4;

@@ -9,8 +9,9 @@ Most people never had one. A Postgres or PGLite brain needs nothing from this pa
 ## Ask your agent
 
 > My gbrain config names the retired Rust engine. Follow docs/guides/recover-old-rust-brain.md in the gbrain repository:
-> export the brain to a new folder, tell me what the manifest says was exported and what was not readable, and ask me before
-> you import anything or save any fact again. Do not delete or change the old brain folder.
+> export the brain to a new folder, tell me what the manifest says was exported, left out and not readable, and ask me before
+> you import anything. Save a fact or take again only after I confirm that one, never in bulk. Do not delete or change the old
+> brain folder.
 
 ## Export it
 
@@ -48,18 +49,23 @@ folder. The export needs free space for that copy and for the text itself, and a
 | `manifest.json` | Counts per record type, what was unreadable, and the size and SHA-256 of every file | No |
 | `README.txt` | A short version of this page | No |
 
-Import the pages into a new brain:
+Import the pages into a new brain. Make it first, all in one terminal, and keep that terminal for the rest of this page:
 
 ```bash
-gbrain init --pglite --path ~/.gbrain/recovered.pglite
-gbrain stats
-gbrain import ~/old-brain-export/pages/default --source default
+unset GBRAIN_DATABASE_URL DATABASE_URL
+export GBRAIN_BRAIN_ID=host
+test ! -e ~/.gbrain/recovered.pglite && gbrain init --pglite --path ~/.gbrain/recovered.pglite && gbrain stats
 ```
 
-Stop unless the first line of `gbrain stats` says 0 pages. Any other number means that these commands go to a brain that has pages, and the
-import would replace every page there that has the same name. That happens when the folder after `--path` was already a brain, when
-`GBRAIN_BRAIN_ID`, `GBRAIN_DATABASE_URL` or `DATABASE_URL` is set, or when you are in the folder of a mounted brain. Name another
-folder, unset the variable, or go to your home folder, and start again. From then on your config names the new brain.
+If this prints nothing, that folder is already there: name another one in both places. The first lines make sure that the commands go to
+the new brain, and not to another database or a mounted brain. From then on your config names the new brain.
+
+**Go on only if the last command says `Pages:` and 0.** Otherwise it is a brain that has pages, and an import would replace every page
+there that has the same name. Then import:
+
+```bash
+gbrain import ~/old-brain-export/pages/default --source default
+```
 
 Add `--no-embed` to each import if the brain has no embedding key. The import should end with `0 pages skipped`. If it skips any, it
 names each one and says why. Your agent finds none of the pages yet: see [below](#let-your-agent-read-the-pages).
@@ -90,6 +96,10 @@ For Codex, write `codex` in place of `claude-code`. Then start a new session. Fo
 
 ### Let others read pages
 
+The line `visibility: private` keeps a page from every agent that is not yours, unless this brain is set to show private pages to all
+of them. A new brain is not. Before you connect anyone else, check that `gbrain config get search.remote_private_pages` has no value
+and that `GBRAIN_REMOTE_PRIVATE_PAGES` is not set where the server runs.
+
 Do this only for pages you have looked at. The line `visibility: private` is on every page, also on those that were private in the old
 brain, and the script does not tell them apart. `records/pages.jsonl` has each page's own frontmatter as it was, and `sources.jsonl`
 next to it has the settings of its source, such as `owner_only`. A page can also be private because of where its text came from, and
@@ -116,12 +126,14 @@ A page can hold a table of facts or takes, between lines such as `<!--- gbrain:f
 script leaves these tables out of the Markdown. A row in one can have been withdrawn, replaced or purged without a mark in the table,
 and an import would make it current again. So no fact or take comes into the new brain by itself.
 
-`manifest.json` lists those pages under `tables_left_out`, and `pages-with-tables.jsonl` has their full text as it was stored. More
+The first line of each such page says so in the new brain. `manifest.json` lists the pages under `tables_left_out`, each with how many
+rows it lost, and counts them under `tables_left_out_total`. `pages-with-tables.jsonl` has their full text as it was stored. More
 than the table can be missing from the Markdown. When a table has no end line, everything after its first line is left out. The same
 goes for a page that only mentions such a line in its text. Look at the listed pages, and copy back what you want to keep.
 
 Every fact and take is also a line in `records/facts.jsonl` or `records/takes.jsonl`. Have your agent go through them with you, and
-save again what is still true. The `status` on each line helps:
+save one again only after you confirm that it is still true. It must not save them in bulk: that would bring back what you had withdrawn.
+When you are done with a page, delete its first line. The `status` on each line helps:
 
 - `withdrawn_or_expired`: the fact was withdrawn, replaced, or is past its end date. `status_reason` says which.
 - `inactive`: the take had been replaced or closed.
@@ -150,8 +162,10 @@ If `gbrain put` refuses the page, it says why:
 If the answer has a `duplicate_revision`, the new brain already has a page with the same `id:` line, title and text, and
 no second page was saved. Change or remove the `id:` line if you want both.
 
-An import carries over a page's text, title, type, tags, timeline and frontmatter. A long number in the frontmatter that gbrain would
-round, such as an account number of 16 digits or more, is written as text so that it keeps every digit.
+An import carries over a page's text, title, type, tags, timeline and frontmatter. A number in the frontmatter that gbrain would
+round, such as an account number of 16 digits or more, is written as text so that it keeps every digit. If a page's text has a line that
+gbrain reads as the start of the timeline, such as `<!-- timeline -->`, the import puts what follows it in the timeline. Nothing is lost,
+and `manifest.json` lists such pages under `text_read_as_timeline`.
 
 These come out only as JSON, because gbrain has no import for them: facts, takes, link context, open loops and the reasons they were
 closed, raw data, the ingest log, jobs, settings, page versions and access rules. Give the files to your agent, or read them yourself,
@@ -171,7 +185,7 @@ Each line of `records/<type>.jsonl` holds:
   whether it was deleted, such as `page_slug`, `from_slug` or `to_deleted`.
 
 Records point at each other by the ids inside `record`, such as `page_id`, `fact_id` or `source_id`. Times that end in `_us`
-are microseconds since 1970. An attachment appears in `files.jsonl` with its name, storage path and hash; the engine never
+are microseconds since 1970, but `-9223372036854775808` means that no date was known, as in `valid_from_us` of many facts. An attachment appears in `files.jsonl` with its name, storage path and hash; the engine never
 held the file itself. `index-entries.jsonl` holds lookup entries, counters and vectors, which only repeat the records.
 `unreadable.jsonl` is there only when something could not be read, and holds its key and value as they were stored.
 
