@@ -640,8 +640,9 @@ lost connection), after the provider's `retry-after`, else 2 s and then 4 s.
   a minute, the wait passes the call's own timeout, or the provider account is
   out of credit, the call fails with the provider's error.
 - A call whose highest cost is unknown is sent once: a model without a known
-  price, a `claude-cli` model, or `provider_chat_options` that may add input,
-  such as OpenAI `instructions`.
+  price, a `claude-cli` model, `provider_chat_options` that may add input (such
+  as OpenAI `instructions`), or history that refers to content the provider
+  stores (an OpenAI tool loop after its first turn).
 - Callers that set `maxRetries` and calls inside a job's spend approval keep
   their own attempt count. Automatic event extraction under its page cap makes
   no such retries; a page tried again later takes a daily slot of its own.

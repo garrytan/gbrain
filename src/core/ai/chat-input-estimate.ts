@@ -60,6 +60,11 @@ const MEASURED_BLOCKS = new Set(['text', 'reasoning', 'tool-call', 'tool-result'
 const OPTIONS_WITHOUT_INPUT = new Set(['cacheControl', 'promptCacheKey', 'promptCacheRetention', 'thinking', 'thinkingConfig', 'effort', 'reasoning',
   'reasoningEffort', 'reasoning_effort', 'reasoningSummary', 'textVerbosity', 'sendReasoning', 'parallelToolCalls', 'disableParallelToolUse',
   'safetySettings', 'store', 'metadata', 'user', 'stream']);
+/** Provider state a block may carry back in full. Any other may name stored content, as OpenAI's `itemId` does. */
+const STATE_SENT_IN_FULL = new Set([...OPTIONS_WITHOUT_INPUT, 'signature', 'redactedData', 'thoughtSignature']);
+
+const onlyHas = (options: Record<string, unknown> | undefined, known: Set<string>) =>
+  Object.values(options ?? {}).every(fields => Object.keys(fields ?? {}).every(key => known.has(key)));
 
 /**
  * The most input tokens this prompt can bill: every token covers at least one UTF-8 byte (as in
@@ -68,9 +73,9 @@ const OPTIONS_WITHOUT_INPUT = new Set(['cacheControl', 'promptCacheKey', 'prompt
  */
 export function chatInputTokenCeiling(opts: Pick<ChatOpts, 'system' | 'messages' | 'tools' | 'responseSchema' | 'providerOptions'>, modelStr: string): number {
   // The CLI adds its own prompt, and may load the user's memory files.
-  if (modelStr.startsWith('claude-cli:')) return Infinity;
-  if (Object.values(opts.providerOptions ?? {}).some(options => Object.keys(options ?? {}).some(key => !OPTIONS_WITHOUT_INPUT.has(key)))) return Infinity;
-  if (opts.messages.some(m => typeof m.content !== 'string' && m.content.some(block => !MEASURED_BLOCKS.has(block.type)))) return Infinity;
+  if (/^\s*claude-cli\s*[:/]/i.test(modelStr) || !onlyHas(opts.providerOptions, OPTIONS_WITHOUT_INPUT)) return Infinity;
+  if (opts.messages.some(m => typeof m.content !== 'string'
+    && !m.content.every(block => MEASURED_BLOCKS.has(block.type) && onlyHas(block.providerMetadata, STATE_SENT_IN_FULL)))) return Infinity;
   let prompt: string;
   try {
     prompt = JSON.stringify([opts.system, repairToolPairing(opts.messages), opts.tools, opts.responseSchema]);

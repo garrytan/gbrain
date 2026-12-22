@@ -138,6 +138,15 @@ describe('a chat call under a spend cap', () => {
     expect(await send(options({ thinking: { type: 'disabled' } }))).toBe(2);
     expect(await send(options({ container: { id: 'example-stored-context' } }))).toBe(1);
     expect(await send(options({ mcpServers: [] }))).toBe(1);
+    for (const model of ['claude-cli:haiku', 'claude-cli/haiku', 'CLAUDE-CLI:haiku']) {
+      expect(chatInputTokenCeiling({ messages: [{ role: 'user', content: 'hello' }] }, model)).toBe(Infinity);
+    }
+
+    // The SDK sends an OpenAI item id as a reference to stored content, in place of the text beside it.
+    const replay = (metadata: Record<string, unknown>): gateway.ChatOpts['messages'] => [{ role: 'user', content: 'hello' },
+      { role: 'assistant', content: [{ type: 'reasoning', text: 'short', providerMetadata: metadata }] }, { role: 'user', content: 'go on' }];
+    expect(await send({ messages: replay({ openai: { itemId: 'rs_example' } }) })).toBe(1);
+    expect(await send({ messages: replay({ anthropic: { signature: 'example' } }) })).toBe(2);
 
     const call = { type: 'tool-call' as const, toolCallId: 'a', toolName: 'count', input: {} };
     const turn = (output: unknown): gateway.ChatOpts['messages'] => [{ role: 'user', content: 'hello' }, { role: 'assistant', content: [call] },
