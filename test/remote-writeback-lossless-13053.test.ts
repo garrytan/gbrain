@@ -16,6 +16,7 @@ import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../src/core/facts-fence.ts';
 import { parseTakesFence, TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../src/core/takes-fence.ts';
 import { importFromContent } from '../src/core/import-file.ts';
+import { operations } from '../src/core/operations.ts';
 import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { prepareStreamedUpload } from '../src/core/persistence/upload-streamed.ts';
@@ -51,7 +52,7 @@ const code = (...lines: string[]) => ['```markdown', ...lines, '```'].join('\n')
 const paragraphs = (...parts: string[]) => parts.join('\n\n');
 const doc = (body: string, type = 'note', title = 'Example Page') => `---\ntitle: ${title}\ntype: ${type}\n---\n\n${body}\n`;
 const auth = { token: 'synthetic-token', clientId: 'agent-example', principal: { kind: 'oauth_client', id: 'agent-example' },
-  scopes: ['read', 'write'], sourceId: 'default', allowedSources: ['default'] };
+  scopes: ['read', 'write'], sourceId: 'default', allowedSources: ['default'], takesHoldersAllowList: ['world'] };
 
 /** Pages whose remote read hides text no other guard keeps. */
 const HIDING_PAGES: Record<string, string> = {
@@ -75,6 +76,54 @@ const LEGACY_PAGES: Record<string, { slug: string; body: string }> = Object.from
   [FACTS_FENCE_BEGIN, `| # | ${entity && 'Entity | '}Claim | Visibility | Recorded | Source |`, `|---|${entity && '---|'}---|---|---|---|`,
     `| 1 | ${entity}${claim} | world | 2026-01-01 | test |`, FACTS_FENCE_END].join('\n'),
   'Hidden prose between fences.', facts(factRow(2, 'Second fence claim'))) }]));
+
+/**
+ * Every remote operation that can change a stored page, on two pages with text remote reads hide: `split`, a facts table
+ * over one read window, and `quoted`, everything after a facts marker quoted in code. The answer is 'stores' (the write
+ * lands and the hidden text is still there) or the refusal code. Only a write that sends the page's text may be refused
+ * for the text it would drop.
+ */
+type PageWrite = { op: string; split: string; quoted: string; params: (page: { slug: string; to: string; version: number; fact: number; take: number; content: string }) => Record<string, unknown> };
+const PAGE_WRITES: PageWrite[] = [
+  { op: 'put_page', split: 'invalid_params', quoted: 'invalid_params', params: ({ content }) => ({ content, wait_ms: 25_000 }) },
+  { op: 'put_pages', split: 'invalid_params', quoted: 'invalid_params', params: ({ content }) => ({ content }) },
+  { op: 'capture', split: 'invalid_params', quoted: 'invalid_params', params: ({ content }) => ({ content }) },
+  { op: 'commit_page_upload', split: 'invalid_params', quoted: 'invalid_params', params: ({ content }) => ({ mode: 'replace', text: content }) },
+  { op: 'commit_page_upload', split: 'stores', quoted: 'stores', params: () => ({ mode: 'append', text: 'Uploaded line.' }) },
+  { op: 'edit_page', split: 'stores', quoted: 'stores', params: () => ({ edits: [{ old_text: 'Intro.', new_text: 'Edited.' }] }) },
+  { op: 'edit_page', split: 'stores', quoted: 'stores', params: () => ({ edits: [{ old_text: 'Example Page', new_text: 'New Title' }] }) },
+  { op: 'edit_page', split: 'stores', quoted: 'edit_invalid', params: () => ({ section: { heading: 'Log', mode: 'append', content: 'Section line.' } }) },
+  { op: 'revert_version', split: 'page_body_segmented', quoted: 'invalid_params', params: ({ version }) => ({ version_id: version }) },
+  { op: 'append_page', split: 'stores', quoted: 'stores', params: () => ({ text: 'Appended line.', region: 'truth', wait_ms: 25_000 }) },
+  { op: 'append_page', split: 'stores', quoted: 'stores', params: () => ({ text: '- **2026-10-01** | note — Appended entry.', region: 'timeline', wait_ms: 25_000 }) },
+  { op: 'add_timeline_entry', split: 'stores', quoted: 'stores', params: () => ({ date: '2026-10-02', summary: 'Added entry' }) },
+  { op: 'add_tag', split: 'stores', quoted: 'stores', params: () => ({ tag: 'example-tag' }) },
+  { op: 'remove_tag', split: 'stores', quoted: 'stores', params: () => ({ tag: 'example-tag' }) },
+  { op: 'add_link', split: 'stores', quoted: 'stores', params: ({ slug, to }) => ({ from: slug, to, link_type: 'mentions', context: 'Example link' }) },
+  { op: 'remove_link', split: 'stores', quoted: 'stores', params: ({ slug, to }) => ({ from: slug, to, link_type: 'mentions' }) },
+  { op: 'remember', split: 'stores', quoted: 'stores', params: ({ slug }) => ({ fact: 'Prefers tea', entity: slug, provenance: 'chat', content_origin: 'user_said' }) },
+  { op: 'correct', split: 'stores', quoted: 'stores', params: ({ slug, fact }) => ({ rule: `Coffee, not tea, for ${slug}`, fact_id: String(fact), corrected_fact: 'Prefers coffee', entity: slug, provenance: 'chat', content_origin: 'user_said' }) },
+  { op: 'forget', split: 'stores', quoted: 'stores', params: ({ fact }) => ({ fact_id: String(fact) }) },
+  { op: 'remember', split: 'stores', quoted: 'stores', params: ({ slug }) => ({ fact: 'Plays chess', entity: slug, provenance: 'chat', content_origin: 'user_said' }) },
+  { op: 'forget_fact', split: 'stores', quoted: 'stores', params: ({ fact }) => ({ id: fact }) },
+  { op: 'takes_add', split: 'stores', quoted: 'stores', params: () => ({ claim: 'Example take', kind: 'take', holder: 'world' }) },
+  { op: 'takes_update', split: 'stores', quoted: 'stores', params: ({ take }) => ({ row_num: take, weight: 0.6 }) },
+  { op: 'takes_supersede', split: 'stores', quoted: 'stores', params: ({ take }) => ({ row_num: take, claim: 'Newer take' }) },
+  { op: 'takes_resolve', split: 'stores', quoted: 'stores', params: ({ take }) => ({ row_num: take, quality: 'correct' }) },
+  { op: 'delete_page', split: 'stores', quoted: 'stores', params: () => ({}) },
+  { op: 'restore_page', split: 'stores', quoted: 'stores', params: () => ({}) },
+];
+/** The other remote mutations. A new one is added here or, when it can change a stored page, to PAGE_WRITES. */
+const OTHER_MUTATIONS = {
+  'saves through an operation in PAGE_WRITES': ['memory_write', 'memory_propose', 'extract_facts', 'household_add', 'household_mark', 'promote_guest_note', 'think'],
+  'runs from the trusted local CLI only': ['purge_fact', 'unpurge_page'],
+  'changes no stored page text': ['begin_page_upload', 'upload_page_part', 'abort_page_upload', 'cancel_write_request', 'rate_answer', 'confirm_memory', 'put_skill', 'delete_skill',
+    'set_skill_policy', 'join_brain', 'sync_brain_skills', 'leave_brain', 'put_raw_data', 'log_ingest', 'log_action', 'policy_reserve', 'submit_job', 'cancel_job', 'retry_job',
+    'pause_job', 'resume_job', 'replay_job', 'send_job_message', 'submit_agent', 'watch_job', 'watch_write_request', 'watch_cron', 'accept_wakeshift_terms', 'unwatch', 'sources_add',
+    'sources_remove', 'request_tools', 'ontology_propose', 'extract_entities', 'set_memory_writeback', 'memory_conversation_mode', 'schema_apply_mutations', 'run_onboard', 'run_skillopt',
+    'loops_close', 'loops_mute', 'loops_unmute', 'questions_pin', 'questions_refresh', 'questions_unpin', 'mute_notice', 'learned_keep', 'learned_undo', 'onboarding_off',
+    'propose_decide', 'action_propose'],
+};
 
 for (const backend of testBackends()) {
   describe(`remote write-back is lossless (${backend})`, () => {
@@ -624,5 +673,62 @@ for (const backend of testBackends()) {
         expect((await stored(local)).truth.split(literal)).toHaveLength(3);
       }, 60_000);
     });
+
+    test('every remote write operation gives its listed answer on a page with hidden text', async () => {
+      expect([...new Set([...PAGE_WRITES.map(write => write.op), ...Object.values(OTHER_MUTATIONS).flat()])].sort())
+        .toEqual(operations.filter(op => op.mutating && !op.localOnly).map(op => op.name).sort());
+      const repo = join(root, 'writes-repo');
+      mkdirSync(join(repo, 'people'), { recursive: true });
+      writeFileSync(join(repo, 'people/seed-example.md'), doc('Seed.', 'person'));
+      durableGitRepo(repo, ['people/seed-example.md']);
+      await engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = 'default'`, [repo]);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await withEnv({ GBRAIN_HOME: home }, () => claimWorktree(engine, 'default', repo));
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      await engine.setConfig('sync.write_through', 'true');
+      try {
+        const to = 'people/link-target-example';
+        await seed(to, doc('Target.', 'person'));
+        const quoted = 'people/writes-quoted-example';
+        await seed(quoted, doc('Intro.\n\nFirst version.', 'person'));
+        const hiddenTail = `\`.\n\nHidden terms.\n\n## Log\n\nHidden log.`;
+        await seed(quoted, doc(`Intro.\n\nFacts open with ${BEGIN.slice(0, -1)}${hiddenTail}`, 'person'));
+        const split = 'people/writes-split-example';
+        await engine.setConfig('pages.segmented_storage', 'true');
+        await engine.setConfig('pages.segment_threshold_bytes', String(512 * 1024));
+        expect((await upload(split, doc(paragraphs('Intro.', facts(factRow(1, 'Unread claim').replace('| note |  |', `| note | ${'context words '.repeat(78_500)} |`)), '## Log', 'First entry.'), 'person'), 'create', false)).ok).toBe(true);
+        const pages = [{ kind: 'split' as const, slug: split, hidden: 'Unread claim' }, { kind: 'quoted' as const, slug: quoted, hidden: hiddenTail }];
+        const answers: Array<Record<string, unknown>> = [];
+        for (const { op, params, ...listed } of PAGE_WRITES) for (const { kind, slug, hidden } of pages) {
+          const snapshot = (await engine.readPageSnapshot(slug, { sourceId: 'default', includeDeleted: true }))!;
+          const rev = snapshot.revision;
+          const [fact] = await engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE source_markdown_slug = $1 AND expired_at IS NULL ORDER BY id DESC LIMIT 1`, [slug]);
+          const [version] = await engine.executeRaw<{ id: number }>('SELECT id FROM page_versions WHERE page_id = $1 ORDER BY id LIMIT 1', [snapshot.page.id]);
+          const [take] = await engine.executeRaw<{ row_num: number }>('SELECT row_num FROM takes WHERE page_id = $1 AND active ORDER BY row_num DESC LIMIT 1', [snapshot.page.id]);
+          const input = params({ slug, to, version: Number(version?.id), take: Number(take?.row_num), fact: Number(fact?.id), content: snapshot.page.deleted_at ? '' : (await readWindows(slug, 'markdown')).content });
+          const write = async () => {
+            if (op === 'commit_page_upload') return upload(slug, String(input.text), input.mode as 'replace' | 'append');
+            if (op === 'put_pages') {
+              const out = await call(op, { pages: [{ slug, expected_revision: rev, ...input }], wait_ms: 25_000 });
+              const failed = (out.json.pages as Array<{ state?: string; error?: string | { code?: string } }>).find(page => page.error || page.state === 'failed');
+              return failed ? { ...out, ok: false, code: typeof failed.error === 'string' ? failed.error : failed.error?.code } : out;
+            }
+            const target = 'from' in input || 'entity' in input || 'fact_id' in input || 'id' in input ? {} : { slug, ...(op === 'append_page' ? {} : { expected_revision: rev }) };
+            return call(op, { ...target, ...input });
+          };
+          const before = await stored(slug);
+          const out = await write();
+          const after = await stored(slug);
+          answers.push({ op, kind, answer: out.ok ? 'stores' : out.code, listed: listed[kind], kept: (after.truth + after.timeline).includes(hidden), changedByRefusal: !out.ok && JSON.stringify(after) !== JSON.stringify(before), text: out.ok ? '' : out.text.slice(0, 400) });
+        }
+        expect(answers.filter(row => row.answer !== row.listed || !row.kept || row.changedByRefusal)).toEqual([]);
+        const refusal = (kind: string) => answers.find(row => row.op === 'put_page' && row.kind === kind)!.text;
+        expect(refusal('split')).toMatch(/too large for one read window.*Use edit_page .*append_page/);
+        expect(refusal('quoted')).toMatch(/text that remote reads hide\. Use edit_page with edits/);
+      } finally {
+        await engine.setConfig('sync.write_through', 'false');
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      }
+    }, 240_000);
   });
 }

@@ -74,8 +74,8 @@ export function preserveHiddenText(incoming: string, stored: string, page: { slu
     while (have && !(want.tail ? have.tail && have.text.startsWith(want.text) && have.marks.startsWith(want.marks) : have.text === want.text && have.marks === want.marks)) have = pieces.shift();
     if (have) continue;
     if (want.marks.startsWith('r')) throw unparsedFenceRefusal({ compiled_truth: stored }, 'facts', page.slug, page.source_id);
-    throw opError('invalid_params', 'This page quotes a facts fence marker inside markdown code, and this write would drop text that remote reads hide.',
-      'Use edit_page to change the text above the quoted marker, or ask the user to replace the page locally on the brain host (gbrain put).',
+    throw opError('invalid_params', 'This page quotes a facts fence marker inside markdown code, and this write would drop text that remote reads hide. Use edit_page with edits to change the text you can read.',
+      'Use edit_page with edits, or ask the user to replace the page locally on the brain host (gbrain put).',
       { why: 'Remote reads hide a facts example quoted in code and everything after an unpaired marker, so the content you read was not the whole page.' });
   }
   return kept === sent ? incoming : kept;
@@ -86,9 +86,9 @@ export async function hasSplitFactsFence(engine: Pick<BrainEngine, 'readManifest
   return (await engine.readManifest(id)).some(row => (row.factsSlots as StoredRegion[]).some(slot => slot.open_start !== undefined));
 }
 
-/** #13053: no remote read holds the whole of such a page, so no remote replacement of it can keep that fence. */
+/** #13053: no remote read holds the whole of such a page, so text a caller sends to replace it cannot keep that fence. */
 export async function assertNoSplitFacts(engine: BrainEngine, page: { id: number; slug: string; body_storage?: string | null } | null | undefined): Promise<void> {
   if (page?.body_storage !== 'segmented' || !await hasSplitFactsFence(engine, Number(page.id))) return;
-  throw opError('invalid_params', `The facts table of ${page.slug} is too large for one read window, so remote reads leave it out and a remote write cannot replace the page.`,
-    'Use edit_page to change the text around it, or ask the user to replace the page locally on the brain host (gbrain put).');
+  throw opError('invalid_params', `The facts table of ${page.slug} is too large for one read window, so remote reads leave it out and sending the whole page back would delete it. Use edit_page to change the text around it, or append_page to add text.`,
+    'Use edit_page or append_page, or ask the user to replace the page locally on the brain host (gbrain put).');
 }

@@ -80,7 +80,7 @@ import { loadImportSanityConfig } from '../import-screen.ts';
 import { DEFAULT_WRITE_GATE_CONFIG, writeGateApplies } from '../write-gate.ts';
 import { materializeTimeline, prepareCanonicalProjections, type TimelineRowsRemoved } from './canonical-projections.ts';
 import { assertTimelineNotOmitted, timelineWritePolicy } from './timeline-omission.ts';
-import { assertNoSplitFacts, preserveHiddenText } from './protected-takes.ts';
+import { assertNoSplitFacts, preserveHiddenText, preserveProtectedTakes } from './protected-takes.ts';
 import { assertPrivateRequestKept, privateRequestGuarded, readPrivateRequest } from './visibility-request.ts';
 import { assertReadersKeyCanonical } from './readers-request.ts';
 import { isAutoLinkEnabled } from '../link-extraction.ts';
@@ -1228,8 +1228,11 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   if (row.authority.remote && row.operation !== 'remember' && !row.operation.startsWith('takes_') && typeof content==='string') {
     const parsed=parseMarkdown(content,row.slug,{ activePack });
     assertRetirementStampUnchanged(row.slug, parsed.frontmatter, snapshot?.page.frontmatter);
-    await assertNoSplitFacts(engine,snapshot?.page);
-    const compiled_truth=preserveHiddenText(parsed.compiled_truth,snapshot?.page.compiled_truth??'',row), timeline=preserveHiddenText(parsed.timeline??'',snapshot?.page.timeline??'',row);
+    // #13053: only these store text from the caller; every other write composes the page from the stored text and keeps what reads hide.
+    const sent=!preparedIntent && ['put_page','capture','edit_page','revert_version'].includes(row.operation);
+    if (sent && row.operation!=='edit_page') await assertNoSplitFacts(engine,snapshot?.page);
+    const keep=(next:string,prior:string)=>sent ? preserveHiddenText(next,prior,row) : preserveProtectedTakes(next,prior);
+    const compiled_truth=keep(parsed.compiled_truth,snapshot?.page.compiled_truth??''), timeline=keep(parsed.timeline??'',snapshot?.page.timeline??'');
     if (compiled_truth!==parsed.compiled_truth || timeline!==(parsed.timeline??'')) content=serializePageToMarkdown({
       ...(snapshot?.page??{id:0,source_id:row.source_id,created_at:new Date(),updated_at:new Date()}),...parsed,compiled_truth,timeline},parsed.tags);
   }
