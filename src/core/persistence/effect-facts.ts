@@ -184,8 +184,27 @@ export async function readFactsBackstopJobPage(engine: BrainEngine, data: Record
       if (error instanceof OperationError && ['permission_denied', 'source_changed', 'page_not_found'].includes(error.code)) return { skipped: error.code } as const;
       throw error;
     }
-  }
+  } else if (await unmanagedJobSuperseded(engine, data, snapshot)) return { skipped: 'superseded' } as const;
   return { page: snapshot.page, bodyGeneration: snapshot.bodyGeneration ?? null };
+}
+
+/**
+ * #13122: an unmanaged job may only extract the body it was queued for, under the write policy of the newest offer of that
+ * page. Otherwise a waiting job would save a later private note's facts with its own earlier, wider visibility. A job
+ * queued before these fields existed keeps its old contract.
+ */
+async function unmanagedJobSuperseded(engine: BrainEngine, data: Record<string, unknown>, snapshot: PageSnapshot): Promise<boolean> {
+  if (typeof data.extractable_hash !== 'string' && typeof data.body_generation !== 'number') return false;
+  if (Number(snapshot.page.id) !== data.page_id) return true;
+  const sameBody = isSegmentedPage(snapshot.page)
+    ? data.body_generation === snapshot.bodyGeneration
+    : data.extractable_hash === computeExtractableContentHash(snapshot.page.compiled_truth);
+  if (!sameBody) return true;
+  const policy = (await readDerivedCoverageRowSql(engine, Number(snapshot.page.id), 'facts_backstop')
+    .catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err))))?.write_policy;
+  return policy != null && (policy.visibility != null && policy.visibility !== data.visibility
+    || policy.notability_filter != null && policy.notability_filter !== data.notabilityFilter
+    || (policy.remote_write === true) !== (data.remote_write === true));
 }
 
 /** Job insertion and outbox completion commit together; losing their ACK cannot create another job. */

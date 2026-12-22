@@ -242,7 +242,31 @@ async function assertLegacySourceWriter(engine: BrainEngine, sourceId: string, r
   await assertLegacyFilesystemWriter(engine, source.local_path).catch(refuse);
 }
 
-export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
+/** How long a stopping worker lets a model call finish before it is cancelled; the worker itself waits 30 s, an isolated child 25 s. */
+export const FACTS_SHUTDOWN_GRACE_MS = 20_000;
+
+/**
+ * #13122: a stopping worker aborts only `shutdownSignal`, so a longer call would still be running when the process exits and
+ * its page would be held as an unexplained drop. This cancels it in time to record why, and hands the job back unattempted.
+ */
+async function withShutdownGrace<T>(job: MinionJobContext, graceMs: number, run: (job: MinionJobContext) => Promise<T>): Promise<T> {
+  const stop = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onShutdown = (): void => { timer = setTimeout(() => stop.abort(new Error('shutdown')), graceMs); };
+  if (job.shutdownSignal?.aborted) onShutdown();
+  else job.shutdownSignal?.addEventListener('abort', onShutdown, { once: true });
+  try {
+    return await run(Object.create(job, { signal: { value: AbortSignal.any([job.signal, stop.signal]), enumerable: true } }) as MinionJobContext);
+  } catch (err) {
+    if (stop.signal.aborted && !job.signal.aborted) throw new JobDeferredError('shutdown', 'the worker stopped during the extraction', 0, { cause: err });
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    job.shutdownSignal?.removeEventListener('abort', onShutdown);
+  }
+}
+
+export function makeFactsAbsorbHandler(engine: BrainEngine, opts: { shutdownGraceMs?: number } = {}): MinionHandler {
   const handle: MinionHandler = async (job) => {
     const slug = typeof job.data.slug === 'string' ? job.data.slug : '';
     if (!slug) throw new Error('facts-absorb job requires data.slug');
@@ -440,6 +464,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           persistenceRequestId: typeof job.data.persistence_request_id === 'string' ? job.data.persistence_request_id : undefined,
           source,
           mode: 'inline',
+          ...(job.data.remote_write === true ? { remote: true } : {}),
           notabilityFilter,
           visibility,
           ...(typeof job.data.model === 'string' && job.data.model ? { model: job.data.model } : {}),
@@ -537,5 +562,6 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
     ...(typeof job.data.persistence_request_id === 'string' ? { request_id: job.data.persistence_request_id } : {}) },
     // A job a remote write queued (effect-facts.ts) runs as a remote caller, so a Rust engine client of another process
     // sends none of its writes to the owner. `remote_write` only ever narrows; a job without it runs as it always did.
-    () => job.data.remote_write === true ? withRemoteCaller(true, () => handle(job)) : handle(job));
+    () => withShutdownGrace(job, opts.shutdownGraceMs ?? FACTS_SHUTDOWN_GRACE_MS,
+      live => job.data.remote_write === true ? withRemoteCaller(true, () => handle(live)) : handle(live)));
 }

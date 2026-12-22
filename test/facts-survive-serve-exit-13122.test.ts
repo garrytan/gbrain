@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { runServe } from '../src/commands/serve.ts';
+import { finishHttpServe, runServe } from '../src/commands/serve.ts';
 import { _resetStdoutRedirectForTests } from '../src/core/console-prefix.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { afterConnectorPublish } from '../src/core/connectors/api-source.ts';
@@ -47,6 +47,7 @@ import { runFactsDrain, __resetFactsDrainNoticesForTests } from '../src/core/fac
 import { buildJobContext } from '../src/core/minions/job-context.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
+import { MinionWorker } from '../src/core/minions/worker.ts';
 import { registerWorker } from '../src/core/minions/worker-registry.ts';
 import { digest } from '../src/core/persistence/digest.ts';
 import { writerStamp } from '../src/core/persistence/writer-versions.ts';
@@ -129,14 +130,14 @@ for (const backend of testBackends()) {
     const coverage = async (pageId: number) => (await readDerivedCoverageRowSql(engine, pageId))!;
 
     /** Claims the next facts-absorb job and runs the real handler, the way the job worker does. */
-    async function runNextJob(opts: { signal?: AbortSignal; shutdown?: AbortSignal } = {}): Promise<{ error: Error | null; result: unknown }> {
+    async function runNextJob(opts: { signal?: AbortSignal; shutdown?: AbortSignal; graceMs?: number } = {}): Promise<{ error: Error | null; result: unknown }> {
       const queue = new MinionQueue(engine);
       await queue.promoteDelayed();
       const job = await queue.claim(randomUUID(), 60_000, 'default', ['facts-absorb']);
       if (!job) throw new Error('no facts-absorb job to claim');
       const live = new AbortController().signal;
       try {
-        const result = await withEnv({ GBRAIN_HOME: home }, () => makeFactsAbsorbHandler(engine)(buildJobContext(engine, queue, job, job.lock_token!, opts.signal ?? live, opts.shutdown ?? live)));
+        const result = await withEnv({ GBRAIN_HOME: home }, () => makeFactsAbsorbHandler(engine, { shutdownGraceMs: opts.graceMs })(buildJobContext(engine, queue, job, job.lock_token!, opts.signal ?? live, opts.shutdown ?? live)));
         await queue.completeJob(job.id, job.lock_token!, result as Record<string, unknown>);
         return { error: null, result };
       } catch (error) {
@@ -292,6 +293,64 @@ for (const backend of testBackends()) {
       expect(await aliceFacts(sourceId)).toBe(0);
     }, 60_000);
 
+    const publish = (slug: string, opts: Record<string, unknown> = {}) => withEnv({ GBRAIN_HOME: home }, () => afterConnectorPublish(
+      { engine, sourceId: 'default', managed: false, tag: 'example', summary: { pagesAffected: [slug] } } as never, { noEmbed: true, ...opts } as never));
+
+    for (const edit of ['a new body', 'the same body'] as const) {
+      test(`a waiting job never saves ${edit}, published later as private, with its own world visibility`, async () => {
+        const page = await insertPage('meetings/visibility-example');
+        try {
+          await engine.setConfig('facts.default_visibility', 'world');
+          await publish(page.slug);
+          await engine.setConfig('facts.default_visibility', 'private');
+          if (edit === 'a new body') {
+            await engine.executeRaw('UPDATE pages SET compiled_truth = $2, knowledge_revision = $3::uuid WHERE id = $1', [page.id, `${BODY} Alice Example will ship the harbor report by Friday.`, randomUUID()]);
+          }
+          await publish(page.slug);
+        } finally {
+          await engine.unsetConfig('facts.default_visibility');
+        }
+        expect((await jobs()).map(j => j.data.visibility)).toEqual(['world', 'private']);
+        expect((await runNextJob()).result).toMatchObject({ skipped: 'superseded' });
+        expect(calls).toBe(0);
+        expect((await runNextJob()).error).toBeNull();
+        expect(calls).toBe(1);
+        expect(await engine.executeRaw("SELECT visibility FROM facts WHERE fact LIKE '%harbor report%'")).toEqual([{ visibility: 'private' }]);
+      });
+    }
+
+    test('a tag edit after the job was queued does not make it stale', async () => {
+      const page = await insertPage('meetings/tag-edit-example');
+      await publish(page.slug);
+      await engine.executeRaw('UPDATE pages SET knowledge_revision = $2::uuid WHERE id = $1', [page.id, randomUUID()]);
+      expect((await runNextJob()).error).toBeNull();
+      expect(calls).toBe(1);
+      expect(await harborFacts()).toBe(1);
+    });
+
+    test('a job re-queued by reconciliation is held to its body and policy too', async () => {
+      const page = await insertPage('meetings/requeue-example');
+      await publish(page.slug);
+      await engine.executeRaw('DELETE FROM minion_jobs');
+      expect((await reconcileDueFactsPages(engine)).enqueued).toBe(1);
+      await engine.executeRaw('UPDATE pages SET compiled_truth = $2, knowledge_revision = $3::uuid WHERE id = $1', [page.id, `${BODY} Edited.`, randomUUID()]);
+      expect((await runNextJob()).result).toMatchObject({ skipped: 'superseded' });
+      expect(calls).toBe(0);
+    });
+
+    test('a job a remote publish queued compares facts as a remote caller, so a hidden private fact neither blocks nor names itself', async () => {
+      await insertPage('people/alice-example');
+      const [hidden] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, source) VALUES ('default', 'people/alice-example', 'Alice Example will ship the harbor report by Friday', 'commitment', 'private', 'high', 'test') RETURNING id`);
+      const note = await insertPage('notes/restricted-example');
+      await engine.executeRaw(`UPDATE pages SET frontmatter = '{"readable_by":["member:bob-example"]}'::jsonb WHERE id = $1`, [note.id]);
+      await publish(note.slug, { remote: true });
+      const ran = await runNextJob();
+      expect(ran.error).toBeNull();
+      expect(ran.result).toMatchObject({ inserted: 1, duplicate: 0 });
+      expect((ran.result as { fact_ids: number[] }).fact_ids.map(Number)).not.toContain(Number(hidden!.id));
+    });
+
     test('with nothing to run a job, the process extracts itself and the facts land after the sync released its checkout lock', async () => {
       stopWorker();
       const drain = (sweep: string) => startFactsDrainScheduler(engine, { owner: 'serve', env: { GBRAIN_SWEEP: sweep }, setInterval: () => 0, clearInterval: () => {} }).stop();
@@ -312,7 +371,7 @@ for (const backend of testBackends()) {
       }
     }, 60_000);
 
-    test('closing serve while it extracts itself records the interrupted call before the database closes, and the page is extracted once more', async () => {
+    for (const transport of ['stdio', '--http'] as const) test(`closing serve (${transport}) while it extracts itself records the interrupted call before the database closes, and the page is extracted once more`, async () => {
       stopWorker();
       const drain = (sweep: string) => startFactsDrainScheduler(engine, { owner: 'serve', env: { GBRAIN_SWEEP: sweep }, setInterval: () => 0, clearInterval: () => {} }).stop();
       if (backend === 'pglite') await drain('0');
@@ -330,7 +389,8 @@ for (const backend of testBackends()) {
         let exit!: () => void;
         const exited = new Promise<void>(resolve => { exit = resolve; });
         const served = { kind: engine.kind, disconnect: async () => { atDisconnect.push(...await engine.executeRaw('SELECT outcome, last_error_code FROM page_extraction_state')); } } as unknown as BrainEngine;
-        await runServe(served, [], { stdin: stdin as never, signals: new EventEmitter() as never, exit: () => exit(), log: () => {}, startMcpServer: async () => {},
+        if (transport === '--http') await finishHttpServe(served, { exit: () => exit(), log: () => {} });
+        else await runServe(served, [], { stdin: stdin as never, signals: new EventEmitter() as never, exit: () => exit(), log: () => {}, startMcpServer: async () => {},
           getParentPid: () => 1, probeWatchdog: () => true, mcpStdio: false, bootTimeoutMs: 0, setInterval: () => 0, clearInterval: () => {}, sweepEnabled: false, eofDrainMs: 0, factsDrain: false });
         stdin.emit('end');
         await exited;
@@ -360,6 +420,35 @@ for (const backend of testBackends()) {
       expect(calls).toBe(2);
       expect((await coverage(page.id)).outcome).toBe('covered_populated');
       expect(await harborFacts()).toBe(1);
+    });
+
+    test('a stopping job worker cancels a long call in time to record it, hands the job back unattempted, and the page is extracted once more', async () => {
+      const page = await queuedPage('notes/worker-stop');
+      const worker = new MinionWorker(engine, { pollInterval: 20, concurrency: 1 });
+      worker.register('facts-absorb', makeFactsAbsorbHandler(engine, { shutdownGraceMs: 50 }));
+      __setChatTransportForTests((opts: ChatOpts) => new Promise((_, reject) => {
+        calls++;
+        opts.abortSignal!.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')), { once: true });
+        worker.requestShutdown();
+      }));
+      await withEnv({ GBRAIN_HOME: home }, () => worker.start());
+      expect((await coverage(page.id)).last_error_code).toBe('shutdown_post_dispatch');
+      const [job] = await engine.executeRaw<{ attempts_made: number; status: string }>('SELECT attempts_made, status FROM minion_jobs WHERE id = $1', [page.jobId]);
+      expect(Number(job!.attempts_made)).toBe(0);
+      expect(['waiting', 'delayed']).toContain(job!.status);
+      answering();
+      expect((await runNextJob()).error).toBeNull();
+      expect(calls).toBe(2);
+      expect((await coverage(page.id)).outcome).toBe('covered_populated');
+    }, 40_000);
+
+    test('a call that finishes while the worker is stopping is kept', async () => {
+      const page = await queuedPage('notes/worker-stop-finishes');
+      const stop = new AbortController();
+      __setChatTransportForTests(async () => { calls++; stop.abort(new Error('shutdown')); return chatReply(); });
+      expect((await runNextJob({ shutdown: stop.signal, graceMs: 5_000 })).error).toBeNull();
+      expect(calls).toBe(1);
+      expect((await coverage(page.id)).outcome).toBe('covered_populated');
     });
 
     test('a second shutdown during the retry holds the page instead of paying again', async () => {
@@ -477,6 +566,25 @@ for (const backend of testBackends()) {
     });
 
     if (backend === 'pglite') {
+      test('a drain stopped while it claims a job hands it back without a model call', async () => {
+        await queuedPage('notes/drain-stop-at-claim');
+        const stop = new AbortController();
+        const claim = MinionQueue.prototype.claim;
+        const spy = spyOn(MinionQueue.prototype, 'claim').mockImplementation(async function (this: MinionQueue, ...args: Parameters<typeof claim>) {
+          const job = await claim.apply(this, args);
+          stop.abort(new Error('shutdown'));
+          return job;
+        });
+        try {
+          const run = await runFactsDrain(engine, { owner: 'serve', signal: stop.signal, log: () => {}, yieldMs: 0 });
+          expect([run.outcome, run.completed, run.deferred]).toEqual(['aborted', 0, 1]);
+        } finally {
+          spy.mockRestore();
+        }
+        expect(calls).toBe(0);
+        expect((await jobs()).map(j => j.status)).not.toContain('active');
+      });
+
       test('a drain that loses its job lock mid-call is not our own shutdown: no extra paid retry', async () => {
         const page = await queuedPage('notes/drain-lock-lost');
         __setChatTransportForTests((opts: ChatOpts) => new Promise((_, reject) => {

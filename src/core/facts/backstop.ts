@@ -492,12 +492,14 @@ export async function runFactsBackstop(
         const resolvedVis = ctx.visibility ?? (await resolveDefaultVisibility(ctx.engine));
         const pageRow = await ctx.engine.readPageSnapshot(parsedPage.slug, { sourceId: ctx.sourceId });
         let liveBodyForHash = parsedPage.compiled_truth;
+        let bodyFence: Record<string, unknown> = {};
         if (pageRow && !pageRow.page.deleted_at) {
-          const { computeFactsPolicyHash, isMissingDerivedCoverageSchemaError, markFactsPending } = await import('./durable-coverage.ts');
+          const { computeExtractableContentHash, computeFactsPolicyHash, isMissingDerivedCoverageSchemaError, markFactsPending } = await import('./durable-coverage.ts');
           const { isSegmentedPage } = await import('../page-body/page-shape.ts');
           const seg = isSegmentedPage(pageRow.page);
           const liveCompiledTruth = seg ? null : pageRow.page.compiled_truth;
           if (liveCompiledTruth !== null) liveBodyForHash = liveCompiledTruth;
+          bodyFence = liveCompiledTruth !== null ? { extractable_hash: computeExtractableContentHash(liveCompiledTruth) } : { body_generation: pageRow.bodyGeneration ?? undefined };
           const marked = await markFactsPending(ctx.engine, {
             pageId: Number(pageRow.page.id),
             revision: pageRow.revision,
@@ -536,13 +538,15 @@ export async function runFactsBackstop(
             notabilityFilter: ctx.notabilityFilter ?? 'all',
             visibility: resolvedVis,
             ...(ctx.model ? { model: ctx.model } : {}),
+            ...bodyFence,
             ...(ctx.remote === true ? { remote_write: true } : {}),
           },
           {
             queue: 'default',
             // Content-hash key: re-submits after edits, dedups rapid
             // identical writes (idempotent ON CONFLICT returns existing row).
-            idempotency_key: `facts-absorb:${ctx.sourceId}:${parsedPage.slug}:${contentHash}`,
+            // #13122: the policy is part of it, so an offer under a new policy is not answered with the old job.
+            idempotency_key: `facts-absorb:${ctx.sourceId}:${parsedPage.slug}:${contentHash}:${resolvedVis}:${ctx.notabilityFilter ?? 'all'}${ctx.remote === true ? ':remote' : ''}`,
             // 5 attempts at a 60s exponential base (not the 3×1s default):
             // execution-time chat_unavailable is config drift the operator
             // fixes on a human timescale — 3 attempts in ~seconds would

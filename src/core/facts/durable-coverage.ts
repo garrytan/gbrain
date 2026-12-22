@@ -1092,7 +1092,9 @@ export async function reconcileDueFactsPages(
           visibility,
           page_id: row.page_id,
           revision: row.knowledge_revision,
-          ...(persistenceRequestId ? { persistence_request_id: persistenceRequestId } : {}),
+          ...(persistenceRequestId ? { persistence_request_id: persistenceRequestId }
+            : isSegmentedPage(snap.page) ? { body_generation: snap.bodyGeneration ?? undefined }
+              : { extractable_hash: computeExtractableContentHash(snap.page.compiled_truth) }),
           ...(remoteWrite ? { remote_write: true } : {}),
         },
         {

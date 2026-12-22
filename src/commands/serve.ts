@@ -278,6 +278,7 @@ export async function finishHttpServe(
   deadline.unref?.();
 
   try {
+    await (await import('../core/facts/queue.ts')).stopFactsQueueForExit();
     await engine.disconnect();
   } catch (err: unknown) {
     log(`GBrain MCP server: cleanup error: ${err instanceof Error ? err.message : String(err)}`);

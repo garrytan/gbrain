@@ -484,6 +484,12 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
       const lockToken = randomUUID();
       const job: MinionJob | null = await queue.claim(lockToken, lockMs, FACTS_DRAIN_QUEUE, [FACTS_DRAIN_JOB]);
       if (!job) { outcome = 'drained'; break; }
+      if (opts.signal?.aborted) {
+        await queue.deferJob(job.id, lockToken, 'deferred (shutdown): the owning process stopped before the job started', 0);
+        result.deferred++;
+        outcome = 'aborted';
+        break;
+      }
 
       const abort = new AbortController();
       const onShutdown = () => { if (!abort.signal.aborted) abort.abort(new Error('shutdown')); };
