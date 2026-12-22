@@ -998,6 +998,10 @@ async function runRestore(engine: BrainEngine, args: string[]): Promise<void> {
     console.error('Usage: gbrain sources restore <id> [--no-federate]');
     process.exit(2);
   }
+  if (hasExplicitDryRunOrPreviewFlag(args)) {
+    throw opError('invalid_params', 'gbrain sources restore has no preview on this brain, so --dry-run was refused and nothing was restored.',
+      'See what is archived with gbrain sources archived. To restore the source, leave out --dry-run.');
+  }
 
   const restored = await restoreSource(engine, id, !noFederate);
   if (!restored) {

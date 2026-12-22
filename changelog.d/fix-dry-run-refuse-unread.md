@@ -1,0 +1,14 @@
+---
+important: data-loss
+---
+**`--dry-run` no longer runs the real command: every gbrain command without a preview now refuses the flag before it does anything (#13431).**
+
+### Fixed
+- `gbrain auth revoke <name> --dry-run` revoked the token, `gbrain auth create <name> --dry-run` created one, `gbrain config unset <key> --dry-run` removed the key, `gbrain bootstrap uninstall --delete-brain --yes --dry-run` deleted the brain folder, and `gbrain frontmatter install-hook --dry-run` installed the hook. Each of these, and every other command form that never read the flag, now stops with exit code 2 before it opens a file or a database, and the error says what to run instead.
+- One table decides which forms preview, and a form that is not in it refuses, so a new subcommand can no longer accept `--dry-run` and ignore it.
+- `--dry_run`, which was dropped without a word, is refused as a misspelling.
+- `gbrain sources restore <id> --dry-run` refuses on a brain without managed writes, where it has no preview.
+
+<!-- behavior-change: dry_run_refused_without_preview_13431 -->
+
+Contributed by @DaCal90.

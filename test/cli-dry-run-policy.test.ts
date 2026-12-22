@@ -1,0 +1,206 @@
+/**
+ * #13431: a `--dry-run` a command never read was accepted, and the real thing
+ * ran. The flag registry holds one list per command, so a flag one subcommand
+ * reads was legal for all of them.
+ *
+ * 1. Table: every CLI-only command that accepts `--dry-run` is decided in
+ *    DRY_RUN_PREVIEWS, and a path it does not list refuses.
+ * 2. State: the reported commands, run through the real CLI against a
+ *    throwaway brain, change no token, config value, file or folder.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DRY_RUN_PREVIEWS, dryRunRefusal, previewsDryRun } from '../src/cli/dry-run-policy.ts';
+import { routeCommand } from '../src/cli/command-route.ts';
+import { validateCommandFlags } from '../src/cli/flag-validation.ts';
+import { runSources } from '../src/commands/sources.ts';
+import { CLI_FLAG_REGISTRY } from '../src/core/cli-flag-registry.generated.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { runCli } from './helpers/cli-spawn.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const words = (line: string) => { const [command, ...args] = line.split(' '); return { command: command!, args }; };
+const refused = (line: string) => { const { command, args } = words(line); return dryRunRefusal(command, args); };
+
+describe('the preview table', () => {
+  const accepting = Object.keys(CLI_FLAG_REGISTRY).filter(c => CLI_FLAG_REGISTRY[c]!.includes('--dry-run'));
+
+  test('every command that accepts --dry-run is decided, and no entry is stale', () => {
+    expect(Object.keys(DRY_RUN_PREVIEWS).sort()).toEqual(accepting.sort());
+  });
+
+  test('a subcommand nobody listed refuses', () => {
+    const anyArguments = accepting.filter(c => previewsDryRun(c, ['made-up-subcommand', '--dry-run']));
+    expect(anyArguments.sort()).toEqual(['apply-migrations', 'backfill', 'book-mirror', 'check-resolvable', 'db-repair', 'dream', 'embed', 'enrich', 'extract',
+      'extract-conversation-facts', 'lint', 'maintain', 'migrate', 'pglite-repair', 'reconcile-links', 'reindex', 'reindex-code', 'reindex-frontmatter',
+      'reindex-search-vector', 'repair', 'repair-jsonb', 'retrieval-upgrade', 'setup', 'skillopt', 'sync', 'upgrade']);
+  });
+
+  test.each([
+    'bootstrap uninstall --delete-brain --yes --dry-run', 'bootstrap hooks --dry-run', 'bootstrap render --dry-run', 'bootstrap contract --dry-run', 'bootstrap repo --dry-run',
+    'bootstrap attach --dry-run', 'bootstrap harness --dry-run', 'auth revoke ci-example --dry-run', 'auth create ci-example --dry-run', 'auth revoke-client x --dry-run',
+    'auth set-min-trust x own --dry-run', 'auth permissions x set-takes-holders world --dry-run', 'auth register-client x --dry-run', 'auth local-writer list --dry-run',
+    'config unset together_api_key --dry-run', 'config set k v --dry-run', 'frontmatter install-hook --dry-run', 'db-repair --yes --dry-run', 'db-repair -y --dry-run',
+    'autopilot --uninstall --dry-run', 'autopilot pause --dry-run', 'autopilot resume --dry-run', 'autopilot --dry-run', 'maintain --unschedule --dry-run',
+    'maintain --purge --yes --expect H --dry-run', 'connectors auth chatgpt --dry-run', 'connectors logout chatgpt --dry-run', 'jobs supervisor --dry-run', 'jobs cancel 7 --dry-run',
+    'jobs work --dry-run', 'git guard --install --dry-run', 'git --path /tmp/x guard --dry-run', 'git redact-unpushed --apply --dry-run', 'skillpack pin x --dry-run',
+    'skillpack unpin x --dry-run', 'skillpack restore x --dry-run', 'skillpack registry x --dry-run', 'sources default notes --dry-run', 'sources rename a b --dry-run',
+    'sources push notes --dry-run', 'sources rebind notes --dry-run', 'sources writer lock --dry-run', 'sources reconcile notes x --apply --dry-run', 'repos federate a --dry-run',
+    'sync --skip-failed --dry-run', 'sync --break-lock --dry-run', 'sync trigger --dry-run', 'sync unblock --source a --apply --dry-run', 'transcripts recover --apply --dry-run',
+    'transcripts archive off --dry-run', 'transcripts archive adopt-legacy --dir x --apply --dry-run', 'access owner set x --dry-run', 'trust backfill --label-lowerings --dry-run',
+    'dream reset-key x --dry-run', 'storage adopt x --dry-run', 'files verify --dry-run', 'doctor --dry-run', 'search modes --reset --dry-run', 'search tune --apply --dry-run',
+    'forget 42 --dry-run', 'waiting done 3 --dry-run', 'upgrade --check-downgrade --dry-run',
+  ])('refuses: gbrain %s', (line) => {
+    const e = refused(line);
+    expect(e?.code).toBe('invalid_params');
+    expect(e!.message).toContain('nothing was run or changed');
+    expect(e!.suggestion).toContain('leave out --dry-run');
+  });
+
+  test.each([
+    'auth rescope --client x --dry-run', 'auth local-writer register cli --dry-run', 'bootstrap harness --remove --dry-run', 'autopilot --install --dry-run', 'config set k v',
+    'db-repair --dry-run', 'dream --dry-run', 'dream retriage --dry-run', 'embed notes/a --dry-run', 'embed --stale --dry-run', 'extract links --source db --dry-run',
+    'extract --stale --dry-run', 'doctor --fix --dry-run', 'doctor --remediate --dry-run', 'forget 42 --purge --dry-run', 'git commit-push --dry-run', 'git --path /tmp/x commit-push --dry-run',
+    'jobs prune --dry-run', 'jobs cancel --select stale --dry-run', 'maintain --dry-run', 'maintain --schedule --dry-run', 'mcp expose --dry-run', 'migrate --to postgres --dry-run',
+    'pages purge-deleted --dry-run', 'repos purge x --dry-run', 'skillpack reference --all --dry-run', 'sources remove notes --dry-run', 'sources restore notes --dry-run',
+    'sources writer activate --confirm-quiesced --dry-run', 'sources writer transfer prepare notes --dry-run', 'sync --source notes --dry-run', 'takes extract --from-pages --dry-run',
+    'transcripts archive run --dry-run', 'trust claim-sources --relower --dry-run', 'upgrade --restart-only --dry-run', 'search modes --reset', 'search dry --dry-run',
+  ])('leaves alone: gbrain %s', (line) => {
+    expect(refused(line)).toBeNull();
+  });
+
+  test('a value or a -- does not switch the refusal off, and text after -- stays text', () => {
+    expect(refused('auth revoke x --dry-run=false')).not.toBeNull();
+    expect(refused('auth revoke x --dry-run false')).not.toBeNull();
+    expect(refused('auth revoke x -- --dry-run')).not.toBeNull();
+    expect(refused('agent run -- explain --dry-run')).toBeNull();
+    expect(refused('git commit-push -m x -- --dry_run')).toBeNull();
+  });
+
+  test('--dry-run before the subcommand refuses and says where it goes', () => {
+    expect(refused('pages --dry-run purge-deleted')?.suggestion).toBe('Move --dry-run after the subcommand.');
+    expect(refused('sources --dry-run remove notes')?.suggestion).toBe('Move --dry-run after the subcommand.');
+    expect(refused('auth --dry-run revoke x')?.suggestion).toContain('leave out --dry-run');
+    expect(refused('embed --dry-run --stale')).toBeNull();
+  });
+
+  /** Every `gbrain … --dry-run` the repository prints or documents still previews, so the table cannot switch off a real preview. */
+  test('no documented or printed preview is refused', () => {
+    // Commands that do not exist: two plan documents under internal/ name them.
+    const planned = ['skillpack install', 'skillpack uninstall', 'facts fence'];
+    const root = join(import.meta.dir, '..');
+    const listed = spawnSync('git', ['grep', '-hI', '-e', '--dry-run', '--', 'docs', 'skills', 'src', 'scripts', 'plugins', 'recipes', 'internal', 'behavior-changes.d', '*.md', ':!CHANGELOG*', ':!*.generated.ts', ':!test'],
+      { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    expect(listed.status).toBe(0);
+    const commands = new Set<string>();
+    for (const line of listed.stdout.split('\n')) {
+      for (const m of line.matchAll(/gbrain (?:(?!gbrain )[^`|\n])*?--dry-run/g)) commands.add(m[0].slice('gbrain '.length));
+      for (const m of line.matchAll(/\['gbrain',([^\]]*'--dry-run')/g)) commands.add(m[1]!.split(',').map(x => x.trim().replace(/^'|'$/g, '')).filter(Boolean).join(' '));
+    }
+    const wrong: string[] = [];
+    let checked = 0;
+    for (const text of commands) {
+      const tokens = text.replace(/[[\]()]/g, ' ').trim().split(/\s+/);
+      if (!/^[a-z][a-z-]*$/.test(tokens[0] ?? '') || tokens.slice(0, 3).some(t => /[$,:.]|^input/.test(t)) || planned.some(p => text.startsWith(p))) continue;
+      const routed = routeCommand(tokens[0]!, tokens.slice(1));
+      checked++;
+      if (dryRunRefusal(routed.command, routed.subArgs)) wrong.push(text);
+    }
+    expect(wrong).toEqual(['doctor --dry-run']); // docs/contracts/public-surface.json lists flags, not commands
+    expect(checked).toBeGreaterThan(300);
+  });
+
+  test('a misspelled flag refuses on every CLI-only command, previews and commands without the flag included', () => {
+    for (const line of ['sync --dry_run', 'init --migrate-only --dry_run', 'jobs submit embed --dry_run', 'config unset k --dryrun', 'embed --stale --DRY-RUN']) {
+      const e = refused(line);
+      expect(e?.message).toContain('nothing was run');
+      expect(e?.suggestion).toContain('--dry-run');
+    }
+  });
+
+  test('the shared validator agrees, and the refusal repeats no argument', () => {
+    expect(validateCommandFlags('auth', ['revoke', 'ci-example', '--dry-run'])).toBe('--dry-run');
+    expect(validateCommandFlags('auth', ['rescope', '--client', 'x', '--dry-run'])).toBeNull();
+    const e = dryRunRefusal('config', ['set', 'openai_api_key', 'sk-example-secret', '--dry-run'])!;
+    expect(`${e.message} ${e.suggestion}`).not.toContain('sk-example-secret');
+  });
+});
+
+describe('the reported commands change nothing', () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-dry-run-policy-')));
+  const brain = join(home, '.gbrain');
+  const repo = join(home, 'repo');
+  const cli = (...args: string[]) => runCli(args, { home, cwd: home, timeoutMs: 120_000 });
+  const tokens = async () => (await cli('auth', 'list')).stdout;
+  const refuses = async (...args: string[]) => {
+    const r = await cli(...args);
+    expect({ args, exit: r.exitCode, said: /has no dry run, so nothing was run or changed/.test(r.stderr) }).toEqual({ args, exit: 2, said: true });
+  };
+
+  beforeAll(async () => {
+    expect((await cli('init', '--pglite', '--non-interactive', '--no-embedding')).exitCode).toBe(0);
+    expect((await cli('auth', 'create', 'ci-example')).exitCode).toBe(0);
+    expect((await cli('config', 'set', 'together_api_key', 'made-up-value')).exitCode).toBe(0);
+    mkdirSync(repo);
+    expect(spawnSync('git', ['init', '-q', repo]).status).toBe(0);
+    expect((await cli('sources', 'add', 'notes', '--path', repo, '--force')).exitCode).toBe(0);
+  }, 180_000);
+  afterAll(() => rmSync(home, { recursive: true, force: true }));
+
+  test('auth revoke and auth create leave the tokens as they were', async () => {
+    const before = await tokens();
+    expect(before).toContain('ci-example');
+    expect(before).not.toContain('REVOKED');
+    await refuses('auth', 'revoke', 'ci-example', '--dry-run');
+    await refuses('auth', 'create', 'second-example', '--dry-run');
+    expect(await tokens()).toBe(before);
+  }, 180_000);
+
+  test('auth run directly refuses too', async () => {
+    const before = await tokens();
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined };
+    const r = spawnSync(process.execPath, ['--no-env-file', join(import.meta.dir, '..', 'src', 'commands', 'auth.ts'), 'revoke', 'ci-example', '--dry-run'], { env, encoding: 'utf8', timeout: 120_000 });
+    expect({ status: r.status, said: r.stderr.includes('nothing was run or changed') }).toEqual({ status: 2, said: true });
+    expect(await tokens()).toBe(before);
+  }, 180_000);
+
+  test('config, hooks, the autopilot pause and the brain folder are untouched', async () => {
+    const config = readFileSync(join(brain, 'config.json'), 'utf8');
+    expect(config).toContain('together_api_key');
+    const files = readdirSync(brain).sort();
+    await refuses('config', 'unset', 'together_api_key', '--dry-run');
+    await refuses('frontmatter', 'install-hook', '--source', 'notes', '--dry-run');
+    await refuses('autopilot', 'pause', '--dry-run');
+    await refuses('bootstrap', 'uninstall', '--home', brain, '--delete-brain', '--yes', '--dry-run');
+    expect(readFileSync(join(brain, 'config.json'), 'utf8')).toBe(config);
+    expect(readdirSync(brain).sort()).toEqual(files);
+    expect(existsSync(join(repo, '.githooks'))).toBe(false);
+  }, 180_000);
+
+  test('the refusal comes before any database is opened, and is one JSON document under --json', async () => {
+    const r = await runCli(['auth', 'revoke', 'ci-example', '--dry-run', '--json'], { home: join(home, 'empty'), cwd: home, env: { GBRAIN_DATABASE_URL: 'postgresql://nobody@127.0.0.1:1/none' } });
+    expect(r.exitCode).toBe(2);
+    expect(JSON.parse(r.stdout).code).toBe('invalid_params');
+    expect(existsSync(join(home, 'empty', '.gbrain'))).toBe(false);
+  }, 60_000);
+});
+
+test('sources restore refuses --dry-run on a brain without managed writes, and the source stays archived', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'gbrain-dry-run-restore-'));
+  await withEnv({ GBRAIN_HOME: home, GBRAIN_PGLITE_SNAPSHOT: undefined }, async () => {
+    const engine = new PGLiteEngine();
+    await engine.connect({});
+    try {
+      await engine.initSchema();
+      await engine.executeRaw("INSERT INTO sources (id, name, config, archived, archived_at, archive_expires_at) VALUES ('old', 'old', '{}'::jsonb, true, now(), now() + interval '71 hours')");
+      await expect(runSources(engine, ['restore', 'old', '--dry-run'])).rejects.toThrow('nothing was restored');
+      expect(await engine.executeRaw<{ archived: boolean }>("SELECT archived FROM sources WHERE id = 'old'")).toEqual([{ archived: true }]);
+    } finally {
+      await engine.disconnect();
+    }
+  });
+  rmSync(home, { recursive: true, force: true });
+}, 180_000);

@@ -118,7 +118,7 @@ Usage:
                                         (printed first; undo with --undo-last-rewrite)
   gbrain db-repair --yes --undo-last-rewrite
                                         restore the URL from before the last rewrite
-  Flags: --json --force (bypass the rewrite cooldown) --dry-run (alias of default)
+  Flags: --json --force (bypass the rewrite cooldown) --dry-run (alias of default; refused with --yes)
 
 PGLite brains: use gbrain pglite-repair. Data-quality healing: gbrain doctor --remediate.`);
 }
