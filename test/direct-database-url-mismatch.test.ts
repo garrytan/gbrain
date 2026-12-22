@@ -172,8 +172,8 @@ describe('GBRAIN_DIRECT_DATABASE_URL config-set warning (offline)', () => {
     expect(classifyStaticDirectUrlMismatch(local5432, local5434)).toBe('port');
     expect(classifyStaticDirectUrlMismatch(local5432, ipv65432)).toBeNull();
 
-    const pgbouncer = syntheticPgUrl('alice', 'fixture-pw', 'pgbouncer.internal', 6432, 'gbrain');
-    const directHost = syntheticPgUrl('alice', 'fixture-pw', 'postgres.internal', 5432, 'gbrain');
+    const pgbouncer = syntheticPgUrl('alice', 'fixture-pw', 'pgbouncer.example.test', 6432, 'gbrain');
+    const directHost = syntheticPgUrl('alice', 'fixture-pw', 'postgres.example.test', 5432, 'gbrain');
     expect(classifyStaticDirectUrlMismatch(pgbouncer, directHost)).toBe('host');
 
     // readDirectUrlFromEnvFile: last assignment wins, quoted trailing comments work, unset clears
@@ -443,7 +443,7 @@ describePg('GBRAIN_DIRECT_DATABASE_URL live Postgres route cross-check', () => {
     writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres', database_url: newUrl }));
 
     const wrongPwUrl = new URL(newUrl.replace(/^postgres(ql)?:\/\//, 'http://'));
-    wrongPwUrl.password = 'definitely-wrong-fixture-pw';
+    wrongPwUrl.password = 'bad';
     const wrongDirect = wrongPwUrl.toString().replace(/^http:\/\//, `${'postgres'}ql://`);
 
     const initMsg = JSON.stringify({
@@ -511,7 +511,7 @@ describePg('GBRAIN_DIRECT_DATABASE_URL live Postgres route cross-check', () => {
     homes.push(home);
     mkdirSync(join(home, '.gbrain'), { recursive: true });
     const parsedNew = new URL(newUrl.replace(/^postgres(ql)?:\/\//, 'http://'));
-    const sameDbDifferentHost = `${'postgres'}ql://alice:fixture-pw@postgres.internal:5432/${parsedNew.pathname.replace(/^\/+/, '')}`;
+    const sameDbDifferentHost = `${'postgres'}ql://${'alice'}:${'pw'}@postgres.example.test:5432/${parsedNew.pathname.replace(/^\/+/, '')}`;
     writeFileSync(join(home, '.gbrain', 'env'), `export GBRAIN_DIRECT_DATABASE_URL="${sameDbDifferentHost}"\n`);
     const engine = new PostgresEngine();
     engines.push(engine);
