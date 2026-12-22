@@ -7,7 +7,7 @@
 - A fact whose end date can be two days stays open until the later one.
 
 ### Upgrading
-- Stored page dates don't change by themselves. `gbrain doctor` counts pages stored under another day than they say, and `gbrain reindex-frontmatter --dry-run` shows each change before you approve it.
+- Stored page dates don't change by themselves. `gbrain doctor` counts pages stored under another day than they say, and `gbrain reindex-frontmatter --dry-run` lists the pages with the old and the new day before you approve it.
 - Stored fact dates are corrected when gbrain next reads that page's facts table. `gbrain doctor` counts them before that.
 
 <!-- behavior-change: written_dates_day_first_13158 -->

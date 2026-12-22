@@ -94,6 +94,12 @@ test('the approval binds the previewed rows: a changed row re-asks; a newly matc
     .rejects.toMatchObject({ code: 'preview_changed' });
   expect(await dates()).toEqual({ 'default:notes/a': '2019-01-01', 'other:notes/b': '2020-01-01' });
 
+  // The new day is part of the plan too: the same rows with another target are not what was approved.
+  const target = await runReindexFrontmatter(engine, { sourceId: 'other', dryRun: true, json: true });
+  await engine.executeRaw(`UPDATE pages SET frontmatter = '{"event_date":"2004-05-07"}'::jsonb WHERE slug = 'notes/b'`);
+  await expect(quiet(() => runReindexFrontmatter(engine, { sourceId: 'other', yes: true, expect: target.plan_hash, json: true })))
+    .rejects.toMatchObject({ code: 'preview_changed' });
+
   const fresh = await runReindexFrontmatter(engine, { sourceId: 'default', dryRun: true, json: true });
   const ok = await quiet(() => runReindexFrontmatter(engine, { sourceId: 'default', yes: true, expect: fresh.plan_hash, json: true }));
   expect(ok.value).toMatchObject({ status: 'ok', updated: 1 });

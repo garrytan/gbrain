@@ -204,6 +204,7 @@ for (const backend of testBackends()) describe(`[${backend}] written dates in a 
 
     const preview = await runReindexFrontmatter(engine, { sourceId, dryRun: true });
     expect(preview.updated).toBe(3);
+    expect(preview.changes).toEqual([{ slug: 'dots', from: '2024-05-06', to: '2024-06-05' }, { slug: 'month', from: '2024-01-01', to: '2024-06-01' }, { slug: 'dots15', from: '2026-11-02', to: '2024-06-15' }]);
     expect(await now()).toEqual(stored);
     await runReindexFrontmatter(engine, { sourceId, yes: true, expect: preview.plan_hash, json: true });
     expect(await now()).toEqual({ dots: { day: '2024-06-05', source: 'date' }, month: { day: '2024-06-01', source: 'date' }, dots15: { day: '2024-06-15', source: 'date' }, iso: stored.iso! });

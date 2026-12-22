@@ -58,8 +58,8 @@ export interface BackfillOpts {
    * preview is not touched without a new approval.
    */
   onlyIds?: ReadonlySet<number>;
-  /** Called for every row the walk would change (dry run) or changed (apply), with its prior value. */
-  onChange?: (row: { id: number; slug: string; effective_date: string | null; effective_date_source: string | null }) => void;
+  /** Called for every row the walk would change (dry run) or changed (apply), with its prior value and the new date. */
+  onChange?: (row: { id: number; slug: string; effective_date: string | null; effective_date_source: string | null }, date: Date | null) => void;
   /**
    * When true, recompute even if existing effective_date matches what
    * the chain would produce. Default false (no-op-on-equal saves writes).
@@ -242,7 +242,7 @@ export async function backfillEffectiveDate(
             [computed.date ? computed.date.toISOString() : null, computed.source, r.id],
           );
           touched++;
-          opts.onChange?.(r);
+          opts.onChange?.(r, computed.date);
           if (computed.source === 'fallback') fallback++;
         }
       });
@@ -264,7 +264,7 @@ export async function backfillEffectiveDate(
         const computedMs = computed.date ? computed.date.getTime() : null;
         if (opts.force || existingMs !== computedMs || (r.effective_date_source ?? null) !== (computed.source ?? null)) {
           touched++;
-          opts.onChange?.(r);
+          opts.onChange?.(r, computed.date);
         }
         if (computed.source === 'fallback') fallback++;
       }
