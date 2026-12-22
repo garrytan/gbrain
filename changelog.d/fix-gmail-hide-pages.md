@@ -26,6 +26,6 @@ important: data-loss
 
 ### Before you use an older version with the same brain
 - An older version does not know that a hidden page's mail is still in Gmail, so its nightly cleanup deletes the page for good. First run `gbrain config set purge.retention_hours 876000`, then restore the hidden pages you want to keep, then install the older version.
-- The same goes for an older gbrain on another machine that uses the same database. Upgrade every machine, or set `purge.retention_hours` as above until you have. The older one also still shows hidden pages and earlier versions to readers that this version closes them to.
+- The same goes for an older gbrain on another machine that uses the same database. Upgrade every machine, or set `purge.retention_hours` as above until you have.
 
 <!-- behavior-change: gmail_sync_hides_pages -->
