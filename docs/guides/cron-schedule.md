@@ -289,15 +289,23 @@ per-transcript synthesis subagents. The dials:
   and that is the only way to send one tombstoned page again.
   A page that fails the same way in 3 cycles (a prompt too long for the
   model, a content block, a truncated or unparseable reply, or a truncation
-  retry that alone cannot fit `cycle.propose_takes.budget_usd`) gets a
+  retry that, added to its first call, exceeds
+  `cycle.propose_takes.budget_usd`) gets a
   separate failure tombstone and is skipped while its body and the prompt
   version are unchanged; pages that failed before are retried after the
   fresh ones, so they never block the rest. `gbrain takes propose --failed`
   lists held pages and `gbrain takes propose --retry-failed [--slug <slug>]`
   releases them. A single page whose estimated cost alone exceeds
   `cycle.propose_takes.budget_usd` is skipped with a warning so smaller
-  pages behind it still run. Timeouts, rate limits, mid-run budget deferrals
-  and other transient errors are never held.
+  pages behind it still run. Pre-call reservations estimate prompt size and
+  reconcile positive actual-usage overages upward after each reply, so the
+  cap is not an absolute ceiling — on dense text whose actual tokenization
+  exceeds the pre-call estimate, the last admitted call can push spend over
+  the cap (for example, by about $0.06 on a $0.42 cap), and when a fallback
+  chain receives a billed refusal before falling back to another model, the
+  refused attempt is not counted and uncounted refusal spend can grow with
+  the number of refused calls across pages. Timeouts, rate limits, mid-run
+  budget deferrals and other transient errors are never held.
 - `dream.synthesize.attribution_rules` and `dream.propose_takes.attribution_rules`
   (default off) — extra prompt rules from #5425: keep who proposed what and
   later corrections explicit; an assistant-authored judgment is not the
