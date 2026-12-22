@@ -82,7 +82,7 @@ export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncO
   if (opts.dryRun) {
     const partialExport = incompleteExportRefusal(root);
     if (partialExport) throw new ImportAbortError(partialExport.message, 1, undefined, partialExport);
-    const unreadable = collectUnreadablePaths({ exclude, includeHidden: opts.includeHidden, managed });
+    const unreadable = collectUnreadablePaths({ root, exclude, includeHidden: opts.includeHidden, managed });
     const files = collectSyncableFiles(root, { strategy: opts.strategy ?? 'markdown', includeHidden: opts.includeHidden, metafilePages: await readMetafilePagesMode(engine), onUnreadable: unreadable.onUnreadable })
       .map(abs => relative(root, abs)).filter(path => !matchesAnyGlob(path, exclude) && !(managed && isReservedSkillBundlePath(path)));
     slog(`Plain-directory dry run: ${files.length} file(s) would be imported from ${root}.`);

@@ -16,6 +16,7 @@ import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { collectSyncableFiles, ImportAbortError, runImport } from '../src/commands/import.ts';
+import { _setImportVolumeRootProbeForTests } from '../src/commands/import-unreadable.ts';
 import { runExport } from '../src/commands/export.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { permsEnforced } from './helpers/fs-perms.ts';
@@ -255,6 +256,27 @@ for (const backend of testBackends()) {
         const result = await withMode(join(dir, 'node_modules'), 0o000, () => withMode(join(dir, '.hidden'), 0o000, () => withMode(join(dir, 'drafts'), 0o000,
           () => isolated(() => runImport(target, [dir, '--no-embed'], { exclude: ['drafts/**'] })))));
         expect(result).toMatchObject({ imported: 1, errors: 0, failures: [] });
+      }, 60_000);
+
+      permTest('a mounted disk with its own lost+found imports and syncs clean; anywhere else that folder still fails', async () => {
+        const dir = tempDir('volume');
+        write(dir, 'notes/a.md', note('A'));
+        write(dir, 'archive/lost+found/c.md', note('C'));
+        mkdirSync(join(dir, 'lost+found'));
+        const sync = (dryRun: boolean) => isolated(() => performSync(target, { sourceId: 'disk', noEmbed: true, noPull: true, dryRun }));
+        const nested = join(dir, 'archive/lost+found');
+        await withMode(join(dir, 'lost+found'), 0o000, async () => {
+          expect((await withMode(nested, 0o000, () => importDir(dir))).failures.map(failure => failure.path).sort()).toEqual(['archive/lost+found', 'lost+found']);
+          _setImportVolumeRootProbeForTests(path => path === dir);
+          try {
+            expect((await withMode(nested, 0o000, () => importDir(dir))).failures.map(failure => failure.path)).toEqual(['archive/lost+found']);
+            expect(await importDir(dir)).toMatchObject({ errors: 0, failures: [] });
+            await target.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES('disk','disk',$1,'{}')", [dir]);
+            expect((await sync(true)).status).toBe('dry_run');
+            expect(await sync(false)).toMatchObject({ status: 'synced', added: 2 });
+          } finally { _setImportVolumeRootProbeForTests(null); }
+        });
+        expect((await target.getSource('disk'))?.last_sync_at ?? null).not.toBeNull();
       }, 60_000);
 
       permTest('a Git import keeps sync.last_commit behind files it never read, and the next sync imports them', async () => {

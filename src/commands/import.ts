@@ -595,7 +595,7 @@ export async function runImport(
   const _walkT0 = Date.now();
   console.error(`[gbrain phase] import.collect_files start dir=${dir} strategy=${strategy}`);
   const malformedExcluded: string[] = [];
-  const company = currentCompanyBrainSync(sourceId), unreadable = collectUnreadablePaths({ onUnreadable: opts.onUnreadable, exclude: opts.exclude, includeHidden: opts.includeHidden, heldPaths: opts.heldPaths, managed: managedImport });
+  const company = currentCompanyBrainSync(sourceId), unreadable = collectUnreadablePaths({ root: dir, onUnreadable: opts.onUnreadable, exclude: opts.exclude, includeHidden: opts.includeHidden, heldPaths: opts.heldPaths, managed: managedImport });
   let allFiles = company ? company.plan.manifest.filter(entry => entry.disposition === 'included').map(entry => join(dir, entry.path))
     : singleFile ? [dir] : mergeConvertibleDocuments(collectSyncableFiles(dir, {
     strategy, includeGitignored,
