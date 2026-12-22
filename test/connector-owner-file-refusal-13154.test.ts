@@ -14,7 +14,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { readAllSourceHolds } from '../src/core/connectors/item-holds-store.ts';
+import { readAllSourceHolds, requestHoldRetry } from '../src/core/connectors/item-holds-store.ts';
 import { parseGitHubSourceConfig, runGitHubSync } from '../src/core/github-source.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import { runMeetingsSync } from '../src/core/meetings/meetings-source.ts';
@@ -471,6 +471,155 @@ describe('managed connector per-page owner-file refusal holds and advances (#131
       expect(recovered.status).toBe('synced');
       const updated = await engine.executeRaw<{ n: number }>(
         `SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND compiled_truth LIKE '%Updated bulk body%'`,
+        [id],
+      );
+      expect(updated[0]!.n).toBe(5);
+    }
+  }), 180_000);
+
+  test('Slack keeps the coverage window open for an old refused day past lookbackDays while still importing newer days', async () => withEnv(env, async () => {
+    for (const engine of engines) {
+      const msg = (at: number, text: string, seq = 1) => ({ ts: slackTs(at, seq), user: 'UALICE0001', text });
+      const channel = { id: 'CGENERAL01', name: 'general', messages: [msg(DAY_NOON - 15 * DAY, 'Old Slack day initial message.')] };
+      const fake: FakeSlack = {
+        teamId: 'TACME00001',
+        users: { UALICE0001: { name: 'Alice Example' } },
+        calls: [],
+        channels: [channel],
+      };
+      const cfgFn = (dir: string) => ({ kind: 'slack', s_channels: ['CGENERAL01'], s_record: 'git', s_dir: dir, s_history_days: 30, s_lookback_days: 7, federated: false });
+      const { id, dir, cfg } = await initGitBoundSource(engine, cfgFn);
+      const parsed = parseSlackSourceConfig(cfg, '');
+      const syncAt = (nowMs: number) => {
+        const now = () => nowMs;
+        return runSlackSync(engine, id, parsed, options, {
+          now,
+          api: slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', fetchImpl: slackFetch(fake) as never, sleep: async () => {}, now }),
+        });
+      };
+
+      // Initial sync 14 days ago commits committed_to = DAY_NOON - 14d.
+      await syncAt(DAY_NOON - 14 * DAY);
+      await settleConnectorWrites(engine, id);
+      const [firstPage] = await engine.executeRaw<{ source_path: string }>('SELECT source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL', [id]);
+      const fullPath = join(dir, firstPage!.source_path);
+      const original = readFileSync(fullPath, 'utf8');
+      writeFileSync(fullPath, original + OWNER_NOTE, 'utf8');
+
+      // Day A (-15d) gets a follow-up message (older than 7d lookback from DAY_NOON) while Day B (-1d) arrives fresh.
+      channel.messages.push(msg(DAY_NOON - 15 * DAY + 2000, 'Old Slack day follow-up after owner edit.', 2));
+      channel.messages.push(msg(DAY_NOON - DAY, SECOND_ITEM_MARKER, 1));
+
+      // Run 1 at DAY_NOON: Day A refuses (attempt 1), Day B imports, window stays open.
+      const run1 = await syncAt(DAY_NOON);
+      await settleConnectorWrites(engine, id);
+      expect(run1.status).toBe('partial');
+      expect(await engine.executeRaw(`SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND compiled_truth LIKE '%${SECOND_ITEM_MARKER}%'`, [id])).toHaveLength(1);
+
+      // Run 2 at DAY_NOON + 1d with a brand-new message arriving AFTER Run 1's window.to:
+      // Day A retries (attempt 2) AND the newer day still imports immediately.
+      const THIRD_MARKER = 'UNIQUE_THIRD_SLACK_MARKER_13154';
+      channel.messages.push(msg(DAY_NOON + 12 * HOUR, THIRD_MARKER, 1));
+      const run2 = await syncAt(DAY_NOON + DAY);
+      await settleConnectorWrites(engine, id);
+      expect(run2.status).toBe('partial');
+      expect(await engine.executeRaw(`SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND compiled_truth LIKE '%${THIRD_MARKER}%'`, [id])).toHaveLength(1);
+
+      // Run 3 at DAY_NOON + 2d: Day A reaches 3 failures and becomes visibly HELD.
+      const run3 = await syncAt(DAY_NOON + 2 * DAY);
+      await settleConnectorWrites(engine, id);
+      expect(run3.status).toBe('partial');
+      const held = (await readAllSourceHolds(engine, { sourceIds: [id] }))[0]?.held ?? [];
+      expect(held).toHaveLength(1);
+      expect(held[0]!.code).toBe('file_database_drift');
+
+      // Run 4 at DAY_NOON + 3d: Day A is skipped (held), a 4th day imports, and the coverage window closes cleanly.
+      const FOURTH_MARKER = 'UNIQUE_FOURTH_SLACK_MARKER_13154';
+      channel.messages.push(msg(DAY_NOON + 2 * DAY + 12 * HOUR, FOURTH_MARKER, 1));
+      const run4 = await syncAt(DAY_NOON + 3 * DAY);
+      await settleConnectorWrites(engine, id);
+      expect(run4.status).toBe('synced');
+      expect(await engine.executeRaw(`SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND compiled_truth LIKE '%${FOURTH_MARKER}%'`, [id])).toHaveLength(1);
+      expect(readFileSync(fullPath, 'utf8')).toContain(OWNER_NOTE);
+
+      // Owner reconciles Day A and runs retry-held: the old day's follow-up message arrives with zero data loss.
+      writeFileSync(fullPath, original, 'utf8');
+      const [srcRow] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation FROM sources WHERE id=$1', [id]);
+      await requestHoldRetry(engine, id, srcRow!.incarnation, [held[0]!.key]);
+      const run5 = await syncAt(DAY_NOON + 4 * DAY);
+      await settleConnectorWrites(engine, id);
+      expect(run5.status).toBe('synced');
+      expect((await readAllSourceHolds(engine, { sourceIds: [id] }))[0]?.held ?? []).toHaveLength(0);
+      expect(await engine.executeRaw(
+        `SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND compiled_truth LIKE '%Old Slack day follow-up after owner edit%'`,
+        [id],
+      )).toHaveLength(1);
+    }
+  }), 180_000);
+
+  test('Slack outage (5+ missing day files past lookbackDays) holds nothing, keeps importing new days, and recovers all 5 days after restore', async () => withEnv(env, async () => {
+    for (const engine of engines) {
+      const msg = (at: number, text: string, seq = 1) => ({ ts: slackTs(at, seq), user: 'UALICE0001', text });
+      const channel = {
+        id: 'CGENERAL01',
+        name: 'general',
+        messages: [15, 14, 13, 12, 11].map(daysAgo => msg(DAY_NOON - daysAgo * DAY, `Initial outage day -${daysAgo}.`, 1)),
+      };
+      const fake: FakeSlack = {
+        teamId: 'TACME00001',
+        users: { UALICE0001: { name: 'Alice Example' } },
+        calls: [],
+        channels: [channel],
+      };
+      const cfgFn = (dir: string) => ({ kind: 'slack', s_channels: ['CGENERAL01'], s_record: 'git', s_dir: dir, s_history_days: 30, s_lookback_days: 7, federated: false });
+      const { id, dir, cfg } = await initGitBoundSource(engine, cfgFn);
+      const parsed = parseSlackSourceConfig(cfg, '');
+      const syncAt = (nowMs: number) => {
+        const now = () => nowMs;
+        return runSlackSync(engine, id, parsed, options, {
+          now,
+          api: slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', fetchImpl: slackFetch(fake) as never, sleep: async () => {}, now }),
+        });
+      };
+
+      await syncAt(DAY_NOON - 10 * DAY);
+      await settleConnectorWrites(engine, id);
+      const initialPages = await engine.executeRaw<{ source_path: string }>('SELECT source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY source_path', [id]);
+      expect(initialPages).toHaveLength(5);
+
+      const saved = new Map<string, string>();
+      for (const row of initialPages) {
+        const p = join(dir, row.source_path);
+        saved.set(p, readFileSync(p, 'utf8'));
+        renameSync(p, `${p}.parked`);
+      }
+      for (const daysAgo of [15, 14, 13, 12, 11]) {
+        channel.messages.push(msg(DAY_NOON - daysAgo * DAY + 2000, `Updated outage day -${daysAgo}.`, 2));
+      }
+      channel.messages.push(msg(DAY_NOON - DAY, SECOND_ITEM_MARKER, 1));
+
+      const run1 = await syncAt(DAY_NOON);
+      await settleConnectorWrites(engine, id);
+      expect(run1.status).toBe('partial');
+      expect((await readAllSourceHolds(engine, { sourceIds: [id] }))[0]?.held ?? []).toHaveLength(0);
+      expect(await engine.executeRaw(`SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND compiled_truth LIKE '%${SECOND_ITEM_MARKER}%'`, [id])).toHaveLength(1);
+
+      // Even 2 days later with a brand-new message past Run 1's window.to, new messages arrive and the 5 missing days stay open.
+      const LATER_MARKER = 'UNIQUE_OUTAGE_LATER_SLACK_MARKER_13154';
+      channel.messages.push(msg(DAY_NOON + DAY, LATER_MARKER, 1));
+      const run2 = await syncAt(DAY_NOON + 2 * DAY);
+      await settleConnectorWrites(engine, id);
+      expect(run2.status).toBe('partial');
+      expect((await readAllSourceHolds(engine, { sourceIds: [id] }))[0]?.held ?? []).toHaveLength(0);
+      expect(await engine.executeRaw(`SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND compiled_truth LIKE '%${LATER_MARKER}%'`, [id])).toHaveLength(1);
+
+      // Restore all 5 files: the next sync updates all 5 old days cleanly without needing --full or retry-held.
+      for (const [p, bytes] of saved.entries()) writeFileSync(p, bytes, 'utf8');
+      const recovered = await syncAt(DAY_NOON + 3 * DAY);
+      await settleConnectorWrites(engine, id);
+      expect(recovered.status).toBe('synced');
+      const updated = await engine.executeRaw<{ n: number }>(
+        `SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND compiled_truth LIKE '%Updated outage day%'`,
         [id],
       );
       expect(updated[0]!.n).toBe(5);

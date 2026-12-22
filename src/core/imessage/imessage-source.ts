@@ -237,7 +237,7 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
       ...connectorHoldsResult(sourceId, holds.summary()) };
   };
   const ops: DayOp[] = [];
-  const horizons = new Map<string, number>();
+  const readyToClose = new Set<string>();
   const heldPaths = new Set(Object.keys(owned?.held ?? {}));
   const handle = async (key: string, work: () => Promise<void>, slug: string | null): Promise<boolean> => {
     try { await work(); holds.succeed(key); return true; } catch (error) {
@@ -299,7 +299,8 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
     if (opts.full) Object.assign(ch, { committed_to: null, window: null });
     const window = chatWindow(ch, cfg, runStart);
     const from = Date.parse(window.from);
-    const to = Date.parse(window.to);
+    const to = Math.max(Date.parse(window.to), runStart);
+    if (to > Date.parse(window.to)) window.to = new Date(to).toISOString();
     // When the helper confirmed active_since (computing lastMessageAt from message.date), a chat whose newest message is
     // older than the window is not read. On a legacy helper that ignored active_since, never treat a previewless join-table
     // lastMessageAt as proof of absence.
@@ -331,14 +332,17 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
       await handle(key, () => thread ? rebuildDay(thread, chatKey, day) : deleteDayIfPresent(chatKey, day, complete),
         slugifyPath(imessagePagePath(chatKey, day)));
     }
-    horizons.set(chatKey, closeCoverageWindow(ch, cfg.lookbackDays));
+    readyToClose.add(chatKey);
   };
 
-  /** Days that ended at or before a chat's closed window are forgotten, once this run's pages are in. */
-  const forgetClosedDays = () => {
-    for (const [chatKey, horizon] of horizons) {
+  /** Close each finished chat's window and forget days older than its lookback horizon; chats with unheld failures stay open. */
+  const forgetClosedDays = (unfinishedChats: Set<string>) => {
+    for (const chatKey of readyToClose) {
+      if (unfinishedChats.has(chatKey)) continue;
       const ch = state.chats[chatKey];
-      if (ch) for (const day of Object.keys(ch.days)) if (slackDayStartMs(nextSlackDay(day), cfg.timezone) <= horizon) delete ch.days[day];
+      if (!ch?.window) continue;
+      const horizon = closeCoverageWindow(ch, cfg.lookbackDays);
+      for (const day of Object.keys(ch.days)) if (slackDayStartMs(nextSlackDay(day), cfg.timezone) <= horizon) delete ch.days[day];
     }
   };
 
@@ -348,10 +352,14 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
    */
   const commitAndApply = async () => {
     const recorded = owned?.files ?? {};
+    const unfinishedChats = new Set<string>();
     if (destination.record !== 'folder') {
       if (owned) state.owned = { ...owned, held: { ...owned.held, ...staleHolds(recorded, ops.map(op => op.relPath), `changed while pages were database-only (${destination.reason})`) } };
-      for (const op of ops) await handle(op.key, () => applyOp(op), slugifyPath(op.relPath));
-      forgetClosedDays();
+      for (const op of ops) {
+        const ok = await handle(op.key, () => applyOp(op), slugifyPath(op.relPath));
+        if (!ok && !holds.isHeld(op.key)) unfinishedChats.add(op.chatKey);
+      }
+      forgetClosedDays(unfinishedChats);
       return;
     }
     const writes = new Map<string, string>();
@@ -407,8 +415,11 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
     if (!folderRefused) for (const hold of Object.values(batch.held)) {
       process.stderr.write(`[gbrain notice ${hold.code}] iMessage source ${sourceId}: ${hold.detail}; that day is in the database only until it is fixed.\n`);
     }
-    for (const op of apply) await handle(op.key, () => applyOp(op), slugifyPath(op.relPath));
-    forgetClosedDays();
+    for (const op of apply) {
+      const ok = await handle(op.key, () => applyOp(op), slugifyPath(op.relPath));
+      if (!ok && !holds.isHeld(op.key)) unfinishedChats.add(op.chatKey);
+    }
+    forgetClosedDays(unfinishedChats);
     const live = new Set(Object.values(state.chats).flatMap(c => Object.values(c.days).map(d => d.path)));
     for (const p of Object.keys(held)) if (!live.has(p) && !files[p]) delete held[p];
   };
