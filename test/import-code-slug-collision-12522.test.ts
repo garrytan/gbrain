@@ -121,6 +121,20 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
       expect(await pages()).toEqual([{ ...before!, source_path: NESTED }]);
     }, 120_000);
 
+    test('a file that a sparse checkout keeps off disk still holds its page', async () => {
+      write(FLAT, 'export const flat = 1;\n');
+      commit('one page');
+      await sync();
+      const held = await pages();
+      git('update-index', '--skip-worktree', FLAT);
+      rmSync(join(root, FLAT));
+
+      write(NESTED, 'export const nested = 2;\n');
+      commit('a second file maps to the slug');
+      await sync();
+      expect(await pages()).toEqual(held);
+    }, 120_000);
+
     test('a rename onto a held slug merges nothing into the page that holds it and keeps the renamed page', async () => {
       write(FLAT, 'export const flat = 1;\n');
       write('src/old.ts', 'export const old = 5;\n');

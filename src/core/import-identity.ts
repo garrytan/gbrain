@@ -8,6 +8,7 @@ import { basename, resolve, sep } from 'path';
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
 import { resolveSlugForPath } from './sync.ts';
+import { classifyPreservedSourcePath } from './classic-file-holds.ts';
 
 export interface ImportIdentityInput {
   sourceId: string;
@@ -144,7 +145,7 @@ function canonicalPath(path: string): string {
  * `notes/foo-bar.md`; `src/a-b.ts`, `src/a/b.ts`) would otherwise overwrite each other on every edit. The
  * file named exactly like the slug owns it (the file the link extractor reads
  * for that slug); otherwise the current owner keeps it. An owner path that is
- * gone, or resolves to the same file (a case-only rename on a case-insensitive
+ * gone (not one a sparse checkout keeps off disk), or resolves to the same file (a case-only rename on a case-insensitive
  * filesystem), is no collision.
  */
 export function collidingSlugOwner(existing: Pick<Page, 'source_path' | 'deleted_at'> | null, slug: string,
@@ -158,7 +159,7 @@ export function collidingSlugOwner(existing: Pick<Page, 'source_path' | 'deleted
   try {
     return realpathSync.native(ownerFile) !== realpathSync.native(candidateFile) ? owner : null;
   } catch {
-    return null;
+    return classifyPreservedSourcePath(sourceRoot, owner) ? owner : null;
   }
 }
 
