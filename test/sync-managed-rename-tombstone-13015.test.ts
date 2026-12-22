@@ -2012,22 +2012,20 @@ for (const backend of testBackends()) {
       writeFileSync(join(root, 'notes/wt win.md'), note('Unique WT Source', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nWorking-tree source body.\nEdited in working tree.'));
       await gitAsync(root, 'add', 'notes/wt win.md');
 
-      await engine.setConfig('sync.max_deletes', '0');
-      try {
-        const resB = await performManagedSync(engine, { ...SYNC_OPTS, workingTree: true });
-        expect(resB.deleted).toBe(0);
-        expect(resB.renamed).toBe(0);
-        expect(resB.deletes_withheld?.count).toBe(1);
-        expect((await pageRow(engine, 'notes/wt-src'))?.id).toBe(wtSrc.id);
-        expect((await pageRow(engine, 'notes/wt-src'))?.deleted_at).toBeNull();
-        expect((await pageRow(engine, 'notes/wt-twin'))?.id).not.toBe(wtSrc.id);
-        expect((await pageRow(engine, 'notes/wt-twin'))?.deleted_at).toBeNull();
-        const wtFiles = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['wt-src.txt']);
-        expect(wtFiles.map(r => r.page_slug)).toEqual(['notes/wt-src']);
-        expect(resB.slugCollisions).toEqual([{ slug: 'notes/wt-win', kept: 'notes/wt-win.md', skipped: ['notes/wt win.md'] }]);
-      } finally {
-        await engine.unsetConfig('sync.max_deletes');
-      }
+      // Under the default delete cap, a losing working-tree Git rename destination MUST NOT reserve wt-src away from
+      // exact-blob twin wt-twin: wt-src's page ID and attachment move to wt-twin (deleted=0, renamed=1, 0 purge candidates).
+      const { selectPurgeCandidates } = await import('../src/core/persistence/purge-deleted.ts');
+      const resB = await performManagedSync(engine, { ...SYNC_OPTS, workingTree: true });
+      expect(resB.deleted).toBe(0);
+      expect(resB.renamed).toBe(1);
+      expect((await pageRow(engine, 'notes/wt-twin'))?.id).toBe(wtSrc.id);
+      expect((await pageRow(engine, 'notes/wt-twin'))?.deleted_at).toBeNull();
+      expect(await pageRow(engine, 'notes/wt-src')).toBeNull();
+      const wtFiles = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['wt-src.txt']);
+      expect(wtFiles.map(r => r.page_slug)).toEqual(['notes/wt-twin']);
+      const purgeSel = await selectPurgeCandidates(engine, 0, { automatic: true });
+      expect(purgeSel.candidates.map(c => c.slug)).not.toContain('notes/wt-src');
+      expect(resB.slugCollisions).toEqual([{ slug: 'notes/wt-win', kept: 'notes/wt-win.md', skipped: ['notes/wt win.md'] }]);
     }, { setup: setupRepo, ...open() }), 240_000);
 
     test('controls: ordinary tombstone revival without rename and live-to-live slug collision stay unchanged', () => managedBrain(async ({ engine, root }) => {

@@ -263,17 +263,51 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   const recheckOf = (entry: ShadowPath) => ({ ...(entry.state.hold?.moved ? { basisMoved: true as const } : {}), ...(entry.state.hold?.retryOnly ? { retryOnly: true as const } : {}) });
   const entries: PassEntry[] = [], collisions: SyncSlugCollision[] = [], skipped: ShadowPath[] = [], identity: Array<PassIdentityHoldItem & { origin: ShadowPath | null }> = [];
   const renamed = new Set<string>();
+  const directKnownSlugs = new Set<string>();
+  const preClaims = new Map<string, ShadowPath[]>();
+  const losingImportPaths = new Set<string>();
+  for (const entry of imports) {
+    if (entry.state.page) {
+      if (!promotedTombstones.has(entry.path) && entry.slug) directKnownSlugs.add(entry.slug);
+      continue;
+    }
+    const slug = slugOf.get(entry.path);
+    if (!slug) { losingImportPaths.add(entry.path); continue; }
+    const list = preClaims.get(slug);
+    if (list) list.push(entry); else preClaims.set(slug, [entry]);
+  }
+  for (const [slug, claimants] of preClaims) {
+    const holder = holders.get(slug);
+    const holderPath = holder?.source_path ? gitPathOfOrigin(holder.source_path) : null;
+    const kept = holder && !holder.deleted && holderPath !== null && !leaving.has(holderPath)
+      ? holderPath
+      : (directKnownSlugs.has(slug) ? slug : null);
+    const winner = kept === null
+      ? claimants.find(entry => /\.mdx?$/i.test(entry.path) && entryPaths(level, entry.path).sourcePath.replace(/\.mdx?$/i, '') === slug) ?? claimants[0]!
+      : null;
+    for (const claimant of claimants) if (claimant !== winner) losingImportPaths.add(claimant.path);
+  }
   let renames: Promise<{ map: Map<string, { from: string; identityHead?: string }> | null; reservedDest: Map<string, string> }> | null = null;
+  let resolvedReservedDest: Map<string, string> | null = null;
   const downgrades: DowngradedRename[] = [];
   const importPaths = new Set(imports.map(entry => entry.path));
+  const dropClaimReservations = (slug: string) => {
+    const knocked = preClaims.get(slug);
+    if (!knocked?.length) return;
+    for (const claimant of knocked) losingImportPaths.add(claimant.path);
+    if (resolvedReservedDest) {
+      for (const [from, to] of resolvedReservedDest) if (losingImportPaths.has(to)) resolvedReservedDest.delete(from);
+    }
+  };
   const gitRenames = () => renames ??= (async () => {
     const reservedDest = new Map<string, string>();
+    resolvedReservedDest = reservedDest;
     if (!deleteEntries.size && !level.heldRenames.length) return { map: null, reservedDest };
     const result = await readPassGitRenames(engine, level);
     downgrades.push(...result.downgrades);
     if (result.map) {
       for (const [destPath, pair] of result.map) {
-        if (deleteEntries.has(pair.from) && importPaths.has(destPath)) reservedDest.set(pair.from, destPath);
+        if (deleteEntries.has(pair.from) && importPaths.has(destPath) && !losingImportPaths.has(destPath)) reservedDest.set(pair.from, destPath);
       }
     }
     return { map: result.map, reservedDest };
@@ -342,7 +376,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     if (entry.state.page) {
       if (!entry.state.page.live && entry.pageId !== null && isMarkdownTombstoneRenamePath(paths.sourcePath) && entry.slug === resolveSlugForPath(paths.sourcePath)
         && await matchTombstoneRename(entry, base, entry.slug!, entry.pageId, entry.revision)) {
-        if (entry.slug) directSlugOwner.set(entry.slug, paths.sourcePath);
+        if (entry.slug) { directSlugOwner.set(entry.slug, paths.sourcePath); dropClaimReservations(entry.slug); }
         continue;
       }
       if (promotedTombstones.has(entry.path)) { unmatchedPromoted.push(entry); continue; }
