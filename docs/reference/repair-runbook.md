@@ -2330,12 +2330,23 @@ once to an instant the preview and apply carry), `--key <owner>`
   or purged), is refused whole and listed `refused`; the apply exits incomplete
   and nothing of that key changes.
 - `--mode release-held` publishes a held result once: `shrunk`, `valve` and
-  `attempts_exhausted` always, `oversize` after `generations.max_items` was
-  raised. `no_proof`, `fence_absent`, `segmented_unsupported` and `tie` are
-  refused, because releasing them would supply the proof they lack. On a
-  managed brain, purging the page (`gbrain delete --purge`, or the purge of an
-  expired tombstone) drops its fence holds, since the purge deletes the rows
-  they would retire.
+  `attempts_exhausted` when a retained proposal and live origin page exist,
+  `oversize` after `generations.max_items` was raised. `no_proof`,
+  `fence_absent`, `segmented_unsupported` and `tie` are refused, because
+  releasing them would supply the proof they lack. On a managed brain,
+  `--mode release-held` supports both `atom` (`source_slug:`) and
+  `chronicle_event` (`depth:`) keys (enforcing depth liveness, privacy
+  non-widening, and operator-edit protection, and syncing
+  `chronicle_page_state`). Explicit page purge (`gbrain delete --purge`) and
+  managed expired-tombstone purges drop all page-origin holds owned by that
+  page (fence, atom, chronicle_event, extracted_facts, and single-page holds)
+  and their attempt counters.
+- `--mode cleanup --held` previews and drops verified orphaned holds belonging
+  to physically purged pages (neither live nor soft-deleted) for both fence
+  kinds (`fact_fence`, `take_fence`) and page-origin kinds (`atom`,
+  `chronicle_event`, `extracted_facts`, `dream_summary`,
+  `think_synthesis`, `drift_report`), under a preview hash and generation
+  key lock.
 
 The preview saves the set under its hash; `--apply --expect <hash> --yes`
 applies exactly that set and rechecks each key under its locks
