@@ -1372,7 +1372,7 @@ async function cleanFiles(args: string[]) {
   for (const filePath of candidates.sort()) {
     const pointer = readRedirectPointer(filePath);
     if (pointer) pointers.push({ filePath, ...pointer });
-    else console.error(`  Keeping ${relative(dir, filePath)}: not a gbrain pointer`);
+    else console.error(`  Keeping ${relative(dir, filePath)}: it isn't a gbrain pointer, or holds more than one pointer's own fields`);
   }
 
   let cleaned = 0;
@@ -1380,7 +1380,7 @@ async function cleanFiles(args: string[]) {
   if (pointers.length > 0) {
     const open = (await import('../core/config.ts')).loadConfig()?.storage ? await requireStorageBackend('clean') : null;
     for (const { filePath, content, fields } of pointers) {
-      const reason = await whyPointerStays(open, fields)
+      const reason = await whyPointerStays(open, filePath, fields)
         ?? (readRedirectPointer(filePath)?.content === content ? null : 'it changed while its stored file was checked');
       if (reason) {
         console.error(`  Keeping ${relative(dir, filePath)}: ${reason}`);

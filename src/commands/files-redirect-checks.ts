@@ -1,15 +1,21 @@
 /** What `gbrain files redirect` and `gbrain files clean` check before they delete a file: that nothing without another copy gets lost. */
 import { lstatSync, readFileSync, realpathSync, statSync } from 'fs';
+import { dirname } from 'path';
 import type { StorageBackend, StorageConfig } from '../core/storage.ts';
 import { hashStoredObject } from '../core/storage.ts';
+import { isPathContained } from '../core/path-confine.ts';
 import { parse as parseYaml } from '../core/yaml-lite.ts';
 
 const SHA256_HEX_RE = /^(?:sha256:)?([0-9a-f]{64})$/i;
 const POINTER_MAX_BYTES = 64 * 1024;
-const POINTER_KEYS = new Set([
-  'target', 'bucket', 'storage_path', 'size', 'size_human', 'hash', 'mime', 'uploaded', 'source_url', 'type',
-  'moved_to', 'path', 'moved_at', 'original_hash',
-]);
+/** Every field a pointer can have, in both formats, and what gbrain writes there. Other text in a value was typed by a person. */
+const POINTER_FORMATS: Record<string, RegExp>[] = [
+  {
+    target: /^.+$/, bucket: /^.+$/, storage_path: /^.+$/, size: /^\d+$/, size_human: /^[\d.]+ [KMG]?B$/, hash: /^\S*$/,
+    mime: /^[\w.+-]+\/[\w.+-]+$/, uploaded: /^[\dTZ:.+-]+$/, source_url: /^[^\s#]+$/, type: /^[\w-]+$/,
+  },
+  { moved_to: /^.+$/, bucket: /^.+$/, path: /^.+$/, moved_at: /^[\dTZ:.+-]+$/, original_hash: /^\S*$/ },
+];
 
 export function isRedirectBreadcrumb(filePath: string): boolean {
   return filePath.endsWith('.redirect.yaml') || filePath.endsWith('.redirect');
@@ -40,19 +46,23 @@ export function parseRecordedSha256(
   return { state: 'valid', hex: match[1]!.toLowerCase() };
 }
 
-/** A pointer's text and fields, or null for any other file: gbrain writes nothing but its own fields into a pointer. */
+/** A pointer's text and fields, or null for any other file: one pointer in one format, each field once and as gbrain writes it. */
 export function readRedirectPointer(filePath: string): { content: string; fields: Record<string, string> } | null {
   if (statSync(filePath).size > POINTER_MAX_BYTES) return null;
   const content = readFileSync(filePath, 'utf-8');
-  const lines = content.split('\n').filter(line => line.trim());
-  if (!lines.every(line => POINTER_KEYS.has(/^([a-z_]+):(?:\s|$)/.exec(line)?.[1] ?? ''))) return null;
+  const lines = content.split(/\r?\n/).filter(line => line.trim());
   const fields = parseYaml(content);
+  const isPointer = POINTER_FORMATS.some(format => lines.every(line => {
+    const [, key, value] = /^([a-z_]+):(.*)$/.exec(line) ?? [];
+    return key !== undefined && Object.hasOwn(format, key) && format[key]!.test(value!.trim());
+  }));
+  if (!isPointer || lines.length !== Object.keys(fields).length) return null;
   return (fields.storage_path && fields.target) || (fields.path && fields.moved_to) ? { content, fields } : null;
 }
 
 /** Why `clean` has to keep a pointer, or null when this storage holds exactly the file it points to. */
 export async function whyPointerStays(
-  open: { storage: StorageBackend; storageConfig: StorageConfig } | null, fields: Record<string, string>,
+  open: { storage: StorageBackend; storageConfig: StorageConfig } | null, filePath: string, fields: Record<string, string>,
 ): Promise<string | null> {
   if (!open) return 'no storage is configured, so the stored file cannot be checked';
   const { storage, storageConfig: config } = open;
@@ -64,6 +74,9 @@ export async function whyPointerStays(
     const pointsHere = fields.bucket === bucket
       && (fields.target ? fields.target === `${config.backend}://${bucket}/${storagePath}` : fields.moved_to === config.backend);
     if (!pointsHere) return `it points to other storage than ${config.backend}://${bucket}`;
+    if (config.backend === 'local' && isPathContained(filePath, dirname((await storage.getUrl('pointer')).slice('file://'.length)))) {
+      return 'it lies in your storage folder, so it is a stored file itself';
+    }
     if (!(await storage.exists(storagePath))) return `${storagePath} is not in storage`;
     const stored = await hashStoredObject(storage, storagePath);
     return stored.sha256 === recorded.hex ? null : `${storagePath} in storage is not the file it points to`;

@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { runFiles } from '../src/commands/files.ts';
@@ -69,6 +69,12 @@ const NOTES: Record<string, string> = {
   'about-pointers.redirect.yaml': `${pointer()}Remember to ask Alice about this one.\n`,
   'commented.redirect.yaml': `# do not delete: scanned on paper only\n${pointer()}`,
   'empty.redirect': '',
+  'edited-twice.redirect.yaml': `${pointer()}storage_path: plan.txt\n`,
+  'joined.redirect.yaml': `${pointer({ target: 'supabase://archive/taxes.pdf', bucket: 'archive', storage_path: 'taxes.pdf' })}${pointer()}`,
+  'joined-old.redirect': `${legacyPointer.replace('moved_to: local', 'moved_to: supabase').replace('plan.txt', 'taxes.pdf')}${pointer()}`,
+  'note-after-return.redirect.yaml': pointer({ type: 'doc\rDO NOT DELETE: only copy on tape' }),
+  'note-in-field.redirect.yaml': pointer({ mime: 'text/plain # do not delete: the original is in box 7' }),
+  'note-in-link.redirect.yaml': pointer({ source_url: 'https://example.com/a ask Alice first' }),
   'ideas.redirect': 'ordinary text\n',
   'list.redirect': 'path: plan.txt\n',
   'todo.redirect.yaml': 'title: move the site\nstatus: open\n',
@@ -82,7 +88,7 @@ test('clean removes both kinds of pointer and keeps ordinary files with the same
   const preview = await files('clean', dir, '--dry-run');
   expect(preview.exit).toBe(0);
   expect(preview.out).toContain('Dry run: 2 redirect breadcrumb(s) would be cleaned');
-  expect(readdirSync(dir)).toHaveLength(8);
+  expect(readdirSync(dir)).toHaveLength(Object.keys(NOTES).length + 2);
 
   const { exit, out } = await files('clean', dir, '--yes');
   expect({ exit, left: readdirSync(dir).sort() }).toEqual({ exit: 0, left: [...Object.keys(NOTES), 'sub'].sort() });
@@ -90,7 +96,7 @@ test('clean removes both kinds of pointer and keeps ordinary files with the same
   expect(out).toContain('Cleaned 2 redirect breadcrumbs');
   for (const [name, content] of Object.entries(NOTES)) {
     expect(read(join(dir, name))).toBe(content);
-    expect(out).toContain(`Keeping ${name}: not a gbrain pointer`);
+    expect(out).toContain(`Keeping ${name}: it isn't a gbrain pointer`);
   }
   expect(read(join(store, 'plan.txt'))).toBe(PLAN);
 });
@@ -143,6 +149,31 @@ for (const [name, prepare, reason] of [
       expect(out).toContain(reason);
       expect(read(kept)).toBe(pointer());
     }
+  });
+}
+
+test('clean still removes a pointer with every field and Windows line endings', async () => {
+  put(join(dir, 'plan.txt.redirect.yaml'), pointer({ source_url: 'https://example.com/plan?v=2', type: 'transcript', size: '1610612736', size_human: '1.5 GB' }).replaceAll('\n', '\r\n'));
+  put(join(dir, 'old.txt.redirect'), legacyPointer.replace('original_hash: ', 'original_hash: sha256:'));
+  expect((await files('clean', dir, '--yes')).exit).toBe(0);
+  expect(readdirSync(dir)).toEqual([]);
+});
+
+for (const [name, dirOf] of [
+  ['the folder contains the storage folder', () => root],
+  ['the folder is the storage folder', () => store],
+  ['the folder is a link to the storage folder', () => { const link = join(root, 'link'); symlinkSync(store, link, 'dir'); return link; }],
+  ['the folder lies in the storage folder', () => join(store, 'backup')],
+] as const) {
+  test(`clean deletes nothing from storage when ${name}`, async () => {
+    const stored = put(join(store, 'backup', 'item.redirect.yaml'), pointer());
+    const outer = put(join(dir, 'a-outer.redirect.yaml'), pointer({
+      target: 'local://brain-files/backup/item.redirect.yaml', storage_path: 'backup/item.redirect.yaml', hash: `sha256:${createHash('sha256').update(pointer()).digest('hex')}`,
+    }));
+    const { exit, out } = await files('clean', dirOf(), '--yes');
+    expect({ exit, stored: read(stored) }).toEqual({ exit: 1, stored: pointer() });
+    expect(out).toContain('item.redirect.yaml: it lies in your storage folder');
+    expect(existsSync(outer)).toBe(name !== 'the folder contains the storage folder');
   });
 }
 
