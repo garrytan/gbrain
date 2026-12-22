@@ -132,6 +132,12 @@ interface PendingCall {
   reply(frame: object): void;
 }
 
+/** Runs a config write the client marked `reserved` with that one key allowed; every other call runs as it is. */
+function runWithReservedKey<T>(reserved: boolean, member: string, args: readonly unknown[], fn: () => Promise<T>): Promise<T> {
+  const key = reserved && (member === 'setConfig' || member === 'unsetConfig') ? args[0] : undefined;
+  return typeof key === 'string' ? withReservedConfigWrite(fn, [key]) : fn();
+}
+
 /**
  * The caller-access record a frame carried, as withCallerAccess takes it. Anything that is not an object with an array
  * `identity` is refused, never read as no record: a caller that had a record never runs with the owner's wider view.
@@ -489,9 +495,8 @@ export async function serveOwnerEngine(
     const readDeadlineAt = typeof frame.read_deadline_at === 'number' ? frame.read_deadline_at : undefined;
     let access: CallerAccess | null;
     try { access = frame.access === undefined ? null : callerAccessOf(member, decodeValue(frame.access as Wire)); } catch (error) { refuse(error); return; }
-    const confirmed = frame.reserved === true && (member === 'setConfig' || member === 'unsetConfig') && typeof args[0] === 'string' ? args[0] : null;
-    const write = () => confirmed === null ? target(...args) : withReservedConfigWrite(() => target(...args), [confirmed]);
-    const invoke = () => readDeadlineAt === undefined ? write() : withReadDeadline(readDeadlineAt, write);
+    const run = () => runWithReservedKey(frame.reserved === true, member, args, () => target(...args));
+    const invoke = () => readDeadlineAt === undefined ? run() : withReadDeadline(readDeadlineAt, run);
     // The call runs under the caller's access record, re-checked by withCallerAccess, or under none when it had none.
     // The dispatch's signal is marked owner-IPC: the seeded-copy gate treats any read under it as unstamped, so
     // a socket client never inherits the shadow child's comparison stamp.
