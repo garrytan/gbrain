@@ -3,7 +3,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runEmbedCore, type EmbedOpts } from '../src/commands/embed.ts';
 import { makeEmbedHandler } from '../src/core/minions/handlers/embed.ts';
-import { planEmbedBackfill } from '../src/core/embed-consent.ts';
+import { requireEmbedBackfillConsent } from '../src/core/embed-consent.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { configureGateway, resetGateway, __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -116,10 +116,11 @@ for (const kind of ['pglite', 'postgres']) {
       const left = await missing(engine);
       const [saved] = await engine.executeRaw<{ at: string }>("SELECT completed_keys->0->>'started_at' AS at FROM op_checkpoints WHERE op = 'embed-all'");
       const began = saved!.at.replace(/\.\d+/, '');
-      const plan = JSON.stringify(await planEmbedBackfill(engine, { all: true, noImages: true }));
-      expect(plan).toContain(`continues the embed --all run that began ${began}: ${PAGES - left} page(s) done, ${left} left (--start-over embeds every page again)`);
-      expect(plan).toContain(`${left} text chunks`);
-      const fresh = JSON.stringify(await planEmbedBackfill(engine, { all: true, startOver: true, noImages: true }));
+      const ask = (scope: { startOver?: boolean }) => requireEmbedBackfillConsent(engine, { command: 'embed', argv: ['gbrain', 'embed', '--all'], args: ['--all', '--non-interactive'], scope: { all: true, noImages: true, ...scope } })
+        .then(() => 'approved without asking', (e: unknown) => JSON.stringify(e, Object.getOwnPropertyNames(e as object)));
+      const asked = await ask({});
+      expect(asked).toContain(`This command continues the embed --all run that began ${began}: ${PAGES - left} page(s) done, ${left} left (--start-over embeds every page again). Index ${left} text chunks`);
+      const fresh = await ask({ startOver: true });
       expect(fresh).not.toContain('continues');
       expect(fresh).toContain(`${PAGES} text chunks`);
     });

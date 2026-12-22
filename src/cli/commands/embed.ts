@@ -21,12 +21,8 @@ export async function run(engine: BrainEngine, args: string[], ctx: CliDispatchC
   }
   const { SELECTED_CONFIG_BY_ENGINE } = ctx;
   // GST-2767: a single-page run's arguments are read before consent, so an unknown flag is refused before any spend prompt.
-  if (!args.some(a => ['--all', '--stale', '--slugs', '--held', '--facts', '--images'].includes(a))) {
+  if ((args.includes('--start-over') && !args.includes('--all')) || !args.some(a => ['--all', '--stale', '--slugs', '--held', '--facts', '--images'].includes(a))) {
     (await import('../../commands/embed-slug-args.ts')).embedSlugTarget(args);
-  }
-  if (args.includes('--start-over') && !args.includes('--all')) {
-    const { opError } = await import('../../core/ops/contract.ts');
-    throw opError('invalid_params', '--start-over goes with --all.', 'It makes gbrain embed --all ignore a stopped run and embed every page again. Nothing was embedded.');
   }
   // A4: an explicit backfill is paid work; consent first, on the probe-only engine (startup: 'observational').
   // Hydrate read-only DB-plane config (models + multimodal/OCR flags) before quoting on host brains (mounts keep the host gateway untouched).

@@ -149,15 +149,17 @@ export async function planEmbedBackfill(engine: BrainEngine, scope: EmbedBackfil
   const paid = await embedWouldSpend(engine, { ...scope, implicitImages, imagePlan, pricingOverrides });
   const parts: string[] = [];
   const costs: Array<number | null> = [];
+  let continues: string | null = null;
   if (!images) {
     try {
       const model = getEmbeddingModel();
       const rate = effectiveEmbeddingRatePerMTok(engine, model, pricingOverrides);
       const saved = scope.all && !scope.unestimated && !scope.startOver ? await savedEmbedAllRun(engine, { sourceId: scope.sourceId, signature: currentEmbeddingSignature() }) : null;
       const work = scope.unestimated ? null : await textWork(engine, scope, saved?.mark ?? null);
+      continues = saved?.note ?? null;
       costs.push(rate === 0 ? 0 : work && rate !== null ? estimateCostFromChars(work.chars, rate) : null);
       const count = work ? `${work.chunks} text chunks and ${work.pages} chunkless pages` : 'selected text';
-      parts.push(`${saved ? `${saved.note}; ` : ''}${count} with ${describeModelRate(model, pricingOverrides)}`);
+      parts.push(`${count} with ${describeModelRate(model, pricingOverrides)}`);
     } catch {
       costs.push(null);
       parts.push('selected text (count or model unavailable)');
@@ -178,7 +180,7 @@ export async function planEmbedBackfill(engine: BrainEngine, scope: EmbedBackfil
     }
   }
   const est_usd = scope.unestimated || costs.includes(null) ? null : costs.reduce<number>((sum, v) => sum + (v ?? 0), 0);
-  return { pricingOverrides, imagePlan, paid, est_usd, work: parts.join('; ') };
+  return { pricingOverrides, imagePlan, paid, est_usd, continues, work: parts.join('; ') };
 }
 
 export type EmbedBackfillPlan = Awaited<ReturnType<typeof planEmbedBackfill>>;
@@ -200,15 +202,16 @@ export async function requireEmbedBackfillConsent(engine: BrainEngine, opts: {
   if (!plan.paid) return null;
   const est = plan.est_usd;
   const cost = est === null ? 'cost unknown in advance' : `estimated at ${formatUsdAmount(est)}`;
+  const continued = plan.continues ? `This command ${plan.continues}. ` : '';
   const quote = `${plan.work}; ${cost}, ${previewCap(opts.args, est)}`;
   const auth = await requireConsent({
     command: opts.command,
     effects: ['paid'],
     actor: 'agent',
-    what: `Embedding backfill: ${quote}`,
+    what: `${continued}Embedding backfill: ${quote}`,
     why: `Embedding sends the selected content to the listed providers: ${quote}.`,
     risk: 'Spends money with the listed providers. Keyword search keeps working without it.',
-    user_message: `Index ${quote}? This sends the selected content to these providers and costs money.`,
+    user_message: `${continued}Index ${quote}? This sends the selected content to these providers and costs money.`,
     argv: opts.argv,
     ...(opts.preview_argv ? { preview_argv: opts.preview_argv } : {}),
     est_usd: est,
