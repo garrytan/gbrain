@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod brain;
 pub mod fuse;
 pub mod gate;
 
@@ -38,7 +39,7 @@ pub enum Mode {
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Ask {
     pub text: String,
     /// The question's embedding, from the model that made the column's.
@@ -207,10 +208,10 @@ impl<'a> Search<'a> {
         let mut pages = HashMap::new();
         let mut lists = Vec::new();
         let mut titles = Pages::new();
-        if matches!(ask.mode, Mode::Hybrid | Mode::Vector) {
-            if let Some(list) = self.vectors(gate, ask, &within, pool, &mut pages, &mut answer)? {
-                lists.push((Arm::Vector, list.ranked));
-            }
+        if matches!(ask.mode, Mode::Hybrid | Mode::Vector)
+            && let Some(list) = self.vectors(gate, ask, &within, pool, &mut pages, &mut answer)?
+        {
+            lists.push((Arm::Vector, list.ranked));
         }
         if matches!(ask.mode, Mode::Hybrid | Mode::Keyword) {
             match list(gate, &within, pool, &mut pages, |w, n| {

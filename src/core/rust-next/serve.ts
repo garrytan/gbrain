@@ -1,0 +1,141 @@
+/**
+ * `gbrain serve` on the opt-in Rust engine: one read-only tool, `query`, over stdio or HTTP. The caller comes from how the server was started
+ * (`--stdio-member`) or from the connection's token, never from a request. A caller nobody named reads as nobody.
+ */
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { createServer } from 'node:http';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import type { GBrainConfig } from '../config.ts';
+import { opError, OperationError } from '../ops/contract.ts';
+import { redirectStdoutLoggingToStderr } from '../console-prefix.ts';
+import { parseStdioMemberFlag } from '../stdio-member-flag.ts';
+import { exitAfterStdoutDrains, installStdioShutdownTriggers, mcpStdioTransport, probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs } from '../../mcp/stdio-lifecycle.ts';
+import { VERSION } from '../../version.ts';
+import { hold, rustNextConfig } from './client.ts';
+import { rustNextRefusal } from './refusal.ts';
+import { armsOf, runRustNextQuery, type Caller } from './query.ts';
+
+const INSTRUCTIONS = 'Ask `query` before answering from memory. Every result cites its page and revision. When _meta.retrieval.complete is false, results may be missing: say so instead of saying there is nothing.';
+const TOOL = {
+  name: 'query', description: 'Search the brain for a question or topic. Returns passages with their citations, best first.', annotations: { readOnlyHint: true },
+  inputSchema: { type: 'object' as const, additionalProperties: false, required: ['query'], properties: {
+    query: { type: 'string', description: 'Question or topic.' },
+    limit: { type: 'integer', description: 'Most results to return, up to 100. Default 10.' },
+    offset: { type: 'integer', description: 'Results to skip.' },
+    types: { type: 'array', items: { type: 'string' }, description: 'Only pages of these types.' },
+    fields: { type: 'string', enum: ['lean', 'full'], description: 'lean (default) or full.' },
+    explain: { type: 'boolean', description: 'Show which search found each result, and at which rank.' },
+    include_meta: { type: 'boolean', description: 'false leaves only the mode and what is degraded.' },
+    token_budget: { type: 'integer', description: 'Most tokens of evidence.' },
+    snippet_chars: { type: 'integer', description: 'Characters per result. 0 for all.' },
+    expand: { type: 'boolean', description: 'Only false: this engine never rewrites the question.' },
+  } },
+};
+
+let running = 0;
+
+function server(config: GBrainConfig, caller: Caller): Server {
+  const mcp = new Server({ name: 'gbrain', version: VERSION }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
+  mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [TOOL] }));
+  mcp.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+    running++;
+    try {
+      if (params.name !== TOOL.name) throw rustNextRefusal(`the tool ${params.name}`);
+      const { rows, meta } = await runRustNextQuery(config, caller, params.arguments ?? {});
+      return { content: [{ type: 'text' as const, text: JSON.stringify(rows) }], _meta: { retrieval: meta } };
+    } catch (e) {
+      if (!(e instanceof OperationError)) process.stderr.write(`[gbrain serve] query failed: ${(e as Error).message}\n`);
+      const error = e instanceof OperationError ? e : opError('internal_error', 'The query failed.', 'Try again. The server log says why it failed.');
+      return { isError: true, content: [{ type: 'text' as const, text: JSON.stringify(error.toJSON()) }] };
+    } finally { running--; }
+  });
+  return mcp;
+}
+
+const sha256 = (s: string) => createHash('sha256').update(s).digest();
+
+/** `http_tokens` in config.json: the SHA-256 of each token and the one member it belongs to. */
+function tokens(config: GBrainConfig): Array<{ hash: Buffer; member: string }> {
+  const given = (config as { http_tokens?: unknown }).http_tokens;
+  const list = (Array.isArray(given) ? given : []) as Array<{ sha256?: unknown; member?: unknown }>;
+  if (list.length === 0) throw opError('config_error', '`gbrain serve --http` needs http_tokens on a rust-next brain.', 'Add {"sha256": "<of the token>", "member": "<id>"} to http_tokens in config.json.');
+  return list.map(t => {
+    if (typeof t.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(t.sha256) || typeof t.member !== 'string' || !t.member) throw opError('config_error', 'An entry of http_tokens isn\'t {"sha256", "member"}.', 'Correct http_tokens in config.json.');
+    return { hash: Buffer.from(t.sha256, 'hex'), member: t.member };
+  });
+}
+
+async function serveHttp(config: GBrainConfig, port: number): Promise<void> {
+  const known = tokens(config);
+  const http = createServer(async (req, res) => {
+    try {
+      const bearer = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
+      const hash = bearer ? sha256(bearer) : null;
+      const token = hash ? known.find(t => timingSafeEqual(t.hash, hash)) : undefined;
+      if (!token) { res.writeHead(401, { 'content-type': 'application/json', 'www-authenticate': 'Bearer' }).end('{"error":"invalid_token"}'); return; }
+      if (req.url?.split('?')[0] !== '/mcp') { res.writeHead(404).end(); return; }
+      if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST' }).end(); return; }
+      const mcp = server(config, { member: token.member });
+      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+      res.on('close', () => { void transport.close(); void mcp.close(); });
+      await mcp.connect(transport as unknown as Parameters<typeof mcp.connect>[0]);
+      await transport.handleRequest(req, res);
+    } catch (e) {
+      process.stderr.write(`[gbrain serve] request failed: ${(e as Error).message}\n`);
+      if (!res.headersSent) res.writeHead(500).end();
+    }
+  });
+  await new Promise<void>((resolve, reject) => { http.once('error', reject); http.listen(port, '127.0.0.1', resolve); });
+  process.stderr.write(`[gbrain serve] rust-next engine, http://127.0.0.1:${port}/mcp\n`);
+}
+
+/** Flags that change nothing here: there is one tool, it only reads, and it never starts half open. */
+const VALUED = ['--surface', '--advertise', '--access', '--stdio-member', '--port'];
+const BARE = ['--http', '--fail-fast'];
+
+export async function runRustNextServe(config: GBrainConfig, args: string[]): Promise<void> {
+  redirectStdoutLoggingToStderr();
+  const values = new Map<string, string>();
+  for (let i = 0; i < args.length; i++) {
+    const [flag, inline] = args[i]!.split(/=(.*)/s) as [string, string?];
+    if (BARE.includes(flag) && inline === undefined) values.set(flag, '');
+    else if (VALUED.includes(flag)) values.set(flag, inline ?? args[++i] ?? '');
+    else throw rustNextRefusal(`gbrain serve ${flag}`);
+  }
+  const member = parseStdioMemberFlag(args);
+  armsOf(config);
+  const { configureGateway } = await import('../ai/gateway.ts');
+  configureGateway((await import('../ai/build-gateway-config.ts')).buildGatewayConfig(config));
+  const release = await hold(rustNextConfig(config));
+
+  if (values.has('--http')) {
+    if (values.has('--stdio-member')) throw opError('invalid_params', '--stdio-member is for stdio.', 'Over HTTP the token names the member: see http_tokens in config.json.');
+    const port = Number(values.get('--port') ?? 3131);
+    if (!Number.isInteger(port) || port < 1 || port > 65_535) throw opError('invalid_params', '--port must be from 1 to 65535.', 'Correct --port.');
+    await serveHttp(config, port);
+    await new Promise<void>(resolve => { for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.once(signal, () => resolve()); });
+    release();
+    process.exit(0);
+  }
+
+  const mcp = server(config, member === undefined ? {} : { member });
+  let closing = false;
+  const mcpStdio = process.env.MCP_STDIO === '1';
+  const triggers = installStdioShutdownTriggers({
+    stdin: process.stdin, signals: process, exit: code => process.exit(code), log: line => { process.stderr.write(`${line}\n`); }, getParentPid: readLiveParentPid,
+    setInterval: (f: () => void, ms: number) => setInterval(f, ms), clearInterval: (h: unknown) => clearInterval(h as ReturnType<typeof setInterval>), probeWatchdog: probeWatchdogAvailable,
+  }, {
+    beginShutdown: () => {
+      if (closing) return;
+      closing = true;
+      triggers.stopWatchdog();
+      release();
+      void mcp.close().catch(() => {}).finally(() => exitAfterStdoutDrains()(0));
+    },
+    isShuttingDown: () => closing, pendingRpcs: () => running, eofDrainMs: resolveEofDrainMs(), mcpStdio,
+  });
+  mcp.onclose = () => triggers.drainThenShutdown('transport-close');
+  await mcp.connect(mcpStdioTransport());
+}

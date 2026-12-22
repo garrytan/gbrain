@@ -604,6 +604,11 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
     }
   }
   if (op.name === 'edit_page') (await import('./edit-file-args.ts')).validateEditCliParamsOrExit(params, command);
+  if (isRustNext(cfgPre) && (await import('../core/brain-resolver.ts')).resolveBrainId(cliOpts.brain) === 'host') {
+    if (op.name !== 'query') exitCliError(rustNextRefusal(`\`gbrain ${command}\``), command);
+    try { await (await import('./rust-next-query.ts')).runRustNextCliQuery(cfgPre!, params, { asMember: cliOpts.as !== undefined || enforcedClass !== undefined, room: cliOpts.room !== undefined, explain: cliOpts.explain === true }); } catch (e) { exitCliError(e, command); }
+    return;
+  }
   if (isThinClient(cfgPre)) {
     // A thin client has no local mounts — an explicit --brain cannot be
     // honored and must not be silently dropped (same loud-beats-silent rule
@@ -1909,6 +1914,10 @@ async function dispatchConnectedCommand(command: string, engine: BrainEngine, ar
  * tagged and called from here.
  */
 async function handleCliOnly(command: string, args: string[]) {
+  if (command === 'serve' && !hasHelpFlag(args) && isRustNext(tryLoadConfig())) {
+    try { await (await import('../core/rust-next/serve.ts')).runRustNextServe(loadConfig()!, args); } catch (e) { exitCliError(e, command); }
+    return;
+  }
   if (await routeCliOnlyBeforeTable(command, args)) return;
   if (await dispatchPreConnectCommand(command, args)) return;
   if (await routeEngineFreeSubcommands(command, args)) return;
@@ -2678,6 +2687,8 @@ async function dispatchReadOnlyCommand(engine: BrainEngine, command: string, arg
 // re-exported) so cli.ts's own connectEngine() call sites bind it locally.
 import { buildGatewayConfig } from '../core/ai/build-gateway-config.ts';
 export { buildGatewayConfig };
+import { isRustNext } from '../core/rust-next/kind.ts';
+import { rustNextRefusal } from '../core/rust-next/refusal.ts';
 import { connectEngineForServe, liveServeWaitMsForCliCommand, noBrainError, retryOnLiveServeLock, takeStartupConfigSnapshot, type EngineConnectHooks, type EngineConnectOptions } from '../core/engine-connect.ts';
 import { isReadOnlyEngine } from '../core/read-only-state.ts';
 import { withCliReadOnlyConnectOpts } from '../core/cli-read-only.ts';
