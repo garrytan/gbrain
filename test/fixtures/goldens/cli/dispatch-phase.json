@@ -575,6 +575,25 @@
         "thinClient": "none",
         "thinClientRoutedSubcommands": []
       },
+      "custody": {
+        "hasSwitchCase": false,
+        "phase": "pre-connect-own-engine",
+        "preConnectRules": [
+          {
+            "condition": "command === 'custody'",
+            "connectsEngine": true,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": true,
+            "thinClientCheck": false,
+            "unconditionalFor": [
+              "custody"
+            ]
+          }
+        ],
+        "thinClient": "none",
+        "thinClientRoutedSubcommands": []
+      },
       "db-repair": {
         "hasSwitchCase": false,
         "phase": "pre-connect",
@@ -2476,6 +2495,20 @@
         "terminates": true,
         "thinClientCheck": false,
         "unconditionalFor": []
+      },
+      {
+        "commands": [
+          "custody"
+        ],
+        "condition": "command === 'custody'",
+        "connectsEngine": false,
+        "refusesThinClient": false,
+        "routesThinClient": false,
+        "terminates": false,
+        "thinClientCheck": false,
+        "unconditionalFor": [
+          "custody"
+        ]
       },
       {
         "commands": [
