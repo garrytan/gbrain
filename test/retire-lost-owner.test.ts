@@ -128,7 +128,7 @@ describe('#12976 the work a lost owner left', () => {
 
   test('a write that had committed while its file was still being checked stays committed and names its page', async () => {
     const fixture = stuckRecoveryFixture(engine, temporary);
-    const done = await on(oldHome, async () => { await registerLocalWriter(engine, 'cli'); return fixture.stuck({ prior: PRIOR, after: AFTER, disk: PRIOR, slug: 'committed' }); });
+    const done = await on(oldHome, async () => { await registerLocalWriter(engine, 'cli'); return fixture.stuck({ prior: PRIOR, after: AFTER, disk: AFTER.slice(0, -4), slug: 'committed' }); });
     await engine.transaction(async tx => {
       await declarePersistenceProtocol(tx);
       await tx.executeRaw("UPDATE persistence_requests SET state='committed',completed_at=now() WHERE slug='committed' AND recovery IS NOT NULL");
@@ -138,7 +138,7 @@ describe('#12976 the work a lost owner left', () => {
       expect((await retire()).retirement).toMatchObject({ writes: { waiting: 0 }, check_files: [`${done.sourceId}:committed`] });
       expect(await count("persistence_requests WHERE slug='committed' AND state='committed' AND recovery IS NULL")).toBe(1);
       expect(await count('persistence_counters WHERE recovery_bytes<>0')).toBe(0);
-      expect(readFileSync(done.path, 'utf8')).toBe(PRIOR);
+      expect(readFileSync(done.path, 'utf8')).toBe(AFTER.slice(0, -4));
     });
   }, 120_000);
 
