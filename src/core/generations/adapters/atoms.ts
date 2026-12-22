@@ -163,8 +163,8 @@ export const atomGenerationAdapter: GenerationAdapter<AtomGenerationContext> = {
   async readItems(engine, key, itemKeys, context) {
     const origin = originOf(key, context);
     const rows = await readPageRows(engine, key.sourceId,
-      `p.slug = ANY($2::text[]) OR (p.type='atom' AND p.deleted_at IS NULL AND $3::text IS NOT NULL AND p.frontmatter->>'${origin.field}' = $3)`, [[...itemKeys], origin.value]);
-    return new Map(rows.map(row => [row.slug, pageItemRow(row, row.type === 'atom' && origin.value !== null && row.frontmatter?.[origin.field] === origin.value
+      `p.type='atom' AND (p.slug = ANY($2::text[]) OR (p.deleted_at IS NULL AND $3::text IS NOT NULL AND p.frontmatter->>'${origin.field}' = $3))`, [[...itemKeys], origin.value]);
+    return new Map(rows.map(row => [row.slug, pageItemRow(row, origin.value !== null && row.frontmatter?.[origin.field] === origin.value
       && row.frontmatter?.imported_from == null)]));
   },
   async prepareItems(db, key, items, context, opts) {
@@ -199,7 +199,9 @@ export const atomGenerationAdapter: GenerationAdapter<AtomGenerationContext> = {
     const cleanSlugs = await readAtomAutoRetireEligible(engine.executeRaw.bind(engine), key.sourceId, rows.map(row => row.key));
     const cleanRows = rows.filter(row => cleanSlugs.has(row.key));
     if (!cleanRows.length) return new Set();
-    const versionPredicate = "v.frontmatter->>'extracted_by' LIKE 'extract\\_atoms%' AND (v.write_origin->>'channel' = 'derive:atoms' OR (v.write_origin IS NULL AND NOT EXISTS (SELECT 1 FROM page_versions v2 WHERE v2.page_id = v.page_id AND v2.write_origin->>'channel' = 'derive:atoms')))";
+    const versionPredicate = opts?.includeWriteOrigin
+      ? "v.frontmatter->>'extracted_by' LIKE 'extract\\_atoms%' AND v.write_origin->>'channel' = 'derive:atoms'"
+      : "v.frontmatter->>'extracted_by' LIKE 'extract\\_atoms%' AND (v.write_origin->>'channel' = 'derive:atoms' OR (v.write_origin IS NULL AND NOT EXISTS (SELECT 1 FROM page_versions v2 WHERE v2.page_id = v.page_id AND v2.write_origin->>'channel' = 'derive:atoms')))";
     const versions = await pageVersionEvidence(engine, key.sourceId, cleanRows, versionPredicate);
     const afterVersions = cleanRows.filter(row => !versions.has(row.key));
     const receipts = await receiptEvidence(engine, key.sourceId, afterVersions);

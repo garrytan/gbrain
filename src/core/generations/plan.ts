@@ -45,6 +45,10 @@ export interface PlanInput {
   approvedRequireEvidence?: boolean;
   /** Keys currently free of user curation/edits for automatic retirement (recorded and unrecorded alike). */
   autoRetireEligible?: ReadonlySet<string>;
+  /** Selection-time identity binding for non-approved automatic retirements (withdrawn candidates); changed rows stay live and report mismatched. */
+  retireExpect?: Readonly<Record<string, string>>;
+  /** Minimum shrink-floor denominator (preserved when retrying a held shrink right after retiring withdrawn quotes). */
+  minFloorBase?: number;
 }
 
 export type Plan =
@@ -59,9 +63,24 @@ export function planGeneration(input: PlanInput): Plan {
   const recorded = new Set([...(live?.items.keys() ?? [])].filter(key => rows.get(key)?.live));
   const unrecorded = [...rows.values()].filter(row => row.owned && row.live && !recorded.has(row.key));
   const adoptable = new Set(unrecorded.filter(row => proposed.has(row.key) || input.evidence.has(row.key)).map(row => row.key));
-  const protectedKeys = unrecorded.filter(row => !adoptable.has(row.key)).map(row => row.key).sort();
+  const protectedRecorded = new Set(
+    input.additive || !input.autoRetireEligible
+      ? []
+      : [...recorded].filter(key => !proposed.has(key) && (!input.autoRetireEligible!.has(key) || live!.items.get(key) !== rows.get(key)!.identityHash)),
+  );
   const ownedBefore = new Set([...recorded, ...adoptable]);
-  const retires = input.additive ? [] : [...ownedBefore].filter(key => !proposed.has(key)).sort();
+  const mismatched = !input.additive && input.retireExpect
+    ? Object.entries(input.retireExpect)
+      .filter(([key, wanted]) => !proposed.has(key) && Boolean(rows.get(key)?.live && rows.get(key)!.identityHash !== wanted))
+      .map(([key]) => key)
+      .sort()
+    : [];
+  const mismatchedSet = new Set(mismatched);
+  const protectedKeys = [...new Set([
+    ...unrecorded.filter(row => !adoptable.has(row.key)).map(row => row.key),
+    ...protectedRecorded,
+  ])].sort();
+  const retires = input.additive ? [] : [...ownedBefore].filter(key => !proposed.has(key) && !protectedRecorded.has(key) && !mismatchedSet.has(key)).sort();
   const puts = proposal.filter(item => { const row = rows.get(item.key); return !row || !row.live || row.identityHash !== item.identityHash; });
   const same = proposal.filter(item => !puts.includes(item)).map(item => item.key);
   const kept = same.filter(key => recorded.has(key));
@@ -82,7 +101,7 @@ export function planGeneration(input: PlanInput): Plan {
   if (!proposal.length && retires.length && !input.proofHolds) return held('no_proof');
   if (Math.max(puts.length, retires.length) > config.maxItems) return held('oversize', { max_items: config.maxItems });
   const shrinkReleased = input.release === 'shrunk' || input.release === 'attempts_exhausted';
-  const floorBase = input.inPlace ? recorded.size : ownedBefore.size;
+  const floorBase = Math.max(input.inPlace ? recorded.size : ownedBefore.size, input.minFloorBase ?? 0);
   if (input.modelProduced && !input.additive && !shrinkReleased && proposal.length && retires.length && proposal.length < floorBase
     && proposal.length < config.shrinkFloor * floorBase * ratio) return held('shrunk');
   if (retires.length) {
@@ -92,8 +111,10 @@ export function planGeneration(input: PlanInput): Plan {
       return held('valve', { window_retired: input.valve.windowRetired, max_per_run: config.valveMaxPerRun, max_ratio: config.valveMaxRatio, owned_total: input.valve.ownedTotal });
     }
   }
-  if (live && !puts.length && !retires.length && !adopted.length && !carried.length && sameKeys(recorded, proposed)) return { kind: 'unchanged', protectedKeys };
-  return { kind: 'publish', puts, kept, adopted, retires, carried, protectedKeys };
+  if (live && !puts.length && !retires.length && !adopted.length && !carried.length && !protectedRecorded.size && sameKeys(recorded, proposed)) {
+    return { kind: 'unchanged', protectedKeys, ...(mismatched.length ? { mismatched } : {}) };
+  }
+  return { kind: 'publish', puts, kept, adopted, retires, carried, protectedKeys, ...(mismatched.length ? { mismatched } : {}) };
 }
 
 /** A previewed operator or automatic withdrawal retirement: matched approved keys retire, every other live item is kept. */

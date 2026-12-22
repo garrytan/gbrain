@@ -26,12 +26,12 @@ import { effectiveVisibility, withFolderRestricted } from '../search/private-vis
 import { storedPageTier } from '../trust/page-write.ts';
 import { declareDerivation, deriveTrust, lowerToDerivedTier, recordTaintEdges } from '../trust/taint.ts';
 import { stampDerivedRetirement, type DerivedRetiredBy } from './derived-retirement-hold.ts';
-import type { GenerationKey, HeldReason } from '../generations/contract.ts';
+import type { GenerationKey, HeldReason, InputState } from '../generations/contract.ts';
 import { atomGenerationAdapter, atomOwnerKey, atomPagePin, hasRetirableAtomCandidate, type AtomGenerationContext } from '../generations/adapters/atoms.ts';
 import { markdownItem, pageIdentityHash } from '../generations/adapters/page.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { assertMemberPending, GENERATION_ACTIVATE_SLUG, listPendingMembers, memberRequestId, planManagedGeneration,
-  recordActivation, settleMember, type ActivationIntent } from '../generations/managed.ts';
+  recordActivation, settleIneligiblePendingRetire, settleMember, type ActivationIntent } from '../generations/managed.ts';
 import { generationFenced, generationKeyLock, lockGeneration } from '../generations/publish.ts';
 import { readAtomAutoRetireEligible } from '../engine-sql/derived-generations.ts';
 import { lockGenerationKey } from '../engine-sql/fence-holds.ts';
@@ -363,10 +363,11 @@ export interface ManagedAtomGeneration {
   expectedGeneration?: number;
   /** #10922: non-private rename retirement binds to the new slug's replacement activation or live generation. */
   replacement?: { activationId?: string; generationKey?: GenerationKey; origin: AtomOrigin };
+  input?: InputState | null; writeOriginEvidenceKeys?: readonly string[]; retireExpect?: Readonly<Record<string, string>>; minFloorBase?: number;
 }
 
 export type ManagedAtomPublication =
-  | { state: 'held'; reason: string; holdId: string; receipts: WriteReceipt[] }
+  | { state: 'held'; reason: string; holdId: string; receipts: WriteReceipt[]; heldOwned?: number }
   | { state: 'admitted' | 'unchanged'; receipts: WriteReceipt[]; activationId?: string; retired: string[]; protected?: string[]; mismatched?: string[] };
 
 /** GBRA-161 PR 1b: publishes one origin's atoms as a managed generation (create -> activate -> overwrite/retire -> complete). */
@@ -398,13 +399,14 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
   const context: AtomGenerationContext = { ...generation.context, ...(effectiveOrigin.kind === 'transcript' ? { locator: effectiveOrigin.locator, verifyFile: true } : {}) };
   const claim = atomClaim(session, effectiveOrigin);
   const plan = await planManagedGeneration(engine, atomGenerationAdapter, { key: generation.key, items: preparedAtoms.map(atom => markdownItem(atom.slug, atom.content)),
-    input: generation.approved ? undefined : originInput(effectiveOrigin, generation.content), partial: Boolean(effectiveOrigin.partialInputChars), context, runId: generation.runId,
-    approved: generation.approved, release: generation.release, expectedGeneration: generation.expectedGeneration }, { retiredBy: ATOM_RETIRED_BY_REEXTRACT, scope: generation.approved ? null : claim.runKey, locator: generation.locator ?? (effectiveOrigin.kind === 'transcript' ? effectiveOrigin.locator : null) });
-  if (plan.kind === 'held') return { state: 'held', reason: plan.outcome.reason, holdId: plan.outcome.holdId, receipts: [] };
+    input: generation.input !== undefined ? generation.input : (generation.approved ? undefined : originInput(effectiveOrigin, generation.content)), partial: Boolean(effectiveOrigin.partialInputChars), context, runId: generation.runId,
+    approved: generation.approved, release: generation.release, expectedGeneration: generation.expectedGeneration, writeOriginEvidenceKeys: generation.writeOriginEvidenceKeys, retireExpect: generation.retireExpect, minFloorBase: generation.minFloorBase },
+    { retiredBy: ATOM_RETIRED_BY_REEXTRACT, scope: generation.approved ? null : claim.runKey, locator: generation.locator ?? (effectiveOrigin.kind === 'transcript' ? effectiveOrigin.locator : null) });
+  if (plan.kind === 'held') return { state: 'held', reason: plan.outcome.reason, holdId: plan.outcome.holdId, receipts: [], heldOwned: typeof plan.outcome.context.owned === 'number' ? plan.outcome.context.owned : undefined };
   if (plan.kind === 'unchanged') {
     const unchangedRunKey = generation.release ? digest(['managed-atoms-release-unchanged', generation.key.sourceId, generation.key.ownerKey, generation.release.holdId]) : undefined;
     const releaseHold = generation.release && !generation.approved ? { key: generation.key, holdId: generation.release.holdId } : undefined;
-    const receipts = generation.approved ? [] : await publishManagedAtoms(engine, session, effectiveOrigin, [], undefined, undefined, undefined, preparedAtoms.length > 0 ? generation.key : undefined, unchangedRunKey, releaseHold);
+    const receipts = generation.approved || plan.mismatched?.length ? [] : await publishManagedAtoms(engine, session, effectiveOrigin, [], undefined, undefined, undefined, preparedAtoms.length > 0 ? generation.key : undefined, unchangedRunKey, releaseHold);
     return { state: 'unchanged', receipts, retired: [], protected: plan.protectedKeys, ...(plan.mismatched?.length ? { mismatched: plan.mismatched } : {}) };
   }
   // #9079: a release is its own run; under the drain's key its completion collides with the drain's for this input.
@@ -427,7 +429,7 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
           `Atom ${member.slug} in source ${session.sourceId} changed after the generation was planned; nothing was admitted. Run the producer again.`, { fix: pageFix(session.sourceId, member.slug) });
       }
       later.push({ slug: member.slug, pageId: snapshot.page.id, requestId, child: true, intent: { kind: 'managed_atom_delete', ...shared,
-        expected_revision: snapshot.revision, retiredBy: plan.intent.retiredBy, ...(generation.approved?.requireEvidence ? { requireEvidence: true } : {}),
+        expected_revision: snapshot.revision, retiredBy: plan.intent.retiredBy, ...(!generation.approved || generation.approved.requireEvidence ? { requireEvidence: true } : {}),
         ...(generation.replacement?.activationId ? { replacementActivationId: generation.replacement.activationId } : {}),
         ...(generation.replacement?.generationKey ? { replacementGenerationKey: generation.replacement.generationKey } : {}),
         ...(generation.replacement?.origin ? { replacementOrigin: generation.replacement.origin } : {}) } });
@@ -449,7 +451,7 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
     await recordActivation(tx, plan.intent);
     const children: string[] = [];
     const accepted: WriteRequest[] = [];
-    const complete: Admission[] = generation.approved ? [] : [{ slug: '__managed_atom_complete__', pageId: null, requestId: atomRequestId(runKey, '__managed_atom_complete__'), child: false,
+    const complete: Admission[] = generation.approved || plan.mismatched?.length ? [] : [{ slug: '__managed_atom_complete__', pageId: null, requestId: atomRequestId(runKey, '__managed_atom_complete__'), child: false,
       intent: { kind: 'managed_atom_complete', runKey, origin: effectiveOrigin, children, activationId, generationKey: generation.key, ...advance } }];
     for (const input of [...inputs, ...complete]) {
       const row = await admitWriteInTransaction(tx, { principal: session.authority.principal, authority: session.authority,
@@ -535,19 +537,15 @@ async function resubmitMember(engine: BrainEngine, session: ManagedAtomSession, 
     return 'kept_edited';
   }
   const prior = failed?.intent as AtomIntent | null | undefined;
+  if (member.action === 'retire' && prior?.requireEvidence && await settleIneligiblePendingRetire(engine, session.sourceId, member.activation_id, member.slug)) return 'kept_edited';
   if (!prior?.origin || (member.action === 'overwrite' && typeof prior.content !== 'string')) return 'unrecoverable';
   if (member.action === 'retire') {
     const checkRow = { source_id: session.sourceId, source_incarnation: session.incarnation, slug: member.slug, request_id: failed?.request_id ?? member.activation_id } as WriteRequest;
-    try {
-      await checkManagedDeleteReplacement(engine, checkRow, prior);
-    } catch (error) {
-      if (error instanceof OperationError && error.code === 'revision_conflict') return 'blocked_replacement';
-      throw error;
-    }
+    try { await checkManagedDeleteReplacement(engine, checkRow, prior); }
+    catch (error) { if (error instanceof OperationError && error.code === 'revision_conflict') return 'blocked_replacement'; throw error; }
   }
   const intent: Record<string, unknown> = { ...prior, expected_revision: snapshot.revision };
-  delete intent.checkpointKey;
-  delete intent.expectedCheckpoint;
+  delete intent.checkpointKey; delete intent.expectedCheckpoint;
   const requestId = memberRequestId(member.activation_id, member.slug, `${member.action}:after:${failed?.id ?? 'missing'}`);
   const row = await engine.transaction(tx => admitWriteInTransaction(tx, { principal: session.authority.principal, authority: session.authority,
     operation: 'submit_job', sourceId: session.sourceId, sourceIncarnation: session.incarnation,
@@ -555,6 +553,9 @@ async function resubmitMember(engine: BrainEngine, session: ManagedAtomSession, 
     slug: member.slug, pageId: snapshot.page.id, requestId, callerIntent: intent, intent }));
   const finished = session.wait.observe(await waitForWrite(engine, row, session.config, session.wait.ms()));
   if (finished.error_code === 'revision_conflict') return member.action === 'retire' ? 'blocked_replacement' : 'conflict';
+  if (member.action === 'retire' && prior.requireEvidence && finished.error_code === 'page_identity_changed') {
+    return (await settleIneligiblePendingRetire(engine, session.sourceId, member.activation_id, member.slug)) ? 'kept_edited' : 'conflict';
+  }
   try { writeResponse(finished); }
   catch (error) {
     if (!acceptedPendingReceipt(error)) throw error;

@@ -43,6 +43,12 @@ export interface PublishRequest<C = unknown> {
   release?: { holdId: string; reason: HeldReason };
   /** A previewed operator or automatic withdrawal retirement: retire matched keys, stamped `retiredBy`; `items` is ignored. */
   approved?: { retire: readonly string[]; retiredBy: DerivedRetiredBy; expect?: Readonly<Record<string, string>>; requireEvidence?: boolean };
+  /** Unrecorded withdrawn-quote candidate keys that non-approved publication may adopt via strict write_origin evidence. */
+  writeOriginEvidenceKeys?: readonly string[];
+  /** Selection-time identity hashes for non-approved withdrawn-quote candidates; changed keys stay live and report mismatched. */
+  retireExpect?: Readonly<Record<string, string>>;
+  /** Minimum shrink-floor denominator preserved across post-withdrawal retry of a held shrink. */
+  minFloorBase?: number;
   /** Unmanaged only: runs in the activation transaction after the retirements (stale-atoms invalidates the origin's completions there). */
   onRetired?: (tx: BrainEngine, retired: readonly string[]) => Promise<void>;
   /** Unmanaged only: extra item keys locked under lockGeneration before activation (e.g. carried chronicle events). */
@@ -252,19 +258,42 @@ export async function planPublication<C>(db: BrainEngine, adapter: GenerationAda
   const approvedLiveRows = requireEvidence
     ? [...new Set(request.approved!.retire)].map(k => rows.get(k)).filter((row): row is ItemRow => Boolean(row?.live))
     : [];
-  const autoRetireEligible = requireEvidence && adapter.autoRetireEligible && approvedLiveRows.length
-    ? await adapter.autoRetireEligible(db, key, approvedLiveRows)
+  const unproposedRecordedRows = !request.approved && adapter.autoRetireEligible
+    ? [...(live?.items.keys() ?? [])].filter(k => !proposedKeys.has(k)).map(k => rows.get(k)).filter((row): row is ItemRow => Boolean(row?.live))
+    : [];
+  const autoRetireEligible = adapter.autoRetireEligible
+    ? (requireEvidence
+        ? (approvedLiveRows.length ? await adapter.autoRetireEligible(db, key, approvedLiveRows) : new Set<string>())
+        : (!request.approved
+            ? (unproposedRecordedRows.length ? await adapter.autoRetireEligible(db, key, unproposedRecordedRows) : new Set<string>())
+            : undefined))
     : undefined;
   const unrecorded = requireEvidence
     ? approvedLiveRows.filter(row => row.owned && !live?.items.has(row.key))
     : [...rows.values()].filter(row => row.owned && row.live && !live?.items.has(row.key) && !proposedKeys.has(row.key));
-  const evidence = unrecorded.length ? await adapter.legacyEvidence(db, key, unrecorded, requireEvidence ? { includeWriteOrigin: true } : undefined) : new Set<string>();
+  let evidence = new Set<string>();
+  if (unrecorded.length) {
+    if (requireEvidence) {
+      evidence = await adapter.legacyEvidence(db, key, unrecorded, { includeWriteOrigin: true });
+    } else if (request.writeOriginEvidenceKeys?.length) {
+      const strictSet = new Set(request.writeOriginEvidenceKeys);
+      const strictRows = unrecorded.filter(row => strictSet.has(row.key));
+      const ordinaryRows = unrecorded.filter(row => !strictSet.has(row.key));
+      const [strictEv, ordinaryEv] = await Promise.all([
+        strictRows.length ? adapter.legacyEvidence(db, key, strictRows, { includeWriteOrigin: true }) : Promise.resolve(new Set<string>()),
+        ordinaryRows.length ? adapter.legacyEvidence(db, key, ordinaryRows) : Promise.resolve(new Set<string>()),
+      ]);
+      evidence = new Set([...strictEv, ...ordinaryEv]);
+    } else {
+      evidence = await adapter.legacyEvidence(db, key, unrecorded);
+    }
+  }
   const valve = await readValve(db, key, request.runId);
   const proven = request.proof?.kind === 'originIneligible' ? await adapter.proofHolds?.(db, key, request.proof) === true
     : request.proof ? proofHolds(request.proof, input, live?.inputPin) : false;
   const plan = planGeneration({ live, rows, proposal, input, config, modelProduced: adapter.modelProduced, inPlace: adapter.publishesInPlace, strictOrder: adapter.strictOrder, additive: request.partial === true,
     proofHolds: proven, evidence, valve, release: request.release?.reason, approvedRetire: request.approved?.retire, approvedExpect: request.approved?.expect,
-    approvedRequireEvidence: requireEvidence, autoRetireEligible });
+    approvedRequireEvidence: requireEvidence, autoRetireEligible, retireExpect: request.retireExpect, minFloorBase: request.minFloorBase });
   return { input, rows, plan, proposal };
 }
 
@@ -299,9 +328,11 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
   let activeRequest: PublishRequest<unknown> = request as PublishRequest<unknown>;
   let activeSetHash = initialSetHash;
   let activeOpId = initialOpId;
-  const itemKeys = [...new Set([...request.items.map(item => item.key), ...(request.approved?.retire ?? []), ...(request.lockExtraKeys ?? [])])];
-  const preRows = request.approved ? null : await adapter.readItems(engine, key, itemKeys, request.context);
-  const lockItemKeys = [...new Set([...itemKeys, ...(preRows ? [...preRows.values()].filter(row => row.live && row.owned).map(row => row.key) : [])])];
+  const preLive = request.approved ? null : await readLiveGeneration(engine, key);
+  const preLiveKeys = [...(preLive?.items.keys() ?? [])];
+  const itemKeys = [...new Set([...request.items.map(item => item.key), ...(request.approved?.retire ?? []), ...(request.writeOriginEvidenceKeys ?? []), ...(request.lockExtraKeys ?? [])])];
+  const preRows = request.approved ? null : await adapter.readItems(engine, key, [...new Set([...itemKeys, ...preLiveKeys])], request.context);
+  const lockItemKeys = [...new Set([...itemKeys, ...preLiveKeys, ...(preRows ? [...preRows.values()].filter(row => row.live && row.owned).map(row => row.key) : [])])];
   const lockedItemKeySet = new Set(lockItemKeys);
   const stopped = await exhaustedHold(engine, activeRequest, config, activeSetHash);
   if (stopped) return stopped;

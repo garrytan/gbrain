@@ -8,13 +8,14 @@ import { relative, resolve, sep } from 'node:path';
 import type { BrainEngine, LinkBatchInput } from '../engine.ts';
 import { isAvailable } from '../ai/gateway.ts';
 import { ATOM_KIND, atomGenerationAdapter, atomOwnerKey, atomPagePin, readAtomInput, TRANSCRIPT_KEY_PREFIX, type AtomGenerationContext } from '../generations/adapters/atoms.ts';
-import { publishManagedAtomGeneration, type AtomOrigin, type ManagedAtomSession } from '../persistence/atom-maintenance.ts';
+import { atomOriginPin, publishManagedAtomGeneration, type AtomOrigin, type ManagedAtomSession } from '../persistence/atom-maintenance.ts';
 import { isExtractorOwnedAtom, isUserDeletedTombstone, readTranscriptGenerationOwnership } from '../persistence/atom-preservation.ts';
 import type { Visibility } from '../search/private-visibility.ts';
 import { OperationError } from '../ops/contract.ts';
 import { ATOM_RETIRED_BY_EXTRACT, type DerivedRetiredBy } from '../persistence/derived-retirement-hold.ts';
-import { markdownItem } from '../generations/adapters/page.ts';
-import type { GenerationKey } from '../generations/contract.ts';
+import { markdownItem, pageIdentityHash } from '../generations/adapters/page.ts';
+import type { GenerationKey, InputState } from '../generations/contract.ts';
+import type { PageSnapshot } from '../page-state/types.ts';
 import { publishGeneration } from '../generations/publish.ts';
 import { originGone } from '../generations/proofs.ts';
 import { throwIfAborted } from '../abort-check.ts';
@@ -29,13 +30,14 @@ import { relativeEscapesRoot } from '../path-confine.ts';
  * additively, stays provisional (`pending:<hash>`) and retires nothing. A held result changes nothing and is logged.
  */
 export async function publishUnmanagedAtoms(engine: BrainEngine, sourceId: string, item: ExtractAtomsItem, atoms: ReadonlyArray<{ slug: string; content: string }>,
-  links: LinkBatchInput[], opts: { partial: boolean; runId: string; originLabel: string; embed?: boolean; requestedVisibility?: Visibility }) {
+  links: LinkBatchInput[], opts: { partial: boolean; runId: string; originLabel: string; embed?: boolean; requestedVisibility?: Visibility; writeOriginEvidenceKeys?: readonly string[]; retireExpect?: Readonly<Record<string, string>>; minFloorBase?: number }) {
   const { key, context, locator } = atomGenerationOrigin(sourceId, item);
   context.links = links;
   context.embed = opts.embed !== false && isAvailable('embedding'); // #9820: a batch pickup spends nothing new; the embedding backfill embeds its atoms
   if (opts.requestedVisibility) context.requestedVisibility = opts.requestedVisibility;
   const outcome = await publishGeneration(engine, atomGenerationAdapter, { key, items: atoms.map(atom => markdownItem(atom.slug, atom.content)),
-    input: { pin: atomInputPin(item), size: Buffer.byteLength(item.content) }, partial: opts.partial, context, runId: opts.runId, locator });
+    input: { pin: atomInputPin(item), size: Buffer.byteLength(item.content) }, partial: opts.partial, context, runId: opts.runId, locator,
+    writeOriginEvidenceKeys: opts.writeOriginEvidenceKeys, retireExpect: opts.retireExpect, minFloorBase: opts.minFloorBase });
   for (const complete of context.postCommit ?? []) {
     await complete().catch(error => console.error(`[extract_atoms] ${opts.originLabel}: post-commit embedding failed (the embedding backfill retries it): ${error instanceof Error ? error.message : String(error)}`));
   }
@@ -88,7 +90,7 @@ export async function retireRenamedOriginAtoms(engine: BrainEngine, sourceId: st
  */
 export async function publishManagedAtomsWithRename(engine: BrainEngine, sourceId: string, item: ExtractAtomsItem,
   managedAtoms: ReadonlyArray<{ slug: string; content: string; links: LinkBatchInput[]; requestedVisibility?: string }>,
-  opts: { session: ManagedAtomSession; origin: AtomOrigin; visibility: string; truncated: boolean; runId: string; originLabel: string; signal?: AbortSignal }) {
+  opts: { session: ManagedAtomSession; origin: AtomOrigin; visibility: string; truncated: boolean; runId: string; originLabel: string; signal?: AbortSignal; promptContent?: string; omitRows?: ReadonlySet<number>; writeOriginEvidenceKeys?: readonly string[]; retireExpect?: Readonly<Record<string, string>>; minFloorBase?: number }) {
   const genOrigin = atomGenerationOrigin(sourceId, item);
   const retireOld = (replacement?: { activationId?: string; generationKey?: GenerationKey; origin: AtomOrigin }) =>
     item.kind === 'page' && !opts.truncated
@@ -96,11 +98,23 @@ export async function publishManagedAtomsWithRename(engine: BrainEngine, sourceI
           managed: { session: opts.session, origin: opts.origin, replacement } })
       : Promise.resolve([]);
   if (opts.visibility === 'private') await retireOld();
-  const generation = await publishManagedAtomGeneration(engine, opts.session, opts.origin, [...managedAtoms], { ...genOrigin, content: item.content, runId: opts.runId });
+  let generation = await publishManagedAtomGeneration(engine, opts.session, opts.origin, [...managedAtoms],
+    { ...genOrigin, content: item.content, runId: opts.runId, writeOriginEvidenceKeys: opts.writeOriginEvidenceKeys, retireExpect: opts.retireExpect, minFloorBase: opts.minFloorBase });
   if (generation.state === 'held') {
-    console.error(heldLine(opts.originLabel, genOrigin.key, generation.reason));
-    return null;
+    if (item.kind === 'page' && !opts.truncated && opts.promptContent !== undefined) {
+      const heldRet = await retireWithdrawnQuoteAtoms(engine, sourceId, item, opts.promptContent, { runId: opts.runId, originLabel: opts.originLabel, omitRows: opts.omitRows, managed: { session: opts.session, origin: opts.origin } });
+      if (heldRet.retired.length && !heldRet.deferred) {
+        const retryFloor = Math.max(opts.minFloorBase ?? 0, generation.heldOwned ?? 0) || undefined;
+        generation = await publishManagedAtomGeneration(engine, opts.session, opts.origin, [...managedAtoms],
+          { ...genOrigin, content: item.content, runId: opts.runId, minFloorBase: retryFloor });
+      }
+    }
+    if (generation.state === 'held') {
+      console.error(heldLine(opts.originLabel, genOrigin.key, generation.reason));
+      return null;
+    }
   }
+  if (generation.mismatched?.length) return { receipts: generation.receipts, mismatched: generation.mismatched };
   if (opts.visibility !== 'private') {
     const replacement = generation.state === 'admitted' && generation.activationId
       ? { activationId: generation.activationId, origin: opts.origin }
@@ -115,7 +129,7 @@ export async function publishManagedAtomsWithRename(engine: BrainEngine, sourceI
       }
     }
   }
-  return generation.receipts;
+  return { receipts: generation.receipts, mismatched: [] as string[] };
 }
 
 export interface EmptyRescanRetirement {
@@ -124,15 +138,61 @@ export interface EmptyRescanRetirement {
   protected: string[];
 }
 
-/** Checks whether a held item can skip or must first retire proven withdrawn-quote atoms (returns 'skip' | 'defer' | 'continue'). */
+/** Captures withdrawn-quote candidates once so ordinary non-empty publication can adopt/retire them in one fenced transaction. */
+export async function withdrawnPublishHints(
+  engine: BrainEngine, sourceId: string, item: Extract<ExtractAtomsItem, { kind: 'page' }>, promptContent: string, omitRows?: ReadonlySet<number>,
+): Promise<{ writeOriginEvidenceKeys: string[]; retireExpect: Record<string, string> }> {
+  const candidates = await withdrawnQuoteAtomCandidates(engine, sourceId, item, promptContent, omitRows);
+  return {
+    writeOriginEvidenceKeys: candidates.map(c => c.slug),
+    retireExpect: Object.fromEntries(candidates.map(c => [c.slug, c.identityHash])),
+  };
+}
+
+/** True when a live extractor-owned atom has been edited by a user (non-extractor write_origin, live-generation hash drift, or cleared derive:atoms origin). */
+export async function isUserEditedExistingAtom(
+  engine: BrainEngine, sourceId: string, sourcePageSlug: string, slug: string, snap: PageSnapshot,
+): Promise<boolean> {
+  const [meta] = await engine.executeRaw<{ channel: string | null; had_extractor_version: boolean; live_hash: string | null }>(
+    `SELECT p.write_origin->>'channel' AS channel,
+            EXISTS (SELECT 1 FROM page_versions v WHERE v.page_id = p.id AND v.write_origin->>'channel' = 'derive:atoms') AS had_extractor_version,
+            (SELECT i.identity_hash FROM derived_generation_items i JOIN derived_generations g ON g.id = i.generation_id
+              WHERE g.source_id = p.source_id AND g.kind = 'atom' AND g.owner_key = $3 AND g.state = 'live'
+                AND i.item_key = p.slug AND i.action IN ('published', 'kept', 'adopted', 'revived') LIMIT 1) AS live_hash
+       FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL`,
+    [sourceId, slug, atomOwnerKey({ kind: 'page', slug: sourcePageSlug })],
+  );
+  if (!meta) return false;
+  if (meta.channel !== null && meta.channel !== 'derive:atoms' && meta.channel !== 'trust_relower') return true;
+  if (meta.channel === null && meta.had_extractor_version) return true;
+  if (meta.live_hash !== null && meta.live_hash !== pageIdentityHash({ ...snap.page, tags: snap.tags })) return true;
+  return false;
+}
+
+/** Checks whether a held item can skip or must first retire proven withdrawn-quote atoms, preserving prior shrink-floor base. */
 export async function checkHeldPageWithdrawals(
   engine: BrainEngine, sourceId: string, item: ExtractAtomsItem, promptContent: string,
-  opts: { runId: string; originLabel: string; omitRows?: ReadonlySet<number>; managed?: { session: ManagedAtomSession; origin: AtomOrigin }; atomFiles?: { write(written: string[], retired: string[]): Promise<void> } | null },
-): Promise<'skip' | 'defer' | 'continue'> {
-  if (item.kind !== 'page') return 'skip';
+  opts: { runId: string; originLabel: string; heldPin: string; omitRows?: ReadonlySet<number>; managed?: { session: ManagedAtomSession; origin: AtomOrigin }; atomFiles?: { write(written: string[], retired: string[]): Promise<void> } | null },
+): Promise<{ action: 'skip' | 'defer' | 'continue'; minFloorBase?: number }> {
+  if (item.kind !== 'page') return { action: 'skip' };
+  const ownerKey = atomGenerationOrigin(sourceId, item).key.ownerKey;
+  const [heldRow] = await engine.executeRaw<{ owned: string | null }>(
+    `SELECT held_context->>'owned' AS owned FROM derived_generations
+      WHERE source_id = $1 AND kind = 'atom' AND state = 'held' AND owner_key = $2 AND input_pin = $3`,
+    [sourceId, ownerKey, opts.heldPin],
+  );
+  const ownedNum = heldRow?.owned != null ? Number(heldRow.owned) : NaN;
+  const minFloorBase = Number.isFinite(ownedNum) && ownedNum > 0 ? ownedNum : undefined;
   const res = await retireWithdrawnQuoteAtoms(engine, sourceId, item, promptContent, opts);
   if (res.retired.length && !opts.managed) await opts.atomFiles?.write([], res.retired);
-  return res.deferred ? 'defer' : res.retired.length ? 'continue' : 'skip';
+  if (res.deferred) return { action: 'defer' };
+  if (res.retired.length) return { action: 'continue', minFloorBase };
+  await engine.executeRaw(
+    `UPDATE derived_generations SET updated_at = GREATEST(updated_at, COALESCE($4::timestamptz, clock_timestamp()))
+      WHERE source_id = $1 AND kind = 'atom' AND state = 'held' AND owner_key = $2 AND input_pin = $3`,
+    [sourceId, ownerKey, opts.heldPin, item.readAt ?? null],
+  );
+  return { action: 'skip' };
 }
 
 export async function retireWithdrawnQuoteAtoms(
@@ -150,8 +210,12 @@ export async function retireWithdrawnQuoteAtoms(
 ): Promise<EmptyRescanRetirement> {
   const quoted = (await withdrawnQuoteAtomCandidates(engine, sourceId, item, promptContent, opts.omitRows))
     .filter(candidate => !opts.excludeSlugs?.has(candidate.slug));
+  const expectedInput: InputState = {
+    pin: opts.managed ? atomOriginPin(opts.managed.origin) : atomInputPin(item),
+    size: Buffer.byteLength(item.content),
+  };
   const outcome = await retireApprovedAtomCandidates(engine, atomGenerationOrigin(sourceId, item).key, quoted,
-    { retiredBy: ATOM_RETIRED_BY_EXTRACT, runId: opts.runId, managed: opts.managed });
+    { retiredBy: ATOM_RETIRED_BY_EXTRACT, runId: opts.runId, input: expectedInput, managed: opts.managed });
   if (outcome.protected.length) {
     console.error(`[extract_atoms] ${opts.originLabel}: kept ${outcome.protected.length} protected atom(s) referencing withdrawn text (${outcome.protected.join(', ')})`);
   }
@@ -168,9 +232,9 @@ export async function retireOnEmptyRescan(engine: BrainEngine, sourceId: string,
 
 /**
  * Retire pre-selected atom candidates bound to the `identityHash` captured at selection time (never re-read before
- * planning). Requires database-verified extractor provenance (`requireEvidence: true`) so hand-written, user-edited,
- * or owner-curated atoms are kept; any live candidate whose identity changed before lock/admission is marked `deferred`
- * from the lock-verified outcome so the caller leaves the source page unsettled for the next run.
+ * planning) and fenced to the extraction's `input` pin. Requires database-verified extractor provenance
+ * (`requireEvidence: true`) so hand-written, user-edited, or owner-curated atoms are kept; any live candidate whose
+ * identity changed before lock/admission or whose origin pin moved is marked `deferred` so the page retries next run.
  */
 export async function retireApprovedAtomCandidates(
   engine: BrainEngine,
@@ -179,6 +243,7 @@ export async function retireApprovedAtomCandidates(
   opts: {
     retiredBy: DerivedRetiredBy;
     runId: string;
+    input?: InputState | null;
     expectedGeneration?: number;
     managed?: { session: ManagedAtomSession; origin: AtomOrigin; replacement?: { activationId?: string; generationKey?: GenerationKey; origin: AtomOrigin } };
   },
@@ -191,7 +256,7 @@ export async function retireApprovedAtomCandidates(
   try {
     if (opts.managed) {
       const outcome = await publishManagedAtomGeneration(engine, opts.managed.session, opts.managed.origin, [],
-        { key, content: null, approved, runId: opts.runId, expectedGeneration: opts.expectedGeneration, replacement: opts.managed.replacement });
+        { key, content: null, input: opts.input, approved, runId: opts.runId, expectedGeneration: opts.expectedGeneration, replacement: opts.managed.replacement });
       if (outcome.state === 'held') return { retired: [], deferred: true, protected: [] };
       const mismatched = outcome.mismatched ?? [];
       const protectedCandidates = (outcome.protected ?? []).filter(slug => candidateSet.has(slug));
@@ -201,7 +266,7 @@ export async function retireApprovedAtomCandidates(
       }
       return { retired: [], deferred: mismatched.length > 0, protected: protectedCandidates };
     }
-    const outcome = await publishGeneration(engine, atomGenerationAdapter, { key, items: [], input: await readAtomInput(engine, key), approved,
+    const outcome = await publishGeneration(engine, atomGenerationAdapter, { key, items: [], input: opts.input ?? await readAtomInput(engine, key), approved,
       runId: opts.runId, expectedGeneration: opts.expectedGeneration, context: { postCommit: [] } });
     if (outcome.state === 'held') return { retired: [], deferred: true, protected: [] };
     const mismatched = outcome.mismatched ?? [];
@@ -341,5 +406,8 @@ export function heldAtomInputExclusionSql(placeholder: string): string {
   return `AND NOT EXISTS (SELECT 1 FROM derived_generations dg
         WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
           AND dg.hold_id = ANY(${placeholder}::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
-          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))`;
+          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text)
+          AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w
+            WHERE w.source_id = p.source_id AND w.visibility = 'world' AND w.subject IN ('*', p.slug)
+              AND w.withdrawn_at > dg.updated_at))`;
 }

@@ -30,6 +30,7 @@ import { readGenerationsConfig, restoreDaysHint } from './config.ts';
 import type { GenerationAdapter, GenerationKey, InputState, ProposedItem } from './contract.ts';
 import { proofHolds, type EmptySourceProof } from './proofs.ts';
 import { CHRONICLE_EXTRACTOR_VERSION } from '../chronicle/contract.ts';
+import { readAtomAutoRetireEligible } from '../engine-sql/derived-generations.ts';
 import { heldGenerationStillActive, readLiveDepthPageForChronicleSync, readLivePageContentHashes, syncChroniclePageStateEvents } from '../engine-sql/generation-holds.ts';
 import { activateGeneration, bumpValve, exhaustedHold, generationKeyLock, generationFenced, liveConflict, planPublication, publishOperationId,
   readLiveGeneration, recordHeld, requestSetHash, type LedgerItem, type PublishOutcome, type PublishRequest } from './publish.ts';
@@ -191,7 +192,7 @@ export async function prepareGenerationActivation(engine: BrainEngine, row: Writ
         return !current?.live || current.identityHash !== (member.action === 'create' || (databaseOnly && member.action === 'overwrite') ? member.identity : member.before); })
         .map(member => member.slug);
       if (wrong.length) throw liveConflict(p.key, wrong);
-      if (p.requireEvidence && adapter.autoRetireEligible) {
+      if ((!p.approved || p.requireEvidence) && adapter.autoRetireEligible) {
         const retireRows = p.members.filter(member => member.action === 'retire').map(member => rows.get(member.slug)!);
         if (retireRows.length) {
           const eligible = await adapter.autoRetireEligible(tx, p.key, retireRows);
@@ -278,6 +279,17 @@ export async function assertMemberPending(db: BrainEngine, row: Pick<WriteReques
 export async function settleMember(tx: BrainEngine, activationId: string, slug: string): Promise<void> {
   await tx.executeRaw(`UPDATE derived_generation_items SET pending=false
     WHERE generation_id=(SELECT generation_id FROM derived_generation_activations WHERE id=$1) AND item_key=$2`, [activationId, slug]);
+}
+
+/** Under the member page lock, settles a pending automatic atom retirement as kept when eligibility has been lost. */
+export async function settleIneligiblePendingRetire(engine: BrainEngine, sourceId: string, activationId: string, slug: string): Promise<boolean> {
+  return engine.transaction(async tx => {
+    await tx.lockPageKeys([{ sourceId, slug }]);
+    const eligible = await readAtomAutoRetireEligible(tx.executeRaw.bind(tx), sourceId, [slug]);
+    if (eligible.has(slug)) return false;
+    await settleMember(tx, activationId, slug);
+    return true;
+  });
 }
 
 export interface PendingMember { source_id: string; kind: string; owner_key: string; generation_id: number; activation_id: string; slug: string; action: 'overwrite' | 'retire'; identity: string }
