@@ -161,6 +161,10 @@ async function assertAttributedSupportTransaction(tx: BrainEngine): Promise<void
  * ownership re-anchoring. Runs strictly inside an attributed transaction after
  * row-level `FOR UPDATE` locking and enforces active + non-withdrawn guards
  * (`fact_withdrawals` fail-closed) on every update.
+ *
+ * A provenance-only patch assigns `write_origin` alone. `facts_refuse_purged`
+ * fires on any UPDATE that names `visibility`, even unchanged, so naming it here
+ * would refuse support bookkeeping on a claim whose sibling row was purged.
  */
 async function applyDerivedFactSupportRowUpdate(
   tx: BrainEngine,
@@ -168,9 +172,11 @@ async function applyDerivedFactSupportRowUpdate(
   patch: DerivedFactSupportPatch,
 ): Promise<boolean> {
   await assertAttributedSupportTransaction(tx);
+  const { id, writeOrigin, ...rowFields } = patch;
+  const originOnly = Object.values(rowFields).every(value => value === undefined);
   const updated = await tx.executeRaw<{ id: number | string }>(
     `UPDATE facts
-        SET write_origin = $3::text::jsonb,
+        SET write_origin = $3::text::jsonb${originOnly ? '' : `,
             source_markdown_slug = COALESCE($4, source_markdown_slug),
             row_num = COALESCE($5::int, row_num),
             source_window = CASE WHEN $6::boolean THEN $7::text::jsonb ELSE source_window END,
@@ -181,16 +187,16 @@ async function applyDerivedFactSupportRowUpdate(
             value_hash = CASE WHEN $10::boolean THEN NULL ELSE value_hash END,
             dim_status = CASE WHEN $10::boolean THEN NULL ELSE dim_status END,
             source_session = CASE WHEN $11::boolean THEN $12 ELSE source_session END,
-            context = CASE WHEN $13::boolean THEN $14 ELSE context END
+            context = CASE WHEN $13::boolean THEN $14 ELSE context END`}
       WHERE source_id = $1 AND id = $2
         AND expired_at IS NULL AND superseded_by IS NULL
         AND (valid_until IS NULL OR valid_until > now())
         AND ${withdrawnFactHiddenSql('facts')}
       RETURNING id`,
-    [
+    originOnly ? [sourceId, id, writeOrigin] : [
       sourceId,
-      patch.id,
-      patch.writeOrigin,
+      id,
+      writeOrigin,
       patch.sourceMarkdownSlug ?? null,
       patch.rowNum ?? null,
       patch.updateSourceWindow === true,

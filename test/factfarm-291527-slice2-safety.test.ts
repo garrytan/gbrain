@@ -1658,6 +1658,72 @@ for (const backend of testBackends()) {
       expect(phantomRows).toHaveLength(0);
     });
 
+    // P6-OV-1: a purge tombstone on a claim's fingerprint must not refuse support bookkeeping on another active row of that claim.
+    async function seedPurgedSiblingClaim(prefix: string, claim: string) {
+      const [anchor, corroborating, purgedSibling] = [`conversations/${prefix}-a`, `conversations/${prefix}-b`, `conversations/${prefix}-c`];
+      for (const slug of [anchor, corroborating, purgedSibling]) await seedConversationPage(slug, claim);
+      const row = (attributed_to: 'user' | 'assistant') => ({ entity_slug: ALICE, fact: claim, kind: 'fact' as const, visibility: 'world' as const, source: CONV_SOURCE, attributed_to });
+      await publishConv(SRC, anchor, [row('user')], { scope: 'full' });
+      await publishConv(SRC, corroborating, [row('user')], { scope: 'full' });
+      await publishConv(SRC, purgedSibling, [row('assistant')], { scope: 'full' });
+      expect((await activeFactsFor(ALICE)).filter(f => f.fact === claim).map(f => f.source_markdown_slug)).toEqual([anchor, purgedSibling]);
+
+      const purged = await dispatchToolCall(engine, 'delete_page', { slug: purgedSibling, purge: true, force: true }, { remote: false, sourceId: SRC });
+      expect(purged.isError).toBeFalsy();
+      const tombstones = await engine.executeRaw<{ fact_hash: string }>(
+        `SELECT fact_hash FROM fact_purges WHERE source_id = $1 AND visibility = 'world' AND fact_hash = gbrain_fact_fingerprint($2)`, [SRC, claim]);
+      expect(tombstones.length).toBeGreaterThanOrEqual(1);
+      const kept = async () => (await activeFactsFor(ALICE)).filter(f => f.fact === claim);
+      const before = await kept();
+      expect(before.map(f => f.source_markdown_slug)).toEqual([anchor]);
+      expect(readSupportEvidence(before[0]!.write_origin).map(s => s.slug)).toEqual([corroborating]);
+      return { anchor, corroborating, row, kept };
+    }
+
+    test('P6-OV-1a (explicit delete_page --purge of a corroborating page succeeds after a same-fingerprint sibling was purged)', async () => {
+      const { anchor, corroborating, kept } = await seedPurgedSiblingClaim('p6-ov1a', 'Alice Example restores vintage radios.');
+      const res = await dispatchToolCall(engine, 'delete_page', { slug: corroborating, purge: true, force: true }, { remote: false, sourceId: SRC });
+      expect(res.isError).toBeFalsy();
+      const pages = await engine.executeRaw(`SELECT id FROM pages WHERE source_id = $1 AND slug = $2`, [SRC, corroborating]);
+      expect(pages).toHaveLength(0);
+      const after = await kept();
+      expect(after.map(f => f.source_markdown_slug)).toEqual([anchor]);
+      expect(readSupportEvidence(after[0]!.write_origin)).toEqual([]);
+    });
+
+    test('P6-OV-1b (unmanaged bulk retention purge removes every expired page after a same-fingerprint sibling was purged)', async () => {
+      const { anchor, corroborating, kept } = await seedPurgedSiblingClaim('p6-ov1b', 'Alice Example repairs antique clocks.');
+      const unrelated = 'conversations/p6-ov1b-unrelated';
+      await seedConversationPage(unrelated, 'Notes about the weather.');
+      for (const slug of [corroborating, unrelated]) await engine.softDeletePage(slug, { sourceId: SRC });
+      await engine.executeRaw(
+        `UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE source_id = $1 AND slug = ANY($2::text[])`, [SRC, [corroborating, unrelated]]);
+      const purged = await purgeDeletedPagesCoordinated(engine, 72, { allowBulkPurge: true });
+      expect([...purged.slugs].sort()).toEqual([corroborating, unrelated].sort());
+      const pages = await engine.executeRaw(`SELECT id FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])`, [SRC, [corroborating, unrelated]]);
+      expect(pages).toHaveLength(0);
+      const after = await kept();
+      expect(after.map(f => f.source_markdown_slug)).toEqual([anchor]);
+      expect(readSupportEvidence(after[0]!.write_origin)).toEqual([]);
+    });
+
+    test('P6-OV-1c (re-extracting a corroborating page without the claim, and recording a new corroboration, succeed after a same-fingerprint sibling was purged)', async () => {
+      const { anchor, corroborating, row, kept } = await seedPurgedSiblingClaim('p6-ov1c', 'Alice Example keeps bees.');
+      const replacement = 'Alice Example grows tomatoes on a balcony.';
+      await publishConv(SRC, corroborating, [{ ...row('user'), fact: replacement }], { scope: 'full' });
+      const afterPrune = await kept();
+      expect(afterPrune.map(f => f.source_markdown_slug)).toEqual([anchor]);
+      expect(readSupportEvidence(afterPrune[0]!.write_origin)).toEqual([]);
+      expect((await activeFactsFor(ALICE)).filter(f => f.fact === replacement).map(f => f.source_markdown_slug)).toEqual([corroborating]);
+
+      const later = 'conversations/p6-ov1c-d';
+      await seedConversationPage(later, 'Alice keeps bees.');
+      await publishConv(SRC, later, [row('user')], { scope: 'full' });
+      const afterRecord = await kept();
+      expect(afterRecord.map(f => f.source_markdown_slug)).toEqual([anchor]);
+      expect(readSupportEvidence(afterRecord[0]!.write_origin).map(s => s.slug)).toEqual([later]);
+    });
+
     test('P4-RT-3 (findDuplicateFacts transitive clustering preserves distinct dated kind=event rows when an older undated/fact copy shares the fingerprint)', async () => {
       const claim = 'Alice Example spoke at the annual summit.';
       await seedConversationPage('conversations/p4-rt3-a', 'Summit history.');
