@@ -24,7 +24,7 @@ import type { Action, Notice } from '../agent-output.ts';
 import { hostFix, invalidParam, opTransport, paramUse, readFix } from './op-fix.ts';
 import { resolveRequestedScope, sourceScopeOpts } from './context.ts';
 import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
-import { remoteReadPolicySql } from '../persistence/page-visibility.ts';
+import { remotePageAccess } from '../persistence/page-visibility.ts';
 import { validateSourceId } from '../utils.ts';
 import { isGmailHoldKey } from '../google/types.ts';
 import { closedLoopWithActiveFact, retireLoopFact } from '../persistence/loop-fact-retirement.ts';
@@ -278,16 +278,13 @@ function loopView(l: OpenLoopRow, trusted: boolean, deepLinks: Map<string, strin
   return base;
 }
 
-const pageKey = (sourceId: string, slug: string): string => `${sourceId}\n${slug}`;
+const pageKey = (sourceId: string, slug: string): string => `${sourceId}\u0000${slug}`;
 
-/** Which of these pages the remote caller may open, as pageKey. */
-async function readablePages(ctx: OperationContext, slugs: readonly string[]): Promise<Set<string>> {
-  if (slugs.length === 0) return new Set();
-  const rows = await ctx.engine.executeRaw<{ source_id: string; slug: string }>(
-    `SELECT p.source_id, p.slug FROM pages p
-      WHERE p.slug = ANY(string_to_array($1, E'\\n')) AND p.deleted_at IS NULL AND (${await remoteReadPolicySql(ctx.engine, 'p')})`,
-    [[...new Set(slugs)].join('\n')]);
-  return new Set(rows.map((r) => pageKey(r.source_id, r.slug)));
+/** The sources where the remote caller can open the page `slug`. */
+async function readableSources(ctx: OperationContext, slug: string): Promise<string[]> {
+  const ids = (await ctx.engine.listAllSources()).map((s) => s.id);
+  const { readable } = await remotePageAccess(ctx.engine, ids.map((source_id) => ({ source_id, slug })));
+  return ids.filter((id) => readable.has(pageKey(id, slug)));
 }
 
 /**
@@ -296,7 +293,7 @@ async function readablePages(ctx: OperationContext, slugs: readonly string[]): P
  * `counterparty` filter that names the page.
  */
 async function withoutHiddenCounterparties(ctx: OperationContext, loops: OpenLoopRow[], filter: string | undefined): Promise<OpenLoopRow[]> {
-  const readable = await readablePages(ctx, loops.flatMap((l) => l.counterparty_slug ?? []));
+  const { readable } = await remotePageAccess(ctx.engine, loops.flatMap((l) => l.counterparty_slug === null ? [] : [{ source_id: l.counterparty_source_id ?? l.source_id, slug: l.counterparty_slug }]));
   return loops.flatMap((l) => {
     if (l.counterparty_slug === null || readable.has(pageKey(l.counterparty_source_id ?? l.source_id, l.counterparty_slug))) return [l];
     return filter !== undefined && filter !== l.counterparty_email ? [] : [{ ...l, counterparty_slug: null, counterparty_source_id: null }];
@@ -547,14 +544,14 @@ const open_loops: Operation = {
     }
     // A slug the caller cannot open answers like one that does not exist, before the row cap can tell them apart.
     const filter = (p.counterparty as string | undefined) || undefined;
-    const filterPages = trusted || filter === undefined || filter.includes('@') ? null : [...await readablePages(ctx, [filter])];
-    const found = filterPages?.length === 0 ? [] : await listOpenLoops(ctx.engine, {
+    const filterSources = trusted || filter === undefined || filter.includes('@') ? null : await readableSources(ctx, filter);
+    const found = filterSources?.length === 0 ? [] : await listOpenLoops(ctx.engine, {
       ...(scope.sourceIds ? { sourceIds: scope.sourceIds } : {}),
       ...(scope.sourceId ? { sourceIds: [scope.sourceId] } : {}),
       status,
       ...(p.loop_type ? { loopType: p.loop_type as LoopType } : {}),
       ...(filter ? { counterparty: filter } : {}),
-      ...(filterPages?.length === 1 ? { counterpartySourceId: filterPages[0]!.split('\n')[0]! } : {}),
+      ...(filterSources?.length === 1 ? { counterpartySourceId: filterSources[0]! } : {}),
       ...(loopId === undefined ? {} : { loopId }),
       limit: OPEN_LOOPS_ROW_CAP + 1,
     });
