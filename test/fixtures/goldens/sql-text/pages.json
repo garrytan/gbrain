@@ -2156,16 +2156,28 @@
             "params": [
               "string",
               "string",
-              "string",
-              "string",
-              "string",
-              "string",
-              "string",
+              "string"
+            ],
+            "sql": "SELECT g.id, g.owner_key, EXISTS (SELECT 1 FROM derived_generation_items i JOIN pages e ON e.source_id = g.source_id AND e.slug = i.item_key AND e.deleted_at IS NULL WHERE i.generation_id = g.id AND i.action <> 'retired') AS has_events FROM derived_generations g WHERE g.source_id = $1 AND g.kind = 'chronicle_event' AND g.owner_key IN ($2, $3) AND g.state = 'live'",
+            "textSha256": "2f25e8ac9b186ec19865a938b343c5e278f400980aecbafb834824f76305224c"
+          },
+          {
+            "lane": "tx>sp",
+            "params": [
               "string",
               "string"
             ],
-            "sql": "SELECT EXISTS (SELECT 1 FROM derived_generations WHERE source_id = $1 AND kind = 'chronicle_event' AND owner_key = $2 AND state = 'live') AS moving, (SELECT id FROM derived_generations WHERE source_id = $3 AND kind = 'chronicle_event' AND owner_key = $4 AND state = 'live') AS occupant, EXISTS (SELECT 1 FROM derived_generations WHERE source_id = $5 AND kind = 'chronicle_event' AND owner_key IN ($6, $7) AND state = 'held') AS held, EXISTS (SELECT 1 FROM pages WHERE source_id = $8 AND slug = $9) AS fallback",
-            "textSha256": "c56d96edc536e26624e27e93df790e2be7db6aa78b24ed28e54e4a842f30e40f"
+            "sql": "SELECT 1 FROM pages WHERE source_id = $1 AND slug = $2",
+            "textSha256": "f9f7ba8e7327b55e04a58b2bfe05c31a25735bf810ddb72a22e97adbf0d46463"
+          },
+          {
+            "lane": "tx>sp",
+            "params": [
+              "string",
+              "array<string>"
+            ],
+            "sql": "DELETE FROM derived_generations WHERE source_id = $1 AND kind = 'chronicle_event' AND owner_key = ANY($2::text[]) AND state = 'held'",
+            "textSha256": "efe52fcbfeaa12c12d4ae9fcc82eb8ce703cdf3ea7148f8bdbe1b90e04cea13a"
           },
           {
             "event": "savepoint-release",
