@@ -4,9 +4,6 @@
  * a datastore that went missing while it waited for the lock is refused instead of built empty
  * (src/commands/doctor/missing-brain.ts). One slot, not a registry: only one doctor runs per process.
  */
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
-
 export type PgliteCreateGuard = (canonicalDataDir: string) => void;
 
 let installed: PgliteCreateGuard | null = null;
@@ -30,7 +27,7 @@ export function setProcessPgliteCreateGuard(guard: ProcessPgliteCreateGuard | nu
   processGuard = guard;
 }
 
-/** `locked`: the caller holds the datastore's kernel lock. Only reached for a data dir without `PG_VERSION`, so an ordinary open costs one stat. */
+/** Called by `acquireLock` for a data dir without `PG_VERSION`. `locked`: the caller holds the datastore's kernel lock. */
 export async function runProcessPgliteCreateGuard(canonicalDataDir: string, locked: boolean): Promise<void> {
-  if (processGuard && !existsSync(join(canonicalDataDir, 'PG_VERSION'))) await processGuard(canonicalDataDir, locked);
+  await processGuard?.(canonicalDataDir, locked);
 }
