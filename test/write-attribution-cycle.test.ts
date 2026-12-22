@@ -167,6 +167,7 @@ describe('cycle and synthesis writers on an unmanaged brain', () => {
       const brain = await unmanagedBrain(engine);
       const page = await creatorPage(brain, 'people/hana-example', { type: 'person' });
       const old = new Date(Date.now() - 30 * 60 * 60 * 1000).toISOString();
+      await engine.setConfig('facts.dedup_veto', 'off'); // these claims differ in words, which by default keeps them apart (#13216)
       // #6023: untyped facts differing by a number token no longer cluster; vary by a word.
       for (let i = 0; i < 4; i++) {
         await asCreator(engine, tx => tx.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, source, valid_from, confidence, embedding, embedded_at, embedding_model, embedded_text_hash)

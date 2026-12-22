@@ -127,10 +127,11 @@ const pageRefs = (ids: number[]) => ids.map(id => `pages:${id}`).sort();
 const vector = `[${[1, ...Array(1535).fill(0)].join(',')}]`;
 /** A fact on people/example written at a declared tier (one shared embedding, so every fact clusters by text alone). */
 // #6023: a second claim that adds a date word ("today") would diverge from the first and never cluster.
-const seedFact = (f: Fixture, fact: string, tier: TrustTier, confidence: number, day: number) => f.engine.transaction(tx =>
+// #13216: nor would these reworded claims by default, so the wording rule is off here.
+const seedFact = (f: Fixture, fact: string, tier: TrustTier, confidence: number, day: number) => f.engine.setConfig('facts.dedup_veto', 'off').then(() => f.engine.transaction(tx =>
   withWriteTrust(tx, { tier, origin: { channel: 'test' } }, () => tx.executeRaw(`INSERT INTO facts(source_id,entity_slug,fact,kind,source,visibility,confidence,valid_from,embedding,embedding_model,embedded_text_hash)
     VALUES($1,'people/example',$2,'fact','test','world',$3,$4::timestamptz,$5::vector,'openai:text-embedding-3-large',md5($2))`,
-  [f.sourceId, fact, confidence, `2026-01-${String(day).padStart(2, '0')}T00:00:00Z`, vector])));
+  [f.sourceId, fact, confidence, `2026-01-${String(day).padStart(2, '0')}T00:00:00Z`, vector]))));
 
 for (const managed of [false, true]) describe(`${managed ? 'managed' : 'unmanaged'} dream taint (#5575 I2)`, () => {
   test('patterns partition: the owner pass never reads the external reflection; the separate pass publishes external_untrusted', async () => {

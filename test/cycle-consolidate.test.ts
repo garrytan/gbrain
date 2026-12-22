@@ -44,6 +44,7 @@ beforeEach(async () => {
   // Clean facts + takes between tests for hermetic state.
   await engine.executeRaw(`DELETE FROM facts`);
   await engine.executeRaw(`DELETE FROM takes`);
+  await engine.setConfig('facts.dedup_veto', 'off'); // the claims below differ in words, which by default keeps them apart (#13216)
 });
 
 const oldDate = () => new Date(Date.now() - 30 * 60 * 60 * 1000).toISOString();

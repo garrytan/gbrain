@@ -34,6 +34,7 @@ function unitVec(): string {
 d('cycle consolidate phase (Postgres)', () => {
   test('promotes 4 same-vector facts about an entity into 1 take, never DELETE', async () => {
     const engine = getEngine();
+    await engine.setConfig('facts.dedup_veto', 'off'); // these claims differ in words, which by default keeps them apart (#13216)
     // Seed a page so consolidate has somewhere to put the take.
     await engine.executeRaw(
       `INSERT INTO pages (slug, type, title) VALUES ('people/post-cons-alice', 'person', 'Alice')`,
@@ -106,6 +107,7 @@ d('cycle consolidate phase (Postgres)', () => {
 
   test('dryRun does not write rows even when bucket is eligible', async () => {
     const engine = getEngine();
+    await engine.setConfig('facts.dedup_veto', 'off');
     await engine.executeRaw(
       `INSERT INTO pages (slug, type, title) VALUES ('cons-dryrun-pg', 'concept', 'Dry') ON CONFLICT DO NOTHING`,
     );

@@ -600,6 +600,7 @@ for (const backend of testBackends()) {
         await submitPageMutation(ctx, { operation: 'put_page', params: { slug: cleanSlug, content: cleanDoc, request_id: randomUUID() } });
 
         // Seed 3 clustered world facts on each page for consolidation.
+        await engine.setConfig('facts.dedup_veto', 'off'); // these claims differ in words, which by default keeps them apart (#13216)
         await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
         try {
           for (const targetSlug of [lossySlug, cleanSlug]) {

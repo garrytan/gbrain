@@ -214,6 +214,7 @@ test('consolidate: a pending publication defers its source; the next pass reconc
   await fixture({ repo: true, managed: true }, async (engine, sourceId) => {
     await submitPageMutation(ctxFor(engine, sourceId), { operation: 'put_page', params: {
       slug: 'people/example', content: '---\ntitle: Example\ntype: note\n---\nExample evidence.', request_id: randomUUID() } });
+    await engine.setConfig('facts.dedup_veto', 'off'); // these claims differ in words, which by default keeps them apart (#13216)
     for (const [i, word] of ['alpha', 'beta', 'gamma'].entries()) {
       await engine.executeRaw(`INSERT INTO facts(source_id,entity_slug,fact,kind,source,visibility,confidence,valid_from,embedding,embedding_model,embedded_text_hash)
         VALUES($1,'people/example',$2,'fact','test','world',0.9,$3::timestamptz,$4::vector,'openai:text-embedding-3-large',md5($2))`,

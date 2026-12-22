@@ -22,6 +22,7 @@ const WORDS = ['alpha', 'beta', 'gamma'];
 const PAGE = (slug: string, privacy = '') => `---\ntitle: ${slug}\ntype: note\n${privacy}---\nExample evidence for ${slug}.`;
 
 async function seedFacts(engine: BrainEngine, sourceId: string, slug: string): Promise<void> {
+  await engine.setConfig('facts.dedup_veto', 'off'); // these claims differ in words, which by default keeps them apart (#13216)
   const [{ dims }] = await engine.executeRaw<{ dims: number }>(`SELECT atttypmod AS dims FROM pg_attribute WHERE attrelid='facts'::regclass AND attname='embedding'`);
   const vector = `[${[1, ...Array(Number(dims) - 1).fill(0)].join(',')}]`;
   for (let i = 0; i < 3; i++) {

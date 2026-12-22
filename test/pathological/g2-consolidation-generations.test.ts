@@ -83,6 +83,7 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
 
     test('a strict chain records each member before-state and repair generations restore reopens it', async () => {
       await withBrain(databaseUrl, async engine => {
+        await engine.setConfig('facts.dedup_veto', 'off'); // these claims differ in words, which by default keeps them apart (#13216)
         const claim = (where: string) => `Acme-example reports steady recurring revenue growth in its ${where}.`;
         const ids = [await seed(engine, claim('board deck'), '2026-01-15T00:00:00Z'), await seed(engine, claim('investor letter'), '2026-04-12T00:00:00Z'), await seed(engine, claim('call notes'), '2026-07-08T00:00:00Z')];
         const result = await runPhaseConsolidate(engine, {});

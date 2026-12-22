@@ -46,6 +46,7 @@ describe('owner-only lineage, read side (GST-3032 part 2)', () => {
     const chat = await page('imessage/chat-1', 'msgs', 'imessage');
     await page('people/alice-example', 'default');
     const old = new Date(Date.now() - 30 * 60 * 60 * 1000).toISOString();
+    await engine.setConfig('facts.dedup_veto', 'off'); // these claims differ in words, which by default keeps them apart (#13216)
     for (const word of ['alpha', 'beta', 'gamma']) {
       const [fact] = await engine.executeRaw<{ id: number }>(
         `INSERT INTO facts (source_id, entity_slug, fact, kind, source, valid_from, embedding, embedded_at, embedding_model, embedded_text_hash)
