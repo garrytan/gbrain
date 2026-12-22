@@ -143,17 +143,17 @@ function parseFramedJsonl(
   input: LibraryAdapterParseObjectInput,
 ): LibraryDocumentInput[] {
   const docs: LibraryDocumentInput[] = [];
-  let cut: { bytes: Buffer[]; frameStart: number; start: number } | null = null;
-  frames.forEach((frame, i) => {
+  let cut: { bytes: Buffer; frameStart: number; start: number } | null = null;
+  for (const [i, frame] of frames.entries()) {
     const buf = frame.decompressed;
     const isLast = i === frames.length - 1;
     for (let start = 0; start < buf.byteLength;) {
       const nl = buf.indexOf(0x0a, start);
       const piece = buf.subarray(start, nl === -1 ? buf.byteLength : nl);
-      const line: Buffer = cut ? Buffer.concat([...cut.bytes, piece]) : piece;
+      const line: Buffer = cut ? Buffer.concat([cut.bytes, piece]) : piece;
       const place: RecordPlace = { start: cut?.start ?? start, frame: { start: cut?.frameStart ?? frame.frameStart, end: frame.frameEnd } };
       if (nl === -1 && !isLast && !isWholeRecord(line)) {
-        cut = { bytes: [line], frameStart: place.frame!.start, start: place.start };
+        cut = { bytes: line, frameStart: place.frame!.start, start: place.start };
         break;
       }
       cut = null;
@@ -163,7 +163,8 @@ function parseFramedJsonl(
       if (nl === -1) break;
       start = nl + 1;
     }
-  });
+  }
+  if (cut) throw new Error('The archive ends in the middle of a record');
   return docs;
 }
 

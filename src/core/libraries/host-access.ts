@@ -3,12 +3,13 @@
  *
  * Answers the same question the library tools answer for a local stdio caller, for
  * callers that have no request context: the serve socket and OpenClaw's prompt
- * assembly. A configured member binding, owner or restriction always needs a live
- * grant; a binding that no longer resolves to a member gets nothing.
+ * assembly. On a brain that serves several people, or has a member binding,
+ * owner or restriction, it always takes a live grant; a binding that no longer resolves to a member gets nothing.
  */
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { readLiveMember, type MemberBindingVia } from '../engine-sql/access-control.ts';
+import { readRemotePolicyNow } from '../search/private-visibility.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { resolveAuthorizedLibraries } from './grants.ts';
 
@@ -37,14 +38,12 @@ export async function readHostLibrarySlugs(engine: AccessEngine, opts: {
   /** GBRAIN_ENFORCED_MEMBER: like a bound member, and never the owner. */
   enforcedMember?: string;
 } = {}): Promise<string[]> {
-  const [restricted, owner, configuredMember] = await Promise.all([
-    setting(engine, 'access.restrictions_present'),
-    setting(engine, 'access.owner_member'),
-    setting(engine, 'mcp.stdio_member'),
-  ]);
+  const [policy, configuredMember] = await Promise.all([readRemotePolicyNow(engine), setting(engine, 'mcp.stdio_member')]);
+  if (policy.servesUnknown) throw new Error('the access settings could not be read');
+  const owner = policy.ownerMember ?? null;
   const enforced = opts.enforcedMember !== undefined;
   const flagMember = (opts.enforcedMember ?? opts.stdioMember)?.trim() || null;
-  const governed = restricted === '1' || owner !== null || enforced || flagMember !== null || configuredMember !== null;
+  const governed = policy.restricted || owner !== null || policy.serves?.several === true || enforced || flagMember !== null || configuredMember !== null;
   const member = flagMember
     ? await boundMember(engine, 'member', flagMember)
     : configuredMember && !enforced

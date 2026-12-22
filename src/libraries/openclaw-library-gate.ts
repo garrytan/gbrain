@@ -1,7 +1,7 @@
 /**
  * OpenClaw prompt gate: before each model call, removes text of reference libraries
  * this host can no longer read. A conversation that never used a library costs one
- * small file check per session and no access lookup, so a brain without libraries is
+ * small folder check per call and no access lookup, so a brain without libraries is
  * never blocked. Node-loadable (no bun:* imports): it ships in the OpenClaw plugin.
  */
 import { createHash } from 'node:crypto';
@@ -17,10 +17,10 @@ const LOOKUP_TIMEOUT_MS = 600;
 const RECORD_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
 /**
- * Libraries whose text entered a session: when its first excerpt was written (null when
- * the message carried no time), and when each one's loss of access was first seen.
+ * One library whose text entered a session: when its first excerpt was written (null when
+ * the message carried no time), and when its loss of access was first seen.
  */
-interface SessionLibraries { firstAt: Record<string, number | null>; lostAt: Record<string, number> }
+interface UsedLibrary { firstAt: number | null; lostAt?: number }
 
 /** The libraries this host may read now, or null when that can't be determined. */
 export type ReadLibrarySlugs = () => Promise<ReadonlySet<string> | null>;
@@ -57,18 +57,28 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
   const readSlugs = deps.readSlugs ?? readLibrarySlugsForHost;
   const dir = deps.dir ?? (() => gbrainPath('library-sessions'));
   const now = deps.now ?? Date.now;
-  const fileFor = (sessionId: string) => join(dir(), `${createHash('sha256').update(sessionId).digest('hex').slice(0, 32)}.json`);
+  const sessionDir = (sessionId: string) => join(dir(), createHash('sha256').update(sessionId).digest('hex').slice(0, 32));
 
-  const save = (sessionId: string, record: SessionLibraries): void => {
+  /** One file per library, so two processes on one session never overwrite each other's libraries. */
+  const save = (sessionId: string, slug: string, used: UsedLibrary): void => {
     try {
-      const file = fileFor(sessionId);
-      mkdirSync(dir(), { recursive: true, mode: 0o700 });
+      const folder = sessionDir(sessionId);
+      mkdirSync(folder, { recursive: true, mode: 0o700 });
+      const file = join(folder, `${slug}.json`);
       const tmp = `${file}.tmp-${process.pid}`;
-      writeFileSync(tmp, JSON.stringify(record), { mode: 0o600 });
+      writeFileSync(tmp, JSON.stringify(used), { mode: 0o600 });
       renameSync(tmp, file);
       pruneRecords(dir(), now() - RECORD_TTL_MS);
     } catch (err) {
       console.warn(`[gbrain-context] could not save which reference libraries this session used: ${(err as Error).message}`);
+    }
+  };
+  const load = (sessionId: string): Map<string, UsedLibrary> => {
+    try {
+      return readRecords(sessionDir(sessionId));
+    } catch (err) {
+      console.warn(`[gbrain-context] could not read which reference libraries this session used: ${(err as Error).message}`);
+      return new Map();
     }
   };
 
@@ -76,51 +86,69 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
   return async function removeLostLibraryText<T extends ScrubMessage>(sessionId: string | null, lists: T[][]): Promise<T[][]> {
     const messages = lists[0] ?? [];
     const seen = librarySlugsInMessages(messages);
-    const record = sessionId ? readRecord(fileFor(sessionId)) : { firstAt: {}, lostAt: {} };
-    const slugs = [...new Set([...Object.keys(record.firstAt), ...seen.keys()])].sort();
-    if (slugs.length === 0) return lists;
-    const readable = await readSlugs();
-    const next: SessionLibraries = { firstAt: {}, lostAt: {} };
-    for (const slug of slugs) {
-      next.firstAt[slug] = slug in record.firstAt ? record.firstAt[slug]! : writtenAt(messages[seen.get(slug)!]!);
-      // An unknown answer removes the text for this call only; the next answer decides what is recorded.
-      const lostAt = readable?.has(slug) ? undefined : record.lostAt[slug] ?? (readable ? now() : undefined);
-      if (lostAt !== undefined) next.lostAt[slug] = lostAt;
+    const recorded = sessionId ? load(sessionId) : new Map<string, UsedLibrary>();
+    const used = new Map(recorded);
+    for (const [slug, i] of seen) {
+      if (used.has(slug)) continue;
+      const first: UsedLibrary = { firstAt: writtenAt(messages[i]!) };
+      used.set(slug, first);
+      if (sessionId) save(sessionId, slug, first);
     }
-    if (sessionId && JSON.stringify(next) !== JSON.stringify(record)) save(sessionId, next);
-    const lost = readable ? Object.keys(next.lostAt) : slugs;
-    const cuts = lost.map((slug) => ({
-      slug,
-      from: firstExcerptIndex(messages, slug in record.firstAt ? record.firstAt[slug]! : undefined, seen.get(slug)),
-      lostAt: next.lostAt[slug] ?? now(),
-    }));
+    if (used.size === 0) return lists;
+    const readable = await readSlugs();
+    const cuts: Array<{ slug: string; from: number; lostAt: number }> = [];
+    for (const [slug, { firstAt, lostAt }] of used) {
+      if (readable?.has(slug)) {
+        if (sessionId && lostAt !== undefined) save(sessionId, slug, { firstAt });
+        continue;
+      }
+      const since = lostAt ?? now();
+      // An unknown answer removes the text for this call only; the next answer decides what is recorded.
+      if (sessionId && readable && lostAt === undefined) save(sessionId, slug, { firstAt, lostAt: since });
+      const from = recorded.has(slug) ? firstPossibleReply(messages, firstAt) : seen.get(slug)!;
+      cuts.push({ slug, from, lostAt: since });
+    }
     return lists.map((list) => cuts.reduce<T[]>((acc, cut) => removeRevokedLibraryText(acc, cut), list));
   };
 }
 
-/** Where a library's text starts in these messages. Compaction can have dropped the first excerpt and kept replies about it. */
-function firstExcerptIndex(messages: readonly ScrubMessage[], recordedAt: number | null | undefined, seenAt: number | undefined): number {
-  if (recordedAt === undefined) return seenAt ?? 0;
-  if (recordedAt !== null) {
-    const i = messages.findIndex((m) => !isSummaryRole(m.role) && (writtenAt(m) ?? Number.NEGATIVE_INFINITY) >= recordedAt);
-    return Math.min(i < 0 ? 0 : i, seenAt ?? Number.POSITIVE_INFINITY);
-  }
-  return messages.some((m) => isSummaryRole(m.role)) ? 0 : seenAt ?? 0;
+/**
+ * Index after the last message known to be older than the library's first excerpt.
+ * Compaction or trimming can have dropped that excerpt and kept replies about it.
+ */
+function firstPossibleReply(messages: readonly ScrubMessage[], firstAt: number | null): number {
+  if (firstAt === null) return 0;
+  return messages.findLastIndex((m) => !isSummaryRole(m.role) && (writtenAt(m) ?? Number.POSITIVE_INFINITY) < firstAt) + 1;
 }
 
-function readRecord(file: string): SessionLibraries {
+function readRecords(folder: string): Map<string, UsedLibrary> {
+  let names: string[];
   try {
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<SessionLibraries>;
-    return { firstAt: parsed.firstAt ?? {}, lostAt: parsed.lostAt ?? {} };
+    names = readdirSync(folder);
   } catch (err) {
-    if ((err as { code?: string } | null)?.code !== 'ENOENT') console.warn(`[gbrain-context] ignoring an unreadable reference library record: ${(err as Error).message}`);
-    return { firstAt: {}, lostAt: {} };
+    if ((err as { code?: string } | null)?.code === 'ENOENT') return new Map();
+    throw err;
+  }
+  const out = new Map<string, UsedLibrary>();
+  for (const name of names.sort()) {
+    if (name.endsWith('.json')) out.set(name.slice(0, -'.json'.length), readRecord(join(folder, name)));
+  }
+  return out;
+}
+
+/** An unreadable record still names its library: treat its text as possibly anywhere. */
+function readRecord(file: string): UsedLibrary {
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<UsedLibrary>;
+    return { firstAt: parsed.firstAt ?? null, ...(typeof parsed.lostAt === 'number' ? { lostAt: parsed.lostAt } : {}) };
+  } catch { // silent-read-ok: firstAt null is the typed "unknown start", which removes more text, never less
+    return { firstAt: null };
   }
 }
 
 function pruneRecords(dir: string, olderThan: number): void {
   for (const name of readdirSync(dir)) {
     const file = join(dir, name);
-    if ((statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? Number.POSITIVE_INFINITY) < olderThan) rmSync(file, { force: true });
+    if ((statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? Number.POSITIVE_INFINITY) < olderThan) rmSync(file, { force: true, recursive: true });
   }
 }

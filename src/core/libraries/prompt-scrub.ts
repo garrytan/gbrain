@@ -5,8 +5,9 @@
  * Replaced: results that carried an excerpt, assistant messages written between the
  * first excerpt and the moment the loss of access was first seen (they can paraphrase
  * it), and compaction summaries of the session. Kept: the user's messages, everything
- * before the first excerpt, unrelated tool results, and replies written afterwards,
- * which the model wrote without the removed text.
+ * before the first excerpt, unrelated tool results, and replies to anything that arrived
+ * after the loss, which the model wrote without the removed text. The first reply after
+ * the loss is removed too: it may answer a prompt that was already on its way.
  */
 import { extractLibrarySlugsFromText, hasLibraryQuoteFence } from './envelope-markers.ts';
 import { LibraryMarkTracker } from './session-mark.ts';
@@ -76,7 +77,7 @@ function carriesExcerpt(v: unknown, slug: string): boolean {
   try {
     const text = typeof v === 'string' ? v : JSON.stringify(v) ?? '';
     return hasLibraryQuoteFence(text) && extractLibrarySlugsFromText(text).includes(slug);
-  } catch {
+  } catch { // silent-read-ok: a value JSON can't write never reaches the model either
     return false;
   }
 }
@@ -92,13 +93,14 @@ export function removeRevokedLibraryText<T extends ScrubMessage>(messages: reado
   /** When the loss of access was first seen in this session, in epoch milliseconds. */
   lostAt: number;
 }): T[] {
+  let answersLaterMessage = false;
   return messages.map((m, i) => {
     if (isSummaryRole(m.role)) return { ...m, ...('summary' in m ? { summary: LIBRARY_TEXT_REMOVED } : {}), ...('content' in m ? { content: LIBRARY_TEXT_REMOVED } : {}) } as T;
     if (i < opts.from) return m;
     if (m.role === 'assistant') {
-      const at = writtenAt(m);
-      return at !== null && at >= opts.lostAt ? m : withoutAssistantText(m) as T;
+      return answersLaterMessage ? m : withoutAssistantText(m) as T;
     }
+    if ((writtenAt(m) ?? Number.NEGATIVE_INFINITY) >= opts.lostAt) answersLaterMessage = true;
     const toolBearing = isToolRole(m.role) || (m.role === 'user' && Array.isArray(m.content) && m.content.some((b) => isRec(b) && typeof b.type === 'string' && isToolResult(b.type)));
     return toolBearing && carriesExcerpt(m, opts.slug) ? withoutExcerpts(m, opts.slug) as T : m;
   });

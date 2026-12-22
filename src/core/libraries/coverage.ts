@@ -32,7 +32,7 @@ export interface QuerySignals {
 
 const MAX_FTS_TOKENS = 32;
 const MAX_PREFIX_WILDCARDS = 3;
-const MAX_FTS_EXCLUSIONS = 8;
+const MAX_FTS_EXCLUSIONS = 32;
 
 /**
  * Sanitize an arbitrary natural-language query into a safe, bounded SQLite FTS5
@@ -41,7 +41,7 @@ const MAX_FTS_EXCLUSIONS = 8;
  */
 export function buildBoundedFts5Query(rawQuery: string): QuerySignals {
   const excluded: string[] = [];
-  const wanted = rawQuery.normalize('NFC').replace(/(^|[\s(])-(?:"([^"]{1,120})"|([\p{L}\p{N}_][\p{L}\p{N}_'-]*))/gu, (_m, lead: string, phrase?: string, word?: string) => {
+  const wanted = rawQuery.normalize('NFC').replace(/(^|[\s(])-(?:"([^"]{1,120})"|([\p{L}_][\p{L}\p{N}_'-]*))/gu, (_m, lead: string, phrase?: string, word?: string) => {
     const text = (phrase ?? word ?? '').replace(/[^\p{L}\p{N}_'-]+/gu, ' ').trim().toLowerCase();
     if (text && excluded.length < MAX_FTS_EXCLUSIONS) excluded.push(`"${text}"`);
     return lead;

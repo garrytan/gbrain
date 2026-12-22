@@ -189,6 +189,12 @@ describe.each(LANES)('%s', (_name, read) => {
   test('covers the gbrain CLI run from a shell, and no other shell command', async () => {
     const viaCli = (await read(session('Bash', { command: 'gbrain query "camps" --json' }, EXCERPT))).join('\n');
     expect(viaCli).not.toContain(PARAPHRASE);
+    for (const command of ['gbrain --brain host query camps', 'cd /tmp && /usr/local/bin/gbrain --timeout 5s --json search camps', 'bun src/cli.ts query camps', '"gbrain" query camps']) {
+      expect((await read(session('Bash', { command }, EXCERPT))).join('\n')).not.toContain(PARAPHRASE);
+    }
+    expect((await read(session('exec', { command: ['gbrain', 'query', 'camps'] }, EXCERPT))).join('\n')).not.toContain(PARAPHRASE);
+    const viaRepo = (await read(session('Bash', { command: 'cd gbrain && rg query test/fixtures' }, EXCERPT))).join('\n');
+    expect(viaRepo).toContain(PARAPHRASE);
     const viaCat = (await read(session('Bash', { command: 'cat test/fixtures/example.txt' }, EXCERPT))).join('\n');
     expect(viaCat).toContain(PARAPHRASE);
   });
@@ -202,6 +208,44 @@ test('Claude Code: a library result moved to a side file still marks the session
   const path = write(claude(session('mcp__gbrain__query', { query: 'camps' }, `<persisted-output>\nOutput too large. Full output saved to: ${side}\n</persisted-output>`)), 'spilled.jsonl');
   expect((await viaAdapter(claudeCodeAdapter, path)).join('\n')).not.toContain(PARAPHRASE);
   expect(turnsOf(parseTranscript(path)).join('\n')).not.toContain(PARAPHRASE);
+});
+
+test('Claude Code: a side-file path with a space in it is still read', async () => {
+  const sideDir = join(dir, 'spilled two', 'tool-results');
+  mkdirSync(sideDir, { recursive: true });
+  const side = join(sideDir, 'tu 2.txt');
+  writeFileSync(side, EXCERPT);
+  const path = write(claude(session('mcp__gbrain__query', { query: 'camps' }, `<persisted-output>\nOutput too large. Full output saved to: ${side}\n\nPreview: 1 result\n</persisted-output>`)), 'spilled two.jsonl');
+  expect((await viaAdapter(claudeCodeAdapter, path)).join('\n')).not.toContain(PARAPHRASE);
+});
+
+describe('output of a gbrain command that keeps running', () => {
+  const late = (start: string, notice: string, fetch: { call: string; input: unknown }, command = 'gbrain query camps'): Step[] => [
+    { user: 'Where do I like to sit?' },
+    { assistant: BEFORE },
+    { call: start, input: { command, cmd: command }, result: notice },
+    { ...fetch, result: EXCERPT },
+    { assistant: PARAPHRASE },
+  ];
+  test.each([
+    ['Codex', codex, 'exec_command', 'Process running with session ID 4821', { call: 'write_stdin', input: { session_id: 4821, chars: '' } }],
+    ['Claude Code task', claude, 'Bash', 'Command running in background with ID: b7f21a', { call: 'TaskOutput', input: { task_id: 'b7f21a', block: true } }],
+    ['Claude Code output file', claude, 'Bash', 'Command running in background with ID: b7f21a. Output is being written to: /tmp/tasks/b7f21a.output', { call: 'Read', input: { file_path: '/tmp/tasks/b7f21a.output' } }],
+    ['OpenClaw', openclaw, 'exec', 'Command still running (session tidal-reef, pid 912).', { call: 'process', input: { action: 'poll', sessionId: 'tidal-reef' } }],
+  ] as const)('%s: fetching it later marks the session', async (_n, build, start, notice, fetch) => {
+    const adapter = build === codex ? codexAdapter : build === claude ? claudeCodeAdapter : openclawAdapter;
+    const read = async (steps: Step[]) => (await viaAdapter(adapter, write(build(steps)))).join('\n');
+    const out = await read(late(start, notice, fetch));
+    expect(out).toContain(BEFORE);
+    expect(out).not.toContain(PARAPHRASE);
+    expect(await read(late(start, notice, fetch, 'cat example.txt'))).toContain(PARAPHRASE);
+  });
+});
+
+test('OpenClaw: a bounded read and a full read agree on a shell command that only printed a file', () => {
+  const filler: Step[] = Array.from({ length: 40 }, (_, i) => ({ user: `filler question ${i} ${'y'.repeat(200)}` }));
+  const path = write(openclaw([...session('exec', { command: 'cat example.txt' }, EXCERPT), ...filler, { assistant: PARAPHRASE }]));
+  expect(turnsOf(readOpenclawBoundaryTail(path, { maxBytes: 4096 })).join('\n')).toContain(PARAPHRASE);
 });
 
 test('Claude Code: a side-file path outside the session folder is never opened', async () => {
@@ -232,6 +276,16 @@ describe('Hermes', () => {
     expect(out).toContain(BEFORE);
     expect(out).toContain(OWN_WORDS);
     expect(out).toContain(LIBRARY_REPLY_WITHHELD);
+    expect(out).not.toContain(PARAPHRASE);
+  });
+
+  test('an excerpt stored without a time withholds every reply, because its place is unknown', async () => {
+    const path = hermesDb([{ id: 'h-undated', steps: session('mcp_gbrain_query', {}, EXCERPT) }]);
+    const db = new Database(path);
+    db.run("UPDATE messages SET timestamp = 0 WHERE role = 'tool'");
+    db.close();
+    const out = (await viaAdapter(hermesAdapter, path)).join('\n');
+    expect(out).toContain(OWN_WORDS);
     expect(out).not.toContain(PARAPHRASE);
   });
 

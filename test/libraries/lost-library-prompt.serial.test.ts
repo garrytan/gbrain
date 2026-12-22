@@ -17,6 +17,7 @@ import { LIBRARY_TEXT_REMOVED } from '../../src/core/libraries/prompt-scrub.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { createLibraryPromptGate } from '../../src/libraries/openclaw-library-gate.ts';
 import { attachLibraryHost, disconnectLibraryHost, grantLibraryHost, revokeLibraryHost } from '../../src/libraries/runtime.ts';
+import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { bindResolveIpcForServe } from '../../src/mcp/resolve-ipc-binding.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from '../helpers/test-backends.ts';
@@ -117,8 +118,8 @@ for (const backend of testBackends()) {
       expect(out.slice(0, 3)).toEqual([...BEFORE, history[2]!] as never);
       expect(out.at(-1)).toEqual(FOLLOW_UP as never);
 
-      const answer: Msg = { role: 'assistant', content: [{ type: 'text', text: 'I cannot open that library now.' }], timestamp: Date.now() + 1000 };
-      const later = await assemble(sid, [...history, FOLLOW_UP, answer, { role: 'user', content: 'Fine.', timestamp: Date.now() + 2000 }]);
+      const answer: Msg = { role: 'assistant', content: [{ type: 'text', text: 'You are welcome.' }], timestamp: Date.now() + 2000 };
+      const later = await assemble(sid, [...history, FOLLOW_UP, { role: 'user', content: 'Never mind, thanks.', timestamp: Date.now() + 1000 }, answer]);
       expect(later).toContainEqual(answer as never);
       expect(JSON.stringify(later)).not.toContain('canvas-tents');
     }, 60_000);
@@ -143,7 +144,7 @@ for (const backend of testBackends()) {
       await assemble(sid, [...BEFORE, ...consulted('compacted', 'jute')]);
       await disconnect('compacted');
       const out = await assemble(sid, [
-        { role: 'compactionSummary', summary: 'They slept in jute-tents.', timestamp: T0 + 10 },
+        { role: 'compactionSummary', content: undefined, summary: 'They slept in jute-tents.', timestamp: T0 + 10 },
         BEFORE[1]!,
         { role: 'assistant', content: [{ type: 'text', text: 'As I said, jute-tents.' }], timestamp: T0 + 20 },
         FOLLOW_UP,
@@ -162,6 +163,29 @@ for (const backend of testBackends()) {
       await attach('back-again');
       expect(JSON.stringify(await assemble(sid, history))).toContain('hemp-tents');
     }, 60_000);
+
+    test('the host answer matches what the library tools list for the same local caller', async () => {
+      await attach('parity-private');
+      await attach('parity-granted', 'grant_only');
+      await engine.executeRaw(`INSERT INTO access_members (id) VALUES ('parity-reader'), ('parity-owner') ON CONFLICT DO NOTHING`);
+      await grantLibraryHost(engine, 'parity-granted', 'member:parity-reader');
+      const keys = ['access.serves', 'access.owner_member', 'access.restrictions_present', 'mcp.stdio_member'];
+      const listed = async (stdioMember?: string): Promise<string[]> => {
+        const res = await dispatchToolCall(engine, 'library_list', {}, { remote: true, transport: 'stdio', sourceId: 'default', ...(stdioMember ? { stdioMember } : {}) });
+        const body = JSON.parse((res.content[0] as { text: string }).text) as { libraries?: Array<{ library_slug: string }> };
+        return (body.libraries ?? []).map((l) => l.library_slug).filter((s) => s.startsWith('parity-')).sort();
+      };
+      const seen = new Set<string>();
+      for (const serves of [null, 'several']) for (const owner of [null, 'parity-owner']) for (const restricted of [null, '1'])
+        for (const configured of [null, 'parity-reader', 'parity-owner', 'nobody-here']) for (const flag of [undefined, 'parity-reader', 'parity-owner']) {
+          for (const [i, v] of [serves, owner, restricted, configured].entries()) await (v === null ? engine.unsetConfig(keys[i]!) : engine.setConfig(keys[i]!, v));
+          const host = (await readHostLibrarySlugs(engine, flag ? { stdioMember: flag } : {})).filter((s) => s.startsWith('parity-')).sort();
+          expect({ serves, owner, restricted, configured, flag, slugs: host }).toEqual({ serves, owner, restricted, configured, flag, slugs: await listed(flag) });
+          seen.add(host.join());
+        }
+      for (const k of keys) await engine.unsetConfig(k);
+      expect([...seen].sort()).toEqual(['', 'parity-granted', 'parity-private']);
+    }, 120_000);
 
     test('a bound member reads a granted library until the grant is revoked; an unbound host on a restricted brain reads none', async () => {
       await attach('members-only', 'grant_only');
@@ -221,11 +245,45 @@ describe('the library prompt gate', () => {
     expect(await gate(null, [BEFORE])).toEqual([BEFORE]);
   });
 
+  test('two processes on one session both keep the libraries they saw', async () => {
+    const release: Array<() => void> = [];
+    const slow = createLibraryPromptGate({ readSlugs: () => new Promise((r) => { release.push(() => r(new Set(['one', 'two']))); }), dir: () => dir });
+    const first = slow('s', [consulted('one', 'wool')]);
+    const other = createLibraryPromptGate({ readSlugs: async () => new Set(['one', 'two']), dir: () => dir });
+    await other('s', [[...consulted('one', 'wool'), ...consulted('two', 'silk', 10)]]);
+    release.forEach((r) => r());
+    await first;
+    const later = createLibraryPromptGate({ readSlugs: async () => new Set(['one']), dir: () => dir });
+    const compacted: Msg[] = [
+      { role: 'compactionSummary', content: undefined, summary: 'They slept in silk-tents.', timestamp: T0 + 20 },
+      { role: 'assistant', content: 'As I said, silk-tents.', timestamp: T0 + 21 },
+    ];
+    expect(JSON.stringify(await later('s', [compacted]))).not.toContain('silk-tents');
+  });
+
+  test('replies without a time are removed once the excerpt they may repeat is gone from the history', async () => {
+    let answer = new Set(['camp-news']);
+    const gate = createLibraryPromptGate({ readSlugs: async () => answer, dir: () => dir });
+    await gate('s', [[...BEFORE, ...consulted('camp-news', 'canvas')]]);
+    answer = new Set();
+    const trimmed: Msg[] = [BEFORE[0]!, BEFORE[1]!, { role: 'assistant', content: 'As I said, canvas-tents.' }, FOLLOW_UP];
+    const [out] = await gate('s', [trimmed]);
+    expect(JSON.stringify(out)).not.toContain('canvas-tents');
+    expect(out!.slice(0, 2)).toEqual(BEFORE);
+  });
+
+  test('an unusable gbrain home never blocks a conversation', async () => {
+    const gate = createLibraryPromptGate({ readSlugs: async () => new Set(['camp-news']), dir: () => { throw new Error('bad home'); } });
+    expect(await gate('s', [BEFORE])).toEqual([BEFORE]);
+    expect(await gate('s', [consulted('camp-news', 'canvas')])).toEqual([consulted('camp-news', 'canvas')]);
+  });
+
   test('records hold library names and times only', async () => {
     const gate = createLibraryPromptGate({ readSlugs: async () => new Set(['camp-news']), dir: () => dir });
     await gate('session/../with odd id', [consulted('camp-news', 'canvas')]);
-    const files = readdirSync(dir);
-    expect(files).toHaveLength(1);
-    expect(JSON.parse(await Bun.file(join(dir, files[0]!)).text())).toEqual({ firstAt: { 'camp-news': T0 + 2 }, lostAt: {} });
+    const [folder, ...others] = readdirSync(dir);
+    expect(others).toEqual([]);
+    expect(readdirSync(join(dir, folder!))).toEqual(['camp-news.json']);
+    expect(JSON.parse(await Bun.file(join(dir, folder!, 'camp-news.json')).text())).toEqual({ firstAt: T0 + 2 });
   });
 });

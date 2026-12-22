@@ -19,6 +19,8 @@ const openclaw = (): ScrubMessage[] => [
   { role: 'toolResult', toolCallId: 'c2', toolName: 'write', content: [{ type: 'text', text: 'saved 12 bytes' }], timestamp: at(5) },
   { role: 'user', content: 'What did it say?', timestamp: at(6) },
   { role: 'assistant', content: [{ type: 'text', text: 'I can no longer open that library.' }], timestamp: at(8) },
+  { role: 'user', content: 'All right, thanks.', timestamp: at(9) },
+  { role: 'assistant', content: [{ type: 'text', text: 'Happy to help.' }], timestamp: at(10) },
 ];
 
 describe('removeRevokedLibraryText', () => {
@@ -35,7 +37,12 @@ describe('removeRevokedLibraryText', () => {
     expect(out[1]).toEqual(msgs[1]!);
     expect(out[5]).toEqual(msgs[5]!);
     expect(out[6]).toEqual(msgs[6]!);
-    expect(out[7]).toEqual(msgs[7]!);
+    expect(out.slice(8)).toEqual(msgs.slice(8));
+  });
+
+  test('removes a reply that finished after the loss but may answer an earlier prompt', () => {
+    const msgs: ScrubMessage[] = [...openclaw().slice(0, 4), { role: 'assistant', content: 'People slept in tents.', timestamp: at(9) }];
+    expect(JSON.stringify(removeRevokedLibraryText(msgs, { slug: 'sf-call-1906', from: 3, lostAt: at(7) }))).not.toContain('tents');
   });
 
   test('keeps each tool call paired with its result', () => {

@@ -499,6 +499,9 @@ function parseHermesSession(
   const library = new LibraryMarkTracker();
   if (effectiveParent && dedupCache.libraryMarked.has(effectiveParent)) library.inherit();
 
+  // Undated rows sort last, so an undated library result can't be placed: treat it as the first.
+  for (const m of rows) if (m.role === 'tool' && !epochToIso(m.timestamp)) library.observe(m);
+
   for (const m of rows) {
     const ts = epochToIso(m.timestamp);
     const isDated = ts.length > 0;

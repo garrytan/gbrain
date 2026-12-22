@@ -74,6 +74,8 @@ describe('records that cross gzip members', () => {
   test('a damaged record still fails the index instead of being skipped', () => {
     const bytes = split(`${ROWS[0]}\n${ROWS[1]!.slice(0, 40)}\n${ROWS[2]}\n`, 50);
     expect(() => wikiRevisionAdapter.parseObject({ librarySlug: 'x', objectKey: 'k', objectSha256: '0'.repeat(64), framing: 'gzip_members', bytes })).toThrow();
+    const cutShort = Buffer.concat([split(`${ROWS[0]}\n${ROWS[1]!.slice(0, 40)}`, 50), gzipSync(Buffer.alloc(0))]);
+    expect(() => wikiRevisionAdapter.parseObject({ librarySlug: 'x', objectKey: 'k', objectSha256: '0'.repeat(64), framing: 'gzip_members', bytes: cutShort })).toThrow('middle of a record');
   });
 
   test('indexes after an interruption, and reopens every citation from the original archive', async () => {
@@ -105,10 +107,11 @@ describe('excluded words in a library search', () => {
     expect(await titles('refugees -Oakland')).toEqual(withoutThree);
     expect(await titles('refugees -"san francisco"')).toEqual(['Relief Depot 3 — History']);
     expect(await titles('-oakland')).toEqual([]);
+    expect(await titles(`refugees ${Array.from({ length: 10 }, (_, i) => `-word${'abcdefghij'[i]}`).join(' ')} -oakland`)).toEqual(withoutThree);
   }, 60_000);
 
   test('hyphens inside words, dashes between words and FTS syntax are not exclusions', () => {
-    for (const q of ['Hetch-Hetchy water', 'refugees - oakland', 'April 18-20 relief']) {
+    for (const q of ['Hetch-Hetchy water', 'refugees - oakland', 'April 18-20 relief', 'temperature -20']) {
       expect(buildBoundedFts5Query(q).sanitizedFtsQuery).not.toContain('NOT');
     }
     expect(buildBoundedFts5Query('refugees -oak"land) OR (x').sanitizedFtsQuery).not.toMatch(/\)\s*OR\s*\(/);

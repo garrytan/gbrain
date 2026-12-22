@@ -9,8 +9,10 @@ import type { LibraryMarkTracker } from '../core/libraries/session-mark.ts';
 const SIDE_FILE_MAX_BYTES = 8 * 1024 * 1024;
 const CHUNK_BYTES = 1024 * 1024;
 const NEWLINE = 0x0a;
-/** A skipped line without any of these can't be, or lead to, a library result. */
-const RELEVANT = ['gbrain', 'saved to', 'query"', 'search"', 'recall"', 'library_cite"'];
+/** Tool calls and "still running" notices are short; a longer line matters only when it names gbrain or a side file. */
+const BULKY_LINE_BYTES = 64 * 1024;
+/** A skipped range without any of these holds no library result and no call that leads to one. */
+const RELEVANT = ['gbrain', 'saved to', 'written to'];
 
 /** Reads a side file only inside the session's own folder (`<transcript without .jsonl>/`). */
 export function sessionSideFileReader(transcriptPath: string): (path: string) => string | null {
@@ -29,11 +31,12 @@ export function sessionSideFileReader(transcriptPath: string): (path: string) =>
   };
 }
 
-/** Shows the tracker every relevant record that starts in `[from, to)`, including one the range's end cuts in two. */
+/** Shows the tracker every record that starts in `[from, to)`, including one the range's end cuts in two. */
 export function observeSkippedRange(path: string, from: number, to: number, tracker: LibraryMarkTracker): void {
   if (to <= from || tracker.marked) return;
   const fd = openSync(path, 'r');
   try {
+    if (!rangeMentions(fd, from, to, RELEVANT)) return;
     let offset = from;
     let lineStart = from;
     let pending: Buffer[] = [];
@@ -61,8 +64,19 @@ export function observeSkippedRange(path: string, from: number, to: number, trac
   }
 }
 
+function rangeMentions(fd: number, from: number, to: number, words: readonly string[]): boolean {
+  const overlap = Math.max(...words.map((w) => w.length)) - 1;
+  const chunk = Buffer.allocUnsafe(CHUNK_BYTES);
+  for (let at = from; at < to; at += CHUNK_BYTES - overlap) {
+    const n = readSync(fd, chunk, 0, CHUNK_BYTES, at);
+    if (n === 0) return false;
+    if (words.some((w) => chunk.subarray(0, n).includes(w))) return true;
+  }
+  return false;
+}
+
 function observeLine(line: Buffer, tracker: LibraryMarkTracker): void {
-  if (!RELEVANT.some((s) => line.includes(s))) return;
+  if (line.length > BULKY_LINE_BYTES && !RELEVANT.some((w) => line.includes(w))) return;
   let entry: unknown;
   try {
     entry = JSON.parse(line.toString('utf8'));
