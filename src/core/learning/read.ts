@@ -43,16 +43,16 @@ export interface LearnedItem {
 
 /**
  * The live filters for one caller, resolved once per read: whether facts are world-only, whether the provenance policy
- * applies, the page read policy over the two page aliases the queries use, and whether the caller reads the whole
+ * applies, the page read policy over the three page aliases the queries use, and whether the caller reads the whole
  * ledger (a trusted local caller or the brain owner), which decides whether counts may include what it cannot read.
  */
-export interface CallerFilters { worldOnly: boolean; excludePrivate: boolean; pages: { p: string; lp: string }; full: boolean }
+export interface CallerFilters { worldOnly: boolean; excludePrivate: boolean; pages: { p: string; lp: string; cp: string }; full: boolean }
 
 export async function callerFilters(engine: BrainEngine, ctx: OperationContext): Promise<CallerFilters> {
   const remoteRead = appliesRemoteReadPolicy(ctx.remote);
   const excludePrivate = await resolveExcludePrivatePages(engine, ctx.remote);
   const policy = async (alias: string) => remoteRead ? await remoteReadPolicySql(engine, alias) : excludePrivate ? privatePagesFilterForCaller(alias) : 'TRUE';
-  return { worldOnly: worldOnlyFacts(ctx.remote), excludePrivate, pages: { p: await policy('p'), lp: await policy('lp') }, full: !remoteRead || callerIsOwner() };
+  return { worldOnly: worldOnlyFacts(ctx.remote), excludePrivate, pages: { p: await policy('p'), lp: await policy('lp'), cp: await policy('cp') }, full: !remoteRead || callerIsOwner() };
 }
 
 const iso = (col: string) => `to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
@@ -110,7 +110,9 @@ function queries(f: CallerFilters): Array<{ kinds: LearningKind[]; sql: string }
        WHERE d.status = 'pending'
          AND ${liveFactSql('n', f)} AND ${liveFactSql('o', f)}
        ORDER BY li.created_at DESC, li.id DESC LIMIT $4` },
-    { kinds: ['promise_found'], sql: `${windowed("'promise_found'", 'open_loops')} SELECT ${ITEM_COLUMNS}, l.id AS loop_id, l.summary, l.counterparty_slug, l.page_slug, l.thread_id
+    { kinds: ['promise_found'], sql: `${windowed("'promise_found'", 'open_loops')} SELECT ${ITEM_COLUMNS}, l.id AS loop_id, l.summary, l.page_slug, l.thread_id,
+             CASE WHEN NOT EXISTS (SELECT 1 FROM pages cp WHERE cp.source_id = COALESCE(l.counterparty_source_id, l.source_id) AND cp.slug = l.counterparty_slug AND (${f.pages.cp}) IS NOT TRUE)
+                  THEN l.counterparty_slug END AS counterparty_slug
         FROM li JOIN LATERAL (SELECT * FROM open_loops l WHERE l.id = li.target_id OFFSET 0) l ON TRUE
        WHERE l.status = 'open'
          AND (l.page_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages lp WHERE lp.source_id = l.source_id AND lp.slug = l.page_slug

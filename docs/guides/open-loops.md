@@ -98,12 +98,12 @@ on a federated brain the Gmail source holds the threads while
 in the mail's own source first and then across sources by identity only. In
 the mail's own source the address decides: the promise goes to the one page
 that has it in `email`, `emails` or `aliases`. The name is used only when no
-address was given, so of two contacts called Alex Example each gets their
-own promises, and a stranger who signs "Robin" never lands on the card of the
-Robin you know; that loop keeps the address and `gbrain waiting` lists it
-under it. Across sources a page is found by
-the exact email address as an alias of one page in one other source, or an
-`entity_identities` group whose canonical member sits elsewhere. A display
+address was given and only one person has it, so of two contacts called Alex
+Example each gets their own promises, and a stranger who signs "Robin" never
+lands on the card of the Robin you know. A promise that matches nobody keeps
+the address or the name it was given, and `gbrain waiting` shows it. Across
+sources a page is found by the exact email address as an alias of one page in
+one other source, or an `entity_identities` group whose canonical member sits elsewhere. A display
 name alone never crosses a source and a tie stays unresolved, so a loop is
 either attached to a real page or carries no counterparty page at all. The
 loop row records which source that page is in (`counterparty_source_id`),

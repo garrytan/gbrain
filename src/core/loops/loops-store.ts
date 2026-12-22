@@ -32,6 +32,8 @@ export interface LoopEvidence {
   message_id?: string;
   page_slug?: string;
   quote?: string;
+  /** The other person's name as the mail gave it, kept when the loop has neither a page nor an address. */
+  name?: string;
 }
 
 export interface OpenLoopUpsert {

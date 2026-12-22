@@ -32,8 +32,7 @@ import { isCalendarSystemMail, isNoiseSender, sha8 } from './google-render.ts';
 import { hasBulkCategory } from './gmail-categories.ts';
 import { isExcludedByLabels, loadLoopsExclusionPolicy, NO_EXCLUSION, pageLabelIds, type LoopsExclusionPolicy } from './loops-exclusion.ts';
 import { bareAddress, hasExcludedGmailPageLabel, isExcludedGmailMessage, isUnsentGmailDraft, type GmailMessageMeta, type GmailThreadData } from './types.ts';
-import { ownSourceCounterparty, resolveCounterparty, type ResolvedCounterparty } from './counterparty.ts';
-import { identityEmailKey } from '../ops/whois.ts';
+import { givenAddress, ownSourceCounterparty, resolveCounterparty, type OwnSourceMatch, type ResolvedCounterparty } from './counterparty.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { deriveTrust } from '../trust/taint.ts';
 import { applyGateDecision, derivedGateConfig, derivedGateInput } from '../trust/derived-gate.ts';
@@ -723,11 +722,11 @@ export async function runLoopsExtract(
     rethrowIfAborted(signal, 'loops_extract aborted');
     const loopType: LoopType =
       c.direction === 'owed_by_me' ? 'commitment_owed_by_me' : 'commitment_owed_to_me';
-    const person = { name: c.counterparty_name, email: c.counterparty_email };
-    // The fact goes to the page the loop goes to in this source; with no such page it is kept under the address, never
-    // under a name that another person here may carry (#13293).
-    const counterpartyRef = await ownSourceCounterparty(engine, payload.sourceId, person).catch(() => null)
-      ?? (identityEmailKey(c.counterparty_email) || c.counterparty_name || c.counterparty_email || null);
+    const person = { name: c.counterparty_name.trim(), email: givenAddress(c.counterparty_email) };
+    // The fact goes to the page the loop goes to in this source. An address no page has names nobody: handing the
+    // address or the name to the fact writer would let its looser match pick another person (#13293).
+    const own: OwnSourceMatch = await ownSourceCounterparty(engine, payload.sourceId, person).catch(() => ({ slug: null, tied: true }));
+    const counterpartyRef = own.slug ?? (own.tied || person.email ? null : person.name || null);
 
     // Projection 1 — facts row (fence-first, deduped/superseding).
     const factId = await projectCommitmentFact(engine, {
@@ -746,13 +745,15 @@ export async function runLoopsExtract(
     // phantom slug on the loop row would group `gbrain waiting` under a
     // person that doesn't exist and miss every entity-card lookup.
     let counterparty: ResolvedCounterparty | null = null;
-    if (counterpartyRef) {
+    if (person.email || person.name) {
       try {
         counterparty = await resolveCounterparty(engine, payload.sourceId, person);
       } catch {
         /* resolution is best-effort */
       }
     }
+
+    const nameOnly = !counterparty && !person.email ? person.name : '';
 
     pendingUpserts.push({
       loopType,
@@ -764,9 +765,9 @@ export async function runLoopsExtract(
         loopType,
         counterpartySlug: counterparty?.slug ?? null,
         counterpartySourceId: counterparty?.sourceId ?? null,
-        counterpartyEmail: c.counterparty_email || null,
+        counterpartyEmail: person.email,
         summary: c.text,
-        evidence: [{ page_slug: payload.slug, ...(c.quote ? { quote: c.quote } : {}) }],
+        evidence: [{ page_slug: payload.slug, ...(c.quote ? { quote: c.quote } : {}), ...(nameOnly ? { name: nameOnly.slice(0, 200) } : {}) }],
         threadId,
         pageSlug: payload.slug,
         dueAt: c.due_iso ? `${c.due_iso}T23:59:59Z` : null,

@@ -24,6 +24,7 @@ import type { Action, Notice } from '../agent-output.ts';
 import { hostFix, invalidParam, opTransport, paramUse, readFix } from './op-fix.ts';
 import { resolveRequestedScope, sourceScopeOpts } from './context.ts';
 import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
+import { remoteReadPolicySql } from '../persistence/page-visibility.ts';
 import { validateSourceId } from '../utils.ts';
 import { isGmailHoldKey } from '../google/types.ts';
 import { closedLoopWithActiveFact, retireLoopFact } from '../persistence/loop-fact-retirement.ts';
@@ -241,6 +242,8 @@ interface LoopView {
   last_activity_at: string;
   counterparty_slug: string | null;
   counterparty_email: string | null;
+  /** The name the mail gave, when the loop has neither a page nor an address. */
+  counterparty_name?: string;
   detector: string;
   confidence: number;
   page_slug: string | null;
@@ -264,6 +267,8 @@ function loopView(l: OpenLoopRow, trusted: boolean, deepLinks: Map<string, strin
     confidence: l.confidence,
     page_slug: l.page_slug,
   };
+  const name = l.counterparty_slug || l.counterparty_email ? undefined : l.evidence.find((e) => e.name)?.name;
+  if (name) base.counterparty_name = name;
   if (trusted) {
     const q = l.evidence.find((e) => e.quote)?.quote;
     if (q) base.quote = q;
@@ -271,6 +276,28 @@ function loopView(l: OpenLoopRow, trusted: boolean, deepLinks: Map<string, strin
     if (link) base.deep_link = link;
   }
   return base;
+}
+
+/**
+ * #13293: a loop whose counterparty page this caller may not read is shown
+ * without it (the mail's own address stays), and is no answer to a
+ * `counterparty` filter that names that page.
+ */
+async function withoutHiddenCounterparties(ctx: OperationContext, loops: OpenLoopRow[], filter: string | undefined): Promise<OpenLoopRow[]> {
+  const named = loops.filter((l) => l.counterparty_slug !== null);
+  if (named.length === 0) return loops;
+  const pageKey = (sourceId: string, slug: string) => `${sourceId}\n${slug}`;
+  const rows = await ctx.engine.executeRaw<{ source_id: string; slug: string }>(
+    `SELECT p.source_id, p.slug FROM pages p
+      WHERE p.source_id = ANY(string_to_array($1, E'\\n')) AND p.slug = ANY(string_to_array($2, E'\\n'))
+        AND (${await remoteReadPolicySql(ctx.engine, 'p')}) IS NOT TRUE`,
+    [[...new Set(named.map((l) => l.counterparty_source_id ?? l.source_id))].join('\n'), [...new Set(named.map((l) => l.counterparty_slug))].join('\n')],
+  );
+  const hidden = new Set(rows.map((r) => pageKey(r.source_id, r.slug)));
+  return loops.flatMap((l) => {
+    if (l.counterparty_slug === null || !hidden.has(pageKey(l.counterparty_source_id ?? l.source_id, l.counterparty_slug))) return [l];
+    return filter !== undefined && filter !== l.counterparty_email ? [] : [{ ...l, counterparty_slug: null, counterparty_source_id: null }];
+  });
 }
 
 interface CounterpartyGroup {
@@ -331,7 +358,8 @@ function renderLoopLine(lines: string[], l: LoopView, nowMs: number): void {
   // deliberately carry no age (it would freeze at detection time).
   const ageDays = Math.max(0, Math.floor((nowMs - Date.parse(l.last_activity_at)) / 86_400_000));
   const age = Number.isFinite(ageDays) ? ` (${ageDays}d)` : '';
-  lines.push(`- [${l.loop_type}] ${l.summary}${age}${due}`);
+  const name = l.counterparty_name ? ` (name given: ${l.counterparty_name})` : '';
+  lines.push(`- [${l.loop_type}] ${l.summary}${name}${age}${due}`);
   if (l.quote) lines.push(`  > "${l.quote}"`);
   if (l.deep_link) lines.push(`  ${l.deep_link}`);
 }
@@ -514,7 +542,7 @@ const open_loops: Operation = {
         { fix: sourcesFix('Lists the sources this connection can read.') },
       );
     }
-    const loops = await listOpenLoops(ctx.engine, {
+    const found = await listOpenLoops(ctx.engine, {
       ...(scope.sourceIds ? { sourceIds: scope.sourceIds } : {}),
       ...(scope.sourceId ? { sourceIds: [scope.sourceId] } : {}),
       status,
@@ -523,8 +551,9 @@ const open_loops: Operation = {
       ...(loopId === undefined ? {} : { loopId }),
       limit: OPEN_LOOPS_ROW_CAP + 1,
     });
-    const capped = loops.length > OPEN_LOOPS_ROW_CAP;
-    if (capped) loops.length = OPEN_LOOPS_ROW_CAP;
+    const capped = found.length > OPEN_LOOPS_ROW_CAP;
+    if (capped) found.length = OPEN_LOOPS_ROW_CAP;
+    const loops = trusted ? found : await withoutHiddenCounterparties(ctx, found, p.counterparty as string | undefined);
     const freshness = await googleSourceFreshness(ctx, scope);
     // #8452: a failed sources read proves neither that no google source exists nor that coverage is complete.
     const noGoogleSources = freshness.failed ? null : freshness.sources.length === 0;

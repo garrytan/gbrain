@@ -129,6 +129,7 @@ interface WaitingLoopItem {
   id: number;
   loop_type: string;
   summary: string;
+  counterparty_name?: string;
   due_at: string | null;
   last_activity_at?: string;
   quote?: string;
@@ -183,7 +184,8 @@ function renderClientLoopLine(lines: string[], l: WaitingLoopItem, nowMs: number
   const ageDays = Number.isFinite(activityMs) ? Math.max(0, Math.floor((nowMs - activityMs) / 86_400_000)) : NaN;
   const age = Number.isFinite(ageDays) ? ` (${ageDays}d)` : '';
   const idTag = Number.isSafeInteger(l.id) ? ` (#${l.id})` : '';
-  lines.push(`- [${l.loop_type}] ${l.summary}${age}${due}${idTag}`);
+  const name = l.counterparty_name ? ` (name given: ${l.counterparty_name})` : '';
+  lines.push(`- [${l.loop_type}] ${l.summary}${name}${age}${due}${idTag}`);
   if (l.quote) lines.push(`  > "${l.quote}"`);
   if (l.deep_link) lines.push(`  ${l.deep_link}`);
 }

@@ -5,14 +5,15 @@
  * hit ended the search, so of two contacts called Alex Example the first page
  * got both people's promises, and a stranger who signs "Robin" landed on the
  * card of the one Robin in the brain. The address decides now: it is matched
- * exactly, a name is read only when there is no address, and an address no page
- * has stays on the loop with no page.
+ * exactly, a name is read only when there is no address and only one person has
+ * it, and a promise nobody matches keeps the address or the name it was given.
  *
  * Contact pages come from the Google renderer; the chat transport is a stub.
  * Runs on PGLite and, with DATABASE_URL, on an isolated Postgres database.
  * Synthetic data only.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { renderWaitingSummary } from '../src/commands/loops.ts';
 import { __setChatTransportForTests, configureGateway, resetGateway, type ChatResult } from '../src/core/ai/gateway.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { applyThreadLoopVerdict } from '../src/core/google/loop-detect.ts';
@@ -20,9 +21,12 @@ import { renderPersonPage } from '../src/core/google/google-render.ts';
 import { runLoopsExtract } from '../src/core/google/loops-extract.ts';
 import type { ContactData, GmailThreadData } from '../src/core/google/types.ts';
 import { importFromContent } from '../src/core/import-file.ts';
-import type { OperationContext } from '../src/core/ops/contract.ts';
+import { runPhaseLearningDerive } from '../src/core/learning/derive.ts';
+import type { LearnedView } from '../src/core/learning/read.ts';
+import type { AuthInfo, OperationContext } from '../src/core/ops/contract.ts';
 import { loopsOperations } from '../src/core/ops/loops.ts';
 import { buildEntityCard } from '../src/core/verbs/entity-card.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 
@@ -43,9 +47,9 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
   let threads = 0;
 
   async function contactPage(data: ContactData, secondOfName = false): Promise<string> {
-    const page = renderPersonPage(data, secondOfName)!;
-    const slug = page.relPath.replace(/\.md$/, '');
-    await importFromContent(engine, slug, page.markdown, { noEmbed: true, sourceId: SRC });
+    const rendered = renderPersonPage(data, secondOfName)!;
+    const slug = rendered.relPath.replace(/\.md$/, '');
+    await importFromContent(engine, slug, rendered.markdown, { noEmbed: true, sourceId: SRC });
     return slug;
   }
 
@@ -58,8 +62,7 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
     robin = await contactPage(contact('c3', 'Robin Example', 'robin@acme.example.invalid'));
     await contactPage(contact('c4', 'Casey Example', 'home@example.invalid'));
     await contactPage(contact('c5', 'Jamie Example', 'home@example.invalid'));
-    await importFromContent(engine, 'people/morgan-example', '---\ntype: person\ntitle: Morgan Example\nemail: mo@example.invalid\n---\n\n# Morgan Example\n',
-      { noEmbed: true, sourceId: SRC });
+    await page('people/morgan-example', 'type: person\ntitle: Morgan Example\nemail: mo@example.invalid');
   }, 120_000);
 
   afterAll(async () => { __setChatTransportForTests(null); resetGateway(); await close?.(); });
@@ -88,6 +91,14 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
   const cardThreads = async (slug: string): Promise<string> =>
     JSON.stringify((await buildEntityCard(engine, SRC, slug, { remote: false })).card?.open_threads ?? []);
 
+  const page = (slug: string, front: string) =>
+    importFromContent(engine, slug, `---\n${front}\n---\n\n# A synthetic page\n`, { noEmbed: true, sourceId: SRC });
+
+  const waiting = async () => await loopsOperations.find(o => o.name === 'open_loops')!.handler(
+    { engine, config: { engine: engine.kind, embedding_disabled: true }, sourceId: SRC, remote: false, dryRun: false,
+      logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext, { source_id: SRC, limit: 50 }) as {
+    text: string; groups: Array<{ counterparty: string; loop_count: number }>; no_counterparty: { loops: Array<{ summary: string; counterparty_name?: string }> } | null };
+
   test('two contacts with one name each get the promise made to their address', async () => {
     for (const direction of ['owed_by_me', 'owed_to_me'] as const) {
       const second = await promise('Alex Example', ALEX_GLOBEX, direction);
@@ -101,27 +112,112 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
   test('a stranger with a known name is on nobody\'s card, and waiting lists the address', async () => {
     for (const [name, email] of [['Robin', 'robin@elsewhere.example.invalid'], ['Robin Example', 'robin.example@elsewhere.example.invalid']] as const) {
       const stranger = await promise(name, email);
-      expect(stranger).toMatchObject({ page: null, email, edges: [] });
-      expect(stranger.fact).not.toBe(robin);
+      expect(stranger).toMatchObject({ page: null, email, fact: null, edges: [] });
       expect(await cardThreads(robin)).not.toContain(stranger.threadId);
-      const op = loopsOperations.find(o => o.name === 'open_loops')!;
-      const out = await op.handler({ engine, config: { engine: engine.kind, embedding_disabled: true }, sourceId: SRC, remote: false, dryRun: false,
-        logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext, { source_id: SRC, limit: 50 }) as { groups: Array<{ counterparty: string; loop_count: number }> };
-      expect(out.groups.find(g => g.counterparty === email)).toMatchObject({ loop_count: 1 });
+      expect((await waiting()).groups.find(g => g.counterparty === email)).toMatchObject({ loop_count: 1 });
     }
   }, 60_000);
 
   test('without a usable address the name still finds the page', async () => {
     expect(await promise('Robin', '')).toMatchObject({ page: robin, email: null, fact: robin });
-    expect(await promise('Robin Example', 'n/a')).toMatchObject({ page: robin, fact: robin });
+    expect(await promise('Robin Example', 'n/a')).toMatchObject({ page: robin, email: null, fact: robin });
+  }, 60_000);
+
+  test('without an address, a name two people share names neither, and waiting shows the name', async () => {
+    for (const name of ['Alex Example', 'ALEX  Example', 'Alex']) {
+      const loop = await promise(name, '');
+      expect(loop).toMatchObject({ page: null, email: null, fact: null, edges: [] });
+      for (const slug of [acme, globex]) expect(await cardThreads(slug)).not.toContain(loop.threadId);
+      const out = await waiting();
+      expect(out.no_counterparty!.loops.find(l => l.summary.endsWith(` ${loop.threadId}`))).toMatchObject({ counterparty_name: name });
+      const line = `Send the contract of ${loop.threadId} (name given: ${name})`;
+      expect(out.text).toContain(line);
+      expect(renderWaitingSummary({ ...out, text: undefined } as unknown as Parameters<typeof renderWaitingSummary>[0])).toContain(line);
+    }
+  }, 60_000);
+
+  test('text with an @ that is not one address is kept and matches nobody', async () => {
+    const both = `${ALEX_ACME}, robin@acme.example.invalid`;
+    expect(await promise('Robin Example', both)).toMatchObject({ page: null, email: both, fact: null, edges: [] });
+  }, 60_000);
+
+  test('an address written with a name is read as the address', async () => {
+    expect(await promise('Robin', 'Robin <robin@elsewhere.example.invalid>')).toMatchObject({ page: null, email: 'robin@elsewhere.example.invalid', fact: null, edges: [] });
+    expect(await promise('Robin', `Alex Example <${ALEX_GLOBEX}>`)).toMatchObject({ page: globex, email: ALEX_GLOBEX, fact: globex });
+  }, 60_000);
+
+  test('a page whose address or slug only looks like the one given gets neither the loop nor the fact', async () => {
+    await page('people/quinn-example', 'type: person\ntitle: Quinn Example\naliases: [a_b@example.invalid]');
+    await page('people/stranger-example-invalid', 'type: person\ntitle: Drew Example');
+    for (const email of ['a-b@example.invalid', 'stranger@example.invalid']) {
+      expect(await promise('New Person', email)).toMatchObject({ page: null, email, fact: null, edges: [] });
+    }
+  }, 60_000);
+
+  test('capital letters in a page\'s own address do not hide it, and count for a tie', async () => {
+    await page('people/taylor-example', 'type: person\ntitle: Taylor Example\nemails: [Taylor@Example.invalid, " Tay.Other@Example.invalid "]');
+    expect(await promise('Taylor Example', 'taylor@example.invalid')).toMatchObject({ page: 'people/taylor-example', fact: 'people/taylor-example' });
+    expect(await promise('', 'tay.other@example.invalid')).toMatchObject({ page: 'people/taylor-example', fact: 'people/taylor-example' });
+    await page('people/other-example', 'type: person\ntitle: Other Example\nemail: taylor@example.invalid');
+    expect(await promise('Taylor Example', 'taylor@example.invalid')).toMatchObject({ page: null, fact: null, edges: [] });
+  }, 60_000);
+
+  test('a page of a type the pack does not list is found, and a note with the same address does not compete with a person', async () => {
+    await page('people/vic-example', 'type: vendor-contact\ntitle: Vic Example\naliases: [vic@example.invalid]');
+    expect(await promise('Vic Example', 'vic@example.invalid')).toMatchObject({ page: 'people/vic-example', fact: 'people/vic-example' });
+    await page('notes/call-with-morgan', 'type: note\ntitle: Call with Morgan\nemail: mo@example.invalid');
+    expect(await promise('Morgan', 'mo@example.invalid')).toMatchObject({ page: 'people/morgan-example', fact: 'people/morgan-example' });
+  }, 60_000);
+
+  test('many merged pages in front of two people with one address do not hide the second', async () => {
+    for (let i = 0; i < 12; i++) await page(`people/a-merged-${i}`, `type: person\ntitle: Merged ${i}\nemail: desk@example.invalid\nmerged_into: people/desk-one`);
+    await page('people/desk-one', 'type: person\ntitle: Desk One\nemail: desk@example.invalid');
+    expect(await promise('Desk', 'desk@example.invalid')).toMatchObject({ page: 'people/desk-one', fact: 'people/desk-one' });
+    await page('people/desk-two', 'type: person\ntitle: Desk Two\nemail: desk@example.invalid');
+    expect(await promise('Desk', 'desk@example.invalid')).toMatchObject({ page: null, fact: null, edges: [] });
+  }, 60_000);
+
+  test('a private contact\'s page is named to its owner and not to a remote reader', async () => {
+    await page('people/private-zed', 'type: person\ntitle: Private Zed\nemail: zed@example.invalid\nvisibility: private');
+    await promise('Robin', '');
+    const loop = await promise('Accounts', 'zed@example.invalid', 'owed_to_me');
+    expect(loop).toMatchObject({ page: 'people/private-zed', fact: 'people/private-zed' });
+    expect((await runPhaseLearningDerive(engine, { runId: crypto.randomUUID(), dryRun: false })).status).toBe('ok');
+    const blocks = async (tool: string, params: Record<string, unknown>, remote = true): Promise<string[]> => {
+      const auth = { token: 't', clientId: 'reader', scopes: ['read'], sourceId: SRC, allowedSources: [SRC] } as unknown as AuthInfo;
+      const result = await dispatchToolCall(engine, tool, params, remote ? { remote: true, transport: 'http', auth, sourceId: SRC, takesHoldersAllowList: ['world'] } : { remote: false, sourceId: SRC });
+      return result.content.map(c => ('text' in c ? c.text : ''));
+    };
+    const call = async (...args: Parameters<typeof blocks>) => (await blocks(...args)).join('\n');
+    const json = async <T>(...args: Parameters<typeof blocks>) => JSON.parse((await blocks(...args))[0]!) as T;
+    for (const params of [{ limit: 50 }, { group_by: 'none' }]) {
+      expect(await call('open_loops', params, false)).toContain('people/private-zed');
+      const seen = await call('open_loops', params);
+      expect(seen).not.toContain('private-zed');
+      expect(seen).toContain('zed@example.invalid');
+      expect(seen).toContain(robin);
+      expect((await json<{ count: number }>('open_loops', { ...params, counterparty: 'people/private-zed' })).count).toBe(0);
+      expect((await json<{ count: number }>('open_loops', { ...params, counterparty: 'zed@example.invalid' })).count).toBe(1);
+    }
+    const learned = async (remote: boolean) => (await json<LearnedView>('learned', { limit: 100 }, remote)).items.find(i => i.text.endsWith(loop.threadId))!;
+    expect(await learned(true)).toMatchObject({ kind: 'promise_found', subject: null });
+    expect(await learned(false)).toMatchObject({ kind: 'promise_found', subject: 'people/private-zed' });
+    for (const [tool, params] of [['recall', { query: loop.threadId }], ['entity', { name: 'zed@example.invalid' }], ['get_links', { slug: `emails/${loop.threadId}` }],
+      ['get_page', { slug: `emails/${loop.threadId}` }], ['search', { query: loop.threadId }], ['whois', { query: 'zed@example.invalid' }], ['context_pack', { entities: ['zed@example.invalid'] }], ['delta', { since: '2026-01-01T00:00:00Z' }]] as const) {
+      const seen = await call(tool, params);
+      expect(`${tool}: ${seen}`).not.toContain('private-zed');
+      expect(`${tool}: ${seen}`).not.toMatch(/unknown_tool|invalid_params/);
+    }
   }, 60_000);
 
   test('the address is found in a hand-written page\'s email field, whatever name the mail carries', async () => {
     expect(await promise('M. from Accounts', 'Mo@Example.invalid')).toMatchObject({ page: 'people/morgan-example', fact: 'people/morgan-example' });
   }, 60_000);
 
-  test('an address two people share names neither', async () => {
-    expect(await promise('Casey Example', 'home@example.invalid')).toMatchObject({ page: null, email: 'home@example.invalid', edges: [] });
+  test('an address two people share names neither, whatever a third page in another source says', async () => {
+    await engine.executeRaw(`INSERT INTO page_aliases (source_id, alias_norm, slug) VALUES ('default', 'home@example.invalid', 'people/third-example')`);
+    await engine.putPage('people/third-example', { type: 'person', title: 'Third Example', compiled_truth: 'A synthetic page.' }, { sourceId: 'default' });
+    expect(await promise('Casey Example', 'home@example.invalid')).toMatchObject({ page: null, email: 'home@example.invalid', fact: null, edges: [] });
   }, 60_000);
 
   test('a mail that waits for a reply follows the same address', async () => {
