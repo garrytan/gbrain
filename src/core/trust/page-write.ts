@@ -54,7 +54,8 @@ const FENCE_EDIT_OPERATIONS = ['remember', 'takes_add', 'takes_update', 'takes_s
 const CONTENT_OPERATIONS = ['put_page', 'capture', 'edit_page', 'append_page', 'revert_version', 'restore_page'];
 
 export function isFenceEditWrite(row: Pick<WriteRequest, 'operation' | 'intent'>): boolean {
-  return FENCE_EDIT_OPERATIONS.includes(row.operation) || row.intent?.kind === 'managed_facts_entity';
+  return FENCE_EDIT_OPERATIONS.includes(row.operation)
+    || ((row.operation === 'extract_facts' || row.operation === 'submit_job') && row.intent?.kind === 'managed_facts_entity');
 }
 
 /** The write carries a derivation declaration, readable or not. */
