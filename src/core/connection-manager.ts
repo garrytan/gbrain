@@ -63,7 +63,7 @@ export interface ConnectionManagerOpts {
    */
   directUrl?: string | null;
   /**
-   * False for an engine opened from settings (engine-open.ts): the direct URL is `directUrl` alone (absent: none, or
+   * False for an engine opened from settings (engine-open.ts) and for a mounted brain (EngineConfig.mounted): the direct URL is `directUrl` alone (absent: none, or
    * the route a known pooler URL derives) and GBRAIN_DIRECT_DATABASE_URL is never read.
    */
   directUrlFromEnv?: boolean;

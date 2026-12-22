@@ -23,6 +23,10 @@ background indexing and scheduled upgrades separate traffic across three lanes:
 | Capped direct control and DDL lane | `GBRAIN_DIRECT_DATABASE_URL` with `GBRAIN_DIRECT_POOL_SIZE` (for example `3`) | Schema replay under advisory lock `42`, migrations, `CREATE INDEX CONCURRENTLY` / `DROP INDEX CONCURRENTLY`, and control-plane probes that require a session-scoped connection. |
 | Process-isolated background indexing workers | Separate worker processes (`gbrain jobs` / sync workers) | Ingests pages, rebuilds projections, and runs embeddings without sharing event-loop or pool starvation with foreground search servers. |
 
+`GBRAIN_DIRECT_DATABASE_URL` belongs to the host brain. A brain added with
+`gbrain mounts add` never uses it and runs those statements on its own
+`database_url`, or on the direct route its Supabase pooler URL derives.
+
 ### How the pooled-Postgres reliability layers work together
 
 1. **Per-request search-outcome telemetry** — `search`, `query`, and `recall`

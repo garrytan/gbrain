@@ -16,6 +16,7 @@ import { OperationError } from '../../../core/ops/contract.ts';
 import { directDatabaseMismatchError } from '../../../core/postgres-engine/direct-route-crosscheck.ts';
 import { findStaticDirectUrlMismatch } from '../../direct-env-check.ts';
 import { isReadOnlyEngine } from '../../../core/read-only-engine.ts';
+import { unwrapReadOnlyEngine } from '../../../core/read-only-state.ts';
 import { tryLoadConfig } from '../../../cli/safe-config.ts';
 import { inspectPgliteDatabasePath } from '../../../core/pglite-path-guard.ts';
 import { diagnoseInvalidGbrainHome, readConfigFileStrict } from '../../../core/gbrain-home-guard.ts';
@@ -480,6 +481,8 @@ async function checkDirectRouteForDoctor(
       if (hasExplicitEnvDirect) return null;
     }
   }
+  // A mounted brain never reads GBRAIN_DIRECT_DATABASE_URL: a value set for the host brain says nothing about it (#13330).
+  if ((unwrapReadOnlyEngine(engine) as { _savedConfig?: { mounted?: boolean } })._savedConfig?.mounted) return null;
   // Even when GBRAIN_DIRECT_DATABASE_URL is not exported in this shell (including Supabase pooler setups),
   // check ~/.gbrain/env and ~/.gbrain/.env sourced by serve/autopilot.
   const mainUrl =
