@@ -13,7 +13,7 @@
  * Any other error returns null and keeps today's failure path.
  * `classicFileHoldFix` is the fix every hold surface renders for these codes.
  */
-import { closeSync, lstatSync, openSync, realpathSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, openSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, sep } from 'node:path';
 import { execFileSync } from './spawn.ts';
 import type { Action } from './agent-output.ts';
@@ -178,6 +178,12 @@ export function classifyPreservedSourcePath(
   });
   if (preserved && preserved.reason !== 'deleted_locally') return preserved;
   return null;
+}
+
+/** True while `relPath` is still a file of the source at `root`: on disk, or kept off disk by a sparse checkout. */
+export function sourceFileRemains(root: string, relPath: string): boolean {
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- an existence check on a recorded origin; nothing is read or written through it
+  return existsSync(join(root, relPath)) || classifyPreservedSourcePath(root, relPath) !== null;
 }
 
 /** The fix for a classic file hold: the user's choice for a symlink or a permission, ask_user between restoring and deleting for an absent file. */

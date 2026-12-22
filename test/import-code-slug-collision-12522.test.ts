@@ -182,6 +182,36 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
       await sync();
       expect((await pages()).filter(page => page.slug === SLUG)).toEqual(held);
 
+      git('update-index', '--skip-worktree', NESTED);
+      rmSync(join(root, NESTED));
+      write(literal, 'export const literal = 3;\n');
+      commit('the copy beside a holder that a sparse checkout keeps off disk');
+      await sync();
+      git('mv', literal, 'src/second-copy.ts');
+      commit('rename the copy');
+      await sync();
+      write(literal, 'export const literal = 3;\n');
+      commit('the copy again');
+      await sync();
+      rmSync(join(root, literal));
+      commit('delete the copy');
+      await sync();
+      expect((await pages()).filter(page => page.slug === SLUG)).toEqual(held);
+      git('update-index', '--no-skip-worktree', NESTED);
+
+      write(NESTED, 'export const nested = 1;\n');
+      write(literal, 'export const literal = 3;\n');
+      commit('both files on disk');
+      await sync();
+      git('mv', NESTED, 'src/jobs/moved.ts');
+      rmSync(join(root, literal));
+      commit('rename the holder and delete the copy in one commit');
+      await sync();
+      expect((await pages()).find(page => page.id === held[0]!.id)).toMatchObject({ slug: 'src-jobs-moved-ts', source_path: 'src/jobs/moved.ts' });
+      git('mv', 'src/jobs/moved.ts', NESTED);
+      commit('rename it back');
+      await sync();
+
       rmSync(join(root, NESTED));
       write(literal, 'export const literal = 4;\n');
       commit('the copy takes the page over');

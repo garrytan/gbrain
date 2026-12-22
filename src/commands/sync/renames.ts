@@ -31,7 +31,7 @@ import {
 import type { SyncResult } from '../sync.ts';
 import { trackedSlugIndex, activeSlugsBySourcePath } from './rename-reconcile.ts';
 import type { TrackedSlugIndex } from './rename-reconcile.ts';
-import { classifyClassicFile } from '../../core/classic-file-holds.ts';
+import { classifyClassicFile, sourceFileRemains } from '../../core/classic-file-holds.ts';
 import { clearLegacyHold, holdRefusedImport, holdRenameDestination, noteScreenedImport, recordLegacyHold, type LegacyHolds } from './holds.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { partial, noteTypeWarning, markCompleted } from './sync-run.ts';
@@ -175,7 +175,7 @@ export async function runRenamesPhase(
           return await partial(run, plan, 'timeout');
         }
         const batch = fromPaths.slice(i, i + DELETE_BATCH_SIZE);
-        const resolution = await resolveSlugsForRemovedPaths(engine, batch, sid, plan.syncImportRoot);
+        const resolution = await resolveSlugsForRemovedPaths(engine, batch, sid, path => sourceFileRemains(plan.syncImportRoot, path));
         for (const r of resolution.refused) serr(refusedRemovedPathMessage(r));
         for (const [p, s] of resolution.slugs) fromSlugByPath.set(p, s);
       }
@@ -237,7 +237,7 @@ async function applyRename(
   // default-scoped rename.
   const oldSlug = opts.sourceId
     ? fromSlugByPath.get(from)
-    : await resolveRemovedPathSlug(engine, from, DEFAULT_SOURCE_ID, serr, syncImportRoot);
+    : await resolveRemovedPathSlug(engine, from, DEFAULT_SOURCE_ID, serr, path => sourceFileRemains(syncImportRoot, path));
   // The new path doesn't yet have a row, so resolve from path only.
   const newSlug = resolveSlugForPath(to);
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- `to` is a git-diff rename path; the joined path is read only after the same isPathSafe(filePath, gitContextRoot) realpath containment check the import below applies

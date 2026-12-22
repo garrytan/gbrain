@@ -8,7 +8,7 @@ import { basename, resolve, sep } from 'path';
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
 import { resolveSlugForPath } from './sync.ts';
-import { classifyPreservedSourcePath } from './classic-file-holds.ts';
+import { sourceFileRemains } from './classic-file-holds.ts';
 
 export interface ImportIdentityInput {
   sourceId: string;
@@ -157,7 +157,7 @@ export function collidingSlugOwner(existing: Pick<Page, 'source_path' | 'deleted
   const candidateFile = pathUnderRoot(sourceRoot, sourcePath);
   if (ownerFile === null || candidateFile === null) return null;
   const ownerReal = realpathOrNull(ownerFile);
-  if (ownerReal === null && !existsSync(ownerFile) && !classifyPreservedSourcePath(sourceRoot, owner)) return null;
+  if (ownerReal === null && !sourceFileRemains(sourceRoot, owner)) return null;
   return ownerReal !== null && ownerReal === realpathOrNull(candidateFile) ? null : owner;
 }
 
