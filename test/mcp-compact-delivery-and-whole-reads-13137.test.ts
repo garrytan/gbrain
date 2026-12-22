@@ -16,6 +16,7 @@ import { operations } from '../src/core/operations.ts';
 import { buildToolDefs } from '../src/mcp/tool-defs.ts';
 import { trimChunksToCharBudget } from '../src/core/ops/read-paging.ts';
 import { attachDeliveredLineMeta, markDeliveredLineRangeRemapped } from '../src/core/line-anchors.ts';
+import { attachRetrievalRowMatchSpans } from '../src/core/search/lean-rows.ts';
 import { budgetMcpSearchResult, extractQueryRelevantExcerpt, truncatePreservingWrappers } from '../src/mcp/search-inline-budget.ts';
 import { applyMcpResultBudget, clampCompactExtraBlocks, prepareRedactedEgress, sweepRedactedToolBlocks } from '../src/mcp/mcp-result-format.ts';
 import { formatGetPage } from '../src/cli/page-render.ts';
@@ -460,6 +461,87 @@ describe('tool definitions _meta["anthropic/maxResultSizeChars"]', () => {
     );
     expect(tinyBudget.failClosed).toBe(true);
     expect(tinyBudget.text).toBe('');
+  });
+
+  test('semantic match_spans passage is always preserved even with zero literal query-word overlap and decoy matches elsewhere', () => {
+    const earlyDecoy = 'Turn 1: Agenda item on database decision scheduling and database decision logistics.\n' + 'Routine standup status chatter. '.repeat(900) + '\n';
+    const midDecoy = 'Turn 2: Follow-up database decision review and database decision notes.\n' + 'Routine weekly sync chatter. '.repeat(900) + '\n';
+    const semanticTarget = 'Turn 99: Adopted PostgreSQL over MySQL for ACID durability and pgvector indexing.';
+    const body = earlyDecoy + midDecoy + semanticTarget + '\n' + 'Closing wrap-up notes. '.repeat(200);
+    const spanStart = body.indexOf(semanticTarget);
+    const spanEnd = spanStart + semanticTarget.length;
+
+    // Full surface (delivered.match_spans), single oversized hit (budget >= 2400 -> 2 anchors).
+    const single = budgetMcpSearchResult(
+      'search',
+      [{
+        slug: 'chat/semantic-only-example',
+        title: 'Architecture Chat',
+        chunk_id: 42,
+        chunk_text: body,
+        score: 0.95,
+        delivered: { unit: 'conversation', chunk_ids: [42], match_spans: [{ chunk_id: 42, start: spanStart, end: spanEnd }], tokens: 12000, truncated: false },
+      }],
+      { query: 'database decision' },
+      { remote: true },
+    );
+    expect(single.compacted).toBe(true);
+    expect(JSON.stringify(single.result).length).toBeLessThan(MCP_COMPACT_CUTOFF_CHARS);
+    expect((single.result as Array<{ chunk_text: string }>)[0]!.chunk_text).toContain('Adopted PostgreSQL over MySQL');
+
+    // Lean surface (sideband ROW_MATCH_SPANS_SYM) under tight single-anchor budget (20 oversized rows).
+    const meta: Record<string, unknown> = {};
+    const rawRows = Array.from({ length: 20 }, (_, i) => ({
+      slug: `chat/semantic-tight-${i}`,
+      title: `Tight Chat ${i}`,
+      chunk_id: 100 + i,
+      chunk_text: body,
+      score: 1 - i * 0.01,
+      delivered: { match_spans: [{ chunk_id: 100 + i, start: spanStart, end: spanEnd }] },
+    }));
+    attachRetrievalRowMatchSpans(meta, rawRows);
+    const leanRows = rawRows.map(({ delivered: _d, ...rest }) => rest);
+    const tight = budgetMcpSearchResult('search', leanRows, { query: 'database decision' }, { remote: true, retrievalMeta: meta });
+    expect(tight.compacted).toBe(true);
+    expect(JSON.stringify(tight.result).length).toBeLessThan(MCP_COMPACT_CUTOFF_CHARS);
+    for (const r of tight.result as Array<{ chunk_text: string }>) {
+      expect(r.chunk_text).toContain('Adopted PostgreSQL over MySQL');
+    }
+  });
+
+  test('water-filling budget gives a single long chat among 19 short notes generous context while staying strictly under 50k chars', () => {
+    const longBody = Array.from({ length: 1200 }, (_, k) => `Turn ${k + 1}: Architecture discussion about alpha milestone ${k + 1}.`).join('\n');
+    const shortNotes = Array.from({ length: 19 }, (_, i) => ({
+      slug: `notes/short-${i}`,
+      title: `Short ${i}`,
+      chunk_text: `Short note ${i} mentioning alpha briefly.`,
+      score: 0.5 - i * 0.01,
+    }));
+    for (const position of ['first', 'last'] as const) {
+      const longRow = { slug: 'chat/one-long-example', title: 'Long Chat', chunk_text: longBody, score: 0.99 };
+      const rows = position === 'first' ? [longRow, ...shortNotes] : [...shortNotes, longRow];
+      const res = budgetMcpSearchResult('search', rows, { query: 'alpha milestone' }, { remote: true, roomDeclaration: true });
+      expect(res.compacted).toBe(true);
+      const outRows = res.result as Array<{ slug: string; chunk_text: string }>;
+      expect(outRows.length).toBe(20);
+      expect(JSON.stringify(outRows).length).toBeLessThan(MCP_COMPACT_CUTOFF_CHARS);
+      const keptLong = outRows.find(r => r.slug === 'chat/one-long-example')!;
+      expect(keptLong.chunk_text.length).toBeGreaterThanOrEqual(10_000);
+      for (let i = 0; i < 19; i++) {
+        expect(outRows.find(r => r.slug === `notes/short-${i}`)!.chunk_text).toBe(`Short note ${i} mentioning alpha briefly.`);
+      }
+    }
+
+    // Heavy JSON escaping (quotes + newlines) still stays strictly below the 50k cutoff.
+    const heavyEscaped = Array.from({ length: 1500 }, (_, k) => `"line-${k}": "alpha \\ quoted\\nvalue"`).join('\n');
+    const escapedRes = budgetMcpSearchResult(
+      'search',
+      [{ slug: 'chat/escaped-long', title: 'Escaped Long', chunk_text: heavyEscaped, score: 0.99 }, ...shortNotes],
+      { query: 'alpha' },
+      { remote: true, roomDeclaration: true },
+    );
+    expect(escapedRes.compacted).toBe(true);
+    expect(JSON.stringify(escapedRes.result).length).toBeLessThan(MCP_COMPACT_CUTOFF_CHARS);
   });
 });
 

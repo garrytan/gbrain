@@ -285,18 +285,49 @@ function buildWindowedExcerpt(
     };
   }
   const maxAnchors = budget >= 2_400 ? 2 : 1;
-  let anchors = findTopAnchors(body, terms, maxAnchors, preferredSpans);
-  if (anchors.length === 0 && preferredSpans && preferredSpans.length > 0) {
-    const spanAnchors: ScoredAnchor[] = [];
-    for (const sp of preferredSpans) {
-      const s = Math.max(0, Math.min(body.length, sp.start));
-      const e = Math.max(s, Math.min(body.length, sp.end));
-      if (e > s) {
-        spanAnchors.push({ start: s, end: e, center: Math.floor((s + e) / 2), score: 1 });
-        if (spanAnchors.length >= maxAnchors) break;
+  const validPreferred = (preferredSpans ?? [])
+    .map(sp => ({ start: Math.max(0, Math.min(body.length, sp.start)), end: Math.max(0, Math.min(body.length, sp.end)) }))
+    .filter(sp => sp.end > sp.start);
+  const lexAnchors = findTopAnchors(body, terms, maxAnchors + 2, validPreferred);
+  let anchors: ScoredAnchor[];
+  if (validPreferred.length > 0) {
+    const picked: ScoredAnchor[] = [];
+    const minGap = Math.max(WINDOW_SPAN_CHARS * 2, Math.floor(body.length / (maxAnchors + 2)));
+    for (const sp of validPreferred) {
+      if (picked.length >= maxAnchors) break;
+      let candidate = lexAnchors.find(a => a.start < sp.end && a.end > sp.start);
+      if (!candidate && terms.length > 0) {
+        const inner = findTopAnchors(body.slice(sp.start, sp.end), terms, 1)[0];
+        if (inner) {
+          candidate = {
+            start: sp.start + inner.start,
+            end: sp.start + inner.end,
+            center: sp.start + inner.center,
+            score: inner.score,
+            ...(inner.focusStart !== undefined ? { focusStart: sp.start + inner.focusStart } : {}),
+            ...(inner.focusEnd !== undefined ? { focusEnd: sp.start + inner.focusEnd } : {}),
+          };
+        }
+      }
+      const chosen: ScoredAnchor = candidate ?? {
+        start: sp.start,
+        end: sp.end,
+        center: Math.floor((sp.start + sp.end) / 2),
+        score: Number.MAX_SAFE_INTEGER - picked.length,
+      };
+      if (picked.length === 0 || picked.every(p => Math.abs(p.center - chosen.center) >= minGap)) {
+        picked.push(chosen);
       }
     }
-    anchors = spanAnchors;
+    for (const a of lexAnchors) {
+      if (picked.length >= maxAnchors) break;
+      if (picked.every(p => Math.abs(p.center - a.center) >= minGap)) {
+        picked.push(a);
+      }
+    }
+    anchors = picked;
+  } else {
+    anchors = lexAnchors.slice(0, maxAnchors);
   }
 
   if (anchors.length === 0) {
@@ -916,12 +947,40 @@ export function budgetMcpSearchResult(
   const query = typeof params?.query === 'string' ? params.query : '';
   const origCount = rows.length;
   const rowMatchSpans = readRetrievalRowMatchSpans(opts.retrievalMeta);
+  let fixedOverhead = 32;
+  const textLens: number[] = [];
+  for (const r of rows) {
+    const textLen = typeof r.chunk_text === 'string' ? r.chunk_text.length : 0;
+    const shell = typeof r.chunk_text === 'string' ? { ...r, chunk_text: '' } : r;
+    fixedOverhead += JSON.stringify(shell).length + (roomReserve ? ROOM_ACCESS_ROW_OVERHEAD_BYTES : 0) + 4;
+    textLens.push(textLen);
+  }
+  let remainingText = Math.max(0, Math.floor((maxBody - fixedOverhead) * 0.92));
+  const sortedLens = [...textLens].sort((a, b) => a - b);
+  let remainingOversized = sortedLens.length;
+  for (const len of sortedLens) {
+    if (remainingOversized <= 0) break;
+    const fair = Math.floor(remainingText / remainingOversized);
+    if (len <= fair) {
+      remainingText -= len;
+      remainingOversized--;
+    } else {
+      break;
+    }
+  }
+  const oversizedCount = Math.max(1, remainingOversized);
+  const fairCap = Math.floor(remainingText / oversizedCount);
   let working = rows;
-  let cap = Math.max(MIN_EXCERPT_CHARS, Math.floor((maxBody - origCount * 380) / Math.max(1, origCount)));
-  cap = Math.min(cap, SINGLE_HIT_MAX_EXCERPT_CHARS);
+  let cap = Math.min(SINGLE_HIT_MAX_EXCERPT_CHARS, Math.max(MIN_EXCERPT_CHARS, fairCap));
 
   for (let pass = 0; pass < 6; pass++) {
-    working = rows.map((r, i) => compactSearchRow(r, query, rowCharBudget(i, rows.length, cap), rowMatchSpans?.[i]).row);
+    const passOversized = Math.max(1, textLens.filter(l => l > cap).length);
+    let oversizedRank = 0;
+    working = rows.map((r, i) => {
+      const len = textLens[i] ?? 0;
+      const limit = len > cap ? rowCharBudget(oversizedRank++, passOversized, cap) : cap;
+      return compactSearchRow(r, query, limit, rowMatchSpans?.[i]).row;
+    });
     if (bodyCharsWithReserve(working, roomReserve) <= maxBody) break;
     if (cap <= MIN_EXCERPT_CHARS) break;
     cap = Math.max(MIN_EXCERPT_CHARS, Math.floor(cap * 0.6));
