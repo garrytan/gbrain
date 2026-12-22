@@ -154,9 +154,9 @@ function titleSeedTypes(parsed: RelationalQuery): string[] {
 
 /** Resolve a seed phrase to all in-scope (source_id, slug) pairs that
  *  resolve to a REAL page (confidence gate D3 tier-1: drop fallback_slugify).
- *  When the entity resolver only slugifies, a live page of one of
- *  `titleTypes` whose title is exactly the phrase (case-insensitive, unique in
- *  the source) is the seed. */
+ *  A live page of one of `titleTypes` whose title is exactly the phrase
+ *  (case-insensitive, unique in the source) outranks a slugify, fuzzy, or
+ *  prefix-expansion guess; exact-page and exact-alias identity hits win. */
 function execRelationalRaw<T = Record<string, unknown>>(
   engine: BrainEngine,
   sql: string,
