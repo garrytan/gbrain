@@ -35,7 +35,7 @@ const MAX_FAILED_SEARCHES = 20;
 /** Where a cut copy may end: chat.history's default, which every earlier release archived, and the most a call may ask for. */
 const CUT_LENGTHS = [8_000, HISTORY_MAX_CHARS];
 const CUT_MARK = '\n...(truncated)...';
-const OMITTED = '[chat.history omitted: message too large]';
+export const OMITTED = '[chat.history omitted: message too large]';
 
 export const asRecord = (v: unknown): GatewayRow => (v && typeof v === 'object' ? v as GatewayRow : {});
 const marks = (row: GatewayRow) => asRecord(row.__openclaw);
@@ -80,8 +80,11 @@ export async function wholeRow(call: GatewayCall, sessionKey: string, row: Gatew
   return { row, whole: false };
 }
 
-/** The ids under which a release that kept a cut copy archived this message, so that the whole text may replace it. */
-export function cutCopyIds(role: string, timestamp: string, content: unknown): string[] {
+/** A message as a release that read the shortened text archived it: its id and text there, and the id of the message as it is read now. */
+export interface CutCopy { id: string; text: string; of: string }
+
+/** The cut copies earlier releases may have archived of this message, so that the whole text may replace them. */
+export function cutCopies(role: string, timestamp: string, content: unknown): CutCopy[] {
   const texts = CUT_LENGTHS.flatMap(max => {
     if (!textBlocks(content).some(t => t.length > max)) return [];
     const cut = (t: string) => (t.length <= max ? t : t.slice(0, /[\uD800-\uDBFF]/.test(t[max - 1]!) ? max - 1 : max) + CUT_MARK);
@@ -89,7 +92,8 @@ export function cutCopyIds(role: string, timestamp: string, content: unknown): s
       : (content as unknown[]).map(b => (typeof asRecord(b).text === 'string' ? { ...asRecord(b), text: cut(String(asRecord(b).text)) } : b)))];
   });
   if (!texts.length && Buffer.byteLength(JSON.stringify(content) ?? '', 'utf8') < 100_000) return [];
-  return [...texts, OMITTED].map(text => archiveMessageId({ role, timestamp, text }));
+  const of = archiveMessageId({ role, timestamp, text: messageText(content) });
+  return [...new Set([...texts, OMITTED])].map(text => ({ id: archiveMessageId({ role, timestamp, text }), text, of })).filter(c => c.id !== of);
 }
 
 interface LogEntry { at: number; role: string; text: string }

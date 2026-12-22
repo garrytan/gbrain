@@ -2,7 +2,8 @@
  * GST-2768 PR 2: the archive never shrinks or replaces a day page because the source now shows less. Covered here:
  * an OpenClaw reset in place (the same conversation now reads only the messages after the reset), a deleted session
  * (gone from the source), a Gateway that is unreachable for a run, and a Gateway that returns partial history (only
- * the newest messages). In every case each day page already written keeps its body and revision. Repo-less PGLite.
+ * the newest messages). In every case each day page already written keeps its body and revision; messages said since
+ * go into a further part of the day. Repo-less PGLite.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -69,15 +70,19 @@ describe('the archive never shrinks a day page (pglite)', () => {
     expect(await snapshot()).toEqual(before);
   }, 60_000);
 
-  test('reset in place, then as many new messages the same day: the day page keeps the earlier messages', async () => {
+  test('reset in place, then as many new messages the same day: the day page stays, and the new messages follow in a second part (#13415)', async () => {
     const before = await seed();
     const after: Turn[] = [
       ['user', '2026-11-10T20:00:00.000Z', 'new a'], ['assistant', '2026-11-10T20:01:00.000Z', 'new b'],
       ['user', '2026-11-10T20:02:00.000Z', 'new c'], ['assistant', '2026-11-10T20:03:00.000Z', 'new d'],
     ];
     const result = await run([staticReader('openclaw', [conversation('openclaw', KEY, after)])]);
-    expect(result.days.map(d => [d.day, d.status])).toEqual([['2026-11-10', 'kept']]);
-    expect(await snapshot()).toEqual(before);
+    expect(result.days.map(d => [d.day, d.status])).toEqual([['2026-11-10', 'written']]);
+    const pages = (await snapshot()).filter(p => !p.slug.startsWith('conversations/days/'));
+    const second = pages.find(p => p.slug.endsWith('-p2'))!;
+    expect(pages.filter(p => p !== second)).toEqual(before.filter(p => !p.slug.startsWith('conversations/days/')));
+    for (const [, , said] of after) expect(second.body).toContain(said);
+    expect(second.body).not.toContain('tuesday');
   }, 60_000);
 
   test('the same reset with the reset file still on disk: the run merges both and the day grows', async () => {

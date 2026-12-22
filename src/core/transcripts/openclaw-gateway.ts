@@ -42,7 +42,7 @@ import { extractExplicitVoiceIdentity } from '../voice-ref/identity.ts';
 import type { ArchiveChannel } from './archive-day.ts';
 import { extractOpenClawCronJobRaw } from './agent-noise-scrubber.ts';
 import { conversationHash8 } from './archive-day.ts';
-import { asRecord, cutCopyIds, HISTORY_MAX_CHARS, messageText, readEarlierStretches, wholeRow, type ArchiveGap, type GatewayCall, type GatewayRow } from './openclaw-full-text.ts';
+import { asRecord, cutCopies, HISTORY_MAX_CHARS, messageText, readEarlierStretches, wholeRow, type ArchiveGap, type CutCopy, type GatewayCall, type GatewayRow } from './openclaw-full-text.ts';
 
 export type GatewayErrorKind = 'unreachable' | 'auth' | 'failed' | 'audit_unavailable' | 'oversized' | 'invalid_response';
 
@@ -82,6 +82,8 @@ export interface GatewayConversation {
   scopeKey: string;
   via: 'gateway';
   channel: ArchiveChannel;
+  /** Messages an earlier release archived cut, and the ids of those OpenClaw still returned cut. */
+  shortened?: { copies: CutCopy[]; cut: string[] };
   session: { meta: { harness: 'openclaw'; sessionId: string; startedAt?: string; raw: Record<string, unknown> }; messages: TranscriptMessage[]; filteredMessageIds?: string[] };
 }
 
@@ -283,8 +285,8 @@ function messageTimestamp(value: unknown): string {
   return typeof value === 'string' ? utcTimestamp(value) : '';
 }
 
-/** Calls the Gateway without a limit it refused before: one from before 2026.10 knows no maxBytes, and another may allow fewer characters. */
-function limitedCall(transport: GatewayTransport): GatewayCall {
+/** Calls the Gateway without a parameter it refused before: one from before 2026.10 knows no maxBytes, and another may allow fewer characters. */
+function tolerantCall(transport: GatewayTransport): GatewayCall {
   const refused = new Set<string>();
   return async (method, params) => {
     for (;;) {
@@ -293,15 +295,15 @@ function limitedCall(transport: GatewayTransport): GatewayCall {
         return await transport.call(method, sent);
       } catch (err) {
         const e = err as { code?: string; message?: string };
-        const limit = e.code === 'archive_gateway_failed' ? /\binvalid [a-z.]+ params\b.*\b(maxBytes|maxChars)\b/i.exec(String(e.message))?.[1] : undefined;
-        if (!limit || !(limit in sent)) throw err;
-        refused.add(method + '.' + limit);
+        const refusal = e.code === 'archive_gateway_failed' ? /\binvalid [a-z.]+ params\b.*\b(maxBytes|maxChars|archived)\b/i.exec(String(e.message))?.[1] : undefined;
+        if (!refusal || !(refusal in sent)) throw err;
+        refused.add(method + '.' + refusal);
       }
     }
   };
 }
 
-interface HistoryRead { sessionId?: string; messages: TranscriptMessage[]; replaces: string[]; gaps: Array<Omit<ArchiveGap, 'conversationKey'>> }
+interface HistoryRead { sessionId?: string; messages: TranscriptMessage[]; copies: CutCopy[]; cut: string[]; gaps: Array<Omit<ArchiveGap, 'conversationKey'>> }
 
 async function readHistory(call: GatewayCall, sessionKey: string, sinceMs?: number): Promise<HistoryRead> {
   const page = async (at: { offset?: number; messageId?: string }) =>
@@ -318,49 +320,52 @@ async function readHistory(call: GatewayCall, sessionKey: string, sinceMs?: numb
   const view = pages.reverse().flatMap(rowsOf);
   const earlier = await readEarlierStretches({ call, around: async messageId => rowsOf(await page({ messageId })), sessionKey, view, ...(sinceMs !== undefined ? { sinceMs } : {}) });
   const gaps: HistoryRead['gaps'] = earlier.unread.map(u => ({ at: new Date(u.at).toISOString(), code: 'archive_messages_unread', message: u.why }));
-  const replaces = new Set<string>();
+  const copies: CutCopy[] = [];
+  const cut: string[] = [];
   const seen = new Map<string, number>();
   const messages: TranscriptMessage[] = [];
   for (const shown of [...earlier.rows, ...view]) {
-      const id = asRecord(shown.__openclaw).id;
-      if (shown.role !== 'user' && shown.role !== 'assistant') {
-        if (typeof id === 'string' && !seen.has(id)) seen.set(id, -1);
-        continue;
-      }
-      const { row: m, whole } = typeof id === 'string' && seen.has(id) ? { row: shown, whole: true } : await wholeRow(call, sessionKey, shown);
-      const text = messageText(m.content);
-      const timestamp = messageTimestamp(m.timestamp);
-      if (!text || !timestamp) {
-        if (typeof id === 'string' && !seen.has(id)) seen.set(id, -1);
-        continue;
-      }
-      const voice = extractExplicitVoiceIdentity(m);
-      const voiceFields = voice.status === 'ok'
-        ? { voiceRef: voice.value.voiceRef, ...(voice.value.originatingEvent ? { originatingEvent: voice.value.originatingEvent } : {}) }
-        : voice.status === 'conflict'
-          ? {
-              voiceRefConflict: true as const,
-              ...(voice.conflictedVoiceRefs?.length ? { voiceRefConflictRefs: voice.conflictedVoiceRefs } : {}),
-            }
-          : {};
-      const nextMsg: TranscriptMessage = { role: shown.role, timestamp, text, ...voiceFields };
-      if (typeof id === 'string') {
-        const existingIdx = seen.get(id);
-        if (existingIdx !== undefined) {
-          if (existingIdx >= 0) {
-            messages[existingIdx] = mergeMessageVoiceMetadata(messages[existingIdx]!, nextMsg);
+    const id = asRecord(shown.__openclaw).id;
+    if (shown.role !== 'user' && shown.role !== 'assistant') {
+      if (typeof id === 'string' && !seen.has(id)) seen.set(id, -1);
+      continue;
+    }
+    const { row: m, whole } = typeof id === 'string' && seen.has(id) ? { row: shown, whole: true } : await wholeRow(call, sessionKey, shown);
+    const text = messageText(m.content);
+    const timestamp = messageTimestamp(m.timestamp);
+    if (!text || !timestamp) {
+      if (typeof id === 'string' && !seen.has(id)) seen.set(id, -1);
+      continue;
+    }
+    const voice = extractExplicitVoiceIdentity(m);
+    const voiceFields = voice.status === 'ok'
+      ? { voiceRef: voice.value.voiceRef, ...(voice.value.originatingEvent ? { originatingEvent: voice.value.originatingEvent } : {}) }
+      : voice.status === 'conflict'
+        ? {
+            voiceRefConflict: true as const,
+            ...(voice.conflictedVoiceRefs?.length ? { voiceRefConflictRefs: voice.conflictedVoiceRefs } : {}),
           }
-          continue;
+        : {};
+    const nextMsg: TranscriptMessage = { role: shown.role, timestamp, text, ...voiceFields };
+    if (typeof id === 'string') {
+      const existingIdx = seen.get(id);
+      if (existingIdx !== undefined) {
+        if (existingIdx >= 0) {
+          messages[existingIdx] = mergeMessageVoiceMetadata(messages[existingIdx]!, nextMsg);
         }
-        seen.set(id, messages.length);
+        continue;
       }
-      messages.push(nextMsg);
-      if (!whole) gaps.push({ at: timestamp, code: 'archive_message_cut', message: 'OpenClaw did not return the whole of a long message, so its page holds only the part it returned' });
-      for (const copy of cutCopyIds(shown.role, timestamp, m.content)) replaces.add(copy);
+      seen.set(id, messages.length);
+    }
+    messages.push(nextMsg);
+    if (!whole) {
+      cut.push(archiveMessageId(nextMsg));
+      gaps.push({ at: timestamp, code: 'archive_message_cut', message: 'OpenClaw did not return the whole of a long message, so the archive holds only the part it returned' });
+    }
+    copies.push(...cutCopies(shown.role, timestamp, m.content));
   }
   const sessionId = pages.map(p => p.sessionId).find((v): v is string => typeof v === 'string');
-  for (const m of messages) replaces.delete(archiveMessageId(m));
-  return { ...(sessionId ? { sessionId } : {}), messages, replaces: [...replaces], gaps };
+  return { ...(sessionId ? { sessionId } : {}), messages, copies, cut, gaps };
 }
 
 export function openclawGatewayReader(opts: { transport?: GatewayTransport } = {}) {
@@ -369,11 +374,12 @@ export function openclawGatewayReader(opts: { transport?: GatewayTransport } = {
     harness: 'openclaw' as const,
     name: 'openclaw-gateway',
     async list(listOpts: { sinceMs?: number; includeArchived?: boolean; onGap?: (gap: ArchiveGap) => void } = {}): Promise<GatewayConversation[]> {
+      const call = tolerantCall(transport);
       const byKey = new Map<string, Record<string, unknown>>();
       for (const archived of listOpts.includeArchived ? [false, true] : [false]) {
         let offset = 0;
         for (let i = 0; i < MAX_PAGES; i++) {
-          const page = asRecord(await transport.call('sessions.list', { limit: LIST_PAGE, ...(archived ? { archived } : {}), ...(offset ? { offset } : {}) }));
+          const page = asRecord(await call('sessions.list', { limit: LIST_PAGE, ...(archived ? { archived } : {}), ...(offset ? { offset } : {}) }));
           for (const row of (Array.isArray(page.sessions) ? page.sessions : []).map(asRecord)) if (!byKey.has(String(row.key))) byKey.set(String(row.key), row);
           if (page.hasMore !== true || typeof page.nextOffset !== 'number' || page.nextOffset <= offset) break;
           offset = page.nextOffset;
@@ -384,7 +390,6 @@ export function openclawGatewayReader(opts: { transport?: GatewayTransport } = {
         const updated = typeof row.updatedAt === 'number' ? row.updatedAt : null;
         return listOpts.sinceMs === undefined || updated === null || updated >= listOpts.sinceMs;
       });
-      const call = limitedCall(transport);
       const histories: Array<Awaited<ReturnType<typeof readHistory>>> = new Array(wanted.length);
       let next = 0;
       let failure: { error: unknown } | null = null;
@@ -412,6 +417,7 @@ export function openclawGatewayReader(opts: { transport?: GatewayTransport } = {
           conversationKey: sessionId,
           scopeKey: key,
           via: 'gateway',
+          ...(history.copies.length || history.cut.length ? { shortened: { copies: history.copies, cut: history.cut } } : {}),
           channel: gatewayChannel(row),
           session: {
             meta: {
@@ -421,7 +427,7 @@ export function openclawGatewayReader(opts: { transport?: GatewayTransport } = {
               raw: { session_id: sessionId, conversation: conversationHash8('openclaw', key), agent_id: typeof row.agentId === 'string' ? row.agentId : null, chat_type: typeof row.chatType === 'string' ? row.chatType : null },
             },
             messages: history.messages,
-            ...(history.replaces.length ? { filteredMessageIds: history.replaces } : {}),
+            ...(history.copies.length ? { filteredMessageIds: history.copies.map(c => c.id) } : {}),
           },
         });
       }

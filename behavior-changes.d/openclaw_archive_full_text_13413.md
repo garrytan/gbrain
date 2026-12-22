@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+The conversation archive now keeps long OpenClaw messages whole and what was said before a /new or /reset; earlier releases cut messages at 8,000 characters and left out the rest of a day after a reset. Older OpenClaw days are read once more by the normal upkeep, and their pages grow by the missing text; nothing new is embedded until the owner approves it with gbrain embed --held. gbrain transcripts archive run and backfill now exit 1, with archive_message_cut or archive_messages_unread and the day, when OpenClaw has text it does not return. A day whose archive page was deleted is no longer written again, and an edited page is left alone, with later messages in a further part (-p2). No action is needed; to fetch older days at once, run gbrain transcripts archive backfill --from <day>.

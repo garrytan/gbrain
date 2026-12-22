@@ -298,12 +298,34 @@ message, whether the archive is on or off:
 ## OpenClaw
 
 Current OpenClaw keeps live sessions in a database owned by its Gateway. gbrain reads them with
-`openclaw gateway call` (`sessions.list`, then `chat.history` per session), so the `openclaw` CLI must be on
+`openclaw gateway call` (`sessions.list`, archived sessions included, then `chat.history` per session), so the `openclaw` CLI must be on
 `PATH`. Point it at a Gateway with `GBRAIN_OPENCLAW_GATEWAY_URL` and pass its token with
 `GBRAIN_OPENCLAW_GATEWAY_TOKEN`; gbrain hands both to `openclaw` through its environment (`OPENCLAW_GATEWAY_URL`,
 `OPENCLAW_GATEWAY_TOKEN`), never on the command line. Errors map to `archive_gateway_unreachable`,
 `archive_gateway_auth` and `archive_gateway_failed`; a failed read leaves the archive ledger unchanged, so the next
-run retries. Checked against OpenClaw 2026.10.9 and 2026.11.3, which list sessions and return history the same way.
+run retries. Checked against OpenClaw 2026.10.9, 2026.11.3 and 2026.12.17.
+
+`chat.history` is made for a chat window, so gbrain asks OpenClaw for what it leaves out:
+
+- **Long messages.** OpenClaw cuts each text in a history page. gbrain reads a cut message again on its own
+  (`chat.message.get`), up to 8,000,000 characters.
+- **What was said before `/new` or `/reset`.** Both keep the session id, and the history then starts at the reset.
+  gbrain finds the earlier messages with `sessions.usage.logs` and `sessions.search` and reads their part of the history
+  too. OpenClaw lists the newest 1,000 messages of a session this way.
+
+When OpenClaw has text it doesn't return, the run archives everything else and exits 1: `archive_message_cut` names a
+day that holds only the opening of a long message, and `archive_messages_unread` a day with messages gbrain could not
+reach.
+
+**After an upgrade from a release that cut these.** The maintenance pass reads OpenClaw's older days once more by itself,
+newest first within the usual limits, and writes the missing text into their pages, each message once. New text waits for
+the same approval as any backfill before it is embedded (`gbrain embed --held`), so nothing is paid for on its own. To do
+it now, run `gbrain transcripts archive backfill --from <day>`. What OpenClaw no longer has can't come back.
+
+**Pages you changed stay yours.** A day whose page you deleted is not written again; restore the page to go on archiving
+that day. If you edited a page, the archive leaves it as it is, and later messages of that day follow in a further
+part (`-p2`, `-p3`). The same happens when OpenClaw no longer shows a message the page has. Both days report `kept` until
+there is something new to add.
 
 Each `openclaw gateway call` is a new process, and starting one takes far longer than the Gateway takes to answer,
 so gbrain asks for the largest history page the Gateway gives (1,000 messages within 4 MiB; OpenClaw before 2026.11
@@ -317,16 +339,12 @@ Several files of one session merge into one conversation (`gbrain transcripts in
 `<id>.jsonl.pre-doctor-*-repair-<stamp>.bak`) and Doctor's recovery copies (`<id>.jsonl.bak-<pid>-<stamp>`) are
 skipped: their sessions live in the Gateway's database, which the next run with the Gateway up reads.
 
-Three OpenClaw limits to know:
+Two more things to know:
 
-- `sessions.list` does not list archived sessions, so a session archived before gbrain first read it is only
-  found through its file on disk.
 - On 2026.10.9 a session created by an operator has no `chatType`, so the archive treats it as unverified and
   keeps it to the owner.
-- `sessions.reset` keeps the same session id and the Gateway then returns only the messages after the reset. The
-  archive merges the `.jsonl.reset.<stamp>` file of the same session with the Gateway's history, each message once,
-  so the earlier messages stay. When neither holds a message the day page already has, the page is kept as it is
-  (day status `kept`), so a reset never shrinks or replaces the archive.
+- Where OpenClaw leaves a `.jsonl.reset.<stamp>` file at a reset, the archive merges it with the Gateway's history of
+  the same session, each message once.
 
 ## Auditing unwritten memory promises (`gbrain transcripts audit-unwritten`)
 
