@@ -63,10 +63,11 @@ async function runInitBranches(args: string[]) {
   const isNonInteractive = args.includes('--non-interactive');
   const isMigrateOnly = args.includes('--migrate-only');
   const jsonOutput = args.includes('--json');
+  const { readConfiguredBrains } = await import('./doctor/missing-brain.ts');
   const fileState = readInitConfigState(jsonOutput, jsonOutput ? (message, reason = 'invalid_existing_config', suggestion) => process.exit(initJsonError({ status: 'error', reason, message },
     'config_error', message, suggestion ?? `Repair or move ${configPath()} aside, then re-run gbrain init.`)) : undefined);
-  const urlIndex = args.indexOf('--url');
-  const manualUrl = urlIndex !== -1 ? args[urlIndex + 1] : null;
+  if (fileState.kind === 'present') readConfiguredBrains({ host: fileState.config, mounts: [] }); // the brain this run opens, before anything gives time to edit config.json
+  const manualUrl = args.includes('--url') ? args[args.indexOf('--url') + 1] : null;
   const keyIndex = args.indexOf('--key');
   const apiKey = keyIndex !== -1 ? args[keyIndex + 1] : null;
   const pathIndex = args.indexOf('--path');
@@ -121,7 +122,6 @@ async function runInitBranches(args: string[]) {
   // and left unchanged (the store is never opened here); --non-interactive routing for a kept local config is split out.
   const kept = keptEngineConfig(fileState, isPGLite || isSupabase || !!manualUrl || args.includes('--prefer-postgres'));
   if (kept?.engine === 'rust') return reportKeptRustBrain(kept, jsonOutput);
-  if (kept) (await import('./doctor/missing-brain.ts')).readConfiguredBrains(); // the brain this run opens, before a prompt gives time to edit config.json
 
   // v0.14: AI provider selection.
   // --embedding-model PROVIDER:MODEL (verbose) or --model PROVIDER (shorthand, picks recipe default)

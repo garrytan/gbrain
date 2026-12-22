@@ -11,7 +11,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { getMountsPath, loadMounts } from '../../core/brain-registry.ts';
-import { configPath, gbrainPath, isThinClient, loadConfigFileOnly } from '../../core/config.ts';
+import { configPath, gbrainPath, isThinClient } from '../../core/config.ts';
+import { namedBrains, type NamedBrains } from '../../cli/brain-open-guard.ts';
 import { tryLoadConfig } from '../../cli/safe-config.ts';
 import { inspectPgliteDatabasePath } from '../../core/pglite-path-guard.ts';
 import { opError, OperationError } from '../../core/ops/contract.ts';
@@ -128,24 +129,26 @@ export function consentToCreateDatastore(dir: string): void {
  */
 const configuredBrains = new Map<string, MissingState>();
 
-/** Read the configured brains into this process: the host brain config.json names (an env Postgres URL hides it from `loadConfig`, but plain init still opens it) and every enabled mount's. */
-export function readConfiguredBrains(): void {
-  const add = (found: MissingState) => {
-    if (!found.brain_path || inspectPgliteDatabasePath(found.brain_path)) return;
-    let lockDir: string;
-    try { lockDir = pgliteLockDirFor(found.brain_path); } catch { return; } // silent-read-ok: a path that cannot be resolved (no permission, a dead network drive) fails the same way in acquireLock when it is the one opened, and must not stop a command on another brain
-    const dir = dirname(lockDir);
-    noteWrittenPath(dir, found.brain_path);
+/** The local datastores among the brains the config files name, each with its canonical folder: the host brain's and every enabled mount's. */
+function namedDatastores({ host, mounts }: NamedBrains): Array<{ dir: string; found: MissingState }> {
+  const all: MissingState[] = mounts.filter((m) => m.enabled !== false)
+    .map((m) => ({ config_path: getMountsPath(), brain_path: localFolder(m.engine, m.database_path), mount: m.id }));
+  if (host && !isThinClient(host)) all.unshift({ config_path: configPath(), brain_path: localFolder(configuredEngine(host), host.database_path, gbrainPath('brain.pglite')) });
+  return all.flatMap((found) => {
+    if (!found.brain_path || inspectPgliteDatabasePath(found.brain_path)) return [];
+    try { return [{ dir: dirname(pgliteLockDirFor(found.brain_path)), found }]; } catch { return []; } // silent-read-ok: a path that cannot be resolved (no permission, a dead network drive) fails the same way in acquireLock when it is the one opened, and must not stop a command on another brain
+  });
+}
+
+/** Read the configured brains into this process, as the files name them now or as `from` read them. */
+export function readConfiguredBrains(from = namedBrains()): void {
+  for (const { dir, found } of namedDatastores(from)) {
+    noteWrittenPath(dir, found.brain_path!);
     for (const name of namesOf(dir)) {
       if (!configuredBrains.has(join(name, '.gbrain-lock'))) configuredBrains.set(join(name, '.gbrain-lock'), found);
       if (!connectWouldCreate(dir)) seenDatastores.add(name);
     }
-  };
-  const host = loadConfigFileOnly();
-  if (host && !isThinClient(host)) add({ config_path: configPath(), brain_path: localFolder(configuredEngine(host), host.database_path, gbrainPath('brain.pglite')) });
-  let mounts: ReturnType<typeof loadMounts> = [];
-  try { mounts = loadMounts(); } catch { /* silent-read-ok: a mounts.json that does not load names no mount this process could have opened */ }
-  for (const m of mounts) if (m.enabled !== false) add({ config_path: getMountsPath(), brain_path: localFolder(m.engine, m.database_path), mount: m.id });
+  }
 }
 
 /** This home's record that the datastore at `dir` was opened: one small file per path, so an unmounted drive cannot take it along, and a home that moves keeps the paths its config still names. */
@@ -224,14 +227,19 @@ function missingAt(dir: string): MissingState {
   return configuredBrains.get(join(dir, '.gbrain-lock')) ?? { config_path: configPath(), brain_path: dir };
 }
 
+/** Whether the config files named `dir` when this process read them and no longer do: config.json was corrected, or went with the whole home. */
+function namedNoLonger(dir: string): boolean {
+  return configuredBrains.has(join(dir, '.gbrain-lock')) && !namedDatastores(namedBrains()).some((named) => named.dir === dir);
+}
+
 /**
- * Refuse to build `dir` when a brain was there before and nobody asked for a new one. What the config says by now does not
- * matter: a command opens the path it read at its start, also when config.json was corrected since. Before the lock (`locked`
+ * Refuse to build `dir` when a brain was there before and nobody asked for a new one. A command opens the path it read at
+ * its start: one that config.json names no longer is refused too, since nothing asks for a brain there. Before the lock (`locked`
  * false), a folder that exists without a datastore may be another process's first use, which makes the folder before its
  * owner marker, so that case is judged only under the lock.
  */
 export function refuseRecreatingBrain(dir: string, command: string, locked: boolean): void {
-  if (consentedCreates.has(join(dir, '.gbrain-lock')) || !connectWouldCreate(dir) || !heldBrainBefore(dir)) return;
+  if (consentedCreates.has(join(dir, '.gbrain-lock')) || !connectWouldCreate(dir) || !(heldBrainBefore(dir) || namedNoLonger(dir))) return;
   if (locked || !existsSync(dir)) throw refusalFor(missingAt(dir), command);
 }
 
@@ -245,22 +253,26 @@ const admittedBuilds = new Set<string>();
  * during the wait takes its marker along and the lock file recreates its folder; a datastore about to be built, once the lock
  * is held and no earlier lock folder is in the way (`acquireLock` may refuse over one and try again, having built nothing).
  * Without that record a first use cannot be told from an unmounted drive, so a datastore nobody asked for is not built.
+ * `atStart` is what the config files named before the command chose its brain. Returns whether the open may build the datastore.
  */
-export function guardDatastoreOpen(dir: string, command: string, stage: PgliteLockStage, written = dir): void {
+export function guardDatastoreOpen(dir: string, command: string, stage: PgliteLockStage, written = dir, atStart?: NamedBrains): boolean {
   const lockDir = join(dir, '.gbrain-lock');
   const present = !connectWouldCreate(dir);
   if (stage === 'opening') {
-    if (!admittedBuilds.delete(lockDir) && !present) throw refusalFor(missingAt(dir), command);
-    return;
+    const admitted = admittedBuilds.delete(lockDir);
+    if (!admitted && !present) throw refusalFor(missingAt(dir), command);
+    return admitted;
   }
+  if (atStart) readConfiguredBrains(atStart);
   const configured = isConfiguredBrain(dir, written);
   refuseRecreatingBrain(dir, command, stage !== false);
   if (stage && !present) admittedBuilds.add(lockDir);
   else admittedBuilds.delete(lockDir);
   if (present) for (const name of namesOf(dir)) seenDatastores.add(name);
   const asked = consentedCreates.has(lockDir);
-  if (!(present || (stage && (stage === 'taking-over' || !existsSync(lockDir)))) || !(asked || configured)) return;
+  if (!(present || (stage && (stage === 'taking-over' || !existsSync(lockDir)))) || !(asked || configured)) return false;
   if (!recordOpened(dir) && !present && !asked) throw refusalFor(missingAt(dir), command);
+  return false;
 }
 
 function refusalFor(found: MissingState, command = 'doctor'): OperationError {

@@ -5,12 +5,14 @@
  * Real CLI subprocesses with a hermetic home; one brain is initialised and moved aside per case.
  */
 import { afterAll, beforeAll, describe, expect, test as testRaw } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PGlite } from '@electric-sql/pglite';
 import { statusReasonForError } from '../src/commands/serve-status.ts';
 import { opError } from '../src/core/ops/contract.ts';
 import { admitPgliteInitPath } from '../src/commands/init-existing-engine.ts';
+import { installBrainOpenGuard } from '../src/cli/brain-open-guard.ts';
 import { guardDatastoreOpen } from '../src/commands/doctor/missing-brain.ts';
 import { setProcessPgliteCreateGuard } from '../src/core/pglite-create-guard.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -20,6 +22,7 @@ import { deadPid } from './helpers/dead-pid.ts';
 import { launchTty, ptySupported } from './helpers/tty-harness.ts';
 import { withEnv } from './helpers/with-env.ts';
 
+const SRC = join(import.meta.dir, '..', 'src');
 const CLI = join(import.meta.dir, '..', 'src', 'cli.ts');
 const test = (name: string, fn: () => Promise<void>) => testRaw(name, fn, 300_000);
 const PAGE = (name: string) => `---\ntitle: ${name}\ntype: person\n---\n${name} works on the synthetic project.\n`;
@@ -308,8 +311,9 @@ describe('#12353 the first run after an upgrade, when this home has no record of
     const { h, mountPoint, path, unmounted } = await upgradedHome();
     await withEnv({ HOME: h, GBRAIN_HOME: h }, async () => {
       setProcessPgliteCreateGuard(async (dir, stage, written) => {
-        guardDatastoreOpen(dir, 'put', stage, written);
+        const mayBuild = guardDatastoreOpen(dir, 'put', stage, written);
         if (stage === true) renameSync(mountPoint, unmounted);
+        return mayBuild;
       });
       try {
         const refusal = await engine.connect({ engine: 'pglite', database_path: path }).then(() => null, (e: unknown) => e);
@@ -317,6 +321,90 @@ describe('#12353 the first run after an upgrade, when this home has no record of
         expect(existsSync(join(path, 'PG_VERSION'))).toBe(false);
       } finally { await engine.disconnect(); setProcessPgliteCreateGuard(null); }
     });
+  });
+
+  /** Swap the drive for an empty folder at the brain's path as PGlite is asked to open it the `nth` time: past every check of ours, before PGlite looks. */
+  async function connectAsDriveGoes(at: { h: string; mountPoint: string; path: string; unmounted: string }, nth: number) {
+    const create = PGlite.create;
+    let opens = 0;
+    PGlite.create = ((...args: Parameters<typeof create>) => {
+      if (++opens === nth) { renameSync(at.mountPoint, at.unmounted); mkdirSync(at.path, { recursive: true }); }
+      return Reflect.apply(create, PGlite, args);
+    }) as typeof create;
+    return withEnv({ HOME: at.h, GBRAIN_HOME: at.h, GBRAIN_PGLITE_WAL_REPAIR: undefined }, async () => {
+      setProcessPgliteCreateGuard(async (dir, stage, written) => guardDatastoreOpen(dir, 'put', stage, written));
+      try {
+        const refusal = await engine.connect({ engine: 'pglite', database_path: at.path }).then(() => null, (e: unknown) => e);
+        expect(readdirSync(at.path)).toEqual([]);
+        expect(refusal).toMatchObject({ code: 'brain_missing' });
+        expect(opens).toBe(nth);
+      } finally { PGlite.create = create; await engine.disconnect(); setProcessPgliteCreateGuard(null); }
+    });
+  }
+
+  test('a drive that goes while PGlite starts up inside the open leaves nothing built in its place', async () => {
+    const at = await upgradedHome();
+    await connectAsDriveGoes(at, 1);
+    expect(readdirSync(at.mountPoint).filter((name) => /repair/.test(name))).toEqual([]);
+  });
+
+  test('a drive that goes during automatic WAL repair is not reported repaired with an empty brain', async () => {
+    const at = await upgradedHome();
+    const wal = join(at.path, 'pg_wal');
+    for (const segment of readdirSync(wal).filter((name) => /^[0-9A-F]{24}$/.test(name))) truncateSync(join(wal, segment), 1024);
+    await connectAsDriveGoes(at, 2); // the repair's own retry
+  });
+
+  test('the whole gbrain home goes after a command chose the default brain, before the check first runs: nothing is built', async () => {
+    const h = newRoot();
+    const dir = join(h, '.gbrain'), path = join(dir, 'brain.pglite');
+    const init = await runCli(['init', '--pglite', '--no-embedding', '--db-only'], { home: h, cwd: h, timeoutMs: 120_000 });
+    expect(init.exitCode, init.stderr).toBe(0);
+    await withEnv({ HOME: h, GBRAIN_HOME: h }, async () => {
+      installBrainOpenGuard(() => 'put'); // the CLI does this before any command runs
+      try {
+        renameSync(dir, join(h, 'unmounted'));
+        mkdirSync(dir);
+        const refusal = await engine.connect({ engine: 'pglite', database_path: path }).then(() => null, (e: unknown) => e);
+        expect(refusal).toMatchObject({ code: 'brain_missing' });
+        expect(existsSync(join(path, 'PG_VERSION'))).toBe(false);
+      } finally { await engine.disconnect(); setProcessPgliteCreateGuard(null); }
+    });
+  });
+
+  test('the brain moves and config.json is corrected right after plain init read it: the old path stays empty', async () => {
+    const { h, path, run } = await upgradedHome();
+    const moved = join(h, 'moved.pglite'), config = join(h, '.gbrain', 'config.json'), script = join(h, 'race.ts');
+    const { engine: _engine, ...pathOnly } = JSON.parse(readFileSync(config, 'utf8'));
+    writeFileSync(config, JSON.stringify(pathOnly));
+    // `--schema-pack` is the first flag init looks up once it has read the config and noted its brain.
+    writeFileSync(script, `
+      import { renameSync, writeFileSync } from 'node:fs';
+      import { installBrainOpenGuard } from ${JSON.stringify(join(SRC, 'cli', 'brain-open-guard.ts'))};
+      import { runInit } from ${JSON.stringify(join(SRC, 'commands', 'init.ts'))};
+      installBrainOpenGuard(() => 'init');
+      const args = ['--no-embedding', '--db-only'];
+      const indexOf = args.indexOf.bind(args);
+      let done = false;
+      args.indexOf = (flag, from) => {
+        if (flag === '--schema-pack' && !done) {
+          done = true;
+          renameSync(${JSON.stringify(path)}, ${JSON.stringify(moved)});
+          renameSync(${JSON.stringify(`${path}.gbrain-owner.json`)}, ${JSON.stringify(`${moved}.gbrain-owner.json`)});
+          writeFileSync(${JSON.stringify(config)}, ${JSON.stringify(JSON.stringify({ ...pathOnly, database_path: moved }))});
+        }
+        return indexOf(flag, from);
+      };
+      await runInit(args);
+    `);
+    const child = Bun.spawn(['bun', 'run', script], { cwd: h, env: { ...process.env, HOME: h, GBRAIN_HOME: h }, stdout: 'pipe', stderr: 'pipe' });
+    const [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    expect(await child.exited, out + err).not.toBe(0);
+    expect(out + err).toContain('brain_missing');
+    expect(existsSync(moved)).toBe(true);
+    expect(existsSync(path)).toBe(false);
+    const back = await run(['stats']);
+    expect(back.exitCode, back.stderr).toBe(0);
   });
 
   test('a long-running process that reconnects after the drive went does not rebuild the brain', async () => {
