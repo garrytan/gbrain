@@ -7,7 +7,7 @@
 import { describe, expect, test } from 'bun:test';
 import { parseMarkdown, serializePageToMarkdown } from '../src/core/markdown.ts';
 import type { Page } from '../src/core/types.ts';
-import { preserveMatchedFileFrontmatter } from '../src/core/persistence/frontmatter-splice.ts';
+import { preserveMatchedFileFrontmatter, preserveMatchedFileFrontmatterResult } from '../src/core/persistence/frontmatter-splice.ts';
 
 const render = (slug: string, overrides: Partial<Page>, tags: string[] = []) =>
   serializePageToMarkdown(
@@ -116,7 +116,7 @@ describe('preserveMatchedFileFrontmatter envelope and YAML splicing', () => {
     expect(spliced).toBe("---\ntitle: Alice Example\ntype: person\n'single': 2\nns:key: new\nzip: 02134\n---\n\nNew.\n");
   });
 
-  test('fails closed (returns null) on frontmatter edits to flow mappings, merge keys, anchors on edited spans, duplicate edited keys, and multi-line flow arrays, while preserving untouched flow mappings verbatim', () => {
+  test('splices multi-line flow arrays and fails closed (unspliceable) on frontmatter edits to flow mappings, merge keys, anchors on edited spans, and duplicate edited keys', () => {
     const bodyOnly = (before: string) => {
       const parsed = parseMarkdown(before, 'people/alice-example');
       return render('people/alice-example', { title: parsed.title, type: parsed.type, compiled_truth: 'Updated.', frontmatter: parsed.frontmatter }, parsed.tags);
@@ -146,9 +146,15 @@ describe('preserveMatchedFileFrontmatter envelope and YAML splicing', () => {
       title: 'Alice Example', type: 'person', compiled_truth: 'Updated.', frontmatter: { ...anchorParsed.frontmatter, base: { x: 2 } },
     }), 'people/alice-example')).toBeNull();
 
-    // Multi-line flow array closing at column 0 fails closed on edit
-    const multilineFlow = '---\ntitle: Alice Example\ntype: person\ntags: [\n  alpha,\n  beta\n]\nstatus: draft\n---\n\nOld.\n';
-    expect(preserveMatchedFileFrontmatter(multilineFlow, withStatus(multilineFlow, 'active'), 'people/alice-example')).toBeNull();
+    // Multi-line flow array closing at column 0 splices cleanly while preserving untouched comments and raw scalars
+    const multilineFlow = '---\ntitle: Alice Example\ntype: person\naliases: [\n  "One",\n  "Two"\n]\n# keep zip comment\nzip: 02134\nstatus: draft\n---\n\nOld.\n';
+    const multilineOut = preserveMatchedFileFrontmatter(multilineFlow, withStatus(multilineFlow, 'active'), 'people/alice-example');
+    expect(multilineOut).toBe('---\ntitle: Alice Example\ntype: person\naliases: [\n  "One",\n  "Two"\n]\n# keep zip comment\nzip: 02134\nstatus: active\n---\n\nUpdated.\n');
+
+    // Result distinguishes no_frontmatter from unspliceable valid YAML
+    expect(preserveMatchedFileFrontmatterResult('# Bare\n\nBody.\n', withStatus(flow, 'active'), 'people/alice-example')).toEqual({ kind: 'no_frontmatter' });
+    expect(preserveMatchedFileFrontmatterResult(mergeKey, withStatus(mergeKey, 'active'), 'people/alice-example')).toEqual({ kind: 'unspliceable' });
+    expect(preserveMatchedFileFrontmatterResult(flow, withStatus(flow, 'active'), 'people/alice-example')).toEqual({ kind: 'unspliceable' });
 
     // Duplicate edited key fails closed (yaml rejects duplicate keys or splice fails closed)
     const dupKey = '---\ntitle: Alice Example\ntype: person\nstatus: draft\nstatus: review\n---\n\nOld.\n';
@@ -157,7 +163,7 @@ describe('preserveMatchedFileFrontmatter envelope and YAML splicing', () => {
     }), 'people/alice-example')).toBeNull();
   });
 
-  test('handles long column-0 whitespace lines inside multiline scalars cleanly without quadratic backtracking', () => {
+  test('handles long column-0 whitespace lines and backslash-quote runs cleanly in linear time', () => {
     const before = '---\ntitle: Whitespace Test\ntype: note\nnote: "a\nb' + ' '.repeat(50_000) + '\nc"\n---\n\nOld.\n';
     const parsed = parseMarkdown(before, 'notes/ws');
     const target = render('notes/ws', {
@@ -166,7 +172,95 @@ describe('preserveMatchedFileFrontmatter envelope and YAML splicing', () => {
       compiled_truth: 'Updated.',
       frontmatter: { ...parsed.frontmatter, status: 'active' },
     });
-    expect(preserveMatchedFileFrontmatter(before, target, 'notes/ws')).toBeNull();
+    const t0 = performance.now();
+    const out = preserveMatchedFileFrontmatter(before, target, 'notes/ws');
+    expect(performance.now() - t0).toBeLessThan(500);
+    expect(out).not.toBeNull();
+    expect(out).toContain('status: active\n');
+    expect(out).toContain('b' + ' '.repeat(50_000) + '\nc"\n');
+
+    // Pathological backslash-quote plain scalar on an edited key must stay linear in hasYamlAnchor
+    const quoteStress = `---\ntitle: Quote Stress\ntype: note\nsummary: ${'\\"'.repeat(5_000)}\nzip: 02134\n---\n\nOld.\n`;
+    const targetQuote = render('notes/quote', {
+      title: 'Quote Stress',
+      type: 'note',
+      compiled_truth: 'Updated.',
+      frontmatter: { summary: 'clean', zip: 2134 },
+    });
+    const t1 = performance.now();
+    const outQuote = preserveMatchedFileFrontmatter(quoteStress, targetQuote, 'notes/quote');
+    expect(performance.now() - t1).toBeLessThan(500);
+    expect(outQuote).toContain('summary: clean\n');
+    expect(outQuote).toContain('zip: 02134\n');
+  });
+
+  test('preserves trailing indented comments when editing or removing a key while stripping literal hashes inside block scalars', () => {
+    const before = [
+      '---',
+      'title: Comment Test',
+      'type: note',
+      'status: draft',
+      '  # preserve this zip as entered',
+      'zip: 02134',
+      '---',
+      '',
+      'Old.',
+      '',
+    ].join('\n');
+    const edited = render('notes/comment', {
+      title: 'Comment Test',
+      type: 'note',
+      compiled_truth: 'New.',
+      frontmatter: { status: 'final', zip: 2134 },
+    });
+    const outEdit = preserveMatchedFileFrontmatter(before, edited, 'notes/comment');
+    expect(outEdit).toContain('status: final\n  # preserve this zip as entered\nzip: 02134\n');
+
+    const removed = render('notes/comment', {
+      title: 'Comment Test',
+      type: 'note',
+      compiled_truth: 'New.',
+      frontmatter: { zip: 2134 },
+    });
+    const outRemove = preserveMatchedFileFrontmatter(before, removed, 'notes/comment');
+    expect(outRemove).not.toContain('status:');
+    expect(outRemove).toContain('  # preserve this zip as entered\nzip: 02134\n');
+
+    const blockDoc = [
+      '---',
+      'title: Block Test',
+      'type: note',
+      'desc: |',
+      '  line one',
+      '  # literal hash inside block scalar',
+      ' # outer comment after block scalar',
+      'zip: 02134',
+      '---',
+      '',
+      'Old.',
+      '',
+    ].join('\n');
+    const blockEdited = render('notes/block', {
+      title: 'Block Test',
+      type: 'note',
+      compiled_truth: 'New.',
+      frontmatter: { desc: 'short', zip: 2134 },
+    });
+    const outBlock = preserveMatchedFileFrontmatter(blockDoc, blockEdited, 'notes/block');
+    expect(outBlock).not.toContain('# literal hash inside block scalar');
+    expect(outBlock).toContain('desc: short\n # outer comment after block scalar\nzip: 02134\n');
+  });
+
+  test('normalizes incoming CRLF body down to LF when existing frontmatter envelope is LF (including identical-head fast path)', () => {
+    const before = '---\ntype: note\ntitle: LF Page\n---\n\nOld line.\n';
+    const incomingSameHead = '---\ntype: note\ntitle: LF Page\n---\n\nNew line.\r\nOther line.\r\n';
+    const outSame = preserveMatchedFileFrontmatter(before, incomingSameHead, 'notes/lf');
+    expect(outSame).toBe('---\ntype: note\ntitle: LF Page\n---\n\nNew line.\nOther line.\n');
+    expect(outSame).not.toContain('\r');
+
+    const beforeComment = '---\n# keep\ntype: note\ntitle: LF Page\n---\n\nOld line.\n';
+    const outComment = preserveMatchedFileFrontmatter(beforeComment, incomingSameHead, 'notes/lf');
+    expect(outComment).toBe('---\n# keep\ntype: note\ntitle: LF Page\n---\n\nNew line.\nOther line.\n');
   });
 
   test('preserves raw YAML on schema-pack retyped pages (legacy_type), ---json with DB-only safety keys, and last-tag removal', () => {

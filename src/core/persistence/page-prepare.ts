@@ -12,7 +12,7 @@ import type { GBrainConfig } from '../config.ts';
 import type { Page, PageVersion } from '../types.ts';
 import { importFromContent, verifyPageReadable, type ParsedPage } from '../import-file.ts';
 import { classifyImportHold, comparableFrontmatter, frontmatterHoldMessageWithoutKeys, parseMarkdown, resolveParsedSubtype, serializePageToMarkdown, resolveSourceLocalFilePath, type ParseOpts } from '../markdown.ts';
-import { fileCanonical, frontmatterDriftWrite, importedFileType, preserveMatchedFileFrontmatter, SPLICE_REFUSED_KEYS, storedReadings } from './frontmatter-splice.ts';
+import { fileCanonical, finalizeMatchedFileTarget, frontmatterDriftWrite, importedFileType, preserveMatchedFileFrontmatter, SPLICE_REFUSED_KEYS, storedReadings } from './frontmatter-splice.ts';
 export { frontmatterDriftWrite } from './frontmatter-splice.ts';
 import { assertLargePageReplacement, emptyOverwriteRefusal } from './large-page-guard.ts';
 import { applyInference } from '../frontmatter-inference.ts';
@@ -638,14 +638,10 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
       throw driftRefusal(true);
     }
     if (matches && options.labelEdit && typeof content === 'string') {
-      return { path, root, content: labelEditFile(row.slug, before, content, options.labelEdit, snapshot, options.activePack), expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
+      const edited = labelEditFile(row.slug, before, content, options.labelEdit, snapshot, options.activePack);
+      return { path, root, content: edited, expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}), ...(edited !== content ? { unverifiedRawFrontmatter: true } : {}) };
     }
-    const preserved = matches && !options.exactContent && beforeUtf8 !== null && typeof content === 'string'
-      ? preserveMatchedFileFrontmatter(beforeUtf8, content, row.slug, { activePack: options.activePack }, snapshot.page)
-      : null;
-    const finalContent = preserved !== null && Buffer.byteLength(preserved, 'utf8') <= PUSH_SCAN_MAX_FILE_BYTES ? preserved : content;
-    const unverifiedRawFrontmatter = typeof finalContent === 'string' && typeof content === 'string' && finalContent !== content;
-    return { path, root, content: finalContent, expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}), ...(unverifiedRawFrontmatter ? { unverifiedRawFrontmatter: true } : {}) };
+    return await finalizeMatchedFileTarget(engine, { slug: row.slug, root, path, snapshot, before, beforeUtf8, beforeHash: beforeHash(), content, matches, expectedHeadPin, activePack: options.activePack, exactContent: options.exactContent, clock: options.clock });
   } else if (before && !snapshot && content !== null && beforeHash() !== fileContentHash(content)
     && !(options.capture && beforeHash() === options.capture.hash)) {
     const held = await heldFileRefusal(engine, row, root, path, 'occupied', options.remote === true);

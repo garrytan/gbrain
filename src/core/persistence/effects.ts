@@ -1062,6 +1062,30 @@ async function releaseAfterConnectionLoss(engine: BrainEngine, effects: Persiste
   }
 }
 
+async function commitPartitionedGitTargets(
+  localPath: string,
+  targets: ReadonlyArray<{ path: string; effect: PersistenceEffect }>,
+  notes: ReadonlyMap<string, GitCommitNote>,
+  commits: Map<string, string>,
+  signal: AbortSignal | undefined,
+  lockOpts: { writerLock: NonNullable<Awaited<ReturnType<typeof acquireWorktree>>>; onReclaim: () => void },
+): Promise<Map<string, Record<string, unknown> | OperationError>> {
+  const outcomes = new Map<string, Record<string, unknown> | OperationError>();
+  const unverifiedTargets = new Set(targets.filter(t => t.effect.data.unverified_raw_frontmatter === true).map(t => t.path));
+  const batches: { items: ReadonlyArray<{ path: string; effect: PersistenceEffect }>; unverified?: ReadonlySet<string> }[] = [];
+  const verifiedItems = targets.filter(t => !unverifiedTargets.has(t.path));
+  if (verifiedItems.length) batches.push({ items: verifiedItems });
+  for (const path of unverifiedTargets) batches.push({ items: targets.filter(t => t.path === path), unverified: new Set([path]) });
+  for (const batch of batches) {
+    const batchPins = collectBatchHeadPins(batch.items);
+    const batchExpected = new Map(batch.items.flatMap(t => t.effect.data.expected_hash === undefined ? [] : [[t.path, t.effect.data.expected_hash] as const]));
+    const batchOutcomes = await commitGitTargets(localPath, batch.items.map(t => t.path), signal, notes,
+      lockOpts, batchExpected, commits, batchPins.size ? batchPins : undefined, false, batch.unverified);
+    for (const [p, outcome] of batchOutcomes) outcomes.set(p, outcome);
+  }
+  return outcomes;
+}
+
 function collectBatchHeadPins(targets: ReadonlyArray<{ path: string; effect: PersistenceEffect }>): Map<string, GitHeadPin | 'conflict'> {
   const pins = new Map<string, GitHeadPin | 'conflict'>();
   for (const t of targets) {
@@ -1211,12 +1235,7 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
       const notes = new Map<string, GitCommitNote>();
       for (const { effect, path } of targets) { const note = await gitCommitNote(engine, effect); if (note) notes.set(path, note); }
       const commits = new Map<string, string>();
-      const headPins = collectBatchHeadPins(targets);
-      const unverifiedTargets = new Set(targets.filter(t => t.effect.data.unverified_raw_frontmatter === true).map(t => t.path));
-      const outcomes = targets.length ? await commitGitTargets(binding.local_path, targets.map(t => t.path), opts.signal, notes,
-        { writerLock: lock, onReclaim: () => { reclaimed = true; } },
-        new Map(targets.flatMap(t => t.effect.data.expected_hash === undefined ? [] : [[t.path, t.effect.data.expected_hash] as const])), commits,
-        headPins.size ? headPins : undefined, false, unverifiedTargets.size ? unverifiedTargets : undefined) : new Map();
+      const outcomes = await commitPartitionedGitTargets(binding.local_path, targets, notes, commits, opts.signal, { writerLock: lock, onReclaim: () => { reclaimed = true; } });
       const pending = unpushed.get(binding.local_path) ?? { binding, items: [] };
       // #7089: an absent target whose removal an earlier attempt committed (its push failed) joins the push like an
       // unchanged one while the root is ahead of its upstream; on a root that is not ahead it completes without a push.

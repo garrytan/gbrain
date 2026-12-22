@@ -11,18 +11,24 @@ import {
   type ParseOpts,
 } from '../markdown.ts';
 import { PROTECTED_FRONTMATTER_KEYS } from '../frontmatter-recovery.ts';
+import { FRONTMATTER_HEAD_MAX_BYTES } from '../page-body/limits.ts';
 import { PUSH_SCAN_MAX_FILE_BYTES } from '../page-size-policy.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { overlayCanonicalBodies } from '../page-state/snapshot.ts';
 import { alignWithStored } from './align-stored.ts';
 import { digest } from './digest.ts';
+import { opError } from '../ops/contract.ts';
+import { waitingOnWhile, type ClaimPhaseClock } from './claim-phase.ts';
+import type { GitHeadPin } from './effect-model.ts';
+import { isStreamedContent, StreamedFileContent } from './large-file.ts';
+import { addsOnlyPageWrite } from './pending-import.ts';
 import { POLICY_KEYS } from './reconcile-additive.ts';
 import { protectedReconcileKey } from './reconcile-merge.ts';
 import { RECONCILE_SAFETY_KEYS, withoutSafetyAssessments } from './reconcile-safety.ts';
 import { materializedSnapshot } from './segmented-apply.ts';
 
 const normalizeLf = (text: string): string => text.replace(/\r\n/g, '\n');
-const applyEol = (text: string, eol: '\n' | '\r\n'): string => (eol === '\r\n' ? text.replace(/\r?\n/g, '\r\n') : text);
+const applyEol = (text: string, eol: '\n' | '\r\n'): string => (eol === '\r\n' ? text.replace(/\r?\n/g, '\r\n') : normalizeLf(text));
 
 /** Canonical page comparison for file-versus-database matching, normalizing CRLF bodies to LF so CRLF files match stored LF bodies. */
 export function fileCanonical(
@@ -74,12 +80,19 @@ interface FrontmatterKeyEdit {
   remove: string[];
 }
 
+export type PreserveFrontmatterResult =
+  | { kind: 'preserved'; content: string }
+  | { kind: 'no_frontmatter' }
+  | { kind: 'invalid_before' }
+  | { kind: 'over_push_scan_cap' }
+  | { kind: 'unspliceable' };
+
 /**
  * Split a markdown document with a leading frontmatter fence into its exact raw
  * envelope components (supporting empty frontmatter blocks, BOM, leading blank
  * lines, `---yaml`/`---yml`/`---json` tags, and LF or CRLF line endings).
  */
-function parseFrontmatterEnvelope(text: string): FrontmatterEnvelope | null {
+export function parseFrontmatterEnvelope(text: string): FrontmatterEnvelope | null {
   const bom = text.startsWith('\uFEFF') ? '\uFEFF' : '';
   const raw = text.slice(bom.length);
   const leading = /^(?:[\t ]*\r?\n)*/.exec(raw)![0];
@@ -150,11 +163,34 @@ function parseTopLevelKeyLine(line: string): { key: string; rest: string } | nul
   return { key: name, rest };
 }
 
+/** Single-pass linear check for YAML anchor definitions (`&name`) outside quoted strings and comments. */
 function hasYamlAnchor(spanLines: string[]): boolean {
-  for (const line of spanLines) {
-    const noStrings = line.replace(/"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'/g, '');
-    const noComment = noStrings.replace(/(?:^|[ \t])#.*$/, '');
-    if (/(?:^|[\s,\[{])&[^\s,\[\]{}]+/.test(noComment)) return true;
+  let quote: '"' | "'" | null = null;
+  for (const raw of spanLines) {
+    const line = raw.replace(/\r?\n$/, '');
+    let canQuote = true;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i]!;
+      if (quote === '"') {
+        if (ch === '\\') { i += 1; continue; }
+        if (ch === '"') quote = null;
+        continue;
+      }
+      if (quote === "'") {
+        if (ch === "'") {
+          if (line[i + 1] === "'") { i += 1; continue; }
+          quote = null;
+        }
+        continue;
+      }
+      if (ch === '#' && (i === 0 || line[i - 1] === ' ' || line[i - 1] === '\t')) break;
+      if ((ch === '"' || ch === "'") && canQuote) { quote = ch; canQuote = false; continue; }
+      if (ch === '&' && (i === 0 || /[\s,\[{]/.test(line[i - 1]!))) {
+        const next = line[i + 1];
+        if (next && !/[\s,\[\]{}]/.test(next)) return true;
+      }
+      canQuote = ch === ' ' || ch === '\t' || ch === ':' || ch === ',' || ch === '[' || ch === '{' || ch === '-';
+    }
   }
   return false;
 }
@@ -171,12 +207,101 @@ interface TopLevelSpan {
   end: number;
 }
 
+interface FlowQuoteState {
+  flowDepth: number;
+  quote: '"' | "'" | null;
+}
+
+const VALUE_PROP_PREFIX_RE = /^[ \t]*(?:(?:&[^\s,\[\]{}]+|![^\s,\[\]{}]*)[ \t]+)*/;
+const BLOCK_SCALAR_HEADER_RE = /^([|>])(?:([+-])([1-9])?|([1-9])([+-])?)?[ \t]*(?:#.*)?$/;
+const NESTED_BLOCK_SCALAR_RE = /^([ ]*)(?:[^#:\r\n]*:|-)[ \t]+(?:(?:&[^\s,\[\]{}]+|![^\s,\[\]{}]*)[ \t]+)*[|>](?:([+-])([1-9])?|([1-9])([+-])?)?[ \t]*(?:#.*)?\r?\n?$/;
+
+function stripValuePrefix(text: string): string {
+  return text.replace(/\r?\n$/, '').replace(VALUE_PROP_PREFIX_RE, '');
+}
+
+function explicitBlockIndent(text: string): number | null {
+  const m = BLOCK_SCALAR_HEADER_RE.exec(text);
+  if (!m) return null;
+  const digit = m[3] ?? m[4];
+  return digit ? Number(digit) : -1;
+}
+
+/** Advance quote and flow bracket depth across one line when already in a flow collection or quoted scalar. */
+function advanceFlowOrQuote(line: string, state: FlowQuoteState): FlowQuoteState | null {
+  const text = line.replace(/\r?\n$/, '');
+  let { flowDepth, quote } = state;
+  let canQuote = flowDepth > 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quote === '"') {
+      if (ch === '\\') { i += 1; continue; }
+      if (ch === '"') {
+        quote = null;
+        canQuote = false;
+        if (flowDepth === 0) {
+          const tail = text.slice(i + 1).trim();
+          if (tail && !tail.startsWith('#')) return null;
+          return { flowDepth: 0, quote: null };
+        }
+      }
+      continue;
+    }
+    if (quote === "'") {
+      if (ch === "'") {
+        if (text[i + 1] === "'") { i += 1; continue; }
+        quote = null;
+        canQuote = false;
+        if (flowDepth === 0) {
+          const tail = text.slice(i + 1).trim();
+          if (tail && !tail.startsWith('#')) return null;
+          return { flowDepth: 0, quote: null };
+        }
+      }
+      continue;
+    }
+    if (ch === '#' && (i === 0 || text[i - 1] === ' ' || text[i - 1] === '\t')) break;
+    if ((ch === '"' || ch === "'") && canQuote) { quote = ch; canQuote = false; continue; }
+    if (ch === '[' || ch === '{') { flowDepth += 1; canQuote = true; continue; }
+    if (ch === ']' || ch === '}') {
+      flowDepth -= 1;
+      if (flowDepth < 0) return null;
+      canQuote = false;
+      if (flowDepth === 0) {
+        const tail = text.slice(i + 1).trim();
+        if (tail && !tail.startsWith('#')) return { flowDepth: 0, quote: null };
+        return { flowDepth: 0, quote: null };
+      }
+      continue;
+    }
+    canQuote = ch === ' ' || ch === '\t' || ch === ',' || ch === ':';
+  }
+  return { flowDepth, quote };
+}
+
+function initialFlowOrQuote(valStart: string): FlowQuoteState | null {
+  if (!valStart) return { flowDepth: 0, quote: null };
+  if (valStart[0] === '[' || valStart[0] === '{') {
+    return advanceFlowOrQuote(valStart, { flowDepth: 0, quote: null });
+  }
+  if (valStart[0] === '"' || valStart[0] === "'") {
+    return advanceFlowOrQuote(valStart.slice(1), { flowDepth: 0, quote: valStart[0] });
+  }
+  return { flowDepth: 0, quote: null };
+}
+
+function leadingSpaces(line: string): number {
+  let n = 0;
+  while (n < line.length && line[n] === ' ') n += 1;
+  return n;
+}
+
 function scanTopLevelSpans(lines: string[]): TopLevelSpan[] | null {
   const spans: TopLevelSpan[] = [];
   let i = 0;
   while (i < lines.length) {
     const line = lines[i]!;
-    if (/^[ \t]*\r?\n$/.test(line) || line.startsWith('#')) {
+    if (/^[ \t]*(?:#[^\r\n]*)?\r?\n?$/.test(line)) {
       i += 1;
       continue;
     }
@@ -185,27 +310,83 @@ function scanTopLevelSpans(lines: string[]): TopLevelSpan[] | null {
     }
     const parsed = parseTopLevelKeyLine(line);
     if (!parsed) return null;
-    const allowZeroIndentSeq = /^[ \t]*(?:#.*)?$/.test(parsed.rest.replace(/\r?\n$/, ''));
+    const valStart = stripValuePrefix(parsed.rest);
+    const allowZeroIndentSeq = valStart === '' || valStart.startsWith('#');
+    let blockMinIndent = explicitBlockIndent(valStart);
+    let blockParentIndent = 0;
+    let flowState = blockMinIndent === null ? initialFlowOrQuote(valStart) : { flowDepth: 0, quote: null };
+    if (!flowState) return null;
     let lastContent = i;
     let j = i + 1;
     while (j < lines.length) {
       const next = lines[j]!;
-      if (/^[ \t]*\r?\n$/.test(next)) {
+      if (flowState.flowDepth > 0 || flowState.quote !== null) {
+        const advanced = advanceFlowOrQuote(next, flowState);
+        if (!advanced) return null;
+        flowState = advanced;
+        lastContent = j;
+        j += 1;
+        continue;
+      }
+      if (/^[ \t]*\r?\n?$/.test(next)) {
         j += 1;
         continue;
       }
       if (/^[ \t]/.test(next)) {
+        const indent = leadingSpaces(next);
+        if (blockMinIndent !== null) {
+          if (blockMinIndent === -1) {
+            if (indent > blockParentIndent) blockMinIndent = indent;
+            else blockMinIndent = null;
+          }
+          if (blockMinIndent !== null && indent >= blockMinIndent) {
+            lastContent = j;
+            j += 1;
+            continue;
+          }
+          blockMinIndent = null;
+        }
+        if (/^[ \t]*#/.test(next)) {
+          j += 1;
+          continue;
+        }
         lastContent = j;
+        const nestedBlock = NESTED_BLOCK_SCALAR_RE.exec(next);
+        if (nestedBlock) {
+          blockParentIndent = nestedBlock[1]!.length;
+          const digit = nestedBlock[3] ?? nestedBlock[4];
+          blockMinIndent = digit ? blockParentIndent + Number(digit) : -1;
+        } else {
+          const keyMatch = /^[ ]*(?:-[ \t]+)?(?:(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s#:?,\[\]{}&*!|>'"]+(?:[ \t]+[^\s#:?,\[\]{}&*!|>'"]+)*)[ \t]*:(?=[ \t]|$)|-(?=[ \t]|$))(.*)$/.exec(next);
+          const nestedVal = keyMatch ? stripValuePrefix(keyMatch[1]!) : '';
+          if (nestedVal.startsWith('[') || nestedVal.startsWith('{')) {
+            const nestedFlow = initialFlowOrQuote(nestedVal);
+            if (!nestedFlow) return null;
+            flowState = nestedFlow;
+          }
+        }
         j += 1;
         continue;
       }
+      blockMinIndent = null;
       if (allowZeroIndentSeq && /^-(?:[ \t]|\r?\n|$)/.test(next)) {
         lastContent = j;
+        const seqVal = stripValuePrefix(next.slice(1));
+        const seqBlock = explicitBlockIndent(seqVal);
+        if (seqBlock !== null) {
+          blockParentIndent = 0;
+          blockMinIndent = seqBlock;
+        } else if (seqVal.startsWith('[') || seqVal.startsWith('{')) {
+          const seqFlow = initialFlowOrQuote(seqVal);
+          if (!seqFlow) return null;
+          flowState = seqFlow;
+        }
         j += 1;
         continue;
       }
       break;
     }
+    if (flowState.flowDepth !== 0 || flowState.quote !== null) return null;
     spans.push({ key: parsed.key, start: i, end: lastContent + 1 });
     i = lastContent + 1;
   }
@@ -363,43 +544,45 @@ function verifyPreservedRoundTrip(
 
 /**
  * #13043: splice an incoming rendered markdown target (`content`) onto an
- * existing matched file (`before`) while preserving the existing file's raw
- * YAML frontmatter (comments, formatting, quoting, numeric precision, leading
- * zeros, version strings, bare dates, empty frontmatter blocks) and LF/CRLF
- * line endings. Unchanged frontmatter keeps the raw head verbatim; changed keys
- * are spliced cleanly at top-level key spans. Fails closed (returns null) if
- * the splice cannot be verified by round-trip parsing.
+ * existing matched file (`before`) while preserving raw YAML frontmatter and
+ * LF/CRLF line endings, distinguishing absent/invalid frontmatter and cap
+ * overflows from an unsafe splice refusal (`unspliceable`).
  */
-export function preserveMatchedFileFrontmatter(
+export function preserveMatchedFileFrontmatterResult(
   before: string,
   content: string,
   filePath: string,
   parseOpts?: ParseOpts,
   stored?: Pick<Page, 'type' | 'frontmatter'> | null,
   inferred = false,
-): string | null {
+): PreserveFrontmatterResult {
   const beforeEnv = parseFrontmatterEnvelope(before);
   const contentEnv = parseFrontmatterEnvelope(content);
-  if (!beforeEnv || !contentEnv) return null;
+  if (!beforeEnv || !contentEnv) return { kind: 'no_frontmatter' };
 
-  if (beforeEnv.head === contentEnv.head && (beforeEnv.eol === '\n' || !/(?<!\r)\n/.test(contentEnv.body))) {
-    return content;
+  if (
+    beforeEnv.head === contentEnv.head
+    && (beforeEnv.eol === '\n' ? !contentEnv.body.includes('\r\n') : !/(?<!\r)\n/.test(contentEnv.body))
+  ) {
+    return Buffer.byteLength(content, 'utf8') > PUSH_SCAN_MAX_FILE_BYTES
+      ? { kind: 'over_push_scan_cap' }
+      : { kind: 'preserved', content };
   }
 
   const beforeYaml = beforeEnv.language === 'json' ? null : parseYamlMap(beforeEnv.block);
   const targetYaml = contentEnv.language === 'json' ? null : parseYamlMap(contentEnv.block);
-  if (contentEnv.language !== 'json' && !targetYaml) return null;
-  // Non-strict YAML that parseMarkdown still reads (e.g. unquoted colons #3708 or recovered brackets #5988)
-  // keeps strictBefore=false and relies on validated parseMarkdown round-trip + zero import-hold verification.
+  if (contentEnv.language !== 'json' && !targetYaml) return { kind: 'unspliceable' };
   const strictBefore = beforeEnv.language !== 'json' && beforeYaml !== null;
-  const beforeKeys = beforeEnv.language === 'json'
+  const parsedKeys = beforeEnv.language === 'json'
     ? new Set<string>()
     : beforeYaml !== null
       ? new Set(Object.keys(beforeYaml))
-      : topLevelYamlKeys(beforeEnv.block) ?? new Set<string>();
+      : topLevelYamlKeys(beforeEnv.block);
+  if (!strictBefore && beforeEnv.language !== 'json' && parsedKeys === null) return { kind: 'invalid_before' };
+  const beforeKeys = parsedKeys ?? new Set<string>();
 
   const parsedBefore = parseMarkdown(before, filePath, strictBefore || beforeEnv.language === 'json' ? parseOpts : { ...parseOpts, validate: true });
-  if (!strictBefore && beforeEnv.language !== 'json' && classifyImportHold(parsedBefore)) return null;
+  if (!strictBefore && beforeEnv.language !== 'json' && classifyImportHold(parsedBefore)) return { kind: 'invalid_before' };
   const alignedBefore = { ...parsedBefore, frontmatter: { ...parsedBefore.frontmatter } };
   const beforeType = stored
     ? importedFileType(alignedBefore, stored, inferred)
@@ -420,41 +603,186 @@ export function preserveMatchedFileFrontmatter(
   );
   const hasFrontmatterChanges = Object.keys(edit.set).length > 0 || edit.remove.length > 0;
   if (beforeEnv.language === 'json') {
-    if (hasFrontmatterChanges || parsedBefore.slug !== parsedTarget.slug) return null;
+    if (hasFrontmatterChanges || parsedBefore.slug !== parsedTarget.slug) return { kind: 'unspliceable' };
     const spliced = joinEnvelope(beforeEnv, beforeEnv.block, contentEnv.body);
+    if (Buffer.byteLength(spliced, 'utf8') > PUSH_SCAN_MAX_FILE_BYTES) return { kind: 'over_push_scan_cap' };
     return verifyPreservedRoundTrip(spliced, null, filePath, parseOpts, parsedTarget, edit, stored, inferred)
-      ? spliced
-      : null;
+      ? { kind: 'preserved', content: spliced }
+      : { kind: 'unspliceable' };
   }
 
-  const attempt = (keyEdit: FrontmatterKeyEdit): string | null => {
+  const attempt = (keyEdit: FrontmatterKeyEdit): PreserveFrontmatterResult | null => {
     if (!strictBefore && (Object.hasOwn(keyEdit.set, 'slug') || keyEdit.remove.includes('slug'))) return null;
     const nextBlock = spliceYamlBlock(beforeEnv.block, keyEdit, beforeEnv.eol);
     if (nextBlock === null) return null;
     const spliced = joinEnvelope(beforeEnv, nextBlock, contentEnv.body);
+    if (Buffer.byteLength(spliced, 'utf8') > PUSH_SCAN_MAX_FILE_BYTES) return { kind: 'over_push_scan_cap' };
     return verifyPreservedRoundTrip(spliced, strictBefore ? nextBlock : null, filePath, parseOpts, parsedTarget, keyEdit, stored, inferred, !strictBefore)
-      ? spliced
+      ? { kind: 'preserved', content: spliced }
       : null;
   };
 
   const direct = attempt(edit);
   if (direct !== null) return direct;
 
-  // If the original file omitted `title:` (relying on an H1 heading) and the new body removed or changed that H1,
-  // explicitly splicing `title:` keeps round-trip title parity while preserving the rest of the raw frontmatter.
   if (!beforeKeys.has('title') && !Object.hasOwn(edit.set, 'title') && Object.hasOwn(targetYaml!, 'title')) {
-    return attempt({ set: { ...edit.set, title: targetYaml!.title }, remove: edit.remove });
+    const withTitle = attempt({ set: { ...edit.set, title: targetYaml!.title }, remove: edit.remove });
+    if (withTitle !== null) return withTitle;
   }
-  return null;
+  return { kind: 'unspliceable' };
+}
+
+/** Convenience wrapper returning the preserved string or null when not preserved. */
+export function preserveMatchedFileFrontmatter(
+  before: string,
+  content: string,
+  filePath: string,
+  parseOpts?: ParseOpts,
+  stored?: Pick<Page, 'type' | 'frontmatter'> | null,
+  inferred = false,
+): string | null {
+  const res = preserveMatchedFileFrontmatterResult(before, content, filePath, parseOpts, stored, inferred);
+  return res.kind === 'preserved' ? res.content : null;
+}
+
+/**
+ * #13043: preserve raw YAML frontmatter and LF/CRLF line endings on a streamed
+ * segmented page write (`add_tag`, `remove_tag`, `append_page`) without
+ * loading the segmented body into memory.
+ */
+export async function preserveStreamedFileFrontmatter(
+  engine: BrainEngine,
+  before: { length: number; subarray(start?: number, end?: number): Uint8Array },
+  content: StreamedFileContent,
+  filePath: string,
+  parseOpts?: ParseOpts,
+  stored?: Pick<Page, 'type' | 'frontmatter'> | null,
+): Promise<
+  | { kind: 'unchanged' }
+  | { kind: 'preserved'; content: StreamedFileContent; unverifiedRawFrontmatter: boolean; preservedHead: string; renderedHead: string }
+  | { kind: 'unspliceable' }
+> {
+  const prefix = Buffer.from(before.subarray(0, Math.min(before.length, FRONTMATTER_HEAD_MAX_BYTES))).toString('utf8');
+  const beforeEnv = parseFrontmatterEnvelope(prefix);
+  if (!beforeEnv) return { kind: 'unchanged' };
+  let firstChunk: string | null = null;
+  for await (const chunk of content.pieces(engine)) {
+    firstChunk = Buffer.from(chunk).toString('utf8');
+    break;
+  }
+  if (!firstChunk) return { kind: 'unchanged' };
+  const contentEnv = parseFrontmatterEnvelope(firstChunk);
+  if (!contentEnv || contentEnv.body.trim().length > 0) return { kind: 'unchanged' };
+  if (beforeEnv.head === contentEnv.head && beforeEnv.eol === '\n') return { kind: 'unchanged' };
+
+  const h1Match = /^#[ \t]+[^\r\n]*/.exec(beforeEnv.body.trimStart());
+  const sampleBody = `\n${h1Match ? h1Match[0] : 'body'}\n`;
+  const spliced = preserveMatchedFileFrontmatterResult(
+    `${beforeEnv.head}${applyEol(sampleBody, beforeEnv.eol)}`,
+    `${contentEnv.head}${sampleBody}`,
+    filePath,
+    parseOpts,
+    stored,
+  );
+  if (spliced.kind === 'unspliceable') return { kind: 'unspliceable' };
+  if (spliced.kind !== 'preserved') return { kind: 'unchanged' };
+  const splicedEnv = parseFrontmatterEnvelope(spliced.content);
+  if (!splicedEnv) return { kind: 'unchanged' };
+  const preservedHead = splicedEnv.head + applyEol(contentEnv.body, beforeEnv.eol);
+  const eol = beforeEnv.eol;
+  const wrapped = await StreamedFileContent.measure(engine, async function* (exec) {
+    let first = true;
+    let prevCr = false;
+    for await (const chunk of content.pieces(exec)) {
+      if (first) {
+        first = false;
+        yield preservedHead;
+        continue;
+      }
+      if (eol === '\n') {
+        yield chunk;
+        continue;
+      }
+      if (!chunk.length) continue;
+      // Byte-level LF -> CRLF: 0x0a/0x0d never occur inside multi-byte UTF-8 sequences.
+      let extra = 0;
+      for (let idx = 0; idx < chunk.length; idx++) {
+        if (chunk[idx] === 0x0a && (idx === 0 ? !prevCr : chunk[idx - 1] !== 0x0d)) extra += 1;
+      }
+      if (extra === 0) {
+        prevCr = chunk[chunk.length - 1] === 0x0d;
+        yield chunk;
+        continue;
+      }
+      const out = Buffer.allocUnsafe(chunk.length + extra);
+      let w = 0;
+      for (let idx = 0; idx < chunk.length; idx++) {
+        const b = chunk[idx]!;
+        if (b === 0x0a && (idx === 0 ? !prevCr : chunk[idx - 1] !== 0x0d)) out[w++] = 0x0d;
+        out[w++] = b;
+      }
+      prevCr = chunk[chunk.length - 1] === 0x0d;
+      yield out;
+    }
+  });
+  if (wrapped.bytes > PUSH_SCAN_MAX_FILE_BYTES) return { kind: 'unchanged' };
+  return {
+    kind: 'preserved',
+    content: wrapped,
+    unverifiedRawFrontmatter: splicedEnv.head !== contentEnv.head,
+    preservedHead: splicedEnv.head,
+    renderedHead: contentEnv.head,
+  };
+}
+
+const FRONTMATTER_SPLICE_REFUSED_SUGGESTION = 'Edit the frontmatter in the canonical file directly and sync, or keep this write body-only so the raw frontmatter stays untouched.';
+
+/** Finalize a matched canonical file target: splice raw YAML/EOL on strings and streams, or refuse on unspliceable valid YAML. */
+export async function finalizeMatchedFileTarget(
+  engine: BrainEngine,
+  args: {
+    slug: string;
+    root: string;
+    path: string;
+    snapshot: PageSnapshot;
+    before: { length: number; subarray(start?: number, end?: number): Uint8Array };
+    beforeUtf8: string | null;
+    beforeHash: string;
+    content: string | Uint8Array | StreamedFileContent | null;
+    matches: boolean;
+    expectedHeadPin: GitHeadPin | undefined;
+    activePack?: ParseOpts['activePack'];
+    exactContent?: boolean;
+    clock?: ClaimPhaseClock;
+  },
+): Promise<{ path: string; root: string; content: string | Uint8Array | StreamedFileContent | null; expectedBeforeHash: string; expectedHeadPin?: GitHeadPin; unverifiedRawFrontmatter?: boolean }> {
+  const { slug, root, path, snapshot, before, beforeUtf8, beforeHash, content, matches, expectedHeadPin, activePack, exactContent, clock } = args;
+  const pin = expectedHeadPin ? { expectedHeadPin } : {};
+  if (matches && !exactContent && beforeUtf8 !== null && typeof content === 'string') {
+    const res = preserveMatchedFileFrontmatterResult(beforeUtf8, content, slug, { activePack }, snapshot.page);
+    if (res.kind === 'unspliceable') {
+      throw opError('source_changed', 'Cannot safely update frontmatter without rewriting raw YAML syntax or comments.', FRONTMATTER_SPLICE_REFUSED_SUGGESTION, { detail: 'frontmatter_splice_refused' });
+    }
+    const finalContent = res.kind === 'preserved' ? res.content : content;
+    return { path, root, content: finalContent, expectedBeforeHash: beforeHash, ...pin, ...(finalContent !== content ? { unverifiedRawFrontmatter: true } : {}) };
+  }
+  if (matches && !exactContent && isStreamedContent(content)) {
+    const streamed = await preserveStreamedFileFrontmatter(engine, before, content, slug, { activePack }, snapshot.page);
+    if (streamed.kind === 'unspliceable') {
+      throw opError('source_changed', 'Cannot safely update frontmatter without rewriting raw YAML syntax or comments.', FRONTMATTER_SPLICE_REFUSED_SUGGESTION, { detail: 'frontmatter_splice_refused' });
+    }
+    if (streamed.kind === 'preserved') {
+      const unverified = streamed.unverifiedRawFrontmatter
+        && !await waitingOnWhile(clock, 'git', () => addsOnlyPageWrite(root, path, streamed.preservedHead, streamed.renderedHead, clock?.signal));
+      return { path, root, content: streamed.content, expectedBeforeHash: beforeHash, ...pin, ...(unverified ? { unverifiedRawFrontmatter: true } : {}) };
+    }
+  }
+  return { path, root, content, expectedBeforeHash: beforeHash, ...pin };
 }
 
 /**
  * #8109 / #13043: the file a write publishes over a canonical file that differs from the database only in frontmatter,
- * or null when the write must refuse as drift. The file and the database must agree on everything but frontmatter
- * (body, timeline, title, type and tags, as `fileMatchesSnapshot` compares them), no drifted key may be a policy,
- * protected, access, lineage or trust-lowering key, and the write must leave the stored frontmatter unchanged. The
- * file then keeps its own frontmatter block (including empty blocks and CRLF line endings) and takes the write's body,
- * so neither side's frontmatter is lost; the drift stays for reconcile.
+ * or null when the write must refuse as drift.
  */
 export const SPLICE_REFUSED_KEYS = new Set([
   ...PROTECTED_FRONTMATTER_KEYS,

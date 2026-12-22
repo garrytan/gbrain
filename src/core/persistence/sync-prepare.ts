@@ -36,7 +36,7 @@ import { sliceMemo } from './slice-memo.ts';
 import { foreignCheckout } from './git-durability-policy.ts';
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
 import { PUSH_SCAN_MAX_FILE_BYTES } from '../page-size-policy.ts';
-import { preserveMatchedFileFrontmatter } from './frontmatter-splice.ts';
+import { preserveMatchedFileFrontmatterResult } from './frontmatter-splice.ts';
 import { addsOnlyPageWrite } from './pending-import.ts';
 import { digest, sha256 } from './digest.ts';
 import { preserveProtectedTakes } from './protected-takes.ts';
@@ -352,6 +352,7 @@ export function screenSyncImport(input: SyncImportScreenInput): { screen: Import
       gateAllowed: gate => !gate.detectorError
         && !!matchTrustAllowRule(gateSource.allowRules, { sourceId: gateSource.sourceId, sourceUri: gateTrust!.origin?.source_uri ?? null, families: gate.families as never }) } : {}),
     ...(newerWorkingTree ? { published: () => {
+      if (bodyUnread(base!.page)) return false;
       const working = input.renamed ? null : readSyncFile(input.root, input.path);
       if (!working || sha256(working) !== input.rawHash) return false;
       const parsedWorking = parseMarkdown(working.toString('utf8'), `${slug}.md`, { activePack });
@@ -736,8 +737,14 @@ async function prepareSyncCanonicalOverlay(
   basePage: Page | undefined,
   clock?: ClaimPhaseClock,
 ): Promise<{ writeback: true; canonicalFile: string; unverifiedRaw: boolean } | { writeback: false; canonicalFile: null; unverifiedRaw: false }> {
-  const preservedOverlay = renderedOverlay !== null && p.content ? preserveMatchedFileFrontmatter(p.content, renderedOverlay, row.slug, { activePack }, basePage) : null;
-  const canonicalFile = preservedOverlay !== null && Buffer.byteLength(preservedOverlay, 'utf8') <= PUSH_SCAN_MAX_FILE_BYTES ? preservedOverlay : renderedOverlay;
+  const preservedRes = renderedOverlay !== null && p.content
+    ? preserveMatchedFileFrontmatterResult(p.content, renderedOverlay, row.slug, { activePack }, basePage)
+    : null;
+  if (preservedRes?.kind === 'unspliceable') {
+    throw syncPublicationRefusal('source_changed', 'Canonical sanitization cannot safely update frontmatter without rewriting raw YAML syntax or comments.', row, p,
+      `The canonical writeback for ${row.slug} cannot preserve raw YAML syntax or comments; fix the file directly and commit it.`);
+  }
+  const canonicalFile = preservedRes?.kind === 'preserved' ? preservedRes.content : renderedOverlay;
   if (!canonicalWritebackNeeded(row, p, p.content ?? '', canonicalFile)) {
     return { writeback: false, canonicalFile: null, unverifiedRaw: false };
   }

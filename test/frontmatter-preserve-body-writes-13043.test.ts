@@ -28,9 +28,12 @@ import { reconcileCanonical } from '../src/core/persistence/reconcile-merge.ts';
 import { classifyDrift } from '../src/core/persistence/reconcile-additive.ts';
 import { pushGitRoot } from '../src/core/persistence/effect-git.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
+import { CONSUMER_CAPABILITIES } from '../src/core/persistence/consumer-heartbeat.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
+import { screenSyncImport } from '../src/core/persistence/sync-prepare.ts';
 import { readLedger, resetLedgerCacheForTests, type LedgerRecord } from '../src/core/git/commit-ledger.ts';
 import { PUSH_SCAN_MAX_FILE_BYTES } from '../src/core/page-size-policy.ts';
+import { pageBodySegmentedError } from '../src/core/page-body/page-shape.ts';
 import { scanText } from '../src/core/secret-scan.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { _resetWriteThroughCacheForTest, writePageThrough } from '../src/core/write-through.ts';
@@ -1053,4 +1056,313 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
       },
     }), 180_000);
   }
+
+  test('mixed-version #8896 gate refuses unverified raw frontmatter writes while an older consumer lacks raw_frontmatter_unverified_1', () => managedBrain(async ({ engine, ctx, root }) => {
+    expect(CONSUMER_CAPABILITIES).toContain('raw_frontmatter_unverified_1');
+    expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+    const binding = (await getWorktreeBinding(engine, 'default'))!;
+    const [wt] = await engine.executeRaw<{ owner_host_id: string }>('SELECT owner_host_id::text AS owner_host_id FROM persistence_worktrees WHERE id=$1::uuid', [binding.worktree_id]);
+    await engine.executeRaw(
+      `INSERT INTO persistence_consumers(host_id,pid,nonce,kind,mode,host_json_path,persistence_home,version,segment_reader,capabilities)
+       VALUES($1::uuid,424242,'old-consumer','serve','full','/tmp/host.json','/tmp/p','0.60.880.0',true,ARRAY['head_pin_1']::text[])`,
+      [wt!.owner_host_id],
+    );
+    const alicePath = join(root, 'people/alice-example.md');
+    const beforeUncommitted = richFrontmatter('Alice Example', ['# uncommitted local comment'], '\n') + 'Alice Example works at Acme Example.\n';
+    writeFileSync(alicePath, beforeUncommitted);
+    const refused = await call(ctx, 'remember', { entity: 'people/alice-example', fact: 'Blocked under old consumer', provenance: 'test', visibility: 'world' }).catch(e => e as { code?: string; writeError?: string; message?: string });
+    expect(refused.writeError).toBe('writer_not_quiesced');
+    expect(refused.message).toContain('writer_not_quiesced');
+    expect(readFileSync(alicePath, 'utf8')).toBe(beforeUncommitted);
+    // Committed raw frontmatter (addsOnlyPageWrite=true) still succeeds even with the old consumer present.
+    const bobRes = await call(ctx, 'remember', { entity: 'people/bob-example', fact: 'Allowed for committed frontmatter', provenance: 'test', visibility: 'world' });
+    expect(bobRes).toMatchObject({ state: 'committed', status: 'inserted' });
+    // Once the live consumer advertises raw_frontmatter_unverified_1, uncommitted raw frontmatter writes succeed.
+    await engine.executeRaw(
+      `UPDATE persistence_consumers SET capabilities=ARRAY['head_pin_1','raw_frontmatter_unverified_1']::text[] WHERE host_id=$1::uuid AND nonce='old-consumer'`,
+      [wt!.owner_host_id],
+    );
+    const allowed = await call(ctx, 'remember', { entity: 'people/alice-example', fact: 'Allowed after upgrade', provenance: 'test', visibility: 'world' });
+    expect(allowed).toMatchObject({ state: 'committed', status: 'inserted' });
+    const queued = await engine.executeRaw<{ unverified: string | null }>(
+      `SELECT data->>'unverified_raw_frontmatter' AS unverified FROM persistence_effects WHERE source_id='default' AND kind='git' AND data->>'relative_path'='people/alice-example.md' ORDER BY id DESC LIMIT 1`,
+    );
+    expect(queued[0]?.unverified).toBe('true');
+  }, {
+    ...brainOpts(),
+    setup: ({ root }) => {
+      mkdirSync(join(root, 'people'), { recursive: true });
+      writeFileSync(join(root, 'people/alice-example.md'), richFrontmatter('Alice Example', [], '\n') + 'Alice Example works at Acme Example.\n');
+      writeFileSync(join(root, 'people/bob-example.md'), richFrontmatter('Bob Example', [], '\n') + 'Bob Example works at Acme Example.\n');
+      durableGitRepo(root, ['people/alice-example.md', 'people/bob-example.md']);
+    },
+  }), 180_000);
+
+  test('unspliceable frontmatter edits refuse without overwriting raw YAML while multiline flow arrays splice cleanly', () => managedBrain(async ({ engine, ctx, root }) => {
+    expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+    // 1. Merge-key file: true body-only write (remember) preserves verbatim; frontmatter edit refuses without overwriting disk.
+    const mergePath = join(root, 'notes/merge-key.md');
+    const beforeMerge = readFileSync(mergePath, 'utf8');
+    expect(await call(ctx, 'remember', { entity: 'notes/merge-key', fact: 'Merge key body-only fact', provenance: 'test', visibility: 'world' })).toMatchObject({ state: 'committed', status: 'inserted' });
+    const afterBodyWrite = readFileSync(mergePath, 'utf8');
+    expect(afterBodyWrite).toContain('# keep merge comment');
+    expect(afterBodyWrite).toContain('<<: *defaults');
+    expect(afterBodyWrite).toContain('zip: 02134');
+    expect(afterBodyWrite).toContain('Merge key body-only fact');
+    const refused = await call(ctx, 'add_tag', { slug: 'notes/merge-key', tag: 'blocked' }).catch(e => e as { code?: string; writeError?: string });
+    expect(refused.code).toBe('source_changed');
+    expect(readFileSync(mergePath, 'utf8')).toBe(afterBodyWrite);
+    expect(beforeMerge).toContain('<<: *defaults');
+    // Unmanaged writePageThrough also refuses to overwrite an unspliceable frontmatter edit.
+    if (classicPglite) {
+      const classicRoot = mkdtempSync(join(tmpdir(), 'gbrain-13043-unspliceable-wt-'));
+      try {
+        mkdirSync(join(classicRoot, 'notes'), { recursive: true });
+        const wtPath = join(classicRoot, 'notes/wt-merge.md');
+        writeFileSync(wtPath, beforeMerge);
+        await classicPglite.setConfig('sync.repo_path', classicRoot);
+        await classicPglite.setConfig('sync.write_through', 'true');
+        _resetWriteThroughCacheForTest();
+        await classicPglite.putPage('notes/wt-merge', {
+          type: 'note', title: 'Merge Key Note',
+          compiled_truth: 'Updated body.', timeline: '',
+          frontmatter: { defaults: { team: 'core' }, team: 'core', zip: 2134, status: 'changed' },
+        }, { sourceId: 'default' });
+        const wtRes = await writePageThrough(classicPglite, 'notes/wt-merge', { sourceId: 'default' });
+        expect(wtRes.written).toBe(false);
+        expect(wtRes.skipped).toBe('frontmatter_unspliceable');
+        expect(readFileSync(wtPath, 'utf8')).toBe(beforeMerge);
+      } finally {
+        rmSync(classicRoot, { recursive: true, force: true });
+      }
+    }
+
+    // 2. Multiline flow array with column-0 ] splices status edit cleanly while keeping comment and zip: 02134.
+    const flowPath = join(root, 'notes/flow-array.md');
+    const gotFlow = await operationsByName.get_page!.handler(ctx, { slug: 'notes/flow-array', include_content: true }) as { content: string; revision: string };
+    await call(ctx, 'put_page', {
+      slug: 'notes/flow-array',
+      content: gotFlow.content.replace('status: draft', 'status: final'),
+      expected_revision: gotFlow.revision,
+    });
+    const afterFlow = readFileSync(flowPath, 'utf8');
+    expect(afterFlow).toContain('aliases: [\n  "One",\n  "Two"\n]\n');
+    expect(afterFlow).toContain('# keep flow comment');
+    expect(afterFlow).toContain('zip: 02134');
+    expect(afterFlow).toContain('status: final');
+  }, {
+    ...brainOpts(),
+    setup: ({ root }) => {
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      writeFileSync(join(root, 'notes/merge-key.md'), [
+        '---',
+        '# keep merge comment',
+        'defaults: &defaults',
+        '  team: core',
+        '<<: *defaults',
+        'title: Merge Key Note',
+        'type: note',
+        'zip: 02134',
+        '---',
+        '',
+        'Initial body.',
+        '',
+      ].join('\n'));
+      writeFileSync(join(root, 'notes/flow-array.md'), [
+        '---',
+        'title: Flow Array Note',
+        'type: note',
+        'aliases: [',
+        '  "One",',
+        '  "Two"',
+        ']',
+        '# keep flow comment',
+        'zip: 02134',
+        'status: draft',
+        '---',
+        '',
+        'Initial flow body.',
+        '',
+      ].join('\n'));
+      durableGitRepo(root, ['notes/merge-key.md', 'notes/flow-array.md']);
+    },
+  }), 180_000);
+
+  test('segmented >1 MiB CRLF page put_page followed by add_tag and remove_tag avoids false drift and preserves frontmatter + CRLF', () => managedBrain(async ({ engine, ctx, root }) => {
+    expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+    const slug = 'notes/segmented-crlf';
+    const filePath = join(root, `${slug}.md`);
+    const got = await operationsByName.get_page!.handler(ctx, { slug, include_content: true }) as { revision: string };
+    // >1 MiB LF body promotes the page to segmented storage while preserving disk CRLF and raw frontmatter.
+    const bigLine = 'Segmented CRLF line payload for drift parity verification 0123456789.\n';
+    const bigBody = bigLine.repeat(16_000);
+    expect(Buffer.byteLength(bigBody, 'utf8')).toBeGreaterThan(1_048_576);
+    const putRes = await call(ctx, 'put_page', {
+      slug,
+      content: `---\ntype: note\ntitle: Segmented CRLF\nzip: 2134\n---\n\n${bigBody}`,
+      expected_revision: got.revision,
+    });
+    expect(putRes).toMatchObject({ state: 'committed' });
+    const afterPut = readFileSync(filePath, 'utf8');
+    expect(afterPut).toContain('# keep: segmented crlf comment\r\n');
+    expect(afterPut).toContain('zip: 02134\r\n');
+    assertPureEol(afterPut, '\r\n');
+
+    // Subsequent add_tag and remove_tag use the unread segmented path and must match cleanly without false drift.
+    const addRes = await call(ctx, 'add_tag', { slug, tag: 'large-crlf' });
+    expect(addRes).toMatchObject({ state: 'committed' });
+    const afterAdd = readFileSync(filePath, 'utf8');
+    expect(afterAdd).toContain('# keep: segmented crlf comment\r\n');
+    expect(afterAdd).toContain('zip: 02134\r\n');
+    expect(afterAdd).toContain('large-crlf');
+    assertPureEol(afterAdd, '\r\n');
+
+    const remRes = await call(ctx, 'remove_tag', { slug, tag: 'large-crlf' });
+    expect(remRes).toMatchObject({ state: 'committed' });
+    const afterRem = readFileSync(filePath, 'utf8');
+    expect(afterRem).toContain('# keep: segmented crlf comment\r\n');
+    expect(afterRem).toContain('zip: 02134\r\n');
+    expect(afterRem).not.toContain('large-crlf');
+    assertPureEol(afterRem, '\r\n');
+  }, {
+    ...brainOpts(),
+    setup: ({ root }) => {
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      writeFileSync(join(root, 'notes/segmented-crlf.md'), [
+        '---',
+        '# keep: segmented crlf comment',
+        'title: Segmented CRLF',
+        'type: note',
+        'zip: 02134',
+        '---',
+        '',
+        'Initial small body.',
+        '',
+      ].join('\r\n'));
+      durableGitRepo(root, ['notes/segmented-crlf.md']);
+    },
+  }), 180_000);
+
+  test('screenSyncImport published() callback does not throw page_body_segmented on unread >24 MiB base page', () => {
+    const scratch = mkdtempSync(join(tmpdir(), 'gbrain-13043-unread-sync-'));
+    try {
+      mkdirSync(join(scratch, 'notes'), { recursive: true });
+      const pinned = '---\ntitle: Huge\ntype: note\n---\n\nPinned smaller body.\n';
+      const working = '---\ntitle: Huge\ntype: note\n---\n\nLocal dirty edit.\n';
+      writeFileSync(join(scratch, 'notes/huge.md'), working);
+      const unreadPage: Record<string, unknown> = {
+        id: 1, source_id: 'default', slug: 'notes/huge', type: 'note', title: 'Huge',
+        frontmatter: {}, body_storage: 'segmented', body_bytes: 26 * 1024 * 1024,
+      };
+      Object.defineProperty(unreadPage, 'compiled_truth', { enumerable: true, get() { throw pageBodySegmentedError({ slug: 'notes/huge', source_id: 'default' }, 'test'); } });
+      Object.defineProperty(unreadPage, 'timeline', { enumerable: true, get() { throw pageBodySegmentedError({ slug: 'notes/huge', source_id: 'default' }, 'test'); } });
+      const base = { page: unreadPage, tags: [], revision: '1', withdrawals: [], globalPurges: null, globalWithdrawals: null };
+      const workingHash = createHash('sha256').update(working, 'utf8').digest('hex');
+      const screened = screenSyncImport({
+        content: pinned,
+        slug: 'notes/huge',
+        sourcePath: 'notes/huge.md',
+        root: scratch,
+        path: 'notes/huge.md',
+        rawHash: workingHash,
+        lineEndingOnly: false,
+        renamed: false,
+        snapshot: base as never,
+        base: base as never,
+      });
+      expect(screened.newerWorkingTree).toBe(true);
+      expect(screened.screen.status).toBe('importable');
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  test('mixed Git effect batch isolates unverified raw frontmatter commits from verified page writes with signed body links', async () => {
+    const signedUrl = `https://downloads.example.invalid/report.pdf?X-Amz-Credential=${'AKIA' + 'M4KP' + '00' + 'Z8R2T6N1Q5'}%2F20260301&X-Amz-Expires=600`;
+    expect(scanText(signedUrl).map(f => f.pattern)).toEqual(['aws_access_key']);
+    const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-13043-mixed-batch-')));
+    const remoteDir = join(scratch, 'remote.git');
+    try {
+      mkdirSync(remoteDir);
+      git(remoteDir, 'init', '-q', '--bare', '-b', 'main');
+      await withEnv({
+        GBRAIN_SECRETS_ON_PUSH: 'refuse',
+        GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1',
+        GBRAIN_AUDIT_DIR: join(scratch, 'audit'),
+      }, () => managedBrain(async ({ engine, ctx, root }) => {
+        expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+        // Page A gets a harmless uncommitted YAML comment; Page B stays committed and receives a signed link in its body.
+        const pageAPath = join(root, 'people/comment-a.md');
+        writeFileSync(pageAPath, richFrontmatter('Comment A', ['# harmless uncommitted note'], '\n') + 'Comment A initial body.\n');
+        await call(ctx, 'remember', { entity: 'people/comment-a', fact: 'Comment A prefers dark roast', provenance: 'test', visibility: 'world' });
+        await call(ctx, 'append_page', { slug: 'people/signed-b', text: `Download link: ${signedUrl}` });
+        // Drain both queued Git effects together in one worker batch.
+        await settleManagedGitEffects(engine);
+        resetLedgerCacheForTests();
+        const commitA = git(root, 'log', '-n', '1', '--format=%H', '--', 'people/comment-a.md').trim();
+        const commitB = git(root, 'log', '-n', '1', '--format=%H', '--', 'people/signed-b.md').trim();
+        expect(commitA).not.toBe(commitB);
+        const isCommit = (r: LedgerRecord): r is Extract<LedgerRecord, { e: 'commit' }> => r.e === 'commit';
+        const ledger = readLedger(join(root, '.git'));
+        const entryA = ledger.find((r): r is Extract<LedgerRecord, { e: 'commit' }> => isCommit(r) && r.sha === commitA);
+        const entryB = ledger.find((r): r is Extract<LedgerRecord, { e: 'commit' }> => isCommit(r) && r.sha === commitB);
+        expect(entryA).toBeDefined();
+        expect(entryA?.verified).toBeUndefined();
+        expect(entryB?.verified).toBe(true);
+        expect(git(remoteDir, 'show', 'main:people/signed-b.md')).toContain(signedUrl);
+        expect(git(remoteDir, 'show', 'main:people/comment-a.md')).toContain('# harmless uncommitted note');
+      }, {
+        ...brainOpts(),
+        setup: ({ root }) => {
+          mkdirSync(join(root, 'people'), { recursive: true });
+          writeFileSync(join(root, 'people/comment-a.md'), richFrontmatter('Comment A', [], '\n') + 'Comment A initial body.\n');
+          writeFileSync(join(root, 'people/signed-b.md'), richFrontmatter('Signed B', [], '\n') + 'Signed B initial body.\n');
+          durableGitRepo(root, ['people/comment-a.md', 'people/signed-b.md']);
+          git(root, 'branch', '-M', 'main');
+          git(root, 'remote', 'add', 'origin', remoteDir);
+          git(root, 'push', '-q', '-u', 'origin', 'main');
+        },
+      }));
+    } finally {
+      resetLedgerCacheForTests();
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 180_000);
+
+  test('labelEditFile marks uncommitted raw frontmatter unverified and clears once committed', () => managedBrain(async ({ engine, root }) => {
+    expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+    const binding = (await getWorktreeBinding(engine, 'default'))!;
+    const snap = (await engine.readPageSnapshot('notes/labeled', { sourceId: 'default' }))!;
+    const rendered = `---\ntype: note\ntitle: Labeled\naccess_label: team\n---\n\nBody.\n`;
+    const filePath = join(root, 'notes/labeled.md');
+    // Uncommitted comment -> unverifiedRawFrontmatter must be true.
+    writeFileSync(filePath, '---\n# uncommitted secret check\ntitle: Labeled\ntype: note\n---\n\nBody.\n');
+    const unverifiedTarget = await prepareFileTarget(
+      engine,
+      { source_id: 'default', worktree_id: binding.worktree_id, slug: 'notes/labeled' },
+      snap,
+      rendered,
+      undefined,
+      { labelEdit: { set: { access_label: 'team' }, remove: [] } },
+    );
+    expect(unverifiedTarget?.unverifiedRawFrontmatter).toBe(true);
+    // Once committed in HEAD, addsOnlyPageWrite clears unverifiedRawFrontmatter.
+    commitAll(root, 'commit comment');
+    const verifiedTarget = await prepareFileTarget(
+      engine,
+      { source_id: 'default', worktree_id: binding.worktree_id, slug: 'notes/labeled' },
+      snap,
+      rendered,
+      undefined,
+      { labelEdit: { set: { access_label: 'team' }, remove: [] } },
+    );
+    expect(verifiedTarget?.unverifiedRawFrontmatter).toBeUndefined();
+  }, {
+    ...brainOpts(),
+    setup: ({ root }) => {
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      writeFileSync(join(root, 'notes/labeled.md'), '---\ntitle: Labeled\ntype: note\n---\n\nBody.\n');
+      durableGitRepo(root, ['notes/labeled.md']);
+    },
+  }), 180_000);
 });

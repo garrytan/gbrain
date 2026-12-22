@@ -14,7 +14,7 @@ import { sha256, stableJson } from './digest.ts';
 import { authorizeStoredRequest } from './authority.ts';
 import { hostIdFor } from './identity.ts';
 import { acquireWorktree, getWorktreeBinding, guardOwnership, type WorktreeBinding } from './ownership.ts';
-import { chargePreparationAttempt, clearResolvedRecovery, completeWrite, getWriteRequestById, lockCounters, markRecovering, prepareRecovery, releaseUnpublishedClaim } from './journal.ts';
+import { assertRawFrontmatterUnverifiedConsumers, chargePreparationAttempt, clearResolvedRecovery, completeWrite, getWriteRequestById, lockCounters, markRecovering, prepareRecovery, releaseUnpublishedClaim } from './journal.ts';
 import type { ClaimPhaseClock, WaitingOn } from './claim-phase.ts';
 import { PREPARATION_BUDGET_KEYS, preparationKind } from './preparation-budget.ts';
 import { chargeTransientInterruption, chargedInterruptionDetail, connectionCapFailure, transientDatabaseFailure, transientInterruption, type TransientInterruption } from './transient-retry.ts';
@@ -754,6 +754,9 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       if (door && !await sourceCanonicalGit(tx, row.source_id, true)) throw strictChanged(row.source_id);
       // G7a (git-declared.ts): a strict publication never writes or commits a private page's bytes.
       if (!skill) await assertNoPrivateCommit(tx, row, prepared, snapshot, binding);
+      if (!skill && !door && !companions.length && prepared.file?.unverifiedRawFrontmatter && row.worktree_id) {
+        await assertRawFrontmatterUnverifiedConsumers(tx, row.worktree_id, row.source_id);
+      }
       if (recovery) {
         const records = recoveryFiles(recovery);
         for (const record of records) if ((skill ? bundleFileHash(record) : fileHash(record.path)) !== record.beforeHash) {

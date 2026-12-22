@@ -30,7 +30,7 @@ import { catalogueError } from '../error-catalogue.ts';
 import { ACTIVE_REFRESH_STATES_SQL, refreshFenceClear, RELEASED_DEFERRED } from './worktree-refresh-schema.ts';
 import { refreshProgress, refreshRetryHint, seconds } from './refresh-retry-hint.ts';
 import { attachRefreshRefusalContext, enrichWorktreeRefreshingError } from './refresh-refusal-diagnosis.ts';
-import { assertMutationProtocol, assertSharedSkillPersistence, canonicalSkillOperation, declareDurablePersistence, declarePersistenceProtocol, isPersistenceDeclaration, isSkillGitOperation, PERSISTENCE_PROTOCOL_PREDICATE, SKILL_BUNDLE_GIT_CAPABILITY } from './protocol.ts';
+import { assertMutationProtocol, assertSharedSkillPersistence, canonicalSkillOperation, declareDurablePersistence, declarePersistenceProtocol, isPersistenceDeclaration, isSkillGitOperation, PERSISTENCE_PROTOCOL_PREDICATE, RAW_FRONTMATTER_UNVERIFIED_CAPABILITY, SKILL_BUNDLE_GIT_CAPABILITY } from './protocol.ts';
 import { assertGraduationAdmission } from './graduation-custody.ts';
 import { schemaAdmissionRefusal } from './schema-admission.ts';
 import { hasUncoveredDerivedAuthoritySql, UNCOVERED_DERIVED_AUTHORITY_EXCLUSION_SQL } from '../engine-sql/derived-authority-guard.ts';
@@ -654,19 +654,19 @@ async function assertWorktreeAdmission(tx: BrainEngine, input: WriteAdmission, r
 export const REFRESH_BARRIER_CAPABILITY = 'refresh_barrier_1';
 /** GST-1582: a consumer that claims a write held for an import (`deferred_import_from`); an older one would stall on it. */
 export const IMPORT_HOLD_CAPABILITY = 'refresh_barrier_import_1';
-export { SKILL_BUNDLE_GIT_CAPABILITY, isSkillGitOperation, canonicalSkillOperation };
-export async function assertSkillBundleGitConsumers(tx: SqlEngine, worktreeId: string, sourceId: string): Promise<void> {
+export { SKILL_BUNDLE_GIT_CAPABILITY, RAW_FRONTMATTER_UNVERIFIED_CAPABILITY, isSkillGitOperation, canonicalSkillOperation };
+async function assertGitEffectConsumerCapability(tx: SqlEngine, worktreeId: string, sourceId: string, capability: string, message: string, suggestion: string): Promise<void> {
   const [incapable] = await tx.executeRaw<{ incapable: boolean }>(`SELECT
     EXISTS (SELECT 1 FROM persistence_consumers c JOIN persistence_worktrees w ON w.owner_host_id=c.host_id
       WHERE w.id=$1::uuid AND c.renewed_at>now()-($2::integer*interval '1 millisecond')
         AND NOT COALESCE($3=ANY(c.capabilities),false)) AS incapable`,
-  [worktreeId, CONSUMER_LAPSED_MS, SKILL_BUNDLE_GIT_CAPABILITY]);
-  if (incapable?.incapable) {
-    throw opError('writer_not_quiesced', 'An active persistence consumer does not support skill-bundle Git durability.',
-      'Upgrade or stop older gbrain consumers on the canonical owner host, then retry this shared-skill write with a new request_id.',
-      { fix: ownerStatusFix(sourceId) });
-  }
+  [worktreeId, CONSUMER_LAPSED_MS, capability]);
+  if (incapable?.incapable) throw opError('writer_not_quiesced', message, suggestion, { fix: ownerStatusFix(sourceId) });
 }
+export const assertRawFrontmatterUnverifiedConsumers = (tx: SqlEngine, worktreeId: string, sourceId: string) => assertGitEffectConsumerCapability(tx, worktreeId, sourceId, RAW_FRONTMATTER_UNVERIFIED_CAPABILITY,
+  'An active persistence consumer does not support unverified raw frontmatter Git effects.', 'Upgrade or stop older gbrain consumers on the canonical owner host, then retry this write with a new request_id.');
+export const assertSkillBundleGitConsumers = (tx: SqlEngine, worktreeId: string, sourceId: string) => assertGitEffectConsumerCapability(tx, worktreeId, sourceId, SKILL_BUNDLE_GIT_CAPABILITY,
+  'An active persistence consumer does not support skill-bundle Git durability.', 'Upgrade or stop older gbrain consumers on the canonical owner host, then retry this shared-skill write with a new request_id.');
 /** A single page write whose caller opted in may wait behind a refresh; jobs (managed sync included), grouped batches and skill bundles keep the refusal. */
 function deferrable(input: WriteAdmission): boolean {
   return input.deferrable === true && (input.targetKind ?? 'page') === 'page' && input.operation !== 'submit_job' && publicationGroupKey({ operation: input.operation, intent: input.intent }) === null;

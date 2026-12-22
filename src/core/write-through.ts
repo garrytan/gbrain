@@ -29,7 +29,7 @@ import { flushDirectory } from './fs-durable.ts';
 import { isSegmentedPage } from './page-body/page-shape.ts';
 import type { BrainEngine } from './engine.ts';
 import { hashFile, type StreamedFileContent } from './persistence/large-file.ts';
-import { preserveMatchedFileFrontmatter } from './persistence/frontmatter-splice.ts';
+import { preserveMatchedFileFrontmatterResult } from './persistence/frontmatter-splice.ts';
 import { isRelativeFileUri, serializePageToMarkdown, resolvePageFilePath, resolveSourceLocalFilePath } from './markdown.ts';
 import { isForeignAbsolutePath, isHostAbsolutePath, isWriteTargetContained, msysToNativePath } from './path-confine.ts';
 import { readSlugRootMode, resolveSlugRootMode, type SlugRootMode } from './sync-anchor.ts';
@@ -106,7 +106,7 @@ export interface WriteThroughResult {
    *   - mirror_read_only / url_clone: the source is a read-only mirror (#5409,
    *     #7098) or a clone gbrain owns and pulls (#6946); its checkout is never written.
    */
-  skipped?: 'disabled_by_config' | 'mirror_read_only' | 'url_clone' | 'no_repo_configured' | 'repo_not_found' | 'source_repo_belongs_to_other_source' | 'page_not_found_after_write' | 'path_escapes_source_root' | 'case_insensitive_collision' | 'file_changed' | 'over_push_scan_cap' | 'segmented_page';
+  skipped?: 'disabled_by_config' | 'mirror_read_only' | 'url_clone' | 'no_repo_configured' | 'repo_not_found' | 'source_repo_belongs_to_other_source' | 'page_not_found_after_write' | 'path_escapes_source_root' | 'case_insensitive_collision' | 'file_changed' | 'over_push_scan_cap' | 'segmented_page' | 'frontmatter_unspliceable';
   /** Caller-visible advisory when a permitted DB-only outcome is still risky. */
   warning?: string;
   /** Set when the render/write/rename itself threw (EACCES, ENOTDIR, disk full). */
@@ -547,12 +547,14 @@ export async function writePageThrough(
         }
       }
     }
-    const preserved = rendered !== null && existingBytes !== null
-      ? preserveMatchedFileFrontmatter(existingBytes, rendered, slug)
+    const preservedRes = rendered !== null && existingBytes !== null
+      ? preserveMatchedFileFrontmatterResult(existingBytes, rendered, slug)
       : null;
-    const md = preserved !== null && Buffer.byteLength(preserved, 'utf-8') <= PUSH_SCAN_MAX_FILE_BYTES
-      ? preserved
-      : rendered;
+    if (preservedRes?.kind === 'unspliceable') {
+      opts.logger?.warn(`[write-through] ${slug}: cannot safely splice frontmatter without rewriting raw YAML syntax or comments — file not written (DB row is intact)`);
+      return { written: false, skipped: 'frontmatter_unspliceable' };
+    }
+    const md = preservedRes?.kind === 'preserved' ? preservedRes.content : rendered;
 
     // The pre-push secret scan refuses to push any file it cannot scan, so a
     // file over its cap would block every later push of the brain repo.

@@ -45,7 +45,7 @@ import { acquireWorktree, acquireWorktreeShared, getWorktreeBinding, guardOwners
 import { isLockOpenFailure, type NativeLockHandle } from './native-lock.ts';
 import { awaitLaneBegin, awaitLaneTurn, isConfirmedCallerAbort, LaneAbort, laneApplyBegin, laneClaimed, laneFinished, lanePolicy, stepDownLanes, type LaneState } from './sync-lanes.ts';
 import { laneFaultBlockedReason, windowPredecessor } from './sync-window.ts';
-import { clearResolvedRecoveries, ENSURE_COUNTERS_SQL, getWriteRequestById, LOCK_COUNTERS_SQL, markDispatched, markRecovering, prepareRecoveries,
+import { assertRawFrontmatterUnverifiedConsumers, clearResolvedRecoveries, ENSURE_COUNTERS_SQL, getWriteRequestById, LOCK_COUNTERS_SQL, markDispatched, markRecovering, prepareRecoveries,
   foregroundPriority, independentGroup, publicationGroupKey, reclaimReleasedWrite, releaseUnpublishedClaim, renewGroupClaims, syncGroup } from './journal.ts';
 import { principalKey, requestPrincipal, type FileRecoveryRecord, type WriteRequest } from './model.ts';
 import { CLAIM_LOST, DEFAULT_CLAIM_LEASE_TIMING, endLostLease, holdClaimForPublication, startClaimLease, type ClaimLeaseTiming } from './claim-lease.ts';
@@ -414,6 +414,9 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
             if (!sync) await member.validate?.(tx);
             // G7a (git-declared.ts): a strict member never writes or commits a private page's bytes; one refusal rolls the group back.
             await assertNoPrivateCommit(tx, row, member, snapshot, binding);
+            if (!strict && member.file?.unverifiedRawFrontmatter && row.worktree_id) {
+              await assertRawFrontmatterUnverifiedConsumers(tx, row.worktree_id, row.source_id);
+            }
             if (file) {
               if (persistenceFileHash(file.record.path) !== file.record.beforeHash) throw new OperationError('unexpected_file_bytes', 'The canonical file changed during preparation.', 'The members publish one at a time.');
               await seam('before_publication', row);
@@ -440,18 +443,26 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
       }, publicationAttribution(head, prepared[0]!.trust));
       // #5984 lanes: applied concurrently, committed in manifest order.
       if (lane) { timed.apply?.turn(); await faultPoint('lane:applied', { requestId: head.request_id, sourceId: head.source_id, operation: head.operation }); await awaitLaneTurn(tx, lane, rows, undefined, signal); timed.apply?.turned(); }
-      // G2: one path-only commit for every member's file, in commit order, before the rows commit; a shared lease never reclaims an index lock.
+      // G2: path-only commit(s) before the rows commit; isolate unverified raw-frontmatter members so verified commits stay exempt (#8896 / #13043).
       if (strict && recorded.size) {
-        // GBRA-217: notes are settled after every member applied, so a member a later one made private carries no reason.
         const notes = await settleGroupCommitNotes(tx, [...recorded.keys()].map(i => ({ row: rows[i]!, note: prepared[i]!.file?.commit, outcome: outcomes[i]! })));
-        const commit = await commitThroughDoor(binding.local_path!, [...recorded].map(([i, member], n) => ({ path: member.record.path, planned: member.record.afterHash, note: notes[n], ...(prepared[i]!.file?.expectedHeadPin ? { expectedHeadPin: prepared[i]!.file!.expectedHeadPin } : {}), ...(prepared[i]!.file?.unverifiedRawFrontmatter ? { unverified: true } : {}) })), lane || joined ? undefined : lock,
-          paths => {
-            for (const [i, member] of recorded) {
-              const rel = relative(binding.local_path!, member.record.path).split(sep).join('/');
-              if (paths.includes(rel)) Object.assign(outcomes[i]!.persistence as object, { git_index_restored: [rel] });
-            }
-          });
-        for (const i of recorded.keys()) Object.assign(outcomes[i]!.persistence as object, { git_state: 'committed', git_commit: commit });
+        const entries = [...recorded].map(([i, member], n) => ({
+          i, member, note: notes[n],
+          rel: relative(binding.local_path!, member.record.path).split(sep).join('/'),
+          unverified: prepared[i]!.file?.unverifiedRawFrontmatter === true,
+        }));
+        const unverifiedRels = new Set(entries.filter(e => e.unverified).map(e => e.rel));
+        const batches: typeof entries[] = [];
+        const verifiedBatch = entries.filter(e => !unverifiedRels.has(e.rel));
+        if (verifiedBatch.length) batches.push(verifiedBatch);
+        for (const rel of unverifiedRels) batches.push(entries.filter(e => e.rel === rel));
+        for (const batch of batches) {
+          const commit = await commitThroughDoor(binding.local_path!, batch.map(e => ({ path: e.member.record.path, planned: e.member.record.afterHash, note: e.note, ...(prepared[e.i]!.file?.expectedHeadPin ? { expectedHeadPin: prepared[e.i]!.file!.expectedHeadPin } : {}), ...(e.unverified ? { unverified: true } : {}) })), lane || joined ? undefined : lock,
+            paths => {
+              for (const e of batch) if (paths.includes(e.rel)) Object.assign(outcomes[e.i]!.persistence as object, { git_index_restored: [e.rel] });
+            });
+          for (const e of batch) Object.assign(outcomes[e.i]!.persistence as object, { git_state: 'committed', git_commit: commit });
+        }
       }
       const done = await completeGroup(tx, rows, outcomes);
       // Every member is complete in this transaction: the batch's last page re-arms the batch's mention links once.

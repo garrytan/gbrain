@@ -20,7 +20,7 @@ import { advanceCoveredRevisionOnNonBodyWriteSql, clearStaleFactsAuthorityOnSkip
 import { computeExtractableContentHash, computeFactsPolicyHash, isMissingDerivedCoverageSchemaError, markFactsPending } from '../facts/durable-coverage.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { declarePersistenceProtocol, isPersistenceDeclaration, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
-import { assertSkillBundleGitConsumers } from './journal.ts';
+import { assertRawFrontmatterUnverifiedConsumers, assertSkillBundleGitConsumers } from './journal.ts';
 import { claimOwner, EXPIRED_PREPARING_CHARGE_SQL } from './claim-phase.ts';
 import { refreshFenceClear } from './worktree-refresh-schema.ts';
 import { pageBatchChildRequestIds } from './page-batch-id.ts';
@@ -114,6 +114,9 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
     if (!ownerPath) throw opError('owner_unavailable', 'Cannot record the canonical Git target without its owner binding.',
       `Worktree ${row.worktree_id} of source ${row.source_id} has no host binding for its owner, so request ${row.id} could not record its Git target. Read the request's receipt; the owner host's binding is restored by its claim or transfer.`,
       row.principal_kind === 'local_cli' ? { fix: readFix(`Reads request ${row.id}'s durable receipt, read-only.`, { argv: ['gbrain', 'write-request', '--', row.id] }) } : {});
+    if (!opts.pushOnly && prepared.file.unverifiedRawFrontmatter) {
+      await assertRawFrontmatterUnverifiedConsumers(tx, row.worktree_id, row.source_id);
+    }
     const commit = prepared.file.commit;
     const headPin = prepared.file.expectedHeadPin;
     queue('git', { relative_path: relative(ownerPath, prepared.file.path).split(sep).join('/'),
