@@ -314,16 +314,18 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
       // lowercase "alex partner example") are evidence for the name unless
       // they occupy a grammatical type position: the question head, before a
       // relative pronoun or passive relation, or the first lowercase token of
-      // a zero-relative candidate run ("the projects Acme built"). The last
-      // form is inherently ambiguous with an entity whose name starts with a
-      // lowercase type word; the parser prefers the documented chain grammar.
+      // a zero-relative candidate run that is followed by an active relation
+      // ("the projects Acme built"). The last form is inherently ambiguous
+      // with an entity whose name starts with a lowercase type word; the parser
+      // prefers the documented chain grammar only when that later verb exists.
       const followedByRelative = RELATIVE.has(toks[i + 1]?.lower ?? '');
       const followedByRelation = rels.some(r => r.from === i + 1 && r.entry.form === 'passive');
       const prev = toks[i - 1]?.lower ?? '';
       const startsCandidateRun = i === 0 || used[i - 1] || WH.has(prev) || POLITE.has(prev) || DETERMINERS.has(prev)
         || HEAD_LEAD.has(prev) || OTHER_MARKERS.has(prev) || GENERIC_HEADS.has(prev) || AUX.has(prev) || RELATIVE.has(prev)
         || PREPS.has(prev) || TENSE[prev] !== undefined;
-      const zeroRelativeType = startsCandidateRun && toks[i].text === l;
+      const followedByActiveRelation = rels.some(r => r.from > i && r.entry.form === 'verb');
+      const zeroRelativeType = startsCandidateRun && followedByActiveRelation && toks[i].text === l;
       if (!leading && !followedByRelative && !followedByRelation && !zeroRelativeType) {
         leftover.push(i);
         continue;

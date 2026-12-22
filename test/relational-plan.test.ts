@@ -194,6 +194,17 @@ describe('type nouns and entity names', () => {
     } });
   });
 
+  test('a leading type word remains in an anchor when no zero-relative verb follows', () => {
+    const r = parseRelationalPlan('co-investors with fund alpha');
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'fund alpha',
+      hops: [
+        { linkTypes: ['invested_in', 'led_round'], toward: 'object' },
+        { linkTypes: ['invested_in', 'led_round'], toward: 'subject' },
+      ],
+    } });
+  });
+
   test('irregular endpoint plurals classify the answer head', () => {
     const linkTypes = [
       { name: 'built', chain: { subject_types: ['company'], object_types: ['project'], question: { verbs: ['built'] } } },
