@@ -33,6 +33,7 @@ import { connectTemplateBrain } from './helpers/brain-template.ts';
 import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
+import { release } from './helpers/git-coalescing-fixture.ts';
 import { contact, createConnectorFixture, googleConfig, json, options, settleConnectorWrites, withGoogleAccount } from './helpers/connector-fixture.ts';
 import { managedBrain, settleManagedGitEffects, type ManagedBrain } from './helpers/managed-brain.ts';
 
@@ -71,6 +72,8 @@ const vault = (url: string | undefined, files: Record<string, string>, run: (v: 
 }, { open: url ? () => templates.get(url)!.clone() : pgliteCopy });
 const inGit = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=Example', '-c', 'user.email=example@example.com', ...args], { encoding: 'utf8' });
 const importFile = async (engine: BrainEngine, path: string) => expect(await runImport(engine, [path, '--no-embed'], { sourceId: S })).toMatchObject({ errors: 0 });
+/** Waits for gbrain's own commits. The upkeep after an import interrupts one that is running, which would try again 30 s later. */
+const settle = async (engine: BrainEngine) => { await release(engine); await settleManagedGitEffects(engine, S); };
 const page = (engine: BrainEngine, slug: string) => engine.getPage(slug, { sourceId: S });
 /** A tag the database holds and the file does not, as a write with `sync.write_through` off leaves it. */
 const databaseTag = (engine: BrainEngine, slug: string, tag: string) => engine.transaction(tx => withCoordinatedWrite(tx, [S], () => tx.addTag(slug, tag, { sourceId: S }), TEST_WRITE_ATTRIBUTION));
@@ -221,7 +224,7 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     await importFile(v.engine, v.write('a.md', note('by hand')));
     await importFile(v.engine, v.write('b.md', secret));
     await importFile(v.engine, v.write('c.md', titled));
-    await settleManagedGitEffects(v.engine, S);
+    await settle(v.engine);
     expect([v.read('a.md'), v.read('b.md'), v.read('c.md')]).toEqual([note('by hand'), secret, titled]);
     expect(await page(v.engine, 'b')).toBeTruthy();
     expect(inGit(v.dir, 'status', '--porcelain', '-uall').split('\n').filter(Boolean)).toEqual(['?? b.md', '?? c.md']);
@@ -251,7 +254,7 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
         expect((await page(v.engine, path.replace('.md', '')))?.compiled_truth).toContain(round);
       }
       expect(await v.engine.getTags('people/alice-example', { sourceId: S })).toContain('database-only');
-      await settleManagedGitEffects(v.engine, S);
+      await settle(v.engine);
       inGit(v.dir, 'add', '.'); inGit(v.dir, 'commit', '-qm', `${round}, settled`, '--allow-empty');
       await v.sync();
     }
@@ -261,9 +264,10 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     await v.engine.executeRaw("UPDATE persistence_host_bindings SET git_durability='enabled'");
     const paths = ['docs/guides/setup.md', 'journal/day.md'], before = paths.map(v.read);
     for (const path of paths) await importFile(v.engine, join(v.dir, path));
+    await settle(v.engine);
     expect(await v.engine.getTags('docs/guides/setup', { sourceId: S })).toContain('guide');
     await performSync(v.engine, { sourceId: S, noPull: true, noEmbed: true, full: true });
-    await settleManagedGitEffects(v.engine, S);
+    await settle(v.engine);
     expect(paths.map(v.read)).toEqual(before);
     expect(inGit(v.dir, 'status', '--porcelain', '-uall')).toBe('');
     expect(inGit(v.dir, 'rev-list', '--count', 'HEAD').trim()).toBe('1');
@@ -277,7 +281,7 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     expect(inGit(v.dir, 'show', 'HEAD:sync.md')).toBe(note('90%'));
     await v.sync();
     await importFile(v.engine, v.write('import.md', crlf(note('90%'))));
-    await settleManagedGitEffects(v.engine, S);
+    await settle(v.engine);
     for (const path of ['sync.md', 'import.md']) expect([path, v.read(path), inGit(v.dir, 'show', `HEAD:${path}`)]).toEqual([path, crlf(note('0.9')), note('0.9')]);
     expect(inGit(v.dir, 'status', '--porcelain', '-uall')).toBe('');
   }, true), 180_000);
@@ -287,7 +291,7 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     await v.sync();
     const edited = v.write('note.md', `---\n# key ${'AKIA' + 'Z7QX4N2MPLR9TKWB'}\n---\n\nText.\n\n${FACTS.replace('| 1.0 |', '| 90% |')}\n`) && v.read('note.md');
     await performSync(v.engine, { sourceId: S, noPull: true, noEmbed: true, workingTree: true });
-    await settleManagedGitEffects(v.engine, S);
+    await settle(v.engine);
     expect((await page(v.engine, 'note'))?.compiled_truth).toContain('| 0.9 |');
     expect([v.read('note.md'), inGit(v.dir, 'show', 'HEAD:note.md')]).toEqual([edited, 'Text.\n']);
   }, true), 180_000);
@@ -313,7 +317,7 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     const clean = `${FACTS.replace('<!--- gbrain:facts:end -->', other)}\n`, remark = clean.replace('| 2 |', 'My own remark.\n| 2 |');
     await importFile(v.engine, v.write('clean.md', clean));
     await importFile(v.engine, v.write('remark.md', remark));
-    await settleManagedGitEffects(v.engine, S);
+    await settle(v.engine);
     expect(v.read('remark.md')).toBe(remark);
     expect((await page(v.engine, 'remark'))!.compiled_truth).not.toContain('Likes tea');
     expect(inGit(v.dir, 'status', '--porcelain', '-uall').trim()).toBe('?? remark.md');
