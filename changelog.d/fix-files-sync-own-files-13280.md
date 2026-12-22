@@ -1,4 +1,4 @@
-**`gbrain files sync` updates files it uploaded itself again, whatever source the run uses (#13280).**
+**`gbrain files sync` again updates files it uploaded in an earlier run when this run uses a different source (#13280).**
 
 ### Fixed
 - `gbrain files sync` no longer reports a conflict for a file it uploaded earlier when the file's folder is not a page and the run uses a source other than `default`. Edited files upload again and unchanged files are skipped.
