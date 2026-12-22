@@ -533,8 +533,8 @@ async function recordCurrentStable(deps: PromoteDeps, inputs: PromoteInputs, rel
   const priorLists = listsDigest(prior?.knownBad ?? [], prior?.notPromotable ?? []);
   // The checksum is the only trace of an entry the record lost, so it is replaced only when the lists it describes are complete.
   if (tagged.lists && tagged.lists !== priorLists && tagged.lists !== lists) throw new Refusal(`${await recordMismatch(deps, prior, version)} The lists this run would write do not match the checksum either, so nothing was written.`);
-  const sameNotPromotable = JSON.stringify(notPromotable) === JSON.stringify(mergeNotPromotable(prior?.notPromotable ?? [], [], version));
-  if (prior && prior.version === version && prior.releaseCommit === commit && prior.promotedAt === tagged.promotedAt && knownBad.length === new Set(prior.knownBad).size && sameNotPromotable) {
+  if (prior && prior.version === version && prior.releaseCommit === commit && prior.promotedAt === tagged.promotedAt && knownBad.length === new Set(prior.knownBad).size
+    && JSON.stringify(notPromotable) === JSON.stringify(mergeNotPromotable(prior.notPromotable, [], version))) {
     throw new Refusal(`${already}, and stable.json on stable-record records it, so there is nothing to promote.`);
   }
   deps.log(`[promote-stable] ${already}; writing its stable.json from the stable tag's message (${prior ? `the record named v${prior.version ?? 'nothing'}` : 'no record was published'}).`);

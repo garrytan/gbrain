@@ -1094,6 +1094,20 @@ describe('stable.json bridge for a stable promoted before the evidence record (G
     expect(h.repo.tags.stable).toEqual(tag);
   });
 
+  test('a restored record from before the promotion that took a mistaken bar off the current stable can be repaired', async () => {
+    const h = harness();
+    h.repo.records!['rec-360'] = JSON.stringify({ version: '0.60.360.0', promoted_at: '2026-10-19T17:00:00Z', previous: null, rollback: false, known_bad: [], not_promotable: [bad('0.60.361.0')] });
+    h.repo.tags.stable!.message = 'gbrain stable channel: v0.60.360.0\n\nversion: 0.60.360.0\npromoted_at: 2026-10-19T17:00:00Z\n';
+    const corrected = inputs({ withdraw: ['0.60.360.0'], notPromotableRemove: ['0.60.361.0'] });
+    const before = h.repo.recordBranch!;
+    await promote(h.deps, corrected);
+    const tag = h.repo.tags.stable!;
+    h.repo.recordBranch = before;
+    await promote(h.deps, corrected);
+    expect(JSON.parse(h.repo.records![h.repo.recordBranch!]!)).toMatchObject({ version: '0.60.361.0', known_bad: ['0.60.360.0'], not_promotable: [], history_gap: true });
+    expect(h.repo.tags.stable).toEqual(tag);
+  });
+
   test('a rollback works on a record that lost a list edit, and warns', async () => {
     const h = preRecord();
     await promote(h.deps, inputs());
