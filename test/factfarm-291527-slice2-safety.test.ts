@@ -679,6 +679,18 @@ for (const backend of testBackends()) {
       expect(await activeFactsFor(NORTHWIND)).toHaveLength(0);
     });
 
+    test('PURGE-1: the dry run of a fact purge names the look-alike it would remove too, and not a copy of the claim', async () => {
+      const minus = await rememberFor('Clock drift was -5ms', NORTHWIND);
+      const plus = await rememberFor('Clock drift was 5ms', NORTHWIND);
+      const dry = JSON.parse((await call('purge_fact', { id: Number(minus.id), dry_run: true })).text) as { summary: string; lookalike_fact_ids?: number[] };
+      expect(dry.lookalike_fact_ids).toEqual([Number(plus.id)]);
+      expect(dry.summary).toContain(`#${plus.id}`);
+
+      const { ids } = await engine.insertFacts([1, 2].map(row_num => ({ entity_slug: ALICE, fact: 'Alice Example keeps bees', kind: 'fact' as const, visibility: 'world' as const, source: CONV_SOURCE, source_markdown_slug: ALICE, row_num })), { source_id: SRC });
+      const copies = JSON.parse((await call('purge_fact', { id: Number(ids[0]), dry_run: true })).text) as { lookalike_fact_ids?: number[] };
+      expect(copies.lookalike_fact_ids).toBeUndefined();
+    });
+
     test('KEEP-1: keep all settles the item of every copy the shown item stands for, also when the shown one was kept before', async () => {
       const seed = async (first: string) => {
         for (const table of ['learning_items', 'facts']) await engine.executeRaw(`DELETE FROM ${table}`);
