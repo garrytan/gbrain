@@ -23,11 +23,12 @@
 
 import { join } from 'node:path';
 import { shellQuote } from '../core/agent-output.ts';
+import { existsSync, realpathSync } from 'node:fs';
 import { currentExitCode } from '../core/cli-force-exit.ts';
 import { HANDS_OFF_BRAIN_FILES, WAL_REPAIR_BACKUP_SUFFIX, WAL_REPAIR_RISK, walRepairPlan } from '../core/pglite-repair-consent.ts';
 import { consentGate } from '../core/consent-cli.ts';
 import { loadConfig, gbrainPath } from '../core/config.ts';
-import { diskUnwritableError, probeDataDirWrite } from '../core/pglite-disk.ts';
+import { diskUnwritableError, probeDataDirWrite, writeRefusedCode, type WriteRefusedCode } from '../core/pglite-disk.ts';
 import { acquireLock, releaseLock, LiveServeLockError, msSinceLastReap } from '../core/pglite-lock.ts';
 import {
   clearRepairFailedMarker,
@@ -156,6 +157,12 @@ export function restoreCommand(dataDir: string, backupPath: string): string {
 
 const repairPlan = walRepairPlan;
 
+function refuseUnwritable(json: boolean, dataDir: string, code: WriteRefusedCode): number {
+  const e = diskUnwritableError(dataDir, code, code);
+  emitError(json, e.code, `${e.message} ${e.suggestion}`);
+  return 1;
+}
+
 export async function runPgliteRepair(args: string[]): Promise<number> {
   let opts: RepairCmdOpts;
   try {
@@ -189,6 +196,8 @@ export async function runPgliteRepair(args: string[]): Promise<number> {
     }
     dataDir = cfg.database_path || gbrainPath('brain.pglite');
   }
+  // The sidecar, the scratch copy and the lock are named from this string: a trailing slash or a link must not move them.
+  if (opts.recheck && existsSync(dataDir)) dataDir = realpathSync(dataDir);
   if (opts.legacyLock) {
     const { runLegacyLockRepair } = await import('./pglite-repair-legacy-lock.ts');
     return runLegacyLockRepair(dataDir, { dryRun: opts.dryRun, json: opts.jsonOutput, args: opts.yes ? [...args, '--yes'] : args });
@@ -268,12 +277,6 @@ export async function runPgliteRepair(args: string[]): Promise<number> {
     return 1;
   }
 
-  const unwritable = probeDataDirWrite(dataDir);
-  if (unwritable) {
-    const e = diskUnwritableError(dataDir, unwritable, unwritable);
-    emitError(opts.jsonOutput, e.code, `${e.message} ${e.suggestion}`);
-    return 1;
-  }
   if (opts.recheck && !readRepairFailedMarker(dataDir)) {
     console.log(opts.jsonOutput ? JSON.stringify({ status: 'ok', action: 'recheck', data_dir: dataDir, blocked: false }) : `Nothing to recheck: gbrain is not refusing to open ${dataDir}.`);
     return 0;
@@ -315,6 +318,8 @@ export async function runPgliteRepair(args: string[]): Promise<number> {
       );
       return 1;
     }
+    const refused = writeRefusedCode(err);
+    if (refused) return refuseUnwritable(opts.jsonOutput, dataDir, refused);
     emitError(opts.jsonOutput, 'refused_lock_timeout', String((err as Error)?.message ?? err));
     return 1;
   }
@@ -344,6 +349,9 @@ export async function runPgliteRepair(args: string[]): Promise<number> {
       emitError(opts.jsonOutput, `refused_${revalidation.reason}`, revalidation.detail);
       return 1;
     }
+
+    const unwritable = probeDataDirWrite(dataDir);
+    if (unwritable) return refuseUnwritable(opts.jsonOutput, dataDir, unwritable);
 
     if (opts.recheck) {
       const result = await (await import('./pglite-repair-recheck.ts')).recheckBlockedBrain(dataDir);

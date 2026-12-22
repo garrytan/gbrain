@@ -1182,7 +1182,7 @@ export class PGLiteEngine implements BrainEngine {
           }
         }
       }
-      const wrapped = canonicalDir && diskRefusal ? diskUnwritableError(canonicalDir, diskRefusal, original) : new Error(buildPgliteInitErrorMessage(verdict, original, process.platform, ctx) +
+      const wrapped = new Error(buildPgliteInitErrorMessage(verdict, original, process.platform, ctx) +
         (retryError === undefined ? '' : `\n  Cold retry error: ${retryError}`));
       const repairFailed = canonicalDir ? recordFailedAutoRepair(canonicalDir, ctx.repair, ctx.backupPath, original) : null;
       if (this._db) {
@@ -1197,7 +1197,7 @@ export class PGLiteEngine implements BrainEngine {
         this._lock = null;
       }
       if (canonicalDir && repairFailed) throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(canonicalDir, repairFailed, original, wrapped.message); // engine-dynamic-import-ok: refusal path only
-      throw wrapped;
+      throw canonicalDir && diskRefusal ? diskUnwritableError(canonicalDir, diskRefusal, original) : wrapped;
     }
   }
   async disconnect(): Promise<void> {

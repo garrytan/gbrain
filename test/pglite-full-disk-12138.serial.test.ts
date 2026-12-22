@@ -4,8 +4,9 @@
  *
  * .serial: PGLite cold starts, console patching and child processes.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { runPgliteRepair } from '../src/commands/pglite-repair.ts';
@@ -13,7 +14,7 @@ import { statusReasonForError } from '../src/commands/serve-status.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { asDiskUnwritable } from '../src/core/pglite-disk.ts';
 import { repairFailedRefusal } from '../src/core/pglite-repair-consent.ts';
-import { readRepairFailedMarker, readRepairSidecar, recordRepairAttempt, writeRepairFailedMarker } from '../src/core/pglite-repair.ts';
+import { readRepairFailedMarker, readRepairSidecar, recheckRefusal, recordRepairAttempt, writeRepairFailedMarker } from '../src/core/pglite-repair.ts';
 import type { EngineConfig } from '../src/core/types.ts';
 
 const TIMEOUT = 120_000;
@@ -23,7 +24,7 @@ let crashed = '';
 
 /** A brain as a kill leaves it: copied while open, so its newest page is only in the WAL and the next open must write. */
 beforeAll(async () => {
-  root = mkdtempSync(join(tmpdir(), 'gbrain-full-disk-'));
+  root = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-full-disk-')));
   const live = join(root, 'live', 'brain.pglite');
   mkdirSync(dirname(live), { recursive: true });
   const engine = new PGLiteEngine();
@@ -119,25 +120,60 @@ describe('gbrain pglite-repair --recheck: the way back for a brain already block
     damageWal(dir);
     block(dir);
     const before = files(dir);
+    const exitCode = process.exitCode;
     expect(await repairCommand('--recheck', '--path', dir)).toMatchObject({ exit: 1, doc: { code: 'recheck_failed' } });
+    expect(process.exitCode ?? 0).toBe(exitCode ?? 0);
     expect(files(dir)).toEqual(before);
     expect(readRepairFailedMarker(dir)).not.toBeNull();
     expect(siblings(dir).filter(name => name.includes('recheck'))).toEqual([]);
+  }, TIMEOUT);
+
+  test('a trailing slash or a link to the brain is the same brain', async () => {
+    const dir = brain('blocked-slash');
+    const link = join(root, 'link.pglite');
+    symlinkSync(dir, link);
+    for (const path of [`${dir}/`, link]) {
+      block(dir);
+      const before = files(dir);
+      expect(await repairCommand('--recheck', '--path', path)).toMatchObject({ exit: 0, doc: { blocked: false, pages: 1 } });
+      expect(files(dir)).toEqual(before);
+      rmSync(`${dir}.wal-repair-backup-1`, { recursive: true });
+    }
   }, TIMEOUT);
 
   test('refuses, and is not offered, while the original WAL is still in the repair backup', async () => {
     const dir = brain('blocked-wal-moved');
     block(dir);
     mkdirSync(join(readRepairSidecar(dir).episodeBackupPath!, 'pg_wal'));
-    expect(await repairCommand('--recheck', '--path', dir)).toMatchObject({ exit: 1, doc: { code: 'refused_wal_in_backup' } });
+    for (const path of [dir, `${dir}/`]) expect(await repairCommand('--recheck', '--path', path)).toMatchObject({ exit: 1, doc: { code: 'refused_wal_in_backup' } });
+    // The block a cooldown wrote names no backup; the sidecar still does.
+    expect(recheckRefusal(`${dir}/`, { ts: 1, repair: 'skipped-cooldown' })).toContain('.wal-repair-backup-1');
     expect(readRepairFailedMarker(dir)).not.toBeNull();
     expect(repairFailedRefusal(dir, readRepairFailedMarker(dir)!).consent.user_message).not.toContain('--recheck');
   }, TIMEOUT);
 
+  test('on a full disk neither the recheck nor the repair touches the brain, and both name the disk', async () => {
+    const dir = brain('blocked-full');
+    block(dir);
+    const before = files(dir);
+    const { plan_hash } = (await repairCommand('--dry-run', '--path', dir)).doc;
+    const spy = spyOn(fs, 'writeSync').mockImplementation(() => { throw Object.assign(new Error('ENOSPC: injected'), { code: 'ENOSPC' }); });
+    try {
+      for (const args of [['--recheck'], ['--yes', '--expect', String(plan_hash)]]) {
+        expect(await repairCommand(...args, '--path', dir)).toMatchObject({ exit: 1, doc: { code: 'disk_unwritable' } });
+      }
+    } finally { spy.mockRestore(); }
+    expect(files(dir)).toEqual(before);
+    expect(readRepairFailedMarker(dir)).not.toBeNull();
+    expect(siblings(dir).filter(name => name.includes('recheck'))).toEqual([]);
+  }, TIMEOUT);
+
   test('says so when nothing is blocked, and refuses to be combined with a repair', async () => {
     const dir = brain('open');
+    const mtime = statSync(dir).mtimeMs;
     expect(await repairCommand('--recheck', '--path', dir)).toMatchObject({ exit: 0, doc: { blocked: false } });
     expect(existsSync(`${dir}.repair-failed.json`)).toBe(false);
+    expect(statSync(dir).mtimeMs).toBe(mtime);
     expect((await repairCommand('--recheck', '--yes', '--path', dir)).exit).toBe(2);
   });
 });

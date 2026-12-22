@@ -229,9 +229,11 @@ export function recordFailedAutoRepair(dataDir: string, repair: string, backupPa
  * the newest changes are missing.
  */
 export function recheckRefusal(dataDir: string, marker: RepairFailedMarker): string | null {
-  const sidecar = readRepairSidecar(dataDir);
-  const backups = marker.repair === 'unknown' ? listRepairBackups(dataDir) : [marker.backup_path, sidecar.episodeBackupPath];
-  const holding = backups.find(dir => dir && existsSync(join(dir, 'pg_wal')));
+  let dir = resolve(dataDir);
+  try { dir = realpathSync(dir); } catch { /* not there: the plain path names the same files */ }
+  // A release given the path with a trailing slash put the sidecar inside the data dir.
+  const named = [marker.backup_path, ...[dir, `${dir}/`].map(path => readRepairSidecar(path).episodeBackupPath)].filter(path => !!path) as string[];
+  const holding = (named.length && marker.repair !== 'unknown' ? named : listRepairBackups(dir)).find(backup => existsSync(join(backup, 'pg_wal')));
   if (!holding && marker.repair !== 'failed-not-restored') return null;
   return `The automatic repair could not put the brain's own write-ahead log back${holding ? `; it is in ${holding}` : ''}. `
     + 'Checking the brain as it is now could hide missing changes, so nothing was checked or changed.';

@@ -219,6 +219,7 @@ src/commands/migrations/v0_32_2.ts	execute_raw	3
 src/commands/onboard.ts	execute_raw	1
 src/commands/orphans.ts	execute_raw	2
 src/commands/pages-status.ts	execute_raw	2
+src/commands/pglite-repair-recheck.ts	driver_call	1	#12138: reads a throwaway copy with the bare PGlite driver, because an engine connect would repair and migrate it
 src/commands/policy.ts	execute_raw	1	GST-3824 L1: gbrain policy status reads the last policy_check/agent_policy fetch per client from mcp_request_log
 src/commands/quarantine.ts	execute_raw	1
 src/commands/reconcile-links.ts	execute_raw	1

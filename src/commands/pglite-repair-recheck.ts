@@ -31,14 +31,15 @@ function treeBytes(dir: string): number | null {
 
 async function openCopy(dataDir: string): Promise<{ pages: number; chunks: number }> {
   const exitCode = process.exitCode;
-  const db = await PGlite.create({ dataDir, ...(await getEmbeddedPgliteOptions()) });
+  let db: PGlite | null = null;
   try {
+    db = await PGlite.create({ dataDir, ...(await getEmbeddedPgliteOptions()) });
     const { rows } = await db.query<{ pages: number; chunks: number }>(
-      'SELECT (SELECT count(*)::int FROM pages) AS pages, (SELECT count(*)::int FROM content_chunks) AS chunks');
+      'SELECT (SELECT count(*)::int FROM pages) AS pages, (SELECT count(*)::int FROM content_chunks) AS chunks -- chunk-visibility-ok: a count that proves the table reads, never chunk rows');
     return rows[0]!;
   } finally {
-    await db.close();
-    process.exitCode = exitCode ?? 0;
+    // The WASM runtime overwrites process.exitCode, also when it aborts at open.
+    try { await db?.close(); } finally { process.exitCode = exitCode ?? 0; }
   }
 }
 
