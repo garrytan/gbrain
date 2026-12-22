@@ -41,6 +41,8 @@ describe('#13202 gbrain sources harden and the crontab', () => {
     'permission denied': { CRON_EXIT: '1', CRON_ERR: 'crontab: Permission denied' },
     'a missing cron.deny': { CRON_EXIT: '1', CRON_ERR: 'crontab: /etc/cron.deny: No such file or directory' },
     'a partly printed table': { CRON_EXIT: '1', CRON_ERR: 'no crontab for alice-example', CRON_OUT: '0 2 * * * /usr/local/bin/backup.sh' },
+    'an empty line before "no crontab"': { CRON_EXIT: '1', CRON_ERR: 'no crontab for alice-example', CRON_OUT: ' ' },
+    'an error after part of the table, but a normal exit': { CRON_EXIT: '0', CRON_ERR: 'crontab: read error', CRON_OUT: 'MAILTO=""' },
     'no message at all': { CRON_EXIT: '143', CRON_ERR: '' },
   })) {
     test('writes nothing when crontab -l fails with ' + name, async () => {
@@ -69,6 +71,34 @@ describe('#13202 gbrain sources harden and the crontab', () => {
       await withEnv(env(), async () => { expect(uninstall()).toBe(true); });
     });
   }
+
+  test('keeps blank lines and comments, and leaves a table alone that is not UTF-8', async () => {
+    const theirs = 'MAILTO=""\n\n# nightly\n\n' + mine;
+    writeFileSync(table, theirs);
+    await withEnv(env(), async () => {
+      expect(install().status).toBe('fixed');
+      expect(readFileSync(table, 'utf8').startsWith(theirs)).toBe(true);
+      expect(uninstall()).toBe(true);
+      expect(readFileSync(table, 'utf8')).toBe(theirs);
+
+      const latin1 = Buffer.from('0 2 * * * /usr/local/bin/caf\u00e9.sh\n', 'latin1');
+      writeFileSync(table, latin1);
+      expect(install().detail).toContain('not UTF-8');
+      expect(readFileSync(table).equals(latin1)).toBe(true);
+    });
+  });
+
+  test('a removal on a machine that lost its crontab command deletes the script and says the crontab was not changed', async () => {
+    writeFileSync(table, mine);
+    await withEnv(env(), async () => install());
+    const installed = readFileSync(table, 'utf8');
+    const empty = join(root, 'empty-bin');
+    mkdirSync(empty);
+    await withEnv(env({ PATH: empty }), async () => { expect(uninstall).toThrow('crontab was left unchanged'); });
+    expect(readFileSync(table, 'utf8')).toBe(installed);
+    expect(existsSync(wrapper)).toBe(false);
+    await withEnv(env({ PATH: empty }), async () => { expect(uninstall()).toBe(false); });
+  });
 
   test('two repositories hardened at the same moment both keep their line', async () => {
     writeFileSync(table, mine);

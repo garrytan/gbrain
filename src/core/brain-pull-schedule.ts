@@ -23,7 +23,7 @@ const NO_CRONTAB = /^(?:crontab: )?no crontab for [^\s:]+$|^crontab: can't open 
 
 /** Whether a failed `crontab -l` means that this user has no crontab, rather than that it could not be read. */
 export const saysNoCrontab = (status: number | null | undefined, stdout: string, stderr: string): boolean =>
-  status === 1 && !stdout.trim() && NO_CRONTAB.test(stderr.trim());
+  status === 1 && stdout === '' && NO_CRONTAB.test(stderr.trim());
 
 export function hasCronMarker(line: string, marker: string): boolean {
   let idx = line.indexOf(marker);

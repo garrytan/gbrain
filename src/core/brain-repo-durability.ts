@@ -32,7 +32,7 @@ import {
   existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync, rmSync, statSync, renameSync, appendFileSync, realpathSync, readdirSync, openSync, readSync, closeSync,
 } from 'fs';
 import { join, dirname, relative, resolve, isAbsolute, sep } from 'path';
-import { execFileSync, execSync } from './spawn.ts';
+import { execFileSync, execSync, spawnSync } from './spawn.ts';
 import { execFileBounded } from './bounded-child-exec.ts';
 import {
   GIT_ENV, divergenceSafePull, detectDefaultBranch, pushProbe,
@@ -1035,12 +1035,14 @@ function writeCronWrapper(sourceId: string, repoPath: string, branch: string): s
 
 /** This user's crontab, '' when there is none. Throws on any other failure, and never quotes the table, which can hold credentials. */
 function readCrontab(env: NodeJS.ProcessEnv): string {
-  try { return execFileSync('crontab', ['-l'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000, env: { ...env, LC_ALL: 'C' } }); }
-  catch (err) {
-    const { status, stdout, stderr } = err as { status?: number | null; stdout?: Buffer | string; stderr?: Buffer | string };
-    if (saysNoCrontab(status, String(stdout ?? ''), String(stderr ?? ''))) return '';
-    throw new Error(`crontab -l failed (${String(stderr ?? '').trim().slice(0, 80) || `exit ${status ?? 'by signal'}`}), so the crontab was left unchanged`);
-  }
+  const { status, stdout, stderr, error } = spawnSync('crontab', ['-l'], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000, env: { ...env, LC_ALL: 'C' } });
+  const table = stdout?.toString() ?? '';
+  const said = stderr?.toString().trim() ?? '';
+  const complete = status === 0 && !error && !said;
+  if (complete && Buffer.from(table).equals(stdout)) return table;
+  if (saysNoCrontab(status, table, said)) return '';
+  const why = complete ? 'it holds bytes that are not UTF-8' : said.slice(0, 80) || error?.message || `exit ${status ?? 'by signal'}`;
+  throw new Error(`crontab -l failed (${why}), so the crontab was left unchanged`);
 }
 
 /**
@@ -1054,7 +1056,7 @@ export function updateCrontab(env: NodeJS.ProcessEnv, change: (table: string) =>
   try {
     const table = readCrontab(env);
     const next = change(table);
-    if (next !== table) execFileSync('crontab', ['-'], { input: next, stdio: ['pipe', 'ignore', 'ignore'], env });
+    if (next !== table) execFileSync('crontab', ['-'], { input: next, stdio: ['pipe', 'ignore', 'pipe'], timeout: 15_000, env });
   } finally { lock.release(); }
 }
 
@@ -1099,7 +1101,8 @@ export function installDurabilityCron(
   try {
     updateCrontab(runtimeEnv, (table) => {
       writeCronWrapper(sourceId, repoPath, branch);
-      return [...table.split('\n').filter(l => l && !hasCronMarker(l, marker)), cronLine, ''].join('\n');
+      const kept = table ? table.replace(/\n$/, '').split('\n').filter(l => !hasCronMarker(l, marker)) : [];
+      return [...kept, cronLine, ''].join('\n');
     });
     return { status: 'fixed', detail: `crontab every ${minutes}m` };
   } catch (e) {
@@ -1196,16 +1199,18 @@ export function removeDurabilityCron(sourceId: string, dryRun = false, expectedR
     const marker = `# ${cronLabel(sourceId)}`;
     const matchesCronLine = (l: string) => hasCronMarker(l, marker) && (expectedRepoPath === undefined || l.includes(shq(wrapper).replace(/%/g, '\\%')) || l.includes(wrapper));
     const without = (table: string): string => {
-      const kept = table.split('\n').filter(l => l && !matchesCronLine(l));
-      removed = table.split('\n').some(l => l && matchesCronLine(l));
-      return !removed ? table : kept.length > 0 ? kept.join('\n') + '\n' : '';
+      const lines = table.split('\n');
+      removed = lines.some(matchesCronLine);
+      return lines.filter(l => !matchesCronLine(l)).join('\n');
     };
-    if (binaryOnPath('crontab')) {
+    const hasCrontab = binaryOnPath('crontab');
+    const hadWrapper = existsSync(wrapper);
+    if (hasCrontab || hadWrapper) {
       try { if (dryRun) without(readCrontab(runtimeEnv)); else updateCrontab(runtimeEnv, without); }
       catch (err) {
-        if (removed) defangWrapper();
-        // Without the script, a line that could not be read runs nothing.
-        if (removed || existsSync(wrapper)) throw err;
+        // Without the script, a line that is still there runs nothing.
+        if (!dryRun && (removed || !hasCrontab)) defangWrapper();
+        if (removed || hadWrapper) throw err;
       }
     }
   }
