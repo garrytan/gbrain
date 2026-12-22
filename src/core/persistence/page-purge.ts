@@ -37,7 +37,7 @@ import type { OperationContext } from '../ops/contract.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { isEmbeddedEngine } from '../embedded-engine.ts';
-import { isGitLaneFileMetadata, isRepoOnlyFileMetadata, normalizeImageStoragePath } from '../engine-sql/image-files.ts';
+import { isRepoOnlyFileMetadata, normalizeImageStoragePath } from '../engine-sql/image-files.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { WriteRequest } from './model.ts';
 import { enterClaimStep, type ClaimPhaseClock } from './claim-phase.ts';
@@ -507,14 +507,12 @@ export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): 
   }
   const blobs: string[] = [];
   const repoBlobs: string[] = [];
-  const imageBlobs: string[] = [];
   for (const f of files) {
     if (!f.storage_path) continue;
     if (!isRepoOnlyFileMetadata(f.metadata)) blobs.push(f.storage_path);
-    else if (isGitLaneFileMetadata(f.metadata)) repoBlobs.push(f.storage_path);
-    else imageBlobs.push(f.storage_path);
+    else repoBlobs.push(f.storage_path);
   }
-  return { removed, blobs, repoBlobs, imageBlobs, missingCaches, complete };
+  return { removed, blobs, repoBlobs, missingCaches, complete };
 }
 
 /**
@@ -632,7 +630,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   const sweptSet = new Set(prepared.needles);
   const lateNeedles = needles.filter(n => !sweptSet.has(n));
   let recheck: JournalRecheck = { targets: [], tail: 0, pendingRechecked: 0, complete: true };
-  const { removed, blobs, repoBlobs, imageBlobs, missingCaches, complete } = await sweepPurgedPage(tx, { sourceId, slug, pageId: page.id, requestId: row.id, factIds, takeIds, needles, reasons, lookup,
+  const { removed, blobs, repoBlobs, missingCaches, complete } = await sweepPurgedPage(tx, { sourceId, slug, pageId: page.id, requestId: row.id, factIds, takeIds, needles, reasons, lookup,
     derivedFactIds: derivedScrub.tombstonedFactIds,
     derivedTombstonedClaims: derivedScrub.tombstonedClaims,
     derivedTombstonedHashes: derivedScrub.tombstonedHashes,
@@ -679,19 +677,14 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
       ...(missingCaches.length ? { missing_caches: missingCaches } : {}),
       ...(ledger ? { ledger: { purged_events: ledger.purged_events, redacted_fields: ledger.redacted_fields.length, live_carriers: ledger.live_carriers.length, derived_hidden: ledger.derived_hidden, derived_walk: ledger.derived_walk } } : {}),
       derived: { ...derived, truncated: derivedFrom.truncated },
-      blobs, ...(repoBlobs.length ? { repo_blobs: repoBlobs } : {}),
+      blobs,
       ...(() => {
-        const allImageBlobs = [...imageBlobs];
-        const isImagePage = page.type === 'image' || page.page_kind === 'image';
-        if (isImagePage && page.source_path) {
+        const allRepoBlobs = [...repoBlobs];
+        if (page.type === 'image' && page.source_path) {
           const normalized = normalizeImageStoragePath(page.source_path);
-          if (normalized && !blobs.includes(normalized) && !repoBlobs.includes(normalized) && !allImageBlobs.includes(normalized)) {
-            allImageBlobs.push(normalized);
-          }
+          if (normalized && !allRepoBlobs.includes(normalized)) allRepoBlobs.push(normalized);
         }
-        return allImageBlobs.length
-          ? { image_blobs: allImageBlobs, ...(page.source_uri ? { image_source_uri: page.source_uri } : {}) }
-          : {};
+        return allRepoBlobs.length ? { repo_blobs: allRepoBlobs } : {};
       })() } };
   // Validate target count and terminal_reservation BEFORE writing the out-of-transaction purge mirror intent.
   if (derivedScrub.rewrittenPages.length) {
@@ -728,16 +721,9 @@ export async function finishPagePurge(ctx: Pick<OperationContext, 'engine' | 'co
   // A same-id replay in this process returns what the purge call returned (blobs and verification are not re-run).
   const finished = purgeReceipts.get(key);
   if (finished) return { ...result, ...finished };
-  const purge = (result.purge ?? {}) as {
-    blobs?: string[];
-    repo_blobs?: string[];
-    image_blobs?: string[];
-    image_source_uri?: string | null;
-    removed?: Record<string, number>;
-  };
+  const purge = (result.purge ?? {}) as { blobs?: string[]; repo_blobs?: string[]; removed?: Record<string, number> };
   const backendBlobs = purge.blobs ?? [];
   const repoBlobs = purge.repo_blobs ?? [];
-  const imageBlobs = purge.image_blobs ?? [];
   const backendRemaining: string[] = [];
   if (backendBlobs.length) {
     try {
@@ -754,23 +740,13 @@ export async function finishPagePurge(ctx: Pick<OperationContext, 'engine' | 'co
       }
     } catch { backendRemaining.push(...backendBlobs); }
   }
-  const { findRemainingImageBlobs, findRemainingRepoBlobs, resolvePurgeCheckoutRoot, verifyPagePurge } = await import('../facts/purge-verify.ts');
-  const localPath = (repoBlobs.length || imageBlobs.length)
-    ? await resolvePurgeCheckoutRoot(ctx.engine, sourceId)
-    : null;
-  const repoRemaining = findRemainingRepoBlobs(localPath, repoBlobs);
-  const imageRemaining = imageBlobs.length
-    ? await findRemainingImageBlobs(ctx.engine, {
-        sourceId,
-        slug,
-        localPath,
-        imageBlobs,
-        sourceUri: purge.image_source_uri ?? null,
-      })
-    : [];
-  const remaining = [...backendRemaining, ...repoRemaining, ...imageRemaining];
+  // Repo-only files (git-lane .raw attachments, synced/imported images) are never removed by storage.delete
+  // and remain outside object storage, so purge always reports them in blobs_remaining rather than guessing
+  // absence from ENOENT on any single host path.
+  const remaining = [...new Set([...backendRemaining, ...repoBlobs])];
+  const { verifyPagePurge } = await import('../facts/purge-verify.ts');
   const receipt = await verifyPagePurge(ctx.engine, { sourceId, slug, requestId: String(result.request_id), removed: purge.removed ?? {},
-    blobsTotal: backendBlobs.length + repoRemaining.length + imageRemaining.length, blobsRemaining: remaining, context: purgeContext.get(key) ?? null });
+    blobsTotal: backendBlobs.length + repoBlobs.length, blobsRemaining: remaining, context: purgeContext.get(key) ?? null });
   purgeContext.delete(key);
   // `residuals` stays the delete_page prose string; the store-by-store receipt (same shape as purge_fact's) rides as `receipt`.
   const extra = { receipt, purge: { ...purge, blobs_deleted: backendBlobs.length - backendRemaining.length, blobs_remaining: remaining } };

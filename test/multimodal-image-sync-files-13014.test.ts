@@ -15,7 +15,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -28,7 +28,6 @@ import { prepareManagedSyncImage } from '../src/core/persistence/sync-image.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { finishPagePurge } from '../src/core/persistence/page-purge.ts';
-import { findRemainingRepoBlobs, resolvePurgeCheckoutRoot } from '../src/core/facts/purge-verify.ts';
 import { writeSlugRootMode } from '../src/core/sync-anchor.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
@@ -502,7 +501,7 @@ for (const backend of testBackends()) {
     test('#13014 defense-in-depth: purging a synced image page deletes its DB files row without deleting an unrelated storage-backend object', () =>
       withEnv(env(), async () => {
         const soloRel = `photos/solo-${randomUUID().slice(0, 6)}.png`;
-        const { sourceId, root: soloRoot } = await setupManagedSource({
+        const { sourceId } = await setupManagedSource({
           [soloRel]: pngWithTag('solo-repo-image'),
         });
         expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('first_sync');
@@ -556,19 +555,6 @@ for (const backend of testBackends()) {
           status: 'incomplete',
           items: [soloRel],
         });
-        // Once the repo image is actually removed from disk, replay reports no remaining file_blobs
-        // while the unrelated backend storage object remains untouched.
-        unlinkSync(join(soloRoot, soloRel));
-        const replayedAfterDelete = await finishPagePurge(replayCtx, {
-          ...reqRow!.outcome,
-          status: 'purged',
-          source_id: sourceId,
-          slug: soloRel,
-          request_id: randomUUID(),
-        }) as Record<string, any>;
-        expect(replayedAfterDelete.purge.blobs_remaining).toEqual([]);
-        const replayStores2 = (replayedAfterDelete.receipt?.stores ?? []) as Array<{ store: string; status: string }>;
-        expect(replayStores2.find(s => s.store === 'file_blobs')?.status).toBe('not_present');
         expect(readFileSync(join(storageDir, soloRel))).toEqual(unrelatedBlob);
 
         // Same defense-in-depth for an explicit storage:'git' row: DB row removed, unrelated storage object untouched.
@@ -603,8 +589,13 @@ for (const backend of testBackends()) {
         expect(purgedGit.status).toBe('purged');
         expect(purgedGit.purge.removed.files).toBe(1);
         expect(purgedGit.purge.blobs_deleted).toBe(0);
-        const gitStores = (purgedGit.receipt?.stores ?? []) as Array<{ store: string; status: string }>;
-        expect(gitStores.find(s => s.store === 'file_blobs')?.status).toBe('not_present');
+        expect(purgedGit.purge.blobs_remaining).toEqual([gitPath]);
+        const gitStores = (purgedGit.receipt?.stores ?? []) as Array<{ store: string; status: string; items?: string[] }>;
+        expect(gitStores.find(s => s.store === 'file_blobs')).toMatchObject({
+          store: 'file_blobs',
+          status: 'incomplete',
+          items: [gitPath],
+        });
         expect(await engine.getFile(gitSrc, gitPath)).toBeNull();
         expect(readFileSync(join(storageDir, gitPath))).toEqual(unrelatedGitBlob);
       }), 180_000);
@@ -1550,21 +1541,53 @@ for (const backend of testBackends()) {
         });
         expect(purged4.receipt?.completion).toBe('incomplete');
         expect(purged4.receipt?.exit_code).toBe(75);
-        // Removing the file from the bound checkout root proves resolvePurgeCheckoutRoot followed the binding, not sources.local_path.
-        unlinkSync(join(root4, gitRelTransfer));
-        const resolvedBoundRoot = await resolvePurgeCheckoutRoot(engine, src4);
-        expect(resolvedBoundRoot).toBeTruthy();
-        expect(findRemainingRepoBlobs(resolvedBoundRoot, [gitRelTransfer])).toEqual([]);
-
-        // Fail-closed when the checkout root directory itself does not exist on this host, and when another host owns the worktree.
-        expect(findRemainingRepoBlobs(missingOldRoot, [gitRelTransfer])).toEqual([gitRelTransfer]);
-        const otherHostId = randomUUID();
-        await engine.executeRaw(
-          'UPDATE persistence_worktrees SET owner_host_id = $2::uuid WHERE id = (SELECT worktree_id FROM persistence_source_bindings WHERE source_id = $1)',
-          [src4, otherHostId],
-        );
-        expect(await resolvePurgeCheckoutRoot(engine, src4)).toBeNull();
-        expect(findRemainingRepoBlobs(null, [gitRelTransfer])).toEqual([gitRelTransfer]);
+        // Git-lane attachment recorded under sync.repo_path (.sources/<id>/...) before the source was rooted at .sources/<id>
+        // must still report as incomplete rather than returning ENOENT under the new source root.
+        const slugRooted = `notes/git-raw-rerooted-${tag}`;
+        const relUnderRepoPath = `.sources/${src4}/notes/.raw/git-raw-rerooted-${tag}/secret.pdf`;
+        const { sourceId: src5 } = await setupManagedSource({
+          [`${slugRooted}.md`]: '---\ntype: note\ntitle: Rerooted Git Raw\n---\n# Rerooted Git Raw\n\nBody.\n',
+        });
+        expect((await performManagedSync(engine, { sourceId: src5, noPull: true })).status).toBe('first_sync');
+        const page5 = (await engine.getPage(slugRooted, { sourceId: src5 }))!;
+        await engine.upsertFile({
+          source_id: src5,
+          page_slug: slugRooted,
+          page_id: page5.id,
+          filename: 'secret.pdf',
+          storage_path: relUnderRepoPath,
+          mime_type: 'application/pdf',
+          size_bytes: 16,
+          content_hash: sha('rerooted-secret'),
+          metadata: { storage: 'git' },
+        });
+        const snap5 = await engine.readPageSnapshot(slugRooted, { sourceId: src5, includeDeleted: true });
+        const ctxNoStorage5: OperationContext = {
+          engine,
+          config: { engine: backend, embedding_disabled: true } as never,
+          logger: { info() {}, warn() {}, error() {} },
+          dryRun: false,
+          remote: false,
+          sourceId: src5,
+        };
+        const purged5 = await withEnv(env(), () =>
+          operationsByName.delete_page!.handler(ctxNoStorage5, {
+            slug: slugRooted,
+            purge: true,
+            request_id: randomUUID(),
+            expected_revision: snap5!.revision,
+          }),
+        ) as Record<string, any>;
+        expect(purged5.status).toBe('purged');
+        expect(purged5.purge.blobs_remaining).toEqual([relUnderRepoPath]);
+        const stores5 = (purged5.receipt?.stores ?? []) as Array<{ store: string; status: string; items?: string[] }>;
+        expect(stores5.find(s => s.store === 'file_blobs')).toMatchObject({
+          store: 'file_blobs',
+          status: 'incomplete',
+          items: [relUnderRepoPath],
+        });
+        expect(purged5.receipt?.completion).toBe('incomplete');
+        expect(purged5.receipt?.exit_code).toBe(75);
       }), 180_000);
 
     test('page purge reports surviving images for git-root subdirectory sources, external imports, and declined files rows', () =>
@@ -1586,7 +1609,7 @@ for (const backend of testBackends()) {
           return { sourceId, repoRoot, subRoot };
         };
 
-        const purgeNoStorage = (sourceId: string, slug: string, expectedRevision: number) => {
+        const purgeNoStorage = (sourceId: string, slug: string, expectedRevision: string) => {
           const ctxNoStorage: OperationContext = {
             engine,
             config: { engine: backend, embedding_disabled: true } as never,
@@ -1605,9 +1628,9 @@ for (const backend of testBackends()) {
           ) as Promise<Record<string, any>>;
         };
 
-        // 1. Subdirectory source pinned to slug_root_mode=git-root: storage_path is git-root-relative (brain/photos/...).
+        // 1. Subdirectory source pinned to slug_root_mode=git-root (both marked AND pre-upgrade legacy {} metadata with local storage configured).
         const gitRootRel = `brain/photos/private-${tag}.png`;
-        const { sourceId: grSrc, repoRoot: grRepoRoot } = await setupGitRootSubdirSource('brain', {
+        const { sourceId: grSrc } = await setupGitRootSubdirSource('brain', {
           [gitRootRel]: pngWithTag(`git-root-private-${tag}`),
         });
         expect((await performManagedSync(engine, { sourceId: grSrc, noPull: true })).status).toBe('first_sync');
@@ -1623,23 +1646,42 @@ for (const backend of testBackends()) {
         });
         expect(grPurged.receipt?.completion).toBe('incomplete');
         expect(grPurged.receipt?.exit_code).toBe(75);
-        // Once the image is deleted from disk under repo/brain/photos/..., replay reports it absent.
-        unlinkSync(join(grRepoRoot, gitRootRel));
-        const grReplay = await finishPagePurge(
-          { engine, config: { engine: backend, embedding_disabled: true } as never },
-          { ...grPurged, request_id: randomUUID() },
-        ) as Record<string, any>;
-        expect(grReplay.purge.blobs_remaining).toEqual([]);
-        const grReplayStores = (grReplay.receipt?.stores ?? []) as Array<{ store: string; status: string }>;
-        expect(grReplayStores.find(s => s.store === 'file_blobs')?.status).toBe('not_present');
 
-        // 2. Classic image imported from an external folder outside sourceRoot: stays incomplete while on disk AND fail-closed even if absent locally.
+        const grLegacyRel = `brain/photos/legacy-${tag}.png`;
+        const { sourceId: grLegacySrc } = await setupGitRootSubdirSource('brain', {
+          [grLegacyRel]: pngWithTag(`git-root-legacy-${tag}`),
+        });
+        expect((await performManagedSync(engine, { sourceId: grLegacySrc, noPull: true })).status).toBe('first_sync');
+        await executeRawJsonb(engine, 'UPDATE files SET metadata = $2::jsonb WHERE storage_path = $1', [grLegacyRel], [{}]);
+        const grLegacySnap = await engine.readPageSnapshot(grLegacyRel, { sourceId: grLegacySrc, includeDeleted: true });
+        // Purge WITH local storage configured (pre-upgrade upgraded-brain scenario).
+        const grLegacyPurged = await callOp('delete_page', grLegacySrc, {
+          slug: grLegacyRel,
+          purge: true,
+          request_id: randomUUID(),
+          expected_revision: grLegacySnap!.revision,
+        });
+        expect(grLegacyPurged.status).toBe('purged');
+        expect(grLegacyPurged.purge.blobs_remaining).toEqual([grLegacyRel]);
+        const grLegacyStores = (grLegacyPurged.receipt?.stores ?? []) as Array<{ store: string; status: string; items?: string[] }>;
+        expect(grLegacyStores.find(s => s.store === 'file_blobs')).toMatchObject({
+          store: 'file_blobs',
+          status: 'incomplete',
+          items: [grLegacyRel],
+        });
+        expect(grLegacyPurged.receipt?.completion).toBe('incomplete');
+        expect(grLegacyPurged.receipt?.exit_code).toBe(75);
+
+        // 2. Classic image imported from an external folder outside sourceRoot (both marked AND legacy {} metadata with local storage configured).
         const extSrc = await setupClassicSource();
         const extDir = join(home, `external-pics-${tag}`);
         const extRel = `trip/private-${tag}.png`;
+        const extLegacyRel = `trip/legacy-${tag}.png`;
         writeRepoFile(extDir, extRel, pngWithTag(`external-private-${tag}`));
-        const importedExt = await importImageFile(engine, join(extDir, extRel), extRel, { sourceId: extSrc.sourceId, noEmbed: true });
-        expect(importedExt.status).toBe('imported');
+        writeRepoFile(extDir, extLegacyRel, pngWithTag(`external-legacy-${tag}`));
+        expect((await importImageFile(engine, join(extDir, extRel), extRel, { sourceId: extSrc.sourceId, noEmbed: true })).status).toBe('imported');
+        expect((await importImageFile(engine, join(extDir, extLegacyRel), extLegacyRel, { sourceId: extSrc.sourceId, noEmbed: true })).status).toBe('imported');
+        await executeRawJsonb(engine, 'UPDATE files SET metadata = $2::jsonb WHERE storage_path = $1', [extLegacyRel], [{}]);
         git(extSrc.root, 'init', '-q');
         writeRepoFile(extSrc.root, 'README.md', '# Ext\n');
         commit(extSrc.root, 'initial');
@@ -1657,27 +1699,36 @@ for (const backend of testBackends()) {
         });
         expect(extPurged.receipt?.completion).toBe('incomplete');
         expect(extPurged.receipt?.exit_code).toBe(75);
-        // External origin outside the checkout still fails closed on replay even if not present on this host.
-        unlinkSync(join(extDir, extRel));
-        const extReplay = await finishPagePurge(
-          { engine, config: { engine: backend, embedding_disabled: true } as never },
-          { ...extPurged, request_id: randomUUID() },
-        ) as Record<string, any>;
-        expect(extReplay.purge.blobs_remaining).toEqual([extRel]);
 
-        // 3. Image whose files row was declined by cross-source ownership guard: purge still checks the image on disk.
+        const extLegacySnap = await engine.readPageSnapshot(extLegacyRel, { sourceId: extSrc.sourceId, includeDeleted: true });
+        const extLegacyPurged = await callOp('delete_page', extSrc.sourceId, {
+          slug: extLegacyRel,
+          purge: true,
+          request_id: randomUUID(),
+          expected_revision: extLegacySnap!.revision,
+        });
+        expect(extLegacyPurged.status).toBe('purged');
+        expect(extLegacyPurged.purge.blobs_remaining).toEqual([extLegacyRel]);
+        const extLegacyStores = (extLegacyPurged.receipt?.stores ?? []) as Array<{ store: string; status: string; items?: string[] }>;
+        expect(extLegacyStores.find(s => s.store === 'file_blobs')).toMatchObject({
+          store: 'file_blobs',
+          status: 'incomplete',
+          items: [extLegacyRel],
+        });
+        expect(extLegacyPurged.receipt?.completion).toBe('incomplete');
+        expect(extLegacyPurged.receipt?.exit_code).toBe(75);
+
+        // 3. Image whose files row was declined by cross-source ownership guard: purge still reports it as incomplete.
         const dupRel = `brain/photos/dup-${tag}.png`;
         const { sourceId: dupSrcA } = await setupGitRootSubdirSource('brain', {
           [dupRel]: pngWithTag(`dup-a-${tag}`),
         });
-        const { sourceId: dupSrcB, repoRoot: dupRepoB } = await setupGitRootSubdirSource('brain', {
+        const { sourceId: dupSrcB } = await setupGitRootSubdirSource('brain', {
           [dupRel]: pngWithTag(`dup-b-${tag}`),
         });
         expect((await performManagedSync(engine, { sourceId: dupSrcA, noPull: true })).status).toBe('first_sync');
         expect((await performManagedSync(engine, { sourceId: dupSrcB, noPull: true })).status).toBe('first_sync');
-        // Verify dupSrcB's files row was declined by the ownership guard.
         expect(await engine.getFile(dupSrcB, dupRel)).toBeNull();
-        // Also make dupSrcB's sources.local_path stale to cover both git-root AND stale local_path simultaneously.
         await engine.transaction(async tx => {
           await tx.executeRaw("SELECT set_config('gbrain.topology_change', 'on', true)");
           await tx.executeRaw('UPDATE sources SET local_path = $2 WHERE id = $1', [dupSrcB, join(home, `stale-dupb-${tag}`)]);
@@ -1694,13 +1745,6 @@ for (const backend of testBackends()) {
         });
         expect(dupPurgedB.receipt?.completion).toBe('incomplete');
         expect(dupPurgedB.receipt?.exit_code).toBe(75);
-        // Deleting dupRel from dupRepoB clears it on replay.
-        unlinkSync(join(dupRepoB, dupRel));
-        const dupReplayB = await finishPagePurge(
-          { engine, config: { engine: backend, embedding_disabled: true } as never },
-          { ...dupPurgedB, request_id: randomUUID() },
-        ) as Record<string, any>;
-        expect(dupReplayB.purge.blobs_remaining).toEqual([]);
       }), 240_000);
   });
 }

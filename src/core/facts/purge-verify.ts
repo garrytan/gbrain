@@ -16,9 +16,8 @@
  */
 
 import { spawn } from '../spawn.ts';
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs';
-import { basename, dirname, join, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { existsSync, readFileSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { getCode } from '../retry-matcher.ts';
 import { CLAIM_FORMS_BATCH, claimTextForms, escapeFenceCell } from '../fence-shared.ts';
@@ -601,194 +600,8 @@ const outOfReach = (engine: BrainEngine): StoreReport[] => OUT_OF_REACH_RESIDUAL
  * slug and page id; every other swept inventory store and every probed store is searched for the page's claims;
  * other pages whose prose still carries one are listed as `source_prose`; residuals come first.
  */
-/**
- * Resolves the checkout root visible to this host for checking whether repo-only
- * purged files remain on disk. Prefers this host's active worktree binding
- * (`local_path + relative_path`) because `sources.local_path` can point to
- * another host's checkout after a writer transfer; when a source is bound to a
- * different host (or this host has no identity for a bound source), returns null
- * so `findRemainingRepoBlobs` fails closed. Falls back to `sources.local_path`
- * only when the source has no worktree binding.
- */
-export async function resolvePurgeCheckoutRoot(engine: BrainEngine, sourceId: string): Promise<string | null> {
-  const [{ getWorktreeBinding }, { existingHostIdFor }] = await Promise.all([
-    import('../persistence/ownership.ts'),
-    import('../persistence/identity.ts'),
-  ]);
-  let hostId: string | null = null;
-  try {
-    hostId = existingHostIdFor(engine);
-  } catch {
-    hostId = null;
-  }
-  let binding: Awaited<ReturnType<typeof getWorktreeBinding>> | undefined;
-  try {
-    binding = await getWorktreeBinding(engine, sourceId, hostId);
-  } catch (err) {
-    if (getCode(err) !== '42P01') return null;
-  }
-  if (binding) {
-    if (!hostId || binding.owner_host_id !== hostId || !binding.local_path) return null;
-    return join(binding.local_path, binding.relative_path);
-  }
-  return typeof engine.readPurgeReceiptSourcePath === 'function'
-    ? await engine.readPurgeReceiptSourcePath(sourceId)
-    : null;
-}
-
-function isExistingDirectory(path: string): boolean {
-  try {
-    return statSync(path).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-function pathExistsOrUnverifiable(targetPath: string, root: string): boolean {
-  const resolvedRoot = resolve(root);
-  const resolvedTarget = resolve(targetPath);
-  if (resolvedTarget !== resolvedRoot && !resolvedTarget.startsWith(resolvedRoot + sep)) return true;
-  try {
-    lstatSync(resolvedTarget);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException)?.code !== 'ENOENT';
-  }
-}
-
-function parseLocalFileUri(sourceUri: string, isRelative: (uri: string) => boolean): string | null {
-  if (isRelative(sourceUri)) return null;
-  try {
-    const url = new URL(sourceUri);
-    if (url.protocol !== 'file:') return null;
-    return fileURLToPath(url);
-  } catch {
-    return null;
-  }
-}
-
-function canonicalizeForContainment(target: string): string {
-  try {
-    return realpathSync(target);
-  } catch {
-    const resolved = resolve(target);
-    const tail: string[] = [];
-    let cur = resolved;
-    while (true) {
-      try {
-        const realCur = realpathSync(cur);
-        return tail.length ? join(realCur, ...tail.reverse()) : realCur;
-      } catch {
-        const parent = dirname(cur);
-        if (parent === cur) return resolved;
-        tail.push(basename(cur));
-        cur = parent;
-      }
-    }
-  }
-}
-
-function pathIsInsideRoot(candidate: string, root: string): boolean {
-  const canonRoot = canonicalizeForContainment(root);
-  const canonCandidate = canonicalizeForContainment(candidate);
-  return canonCandidate === canonRoot || canonCandidate.startsWith(canonRoot + sep);
-}
-
-/**
- * Checks git-lane attachment paths (`metadata.storage === 'git'`) under the
- * source checkout root and returns any path that still exists on disk or cannot
- * be verified absent (fail-closed on missing or non-directory checkout root,
- * unsafe/escaping path, or non-ENOENT stat error).
- */
-export function findRemainingRepoBlobs(localPath: string | null, repoBlobs: readonly string[]): string[] {
-  if (!repoBlobs.length) return [];
-  const localRoot = localPath ? resolve(localPath) : null;
-  if (!localRoot || !isExistingDirectory(localRoot)) return [...repoBlobs];
-  const remaining: string[] = [];
-  for (const path of repoBlobs) {
-    if (!path || path.startsWith('/') || path.includes('\\') || path.includes('\0')) {
-      remaining.push(path);
-      continue;
-    }
-    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- confined immediately below inside pathExistsOrUnverifiable before lstatSync
-    const resolved = resolve(localRoot, path);
-    if (pathExistsOrUnverifiable(resolved, localRoot)) remaining.push(path);
-  }
-  return remaining;
-}
-
-/**
- * Checks synced/imported image paths under this host's checkout root using the
- * source's `slug_root_mode` (covering both `source-root` and `git-root`
- * subdirectory sources) and any recorded `source_uri`. Fails closed whenever the
- * checkout root is missing, `slug_root_mode` cannot be read, a `git-root`
- * source lacks a `.git` ancestor, or the image's `source_uri` is non-local,
- * still present on disk, or outside the source checkout.
- */
-export async function findRemainingImageBlobs(
-  engine: BrainEngine,
-  input: {
-    sourceId: string;
-    slug: string;
-    localPath: string | null;
-    imageBlobs: readonly string[];
-    sourceUri?: string | null;
-  },
-): Promise<string[]> {
-  const { sourceId, slug, localPath, imageBlobs, sourceUri } = input;
-  if (!imageBlobs.length) return [];
-  const localRoot = localPath ? resolve(localPath) : null;
-  if (!localRoot || !isExistingDirectory(localRoot)) return [...imageBlobs];
-
-  const { isRelativeFileUri, resolveRecordedSourceFilePath, sourceGitScope } = await import('../markdown.ts');
-  if (sourceUri) {
-    const uriPath = parseLocalFileUri(sourceUri, isRelativeFileUri);
-    if (!uriPath) return [...imageBlobs];
-    try {
-      lstatSync(uriPath);
-      return [...imageBlobs];
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') return [...imageBlobs];
-    }
-    if (!pathIsInsideRoot(uriPath, localRoot)) return [...imageBlobs];
-  }
-
-  let slugRootMode: 'git-root' | 'source-root';
-  try {
-    const { scannerSlugRootMode } = await import('../write-through.ts');
-    slugRootMode = await scannerSlugRootMode(engine, sourceId, localRoot);
-  } catch {
-    return [...imageBlobs];
-  }
-
-  const gitScope = sourceGitScope(localRoot);
-  if (slugRootMode === 'git-root' && gitScope === null) return [...imageBlobs];
-
-  const remaining: string[] = [];
-  for (const path of imageBlobs) {
-    if (!path || path.startsWith('/') || path.includes('\\') || path.includes('\0')) {
-      remaining.push(path);
-      continue;
-    }
-    const modeResolved = resolveRecordedSourceFilePath(localRoot, path, slug, slugRootMode, gitScope);
-    if (!modeResolved) {
-      remaining.push(path);
-      continue;
-    }
-    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- confined inside pathExistsOrUnverifiable before lstatSync
-    const directResolved = resolve(localRoot, path);
-    if (
-      pathExistsOrUnverifiable(modeResolved, localRoot) ||
-      (directResolved !== modeResolved && pathExistsOrUnverifiable(directResolved, localRoot))
-    ) {
-      remaining.push(path);
-    }
-  }
-  return remaining;
-}
-
 export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: string; slug: string; requestId: string; removed: StoreCount;
-  blobsTotal?: number; blobsRemaining: string[]; context: PagePurgeContext | null }): Promise<Record<string, unknown>> {
+  blobsRemaining: string[]; context: PagePurgeContext | null }): Promise<Record<string, unknown>> {
   const { sourceId: src, slug, removed, context } = input;
   const deadline = performance.now() + probeLimits.totalMs;
   const needles = context?.needles ?? [];
@@ -919,7 +732,7 @@ export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: st
   for (const path of tmp) { try { unlinkSync(path); } catch { /* reported below */ } }
   stores.push({ store: 'canonical_markdown', status: !files.length ? 'not_present' : present.length ? 'incomplete' : 'deleted', ...(present.length ? { remaining: present.length } : {}) },
     { store: 'fence_tmp_evidence', status: tmp.some(existsSync) ? 'incomplete' : tmp.length ? 'deleted' : 'not_present' },
-    { store: 'file_blobs', status: input.blobsRemaining.length ? 'incomplete' : ((input.blobsTotal ?? removed.files) ? 'deleted' : 'not_present'), ...(input.blobsRemaining.length ? { items: input.blobsRemaining } : {}) });
+    { store: 'file_blobs', status: input.blobsRemaining.length ? 'incomplete' : (removed.files ? 'deleted' : 'not_present'), ...(input.blobsRemaining.length ? { items: input.blobsRemaining } : {}) });
   const tombstones = await engine.countPagePurgeTombstones(src, slug);
   const residuals: StoreReport[] = [];
   if (localPath && context?.paths.length && needles.length) residuals.push(await gitResidualCommits(localPath, context.paths, needles[0]!));
