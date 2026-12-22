@@ -329,7 +329,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   const { relPath } = page;
   const slug = slugifyPath(relPath);
   let markdown = page.markdown;
-  const factsStay = page.onlyGrew !== undefined && await factsOutliveUpdate(engine, { sourceId, slug, relPath, markdown, onlyGrew: page.onlyGrew });
+  const factsStay = page.onlyGrew !== undefined && await factsOutliveUpdate(engine, { sourceId, slug, relPath, markdown, managed: !!managed, onlyGrew: page.onlyGrew });
   let status: 'imported' | 'skipped';
   let created: boolean;
   if (managed) {

@@ -37,7 +37,11 @@ const ENTITY = 'companies/beta-example';
 const EARLY = 'Acme Example signed a three-year renewal with Beta Example worth two million dollars.';
 const LATE = 'Bob Example resigned from Beta Example and leaves at the end of the month.';
 const LAST = 'Beta Example moves its head office to the harbor district in the spring.';
-const CLAIMS = [EARLY, LATE, LAST];
+const CORRECTED = EARLY.replace('two million', 'three million');
+const HIRED = 'Carol Example joined Acme Example as head of design this week.';
+const CLAIMS = [EARLY, LATE, LAST, CORRECTED, HIRED];
+/** Who each claim is about: a company, a person, and a company that has no page. */
+const about = (claim: string) => claim === LATE ? 'people/bob-example' : claim === HIRED ? 'companies/acme-example' : ENTITY;
 type Message = FakeSlack['channels'][number]['messages'][number];
 const say = (i: number, text: string): Message => ({ ts: slackTs(MORNING + i * 60_000, i + 1), user: 'UALICE0001', text });
 const note = (i: number) => `Note ${i}: the harbor office asked for the usual weekly numbers, and the design group will post them in the shared folder once the last review is over and the comments are in, probably before the next standup.`;
@@ -70,7 +74,7 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     __setChatTransportForTests((async (request: { messages: unknown }) => {
       const seen = JSON.stringify(request.messages);
       prompts.push(seen);
-      const facts = CLAIMS.filter(s => seen.includes(s)).map(fact => ({ fact, kind: 'fact', entity: ENTITY, confidence: 0.9, notability: 'high' }));
+      const facts = CLAIMS.filter(s => seen.includes(s)).map(fact => ({ fact, kind: 'fact', entity: about(fact), confidence: 0.9, notability: 'high' }));
       return { text: JSON.stringify({ facts }), blocks: [], stopReason: 'end', model: MODEL, providerId: 'anthropic',
         usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 } };
     }) as never);
@@ -80,7 +84,10 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     await disposePersistenceConsumer(engine);
     await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
     await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,NULL,$2::text::jsonb)', [id, JSON.stringify({ ...config, federated: false })]);
-    if (opts.entityPage) await engine.putPage(ENTITY, { type: 'company', title: 'Beta Example', compiled_truth: 'Beta Example is a synthetic company.', timeline: '' } as never, { sourceId: id });
+    if (opts.entityPage) {
+      await engine.putPage(ENTITY, { type: 'company', title: 'Beta Example', compiled_truth: 'Beta Example is a synthetic company.', timeline: '' } as never, { sourceId: id });
+      await engine.putPage(about(LATE), { type: 'person', title: 'Bob Example', compiled_truth: 'Bob Example is a synthetic person.', timeline: '' } as never, { sourceId: id });
+    }
     await engine.executeRaw('UPDATE persistence_brain SET enabled=$1 WHERE singleton=1', [managed]);
 
     const channel: FakeSlack['channels'][number] = { id: 'CGENERAL01', name: 'general', messages: [] };
@@ -133,7 +140,7 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     expect(evening[0]).toContain(LAST);
     expect(evening[0]).not.toContain(note(39));
     expect(await active()).toEqual([EARLY, LATE, LAST].sort());
-    for (const claim of CLAIMS) expect(prompts.filter(p => p.includes(claim))).toHaveLength(1);
+    for (const claim of [EARLY, LATE, LAST]) expect(prompts.filter(p => p.includes(claim))).toHaveLength(1);
   });
 
   scenario('managed: facts kept in a company page\'s facts table stay when the day grows, and are struck when their message is edited', async () => {
@@ -145,14 +152,14 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     await sync();
     expect(await active()).toEqual([EARLY, LATE]);
 
-    channel.messages[0] = { ...say(0, EARLY.replace('two million', 'three million')), edited: { ts: slackTs(NOW) } };
+    channel.messages[0] = { ...say(0, CORRECTED), edited: { ts: slackTs(NOW) } };
     await sync();
-    expect(await active()).not.toContain(EARLY);
+    expect(await active()).toEqual([CORRECTED]);
   });
 
-  for (const [change, apply] of [
-    ['corrected', (m: Message[]) => { m[0] = { ...say(0, EARLY.replace('two million', 'three million')), edited: { ts: slackTs(NOW) } }; }],
-    ['deleted', (m: Message[]) => { m.shift(); }],
+  for (const [change, left, apply] of [
+    ['corrected', [CORRECTED], (m: Message[]) => { m[0] = { ...say(0, CORRECTED), edited: { ts: slackTs(NOW) } }; }],
+    ['deleted', [], (m: Message[]) => { m.shift(); }],
   ] as const) scenario(`unmanaged: a message ${change} in a long day still takes its old fact with it, even when new messages arrive in the same sync`, async () => {
     const { channel, sync, bodyLength, active } = await slackBrain(false);
     channel.messages.push(say(0, EARLY), ...talk(1, 41));
@@ -162,7 +169,7 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     channel.messages.push(...talk(41, 44));
     await sync();
     expect(await bodyLength()).toBeGreaterThan(MAX_TURN_TEXT_CHARS);
-    expect(await active()).toEqual([]);
+    expect(await active()).toEqual([...left]);
   });
 
   scenario('unmanaged: a reply in an earlier thread of a long day loses no fact of the text around it', async () => {
@@ -208,6 +215,58 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     const sent = await sync();
     expect(sent.join('')).not.toContain(EARLY);
     expect(await active()).toEqual([EARLY, LATE]);
+  });
+
+  for (const managed of [true, false]) scenario(`${managed ? 'managed' : 'unmanaged'}: eight syncs of one day make one model call per change, and past 8,000 characters nothing is sent or stored twice`, async () => {
+    const { id, channel, prompts, sync, bodyLength, rows } = await slackBrain(managed, { entityPage: true });
+    const stored = async () => (await engine.executeRaw<{ fact: string; active: boolean }>('SELECT fact,expired_at IS NULL AS active FROM facts WHERE source_id=$1 ORDER BY id', [id]));
+    const calls: number[] = [];
+    const grow = async (...messages: Message[]) => { channel.messages.push(...messages); calls.push((await sync()).length); };
+    await grow(say(0, EARLY), ...talk(1, 10));
+    await grow(...talk(10, 20));
+    await grow(...talk(20, 30));
+    await grow();
+    expect(await bodyLength()).toBeLessThan(MAX_TURN_TEXT_CHARS);
+    const morning = await stored();
+    const sent = prompts.length;
+    await grow(...talk(30, 40), say(40, LATE));
+    expect(await bodyLength()).toBeGreaterThan(MAX_TURN_TEXT_CHARS);
+    await grow(say(41, HIRED));
+    await grow(say(42, LAST));
+    await grow();
+    expect(calls).toEqual([1, 1, 1, 0, 1, 1, 1, 0]);
+    const later = prompts.slice(sent);
+    for (const old of [EARLY, note(1), note(29)]) expect(later.filter(p => p.includes(old))).toHaveLength(0);
+    for (const fresh of [note(30), note(39), LATE, HIRED, LAST]) expect(later.filter(p => p.includes(fresh))).toHaveLength(1);
+    expect(await stored()).toEqual([...morning, ...[LATE, HIRED, LAST].map(fact => ({ fact, active: true }))]);
+    expect((await rows()).map(r => [r.fact, r.row_num !== null])).toEqual([EARLY, LAST, LATE, HIRED].sort().map(fact => [fact, managed && fact !== HIRED]));
+  });
+
+  for (const added of ['at the end', 'after it'] as const) scenario(`unmanaged: a message without text ${added === 'at the end' ? 'added to a long day' : 'that ends a long day before the next one'} does not look like an edit`, async () => {
+    const { channel, sync, active } = await slackBrain(false);
+    channel.messages.push(say(0, EARLY), ...talk(1, 20));
+    await sync();
+    channel.messages.push(...talk(20, 40), say(40, LATE), ...(added === 'after it' ? [say(41, '')] : []));
+    await sync();
+    channel.messages.push(added === 'after it' ? say(42, LAST) : say(41, ''));
+    await sync();
+    expect(await active()).toEqual((added === 'after it' ? [EARLY, LATE, LAST] : [EARLY, LATE]).sort());
+  });
+
+  scenario('managed: a day the owner made private keeps its facts and reads the new messages', async () => {
+    const { id, channel, sync, active } = await slackBrain(true, { entityPage: true });
+    channel.messages.push(say(0, EARLY), ...talk(1, 20));
+    await sync();
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id=$1 AND type='slack'`, [id]);
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    channel.messages.push(...talk(20, 40), say(40, LATE));
+    await sync();
+    expect(await active()).toEqual([EARLY, LATE]);
+    channel.messages.push(say(41, LAST));
+    const sent = await sync();
+    expect(sent.join('')).not.toContain(EARLY);
+    expect(await active()).toEqual([EARLY, LATE, LAST].sort());
   });
 
   scenario('unmanaged: a channel that becomes private during a long day has the day read again from the start', async () => {

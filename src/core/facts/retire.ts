@@ -29,14 +29,15 @@ export const connectorFactsSession = (sourceId: string, slug: string) => `connec
  * the page is longer than one extraction reads, so the coming extraction reads the added text alone
  * (extraction-watermark.ts) and would not bring back a retired fact.
  */
-export async function factsOutliveUpdate(engine: BrainEngine, input: { sourceId: string; slug: string; relPath: string; markdown: string; onlyGrew: (before: string, after: string) => boolean }): Promise<boolean> {
+export async function factsOutliveUpdate(engine: BrainEngine, input: { sourceId: string; slug: string; relPath: string; markdown: string; managed: boolean; onlyGrew: (before: string, after: string) => boolean }): Promise<boolean> {
   const [{ MAX_TURN_TEXT_CHARS }, { stripProtectedFencesForLlmExtraction }, { parseMarkdown }] = await Promise.all([
     import('./extract.ts'), import('./durable-coverage.ts'), import('../markdown.ts')]);
   if (input.markdown.length <= MAX_TURN_TEXT_CHARS) return false;
   const stored = await engine.getPage(input.slug, { sourceId: input.sourceId });
   if (!stored || isSegmentedPage(stored)) return false;
   const incoming = parseMarkdown(input.markdown, input.relPath);
-  if (stored.frontmatter?.visibility !== incoming.frontmatter.visibility) return false;
+  const visibility = stored.frontmatter?.visibility;
+  if (visibility !== incoming.frontmatter.visibility && !(input.managed && visibility === 'private')) return false; // a managed brain keeps a private page private
   const after = stripProtectedFencesForLlmExtraction(incoming.compiled_truth);
   return after.length > MAX_TURN_TEXT_CHARS && input.onlyGrew(stripProtectedFencesForLlmExtraction(stored.compiled_truth), after);
 }

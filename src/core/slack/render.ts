@@ -152,7 +152,7 @@ function messageLines(m: SlackMessage, users: Readonly<Record<string, SlackUser>
 }
 
 /** A line break before a message this renderer wrote; a pasted line of the same shape is escaped (messageLines). */
-const MESSAGE_BREAK = /\n(?=\*\*.+?\*\* \(\d{4}-\d{2}-\d{2} \d{1,2}:\d{2} [AP]M\): )/;
+const MESSAGE_BREAK = /\n(?=\*\*.+?\*\* \(\d{4}-\d{2}-\d{2} \d{1,2}:\d{2} [AP]M\):(?=\s|$))/;
 
 /** Whether a day's body `after` is `before` with whole messages added: every message of `before` is still there, unchanged and in order. */
 export function slackDayOnlyGrew(before: string, after: string): boolean {
