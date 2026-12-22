@@ -1,7 +1,7 @@
 /** Custody keeps keys out of every source folder, also while another process holds the local brain. */
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -61,3 +61,15 @@ test('while a process that cannot be asked holds it, only the owner can go on', 
     expect(tryDestinations('allowed', ['--allow-unchecked-destination'])[2]).toMatchObject({ exit: 0, made: true });
   } finally { await engine.disconnect(); }
 }, 180_000);
+
+test('on a machine whose brain is on a server, where there is no source to check', () => {
+  const thin = join(root, 'thin'); mkdirSync(join(thin, '.gbrain'), { recursive: true });
+  writeFileSync(join(thin, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres', remote_mcp: { mcp_url: 'http://127.0.0.1:9/mcp', issuer_url: 'http://127.0.0.1:9', oauth_client_id: 'synthetic' } }));
+  const run = (...args: string[]) => spawnSync(process.execPath, ['--no-env-file', CLI, 'custody', ...args, '--json'], { env: { ...env(), GBRAIN_HOME: thin }, cwd: root, input: 'synthetic' });
+  const file = join(root, 'thin.key');
+  for (const args of [['init', '--recovery-out', file, '--machine-key', join(root, 'thin-machine.key')], ['put', 'one', '--type', 'secret_file', '--stdin'], ['auto-backup', 'off'], ['status']]) {
+    const done = run(...args);
+    expect([args[0], done.status, `${done.stdout}${done.stderr}`.match(/custody_destination_unsafe|refused/)]).toEqual([args[0], 0, null]);
+  }
+  expect(existsSync(file)).toBe(true);
+}, 120_000);

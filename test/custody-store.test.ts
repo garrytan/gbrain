@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { nearlyFull } from '../src/core/custody/state.ts';
 import { cleanMachines, findLeaks, hasSshKeygen, machine, memoryStorage, piped, printed, sshKey, tree, type Machine } from './helpers/custody-home.ts';
 
 afterEach(() => { cleanMachines(); printed.length = 0; });
@@ -30,6 +31,29 @@ describe('custody init', () => {
     const again = await m.run(['init', '--recovery-out', join(m.root, 'second.key')]);
     expect([again.exit, again.json.code]).toEqual([2, 'custody_already_initialized']);
     expect(existsSync(join(m.root, 'second.key'))).toBe(false);
+  });
+
+  test('warns above 80% of the versions and of the credentials, not at it', async () => {
+    const m = machine(); await m.init();
+    await m.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('one'));
+    const state = m.state(), [entry] = state.credentials;
+    const credentials = (count: number) => nearlyFull({ ...state, credentials: Array.from({ length: count }, (_, index) => ({ ...entry, id: `c${index}` })) });
+    const versions = (count: number) => nearlyFull({ ...state, credentials: [{ ...entry, previous: Array.from({ length: count - 1 }, () => entry.current) }] });
+    expect([credentials(800), versions(800)]).toEqual([null, null]);
+    expect(credentials(801)).toMatchObject({ percent: 80 });
+    expect(versions(801)).toMatchObject({ limit: 'versions', percent: 80, largest: [{ id: 'one' }] });
+  });
+
+  test.skipIf(!existsSync('/dev/shm'))('lets a key and a value go to memory-backed storage, and a backup not', async () => {
+    const m = machine(), folder = mkdtempSync('/dev/shm/custody-test-');
+    try {
+      expect((await m.run(['init', '--recovery-out', join(folder, 'r.key')])).exit).toBe(0);
+      await m.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('a value that is short-lived'));
+      expect((await m.run(['get', 'one', '--out', join(folder, 'one')])).exit).toBe(0);
+      expect(readFileSync(join(folder, 'one'), 'utf8')).toBe('a value that is short-lived');
+      expect((await m.run(['backup', '--out', join(folder, 'b.age')])).json.code).toBe('custody_destination_unsafe');
+      expect(readdirSync(folder).sort()).toEqual(['one', 'r.key']);
+    } finally { rmSync(folder, { recursive: true, force: true }); }
   });
 
   test('refuses key paths inside gbrain, Git and existing files, and writes nothing', async () => {

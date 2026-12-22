@@ -313,7 +313,15 @@ describe('custody storage', () => {
     const mib = 1024 * 1024, m = machine();
     const { key } = await m.init();
     const values = Array.from({ length: 64 }, () => randomBytes(mib));
-    for (const [index, value] of values.entries()) expect((await m.run(['put', `v${index}`, '--type', 'secret_file', '--stdin'], piped(value))).exit).toBe(0);
+    const warned: number[] = [];
+    for (const [index, value] of values.entries()) {
+      const done = await m.run(['put', `v${index}`, '--type', 'secret_file', '--stdin'], piped(value));
+      expect(done.exit).toBe(0);
+      const notice = done.json.notices.find((item: any) => item.code === 'custody_store_nearly_full');
+      if (notice) { warned.push(index + 1); expect([notice.detail.limit, notice.detail.largest.length]).toEqual(['bytes', 5]); }
+    }
+    // 51 of 64 MiB is under 80%, and 52 is over it.
+    expect(warned).toEqual(Array.from({ length: 13 }, (_, index) => index + 52));
     expect((await m.text(['status'])).out).toMatch(/100 ?%/);
     const before = tree(m.custody);
     expect((await m.run(['put', 'more', '--type', 'secret_file', '--stdin'], piped('x'))).json.code).toBe('custody_store_full');

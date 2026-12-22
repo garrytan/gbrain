@@ -22,7 +22,13 @@ export interface Machine {
 }
 
 const roots: string[] = [];
-export const cleanMachines = (): void => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); };
+export const cleanMachines = (): void => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); secrets.clear(); };
+/** Every value and key that a test handed over, in every shape a leak could take. No command may ever print one. */
+const secrets = new Map<string, string[]>();
+function neverPrinted(value: Uint8Array): void {
+  const text = Buffer.from(value).toString('latin1').trim();
+  if (value.length <= 64 * 1024 && !secrets.has(text)) secrets.set(text, shapesOf(Buffer.from(text, 'latin1')).map(shape => shape.toString('latin1')));
+}
 /** Everything any machine printed since the last reset, for the leak checks. */
 export const printed: string[] = [];
 
@@ -38,6 +44,8 @@ export function machine(): Machine {
     let out = '', err = '';
     const exit = await withEnv(env, () => runCustody(args, { person: false, target: null, openEngine: null, ...deps, stdout: text => { out += text; }, stderr: text => { err += text; } }));
     printed.push(out, err);
+    const all = Buffer.from(out + err).toString('latin1');
+    for (const shapes of secrets.values()) if (shapes.some(shape => all.includes(shape))) throw new Error(`gbrain custody ${args[0]} printed a value or a key`);
     return { exit, out, err, json: args.includes('--json') ? JSON.parse(out) : null };
   };
   const self: Machine = {
@@ -47,6 +55,7 @@ export function machine(): Machine {
       const keyFile = join(root, 'recovery.key');
       const done = await self.run(['init', '--recovery-out', keyFile]);
       if (done.exit !== 0) throw new Error(`init failed: ${done.out}`);
+      for (const file of [keyFile, ...readdirSync(self.keys).map(name => join(self.keys, name))]) neverPrinted(readFileSync(file));
       return { key: readFileSync(keyFile, 'utf8').trim(), keyFile, recoveryId: done.json.recovery_id };
     },
     state: () => JSON.parse(readFileSync(join(home, '.gbrain', 'custody', 'state.json'), 'utf8')),
@@ -56,7 +65,7 @@ export function machine(): Machine {
 
 /** The owner at a terminal, who answers every question with yes. */
 export const owner: CustodyDeps = { person: true, ask: async () => 'yes' };
-export const piped = (value: string | Uint8Array): CustodyDeps => ({ stdin: async () => Buffer.from(value as Uint8Array) });
+export const piped = (value: string | Uint8Array): CustodyDeps => { neverPrinted(Buffer.from(value as Uint8Array)); return { stdin: async () => Buffer.from(value as Uint8Array) }; };
 
 /** Every path under a folder with its kind, mode and content digest. */
 export function tree(root: string): string {
