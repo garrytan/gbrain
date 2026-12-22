@@ -126,8 +126,10 @@ export interface RecoverSummary {
   brain_id: string;
   /** The folder is a shadow copy: its pages, facts and links were copied from a Postgres or PGLite brain. */
   shadow_copy: boolean;
+  /** When the backup was made; null for a brain folder. A page deleted or purged after that is still in the backup, so its live pages are in pages-to-check/, not pages/. */
+  backup_made_at: string | null;
   records: number;
-  /** Pages in pages/ and in deleted-pages/. */
+  /** Pages in pages/ (pages-to-check/ for a backup) and in deleted-pages/. */
   pages: { live: number; deleted: number };
   /** Pages `gbrain import` would skip or save under another slug, so they are in `_by-id/` and have to be saved by hand. */
   pages_by_id: Array<{ id: number; source_id: string; slug: string; file: string }>;
@@ -147,7 +149,7 @@ export interface RecoverSummary {
 
 interface StoreFormat { format_version: number; schema_version: number; brain_id: string }
 export const newSummary = (format: StoreFormat): RecoverSummary => ({
-  export_version: EXPORT_VERSION, complete: false, format_version: format.format_version, schema_version: format.schema_version, brain_id: format.brain_id, shadow_copy: false, records: 0,
+  export_version: EXPORT_VERSION, complete: false, format_version: format.format_version, schema_version: format.schema_version, brain_id: format.brain_id, shadow_copy: false, backup_made_at: null, records: 0,
   pages: { live: 0, deleted: 0 }, pages_by_id: [], tables_left_out: [], tables_left_out_total: { pages: 0, rows: 0 }, text_read_as_timeline: [], exported: {}, index_entries: 0, secrets_omitted: {}, unreadable: [],
 });
 
@@ -296,20 +298,27 @@ function labelsOf(kind: string, key: Buffer, record: Record<string, any>, ctx: C
 }
 
 /** Any spelling of a line that opens or closes a table of facts or takes, and such a line with nothing else on it. */
-const TABLE_MARK = /gbrain:(?:facts|takes):/, LONE_MARK = /^\s*<!-+\s*gbrain:(facts|takes):(begin|end)\s*-+>\s*$/;
+const TABLE_MARK = /gbrain:(facts|takes):/, LONE_MARK = /^\s*<!-+\s*gbrain:(facts|takes):(begin|end)\s*-+>\s*$/;
 /**
  * A page's text, or its timeline, without its tables of facts and takes, and how many rows that left out. A table goes from its first
  * line to its end line. When those lines do not pair up, so that a row could be left behind, everything goes from the first one to the
- * last, from the start when the table opened before this text (`open`), and to the end when nothing closes it.
+ * last, from the start when a table opened before this text (`open`), and to the end when a kind of table is still open there: only
+ * its own end line, with nothing else on it, closes it.
  */
-function withoutTables(text: string, open = false): { left: string; rows: number; open: boolean } {
-  const lines = text.split('\n'), marks = lines.flatMap((line, at) => TABLE_MARK.test(line) ? [at] : []), lone = marks.map(at => LONE_MARK.exec(lines[at]!));
+function withoutTables(text: string, open: ReadonlySet<string> = new Set()): { left: string; rows: number; open: Set<string> } {
+  const lines = text.split('\n'), marks = lines.flatMap((line, at) => TABLE_MARK.test(line) ? [at] : []), lone = marks.map(at => LONE_MARK.exec(lines[at]!)), still = new Set(open);
+  for (const [i, at] of marks.entries()) {
+    const line = lines[at]!;
+    if (lone[i]?.[2] === 'end') still.delete(lone[i]![1]!);
+    else for (const kind of ['facts', 'takes']) { const last = line.lastIndexOf(`gbrain:${kind}:`); if (last >= 0 && !line.startsWith('end', last + `gbrain:${kind}:`.length)) still.add(kind); }
+  }
   const isRow = (line = ''): boolean => line.trim().startsWith('|'), isRule = (line = ''): boolean => /^\|[\s:|-]*-[\s:|-]*$/.test(line.trim());
-  const paired = !open && lone.length % 2 === 0 && lone.every((mark, i) => i % 2 ? mark?.[2] === 'end' && mark[1] === lone[i - 1]?.[1] : mark?.[2] === 'begin'), closed = lone.at(-1)?.[2] === 'end';
-  const first = lines[marks[0] ?? 0]!, from = open || (first.includes(':end') && !first.includes(':begin')) ? 0 : marks[0] ?? 0;
-  const to = marks.length === 0 ? (open ? lines.findLastIndex(isRow) : -1) : closed ? marks.at(-1)! : lines.length - 1;
+  const isHeader = (at: number): boolean => /^\|\s*#\s*\|/.test(lines[at]!.trim()) || (isRule(lines[at + 1]) && !isRow(lines[at - 1]));
+  const paired = open.size === 0 && still.size === 0 && lone.length % 2 === 0 && lone.every((mark, i) => i % 2 ? mark?.[2] === 'end' && mark[1] === lone[i - 1]?.[1] : mark?.[2] === 'begin');
+  const first = lines[marks[0] ?? 0]!, from = open.size > 0 || (first.includes(':end') && !first.includes(':begin')) ? 0 : marks[0] ?? 0;
+  const to = marks.length === 0 ? (open.size > 0 ? lines.findLastIndex(isRow) : -1) : still.size > 0 ? lines.length - 1 : marks.at(-1)!;
   const goes = (at: number): boolean => paired ? marks.some((begin, i) => i % 2 === 0 && at >= begin && at <= marks[i + 1]!) : at >= from && at <= to;
-  return { left: lines.filter((_, at) => !goes(at)).join('\n'), rows: lines.filter((line, at) => goes(at) && isRow(line) && !isRule(line) && !isRule(lines[at + 1])).length, open: marks.length > 0 && !closed };
+  return { left: lines.filter((_, at) => !goes(at)).join('\n'), rows: lines.filter((line, at) => goes(at) && isRow(line) && !isRule(line) && !isHeader(at)).length, open: still };
 }
 
 /** A number as its digits and the place of the last one, so that `2.50` is `2.5` and `1e3` is `1000`. */
@@ -363,16 +372,20 @@ class Output {
   /**
    * One Markdown file, at the path `gbrain import` turns back into the page's slug. A page import would skip or save under
    * another slug, by its own checks, goes to `_by-id/<source>/`, with its slug in the frontmatter. So does one whose file name
-   * is taken or not allowed on some platform, and one import would take for a copy of an earlier page. Returns the path of a page that went there.
+   * is taken or not allowed on some platform, and one import would take for a copy of an earlier page. Writes nothing: the
+   * function it returns does, and gives the path of a page that went to `_by-id/`.
    */
-  page(folder: string, record: Record<string, any>, render: (overrides: Record<string, unknown>) => string): string | null {
-    const source = isValidSourceId(record.source_id) ? record.source_id : '_other', path = `${record.slug}.md`, text = render({});
-    if (source !== '_other' && importsAs(path, text, record.slug) && slugPortabilityProblem(record.slug) === null && !/:|\.\//.test(path) && !this.isCopy(folder, source, path, text)) {
-      try { this.write(join(this.root, folder, source, ...path.split('/')), text); return null; } catch (e) { if (!['EEXIST', 'ENOTDIR', 'EISDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e; }
-    }
-    const file = `${folder}/_by-id/${source}/${Number(record.id)}.md`;
-    this.write(join(this.root, file), render({ slug: record.slug }));
-    return file;
+  page(folder: string, record: Record<string, any>, render: (overrides: Record<string, unknown>) => string): () => string | null {
+    const source = isValidSourceId(record.source_id) ? record.source_id : '_other', path = `${record.slug}.md`, text = render({}), named = render({ slug: record.slug });
+    const own = source !== '_other' && importsAs(path, text, record.slug) && slugPortabilityProblem(record.slug) === null && !/:|\.\//.test(path) && !this.isCopy(folder, source, path, text);
+    return () => {
+      // Also for a source that has only pages in _by-id/: it is registered with this folder.
+      if (source !== '_other') mkdirSync(join(this.root, folder, source), { recursive: true, mode: 0o700 });
+      if (own) try { this.write(join(this.root, folder, source, ...path.split('/')), text); return null; } catch (e) { if (!['EEXIST', 'ENOTDIR', 'EISDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e; }
+      const file = `${folder}/_by-id/${source}/${Number(record.id)}.md`;
+      this.write(join(this.root, file), named);
+      return file;
+    };
   }
   /** Import skips a page with the `id:` line, title and text of another page of its source (src/core/import-identity.ts). */
   private isCopy(folder: string, source: string, path: string, text: string): boolean {
@@ -424,30 +437,43 @@ function writeRecords(table: RedbTable, out: Output, summary: RecoverSummary): v
   summary.complete = summary.unreadable.length === 0;
 }
 
+/** A page that cannot be read or put together is named as unreadable. A file that cannot be written stops the export, so no part of a page is ever left as if it were all of it. */
 function exportPage(table: RedbTable, ctx: Context, out: Output, summary: RecoverSummary, [key, value]: [Buffer, Buffer], record: Record<string, any>): void {
-  const deleted = record.deleted_at_us != null;
+  const deleted = record.deleted_at_us != null, { id, source_id, slug } = record;
+  let write: () => string | null, stored: { truth: string; timeline: string } | null = null, rows = 0, divided: boolean;
   try {
-    const body = bodyOf(table, ctx, record), { id, source_id, slug } = record, truth = withoutTables(body.truth), timeline = withoutTables(body.timeline, truth.open);
-    const page = { ...record, frontmatter: exactFrontmatter(value), compiled_truth: truth.left, timeline: timeline.left } as unknown as Page;
+    const body = bodyOf(table, ctx, record), truth = withoutTables(body.truth), timeline = withoutTables(body.timeline, truth.open);
+    const { visibility: _, ...frontmatter } = (exactFrontmatter(value) ?? {}) as Record<string, unknown>;
+    const page = { ...record, frontmatter, compiled_truth: truth.left, timeline: timeline.left } as unknown as Page;
     if (page.compiled_truth !== body.truth || page.timeline !== body.timeline) {
-      const rows = truth.rows + timeline.rows;
-      summary.tables_left_out.push({ id, source_id, slug, rows });
-      summary.tables_left_out_total.pages++;
-      summary.tables_left_out_total.rows += rows;
+      stored = body;
+      rows = truth.rows + timeline.rows;
       page.compiled_truth = `> The facts and takes in the tables of this page (${rows} rows) were not imported from the old brain, because some may have been withdrawn or replaced. They and the whole text of the page as it was stored are in the file pages-with-tables.jsonl of the export, on the line with "id":${id}. Save one again only after the owner has confirmed it.\n\n${page.compiled_truth}`;
-      out.line('../pages-with-tables', JSON.stringify({ id, source_id, slug, compiled_truth: body.truth, timeline: body.timeline }));
     }
-    if (parseMarkdown(serializePageToMarkdown(page, []), 'page.md').compiled_truth.trim() !== page.compiled_truth.trim()) summary.text_read_as_timeline.push({ id, source_id, slug });
-    const file = out.page(deleted ? 'deleted-pages' : 'pages', record, overrides => serializePageToMarkdown(page, record.tags ?? [], { frontmatterOverrides: { ...overrides, visibility: 'private' } }));
-    if (file) summary.pages_by_id.push({ id: record.id, source_id: record.source_id, slug: record.slug, file });
-    summary.pages[deleted ? 'deleted' : 'live']++;
-  } catch (e) { summary.unreadable.push({ kind: 'page body', key_hex: key.toString('hex'), reason: `${record.slug}: ${(e as Error).message}` }); }
+    divided = parseMarkdown(serializePageToMarkdown(page, []), 'page.md').compiled_truth.trim() !== page.compiled_truth.trim();
+    // `visibility` comes last: the end of the last value is trimmed.
+    write = out.page(deleted ? 'deleted-pages' : livePages(summary), record, overrides => serializePageToMarkdown(page, record.tags ?? [], { frontmatterOverrides: { ...overrides, visibility: 'private' } }));
+  } catch (e) { summary.unreadable.push({ kind: 'page body', key_hex: key.toString('hex'), reason: `${slug}: ${(e as Error).message}` }); return; }
+  const file = write();
+  if (file) summary.pages_by_id.push({ id, source_id, slug, file });
+  if (divided) summary.text_read_as_timeline.push({ id, source_id, slug });
+  if (stored) {
+    out.line('../pages-with-tables', JSON.stringify({ id, source_id, slug, compiled_truth: stored.truth, timeline: stored.timeline }));
+    summary.tables_left_out.push({ id, source_id, slug, rows });
+    summary.tables_left_out_total.pages++;
+    summary.tables_left_out_total.rows += rows;
+  }
+  summary.pages[deleted ? 'deleted' : 'live']++;
 }
 
-const README = (s: RecoverSummary): string => `This folder holds everything that could be read from a brain of the retired first Rust engine (brain ${s.brain_id}, store format ${s.format_version}).
-It is private: it holds the full text of the brain and its settings. The script does not say who could read what in the old brain, so treat all of it as yours alone.
+/** The folder of the live pages. The one for a backup has a name the import commands of the guide do not use, so that somebody looks first. */
+const livePages = (s: RecoverSummary): string => s.backup_made_at === null ? 'pages' : 'pages-to-check';
+const checkFirst = (s: RecoverSummary): string => `This backup is from ${s.backup_made_at}. A page you deleted or purged after that is still in it, and a fact you withdrew after that is not marked. So the live pages are in pages-to-check/. Take out what you had removed before you import any: ${DOCS}#a-backup-can-hold-what-you-removed-later`;
 
-pages/<source>/             live pages as Markdown. Import them into a new, empty brain, never into one you use: a page with the same name would be replaced.
+const README = (s: RecoverSummary): string => `This folder holds everything that could be read from a brain of the retired first Rust engine (brain ${s.brain_id}, store format ${s.format_version}).
+${s.backup_made_at === null ? '' : `${checkFirst(s)}\n`}It is private: it holds the full text of the brain and its settings. The script does not say who could read what in the old brain, so treat all of it as yours alone.
+
+${`${livePages(s)}/<source>/`.padEnd(28)}live pages as Markdown. Import them into a new, empty brain, never into one you use: a page with the same name would be replaced.
                             The guide has the commands that make one: ${DOCS}#what-you-get
                             Register each source other than default first. Each page is marked visibility: private.
                             After the import your agent finds none of them, and the brain looks empty to it, until you name yourself as its owner:
@@ -466,13 +492,28 @@ More: ${DOCS} in the gbrain repository.
 `;
 
 /** The brain folder inside a gbrain-rust backup, unpacked under `partial`. The backup's other files stay in backup-files/. */
-function unpackBackup(archive: string, partial: string): string {
-  const kind = readBackupManifest(archive).kind;
+function unpackBackup(archive: string, partial: string): { folder: string; made: string } {
+  const { kind, created_at: made } = readBackupManifest(archive);
   if (kind !== 'gbrain-rust') throw new RecoverError('not_a_rust_backup', `This is a ${kind} backup, not one of a Rust brain. Restore it with gbrain backup restore.`);
   const files = join(partial, 'backup-files'), store = join(partial, 'backup-store');
   readBackupArchive(archive, files);
   renameSync(join(files, 'store'), store);
-  return store;
+  return { folder: store, made: typeof made === 'string' ? made : 'an unknown date' };
+}
+
+/**
+ * The format of the brain in the record file. The record file says it itself; FORMAT beside it can be a step ahead of or behind it, or
+ * name the id the brain had before it was restored, but never another brain.
+ */
+export function storedFormat(table: RedbTable, file: StoreFormat): StoreFormat {
+  const stored = metadata(table, 'format').map(([, value]) => parseRecord(value))[0];
+  if (!stored) throw new RecoverError('corrupt', 'The record file does not say which brain it holds.');
+  if (stored.brain_id !== file.brain_id && stored.rotated_from !== file.brain_id) throw new RecoverError('mixed_brains', `The FORMAT file is of brain ${file.brain_id}, but records.redb is of brain ${stored.brain_id}. Put the two files of one brain in one folder.`);
+  return { ...file, format_version: knownFormat(stored.format_version), brain_id: stored.brain_id };
+}
+function knownFormat(version: number): number {
+  if (!READ_FORMATS.includes(version)) throw new RecoverError('unknown_format', `This brain has store format ${version}. This script reads ${READ_FORMATS.join(', ')}, the formats released brains have.`);
+  return version;
 }
 
 /** Exports the brain folder or gbrain-rust backup archive `from` into the new folder `to`. Throws RecoverError, and leaves no output, when nothing can be read. */
@@ -486,18 +527,22 @@ export async function recoverRustBrain(from: string, to: string): Promise<Recove
   try {
     chmodSync(partial, 0o700);
     await protectNewBackupPath(partial, 'directory');
-    const folder = isArchive ? unpackBackup(resolve(from), partial) : from, store = join(folder, 'records.redb');
+    const backup = isArchive ? unpackBackup(resolve(from), partial) : null, folder = backup?.folder ?? from, store = join(folder, 'records.redb');
     if (!existsSync(store) || !existsSync(join(folder, 'FORMAT'))) throw new RecoverError('not_a_store', `${from} is neither a Rust brain folder, which holds the files FORMAT and records.redb and is usually .gbrain/brain.rust, nor a gbrain-rust backup archive.`);
     const format = parseRecord(readFileSync(join(folder, 'FORMAT')));
     if (!Number.isInteger(format?.format_version)) throw new RecoverError('bad_format_file', 'The FORMAT file cannot be read.');
-    if (!READ_FORMATS.includes(format!.format_version)) throw new RecoverError('unknown_format', `This brain has store format ${format!.format_version}. This script reads ${READ_FORMATS.join(', ')}, the formats released brains have.`);
+    knownFormat(format!.format_version);
     const copy = join(partial, 'records.redb.copy'), before = statSync(store);
     copyFileSync(store, copy, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
     chmodSync(copy, 0o600);
     const after = statSync(store);
     if (before.mtimeMs !== after.mtimeMs || before.size !== after.size) throw new RecoverError('store_in_use', 'The brain changed while it was copied. Stop every gbrain process that uses it, then run this again.');
-    const original = digestFile(copy), summary = newSummary(format as StoreFormat), table = openRedbTable(copy, 'kv');
-    try { exportRecords(table, partial, summary); } finally { table.close(); }
+    const original = digestFile(copy), table = openRedbTable(copy, 'kv');
+    let summary: RecoverSummary;
+    try {
+      summary = { ...newSummary(storedFormat(table, format as StoreFormat)), backup_made_at: backup?.made ?? null };
+      exportRecords(table, partial, summary);
+    } finally { table.close(); }
     rmSync(copy);
     rmSync(join(partial, 'backup-store'), { recursive: true, force: true });
     writeFileSync(join(partial, 'README.txt'), README(summary), { mode: 0o600 });
@@ -516,6 +561,7 @@ async function main(argv: string[]): Promise<number> {
     console.log(JSON.stringify({ output: resolve(to), ...s, unreadable: s.unreadable.length }, null, 2));
     if (s.pages_by_id.length > 0) console.error(`${s.pages_by_id.length} page(s) are in _by-id/, because gbrain import would skip them or save them under another name. manifest.json lists them under pages_by_id. How to save them: ${DOCS}`);
     if (s.tables_left_out_total.pages > 0) console.error(`${s.tables_left_out_total.pages} page(s) had tables of facts or takes, ${s.tables_left_out_total.rows} row(s) in all, which are not in the Markdown and will not be imported. How to save them again: ${DOCS}#facts-and-takes`);
+    if (s.backup_made_at !== null) console.error(checkFirst(s));
     if (s.unreadable.length > 0) console.error(`${s.unreadable.length} record(s) could not be read. Everything else was exported. They are listed in ${join(resolve(to), 'manifest.json')}; keep the old brain folder.`);
     console.error(`Every page is marked private. After an import your agent finds none of them, and the brain looks empty to it, until you name yourself as its owner: ${AGENT}`);
     return s.unreadable.length === 0 ? 0 : 4;

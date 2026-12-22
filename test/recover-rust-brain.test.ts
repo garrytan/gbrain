@@ -9,7 +9,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
-import { claimHashes, exportRecords, newSummary, recoverRustBrain, type RecoverSummary } from '../scripts/recover-rust-brain.ts';
+import { writeBackupArchive } from '../src/core/backup/archive.ts';
+import { claimHashes, exportRecords, newSummary, recoverRustBrain, storedFormat, type RecoverSummary } from '../scripts/recover-rust-brain.ts';
 import { openRedbTable, xxh3, type RedbTable } from '../scripts/lib/redb-reader.ts';
 import { importFromFile } from '../src/core/import-file.ts';
 import { parseMarkdown } from '../src/core/markdown.ts';
@@ -57,6 +58,8 @@ for (const brain of BRAINS) describe(brain.file, () => {
   let from: string, out: string, summary: RecoverSummary;
   /** v0.60.773.0 could not write a page stored in segments. */
   const segmented = brain.release !== 'v0.60.773.0';
+  /** The live pages of a backup are not where the guide's import commands look: a page removed after it was made is among them. */
+  const live = brain.kind === 'backup' ? 'pages-to-check' : 'pages', folderOf = (page: { folder: string }): string => page.folder === 'pages' ? live : page.folder;
   beforeAll(async () => {
     from = unpack(brain, brain.file.replace('.gz', ''));
     out = `${from}-out`;
@@ -99,19 +102,19 @@ for (const brain of BRAINS) describe(brain.file, () => {
 
   test('each page is Markdown, marked private, and no record is called public or still current', () => {
     for (const page of PAGES) {
-      const parsed = parseMarkdown(readFileSync(join(out, page.folder, page.source, `${page.slug}.md`), 'utf8'), `${page.slug}.md`);
+      const parsed = parseMarkdown(readFileSync(join(out, folderOf(page), page.source, `${page.slug}.md`), 'utf8'), `${page.slug}.md`);
       expect({ type: parsed.type, title: parsed.title, compiled_truth: parsed.compiled_truth, timeline: parsed.timeline, frontmatter: parsed.frontmatter, tags: parsed.tags })
         .toEqual({ type: page.type, title: page.title, compiled_truth: page.compiled_truth, timeline: page.timeline, frontmatter: { ...page.frontmatter, visibility: 'private' }, tags: page.slug === 'notes/beta' && page.source === 'default' ? ['kept-tag'] : [] });
       const { status, record } = one('pages', l => l.record.slug === page.slug && l.record.source_id === page.source);
       expect([status, record.frontmatter]).toEqual([page.folder === 'deleted-pages' ? 'deleted' : 'live', page.frontmatter]);
     }
     const extra = brain.kind === 'shadow' ? ['doomed', 'seeded'].map(slug => `pages/default/notes/${slug}.md`) : [];
-    expect(filesOf(out).filter(f => f.endsWith('.md'))).toEqual([...PAGES.map(p => `${p.folder}/${p.source}/${p.slug}.md`), ...extra, ...(segmented ? [`pages/default/${SEGMENTED.slug}.md`] : [])].sort());
+    expect(filesOf(out).filter(f => f.endsWith('.md'))).toEqual([...PAGES.map(p => `${folderOf(p)}/${p.source}/${p.slug}.md`), ...extra, ...(segmented ? [`${live}/default/${SEGMENTED.slug}.md`] : [])].sort());
     for (const type of filesOf(join(out, 'records'))) for (const line of recordsOf(out, type.replace('.jsonl', ''))) expect([line.kind, 'owner_only' in line, line.status === 'active']).toEqual([line.kind, false, false]);
   });
 
   test.if(segmented)('a page stored in segments is put back together from its newest version', () => {
-    const parsed = parseMarkdown(readFileSync(join(out, 'pages', 'default', `${SEGMENTED.slug}.md`), 'utf8'), 'x.md');
+    const parsed = parseMarkdown(readFileSync(join(out, live, 'default', `${SEGMENTED.slug}.md`), 'utf8'), 'x.md');
     expect([parsed.title, parsed.compiled_truth, parsed.timeline]).toEqual([SEGMENTED.title, SEGMENTED.truth.join('').trimEnd(), SEGMENTED.timeline.trimEnd()]);
   });
 
@@ -293,6 +296,17 @@ describe('what it cannot read', () => {
     expect(lines('page_label_guards')[0]).toMatchObject({ page_slug: 'a' });
   });
 
+  test('the last value of the frontmatter keeps the blank space at its end', () => {
+    const memo = 'Memo body\nexample   \n\n', { root } = exported('frontmatter-end', [OPEN, ...pageRows(1, 'default', 'a', { frontmatter: { visibility: 'private', memo } }), ...pageRows(2, 'default', 'c:d', { frontmatter: { visibility: 'world', memo } })]);
+    for (const file of ['default/a.md', '_by-id/default/2.md']) expect(parseMarkdown(readFileSync(join(root, 'pages', file), 'utf8'), 'a.md').frontmatter).toMatchObject({ visibility: 'private', memo });
+  });
+
+  test('a source that has only pages gbrain import cannot take has its folder, so that it can be registered', () => {
+    const { root } = exported('by-id-only', [OPEN, ['Swork', '{"id":"work","config":{}}'], ...pageRows(1, 'work', 'notes/q3:plan')]);
+    expect(readdirSync(join(root, 'pages')).sort()).toEqual(['_by-id', 'work']);
+    expect(readdirSync(join(root, 'pages', 'work'))).toEqual([]);
+  });
+
   test('a number in the frontmatter that would be rounded keeps every digit in the Markdown', () => {
     const [[key, value], index] = pageRows(1, 'default', 'a', { frontmatter: { acct: 'N', list: [1, 2.5, 1e3], rate: 0.1, year: 2026, max: 9007199254740991, half: 'H', tiny: 'T', large: 1e21, huge: 'G' } }) as [[string, string], [string, string]];
     const { root, lines } = exported('exact-numbers', [OPEN, [key, value.replace('"N"', '9007199254740993').replace('"H"', '0.50').replace('"G"', '1e400').replace('"T"', `0.${'0'.repeat(325)}1`)], index]);
@@ -330,21 +344,28 @@ describe('what it cannot read', () => {
       'people/n': { compiled_truth: `Intro n\n\n${marker('facts', 'begin')}\n| 1 | ${row('sixteen')}\n${marker('takes', 'end')}\n| 2 | ${row('seventeen')}\n${marker('takes', 'begin')}\n${marker('facts', 'end')}\n\nEnd n` },
       'people/o': { compiled_truth: `| 1 | ${row('eighteen')}\n${marker('facts', 'end')}\n| 2 | ${row('nineteen')}\n${marker('facts', 'end')}\n\nEnd o` },
       'people/p': { compiled_truth: `Intro p\n\n${marker('facts', 'begin')}`, timeline: `| 1 | ${row('twenty')}\n${facts(row('twenty-one'))}\n\n- 2026-01-05 | wired` },
+      // An end line of the other kind: the table goes on, in the text and in the timeline.
+      'people/r': { compiled_truth: `Intro r\n\n${takes.replace(marker('takes', 'end'), marker('facts', 'end'))}\n| 2 | Ambermarble take two | take | brain | 0.6 | 2026-01 | x |`, timeline: `| 3 | Ambermarble take three | take | brain | 0.6 | 2026-01 | x |\n${marker('takes', 'end')}\n\n- 2026-01-06 | sailed` },
+      'people/s': { compiled_truth: `Intro s\n\n${marker('takes', 'begin')}`, timeline: `${facts(row('twenty-two'))}\n| 2 | ${row('twenty-three')}` },
+      // A second line of dashes under the first row, and none at all.
+      'people/t': { compiled_truth: `Intro t\n\n${takes.replace('\n<!--- gbrain:takes:end', `\n|${'---|'.repeat(7)}\n<!--- gbrain:takes:end`)}\n\n${facts(row('twenty-four')).replace(/\n\|(---\|)+/, '')}\n\nEnd t` },
+      // An end line of the other kind, and later a whole table of the first kind.
+      'people/u': { compiled_truth: `Intro u\n\n${marker('facts', 'begin')}\n${marker('takes', 'end')}\n| 1 | ${row('twenty-five')}\n${facts(row('twenty-six'))}\n\nEnd u` },
       'people/q': { compiled_truth: `Intro q, which has no table`, timeline: '- 2026-01-04 | paid' },
     };
     const { root, summary } = exported('tables', [OPEN, ...Object.entries(pages).flatMap(([slug, page], i) => pageRows(i + 1, 'default', slug, page))]);
-    const stored = readFileSync(join(root, 'pages-with-tables.jsonl'), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line)), withTables = Object.keys(pages).slice(0, 15);
-    expect(summary.tables_left_out.map(page => [page.slug, page.rows])).toEqual([3, 2, 1, 1, 1, 1, 1, 2, 2, 1, 1, 1, 2, 2, 2].map((rows, i) => [withTables[i]!, rows]));
-    expect(summary.tables_left_out_total).toEqual({ pages: 15, rows: 23 });
+    const stored = readFileSync(join(root, 'pages-with-tables.jsonl'), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line)), withTables = Object.keys(pages).slice(0, 19);
+    expect(summary.tables_left_out.map(page => [page.slug, page.rows])).toEqual([3, 2, 1, 1, 1, 1, 1, 2, 2, 1, 1, 1, 2, 2, 2, 3, 2, 2, 2].map((rows, i) => [withTables[i]!, rows]));
+    expect(summary.tables_left_out_total).toEqual({ pages: 19, rows: 32 });
     expect(stored).toEqual(withTables.map((slug, i) => ({ id: i + 1, source_id: 'default', slug, timeline: '', ...pages[slug] })));
     const texts = Object.keys(pages).map(slug => readFileSync(join(root, 'pages', 'default', `${slug}.md`), 'utf8'));
     expect(texts.join('')).not.toMatch(/Ambermarble|gbrain:/);
-    expect(texts.map(text => /^> The facts and takes in the tables of this page \((\d) rows\) were not imported .* on the line with "id":(\d+)\. /m.exec(text)?.slice(1))).toEqual([['3', '1'], ['2', '2'], ['1', '3'], ['1', '4'], ['1', '5'], ['1', '6'], ['1', '7'], ['2', '8'], ['2', '9'], ['1', '10'], ['1', '11'], ['1', '12'], ['2', '13'], ['2', '14'], ['2', '15'], undefined]);
-    for (const kept of ['Intro a', 'Middle a', 'End a', 'Intro b', 'End b', 'Intro c', 'met', 'Intro d', 'Intro f', 'End f', 'Intro g', 'End g', 'Intro h', 'Intro i', 'End i', 'Intro j', 'Intro k', 'called', 'Intro l', 'wrote', 'Intro m', 'End m', 'Intro n', 'End n', 'End o', 'Intro p', 'wired', 'Intro q, which has no table', 'paid', '| stays | here |']) expect(texts.join('')).toContain(kept);
+    expect(texts.map(text => /^> The facts and takes in the tables of this page \((\d) rows\) were not imported .* on the line with "id":(\d+)\. /m.exec(text)?.slice(1))).toEqual([['3', '1'], ['2', '2'], ['1', '3'], ['1', '4'], ['1', '5'], ['1', '6'], ['1', '7'], ['2', '8'], ['2', '9'], ['1', '10'], ['1', '11'], ['1', '12'], ['2', '13'], ['2', '14'], ['2', '15'], ['3', '16'], ['2', '17'], ['2', '18'], ['2', '19'], undefined]);
+    for (const kept of ['Intro a', 'Middle a', 'End a', 'Intro b', 'End b', 'Intro c', 'met', 'Intro d', 'Intro f', 'End f', 'Intro g', 'End g', 'Intro h', 'Intro i', 'End i', 'Intro j', 'Intro k', 'called', 'Intro l', 'wrote', 'Intro m', 'End m', 'Intro n', 'End o', 'Intro p', 'wired', 'Intro r', 'sailed', 'Intro s', 'Intro t', 'End t', 'Intro u', 'End u', 'Intro q, which has no table', 'paid', '| stays | here |']) expect(texts.join('')).toContain(kept);
     mkdirSync(home);
     const gbrain = async (...args: string[]): Promise<string> => { const run = await runCli(args, { home, cwd: home, timeoutMs: 110_000 }); expect(run.exitCode, run.stderr).toBe(0); return run.stdout; };
     await gbrain('init', '--pglite', '--no-embedding');
-    expect(JSON.parse(await gbrain('import', join(root, 'pages', 'default'), '--source', 'default', '--no-embed', '--json'))).toMatchObject({ imported: 16, skipped: 0, errors: 0 });
+    expect(JSON.parse(await gbrain('import', join(root, 'pages', 'default'), '--source', 'default', '--no-embed', '--json'))).toMatchObject({ imported: 20, skipped: 0, errors: 0 });
     expect((await gbrain('recall', '--grep', 'Ambermarble', '--json')) + (await gbrain('takes', 'list', '--json')) + (await gbrain('search', 'Ambermarble', '--json'))).not.toContain('Ambermarble ');
     expect(await gbrain('get', 'people/a')).toContain('(3 rows) were not imported from the old brain');
     // Nobody but the owner sees the pages until the owner opens them.
@@ -441,15 +462,46 @@ describe('what it cannot read', () => {
     nothingLeft(`${from}-out`);
   });
 
+  test('the files of two brains in one folder are refused, and FORMAT may be a step ahead or name the brain before its restore', async () => {
+    const other = BRAINS.find(b => b.release === 'v0.60.773.0' && b.kind === 'brain')!, mixed = unpack({ ...NATIVE, FORMAT: other.FORMAT }, 'mixed'), sameFormat = unpack({ ...NATIVE, FORMAT: { ...NATIVE.FORMAT!, brain_id: other.FORMAT!.brain_id } }, 'mixed-same-format');
+    for (const from of [mixed, sameFormat]) { expect(await failure(() => recoverRustBrain(from, `${from}-out`))).toBe('mixed_brains'); nothingLeft(`${from}-out`); }
+    const restored = BRAINS.find(b => b.kind === 'restored')!, before = unpack({ ...restored, FORMAT: NATIVE.FORMAT }, 'before-restore'), ahead = unpack({ ...NATIVE, FORMAT: { ...NATIVE.FORMAT!, format_version: 28 } }, 'ahead');
+    expect(await recoverRustBrain(before, `${before}-out`)).toMatchObject({ complete: true, brain_id: restored.FORMAT!.brain_id });
+    expect(await recoverRustBrain(ahead, `${ahead}-out`)).toMatchObject({ complete: true, brain_id: NATIVE.FORMAT!.brain_id, format_version: 25 });
+    expect(() => storedFormat(memoryTable([OPEN]), NATIVE.FORMAT as never)).toThrow(expect.objectContaining({ code: 'corrupt' }));
+  });
+
+  test.each(['pages', 'records', 'manifest'])('a write of %s that fails part way stops the export, and nothing is left behind', async part => {
+    const from = unpack(NATIVE, `short-${part}`), out = `${from}-out`, { openSync, writeSync, writeFileSync: writeFile } = fs, files = new Map<number, string>(), full = (): Error => Object.assign(new Error('EIO: i/o error, write'), { code: 'EIO', syscall: 'write' });
+    let written = 0;
+    const matches = (file: string): boolean => part !== 'manifest' && file.endsWith(part === 'pages' ? 'beta.md' : 'pages.jsonl');
+    const spies = [
+      spyOn(fs, 'openSync').mockImplementation(((file: string, ...rest: [string, number]) => { const fd = openSync(file, ...rest); files.set(fd, file); return fd; }) as typeof openSync),
+      spyOn(fs, 'writeSync').mockImplementation(((fd: number, data: Buffer, at: number, length: number) => { if (!matches(files.get(fd)!)) return writeSync(fd, data, at, length); if (written++) throw full(); return writeSync(fd, data, at, length - 4); }) as typeof writeSync),
+      spyOn(fs, 'writeFileSync').mockImplementation(((file: string, ...rest: [string]) => { writeFile(file, ...rest); if (part === 'manifest' && file.endsWith('manifest.json')) { written++; throw full(); } }) as typeof writeFile),
+    ];
+    try { expect(await failure(() => recoverRustBrain(from, out))).toBe('EIO'); } finally { for (const spy of spies) spy.mockRestore(); }
+    expect(written).toBeGreaterThan(0);
+    nothingLeft(out);
+  });
+
+  test('an export of a backup says from when it is, everywhere, and where to look first', () => {
+    const from = unpack(BRAINS.find(b => b.kind === 'backup')!, 'dated.backup'), run = Bun.spawnSync(['bun', join(import.meta.dir, '..', 'scripts', 'recover-rust-brain.ts'), from, '--to', `${from}-out`]), said = /This backup is from 2026-12-22T08:06:27\.\d+Z\. .*pages-to-check\/.*#a-backup-can-hold-what-you-removed-later/;
+    expect(run.exitCode).toBe(0);
+    expect(run.stderr.toString()).toMatch(said);
+    expect(readFileSync(join(`${from}-out`, 'README.txt'), 'utf8')).toMatch(said);
+    expect(JSON.parse(readFileSync(join(`${from}-out`, 'manifest.json'), 'utf8')).backup_made_at).toStartWith('2026-12-22T08:06:27');
+    expect(existsSync(join(`${from}-out`, 'pages'))).toBe(false);
+  });
+
   test('a format no release wrote, a folder that is no brain, a current backup and an existing output are refused', async () => {
     const newer = unpack({ ...NATIVE, FORMAT: { ...NATIVE.FORMAT!, format_version: 29 } }, 'newer'), out = join(work, 'refused-out');
     expect(await failure(() => recoverRustBrain(newer, out))).toBe('unknown_format');
     expect(await failure(() => recoverRustBrain(FIXTURES, out))).toBe('not_a_store');
     expect(await failure(() => recoverRustBrain(join(work, 'missing'), out))).toBe('not_a_store');
-    const manifest = Buffer.from('{"kind":"gbrain-pglite","format_version":1,"entries":[]}'), length = Buffer.alloc(4);
-    length.writeUInt32BE(manifest.length);
-    writeFileSync(join(work, 'pglite.backup'), Buffer.concat([Buffer.from('GBRAIN-BACKUP-1\n'), length, manifest]));
-    expect(['not_a_rust_backup', 'invalid_backup']).toContain(await failure(() => recoverRustBrain(join(work, 'pglite.backup'), out)) ?? '');
+    writeFileSync(join(work, 'dump.sql'), 'SELECT 1;');
+    await writeBackupArchive(join(work, 'pglite.backup'), { kind: 'gbrain-pglite' }, [{ path: 'dump.sql', file: join(work, 'dump.sql') }]);
+    expect(await failure(() => recoverRustBrain(join(work, 'pglite.backup'), out))).toBe('not_a_rust_backup');
     nothingLeft(out);
     mkdirSync(out);
     expect(await failure(() => recoverRustBrain(unpack(NATIVE, 'exists'), out))).toBe('output_exists');
