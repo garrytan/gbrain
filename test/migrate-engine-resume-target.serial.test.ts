@@ -206,10 +206,15 @@ describe('gbrain migrate continues only when the target is still what the first 
       await target.executeRaw("UPDATE pages SET compiled_truth = 'older', updated_at = now() WHERE slug = 'notes/kept'");
     }, 'notes/kept'],
     ['a tag added to a copied page', (target: PGLiteEngine) => target.addTag('notes/kept', 'only-here'), 'notes/kept'],
-    ['a fact', async (target: PGLiteEngine) => { await target.insertFact({ fact: 'synthetic fact only here', kind: 'fact', source: 'test' }, { source_id: 'default' }); }, 'facts table has 1 row(s)'],
+    ['a fact', async (target: PGLiteEngine) => { await target.insertFact({ fact: 'synthetic fact only here', kind: 'fact', source: 'test', visibility: 'world' }, { source_id: 'default' }); }, 'facts table has 1 row(s)'],
     ['a muted sender', (target: PGLiteEngine) => target.executeRaw("INSERT INTO loop_suppressions (source_id, kind, value) VALUES ('default', 'sender', 'alice@example.com')"), 'loop_suppressions table has 1 row(s)'],
     ['a link made by hand', (target: PGLiteEngine) => target.addLink('notes/kept', 'notes/edited', 'why they belong together', 'mentions', 'manual'), 'links table has 1 row(s)'],
+    ['a link a tool made under its own name', (target: PGLiteEngine) => target.addLink('notes/kept', 'notes/edited', '', 'mentions', 'citation-graph'), 'links table has 1 row(s)'],
+    ['an entry that belongs to an event page', (target: PGLiteEngine) => target.executeRaw(`INSERT INTO timeline_entries (page_id, event_page_id, date, source, summary, detail)
+      SELECT k.id, e.id, '2026-01-02', 'life-chronicle:event:notes/edited', 'Only here', '' FROM pages k, pages e WHERE k.slug = 'notes/kept' AND e.slug = 'notes/edited'`), 'timeline_entries table has 1 row(s)'],
+    ['a copied fact made private', (target: PGLiteEngine) => target.executeRaw("UPDATE facts SET visibility = 'private'"), 'facts table has 1 row(s)'],
   ])('%s, only on the target', async (_what, write, named) => {
+    if (named.startsWith('facts')) await source.insertFact({ fact: 'synthetic copied fact', kind: 'fact', source: 'test', visibility: 'world' }, { source_id: 'default' });
     await interruptedRun();
     await onTarget<unknown>(write);
     await expectRefused(named);
@@ -224,13 +229,36 @@ describe('gbrain migrate continues only when the target is still what the first 
     expect(await onTarget((target) => target.executeRaw('SELECT fact FROM facts'))).toEqual([{ fact: 'synthetic fact only here' }]);
   }, 180_000);
 
-  test('facts, muted senders and links the first run copied do not block the retry', async () => {
-    await source.insertFact({ fact: 'synthetic fact', kind: 'fact', source: 'test' }, { source_id: 'default' });
+  test('everything else the first run copied does not block the retry', async () => {
+    const older = await source.insertFact({ fact: 'synthetic older fact', kind: 'fact', source: 'test', visibility: 'world', valid_from: new Date('2026-01-02T03:04:05.678Z') }, { source_id: 'default' });
+    const newer = await source.insertFact({ fact: 'synthetic newer fact', kind: 'fact', source: 'test' }, { source_id: 'default' });
+    await source.executeRaw('UPDATE facts SET superseded_by = $1, expired_at = now() WHERE id = $2', [newer.id, older.id]);
     await source.executeRaw("INSERT INTO loop_suppressions (source_id, kind, value) VALUES ('default', 'sender', 'alice@example.com')");
-    await source.addLink('notes/kept', 'notes/edited', 'why they belong together', 'mentions', 'manual');
+    await source.executeRaw(`INSERT INTO open_loops (source_id, dedup_key, loop_type, summary, evidence, detector, confidence) VALUES ('default', 'k1', 'decision_pending', 'synthetic loop', '[{"b": 1.50, "a": "x"}]', 'manual', 0.7)`);
+    await source.executeRaw(`INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+      SELECT source_id, slug, id, 'scan.pdf', 'notes/kept/scan.pdf', 'application/pdf', 10, 'sha256:synthetic', '{"b": 1, "a": [1, 2]}' FROM pages WHERE slug = 'notes/kept'`);
+    for (const linkSource of ['manual', 'citation-graph', 'markdown']) await source.addLink('notes/kept', 'notes/edited', 'why', 'mentions', linkSource);
+    await source.addLink('notes/edited', 'notes/fails-once', 'to the page that fails', 'mentions', 'manual');
+    await source.executeRaw(`INSERT INTO timeline_entries (page_id, event_page_id, date, source, summary, detail)
+      SELECT k.id, e.id, '2026-01-02', 'life-chronicle:event:notes/edited', 'Event', '' FROM pages k, pages e WHERE k.slug = 'notes/kept' AND e.slug = 'notes/edited'`);
     await interruptedRun();
     expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
-    expect(await onTarget((target) => target.executeRaw('SELECT (SELECT count(*)::int FROM facts) AS facts, (SELECT count(*)::int FROM loop_suppressions) AS mutes, (SELECT count(*)::int FROM links) AS links'))).toEqual([{ facts: 1, mutes: 1, links: 1 }]);
+    const counts = 'SELECT (SELECT count(*)::int FROM facts) AS facts, (SELECT count(*)::int FROM open_loops) AS loops, (SELECT count(*)::int FROM loop_suppressions) AS mutes, (SELECT count(*)::int FROM files) AS files, (SELECT count(*)::int FROM links) AS links, (SELECT count(*)::int FROM timeline_entries) AS entries';
+    expect(await onTarget((target) => target.executeRaw(counts))).toEqual([{ facts: 2, loops: 1, mutes: 1, files: 1, links: 4, entries: 1 }]);
+  }, 180_000);
+
+  test('chunks the source has cleared since the page failed do not stay on the target', async () => {
+    await source.upsertChunks('notes/fails-once', [{ chunk_index: 0, chunk_text: 'old private chunk', chunk_source: 'compiled_truth' }]);
+    await interruptedRun();
+    await source.upsertChunks('notes/fails-once', []);
+    await expectRefused('differ from the source', '"notes/fails-once"');
+    expect(await onTarget((target) => target.executeRaw("SELECT chunk_text FROM content_chunks WHERE chunk_text = 'old private chunk'"))).toEqual([]);
+  }, 180_000);
+
+  test('a page without a stored content hash that failed halfway does not block the retry', async () => {
+    await source.executeRaw("UPDATE pages SET content_hash = NULL WHERE slug = 'notes/fails-once'");
+    await interruptedRun();
+    expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
   }, 180_000);
 
   test('page names that JavaScript objects already use are recorded like any other', async () => {
@@ -240,7 +268,7 @@ describe('gbrain migrate continues only when the target is still what the first 
     expect(output.join('\n')).toContain('Migrating 1 pages (6 total, 5 already done)');
   }, 180_000);
 
-  test.each([['search.remote_private_pages', 'visible'], ['access.requester_scope_enforce', 'false']])('%s, removed on the source since, keeps the brain where it is', async (key, value) => {
+  test.each([['search.remote_private_pages', 'visible'], ['access.requester_scope_enforce', 'false'], ['facts.default_visibility', 'world'], ['mcp.publish_skills', 'true']])('%s, removed on the source since, keeps the brain where it is', async (key, value) => {
     await source.executeRaw('INSERT INTO config (key, value) VALUES ($1, $2)', [key, value]);
     await interruptedRun();
     await source.executeRaw('DELETE FROM config WHERE key = $1', [key]);

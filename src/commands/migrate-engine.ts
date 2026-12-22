@@ -100,6 +100,8 @@ export interface MigrateManifest {
   completed_slugs: string[];
   /** Each completed page with the source version it was copied from and what landed on the target (recordCopiedPage). Absent in manifests of older versions. */
   copied_pages?: Array<[key: string, version: string, held: string]>;
+  /** The settings earlier runs copied to this target. */
+  config_keys?: string[];
   target_engine: string;
   target_id?: string;
   schema_version?: number;
@@ -1044,7 +1046,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   try { targetEngine = await createEngine(targetConfig); await targetEngine.connect(targetConfig); }
   catch (error) { resumeAutopilot(); throw error; }
   let manifest: MigrateManifest | null = null;
-  let nonEmptyMessage: string | null = null;
+  let nonEmptyMessage: string | null = null, copiedSettings: string[] | undefined;
   try {
     if (opts.targetEngine === 'postgres' && !opts.targetUrl) await (await import('../core/foreign-database-guard.ts')).assertNotForeignDatabase(targetEngine, { source: getDbUrlSource() });
     await assertMigrationSeesEveryRow(targetEngine, { side: 'target', ...migration });
@@ -1060,6 +1062,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       console.log('Previous migration was to a different target. Starting fresh.');
       manifest = null;
     }
+    copiedSettings = manifest?.config_keys;
     if (manifest && !opts.force) ({ manifest, refusal: nonEmptyMessage } = await checkResume(sourceEngine, targetEngine, manifest));
     const resumingMatchingManifest = manifest !== null;
 
@@ -1096,6 +1099,8 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   if (!manifest) {
     manifest = {
       completed_slugs: [],
+      copied_pages: [],
+      config_keys: copiedSettings,
       target_engine: opts.targetEngine,
       target_id: targetId,
       schema_version: 3,
@@ -1246,6 +1251,9 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     // as part of copy-all. The file-plane config (`~/.gbrain/config.json`)
     // is untouched by this — the newConfig flip below preserves it.
     console.log('Copying config rows...');
+    const settings = (await readMigrationConfigRows(sourceEngine)).map((row) => row.key).filter((key) => !MIGRATE_CONFIG_ENGINE_LOCAL_KEYS.has(key));
+    manifest.config_keys = [...new Set([...(manifest.config_keys ?? []), ...settings])];
+    saveManifest(manifest);
     configResult = await copyMigrationConfig(sourceEngine, targetEngine);
 
     // Update local config. v0.37 fix wave: preserve existing file-plane

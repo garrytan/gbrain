@@ -6,7 +6,7 @@
  * else is refused; nothing here changes either brain.
  */
 import type { BrainEngine } from '../core/engine.ts';
-import { leftoverReadPolicySetting } from './migrate-files.ts';
+import { leftoverSetting, tableColumns } from './migrate-files.ts';
 import type { MigrateManifest, MigratePageRef } from './migrate-engine.ts';
 
 /** One string per page: a source id never contains `::`, so a default-source slug that does carries its source id too. */
@@ -14,8 +14,12 @@ export function makeManifestKey(sourceId: string, slug: string): string {
   return sourceId === 'default' && !slug.includes('::') ? slug : `${sourceId}::${slug}`;
 }
 
-/** `version`: everything the copier reads for a source page. `state` and `rows`: the page row and its tags, plain dated entries and raw data, in a form that is the same on both engines. */
-interface PageDigest { version: string; state: string; rows: string[] }
+/**
+ * `version`: everything the copier reads for a source page. The rest reads the
+ * same on both engines: `body`, the content hash; `state`, the page row; and
+ * `rows`, its tags, plain dated entries, raw data and chunk texts.
+ */
+interface PageDigest { version: string; body: string | null; state: string; rows: string[] }
 
 const EPOCH = (column: string) => `extract(epoch FROM date_trunc('milliseconds', ${column}))`;
 
@@ -27,19 +31,22 @@ async function readPages(engine: BrainEngine, side: 'source' | 'target', ref?: M
             (SELECT md5(string_agg(md5(ROW(c.id, c.chunk_index, c.chunk_text, c.chunk_source, c.model, c.token_count, md5(c.embedding::text), md5(c.embedding_image::text),
                       c.modality, c.language, c.symbol_name, c.symbol_type, c.start_line, c.end_line, c.parent_symbol_path, c.doc_comment, c.symbol_name_qualified)::text), ',' ORDER BY c.id))
                FROM content_chunks c WHERE c.page_id = p.id)))`;
-  const rows = await engine.executeRaw<{ source_id: string; slug: string; version: string; state: string; rows: string | null }>(
-    `SELECT p.source_id, p.slug, ${version} AS version,
-            md5(concat_ws('|', p.content_hash, ${EPOCH('p.updated_at')}, ${EPOCH('p.created_at')}, md5(p.type), md5(p.title), md5(p.frontmatter::text))) AS state,
+  const rows = await engine.executeRaw<{ source_id: string; slug: string; version: string; body: string | null; state: string; rows: string | null }>(
+    `SELECT p.source_id, p.slug, ${version} AS version, p.content_hash AS body,
+            md5(concat_ws('|', ${EPOCH('p.updated_at')}, ${EPOCH('p.created_at')}, md5(p.type), md5(p.title), md5(p.frontmatter::text))) AS state,
             (SELECT string_agg(r.digest, ',' ORDER BY r.digest) FROM (
                SELECT 't' || md5(t.tag) AS digest FROM tags t WHERE t.page_id = p.id
                UNION ALL SELECT 'd' || md5(concat_ws('|', te.date, te.source, te.summary, te.detail)) FROM timeline_entries te
                 WHERE te.page_id = p.id AND te.event_page_id IS NULL AND te.source NOT LIKE 'life-chronicle:event:%'
-               UNION ALL SELECT 'r' || md5(concat_ws('|', rd.source, rd.data::text)) FROM raw_data rd WHERE rd.page_id = p.id) r) AS rows
+               UNION ALL SELECT 'r' || md5(concat_ws('|', rd.source, rd.data::text)) FROM raw_data rd WHERE rd.page_id = p.id
+               -- chunk-visibility-ok: digest for change detection, no text leaves the database
+               UNION ALL SELECT 'c' || md5(concat_ws('|', c.chunk_index, c.chunk_source, c.chunk_text)) FROM content_chunks c WHERE c.page_id = p.id) r) AS rows
        FROM pages p WHERE p.deleted_at IS NULL${ref ? ' AND p.source_id = $1 AND p.slug = $2' : ''}`, ref ? [ref.source_id, ref.slug] : []);
-  return new Map(rows.map((row) => [makeManifestKey(row.source_id, row.slug), { version: row.version, state: row.state, rows: row.rows?.split(',') ?? [] }]));
+  return new Map(rows.map((row) => [makeManifestKey(row.source_id, row.slug), { version: row.version, body: row.body, state: row.state, rows: row.rows?.split(',') ?? [] }]));
 }
 
-const landed = (page: PageDigest) => [page.state, ...page.rows].join(',');
+/** What stays as it was copied. The chunks are left out: the target rebuilds them before the switch. */
+const landed = (page: PageDigest) => [page.body, page.state, ...page.rows.filter((row) => !row.startsWith('c'))].join(',');
 
 /** The version of every live source page. Read before the copy, so a later edit shows as a change. */
 export async function readPageVersions(source: BrainEngine): Promise<Map<string, string>> {
@@ -65,7 +72,7 @@ async function differences(source: BrainEngine, target: BrainEngine, manifest: M
   /** A run stopped halfway through a page leaves the start of its copy: the same page row, and nothing the source page lacks. */
   const startOfCopy = (key: string, page: PageDigest) => {
     const from = onSource.get(key);
-    return from !== undefined && from.state === page.state && page.rows.every((row) => from.rows.includes(row));
+    return from !== undefined && from.state === page.state && (from.body === null || from.body === page.body) && page.rows.every((row) => from.rows.includes(row));
   };
   return {
     onSource, onTarget, copied,
@@ -76,24 +83,35 @@ async function differences(source: BrainEngine, target: BrainEngine, manifest: M
   };
 }
 
-/** What the copier removes from the target and copies again on every run, with what names a row on both brains. Derived links are left out: the brain rebuilds them from its pages. */
-const REFILLED_ROWS = {
-  facts: `SELECT id || '|' || source_id || '|' || md5(fact) AS name FROM facts`,
-  open_loops: `SELECT source_id || '|' || status || '|' || md5(dedup_key) AS name FROM open_loops`,
-  loop_suppressions: `SELECT source_id || '|' || kind || '|' || md5(value) AS name FROM loop_suppressions`,
-  files: `SELECT md5(storage_path) || '|' || content_hash AS name FROM files`,
-  links: `SELECT md5(json_build_array(f.source_id, f.slug, t.source_id, t.slug, l.link_type, COALESCE(l.context, ''))::text) AS name
-            FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id WHERE l.link_source = 'manual'`,
+/** The links and the event entries of the timeline, which the copier removes from the target and copies again on every run. */
+const REFILLED_BY_PAGE = {
+  links: `SELECT md5(json_build_array(f.source_id, f.slug, t.source_id, t.slug, l.link_type, l.link_source, COALESCE(l.context, ''), o.source_id, o.slug, l.origin_field)::text) AS name
+            FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id LEFT JOIN pages o ON o.id = l.origin_page_id`,
+  timeline_entries: `SELECT md5(json_build_array(p.source_id, p.slug, e.source_id, e.slug, te.date::text, te.source, te.summary, COALESCE(te.detail, ''))::text) AS name
+            FROM timeline_entries te JOIN pages p ON p.id = te.page_id LEFT JOIN pages e ON e.id = te.event_page_id
+           WHERE te.event_page_id IS NOT NULL OR te.source LIKE 'life-chronicle:event:%'`,
 };
 
-/** The first of those tables in which the target has rows the source does not, which a refill would erase. */
+const plain = (value: unknown) => value === null || value === undefined ? null : value instanceof Date ? value.toISOString() : typeof value === 'object' ? JSON.stringify(value) : String(value);
+
+/** What the target would lose if the copier refilled its tables now: the first kind of row that the source does not have in the same form. */
 async function targetOnlyRows(source: BrainEngine, target: BrainEngine): Promise<string | null> {
-  for (const [table, sql] of Object.entries(REFILLED_ROWS)) {
-    const read = (engine: BrainEngine) => engine.executeRaw<{ name: string }>(sql);
-    const held = await read(target);
-    if (held.length === 0) continue;
-    const onSource = new Set((await read(source)).map((row) => row.name)), count = held.filter((row) => !onSource.has(row.name)).length;
-    if (count > 0) return `the target's ${table} table has ${count} row(s) that are not on the source.`;
+  const count = (held: string[], from: string[]) => { const known = new Set(from); return held.filter((row) => !known.has(row)).length; };
+  const message = (table: string, rows: number) => `the target's ${table} table has ${rows} row(s) that are not on the source or differ from it.`;
+  for (const table of ['facts', 'open_loops', 'loop_suppressions', 'files']) {
+    const onSource = new Set(await tableColumns(source, table));
+    // A page id and a vector are the target's own; every other column is copied as it is.
+    const columns = (await tableColumns(target, table)).filter((column) => onSource.has(column) && column !== 'page_id' && column !== 'embedding');
+    if (columns.length === 0) continue;
+    const read = async (engine: BrainEngine) => (await engine.executeRaw<Record<string, unknown>>(`SELECT ${columns.map((column) => `"${column}"`).join(', ')} FROM ${table}`))
+      .map((row) => JSON.stringify(columns.map((column) => plain(row[column]))));
+    const held = await read(target), rows = held.length === 0 ? 0 : count(held, await read(source));
+    if (rows > 0) return message(table, rows);
+  }
+  for (const [table, sql] of Object.entries(REFILLED_BY_PAGE)) {
+    const read = async (engine: BrainEngine) => (await engine.executeRaw<{ name: string }>(sql)).map((row) => row.name);
+    const held = await read(target), rows = held.length === 0 ? 0 : count(held, await read(source));
+    if (rows > 0) return message(table, rows);
   }
   return null;
 }
@@ -113,7 +131,7 @@ export async function checkResume(source: BrainEngine, target: BrainEngine, mani
     if (completed.length > 0) console.log('The target no longer holds any page the previous run copied. Starting fresh.');
     return { manifest: null, refusal: null };
   }
-  if (completed.length > 0 && !manifest.copied_pages) return refuse('an older gbrain version started it and did not record which version of each page it copied.');
+  if (!manifest.copied_pages) return refuse('an older gbrain version started it and did not record which version of each page it copied.');
   if (edited.length > 0) return refuse(`${edited.length} copied page(s) were edited on the target: ${examples(edited)}.`);
   if (gone.length > 0) return refuse(`${gone.length} copied page(s) are no longer on the target: ${examples(gone)}.`);
   if (changed.length > 0) return refuse(`${changed.length} copied page(s) were edited or deleted on the source since: ${examples(changed)}.`);
@@ -126,7 +144,7 @@ export async function targetIsCurrent(source: BrainEngine, target: BrainEngine, 
   const { onSource, onTarget, copied, foreign, edited, changed } = await differences(source, target, manifest);
   const missing = [...onSource.keys()].filter((key) => !onTarget.has(key) || !copied.has(key));
   const parts = [[missing, 'not on the target'], [changed, 'edited or deleted on the source during the copy'], [[...foreign, ...edited], 'different on the target']] as const;
-  const setting = await leftoverReadPolicySetting(source, target);
+  const setting = await leftoverSetting(source, target, manifest.config_keys ?? []);
   if (setting === null && parts.every(([keys]) => keys.length === 0)) return true;
   console.error('\nThe active engine was NOT switched: the target does not match the source.');
   for (const [keys, label] of parts) if (keys.length > 0) console.error(`  ${keys.length} page(s) ${label}: ${examples(keys)}`);
