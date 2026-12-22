@@ -1443,6 +1443,8 @@ fn a_purge_opens_nothing_that_deleting_would_keep_closed() {
         writer: &'static str,
         links: Vec<String>,
         linked: BTreeSet<usize>,
+        once: BTreeSet<usize>,
+        once_free: bool,
     }
     let seeds: u64 = std::env::var("TWINS").map_or(1500, |n| n.parse().unwrap());
     let from: u64 = std::env::var("TWINS_FROM").map_or(0, |n| n.parse().unwrap());
@@ -1633,6 +1635,9 @@ fn a_purge_opens_nothing_that_deleting_would_keep_closed() {
                         writer: who,
                         links,
                         linked,
+                        once: old.as_ref().map_or(origins.clone(), |o| {
+                            o.once.union(&origins).copied().collect()
+                        }),
                         ..P::default()
                     };
                     if let Some(i) = pages.iter().position(|p| p.id == id) {
@@ -1749,6 +1754,11 @@ fn a_purge_opens_nothing_that_deleting_would_keep_closed() {
                 p.free |= p.names.iter().chain(&p.links).any(|n| free.contains(n));
             }
         }
+        // Its older versions were made from what it named then.
+        let free: BTreeSet<usize> = (0..pages.len()).filter(|i| pages[*i].free).collect();
+        for p in &mut pages {
+            p.once_free = !p.once.is_disjoint(&free);
+        }
         all.extend(pages.into_iter().filter(|p| p.live).map(|p| (seed, p)));
         told.push(log);
     }
@@ -1769,7 +1779,11 @@ fn a_purge_opens_nothing_that_deleting_would_keep_closed() {
             twins[1].store.snapshot().unwrap(),
         ];
         for (c, (name, who)) in callers.iter().enumerate() {
-            for (i, (seed, p)) in all.iter().enumerate().filter(|(_, (_, p))| !p.free) {
+            for (i, (seed, p)) in all
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, p))| !p.free && !p.once_free)
+            {
                 if bits[i][0] & 1 << (s * callers.len() + c) == 0 {
                     continue;
                 }
