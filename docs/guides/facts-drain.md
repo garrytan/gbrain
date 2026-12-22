@@ -47,8 +47,17 @@ delegated sync. The cycle phase runs once per cycle. Each run takes one job at
 a time with a short pause between jobs, so foreground MCP calls interleave
 with it.
 
+When a sync or a connector run inside that serve queues jobs, one extra drain
+starts about 5 seconds later instead of waiting for the next check, so those
+facts usually land within a minute. The spend caps below apply to it too.
+
 On shutdown the in-flight job is stopped and returned to the queue without
-counting an attempt.
+counting an attempt. If its model call had already been sent, the next run sends
+it once more, because the answer was lost with the process: at most one repeated
+paid call. If that repeat is also cut off, or the process was killed outright
+(`kill -9`, power loss) during a call, the page is held instead of paid for
+again, and `gbrain doctor --only facts_extraction_health` names it with the
+`gbrain jobs retry <id>` that releases it.
 
 ## Spend caps
 
