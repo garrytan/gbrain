@@ -971,29 +971,50 @@ export async function deletePurgedMirroredTimelineEntries(
   raw: EngineRawRead,
   sourceId: string,
   factIds: readonly number[],
-): Promise<{ timelineIds: number[]; trustProposals: number; gateReceipts: number }> {
+  opts?: { sweepTrustProposals?: boolean; sweepGateReceipts?: boolean },
+): Promise<{ timelineIds: number[]; pageIds: number[]; trustProposals: number; gateReceipts: number }> {
   const details = mirroredFactTimelineDetails(factIds);
-  if (!details.length) return { timelineIds: [], trustProposals: 0, gateReceipts: 0 };
-  const deleted = await raw<{ id: number | string | bigint }>(
+  if (!details.length) return { timelineIds: [], pageIds: [], trustProposals: 0, gateReceipts: 0 };
+  const deleted = await raw<{ id: number | string | bigint; page_id: number | string | bigint }>(
     `DELETE FROM timeline_entries t USING pages p
      WHERE t.page_id = p.id AND p.source_id = $1 AND btrim(COALESCE(t.detail, '')) = ANY($2::text[])
-     RETURNING t.id`,
+     RETURNING t.id, t.page_id`,
     [sourceId, details],
   );
   const timelineIds = deleted.map(r => Number(r.id));
-  if (!timelineIds.length) return { timelineIds, trustProposals: 0, gateReceipts: 0 };
-  const trustProposals = (await raw(
+  const pageIds = [...new Set(deleted.map(r => Number(r.page_id)))];
+  if (!timelineIds.length) return { timelineIds, pageIds, trustProposals: 0, gateReceipts: 0 };
+  const trustProposals = opts?.sweepTrustProposals === false ? 0 : (await raw(
     `DELETE FROM trust_proposals WHERE source_id = $1
      AND ((target_table = 'timeline_entries' AND target_id = ANY($2::bigint[]))
        OR (related_table = 'timeline_entries' AND related_id = ANY($2::bigint[])))
      RETURNING 1`,
     [sourceId, timelineIds],
   )).length;
-  const gateReceipts = (await raw(
+  const gateReceipts = opts?.sweepGateReceipts === false ? 0 : (await raw(
     `DELETE FROM write_gate_receipts WHERE target_table = 'timeline_entries' AND target_id = ANY($1::text[]) RETURNING 1`,
     [timelineIds.map(String)],
   )).length;
-  return { timelineIds, trustProposals, gateReceipts };
+  return { timelineIds, pageIds, trustProposals, gateReceipts };
+}
+
+/**
+ * Recomputes `pages.search_vector` via `trg_pages_search_vector` for pages whose mirrored
+ * `timeline_entries` rows were deleted (since `trg_timeline_search_vector` was dropped in v0.10.1),
+ * without advancing `knowledge_revision` or clearing `text_projection_revision`.
+ * Call inside the purge/replay transaction under `withTrustKeep(tx, ['pages'], ...)`.
+ */
+export async function refreshPurgedTimelinePageSearchVectors(
+  raw: EngineRawRead,
+  sourceId: string,
+  pageIds: readonly number[],
+): Promise<number> {
+  const unique = [...new Set(pageIds.filter(id => Number.isSafeInteger(id) && id > 0))];
+  if (!unique.length) return 0;
+  return (await raw(
+    `UPDATE pages SET title = title WHERE source_id = $1 AND id = ANY($2::int[]) RETURNING id`,
+    [sourceId, unique],
+  )).length;
 }
 
 export interface PurgeSourceLock { incarnation: string; archived: boolean }

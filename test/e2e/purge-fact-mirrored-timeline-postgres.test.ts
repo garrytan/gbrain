@@ -68,7 +68,7 @@ describe.skipIf(!DB_URL)('purge_fact mirrored timeline_entries cascade (Native P
       expect(derived).toBeTruthy();
 
       // Positive controls
-      await engine.executeRaw(`INSERT INTO raw_data (page_id, source, data) VALUES ($1, 'ctrl', $2::jsonb)`, [devon!.id, JSON.stringify({ marker: 'PG-CTRL-RAW-91' })]);
+      await engine.executeRaw(`INSERT INTO raw_data (page_id, source, data) VALUES ($1, 'ctrl', $2::text::jsonb)`, [devon!.id, JSON.stringify({ marker: 'PG-CTRL-RAW-91' })]);
       await engine.addTimelineEntriesBatch([{ slug: 'people/devon-example', date: '2026-12-20', source: 'meeting', summary: 'Positive control timeline PG-CTRL-TL-92', detail: 'unrelated_ctrl', source_id: 'default' }]);
       await callOp(engine, tempRoot, 'remember', { entity: 'people/devon-example', fact: 'Devon leads engineering PG-CTRL-FACT-93.', provenance: 'ctrl', visibility: 'world', request_id: randomUUID() });
 
@@ -84,8 +84,16 @@ describe.skipIf(!DB_URL)('purge_fact mirrored timeline_entries cascade (Native P
       await engine.executeRaw(`INSERT INTO open_loops (source_id, dedup_key, loop_type, summary, fact_id, page_slug, status, detector) VALUES ('default', 'pg-loop-a1', 'commitment_owed_by_me', $1, $2, 'people/devon-example', 'open', 'manual')`, ['Loop PG-DIRECT-PURGE-A1', factIdA]);
       await engine.executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id) VALUES ('pages', $1, 'facts', $2) ON CONFLICT DO NOTHING`, [String(derived!.id), String(factIdA)]);
 
+      // Index mirrored timeline lexeme into an unrewritten sibling page's search_vector via trg_pages_search_vector
+      await engine.addTimelineEntriesBatch([
+        { slug: 'notes/derived-pg-child', date: '2026-12-22', source: 'event_fact', summary: 'PG sibling mirrored vector token PGQUARTZ88 (PG-DIRECT-PURGE-A1).', detail: `fact_id=${factIdA}`, source_id: 'default' },
+      ]);
+      await engine.executeRaw(`UPDATE pages SET title = title WHERE source_id='default' AND slug='notes/derived-pg-child'`);
+      expect((await engine.executeRaw(`SELECT slug FROM pages WHERE source_id='default' AND search_vector @@ plainto_tsquery('english', 'PGQUARTZ88')`)).length).toBe(1);
+
       const dryA = await callOp(engine, tempRoot, 'purge_fact', { id: factIdA, dry_run: true }) as unknown as PurgeReceipt & { confirm_token: string; expected_revision: string };
-      expect(dryA.stores.find((s) => s.store === 'mirrored_timeline_entries')).toMatchObject({ status: 'would_remove', removed: 1 });
+      expect(dryA.stores.find((s) => s.store === 'mirrored_timeline_entries')).toMatchObject({ status: 'would_remove', removed: 2 });
+      expect(dryA.residuals.find((r) => r.store === 'timeline_entries')).toBeUndefined();
       const purgeA = await callOp(engine, tempRoot, 'purge_fact', {
         id: factIdA,
         confirm: dryA.confirm_token,
@@ -93,8 +101,9 @@ describe.skipIf(!DB_URL)('purge_fact mirrored timeline_entries cascade (Native P
         reason: 'PG direct purge',
         request_id: randomUUID(),
       }) as unknown as PurgeReceipt & { purge: { removed: Record<string, number> } };
-      expect(purgeA.purge.removed.mirrored_timeline_entries).toBe(1);
-      expect(purgeA.stores.find((s) => s.store === 'mirrored_timeline_entries')).toMatchObject({ status: 'deleted', removed: 1 });
+      expect(purgeA.purge.removed.mirrored_timeline_entries).toBe(2);
+      expect(purgeA.stores.find((s) => s.store === 'mirrored_timeline_entries')).toMatchObject({ status: 'deleted', removed: 2 });
+      expect(purgeA.stores.find((s) => s.store === 'timeline_entries')).toMatchObject({ status: 'deleted', removed: 2 });
 
       // Fact B: two-step withdraw -> purge
       const claimB = 'Draft board reserve 9M credits for Acme Example (PG-TWOSTEP-PURGE-B2).';
@@ -125,7 +134,7 @@ describe.skipIf(!DB_URL)('purge_fact mirrored timeline_entries cascade (Native P
           expect((await db.executeRaw(`SELECT id FROM content_chunks WHERE chunk_text ILIKE $1`, [`%${tok}%`])).length).toBe(0);
           const [fts] = await db.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM chunk_fts WHERE search_vector @@ plainto_tsquery('english', $1)`, [tok]);
           expect(Number(fts?.n ?? 0)).toBe(0);
-          expect((await db.executeRaw(`SELECT slug FROM pages WHERE compiled_truth ILIKE $1 OR COALESCE(timeline,'') ILIKE $1`, [`%${tok}%`])).length).toBe(0);
+          expect((await db.executeRaw(`SELECT slug FROM pages WHERE compiled_truth ILIKE $1 OR COALESCE(timeline,'') ILIKE $1 OR search_vector @@ plainto_tsquery('english', $2)`, [`%${tok}%`, tok])).length).toBe(0);
           expect((await db.executeRaw(`SELECT id FROM page_versions WHERE compiled_truth ILIKE $1 OR COALESCE(timeline,'') ILIKE $1`, [`%${tok}%`])).length).toBe(0);
           expect((await db.executeRaw(`SELECT id FROM open_loops WHERE fact_id = $1`, [fid])).length).toBe(0);
           expect((await db.executeRaw(`SELECT id FROM links WHERE COALESCE(context,'') ILIKE $1`, [`%${tok}%`])).length).toBe(0);
@@ -142,6 +151,8 @@ describe.skipIf(!DB_URL)('purge_fact mirrored timeline_entries cascade (Native P
         expect(tlJson).not.toContain('PG-TWOSTEP-PURGE-B2');
         expect((await db.executeRaw(`SELECT id FROM facts WHERE fact ILIKE '%PG-CTRL-FACT-93%' AND expired_at IS NULL`)).length).toBe(1);
         expect((await db.executeRaw(`SELECT id FROM raw_data WHERE data::text ILIKE '%PG-CTRL-RAW-91%'`)).length).toBe(1);
+        expect((await db.executeRaw(`SELECT slug FROM pages WHERE source_id='default' AND search_vector @@ plainto_tsquery('english', 'PGQUARTZ88')`)).length).toBe(0);
+        expect((await db.searchKeyword('PGQUARTZ88', { sourceId: 'default' })).length).toBe(0);
         expect((await db.executeRaw(`SELECT derived_id FROM needs_rederive WHERE derived_table='pages' AND derived_id=$1`, [String(derived!.id)])).length).toBe(1);
       };
 

@@ -563,7 +563,31 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
   for (const entry of DELETION_INVENTORY) {
     if (entry.class !== 'out_of_scope' || entry.reason !== 'probed_reported') continue;
     if (entry.postgresOnly && !isPostgresEngine(engine)) continue;
-    stores.push(await probeInventoryStore(engine, entry, src, [claim], deadline));
+    if (entry.table === 'timeline_entries' && dryRun && (plan.mirroredTimeline?.length ?? 0) > 0) {
+      const mirroredIds = plan.mirroredTimeline!.map(t => t.id);
+      const nonMirrored = await boundedCount(
+        engine,
+        `SELECT 1 FROM timeline_entries t JOIN pages p ON p.id=t.page_id
+         WHERE p.source_id=$1 AND NOT (t.id = ANY($2::bigint[]))
+           AND (strpos(lower(t.summary),$3)>0 OR strpos(lower(COALESCE(t.detail,'')),$3)>0)`,
+        [src, mirroredIds, needle],
+        deadline,
+      );
+      if ('unverified' in nonMirrored) stores.push({ store: 'timeline_entries', status: 'unverified', reason: nonMirrored.unverified });
+      else if (nonMirrored.count) {
+        stores.push({ store: 'timeline_entries', status: 'out_of_scope', reason: 'probed_reported', remaining: nonMirrored.count,
+          detail: `${nonMirrored.count} non-mirrored row(s) still mention the purged text; purge does not rewrite manual timeline entries.` });
+      } else {
+        stores.push({ store: 'timeline_entries', status: 'would_remove', removed: mirroredIds.length });
+      }
+      continue;
+    }
+    const report = await probeInventoryStore(engine, entry, src, [claim], deadline);
+    if (entry.table === 'timeline_entries' && !dryRun && report.status === 'not_present' && (removed.mirrored_timeline_entries ?? 0) > 0) {
+      stores.push({ store: 'timeline_entries', status: 'deleted', removed: removed.mirrored_timeline_entries });
+    } else {
+      stores.push(report);
+    }
   }
   const otherScope = await engine.countFactFingerprintLeftovers(src, target.fact_hash, target.visibility, plan.subject);
   const files = await pageFilePaths(engine, src, plan.pages.map(page => page.page_id));

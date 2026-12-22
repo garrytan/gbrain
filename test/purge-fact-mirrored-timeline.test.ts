@@ -17,6 +17,7 @@ import { operations } from '../src/core/operations.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { verifyFactPurge, type PurgeReceipt } from '../src/core/facts/purge-verify.ts';
 import { planFactPurge } from '../src/core/facts/purge.ts';
+import { replayPurgesInRestore, type PurgeMirrorLine } from '../src/core/belief/purge-mirror.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const opsByName = new Map(operations.map((o) => [o.name, o]));
@@ -72,7 +73,7 @@ describe('purge_fact mirrored timeline_entries cascade (PGLite)', () => {
       expect(derivedChild).toBeTruthy();
 
       // Positive controls: unrelated active fact, unrelated timeline entry, unrelated raw_data
-      await engine.executeRaw(`INSERT INTO raw_data (page_id, source, data) VALUES ($1, 'ctrl', $2::jsonb)`, [alice!.id, JSON.stringify({ marker: 'CTRL-RAW-KEEP-01' })]);
+      await engine.executeRaw(`INSERT INTO raw_data (page_id, source, data) VALUES ($1, 'ctrl', $2::text::jsonb)`, [alice!.id, JSON.stringify({ marker: 'CTRL-RAW-KEEP-01' })]);
       await engine.addTimelineEntriesBatch([{ slug: 'people/alice-example', date: '2026-12-20', source: 'meeting', summary: 'Unrelated control timeline CTRL-TL-KEEP-02', detail: 'manual_note', source_id: 'default' }]);
       await callOp(engine, 'remember', { entity: 'people/alice-example', fact: 'Alice leads infrastructure CTRL-FACT-KEEP-03.', provenance: 'ctrl', visibility: 'world', request_id: randomUUID() });
 
@@ -102,10 +103,23 @@ describe('purge_fact mirrored timeline_entries cascade (PGLite)', () => {
         `INSERT INTO write_gate_receipts (target_table, target_id, source_id, content_hash, tier, detector_version, verdict, reason_families, reasons) VALUES ('timeline_entries', $1, 'default', 'hash-a', 'verified', 1, 'flag', '{}'::text[], '{}'::text[])`,
         [String(tlRowA!.id)],
       );
+      const [ctrlTlRow] = await engine.executeRaw<{ id: number }>(
+        `SELECT t.id FROM timeline_entries t JOIN pages p ON p.id=t.page_id WHERE p.source_id='default' AND t.detail='manual_note' LIMIT 1`,
+      );
+      expect(ctrlTlRow).toBeTruthy();
+      await engine.executeRaw(
+        `INSERT INTO trust_proposals (action, source_id, target_table, target_id, related_table, related_id, before_state, proposer)
+         VALUES ('supersede_fact', 'default', 'timeline_entries', $1, NULL, NULL, '{}'::jsonb, 'test'),
+                ('supersede_fact', 'default', 'timeline_entries', $2, 'timeline_entries', $1, '{}'::jsonb, 'test'),
+                ('supersede_fact', 'default', 'timeline_entries', $2, NULL, NULL, '{}'::jsonb, 'test')`,
+        [tlRowA!.id, ctrlTlRow!.id],
+      );
 
       const dryA = await callOp(engine, 'purge_fact', { id: factIdA, dry_run: true }) as unknown as PurgeReceipt & { confirm_token: string; expected_revision: string };
       const dryStoreA = dryA.stores.find((s) => s.store === 'mirrored_timeline_entries');
       expect(dryStoreA).toMatchObject({ store: 'mirrored_timeline_entries', status: 'would_remove', removed: 1 });
+      // Dry-run must NOT list the mirrored-only row under Residuals as out_of_scope timeline_entries
+      expect(dryA.residuals.find((r) => r.store === 'timeline_entries')).toBeUndefined();
 
       const purgeA = await callOp(engine, 'purge_fact', {
         id: factIdA,
@@ -115,13 +129,25 @@ describe('purge_fact mirrored timeline_entries cascade (PGLite)', () => {
         request_id: randomUUID(),
       }) as unknown as PurgeReceipt & { purge: { removed: Record<string, number> } };
       expect(purgeA.purge.removed.mirrored_timeline_entries).toBe(1);
+      expect(purgeA.purge.removed.decide_review).toBeGreaterThanOrEqual(2);
       expect(purgeA.stores.find((s) => s.store === 'mirrored_timeline_entries')).toMatchObject({ store: 'mirrored_timeline_entries', status: 'deleted', removed: 1 });
+      expect(purgeA.stores.find((s) => s.store === 'timeline_entries')).toMatchObject({ store: 'timeline_entries', status: 'deleted', removed: 1 });
 
-      // Derived page referencing the purged mirrored timeline entry is marked needs_rederive, and gate receipt is cleaned
+      // Derived page referencing the purged mirrored timeline entry is marked needs_rederive, and companion receipts/proposals are cleaned
       const rederiveRows = await engine.executeRaw<{ derived_id: string }>(`SELECT derived_id FROM needs_rederive WHERE derived_table='pages' AND derived_id=$1`, [String(derivedChild!.id)]);
       expect(rederiveRows.length).toBe(1);
       const tlReceipts = await engine.executeRaw<{ id: number }>(`SELECT id FROM write_gate_receipts WHERE target_table='timeline_entries' AND target_id=$1`, [String(tlRowA!.id)]);
       expect(tlReceipts.length).toBe(0);
+      const purgedTp = await engine.executeRaw<{ id: number }>(
+        `SELECT id FROM trust_proposals WHERE (target_table='timeline_entries' AND target_id=$1) OR (related_table='timeline_entries' AND related_id=$1)`,
+        [tlRowA!.id],
+      );
+      expect(purgedTp.length).toBe(0);
+      const keptTp = await engine.executeRaw<{ id: number }>(
+        `SELECT id FROM trust_proposals WHERE target_table='timeline_entries' AND target_id=$1 AND related_id IS NULL`,
+        [ctrlTlRow!.id],
+      );
+      expect(keptTp.length).toBe(1);
 
       // Fact B: two-step forget_fact (withdraw) -> purge_fact
       const claimB = 'Draft board reserve 9M credits for Acme Example (TWOSTEP-PURGE-TOK-B2).';
@@ -233,6 +259,122 @@ describe('purge_fact mirrored timeline_entries cascade (PGLite)', () => {
         status: 'incomplete',
         remaining: 1,
       });
+    });
+  }, 30_000);
+
+  test('purge_fact refreshes pages.search_vector on non-rewritten pages holding mirrored timeline_entries and rejects stale expected_revision on new mirrored rows', async () => {
+    await withEnv({ GBRAIN_HOME: homeDir }, async () => {
+      // Seed a page whose body does NOT carry the purged claim; mirror the fact onto its timeline, then update the page so trg_pages_search_vector indexes the timeline lexeme
+      const claimE = 'Unrewritten page vector claim (SEARCHVEC-TOK-E5).';
+      const remE = await callOp(engine, 'remember', { entity: 'people/alice-example', fact: claimE, provenance: 'synth-e', visibility: 'world', request_id: randomUUID() });
+      const factIdE = Number(remE.fact_id ?? remE.id);
+      const dryBeforeMirror = await callOp(engine, 'purge_fact', { id: factIdE, dry_run: true }) as unknown as { confirm_token: string; expected_revision: string };
+
+      // Add a mirrored timeline row on bob-example (not in plan.pages for alice-example!) after dry_run
+      await engine.addTimelineEntriesBatch([
+        { slug: 'people/bob-example', date: '2026-12-22', source: 'event_fact', summary: 'Cross-page mirrored event with unique token QUARTZVECTOR99 (SEARCHVEC-TOK-E5)', detail: `fact_id=${factIdE}`, source_id: 'default' },
+      ]);
+      // Stale expected_revision must reject with revision_conflict without deleting fact or timeline row
+      await expect(callOp(engine, 'purge_fact', {
+        id: factIdE,
+        confirm: dryBeforeMirror.confirm_token,
+        expected_revision: dryBeforeMirror.expected_revision,
+        reason: 'Stale revision check',
+        request_id: randomUUID(),
+      })).rejects.toMatchObject({ code: 'revision_conflict' });
+
+      // Update bob-example so trg_pages_search_vector indexes the mirrored timeline_entries summary into bob-example's search_vector
+      await engine.executeRaw(`UPDATE pages SET title = title WHERE source_id = 'default' AND slug = 'people/bob-example'`);
+      const beforeVec = await engine.executeRaw<{ slug: string }>(
+        `SELECT slug FROM pages WHERE source_id='default' AND search_vector @@ plainto_tsquery('english', 'QUARTZVECTOR99')`,
+      );
+      expect(beforeVec.map((r) => r.slug)).toContain('people/bob-example');
+
+      // Re-run dry_run + confirm purge_fact: bob-example is not in plan.pages, yet its search_vector MUST lose QUARTZVECTOR99
+      const dryE = await callOp(engine, 'purge_fact', { id: factIdE, dry_run: true }) as unknown as PurgeReceipt & { confirm_token: string; expected_revision: string };
+      expect(dryE.stores.find((s) => s.store === 'mirrored_timeline_entries')).toMatchObject({ status: 'would_remove', removed: 1 });
+      await callOp(engine, 'purge_fact', {
+        id: factIdE,
+        confirm: dryE.confirm_token,
+        expected_revision: dryE.expected_revision,
+        reason: 'Search vector refresh check',
+        request_id: randomUUID(),
+      });
+
+      const afterVec = await engine.executeRaw<{ slug: string }>(
+        `SELECT slug FROM pages WHERE source_id='default' AND search_vector @@ plainto_tsquery('english', 'QUARTZVECTOR99')`,
+      );
+      expect(afterVec.length).toBe(0);
+      expect((await engine.searchKeyword('QUARTZVECTOR99', { sourceId: 'default' })).length).toBe(0);
+    });
+  }, 30_000);
+
+  test('restore-time fact-purge replay sweeps mirrored timeline_entries, companion rows, derivation_inputs, and pages.search_vector', async () => {
+    await withEnv({ GBRAIN_HOME: homeDir }, async () => {
+      const claimF = 'Restore replay mirrored claim (REPLAY-TL-TOK-F6).';
+      const remF = await callOp(engine, 'remember', { entity: 'people/alice-example', fact: claimF, provenance: 'synth-f', visibility: 'world', request_id: randomUUID() });
+      const factIdF = Number(remF.fact_id ?? remF.id);
+      await engine.addTimelineEntriesBatch([
+        { slug: 'people/bob-example', date: '2026-12-22', source: 'event_fact', summary: 'Restored mirrored event REPLAYVECTOR77 (REPLAY-TL-TOK-F6)', detail: `fact_id=${factIdF}`, source_id: 'default' },
+      ]);
+      await engine.executeRaw(`UPDATE pages SET title = title WHERE source_id = 'default' AND slug = 'people/bob-example'`);
+      const [tlRowF] = await engine.executeRaw<{ id: number }>(
+        `SELECT t.id FROM timeline_entries t JOIN pages p ON p.id=t.page_id WHERE p.source_id='default' AND btrim(COALESCE(t.detail,''))=$1`,
+        [`fact_id=${factIdF}`],
+      );
+      await importFromContent(engine, 'notes/derived-replay-child', `---\ntitle: Derived Replay Child\ntype: note\n---\n\n# Derived Replay Child\n`, { sourceId: 'default' });
+      const derivedChild = await engine.getPage('notes/derived-replay-child', { sourceId: 'default' });
+      expect(tlRowF).toBeTruthy();
+      expect(derivedChild).toBeTruthy();
+      await engine.executeRaw(
+        `INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id) VALUES ('pages', $1, 'timeline_entries', $2) ON CONFLICT DO NOTHING`,
+        [String(derivedChild!.id), String(tlRowF!.id)],
+      );
+      await engine.executeRaw(
+        `INSERT INTO write_gate_receipts (target_table, target_id, source_id, content_hash, tier, detector_version, verdict, reason_families, reasons) VALUES ('timeline_entries', $1, 'default', 'hash-f', 'verified', 1, 'flag', '{}'::text[], '{}'::text[])`,
+        [String(tlRowF!.id)],
+      );
+      await engine.executeRaw(
+        `INSERT INTO trust_proposals (action, source_id, target_table, target_id, before_state, proposer) VALUES ('supersede_fact', 'default', 'timeline_entries', $1, '{}'::jsonb, 'test')`,
+        [tlRowF!.id],
+      );
+
+      const [srcRow] = await engine.executeRaw<{ incarnation: string; fact_hash: string }>(
+        `SELECT s.incarnation::text AS incarnation, gbrain_fact_fingerprint($1) AS fact_hash FROM sources s WHERE s.id='default'`,
+        [claimF],
+      );
+      const reqId = randomUUID();
+      const lines: PurgeMirrorLine[] = [
+        {
+          kind: 'intent',
+          request: reqId,
+          request_id: randomUUID(),
+          source_id: 'default',
+          source_incarnation: srcRow!.incarnation,
+          scope: 'fact',
+          recorded_at: '2026-12-22T05:00:00Z',
+          purge_epoch: 1,
+          facts: [{ fact_hash: srcRow!.fact_hash, visibility: 'world', subject: 'people/alice-example' }],
+          takes: [],
+          lifetimes: [],
+        },
+        { kind: 'committed', request: reqId, recorded_at: '2026-12-22T05:00:01Z' },
+      ];
+
+      await engine.transaction(async (tx) => {
+        await replayPurgesInRestore(tx, {
+          lines,
+          archivedAt: '2026-12-22T04:00:00Z',
+          restoreId: randomUUID(),
+        });
+      });
+
+      expect((await engine.executeRaw(`SELECT id FROM timeline_entries WHERE id = $1`, [tlRowF!.id])).length).toBe(0);
+      expect((await engine.executeRaw(`SELECT id FROM trust_proposals WHERE target_table='timeline_entries' AND target_id=$1`, [tlRowF!.id])).length).toBe(0);
+      expect((await engine.executeRaw(`SELECT id FROM write_gate_receipts WHERE target_table='timeline_entries' AND target_id=$1`, [String(tlRowF!.id)])).length).toBe(0);
+      expect((await engine.executeRaw(`SELECT derived_id FROM needs_rederive WHERE derived_table='pages' AND derived_id=$1`, [String(derivedChild!.id)])).length).toBe(1);
+      expect((await engine.executeRaw(`SELECT slug FROM pages WHERE source_id='default' AND search_vector @@ plainto_tsquery('english', 'REPLAYVECTOR77')`)).length).toBe(0);
+      expect((await engine.searchKeyword('REPLAYVECTOR77', { sourceId: 'default' })).length).toBe(0);
     });
   }, 30_000);
 });

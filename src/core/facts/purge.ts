@@ -62,7 +62,8 @@ import { sweepPeopleStores } from '../people/purge.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, derivedStreamRows, derivedStreamSlugs, redactCarryingFields, redactPurgedKeys, registerLiveCarriers, registerVersionCarriers, sourceHasBeliefEvents,
   type LedgerPurgeReport } from '../belief/purge.ts';
-import { deletePurgedMirroredTimelineEntries, listPurgeMirroredTimelineEntries, type PurgeMirroredTimelineEntry } from '../engine-sql/facts-purge.ts';
+import { deletePurgedMirroredTimelineEntries, listPurgeMirroredTimelineEntries, refreshPurgedTimelinePageSearchVectors, type PurgeMirroredTimelineEntry } from '../engine-sql/facts-purge.ts';
+import { withTrustKeep } from '../persistence/context.ts';
 
 export const PURGE_OPERATION = 'purge_fact';
 const PURGE_TERMINAL_RESERVATION = 64 * 1024;
@@ -646,6 +647,9 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
       const facts = (await tx.executeRaw('DELETE FROM facts WHERE id=ANY($1::bigint[]) AND source_id=$2 RETURNING id', [ids, p.sourceId])).length;
       await sweepPeopleStores(tx, p.sourceId, { factIds: ids });
       const bodies = await rewritePageBodies(tx, p.sourceId, plan.pages);
+      if (mirroredTimeline.pageIds.length) {
+        await withTrustKeep(tx, ['pages'], () => refreshPurgedTimelinePageSearchVectors(tx.executeRaw.bind(tx), p.sourceId, mirroredTimeline.pageIds));
+      }
       ({ rewritten, unsealed } = bodies);
       const pageIds = plan.pages.map(page => page.page_id);
       // The rows a rewrite could not place are swept after the commit, in batches of their own (continueDerivationPurges).

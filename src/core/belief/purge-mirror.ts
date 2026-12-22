@@ -48,8 +48,10 @@ import { continueDerivationPurges, derivationPurgeState, recordDerivationPurge }
 import { rebuildPendingPageProjections, type ProjectionRebuildFailure } from '../page-state/projections.ts';
 import { redactRequestIntents, sweepRequestsForGroups, type IntentRedactionTarget } from '../persistence/intent-redaction.ts';
 import { declarePersistenceProtocol } from '../persistence/protocol.ts';
+import { withTrustKeep } from '../persistence/context.ts';
 import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
 import { sweepPeopleStores } from '../people/purge.ts';
+import { deletePurgedMirroredTimelineEntries, listPurgeMirroredTimelineEntries, refreshPurgedTimelinePageSearchVectors } from '../engine-sql/facts-purge.ts';
 
 export const PURGE_MIRROR_FILE = 'purge-events.jsonl';
 
@@ -320,6 +322,7 @@ async function replayRun(tx: BrainEngine, intents: readonly PurgeMirrorIntent[],
     'open_loops',
     'take_proposals',
     'core_edit_notices',
+    'timeline_entries',
   ];
   const present = new Set((await tx.executeRaw<{ name: string }>('SELECT t AS name FROM unnest($1::text[]) AS t WHERE to_regclass(t) IS NOT NULL', [checkedTables])).map(r => r.name));
   const [reasonColumn] = await tx.executeRaw<{ present: boolean }>(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'page_versions' AND column_name = 'change_reason') AS present`);
@@ -453,7 +456,15 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
   } else {
     const { rows, takes, claims: factClaims, byScope } = await findFactReplayRows(tx, intent);
     claims = factClaims;
-    inputs = [...rows.map(r => ({ table: 'facts', id: Number(r.id) })), ...takes.map(t => ({ table: 'takes', id: Number(t.id) }))];
+    const replayFactIds = rows.map(r => Number(r.id));
+    const mirroredTimeline = replayFactIds.length && run.present.has('timeline_entries')
+      ? await listPurgeMirroredTimelineEntries(tx.executeRaw.bind(tx), src, replayFactIds)
+      : [];
+    inputs = [
+      ...rows.map(r => ({ table: 'facts', id: Number(r.id) })),
+      ...takes.map(t => ({ table: 'takes', id: Number(t.id) })),
+      ...mirroredTimeline.map(t => ({ table: 'timeline_entries', id: t.id })),
+    ];
     const factHashes = [...new Set(intent.facts.map(f => f.fact_hash).filter(Boolean))];
     if (claims.length || factHashes.length) removeRows = async () => {
       const factIds = rows.map(r => Number(r.id));
@@ -509,11 +520,20 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
           await tx.insertHoldingPagePurges(src, scope.visibility, scope.fact_hash, intent.request, actor, 'restore replay', scopeFactIds);
         }
       }
+      const mirrored = factIds.length && run.present.has('timeline_entries')
+        ? await deletePurgedMirroredTimelineEntries(tx.executeRaw.bind(tx), src, factIds, {
+            sweepTrustProposals: run.present.has('trust_proposals'),
+            sweepGateReceipts: run.present.has('write_gate_receipts'),
+          })
+        : { timelineIds: [], pageIds: [], trustProposals: 0, gateReceipts: 0 };
       if (factIds.length) await tx.deletePurgedFacts(factIds, src);
       await sweepPeopleStores(tx, src, { factIds });
       await clearRebuildableCache(tx, 'query_cache');
       const pageIds = pages.map(p => Number(p.page_id));
       const bodies = await rewritePageBodies(tx, src, pages.map(p => ({ slug: p.slug, page_id: Number(p.page_id) })));
+      if (mirrored.pageIds.length) {
+        await withTrustKeep(tx, ['pages'], () => refreshPurgedTimelinePageSearchVectors(tx.executeRaw.bind(tx), src, mirrored.pageIds));
+      }
       const segmented = new Set(bodies.segmented), replaced = [...bodies.replaced];
       const inlinePages = pages.filter(p => !segmented.has(Number(p.page_id)));
       const segmentedPages = pages.filter(p => segmented.has(Number(p.page_id)));
