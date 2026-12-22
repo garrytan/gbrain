@@ -302,7 +302,7 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
       state.loop_grace_holds = { [T]: { due_ms: 1, slug, rev: M1, spec: { loopType: 'unanswered_inbound', summary: 'Reply owed', counterpartyEmail: 'alice-example@example.invalid', evidence: [{ message_id: M1, quote: '' }], lastActivityMs: NOW, openedMs: NOW } } } as never;
       writeGoogleState(box.dir, state);
     }
-    const result = await box.sync([m1()]);
+    const result = await box.sync([m1({ body: 'The gate.' })]);
     expect(result.deleted).toBe(0);
     expect(Object.fromEntries((await loops(engine, box.id)).map((l) => [l.dedup_key, l.status]))).toEqual({
       [`${T}:kept`]: 'open', [`${T}:llm-kept`]: 'open', [`${T}:llm-removed`]: 'dropped', [`${T}:removed`]: 'dropped' });

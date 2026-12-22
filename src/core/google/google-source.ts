@@ -245,7 +245,7 @@ async function processThread(
     if (stalePages.length > 0 && hasVisibleMessage(thread)) {
       deps.processedThreads.add(thread.threadId);
       delete deps.loopState?.loop_grace_holds?.[thread.threadId];
-      await dropRemovedMessageLoops(deps.engine, deps.sourceId, thread);
+      await dropRemovedMessageLoops(deps.engine, deps.sourceId, thread, stalePages.map((p) => p.slug));
       if (await hasMuteRecheckThread(deps.engine, deps.sourceId, thread.threadId)) {
         await settleMuteRecheck(deps.engine, deps.sourceId, thread.threadId);
         clearMuteRecheckCacheEntry(deps.engine, deps.sourceId, thread.threadId);

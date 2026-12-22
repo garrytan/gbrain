@@ -40,6 +40,8 @@
  * runGoogleSync per touched thread and must never fail the sync.
  */
 
+import { stripFactsFence } from '../facts-fence.ts';
+import { stripTakesFence } from '../takes-fence.ts';
 import type { BrainEngine } from '../engine.ts';
 import {
   closeThreadLoops,
@@ -337,16 +339,19 @@ export function markExcludedLlmCacheEntry(engine: BrainEngine, sourceId: string,
   suppressionCache.get(engine)?.get(sourceId)?.set.excludedLlmThreads?.add(threadId);
 }
 
-/** Drops the thread's open automatic loops whose evidence is in a message it no longer shows, for a thread that keeps its page but gets no new verdict. */
-export async function dropRemovedMessageLoops(engine: BrainEngine, sourceId: string, thread: GmailThreadData): Promise<void> {
+/** Drops the thread's open automatic loops whose evidence is in a message it no longer shows, for a thread that keeps its pages but gets no new verdict. A quote still on a kept page counts as shown. */
+export async function dropRemovedMessageLoops(engine: BrainEngine, sourceId: string, thread: GmailThreadData, keptSlugs: string[]): Promise<void> {
   const visible = thread.messages.filter((m) => !isExcludedGmailMessage(m.labelIds));
   if (visible.length === 0 || visible.some((m) => m.omitted)) return;
   await dropOrphanedEvidenceThreadLoops(engine, sourceId, thread.threadId, visible.map((m) => m.id), []);
   if (visible.some((m) => m.bodyTruncated)) return;
   const newestMs = Math.max(...visible.map((m) => m.internalDateMs));
   if (newestMs <= 0) return;
+  const kept = await engine.executeRaw<{ body: string | null }>(
+    'SELECT compiled_truth AS body FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL', [sourceId, keptSlugs]);
+  if (kept.some((p) => p.body === null)) return;
   const { dropped } = await reconcileStaleLlmThreadLoops(engine, sourceId, thread.threadId, new Date(newestMs).toISOString(),
-    () => [...visible.flatMap((m) => [m.subject, m.bodyText]), renderThreadPage(thread, undefined, { keepNoise: true })?.markdown ?? '']);
+    () => [...visible.flatMap((m) => [m.subject, m.bodyText]), ...kept.map((p) => stripTakesFence(stripFactsFence(p.body ?? '')))]);
   if (dropped > 0) markExcludedLlmCacheEntry(engine, sourceId, thread.threadId);
 }
 

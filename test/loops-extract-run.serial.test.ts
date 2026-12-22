@@ -1172,3 +1172,22 @@ describe('#10514 thread re-extraction retires prior open commitment and decision
   });
 });
 
+
+describe('what the prompt holds', () => {
+  test('the mail is sent, facts and takes saved on the page are not', async () => {
+    const { replaceOrInsertFactsFence, FACTS_FENCE_BEGIN, FACTS_FENCE_END } = await import('../src/core/facts-fence.ts');
+    const { TAKES_FENCE_BEGIN, TAKES_FENCE_END } = await import('../src/core/takes-fence.ts');
+    const slug = 'emails/2026/08/2026-08-21-annotated-thread-cdef9012';
+    const facts = [FACTS_FENCE_BEGIN, '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |',
+      '|---|---|---|---|---|---|---|---|---|---|', '| 1 | Synthetic private fact | preference | 1.0 | private | medium |  |  | user said |  |', FACTS_FENCE_END].join('\n');
+    const body = `${replaceOrInsertFactsFence('Bob: Can you send the map?\n', facts)}\n\n## Takes\n\n${TAKES_FENCE_BEGIN}\nSynthetic private take\n${TAKES_FENCE_END}\n`;
+    await engine.putPage(slug, { type: 'email', title: 'Map', compiled_truth: body, frontmatter: { thread_id: 'thread-cdef9012', date: '2026-08-21T10:00:00Z' } }, { sourceId: SRC });
+    lastChatReq = null;
+    chatAvailable = true;
+    chatImpl = async () => ({ text: '{"commitments":[],"decisions_pending":[]}', stopReason: 'end' });
+    await runLoopsExtract(engine, { slug, sourceId: SRC, threadId: 'thread-cdef9012' } as never);
+    const prompt = lastChatReq!.messages!.map((m) => m.content).join('\n');
+    expect(prompt).toContain('Can you send the map?');
+    expect(prompt).not.toContain('Synthetic private');
+  });
+});

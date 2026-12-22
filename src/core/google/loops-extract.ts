@@ -30,6 +30,8 @@ import { managedFactWritePreflight } from '../facts/managed-fact-write.ts';
 import { closeOpenLoop, loadSuppressions, upsertOpenLoop, type LoopType, type OpenLoopUpsert } from '../loops/loops-store.ts';
 import { isCalendarSystemMail, isNoiseSender, sha8 } from './google-render.ts';
 import { hasBulkCategory } from './gmail-categories.ts';
+import { stripFactsFence } from '../facts-fence.ts';
+import { stripTakesFence } from '../takes-fence.ts';
 import { isExcludedByLabels, loadLoopsExclusionPolicy, NO_EXCLUSION, pageLabelIds, type LoopsExclusionPolicy } from './loops-exclusion.ts';
 import { bareAddress, hasExcludedGmailPageLabel, isExcludedGmailMessage, isUnsentGmailDraft, type GmailMessageMeta, type GmailThreadData } from './types.ts';
 import { resolveCounterparty, type ResolvedCounterparty } from './counterparty.ts';
@@ -624,7 +626,8 @@ export async function runLoopsExtract(
   // fulfil an older promise or add a fresh one. Keeping the oldest 12k silently
   // hid the latest reply on long threads. Bound the same payload size, but keep
   // the tail so the newest evidence is always visible to the judge.
-  const fullBody = page.compiled_truth ?? '';
+  // Facts and takes saved on the page are gbrain's own text, not mail, so they never enter the prompt.
+  const fullBody = stripTakesFence(stripFactsFence(page.compiled_truth ?? ''));
   const bodyTruncated = fullBody.length > 12_000;
   const incompleteThread = bodyTruncated || isIncompleteGmailThreadPage(fm, fullBody);
   const snapshotRevision = page.knowledge_revision ?? null;
