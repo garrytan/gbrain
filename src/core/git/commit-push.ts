@@ -737,7 +737,7 @@ function readPendingFile(file: string, into: Map<string, string>): void {
     let path: unknown;
     try { path = JSON.parse(line.slice(tab + 1)); } catch { continue; }
     const since = line.slice(0, tab);
-    if (typeof path === 'string' && path && (!into.has(path) || since < into.get(path)!)) into.set(path, since);
+    if (typeof path === 'string' && path) { if (since === 'drop') into.delete(path); else if (!into.has(path) || since < into.get(path)!) into.set(path, since); }
   }
 }
 
@@ -746,8 +746,8 @@ export function readPendingWriteThrough(repo: string): PendingWriteThrough[] {
   try {
     const file = absGitPath(checkoutRoot(repo), PENDING_NAME);
     const entries = new Map<string, string>();
-    readPendingFile(file, entries);
     readPendingFile(`${file}.settle`, entries);
+    readPendingFile(file, entries);
     return [...entries].map(([path, since]) => ({ path, since })).sort((a, b) => a.since.localeCompare(b.since));
   } catch {
     return [];
@@ -767,8 +767,8 @@ export function pendingWriteThroughStillDirty(repo: string): PendingWriteThrough
  * root and `paths` are relative to it (`scopePaths`). The derived write-through also records each file right after writing
  * it (#8073), so a crash before its commit leaves the file for the next locked commit to sweep.
  */
-export function notePending(root: string, paths: string[]): void {
-  try { appendFileSync(absGitPath(root, PENDING_NAME), paths.map(p => `${new Date().toISOString()}\t${JSON.stringify(p)}\n`).join('')); } catch { /* best-effort */ }
+export function notePending(root: string, paths: string[], kind?: 'drop'): void {
+  try { appendFileSync(absGitPath(root, PENDING_NAME), paths.map(p => `${kind ?? new Date().toISOString()}\t${JSON.stringify(p)}\n`).join('')); } catch { /* best-effort */ }
 }
 
 /** Which of `paths` differ from HEAD in the index or the working tree. */
@@ -821,8 +821,8 @@ export function settlePending(root: string, drop?: readonly string[]): void {
 export function commitPathsLocked(repo: string, rel: string[], message: string, opts: { lockWaitMs: number; beforeCommit?: () => void; untrack?: boolean }): string | null {
   const root = checkoutRoot(repo);
   assertManagedFilesystemWrite(root);
+  const paths = scopePaths(root, rel, root); if (opts.untrack) notePending(root, paths, 'drop');
   assertNoOperationInProgress(root);
-  const paths = scopePaths(root, rel, root);
   const own = relative(realpathSync(root), realpathSync(repo)).split('\\').join('/');
   const roots = [relativeEscapesRoot(own) ? '' : own];
   let lock: CommitLock;

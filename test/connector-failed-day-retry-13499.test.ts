@@ -7,13 +7,14 @@
  * re-fetching or rewriting an old day that already has a page.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { imessageHelper } from '../src/core/apple/helper-client.ts';
 import { connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from '../src/core/connectors/db-cursor.ts';
 import { connectorFactsSession } from '../src/core/facts/retire.ts';
+import { commitPathsLocked, notePending, readPendingWriteThrough } from '../src/core/git/commit-push.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { imessageChatKey, imessagePagePath } from '../src/core/imessage/render.ts';
 import { runIMessageSync, type IMessageState } from '../src/core/imessage/imessage-source.ts';
@@ -921,6 +922,72 @@ function registerSuite(backend: TestBackend) {
         const gitLog = spawnSync('git', ['log', '-p', '--', relPriv], { cwd: dir, encoding: 'utf8' }).stdout;
         expect(gitLog).not.toContain('UNCOMMITTED NOTE DURING OUTAGE');
         expect(readFileSync(filePriv, 'utf8')).toContain('UNCOMMITTED NOTE DURING OUTAGE');
+      });
+
+      test('RT-4 lock/merge: untrack drops pending-commit entry even when merge-in-progress or busy commit lock blocks untrack before acquiring lock', async () => {
+        const dir = join(home, `git-rt4-merge-${++seq}`);
+        initRepo(dir);
+        const CH_FIRST = 'CAAA000003';
+        const CH_PRIV = 'CZZZ000004';
+        const fake: FakeSlack = {
+          teamId: 'TACME00001',
+          users: { UALICE0001: { name: 'Alice Example' } },
+          calls: [],
+          channels: [
+            { id: CH_FIRST, name: 'aaa-pub2', isPrivate: false, messages: [{ ts: slackTs(at(1, 9)), user: 'UALICE0001', text: 'A initial.' }] },
+            { id: CH_PRIV, name: 'zzz-priv2', isPrivate: false, messages: [{ ts: slackTs(at(1, 9)), user: 'UALICE0001', text: 'Z initial.' }] },
+          ],
+        };
+        const config = { kind: 'slack', s_channels: `${CH_FIRST},${CH_PRIV}`, s_record: 'git', s_dir: dir, federated: false };
+        const id = await makeSource(config, dir);
+        const sync = (nowMs: number) => runSlackSync(
+          engine,
+          id,
+          parseSlackSourceConfig(config, ''),
+          { ...options },
+          { now: () => nowMs, api: slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', minDelayMs: 0, sleep: async () => {}, now: () => nowMs, fetchImpl: slackFetch(fake) }) },
+        );
+        await sync(NOW);
+        const relPriv = slackPagePath(CH_PRIV, dayOf(1));
+        const filePriv = join(dir, relPriv);
+
+        // Public commit fails once -> enters pending ledger
+        const hook = join(dir, '.git', 'hooks', 'pre-commit');
+        writeFileSync(hook, '#!/bin/sh\nexit 1\n');
+        chmodSync(hook, 0o755);
+        fake.channels[1]!.messages.push({ ts: slackTs(at(1, 10)), user: 'UALICE0001', text: 'Z second.' });
+        expect((await sync(NOW + 1_800_000)).status).toBe('partial');
+        rmSync(hook);
+
+        // User adds uncommitted note; merge is in progress when channel turns private
+        writeFileSync(filePriv, readFileSync(filePriv, 'utf8') + '\nSECRET NOTE DURING MERGE\n');
+        const mergeHead = join(dir, '.git', 'MERGE_HEAD');
+        writeFileSync(mergeHead, spawnSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).stdout);
+        fake.channels[1]!.isPrivate = true;
+        expect((await sync(NOW + 3_600_000)).status).toBe('partial');
+
+        // Merge ends; CH_FIRST commits first -> must never sweep CH_PRIV's file or note into Git
+        rmSync(mergeHead);
+        fake.channels[0]!.messages.push({ ts: slackTs(at(1, 11)), user: 'UALICE0001', text: 'A next.' });
+        const r4 = await sync(NOW + 5_400_000);
+        expect(r4.failedFiles ?? 0).toBe(0);
+        const headTree = spawnSync('git', ['ls-tree', '-r', '--name-only', 'HEAD'], { cwd: dir, encoding: 'utf8' }).stdout;
+        expect(headTree).not.toContain(relPriv);
+        const gitLog = spawnSync('git', ['log', '-p', '--', relPriv], { cwd: dir, encoding: 'utf8' }).stdout;
+        expect(gitLog).not.toContain('SECRET NOTE DURING MERGE');
+        expect(readFileSync(filePriv, 'utf8')).toContain('SECRET NOTE DURING MERGE');
+
+        // Busy-lock direct unit proof: pending entry is dropped even when acquireCommitLock times out
+        notePending(dir, [relPriv]);
+        expect(readPendingWriteThrough(dir).map(e => e.path)).toContain(relPriv);
+        const locker = spawn('flock', ['-x', join(dir, '.git', 'brain-commit.lock'), 'sleep', '30'], { stdio: 'ignore', detached: true });
+        await new Promise(r => setTimeout(r, 250));
+        try {
+          expect(() => commitPathsLocked(dir, [relPriv], 'untrack busy test', { lockWaitMs: 100, untrack: true })).toThrow();
+        } finally {
+          try { process.kill(-locker.pid!, 'SIGKILL'); } catch { /* exited */ }
+        }
+        expect(readPendingWriteThrough(dir).map(e => e.path)).not.toContain(relPriv);
       });
     });
   });
