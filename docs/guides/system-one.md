@@ -293,8 +293,9 @@ gbrain decide proposals undo <id>                           # reverse an accepte
 Accept and undo change nothing when either fact changed while the action was
 prepared, for example because it moved to another person or source or became
 more visible: run the command again after checking the proposal. Undo also
-refuses when a fact changed after the accept. It then prints both facts as they
-are now; if the old one still holds, save it again with `gbrain remember`.
+refuses when a fact's text, end date, person, source or visibility changed after
+the accept, or when the old fact is on another page now. It then prints both
+facts as they are now; if the old one still holds, save it again with `gbrain remember`.
 Renaming a person's page moves both facts together and does not block undo of a
 fact that is only in the database; undo of a fact in the page's `## Facts` table
 still refuses after a rename (`fence_changed`).

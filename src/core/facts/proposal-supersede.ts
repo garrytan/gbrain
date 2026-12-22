@@ -206,6 +206,8 @@ export function undoRefusal(state: { before: SupersedeState; after: SupersedeSta
   const recorded = (f: FactFields): FactFields => renamed ? { ...f, entity_slug: oldF.entity_slug } : f;
   if (!sameFields(factFields(oldF), recorded(old))) return 'old_fact_changed';
   if (!sameFields(factFields(newF), recorded(fresh))) return 'new_fact_changed';
+  // Undo restores the row on the page it was struck on: a fact that is on another page now would come back beside it.
+  if (state.before.fence && fencePageOf(oldF) !== state.before.fence.slug) return 'fence_changed';
   if (old.source_id !== undefined) return null;
   const sourceId = proposal?.source_id ?? oldF.source_id;
   const exposed = proposal?.filed_visibility !== undefined ? oldF.visibility !== proposal.filed_visibility
@@ -395,7 +397,8 @@ async function acceptUnmanaged(engine: BrainEngine, proposal: PairProposal, stor
 
 async function undoUnmanaged(engine: BrainEngine, proposal: PairProposal, store: PairProposalStore): Promise<ProposalActionResult> {
   const first = await loadPairFact(engine, proposal.old_fact_id);
-  return withFenceLocks(engine, first?.source_markdown_slug ?? null, proposal.source_id, async (filePath) => {
+  const lockSlug = first?.source_markdown_slug ?? null;
+  return withFenceLocks(engine, lockSlug, proposal.source_id, async (filePath) => {
     const fresh = await store.get(engine, proposal.id);
     if (!fresh || fresh.status !== 'accepted') return { id: proposal.id, action: 'undo', status: 'refused', reason: fresh?.status ?? 'not_found' };
     const states = parseStates(fresh);
@@ -404,6 +407,7 @@ async function undoUnmanaged(engine: BrainEngine, proposal: PairProposal, store:
     const refusal = undoRefusal(states, oldF, newF, fresh);
     if (refusal) return { id: fresh.id, action: 'undo', status: 'refused', reason: refusal };
     const { before, after } = states;
+    if (before.fence && before.fence.slug !== lockSlug) throw pairChanged(fresh.id, 'this undo');
     let plan: { body: string } | null = null;
     let fileBody: string | null = null;
     let stored: StoredBody | null = null;

@@ -225,9 +225,10 @@ for (const backend of backends) for (const managed of [true, false]) {
     }), 60_000);
 
     test('accept refuses when the new fact ends before commit', () => withBrain(backend, managed, async b => {
+      const id = await b.propose();
       const until = new Date(Date.now() + 3_000);
       await b.write('UPDATE facts SET valid_until = $2::timestamptz WHERE id = $1', [b.newId, until.toISOString()]);
-      await expectRefused(b, await b.propose(), 'accept', () => Bun.sleep(until.getTime() - Date.now() + 5));
+      await expectRefused(b, id, 'accept', async () => { while (Date.now() <= until.getTime()) await Bun.sleep(25); });
     }), 60_000);
 
     test('undo refuses when either fact moves before commit, or moved since the accept', () => withBrain(backend, managed, async b => {
@@ -241,6 +242,20 @@ for (const backend of backends) for (const managed of [true, false]) {
       });
       expect((await applyProposalAction(b.engine, id, 'undo', b.config)).status).toBe('undone');
     }), 120_000);
+
+    test('undo refuses when the old fact moved to another page, before or while its page is located', () => withBrain(backend, managed, async b => {
+      const id = await accepted(b);
+      const move = (slug: string) => b.write('UPDATE facts SET source_markdown_slug=$2 WHERE id=$1', [b.oldId, slug]);
+      let left: unknown;
+      const refused = { id, action: 'undo' as const, status: 'refused' as const, reason: 'fence_changed' };
+      expect(await actWithChange(b, id, 'undo', async () => { await move('people/carol-example'); left = await b.state(); }, undefined, 'located')).toEqual(refused);
+      expect(await b.state()).toEqual(left);
+      expect(await applyProposalAction(b.engine, id, 'undo', b.config)).toEqual(refused);
+      expect(await b.state()).toEqual(left);
+      if (!managed) await expectRefused(b, id, 'undo', () => move(SLUG), undefined, 'located');
+      await move(SLUG);
+      expect((await applyProposalAction(b.engine, id, 'undo', b.config)).status).toBe('undone');
+    }), 60_000);
 
     if (!managed) test('a refused undo on the CLI shows both facts and how to save the old one again', () => withBrain(backend, managed, async b => {
       const id = await accepted(b);
