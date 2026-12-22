@@ -195,6 +195,11 @@ export function classifyLibraryCoverage(input: {
     ...(rawUntil ? { requested_until: rawUntil } : {}),
   };
   const decl = input.declarations;
+  // A zero-match search with no dates covers the whole library, so its gaps must be checked before
+  // completeness is claimed. A gap with no usable date cannot be ruled out of any window.
+  const checkGaps = hasDateWindow || input.matchedItems.length === 0;
+  const gapInScope = (start: string | null, end: string | null): boolean =>
+    !start || !end || rangesOverlap(effSince, effUntil, start, end);
 
   // 1. Check declared known_missing_issues against requested window (honoring open-ended since/until)
   const MAX_MISSING_ISSUE_NOTICES = 8;
@@ -202,19 +207,22 @@ export function classifyLibraryCoverage(input: {
   let hitMissingIssue = false;
   let emittedMissingIssues = 0;
   let omittedMissingIssues = 0;
-  if (hasDateWindow && decl.known_missing_issues && decl.known_missing_issues.length > 0) {
+  if (checkGaps && decl.known_missing_issues && decl.known_missing_issues.length > 0) {
     for (const gap of decl.known_missing_issues) {
       const gStart = isoDatePrefix(gap.date_from ?? gap.date);
       const gEnd = isoDatePrefix(gap.date_to ?? gap.date) ?? gStart;
-      if (gStart && gEnd && rangesOverlap(effSince, effUntil, gStart, gEnd)) {
+      if (gapInScope(gStart, gEnd)) {
         hitMissingIssue = true;
         if (emittedMissingIssues < MAX_MISSING_ISSUE_NOTICES) {
           emittedMissingIssues++;
+          const gapLabel = gStart && gEnd
+            ? `${gStart}${gEnd !== gStart ? ` to ${gEnd}` : ''}`
+            : (gap.date_from ?? gap.date ?? gap.issue_key ?? 'an unspecified date').slice(0, MAX_GAP_REASON_CHARS);
           const reason = gap.reason.length > MAX_GAP_REASON_CHARS ? `${gap.reason.slice(0, MAX_GAP_REASON_CHARS)}...` : gap.reason;
           notices.push({
             library_slug: input.librarySlug,
             state: 'missing_issue',
-            message: `Archive missing issue(s) for ${gStart}${gEnd !== gStart ? ` to ${gEnd}` : ''}: ${reason} Do NOT infer silence from missing issues.`,
+            message: `Archive missing issue(s) for ${gapLabel}: ${reason} Do NOT infer silence from missing issues.`,
             do_not_infer_silence: true,
             ...reqFields,
             ...(gap.nearest_available ? { nearest_available: gap.nearest_available } : {}),
@@ -228,7 +236,7 @@ export function classifyLibraryCoverage(input: {
       notices.push({
         library_slug: input.librarySlug,
         state: 'missing_issue',
-        message: `+ ${omittedMissingIssues} additional missing issue gap(s) overlap the requested window. Do NOT infer silence from missing issues.`,
+        message: `+ ${omittedMissingIssues} additional missing issue gap(s) ${hasDateWindow ? 'overlap the requested window' : 'are declared for this library'}. Do NOT infer silence from missing issues.`,
         do_not_infer_silence: true,
         ...reqFields,
       });
@@ -284,17 +292,18 @@ export function classifyLibraryCoverage(input: {
       if (item.scan_ref) scanRefs.add(item.scan_ref);
     }
   }
-  for (const d of input.inWindowIncompleteOcrDocs ?? []) {
+  for (const d of checkGaps ? input.inWindowIncompleteOcrDocs ?? [] : []) {
     if (d.ocr_status === 'partial' || d.ocr_status === 'missing_text_layer') {
       hitIncompleteOcr = true;
       if (d.scan_ref) scanRefs.add(d.scan_ref);
     }
   }
-  if (hasDateWindow && decl.incomplete_ocr_issues) {
+  if (!hasDateWindow && checkGaps && decl.uncertain_items && decl.uncertain_items.length > 0) hitIncompleteOcr = true;
+  if (checkGaps && decl.incomplete_ocr_issues) {
     for (const gap of decl.incomplete_ocr_issues) {
       const gStart = isoDatePrefix(gap.date_from ?? gap.date);
       const gEnd = isoDatePrefix(gap.date_to ?? gap.date) ?? gStart;
-      if (gStart && gEnd && rangesOverlap(effSince, effUntil, gStart, gEnd)) {
+      if (gapInScope(gStart, gEnd)) {
         hitIncompleteOcr = true;
       }
     }

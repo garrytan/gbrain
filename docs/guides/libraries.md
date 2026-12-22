@@ -72,10 +72,12 @@ Library search distinguishes four honest data states from runtime failures. A de
 state only alongside matching passages; name the library (`libraries`, `library_pins` or
 `include_libraries: true`, or `--libraries <slug>` on the CLI) to get states when nothing matched:
 
-1. `missing_issue` — the requested date window (`since`/`until`) overlaps a declared `known_missing_issues` gap.
-2. `incomplete_ocr` — issues exist in the window with `partial` or `missing_text_layer` OCR.
+1. `missing_issue` — the search covers a declared `known_missing_issues` gap. With `since`/`until` that is
+   a gap in the window; with no dates and no matches it is any gap in the library.
+2. `incomplete_ocr` — the search covers pages with `partial` or `missing_text_layer` OCR, on the same terms.
 3. `unknown_inventory` — the corpus has `inventory_complete: false` or lies outside declared bounds.
-4. `searched_no_match` — inventory and OCR are verified complete for the explicitly named scope with zero matching passages.
+4. `searched_no_match` — inventory and OCR are verified complete for everything the search covered, with
+   zero matching passages. It is the only state that supports "the archive has nothing on this".
 
 With a named library, a search that fails at runtime reports a degraded notice
 (`library_deadline_exceeded` or `library_index_unavailable`) instead of a false "no coverage" claim.

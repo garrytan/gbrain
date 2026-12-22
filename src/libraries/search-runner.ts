@@ -384,7 +384,8 @@ export async function searchAuthorizedLibraries(input: SearchLibrariesInput): Pr
           explicitScope: true,
         });
         allItems.push(...libItems);
-        allCoverage.push(...pinCov);
+        // A pinned lookup runs no full-text search, so it can never report a completed one.
+        allCoverage.push(...pinCov.filter((c) => c.state !== 'searched_no_match'));
         return;
       }
 

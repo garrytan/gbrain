@@ -117,7 +117,7 @@ export function executeSnapshotFtsQuerySync(req: SearchChildReq): SearchChildRes
     }
 
     let inWindowIncompleteOcr: Array<{ doc_date: string | null; scan_ref: string | null; ocr_status: string }> = [];
-    if (req.since || req.until) {
+    if (req.since || req.until || req.explicitScope) {
       const ocrWhere: string[] = ["ocr_status IN ('partial', 'missing_text_layer')"];
       const ocrParams: string[] = [];
       if (req.since) { ocrWhere.push('doc_date >= ?'); ocrParams.push(req.since.slice(0, 10)); }
