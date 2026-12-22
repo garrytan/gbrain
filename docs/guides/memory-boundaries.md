@@ -500,6 +500,15 @@ kind and holder, sync and rebuild, then take the row out, sync and rebuild
 again. Keep the empty section if it was the last row. Facts that were
 consolidated into the take stay marked as consolidated.
 
+<a id="takes-not-stored"></a>
+**Pages `consolidate` leaves alone.** On a brain without managed writes,
+`consolidate` promotes nothing on a page whose takes section, in the page's file
+or in the database, lists a take that is not stored yet or has a row it cannot
+read. A number it picked then could belong to a listed take. The dream report
+counts these pages and names up to 10 of them, and the facts stay open for a
+later run. Run `gbrain sync` if the file is newer than the database, then
+`gbrain takes rebuild <slug>`, which also names a row it cannot read.
+
 <a id="full-backup"></a>
 Markdown export is a portable view of pages, **not a full database backup**.
 DB-only facts and pages (extract receipts included), revision history, the belief ledger (what the brain

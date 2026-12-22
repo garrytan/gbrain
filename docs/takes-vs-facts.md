@@ -87,6 +87,9 @@ Facts flow in ONE direction. The consolidate phase:
 3. Promotes durable facts to takes with proper holder/weight
 4. Marks consolidated facts with `consolidated_at` + `consolidated_into`
 
+It leaves a page alone while the page lists takes that are not stored
+([when and what to do](guides/memory-boundaries.md#takes-not-stored)).
+
 ## Production Extraction Data
 
 Full takes extraction on a ~100K-page brain (measured 2026-05-10):

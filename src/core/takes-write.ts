@@ -228,6 +228,17 @@ export async function resolveTakesWritePath(
   return resolveTakesFilePath(engine, brainDir, slug, sourceId);
 }
 
+/** The text of a page's Markdown file, or null when the page has none (a database-only brain, or a file not written yet). */
+export async function readTakesFile(engine: BrainEngine, slug: string, sourceId: string): Promise<string | null> {
+  try {
+    const { path } = await resolveTakesFilePath(engine, await resolveTakesRepoDir(engine), slug, sourceId);
+    return existsSync(path) ? readFileSync(path, 'utf-8') : null;
+  } catch (error) {
+    if (error instanceof TakesWriteError && error.code === 'mirror_unavailable') return null;
+    throw error;
+  }
+}
+
 /** The page of `slug` in `sourceId`; an unnamed source is 'default', whose file `resolveTakesFilePath` reads. */
 async function getPageId(engine: BrainEngine, slug: string, sourceId = 'default'): Promise<number> {
   const rows = await engine.executeRaw<{ id: number }>(

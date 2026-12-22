@@ -9,7 +9,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { scanCanonicalFences } from '../fence-repair/refusal.ts';
 import { extractFactsFromFenceText } from '../facts/extract-from-fence.ts';
-import { parseTakesFence, type ParsedTake } from '../takes-fence.ts';
+import { parseTakesFence, type ParsedTake, type ParseResult } from '../takes-fence.ts';
 import { factRowIdentity, fenceOwnerKey, fenceRowKey, FACT_FENCE_KIND, takeRowIdentity, TAKE_FENCE_KIND } from './fence.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { bodyUnread, isSegmentedPage } from '../page-body/page-shape.ts';
@@ -89,6 +89,10 @@ export async function factsFenceHeld(db: BrainEngine, input: { sourceId: string;
   return { held, complete };
 }
 
+/** The columns of a StoredTakeRef, read from `takes`. */
+export const STORED_TAKE_COLUMNS = 'id, row_num, claim, kind, holder, extract(epoch FROM GREATEST(created_at, updated_at))::float8 AS stored_at, '
+  + '(created_at = updated_at AND created_at = (SELECT p.updated_at FROM pages p WHERE p.id = takes.page_id)) AS with_page';
+
 /** `with_page`: the take was added by the write that stored the page's current body, and not written since. */
 export interface StoredTakeRef { id: number; row_num: number; claim: string; kind: string; holder: string; stored_at: number; with_page: boolean }
 
@@ -136,11 +140,16 @@ export async function highestTakeNumber(db: BrainEngine, page: { id: number; slu
   const [row] = await db.executeRaw<{ highest: number }>(`SELECT GREATEST((SELECT max(row_num) FROM takes WHERE page_id = $1), (SELECT max(split_part(i.item_key, ':', 2)::int)
       FROM derived_generations g JOIN derived_generation_items i ON i.generation_id = g.id
      WHERE g.source_id = $2 AND g.kind = $3 AND g.owner_key = $4 AND g.state = 'live' AND i.item_key LIKE 'row:%'), 0)::int AS highest`, [page.id, page.source_id, TAKE_FENCE_KIND, fenceOwnerKey(page.slug)]);
-  const stored = await db.getPage(page.slug, { sourceId: page.source_id });
-  const fences = !stored ? [] : isSegmentedPage(stored)
-    ? [await parseTakesFenceBlocks(bodyBlocks(db, page, { regions: ['truth'] }), page), await parseTakesFenceBlocks(bodyBlocks(db, page, { regions: ['timeline'] }), page)].map(read => read.parsed)
-    : [stored.compiled_truth, stored.timeline ?? ''].map(section => parseTakesFence(section));
+  const fences = await storedTakesFences(db, page);
   return Math.max(Number(row!.highest), ...fences.flatMap(fence => [...fence.takes.map(t => t.rowNum), ...fence.reservedRowNums]));
+}
+
+/** The takes fence of each section of a page's stored body; a segmented body is read block by block. */
+export async function storedTakesFences(db: BrainEngine, page: { id: number; slug: string; source_id: string }): Promise<ParseResult[]> {
+  const stored = await db.getPage(page.slug, { sourceId: page.source_id });
+  if (!stored) return [];
+  if (!isSegmentedPage(stored)) return [stored.compiled_truth, stored.timeline ?? ''].map(section => parseTakesFence(section));
+  return [(await parseTakesFenceBlocks(bodyBlocks(db, page, { regions: ['truth'] }), page)).parsed, (await parseTakesFenceBlocks(bodyBlocks(db, page, { regions: ['timeline'] }), page)).parsed];
 }
 
 /** takeRowIdentity of a fence row as the takes table stores it. */

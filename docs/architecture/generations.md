@@ -103,6 +103,10 @@ moves a take to a page or a number picks one above `highestTakeNumber` and stamp
 otherwise the next write of the page, or a record of another take like it, deletes it. The reconcile and the upsert of a
 page run in one transaction that holds the page row, so no take is stored on the page between them.
 
+#12365: a takes fence that comes back after a write dropped it is compared only with the stored takes `takesFenceHeld`
+finds in a fence of the page, however often it goes and returns. The unmanaged consolidate phase numbers a take only while it holds the page
+row, and leaves the page alone when a take listed in its file or stored body is not stored as listed, or a row does not parse.
+
 The dream consolidate phase records each cluster (`consolidation`, key `entity:<slug>:cluster:<ids>`,
 `adapters/fact-rows.ts`): a strict chain records each member's `valid_until`, `consolidated_at` and
 `consolidated_into` before it closes them (unmanaged and managed), a same-instant tie (#6023) is held `tie` with nothing

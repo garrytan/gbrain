@@ -59,7 +59,7 @@ import { maintenancePreflight, submitDatabaseMaintenanceIntent, type Maintenance
 import { opError, OperationError } from '../ops/contract.ts';
 import { publishFenceGeneration, readFenceBlocks, takeRowIdentity, TAKE_FENCE_KIND, type FenceRead } from '../generations/fence.ts';
 import { takeFenceItems, takeItem, takePreimages } from '../generations/adapters/take-rows.ts';
-import { fenceTakeIdentity, highestTakeNumber, takesFenceHeld, type StoredTakeRef } from '../generations/fence-evidence.ts';
+import { fenceTakeIdentity, highestTakeNumber, STORED_TAKE_COLUMNS, takesFenceHeld, type StoredTakeRef } from '../generations/fence-evidence.ts';
 
 export interface ExtractTakesOpts {
   /** Brain repo root. Required for source='fs'. */
@@ -149,9 +149,6 @@ async function unheldTakes(db: BrainEngine, pageId: number, candidates: number[]
     rows: [...held].map(([id, tier]) => ({ id, tier, change })) });
   return candidates.filter(id => !held.has(id));
 }
-
-const STORED_TAKE_COLUMNS = 'id, row_num, claim, kind, holder, extract(epoch FROM GREATEST(created_at, updated_at))::float8 AS stored_at, '
-  + '(created_at = updated_at AND created_at = (SELECT p.updated_at FROM pages p WHERE p.id = takes.page_id)) AS with_page';
 
 /**
  * #13212: the stored takes the fence does not list as they are: `left` once were in it, `kept` never were. `moves` gives
