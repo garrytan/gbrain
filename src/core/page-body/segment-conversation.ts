@@ -19,6 +19,11 @@ import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { readEntryState } from './entry-state.ts';
 import { openSegmentedBody, readBodyRange, type BodyRow, type SegmentedBody } from './read-range.ts';
 import { readGarbageCollector, segmentedPassWork } from './segment-blocks.ts';
+import { ledgerApplies } from './segment-ledger.ts';
+import { projectionStaleError } from './segment-projection.ts';
+import { regionTrust, segmentProjectionParts, segmentString, type StoredRegion } from './segmenter.ts';
+import { sanitizeText } from '../batch-rows.ts';
+import { stripProtectedFencesForLlmExtraction } from '../facts/durable-coverage.ts';
 import type { BodyRegion } from './types.ts';
 
 /** The largest parser input held as one string: Wave A's single-string ceiling. */
@@ -80,20 +85,47 @@ export async function readSegmentedConversationInput(engine: BrainEngine, page: 
 }
 
 /** A live occurrence of a segmented page with the conversation context its entry state carries in (entry-state.ts). */
-export interface ConversationOccurrence { row: BodyRow; conversation: EntryStateConversation | null }
+export interface ConversationOccurrence {
+  row: BodyRow;
+  conversation: EntryStateConversation | null;
+  entryState?: unknown;
+  protectedRegions?: StoredRegion[];
+}
 type EntryStateConversation = { pattern: string | null; fallbackDate: string | null; lastDate: string | null; open: boolean };
 
 /**
  * The live occurrences of a segmented page in parser-input order (truth, then timeline, as readSummaryBody joins them)
- * with each one's conversation entry state: manifest metadata only, no segment text.
+ * with each one's entry state and stored protected regions: manifest metadata only, no segment text.
  */
 export async function readConversationOccurrences(engine: BrainEngine, pageId: number): Promise<{ body: SegmentedBody; occurrences: ConversationOccurrence[] }> {
   const body = await openSegmentedBody(engine, { pageId });
-  const states = new Map((await engine.executeRaw<{ seq: number; conversation: unknown }>(`SELECT seq, entry_state->'conversation' AS conversation
-      FROM page_body_manifest WHERE page_id=$1 AND staging_id IS NULL AND gen_from<=$2 AND (gen_to IS NULL OR gen_to>$2)`, [body.pageId, body.generation]))
-    .map(row => [Number(row.seq), (typeof row.conversation === 'string' ? JSON.parse(row.conversation) : row.conversation) as EntryStateConversation | null]));
+  const metaRows = await engine.executeRaw<{ seq: number; entry_state: unknown; protected_regions: unknown }>(
+    `SELECT seq, entry_state, protected_regions
+      FROM page_body_manifest WHERE page_id=$1 AND staging_id IS NULL AND gen_from<=$2 AND (gen_to IS NULL OR gen_to>$2)`,
+    [body.pageId, body.generation],
+  );
+  const metaBySeq = new Map(metaRows.map(m => {
+    const entryState = parseManifestJson(m.entry_state);
+    const rawRegions = parseManifestJson(m.protected_regions);
+    const protectedRegions = Array.isArray(rawRegions) ? rawRegions as StoredRegion[] : [];
+    const conv = entryState && typeof entryState === 'object'
+      ? ((entryState as { conversation?: EntryStateConversation | null }).conversation ?? null)
+      : null;
+    return [Number(m.seq), { conversation: conv, entryState, protectedRegions }];
+  }));
   const rows = [...body.rows.filter(row => row.region === 'truth'), ...body.rows.filter(row => row.region === 'timeline')];
-  return { body, occurrences: rows.map(row => ({ row, conversation: states.get(row.seq) ?? null })) };
+  return {
+    body,
+    occurrences: rows.map(row => {
+      const m = metaBySeq.get(row.seq);
+      return {
+        row,
+        conversation: m?.conversation ?? null,
+        entryState: m?.entryState,
+        protectedRegions: m?.protectedRegions ?? [],
+      };
+    }),
+  };
 }
 
 /** Bytes conversation facts read to detect a page's grammar over the whole page (conversation-incremental.ts), apart from segmentedPassWork. */
@@ -111,4 +143,51 @@ export async function readOccurrenceText(engine: BrainEngine, body: SegmentedBod
     collect(piece.bytes.length);
   }
   return Buffer.concat(parts).toString('utf8');
+}
+
+const utf8Strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+function parseManifestJson(raw: unknown): unknown {
+  if (typeof raw !== 'string') return raw;
+  try { return JSON.parse(raw); } catch { return null; }
+}
+
+/**
+ * One occurrence's LLM-extractable text with all protected ## Facts / ## Takes / truncated
+ * regions stripped fail-closed BEFORE windowing using stored segmenter entry_state and
+ * protected_regions metadata (preventing private rows spanning segment or 8k window cuts
+ * from leaking to the chat provider).
+ */
+export async function readOccurrenceExtractableText(
+  engine: BrainEngine,
+  body: SegmentedBody,
+  occurrence: ConversationOccurrence,
+): Promise<string> {
+  const { row } = occurrence;
+  const raw = await readOccurrenceText(engine, body, row);
+  if (!raw) return '';
+  const cleanRaw = sanitizeText(raw);
+  const entry = readEntryState(occurrence.entryState);
+  const storedRegions = occurrence.protectedRegions ?? [];
+  if (!entry || entry.region !== row.region) {
+    const singleWholeRegion =
+      row.byteStart === 0
+      && body.rows.filter(r => r.region === row.region).length === 1;
+    if (!singleWholeRegion) {
+      throw projectionStaleError(row.byteStart, 'its entry state is missing or of another version');
+    }
+    return stripProtectedFencesForLlmExtraction(cleanRaw);
+  }
+  const fenceTrust = regionTrust(body.flags, row.region);
+  const recompute = body.stale || cleanRaw !== raw || ledgerApplies(body.ledger) || Buffer.byteLength(cleanRaw, 'utf8') !== row.byteLen;
+  const parts = recompute
+    ? segmentString(cleanRaw, entry, {
+        byteStart: row.byteStart,
+        lineStart: row.lineStart,
+        fenceTrust,
+        end: 'eof',
+      }).flatMap(out => segmentProjectionParts(utf8Strict.decode(out.bytes), out.protectedRegions, out.byteStart))
+    : segmentProjectionParts(cleanRaw, storedRegions, row.byteStart);
+  const stripped = parts.filter(p => p.kind === 'text' || p.kind === 'pem').map(p => p.text).join('');
+  return stripProtectedFencesForLlmExtraction(stripped);
 }

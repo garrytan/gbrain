@@ -26,7 +26,7 @@ import type { LocalGrant } from '../engine-sql/persistence-state.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { validateSlug } from '../utils.ts';
 import { parseSourceConfig } from '../sources-load.ts';
-import { formatSoleNonDefaultFlip, resolveRegisteredLocalPathSource } from '../source-resolver.ts';
+import { formatSoleNonDefaultFlip, isAuxiliaryNonKnowledgeSourceConfig, resolveRegisteredLocalPathSource } from '../source-resolver.ts';
 import { hasCapability } from '../engine-capabilities.ts';
 import { currentVerifiedLocalWriter, readLocalWriter, verifyLocalWriter } from './identity.ts';
 
@@ -41,10 +41,10 @@ export function isUnsourcedLocalPut(ctx: Pick<OperationContext, 'remote' | 'loca
   return ctx.remote === false && ctx.localSourceImplicit === true && (uploadCommit || ctx.localSourceFromCheckout !== true) && p.source_id === undefined;
 }
 
-export type UnsourcedWriteOp = 'put_page' | 'edit_page' | 'append_page';
+export type UnsourcedWriteOp = 'put_page' | 'capture' | 'edit_page' | 'append_page';
 
 /** Operations whose write a run from inside a source's checkout names (commit_page_upload is not one: see isUnsourcedLocalPut). */
-const FORK_CHECKED_OPERATIONS = new Set(['put_page', 'put_pages', 'edit_page', 'append_page', 'begin_page_upload']);
+const FORK_CHECKED_OPERATIONS = new Set(['put_page', 'put_pages', 'capture', 'edit_page', 'append_page', 'begin_page_upload']);
 
 /**
  * The live owner resolves the cwd tier for a CLI caller; true when `sourceId` is the source whose checkout contains
@@ -83,14 +83,19 @@ export function unsourcedForkRefusal(slug: string, holder: string, target: strin
       { argv: ['gbrain', 'get', '--source', holder, '--', slug], mcp: { tool: 'get_page', arguments: { slug, source_id: holder } } }),
     verify: { argv: ['gbrain', 'get', '--source', holder, '--', slug], mcp: { tool: 'get_page', arguments: { slug, source_id: holder } } },
   };
-  if (op === 'put_page') {
-    const retry = ['gbrain', 'put', slug, '--source-id', holder, ...(force ? ['--force'] : [])];
+  if (op === 'put_page' || op === 'capture') {
+    const isCapture = op === 'capture';
+    const flag = isCapture ? '--source' : '--source-id';
+    const verb = isCapture ? 'capture' : 'put';
+    const retry = isCapture
+      ? ['gbrain', 'capture', '--slug', slug, '--source', holder, ...(force ? ['--force'] : [])]
+      : ['gbrain', 'put', slug, '--source-id', holder, ...(force ? ['--force'] : [])];
     return opError('invalid_params',
-      `Page ${slug} lives in source ${holder}. This put names no source, so it would write a second copy to source ${target}. `
-        + `To update the page in ${holder}, run the same put with its source: ${retry.join(' ')}`,
-      `To create a separate page in ${target} instead, pass --source-id ${target}.`, {
+      `Page ${slug} lives in source ${holder}. This ${verb} names no source, so it would write a second copy to source ${target}. `
+        + `To update the page in ${holder}, run the same ${verb} with its source: ${retry.join(' ')}`,
+      `To create a separate page in ${target} instead, pass ${flag} ${target}.`, {
         detail: 'slug_in_other_source',
-        why: `A put without --source-id writes to the source gbrain picks for this brain (source ${target} now), not to the source that already holds the page. `
+        why: `A ${verb} without ${flag} writes to the source gbrain picks for this brain (source ${target} now), not to the source that already holds the page. `
           + 'A copy in another source would shadow the original on an unscoped get, while the original (and its file) kept the old text.',
         fix,
       });
@@ -175,11 +180,11 @@ export async function assertUnsourcedPutKeepsSource(ctx: OperationContext, targe
   if (!covers(target) || (admitted?.targetHasRow === undefined && grant?.slugPrefixes?.length)) return; // the write authority answers these
   const holders = await otherSourcesHoldingSlug(ctx.engine, target, slug, {
     targetHasRow: admitted?.targetHasRow,
-    includeDeletedInTarget: operation === 'put_page',
+    includeDeletedInTarget: operation === 'put_page' || operation === 'capture',
     readable: covers,
   });
   if (holders.length === 1) throw unsourcedForkRefusal(slug, holders[0]!, target, p.force === true, operation);
-  if (holders.length > 1 && operation !== 'put_page') throw unsourcedAmbiguousSourceRefusal(slug, holders, target, operation);
+  if (holders.length > 1 && operation !== 'put_page' && operation !== 'capture') throw unsourcedAmbiguousSourceRefusal(slug, holders, target, operation);
 }
 
 /**
@@ -189,7 +194,7 @@ export async function assertUnsourcedPutKeepsSource(ctx: OperationContext, targe
 export async function guardUnsourcedPutEarly(ctx: OperationContext, target: string, p: Record<string, unknown>, operation: UnsourcedWriteOp = 'put_page'): Promise<void> {
   if (!ctx.dryRun && hasCapability(ctx.engine, 'persistence_journal')) return;
   await assertUnsourcedPutKeepsSource(ctx, target, p, { operation });
-  if (ctx.dryRun && operation === 'put_page') await noteSuppressedSourceFlip(ctx, target, p);
+  if (ctx.dryRun && (operation === 'put_page' || operation === 'capture')) await noteSuppressedSourceFlip(ctx, target, p);
 }
 
 /**
@@ -204,7 +209,7 @@ export async function noteSuppressedSourceFlip(ctx: OperationContext, target: st
   try {
     if (await ctx.engine.getConfig('sources.default')) return; // config picked 'default', not the #3070 flip
     const others = (await ctx.engine.listAllSources({ localPathOnly: true }))
-      .filter(s => s.id !== 'default' && parseSourceConfig(s.config).role !== 'storage_manifest');
+      .filter(s => s.id !== 'default' && !isAuxiliaryNonKnowledgeSourceConfig(s.config));
     if (others.length !== 1 || (parseSourceConfig(others[0]!.config) as { federated?: unknown }).federated !== true) return;
     const flip = formatSoleNonDefaultFlip(others[0]!.id);
     if (flip !== null) console.error(flip);

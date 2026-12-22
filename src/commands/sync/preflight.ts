@@ -57,13 +57,17 @@ import { syncCheckpointKeys, resolveSyncCheckpointEvery } from './checkpoint.ts'
 import { runConnectorSync } from './connector.ts';
 import { classicDbOnlyVerdict, filterPreflightDbOnlyDeletes, hasClassicDbOnlyConfig, type ClassicDbOnlyScope } from './db-only.ts';
 import { performFullSync } from './full.ts';
+import { performChunkerUpgradeRechunk, type ChunkerUpgradeRechunkSummary } from './rechunk.ts';
 import { applyHoldsToManifest, holdUnreadableRenames, planHoldRescreen, redecideUnreadableRenames, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import type { SyncPlan, SyncActivePack } from './sync-run.ts';
 import { holdUnsupportedPaths, NO_BYTE_PATHS, selectBytePaths, type BytePaths } from './unsupported-paths.ts';
 import { formatUrlClonePullBlock, urlClonePullBlock } from '../../core/url-clone.ts';
 import { syncAccessPolicyAt } from '../../core/access/policy-git.ts';
-import { formatUpstreamNotice, recordUpstreamBeforeFetch, settleUpstreamAfterPull } from '../../core/sync-upstream-rewrite.ts';
+import { formatUpstreamNotice, readCheckoutUpstream, settleUpstreamAfterPull, type CheckoutUpstream } from '../../core/sync-upstream-rewrite.ts';
+import { readRecordedSyncerHost } from '../../core/notifier/store.ts';
+import { OperationError } from '../../core/ops/contract.ts';
+import { existingHostIdFor } from '../../core/persistence/identity.ts';
 
 export type PreflightOutcome = { readonly done: SyncResult } | { readonly plan: SyncPlan };
 
@@ -75,7 +79,32 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
 
   const head = await pullAndResolveHead(engine, opts, company, repoPath, gitContextRoot);
   if ('done' in head) return head;
-  const { detachedHead, lastCommit, pullFailed, headCommit } = head;
+  const { detachedHead, lastCommit, pullAttempted, pullFailed, preFetchUpstream, headCommit, originRemotePresent } = head;
+  const bookmarkCommits: string[] = [];
+  if (!opts.full) {
+    if (!opts.sourceId) {
+      const defaultLastCommit = await readSyncAnchor(engine, DEFAULT_SOURCE_ID, 'last_commit');
+      if (defaultLastCommit) bookmarkCommits.push(defaultLastCommit);
+    }
+    if (lastCommit && !bookmarkCommits.includes(lastCommit)) bookmarkCommits.push(lastCommit);
+  }
+  for (const bookmark of bookmarkCommits) {
+    const otherHostStop = await guardAgainstOtherHostBookmark(engine, {
+      sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID,
+      gitContextRoot,
+      lastCommit: bookmark,
+      headCommit,
+      company,
+      dryRun: opts.dryRun === true,
+      noPull: opts.noPull === true,
+      originRemotePresent,
+      signal: opts.signal,
+    });
+    if (otherHostStop) return { done: otherHostStop };
+  }
+  await persistDeferredUpstreamPull(engine, {
+    sourceId: opts.sourceId, gitContextRoot, pullAttempted, pullFailed, preFetchUpstream,
+  });
   // GBRA-218 (A2): the source's folder rules at the synced commit apply before any page of it is imported, including
   // when .gbrain/access.yml is the only changed path (the delta below skips dot paths).
   if (!opts.dryRun) await syncAccessPolicyAt(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, repoPath, headCommit, serr);
@@ -171,6 +200,14 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     } });
   }
   const holdWork = !!holds && holds.rescreen.length + holds.gone.length + holds.retryTaken.length > 0;
+  const touchLastSyncAt = async () => {
+    if (opts.sourceId && !opts.dryRun) {
+      await engine.executeRaw(
+        `UPDATE sources SET last_sync_at = now() WHERE id = $1`,
+        [opts.sourceId],
+      );
+    }
+  };
 
   if (lastCommit === headCommit && !versionMismatch && !versionNeverSet && !(importWorkingTree && hasWorkingTreeChanges) && !holdWork && !metafileBackfill) {
     // #3068: the pull failed and nothing local advanced — this run imported
@@ -219,12 +256,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     // to the last real commit, so doctor falsely flags the source as stale.
     // #3583 review: NOT under --dry-run — a preview that bumps the freshness
     // heartbeat masks real staleness from doctor.
-    if (opts.sourceId && !opts.dryRun) {
-      await engine.executeRaw(
-        `UPDATE sources SET last_sync_at = now() WHERE id = $1`,
-        [opts.sourceId],
-      );
-    }
+    await touchLastSyncAt();
     // #3479 blocker 2: quiet runs bypass the failure gate below, and an
     // orphaned `<rename:…>` sentinel would otherwise sit open forever.
     // #3583 review: NOT under --dry-run — the sweep rewrites the failure
@@ -248,18 +280,30 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     } };
   }
 
+  const hasIncrementalWork = (importWorkingTree && hasWorkingTreeChanges) || holdWork || metafileBackfill;
+  let upgradeRechunk: ChunkerUpgradeRechunkSummary | undefined;
   if ((versionMismatch || versionNeverSet) && lastCommit === headCommit) {
-    slog(
-      `[sync] chunker_version gate: stored=${storedVersion ?? 'unset'}, current=${currentVersion}. ` +
-      `Forcing full re-chunk pass (git HEAD unchanged but pipeline version advanced).`,
-    );
-    // #3583 gate13: NO unconditional version write here. performFullSync's
-    // own gated advance writes the version exactly when the re-chunk
-    // actually completed — writing it here acknowledged the version on a
-    // BLOCKED run (losing the retry signal: the next run said up_to_date
-    // and the failed re-walk never re-ran) and on a --dry-run PREVIEW
-    // (persistent brain-state write from a preview).
-    return { done: await performFullSync(engine, fullSyncRoots, headCommit, opts, holds) };
+    // #13056: re-chunk eligible pages from canonical DB state instead of calling
+    // performFullSync, so DB-only edits, held pages, and committed pages absent
+    // from the working tree are never overwritten or soft-deleted.
+    // #3583 gate13: chunker_version is written only after every eligible page
+    // completes with zero failures and never during --dry-run.
+    const rechunkOutcome = await performChunkerUpgradeRechunk(engine, {
+      sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID,
+      storedVersion,
+      currentVersion,
+      lastCommit,
+      headCommit,
+      opts,
+      uncommittedDrift,
+      pullFailed,
+      importWorkingTree,
+      workingTreeUncheckable,
+      hasIncrementalWork,
+      touchLastSyncAt,
+    });
+    if (rechunkOutcome.kind === 'done') return { done: rechunkOutcome.result };
+    upgradeRechunk = rechunkOutcome.summary;
   }
 
   const delta = await computeFilteredDelta(engine, opts, {
@@ -285,8 +329,13 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
 
   // Dry run
   if (opts.dryRun) {
-    return { done: { ...dryRunResult({ lastCommit, headCommit, filtered, malformedSkipped, totalChanges, storageInvalidKeptCount }),
-      ...(await wouldHoldFields(engine, holds, syncImportRoot, [...filtered.added, ...filtered.modified, ...filtered.renamed.map(r => r.to), ...(holds?.rescreen ?? [])], syncActivePack)) } };
+    const baseDryRun = dryRunResult({ lastCommit, headCommit, filtered, malformedSkipped, totalChanges, storageInvalidKeptCount });
+    const dryRunCandidates = upgradeRechunk?.dryRunCandidates ?? 0;
+    return { done: {
+      ...baseDryRun,
+      ...(dryRunCandidates > 0 ? { modified: baseDryRun.modified + dryRunCandidates } : {}),
+      ...(await wouldHoldFields(engine, holds, syncImportRoot, [...filtered.added, ...filtered.modified, ...filtered.renamed.map(r => r.to), ...(holds?.rescreen ?? [])], syncActivePack)),
+    } };
   }
   await holdUnsupportedPaths(engine, holds, bytePaths);
 
@@ -297,6 +346,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
       uncommittedDrift, inScope, scopeRel, excluded, syncScopeRelPath, isSelectedForRun, syncOpts, modePath, holds, gitlinks: bytePaths.gitlinks, metafilePages,
       dbOnlyScope, storageInvalidKeptCount,
       ...(importWorkingTree && workingTreeUncheckable.length > 0 ? { workingTreeUncheckable } : {}),
+      ...(upgradeRechunk ? { upgradeRechunk } : {}),
     },
   };
 }
@@ -605,7 +655,7 @@ async function pullAndResolveHead(
   company: ReturnType<typeof currentCompanyBrainSync>,
   repoPath: string,
   gitContextRoot: string,
-): Promise<{ done: SyncResult } | { detachedHead: boolean; lastCommit: string | null; pullFailed: boolean; headCommit: string }> {
+): Promise<{ done: SyncResult } | { detachedHead: boolean; lastCommit: string | null; pullAttempted: boolean; pullFailed: boolean; preFetchUpstream: CheckoutUpstream | null; headCommit: string; originRemotePresent: boolean }> {
 
   serr(`[gbrain phase] sync.detect_head`);
   // Detect detached HEAD up front so the working-tree fallback fires for both
@@ -661,8 +711,11 @@ async function pullAndResolveHead(
   // protocol.file.allow=never, #1315) invisible forever: every nightly run
   // exited 0 with "Already up to date" and doctor's sync_freshness never
   // fired because last_sync_at kept advancing.
+  let pullAttempted = false;
   let pullFailed = false;
+  let preFetchUpstream: CheckoutUpstream | null = null;
   if (!opts.dryRun && !opts.noPull && !detachedHead && originRemotePresent) {
+    pullAttempted = true;
     const _t0 = Date.now();
     serr(`[gbrain phase] sync.git_pull start`);
     opts.onProgress?.({ phase: 'git_pull' });
@@ -673,7 +726,7 @@ async function pullAndResolveHead(
     // process exits could fast-forward the tree behind a released lock.
     const { pullRepo, isStoppedGitPull } = await import('../../core/git-remote.ts');
     const shutdown = abortOnCleanupPass('sync-git-pull');
-    if (opts.sourceId) await recordUpstreamBeforeFetch(engine, opts.sourceId, gitContextRoot);
+    if (opts.sourceId) preFetchUpstream = readCheckoutUpstream(gitContextRoot);
     try {
       // v0.41.13.0 (T3 / D-V4-mech-7): the pull is bounded by the operator's
       // --timeout through opts.signal, and by pullRepo's own 300s default
@@ -681,7 +734,6 @@ async function pullAndResolveHead(
       // (gitContextRoot), not just the sync scope — git has no per-subdir pull.
       await pullRepo(gitContextRoot, { signal: composeAbortSignals(opts.signal, shutdown.signal) });
       serr(`[gbrain phase] sync.git_pull done ${Date.now() - _t0}ms`);
-      if (opts.sourceId) await settleUpstreamAfterPull(engine, opts.sourceId, gitContextRoot, true);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       serr(`[gbrain phase] sync.git_pull error ${Date.now() - _t0}ms (${msg.slice(0, 200)})`);
@@ -704,11 +756,6 @@ async function pullAndResolveHead(
       } else {
         serr(`Warning: git pull failed: ${msg.slice(0, 200)}`); // #1315 stderr-first
       }
-      const upstream = opts.sourceId ? await settleUpstreamAfterPull(engine, opts.sourceId, gitContextRoot, false) : null;
-      if (upstream) serr(formatUpstreamNotice(upstream));
-      // #6946: an owned clone's own checkout blocks it; name the files and the preview-first repair.
-      const block = opts.sourceId ? await urlClonePullBlock(engine, opts.sourceId) : null;
-      if (block) serr(formatUrlClonePullBlock(block, { human: (await import('../../core/interaction.ts')).isHumanStderr() }));
     } finally {
       shutdown.release();
     }
@@ -766,7 +813,30 @@ async function pullAndResolveHead(
   // covers the CLI path identically either way; the dream cycle not
   // calling it is a separate, pre-existing characteristic of the dream
   // cycle in general, not something this fix introduces or worsens).
-  return { detachedHead, lastCommit, pullFailed, headCommit };
+  return { detachedHead, lastCommit, pullAttempted, pullFailed, preFetchUpstream, headCommit, originRemotePresent };
+}
+
+async function persistDeferredUpstreamPull(
+  engine: BrainEngine,
+  input: {
+    sourceId: string | undefined;
+    gitContextRoot: string;
+    pullAttempted: boolean;
+    pullFailed: boolean;
+    preFetchUpstream: CheckoutUpstream | null;
+  },
+): Promise<void> {
+  const { sourceId, gitContextRoot, pullAttempted, pullFailed, preFetchUpstream } = input;
+  if (!pullAttempted || !sourceId) return;
+  if (!pullFailed) {
+    await settleUpstreamAfterPull(engine, sourceId, gitContextRoot, true);
+    return;
+  }
+  const upstream = await settleUpstreamAfterPull(engine, sourceId, gitContextRoot, false, preFetchUpstream);
+  if (upstream) serr(formatUpstreamNotice(upstream));
+  // #6946: an owned clone's own checkout blocks it; name the files and the preview-first repair.
+  const block = await urlClonePullBlock(engine, sourceId);
+  if (block) serr(formatUrlClonePullBlock(block, { human: (await import('../../core/interaction.ts')).isHumanStderr() }));
 }
 
 /** Union the persisted `sync.exclude` / `sync.include_hidden` scope into the options. */
@@ -1313,4 +1383,105 @@ function dryRunResult(input: {
     pagesAffected: [],
     ...(storageInvalidKeptCount > 0 ? { storage_invalid_kept: storageInvalidKeptCount } : {}),
   };
+}
+
+/**
+ * #13100: guard classic incremental sync when another host last advanced the source's bookmark
+ * (for the current source incarnation) and this checkout's HEAD does not contain that commit
+ * (either absent because the other host has not pushed, or fetched without merging). Runs
+ * before `syncAccessPolicyAt`, full-sync fallback, and tree-to-tree diffing; uses
+ * `existingHostIdFor` so `--dry-run` and refused runs never mint `host.json`.
+ */
+function isGitAncestor(gitContextRoot: string, ancestor: string, head: string): Promise<boolean> {
+  return gitAsync(gitContextRoot, ['merge-base', '--is-ancestor', ancestor, head], { silenceStderr: true })
+    .then(() => true, () => false);
+}
+
+function isShallowGitRepo(gitContextRoot: string): Promise<boolean> {
+  return gitAsync(gitContextRoot, ['rev-parse', '--is-shallow-repository'], { silenceStderr: true })
+    .then((out) => out.trim() === 'true', () => false);
+}
+
+async function tryDeepenForBookmarkCheck(
+  gitContextRoot: string,
+  lastCommit: string,
+  headCommit: string,
+  signal: AbortSignal | undefined,
+): Promise<'ancestor' | 'timeout' | 'not_ancestor'> {
+  const { deepenShallowRepo, isStoppedGitPull } = await import('../../core/git-remote.ts');
+  const shutdown = abortOnCleanupPass('sync-git-deepen');
+  try {
+    await deepenShallowRepo(gitContextRoot, { signal: composeAbortSignals(signal, shutdown.signal) });
+    return (await isGitAncestor(gitContextRoot, lastCommit, headCommit)) ? 'ancestor' : 'not_ancestor';
+  } catch (e: unknown) {
+    if (isStoppedGitPull(e)) return 'timeout';
+    const msg = e instanceof Error ? e.message : String(e);
+    serr(`Warning: could not deepen shallow checkout to verify bookmark ${lastCommit.slice(0, 8)}: ${msg.slice(0, 200)}`);
+    return 'not_ancestor';
+  } finally {
+    shutdown.release();
+  }
+}
+
+async function guardAgainstOtherHostBookmark(
+  engine: BrainEngine,
+  input: {
+    sourceId: string;
+    gitContextRoot: string;
+    lastCommit: string | null;
+    headCommit: string;
+    company: ReturnType<typeof currentCompanyBrainSync>;
+    dryRun: boolean;
+    noPull: boolean;
+    originRemotePresent: boolean;
+    signal?: AbortSignal;
+  },
+): Promise<SyncResult | null> {
+  const { sourceId, gitContextRoot, lastCommit, headCommit, company, dryRun, noPull, originRemotePresent, signal } = input;
+  if (!lastCommit || lastCommit === headCommit || company) return null;
+  const recordedSyncer = await readRecordedSyncerHost(engine, sourceId);
+  if (!recordedSyncer) return null;
+  let localHost: string | null = null;
+  try {
+    localHost = existingHostIdFor(engine);
+  } catch (error) {
+    if (!(error instanceof OperationError && error.code === 'engine_host_missing')) throw error;
+  }
+  if (recordedSyncer === localHost) return null;
+  if (await isGitAncestor(gitContextRoot, lastCommit, headCommit)) return null;
+  let shallow = await isShallowGitRepo(gitContextRoot);
+  if (shallow && !dryRun && !noPull && originRemotePresent) {
+    const deepened = await tryDeepenForBookmarkCheck(gitContextRoot, lastCommit, headCommit, signal);
+    if (deepened === 'ancestor') return null;
+    if (deepened === 'timeout') {
+      return buildPartialResult({
+        fromCommit: lastCommit,
+        toCommit: lastCommit,
+        filesImported: 0,
+        pagesAffected: [],
+        chunksCreated: 0,
+        added: 0, modified: 0, deleted: 0, renamed: 0,
+        reason: 'pull_timeout',
+      });
+    }
+    shallow = await isShallowGitRepo(gitContextRoot);
+  }
+  serr(
+    shallow
+      ? `[sync] Another host (${recordedSyncer.slice(0, 8)}) synced this source up to ${lastCommit.slice(0, 8)}, ` +
+        `which this shallow checkout cannot verify without deepening history. Run 'git fetch --unshallow' and sync again ` +
+        `(or run 'gbrain sync --full' to make this checkout win). Nothing was changed.`
+      : `[sync] Another host (${recordedSyncer.slice(0, 8)}) synced this source up to ${lastCommit.slice(0, 8)}, ` +
+        `which this checkout does not contain. Pull that host's commits, then sync again ` +
+        `(or run 'gbrain sync --full' to make this checkout win). Nothing was changed.`,
+  );
+  return buildPartialResult({
+    fromCommit: lastCommit,
+    toCommit: lastCommit,
+    filesImported: 0,
+    pagesAffected: [],
+    chunksCreated: 0,
+    added: 0, modified: 0, deleted: 0, renamed: 0,
+    reason: 'behind_other_host',
+  });
 }

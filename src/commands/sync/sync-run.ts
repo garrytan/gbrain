@@ -91,6 +91,8 @@ export interface SyncPlan {
   readonly dbOnlyScope: ClassicDbOnlyScope;
   /** #13034/#8007: removed paths kept in preflight because gbrain.yml is invalid/ambiguous. */
   readonly storageInvalidKeptCount: number;
+  /** #13056: canonical-DB chunker-upgrade re-chunk results carried into incremental finalization when incremental work also ran. */
+  readonly upgradeRechunk?: import('./rechunk.ts').ChunkerUpgradeRechunkSummary;
 }
 
 export interface SyncRun {
