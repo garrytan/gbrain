@@ -206,6 +206,17 @@ async function assertReplaceableWorkingFile(
   );
 }
 
+/** The `keepLocalEdits` check: an indexed page's file may be replaced when HEAD holds its bytes; see `assertReplaceableWorkingFile` for a file with no page. */
+async function assertNoLocalEdits(ctx: ConnectorPublishCtx, root: string, relPath: string, filePath: string, incoming: string, indexed: boolean): Promise<void> {
+  const { git } = await import('../git/git-run.ts');
+  const disk = readWorkingFile(filePath);
+  if (!disk || disk.text === incoming) return;
+  if (!indexed) return assertReplaceableWorkingFile(ctx, root, relPath, disk, incoming, null, false);
+  if (isCommittedBlob(git, root, checkoutPath(root, ctx.dir!, relPath))) return;
+  throw new OperationError('revision_conflict', `Working-tree file ${relPath} does not match the last commit, so it may hold local edits; it was left as it is.`,
+    `Commit or discard the edits to ${relPath}, then run gbrain sources retry-held ${ctx.sourceId} and gbrain sync --source ${ctx.sourceId}.`);
+}
+
 export interface StagedConnectorRemoval {
   relPath: string;
   filePath: string;
@@ -243,6 +254,10 @@ export interface ConnectorPage {
   privateMessage: string;
   /** Recorded on the retired facts when the page changed. */
   retireReason: string;
+  /** Unmanaged Git record: refuse `revision_conflict` instead of replacing a working-tree file whose bytes are not in HEAD. */
+  keepLocalEdits?: boolean;
+  /** Unmanaged Git record: when the commit of a new page fails, remove the file this publish created, so any file found at a retry is someone's own. */
+  undoFailedCreate?: boolean;
   /** Optional stage callback for staged unmanaged-Git mode. */
   onStage?: (stage: 'committed' | 'imported') => Promise<void> | void;
 }
@@ -437,12 +452,18 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       const filePath = join(ctx.dir, relPath);
       if (!isWriteTargetContained(filePath, ctx.dir)) throw new OperationError('invalid_params', `${relPath} resolves outside the source directory.`, 'This is a gbrain defect; report it.');
       const { commitPathsLocked } = await import('../git/commit-push.ts');
+      if (page.keepLocalEdits) await assertNoLocalEdits(ctx, root, relPath, filePath, markdown, !!existing);
       if (isPrivate) {
         if (existsSync(filePath)) { rmSync(filePath); commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.privateMessage, { lockWaitMs: 30_000 }); }
       } else {
+        const undo = page.undoFailedCreate && !existing && !existsSync(filePath);
         mkdirSync(join(filePath, '..'), { recursive: true, mode: 0o700 });
         atomicWriteFileSync(filePath, markdown, { mode: 0o600 });
-        commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.commitMessage, { lockWaitMs: 30_000 });
+        try { commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.commitMessage, { lockWaitMs: 30_000 }); } catch (error) {
+          const { git } = await import('../git/git-run.ts');
+          if (undo && readWorkingFile(filePath)?.text === markdown && !isCommittedBlob(git, root, checkoutPath(root, ctx.dir, relPath))) rmSync(filePath);
+          throw error;
+        }
       }
     }
     const { importFromContent } = await import('../import-file.ts');

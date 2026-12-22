@@ -1,9 +1,10 @@
 /**
  * A Slack day that failed in a `--full` run, on the next ordinary sync.
  *
- * On an unmanaged brain whose source is recorded in Git, an unchanged day is left as it is, as in v0.60.881.0: its
- * file, HEAD and page do not change and Slack is not asked for its replies again. A held day is also read again as
- * there. A managed brain and a database-only source keep retrying the day (#13154).
+ * On an unmanaged brain whose source is recorded in Git, nothing coordinates writes to the checkout. There an
+ * imported day is left as it is, as in v0.60.881.0; a day that never imported is retried; and no retry of a failed or
+ * held day overwrites a file that is not in the last commit, or deletes a page or file Slack no longer returns. A
+ * managed brain and a database-only source keep retrying the day (#13154).
  *
  * PGLite here; PostgreSQL 16 through test/e2e/slack-failed-full-retry-postgres.test.ts.
  */
@@ -11,11 +12,12 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { retryHeld } from '../src/commands/sources-retry-held.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { slackApi } from '../src/core/slack/client.ts';
+import { slackPagePath } from '../src/core/slack/render.ts';
 import { runSlackSync } from '../src/core/slack/slack-source.ts';
 import { parseSlackSourceConfig } from '../src/core/slack/source-config.ts';
 import { createConnectorFixture, json, options, settleConnectorWrites } from './helpers/connector-fixture.ts';
@@ -43,8 +45,8 @@ function initGit(dir: string): void {
 type Mode = 'unmanaged-git' | 'unmanaged-database' | 'managed-git';
 let n = 0;
 
-/** A source with one threaded day, already imported by an ordinary sync. `failReplies` makes that day fail before anything is written. */
-async function importedDay(engine: BrainEngine, mode: Mode, daysAgo: number) {
+/** A source with one threaded day, not synced yet. `failReplies` makes that day fail before anything is written. */
+async function dayToImport(engine: BrainEngine, mode: Mode, daysAgo: number) {
   const fake: FakeSlack = { teamId: 'TACME00001', users: { UALICE0001: { name: 'Alice Example' } }, calls: [], channels: [{ id: 'CGENERAL01', name: 'general', messages: [
     { ts: slackTs(NOON - daysAgo * DAY), user: 'UALICE0001', text: 'The launch review is at noon.', replies: [{ ts: slackTs(NOON - daysAgo * DAY + HOUR), user: 'UALICE0001', text: 'Room two.' }] },
   ] }] };
@@ -82,10 +84,23 @@ async function importedDay(engine: BrainEngine, mode: Mode, daysAgo: number) {
     if (mode === 'managed-git') await settleConnectorWrites(engine, id);
     return { status: result.status, failed: result.failedFiles ?? 0, replyReads: fake.calls.filter(c => c.startsWith('conversations.replies')).length };
   };
-  expect(await sync()).toEqual({ status: 'synced', failed: 0, replyReads: 1 });
-  const page = async () => (await engine.executeRaw<{ source_path: string; compiled_truth: string }>(
-    'SELECT source_path, compiled_truth FROM pages WHERE source_id=$1 AND deleted_at IS NULL', [id]))[0]!;
-  return { id, dir, sync, page, file: join(dir, (await page()).source_path), messages: fake.channels[0]!.messages };
+  const pages = () => engine.executeRaw<{ source_path: string; compiled_truth: string }>(
+    'SELECT source_path, compiled_truth FROM pages WHERE source_id=$1 AND deleted_at IS NULL', [id]);
+  return { id, dir, sync, pages, page: async () => (await pages())[0]!, messages: fake.channels[0]!.messages };
+}
+
+/** `dayToImport`, already imported by an ordinary sync. */
+async function importedDay(engine: BrainEngine, mode: Mode, daysAgo: number) {
+  const source = await dayToImport(engine, mode, daysAgo);
+  expect(await source.sync()).toEqual({ status: 'synced', failed: 0, replyReads: 1 });
+  return { ...source, file: join(source.dir, (await source.page()).source_path) };
+}
+
+/** An unmanaged Git-recorded source with nothing imported, and where its one day's file will be. */
+async function firstImport(engine: BrainEngine, daysAgo: number) {
+  const source = await dayToImport(engine, 'unmanaged-git', daysAgo);
+  const day = new Date(NOON - daysAgo * DAY).toISOString().slice(0, 10);
+  return { ...source, file: join(source.dir, slackPagePath('CGENERAL01', day)) };
 }
 
 for (const [age, daysAgo] of [['inside the lookback', 2], ['older than the lookback', 20]] as const) {
@@ -115,22 +130,48 @@ test('unmanaged, recorded in Git: a day that failed in --full still takes a late
   }
 }), 180_000);
 
-for (const daysAgo of [2, 7]) {
-  test(`unmanaged, recorded in Git: a held day from ${daysAgo} days ago that is removed in Slack during a merge is settled in that run`, async () => withEnv(env, async () => {
+const heldKeys = async (engine: BrainEngine, id: string) => (await retryHeld(engine, id, { dryRun: true })).items.map(item => item.key);
+
+for (const daysAgo of [2, 7, 20]) {
+  test(`unmanaged, recorded in Git: a held day from ${daysAgo} days ago that Slack no longer returns is never deleted`, async () => withEnv(env, async () => {
     for (const engine of engines) {
-      const { dir, sync, page, file, messages } = await importedDay(engine, 'unmanaged-git', daysAgo);
+      const { id, dir, sync, page, file, messages } = await importedDay(engine, 'unmanaged-git', daysAgo);
       for (let i = 0; i < 3; i++) expect((await sync({ full: true, failReplies: true })).failed).toBe(1);
-      const bytes = readFileSync(file, 'utf8') + LOCAL_LINES;
+      const key = (await heldKeys(engine, id))[0]!;
       messages.length = 0;
+      appendFileSync(file, LOCAL_LINES);
+      const before = { bytes: readFileSync(file, 'utf8'), head: git(dir, 'rev-parse', 'HEAD'), page: await page() };
       const merge = join(dir, '.git', 'MERGE_HEAD');
       writeFileSync(merge, git(dir, 'rev-parse', 'HEAD'));
       expect((await sync({ full: true })).failed).toBe(1);
-      expect(existsSync(file)).toBe(false);
       rmSync(merge);
-      writeFileSync(file, bytes);
-      for (let i = 0; i < 3; i++) expect(await sync()).toEqual({ status: 'up_to_date', failed: 0, replyReads: 0 });
-      expect(readFileSync(file, 'utf8')).toBe(bytes);
-      expect(await page()).toBeUndefined();
+      expect((await sync({ full: true })).failed).toBe(1);
+      expect((await retryHeld(engine, id)).items).toHaveLength(1);
+      for (let i = 0; i < 3; i++) await sync();
+      expect({ bytes: readFileSync(file, 'utf8'), head: git(dir, 'rev-parse', 'HEAD'), page: await page() }).toEqual(before);
+      expect(await heldKeys(engine, id)).toEqual([key]);
+    }
+  }), 180_000);
+}
+
+for (const daysAgo of [2, 20]) {
+  test(`unmanaged, recorded in Git: a held day from ${daysAgo} days ago with uncommitted lines is not overwritten, and is imported once they are committed`, async () => withEnv(env, async () => {
+    for (const engine of engines) {
+      const { id, dir, sync, page, file, messages } = await importedDay(engine, 'unmanaged-git', daysAgo);
+      for (let i = 0; i < 3; i++) expect((await sync({ full: true, failReplies: true })).failed).toBe(1);
+      messages.push({ ts: slackTs(NOON - daysAgo * DAY + 2 * HOUR), user: 'UALICE0001', text: 'Moved to room three.' });
+      appendFileSync(file, LOCAL_LINES);
+      const before = { bytes: readFileSync(file, 'utf8'), head: git(dir, 'rev-parse', 'HEAD'), page: await page() };
+      expect((await sync({ full: true })).failed).toBe(1);
+      expect((await retryHeld(engine, id)).items).toHaveLength(1);
+      expect((await sync()).failed).toBe(1);
+      expect({ bytes: readFileSync(file, 'utf8'), head: git(dir, 'rev-parse', 'HEAD'), page: await page() }).toEqual(before);
+      expect(await heldKeys(engine, id)).toHaveLength(1);
+      git(dir, 'commit', '-q', '-a', '-m', 'local lines');
+      expect((await sync({ full: true })).failed).toBe(0);
+      expect((await page()).compiled_truth).toContain('Moved to room three.');
+      expect(git(dir, 'show', `HEAD~1:${relative(dir, file)}`)).toBe(before.bytes);
+      expect(await heldKeys(engine, id)).toEqual([]);
     }
   }), 180_000);
 }
@@ -149,21 +190,64 @@ test('unmanaged, recorded in Git: a held day whose requested retry fails is read
   }
 }), 180_000);
 
-test('unmanaged, recorded in Git: a held day removed in Slack and in the checkout is settled by its requested retry', async () => withEnv(env, async () => {
+test('unmanaged, recorded in Git: a held day removed in Slack and in the checkout keeps its page and stays held', async () => withEnv(env, async () => {
   for (const engine of engines) {
     const { id, sync, page, file, messages } = await importedDay(engine, 'unmanaged-git', 8);
     for (let i = 0; i < 3; i++) expect((await sync({ full: true, failReplies: true })).failed).toBe(1);
     const bytes = readFileSync(file, 'utf8') + LOCAL_LINES;
+    const indexed = await page();
     rmSync(file);
     messages.length = 0;
     expect((await retryHeld(engine, id)).items).toHaveLength(1);
-    expect((await sync()).failed).toBe(0);
+    expect((await sync()).failed).toBe(1);
     writeFileSync(file, bytes);
-    expect((await sync({ full: true })).status).toBe('up_to_date');
+    expect((await sync({ full: true })).failed).toBe(1);
     expect(readFileSync(file, 'utf8')).toBe(bytes);
-    expect(await page()).toBeUndefined();
+    expect(await page()).toEqual(indexed);
+    expect(await heldKeys(engine, id)).toHaveLength(1);
   }
 }), 180_000);
+
+for (const daysAgo of [0, 20]) {
+  for (const cause of ['its replies could not be read', 'its commit failed'] as const) {
+    test(`unmanaged, recorded in Git: a day from ${daysAgo} days ago whose first import failed because ${cause} is imported by the next ordinary sync`, async () => withEnv(env, async () => {
+      for (const engine of engines) {
+        const { dir, sync, pages, file, messages } = await firstImport(engine, daysAgo);
+        const merge = join(dir, '.git', 'MERGE_HEAD');
+        if (cause === 'its commit failed') writeFileSync(merge, git(dir, 'rev-parse', 'HEAD'));
+        expect((await sync({ failReplies: cause !== 'its commit failed' })).failed).toBe(1);
+        rmSync(merge, { force: true });
+        expect(existsSync(file)).toBe(false);
+        expect(git(dir, 'status', '--porcelain')).toBe('');
+        messages.push({ ts: slackTs(NOON - daysAgo * DAY + 1.5 * HOUR), user: 'UALICE0001', text: 'Moved to room three.' });
+        expect(await sync()).toMatchObject({ status: 'synced', failed: 0 });
+        expect((await pages())[0]!.compiled_truth).toContain('Moved to room three.');
+        expect(readFileSync(file, 'utf8')).toContain('Moved to room three.');
+        expect(await sync()).toEqual({ status: 'up_to_date', failed: 0, replyReads: 0 });
+      }
+    }), 180_000);
+  }
+
+  test(`unmanaged, recorded in Git: a file written for a day from ${daysAgo} days ago after its first import failed is never overwritten`, async () => withEnv(env, async () => {
+    for (const engine of engines) {
+      const { id, dir, sync, pages, file } = await firstImport(engine, daysAgo);
+      expect((await sync({ failReplies: true })).failed).toBe(1);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, LOCAL_LINES);
+      const head = git(dir, 'rev-parse', 'HEAD');
+      for (let i = 0; i < 2; i++) expect((await sync()).failed).toBe(1);
+      expect(await heldKeys(engine, id)).toHaveLength(1);
+      expect((await sync({ full: true })).failed).toBe(1);
+      expect(readFileSync(file, 'utf8')).toBe(LOCAL_LINES);
+      expect(git(dir, 'rev-parse', 'HEAD')).toBe(head);
+      expect(await pages()).toEqual([]);
+      rmSync(file);
+      expect((await sync({ full: true })).failed).toBe(0);
+      expect(await pages()).toHaveLength(1);
+      expect(await heldKeys(engine, id)).toEqual([]);
+    }
+  }), 180_000);
+}
 
 for (const mode of ['managed-git', 'unmanaged-database'] as const) {
   for (const daysAgo of [2, 20]) {

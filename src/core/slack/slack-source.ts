@@ -20,6 +20,8 @@
  * extracted from it retired (T23).
  */
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -180,12 +182,15 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     await writeConnectorDbCursor(engine, cursorKey, state, final ? { run_id: runId, finished_at: new Date(now()).toISOString(),
       counts: { added: summary.added, modified: summary.modified, deleted: summary.deleted, facts_retired: summary.factsRetired, failed: summary.failedFiles } } : undefined);
   };
+  /** No writer coordinator guards these files, so a retry must not replace or remove one that holds local edits. */
+  const unmanagedGit = !managed && cfg.record === 'git';
   const ctx: ConnectorPublishCtx = { engine, sourceId, managed, summary, label: 'Slack', tag: 'slack', record: cfg.record, dir: cfg.dir };
   const handle = async (key: string, work: () => Promise<void>, slug: string | null): Promise<boolean> => {
     try { await work(); holds.succeed(key); return true; } catch (error) {
       if (runScoped(error)) throw error;
       summary.failedFiles++;
       await holds.fail(key, error, { slug });
+      process.stderr.write(`[slack] ${sourceId}: item ${key} failed: ${error instanceof Error ? error.message : String(error)}\n`);
       return false;
     }
   };
@@ -208,7 +213,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     for (const id of ids) state.users[id] = listing.get(id) ?? state.users[id] ?? { name: id, deleted: false, bot: false };
   };
 
-  const publishDay = async (info: SlackChannelInfo, day: string, messages: SlackMessage[], fp: string) => {
+  const publishDay = async (info: SlackChannelInfo, day: string, messages: SlackMessage[], fp: string, keepLocalEdits = false) => {
     const replies = new Map<string, SlackMessage[]>();
     for (const m of messages) {
       if ((m.reply_count ?? 0) > 0 && m.subtype !== 'thread_broadcast') replies.set(m.ts, await api!.replies(info.id, m.ts, signal));
@@ -222,6 +227,8 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       commitMessage: `slack(${sourceId}): #${info.name.replace(/\s+/g, ' ').slice(0, 60)} ${day}\n\nslack_channel_id: ${info.id}\nslack_team_id: ${account.teamId}`,
       privateMessage: `slack(${sourceId}): ${info.id} ${day} is private; database only`,
       retireReason: 'the Slack day changed upstream',
+      keepLocalEdits,
+      undoFailedCreate: unmanagedGit,
     });
     state.channels[info.id]!.days[day] = { path: relPath, fp };
   };
@@ -258,11 +265,18 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     }
   };
 
+  const refuseHeldDelete = (channelId: string, day: string): never => {
+    const relPath = slackPagePath(channelId, day);
+    throw new OperationError('not_found', `Slack no longer returns messages for ${channelId}/${day}, which had failed before; its page and file ${relPath} were kept.`,
+      `Delete them yourself if they should go: gbrain delete ${slugifyPath(relPath)} --source ${sourceId}, then remove ${relPath} if it is still there.`);
+  };
+
   /** One day read again on its own (a held day, a failing day retried outside the lookback, or a channel that became private). */
   const rebuildDay = async (info: SlackChannelInfo, day: string, allowDelete = true) => {
     const messages = (await api!.history(info.id, slackDayStartMs(day, cfg.timezone) / 1000, slackDayStartMs(nextSlackDay(day), cfg.timezone) / 1000, signal))
       .filter(m => !skippedMessage(m, cfg.skip));
-    if (messages.length) await publishDay(info, day, messages, slackDayFingerprint({ channel: info, messages, privateOnly: cfg.privateOnly }));
+    if (messages.length) await publishDay(info, day, messages, slackDayFingerprint({ channel: info, messages, privateOnly: cfg.privateOnly }), unmanagedGit);
+    else if (unmanagedGit) { if (existsSync(join(cfg.dir!, slackPagePath(info.id, day))) || await pageExists(slugifyPath(slackPagePath(info.id, day)))) refuseHeldDelete(info.id, day); }
     else if (allowDelete && (state.channels[info.id]!.days[day] || await pageExists(slugifyPath(slackPagePath(info.id, day))))) await deleteDay(info.id, day);
   };
 
@@ -284,21 +298,22 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       const day = slackDayKey(Number(m.ts) * 1000, cfg.timezone);
       byDay.set(day, [...byDay.get(day) ?? [], m]);
     }
-    const retriesFailedDays = !!managed || cfg.record !== 'git';
-    const retryDays = new Set<string>((retriesFailedDays ? ch.retry_days ?? [] : []).filter(day => /^\d{4}-\d{2}-\d{2}$/.test(day) && holds.shouldAttempt(`${channelId}/${day}`)));
-    const dueHeld = new Set<string>();
-    for (const key of retriesFailedDays ? holds.dueHeldKeys() : []) {
-      const day = key.startsWith(`${channelId}/`) ? key.slice(channelId.length + 1) : null;
-      if (day && /^\d{4}-\d{2}-\d{2}$/.test(day)) dueHeld.add(day);
+    const isImported = (day: string) => pageExists(slugifyPath(slackPagePath(channelId, day)));
+    const retryDays = new Set<string>();
+    for (const day of (ch.retry_days ?? []).filter(day => /^\d{4}-\d{2}-\d{2}$/.test(day))) {
+      const key = `${channelId}/${day}`;
+      if (unmanagedGit ? !holds.isHeld(key) && !await isImported(day) : holds.shouldAttempt(key)) retryDays.add(day);
     }
+    const dueHeldDays = () => holds.dueHeldKeys().filter(key => key.startsWith(`${channelId}/`)).map(key => key.slice(channelId.length + 1))
+      .filter(day => /^\d{4}-\d{2}-\d{2}$/.test(day));
+    const dueHeld = new Set(unmanagedGit ? [] : dueHeldDays());
     const syncRetryDays = () => {
       if (retryDays.size) ch.retry_days = [...retryDays].sort();
       else delete ch.retry_days;
     };
     syncRetryDays();
-    const track = (day: string, ok: boolean) => {
-      if (!retriesFailedDays) return;
-      if (ok || holds.isHeld(`${channelId}/${day}`)) retryDays.delete(day);
+    const track = async (day: string, ok: boolean) => {
+      if (ok || holds.isHeld(`${channelId}/${day}`) || unmanagedGit && await isImported(day)) retryDays.delete(day);
       else retryDays.add(day);
       syncRetryDays();
     };
@@ -309,30 +324,25 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       attemptedDays.add(day);
       const fp = slackDayFingerprint({ channel: info, messages, privateOnly: cfg.privateOnly });
       if (!opts.full && ch.days[day]?.fp === fp && !retryDays.has(day) && !dueHeld.has(day)) continue;
-      track(day, await handle(key, () => publishDay(info, day, messages, fp), slugifyPath(slackPagePath(channelId, day))));
+      await track(day, await handle(key, () => publishDay(info, day, messages, fp, unmanagedGit && (holds.isHeld(key) || retryDays.has(day))), slugifyPath(slackPagePath(channelId, day))));
     }
     for (const day of Object.keys(ch.days)) {
       const start = slackDayStartMs(day, cfg.timezone);
       if (byDay.has(day) || start < from || start >= to) continue;
+      const key = `${channelId}/${day}`;
+      const keepHeld = unmanagedGit && holds.isHeld(key);
+      if (keepHeld && !holds.shouldAttempt(key)) continue;
       attemptedDays.add(day);
-      track(day, await handle(`${channelId}/${day}`, () => deleteDay(channelId, day), slugifyPath(ch.days[day]!.path)));
-    }
-    if (!retriesFailedDays) {
-      // Days held by an earlier run and now outside the window are read again on their own.
-      for (const key of holds.dueHeldKeys()) {
-        const day = key.startsWith(`${channelId}/`) ? key.slice(channelId.length + 1) : null;
-        if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day) || byDay.has(day)) continue;
-        await handle(key, () => rebuildDay(info, day), slugifyPath(slackPagePath(channelId, day)));
-      }
+      await track(day, await handle(key, async () => keepHeld ? refuseHeldDelete(channelId, day) : deleteDay(channelId, day), slugifyPath(ch.days[day]!.path)));
     }
     // Held or previously failing days now outside the window are read again on their own without reopening older days to deletion.
     const deleteFloor = Math.max(from, runStart - cfg.lookbackDays * 86_400_000);
-    for (const day of [...new Set([...dueHeld, ...retryDays])].sort()) {
-      if (attemptedDays.has(day)) continue;
+    for (const day of [...new Set([...(unmanagedGit ? dueHeldDays() : dueHeld), ...retryDays])].sort()) {
+      if (attemptedDays.has(day) || unmanagedGit && byDay.has(day)) continue;
       const key = `${channelId}/${day}`;
-      if (!holds.shouldAttempt(key)) { retryDays.delete(day); syncRetryDays(); continue; }
+      if (!unmanagedGit && !holds.shouldAttempt(key)) { retryDays.delete(day); syncRetryDays(); continue; }
       const allowDelete = slackDayStartMs(day, cfg.timezone) >= deleteFloor;
-      track(day, await handle(key, () => rebuildDay(info, day, allowDelete), slugifyPath(slackPagePath(channelId, day))));
+      await track(day, await handle(key, () => rebuildDay(info, day, allowDelete), slugifyPath(slackPagePath(channelId, day))));
     }
     const horizon = closeCoverageWindow(ch, cfg.lookbackDays);
     for (const day of Object.keys(ch.days)) if (slackDayStartMs(nextSlackDay(day), cfg.timezone) <= horizon) delete ch.days[day];

@@ -227,6 +227,12 @@ A channel the app can no longer read (it was removed from the channel) is held
 on later syncs while the other channels keep syncing; invite the app back and
 run `gbrain sources retry-held <id>`.
 
+On a brain without managed writes, a retry of a failed or held day never
+replaces a file that isn't in the last commit, and never removes the page or
+file of a day Slack no longer returns. The day stays held and the sync prints
+why. Commit or discard your edits, then run `gbrain sources retry-held <id>`
+and sync again.
+
 ## Troubleshooting
 
 <a id="connector_auth_required"></a>
