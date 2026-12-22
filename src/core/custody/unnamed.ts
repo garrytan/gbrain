@@ -76,6 +76,7 @@ export function writeUnnamed(target: string, bytes: Uint8Array, mode: number): U
   const open = fd;
   try {
     for (let offset = 0; offset < bytes.length;) { reachedStep(`write ${target} unnamed`); offset += writeSync(open, bytes, offset, Math.min(WRITE_BYTES, bytes.length - offset)); }
+    reachedStep(`sync ${target} unnamed`);
     fchmodSync(open, mode);
     fsyncSync(open);
     const back = Buffer.alloc(bytes.length + 1);

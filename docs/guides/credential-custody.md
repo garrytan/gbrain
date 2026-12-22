@@ -108,41 +108,95 @@ brain is needed.
 1. **Look first.** This changes nothing. Leave out `--recovery-key-file` to be asked for the key instead:
 
    ```bash
-   gbrain custody restore gbrain-credentials.age --recovery-key-file /path/to/gbrain-recovery.key --bundle-sha256 <the saved SHA-256>
+   gbrain custody restore gbrain-credentials.age --recovery-key-file /path/to/gbrain-recovery.key \
+     --bundle-sha256 <the saved SHA-256> --write-files <new folder>
    ```
+
+   `--write-files` also writes the newest version of each credential as a readable file into one new folder. On Linux, a
+   folder under `/dev/shm/` is in memory only. Leave the option out if you only want the encrypted copies. The preview names
+   every credential that has an older version, with the exact line that gets it.
 
    From storage, first set up the same storage, then use `gbrain custody backup --list` and
    `restore --from-storage <object>`.
 
 2. **Restore.** Run the same command again with the options that the preview printed: `--apply --expect <hash>`. This
-   machine gets its own new machine key.
+   machine gets its own new machine key. The readable files are in `<new folder>/files/`, each under its credential's name.
 
-3. **Write out what you need:**
+3. **Get one file, or an older version,** at any time:
 
    ```bash
    gbrain custody get deploy-key --recovery-key-file /path/to/gbrain-recovery.key --out ~/.ssh/deploy_key
+   gbrain custody get deploy-key --previous --recovery-key-file /path/to/gbrain-recovery.key --out <new file>
    ```
 
-   The file is private (0600), and an existing file is never replaced unless you add `--replace`.
-   `restore --write-files <new folder>` writes them all into one new folder instead. On Linux, a folder under `/dev/shm/`
-   is in memory only. If one file can't be written, gbrain says so apart from the restore itself. It deletes the readable
-   files that it had written, and keeps the encrypted copies. After a crash, the next command that writes deletes them.
+   The file is private (0600), and an existing file is never replaced unless you add `--replace`. When there is more than
+   one older version, choose with `--version <version_id>`.
 
-4. **Remove the recovery key file from this machine**, and check a saved copy as in the set-up steps.
+4. **Delete the readable folder** when you have copied what you need. Any program that runs as you can read it.
 
-**Without `--bundle-sha256`, the credentials are restored but stay inactive.** Someone who copied your machine's record and
-key could have made a false backup, and gbrain can't tell. `gbrain custody accept <name>` shows what it knows about each
-one. Prove it with the saved hash, with an SSH key's fingerprint from the server that uses it, or with `--owner-checked`
-when you checked it yourself. A key with a passphrase has no fingerprint that gbrain can check.
+5. **Remove the recovery key file from this machine**, and check a saved copy as in the set-up steps.
 
-**You have to accept it yourself:** at a terminal, where gbrain asks you, or with the recovery key. An agent can't. The first
-version you accept is the one in use. Another version of the same name joins the older ones.
+### If a restore is interrupted
+
+- **You stop it, or a file can't be written:** gbrain deletes the readable files that it had written, keeps the encrypted
+  copies, and says how each part ended. Nothing readable is left.
+- **The computer stops, or something kills the process:** a readable file gets its name only when it is complete, so a
+  half-written one is never left. All files are written first and then named one right after another. **If the process is
+  killed in that short moment, some complete readable files are left in your new folder.** Every `gbrain custody` command
+  names them. This deletes them and keeps the encrypted copies:
+
+  ```bash
+  gbrain custody remove --readable-files
+  ```
+
+  It never deletes a file that was changed since, and names it instead. You can also delete the whole new folder yourself.
+- **Some disks can't hold a file without a name,** such as many network folders and USB sticks. A killed process can then also
+  leave a hidden half-written file, `.gbrain-custody-….tmp`. So write readable files to the computer's own disk or to
+  `/dev/shm/`.
+
+**`gbrain custody status` names everything that a killed command left, and changes nothing.** That covers a hidden file of
+`get --out`, the folder of a trial restore, and a new key that nothing uses yet. The command above deletes it, and so does any
+other `gbrain custody` command except `list`, `status` and `doctor`. A new recovery key is the one thing that gbrain never
+deletes: it tells you where it is, and you delete it yourself. Only your own account can read any of these files.
+
+### Put restored credentials to use
+
+**Restored credentials stay inactive until you say yes at a terminal.** You can read them with the recovery key, but gbrain
+gives them to no program. The saved SHA-256 and the recovery key show that the backup is the right one. They don't decide
+that this machine should use what is in it.
+
+```bash
+gbrain custody accept deploy-key --bundle-sha256 <the saved SHA-256>
+```
+
+This shows what gbrain knows about it. Run it again in a terminal with `--apply --expect <hash>`. gbrain names exactly what
+you're about to put to use, and you type yes. No key, hash or option replaces that yes, so an agent that runs commands without
+a terminal can't give it.
+
+**This isn't protection against a program that runs as you.** Such a program can open a terminal of its own and type yes there.
+gbrain can't tell it from you.
+
+Someone who copied your machine's record and key could have made a false backup. So say how you checked it: with the saved
+hash, with `--fingerprint` and an SSH key's fingerprint from the server that uses it, or with `--owner-checked` when you
+checked it yourself. A key with a passphrase has no fingerprint that gbrain can check.
+
+**Each version is accepted by itself.** The first one you accept is the one in use. Another version of the same name joins the
+older ones when you accept it with `--version <version_id>`, and stays inactive until then.
 
 **When a backup lacks something, gbrain says what,** restores the rest and exits 1. Look for the missing ones in another
 backup.
 
-A name that is already used here with different content stops the whole restore, and nothing is written. Restore the others
-with `--only name,name`.
+**A restore never replaces or deletes a credential that is stored here.** Older versions that are missing here come back beside
+the one in use, inactive.
+
+When another version is in use here under the same name, the whole restore stops and nothing is written. Restore the others with
+`--only name,name`. **If the one in use is broken or wrong,** and you want the one from the backup:
+
+1. `gbrain custody backup`, so what is in use now is kept too.
+2. `gbrain custody remove <name>`, then again with the options it prints. The file that its program reads stays as it is.
+3. `gbrain custody restore <backup> --only <name>`, then again with the options it prints.
+4. `gbrain custody accept <name>` in a terminal. If another file is where its program reads it, gbrain names that file. Move it
+   to another private folder first.
 
 ### From a copy of the `.gbrain` folder
 
@@ -153,7 +207,7 @@ gbrain custody restore /path/to/copied/.gbrain --recovery-key-file /path/to/gbra
 ```
 
 gbrain checks every file by itself, brings back each one that opens, and names what the copy is missing. Everything stays
-inactive until you accept it.
+inactive until you accept it at a terminal.
 
 If you already put the copy in place as `~/.gbrain`, run `gbrain custody init --start-over --use-existing` first, and not
 `machine-key new`. It moves the copied store aside, unchanged, and prints its folder. Restore from that folder.

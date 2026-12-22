@@ -53,7 +53,7 @@ describe('restoring from a folder', () => {
       const b = machine();
       const done = await apply(b, from(copy), key);
       expect([done.exit, done.json.code ?? null, done.json.missing]).toEqual(record === 'older' ? [0, null, []] : [1, 'custody_restore_partial', missing]);
-      expect(done.json).toMatchObject({ source: 'folder', record_read: true, active: [], unreadable: [], restored: ['one', 'steady'] });
+      expect(done.json).toMatchObject({ source: 'folder', record_read: true, unreadable: [], restored: ['one', 'steady'] });
       expect(tree(copy)).toBe(whole);
       expect(await versionsOf(b, 'one', key)).toEqual(want);
       expect([b.state().credentials, b.state().managed_inventory]).toEqual([[], 'unknown']);
@@ -285,11 +285,11 @@ describe('where an accepted version goes', () => {
     await apply(m, from(file), key);
     writeFileSync(join(m.home, 'native'), 'newest', { mode: 0o600 });
     const keyed = async (args: string[]) => {
-      const deps = { ...owner, askHidden: async () => key };
+      const deps = { ...owner, askHidden: async () => Buffer.from(key) };
       return m.run([...args, '--apply', '--expect', (await m.run(args, deps)).json.hash], deps);
     };
     expect((await m.run(['accept', 'one', '--owner-checked'])).json.code).toBe('custody_recovery_key_required');
-    expect((await m.run(['accept', 'one', '--owner-checked'], { ...owner, askHidden: async () => await newIdentity() })).json.code).toBe('custody_recovery_mismatch');
+    expect((await m.run(['accept', 'one', '--owner-checked'], { ...owner, askHidden: async () => Buffer.from(await newIdentity()) })).json.code).toBe('custody_recovery_mismatch');
     expect((await keyed(['accept', 'one', '--version', 'cu_0000000000000002', '--owner-checked'])).json.code).toBe('custody_restore_conflict');
     expect((await keyed(['accept', 'one', '--owner-checked'])).json.accepted[0].becomes).toBe('current');
     expect((await apply(m, ['accept', 'one', '--version', 'cu_0000000000000002', '--owner-checked'])).json.accepted[0].becomes).toBe('previous');

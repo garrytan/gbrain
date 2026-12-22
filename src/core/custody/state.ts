@@ -13,7 +13,7 @@ import { acquireNativeLock } from '../persistence/native-lock.ts';
 import { ChangeConflictError, digestAt, finishChange, fromRecord, locateSealed, STORED_PATH, reachedStep, statePath, sweepStaging, writeNewPrivateFile, writeState, type CustodyDirs } from './change.ts';
 import { EnvelopeError, isRecipient, machineKeyIdOf, openRaw, recoveryCheck, recoveryIdOf, sameHex } from './envelope.ts';
 import { custodyError } from './errors.ts';
-import { openMachineKey, writeKeyFile, type OpenKey } from './keys.ts';
+import { isKeyOrEmpty, openMachineKey, writeKeyFile, type OpenKey } from './keys.ts';
 import { shellPath } from './shown.ts';
 import { holdStops } from './stop.ts';
 import { BUNDLE_ID, CREDENTIAL_ID, CREDENTIAL_TYPES, isText, VERSION_ID, type CustodyState, type Receipt, type VersionRecord } from './types.ts';
@@ -225,14 +225,20 @@ export async function withStoreLock<T>(dirs: CustodyDirs, work: () => Promise<T>
   try { return await holdStops('change', async () => { finishSwitch(dirs); await sweepUnpublished(dirs); keepPrivate(dirs.creds); return work(); }); } finally { await lock.release(); }
 }
 
+const unpublishedStores = (dirs: CustodyDirs): string[] => existsSync(dirs.home) ? listFolder(dirs.home).filter(item => /^custody\.new-[0-9a-f]+$/.test(item)) : [];
+/** The records that a committed change made count: the store in use, and the new one while `--start-over` still moves folders. */
+export const committedRecords = (dirs: CustodyDirs): CustodyState[] =>
+  [recordAt(statePath(dirs)), ...(existsSync(switchPath(dirs)) ? unpublishedStores(dirs).map(name => recordAt(join(dirs.home, name, 'state.json'))) : [])].filter(state => state !== null);
+/** The machine keys of stores that a killed command never put in place. Call only under the lock. */
+export function unpublishedKeys(dirs: CustodyDirs): Array<{ id: string; path: string }> {
+  const inUse = new Set(committedRecords(dirs).map(state => state.machine_key.id));
+  return unpublishedStores(dirs).flatMap(name => { const key = recordAt(join(dirs.home, name, 'state.json'))?.machine_key; return key && !inUse.has(key.id) ? [key] : []; });
+}
+
 /** Deletes a store that was being made when its command died, with the machine key it had made. That key opens nothing else. */
 export async function sweepUnpublished(dirs: CustodyDirs): Promise<void> {
-  const inUse = recordAt(statePath(dirs))?.machine_key.id;
-  for (const name of listFolder(dirs.home).filter(item => /^custody\.new-[0-9a-f]+$/.test(item))) {
-    const made = recordAt(join(dirs.home, name, 'state.json'))?.machine_key;
-    if (made && made.id !== inUse) try { if ((await openMachineKey(made)).recipient === made.recipient) rmSync(made.path, { force: true }); } catch { /* not written yet, or not that key */ }
-    rmSync(join(dirs.home, name), { recursive: true, force: true });
-  }
+  for (const key of unpublishedKeys(dirs)) if (await isKeyOrEmpty(key)) rmSync(key.path, { force: true });
+  for (const name of unpublishedStores(dirs)) rmSync(join(dirs.home, name), { recursive: true, force: true });
   if (storeStatus(dirs) === 'absent') for (const name of stagedFoldersIn(dirs)) rmSync(join(dirs.creds, name), { recursive: true, force: true });
 }
 
@@ -359,6 +365,11 @@ export function nearlyFull(state: CustodyState): { limit: string; percent: numbe
   return { limit, percent: Math.floor(share * 100), largest: sizes.sort((a, b) => b.size - a.size).slice(0, 5) };
 }
 
+/** `backup: false` holds for a file and for a name, so putting such a copy to use also stops the backup of what shares either. */
+export const shares = (record: VersionRecord, id: string, path: string | null): boolean => record.id === id || path !== null && record.described_path === path;
+export const stopsBackup = (state: CustodyState, id: string, path: string | null): string[] =>
+  state.credentials.filter(({ current }) => !current.excluded && shares(current, id, path)).map(entry => entry.id);
+
 export type UnprotectedReason = 'custody_not_backed_up' | 'custody_backup_location_unknown' | 'custody_backup_not_discoverable' | 'custody_restore_unproven' | 'custody_recovery_unconfirmed' | 'custody_unverified' | 'custody_entry_damaged' | 'excluded';
 
 export const keyFilesPresent = (state: CustodyState): string[] =>
@@ -373,7 +384,8 @@ export const damagedVersions = (dirs: CustodyDirs, state: CustodyState): Set<str
 
 /**
  * Why this exact version is not protected yet, or null when it is. Uses local records only, and never a clock. Whoever is
- * about to delete something asks `cover.ts` instead. `destination` counts only what is in that storage.
+ * about to delete something asks `cover.ts` instead. Only one storage counts: `destination`, or else the one that the
+ * newest upload went to.
  */
 export function whyUnprotected(state: CustodyState, record: VersionRecord, more: { damaged?: ReadonlySet<string>; destination?: string } = {}): UnprotectedReason | null {
   if (more.damaged?.has(record.version_id)) return 'custody_entry_damaged';
@@ -383,8 +395,10 @@ export function whyUnprotected(state: CustodyState, record: VersionRecord, more:
   if (holding.length === 0) return 'custody_not_backed_up';
   const uploaded = holding.filter(receipt => receipt.state === 'uploaded');
   if (uploaded.length === 0) return 'custody_backup_location_unknown';
+  const inUse = more.destination ?? state.receipts.findLast(receipt => receipt.state === 'uploaded')!.destination;
+  if (!uploaded.some(receipt => receipt.destination === inUse)) return 'custody_not_backed_up';
   if (!state.recovery.confirmed_at || keyFilesPresent(state).length > 0) return 'custody_recovery_unconfirmed';
-  return uploaded.some(receipt => provenAt(state, receipt)) ? null : 'custody_restore_unproven';
+  return uploaded.some(receipt => receipt.destination === inUse && provenAt(state, receipt)) ? null : 'custody_restore_unproven';
 }
 
 /** The digest of a recorded file that is about to go, or null when it is not there. Other bytes at its path are never deleted. */

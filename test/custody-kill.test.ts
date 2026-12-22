@@ -105,6 +105,7 @@ describe('a real kill at every step', () => {
   }, 120_000);
 
   test('start-over leaves the old store whole and ends with one working store', async () => {
+    const outcomes = new Set<boolean>();
     await atEveryStep(async () => {
       const m = machine(); const { key } = await m.init();
       for (const id of ['one', 'two']) await m.run(['put', id, '--type', 'secret_file', '--stdin'], piped(id));
@@ -113,11 +114,16 @@ describe('a real kill at every step', () => {
     }, async (m, _key, step) => {
       expect((await m.run(['auto-backup', 'off'])).exit).toBe(0);
       const old = readdirSync(m.gbrain).filter(name => name.startsWith('custody.old-'));
-      expect([step, old.length]).toEqual([step, 1]);
-      for (const name of readdirSync(join(m.root, 'before'))) expect(readFileSync(join(m.gbrain, old[0]!, 'creds', name)).equals(readFileSync(join(m.root, 'before', name)))).toBe(true);
+      // Before the switch is recorded nothing has moved, and the store in use is the old one.
+      const recorded = existsSync(join(m.root, 'new.key')) && m.state().recovery.written_to === join(m.root, 'new.key');
+      expect([step, old.length]).toEqual([step, recorded ? 1 : 0]);
+      outcomes.add(recorded);
+      for (const name of readdirSync(join(m.root, 'before'))) expect(readFileSync(join(recorded ? join(m.gbrain, old[0]!, 'creds') : m.creds, name)).equals(readFileSync(join(m.root, 'before', name)))).toBe(true);
       expect(leftovers(m)).toEqual([]);
+      if (!recorded) return;
       expect((await m.run(['put', 'new', '--type', 'secret_file', '--stdin'], piped('new'))).exit).toBe(0);
       expect(await get(m, 'new', readFileSync(join(m.root, 'new.key'), 'utf8').trim())).toBe('new');
     });
+    expect(outcomes.size).toBe(2);
   }, 120_000);
 });

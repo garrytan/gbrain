@@ -61,6 +61,7 @@ export function writeNewPrivateFile(path: string, bytes: Uint8Array): void {
   const fd = openSync(path, 'wx', 0o600);
   try {
     for (let offset = 0; offset < bytes.length;) { onStep(`write ${path}`); offset += writeSync(fd, bytes, offset, Math.min(WRITE_BYTES, bytes.length - offset)); }
+    onStep(`sync ${path}`);
     fsyncSync(fd);
   } finally { closeSync(fd); }
   if (!readFileSync(path).equals(bytes)) throw new Error('A staged file did not read back as written.');

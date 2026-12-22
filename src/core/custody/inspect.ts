@@ -7,7 +7,8 @@ import { custodyError, isCustodyError } from './errors.ts';
 import { filesHolding } from './keys.ts';
 import { isInside, nativePath } from './destination.ts';
 import { currentPath, damagedVersions, keyFilesPresent, nearlyFull, oldStores, openStore, readSealed, readState, storeStatus, strayFiles, usageOf, versionPath, whyUnprotected, type OldStore, type Session, type StoreUsage } from './state.ts';
-import { readableLeft, readableNotice } from './readable.ts';
+import { leftovers, type Leftover } from './output.ts';
+import { leftoverNotice, readableLeft, readableNotice } from './readable.ts';
 import { shellPath } from './shown.ts';
 import type { CustodyState, VersionRecord } from './types.ts';
 
@@ -63,13 +64,13 @@ export async function statusOf(dirs: CustodyDirs, id: string): Promise<ListRow &
 export interface StoreSummary {
   initialized: boolean; recovery_id: string | null; confirmed: boolean; recovery_key_on_machine: boolean; credentials: number; invalid: number; unprotected: number; unverified: number; blocked: string[];
   last_backup: { at: string; destination: string; state: string } | null; auto_backup: boolean | null; storage_configured: boolean; store_usage: StoreUsage | null; known_key_files: string[];
-  machine_key: { id: string; path: string; state: string } | null; drafts: string[]; pending_bundles: string[]; old_stores: OldStore[]; live_pending: unknown[]; keys_still_needed: unknown[]; managed_inventory: string | null; readable_pending: string | null; notices: Notice[];
+  machine_key: { id: string; path: string; state: string } | null; drafts: string[]; pending_bundles: string[]; old_stores: OldStore[]; live_pending: unknown[]; keys_still_needed: unknown[]; managed_inventory: string | null; readable_pending: string | null; /** Everything else that killed commands left. */ leftovers: Leftover[]; notices: Notice[];
 }
 
 export async function storeSummary(dirs: CustodyDirs, storageConfigured: boolean): Promise<StoreSummary> {
   const pending = keptBundles(dirs).map(item => item.bundle_id);
   if (storeStatus(dirs) === 'absent') {
-    return { initialized: false, recovery_id: null, confirmed: false, recovery_key_on_machine: false, credentials: 0, invalid: 0, unprotected: 0, unverified: 0, blocked: [], last_backup: null, auto_backup: null, storage_configured: storageConfigured, store_usage: null, known_key_files: [], machine_key: null, drafts: [], pending_bundles: pending, old_stores: [], live_pending: [], keys_still_needed: [], managed_inventory: null, readable_pending: null, notices: [] };
+    return { initialized: false, recovery_id: null, confirmed: false, recovery_key_on_machine: false, credentials: 0, invalid: 0, unprotected: 0, unverified: 0, blocked: [], last_backup: null, auto_backup: null, storage_configured: storageConfigured, store_usage: null, known_key_files: [], machine_key: null, drafts: [], pending_bundles: pending, old_stores: [], live_pending: [], keys_still_needed: [], managed_inventory: null, readable_pending: null, leftovers: await leftovers(dirs), notices: [] };
   }
   const state = readState(dirs);
   const left = readableLeft(dirs);
@@ -83,7 +84,7 @@ export async function storeSummary(dirs: CustodyDirs, storageConfigured: boolean
     credentials: state.credentials.length, invalid: rows.filter(row => row.state === 'invalid').length, unprotected: notProtected(dirs, state).length, unverified: new Set(state.unverified.map(record => record.id)).size, blocked: [],
     last_backup: last ? { at: last.at, destination: last.destination, state: last.state } : null, auto_backup: state.auto_backup, storage_configured: storageConfigured, store_usage: usageOf(state), known_key_files: files,
     machine_key: { id: state.machine_key.id, path: state.machine_key.path, state: await keyFileStatus(state) }, drafts: state.drafts.map(draft => draft.draft_id), pending_bundles: pending, old_stores: oldStores(dirs),
-    live_pending: state.live_pending.map(item => ({ id: item.id, version_id: item.version_id, native_file: null, peer_paths: item.peer_paths })), keys_still_needed: state.keys_still_needed, managed_inventory: state.managed_inventory, readable_pending: state.readable_pending?.folder ?? null,
+    live_pending: state.live_pending.map(item => ({ id: item.id, version_id: item.version_id, native_file: null, peer_paths: item.peer_paths })), keys_still_needed: state.keys_still_needed, managed_inventory: state.managed_inventory, readable_pending: state.readable_pending?.folder ?? null, leftovers: await leftovers(dirs),
     notices: [
       ...(left ? [readableNotice(left)] : []),
       ...notices,
@@ -100,9 +101,9 @@ export interface Finding { code: string; id: string | null; path: string | null;
 /** Everything an owner should fix, each with one safe step. */
 export async function examineStore(dirs: CustodyDirs): Promise<Finding[]> {
   const finding = (code: string, fix: string, more: Partial<Finding> = {}): Finding => ({ code, id: null, path: null, line: null, fix, snippet: null, ...more });
-  if (storeStatus(dirs) === 'absent') return keptBundles(dirs).map(item => finding('custody_pending_bundle', `Import it with gbrain custody restore ${shellPath(item.path)} and its recovery key.`, { path: item.path }));
+  const found: Finding[] = (await leftovers(dirs)).map(item => finding('custody_leftover', leftoverNotice(item).message, { path: item.path }));
+  if (storeStatus(dirs) === 'absent') return [...found, ...keptBundles(dirs).map(item => finding('custody_pending_bundle', `Import it with gbrain custody restore ${shellPath(item.path)} and its recovery key.`, { path: item.path }))];
   let state: CustodyState;
-  const found: Finding[] = [];
   try { state = readState(dirs); await openStore(dirs); }
   catch (error) {
     if (!isCustodyError(error)) throw error;

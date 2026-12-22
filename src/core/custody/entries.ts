@@ -10,6 +10,7 @@ import { DocumentError, finishDocument, isSafeFilename, newDocumentText, readDoc
 import { EnvelopeError, authKeyOf, newId, openEnvelope, recoveryCheck, sealEnvelope, sealRaw, sealedDigest } from './envelope.ts';
 import { custodyError, invalid, isCustodyError } from './errors.ts';
 import { filesHolding, openMachineKey, newMachineKey, newRecoveryKey, writeKeyFile, type OpenKey } from './keys.ts';
+import { withNewKey } from './output.ts';
 import { newMatchKey, neverReadable, openMatchKeys, sealMatchKeys, turnMatchKeys, type MatchKey } from './recognition.ts';
 import { shellPath } from './shown.ts';
 import {
@@ -178,8 +179,10 @@ export async function initStore(dirs: CustodyDirs, input: { recoveryOut: string;
     if (out.existing) throw custodyError('custody_destination_exists', 'A file already exists where the recovery key would go.');
     const recovery = await newRecoveryKey();
     const made = await prepareStore({ recovery, machineKeyPath: input.machineKeyPath, rules: { ...input.rules, keyFiles: [...input.rules.keyFiles, out.path] } });
-    writeKeyFile(out.path, recovery.identity);
-    publishNewStore(dirs, { ...made.state, recovery: { ...made.state.recovery, written_to: out.path, known_key_files: [{ path: out.path, recovery_id: recovery.id }] } }, made.machine.identity, { versions: [], current: [] });
+    await withNewKey(dirs, { recovery_key: { id: recovery.id, path: out.path } }, async () => {
+      writeKeyFile(out.path, recovery.identity);
+      publishNewStore(dirs, { ...made.state, recovery: { ...made.state.recovery, written_to: out.path, known_key_files: [{ path: out.path, recovery_id: recovery.id }] } }, made.machine.identity, { versions: [], current: [] });
+    });
     return { recovery_id: recovery.id, recovery_out: out.path, machine_key: { id: made.machine.id, path: made.keyPath }, confirmed: false, known_key_files: [out.path] };
   });
 }
@@ -411,9 +414,11 @@ export async function replaceMachineKey(dirs: CustodyDirs, input: { given: Given
       keys_still_needed: resealed.damaged.length || state.drafts.length
         ? [...state.keys_still_needed, { key_id: state.machine_key.id, path: state.machine_key.path, for: [...resealed.damaged, ...state.drafts.map(draft => draft.draft_id)] }] : state.keys_still_needed,
     }, input.given);
-    writeKeyFile(out.path, machine.identity);
-    try { applyChange(dirs, 'machine-key', next, resealed.files, resealed.cover); }
-    catch (error) { if (readState(dirs).machine_key.id !== machine.id) rmSync(out.path, { force: true }); throw error; }
+    await withNewKey(dirs, { machine_key: next.machine_key }, async () => {
+      writeKeyFile(out.path, machine.identity);
+      try { applyChange(dirs, 'machine-key', next, resealed.files, resealed.cover); }
+      catch (error) { if (readState(dirs).machine_key.id !== machine.id) rmSync(out.path, { force: true }); throw error; }
+    });
     return { machine_key: { id: machine.id, path: out.path }, previous_id: state.machine_key.id, resealed: resealed.files.length, damaged: resealed.damaged };
   });
 }
@@ -430,9 +435,8 @@ export async function rotateRecoveryKey(dirs: CustodyDirs, input: { given: Given
     const recipients: [string, string] = [session.machine.recipient, recovery.recipient];
     const resealed = await resealAll(session, session.machine.identity, { authKey, recipients, prove: recovery.identity });
     const list = await turnMatchKeys(state, session.machine.identity, recipients, resealed.values);
-    writeKeyFile(out.path, recovery.identity);
     const recorded = recordKeyFile(state, input.given);
-    applyChange(dirs, 'rotate', {
+    await withNewKey(dirs, { recovery_key: { id: recovery.id, path: out.path } }, async () => { writeKeyFile(out.path, recovery.identity); applyChange(dirs, 'rotate', {
       ...withDigests(state, resealed.digests),
       recovery: {
         ...recorded.recovery, recovery_id: recovery.id, recipient: recovery.recipient, auth_key_sealed_b64: (await sealRaw(authKey, [session.machine.recipient])).toString('base64'),
@@ -441,7 +445,7 @@ export async function rotateRecoveryKey(dirs: CustodyDirs, input: { given: Given
       },
       ...list,
       keys_still_needed: resealed.damaged.length ? [...state.keys_still_needed, { key_id: state.recovery.recovery_id, path: null, for: resealed.damaged }] : state.keys_still_needed,
-    }, resealed.files, resealed.cover);
+    }, resealed.files, resealed.cover); });
     return { recovery_id: recovery.id, previous_recovery_id: state.recovery.recovery_id, entries: resealed.files.length, damaged: resealed.damaged };
   });
 }

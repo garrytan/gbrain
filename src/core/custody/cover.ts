@@ -54,11 +54,6 @@ export async function allStoredHere(session: Session, entries: readonly OpenedEn
   return cover([digest]);
 }
 
-export const both = (first: Cover | null, second: Cover | null): Cover | null => {
-  const given = [first, second].filter((item): item is Cover => item !== null && made.has(item));
-  return given.length === 0 ? null : cover(given.flatMap(item => [...item.digests]), given.some(item => item.everything));
-};
-
 /** Deletes a backup file, or a whole store that was moved aside. A folder can hold anything, so it needs the owner's yes. */
 export function discard(path: string, given: Cover | null): void {
   const folder = lstatSync(path).isDirectory();

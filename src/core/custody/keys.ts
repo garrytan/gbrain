@@ -1,13 +1,15 @@
 /**
- * The two private keys. Each is one line in one private file, written straight to its own place and never staged: the
- * machine key outside every gbrain folder, the recovery key wherever the owner says. Nothing here prints or logs a key.
+ * The two private keys. Each is one line in one private file, and never gets another name than its own: the machine key
+ * outside every gbrain folder, the recovery key wherever the owner says. Nothing here prints or logs a key.
  */
-import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { flushDirectory } from '../fs-durable.ts';
+import { reachedStep } from './change.ts';
 import { isIdentity, machineKeyIdOf, newIdentity, recipientOf, recoveryIdOf } from './envelope.ts';
 import { custodyError, invalid } from './errors.ts';
+import { writeUnnamed } from './unnamed.ts';
 
 export interface OpenKey { identity: string; recipient: string; id: string }
 
@@ -92,20 +94,32 @@ export async function openMachineKey(expected: { id: string; path: string }): Pr
   return { ...parsed, id: expected.id };
 }
 
-/** Creates `path` 0600 with exclusive creation, so a second command can never overwrite a key, and syncs it and its folder. */
+/** Whether a private file of this user holds this very key, or no byte at all. Such a file, left by a killed command, can go. Never follows a link. */
+export async function isKeyOrEmpty(key: { id: string; path: string }): Promise<boolean> {
+  const read = readPrivateKeyFile(key.path);
+  if (!Buffer.isBuffer(read)) return false;
+  const parsed = await parseKey(read);
+  return read.length === 0 || parsed !== null && [machineKeyIdOf(parsed.recipient), recoveryIdOf(parsed.recipient)].includes(key.id);
+}
+
+/** Creates `path` 0600, never over an existing file, and syncs it and its folder. It gets its name when it is complete, where the disk allows that. */
 export function writeKeyFile(path: string, identity: string): void {
   const folder = dirname(path);
   const created = existsSync(folder) ? undefined : mkdirSync(folder, { recursive: true, mode: 0o700 });
-  let fd: number;
-  try { fd = openSync(path, 'wx', 0o600); }
+  const line = Buffer.from(`${identity}\n`), ready = writeUnnamed(path, line, 0o600);
+  let named = false, fd: number | null = null;
+  reachedStep(`name ${path}`);
+  try { named = ready?.name(path) ?? false; if (!named) fd = openSync(path, 'wx', 0o600); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw custodyError('custody_destination_exists', 'A file already exists where the key would go.');
     throw error;
-  }
-  try {
-    writeSync(fd, `${identity}\n`);
+  } finally { ready?.close(); }
+  if (fd !== null) try {
+    reachedStep(`write ${path}`);
+    writeSync(fd, line);
+    reachedStep(`sync ${path}`);
     fsyncSync(fd);
-  } finally { closeSync(fd); }
+  } catch (error) { rmSync(path, { force: true }); throw error; } finally { closeSync(fd); }
   if (readFileSync(path, 'latin1') !== `${identity}\n`) throw custodyError('custody_storage_error', 'The key file did not read back as written.');
   flushDirectory(folder);
   if (created) flushDirectory(dirname(created));

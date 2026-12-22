@@ -13,6 +13,7 @@ import { checkDestination, type DestinationRules } from './destination.ts';
 import { confirmation, prepareStore, recordKeyFile, type GivenKey } from './entries.ts';
 import { custodyError, isCustodyError } from './errors.ts';
 import { newRecoveryKey, openMachineKey, writeKeyFile } from './keys.ts';
+import { withNewKey } from './output.ts';
 import { clearReadable } from './readable.ts';
 import { turnMatchKeys, type MatchList } from './recognition.ts';
 import { finishOrExplain, finishSwitch, openStore, readState, sealedFilesIn, stagedFoldersIn, storeStatus, sweepUnpublished, switchPath, withStoreLock, type SwitchRecord } from './state.ts';
@@ -52,11 +53,13 @@ export async function startOver(dirs: CustodyDirs, input: { recoveryOut: string;
     writeState({ ...dirs, custody: join(dirs.home, building) }, state);
     const sameDisk = !existsSync(dirs.creds) || statSync(dirs.creds).dev === statSync(dirs.home).dev;
     const record: SwitchRecord = { version: 1, building, previous: `custody.old-${stamp}`, credentials: [...sealedFilesIn(dirs), ...stagedFoldersIn(dirs)], credentials_to: sameDisk ? join(dirs.home, `custody.old-${stamp}`, 'creds') : join(dirs.creds, `.old-${stamp}`) };
-    try {
+    const commit = async (): Promise<void> => {
       if (out) writeKeyFile(out.path, recovery.identity);
       writeKeyFile(made.keyPath, made.machine.identity);
       atomicWriteFileSync(switchPath(dirs), `${JSON.stringify(record)}\n`, { mode: 0o600, durable: true });
-    } catch (error) { if (!existsSync(switchPath(dirs))) await sweepUnpublished(dirs); throw error; }
+    };
+    try { await (out ? withNewKey(dirs, { recovery_key: { id: recovery.id, path: out.path } }, commit) : commit()); }
+    catch (error) { if (!existsSync(switchPath(dirs))) await sweepUnpublished(dirs); throw error; }
     finishSwitch(dirs);
     return { recovery_id: recovery.id, recovery_out: out?.path ?? null, machine_key: { id: made.machine.id, path: made.keyPath }, confirmed, previous_folder: join(dirs.home, record.previous), previous_folders: [join(dirs.home, record.previous), ...(sameDisk ? [] : [record.credentials_to])], auto_backup: state.auto_backup, managed_inventory: state.managed_inventory };
   });

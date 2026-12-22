@@ -16,7 +16,7 @@ installCleanupSignalHandlers(['custody', ...args]);
 const seen = new Map<string, number>();
 __setChangeStepForTest(step => {
   const path = /^write (.*(?:\.gbrain-custody-[0-9a-f]{16}\.tmp| unnamed))$/.exec(step)?.[1];
-  if (!path) return;
+  if (!path || path.includes('.key ')) return;
   seen.set(path, (seen.get(path) ?? 0) + 1);
   if (seen.size !== Number(which) || seen.get(path) !== 2) return;
   if (how!.startsWith('SIG')) process.kill(process.pid, how as NodeJS.Signals);

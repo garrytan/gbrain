@@ -1,7 +1,7 @@
 /** One throwaway "machine" per test: its own home, gbrain home and machine-key folder, and commands run through the real CLI entry. */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCustody, type CustodyDeps } from '../../src/commands/custody.ts';
@@ -90,6 +90,16 @@ export function memoryStorage(options: { remote?: boolean } = {}): { target: Sto
   };
   made.target = { storage: storage as StorageBackend, destination: 's3:stub.example/bucket', remote: options.remote ?? true };
   return made;
+}
+
+/** Storage that counts as remote and that a child process can open too. */
+export function folderStorage(folder: string): StoreTarget {
+  const at = (path: string): string => join(folder, encodeURIComponent(path));
+  mkdirSync(folder, { recursive: true });
+  return {
+    destination: 's3:stub.example/folder', remote: true,
+    storage: { upload: async (path: string, data: Buffer) => writeFileSync(at(path), data), download: async (path: string) => readFileSync(at(path)), list: async () => readdirSync(folder).map(decodeURIComponent) } as unknown as StorageBackend,
+  };
 }
 
 export const hasSshKeygen = spawnSync('ssh-keygen', ['-?']).error === undefined;

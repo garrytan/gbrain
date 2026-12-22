@@ -144,7 +144,7 @@ describe('put --replace', () => {
 });
 
 describe('a kept backup', () => {
-  test('stays, and the restore says so, while a version in it is not stored here', async () => {
+  test('goes only when a restore has stored every version in it, older ones too', async () => {
     const m = machine(); const { key } = await m.init();
     await put(m, 'demo', 'the first value'); await put(m, 'demo', 'the second value', ['--replace', '--accept-loss']);
     const file = join(m.root, 'o', 'b.age'); const { bundle_id: id } = (await m.run(['backup', '--out', file])).json;
@@ -152,12 +152,10 @@ describe('a kept backup', () => {
     const version = m.state().credentials[0].previous[0].version_id;
     const { hash } = (await m.run(['remove', 'demo', '--version', version, '--accept-loss'])).json;
     await m.run(['remove', 'demo', '--version', version, '--accept-loss', '--apply', '--expect', hash]);
-    const plan = await m.run(['restore', kept, '--recovery-key-stdin'], piped(key));
-    expect(plan.json.not_restored).toEqual([{ id: 'demo', version_ids: [version] }]);
-    const done = await restore(m, [kept], key);
-    expect([done.exit, done.json.code, done.json.reason, done.json.encrypted_recovery, existsSync(kept)]).toEqual([1, 'custody_restore_partial', 'older_versions_left_out', 'partial', true]);
-    expect((await restore(m, [kept, '--replace'], key, owner)).json).toMatchObject({ ok: true, replaced: ['demo'], encrypted_recovery: 'complete' });
-    expect([await read(m, 'demo', key, ['--previous']), existsSync(kept)]).toEqual(['the first value', false]);
+    await m.run(['restore', kept, '--recovery-key-stdin'], piped(key));
+    expect(existsSync(kept)).toBe(true);
+    expect((await restore(m, [kept], key)).json).toMatchObject({ ok: true, unverified: ['demo'], encrypted_recovery: 'complete' });
+    expect([await read(m, 'demo', key), await read(m, 'demo', key, ['--version', version]), existsSync(kept)]).toEqual(['the second value', 'the first value', false]);
   });
 
   test('is removed by the exact lines that the previews print', async () => {
@@ -172,6 +170,15 @@ describe('a kept backup', () => {
 });
 
 describe('what counts as protected', () => {
+  test('status counts the storage that the newest upload went to, and no other', async () => {
+    const { m, on } = await proven(), elsewhere = memoryStorage();
+    elsewhere.target.destination = 's3:stub.example/another';
+    const said = async (deps: CustodyDeps = {}) => { const { credentials } = (await m.run(['status'], deps)).json; return credentials[0].versions?.[0]?.protected ?? credentials[0].protected; };
+    expect(await said()).toBe(true);
+    await m.run(['backup', '--to-storage'], { target: elsewhere.target });
+    expect([await said(), await said({ target: elsewhere.target }), await said(on)]).toEqual([false, false, true]);
+  });
+
   test('a proof for one storage says nothing about another', async () => {
     const { m, key, store } = await proven();
     const second = memoryStorage(); second.target.destination = 's3:other.example/bucket'; const on = { target: second.target };

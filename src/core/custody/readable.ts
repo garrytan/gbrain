@@ -5,9 +5,10 @@
 import { lstatSync, readFileSync, rmdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
-import { writeState, type CustodyDirs } from './change.ts';
+import { reachedStep, writeState, type CustodyDirs } from './change.ts';
 import { openVersion, type Notice } from './entries.ts';
 import { isCustodyError } from './errors.ts';
+import type { Leftover } from './output.ts';
 import { shellPath } from './shown.ts';
 import { recordAt, storedFiles, type Session } from './state.ts';
 import type { CustodyState } from './types.ts';
@@ -28,7 +29,7 @@ export async function dropReadable(dirs: CustodyDirs, state: CustodyState, value
   for (const file of present(pending)) {
     const path = pathOf(pending, file.id);
     const value = await valueOf(file.version_id);
-    if (value && lstatSync(path).isFile() && readFileSync(path).equals(value)) unlinkSync(path); else changed.push(file);
+    if (value && lstatSync(path).isFile() && readFileSync(path).equals(value)) { reachedStep(`delete ${path}`); unlinkSync(path); } else changed.push(file);
   }
   if (isSameFolder(pending)) for (const path of [join(pending.folder, 'files'), pending.folder]) try { rmdirSync(path); } catch { /* holds something that this did not write */ }
   const next = { ...state, readable_pending: changed.length > 0 ? { ...pending, files: changed, changed: true } : null };
@@ -59,6 +60,16 @@ export function readableLeft(dirs: CustodyDirs): { folder: string; files: string
 }
 
 const CLEAR = 'gbrain custody remove --readable-files';
+const WHAT: Record<Leftover['kind'], string> = {
+  temporary_file: 'A command was stopped while it wrote a file. What it had written can be read by any program that runs as you',
+  trial_restore: 'A trial restore was stopped. Its folder holds encrypted copies and the key that opens them',
+  machine_key: 'A command was stopped before it used the new machine key that it had made. Nothing here needs that key',
+  recovery_key: 'A command was stopped before it used the new recovery key that it had written. No credential or backup needs that key',
+};
+export const leftoverFix = ({ kind, path }: Leftover): string => kind === 'recovery_key' ? `gbrain never deletes a recovery key. Delete ${shellPath(path)} yourself, then run that command again.` : `To delete it, run ${CLEAR}.`;
+export const leftoverNotice = (left: Leftover): Notice => ({ code: 'custody_leftover', message: `${WHAT[left.kind]}: ${shellPath(left.path)}. ${leftoverFix(left)}`, detail: { ...left, fix: left.kind === 'recovery_key' ? null : CLEAR } });
+export const sweptNotice = (gone: Leftover[]): Notice => ({ code: 'custody_leftover_deleted', message: `A stopped command had left this, and it is deleted now: ${gone.map(item => shellPath(item.path)).join(' ')}.`, detail: { files: gone } });
+
 export function readableNotice(left: { folder: string; files: string[]; changed: boolean }): Notice {
   const names = left.files.map(shellPath).join(' ');
   const message = left.files.length === 0 ? `A restore with --write-files stopped before it finished. No readable file of it is left in ${shellPath(left.folder)}. To clear the record, run ${CLEAR}.`

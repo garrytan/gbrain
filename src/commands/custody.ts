@@ -7,7 +7,7 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
-import { applyAccept, previewAccept, type AcceptInput, type Proof } from '../core/custody/accept.ts';
+import { applyAccept, previewAccept, type AcceptInput, type AcceptRow, type Proof } from '../core/custody/accept.ts';
 import {
   applyRestore, backupStore, keptBundles, listStorage, openBundle, previewRestore, readBundleFile, readStoredBundle,
   type BackupResult, type Older, type RestoreInput, type StoreTarget,
@@ -27,13 +27,13 @@ import { examineStore, listCredentials, statusOf, storeSummary } from '../core/c
 import { parseRecoveryKey, readRecoveryKeyFile } from '../core/custody/keys.ts';
 import { openFolder } from '../core/custody/folder.ts';
 import { recordUse } from '../core/custody/log.ts';
-import { sweepOutputs, writeOutput } from '../core/custody/output.ts';
-import { readableLeft, readableNotice } from '../core/custody/readable.ts';
+import { leftovers, sweepOutputs, writeOutput, type Leftover } from '../core/custody/output.ts';
+import { leftoverNotice, readableLeft, readableNotice, sweptNotice } from '../core/custody/readable.ts';
 import { stopAsked, StoppedError, watchStops } from '../core/custody/stop.ts';
 import { configuredTarget, destinationRules, inSourceFolder, refuseKeyInGbrain, storageConfigured, type OpenEngine } from '../core/custody/places.ts';
 import { checkProtected, confirmRecovery } from '../core/custody/recovery.ts';
 import { startOver } from '../core/custody/start-over.ts';
-import { allOldStores, custodyDirs, isFolder, readState, withStore, withStoreLock } from '../core/custody/state.ts';
+import { allOldStores, custodyDirs, isFolder, readState, storeStatus, withStore, withStoreLock } from '../core/custody/state.ts';
 import { shellPath, visible } from '../core/custody/shown.ts';
 import { refuseTypedKeys } from '../core/custody/typed-key.ts';
 import { CREDENTIAL_TYPES, type CredentialType } from '../core/custody/types.ts';
@@ -78,13 +78,16 @@ Store and use
 Back up and restore
   gbrain custody backup [--out <file> | --to-storage]
   gbrain custody backup --list
-  gbrain custody restore (<file> | <copied .gbrain folder> | --from-storage <object>) <KEY> [--bundle-sha256 <hash>] [--only a,b] [--replace [--accept-loss]]
+  gbrain custody restore (<file> | <copied .gbrain folder> | --from-storage <object>) <KEY> [--bundle-sha256 <hash>] [--only a,b]
     [--write-files <new-folder>] [--machine-key <path>] [--apply --expect <hash>]
   gbrain custody accept <id>... [--previous | --version <id>] [--bundle-sha256 <hash> | --fingerprint <fp> | --owner-checked]
     [<KEY>] [--apply --expect <hash>]
   gbrain custody auto-backup on|off
 
 <KEY> is --recovery-key-file <file> or --recovery-key-stdin. At a terminal, leave it out to be asked for it.
+--bundle-sha256 proves something only when you saved that hash when the backup was made, away from the backup.
+Restored credentials stay inactive until you run accept --apply at a terminal and type yes, for each version. No key or hash
+replaces that. gbrain can't tell you from a program that runs as you and opens a terminal of its own.
 Every command takes --json. Secrets and keys are never accepted as arguments and never printed.
 Guide: docs/guides/credential-custody.md`;
 
@@ -104,7 +107,7 @@ export const CUSTODY_COMMANDS: Record<string, { options: Record<string, Kind>; p
   get: { options: { ...KEY, ...OUTPUT, out: 'value', previous: 'flag', version: 'value', 'exact-mode': 'flag', replace: 'flag' }, positionals: [1, 1] },
   remove: { options: { ...PREVIEW, version: 'value', pending: 'value', 'old-set': 'value', 'readable-files': 'flag', 'accept-loss': 'flag' }, positionals: [0, 1] },
   backup: { options: { out: 'value', 'to-storage': 'flag', list: 'flag' }, positionals: [0, 0] },
-  restore: { options: { ...KEY, ...OUTPUT, ...PREVIEW, 'from-storage': 'value', 'bundle-sha256': 'value', only: 'value', replace: 'flag', 'accept-loss': 'flag', 'write-files': 'value', 'machine-key': 'value' }, positionals: [0, 1] },
+  restore: { options: { ...KEY, ...OUTPUT, ...PREVIEW, 'from-storage': 'value', 'bundle-sha256': 'value', only: 'value', 'write-files': 'value', 'machine-key': 'value' }, positionals: [0, 1] },
   accept: { options: { ...KEY, ...PREVIEW, previous: 'flag', version: 'value', 'bundle-sha256': 'value', fingerprint: 'value', 'owner-checked': 'flag' }, positionals: [1, 1000] },
   'auto-backup': { options: {}, positionals: [1, 1] },
 };
@@ -425,14 +428,12 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     const object = parsed.value('from-storage');
     const file = parsed.positionals[0];
     if ((object === null) === (file === undefined)) throw invalid('Name one backup file, one copied folder (.gbrain), or one stored backup with --from-storage.', { detail: { field: 'file' } });
-    if (parsed.has('accept-loss') && !parsed.has('replace')) throw invalid('--accept-loss only applies with --replace.', { detail: { field: 'accept-loss' } });
     const expect = expected(parsed);
     const dirs = custodyDirs();
     const folder = object === null && isFolder(resolve(file!)) ? resolve(file!) : null;
     if (folder && [dirs.home, dirs.custody, dirs.creds].some(own => isFolder(own) && realpathSync(own) === realpathSync(folder))) {
       throw invalid('That is the store in use here, and a store is never restored onto itself.', { next: 'To recover it, run gbrain custody init --start-over --use-existing. That moves it aside, unchanged, and prints the folder to restore from.', detail: { field: 'file' } });
     }
-    if (folder && parsed.has('replace')) throw invalid('Nothing read from a folder can replace a credential here.', { next: 'Leave out --replace.', detail: { field: 'replace' } });
     let bytes: Buffer | null = null, wanted: string | null = null;
     if (object === null) bytes = folder ? null : readBundleFile(resolve(file!));
     else {
@@ -443,7 +444,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     const given = await run.requireKey();
     const only = parsed.value('only')?.split(',').map(item => requireId(item.trim())) ?? null;
     const input: RestoreInput = {
-      bundle: folder ? await openFolder(folder, given.key) : await openBundle(bytes!, given.key, wanted), object, given, only, replace: parsed.has('replace'), acceptLoss: parsed.has('accept-loss'), bundleSha256: parsed.value('bundle-sha256'),
+      bundle: folder ? await openFolder(folder, given.key) : await openBundle(bytes!, given.key, wanted), object, given, only, bundleSha256: parsed.value('bundle-sha256'),
       writeFiles: parsed.value('write-files') === null ? null : resolve(parsed.value('write-files')!), machineKeyPath: parsed.value('machine-key'), rules: await rulesFor(run),
     };
     if (expect === null) {
@@ -451,17 +452,16 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
       return {
         result: { ok: true, preview: true, ...plan },
         text: [
-          `${plan.source === 'folder' ? 'This folder' : `Backup ${plan.bundle_id} from ${plan.created_at}`} holds ${plan.entry_count} stored version${plan.entry_count === 1 ? '' : 's'}.`, ...rows('new', plan.new), ...rows('already here', plan.existing), ...rows('would replace', plan.replaced), ...notFound(plan), ...olderVersions(plan.older, plan.source),
-          ...plan.conflicts.map(item => `  conflict: ${item.id} (${item.reason})`), ...(plan.origin_proof ? [plan.origin_proof === 'bundle_hash' ? 'The hash matches: this is the backup you named.' : 'This machine made this backup itself.'] : []), ...(plan.unverified.length ? [`These stay inactive until you accept them at a terminal: ${plan.unverified.join(', ')}`] : []), ...(plan.to_use.length ? ['Applying this needs your yes at a terminal, because it puts restored credentials to use.'] : []), ...say(plan.notices),
+          `${plan.source === 'folder' ? 'This folder' : `Backup ${plan.bundle_id} from ${plan.created_at}`} holds ${plan.entry_count} stored version${plan.entry_count === 1 ? '' : 's'}.`, ...rows('new', plan.new), ...rows('already here', plan.existing), ...notFound(plan), ...olderVersions(plan.older, plan.source),
+          ...plan.conflicts.map(item => `  conflict: ${item.id} (${item.reason})`), ...(plan.origin_proof ? [plan.origin_proof === 'bundle_hash' ? 'The hash matches. That proves something only if you saved it when the backup was made, away from the backup. A hash worked out from this file, or found beside it, proves nothing.' : 'This machine made this backup itself.'] : []), ...(plan.unverified.length ? [`These stay inactive until you accept them at a terminal: ${plan.unverified.join(', ')}`] : []), ...say(plan.notices),
           ...(plan.conflicts.length ? ['Nothing can be applied while a conflict is listed.'] : ['Nothing was written. To apply it, run the same command again with these added:', `  --apply --expect ${plan.hash}`]),
         ],
       };
     }
-    const done = await applyRestore(dirs, input, expect, heldElsewhere(run), async set => activationYes(run, ['Replace what is in use now with these, from this backup?', ...set.map(item => `  ${item.id}  ${versionsText(item.version_ids)}`)]));
+    const done = await applyRestore(dirs, input, expect);
     recordUse('restore', done.restored);
-    const { own, ...shown } = done;
+    const shown = done;
     const notices: Notice[] = [
-      ...(own ? await autoUpload(run) : []),
       ...(done.unverified.length ? [{ code: 'custody_unverified', message: `These credentials are restored but inactive.${done.origin_proof ? ' This is the backup it should be, but that alone never puts a credential to use.' : ''} The owner puts each one to use: preview gbrain custody accept${done.origin_proof === 'bundle_hash' ? ' with the same --bundle-sha256' : ''}, then apply it at a terminal and type yes there. The recovery key does not replace that yes.`, ids: done.unverified }] : []),
       ...(done.bundle_recovery_id !== done.recovery_id ? [{ code: 'custody_other_recovery_key', message: `This machine kept its own recovery key ${done.recovery_id}. The backup used ${done.bundle_recovery_id}.` }] : []),
     ];
@@ -469,15 +469,12 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     if (done.unreadable.length + done.missing.length > 0) {
       throw custodyError('custody_restore_partial', `What opens is restored${done.existing.length ? ' or was already here' : ''}. The rest of that folder is missing or did not open:\n${notFound(done).join('\n')}`, { changed: 'partial', reason: 'folder_incomplete', next: 'Keep that folder and every backup. Look for the missing ones in another backup, or run this again with an older recovery key if one of the files needs it. Then preview gbrain custody accept for each restored name.', detail: { ...shown, notices } });
     }
-    if (done.not_restored.length > 0) {
-      throw custodyError('custody_restore_partial', `The newest version of each credential is restored or was already here. This backup also holds older versions that are not here: ${done.not_restored.map(item => `${item.id} (${item.version_ids.join(', ')})`).join(', ')}.`, { changed: done.restored.length > 0 ? 'partial' : 'nothing', reason: 'older_versions_left_out', next: 'Keep this backup. To bring the older versions back, preview the same restore with --replace.', detail: { ...shown, notices } });
-    }
     if (done.omitted.length > 0) {
       throw custodyError('custody_restore_partial', `What this backup holds is restored${done.existing.length ? ' or was already here' : ''}. It was made without: ${done.omitted.map(item => `${item.id} (${item.reason})`).join(', ')}.`, { changed: 'partial', reason: 'source_incomplete', next: 'Keep every other backup, and look for the missing ones there. Then preview gbrain custody accept for each restored name.', detail: { ...shown, notices } });
     }
     return {
       result: { ok: true, ...shown, notices },
-      text: [`Restored ${done.restored.length} credential${done.restored.length === 1 ? '' : 's'}${done.existing.length ? `, ${done.existing.length} already here` : ''}.`, `Machine key: ${done.machine_key.path}`, ...rows('active', done.active), ...rows('left out of this backup on purpose', done.excluded.filter(item => item.reason === 'backup_false').map(item => item.id)), ...done.written.map(item => `  wrote ${item.path}${item.described_path ? ` (its program reads ${item.described_path}, mode ${item.mode})` : ''}`), ...say(notices), ...olderVersions(done.older, done.source, done.written.length > 0), ...(done.written.length ? ['Delete that folder when you have checked the files.'] : [])],
+      text: [`Restored ${done.restored.length} credential${done.restored.length === 1 ? '' : 's'}${done.existing.length ? `, ${done.existing.length} already here` : ''}.`, `Machine key: ${done.machine_key.path}`, ...rows('left out of this backup on purpose', done.excluded.filter(item => item.reason === 'backup_false').map(item => item.id)), ...done.written.map(item => `  wrote ${item.path}${item.described_path ? ` (its program reads ${item.described_path}, mode ${item.mode})` : ''}`), ...say(notices), ...olderVersions(done.older, done.source, done.written.length > 0), ...(done.written.length ? ['Delete that folder when you have checked the files.'] : [])],
     };
   },
 
@@ -499,15 +496,15 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
       return {
         result: { ok: true, preview: true, ...plan },
         text: [
-          ...plan.credentials.flatMap(row => [`${row.id}  ${row.type}, ${row.size} bytes, version ${row.version_id}`, `  its program reads: ${row.described_path ?? 'no file is named'}`, `  goes into backups: ${row.backup ? 'yes' : 'no'}`, ...(row.stops_backup.length ? [`  accepting it also stops the backup of: ${row.stops_backup.join(', ')}`] : []), ...(row.remote ? [`  rclone remote: ${row.remote}`] : []), ...(row.target ? [`  points at: ${row.target}`] : []), ...(row.description ? [`  description: ${row.description}`] : []), ...(row.with_versions.length ? [`  accepted with it: older ${versionsText(row.with_versions)}`] : []), `  made ${row.created_at}${row.bundle_id ? ` on ${row.origin_id}, from backup ${row.bundle_id}` : ', read from a folder'}`, row.becomes === 'current' ? '  after accepting: this is the version in use' : '  after accepting: an older version, and the one in use stays', ...(row.newer_waiting ? [`  a newer version is waiting too: ${row.newer_waiting}`] : []), ...(row.conflict ? [`  conflict: ${row.conflict}`] : [])]),
-          ...plan.left_unverified.map(item => `An older version stays unverified: ${item.id} ${item.version_id}. Accept it with --previous, or remove it with gbrain custody remove ${item.id} --version ${item.version_id} --accept-loss.`),
+          ...plan.credentials.flatMap(row => [`${row.id}  ${row.type}, ${row.size} bytes, version ${row.version_id}`, `  its program reads: ${row.described_path ?? 'no file is named'}`, `  goes into backups: ${row.backup ? 'yes' : 'no'}`, ...(row.stops_backup.length ? [`  accepting it also stops the backup of: ${row.stops_backup.join(', ')}`] : []), ...(row.remote ? [`  rclone remote: ${row.remote}`] : []), ...(row.target ? [`  points at: ${row.target}`] : []), ...(row.description ? [`  description: ${row.description}`] : []), `  made ${row.created_at}${row.bundle_id ? ` on ${row.origin_id}, from backup ${row.bundle_id}` : ', read from a folder'}`, row.becomes === 'current' ? '  after accepting: this is the version in use' : '  after accepting: an older version, and the one in use stays', ...(row.newer_waiting ? [`  a newer version is waiting too: ${row.newer_waiting}`] : []), ...(row.conflict ? [`  conflict: ${row.conflict}`] : [])]),
+          ...plan.left_unverified.map(item => `Another version stays unverified: ${item.id} ${item.version_id}. Accept it by itself with --version ${item.version_id}, or remove it with gbrain custody remove ${item.id} --version ${item.version_id} --accept-loss.`),
           'Nothing was changed. To accept, the owner runs this again at a terminal, with one proof and these added, and types yes there:', `  --apply --expect ${plan.hash}`,
           ...(proof ? [] : ['Adding a proof changes the hash, so preview once more with it first.']),
         ],
       };
     }
     if (!run.person) throw ownerAtTerminal();
-    const done = await withKeyWhenNeeded(run, input, () => applyAccept(dirs, input, expect, async rows => activationYes(run, ['Put exactly these to use from now on?', ...rows.map(row => `  ${row.id}  ${row.type}, ${row.size} bytes, ${versionsText([row.version_id, ...row.with_versions])}${row.described_path ? `, for ${row.described_path}` : ''}`)])));
+    const done = await withKeyWhenNeeded(run, input, () => applyAccept(dirs, input, expect, async rows => activationYes(run, ['Put exactly these to use from now on?', ...rows.flatMap(row => rowLines(row))])));
     recordUse('accept', done.accepted.map(item => item.id));
     const notices = [...await autoUpload(run), ...(done.accepted.some(item => item.proof === 'owner_checked') ? [{ code: 'custody_owner_checked', message: 'Accepted because the owner said it was checked. gbrain could not confirm that.' }] : [])];
     return { result: { ok: true, accepted: done.accepted.map(({ id, proof: how, version_id, becomes }) => ({ id, version_id, proof: how, becomes })), left_unverified: done.left_unverified, notices }, text: [...done.accepted.map(item => `Accepted ${item.id} (${item.proof}).${item.becomes === 'current' && item.described_path ? ` To put it in place: gbrain custody get ${item.id} --out ${shellPath(item.described_path)}` : ''}`), ...(done.accepted.some(item => item.becomes === 'current' && item.described_path) ? ['Programs read a file as soon as it is in place.'] : []), ...say(notices)] };
@@ -543,14 +540,16 @@ function backupReply(done: BackupResult): Reply {
 /** The lock's own first step deletes them, so this only says what is gone and what stays. */
 async function removeReadable({ parsed }: Run): Promise<Reply> {
   if (parsed.positionals.length > 0 || ['version', 'pending', 'old-set', 'accept-loss', 'apply', 'expect'].some(name => parsed.has(name))) throw invalid('--readable-files goes alone.', { detail: { field: 'readable-files' } });
-  const dirs = custodyDirs();
-  const before = readState(dirs).readable_pending ? readableLeft(dirs) : null;
-  await withStore(dirs, async () => {});
-  const kept = readableLeft(dirs)?.files ?? [];
-  const removed = (before?.files ?? []).filter(path => !kept.includes(path));
+  const dirs = custodyDirs(), fresh = storeStatus(dirs) === 'absent', others = await leftovers(dirs);
+  const before = fresh ? null : readState(dirs).readable_pending ? readableLeft(dirs) : null;
+  await sweepOutputs(dirs);
+  if (!fresh) await withStore(dirs, async () => {}); else if (others.length > 0) await withStoreLock(dirs, async () => {});
+  const kept = readableLeft(dirs)?.files ?? [], still = new Set((await leftovers(dirs)).map(item => item.path));
+  const gone = others.filter(item => !still.has(item.path)).map(item => item.path);
+  const removed = [...(before?.files ?? []).filter(path => !kept.includes(path)), ...gone];
   return {
     result: { ok: true, removed, kept, folder: before?.folder ?? null },
-    text: before ? [removed.length ? `Deleted ${removed.length} readable file${removed.length === 1 ? '' : 's'} in ${shellPath(before.folder)}: ${removed.map(path => shellPath(basename(path))).join(', ')}. The encrypted copies stay.` : 'There was no readable file to delete.']
+    text: gone.length > 0 ? [`Deleted ${removed.map(shellPath).join(' ')}. The encrypted copies stay.`] : before ? [removed.length ? `Deleted ${removed.length} readable file${removed.length === 1 ? '' : 's'} in ${shellPath(before.folder)}: ${removed.map(path => shellPath(basename(path))).join(', ')}. The encrypted copies stay.` : 'There was no readable file to delete.']
       : ['This store has no record of readable files that a stopped restore left, so nothing was deleted. If you know of a folder with some, look at it and delete it yourself.'],
   };
 }
@@ -578,7 +577,7 @@ async function activationYes(run: Run, lines: string[]): Promise<void> {
   if (!run.person) throw ownerAtTerminal();
   await requireYes(run, `${lines.join('\n')}\n`);
 }
-const versionsText = (ids: readonly string[]): string => `version${ids.length === 1 ? '' : 's'} ${ids.join(', ')}`;
+const rowLines = (row: AcceptRow): string[] => [`  ${row.id}: version ${row.version_id}, ${row.type}, ${row.size} bytes, ${row.described_path ? `for ${row.described_path}` : 'no file named'}, ${row.backup ? 'goes into backups' : 'stays out of backups'}, ${row.becomes === 'current' ? 'becomes the version in use' : 'joins as an older version'}`, ...(row.stops_backup.length ? [`  This also stops the backup of: ${row.stops_backup.join(', ')}`] : [])];
 
 /** Comparing with a file that is already in place needs the recovery key. At a terminal it is asked for only then. */
 async function withKeyWhenNeeded<T>(run: Run, input: AcceptInput, work: () => Promise<T>): Promise<T> {
@@ -590,10 +589,15 @@ async function withKeyWhenNeeded<T>(run: Run, input: AcceptInput, work: () => Pr
   }
 }
 
-/** Every command names readable files that a stopped restore left, unless its own answer already does. */
-function leftNotice(said: readonly Notice[] = []): Notice | null {
-  const left = readableLeft(custodyDirs());
-  return left && left.files.length > 0 && !said.some(notice => (notice.detail as { folder?: unknown } | undefined)?.folder === left.folder) ? readableNotice(left) : null;
+/** These change nothing at all, so they only name what a killed command left. Every other command deletes it first, and says so. */
+const onlyLooks = ({ command, has }: Parsed): boolean => ['list', 'status', 'doctor'].includes(command) || command === 'backup' && has('list') || command === 'remove' && has('readable-files');
+/** Every command names what stopped commands left, unless its own answer already does. */
+async function leftNotices(before: Leftover[], said: readonly Notice[] = []): Promise<Notice[]> {
+  const dirs = custodyDirs(), left = readableLeft(dirs), others = await leftovers(dirs), gone = before.filter(item => !others.some(other => other.path === item.path));
+  return [
+    ...(gone.length > 0 ? [sweptNotice(gone)] : []), ...others.map(leftoverNotice),
+    ...(left && left.files.length > 0 && !said.some(notice => (notice.detail as { folder?: unknown } | undefined)?.folder === left.folder) ? [readableNotice(left)] : []),
+  ];
 }
 
 export async function runCustody(args: string[], deps: CustodyDeps = {}): Promise<number> {
@@ -601,6 +605,7 @@ export async function runCustody(args: string[], deps: CustodyDeps = {}): Promis
   const err = deps.stderr ?? (text => { process.stderr.write(text); });
   let json = args.includes('--json');
   let exit = 0;
+  let before: Leftover[] = [];
   const stopped = watchStops();
   try {
     const parsed = parseCustodyArgs(args);
@@ -619,20 +624,20 @@ export async function runCustody(args: string[], deps: CustodyDeps = {}): Promis
           return typed ? { key: await parseRecoveryKey(typed), source: 'prompt', path: null } : keyRequired();
         },
       };
-      sweepOutputs(custodyDirs());
+      if (!onlyLooks(parsed)) { before = await leftovers(custodyDirs()); await sweepOutputs(custodyDirs()); }
       const reply = await HANDLERS[parsed.command]!(run);
       exit = reply.exit ?? 0;
-      const left = leftNotice(reply.result.notices);
-      if (left) reply.result.notices = [...(reply.result.notices ?? []), left];
-      out(json ? `${JSON.stringify(reply.result, null, 2)}\n` : `${shown([...reply.text, ...say(left ? [left] : [])].join('\n'))}\n`);
+      const left = await leftNotices(before, reply.result.notices);
+      if (left.length > 0) reply.result.notices = [...(reply.result.notices ?? []), ...left];
+      out(json ? `${JSON.stringify(reply.result, null, 2)}\n` : `${shown([...reply.text, ...say(left)].join('\n'))}\n`);
     }
   } catch (caught) {
     if (caught instanceof StoppedError) err('Stopped. The file was not written, and nothing readable of it is left.\n');
     else {
       const failure = custodyFailure(caught);
       exit = failure.exit;
-      const left = leftNotice(failure.json.notices as Notice[] | undefined);
-      if (json) out(`${JSON.stringify({ ...failure.json, ...(left ? { notices: [...(failure.json.notices as Notice[] | undefined ?? []), left] } : {}) }, null, 2)}\n`); else err(`${shown([failure.text, ...say(left ? [left] : [])].join('\n'))}\n`);
+      const left = await leftNotices(before, failure.json.notices as Notice[] | undefined);
+      if (json) out(`${JSON.stringify({ ...failure.json, ...(left.length > 0 ? { notices: [...(failure.json.notices as Notice[] | undefined ?? []), ...left] } : {}) }, null, 2)}\n`); else err(`${shown([failure.text, ...say(left)].join('\n'))}\n`);
     }
   }
   exit = stopped() ?? exit;

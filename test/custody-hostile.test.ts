@@ -124,7 +124,7 @@ describe('text that comes from outside', () => {
     expect([seen.json.origin_proof, seen.json.notices.map((item: any) => item.code)]).toEqual([null, expect.arrayContaining(['custody_object_mismatch'])]);
     const { hash } = (await m.run(['remove', 'one', '--accept-loss'])).json; await m.run(['remove', 'one', '--accept-loss', '--apply', '--expect', hash], { target: null });
     expect((await m.run(['restore', '--from-storage', newer!, '--recovery-key-stdin'], { ...on, ...piped(key) })).json.origin_proof).toBeNull();
-    expect((await m.run(['restore', '--from-storage', older!, '--recovery-key-stdin'], { ...on, ...piped(key) })).json).toMatchObject({ origin_proof: 'own_receipt', new: ['one'], active: [] });
+    expect((await m.run(['restore', '--from-storage', older!, '--recovery-key-stdin'], { ...on, ...piped(key) })).json).toMatchObject({ origin_proof: 'own_receipt', new: ['one'] });
   });
 
   test('a folder with 20,000 junk files and one of 1 GB is read safely, and the list says how many', async () => {
@@ -257,7 +257,7 @@ describe('a restore that does not finish', () => {
     for (const fail of [1, 2, 3]) {
       const m = machine(); const { key, file } = await saved(m, items);
       let seen = 0;
-      __setChangeStepForTest(name => { if (name.endsWith(' unnamed') && ++seen === fail) throw Object.assign(new Error('full'), { code: 'ENOSPC' }); });
+      __setChangeStepForTest(name => { if (/^write .*known-name.* unnamed$/.test(name) && ++seen === fail) throw Object.assign(new Error('full'), { code: 'ENOSPC' }); });
       const done = await restore(m, [file, '--write-files', join(m.root, 'w')], key);
       __setChangeStepForTest(null);
       expect([done.exit, done.json.code, done.json.reason, done.json.outstanding, done.json.written]).toEqual([1, 'custody_restore_partial', 'readable_files', items.map(item => item.id), []]);

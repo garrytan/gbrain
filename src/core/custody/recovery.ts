@@ -11,7 +11,7 @@ import { confirmation, keyFileNotices, openAllWithRecoveryKey, recordKeyFile, re
 import { sealedDigest } from './envelope.ts';
 import { custodyError } from './errors.ts';
 import { filesHolding } from './keys.ts';
-import { withTemporary } from './output.ts';
+import { leftovers, withTemporary, type Leftover } from './output.ts';
 import { damagedVersions, keyFilesPresent, oldStores, readState, whyUnprotected, withStore, type OldStore } from './state.ts';
 import type { CustodyState } from './types.ts';
 
@@ -74,7 +74,7 @@ export async function confirmRecovery(dirs: CustodyDirs, given: GivenKey, target
   });
 }
 
-export interface ProtectionCheck { ok: boolean; unprotected: Array<{ id: string; reason: string }>; excluded: Array<{ id: string; reason: string }>; pending_bundles: string[]; drafts: string[]; unfinished_change: boolean; readable_pending: string | null; old_stores: OldStore[] }
+export interface ProtectionCheck { ok: boolean; unprotected: Array<{ id: string; reason: string }>; excluded: Array<{ id: string; reason: string }>; pending_bundles: string[]; drafts: string[]; unfinished_change: boolean; readable_pending: string | null; leftovers: Leftover[]; old_stores: OldStore[] }
 
 /** Downloads every backup it relies on again. Covers credentials only, and never says that a machine is safe to retire. */
 export async function checkProtected(dirs: CustodyDirs, target: StoreTarget | null): Promise<ProtectionCheck> {
@@ -96,6 +96,7 @@ export async function checkProtected(dirs: CustodyDirs, target: StoreTarget | nu
   const old = oldStores(dirs);
   const pending = keptBundles(dirs).map(item => item.bundle_id);
   const drafts = state.drafts.map(draft => draft.draft_id);
-  return { ok: after.applying === null && after.readable_pending === null && old.length === 0 && unprotected.length === 0 && pending.length === 0 && drafts.length === 0 && state.live_pending.length === 0, unprotected, pending_bundles: pending, drafts, unfinished_change: after.applying !== null, readable_pending: after.readable_pending?.folder ?? null, old_stores: old, excluded: state.credentials.filter(entry => entry.current.excluded).map(entry => ({ id: entry.id, reason: 'backup_false' })) };
+  const left = await leftovers(dirs);
+  return { ok: after.applying === null && after.readable_pending === null && left.length === 0 && old.length === 0 && unprotected.length === 0 && pending.length === 0 && drafts.length === 0 && state.live_pending.length === 0, unprotected, pending_bundles: pending, drafts, unfinished_change: after.applying !== null, readable_pending: after.readable_pending?.folder ?? null, leftovers: left, old_stores: old, excluded: state.credentials.filter(entry => entry.current.excluded).map(entry => ({ id: entry.id, reason: 'backup_false' })) };
 }
 const essentials = (dirs: CustodyDirs, state: CustodyState): string => JSON.stringify([state.recovery.recovery_id, state.recovery.confirmed_at, keyFilesPresent(state), [...damagedVersions(dirs, state)], state.credentials, state.unverified, state.drafts, state.live_pending]);
