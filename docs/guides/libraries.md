@@ -123,7 +123,7 @@ error such as `library_range_not_supported`.
   title the harness wrote for such a session is left out too. This covers Claude Code, Codex, OpenClaw,
   Grok, Gemini CLI and Hermes, and Claude.ai and ChatGPT exports. A shell command that filters gbrain's
   output (`gbrain query … | jq …`) hides the excerpt marks, so it counts when it names a library or
-  `library_evidence`; one that names neither isn't noticed. Reading a file that merely
+  prints its `library_evidence`; one that does neither isn't noticed. Reading a file that merely
   contains the excerpt format changes nothing, and nothing already saved is deleted.
 - **Losing access in OpenClaw:** before each model call the gbrain context engine checks which
   libraries used in the conversation are still readable. For one that was revoked or disconnected it
@@ -134,7 +134,11 @@ error such as `library_range_not_supported`.
   From the first excerpt on, no tool result of the conversation is moved to a context-fold file.
   Notes the assistant wrote in its own words to a file or to another tool stay there. If the check can't
   be answered (the brain is remote, or no `gbrain serve` is running and the brain is on PGLite or has
-  members), the library text is left out of that call. Conversations that never used a library are not checked.
+  members), the library text is left out of that call. If the session's own record can't be read, every
+  reply and summary is left out until it can. Conversations that never used a library are not checked.
+  A session that read the library over a token, or for another person, also loses the text when a grant,
+  token or person with access to that library is revoked or disabled after it was read, even if this host
+  can still read it. Leaving a group has no date, so such a session never keeps text of a library granted to a group.
   Claude Code, Codex and other clients own their open chat window: gbrain can't remove text already in it.
 
 ## Writing Third-Party Adapters

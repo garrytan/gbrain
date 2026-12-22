@@ -45,6 +45,15 @@ describe('removeRevokedLibraryText', () => {
     expect(JSON.stringify(removeRevokedLibraryText(msgs, { slug: 'sf-call-1906', from: 3, lostAt: at(7) }))).not.toContain('tents');
   });
 
+  test('removes the reasoning a harness keeps outside the message content', () => {
+    const reply = {
+      role: 'assistant', content: 'People slept in tents.', reasoning_content: 'The archive says tents.', reasoning: 'tents', thinking: 'tents', details: { draft: 'tents' }, model: 'example-model', timestamp: at(4),
+      tool_calls: [{ id: 'c2', type: 'function', partialJson: 'tents', function: { name: 'write', arguments: '{"text":"tents"}', parsed: { text: 'tents' } } }],
+    };
+    const out = removeRevokedLibraryText([...openclaw().slice(0, 4), reply], { slug: 'sf-call-1906', from: 3, lostAt: at(7) });
+    expect(out[4] as unknown).toEqual({ role: 'assistant', content: LIBRARY_TEXT_REMOVED, model: 'example-model', timestamp: at(4), tool_calls: [{ id: 'c2', type: 'function', function: { name: 'write', arguments: '{}' } }] });
+  });
+
   test('keeps each tool call paired with its result', () => {
     const out = removeRevokedLibraryText(openclaw(), { slug: 'sf-call-1906', from: 3, lostAt: at(7) });
     expect(out[4]!.content).toContainEqual({ type: 'toolCall', id: 'c2', name: 'write', arguments: {} });
@@ -112,7 +121,7 @@ describe('removeRevokedLibraryText', () => {
       { role: 'toolResult', toolCallId: 'c2', toolName: 'gbrain__library_list', content: [{ type: 'text', text: list }] },
       { role: 'assistant', content: 'Your seat is by the window.' },
     ];
-    expect(libraryUseInMessages(msgs)).toEqual({ excerpts: new Map(), reported: new Map([['sf-call-1906', 0]]), named: ['sf-call-1906'] });
+    expect(libraryUseInMessages(msgs)).toEqual({ excerpts: new Map(), reported: new Map([['sf-call-1906', 0]]), named: ['sf-call-1906'], connected: new Map() });
     const out = cut(msgs);
     expect(JSON.stringify(out)).not.toMatch(/sf-call-1906|1906-04-20|Synthetic Call/);
     expect(out[2]).toEqual(msgs[2]!);
@@ -149,7 +158,7 @@ describe('removeRevokedLibraryText', () => {
       ] },
       { role: 'toolResult', toolCallId: 'c2', toolName: 'bash', content: [{ type: 'text', text: rows }] },
       { role: 'toolResult', toolCallId: 'trimmed', toolName: 'bash', content: [{ type: 'text', text: rows }] },
-    ])).toEqual({ excerpts: new Map(), reported: new Map(), named: [] });
+    ])).toEqual({ excerpts: new Map(), reported: new Map(), named: [], connected: new Map() });
   });
 
   test('takes a name out of a gbrain command however the command names it', () => {

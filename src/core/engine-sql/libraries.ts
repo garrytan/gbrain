@@ -512,7 +512,8 @@ export async function readWholeBrainSourceIds(exec: Pick<BrainEngine, 'executeRa
 
 /** Whether any of these libraries, or with no slugs any library at all, was ever attached here. A disconnected one keeps its row, so it still counts. */
 export async function anyLibraryKnown(exec: BrainEngine, slugs?: readonly string[]): Promise<boolean> {
-  if (typeof exec.executeRaw !== 'function' || lacksRawSql(exec)) return false;
+  // A Rust brain holds no libraries, also when another process serves it and lists its SQL support here.
+  if (typeof exec.executeRaw !== 'function' || lacksRawSql(exec) || exec.kind === 'rust') return false;
   try {
     const rows = slugs
       ? await exec.executeRaw(`SELECT 1 FROM libraries WHERE library_slug = ANY($1::text[]) LIMIT 1`, [[...slugs]])
@@ -523,4 +524,24 @@ export async function anyLibraryKnown(exec: BrainEngine, slugs?: readonly string
     if (isMissingSchemaObject(e, 'table', ['libraries'])) return false;
     throw e;
   }
+}
+
+/** Access through a group ends without a date, so it counts as ended at any time. */
+const ENDED_WITHOUT_DATE = Number.MAX_SAFE_INTEGER;
+
+/**
+ * When someone last lost access to each attached library: a grant taken back, its token or client revoked, or its
+ * person disabled, in epoch milliseconds. A grant given again no longer counts.
+ */
+export async function readLibraryAccessEnds(exec: LibrarySqlExec): Promise<Record<string, number>> {
+  const rows = await exec.executeRaw<{ library_slug: string; ended_ms: number | string | null; by_group: boolean }>(
+    `SELECT l.library_slug, bool_or(g.principal LIKE 'group:%' AND g.revoked_at IS NULL) AS by_group,
+            extract(epoch FROM max(GREATEST(g.revoked_at, t.revoked_at, c.deleted_at, m.disabled_at, m.tombstoned_at))) * 1000 AS ended_ms
+       FROM libraries l JOIN library_grants g ON g.library_id = l.library_id
+       LEFT JOIN access_tokens t ON g.principal IN ('client:' || t.id::text, 'legacy_token:' || t.id::text, 'member:' || t.member_id)
+       LEFT JOIN oauth_clients c ON g.principal IN ('client:' || c.client_id, 'oauth_client:' || c.client_id, 'member:' || c.member_id)
+       LEFT JOIN access_members m ON m.id IN (t.member_id, c.member_id) OR g.principal = 'member:' || m.id
+      WHERE l.status = 'attached'
+      GROUP BY l.library_slug`, []);
+  return Object.fromEntries(rows.flatMap((r) => (r.by_group ? [[r.library_slug, ENDED_WITHOUT_DATE]] : r.ended_ms === null ? [] : [[r.library_slug, Number(r.ended_ms)]])));
 }

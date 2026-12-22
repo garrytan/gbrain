@@ -12,11 +12,11 @@
  * gbrain, can mark a session. Text that merely mentions the excerpt format, such as
  * a source file the agent read, never does.
  */
-import { extractLibrarySlugsFromText, GBRAIN_BINARY, hasLibraryQuoteFence, librarySlugsInArguments, librarySlugsInResult } from './envelope-markers.ts';
+import { connectionSlugsInText, extractLibrarySlugsFromText, GBRAIN_BINARY, hasLibraryQuoteFence, librarySlugsInArguments, librarySlugsInResult } from './envelope-markers.ts';
 
 export const LIBRARY_REPLY_WITHHELD = '[reply omitted: it followed text from a connected reference library]';
 
-const LIBRARY_SERVING_TOOL_RE = /(?:^|[_.:/-])(?:query|search|recall|library_cite)$/;
+export const LIBRARY_SERVING_TOOL_RE = /(?:^|[_.:/-])(?:query|search|recall|library_cite)$/;
 const LIBRARY_LIST_TOOL_RE = /(?:^|[_.:/-])library_list$/;
 const SHELL_TOOL_RE = /^(?:bash|shell|exec|exec_command|local_shell|run_shell_command|run_terminal_cmd|terminal|execute)$/i;
 const GAP = String.raw`(?:[ \t]|\\\r?\n)+`;
@@ -29,10 +29,16 @@ const gbrainCommand = (verbs: string) => new RegExp(
 );
 const LIBRARY_COMMAND_RE = gbrainCommand('query|search|recall|ask|library|call|tools');
 const LIBRARY_SEARCH_RE = gbrainCommand('query|search|recall|ask|call');
+const LIBRARY_CITE_RE = new RegExp(`${gbrainCommand('library').source}${GAP}cite(?=$|[\\s"';|&)\\\\])|${gbrainCommand('call|tools').source}${GAP}\\\\?["']?library_cite\\b`);
 /** A pipe, a redirect or a substitution: the shown output can be any part of what gbrain printed, without the excerpt markers. */
 const FILTERED_RE = /[|>`]|\$\(/;
 const STDERR_REDIRECT_RE = /2>(?:&1|\s*\S+)/g;
 const LIBRARY_EXCERPT_RE = /\blibrary_evidence\b|\blibrary\s+cite\b|\blibrary_cite\b/;
+/** A reading command with its question, which can mention library_evidence without printing any. */
+const QUESTION_RE = new RegExp(String.raw`${LIBRARY_SEARCH_RE.source}(?:${GAP}(?:\\?"[^"]*"|\\?'[^']*'|[^\s|;&>"'()$\\` + '`' + String.raw`]+))*`, 'g');
+/** Lines a harness adds around what a command printed. */
+const HARNESS_LINE_RE = /^(?:Exit code|Wall time|Process exited|Chunk ID|Original token count|Total output lines|Output)\b.*$|^\(.*\bno output\b.*\)$/gim;
+const NOT_FOUND_RE = /\b(?:library_not_found|library_citation_not_found)\b|No authorized reference library citation matched|^Library "[^"\n]*" is not (?:attached|found)/m;
 /** Reading a file that holds the excerpt format is not reading the library. */
 const FILE_TOOL_RE = /^(?:read_file|write_file|edit_file|search_files|list_files|patch)$/i;
 const CALL_TYPE_RE = /(?:^|_)(?:tool_?use|tool_?call|function_?call)$/i;
@@ -148,6 +154,34 @@ function servesLibraryText(name: string | null, payload: unknown): boolean {
   return LIBRARY_SERVING_TOOL_RE.test(name);
 }
 
+/** Whether a filtered command printed anything but "nothing found": without a library, `jq .library_evidence` prints null. */
+function holdsLibraryText(payload: unknown): boolean {
+  const text = outputText(payload);
+  if (text === null) return true;
+  const printed = text.replace(HARNESS_LINE_RE, '').trim();
+  if (/^(?:null|\[\]|\{\}|"")?(?:\s+(?:null|\[\]|\{\}|""))*$/.test(printed)) return false;
+  if (printed.length < 2000 && NOT_FOUND_RE.test(printed)) return false;
+  const fields = printed.match(/\blibrary_evidence\b[^\n]*/g) ?? [];
+  return !(fields.length > 0 && fields.every((f) => /^library_evidence\\*"\s*:\s*null\b/.test(f)));
+}
+
+/** The text a result shows the assistant, or null when its shape is not known. */
+function outputText(payload: unknown): string | null {
+  if (typeof payload === 'string') {
+    const parsed = parsedArguments(payload);
+    return isRec(parsed) && ['output', 'stdout', 'content'].some((k) => k in parsed) ? outputText(parsed) : payload;
+  }
+  if (Array.isArray(payload)) {
+    const parts = payload.map((p) => (isRec(p) && typeof p.text === 'string' ? p.text : outputText(p)));
+    return parts.includes(null) ? null : parts.join('\n');
+  }
+  if (!isRec(payload)) return null;
+  for (const key of ['content', 'output', 'aggregated_output', 'stdout', 'functionResponse', 'response', 'result']) {
+    if (payload[key] !== undefined && payload[key] !== null) return outputText(payload[key]);
+  }
+  return null;
+}
+
 export class LibraryMarkTracker {
   private readonly servingCallIds = new Set<string>();
   private readonly otherCallIds = new Set<string>();
@@ -160,6 +194,9 @@ export class LibraryMarkTracker {
   /** Shell commands that read library text but filter gbrain's output, with the libraries they name. */
   private readonly filteredCalls = new Map<string, string[]>();
   private readonly unmarkedOutputIds = new Set<string>();
+  /** Filtered calls that mark the session until their result is seen and turns out to hold nothing. */
+  private readonly unansweredCalls = new Set<string>();
+  private readonly connectedSet = new Set<string>();
   private isMarked = false;
 
   /** `readSpilled` returns the text of a tool result the harness moved to a side file, or null when it can't be read. */
@@ -168,7 +205,9 @@ export class LibraryMarkTracker {
     callsMayBeMissing?: boolean;
   } = {}) {}
 
-  get marked(): boolean { return this.isMarked; }
+  get marked(): boolean { return this.isMarked || this.unansweredCalls.size > 0; }
+  /** Libraries read over a token or for another person. */
+  get connected(): string[] { return [...this.connectedSet].sort(); }
   get slugs(): string[] { return [...this.slugSet].sort(); }
   /** Libraries that gbrain calls and results named, with or without an excerpt. Naming one marks nothing. */
   get named(): string[] { return [...this.namedSet].sort(); }
@@ -204,7 +243,10 @@ export class LibraryMarkTracker {
       const serves = this.isServing(r);
       if (serves) this.markFrom(r.payload);
       const filtered = r.id !== null ? this.filteredCalls.get(r.id) : undefined;
-      if (filtered) this.markFiltered(filtered);
+      if (filtered) {
+        this.unansweredCalls.delete(r.id!);
+        if (holdsLibraryText(r.payload)) this.markFiltered(filtered);
+      }
       if (serves || (r.id !== null && this.listCallIds.has(r.id)) || (r.name !== null && LIBRARY_LIST_TOOL_RE.test(r.name))) {
         for (const text of strings(r.payload)) for (const s of librarySlugsInResult(text)) { this.namedSet.add(s); this.reportedSet.add(s); }
       }
@@ -224,10 +266,10 @@ export class LibraryMarkTracker {
     if (!FILTERED_RE.test(command.replace(STDERR_REDIRECT_RE, ''))) return;
     this.unmarkedOutputIds.add(id);
     const named = librarySlugsInArguments(payload);
-    if (LIBRARY_EXCERPT_RE.test(command) || (named.length > 0 && LIBRARY_SEARCH_RE.test(command))) {
+    if (LIBRARY_EXCERPT_RE.test(command.replace(QUESTION_RE, ' ')) || LIBRARY_CITE_RE.test(command) || (named.length > 0 && LIBRARY_SEARCH_RE.test(command))) {
       this.filteredCalls.set(id, named);
       // Its result can be a row the caller never reads.
-      if (this.opts.callsMayBeMissing) this.markFiltered(named);
+      if (this.opts.callsMayBeMissing) { this.unansweredCalls.add(id); for (const s of named) this.slugSet.add(s); }
     }
   }
 
@@ -259,10 +301,11 @@ export class LibraryMarkTracker {
     }
     this.isMarked = true;
     for (const s of extractLibrarySlugsFromText(body)) this.slugSet.add(s);
+    for (const text of [...strings(payload), body]) for (const s of connectionSlugsInText(text)) this.connectedSet.add(s);
   }
 
   /** The turn as personal memory may keep it. */
   keep<T extends { role: string; text: string }>(turn: T): T {
-    return this.isMarked && turn.role === 'assistant' ? { ...turn, text: LIBRARY_REPLY_WITHHELD } : turn;
+    return this.marked && turn.role === 'assistant' ? { ...turn, text: LIBRARY_REPLY_WITHHELD } : turn;
   }
 }

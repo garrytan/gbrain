@@ -13,6 +13,7 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import { withLocalScope } from '../../src/core/engine-scope.ts';
 import { fenceLibraryExcerpt } from '../../src/core/libraries/envelope.ts';
 import { readHostLibrarySlugs } from '../../src/core/libraries/host-access.ts';
+import { readOverConnection } from '../../src/core/libraries/envelope-markers.ts';
 import { LIBRARY_TEXT_REMOVED } from '../../src/core/libraries/prompt-scrub.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { createLibraryPromptGate, readLibrarySlugsForHost } from '../../src/libraries/openclaw-library-gate.ts';
@@ -109,6 +110,26 @@ for (const backend of testBackends()) {
     beforeEach(async () => {
       for (const key of ['access.owner_member', 'access.restrictions_present', 'mcp.stdio_member']) await engine.unsetConfig(key);
     });
+
+    test('a session that read a library over a token loses its text when that token does, although the host keeps access', async () => {
+      await attach('token-news');
+      await grantLibraryHost(engine, 'token-news', 'client:room-agent');
+      const start = Date.now() - T0;
+      const overToken = consulted('token-news', 'canvas', start).map((m) => (m.role === 'toolResult' ? { ...m, content: [{ type: 'text', text: readOverConnection(excerpt('token-news', 'Report of canvas-tents.')) }] } : m));
+      const own = consulted('token-news', 'canvas', start);
+      const [sid, ownSid] = [`agent:main:telegram:group:${nextSession()}`, nextSession()];
+      expect(JSON.stringify(await assemble(sid, overToken))).toContain('canvas-tents');
+      expect(JSON.stringify(await assemble(ownSid, own))).toContain('canvas-tents');
+
+      await revokeLibraryHost(engine, 'token-news', 'client:room-agent');
+      expect(JSON.stringify(await assemble(sid, overToken))).not.toContain('canvas-tents');
+      const summary: Msg = { role: 'compactionSummary', summary: 'They slept in canvas-tents.', content: 'They slept in canvas-tents.', timestamp: T0 + start + 60_000 };
+      expect(JSON.stringify(await assemble(sid, [summary, overToken[3]!]))).not.toContain('canvas-tents');
+      expect(JSON.stringify(await assemble(ownSid, own))).toContain('canvas-tents');
+
+      await grantLibraryHost(engine, 'token-news', 'client:room-agent');
+      expect(JSON.stringify(await assemble(sid, overToken))).toContain('canvas-tents');
+    }, 60_000);
 
     test('a follow-up after disconnect carries none of the library text, and the rest of the conversation is intact', async () => {
       await attach('camp-news');
@@ -423,6 +444,39 @@ describe('the library prompt gate', () => {
     expect(readdirSync(dir)).toHaveLength(2);
     answer = new Set();
     expect(JSON.stringify(await gate('active', [[again[3]!, { ...FOLLOW_UP, timestamp: at() }]]))).not.toContain('canvas-tents');
+  });
+
+  test('when the record of a session cannot be read or written, its replies and summary stay out until it can', async () => {
+    const compacted: Msg[] = [
+      { role: 'compactionSummary', summary: 'They slept in canvas-tents.', content: 'They slept in canvas-tents.', timestamp: T0 + 20 },
+      { role: 'assistant', content: [{ type: 'text', text: 'As I said, canvas-tents.' }], timestamp: T0 + 30 },
+      FOLLOW_UP,
+    ];
+    let readable = new Set(['camp-news']);
+    const gate = () => createLibraryPromptGate({ readSlugs: async () => readable, dir: () => dir });
+    await gate()('s', [consulted('camp-news', 'canvas')]);
+    readable = new Set();
+    const folder = join(dir, readdirSync(dir)[0]!);
+    const names = readdirSync(folder);
+    rmSync(folder, { recursive: true });
+    writeFileSync(folder, 'not a folder');
+    const [out] = await gate()('s', [compacted]);
+    expect(JSON.stringify(out)).not.toContain('canvas-tents');
+    expect(out!.at(-1)).toEqual(FOLLOW_UP);
+
+    rmSync(folder);
+    mkdirSync(folder);
+    for (const name of names) writeFileSync(join(folder, name), '');
+    readable = new Set(['camp-news']);
+    expect((await gate()('s', [compacted]))[0]).toEqual(compacted);
+
+    rmSync(dir, { recursive: true });
+    writeFileSync(dir, 'not a folder');
+    const unwritable = gate();
+    await unwritable('t', [consulted('camp-news', 'canvas')]);
+    rmSync(dir);
+    readable = new Set();
+    expect(JSON.stringify(await unwritable('t', [compacted]))).not.toContain('canvas-tents');
   });
 
   test('an unusable gbrain home never blocks a conversation', async () => {

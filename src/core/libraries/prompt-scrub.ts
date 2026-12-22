@@ -25,17 +25,19 @@ export function librarySlugsInMessages(messages: readonly ScrubMessage[]): Map<s
   return libraryUseInMessages(messages).excerpts;
 }
 
-/** The same, plus the libraries gbrain results report on without an excerpt, and every one that calls or results name. */
-export function libraryUseInMessages(messages: readonly ScrubMessage[]): { excerpts: Map<string, number>; reported: Map<string, number>; named: string[] } {
+/** The same, plus the libraries gbrain results report on without an excerpt, every one that calls or results name, and those read over a token or for another person. */
+export function libraryUseInMessages(messages: readonly ScrubMessage[]): { excerpts: Map<string, number>; reported: Map<string, number>; named: string[]; connected: Map<string, number> } {
   const tracker = new LibraryMarkTracker();
   const excerpts = new Map<string, number>();
   const reported = new Map<string, number>();
+  const connected = new Map<string, number>();
   messages.forEach((m, i) => {
     tracker.observe(m);
     for (const slug of tracker.slugs) if (!excerpts.has(slug)) excerpts.set(slug, i);
     for (const slug of tracker.reported) if (!reported.has(slug)) reported.set(slug, i);
+    for (const slug of tracker.connected) if (!connected.has(slug)) connected.set(slug, i);
   });
-  return { excerpts, reported, named: tracker.named };
+  return { excerpts, reported, named: tracker.named, connected };
 }
 
 export function writtenAt(m: ScrubMessage): number | null {
@@ -47,20 +49,26 @@ export function writtenAt(m: ScrubMessage): number | null {
 const isToolUse = (t: string) => /tool_?use$|tool_?call$|function_?call$/i.test(t);
 const isToolResult = (t: string) => /tool_?result$/i.test(t);
 
+/** What a call keeps next to its emptied arguments: enough to stay paired with its result, and the signature a provider needs to accept it. */
+const CALL_FIELDS = ['type', 'id', 'name', 'index', 'toolName', 'tool_name', 'toolCallId', 'tool_call_id', 'tool_use_id', 'call_id', 'thoughtSignature', 'thought_signature', 'cache_control'];
+/** What a removed reply keeps. Any other field, such as the model's reasoning, can hold the text again. */
+const REPLY_FIELDS = ['type', 'role', 'id', 'name', 'timestamp', 'api', 'provider', 'model', 'usage', 'stopReason', 'stop_reason', 'cache_control'];
+const only = (r: Rec, fields: readonly string[]): Rec => Object.fromEntries(fields.filter((k) => k in r).map((k) => [k, r[k]]));
+
 function emptyArguments(call: Rec): Rec {
   const blank = (v: unknown) => (typeof v === 'string' ? '{}' : {});
   return {
-    ...call,
+    ...only(call, CALL_FIELDS),
     ...('input' in call ? { input: blank(call.input) } : {}),
     ...('arguments' in call ? { arguments: blank(call.arguments) } : {}),
     ...('args' in call ? { args: blank(call.args) } : {}),
-    ...(isRec(call.function) ? { function: { ...call.function, arguments: '{}' } } : {}),
+    ...(isRec(call.function) ? { function: { ...only(call.function, ['name']), arguments: '{}' } } : {}),
   };
 }
 
-/** Drops text and signed thinking; keeps every tool call and its id so results still pair with it. */
+/** Drops text and thinking wherever the harness keeps it; keeps every tool call and its id so results still pair with it. */
 function withoutAssistantText(m: ScrubMessage): ScrubMessage {
-  const next: ScrubMessage = { ...m };
+  const next = only(m, REPLY_FIELDS) as ScrubMessage;
   if (Array.isArray(m.content)) {
     const calls = m.content.filter(isCallPart).map(emptyArguments);
     next.content = [{ type: 'text', text: LIBRARY_TEXT_REMOVED }, ...calls];
@@ -71,6 +79,7 @@ function withoutAssistantText(m: ScrubMessage): ScrubMessage {
     const list = m[key];
     if (Array.isArray(list)) next[key] = list.map((c) => (isRec(c) ? emptyArguments(c) : c));
   }
+  if (isRec(m.function_call)) next.function_call = emptyArguments(m.function_call);
   return next;
 }
 
@@ -122,7 +131,7 @@ export function withoutNamedArguments<T extends ScrubMessage>(m: T, slugs: reado
 
 /** What a removed result keeps: enough to stay paired with its call. Any other field can hold the text again. */
 const RESULT_FIELDS = ['type', 'role', 'id', 'name', 'toolName', 'tool_name', 'toolCallId', 'tool_call_id', 'tool_use_id', 'call_id', 'isError', 'is_error', 'timestamp', 'cache_control'];
-const bareResult = (r: Rec, content: unknown): Rec => ({ ...Object.fromEntries(RESULT_FIELDS.filter((k) => k in r).map((k) => [k, r[k]])), content });
+const bareResult = (r: Rec, content: unknown): Rec => ({ ...only(r, RESULT_FIELDS), content });
 
 function withoutResults(m: ScrubMessage, gone: (part: unknown) => boolean): ScrubMessage {
   if (m.role === 'user' && Array.isArray(m.content)) {

@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { gbrainPath, loadConfig } from '../core/config.ts';
 import { getDirectPostgresEngine, isPostgres } from '../core/context/reflex.ts';
 import { hookResolveSocketForConfig, IPC_UNAVAILABLE, readIpcSecretForConfig, requestContextPack } from '../core/context/resolve-ipc.ts';
+import { readLibraryAccessEnds } from '../core/engine-sql/libraries.ts';
 import { readHostLibrarySlugsWithoutServe } from '../core/libraries/host-access.ts';
 import { isSummaryRole, libraryUseInMessages, removeRevokedLibraryText, type ScrubMessage, withoutNamedArguments, writtenAt } from '../core/libraries/prompt-scrub.ts';
 
@@ -22,13 +23,23 @@ const RECORD_TTL_MS = 90 * 24 * 60 * 60 * 1000;
  * One library whose text, title or coverage entered a session: when that was first written (null when
  * the message carried no time), and when its loss of access was first seen.
  */
-interface UsedLibrary { firstAt: number | null; lostAt?: number }
+interface UsedLibrary {
+  firstAt: number | null;
+  lostAt?: number;
+  /** When it was first read over a token or for another person (null: no time known). */
+  connectedAt?: number | null;
+}
 
-/** The libraries this host may read now, or null when that can't be determined. */
-export type ReadLibrarySlugs = () => Promise<ReadonlySet<string> | null>;
+/** The libraries this host may read now, with when someone else last lost access to each. */
+export type ReadableLibraries = ReadonlySet<string> & { accessEnds?: Readonly<Record<string, number>> };
+/** Null when that can't be determined. */
+export type ReadLibrarySlugs = () => Promise<ReadableLibraries | null>;
 
-export async function readLibrarySlugsForHost(): Promise<ReadonlySet<string> | null> {
-  const lookup = async (): Promise<ReadonlySet<string> | null> => {
+/** Clocks of the host and the database can differ, and a result is written after it was read. */
+const CLOCK_SLACK_MS = 5 * 60 * 1000;
+
+export async function readLibrarySlugsForHost(): Promise<ReadableLibraries | null> {
+  const lookup = async (): Promise<ReadableLibraries | null> => {
     const cfg = loadConfig();
     const member = process.env.GBRAIN_ENFORCED_MEMBER;
     const enforced = member === undefined ? {} : { enforcedMember: member };
@@ -37,12 +48,12 @@ export async function readLibrarySlugsForHost(): Promise<ReadonlySet<string> | n
     const socket = secret ? await hookResolveSocketForConfig(cfg, process.env.GBRAIN_SOURCE) : null;
     if (secret && socket) {
       const res = await requestContextPack(socket, { secret, librarySlugsOnly: true, ...enforced });
-      if (res !== IPC_UNAVAILABLE && 'ok' in res && res.ok && res.block?.librarySlugs) return new Set(res.block.librarySlugs);
+      if (res !== IPC_UNAVAILABLE && 'ok' in res && res.ok && res.block?.librarySlugs) return Object.assign(new Set(res.block.librarySlugs), { accessEnds: res.block.libraryAccessEnds ?? {} });
     }
     if (!isPostgres(cfg)) return null;
     const engine = await getDirectPostgresEngine(cfg);
     const slugs = engine ? await readHostLibrarySlugsWithoutServe(engine, enforced) : null;
-    return slugs && new Set(slugs);
+    return slugs && Object.assign(new Set(slugs), { accessEnds: slugs.length > 0 ? await readLibraryAccessEnds(engine!) : {} });
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -63,15 +74,21 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
   const now = deps.now ?? Date.now;
   const sessionDir = (sessionId: string) => join(dir(), createHash('sha256').update(sessionId).digest('hex').slice(0, 32));
 
+  /** What this process saw each session use, for when its folder can't be written or read. */
+  const seenHere = new Map<string, Set<string>>();
+
   /**
-   * One empty file per fact, named `<slug>.<first|lost>.<time>`, and the earliest time wins:
+   * One empty file per fact, named `<slug>.<first|conn|lost>.<time>`, and the earliest time wins:
    * overlapping calls and processes on one session can add facts but never undo each other's.
    */
-  const save = (sessionId: string, slug: string, fact: 'first' | 'lost', at: number | null): void => {
+  const save = (sessionId: string, slug: string, fact: Fact, at: number | null): void => {
+    const name = `${slug}.${fact}.${at === null ? 'unknown' : Math.max(0, Math.floor(at))}`;
+    // A loss kept here could outlive the access that came back, so an unsaved one is found again on the next call.
+    if (fact !== 'lost') seenHere.set(sessionId, (seenHere.get(sessionId) ?? new Set()).add(name));
     try {
       const folder = sessionDir(sessionId);
       mkdirSync(folder, { recursive: true, mode: 0o700 });
-      writeFileSync(join(folder, `${slug}.${fact}.${at === null ? 'unknown' : Math.max(0, Math.floor(at))}`), '', { mode: 0o600 });
+      writeFileSync(join(folder, name), '', { mode: 0o600 });
       pruneRecords(dir(), now() - RECORD_TTL_MS);
     } catch (err) {
       console.warn(`[gbrain-context] could not save which reference libraries this session used: ${(err as Error).message}`);
@@ -86,26 +103,35 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
       console.warn(`[gbrain-context] could not save which reference libraries this session used: ${(err as Error).message}`);
     }
   };
-  const load = (sessionId: string): Map<string, UsedLibrary> => {
+  const load = (sessionId: string): { records: Map<string, UsedLibrary>; unreadable: boolean } => {
+    const here = [...seenHere.get(sessionId) ?? []];
     try {
       const folder = sessionDir(sessionId);
-      const records = readRecords(folder);
-      if (records.size > 0) markFolderUsed(folder, new Date(now()));
-      return records;
+      const names = recordNames(folder);
+      if (names.length > 0) markFolderUsed(folder, new Date(now()));
+      return { records: recordsOf([...names, ...here]), unreadable: false };
     } catch (err) {
       console.warn(`[gbrain-context] could not read which reference libraries this session used: ${(err as Error).message}`);
-      return new Map();
+      return { records: recordsOf(here), unreadable: anyRecords() };
+    }
+  };
+  /** Without a folder no session here ever used a library, so nothing is held back. */
+  const anyRecords = (): boolean => {
+    try {
+      return statSync(dir(), { throwIfNoEntry: false }) !== undefined;
+    } catch { // silent-read-ok: the gbrain folder itself can't be opened, so this brain can't be read at all
+      return false;
     }
   };
 
   /** A session without an id keeps no record: its visible excerpts are still checked on every call. */
   return async function removeLostLibraryText<T extends ScrubMessage>(sessionId: string | null, lists: T[][]): Promise<T[][]> {
     const messages = lists[0] ?? [];
-    const { excerpts, reported, named } = libraryUseInMessages(messages);
+    const { excerpts, reported, named, connected } = libraryUseInMessages(messages);
     // A library list or a coverage notice counts like an excerpt: a later reply can repeat its title and dates.
     const seen = new Map(reported);
     for (const [slug, i] of excerpts) seen.set(slug, Math.min(i, reported.get(slug) ?? i));
-    const recorded = sessionId ? load(sessionId) : new Map<string, UsedLibrary>();
+    const { records: recorded, unreadable } = sessionId ? load(sessionId) : { records: new Map<string, UsedLibrary>(), unreadable: false };
     const used = new Map(recorded);
     for (const [slug, i] of seen) {
       const before = used.get(slug);
@@ -116,12 +142,21 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
       used.set(slug, first);
       if (sessionId) save(sessionId, slug, 'first', at);
     }
+    for (const [slug, i] of connected) {
+      const before = used.get(slug)!;
+      const at = writtenAt(messages[i]!);
+      if (before.connectedAt === null || (before.connectedAt !== undefined && at !== null && at >= before.connectedAt)) continue;
+      used.set(slug, { ...before, connectedAt: at });
+      if (sessionId) save(sessionId, slug, 'conn', at);
+    }
     const onlyNamed = named.filter((slug) => !used.has(slug));
-    if (used.size === 0 && onlyNamed.length === 0) return lists;
+    if (used.size === 0 && onlyNamed.length === 0 && !unreadable) return lists;
     const readable = await readSlugs();
     const cuts: Array<{ slug: string; from: number; lostAt: number }> = [];
-    for (const [slug, { firstAt, lostAt }] of used) {
-      if (readable?.has(slug)) {
+    // Which libraries it used is unknown, so every reply and summary could repeat a lost one.
+    if (unreadable) cuts.push({ slug: '', from: 0, lostAt: now() });
+    for (const [slug, { firstAt, lostAt, connectedAt }] of used) {
+      if (readable?.has(slug) && !endedSince(readable.accessEnds?.[slug], connectedAt)) {
         if (sessionId && lostAt !== undefined) clearLoss(sessionId, slug);
         continue;
       }
@@ -152,26 +187,40 @@ function firstPossibleReply(messages: readonly ScrubMessage[], firstAt: number |
   return newer < 0 ? afterOlder : Math.min(newer, afterOlder);
 }
 
-function readRecords(folder: string): Map<string, UsedLibrary> {
-  let names: string[];
+/** Whether the token or person this session read it as may be the one who lost access: only a loss after that reading can be. */
+const endedSince = (endedAt: number | undefined, connectedAt: number | null | undefined): boolean =>
+  endedAt !== undefined && connectedAt !== undefined && (connectedAt === null || endedAt >= connectedAt - CLOCK_SLACK_MS);
+
+function recordNames(folder: string): string[] {
   try {
-    names = readdirSync(folder);
+    return readdirSync(folder);
   } catch (err) {
-    if ((err as { code?: string } | null)?.code === 'ENOENT') return new Map();
+    if ((err as { code?: string } | null)?.code === 'ENOENT') return [];
     throw err;
   }
-  const firsts = new Map<string, number>();
-  const losses = new Map<string, number>();
+}
+
+type Fact = 'first' | 'conn' | 'lost';
+
+function recordsOf(names: readonly string[]): Map<string, UsedLibrary> {
+  const times: Record<Fact, Map<string, number>> = { first: new Map(), conn: new Map(), lost: new Map() };
+  const slugs = new Set<string>();
   for (const name of names) {
-    const [, slug, fact, time] = /^(.+)\.(first|lost)\.(\d+|unknown)$/.exec(name) ?? [];
+    const [, slug, fact, time] = /^(.+)\.(first|conn|lost)\.(\d+|unknown)$/.exec(name) ?? [];
     if (!slug) continue;
-    const times = fact === 'first' ? firsts : losses;
-    times.set(slug, Math.min(time === 'unknown' ? UNKNOWN_START : Number(time), times.get(slug) ?? Number.POSITIVE_INFINITY));
+    slugs.add(slug);
+    const of = times[fact as Fact];
+    of.set(slug, Math.min(time === 'unknown' ? UNKNOWN_START : Number(time), of.get(slug) ?? Number.POSITIVE_INFINITY));
   }
-  return new Map([...new Set([...firsts.keys(), ...losses.keys()])].sort().map((slug) => {
-    const first = firsts.get(slug) ?? UNKNOWN_START;
-    const lostAt = losses.get(slug);
-    return [slug, { firstAt: first === UNKNOWN_START ? null : first, ...(lostAt === undefined ? {} : { lostAt }) }];
+  const known = (at: number) => (at === UNKNOWN_START ? null : at);
+  return new Map([...slugs].sort().map((slug) => {
+    const lostAt = times.lost.get(slug);
+    const connectedAt = times.conn.get(slug);
+    return [slug, {
+      firstAt: known(times.first.get(slug) ?? UNKNOWN_START),
+      ...(lostAt === undefined ? {} : { lostAt }),
+      ...(connectedAt === undefined ? {} : { connectedAt: known(connectedAt) }),
+    }];
   }));
 }
 

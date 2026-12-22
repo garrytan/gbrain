@@ -762,7 +762,9 @@ export const hermesAdapter: TranscriptAdapter = {
         const orderByTs =
           "ORDER BY CASE WHEN typeof(timestamp) IN ('integer', 'real') AND timestamp > 0 THEN 0 ELSE 1 END, timestamp, id";
         // Hermes moves long results to a file and leaves its path; the excerpt can be in that file.
-        const libraryRows = ["%" + LIBRARY_QUOTE_HEADER_PREFIX + "%", '%saved to%', '%cache/pruned/%', '%cache\\pruned\\%'].map((p) => "content LIKE '" + p + "'").join(' OR ');
+        const libraryRows = ["%" + LIBRARY_QUOTE_HEADER_PREFIX + "%", '%saved to%', '%cache/pruned/%', '%cache\\pruned\\%', '%library_evidence%: null%'].map((p) => "content LIKE '" + p + "'").join(' OR ')
+          // A short one can say that a filtered gbrain command printed nothing.
+          + ' OR length(content) <= 400';
         const msgSql = toolColumns
           ? 'SELECT role, content, timestamp, tool_call_id, tool_name, ' + toolCallsExpr + ', ' + displayKindExpr + ', ' + messageUidExpr + ', ' + compressedSummaryExpr + ' FROM messages WHERE session_id = ? ' +
             "AND (role IN ('user','assistant') OR (role = 'tool' AND (tool_name = 'clarify' OR " + libraryRows + "))) " + orderByTs

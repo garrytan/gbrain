@@ -37,6 +37,7 @@ import {
 import { recordLibrarySessionTaintSafe } from '../core/engine-sql/libraries.ts';
 import { BUILTIN_LIBRARY_ADAPTERS } from '../core/libraries/adapters/builtin.ts';
 import { parseCitationId } from '../core/libraries/citation-id.ts';
+import { readOverConnection } from '../core/libraries/envelope-markers.ts';
 import {
   filterAuthorizedLibraryPins,
   resolveAuthorizedLibraries,
@@ -869,6 +870,7 @@ export async function searchLibrariesHost(
     },
   });
 
+  if (input.caller.overConnection) for (const it of bundle.items) it.excerpt = readOverConnection(it.excerpt);
   if (input.sessionId && bundle.items.length > 0) {
     const quoted = [...new Set(bundle.items.map((it) => it.library_slug))];
     await Promise.all(quoted.map((slug) => recordLibrarySessionTaintSafe(engine, input.sessionId!, slug)));
@@ -965,6 +967,7 @@ export async function reopenCitationHost(
   if (input.sessionId) {
     await recordLibrarySessionTaintSafe(engine, input.sessionId, lib.library_slug);
   }
+  if (input.caller.overConnection) reopened.excerpt = readOverConnection(reopened.excerpt);
   return reopened;
 }
 

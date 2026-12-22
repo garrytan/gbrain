@@ -37,6 +37,8 @@ export interface LibraryCallerDescriptor {
   /** Whether the owner's connection was limited to part of the brain, asked only when a library is attached: it then opens only libraries granted to it. */
   narrowedOwner?: () => Promise<boolean>;
   restricted: boolean;
+  /** The reader is a token or another person, not the host's own session: losing access can then leave the host's untouched. */
+  overConnection?: boolean;
 }
 
 function toIsoString(v: unknown): string {
@@ -95,7 +97,14 @@ function authPrincipals(auth?: AuthInfo): string[] {
 /**
  * Derive the caller descriptor from OperationContext + live AsyncLocalStorage CallerAccess.
  */
-export function resolveLibraryCaller(
+export function resolveLibraryCaller(ctx: Parameters<typeof libraryCaller>[0]): LibraryCallerDescriptor {
+  const caller = libraryCaller(ctx);
+  const access = currentCallerAccess();
+  const host = caller.isTrustedLocalCli || (ctx.transport === 'stdio' && !ctx.auth && !access.audience?.length && !access.actor);
+  return host ? caller : { ...caller, overConnection: true };
+}
+
+function libraryCaller(
   ctx: Pick<OperationContext, 'remote' | 'auth'> & {
     transport?: string;
     stdioMember?: string;

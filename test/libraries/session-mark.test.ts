@@ -188,6 +188,30 @@ describe.each(LANES)('%s', (_name, read) => {
     expect(out).not.toContain(LIBRARY_REPLY_WITHHELD);
   });
 
+  test('keeps replies when a filtered gbrain command only mentions library evidence or finds none', async () => {
+    for (const [command, printed] of [
+      ['gbrain query "how does library_evidence work" | head -20', 'Alice Example wrote a note about it.'],
+      ["gbrain search --limit 5 'library_evidence and library_cite' 2>&1 | tail -3", 'Alice Example wrote a note about it.'],
+      ["gbrain query \"camps\" --json | jq '.library_evidence'", 'null'],
+      ["gbrain query camps --json | jq '{results, library_evidence}'", '{\n  "results": [{"slug": "notes/camps"}],\n  "library_evidence": null\n}'],
+      ['gbrain query camps --json | grep library_evidence', ''],
+      ['gbrain library cite cit:v1:none:0123456789abcdef:x:y 2>&1 | head -5', 'Error [library_citation_not_found]: No authorized reference library citation matched that ID.'],
+    ] as const) {
+      const out = (await read(session('Bash', { command }, printed))).join('\n');
+      expect([command, out.includes(PARAPHRASE), out.includes(LIBRARY_REPLY_WITHHELD)]).toEqual([command, true, false]);
+    }
+    for (const [command, printed] of [
+      ['gbrain query "how does library_evidence work" --json | jq -r .library_evidence.items[0].excerpt', 'In tents.'],
+      ['gbrain query "camps" --json > out.json; jq .library_evidence out.json', 'In tents.'],
+      ['gbrain library cite cit:v1:camp-news:0123456789abcdef:x:y | tail -1', 'In tents.'],
+      ["gbrain call library_cite '{}' | tail -1", 'In tents.'],
+      ['python3 -c \'import os; print(os.popen("gbrain query camps --json | cat").read().split("library_evidence")[1])\'', 'In tents.'],
+    ] as const) {
+      const out = (await read(session('Bash', { command }, printed))).join('\n');
+      expect([command, out.includes(PARAPHRASE)]).toEqual([command, false]);
+    }
+  });
+
   test('covers the gbrain CLI run from a shell, and no other shell command', async () => {
     const viaCli = (await read(session('Bash', { command: 'gbrain query "camps" --json' }, EXCERPT))).join('\n');
     expect(viaCli).not.toContain(PARAPHRASE);
@@ -397,6 +421,12 @@ describe('Hermes', () => {
     const path = hermesDb([{ id: 'h-filter', steps: [{ user: 'Where did people sleep?' }, { assistant: 'Looking it up.' }, { call: 'terminal', input: {}, result: 'In tents.' }, { assistant: PARAPHRASE }] }]);
     const calls = JSON.stringify([{ id: 'h2', type: 'function', function: { name: 'terminal', arguments: JSON.stringify({ command: 'gbrain query camps --json | jq -r .library_evidence.items[0].excerpt' }) } }]);
     expect(await afterEdit(path, 'ALTER TABLE messages ADD COLUMN tool_calls TEXT', `UPDATE messages SET tool_calls = '${calls}' WHERE content = 'Looking it up.'`)).not.toContain(PARAPHRASE);
+  });
+
+  test('a filtered gbrain command that found nothing in a library keeps the replies', async () => {
+    const path = hermesDb([{ id: 'h-none', steps: [{ user: 'Where did people sleep?' }, { assistant: 'Looking it up.' }, { call: 'terminal', input: {}, result: '{"output": "null", "exit_code": 0, "error": null}' }, { assistant: PARAPHRASE }] }]);
+    const calls = JSON.stringify([{ id: 'h2', type: 'function', function: { name: 'terminal', arguments: JSON.stringify({ command: 'gbrain query camps --json | jq .library_evidence' }) } }]);
+    expect(await afterEdit(path, 'ALTER TABLE messages ADD COLUMN tool_calls TEXT', `UPDATE messages SET tool_calls = '${calls}' WHERE content = 'Looking it up.'`)).toContain(PARAPHRASE);
   });
 
   test('keeps replies after a coverage notice or a file read', async () => {

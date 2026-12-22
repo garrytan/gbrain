@@ -5,8 +5,9 @@
  * skills follow the rule `remember` has always had: gbrain keeps no copy that would outlive
  * access to the library. Notes in the assistant's own words, with or without a citation, pass.
  */
-import type { Operation } from '../ops/contract.ts';
-import { extractLibrarySlugsFromText, hasLibraryQuoteFence } from './envelope-markers.ts';
+import type { Operation, OperationContext } from '../ops/contract.ts';
+import { extractLibrarySlugsFromText, hasLibraryQuoteFence, withoutQuoteMarker } from './envelope-markers.ts';
+import { LIBRARY_SERVING_TOOL_RE } from './session-mark.ts';
 
 /**
  * `remember` and `memory_write` take an explicit promotion and check it themselves; `extract_facts` cuts the excerpt
@@ -17,20 +18,31 @@ const CHECKED_ELSEWHERE = new Set([
   'submit_job', 'submit_agent', 'send_job_message', 'replay_job', 'request_tools',
 ]);
 
-function quotedSlugs(value: unknown, found: Set<string>, depth = 0): Set<string> {
-  if (typeof value === 'string') {
-    if (hasLibraryQuoteFence(value)) for (const slug of extractLibrarySlugsFromText(value)) found.add(slug);
-  } else if (value && typeof value === 'object' && depth < 6) {
-    for (const v of Object.values(value)) quotedSlugs(v, found, depth + 1);
+/** Every string at any depth, keys included. */
+function quotedSlugs(root: unknown): string[] {
+  const found = new Set<string>();
+  const visited = new Set<object>();
+  const left: unknown[] = [root];
+  while (left.length > 0) {
+    const value = left.pop();
+    if (typeof value === 'string') {
+      if (hasLibraryQuoteFence(value)) for (const slug of extractLibrarySlugsFromText(value)) found.add(slug);
+    } else if (value && typeof value === 'object' && !visited.has(value)) {
+      visited.add(value);
+      for (const [k, v] of Object.entries(value)) left.push(k, v);
+    }
   }
-  return found;
+  return [...found];
 }
+
+const libraryKnown = async (ctx: OperationContext, slugs: readonly string[]) =>
+  (await import('../engine-sql/libraries.ts')).anyLibraryKnown(ctx.engine, slugs);
 
 export function withLibraryTextGuard(op: Operation, handler: Operation['handler']): Operation['handler'] {
   if (op.mutating !== true || CHECKED_ELSEWHERE.has(op.name)) return handler;
   return async (ctx, params) => {
-    const slugs = [...quotedSlugs(params, new Set())];
-    if (slugs.length > 0 && await (await import('../engine-sql/libraries.ts')).anyLibraryKnown(ctx.engine, slugs)) {
+    const slugs = quotedSlugs(params);
+    if (slugs.length > 0 && await libraryKnown(ctx, slugs)) {
       throw (await import('../ops/contract.ts')).opError(
         'library_promotion_forbidden',
         `${op.name} was refused because its text quotes an excerpt from a reference library (${slugs.join(', ')}). Nothing was saved.`,
@@ -39,4 +51,28 @@ export function withLibraryTextGuard(op: Operation, handler: Operation['handler'
     }
     return handler(ctx, params);
   };
+}
+
+/**
+ * A page can hold the excerpt format without any library behind it, such as a note about gbrain. Found by a search, it
+ * would cost the conversation every later reply, so the marker of a library this brain never had is rewritten.
+ */
+export function withOwnQuotesUnmarked(op: Operation, handler: Operation['handler']): Operation['handler'] {
+  if (op.mutating === true || !LIBRARY_SERVING_TOOL_RE.test(op.name)) return handler;
+  return async (ctx, params) => {
+    const result = await handler(ctx, params);
+    const unknown: string[] = [];
+    for (const slug of quotedSlugs(result)) if (!await libraryKnown(ctx, [slug])) unknown.push(slug);
+    return unknown.length > 0 ? rewriteStrings(result, (text) => withoutQuoteMarker(text, unknown)) : result;
+  };
+}
+
+function rewriteStrings(value: unknown, rewrite: (text: string) => string): unknown {
+  if (typeof value === 'string') return rewrite(value);
+  if (!value || typeof value !== 'object') return value;
+  for (const [k, v] of Object.entries(value)) {
+    const next = rewriteStrings(v, rewrite);
+    if (next !== v) (value as Record<string, unknown>)[k] = next;
+  }
+  return value;
 }

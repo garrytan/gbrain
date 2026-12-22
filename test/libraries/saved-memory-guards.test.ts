@@ -30,6 +30,8 @@ const WRITES: Array<[string, (text: string) => Record<string, unknown>]> = [
   ['takes_add', (t) => ({ slug: 'notes/base', claim: t, kind: 'fact', holder: 'world' })],
   ['add_timeline_entry', (t) => ({ slug: 'notes/base', date: '2026-01-02', summary: 'Read about camps', detail: t })],
   ['add_link', (t) => ({ from: 'notes/base', to: 'notes/base', link_type: 'mentions', context: t })],
+  ['put_raw_data', (t) => ({ slug: 'notes/base', source: 'synthetic', data: Array.from({ length: 40 }).reduce<unknown>((inner) => ({ inner }), t) })],
+  ['put_raw_data', (t) => ({ slug: 'notes/base', source: 'synthetic', data: { [t]: 1 } })],
   ['upload_page_part', (t) => ({ upload_id: randomUUID(), part: 0, text: t, part_sha256: '0'.repeat(64) })],
 ];
 
@@ -59,6 +61,13 @@ for (const backend of testBackends()) {
       await candidate('Where were the refugee camps?');
       await awaitPendingEvalCaptures();
       expect(await savedQuestions()).toEqual(['Where were the refugee camps?']);
+    });
+
+    test('a page about the excerpt format, found by a search, is no library excerpt until that library exists', async () => {
+      const found = await call('search', { query: 'Synthetic report tents park' });
+      expect(found.text).toContain('Synthetic report of tents');
+      expect(found.text).not.toContain('[gbrain-library-quote library=');
+      expect((await call('get_page', { slug: 'notes/format' })).text).toContain('[gbrain-library-quote library=camp-news');
     });
 
     test('with one attached, every write that quotes it is refused and saves nothing', async () => {
@@ -117,6 +126,22 @@ describe('facts taken from saved text', () => {
     seen.length = 0;
     expect(await extractFactsFromTurnWithOutcome({ turnText: EXCERPT, source: 'test:libraries' })).toEqual({ ok: true, facts: [] });
     expect(seen).toEqual([]);
+  });
+
+  test('an excerpt someone reformatted is removed whole, and the text around it stays', () => {
+    const lines = EXCERPT.split('\n');
+    const reformatted = {
+      quoted: lines.map((l) => `> ${l}`), 'quoted twice': lines.map((l) => `> > ${l}`), indented: lines.map((l) => `    ${l}`),
+      'in a list': lines.map((l, i) => (i === 0 ? `- ${l}` : `  ${l}`)), 'in a numbered list': lines.map((l, i) => (i === 0 ? `2. ${l}` : `   ${l}`)),
+      'spaced out': [lines[0]!, '', ...lines.slice(1)], 'quoted and spaced out': lines.flatMap((l) => [`> ${l}`, '>']),
+      'trailing spaces': lines.map((l) => `${l}  `), 'other fence': lines.map((l) => l.replace(/^`+/, '~~~')),
+      'fence on the header line': [`${lines[0]} \`\`\`text`, ...lines.slice(2)], 'no fence': [lines[0]!, ...lines.slice(2, -1)],
+      'windows line endings': lines.map((l) => `> ${l}\r`),
+    };
+    for (const [how, changed] of Object.entries(reformatted)) {
+      const out = withoutLibraryText(['Alice Example moved to Lisbon.', '', ...changed, '', 'She likes window seats.'].join('\n'));
+      expect([how, out.replace(/[\s>]+/g, ' ')]).toEqual([how, 'Alice Example moved to Lisbon. She likes window seats.']);
+    }
   });
 
   test('an excerpt with its own code fences, a cut-off one and an escaped one are all removed; other text is untouched', () => {

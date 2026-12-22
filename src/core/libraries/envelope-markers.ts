@@ -26,12 +26,46 @@ export const hasLibraryQuoteFence = containsLibraryQuoteEnvelope;
 
 const LIBRARY_QUOTE_BLOCK_RE = /\[gbrain-library-quote\s+library=[^\]\n]*\]\r?\n(`{3,})text\r?\n[\s\S]*?(?:\r?\n\1(?!`)|$(?![\s\S]))/g;
 const LIBRARY_TEXT_LINE_RE = /^.*(?:\[gbrain-library-quote\s+library=|\bcit:v1:[a-z0-9]).*$\n?/gm;
+/** What Markdown puts before a line of a quote or a list item. */
+const MARGIN_RE = /^(?:[\s>]|[-*+]\s|\d+[.)]\s)*/;
 
 /** The text without quoted library excerpts and without the lines that cite one, so nothing an archive says is read as a fact about the user. */
 export function withoutLibraryText(text: string): string {
   if (!text || !(text.includes(LIBRARY_QUOTE_HEADER_PREFIX) || text.includes('cit:v1:'))) return text;
-  return text.replace(LIBRARY_QUOTE_BLOCK_RE, '').replace(LIBRARY_TEXT_LINE_RE, '');
+  return withoutReformattedQuotes(text.replace(LIBRARY_QUOTE_BLOCK_RE, '')).replace(LIBRARY_TEXT_LINE_RE, '');
 }
+
+/** Excerpts someone indented, put in a quote or a list, or spaced out. One that lost its fence ends at the next blank line. */
+function withoutReformattedQuotes(text: string): string {
+  if (!containsLibraryQuoteEnvelope(text)) return text;
+  const lines = text.split('\n');
+  const content = (i: number) => lines[i]!.replace(MARGIN_RE, '').trimEnd();
+  const kept: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!containsLibraryQuoteEnvelope(lines[i]!)) { kept.push(lines[i]!); continue; }
+    let open = i + 1;
+    while (open < lines.length && content(open) === '') open++;
+    const fence = /(`{3,}|~{3,})\w*$/.exec(content(i))?.[1] ?? (open < lines.length ? /^(`{3,}|~{3,})/.exec(content(open))?.[1] : undefined);
+    if (fence !== undefined) {
+      const onHeader = /(`{3,}|~{3,})\w*$/.test(content(i));
+      i = onHeader ? i + 1 : open + 1;
+      const closes = (line: string) => line.length >= fence.length && line === fence[0]!.repeat(line.length);
+      while (i < lines.length && !closes(content(i))) i++;
+    } else if (content(i).startsWith(LIBRARY_QUOTE_HEADER_PREFIX)) {
+      while (i + 1 < lines.length && content(i + 1) !== '') i++;
+    }
+  }
+  return kept.join('\n');
+}
+
+/** Marks an excerpt served to a token, or for another person, whose access is not the host's own. */
+export const readOverConnection = (excerpt: string): string => excerpt.replace(/^(\[gbrain-library-quote [^\]\n]*)\]/, '$1 reader=connection]');
+const CONNECTION_QUOTE_SLUG_RE = /\[gbrain-library-quote\s+library=([a-z0-9][a-z0-9_-]{0,63})\b[^\]\n]*\sreader=connection\]/g;
+export const connectionSlugsInText = (text: string): string[] => [...new Set([...text.matchAll(CONNECTION_QUOTE_SLUG_RE)].map((m) => m[1]!))];
+
+/** The same text with the quote marker of these libraries written so that it no longer counts as an excerpt. */
+export const withoutQuoteMarker = (text: string, slugs: readonly string[]): string =>
+  text.replace(LIBRARY_QUOTE_SLUG_RE, (whole, slug: string) => (slugs.includes(slug) ? whole.replace('[gbrain-library-quote', '[gbrain-library-quote:') : whole));
 
 export function containsLibraryRenderBlock(text: string): boolean {
   if (!text) return false;
