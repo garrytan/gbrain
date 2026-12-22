@@ -53,7 +53,7 @@ import { copyWriteAdvisoryMarkers, withLiveDanglingLinks } from './page-advisori
 import { ADMISSION_SOURCE_SQL, cachedPreadmitBrain, dropPreadmitCache, preadmitReads, preadmitRecheckFailed } from './preadmit-cache.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import { EXISTING_PAGE_OPERATIONS, refuseLegacySpelling, storedWriteSlug } from './legacy-slug-put.ts';
-import { holdsSummarizedToolCalls, isQuotedPageType, quotesTier, unquoteTranscriptText } from '../search/transcript-quote.ts';
+import { holdsSummarizedToolCalls, isQuotedPageType, opensReadQuote, quotesTier, unquoteTranscriptText } from '../search/transcript-quote.ts';
 import { isOperatorAuthoredMeetingEdition } from '../search/operator-meetings.ts';
 import { readStoredBody } from '../facts/file-body-guard.ts';
 import { isMirrorOnlyPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
@@ -419,7 +419,12 @@ function unquotedStrings(value: unknown, slug: string): unknown {
 function unquotedFrontmatter(sent: string, content: string, slug: string): string {
   const offset = frontmatterBodyOffset(content);
   if (!offset || !frontmatterBodyOffset(sent) || !content.slice(0, offset).includes('```text')) return content;
-  const { frontmatter } = parseMarkdownHead(content);
+  let frontmatter: Record<string, unknown>;
+  try {
+    ({ frontmatter } = parseMarkdownHead(content));
+  } catch {
+    return content; // silent-read-ok: the write's own parse refuses frontmatter it cannot read
+  }
   const data = unquotedStrings(frontmatter, slug) as Record<string, unknown>;
   const fenced = new Set(Object.keys(data).filter(k => JSON.stringify(data[k]) !== JSON.stringify(frontmatter[k])));
   if (!fenced.size) return content;
@@ -448,10 +453,17 @@ function unquotedFrontmatter(sent: string, content: string, slug: string): strin
   }
 }
 
-async function unquotedPutContent(engine: BrainEngine, sourceId: string, slug: string, content: string, operation = 'put_page'): Promise<string> {
-  const bodyUnquoted = unquoteTranscriptText(content, slug, true);
-  const unquoted = unquotedFrontmatter(content, bodyUnquoted, slug);
-  const summarized = /, arguments omitted\]/.test(unquoted);
+/** `content` without any quote fence naming `slug`; a `fragment` (edit_page and append_page text) has no frontmatter of its own. */
+export function withoutReadQuotes(slug: string, content: string, fragment = false): string {
+  const lead = fragment ? content.length - content.trimStart().length : 0;
+  const body = content.slice(0, lead) + unquoteTranscriptText(content.slice(lead), slug, true);
+  return fragment ? body : unquotedFrontmatter(content, body, slug);
+}
+
+export async function unquotedPutContent(engine: BrainEngine, sourceId: string, slug: string, content: string, operation = 'put_page', fragment = false): Promise<string> {
+  const unquoted = withoutReadQuotes(slug, content, fragment);
+  // commit_page_upload and edit_page compare calls at preparation (read-quote-guard.ts); append_page replaces none.
+  const summarized = (operation === 'put_page' || operation === 'capture') && /, arguments omitted\]/.test(unquoted);
   if (!summarized && unquoted === content) return unquoted;
   const stored = await engine.readStoredPageHead(sourceId, slug);
   let cachedBody: Awaited<ReturnType<typeof readStoredBody>> | undefined;
@@ -467,6 +479,7 @@ async function unquotedPutContent(engine: BrainEngine, sourceId: string, slug: s
   }
   if (unquoted === content) return unquoted;
   if (!stored) {
+    if (fragment) return content;
     const incomingType = String(parseMarkdownHead(unquoted).frontmatter.type ?? '');
     return isQuotedPageType(incomingType) ? unquoted : content;
   }
@@ -478,10 +491,44 @@ async function unquotedPutContent(engine: BrainEngine, sourceId: string, slug: s
   // An owner-tier page (or verified operator-authored meeting note) keeps a fence naming it only when its stored body already holds one:
   // a fence read while the page sat below the owner's tier (or from a pre-upgrade quoted read) is a read's, not the page's.
   // Its title and frontmatter are judged the same way, by the stored title and frontmatter.
+  // A segmented body reads NULL inline columns, so its segments are read for one.
   const storedText = `${body?.compiled_truth ?? ''}\n${body?.timeline ?? ''}`;
-  const kept = body?.compiled_truth != null && unquoteTranscriptText(storedText, slug) === storedText ? bodyUnquoted : content;
+  const quotesItself = body?.compiled_truth != null ? unquoteTranscriptText(storedText, slug) !== storedText
+    : stored.body_storage !== 'segmented' || await segmentedPageQuotesItself(engine, sourceId, slug);
+  const kept = quotesItself ? content : withoutReadQuotes(slug, content, true);
+  if (fragment) return kept;
   const storedMeta = [stored.title, typeof stored.frontmatter === 'string' ? JSON.parse(stored.frontmatter) : stored.frontmatter];
   return JSON.stringify(unquotedStrings(storedMeta, slug)) === JSON.stringify(storedMeta) ? unquotedFrontmatter(content, kept, slug) : kept;
+}
+
+async function segmentedPageQuotesItself(engine: BrainEngine, sourceId: string, slug: string): Promise<boolean> {
+  const { storedBodyChunks } = await import('./read-quote-guard.ts');
+  const snapshot = await engine.readPageSnapshot(slug, { sourceId });
+  return !snapshot || opensReadQuote(slug, storedBodyChunks(engine, snapshot.page));
+}
+
+/**
+ * #13054: the page text of a remote write without the fences a read added, screened for secrets again as it will be
+ * stored. Returns only the parameters that hold page text; edit_page and append_page text is checked by its own
+ * validators after this, so nothing a fence hid reaches a page unchecked.
+ */
+async function unquotedPageText(ctx: OperationContext, operation: string, sourceId: string, slug: string, p: Record<string, unknown>, serverComposed?: true):
+  Promise<{ params: Record<string, unknown>; redacted: SecretsRedacted | null }> {
+  const fragment = operation === 'edit_page' || operation === 'append_page';
+  let changed = false;
+  const unquote = async (value: unknown) => {
+    if (typeof value !== 'string') return value;
+    const text = await unquotedPutContent(ctx.engine, sourceId, slug, value, operation, fragment);
+    changed ||= text !== value;
+    return text;
+  };
+  const each = async (value: unknown, keys: readonly string[]) => !value || typeof value !== 'object' || Array.isArray(value) ? value
+    : { ...value, ...Object.fromEntries(await Promise.all(keys.filter(key => Object.hasOwn(value, key)).map(async key => [key, await unquote((value as Record<string, unknown>)[key])] as const))) };
+  const params = operation === 'edit_page'
+    ? { ...(p.section !== undefined ? { section: await each(p.section, ['content']) } : {}),
+      ...(p.edits !== undefined ? { edits: Array.isArray(p.edits) ? await Promise.all(p.edits.map(edit => each(edit, ['old_text', 'new_text']))) : p.edits } : {}) }
+    : operation === 'append_page' ? { ...(p.text !== undefined ? { text: await unquote(p.text) } : {}) } : { content: await unquote(p.content) };
+  return changed && !serverComposed ? screenWriteSecrets(ctx, operation, params) : { params, redacted: null };
 }
 
 /** Validate capture body text (nonempty, no binary NUL, declared schema-pack type) and return its effective type. */
@@ -528,6 +575,12 @@ export async function preparePageAdmission(ctx: OperationContext,
   // caller never sent, so only what its operation screened is screened.
   const screened = input.serverComposed ? { params: input.params, redacted: null } : screenWriteSecrets(ctx, input.operation, input.params);
   input = { ...input, params: screened.params };
+  let secretsRedacted = screened.redacted;
+  const unquotePageText = async (slug: string) => {
+    const { params, redacted } = await unquotedPageText(ctx, input.operation, sourceId, slug, p, input.serverComposed);
+    if (redacted) secretsRedacted = { count: (secretsRedacted?.count ?? 0) + redacted.count, patterns: [...new Set([...secretsRedacted?.patterns ?? [], ...redacted.patterns])].sort() };
+    return params;
+  };
   if (input.operation === 'fast_import_head') {
     throw new OperationError('invalid_params', 'fast_import_head is reserved for the trusted canonical owner.',
       'Submit a normal page write; inline fast-import is admitted internally by the canonical owner.');
@@ -625,7 +678,7 @@ export async function preparePageAdmission(ctx: OperationContext,
   if (nulRemoved) ctx.logger?.warn(`[nul_removed] ${input.operation} ${JSON.stringify(String(p.slug))}: removed ${nulRemoved} U+0000 character(s) from the page text; the page is stored without them.`);
   // After the replay check: the request digest covers what the caller sent, so a retry matches whatever the page's type is by then.
   if (input.operation === 'put_page' && ctx.remote !== false && typeof p.content === 'string' && typeof p.slug === 'string') {
-    p.content = await unquotedPutContent(ctx.engine, sourceId, normalizeSlug(p.slug), p.content);
+    Object.assign(p, await unquotePageText(normalizeSlug(p.slug)));
   }
   let slug = storedKey ?? (typeof p.slug === 'string' ? normalizeSlug(p.slug) : '');
   const intent = ['takes_add','takes_update','takes_supersede','takes_resolve','takes_remove'].includes(input.operation)
@@ -680,7 +733,7 @@ export async function preparePageAdmission(ctx: OperationContext,
   ]) as [Awaited<ReturnType<typeof submissionAuthority>>, unknown, Awaited<ReturnType<BrainEngine['readPageSnapshot']>>, Awaited<ReturnType<typeof getWorktreeBinding>>, string | null, string | null];
   // Authorize slug fence + page visibility first so unquotedPutContent never reveals hidden-page state to an unauthorized capture caller.
   if (input.operation === 'capture' && ctx.remote !== false && typeof p.content === 'string') {
-    const unquoted = await unquotedPutContent(ctx.engine, sourceId, slug, p.content, 'capture');
+    const unquoted = String((await unquotePageText(slug)).content);
     if (unquoted !== p.content) {
       const unquotedType = await validateCaptureContent(ctx, unquoted, p.type);
       (await import('./page-visibility.ts')).assertSubmittedReaders(ctx.remote, slug, unquoted);
@@ -690,6 +743,12 @@ export async function preparePageAdmission(ctx: OperationContext,
         ...Object.fromEntries(['who','what','where','kind','depth'].filter(key => typeof p[key] === 'string').map(key => [key, p[key]])) });
       intent.capture_hash = computeContentHash(normalizeForHash(unquoted));
     }
+  }
+  if (ctx.remote !== false && (input.operation === 'edit_page' || input.operation === 'append_page')) {
+    const unquoted = await unquotePageText(slug);
+    if (typeof unquoted.text === 'string') (await import('./page-append.ts')).assertAppendText(unquoted.text);
+    Object.assign(p, unquoted);
+    Object.assign(intent, unquoted);
   }
   // A put/capture by a page's exact decomposed spelling is refused, never written to a composed twin (legacy-slug-put.ts).
   if ((input.operation === 'put_page' || input.operation === 'capture') && input.managedFileImport !== true) await refuseLegacySpelling(ctx, sourceId, p.slug, slug, authority);
@@ -778,7 +837,7 @@ export async function preparePageAdmission(ctx: OperationContext,
     && !publishesDatabaseOnly(join(binding.local_path, binding.relative_path), slug, snapshot)) {
     throw colonSlugWindowsRefusal(slug, sourceId);
   }
-  return { typeWarning, slugAdvisory, secretsRedacted: screened.redacted,
+  return { typeWarning, slugAdvisory, secretsRedacted,
     precheck: writeThrough ? { snapshot, binding: binding ?? null } : undefined,
     admission: { origin: ctx.admissionOrigin, principal, operation: input.operation, sourceId, sourceIncarnation: source.incarnation,
     slug, pageId: snapshot?.page.id ?? null, requestId, clientRequestId: input.batch ? undefined : clientRequestIdOf(params.request_id), callerIntent, intent, authority,

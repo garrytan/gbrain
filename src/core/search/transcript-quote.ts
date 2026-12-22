@@ -452,6 +452,8 @@ function neutralizeWithMap(text: string, header: boolean, untrusted = false): { 
   return { text: out, map };
 }
 
+/** The longest quote fence line looked for across chunks (opensReadQuote): a host's is one longer than the longest backtick run it quotes. */
+const MAX_FENCE_CHARS = 1024 * 1024;
 const SUMMARY_RE = /\[tool calls?(?:: [^\]\n]*)?, arguments omitted\]/g;
 
 /**
@@ -485,6 +487,70 @@ export function holdsSummarizedToolCalls(stored: string, text: string): boolean 
   const lostCall = [...page.calls].some(([summary, n]) => (written.calls.get(summary) ?? 0) < n);
   return [...written.literal.keys()].some(s => (written.calls.get(s) ?? 0) < (page.calls.get(s) ?? 0)
     || (!page.calls.has(s) && !page.literal.has(s) && (lostCall || /^\[tool calls?, /.test(s))));
+}
+
+/** What a text says of its tool calls, by summary text: every literal summary in it and the calls a whole read of it summarizes. */
+export interface ToolCallTally { literal: Map<string, number>; calls: Map<string, number> }
+
+const BLANK_LINE_RE = /\n[ \t\r]*\n/;
+
+/**
+ * #13054: the tally of a body of any size, read in `chunks` and counted one paragraph at a time, so the same paragraph
+ * counts the same in every body and at most one is held. One over `cap` characters is cut there, at the same place each time.
+ */
+export async function tallyToolCalls(chunks: AsyncIterable<string>, cap: number): Promise<ToolCallTally> {
+  const total: ToolCallTally = { literal: new Map(), calls: new Map() };
+  const count = (paragraph: string) => {
+    for (let at = 0; at < paragraph.length; at += cap) {
+      const part = paragraph.slice(at, at + cap);
+      for (const [summary] of part.matchAll(SUMMARY_RE)) total.literal.set(summary, (total.literal.get(summary) ?? 0) + 1);
+      if (!/["<]/.test(part)) continue; // every call block has one, and most paragraphs of a large page have neither
+      for (const [summary] of neutralizeToolCalls(part.replace(SUMMARY_RE, 'summary')).matchAll(SUMMARY_RE)) total.calls.set(summary, (total.calls.get(summary) ?? 0) + 1);
+    }
+  };
+  let rest = '';
+  for await (const chunk of chunks) {
+    const paragraphs = (rest + chunk).split(BLANK_LINE_RE);
+    rest = paragraphs.pop()!;
+    paragraphs.forEach(count);
+    if (rest.length >= cap) { const whole = rest.length - rest.length % cap; count(rest.slice(0, whole)); rest = rest.slice(whole); }
+  }
+  count(rest);
+  return total;
+}
+
+/**
+ * #13054: writing `sent` over `stored` replaces a tool call with its summary: `sent` has a literal summary the page did
+ * not and fewer of a call it may stand for, one that names no tool or shares a name (a cut read names only some of a
+ * block's tools, a summary lists five at most, and the later paragraphs of a lost call count as nameless). Unlike holdsSummarizedToolCalls, a summary added while every call
+ * stays is text like any other.
+ */
+export function replacesToolCalls(stored: ToolCallTally, sent: ToolCallTally): boolean {
+  const names = (summary: string) => /^\[tool calls?: (.*), arguments omitted\]$/.exec(summary)?.[1]!.split(', ') ?? [];
+  const added = [...sent.literal].filter(([summary, n]) => n > (stored.literal.get(summary) ?? 0)).map(([summary]) => names(summary));
+  const lost = [...stored.calls].filter(([summary, n]) => (sent.calls.get(summary) ?? 0) < n).map(([summary]) => names(summary));
+  const named = lost.filter(l => l.length);
+  return lost.length > 0 && added.some(a => !a.length || !named.length || named.some(l => l.length >= 5 || a.some(name => l.includes(name))));
+}
+
+/**
+ * #13054: whether a body of any size, read in `chunks`, holds a marker line naming `slug` with its own fence under it:
+ * what unquoteTranscriptText removes. A marker line alone is text.
+ */
+export async function opensReadQuote(slug: string, chunks: AsyncIterable<string>): Promise<boolean> {
+  const marker = markerLine(slug);
+  const opening = /^\r?\n`{3,}text\r?\n/;
+  let rest = '';
+  for await (const chunk of chunks) {
+    const text = rest + chunk;
+    rest = text.slice(-marker.length);
+    for (let at = text.indexOf(marker); at >= 0; at = text.indexOf(marker, at + 1)) {
+      const after = text.slice(at + marker.length, at + marker.length + MAX_FENCE_CHARS);
+      if (opening.test(after)) return true;
+      if (after.length < MAX_FENCE_CHARS && /^\r?\n?`*t?e?x?t?\r?$/.test(after)) { rest = text.slice(at); break; }
+    }
+  }
+  return false;
 }
 
 /**
