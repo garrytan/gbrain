@@ -1197,7 +1197,7 @@ for (const backend of testBackends()) describe(`openclaw full text in a git chec
     for (let i = 0; i < 2; i++) expect((await run()).errors).toEqual([]);
     expect(readFileSync(file!, 'utf8')).toBe(edited);
     const all = files().map(f => readFileSync(f, 'utf8')).join('\n');
-    expect(all.match(/take this out|keep this in|said since/g)).toEqual([...(whole ? ['take this out'] : []), 'keep this in', 'said since']);
+    expect([...(all.match(/take this out|keep this in|said since/g) ?? [])]).toEqual([...(whole ? ['take this out'] : []), 'keep this in', 'said since']);
     await commit([file!.slice(root.length + 1)]);
   });
 
