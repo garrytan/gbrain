@@ -13,9 +13,6 @@ import { getWorktreeBinding } from './ownership.ts';
 import { holdingHome, refuseUnheldFact } from '../facts/held-fact-move.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { wholeBodySnapshot } from './segmented-apply.ts';
-import { isSegmentedPage } from '../page-body/page-shape.ts';
-import { probeDerivedCoverageSchemaSql, readDerivedCoverageRowSql } from '../engine-sql/derived-coverage.ts';
-import { computeExtractableContentHash, computeFactsPolicyHash } from '../facts/durable-coverage.ts';
 import { assertFactNotWithdrawn, decideSingleFact, factWithdrawnRefusal, type FactCandidate, type SingleFactIntent } from '../facts/single-prepare.ts';
 import { supersededValidUntil } from '../facts/supersede-interval.ts';
 import { assertFactNotPurged, isFactWithdrawn } from '../facts/withdrawal.ts';
@@ -24,7 +21,7 @@ import { readDedupVetoMode } from '../facts/idf-veto.ts';
 import { extractFactsFromFenceText, pageFactDate } from '../facts/extract-from-fence.ts';
 import { authorizeWrite } from './authority.ts';
 import { authorizePageVisibility, storedOwnerSpeaksForItself } from './page-visibility.ts';
-import { findUnrestrictedOriginalDuplicate, originAccessRestricted, tightenToStoredPage } from '../facts/visibility.ts';
+import { findUnrestrictedOriginalDuplicate, originAccessRestricted } from '../facts/visibility.ts';
 import { authorizeFactsBackstop } from './effect-facts.ts';
 import { getWriteRequestById } from './journal.ts';
 import { preparePageMutation } from './page-prepare.ts';
@@ -202,39 +199,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
           AND (COALESCE(intent->>'batchKey',outcome->>'batch_key')=$5 OR COALESCE(intent->>'inputDigest',outcome->>'input_digest')=$8)
           AND slug=$6 AND state='committed' AND outcome->>'revision'=$7`,
         [row.source_id, row.source_incarnation, row.principal_kind, row.principal_id, p.batchKey, p.origin.slug, origin.revision, p.inputDigest ?? null]);
-        let carriedOrigin = false;
-        if (!own.length && p.originalRequestId && await probeDerivedCoverageSchemaSql(tx)) {
-          const cov = await readDerivedCoverageRowSql(tx, Number(origin.page.id), 'facts_backstop');
-          const wp = cov?.write_policy;
-          if (cov && cov.authority_request_id === p.originalRequestId && wp?.authority_revision === origin.revision) {
-            const livePolicyMatches = !cov.policy_hash || cov.policy_hash === computeFactsPolicyHash({
-              notabilityFilter: wp.notability_filter ?? 'all',
-              visibility: wp.visibility ?? 'private',
-              originKind: wp.origin_kind,
-              page: origin.page,
-            });
-            if (livePolicyMatches) {
-              carriedOrigin = isSegmentedPage(origin.page)
-                ? (wp.authority_body_generation != null && wp.authority_body_generation === origin.bodyGeneration)
-                : (wp.authority_extractable_hash != null
-                  && wp.authority_extractable_hash === computeExtractableContentHash(origin.page.compiled_truth));
-            }
-          }
-          if (carriedOrigin && p.kind === 'managed_facts_entity') {
-            const originRestricted = await originAccessRestricted(tx, row.source_id, origin.page.slug, origin.page.frontmatter);
-            if (originRestricted && row.slug !== origin.page.slug) {
-              carriedOrigin = false;
-            } else if ((p.facts ?? []).some(f => (f.visibility ?? 'private') === 'world')) {
-              const tightened = await tightenToStoredPage(tx, row.source_id, 'world', {
-                slug: origin.page.slug,
-                type: origin.page.type,
-                frontmatter: origin.page.frontmatter,
-              });
-              if (tightened !== 'world') carriedOrigin = false;
-            }
-          }
-        }
-        if (!own.length && !carriedOrigin) throw factsRefusal('revision_conflict', 'The source page changed during fact extraction.', row,
+        if (!own.length) throw factsRefusal('revision_conflict', 'The source page changed during fact extraction.', row,
           `Page ${p.origin.slug} changed after its facts were extracted, so facts from the older text were not published.`,
           `once it is final, run extract_facts again on the current text of ${p.origin.slug} with a new request_id.`);
       }
