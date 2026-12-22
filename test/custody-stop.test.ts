@@ -1105,6 +1105,16 @@ describe('cleaning up never deletes a file that another program put there', () =
     }
   }, 60_000);
 
+  test('the same for a stop when the answer is given already, and after a trial that failed by itself', async () => {
+    const { m, key, storage } = await stored();
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) for (const fails of [false, true]) {
+      const temporary = mkdtempSync(join(m.root, 't-'));
+      const done = run(m, fails ? 'EIO' : 'none', fails ? 'new_ready' : 'no such step', ['recovery', 'confirm', '--recovery-key-stdin'], key, { TMPDIR: temporary, CUSTODY_TEST_STORAGE: storage, CUSTODY_TEST_BESIDE: temporary, CUSTODY_TEST_AFTER: signal }), folder = join(temporary, readdirSync(temporary)[0]!);
+      expect([signal, fails, done.signal, done.status, `${done.stdout}${done.stderr}`.includes(`rm -r -- ${folder}`), readFileSync(join(folder, 'mine'), 'utf8')]).toEqual([signal, fails, null, 1, true, 'not from gbrain']);
+      await followLine(m, folder); await m.run(['auto-backup', 'off']);
+    }
+  }, 60_000);
+
   test('a file that is swapped while the trial folder is being deleted stays, with everything after it', async () => {
     const { m, key, storage } = await stored(), temporary = mkdtempSync(join(m.root, 't-')); let kept = '', rest = '';
     __setChangeStepForTest(step => { const path = /^delete (.*\.age)$/.exec(step)?.[1]; if (path && !kept) { kept = path; swapFor(path); rest = tree(temporary); } });

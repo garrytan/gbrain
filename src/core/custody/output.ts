@@ -31,10 +31,13 @@ export async function withTemporary<T>(dirs: CustodyDirs, temporary: string, wor
     reachedStep(`folder ${temporary}`);
     const made = new Made(temporary);
     try { return await holding(made, () => work(made)); }
-    finally { reachedStep(`delete ${temporary}`); made.drop(); made.close(); }
+    finally {
+      reachedStep(`delete ${temporary}`); made.drop(); made.close();
+      // Then only the answer is left to do, also after an error, and a stop must not keep it from naming the folder.
+      if (isThere(temporary)) ignoreStops();
+    }
   });
-  // From here on only the answer is left, and a stop must not keep it from naming the folder.
-  if (isThere(temporary)) { ignoreStops(); throw left(); }
+  if (isThere(temporary)) throw left();
   return done;
 }
 /** What can't be looked at counts as there. */
