@@ -2,7 +2,7 @@
 
 use gbrain_contract::crc32c;
 use gbrain_wal::fs::{sync_dir_strict, sync_file_strict};
-use std::fs::{DirBuilder, File, OpenOptions};
+use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -85,10 +85,17 @@ impl Dir {
         }
     }
 
-    /// Removes a directory that holds only files.
-    pub fn remove_dir(&self, name: &str) -> io::Result<()> {
+    /// Whether `name` is a directory itself, not a link to one.
+    pub fn is_dir(&self, name: &str) -> io::Result<bool> {
+        Ok(self.path.join(name).symlink_metadata()?.is_dir())
+    }
+
+    /// Removes a directory that holds only files, `last` after all others.
+    pub fn remove_dir(&self, name: &str, last: &str) -> io::Result<()> {
         let inner = Self::open(&self.path.join(name), self.watch.clone())?;
-        inner.names()?.iter().try_for_each(|n| inner.remove(n))?;
+        inner.names()?.iter().filter(|n| *n != last).try_for_each(|n| inner.remove(n))?;
+        inner.sync()?;
+        inner.remove(last)?;
         inner.sync()?;
         std::fs::remove_dir(self.path.join(name))
     }
@@ -139,6 +146,15 @@ impl Handle {
         }
     }
 
+    /// Takes the file for this process until the handle is dropped. Fails at once if another has it.
+    pub fn lock(&self) -> io::Result<()> {
+        match self.file.try_lock() {
+            Err(TryLockError::WouldBlock) => Err(io::Error::new(ErrorKind::ResourceBusy, format!("{} is in use by another process", self.dir.path.display()))),
+            Err(TryLockError::Error(e)) => Err(e),
+            Ok(()) => Ok(()),
+        }
+    }
+
     pub fn write_at(&self, data: &[u8], at: u64) -> io::Result<()> {
         self.dir.step(&self.name, &Step::Write { at, data })?;
         self.file.write_all_at(data, at)
@@ -152,6 +168,11 @@ impl Handle {
 
 pub fn damaged(what: impl Into<String>) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, what.into())
+}
+
+/// Whether a read failed because the file's content is gone: changed, cut short, or in a bad place on the disk.
+pub fn unreadable(e: &io::Error) -> bool {
+    matches!(e.kind(), ErrorKind::InvalidData | ErrorKind::UnexpectedEof) || e.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error())
 }
 
 /// Appends a checksum of everything before it.

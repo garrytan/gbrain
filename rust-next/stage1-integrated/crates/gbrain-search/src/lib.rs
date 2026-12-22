@@ -21,7 +21,7 @@ mod segment;
 pub mod vectors;
 pub mod words;
 
-use files::{Dir, Watch};
+use files::{Dir, Handle, Watch};
 use keywords::Keywords;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
@@ -61,32 +61,40 @@ pub struct Indexes {
     text: Keywords,
     columns: BTreeMap<String, Vectors>,
     checked: AtomicBool,
+    /// Locked for as long as the indexes are open.
+    _lock: Handle,
 }
 
 impl Indexes {
     /// Opens the indexes in `dir`, or starts empty ones. `columns` names each embedding column and its number of dimensions: one for every
-    /// column of chunks, and one each for facts and takes. Columns found on disk but not named are removed.
+    /// column of chunks, and one each for facts and takes. Columns found on disk but not named are removed. Only one process can have them
+    /// open. If this fails because of a name, a lock or something that isn't part of an index, nothing was removed.
     pub fn open(dir: &Path, brain: u128, columns: &[(&str, usize)]) -> io::Result<Self> {
         Self::open_watched(dir, brain, columns, None)
     }
 
     pub fn open_watched(dir: &Path, brain: u128, columns: &[(&str, usize)], watch: Option<Watch>) -> io::Result<Self> {
-        let dir = Dir::open(dir, watch)?;
-        for name in dir.names()? {
-            if let Some(column) = name.strip_prefix("vectors-")
-                && !columns.iter().any(|(c, _)| *c == column)
-            {
-                dir.remove_dir(&name)?;
+        let mut named = HashSet::new();
+        for (column, _) in columns {
+            if column.is_empty() || !column.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') || !named.insert(format!("vectors-{column}")) {
+                return Err(io::Error::new(ErrorKind::InvalidInput, format!("bad column name {column:?}, or named twice")));
             }
         }
+        let dir = Dir::open(dir, watch)?;
+        let lock = dir.file("lock")?;
+        lock.lock()?;
+        let dropped: Vec<String> = dir.names()?.into_iter().filter(|n| n.starts_with("vectors-") && !named.contains(n)).collect();
+        for name in &dropped {
+            if !vectors::is_index(&dir, name)? {
+                return Err(io::Error::new(ErrorKind::InvalidInput, format!("{name} isn't part of these indexes; move it elsewhere")));
+            }
+        }
+        dropped.iter().try_for_each(|name| vectors::remove(&dir, name))?;
         let mut opened = BTreeMap::new();
         for (column, dims) in columns {
-            if column.is_empty() || !column.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-                return Err(io::Error::new(ErrorKind::InvalidInput, format!("bad column name {column:?}")));
-            }
             opened.insert((*column).to_owned(), Vectors::open(&dir.inside(&format!("vectors-{column}"))?, brain, *dims)?);
         }
-        Ok(Self { text: Keywords::open(&dir.inside("text")?, brain)?, columns: opened, dir, checked: AtomicBool::new(false) })
+        Ok(Self { text: Keywords::open(&dir.inside("text")?, brain)?, columns: opened, dir, checked: AtomicBool::new(false), _lock: lock })
     }
 
     pub fn text(&self) -> &Keywords {
@@ -105,14 +113,16 @@ impl Indexes {
         self.column(column)?.put(page, text_lsn, vectors)
     }
 
-    pub fn search_text(&self, query: &str, within: Option<&Pages>, count: usize) -> io::Result<Found> {
-        let hits = self.text.search(query, within, count)?;
+    /// The `count` best chunks for `query` among the pages in `within`, which the caller always has to name: an access rule that couldn't be
+    /// read must never turn into "every page".
+    pub fn search_text(&self, query: &str, within: &Pages, count: usize) -> io::Result<Found> {
+        let hits = self.text.search(query, Some(within), count)?;
         Ok(Found { hits, complete: self.checked.load(SeqCst) && self.text.whole() })
     }
 
-    pub fn search_vectors(&self, column: &str, query: &[f32], within: Option<&Pages>, count: usize) -> io::Result<Found> {
+    pub fn search_vectors(&self, column: &str, query: &[f32], within: &Pages, count: usize) -> io::Result<Found> {
         let column = self.column(column)?;
-        let hits = column.search(query, within, count)?;
+        let hits = column.search(query, Some(within), count)?;
         Ok(Found { hits, complete: self.checked.load(SeqCst) && column.whole() })
     }
 

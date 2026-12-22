@@ -9,4 +9,7 @@
 - A search says when its answer may be incomplete: the index hasn't been compared with the store since it was opened, or a file turned out to be damaged.
 - A keyword file too damaged to be written again is dropped whole, so it never holds up a purge or a flush. `version` then says which pages are missing.
 - A put without a version, or with two items under one number, is refused.
+- Every search through `Indexes` names the pages the caller may read, so an access rule that couldn't be read can't turn into "every page".
+- Only one process can have the indexes open. Opening removes only its own files, and stops before removing anything if the directory holds something else under an index's name.
+- Only the first 128 different words of a keyword query count, and asking for more hits than there are takes no extra memory.
 - Add the five embedding states (`EMB_READY` to `EMB_PENDING`) to `gbrain-contract`.

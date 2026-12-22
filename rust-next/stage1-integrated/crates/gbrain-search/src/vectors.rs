@@ -13,7 +13,7 @@
 //! those in full. Each step weighs a vector by the query and that vector alone, so the pages a caller may not read can't change what it
 //! finds. An index that learns where vectors lie, by grouping or linking them, can't promise that.
 
-use crate::files::{Dir, Handle, f32_at, seal, u32_at, u64_at, unseal};
+use crate::files::{Dir, Handle, f32_at, seal, u32_at, u64_at, unreadable, unseal};
 use crate::quantize::{Code, Piece, Probe, Rotation, dot, from_f16_bytes, pieces, to_f16};
 use crate::{Hit, Pages, best_first, check_put};
 use gbrain_contract::crc32c;
@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 const MAGIC: &[u8; 8] = b"GBVEC002";
 const HEAD: &str = "head";
+const HEAD_NEW: &str = "head.tmp";
 const SECTOR: usize = 512;
 /// How many vectors go on from the first step to the second, and from the second to the third. More of either finds more of the true nearest
 /// vectors and takes longer.
@@ -144,6 +145,27 @@ impl Entry {
     }
 }
 
+/// Whether the directory `name` holds a column's index and nothing else, or one that was never finished.
+pub fn is_index(dir: &Dir, name: &str) -> io::Result<bool> {
+    if !dir.is_dir(name)? {
+        return Ok(false);
+    }
+    let dir = dir.inside(name)?;
+    let names = dir.names()?;
+    if !names.iter().all(|n| [HEAD, HEAD_NEW, "slots", "vectors"].contains(&n.as_str())) {
+        return Ok(false);
+    }
+    let mut magic = [0; MAGIC.len()];
+    let known = names.iter().any(|n| n == HEAD) && dir.file(HEAD)?.read_at(&mut magic, 0).is_ok() && magic[..5] == MAGIC[..5];
+    let empty = |n: &str| Ok::<_, io::Error>(!names.iter().any(|m| m == n) || dir.file(n)?.size()? == 0);
+    Ok(known || empty(HEAD)? && empty("slots")? && empty("vectors")?)
+}
+
+/// Removes a column that `is_index` knows. The file it knows it by goes last.
+pub fn remove(dir: &Dir, name: &str) -> io::Result<()> {
+    dir.remove_dir(name, HEAD)
+}
+
 impl Vectors {
     /// Opens the index, or starts an empty one if the files are missing, unreadable, or belong to another brain or embedding size.
     pub fn open(dir: &Dir, brain: u128, dims: usize) -> io::Result<Self> {
@@ -174,6 +196,9 @@ impl Vectors {
             rotation,
         };
         dir.sync()?;
+        // A process that died can have left writes that only the system's memory has. What `load` reads has to be what the disk holds.
+        index.vectors.sync()?;
+        index.slots.sync()?;
         index.load()?;
         Ok(index)
     }
@@ -248,16 +273,9 @@ impl Vectors {
         }
         w.end = slot.max(self.vectors.size()?.div_ceil(self.vector_bytes() as u64) as u32);
         unused.extend(slot..w.end);
-
-        // A put that never got its entry can have left its vector behind.
-        let mut buf = vec![0; self.vector_bytes()];
-        for slot in unused {
-            buf.fill(0);
-            let left = self.vectors.size()?.saturating_sub(self.vector_at(slot)).min(buf.len() as u64) as usize;
-            self.vectors.read_at(&mut buf[..left], self.vector_at(slot))?;
-            if buf.iter().all(|b| *b == 0) { w.free.push(slot) } else { w.given_up.push((slot, None)) }
-        }
-        w.free.reverse();
+        // A put that never got its entry can have left its vector behind. And where a sync failed, zeros can be all that the system shows of a
+        // slot that still has its old content on the disk. So the next flush or purge fills each of them again.
+        w.given_up.extend(unused.into_iter().map(|slot| (slot, None)));
         w.given_up.iter().for_each(|(slot, _)| self.block(*slot).write().unwrap().clear(*slot as usize % SLOTS));
         pages.shrink_to_fit();
         let highest = pages.keys().max().copied().unwrap_or(0);
@@ -446,14 +464,17 @@ impl Vectors {
         Ok(())
     }
 
-    /// The vectors with the highest cosine to `query`, best first, among the pages in `within`.
+    /// The vectors with the highest cosine to `query`, best first, among the pages in `within`, or among every page with `None`.
     pub fn search(&self, query: &[f32], within: Option<&Pages>, count: usize) -> io::Result<Vec<Hit>> {
         let query = self.rotation.unit(query).ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "not a query for this column"))?;
+        let before = self.known.read().unwrap().puts;
+        // No step needs room for more than every slot.
+        let slots = self.blocks.read().unwrap().len() * SLOTS;
+        let count = count.min(slots);
         if count == 0 {
             return Ok(Vec::new());
         }
-        let before = self.known.read().unwrap().puts;
-        let mut look = self.promising(&query, within, KEEP.max(count * 64), COMPARE.max(count * 10));
+        let mut look = self.promising(&query, within, KEEP.max(count * 64).min(slots), COMPARE.max(count * 10).min(slots));
         {
             let known = self.known.read().unwrap();
             let since = (known.puts - before) as usize;
@@ -471,7 +492,7 @@ impl Vectors {
 
         let (mut bytes, mut v) = (vec![0; self.vector_bytes()], vec![0.0; self.rotation.width]);
         let mut hits: Vec<Hit> = Vec::new();
-        // The version of each page that its hits are from.
+        // The put that each page's hits are from. The page's `text_lsn` stays the same when only its vectors change.
         let mut versions: HashMap<u32, u64> = HashMap::new();
         while !look.is_empty() {
             look.sort_unstable();
@@ -480,21 +501,21 @@ impl Vectors {
                 // Nothing can take a page's slot while `known` is held, so the vector read is that page's own.
                 let known = self.known.read().unwrap();
                 let held = known.pages.get(&page);
-                let Some((text_lsn, item)) = held.and_then(|h| Some((h.text_lsn, h.items.iter().find(|i| i.slot == slot)?))) else {
+                let Some((held, item)) = held.and_then(|h| Some((h, h.items.iter().find(|i| i.slot == slot)?))) else {
                     // The page was put again or purged while this search ran. Look at what it has now.
                     hits.retain(|h| h.page != page);
+                    versions.remove(&page);
                     look.extend(held.iter().flat_map(|h| &h.items).map(|i| (i.slot, page)));
                     continue;
                 };
-                if versions.insert(page, text_lsn).is_some_and(|before| before != text_lsn) {
+                if versions.insert(page, held.put).is_some_and(|before| before != held.put) {
                     hits.retain(|h| h.page != page);
-                    look.extend(held.iter().flat_map(|h| &h.items).map(|i| (i.slot, page)));
+                    look.extend(held.items.iter().map(|i| (i.slot, page)));
                 }
-                self.read_vector(slot, &mut bytes, &mut v)?;
-                if crc32c(&bytes) == item.sum {
-                    hits.push(Hit { page, text_lsn, number: item.number, score: f64::from(dot(&query, &v)) });
-                } else {
-                    self.damage.store(true, SeqCst);
+                match self.read_vector(slot, &mut bytes, &mut v) {
+                    Ok(()) if crc32c(&bytes) == item.sum => hits.push(Hit { page, text_lsn: held.text_lsn, number: item.number, score: f64::from(dot(&query, &v)) }),
+                    Err(e) if !unreadable(&e) => return Err(e),
+                    _ => self.damage.store(true, SeqCst),
                 }
             }
         }

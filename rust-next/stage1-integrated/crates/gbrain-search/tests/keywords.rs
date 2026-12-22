@@ -319,3 +319,36 @@ fn files_of_very_short_pages_stay_within_their_limit() {
         assert!(sizes.iter().sum::<u64>() / sizes.len() as u64 > most / 2, "{long}: {sizes:?}");
     }
 }
+
+/// A file cut short while it's open is damage too: its pages can still be purged, and searches go on without it.
+#[test]
+fn a_file_cut_short_holds_up_no_purge_and_no_search() {
+    let temp = Temp::new();
+    let index = Keywords::open(&Dir::open(&temp.0, None).unwrap(), 1).unwrap();
+    index.put(1, 1, &[(0, "secret whale")]).unwrap();
+    index.put(2, 1, &[(0, "whale whale")]).unwrap();
+    index.flush().unwrap();
+    index.put(3, 1, &[(0, "whale")]).unwrap();
+    index.flush().unwrap();
+    let path = temp.0.join("words-0000000000000001");
+    let length = std::fs::metadata(&path).unwrap().len();
+    std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(length - 1).unwrap();
+    assert_eq!(index.search("whale", None, 9).unwrap().iter().map(|h| h.page).collect::<Vec<_>>(), [3]);
+    assert!(!index.whole());
+    index.purge(&[1]).unwrap();
+    assert!(!path.exists());
+    assert_eq!([1, 2, 3].map(|p| index.version(p)), [None, None, Some((1, 1))]);
+}
+
+/// Twenty thousand words took minutes, and no purge could finish meanwhile.
+#[test]
+fn a_long_query_counts_its_first_words() {
+    let temp = Temp::new();
+    let index = Keywords::open(&Dir::open(&temp.0, None).unwrap(), 1).unwrap();
+    (0..200).for_each(|p| index.put(p, 1, &[(0, &format!("n{p}"))]).unwrap());
+    let query = |n: u32| (0..n).map(|p| format!("n{p} n0 ")).collect::<String>();
+    let found = |q: &str| index.search(q, None, 300).unwrap().iter().map(|h| h.page).collect::<Pages>();
+    assert_eq!(found(&query(128)), (0..128).collect());
+    assert_eq!(found(&query(100_000)), (0..128).collect());
+    assert_eq!(index.search(&query(128), None, 300).unwrap(), index.search(&(query(128) + &"n150 n151 ".repeat(9)), None, 300).unwrap());
+}

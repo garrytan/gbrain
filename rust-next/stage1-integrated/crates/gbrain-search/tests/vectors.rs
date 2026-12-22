@@ -345,3 +345,48 @@ fn a_search_never_mixes_two_versions_of_a_page() {
         done.store(true, SeqCst);
     });
 }
+
+/// New vectors for the same text come with the same `text_lsn`. An item takes the slot that another item of its page had, also after a purge
+/// and with a hidden page in between. A search never finds an item twice, nor one of its earlier vectors beside the new one.
+#[test]
+fn a_search_never_finds_an_item_twice_when_only_vectors_change() {
+    for purge in [false, true] {
+        let temp = Temp::new();
+        let index = Vectors::open(&Dir::open(&temp.0, None).unwrap(), 1, DIMS).unwrap();
+        index.put(2, 1, &[(0, &at(0.8))]).unwrap();
+        let first = || index.put(1, 1, &[(0, &at(1.0)), (1, &at(0.6))]).unwrap();
+        first();
+        index.flush().unwrap();
+        let within: Pages = [1, 2].into();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            for _ in 0..3 {
+                s.spawn(|| {
+                    while !done.load(SeqCst) {
+                        let hits = index.search(&at(1.0), Some(&within), 10).unwrap();
+                        let mut items: Vec<_> = hits.iter().map(|h| (h.page, h.number)).collect();
+                        items.sort_unstable();
+                        items.dedup();
+                        assert_eq!(items.len(), hits.len(), "{hits:?}");
+                    }
+                });
+            }
+            for _ in 0..6000 {
+                if purge {
+                    index.purge(&[1]).unwrap();
+                    index.put(99, 1, &[(0, &at(0.0))]).unwrap();
+                    index.put(1, 1, &[(0, &at(0.4)), (1, &at(0.6))]).unwrap();
+                    index.purge(&[1, 99]).unwrap();
+                } else {
+                    for (number, cosine) in [(0, 0.95), (1, 0.65), (0, 0.4)] {
+                        index.put(1, 1, &[(number, &at(cosine))]).unwrap();
+                        index.flush().unwrap();
+                    }
+                }
+                first();
+                index.flush().unwrap();
+            }
+            done.store(true, SeqCst);
+        });
+    }
+}

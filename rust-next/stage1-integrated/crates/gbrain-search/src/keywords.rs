@@ -6,11 +6,11 @@
 //!
 //! A page's newest `text_lsn` decides which of its entries count. The order of the files never does.
 
-use crate::files::{Dir, seal, u32_at, u64_at, unseal};
+use crate::files::{Dir, seal, u32_at, u64_at, unreadable, unseal};
 use crate::segment::{self, BLOCK, Buffer, Counted, Input, Postings, Segment, Table};
 use crate::{Hit, Pages, best_first, check_put, words};
 use std::collections::{HashMap, HashSet};
-use std::io::{self, ErrorKind};
+use std::io;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, RwLock};
@@ -31,6 +31,9 @@ const SAMPLE: u64 = 2048;
 const SURE: u64 = 32;
 /// If fewer than one page in this many may be returned, the search goes page by page.
 const FEW: u64 = 32;
+
+/// Different words in a query. The time a search takes grows faster than their number, and a purge waits for searches.
+const WORDS: usize = 128;
 
 const K1: f64 = 1.2;
 const B: f64 = 0.45;
@@ -208,16 +211,16 @@ impl Keywords {
         let known = unseal(&bytes).filter(|b| b.len() >= 28 && b[..8] == MAGIC[..] && b[8..24] == brain.to_le_bytes() && b.len() == 28 + u32_at(b, 24) as usize * 8);
         let ids: Vec<u64> = known.map_or(Vec::new(), |b| (28..b.len()).step_by(8).map(|at| u64_at(b, at)).collect());
         let names = dir.names()?;
-        let mut damage = known.is_none() && (!bytes.is_empty() || names.iter().any(|n| n.starts_with("words-")));
+        let mut damage = known.is_none() && (!bytes.is_empty() || names.iter().any(|n| segment::id(n).is_some()));
         let mut segments = Vec::new();
         for id in &ids {
             match Segment::open(dir, *id) {
                 Ok(s) => segments.push(Arc::new(s)),
-                Err(e) if matches!(e.kind(), ErrorKind::InvalidData | ErrorKind::UnexpectedEof) => damage = true,
+                Err(e) if unreadable(&e) => damage = true,
                 Err(e) => return Err(e),
             }
         }
-        let highest = names.iter().filter_map(|n| u64::from_str_radix(n.strip_prefix("words-")?, 16).ok()).max().unwrap_or(0);
+        let highest = names.iter().filter_map(|n| segment::id(n)).max().unwrap_or(0);
         let index = Self {
             dir: dir.clone(),
             brain,
@@ -235,7 +238,7 @@ impl Keywords {
             index.list(&parts.segments)?;
         }
         let listed: HashSet<String> = parts.segments.iter().map(|s| segment::name(s.id)).collect();
-        for name in names.iter().filter(|n| n.starts_with("words-") && !listed.contains(*n)) {
+        for name in names.iter().filter(|n| segment::id(n).is_some() && !listed.contains(*n)) {
             dir.remove(name)?;
         }
         dir.sync()?;
@@ -453,7 +456,7 @@ impl Keywords {
         let inputs: Vec<_> = some.iter().map(|s| Input::Segment(s)).collect();
         let Err(e) = self.swap(&inputs, some, 0, upkeep) else { return Ok(()) };
         self.note(&e);
-        let bad: Vec<_> = some.iter().filter(|s| s.all().is_err_and(|e| e.kind() == ErrorKind::InvalidData)).cloned().collect();
+        let bad: Vec<_> = some.iter().filter(|s| s.all().is_err_and(|e| unreadable(&e))).cloned().collect();
         if bad.is_empty() {
             return Err(e);
         }
@@ -472,7 +475,7 @@ impl Keywords {
     }
 
     fn note(&self, e: &io::Error) {
-        if e.kind() == ErrorKind::InvalidData {
+        if unreadable(e) {
             self.damage.store(true, SeqCst);
         }
     }
@@ -504,9 +507,10 @@ impl Keywords {
         Ok(())
     }
 
-    /// The `count` best chunks for `query`, best first, among the pages in `within`.
+    /// The `count` best chunks for `query`, best first, among the pages in `within`, or among every page with `None`. Only the first
+    /// `WORDS` different words of `query` count.
     pub fn search(&self, query: &str, within: Option<&Pages>, count: usize) -> io::Result<Vec<Hit>> {
-        let words = words::count(query).1;
+        let words = words::count_first(query, WORDS).1;
         if words.is_empty() || count == 0 {
             return Ok(Vec::new());
         }
@@ -540,7 +544,7 @@ impl Keywords {
                 let list = match i.checked_sub(buffers.len()) {
                     None => buffers[i].1[word].clone(),
                     Some(s) => match self.cache.get(&parts.segments[s], *hash) {
-                        Err(e) if e.kind() == ErrorKind::InvalidData => {
+                        Err(e) if unreadable(&e) => {
                             self.note(&e);
                             Arc::default()
                         }
@@ -567,6 +571,7 @@ impl Keywords {
             weights.push(f64::from(*times) * ((total.max(holding) - holding + 0.5) / (holding + 0.5) + 1.0).ln());
         }
 
+        let count = count.min(current.chunks as usize);
         let mut best = Best { hits: Vec::with_capacity(count * 2), count, least: f64::MIN };
         let few = within.filter(|w| w.len() * FEW < parts.segments.iter().map(|s| s.pages.len()).sum::<u64>());
         for (i, (table, lists)) in tables.iter().zip(&lists).enumerate() {

@@ -234,6 +234,12 @@ pub fn name(id: u64) -> String {
     format!("words-{id:016x}")
 }
 
+/// The number in a keyword file's name, or `None` if it isn't the name of one.
+pub fn id(file: &str) -> Option<u64> {
+    let id = u64::from_str_radix(file.strip_prefix("words-")?, 16).ok()?;
+    (name(id) == file).then_some(id)
+}
+
 impl Segment {
     pub fn read_ahead(&self) -> io::Result<()> {
         self.file.read_ahead()

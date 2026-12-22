@@ -1,7 +1,8 @@
 mod common;
 
-use common::{Random, Temp};
-use gbrain_search::{Indexes, Pages};
+use common::{Random, Temp, all_bytes, every, holds};
+use gbrain_search::{Indexes, Pages, words};
+use std::io::ErrorKind;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 const DIMS: usize = 64;
@@ -29,7 +30,7 @@ fn columns_facts_and_takes_never_replace_each_other() {
     let index = Indexes::open(&temp.0, 1, &columns).unwrap();
     assert_eq!(columns.map(|(c, _)| index.column(c).unwrap().len()), [24; 4]);
     for i in 0..24_u32 {
-        let first = |column: &str, v: &[f32]| index.search_vectors(column, v, None, 1).unwrap().hits[0];
+        let first = |column: &str, v: &[f32]| index.search_vectors(column, v, every(), 1).unwrap().hits[0];
         for (column, page, number, v) in [("chunks", 7, i, &small[i as usize]), ("chunks_large", 7, i, &large[i as usize]), ("facts", 100 + i, 0, &small[24 + i as usize]), ("takes", 7, i, &small[48 + i as usize])] {
             let hit = first(column, v);
             assert!((hit.page, hit.number) == (page, number) && hit.score > 0.999, "{column} {i}");
@@ -52,7 +53,7 @@ fn an_unchecked_or_damaged_index_says_so() {
     let columns = [("chunks", DIMS)];
     let v = Random(1).vector(DIMS);
     let open = || Indexes::open(&temp.0, 1, &columns).unwrap();
-    let complete = |i: &Indexes| [i.search_text("whale", None, 5).unwrap().complete, i.search_vectors("chunks", &v, None, 5).unwrap().complete];
+    let complete = |i: &Indexes| [i.search_text("whale", every(), 5).unwrap().complete, i.search_vectors("chunks", &v, every(), 5).unwrap().complete];
     {
         let index = open();
         assert_eq!(complete(&index), [false; 2]);
@@ -72,7 +73,7 @@ fn an_unchecked_or_damaged_index_says_so() {
     let mut bytes = std::fs::read(&path).unwrap();
     bytes[40] ^= 0x55;
     std::fs::write(&path, bytes).unwrap();
-    let found = index.search_vectors("chunks", &v, None, 5).unwrap();
+    let found = index.search_vectors("chunks", &v, every(), 5).unwrap();
     assert!(found.hits.len() == 2 && !found.complete);
     assert_eq!(complete(&index), [true, false]);
     index.purge(&[0]).unwrap();
@@ -100,21 +101,21 @@ fn readers_never_see_a_mix_while_pages_are_saved_flushed_and_purged() {
                 let mut r = Random(reader);
                 while !done.load(SeqCst) {
                     let page = 1000 + r.below(500) as u32;
-                    let hit = index.search_vectors("chunks", &vector(page, 1), None, 1).unwrap().hits[0];
+                    let hit = index.search_vectors("chunks", &vector(page, 1), every(), 1).unwrap().hits[0];
                     assert!(hit.page == page && hit.score > 0.999);
-                    assert_eq!(index.search_text(&format!("page{page}"), None, 9).unwrap().hits.len(), 1);
-                    assert_eq!(index.search_text("everywhere", Some(still), 9999).unwrap().hits.len(), 1000);
-                    let hits = index.search_vectors("chunks", &vector(r.below(1000) as u32, 1), Some(still), 400).unwrap().hits;
+                    assert_eq!(index.search_text(&format!("page{page}"), every(), 9).unwrap().hits.len(), 1);
+                    assert_eq!(index.search_text("everywhere", still, 9999).unwrap().hits.len(), 1000);
+                    let hits = index.search_vectors("chunks", &vector(r.below(1000) as u32, 1), still, 400).unwrap().hits;
                     assert!(hits.len() == 400 && hits.iter().all(|h| still.contains(h.page)));
                     let page = 500 + r.below(500) as u32;
-                    assert_eq!(index.search_text(&format!("page{page}"), None, 9).unwrap().hits.len(), 1);
+                    assert_eq!(index.search_text(&format!("page{page}"), every(), 9).unwrap().hits.len(), 1);
                     let only = [page].into_iter().collect();
-                    assert_eq!(index.search_vectors("chunks", &vector(page, 1), Some(&only), 9).unwrap().hits.len(), 1);
+                    assert_eq!(index.search_vectors("chunks", &vector(page, 1), &only, 9).unwrap().hits.len(), 1);
                     let page = r.below(1000) as u32;
-                    for h in index.search_text(&format!("page{page}"), None, 9).unwrap().hits {
+                    for h in index.search_text(&format!("page{page}"), every(), 9).unwrap().hits {
                         assert!(h.page == page && h.number == 0);
                     }
-                    for h in index.search_vectors("chunks", &vector(page, 2), None, 3).unwrap().hits {
+                    for h in index.search_vectors("chunks", &vector(page, 2), every(), 3).unwrap().hits {
                         let (a, b) = (vector(page, 2), vector(h.page, h.text_lsn));
                         let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| f64::from(x * y)).sum::<f64>();
                         assert!((h.score - dot(&a, &b) / (dot(&a, &a) * dot(&b, &b)).sqrt()).abs() < 1e-3, "a hit's score is another version's");
@@ -147,6 +148,104 @@ fn a_put_that_a_purge_could_miss_is_refused() {
     assert!(index.put_vectors("chunks", 7, 0, &[(0, &a)]).is_err());
     assert!(index.put_text(7, 1, &[(0, "whale"), (0, "fox")]).is_err());
     assert!(index.put_text(7, 0, &[(0, "whale")]).is_err());
-    assert!(index.text().is_empty() && index.search_text("whale", None, 5).unwrap().hits.is_empty());
-    assert!(index.column("chunks").unwrap().is_empty() && index.search_vectors("chunks", &a, None, 5).unwrap().hits.is_empty());
+    assert!(index.text().is_empty() && index.search_text("whale", every(), 5).unwrap().hits.is_empty());
+    assert!(index.column("chunks").unwrap().is_empty() && index.search_vectors("chunks", &a, every(), 5).unwrap().hits.is_empty());
+}
+
+/// A second process would write files from what it read at its start, and bring back a page that the first has purged since.
+#[test]
+fn only_one_can_have_the_indexes_open() {
+    let temp = Temp::new();
+    let columns = [("chunks", DIMS)];
+    let index = Indexes::open(&temp.0, 1, &columns).unwrap();
+    index.put_text(1, 1, &[(0, "keep")]).unwrap();
+    index.put_text(2, 1, &[(0, "secret")]).unwrap();
+    index.flush().unwrap();
+    for brain in [1, 2] {
+        // It would also have removed the column that it doesn't name.
+        assert_eq!(Indexes::open(&temp.0, brain, &[]).err().unwrap().kind(), ErrorKind::ResourceBusy);
+    }
+    assert!(temp.0.join("vectors-chunks").exists());
+    index.purge(&[2]).unwrap();
+    drop(index);
+    let index = Indexes::open(&temp.0, 1, &columns).unwrap();
+    assert_eq!(index.text().pages(), [1].into());
+    assert!(!holds(&all_bytes(&temp.0), &words::count("secret").1[0].0.to_le_bytes()));
+}
+
+/// Someone names the wrong directory, keeps something of their own in it, or has a link there.
+#[test]
+fn open_removes_nothing_but_its_own() {
+    let columns = [("chunks", DIMS), ("facts", DIMS)];
+    let elsewhere = Temp::new();
+    std::fs::write(elsewhere.0.join("vectors"), "the only copy").unwrap();
+    type Make<'a> = &'a dyn Fn(&std::path::Path);
+    let foreign: [(&str, Make); 4] = [
+        ("vectors-notes", &|p| std::fs::write(p, "mine").unwrap()),
+        ("vectors-link", &|p| std::os::unix::fs::symlink(&elsewhere.0, p).unwrap()),
+        ("vectors-mine", &|p| (std::fs::create_dir(p).unwrap(), std::fs::write(p.join("notes.txt"), "mine").unwrap()).1),
+        ("vectors-mine2", &|p| (std::fs::create_dir(p).unwrap(), std::fs::write(p.join("vectors"), "mine").unwrap()).1),
+    ];
+    for (name, make) in foreign {
+        let temp = Temp::new();
+        let index = Indexes::open(&temp.0, 1, &columns).unwrap();
+        index.put_vectors("facts", 1, 1, &[(0, &[1.0; DIMS])]).unwrap();
+        index.flush().unwrap();
+        drop(index);
+        make(&temp.0.join(name));
+        std::fs::write(temp.0.join("text/words-of-mine.txt"), "mine").unwrap();
+        std::fs::write(temp.0.join("text/words-000000000000000A"), "mine").unwrap();
+        // Refused before anything goes, the dropped column included.
+        let before = all_bytes(&temp.0).len();
+        assert_eq!(Indexes::open(&temp.0, 1, &columns[..1]).err().unwrap().kind(), ErrorKind::InvalidInput, "{name}");
+        for bad in [&[("chunks-large", DIMS)][..], &[("chunks", DIMS), ("chunks", 128)]] {
+            assert_eq!(Indexes::open(&temp.0, 1, bad).err().unwrap().kind(), ErrorKind::InvalidInput);
+        }
+        assert_eq!((all_bytes(&temp.0).len(), all_bytes(&elsewhere.0)), (before, vec![b"the only copy".to_vec()]));
+
+        std::fs::rename(temp.0.join(name), elsewhere.0.join(name)).unwrap();
+        let index = Indexes::open(&temp.0, 1, &columns[..1]).unwrap();
+        assert!(index.text().whole() && !temp.0.join("vectors-facts").exists());
+        assert!(temp.0.join("text/words-of-mine.txt").exists() && temp.0.join("text/words-000000000000000A").exists());
+        let _ = std::fs::remove_file(elsewhere.0.join(name)).or_else(|_| std::fs::remove_dir_all(elsewhere.0.join(name)));
+    }
+}
+
+/// A column whose removal was cut short, at any point, or that was never finished, is no reason to refuse.
+#[test]
+fn a_half_removed_column_goes_at_the_next_open() {
+    for left in [&["head", "slots"][..], &["head", "vectors"], &["head"], &[]] {
+        let temp = Temp::new();
+        let index = Indexes::open(&temp.0, 1, &[("facts", DIMS)]).unwrap();
+        index.put_vectors("facts", 1, 1, &[(0, &[1.0; DIMS])]).unwrap();
+        index.flush().unwrap();
+        drop(index);
+        let column = temp.0.join("vectors-facts");
+        ["head", "slots", "vectors"].iter().filter(|n| !left.contains(n)).for_each(|n| std::fs::remove_file(column.join(n)).unwrap());
+        if left.is_empty() {
+            std::fs::write(column.join("head"), "").unwrap();
+            std::fs::write(column.join("head.tmp"), "GB").unwrap();
+        }
+        Indexes::open(&temp.0, 1, &[]).unwrap();
+        assert!(!column.exists());
+    }
+}
+
+/// A limit in someone's request must not decide how much memory a search asks for.
+#[test]
+fn a_huge_count_finds_everything_and_takes_no_memory_for_the_rest() {
+    let temp = Temp::new();
+    let index = Indexes::open(&temp.0, 1, &[("chunks", DIMS)]).unwrap();
+    let mut r = Random(1);
+    let v = r.vector(DIMS);
+    for count in [3_000_000_000, usize::MAX] {
+        assert!(index.search_text("whale", every(), count).unwrap().hits.is_empty() || count == usize::MAX);
+        for page in 0..700 {
+            index.put_text(page, 1, &[(0, "whale")]).unwrap();
+            index.put_vectors("chunks", page, 1, &[(0, &r.vector(DIMS)), (1, &r.vector(DIMS))]).unwrap();
+        }
+        assert_eq!(index.search_text("whale", every(), count).unwrap().hits.len(), 700);
+        assert_eq!(index.search_vectors("chunks", &v, every(), count).unwrap().hits.len(), 1400);
+        assert_eq!(index.column("chunks").unwrap().search(&v, None, count).unwrap().len(), 1400);
+    }
 }

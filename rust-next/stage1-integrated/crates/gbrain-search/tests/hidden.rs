@@ -73,9 +73,9 @@ fn found(own: &[Own], sizes: &[usize], mode: u64) -> Vec<Found> {
         for _ in 0..SEARCHES / sizes.len() {
             let (query, words) = (vector(&mut r), text(&mut r, 3));
             for count in [10, 100] {
-                found.push(index.search_vectors("chunks", &query, Some(&within), count).unwrap());
+                found.push(index.search_vectors("chunks", &query, &within, count).unwrap());
                 if !own[0].1.is_empty() {
-                    found.push(index.search_text(&words, Some(&within), count).unwrap());
+                    found.push(index.search_text(&words, &within, count).unwrap());
                 }
             }
         }
