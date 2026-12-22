@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { openBundle } from '../src/core/custody/bundle.ts';
 import { authKeyOf, newIdentity, openEnvelope, openRaw, recipientOf, sealEnvelope, sealRaw } from '../src/core/custody/envelope.ts';
@@ -113,6 +113,19 @@ describe.skipIf(!AGE && !REQUIRED)('the script in the guide and gbrain give the 
     const broken = script(m, saveAs(m, packed([{ path: MAIN, bytes }, { path: KEPT, bytes: kept, sha256: sha(bytes) }, { path: 'database.tar', bytes: Buffer.from('x'), sha256: sha(bytes) }], authKeyOf(key))), key);
     expect([broken.ok, digests(broken)]).toEqual([false, expected]);
     expect(broken.out).toContain(`Damaged, and not opened: ${KEPT}.\nDamaged, and not opened: database.tar.`);
+  }, 120_000);
+
+  test('leaves out a kept backup that is too large to hold in memory, and names it', async () => {
+    const { m, key, bundle } = await filled();
+    const bytes = readFileSync(bundle), size = 512 * 1024 * 1024 + 1, large = 'credentials/pending/cb_fedcba9876543210.age';
+    const zeros = Buffer.alloc(1 << 20), hash = createHash('sha256');
+    for (let left = size; left > 0; left -= zeros.length) hash.update(left < zeros.length ? zeros.subarray(0, left) : zeros);
+    const file = saveAs(m, packed([{ path: MAIN, bytes }, { path: KEPT, bytes: Buffer.from('kept bytes') }, { path: large, bytes: Buffer.alloc(0), size, sha256: hash.digest('hex') }], authKeyOf(key)));
+    truncateSync(file, statSync(file).size + size);
+    const ran = script(m, file, key);
+    expect([ran.ok, digests(ran)]).toEqual([false, { ...(await gbrain(bytes, key))!, 'kept+cb_0123456789abcdef.age': sha(Buffer.from('kept bytes')) }]);
+    expect(ran.out).toContain(`Too large to copy with the others: ${large}`);
+    expect(ran.out).not.toContain('Damaged');
   }, 120_000);
 
   test('says which copies nobody approved and which are older, and never shows a value', async () => {
