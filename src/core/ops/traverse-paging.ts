@@ -141,6 +141,26 @@ function allowedSourcesOf(policy: PageReadPolicy): readonly string[] | undefined
   return undefined;
 }
 
+function compareCodeUnits(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Deterministic, context-independent total order over deduplicated GraphPath
+ * edges so offset cursors never skip or repeat differently typed edges between
+ * the same endpoints across repeated queries.
+ */
+function sortGraphPathsDeterministically(paths: readonly GraphPath[]): GraphPath[] {
+  return [...paths].sort((a, b) =>
+    a.depth - b.depth
+    || compareCodeUnits(a.from_slug, b.from_slug)
+    || compareCodeUnits(a.to_slug, b.to_slug)
+    || compareCodeUnits(a.from_source_id ?? '', b.from_source_id ?? '')
+    || compareCodeUnits(a.to_source_id ?? '', b.to_source_id ?? '')
+    || compareCodeUnits(a.link_type, b.link_type),
+  );
+}
+
 /**
  * Page, verify (in bounded <= LINK_CONTEXT_PAGE_BOUND origin batches), and
  * size-cap authorized GraphPath[] rows for `traverse_graph`.
@@ -148,7 +168,7 @@ function allowedSourcesOf(policy: PageReadPolicy): readonly string[] | undefined
 export async function pageAndVerifyTraversePaths(
   ctx: OperationContext,
   p: Record<string, unknown>,
-  paths: GraphPath[],
+  rawPaths: GraphPath[],
   opts: {
     depth: number;
     direction?: 'in' | 'out' | 'both';
@@ -156,6 +176,7 @@ export async function pageAndVerifyTraversePaths(
     listing: TraverseListing;
   },
 ): Promise<Array<GraphPath & { truncated?: boolean; next_cursor?: string }>> {
+  const paths = sortGraphPathsDeterministically(rawPaths);
   const { listing, policy, depth, direction } = opts;
   const allowedSources = allowedSourcesOf(policy);
   const enforceSizeCap = ctx.remote !== false && ctx.thinClient !== true;

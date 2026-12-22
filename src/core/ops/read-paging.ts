@@ -52,25 +52,44 @@ function emitTruncated(ctx: OperationContext, why: string, fix: Notice['fix']): 
 
 /**
  * Trim trailing remote get_chunks rows when multiline JSON would exceed
- * GET_CHUNKS_REMOTE_MAX_CHARS, returning the exact next chunk_index to resume from.
+ * GET_CHUNKS_REMOTE_MAX_CHARS.
+ *
+ * Groups rows atomically by their engine paging position (document-order ordinal
+ * for segmented pages; chunk_index for inline pages) in ascending position order
+ * so a cut never splits a shared federated position and always sets
+ * `next_from_index` to the exact next unread paging position.
  */
 export function trimChunksToCharBudget<T extends { chunk_index: number }>(
   chunks: T[],
-  maxChars: number = GET_CHUNKS_REMOTE_MAX_CHARS,
+  opts?: {
+    maxChars?: number;
+    positionOf?: (chunk: T) => number;
+  },
 ): { chunks: T[]; nextFromIndexOverride?: number } {
+  const maxChars = opts?.maxChars ?? GET_CHUNKS_REMOTE_MAX_CHARS;
   if (chunks.length <= 1 || JSON.stringify(chunks, null, 2).length <= maxChars) {
     return { chunks };
   }
+  const positionOf = opts?.positionOf ?? ((c: T) => c.chunk_index);
+  const byPos = new Map<number, T[]>();
+  for (const chunk of chunks) {
+    const pos = positionOf(chunk);
+    const list = byPos.get(pos);
+    if (list) list.push(chunk);
+    else byPos.set(pos, [chunk]);
+  }
+  const positions = [...byPos.keys()].sort((a, b) => a - b);
   const kept: T[] = [];
   // Account for opening/closing array brackets + per-row indent/comma/room headroom (~96 chars/row).
   let used = 128;
-  for (let i = 0; i < chunks.length; i++) {
-    const rowLen = JSON.stringify(chunks[i], null, 2).length + 96;
-    if (kept.length > 0 && used + rowLen > maxChars) {
-      return { chunks: kept, nextFromIndexOverride: chunks[i]!.chunk_index };
+  for (const pos of positions) {
+    const group = byPos.get(pos)!;
+    const groupLen = group.reduce((sum, c) => sum + JSON.stringify(c, null, 2).length + 96, 0);
+    if (kept.length > 0 && used + groupLen > maxChars) {
+      return { chunks: kept, nextFromIndexOverride: pos };
     }
-    kept.push(chunks[i]!);
-    used += rowLen;
+    kept.push(...group);
+    used += groupLen;
   }
   return { chunks: kept };
 }

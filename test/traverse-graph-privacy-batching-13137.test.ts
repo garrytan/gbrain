@@ -545,5 +545,65 @@ for (const kind of testBackends()) {
       expect(limited.reason).toBe('batch_limit');
       for (const r of limited.rows) expect(r.context).toBe('');
     });
+
+    test('Req 4: traverse_graph establishes a deterministic total order across multi-type parallel edges under limit=1 paging', async () => {
+      const srcSlug = `notes/parallel-src-${randomUUID().slice(0, 8)}`;
+      const dstSlug = `notes/parallel-dst-${randomUUID().slice(0, 8)}`;
+      await engine.putPage(srcSlug, {
+        title: 'Parallel Src',
+        type: 'note' as never,
+        compiled_truth: `# Parallel Src\n\nparallel edge references\nparallel edge depends_on\nparallel edge mentions [[${dstSlug}]].\n`,
+        timeline: '',
+        frontmatter: {},
+        source_path: `${srcSlug}.md`,
+      });
+      await engine.putPage(dstSlug, {
+        title: 'Parallel Dst',
+        type: 'note' as never,
+        compiled_truth: '# Parallel Dst\n\nTarget page.\n',
+        timeline: '',
+        frontmatter: {},
+        source_path: `${dstSlug}.md`,
+      });
+      await engine.addLinksBatch(
+        (['references', 'depends_on', 'mentions'] as const).map(linkType => ({
+          from_slug: srcSlug,
+          to_slug: dstSlug,
+          link_type: linkType,
+          context: `parallel edge ${linkType}`,
+          link_source: 'markdown',
+          from_source_id: 'default',
+          to_source_id: 'default',
+        })) as never,
+      );
+
+      const walk = async () => {
+        const types: string[] = [];
+        let cursor: string | undefined;
+        let guard = 0;
+        do {
+          const res = await callRaw('bob', 'traverse_graph', {
+            slug: srcSlug,
+            depth: 1,
+            direction: 'out',
+            limit: 1,
+            ...(cursor ? { cursor } : {}),
+          });
+          expect(res.isError).not.toBe(true);
+          const rows = JSON.parse(res.content[0]!.text) as Array<{ link_type: string; next_cursor?: string }>;
+          expect(rows.length).toBe(1);
+          types.push(rows[0]!.link_type);
+          cursor = rows[0]!.next_cursor;
+          guard++;
+          expect(guard).toBeLessThan(10);
+        } while (cursor);
+        return types;
+      };
+
+      const run1 = await walk();
+      const run2 = await walk();
+      expect(run1).toEqual(['depends_on', 'mentions', 'references']);
+      expect(run2).toEqual(run1);
+    });
   });
 }

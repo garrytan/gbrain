@@ -14,6 +14,9 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { serializeMarkdown } from '../src/core/markdown.ts';
 import { operations } from '../src/core/operations.ts';
 import { buildToolDefs } from '../src/mcp/tool-defs.ts';
+import { trimChunksToCharBudget } from '../src/core/ops/read-paging.ts';
+import { attachDeliveredLineMeta, markDeliveredLineRangeRemapped } from '../src/core/line-anchors.ts';
+import { budgetMcpSearchResult } from '../src/mcp/search-inline-budget.ts';
 import { dispatchToolCall, type ToolResult } from '../src/mcp/dispatch.ts';
 import { allowedOpNames } from '../src/mcp/surface.ts';
 import { encodeDeepResearchId } from '../src/core/deep-research-id.ts';
@@ -92,6 +95,104 @@ describe('tool definitions _meta["anthropic/maxResultSizeChars"]', () => {
       expect(def, name).toBeDefined();
       expect(def?._meta?.['anthropic/maxResultSizeChars'], name).toBeUndefined();
     }
+  });
+
+  test('trimChunksToCharBudget uses engine paging ordinals and never splits shared federated positions', () => {
+    // Segmented page after edits: stored chunk_index is insertion order [0, 5, 1, 2],
+    // while document-order paging positions are [10, 11, 12, 13].
+    const segRows = [
+      { id: 1, page_id: 7, chunk_index: 0, chunk_text: 'a'.repeat(400) },
+      { id: 2, page_id: 7, chunk_index: 5, chunk_text: 'b'.repeat(400) },
+      { id: 3, page_id: 7, chunk_index: 1, chunk_text: 'c'.repeat(400) },
+      { id: 4, page_id: 7, chunk_index: 2, chunk_text: 'd'.repeat(400) },
+    ];
+    const ordMap = new Map(segRows.map((r, i) => [r.id, 10 + i]));
+    const segFit = trimChunksToCharBudget(segRows, {
+      maxChars: 1_400,
+      positionOf: c => ordMap.get(c.id)!,
+    });
+    expect(segFit.chunks.map(c => c.id)).toEqual([1, 2]);
+    // Must advance to document-order position 12 (not stored chunk_index 1 or 5).
+    expect(segFit.nextFromIndexOverride).toBe(12);
+
+    // Federated read with two pages sharing position 0 and position 1:
+    const fedRows = [
+      { id: 11, page_id: 1, chunk_index: 0, chunk_text: 'x'.repeat(350) },
+      { id: 12, page_id: 2, chunk_index: 0, chunk_text: 'y'.repeat(350) },
+      { id: 13, page_id: 1, chunk_index: 1, chunk_text: 'z'.repeat(350) },
+      { id: 14, page_id: 2, chunk_index: 1, chunk_text: 'w'.repeat(350) },
+    ];
+    const fedFit = trimChunksToCharBudget(fedRows, { maxChars: 1_500 });
+    // Both rows at chunk_index 0 stay atomic; continuation starts cleanly at 1.
+    expect(fedFit.chunks.map(c => c.id)).toEqual([11, 12]);
+    expect(fedFit.nextFromIndexOverride).toBe(1);
+  });
+
+  test('budgetMcpSearchResult projects >500-line primary_only coordinates accurately, remaps match_spans, and omits unverified coordinates', () => {
+    const lines = Array.from({ length: 700 }, (_, i) =>
+      i === 619
+        ? 'Line 0620: Primary needle quasar-calibration-991 verified here.'
+        : `Line ${String(i + 1).padStart(4, '0')}: filler telemetry record padding for oversized page.`,
+    );
+    const body = lines.join('\n');
+    const needle = 'quasar-calibration-991';
+    const needleStart = body.indexOf(needle);
+    expect(needleStart).toBeGreaterThan(35_000);
+
+    // 1. Oversized >500-line un-gapped page: deliveredBlockLineRange fell back to primary_only (line 620)
+    //    while carrying blockLineStart = 1. Compaction must NOT double-count 620 + 619 = 1239.
+    const deliveredUnGapped: Record<string, unknown> = {
+      mode: 'full_page',
+      match_spans: [{ chunk_id: 42, start: needleStart, end: needleStart + needle.length }],
+    };
+    const range = attachDeliveredLineMeta(deliveredUnGapped, {
+      line_start: 620,
+      line_end: 620,
+      meta: { kind: 'primary_only', primaryChunkId: 42, blockLineStart: 1 },
+    });
+    const row = {
+      slug: 'notes/long-telemetry',
+      chunk_id: 42,
+      chunk_text: body,
+      ...range,
+      delivered: deliveredUnGapped,
+    };
+    const out = budgetMcpSearchResult('search', [row], { query: needle }, { remote: true, maxBodyChars: 4_000 });
+    expect(out.compacted).toBe(true);
+    const compacted = (out.result as Array<Record<string, unknown>>)[0]!;
+    expect(compacted.line_start).toBeGreaterThanOrEqual(550);
+    expect(compacted.line_start).toBeLessThanOrEqual(620);
+    expect(compacted.line_end).toBeGreaterThanOrEqual(620);
+    expect(compacted.line_end).toBeLessThanOrEqual(700);
+    const slicedLines = lines.slice((compacted.line_start as number) - 1, compacted.line_end as number).join('\n');
+    expect(slicedLines).toContain(needle);
+    const remappedSpans = (compacted.delivered as { match_spans: Array<{ chunk_id: number; start: number; end: number }> }).match_spans;
+    expect(remappedSpans.length).toBe(1);
+    expect((compacted.chunk_text as string).slice(remappedSpans[0]!.start, remappedSpans[0]!.end)).toBe(needle);
+
+    // 2. Remapped (neutralized/fenced) row must omit line_start/line_end rather than guessing by newline counts.
+    const deliveredRemapped: Record<string, unknown> = {
+      mode: 'full_page',
+      match_spans: [{ chunk_id: 43, start: needleStart, end: needleStart + needle.length }],
+    };
+    attachDeliveredLineMeta(deliveredRemapped, {
+      line_start: 620,
+      line_end: 620,
+      meta: { kind: 'primary_only', primaryChunkId: 43, blockLineStart: 1 },
+    });
+    markDeliveredLineRangeRemapped(deliveredRemapped);
+    const remappedRow = {
+      slug: 'chat/remapped-log',
+      chunk_id: 43,
+      chunk_text: body,
+      line_start: 620,
+      line_end: 620,
+      delivered: deliveredRemapped,
+    };
+    const outRemapped = budgetMcpSearchResult('search', [remappedRow], { query: needle }, { remote: true, maxBodyChars: 4_000 });
+    const compactedRemapped = (outRemapped.result as Array<Record<string, unknown>>)[0]!;
+    expect(compactedRemapped.line_start).toBeUndefined();
+    expect(compactedRemapped.line_end).toBeUndefined();
   });
 });
 
@@ -472,6 +573,43 @@ for (const kind of testBackends()) {
         pages++;
       } while (cursor);
       expect(seen.size).toBe(HEAVY_COUNT);
+    });
+
+    test('Req 2: get_page include_content on >150 KB page dedups lossless under 300k and >300 KB safely windows without truncating round-trip content', async () => {
+      const slug180 = `notes/large-180k-${randomUUID().slice(0, 8)}`;
+      const slug320 = `notes/large-320k-${randomUUID().slice(0, 8)}`;
+      const body180 = makeLargeLogBody(1650); // ~180 KB raw -> >360 KB if compiled_truth + content duplicated
+      const body320 = makeLargeLogBody(2950); // ~325 KB raw -> >300 KB even single-copy
+      await asOwner(engine, async tx => {
+        await importFromContent(tx, slug180, serializeMarkdown({}, body180, '', { type: 'note', title: 'Large 180k', tags: [] }), { noEmbed: true, forceRechunk: true });
+        await importFromContent(tx, slug320, serializeMarkdown({}, body320, '', { type: 'note', title: 'Large 320k', tags: [] }), { noEmbed: true, forceRechunk: true });
+      });
+
+      const res180 = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+        dispatchToolCall(engine, 'get_page', { slug: slug180, include_content: true }, FULL_REMOTE),
+      );
+      expect(res180.isError).not.toBe(true);
+      expect(totalVisibleChars(res180)).toBeLessThanOrEqual(WHOLE_READ_EXPECTED_CEILING);
+      const p180 = JSON.parse(res180.content[0]!.text) as Record<string, unknown>;
+      // Complete canonical markdown kept lossless for round-trip; duplicate compiled_truth omitted.
+      expect(typeof p180.content).toBe('string');
+      expect((p180.content as string)).toContain('Line 0001:');
+      expect((p180.content as string)).toContain('Line 1650:');
+      expect(p180.compiled_truth).toBeUndefined();
+
+      const res320 = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+        dispatchToolCall(engine, 'get_page', { slug: slug320, include_content: true }, FULL_REMOTE),
+      );
+      expect(res320.isError).not.toBe(true);
+      expect(totalVisibleChars(res320)).toBeLessThanOrEqual(WHOLE_READ_EXPECTED_CEILING);
+      const p320 = JSON.parse(res320.content[0]!.text) as Record<string, unknown>;
+      // Must never emit a partial content field that could cause put_page data loss.
+      expect(p320.content).toBeUndefined();
+      expect(p320.compiled_truth).toBeUndefined();
+      expect(p320.body_mode).toBe('window');
+      expect(p320.window_truncated).toBe(true);
+      expect(typeof p320.window_text).toBe('string');
+      expect((p320.next as { slug?: string; lines?: { from?: number } })?.slug).toBe(slug320);
     });
   });
 }

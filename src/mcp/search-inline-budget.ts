@@ -9,7 +9,7 @@
  */
 
 import type { Notice } from '../core/agent-output.ts';
-import { countLfInString } from '../core/line-anchors.ts';
+import { countLfInString, getDeliveredLineMeta, MAX_LINE_ANCHOR_SPAN } from '../core/line-anchors.ts';
 import { atomicRedactionSplit } from '../core/search/output-redaction.ts';
 import { safeSplitIndex } from '../core/text-safe.ts';
 import { ROOM_ACCESS_ROW_OVERHEAD_BYTES, safeExcerptCut, splitTranscriptFence } from './recall-inline-budget.ts';
@@ -177,12 +177,25 @@ function findTopAnchors(body: string, terms: string[], maxAnchors: number): Scor
   return picked;
 }
 
+interface ExcerptMapping {
+  srcStart: number;
+  srcEnd: number;
+  outStart: number;
+}
+
 function buildWindowedExcerpt(
   body: string,
   terms: string[],
   budget: number,
-): { excerpt: string; primaryStart: number; primaryEnd: number } {
-  if (body.length <= budget) return { excerpt: body, primaryStart: 0, primaryEnd: body.length };
+): { excerpt: string; primaryStart: number; primaryEnd: number; mappings: ExcerptMapping[] } {
+  if (body.length <= budget) {
+    return {
+      excerpt: body,
+      primaryStart: 0,
+      primaryEnd: body.length,
+      mappings: [{ srcStart: 0, srcEnd: body.length, outStart: 0 }],
+    };
+  }
   const maxAnchors = budget >= 2_400 ? 2 : 1;
   const anchors = findTopAnchors(body, terms, maxAnchors);
 
@@ -192,6 +205,7 @@ function buildWindowedExcerpt(
       excerpt: cut < body.length ? body.slice(0, cut) + TRAIL_OMISSION : body,
       primaryStart: 0,
       primaryEnd: cut,
+      mappings: [{ srcStart: 0, srcEnd: cut, outStart: 0 }],
     };
   }
 
@@ -232,12 +246,77 @@ function buildWindowedExcerpt(
   const pieces = ranges.map(r => body.slice(r.start, r.end));
   const prefix = ranges[0]!.start > 0 ? LEAD_OMISSION : '';
   const suffix = ranges[ranges.length - 1]!.end < body.length ? TRAIL_OMISSION : '';
+  const rawMappings: ExcerptMapping[] = [];
+  let cursor = prefix.length;
+  for (let i = 0; i < ranges.length; i++) {
+    const r = ranges[i]!;
+    rawMappings.push({ srcStart: r.start, srcEnd: r.end, outStart: cursor });
+    cursor += r.end - r.start;
+    if (i + 1 < ranges.length) cursor += OMISSION.length;
+  }
+
   let joined = prefix + pieces.join(OMISSION) + suffix;
+  let mappings = rawMappings;
+  let primaryStart = primarySpan.start;
+  let primaryEnd = primarySpan.end;
   if (joined.length > budget) {
     const safe = atomicRedactionSplit(joined, Math.max(40, budget - TRAIL_OMISSION.length), { keepLeading: true });
-    joined = joined.slice(0, safeSplitIndex(joined, safe)) + TRAIL_OMISSION;
+    const cutPos = safeSplitIndex(joined, safe);
+    joined = joined.slice(0, cutPos) + TRAIL_OMISSION;
+    mappings = [];
+    for (const m of rawMappings) {
+      if (m.outStart >= cutPos) break;
+      const keepLen = Math.min(m.srcEnd - m.srcStart, cutPos - m.outStart);
+      if (keepLen > 0) mappings.push({ srcStart: m.srcStart, srcEnd: m.srcStart + keepLen, outStart: m.outStart });
+    }
+    const survivedPrimary = mappings.find(m => primary.center >= m.srcStart && primary.center <= m.srcEnd) ?? mappings[0];
+    if (survivedPrimary) {
+      primaryStart = survivedPrimary.srcStart;
+      primaryEnd = survivedPrimary.srcEnd;
+    }
   }
-  return { excerpt: joined, primaryStart: primarySpan.start, primaryEnd: primarySpan.end };
+  return { excerpt: joined, primaryStart, primaryEnd, mappings };
+}
+
+function remapOffsetRange(
+  srcStart: number,
+  srcEnd: number,
+  bodyOffset: number,
+  mappings: readonly ExcerptMapping[],
+): { start: number; end: number } | null {
+  if (srcEnd <= srcStart) return null;
+  // Span lies strictly inside the preserved leading wrapper (fence open + date header).
+  if (srcEnd <= bodyOffset) return { start: srcStart, end: srcEnd };
+  const relStart = Math.max(0, srcStart - bodyOffset);
+  const relEnd = Math.max(relStart, srcEnd - bodyOffset);
+  let outStart: number | null = null;
+  let outEnd: number | null = null;
+  for (const m of mappings) {
+    const ovStart = Math.max(relStart, m.srcStart);
+    const ovEnd = Math.min(relEnd, m.srcEnd);
+    if (ovEnd > ovStart) {
+      const mappedStart = bodyOffset + m.outStart + (ovStart - m.srcStart);
+      const mappedEnd = bodyOffset + m.outStart + (ovEnd - m.srcStart);
+      if (outStart === null) outStart = mappedStart;
+      outEnd = mappedEnd;
+    }
+  }
+  if (outStart === null || outEnd === null || outEnd <= outStart) return null;
+  return { start: outStart, end: outEnd };
+}
+
+export interface ExcerptResult {
+  text: string;
+  compacted: boolean;
+  /** Verified 1-based line range when a verified baseLineStart was supplied. */
+  lineStart?: number;
+  lineEnd?: number;
+  /** Unwrapped body text and primary selected slice offsets inside it. */
+  rest?: string;
+  primaryStart?: number;
+  primaryEnd?: number;
+  /** Remap a character span from the original chunk_text into the compacted chunk_text. */
+  remapSpan?: (start: number, end: number) => { start: number; end: number } | null;
 }
 
 /**
@@ -249,33 +328,59 @@ export function extractQueryRelevantExcerpt(
   query: string,
   maxTotalChars: number,
   isQuoted: boolean,
-  baseLineStart?: number,
-): { text: string; compacted: boolean; lineStart?: number; lineEnd?: number } {
+  verifiedBaseLineStart?: number,
+): ExcerptResult {
   if (text.length <= maxTotalChars) return { text, compacted: false };
   const terms = extractQueryTerms(query);
   const fenced = splitTranscriptFence(text);
   if (fenced) {
     const { header, rest } = stripLeadingDateHeader(fenced.body);
-    const wrapperLen = fenced.open.length + header.length + fenced.close.length;
+    const bodyOffset = fenced.open.length + header.length;
+    const wrapperLen = bodyOffset + fenced.close.length;
     const innerBudget = Math.max(MIN_EXCERPT_CHARS, maxTotalChars - wrapperLen);
     if (rest.length <= innerBudget) return { text, compacted: false };
-    const { excerpt, primaryStart, primaryEnd } = buildWindowedExcerpt(rest, terms, innerBudget);
+    const { excerpt, primaryStart, primaryEnd, mappings } = buildWindowedExcerpt(rest, terms, innerBudget);
     const out = fenced.open + header + excerpt + fenced.close;
-    const base = typeof baseLineStart === 'number' && baseLineStart >= 1 ? baseLineStart : 1;
-    const lineStart = base + countLfInString(rest, 0, primaryStart);
-    const lineEnd = lineStart + countLfInString(rest, primaryStart, primaryEnd);
-    return { text: out, compacted: true, lineStart, lineEnd };
+    const lineStart = typeof verifiedBaseLineStart === 'number' && verifiedBaseLineStart >= 1
+      ? verifiedBaseLineStart + countLfInString(rest, 0, primaryStart)
+      : undefined;
+    const lineEnd = lineStart !== undefined
+      ? Math.min(lineStart + MAX_LINE_ANCHOR_SPAN - 1, lineStart + countLfInString(rest, primaryStart, primaryEnd))
+      : undefined;
+    return {
+      text: out,
+      compacted: true,
+      lineStart,
+      lineEnd,
+      rest,
+      primaryStart,
+      primaryEnd,
+      remapSpan: (s, e) => remapOffsetRange(s, e, bodyOffset, mappings),
+    };
   }
   // Fail closed: if marked quoted with an unrecognized fence, never risk stripping a closing fence.
   if (isQuoted) return { text, compacted: false };
   const { header, rest } = stripLeadingDateHeader(text);
-  const innerBudget = Math.max(MIN_EXCERPT_CHARS, maxTotalChars - header.length);
+  const bodyOffset = header.length;
+  const innerBudget = Math.max(MIN_EXCERPT_CHARS, maxTotalChars - bodyOffset);
   if (rest.length <= innerBudget) return { text, compacted: false };
-  const { excerpt, primaryStart, primaryEnd } = buildWindowedExcerpt(rest, terms, innerBudget);
-  const base = typeof baseLineStart === 'number' && baseLineStart >= 1 ? baseLineStart : 1;
-  const lineStart = base + countLfInString(rest, 0, primaryStart);
-  const lineEnd = lineStart + countLfInString(rest, primaryStart, primaryEnd);
-  return { text: header + excerpt, compacted: true, lineStart, lineEnd };
+  const { excerpt, primaryStart, primaryEnd, mappings } = buildWindowedExcerpt(rest, terms, innerBudget);
+  const lineStart = typeof verifiedBaseLineStart === 'number' && verifiedBaseLineStart >= 1
+    ? verifiedBaseLineStart + countLfInString(rest, 0, primaryStart)
+    : undefined;
+  const lineEnd = lineStart !== undefined
+    ? Math.min(lineStart + MAX_LINE_ANCHOR_SPAN - 1, lineStart + countLfInString(rest, primaryStart, primaryEnd))
+    : undefined;
+  return {
+    text: header + excerpt,
+    compacted: true,
+    lineStart,
+    lineEnd,
+    rest,
+    primaryStart,
+    primaryEnd,
+    remapSpan: (s, e) => remapOffsetRange(s, e, bodyOffset, mappings),
+  };
 }
 
 function rowCharBudget(index: number, count: number, cap: number): number {
@@ -284,25 +389,93 @@ function rowCharBudget(index: number, count: number, cap: number): number {
   return Math.max(MIN_EXCERPT_CHARS, Math.floor(cap * 0.65));
 }
 
+interface MatchSpanLike {
+  chunk_id: number;
+  start: number;
+  end: number;
+}
+
+function isMatchSpanArray(value: unknown): value is MatchSpanLike[] {
+  return Array.isArray(value) && value.every(
+    s => s && typeof s === 'object' && typeof (s as MatchSpanLike).chunk_id === 'number'
+      && typeof (s as MatchSpanLike).start === 'number' && typeof (s as MatchSpanLike).end === 'number',
+  );
+}
+
 function compactSearchRow(row: SearchRowLike, query: string, maxChars: number): { row: SearchRowLike; changed: boolean } {
   if (typeof row.chunk_text !== 'string' || row.chunk_text.length <= maxChars) {
     return { row, changed: false };
   }
-  const baseLine = typeof row.line_start === 'number' && Number.isSafeInteger(row.line_start) && row.line_start >= 1
-    ? row.line_start
-    : 1;
-  const res = extractQueryRelevantExcerpt(row.chunk_text, query, maxChars, Boolean(row.quoted), baseLine);
-  if (!res.compacted) return { row, changed: false };
-  const prevDelivered = row.delivered && typeof row.delivered === 'object' && !Array.isArray(row.delivered)
+  const prevDeliveredObj = row.delivered && typeof row.delivered === 'object' && !Array.isArray(row.delivered)
     ? row.delivered as Record<string, unknown>
-    : {};
+    : undefined;
+  const lineMeta = getDeliveredLineMeta(prevDeliveredObj);
+  // Only supply a verified base line when evidence delivery certified an un-gapped, non-remapped block.
+  const verifiedBaseLine = lineMeta && !lineMeta.remapped && typeof lineMeta.blockLineStart === 'number'
+    ? lineMeta.blockLineStart
+    : undefined;
+
+  const res = extractQueryRelevantExcerpt(row.chunk_text, query, maxChars, Boolean(row.quoted), verifiedBaseLine);
+  if (!res.compacted) return { row, changed: false };
+
+  // Remap delivered.match_spans when present so full rows never publish offsets into the old text.
+  const nextDelivered: Record<string, unknown> = { ...(prevDeliveredObj ?? {}), truncated: true };
+  let remappedSpans: MatchSpanLike[] | undefined;
+  let origSpans: MatchSpanLike[] | undefined;
+  if (prevDeliveredObj && isMatchSpanArray(prevDeliveredObj.match_spans) && res.remapSpan) {
+    origSpans = prevDeliveredObj.match_spans;
+    remappedSpans = [];
+    const survivingIds = new Set<number>();
+    for (const sp of origSpans) {
+      const mapped = res.remapSpan(sp.start, sp.end);
+      if (mapped) {
+        remappedSpans.push({ chunk_id: sp.chunk_id, start: mapped.start, end: mapped.end });
+        survivingIds.add(sp.chunk_id);
+      }
+    }
+    const prevUnmapped = Array.isArray(prevDeliveredObj.unmapped_chunk_ids)
+      ? (prevDeliveredObj.unmapped_chunk_ids as number[])
+      : [];
+    const newlyUnmapped = origSpans.map(s => s.chunk_id).filter(id => !survivingIds.has(id));
+    const unmapped = [...new Set([...prevUnmapped, ...newlyUnmapped])];
+    nextDelivered.match_spans = remappedSpans;
+    if (unmapped.length > 0) nextDelivered.unmapped_chunk_ids = unmapped;
+  }
+
+  // Reconcile line_start/line_end strictly: never double-count primary_only coordinates or count
+  // newlines across gapped or remapped (neutralized/fenced) bodies.
+  let nextLineStart: number | undefined;
+  let nextLineEnd: number | undefined;
+  const bodyHasGap = typeof res.rest === 'string' && res.rest.includes('\n[…]\n');
+  if (verifiedBaseLine !== undefined && !bodyHasGap && res.lineStart !== undefined && res.lineEnd !== undefined) {
+    nextLineStart = res.lineStart;
+    nextLineEnd = res.lineEnd;
+  } else if (
+    !lineMeta?.remapped
+    && typeof row.line_start === 'number'
+    && typeof row.line_end === 'number'
+    && origSpans
+    && remappedSpans
+  ) {
+    const primaryId = lineMeta?.primaryChunkId ?? (typeof row.chunk_id === 'number' ? row.chunk_id : undefined);
+    const origPrimary = primaryId !== undefined ? origSpans.find(s => s.chunk_id === primaryId) : undefined;
+    const keptPrimary = primaryId !== undefined ? remappedSpans.find(s => s.chunk_id === primaryId) : undefined;
+    if (origPrimary && keptPrimary && (keptPrimary.end - keptPrimary.start) === (origPrimary.end - origPrimary.start)) {
+      nextLineStart = row.line_start;
+      nextLineEnd = row.line_end;
+    }
+  }
+
+  const { line_start: _oldStart, line_end: _oldEnd, ...baseRow } = row;
   return {
     changed: true,
     row: {
-      ...row,
+      ...baseRow,
       chunk_text: res.text,
-      ...(res.lineStart !== undefined ? { line_start: res.lineStart, line_end: res.lineEnd } : {}),
-      delivered: { ...prevDelivered, truncated: true },
+      ...(nextLineStart !== undefined && nextLineEnd !== undefined
+        ? { line_start: nextLineStart, line_end: nextLineEnd }
+        : {}),
+      delivered: nextDelivered,
     },
   };
 }
@@ -329,7 +502,9 @@ function buildCompactionNotice(
   const drill = canGetPage
     ? slug && lineStart !== undefined && lineEnd !== undefined
       ? `Read surrounding context with get_page({ slug: ${JSON.stringify(`${slug}#line=${lineStart}-${lineEnd}`)} })${canChunk && chunkId !== undefined ? ` or around_chunk_id: ${chunkId}` : ''}.`
-      : 'Read any hit in full with get_page (using slug#line=N-M, lines, or cursor).'
+      : slug && canChunk && chunkId !== undefined
+        ? `Read surrounding context with get_page({ slug: ${JSON.stringify(slug)}, around_chunk_id: ${chunkId} }).`
+        : 'Read any hit in full with get_page (using slug#line=N-M, lines, around_chunk_id, or cursor).'
     : 'Narrow the query or pass a smaller limit for fuller excerpts.';
   const dropNote = dropped > 0
     ? ` Dropped ${dropped} lower-ranked row${dropped === 1 ? '' : 's'} (${kept.length} of ${origCount} kept); pass offset: ${(typeof params?.offset === 'number' ? params.offset : 0) + kept.length} to read more.`

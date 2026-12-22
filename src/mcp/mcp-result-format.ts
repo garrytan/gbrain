@@ -127,12 +127,139 @@ function capAssembleEvidenceWholeRead(result: unknown): { result: unknown; notic
   };
 }
 
+function sliceAtNewlineBoundary(text: string, maxChars: number): { sliced: string; keptLines: number; totalLines: number } {
+  const totalLines = text.length === 0 ? 0 : text.split('\n').length;
+  if (text.length <= maxChars) return { sliced: text, keptLines: totalLines, totalLines };
+  const safe = safeSplitIndex(text, Math.max(120, maxChars));
+  const lastNl = text.lastIndexOf('\n', safe);
+  const cut = lastNl > Math.floor(safe * 0.5) ? lastNl : safe;
+  const sliced = text.slice(0, cut);
+  const keptLines = sliced.length === 0 ? 0 : sliced.split('\n').length;
+  return { sliced, keptLines, totalLines };
+}
+
+/**
+ * Enforce the 300,000-char whole-read ceiling on remote `get_page`:
+ * 1. When `include_content: true` pushes the payload past 280k by returning both
+ *    `compiled_truth`/`timeline` AND canonical `content`, drop the duplicate
+ *    `compiled_truth`/`timeline` fields so complete lossless `content` fits
+ *    inline under `_meta["anthropic/maxResultSizeChars"] = 300_000`.
+ * 2. If a single copy still exceeds 280k, never return a truncated `content`
+ *    field (prevents `put_page` data loss); return a safe non-round-trip window
+ *    preview with exact `next` line continuation instead.
+ */
+const GET_PAGE_DUPLICATE_FIELDS = ['compiled_truth', 'timeline'] as const;
+
+function ownStringField(obj: Record<string, unknown>, key: string): string | undefined {
+  const desc = Object.getOwnPropertyDescriptor(obj, key);
+  return desc && !desc.get && typeof desc.value === 'string' ? desc.value : undefined;
+}
+
+function omitOwnFields(obj: Record<string, unknown>, keys: ReadonlySet<string>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (!keys.has(k)) out[k] = v;
+  }
+  return out;
+}
+
+function capGetPageWholeRead(result: unknown): { result: unknown; notice?: Notice } {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return { result };
+  if (multilineJsonLength(result) <= WHOLE_READ_BODY_MAX_CHARS) return { result };
+  const rec = result as Record<string, unknown>;
+  const contentText = ownStringField(rec, 'content');
+  const duplicateParts = GET_PAGE_DUPLICATE_FIELDS.map(k => ownStringField(rec, k));
+  const hasDuplicateBody = duplicateParts.some(v => v !== undefined);
+
+  if (contentText !== undefined && hasDuplicateBody) {
+    const deduped = { ...omitOwnFields(rec, new Set(GET_PAGE_DUPLICATE_FIELDS)), chars: contentText.length };
+    if (multilineJsonLength(deduped) <= WHOLE_READ_BODY_MAX_CHARS) {
+      return {
+        result: deduped,
+        notice: {
+          code: 'get_page_deduped_content',
+          kind: 'info',
+          why: 'get_page omitted duplicate compiled_truth and timeline to stay within the 300,000-char whole-read limit; the complete canonical markdown is in content (pass content_only: true to request this shape directly).',
+        },
+      };
+    }
+  }
+
+  const rawBody = contentText ?? duplicateParts.filter((v): v is string => Boolean(v)).join('\n\n');
+  if (!rawBody) return { result };
+
+  const metaRest = omitOwnFields(rec, new Set(['content', ...GET_PAGE_DUPLICATE_FIELDS]));
+  const slug = typeof rec.slug === 'string' ? rec.slug : '';
+  let charBudget = Math.floor(WHOLE_READ_BODY_MAX_CHARS * 0.88);
+  let windowed: Record<string, unknown> = metaRest;
+  let keptLines = 0;
+  let totalLines = 0;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const cut = sliceAtNewlineBoundary(rawBody, charBudget);
+    keptLines = cut.keptLines;
+    totalLines = cut.totalLines;
+    windowed = {
+      ...metaRest,
+      body_mode: 'window',
+      window_truncated: true,
+      window_text: cut.sliced,
+      window_lines: { from: 1, count: keptLines, total_lines: totalLines },
+      ...(slug ? { next: { slug, body: 'window', lines: { from: keptLines + 1, count: 200 } } } : {}),
+    };
+    if (multilineJsonLength(windowed) <= WHOLE_READ_BODY_MAX_CHARS) break;
+    charBudget = Math.max(4_000, Math.floor(charBudget * 0.78));
+  }
+  return {
+    result: windowed,
+    notice: {
+      code: 'listing_truncated',
+      kind: 'info',
+      why: `get_page returned lines 1-${keptLines} of ${totalLines} to stay within the 300,000-char whole-read limit (full round-trip content was omitted so a partial window is never written back whole). Continue with get_page({ slug: ${JSON.stringify(slug)}, body: "window", lines: { from: ${keptLines + 1}, count: 200 } }) or get_chunks.`,
+    },
+  };
+}
+
+/** Enforce the 300,000-char declared whole-read ceiling on remote `fetch`. */
+function capFetchWholeRead(result: unknown): { result: unknown; notice?: Notice } {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return { result };
+  if (multilineJsonLength(result) <= WHOLE_READ_BODY_MAX_CHARS) return { result };
+  const rec = result as Record<string, unknown>;
+  if (typeof rec.text !== 'string') return { result };
+  const prevMeta = rec.metadata && typeof rec.metadata === 'object' && !Array.isArray(rec.metadata)
+    ? rec.metadata as Record<string, unknown>
+    : {};
+  let charBudget = Math.floor(WHOLE_READ_BODY_MAX_CHARS * 0.88);
+  let out: Record<string, unknown> = rec;
+  let keptLines = 0;
+  let totalLines = 0;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const cut = sliceAtNewlineBoundary(rec.text, charBudget);
+    keptLines = cut.keptLines;
+    totalLines = cut.totalLines;
+    out = {
+      ...rec,
+      text: cut.sliced + '\n\n[…]',
+      metadata: { ...prevMeta, truncated: true, kept_lines: keptLines, total_lines: totalLines },
+    };
+    if (multilineJsonLength(out) <= WHOLE_READ_BODY_MAX_CHARS) break;
+    charBudget = Math.max(4_000, Math.floor(charBudget * 0.78));
+  }
+  return {
+    result: out,
+    notice: {
+      code: 'listing_truncated',
+      kind: 'info',
+      why: `fetch returned lines 1-${keptLines} of ${totalLines} to stay within the 300,000-char whole-read limit; use get_page with lines or cursor to read further.`,
+    },
+  };
+}
+
 /**
  * Single dispatch seam for post-handler MCP result budgeting:
  * - default `recall` -> 23 KB compact inline budget (GST-5567)
  * - explicit-override `recall` -> bounded <= 300k multiline whole-read ceiling
  * - `search` / `query` -> query-relevant compact excerpts (< 50k chars)
- * - `assemble_evidence` -> bounded <= 300k multiline whole-read ceiling
+ * - `get_page` / `fetch` / `assemble_evidence` -> bounded <= 300k multiline whole-read ceiling
  */
 export function applyMcpResultBudget(
   name: string,
@@ -149,6 +276,16 @@ export function applyMcpResultBudget(
   }
   if (name === 'search' || name === 'query') {
     const { result: budgeted, notice } = budgetMcpSearchResult(name, result, params, opts);
+    if (notice) notices.push(notice);
+    return budgeted;
+  }
+  if (name === 'get_page') {
+    const { result: budgeted, notice } = capGetPageWholeRead(result);
+    if (notice) notices.push(notice);
+    return budgeted;
+  }
+  if (name === 'fetch') {
+    const { result: budgeted, notice } = capFetchWholeRead(result);
     if (notice) notices.push(notice);
     return budgeted;
   }
