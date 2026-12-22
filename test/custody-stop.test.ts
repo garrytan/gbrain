@@ -699,6 +699,7 @@ describe('a disk that does not keep a file to its owner', () => {
       const said = await other.text(['init', '--recovery-out', there('r.key')]);
       for (const way of problem === 'windows' ? ['Linux or macOS', 'WSL'] : ['password manager', 'encrypted disk that keeps permissions', 'USB drive']) expect(said.err).toContain(way);
       expect((await m.run(['backup', '--out', at(`o/${problem}.age`)])).exit).toBe(0);
+      expect([problem, readdirSync(at('o')).filter(name => name.startsWith('.')), (await m.run(['status'])).json.leftovers]).toEqual([problem, [], []]);
     }
   }, 60_000);
 
@@ -954,6 +955,18 @@ describe('cleaning up never deletes a file that another program put there', () =
       const said = await m.text(command, piped(key)), all = said.out + said.err; expect([command, all.includes(own!), all.includes(other!), tree(folder)]).toEqual([command, true, true, before]);
     }
   });
+
+  test('after a kill while a temporary file was written, one that was edited or replaced there stays, and its line deletes it', async () => {
+    for (const [words, steps] of [[(out: string) => ['backup', '--out', `${out}.age`], ['write', 'sync', 'place']], [(out: string) => ['get', 'one', '--recovery-key-stdin', '--out', out, '--replace'], ['place']]] as Array<[(out: string) => string[], string[]]>) for (const step of steps) for (const edit of ['in place', 'replaced', 'same bytes']) {
+      const { m, key } = await stored(), at = join(m.root, 'o'), out = join(at, 'out'); mkdirSync(at); writeFileSync(out, 'what was there');
+      expect(kill(m, step === 'place' ? `place ${out}` : `${step} ${join(at, '.gbrain-custody-')}`, words(out), key).signal).toBe('SIGKILL');
+      const folder = join(at, readdirSync(at).find(name => name.startsWith('.gbrain-custody-'))!), file = join(folder, 'file');
+      if (edit === 'in place') writeFileSync(file, 'the owner wrote this'); else swapFor(file, edit === 'replaced' ? 'the owner wrote this' : undefined);
+      const before = tree(folder);
+      for (const command of [['status'], ['auto-backup', 'off'], ['remove', '--leftover-notices'], ['put', 'more', '--type', 'secret_file', '--stdin'], ['status']]) { await m.run(command, piped('more')); expect([step, edit, command, tree(folder)]).toEqual([step, edit, command, before]); }
+      await followLine(m, folder); await m.run(['auto-backup', 'off']); await named(m, []); cleanMachines();
+    }
+  }, 60_000);
 
   test('a kill before any file has its name leaves an empty folder, which is named, and a file that comes there later stays', async () => {
     const { m, folder, key, apply } = await ready(), first = join(folder, 'files', 'file-0');
