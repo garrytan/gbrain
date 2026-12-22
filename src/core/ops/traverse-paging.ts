@@ -306,5 +306,12 @@ export function capTraverseChainResult<T extends { answers: unknown[]; paths: un
       return candidate;
     }
   }
+  if (answers.length < result.answers.length) {
+    ctx.emitNotice?.({
+      code: 'listing_truncated',
+      kind: 'info',
+      why: `traverse_graph returned ${answers.length} of ${result.answers.length} chain answers to stay under the 50,000-char MCP inline limit.`,
+    });
+  }
   return { ...result, answers, paths };
 }

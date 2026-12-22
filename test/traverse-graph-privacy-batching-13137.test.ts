@@ -604,6 +604,23 @@ for (const kind of testBackends()) {
       const run2 = await walk();
       expect(run1).toEqual(['depends_on', 'mentions', 'references']);
       expect(run2).toEqual(run1);
+
+      // Negative-path validation: invalid limits rejected as invalid_params (0 is normalized to absent by MCP optional-param policy)
+      for (const badLimit of [-1, 1.5, 5001]) {
+        const bad = await callRaw('bob', 'traverse_graph', { slug: srcSlug, depth: 1, direction: 'out', limit: badLimit });
+        expect(bad.isError, `limit=${badLimit}`).toBe(true);
+      }
+
+      // Cross-parameter cursor replay rejected as link_cursor_invalid
+      const page1 = await callRaw('bob', 'traverse_graph', { slug: srcSlug, depth: 1, direction: 'out', limit: 1 });
+      const cursor1 = (JSON.parse(page1.content[0]!.text) as Array<{ next_cursor?: string }>)[0]!.next_cursor!;
+      expect(typeof cursor1).toBe('string');
+      const wrongDir = await callRaw('bob', 'traverse_graph', { slug: srcSlug, depth: 1, direction: 'in', limit: 1, cursor: cursor1 });
+      expect(wrongDir.isError).toBe(true);
+      expect(JSON.parse(wrongDir.content[0]!.text).code).toBe('link_cursor_invalid');
+      const wrongSlug = await callRaw('bob', 'traverse_graph', { slug: dstSlug, depth: 1, direction: 'out', limit: 1, cursor: cursor1 });
+      expect(wrongSlug.isError).toBe(true);
+      expect(JSON.parse(wrongSlug.content[0]!.text).code).toBe('link_cursor_invalid');
     });
   });
 }

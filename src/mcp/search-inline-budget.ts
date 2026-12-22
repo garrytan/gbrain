@@ -319,9 +319,111 @@ export interface ExcerptResult {
   remapSpan?: (start: number, end: number) => { start: number; end: number } | null;
 }
 
+const EXTERNAL_DATA_ENVELOPE_RE = /^(?:([^\n]+)\n)?(<external-data\b[^>]*>\n)([\s\S]*?)(\n<\/external-data>)$/i;
+const EXTERNAL_DATA_TAG_RE = /<\/?external-data\b/i;
+
+export interface UnwrappedProtectedText {
+  open: string;
+  body: string;
+  close: string;
+  hadEnvelope: boolean;
+}
+
+/**
+ * Unwrap outer untrusted-data containment delimiters in canonical order:
+ *   1. Transcript quote fence (`splitTranscriptFence`)
+ *   2. Optional `[observed ...]` evidence date header
+ *   3. Optional `[fence trust: ...]` / guest warning line + `<external-data ...>...</external-data>` envelope
+ *
+ * Returns `null` (fail-closed) when `isQuoted` or `isEnveloped` is true or an
+ * `<external-data` tag is present without a matching recognizable wrapper, so
+ * callers never slice through and strip closing prompt-injection delimiters.
+ */
+export function unwrapProtectedText(
+  text: string,
+  opts: { isQuoted?: boolean; isEnveloped?: boolean } = {},
+): UnwrappedProtectedText | null {
+  let open = '';
+  let close = '';
+  let body = text;
+
+  const fenced = splitTranscriptFence(body);
+  if (fenced) {
+    open += fenced.open;
+    close = fenced.close + close;
+    body = fenced.body;
+  } else if (opts.isQuoted) {
+    return null;
+  }
+
+  const { header, rest } = stripLeadingDateHeader(body);
+  open += header;
+  body = rest;
+
+  let hadEnvelope = false;
+  const envMatch = EXTERNAL_DATA_ENVELOPE_RE.exec(body);
+  if (envMatch) {
+    const [, prefixLine, envOpen, inner, envClose] = envMatch;
+    if (EXTERNAL_DATA_TAG_RE.test(inner!)) return null;
+    open += (prefixLine !== undefined ? prefixLine + '\n' : '') + envOpen!;
+    close = envClose! + close;
+    body = inner!;
+    hadEnvelope = true;
+  } else if (opts.isEnveloped || EXTERNAL_DATA_TAG_RE.test(body)) {
+    return null;
+  }
+
+  return { open, body, close, hadEnvelope };
+}
+
+/**
+ * Truncate text at a clean newline + redaction-token + surrogate-safe boundary
+ * while preserving any outer transcript quote fence and `<external-data>`
+ * envelope intact. Returns `failClosed: true` when a protected wrapper cannot
+ * be parsed safely.
+ */
+export function truncatePreservingWrappers(
+  text: string,
+  maxTotalChars: number,
+  opts: { isQuoted?: boolean; isEnveloped?: boolean; suffix?: string } = {},
+): {
+  text: string;
+  keptLines: number;
+  totalLines: number;
+  truncated: boolean;
+  failClosed: boolean;
+} {
+  const unwrapped = unwrapProtectedText(text, opts);
+  if (!unwrapped) {
+    const totalLines = text.length === 0 ? 0 : text.split('\n').length;
+    return { text, keptLines: totalLines, totalLines, truncated: false, failClosed: true };
+  }
+  const { open, body, close } = unwrapped;
+  const totalLines = body.length === 0 ? 0 : body.split('\n').length;
+  if (text.length <= maxTotalChars) {
+    return { text, keptLines: totalLines, totalLines, truncated: false, failClosed: false };
+  }
+  const suffix = opts.suffix ?? '';
+  const innerBudget = Math.max(120, maxTotalChars - open.length - close.length - suffix.length);
+  const redactionSafe = atomicRedactionSplit(body, innerBudget, { keepLeading: true });
+  const safe = safeSplitIndex(body, redactionSafe);
+  const lastNl = body.lastIndexOf('\n', safe);
+  const cut = lastNl > Math.floor(safe * 0.5) ? lastNl : safe;
+  const sliced = body.slice(0, cut);
+  const keptLines = sliced.length === 0 ? 0 : sliced.split('\n').length;
+  return {
+    text: open + sliced + suffix + close,
+    keptLines,
+    totalLines,
+    truncated: true,
+    failClosed: false,
+  };
+}
+
 /**
  * Extract a query-relevant compact excerpt from a search/query row's `chunk_text`,
- * keeping any transcript quote fence and `[observed ...]` date header intact.
+ * keeping any transcript quote fence, `[observed ...]` date header, and
+ * `<external-data>` trust envelope intact.
  */
 export function extractQueryRelevantExcerpt(
   text: string,
@@ -331,48 +433,26 @@ export function extractQueryRelevantExcerpt(
   verifiedBaseLineStart?: number,
 ): ExcerptResult {
   if (text.length <= maxTotalChars) return { text, compacted: false };
-  const terms = extractQueryTerms(query);
-  const fenced = splitTranscriptFence(text);
-  if (fenced) {
-    const { header, rest } = stripLeadingDateHeader(fenced.body);
-    const bodyOffset = fenced.open.length + header.length;
-    const wrapperLen = bodyOffset + fenced.close.length;
-    const innerBudget = Math.max(MIN_EXCERPT_CHARS, maxTotalChars - wrapperLen);
-    if (rest.length <= innerBudget) return { text, compacted: false };
-    const { excerpt, primaryStart, primaryEnd, mappings } = buildWindowedExcerpt(rest, terms, innerBudget);
-    const out = fenced.open + header + excerpt + fenced.close;
-    const lineStart = typeof verifiedBaseLineStart === 'number' && verifiedBaseLineStart >= 1
-      ? verifiedBaseLineStart + countLfInString(rest, 0, primaryStart)
-      : undefined;
-    const lineEnd = lineStart !== undefined
-      ? Math.min(lineStart + MAX_LINE_ANCHOR_SPAN - 1, lineStart + countLfInString(rest, primaryStart, primaryEnd))
-      : undefined;
-    return {
-      text: out,
-      compacted: true,
-      lineStart,
-      lineEnd,
-      rest,
-      primaryStart,
-      primaryEnd,
-      remapSpan: (s, e) => remapOffsetRange(s, e, bodyOffset, mappings),
-    };
-  }
-  // Fail closed: if marked quoted with an unrecognized fence, never risk stripping a closing fence.
-  if (isQuoted) return { text, compacted: false };
-  const { header, rest } = stripLeadingDateHeader(text);
-  const bodyOffset = header.length;
-  const innerBudget = Math.max(MIN_EXCERPT_CHARS, maxTotalChars - bodyOffset);
+  const unwrapped = unwrapProtectedText(text, { isQuoted });
+  if (!unwrapped) return { text, compacted: false };
+
+  const { open, body: rest, close, hadEnvelope } = unwrapped;
+  const bodyOffset = open.length;
+  const wrapperLen = bodyOffset + close.length;
+  const innerBudget = Math.max(MIN_EXCERPT_CHARS, maxTotalChars - wrapperLen);
   if (rest.length <= innerBudget) return { text, compacted: false };
+
+  const terms = extractQueryTerms(query);
   const { excerpt, primaryStart, primaryEnd, mappings } = buildWindowedExcerpt(rest, terms, innerBudget);
-  const lineStart = typeof verifiedBaseLineStart === 'number' && verifiedBaseLineStart >= 1
-    ? verifiedBaseLineStart + countLfInString(rest, 0, primaryStart)
-    : undefined;
+  const out = open + excerpt + close;
+  // Do not derive source line numbers from enveloped inner bodies where wrapper lines shifted offsets.
+  const canProjectLines = !hadEnvelope && typeof verifiedBaseLineStart === 'number' && verifiedBaseLineStart >= 1;
+  const lineStart = canProjectLines ? verifiedBaseLineStart + countLfInString(rest, 0, primaryStart) : undefined;
   const lineEnd = lineStart !== undefined
     ? Math.min(lineStart + MAX_LINE_ANCHOR_SPAN - 1, lineStart + countLfInString(rest, primaryStart, primaryEnd))
     : undefined;
   return {
-    text: header + excerpt,
+    text: out,
     compacted: true,
     lineStart,
     lineEnd,

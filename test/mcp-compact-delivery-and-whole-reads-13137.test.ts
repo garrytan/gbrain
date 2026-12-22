@@ -16,7 +16,12 @@ import { operations } from '../src/core/operations.ts';
 import { buildToolDefs } from '../src/mcp/tool-defs.ts';
 import { trimChunksToCharBudget } from '../src/core/ops/read-paging.ts';
 import { attachDeliveredLineMeta, markDeliveredLineRangeRemapped } from '../src/core/line-anchors.ts';
-import { budgetMcpSearchResult } from '../src/mcp/search-inline-budget.ts';
+import { budgetMcpSearchResult, extractQueryRelevantExcerpt, truncatePreservingWrappers } from '../src/mcp/search-inline-budget.ts';
+import { applyMcpResultBudget, clampCompactExtraBlocks } from '../src/mcp/mcp-result-format.ts';
+import { bodyPageSlot, keepRoomBody } from '../src/core/access/page-items.ts';
+import { fenceTranscriptText } from '../src/core/search/transcript-quote.ts';
+import { renderTrustedText } from '../src/core/eligibility/labels.ts';
+import type { Notice } from '../src/core/agent-output.ts';
 import { dispatchToolCall, type ToolResult } from '../src/mcp/dispatch.ts';
 import { allowedOpNames } from '../src/mcp/surface.ts';
 import { encodeDeepResearchId } from '../src/core/deep-research-id.ts';
@@ -193,6 +198,84 @@ describe('tool definitions _meta["anthropic/maxResultSizeChars"]', () => {
     const compactedRemapped = (outRemapped.result as Array<Record<string, unknown>>)[0]!;
     expect(compactedRemapped.line_start).toBeUndefined();
     expect(compactedRemapped.line_end).toBeUndefined();
+  });
+
+  test('whole-read truncation preserves ROOM_BODY symbols, closing quote fences, <external-data> envelopes, and drops whole extra blocks', () => {
+    const bigBody = Array.from({ length: 2600 }, (_, i) => `Line ${String(i + 1).padStart(4, '0')}: payload entry ${i} with <REDACTED:secret> marker.`).join('\n');
+    expect(bigBody.length).toBeGreaterThan(150_000);
+    const stripsFn = async () => true;
+
+    // 1. ROOM_BODY preserved on deduped get_page (>150 KB include_content:true)
+    const dedupInput = keepRoomBody(
+      { slug: 'notes/room-dedup', source_id: 'team-a', compiled_truth: bigBody, timeline: '', content: bigBody, chars: bigBody.length * 2 },
+      stripsFn,
+    );
+    const dedupNotices: Notice[] = [];
+    const dedupOut = applyMcpResultBudget('get_page', dedupInput, { slug: 'notes/room-dedup', include_content: true }, { remote: true }, dedupNotices) as Record<string, unknown>;
+    expect(dedupOut.compiled_truth).toBeUndefined();
+    expect(typeof dedupOut.content).toBe('string');
+    expect(bodyPageSlot(dedupOut, 'team-a', dedupOut)?.bodyStrips).toBe(stripsFn);
+
+    // 2. ROOM_BODY + closing quote fence + view:'markdown' + source_id preserved on >280k quoted get_page
+    const hugeBody = Array.from({ length: 4800 }, (_, i) => `Line ${String(i + 1).padStart(4, '0')}: third-party chat log line ${i} with standard ASCII padding.`).join('\n');
+    const fencedHuge = fenceTranscriptText(hugeBody, 'chat/huge-quoted');
+    const winInput = keepRoomBody(
+      { slug: 'chat/huge-quoted', source_id: 'team-b', quoted: 'transcript', content: fencedHuge, chars: fencedHuge.length },
+      stripsFn,
+    );
+    const winNotices: Notice[] = [];
+    const winOut = applyMcpResultBudget('get_page', winInput, { slug: 'chat/huge-quoted', include_content: true }, { remote: true }, winNotices) as Record<string, unknown>;
+    expect(winOut.body_mode).toBe('window');
+    expect(bodyPageSlot(winOut, 'team-b', winOut)?.bodyStrips).toBe(stripsFn);
+    expect(typeof winOut.window_text).toBe('string');
+    expect((winOut.window_text as string).startsWith('[quoted ')).toBe(true);
+    expect((winOut.window_text as string).endsWith('\n```')).toBe(true);
+    expect((winOut.next as Record<string, unknown>)?.view).toBe('markdown');
+    expect((winOut.next as Record<string, unknown>)?.source_id).toBe('team-b');
+
+    // 3. Quarantined <external-data> envelope preserved on >280k get_page and fetch, and fail-closed on unrecognized wrapper
+    const envelopedHuge = renderTrustedText(hugeBody, { trust_tier: 'external_untrusted', origin: 'quarantined' });
+    const envPage = applyMcpResultBudget(
+      'get_page',
+      { slug: 'notes/quarantined-huge', source_id: 'default', quarantined: { body_enveloped: true }, content: envelopedHuge },
+      { slug: 'notes/quarantined-huge', include_content: true },
+      { remote: true },
+      [],
+    ) as Record<string, unknown>;
+    expect((envPage.window_text as string)).toContain('<external-data ');
+    expect((envPage.window_text as string).endsWith('\n</external-data>')).toBe(true);
+
+    const envFetch = applyMcpResultBudget(
+      'fetch',
+      { id: 'f1', title: 'Quarantined', text: envelopedHuge, url: 'gbrain://q', metadata: { quarantined: { body_enveloped: true } } },
+      { id: 'f1' },
+      { remote: true },
+      [],
+    ) as Record<string, unknown>;
+    expect((envFetch.text as string)).toContain('<external-data ');
+    expect((envFetch.text as string).endsWith('\n</external-data>')).toBe(true);
+
+    const failClosed = truncatePreservingWrappers('unwrapped raw text ' + 'x'.repeat(5000), 1000, { isEnveloped: true });
+    expect(failClosed.failClosed).toBe(true);
+
+    // 4. search-inline-budget preserves [fence trust: ...] + <external-data> envelope
+    const fenceEnveloped = `[fence trust: external_untrusted]\n${renderTrustedText(bigBody, { trust_tier: 'external_untrusted', origin: 'facts-fence' })}`;
+    const excerptRes = extractQueryRelevantExcerpt(fenceEnveloped, 'payload entry 1800', 2_000, false);
+    expect(excerptRes.compacted).toBe(true);
+    expect(excerptRes.text.startsWith('[fence trust: external_untrusted]\n<external-data ')).toBe(true);
+    expect(excerptRes.text.endsWith('\n</external-data>')).toBe(true);
+
+    // 5. clampCompactExtraBlocks drops whole trailing evidence blocks rather than slicing mid-envelope
+    const extraBlock = `<external-data trust="external_untrusted" origin="saved-facts">\n${'z'.repeat(12_000)}\n</external-data>`;
+    const built = {
+      content: [
+        { type: 'text' as const, text: 'a'.repeat(42_000) },
+        { type: 'text' as const, text: extraBlock },
+      ],
+    };
+    clampCompactExtraBlocks('search', built, 1, { remote: true });
+    expect(built.content.length).toBe(1);
+    expect(built.content[0]!.text.length).toBe(42_000);
   });
 });
 

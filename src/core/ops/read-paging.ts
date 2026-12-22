@@ -25,6 +25,8 @@ export const GET_CHUNKS_DEFAULT_LIMIT = 50;
 export const GET_CHUNKS_REMOTE_MAX_LIMIT = 500;
 /** Multiline JSON char ceiling for remote get_chunks (leaves headroom under _meta["anthropic/maxResultSizeChars"] = 300,000). */
 export const GET_CHUNKS_REMOTE_MAX_CHARS = 280_000;
+/** Per-row multiline room_access headroom reserved before markForRoom runs. */
+export const CHUNK_ROOM_OVERHEAD_CHARS = 96;
 export const GET_VERSIONS_DEFAULT_LIMIT = 20;
 export const GET_VERSIONS_REMOTE_MAX_LIMIT = 100;
 /** list_jobs: a serve never loads and describes an unbounded job table for one request; page with next_cursor. */
@@ -67,7 +69,7 @@ export function trimChunksToCharBudget<T extends { chunk_index: number }>(
   },
 ): { chunks: T[]; nextFromIndexOverride?: number } {
   const maxChars = opts?.maxChars ?? GET_CHUNKS_REMOTE_MAX_CHARS;
-  if (chunks.length <= 1 || JSON.stringify(chunks, null, 2).length <= maxChars) {
+  if (chunks.length <= 1 || JSON.stringify(chunks, null, 2).length + chunks.length * CHUNK_ROOM_OVERHEAD_CHARS <= maxChars) {
     return { chunks };
   }
   const positionOf = opts?.positionOf ?? ((c: T) => c.chunk_index);

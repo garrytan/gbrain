@@ -2,6 +2,7 @@ import {getFtsLanguage} from '../fts-language.ts';
 
 import type { LegacyUnscopedRead } from './brands.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { isRemoteCaller } from '../remote-caller.ts';
 import { currentCallerAccess, privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
 import { rows } from './search-reads.ts';
@@ -15,7 +16,7 @@ export interface LinkContextOriginPage { id: number; source_id: string; slug: st
 
 const LINK_CONTEXT_MATCH_SQL = (asks: readonly LinkContextAsk[]) => {
   const caller = currentCallerAccess();
-  const remoteRestricted = (caller.remotePolicy !== null || caller.applyRemoteReadPolicy) && !caller.owner;
+  const remoteRestricted = (caller.remotePolicy !== null || caller.applyRemoteReadPolicy || isRemoteCaller()) && !caller.owner;
   const originPrivacy = remoteRestricted
     ? trustedSql(` AND (e.id IS NULL OR ${privatePagesFilterForCaller('e')})`)
     : sqlFragment``;

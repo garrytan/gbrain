@@ -11,13 +11,16 @@
  */
 
 import type { Notice, ToolResultShape } from '../core/agent-output.ts';
-import { safeSplitIndex } from '../core/text-safe.ts';
 import {
   budgetMcpRecallResult,
   hasExplicitSizingParam,
   ROOM_ACCESS_ROW_OVERHEAD_BYTES,
 } from './recall-inline-budget.ts';
-import { budgetMcpSearchResult, MCP_COMPACT_TOTAL_MAX_CHARS } from './search-inline-budget.ts';
+import {
+  budgetMcpSearchResult,
+  MCP_COMPACT_TOTAL_MAX_CHARS,
+  truncatePreservingWrappers,
+} from './search-inline-budget.ts';
 import { WHOLE_READ_MAX_RESULT_CHARS } from './tool-defs.ts';
 
 /** Body ceiling for multiline whole-read JSON, leaving headroom for notices and room marks under 300,000 chars. */
@@ -114,8 +117,21 @@ function capAssembleEvidenceWholeRead(result: unknown): { result: unknown; notic
   }
   const single = { ...kept[0]! };
   if (typeof single.chunk_text === 'string' && multilineJsonLength({ ...rec, results: [single] }) > WHOLE_READ_BODY_MAX_CHARS) {
-    const cut = safeSplitIndex(single.chunk_text, Math.max(1_000, WHOLE_READ_BODY_MAX_CHARS - 8_000));
-    single.chunk_text = single.chunk_text.slice(0, cut) + '\n\n[…]';
+    const origChunkText = single.chunk_text;
+    const isQuoted = single.quoted !== undefined;
+    let charBudget = Math.floor(WHOLE_READ_BODY_MAX_CHARS * 0.85);
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const cut = truncatePreservingWrappers(origChunkText, charBudget, { isQuoted, suffix: '\n\n[…]' });
+      if (cut.failClosed) {
+        // Fail closed: omit raw body rather than emitting unclosed prompt-injection delimiters.
+        single.chunk_text = '';
+        single.truncated = true;
+        break;
+      }
+      single.chunk_text = cut.text;
+      if (multilineJsonLength({ ...rec, results: [single] }) <= WHOLE_READ_BODY_MAX_CHARS) break;
+      charBudget = Math.max(4_000, Math.floor(charBudget * 0.75));
+    }
   }
   return {
     result: { ...rec, results: [single] },
@@ -127,15 +143,17 @@ function capAssembleEvidenceWholeRead(result: unknown): { result: unknown; notic
   };
 }
 
-function sliceAtNewlineBoundary(text: string, maxChars: number): { sliced: string; keptLines: number; totalLines: number } {
-  const totalLines = text.length === 0 ? 0 : text.split('\n').length;
-  if (text.length <= maxChars) return { sliced: text, keptLines: totalLines, totalLines };
-  const safe = safeSplitIndex(text, Math.max(120, maxChars));
-  const lastNl = text.lastIndexOf('\n', safe);
-  const cut = lastNl > Math.floor(safe * 0.5) ? lastNl : safe;
-  const sliced = text.slice(0, cut);
-  const keptLines = sliced.length === 0 ? 0 : sliced.split('\n').length;
-  return { sliced, keptLines, totalLines };
+/**
+ * Copy all own symbol descriptors (including non-enumerable symbols such as
+ * ROOM_BODY from keepRoomBody) so post-handler budgeting never strips room or
+ * privacy metadata consumed later by markForRoom.
+ */
+function copyOwnSymbols<T extends Record<string, unknown>>(src: Record<string, unknown>, dst: T): T {
+  for (const sym of Object.getOwnPropertySymbols(src)) {
+    const desc = Object.getOwnPropertyDescriptor(src, sym);
+    if (desc) Object.defineProperty(dst, sym, desc);
+  }
+  return dst;
 }
 
 /**
@@ -146,7 +164,8 @@ function sliceAtNewlineBoundary(text: string, maxChars: number): { sliced: strin
  *    inline under `_meta["anthropic/maxResultSizeChars"] = 300_000`.
  * 2. If a single copy still exceeds 280k, never return a truncated `content`
  *    field (prevents `put_page` data loss); return a safe non-round-trip window
- *    preview with exact `next` line continuation instead.
+ *    preview with exact `next` line continuation while preserving outer quote
+ *    fences, `<external-data>` envelopes, and non-enumerable `ROOM_BODY` symbols.
  */
 const GET_PAGE_DUPLICATE_FIELDS = ['compiled_truth', 'timeline'] as const;
 
@@ -172,7 +191,7 @@ function capGetPageWholeRead(result: unknown): { result: unknown; notice?: Notic
   const hasDuplicateBody = duplicateParts.some(v => v !== undefined);
 
   if (contentText !== undefined && hasDuplicateBody) {
-    const deduped = { ...omitOwnFields(rec, new Set(GET_PAGE_DUPLICATE_FIELDS)), chars: contentText.length };
+    const deduped = copyOwnSymbols(rec, { ...omitOwnFields(rec, new Set(GET_PAGE_DUPLICATE_FIELDS)), chars: contentText.length });
     if (multilineJsonLength(deduped) <= WHOLE_READ_BODY_MAX_CHARS) {
       return {
         result: deduped,
@@ -185,36 +204,57 @@ function capGetPageWholeRead(result: unknown): { result: unknown; notice?: Notic
     }
   }
 
-  const rawBody = contentText ?? duplicateParts.filter((v): v is string => Boolean(v)).join('\n\n');
+  const fromContent = contentText !== undefined;
+  const rawBody = fromContent ? contentText : duplicateParts.filter((v): v is string => Boolean(v)).join('\n\n');
   if (!rawBody) return { result };
 
   const metaRest = omitOwnFields(rec, new Set(['content', ...GET_PAGE_DUPLICATE_FIELDS]));
   const slug = typeof rec.slug === 'string' ? rec.slug : '';
+  const sourceId = typeof rec.source_id === 'string' && rec.source_id.length > 0 ? rec.source_id : undefined;
+  const isQuoted = rec.quoted !== undefined;
+  const isEnveloped = Boolean((rec.quarantined as { body_enveloped?: boolean } | undefined)?.body_enveloped);
   let charBudget = Math.floor(WHOLE_READ_BODY_MAX_CHARS * 0.88);
   let windowed: Record<string, unknown> = metaRest;
   let keptLines = 0;
   let totalLines = 0;
+  let failedClosed = false;
   for (let attempt = 0; attempt < 6; attempt++) {
-    const cut = sliceAtNewlineBoundary(rawBody, charBudget);
+    const cut = truncatePreservingWrappers(rawBody, charBudget, { isQuoted, isEnveloped });
+    if (cut.failClosed) {
+      failedClosed = true;
+      keptLines = 0;
+      totalLines = cut.totalLines;
+      windowed = copyOwnSymbols(rec, {
+        ...metaRest,
+        body_mode: 'window',
+        window_truncated: true,
+        ...(slug ? { next: { slug, ...(sourceId ? { source_id: sourceId } : {}), body: 'window', ...(fromContent ? { view: 'markdown' } : {}), lines: { from: 1, count: 200 } } } : {}),
+      });
+      break;
+    }
     keptLines = cut.keptLines;
     totalLines = cut.totalLines;
-    windowed = {
+    windowed = copyOwnSymbols(rec, {
       ...metaRest,
       body_mode: 'window',
       window_truncated: true,
-      window_text: cut.sliced,
+      window_text: cut.text,
       window_lines: { from: 1, count: keptLines, total_lines: totalLines },
-      ...(slug ? { next: { slug, body: 'window', lines: { from: keptLines + 1, count: 200 } } } : {}),
-    };
+      ...(slug ? { next: { slug, ...(sourceId ? { source_id: sourceId } : {}), body: 'window', ...(fromContent ? { view: 'markdown' } : {}), lines: { from: keptLines + 1, count: 200 } } } : {}),
+    });
     if (multilineJsonLength(windowed) <= WHOLE_READ_BODY_MAX_CHARS) break;
     charBudget = Math.max(4_000, Math.floor(charBudget * 0.78));
   }
+  const nextLine = failedClosed ? 1 : keptLines + 1;
+  const viewHint = fromContent ? ', view: "markdown"' : '';
   return {
     result: windowed,
     notice: {
       code: 'listing_truncated',
       kind: 'info',
-      why: `get_page returned lines 1-${keptLines} of ${totalLines} to stay within the 300,000-char whole-read limit (full round-trip content was omitted so a partial window is never written back whole). Continue with get_page({ slug: ${JSON.stringify(slug)}, body: "window", lines: { from: ${keptLines + 1}, count: 200 } }) or get_chunks.`,
+      why: failedClosed
+        ? `get_page omitted the raw body because it exceeded the 300,000-char whole-read limit with an unrecognized protection wrapper; read it in bounded windows with get_page({ slug: ${JSON.stringify(slug)}, body: "window"${viewHint}, lines: { from: 1, count: 200 } }) or get_chunks.`
+        : `get_page returned lines 1-${keptLines} of ${totalLines} to stay within the 300,000-char whole-read limit (full round-trip content was omitted so a partial window is never written back whole). Continue with get_page({ slug: ${JSON.stringify(slug)}, body: "window"${viewHint}, lines: { from: ${nextLine}, count: 200 } }) or get_chunks.`,
     },
   };
 }
@@ -228,17 +268,31 @@ function capFetchWholeRead(result: unknown): { result: unknown; notice?: Notice 
   const prevMeta = rec.metadata && typeof rec.metadata === 'object' && !Array.isArray(rec.metadata)
     ? rec.metadata as Record<string, unknown>
     : {};
+  const isQuoted = prevMeta.quoted !== undefined || rec.text.startsWith('[quoted ');
+  const isEnveloped = Boolean((prevMeta.quarantined as { body_enveloped?: boolean } | undefined)?.body_enveloped);
   let charBudget = Math.floor(WHOLE_READ_BODY_MAX_CHARS * 0.88);
   let out: Record<string, unknown> = rec;
   let keptLines = 0;
   let totalLines = 0;
+  let failedClosed = false;
   for (let attempt = 0; attempt < 6; attempt++) {
-    const cut = sliceAtNewlineBoundary(rec.text, charBudget);
+    const cut = truncatePreservingWrappers(rec.text, charBudget, { isQuoted, isEnveloped, suffix: '\n\n[…]' });
+    if (cut.failClosed) {
+      failedClosed = true;
+      keptLines = 0;
+      totalLines = cut.totalLines;
+      out = {
+        ...rec,
+        text: '',
+        metadata: { ...prevMeta, truncated: true, kept_lines: 0, total_lines: totalLines },
+      };
+      break;
+    }
     keptLines = cut.keptLines;
     totalLines = cut.totalLines;
     out = {
       ...rec,
-      text: cut.sliced + '\n\n[…]',
+      text: cut.text,
       metadata: { ...prevMeta, truncated: true, kept_lines: keptLines, total_lines: totalLines },
     };
     if (multilineJsonLength(out) <= WHOLE_READ_BODY_MAX_CHARS) break;
@@ -249,7 +303,9 @@ function capFetchWholeRead(result: unknown): { result: unknown; notice?: Notice 
     notice: {
       code: 'listing_truncated',
       kind: 'info',
-      why: `fetch returned lines 1-${keptLines} of ${totalLines} to stay within the 300,000-char whole-read limit; use get_page with lines or cursor to read further.`,
+      why: failedClosed
+        ? 'fetch omitted the raw body because it exceeded the 300,000-char whole-read limit with an unrecognized protection wrapper; use get_page with lines or cursor to read it safely.'
+        : `fetch returned lines 1-${keptLines} of ${totalLines} to stay within the 300,000-char whole-read limit; use get_page with lines or cursor to read further.`,
     },
   };
 }
@@ -311,17 +367,10 @@ export function clampCompactExtraBlocks(
   if (!COMPACT_CAPPED_OPS.has(name) || evidenceBlockCount <= 0) return;
   const total = () => built.content.reduce((sum, b) => sum + b.text.length, 0);
   if (total() <= MCP_COMPACT_TOTAL_MAX_CHARS) return;
-  // Trim extra evidence blocks (indices 1..evidenceBlockCount) from last to first.
+  // Drop whole trailing extra evidence blocks (indices 1..evidenceBlockCount) rather than
+  // slicing mid-block through quoted saved facts, <external-data> envelopes, or room_access tags.
   for (let i = evidenceBlockCount; i >= 1 && total() > MCP_COMPACT_TOTAL_MAX_CHARS; i--) {
-    const excess = total() - MCP_COMPACT_TOTAL_MAX_CHARS;
-    const block = built.content[i];
-    if (!block) continue;
-    const keep = block.text.length - excess - 24;
-    if (keep < 120) {
-      built.content.splice(i, 1);
-    } else {
-      const cut = safeSplitIndex(block.text, keep);
-      block.text = block.text.slice(0, cut) + '\n[…]';
-    }
+    if (!built.content[i]) continue;
+    built.content.splice(i, 1);
   }
 }
