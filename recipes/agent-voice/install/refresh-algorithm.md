@@ -20,8 +20,8 @@ State (and what refresh does about it):
   - "unchanged-stale"      iff host_hash == recorded AND host_hash != src_hash
                            → operator unmodified, source moved → auto-updated (copied over)
   - "locally-modified"     iff host_hash != recorded AND host_hash != src_hash AND host exists
-                           → operator edited locally, or has their own file at a path a release
-                             adds → default keep-mine; see below
+                           → operator edited locally, or has their own file or a link at that
+                             path → default keep-mine; see below
   - "host-deleted"         iff host file absent AND src exists AND entry in the prior record
                            → left deleted, UNLESS --auto take-theirs (restores the file)
   - "source-deleted"       iff entry in the prior record but not in the current manifest
@@ -30,13 +30,17 @@ State (and what refresh does about it):
                            → auto-installed (copied in)
 ```
 
+A link has no `host_hash`, so it is always `locally-modified`: refresh never writes to the file it points at, and `--auto take-theirs` replaces the link itself. A path that leads out of `<target-repo>`, for example through a linked folder, is listed and left alone, also with `--auto take-theirs`.
+
+Refresh looks at a file again just before it writes. If you saved it in the meantime, your version stays and the output says so.
+
 There is no interactive per-file prompt: every run is non-interactive, and the only lever is `--auto keep-mine|take-theirs`. Without `--auto`, the defaults above apply (they match `--auto keep-mine`). Run `--dry-run` first to see the per-file classification before anything is written.
 
 A path-mapping renames table in the manifest (`renames: [{from, to}]`, not yet shipped) would let refresh detect a source-renamed file as a logical update rather than a delete+add.
 
 ## The "locally-modified" decision
 
-- **keep-mine** (the default) — leave the host file untouched. The recorded `sha256` in `.gbrain-source.json` stays as it was and is never the hash of your edit, so every later refresh sees the edit, lists the file and keeps it. A file of your own that gbrain never wrote gets no entry.
+- **keep-mine** (the default) — leave the host file untouched. The recorded `sha256` in `.gbrain-source.json` stays as it was and is never the hash of your edit, so every later refresh sees the edit, lists the file and keeps it. A file of your own that gbrain never wrote gets no entry, even if it equals gbrain's copy.
 - **take-theirs** (`--auto take-theirs`) — copy the gbrain reference over the host file. The recorded SHA becomes the new src_hash.
 
 There is no `merge` option and no diff output. To hand-merge: run `--dry-run` to find locally-modified files, diff them yourself against the gbrain-side reference (the `src` path printed per file), merge in your editor, then re-run `--refresh`.
@@ -55,7 +59,7 @@ The journal is an **audit log only** — grep it to see which files were touched
 
 Releases up to 0.60.881.0 recorded a kept edit under the edit's own hash, so the next refresh replaced the edit. They also dropped a file you had deleted from the record. The first refresh with a newer gbrain repairs such a record from the journal before it copies anything: a kept edit gets an empty `sha256` and stays yours, and a deleted file stays deleted.
 
-If the journal is gone, a kept edit can't be told from an old copy. That one refresh first copies every file it updates to `<target-repo>/services/voice-agent/.gbrain-source.backup/` (or `.gbrain-source.backup-2/` and so on, so an earlier backup stays) and says so. Compare the files there with yours, then delete the folder.
+The journal can be missing, damaged or from another branch, so that first refresh also copies every file it is about to update to `<target-repo>/services/voice-agent/.gbrain-source.backup/` (or `.gbrain-source.backup-2/` and so on, so an earlier backup stays) and says so. Compare the files there with yours, then delete the folder. Every file it doesn't update loses its old hash, so a later refresh can't take an edit for an old copy.
 
 ## CLI surface
 
@@ -71,7 +75,7 @@ gbrain integrations install agent-voice --target <repo> --refresh --auto keep-mi
 ## What this v0 deliberately skips
 
 - **Interactive per-file prompting and a merge option** — every run is batch; hand-merges happen in your editor between a `--dry-run` and a re-run.
-- **Journal replay / partial-apply resume** — an interrupted refresh is simply re-run; classification is recomputed from scratch, and completed copies classify as `unchanged-identical` on the second pass.
+- **Journal replay / partial-apply resume** — an interrupted refresh is simply re-run; classification is recomputed from scratch, and completed copies classify as `unchanged-identical` on the second pass. A file the interrupted run added has no record entry yet, so later releases list it as yours; `--auto take-theirs` hands it back.
 - **Journal rotation** — the log grows unbounded (slowly); truncate it yourself if it bothers you.
 - **A concurrent-refresh lock** — don't run two refreshes against the same host repo at once.
 - Renamed-path detection (the `renames` table above).

@@ -4,12 +4,13 @@
  * hash of a kept edit, so the next refresh took the edit for an untouched copy and replaced it.
  * Synthetic data, no database.
  */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import * as fs from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { installRecipeIntoHostRepo, refreshRecipeIntoHostRepo } from '../src/commands/integrations.ts';
 
 const ROOT = 'services/voice-agent';
@@ -127,7 +128,142 @@ describe('an edit survives every refresh', () => {
   });
 });
 
+describe('an older record that the journal cannot vouch for', () => {
+  const MINE = '// an edit nobody can tell from an old reference\n';
+  const backup = () => read(`${ROOT}/.gbrain-source.backup/${EDITED}`);
+
+  const journals: Array<[string, () => void]> = [
+    ['of another branch', () => journal('refresh_started')],
+    ['that says the edit was replaced, before Git brought it back', () => {
+      journal('refresh_started');
+      journal('preserved_local', EDITED);
+      journal('updated', EDITED);
+    }],
+    ['with a damaged line', () => {
+      journal('refresh_started');
+      appendFileSync(at(JOURNAL), '{"event":"preserved_local","targ\n');
+    }],
+  ];
+  for (const [name, writeJournal] of journals) {
+    test(`a journal ${name}: the replaced file is saved first`, async () => {
+      keptByOlderRelease(MINE);
+      rmSync(at(JOURNAL));
+      writeJournal();
+      await refresh();
+      expect(read(EDITED) === MINE ? MINE : backup()).toBe(MINE);
+    });
+  }
+
+  for (const [name, change] of [
+    ['edited again', () => write(EDITED, '// a second edit\n')],
+    ['missing', () => rmSync(at(EDITED))],
+  ] as const) {
+    test(`a kept edit that was ${name} during the first refresh is not replaced once it is back`, async () => {
+      keptByOlderRelease(MINE);
+      rmSync(at(JOURNAL));
+      change();
+      await refresh();
+      write(EDITED, MINE);
+      await refresh();
+      expect(read(EDITED)).toBe(MINE);
+    });
+  }
+});
+
+describe('a save made while the refresh runs', () => {
+  /** Runs `save` once, when the refresh has scanned every file and is about to write its first journal line. */
+  async function refreshWithSave(save: () => void) {
+    const append = fs.appendFileSync;
+    let saved = false;
+    const spy = spyOn(fs, 'appendFileSync').mockImplementation(((...args: Parameters<typeof append>) => {
+      if (!saved) { saved = true; save(); }
+      return append(...args);
+    }) as typeof append);
+    try { return await refresh(); } finally { spy.mockRestore(); expect(saved).toBe(true); }
+  }
+
+  test('to a file about to be updated is kept, now and later', async () => {
+    write(EDITED, OLD);
+    setSha(EDITED, sha(OLD));
+    expect((await refreshWithSave(() => write(EDITED, '// saved just now\n'))).applied).toBe(0);
+    expect(read(EDITED)).toBe('// saved just now\n');
+    await refresh();
+    expect(read(EDITED)).toBe('// saved just now\n');
+  });
+
+  test('to the path of a file a release adds is kept, now and later', async () => {
+    rmSync(at(OTHER));
+    forget(OTHER);
+    await refreshWithSave(() => write(OTHER, 'export const ours = true;\n'));
+    await refresh();
+    expect(read(OTHER)).toBe('export const ours = true;\n');
+    expect(entry(OTHER)).toBeUndefined();
+  });
+});
+
+describe('nothing outside the managed files is touched', () => {
+  let outside: string;
+  beforeEach(() => { outside = mkdtempSync(join(tmpdir(), 'gbrain-refresh-outside-')); });
+  afterEach(() => rmSync(outside, { recursive: true, force: true }));
+
+  test('a link to a file elsewhere stays a link, and that file stays as it is', async () => {
+    const shared = join(outside, 'shared.mjs');
+    writeFileSync(shared, OLD);
+    rmSync(at(EDITED));
+    symlinkSync(shared, at(EDITED));
+    setSha(EDITED, sha(OLD));
+    await refresh();
+    expect(readlinkSync(at(EDITED))).toBe(shared);
+    expect(readFileSync(shared, 'utf8')).toBe(OLD);
+    const reference = readFileSync(join(import.meta.dir, '../recipes/agent-voice/code/lib/context-builder.example.mjs'), 'utf8');
+    await refresh({ autoMode: 'take-theirs' });
+    expect(lstatSync(at(EDITED)).isFile()).toBe(true);
+    expect(read(EDITED)).toBe(reference);
+    expect(readFileSync(shared, 'utf8')).toBe(OLD);
+  });
+
+  test('a broken link with a record entry that has no hash is kept and nothing is created behind it', async () => {
+    const missing = join(outside, 'missing.mjs');
+    rmSync(at(EDITED));
+    symlinkSync(missing, at(EDITED));
+    editRecord((r) => { delete (r.files.find((f) => f.target === EDITED) as Partial<Entry>).sha256; });
+    const { classifications } = await refresh();
+    expect(classifications.find((c) => c.target === EDITED)?.state).toBe('locally-modified');
+    expect(existsSync(missing)).toBe(false);
+  });
+
+  test('take-theirs neither deletes nor writes through a path that leaves the repository', async () => {
+    const victim = join(outside, 'victim.txt');
+    writeFileSync(victim, 'keep me\n');
+    symlinkSync(outside, at('linked'));
+    const lib = at(`${ROOT}/code/lib`);
+    fs.cpSync(lib, join(outside, 'lib'), { recursive: true });
+    writeFileSync(join(outside, 'lib/context-builder.example.mjs'), OLD);
+    rmSync(lib, { recursive: true });
+    symlinkSync(join(outside, 'lib'), lib);
+    editRecord((r) => {
+      for (const target of [relative(host, victim), victim, 'linked/victim.txt']) r.files.push({ src: 'x', target, sha256: 'x', mode: '0644' });
+    });
+    await refresh({ autoMode: 'take-theirs' });
+    expect(readFileSync(victim, 'utf8')).toBe('keep me\n');
+    expect(readFileSync(join(outside, 'lib/context-builder.example.mjs'), 'utf8')).toBe(OLD);
+  });
+
+  test('a file next to the record that looks like its temporary copy is kept', async () => {
+    const name = `${RECORD}.tmp-${process.pid}`;
+    write(name, 'mine\n');
+    await refresh();
+    expect(read(name)).toBe('mine\n');
+  });
+});
+
 describe('files a release adds', () => {
+  test("the operator's own file there stays theirs when it equals the reference", async () => {
+    forget(OTHER);
+    await refresh();
+    expect(entry(OTHER)).toBeUndefined();
+  });
+
   test('a new file is installed', async () => {
     const reference = read(OTHER);
     rmSync(at(OTHER));
