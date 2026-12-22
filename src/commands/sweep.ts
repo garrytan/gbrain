@@ -161,25 +161,15 @@ export async function runSweep(engine: BrainEngine, args: string[]): Promise<voi
   }
 }
 
-async function sessionCorpusDir(engine: BrainEngine): Promise<string> {
-  const dir = await engine.getConfig('dream.synthesize.session_corpus_dir');
-  if (dir) return dir;
-  const { configDir } = await import('../core/config.ts');
-  const { join } = await import('node:path');
-  return join(configDir(), 'transcripts', 'corpus');
-}
-
 /** #6785: preview (default) or clear the failure counts of corpus windows that keep failing after the model call. */
 async function runRetryFailed(engine: BrainEngine, args: string[]): Promise<void> {
   const json = jsonRequested(args);
   const apply = args.includes('--apply');
-  const { CORPUS_SPOOL_SUBDIR, CORPUS_WINDOW_FAILURE_CAP, corpusSpoolDir, listCorpusFailures } = await import('../core/context/corpus-segments.ts');
+  const { CORPUS_WINDOW_FAILURE_CAP, listCorpusFailures } = await import('../core/context/corpus-segments.ts');
   const { clearCorpusFailure } = await import('../core/context/corpus-windows.ts');
-  const dir = await sessionCorpusDir(engine);
-  const files = [
-    ...listCorpusFailures(corpusSpoolDir(dir)).map(f => ({ ...f, label: `${CORPUS_SPOOL_SUBDIR}/${f.name}` })),
-    ...listCorpusFailures(dir).map(f => ({ ...f, label: f.name })),
-  ];
+  const { corpusScans, sessionCorpusDirs } = await import('../core/context/session-corpus-dirs.ts');
+  const files = corpusScans(await sessionCorpusDirs(engine))
+    .flatMap(({ base, label }) => listCorpusFailures(base).map(f => ({ ...f, label: label(f.name) })));
   if (apply) for (const f of files) await clearCorpusFailure(f.full);
   const rows = files.map(f => ({
     file: f.label,
@@ -225,13 +215,14 @@ async function runAssignCorpus(engine: BrainEngine, args: string[]): Promise<voi
       'sweep', { json }));
     return;
   }
-  const dir = await sessionCorpusDir(engine);
-  const { assignCorpusSessions, listCorpusSourceHolds } = await import('../core/context/corpus-source.ts');
+  const { assignCorpusSessions } = await import('../core/context/corpus-source.ts');
+  const { heldCorpusSessions, sessionCorpusDirs } = await import('../core/context/session-corpus-dirs.ts');
   const sources = await engine.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id LIMIT 2');
-  const holds = listCorpusSourceHolds(dir, sources.length === 1, { includeIngested: true });
-  const sessions = holds.sessions.filter(s => onlySession === undefined || s === onlySession);
+  const held = heldCorpusSessions(await sessionCorpusDirs(engine), sources.length === 1)
+    .map(({ root, holds }) => ({ root, sessions: holds.sessions.filter(s => onlySession === undefined || s === onlySession) }));
+  const sessions = [...new Set(held.flatMap(h => h.sessions))].sort();
   const apply = args.includes('--apply');
-  const assigned = apply ? assignCorpusSessions(dir, sessions, sourceId) : [];
+  const assigned = apply ? [...new Set(held.flatMap(h => assignCorpusSessions(h.root, h.sessions, sourceId)))].sort() : [];
   const out = { source: sourceId, applied: apply, held_sessions: sessions, assigned_sessions: assigned };
   if (json) {
     console.log(JSON.stringify(out, null, 2));

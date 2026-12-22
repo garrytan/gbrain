@@ -125,11 +125,14 @@ only — never content.
   the error stands and the sweep resumes the segment. Only the writeback
   lane re-queues a busy-writer refusal.
 
-**Single-corpus-dir invariant:** the hook resolves the corpus dir from file
-config while serve resolves it from DB config. Keep
-`dream.synthesize.session_corpus_dir` consistent (or unset on both) — a split
-resolves as a typed `not_found` skip on the flush and the sweep extracts from
-wherever the hook actually wrote.
+**Two folders can hold captured sessions.** The hooks read `config.json` only,
+while `gbrain config set dream.synthesize.session_corpus_dir <folder>` writes to
+the database. So the setting never moves where the hooks write: it adds a folder
+to read. The sweep, `gbrain sweep --retry-failed` and `--assign-corpus`,
+`gbrain doctor` and `gbrain serve` look in the setting's folder and in the
+hooks' folder, each once. Captured sessions in `sourced/` go first, the oldest
+ahead, 20 files a pass. A mounted brain reads only its own folder. Dream
+synthesis and `extract_atoms` still read only the setting's folder.
 
 **A folder of your own is safe to name there.** Ending a session deletes old
 captures, and in any folder except gbrain's default one it deletes only files

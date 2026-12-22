@@ -83,6 +83,7 @@ test/capture-consent-gate.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME
 test/check-update-refresh.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME)
 test/checkpoint-harvest.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME, CLAUDE_CONFIG_DIR)
 test/chosen-corpus-folder-13401.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME) for in-process session-end hook runs
+test/sweep-hook-corpus-folder-13376.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME, GBRAIN_BRAIN_ID) for in-process session-end hook runs, sweeps and doctor checks
 test/cli-dispatch-lifecycle.serial.test.ts	R2	R2: mock.module(../src/core/engine-factory.ts, ../src/commands/orphans.ts, ../src/commands/salience.ts, ../src/commands/serve.ts (+4 more)) replaces modules for every file in the process
 test/cli-help-no-side-effects-2.serial.test.ts	global-state	global-state: spawns about 100 real gbrain CLI children with a probe preload and fingerprints a shared fixture brain and HOME; part 2 of the help gate
 test/cli-help-no-side-effects-3.serial.test.ts	global-state	global-state: spawns about 100 real gbrain CLI children with a probe preload and fingerprints a shared fixture brain and HOME; part 3 of the help gate

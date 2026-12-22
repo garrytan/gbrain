@@ -30,8 +30,8 @@
  */
 
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import type { WindowTurn } from './entity-salience.ts';
 import type { CorpusFileStat, CorpusProgress } from './corpus-windows.ts';
 import { toCorpusText, type ToolCallRecord } from '../transcripts/claude-code-jsonl.ts';
@@ -97,6 +97,11 @@ export function isCorpusSourceStamp(stamp: unknown): stamp is string {
 
 export function corpusSpoolDir(corpusDir: string): string {
   return join(corpusDir, CORPUS_SPOOL_SUBDIR);
+}
+
+/** A corpus directory's identity: its real path, or its plain absolute path while it does not exist. */
+export function corpusDirIdentity(dir: string): string {
+  try { return realpathSync(dir); } catch { return resolve(dir); }
 }
 
 /** The spool dir, created 0700. Throws on fs failure. */
