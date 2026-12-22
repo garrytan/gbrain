@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { crontabIndicatesAutopilotInstall } from '../src/commands/autopilot/jobs.ts';
 import { autopilotArgsRunDaemon } from '../src/core/autopilot-args.ts';
-import { crontabFromListing } from '../src/core/crontab.ts';
+import { crontabFromListing } from '../src/commands/crontab.ts';
 import { classifyGbrainCommand } from '../src/core/upgrade-restart.ts';
 
 const CLI = resolve(import.meta.dir, '..', 'src', 'cli.ts');

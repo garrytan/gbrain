@@ -5,7 +5,7 @@
  */
 import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { spawnSync } from './spawn.ts';
+import { spawnSync } from '../core/spawn.ts';
 
 interface CommandResult { status: number | null; stdout: string; stderr: string }
 

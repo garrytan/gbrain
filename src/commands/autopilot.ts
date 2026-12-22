@@ -26,7 +26,7 @@ import { readAutopilotStatusHeartbeat } from '../core/autopilot-heartbeat.ts';
 import { detectExecutionEnvironment } from '../core/execution-env.ts';
 import { join, dirname, isAbsolute, resolve as resolvePath } from 'path';
 import { execSync } from '../core/spawn.ts';
-import { readUserCrontab, writeUserCrontab } from '../core/crontab.ts';
+import { readUserCrontab, writeUserCrontab } from './crontab.ts';
 import { AUTOPILOT_POSITIONAL_ALIASES, AUTOPILOT_VALUE_FLAGS } from '../core/autopilot-args.ts';
 import { defaultRelaunchDeps, relaunchAfterSwap, type RelaunchDeps } from './autopilot/relaunch.ts';
 import type { BrainEngine } from '../core/engine.ts';

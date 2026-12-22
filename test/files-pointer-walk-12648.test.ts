@@ -19,14 +19,18 @@ import { withEnv } from './helpers/with-env.ts';
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 const pointerTo = (storagePath: string, content: string) => `storage_path: ${storagePath}\nhash: sha256:${sha256(content)}\n`;
 
-function suite(name: string, open: () => Promise<BrainEngine>): void {
+function suite(name: string, databaseUrl?: string): void {
   describe(`files commands and redirect pointers (${name})`, () => {
     let engine: BrainEngine;
     let root: string;
     let dir: string;
     let store: string;
 
-    beforeAll(async () => { engine = await open(); }, 120_000);
+    beforeAll(async () => {
+      engine = databaseUrl ? new PostgresEngine() : new PGLiteEngine();
+      await engine.connect(databaseUrl ? { database_url: databaseUrl } : {});
+      await engine.initSchema();
+    }, 120_000);
     afterAll(async () => { await engine.disconnect(); });
     beforeEach(() => {
       root = mkdtempSync(join(tmpdir(), 'files-pointers-12648-'));
@@ -115,19 +119,9 @@ function suite(name: string, open: () => Promise<BrainEngine>): void {
   });
 }
 
-suite('PGLite', async () => {
-  const engine = new PGLiteEngine();
-  await engine.connect({});
-  await engine.initSchema();
-  return engine;
-});
+suite('PGLite');
 
 if (process.env.DATABASE_URL) {
   assertSafeE2eDatabaseUrl(process.env.DATABASE_URL);
-  suite('Postgres', async () => {
-    const engine = new PostgresEngine();
-    await engine.connect({ database_url: process.env.DATABASE_URL! });
-    await engine.initSchema();
-    return engine;
-  });
+  suite('Postgres', process.env.DATABASE_URL);
 }

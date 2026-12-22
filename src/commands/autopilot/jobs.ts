@@ -8,7 +8,7 @@
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs';
 import { basename, dirname, join, resolve as resolvePath } from 'path';
 import { execSync } from '../../core/spawn.ts';
-import { readUserCrontab } from '../../core/crontab.ts';
+import { readUserCrontab } from '../crontab.ts';
 import { autopilotArgsRunDaemon } from '../../core/autopilot-args.ts';
 import {
   autopilotLaunchdLabel,
@@ -240,7 +240,7 @@ export function detectInstalledJob(job: AutopilotJob): { installed: InstalledJob
       if (!line) return null;
       const legacy = job.cronMarker !== null && !line.includes(job.cronMarker);
       return { target: 'linux-cron', name: job.cronMarker ?? 'crontab entry', wrapperPath: scriptWrapperPath(line), legacy };
-    } catch { return null; /* unreadable crontab */ }
+    } catch { return null; } // silent-read-ok: the status answer has no unread state; install and uninstall report a failed read
   });
   for (const candidate of candidates) {
     const installed = candidate();
