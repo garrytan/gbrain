@@ -3,6 +3,7 @@
  * it, and one lock keeps two gbrain processes from dropping each other's line.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -99,6 +100,35 @@ describe('#13202 gbrain sources harden and the crontab', () => {
     expect(existsSync(wrapper)).toBe(false);
     await withEnv(env({ PATH: empty }), async () => { expect(uninstall()).toBe(false); });
   });
+
+  test('the scheduled pull uses no database, so a database address set above its line in the crontab cannot send it to another brain', async () => {
+    const git = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=Alice Example', '-c', 'user.email=alice-example@example.invalid', ...args], { encoding: 'utf8' }).trim();
+    const [bare, work, other] = ['remote.git', 'pulled', 'other'].map((name) => join(root, name)) as [string, string, string];
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', bare]);
+    git(root, 'clone', '-q', bare, other);
+    git(other, 'checkout', '-q', '-B', 'main');
+    git(other, 'commit', '-q', '--allow-empty', '-m', 'first');
+    git(other, 'push', '-q', 'origin', 'main');
+    git(root, 'clone', '-q', bare, work);
+    git(other, 'commit', '-q', '--allow-empty', '-m', 'second');
+    git(other, 'push', '-q', 'origin', 'main');
+
+    writeFileSync(join(root, 'bin', 'gbrain'), '#!/bin/sh\nexec "' + process.execPath + '" "' + join(import.meta.dir, '..', 'src', 'cli.ts') + '" "$@"\n', { mode: 0o755 });
+    let connections = 0;
+    const database = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { open(s) { connections++; s.end(); }, data() {} } });
+    const url = 'postgres://alice-example@127.0.0.1:' + database.port + '/other';
+    try {
+      writeFileSync(table, 'GBRAIN_DATABASE_URL=' + url + '\n');
+      await withEnv(env({ GBRAIN_CLI_PATH: undefined }), async () => { expect(installDurabilityCron('pulled', work, 'main', 1800, false, 'linux').status).toBe('fixed'); });
+      const job = Bun.spawn(['bash', join(root, '.gbrain', 'brain-pull-pulled.sh')], {
+        env: { ...process.env, ...env(), GBRAIN_DATABASE_URL: url, DATABASE_URL: url, GBRAIN_BRAIN_ID: 'other', GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1' } as Record<string, string>, stdout: 'pipe', stderr: 'pipe',
+      });
+      const said = await new Response(job.stderr).text();
+      expect([await job.exited, said]).toEqual([0, expect.any(String)]);
+      expect(git(work, 'log', '-1', '--format=%s')).toBe('second');
+      expect(connections).toBe(0);
+    } finally { database.stop(true); }
+  }, 60_000);
 
   test('two repositories hardened at the same moment both keep their line', async () => {
     writeFileSync(table, mine);

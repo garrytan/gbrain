@@ -1040,7 +1040,7 @@ function readCrontab(env: NodeJS.ProcessEnv): string {
   const said = stderr?.toString().trim() ?? '';
   const complete = status === 0 && !error && !said;
   if (complete && Buffer.from(table).equals(stdout)) return table;
-  if (saysNoCrontab(status, table, said)) return '';
+  if (!error && saysNoCrontab(status, table, said)) return '';
   const why = complete ? 'it holds bytes that are not UTF-8' : said.slice(0, 80) || error?.message || `exit ${status ?? 'by signal'}`;
   throw new Error(`crontab -l failed (${why}), so the crontab was left unchanged`);
 }
