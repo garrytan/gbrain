@@ -51,8 +51,8 @@ import {
   CHARS_PER_TOKEN,
   type TriageFileReport,
 } from '../core/cycle/synthesize.ts';
-import { loadConversationExclusions } from '../core/cycle/conversation-exclusions.ts';
-import { discoverTranscripts, conversationPagesOptedIn, withConversationPages } from '../core/cycle/transcript-discovery.ts';
+import { exclusionRulesId, loadConversationExclusions, requireSameExclusions } from '../core/cycle/conversation-exclusions.ts';
+import { discoverTranscripts, conversationPagesOptedIn, withConversationPages, type DiscoveredTranscript } from '../core/cycle/transcript-discovery.ts';
 import { passesTriageGate, rescueConfigOf } from '../core/cycle/triage-rescue.ts';
 import { estimateTriageDecideUsd, resolveTriageDecide } from '../core/cycle/triage-decide.ts';
 import { jsonRequested, setCliExitVerdict, writeJsonDocument } from '../core/cli-force-exit.ts';
@@ -292,6 +292,14 @@ function refuse(args: readonly string[], e: OperationError): void {
   setCliExitVerdict(writeCliRefusal(e, 'dream', { json: jsonRequested(args) }));
 }
 
+/** The session files and conversation pages no exclusion keeps out, each carrying the exclusions it was tested under. */
+async function allowedTranscripts(engine: BrainEngine, config: Awaited<ReturnType<typeof loadSynthConfig>>, sourceId: string): Promise<DiscoveredTranscript[]> {
+  const excludePatterns = await loadConversationExclusions(engine), exclusionRules = exclusionRulesId(excludePatterns);
+  const files = config.corpusDir ? discoverTranscripts({ corpusDir: config.corpusDir, meetingTranscriptsDir: config.meetingTranscriptsDir ?? undefined,
+    minChars: config.minChars, excludePatterns }) : [];
+  return (await withConversationPages(engine, { sourceId }, { ...config, excludePatterns }, files)).map(t => ({ ...t, exclusionRules }));
+}
+
 export async function runDreamRetriage(engine: BrainEngine | null, args: string[]): Promise<void> {
   let parsed: RetriageArgs;
   try {
@@ -329,20 +337,14 @@ export async function runDreamRetriage(engine: BrainEngine | null, args: string[
 
   // #7307: the same list synthesize triages, the corpus walk plus the source's
   // conversation pages (the maintenance lane's synthesize reads 'default').
-  let excludePatterns: string[];
+  let transcripts: DiscoveredTranscript[];
   try {
-    excludePatterns = await loadConversationExclusions(engine);
+    transcripts = await allowedTranscripts(engine, config, parsed.source ?? 'default');
   } catch (e) {
     if (!(e instanceof OperationError)) throw e;
     refuse(args, e);
     return;
   }
-  let transcripts = await withConversationPages(engine, { sourceId: parsed.source ?? 'default' }, { ...config, excludePatterns }, !config.corpusDir ? [] : discoverTranscripts({
-    corpusDir: config.corpusDir,
-    meetingTranscriptsDir: config.meetingTranscriptsDir ?? undefined,
-    minChars: config.minChars,
-    excludePatterns,
-  }));
   if (parsed.limit !== null) transcripts = transcripts.slice(0, parsed.limit);
 
   // ── Half 1: score the corpus (cached reads in --dry-run; judged otherwise) ──
@@ -759,6 +761,7 @@ export async function runDreamRetriage(engine: BrainEngine | null, args: string[
           break;
         }
         try {
+          await requireSameExclusions(engine, t.exclusionRules);
           const second = await judgeSignificance(frontier, t, config.model, {
             maxChars: config.triage.maxChars,
             maxTokens: config.triage.maxTokens,

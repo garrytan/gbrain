@@ -22,6 +22,7 @@
  * level; repeats re-derive the same embedding over identical content.
  */
 
+import { hideExcludedConversations } from './excluded-conversations.ts';
 import { budgetedPageRead } from './read-budget.ts';
 import type { BrainEngine } from '../../engine.ts';
 import type { GBrainConfig } from '../../config.ts';
@@ -191,6 +192,8 @@ export interface BuildBrainToolsOpts {
   readBudgetBytes?: number;
   /** GBRA-60: put_page stages its page in the tool-execution ledger instead of writing it (SubagentHandlerData.stage_writes). */
   stageWrites?: boolean;
+  /** gbrain#13603: a dream synthesis child's reads leave out excluded conversation pages. */
+  hideExcludedConversations?: boolean;
 }
 
 interface OpContextDeps {
@@ -256,7 +259,7 @@ export function buildBrainTools(opts: BuildBrainToolsOpts): ToolDef[] {
   // through the job payload).
   if (opts.sourceId !== undefined) validateSourceId(opts.sourceId);
 
-  return picked.map(op => brainTool(op, opts));
+  return picked.map(op => opts.hideExcludedConversations && !op.mutating ? hideExcludedConversations(opts.engine, brainTool(op, opts)) : brainTool(op, opts));
 }
 
 /**

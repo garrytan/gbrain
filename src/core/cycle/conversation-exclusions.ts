@@ -2,7 +2,8 @@
  * gbrain#13603: the one place that decides which conversations stay away from
  * a chat model. Every step that sends conversation text asks it: synthesize,
  * `dream retriage`, and extract_atoms by schedule, by hand, on the batch route
- * and on an explicit retry, for transcript files and conversation pages alike.
+ * and on an explicit retry, for transcript files and conversation pages alike,
+ * and what a synthesis prompt or its tools quote from other conversation pages.
  *
  * The built-in words (`DEFAULT_EXCLUDE_PATTERNS`) are always on; the owner's
  * `dream.synthesize.exclude_patterns` adds to them, and
@@ -10,10 +11,13 @@
  * A setting that cannot be read, parsed or compiled throws, so the caller
  * sends nothing instead of guessing.
  */
+import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { UnrecoverableError } from '../minions/errors.ts';
+import type { SubagentHandlerData } from '../minions/types.ts';
 import { opError } from '../ops/contract.ts';
-import { BARE_WORD_PATTERN, compileExcludePatterns, DEFAULT_EXCLUDE_PATTERNS } from './transcript-discovery.ts';
+import { BARE_WORD_PATTERN, compileExcludePatterns, DEFAULT_EXCLUDE_PATTERNS, excludableTexts } from './transcript-discovery.ts';
 
 export const EXCLUDE_PATTERNS_KEY = 'dream.synthesize.exclude_patterns';
 export const DISABLED_DEFAULT_EXCLUSIONS_KEY = 'dream.synthesize.disabled_default_exclusions';
@@ -26,7 +30,7 @@ const unreadable = (key: string, what: string, hint: string) =>
 /** A setting that decides whether text is sent: a failed read throws `config_error` instead of reading as unset. */
 export async function readSendSetting(engine: Pick<BrainEngine, 'getConfig'>, key: string): Promise<string> {
   try {
-    return (await engine.getConfig(key))?.trim() ?? '';
+    return (await engine.getConfig(key)) ?? '';
   } catch (err) {
     rethrowCapabilityRefusal(err);
     throw unreadable(key, `could not be read (${err instanceof Error ? err.message : String(err)})`,
@@ -36,7 +40,7 @@ export async function readSendSetting(engine: Pick<BrainEngine, 'getConfig'>, ke
 
 /** A JSON list of strings, or plain words separated by commas; null for anything else. */
 function parseList(text: string): string[] | null {
-  if (!text) return [];
+  if (!text.trim()) return [];
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -57,49 +61,90 @@ export async function loadConversationExclusions(engine: Pick<BrainEngine, 'getC
       `Correct them and set the whole list again: ${LIST_EXAMPLE}`);
   }
   const off = parseList(await readSendSetting(engine, DISABLED_DEFAULT_EXCLUSIONS_KEY));
-  const unknown = off?.filter(p => !DEFAULT_EXCLUDE_PATTERNS.includes(p)) ?? [];
-  if (off === null || unknown.length > 0) {
-    process.stderr.write(`[dream] ${DISABLED_DEFAULT_EXCLUSIONS_KEY} ${off === null ? 'is not a JSON list' : `has ${unknown.length} entry(s) that are not built-in exclusions`}; ` +
-      `the built-in exclusions are ${DEFAULT_EXCLUDE_PATTERNS.join(', ')}, and those it does not name stay on\n`);
+  if (off === null || off.some(p => !DEFAULT_EXCLUDE_PATTERNS.includes(p))) {
+    throw unreadable(DISABLED_DEFAULT_EXCLUSIONS_KEY, `is not a list of built-in exclusions (${DEFAULT_EXCLUDE_PATTERNS.join(', ')})`,
+      `Name only those, for example: gbrain config set ${DISABLED_DEFAULT_EXCLUSIONS_KEY} '["medical"]', or unset it to keep them all on.`);
   }
-  return [...new Set([...DEFAULT_EXCLUDE_PATTERNS.filter(p => !off?.includes(p)), ...own])];
+  return [...new Set([...DEFAULT_EXCLUDE_PATTERNS.filter(p => !off.includes(p)), ...own])];
 }
 
-export function isExcludedConversation(text: string, patterns: string[]): boolean {
-  return compileExcludePatterns(patterns).some(re => re.test(text));
+/** Identifies a set of exclusions, so work queued under one can tell that they changed. */
+export const exclusionRulesId = (patterns: string[]): string => createHash('sha256').update(JSON.stringify(patterns)).digest('hex').slice(0, 16);
+
+/** Throws when the exclusions are no longer the ones `rules` was taken from (or cannot be read): text allowed then may not be now. */
+export async function requireSameExclusions(engine: Pick<BrainEngine, 'getConfig'>, rules: string | undefined): Promise<void> {
+  if (rules === undefined || rules === exclusionRulesId(await loadConversationExclusions(engine))) return;
+  throw opError('config_error', 'The conversation exclusions changed during this run, so it stopped before sending anything more.', 'Run it again; it uses the exclusions as they are now.');
+}
+
+/** `names` are the labels the model sees next to the text: a file's path in its folder, a page's slug and title. */
+export function isExcludedConversation(text: string, patterns: string[], names: Array<string | null | undefined> = []): boolean {
+  const texts = excludableTexts(text, names);
+  return compileExcludePatterns(patterns).some(re => texts.some(t => re.test(t)));
 }
 
 const BODY_BATCH = 100;
 const REMEMBERED_PAGES = 50_000;
-/** Page id + content hash + patterns -> excluded, so a drain or the autopilot reads each waiting body once. */
+/** Page id + revision + patterns -> excluded, so a drain or the autopilot reads each waiting body once. */
 const remembered = new WeakMap<BrainEngine, Map<string, boolean>>();
 
 /**
  * The conversation pages among `pages p WHERE <where>` that an exclusion keeps
- * out, so discovery does not spend its window on them and the backlog count
- * does not wait for them. Bodies are read in batches, and only those that
- * contain one of the words when every pattern is a plain word.
+ * out, by body, slug or title. Bodies are read in batches, and only those that
+ * contain one of the words when every pattern is a plain word. A page whose
+ * text cannot be read here (stored in segments) counts as excluded.
  */
-export async function excludedConversationPageIds(engine: BrainEngine, where: string, params: unknown[],
-  patterns: string[], opts: { signal?: AbortSignal } = {}): Promise<number[]> {
+export async function excludedConversationPages(engine: BrainEngine, where: string, params: unknown[],
+  patterns: string[], opts: { signal?: AbortSignal } = {}): Promise<Array<{ id: number; slug: string }>> {
   if (patterns.length === 0) return [];
-  const pages = await engine.executeRaw<{ id: number; content_hash: string }>(
-    `SELECT p.id, p.content_hash FROM pages p WHERE ${where} AND p.type = 'conversation'`, params, opts);
+  const pages = await engine.executeRaw<{ id: number; slug: string; title: string | null; revision: string }>(
+    `SELECT p.id, p.slug, p.title, p.knowledge_revision::text AS revision FROM pages p WHERE ${where} AND p.type = 'conversation'`, params, opts);
   let cache = remembered.get(engine);
   if (!cache || cache.size > REMEMBERED_PAGES) remembered.set(engine, cache = new Map());
-  const rules = JSON.stringify(patterns);
-  const keyOf = (page: { id: number; content_hash: string }) => `${page.id}:${page.content_hash}:${rules}`;
+  const rules = exclusionRulesId(patterns);
+  const keyOf = (page: { id: number; revision: string }) => `${page.id}:${page.revision}:${rules}`;
   const unseen = pages.filter(page => !cache.has(keyOf(page)));
   const words = patterns.every(p => BARE_WORD_PATTERN.test(p)) ? patterns.map(p => `%${p.toLowerCase().replace(/_/g, '\\_')}%`) : null;
   const excludes = compileExcludePatterns(patterns);
+  const body = `p.compiled_truth || E'\\n' || COALESCE(p.timeline, '')`;
   for (let start = 0; start < unseen.length; start += BODY_BATCH) {
     opts.signal?.throwIfAborted();
     const batch = unseen.slice(start, start + BODY_BATCH);
-    const bodies = await engine.executeRaw<{ id: number; content_hash: string; body: string }>(
-      `SELECT p.id, p.content_hash, p.compiled_truth AS body FROM pages p WHERE p.id = ANY($1::int[])${words ? ' AND lower(p.compiled_truth) LIKE ANY($2::text[])' : ''}`,
+    const bodies = await engine.executeRaw<{ id: number; revision: string; body: string | null; unread: boolean }>(
+      `SELECT p.id, p.knowledge_revision::text AS revision, ${words ? `CASE WHEN lower(${body}) LIKE ANY($2::text[]) THEN ${body} END` : body} AS body, p.compiled_truth IS NULL AS unread FROM pages p WHERE p.id = ANY($1::int[])`,
       words ? [batch.map(page => page.id), words] : [batch.map(page => page.id)], opts);
-    for (const page of batch) cache.set(keyOf(page), false);
-    for (const row of bodies) cache.set(keyOf(row), excludes.some(re => re.test(row.body)));
+    for (const row of bodies) cache.set(keyOf(row), row.unread || excludes.some(re => re.test(row.body ?? '')));
   }
-  return pages.filter(page => cache.get(keyOf(page))).map(page => Number(page.id));
+  // A page that changed between the two reads is not in the cache under what was asked: it counts as excluded until the next look.
+  return pages.filter(page => cache.get(keyOf(page)) !== false || isExcludedConversation('', patterns, [page.slug, page.title]))
+    .map(page => ({ id: Number(page.id), slug: page.slug }));
+}
+
+/** The excluded conversation pages among `slugs`, in any source, deleted ones included. */
+export async function excludedConversationSlugs(engine: BrainEngine, slugs: string[]): Promise<Set<string>> {
+  const patterns = await loadConversationExclusions(engine);
+  if (slugs.length === 0) return new Set();
+  return new Set((await excludedConversationPages(engine, 'p.slug = ANY($1::text[])', [slugs], patterns)).map(page => page.slug));
+}
+
+/** A dream synthesis child, by the fields only the synthesize phase sets. */
+export const isSynthesisChild = (data: Partial<SubagentHandlerData>): boolean =>
+  data.exclusion_rules !== undefined || data.oneshot_slug_suffix !== undefined || data.oneshot_task_prefixes !== undefined
+  || data.dream_output !== undefined || data.corpus_source !== undefined;
+
+/**
+ * A synthesis child's check before any model call: its prompt was written when
+ * it was queued, so it is refused when the exclusions changed since. A child
+ * queued by an older build carries no rules: it is refused when its prompt
+ * matches, or when it holds one part of a longer conversation, which cannot
+ * show whether the rest matches. The next dream run queues the conversation
+ * again if it is still allowed.
+ */
+export async function refuseExcludedSynthesis(engine: BrainEngine, data: SubagentHandlerData): Promise<void> {
+  if (!isSynthesisChild(data)) return;
+  const patterns = await loadConversationExclusions(engine);
+  if (data.exclusion_rules === undefined ? !/-c\d+$/.test(data.oneshot_slug_suffix ?? '') && !isExcludedConversation(data.prompt, patterns)
+    : data.exclusion_rules === exclusionRulesId(patterns)) return;
+  throw new UnrecoverableError('conversation_exclusions_changed: the conversation exclusions changed since this job was queued, so nothing was sent to a model or written. ' +
+    'The next dream run queues the conversation again if it is still allowed.');
 }

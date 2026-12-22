@@ -13,6 +13,7 @@ import * as ledger from '../ai/batch/ledger.ts';
 import type { BatchOrigin } from '../ai/batch/ledger.ts';
 import type { WriteReceipt } from '../persistence/types.ts';
 import { effectiveVisibility, folderRestricted } from '../search/private-visibility.ts';
+import { atomSendDecision, type AtomSendItem } from './extract-atoms-limits.ts';
 import { sourceAtomPolicySkip } from './source-atom-policy.ts';
 import { sourceIsOwnerOnly } from '../access/owner-only.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -52,6 +53,8 @@ export interface AtomBatchRun {
   applied: number;
   syncReasons: Record<string, number>;
   slugs: Map<string, string>;
+  /** Origin key -> the transcript behind it, so its exclusions are read again when it joins a batch. */
+  transcripts: Map<string, Extract<AtomSendItem, { kind: 'transcript' }>>;
   /** Origin key -> ledger item id of each stored answer this run replayed and has not yet consumed. */
   answered: Map<string, number>;
 }
@@ -64,7 +67,7 @@ export interface AtomBatchRun {
  */
 export async function startAtomBatchRun(engine: BrainEngine, sourceId: string, opts: { dryRun?: boolean; replayOnly?: boolean; deps?: BatchLaneDeps; signal?: AbortSignal }): Promise<AtomBatchRun> {
   const run: AtomBatchRun = { route: opts.replayOnly ? 'batch' : await extractAtomsRoute(engine), replayOnly: opts.replayOnly === true, drain: false, lane: null, unavailable: null,
-    pickup: null, submit: null, readySlugs: [], inFlightPageIds: new Set(), readyTranscriptKeys: new Set(), pending: 0, applied: 0, syncReasons: {}, slugs: new Map(), answered: new Map() };
+    pickup: null, submit: null, readySlugs: [], inFlightPageIds: new Set(), readyTranscriptKeys: new Set(), pending: 0, applied: 0, syncReasons: {}, slugs: new Map(), transcripts: new Map(), answered: new Map() };
   if (opts.dryRun) return { ...run, route: 'sync' };
   run.pickup = await pickupBatches(engine, { phase: 'extract_atoms', sourceId, deps: opts.deps, signal: opts.signal }).catch(err => {
     console.error(`[extract_atoms] batch pickup failed (answers stay at the provider until the next run): ${err instanceof Error ? err.message : String(err)}`);
@@ -117,7 +120,7 @@ export async function openAtomBatchLane(engine: BrainEngine, run: AtomBatchRun, 
   run.lane = opened;
 }
 
-type AtomBatchItem = Parameters<typeof atomBatchOrigin>[0];
+type AtomBatchItem = Parameters<typeof atomBatchOrigin>[0] & AtomSendItem;
 
 /**
  * One item's model call: a stored answer, the lane, or the normal route.
@@ -129,6 +132,7 @@ export async function atomBatchChat(engine: BrainEngine, sourceId: string, run: 
   if (!run.lane) return run.replayOnly ? null : normal(chatOpts);
   const origin = atomBatchOrigin(item);
   if (item.kind === 'page') run.slugs.set(origin.key, item.slug);
+  else run.transcripts.set(origin.key, item);
   const outcome = await run.lane.chat(origin, chatOpts, { private: isPrivate || await sourceIsOwnerOnly(engine, sourceId) });
   if (outcome.kind === 'pending') { run.pending++; return null; }
   if (outcome.kind === 'skip') return null;
@@ -173,12 +177,16 @@ export function atomBatchSummary(run: AtomBatchRun): string {
 export function atomBatchRecheck(engine: BrainEngine, sourceId: string, run: AtomBatchRun): (origin: BatchOrigin) => Promise<boolean> {
   return async origin => {
     if (await sourceAtomPolicySkip(engine, sourceId)) return false;
-    if (origin.kind === 'transcript') return ledger.hasSourceGrant(engine, sourceId);
+    if (origin.kind === 'transcript') {
+      const transcript = run.transcripts.get(origin.key);
+      return transcript !== undefined && await atomSendDecision(engine, transcript) === 'send' && ledger.hasSourceGrant(engine, sourceId);
+    }
     const slug = run.slugs.get(origin.key);
     if (!slug) return false;
     const page = await engine.getPage(slug, { sourceId });
     if (!page || (page as { deleted_at?: unknown }).deleted_at || (/^\d+$/.test(origin.key) && String(page.id) !== origin.key)) return false;
     if (String((page.frontmatter as Record<string, unknown> | null | undefined)?.extract_atoms) === 'false') return false;
+    if (await atomSendDecision(engine, { kind: 'page', slug, content: page.compiled_truth }, page) !== 'send') return false;
     const visibility = effectiveVisibility({ kind: 'page', page: { ...page, folder_restricted: await folderRestricted(engine, sourceId, slug) } });
     return (visibility === 'world' && !await sourceIsOwnerOnly(engine, sourceId)) || ledger.hasSourceGrant(engine, sourceId);
   };

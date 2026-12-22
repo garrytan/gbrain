@@ -12,7 +12,7 @@
  */
 
 import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, basename, dirname, sep } from 'node:path';
+import { join, basename, dirname, relative, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { parseDataFrontmatter } from '../data-frontmatter.ts';
 import { pruneDir } from '../sync.ts';
@@ -39,6 +39,8 @@ export interface DiscoveredTranscript {
   inferredDate: string | null;
   /** #4618: the capturing seat from the session's `.seat.json` sidecar, when one exists. */
   seat?: string;
+  /** gbrain#13603: the exclusions this conversation was allowed under (exclusionRulesId); a queued synthesis job is refused once they change. */
+  exclusionRules?: string;
   /** #8080: the agent that wrote the session's user turns (its `.speaker.json` sidecar); absent means the owner. */
   speaker?: string;
 }
@@ -211,7 +213,7 @@ function compileLabeledExcludePatterns(patterns: string[] | undefined): Compiled
   for (const p of patterns) {
     if (!p) continue;
     try {
-      const src = BARE_WORD_PATTERN.test(p) ? `\\b${p}\\b` : p;
+      const src = BARE_WORD_PATTERN.test(p) ? `\\b${p}${p.endsWith('-') ? '' : '\\b'}` : p; // no \b after a `-`: it would ask for a word character there
       // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- patterns come from the operator's own local config (dream.synthesize.exclude_patterns), never from remote or page content; a malformed pattern is caught below and skipped
       out.push({ re: new RegExp(src, 'i'), label: p });
     } catch (e) {
@@ -288,13 +290,19 @@ function latestInstant(value: unknown): number | null {
   return ms !== null && typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.trim()) ? ms + 86_399_999 : ms;
 }
 
-/** Labels of every compiled pattern that matches `text` (empty when none). */
-function matchingExcludeLabels(text: string, patterns: CompiledExclude[]): string[] {
-  const hits: string[] = [];
-  for (const { re, label } of patterns) {
-    if (re.test(text)) hits.push(label);
-  }
-  return hits;
+/**
+ * What an exclusion is tested on: the text and each name the model sees with it
+ * (a file's path in its folder, a page's slug and title). `_` joins words in a
+ * name but not in a pattern's word boundary, so a name is tested both ways.
+ */
+export function excludableTexts(text: string, names: Array<string | null | undefined>): string[] {
+  return [text, ...names.flatMap(name => (name ? [name, name.replace(/_/g, ' ')] : []))];
+}
+
+/** Labels of every compiled pattern that matches the text or a name (empty when none). */
+function matchingExcludeLabels(text: string, names: string[], patterns: CompiledExclude[]): string[] {
+  const texts = excludableTexts(text, names);
+  return patterns.filter(({ re }) => texts.some(t => re.test(t))).map(({ label }) => label);
 }
 
 function listTextFiles(dir: string): string[] {
@@ -399,7 +407,7 @@ export function discoverTranscripts(opts: DiscoverOpts): DiscoveredTranscript[] 
         process.stderr.write(`[dream] skipped ${baseName}: dream_generated marker (self-consumption guard)\n`);
         continue;
       }
-      const excludeHits = matchingExcludeLabels(content, excludes);
+      const excludeHits = matchingExcludeLabels(content, [relative(dir, filePath)], excludes);
       if (excludeHits.length > 0) {
         tally.record(excludeHits);
         continue;
@@ -455,7 +463,7 @@ export function readSingleTranscript(
     process.stderr.write(`[dream] readSingleTranscript skipped ${baseName}: dream_generated marker (self-consumption guard)\n`);
     return null;
   }
-  const excludeHits = matchingExcludeLabels(content, excludes);
+  const excludeHits = matchingExcludeLabels(content, [basename(filePath)], excludes);
   if (excludeHits.length > 0) {
     const tally = new ExcludeTally();
     tally.record(excludeHits);
@@ -549,6 +557,7 @@ export interface ConversationPageDiscoverOpts extends TranscriptDateFilter {
 
 interface ConversationRow {
   slug: string;
+  title: string | null;
   compiled_truth: string;
   frontmatter: Record<string, unknown> | string | null;
 }
@@ -580,7 +589,7 @@ export async function discoverConversationPages(
 ): Promise<DiscoveredTranscript[]> {
   const minChars = opts.minChars ?? 2000;
   const rows = await engine.executeRaw<ConversationRow>(
-    `SELECT slug, compiled_truth, frontmatter FROM pages
+    `SELECT slug, title, compiled_truth, frontmatter FROM pages
       WHERE source_id = $1 AND type = 'conversation' AND deleted_at IS NULL
         AND length(compiled_truth) >= $2::int
       ORDER BY slug`,
@@ -601,7 +610,8 @@ export async function discoverConversationPages(
     if (fm.mode === 'lsd' || (fm.dream_generated === true && !opts.bypassGuard)) { guarded++; continue; }
     const imported = fm.transcript_import as { session_id?: unknown } | undefined;
     if (typeof imported?.session_id === 'string' && opts.selfCaptureSessionIds?.has(imported.session_id)) { guarded++; continue; }
-    if (excludes.some((re) => re.test(row.compiled_truth))) { excluded++; continue; }
+    const texts = excludableTexts(row.compiled_truth, [row.slug, row.title]);
+    if (excludes.some((re) => texts.some((t) => re.test(t)))) { excluded++; continue; }
     out.push({
       filePath: `${CONVERSATION_PAGE_URI_PREFIX}${opts.sourceId}/${row.slug}`,
       contentHash: hashContent(row.compiled_truth),

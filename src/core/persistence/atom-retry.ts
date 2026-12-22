@@ -1,3 +1,4 @@
+import { basename } from 'node:path';
 import { readFileSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
@@ -146,7 +147,7 @@ export async function retryManagedAtomBatch(engine: BrainEngine, sourceId: strin
         { fix: receiptFix(requestId) });
       if (item.kind === 'transcript' || page?.type === 'conversation') {
         const { isExcludedConversation, loadConversationExclusions } = await import('../cycle/conversation-exclusions.ts');
-        if (isExcludedConversation(item.content, await loadConversationExclusions(engine))) throw opError('invalid_params', `The conversation of atom batch ${requestId} matches an exclusion, so it was not sent to a model.`,
+        if (isExcludedConversation(item.content, await loadConversationExclusions(engine), item.kind === 'transcript' ? [basename(item.filePath)] : [item.slug, page?.title])) throw opError('invalid_params', `The conversation of atom batch ${requestId} matches an exclusion, so it was not sent to a model.`,
           `A built-in exclusion or one in dream.synthesize.exclude_patterns keeps this conversation of source ${sourceId} away from every model; nothing was started. Leave it unless the user wants this conversation extracted.`,
           { fix: receiptFix(requestId) });
       }

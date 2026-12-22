@@ -89,6 +89,7 @@ import { findSynthV2Completion, loadCompletedSynthChildren, noCandidates, noNewT
 export { runSubagentsInline, runDrainRenewalTick };
 import { loadAllowedSlugPrefixes } from './filing-rules.ts';
 export { loadAllowedSlugPrefixes };
+import { excludedConversationSlugs, requireSameExclusions } from './conversation-exclusions.ts';
 import { type DiscoveredTranscript, conversationPagesOptedIn, conversationPagesNotConsumed, parseTranscriptDate, withTranscriptSeats } from './transcript-discovery.ts';
 import { discoverSynthesisCandidates, previewSynthesisCandidates } from './synthesize-discovery.ts';
 import { loadStorageConfig, isDbOnly } from '../storage-config.ts';
@@ -924,7 +925,7 @@ async function runPhaseSynthesizeInner(
             : t.contentHash.slice(0, 6),
           oneshot_task_prefixes: [config.reflectionsPrefix, config.originalsPrefix], // #6160: oneshot task shapes
           ...(maintenance ? { dream_output: { raw_source: t.filePath, transcript_hash: t.contentHash, cycle_date: summaryDate, quote_verify: config.quoteVerify, ...(t.seat ? { seat: t.seat } : {}) } } : {}), // GBRA-60
-          require_writes: true, ...(t.corpusSource ? { corpus_source: t.corpusSource } : {}), // #7850: re-resolved when the child runs
+          require_writes: true, ...(t.corpusSource ? { corpus_source: t.corpusSource } : {}), ...(t.exclusionRules ? { exclusion_rules: t.exclusionRules } : {}), // #7850: re-resolved when the child runs
           // #1586: scope every child tool call to the cycle's resolved source
           // so put_page writes land there instead of the hardcoded 'default'.
           ...(opts.sourceId ? { source_id: opts.sourceId } : {}),
@@ -2565,6 +2566,7 @@ export async function runTriagePass(
     // #4077: never START a judge call after cancellation; the in-flight call
     // below rides the same signal via the gateway's abortSignal.
     throwIfAborted(cfg.signal, '[dream] significance judge');
+    await requireSameExclusions(engine, t.exclusionRules); // gbrain#13603: a pass can take long
     try {
       let triage: TriageResult;
       try {
@@ -2749,7 +2751,9 @@ async function loadPriorContradictionsBlock(engine: BrainEngine): Promise<string
     // Sort by severity DESC (high first); take top 5 to keep prompt bounded.
     const rank: Record<string, number> = { high: 3, medium: 2, low: 1 };
     findings.sort((x, y) => (rank[y.severity] ?? 0) - (rank[x.severity] ?? 0));
-    const top = findings.slice(0, 5);
+    const excluded = await excludedConversationSlugs(engine, findings.flatMap(f => [f.a, f.b]));
+    const top = findings.filter(f => !excluded.has(f.a) && !excluded.has(f.b)).slice(0, 5);
+    if (top.length === 0) return '';
     const lines = top.map((f) => `  - [${f.severity}] ${f.a} vs ${f.b}${f.axis ? ' — ' + f.axis : ''}`);
     return [
       '',

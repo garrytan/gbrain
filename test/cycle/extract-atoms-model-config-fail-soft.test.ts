@@ -10,15 +10,21 @@
 // of the resolver refactor moved the extract_atoms model read OUTSIDE that
 // try block, so a throwing `engine.getConfig()` would reject the whole phase
 // instead of falling back to `resolveTierDefault('utility')`. This test
-// exercises exactly that: `getConfig` throws for every key, and the phase
-// must still complete (using the tier-default model) rather than throw.
+// exercises exactly that: `getConfig` throws for every key it may guess, and
+// the phase must still complete (using the tier-default model) rather than
+// throw. The keys that decide whether text is sent at all are the exception
+// (gbrain#13603): unreadable, they send nothing (conversation-exclusions-13603.test.ts).
 
 import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:test';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { runPhaseExtractAtoms } from '../../src/core/cycle/extract-atoms.ts';
+import { DISABLED_DEFAULT_EXCLUSIONS_KEY, EXCLUDE_PATTERNS_KEY } from '../../src/core/cycle/conversation-exclusions.ts';
+import { EXTRACT_ATOMS_BUDGET_KEY } from '../../src/core/cycle/extract-atoms-limits.ts';
 import { resolveTierDefault } from '../../src/core/model-config.ts';
 import { resetPgliteState } from '../helpers/reset-pglite.ts';
 import type { ChatResult, ChatOpts } from '../../src/core/ai/gateway.ts';
+
+const SEND_KEYS = [EXCLUDE_PATTERNS_KEY, DISABLED_DEFAULT_EXCLUSIONS_KEY, EXTRACT_ATOMS_BUDGET_KEY];
 
 let engine: PGLiteEngine;
 
@@ -63,7 +69,8 @@ describe('extract_atoms model resolution stays fail-soft on a throwing config re
     const throwingEngine = new Proxy(engine, {
       get(target, prop, receiver) {
         if (prop === 'getConfig') {
-          return async () => {
+          return async (key: string) => {
+            if (SEND_KEYS.includes(key)) return target.getConfig(key);
             throw new Error('simulated config-read failure');
           };
         }

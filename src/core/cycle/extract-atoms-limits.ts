@@ -7,7 +7,8 @@
 import type { BrainEngine } from '../engine.ts';
 import type { PhaseResult } from '../cycle.ts';
 import { opError, OperationError } from '../ops/contract.ts';
-import { loadConversationExclusions, readSendSetting } from './conversation-exclusions.ts';
+import { basename, relative } from 'node:path';
+import { isExcludedConversation, loadConversationExclusions, readSendSetting } from './conversation-exclusions.ts';
 
 export const EXTRACT_ATOMS_BUDGET_KEY = 'cycle.extract_atoms.budget_usd';
 
@@ -21,7 +22,7 @@ export async function readAtomSendLimits(engine: Pick<BrainEngine, 'getConfig'>,
   try {
     const excludePatterns = await loadConversationExclusions(engine);
     const raw = await readSendSetting(engine, EXTRACT_ATOMS_BUDGET_KEY);
-    const budgetUsd = raw ? Number(raw) : null;
+    const budgetUsd = raw === '' ? null : raw.trim() ? Number(raw) : NaN;
     if (budgetUsd !== null && !(Number.isFinite(budgetUsd) && budgetUsd >= 0)) {
       throw opError('config_error', `${EXTRACT_ATOMS_BUDGET_KEY} is not an amount in dollars, so nothing was sent to a model.`,
         `Set a number, for example: gbrain config set ${EXTRACT_ATOMS_BUDGET_KEY} 0.30 (0 switches the step off).`);
@@ -33,4 +34,26 @@ export async function readAtomSendLimits(engine: Pick<BrainEngine, 'getConfig'>,
     return { refused: { phase: 'extract_atoms', status: 'warn', duration_ms: 0, summary: `extract_atoms: ${err.message}`,
       details: { reason: 'send_limits_unreadable', source_id: sourceId, atoms_extracted: 0, transcripts_processed: 0, pages_processed: 0, fix_hint: err.suggestion } } };
   }
+}
+
+export type AtomSendItem = { kind: 'transcript'; filePath: string; content: string; root?: { path: string } } | { kind: 'page'; slug: string; content: string };
+
+/**
+ * Whether an item may still be sent, read right before its model call and
+ * again when it joins a batch: a run can take hours, and the exclusions, a
+ * page's title or its type can change meanwhile. `stop` means they could not
+ * be read, so nothing more is sent.
+ */
+export async function atomSendDecision(engine: Pick<BrainEngine, 'getConfig'>, item: AtomSendItem, page?: { type?: string; title?: string | null; compiled_truth?: string } | null): Promise<'send' | 'excluded' | 'stop'> {
+  let patterns: string[];
+  try {
+    patterns = await loadConversationExclusions(engine);
+  } catch (err) {
+    if (!(err instanceof OperationError)) throw err;
+    console.error(`[extract_atoms] ${err.message} ${err.suggestion ?? ''}`.trimEnd());
+    return 'stop';
+  }
+  if (item.kind === 'transcript') return isExcludedConversation(item.content, patterns, [item.root ? relative(item.root.path, item.filePath) : basename(item.filePath)]) ? 'excluded' : 'send';
+  if (page?.type !== 'conversation') return 'send';
+  return isExcludedConversation(`${item.content}\n${page.compiled_truth ?? ''}`, patterns, [item.slug, page.title]) ? 'excluded' : 'send';
 }

@@ -662,6 +662,8 @@ export interface SubagentHandlerData {
    * (PROTECTED_JOB_NAMES); a delegated (remote-owned) job ignores it.
    */
   corpus_source?: { raw_source: string; corpus_dir: string; incarnation: string };
+  /** gbrain#13603: the conversation exclusions the synthesize phase tested this prompt under (cycle/conversation-exclusions.ts); the child is refused once they change. */
+  exclusion_rules?: string;
   /**
    * GBRA-60: the agent loop's put_page stages each page instead of writing it (minions/tools/staged-put-page.ts): every
    * check put_page runs before journaling still refuses, but the page lives only in this job's tool-execution ledger

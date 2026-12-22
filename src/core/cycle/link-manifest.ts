@@ -21,6 +21,7 @@
  * transcripts can carry adversarial text).
  */
 
+import { excludedConversationSlugs } from './conversation-exclusions.ts';
 import type { BrainEngine, DreamVerdict } from '../engine.ts';
 import { buildBasenameIndex, queryBasenameIndex } from '../link-extraction.ts';
 import { extractFirstTwoSentences } from '../embedding-context.ts';
@@ -135,7 +136,8 @@ export async function buildLinkManifest(
       }
     }
 
-    const top = candidates.slice(0, MANIFEST_MAX_PAGES);
+    const excluded = await excludedConversationSlugs(engine, candidates);
+    const top = candidates.filter(slug => !excluded.has(slug)).slice(0, MANIFEST_MAX_PAGES);
     if (top.length === 0) return { block: '', slugs: [] };
 
     // One-liners: deterministic first-two-sentences of the page body —
