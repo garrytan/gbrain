@@ -69,6 +69,8 @@ export interface SearchInlineBudgetOptions {
   maxBodyChars?: number;
   /** Internal retrieval response meta carrying non-enumerable per-row match_spans for lean rows. */
   retrievalMeta?: unknown;
+  /** Invoked before building the compaction notice when trailing rows are dropped. */
+  onRowsDropped?: (kept: SearchRowLike[]) => void;
 }
 
 export interface SearchInlineBudgetResult {
@@ -820,13 +822,17 @@ function buildCompactionNotice(
   const shownFrom = typeof (opts.retrievalMeta as { shown_from?: unknown } | undefined)?.shown_from === 'number'
     ? (opts.retrievalMeta as { shown_from: number }).shown_from
     : undefined;
-  const baseOffset = typeof params?.offset === 'number' && Number.isFinite(params.offset)
-    ? Math.max(0, Math.floor(params.offset))
-    : (shownFrom !== undefined && shownFrom >= 1 ? shownFrom - 1 : 0);
+  const hasCursor = typeof params?.cursor === 'string' && params.cursor.length > 0;
+  const baseOffset = hasCursor
+    ? (shownFrom !== undefined && shownFrom >= 1 ? shownFrom - 1 : 0)
+    : (typeof params?.offset === 'number' && Number.isFinite(params.offset)
+        ? Math.max(0, Math.floor(params.offset))
+        : (shownFrom !== undefined && shownFrom >= 1 ? shownFrom - 1 : 0));
   const nextOffset = baseOffset + kept.length;
-  const continueHint = typeof params?.cursor === 'string'
-    ? `continue with the returned next.cursor (or pass offset: ${nextOffset} without cursor)`
-    : `pass offset: ${nextOffset}`;
+  const hasNextCursor = typeof (opts.retrievalMeta as { next?: { cursor?: unknown } } | undefined)?.next?.cursor === 'string';
+  const continueHint = hasNextCursor
+    ? `continue with the returned next.cursor (or pass offset: ${nextOffset} without cursor, or a smaller limit)`
+    : `pass offset: ${nextOffset}${hasCursor ? ' without cursor' : ''} or a smaller limit`;
   const dropNote = dropped > 0
     ? ` Dropped ${dropped} lower-ranked row${dropped === 1 ? '' : 's'} (${kept.length} of ${origCount} kept); ${continueHint} to read more.`
     : '';
@@ -880,6 +886,10 @@ export function budgetMcpSearchResult(
   if (working.length === 1 && bodyCharsWithReserve(working, roomReserve) > maxBody) {
     const tightCap = Math.max(MIN_EXCERPT_CHARS, maxBody - 1_200);
     working = [compactSearchRow(working[0]!, query, tightCap, rowMatchSpans?.[0]).row];
+  }
+
+  if (working.length < origCount) {
+    opts.onRowsDropped?.(working);
   }
 
   return {

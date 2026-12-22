@@ -17,7 +17,7 @@ import { buildToolDefs } from '../src/mcp/tool-defs.ts';
 import { trimChunksToCharBudget } from '../src/core/ops/read-paging.ts';
 import { attachDeliveredLineMeta, markDeliveredLineRangeRemapped } from '../src/core/line-anchors.ts';
 import { budgetMcpSearchResult, extractQueryRelevantExcerpt, truncatePreservingWrappers } from '../src/mcp/search-inline-budget.ts';
-import { applyMcpResultBudget, clampCompactExtraBlocks } from '../src/mcp/mcp-result-format.ts';
+import { applyMcpResultBudget, clampCompactExtraBlocks, prepareRedactedEgress, sweepRedactedToolBlocks } from '../src/mcp/mcp-result-format.ts';
 import { formatGetPage } from '../src/cli/page-render.ts';
 import { __resetProcessNoticeLedgerForTests } from '../src/core/notice-ledger.ts';
 import { bodyPageSlot, keepRoomBody } from '../src/core/access/page-items.ts';
@@ -25,6 +25,9 @@ import { fenceTranscriptText } from '../src/core/search/transcript-quote.ts';
 import { renderTrustedText } from '../src/core/eligibility/labels.ts';
 import type { Notice } from '../src/core/agent-output.ts';
 import { dispatchToolCall, type ToolResult } from '../src/mcp/dispatch.ts';
+import { mintLegacyToken } from '../src/core/token-mint.ts';
+import { startHttpTransport } from '../src/mcp/http-transport.ts';
+import { RateLimiter } from '../src/mcp/rate-limit.ts';
 import { allowedOpNames } from '../src/mcp/surface.ts';
 import { encodeDeepResearchId } from '../src/core/deep-research-id.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -1152,6 +1155,265 @@ for (const kind of testBackends()) {
       expect(kwRows.length).toBe(50);
       const kwMatched = kwRows.filter(r => r.chunk_text.includes(cjkPhrase)).length;
       expect(kwMatched).toBeGreaterThanOrEqual(44);
+    });
+
+    test('N1 (fetch mid-line cut notice): names body: "window" and view: "markdown" alongside bytes offset', () => {
+      const giantSingleLine = 'x'.repeat(340_000);
+      const notices: Notice[] = [];
+      const budgeted = applyMcpResultBudget(
+        'fetch',
+        { id: 'raw-fetch-1', title: 'Giant single line', text: giantSingleLine, url: 'gbrain://default/notes/giant', metadata: { type: 'note', source_id: 'default' } },
+        { id: 'raw-fetch-1' },
+        { remote: true },
+        notices,
+      ) as { text: string; metadata: { partial_last_line?: boolean; next_byte_offset?: number } };
+      expect(budgeted.metadata.partial_last_line).toBe(true);
+      expect(typeof budgeted.metadata.next_byte_offset).toBe('number');
+      const note = notices.find(n => n.code === 'listing_truncated');
+      expect(note).toBeDefined();
+      expect(note!.why).toContain('body: "window"');
+      expect(note!.why).toContain('view: "markdown"');
+      expect(note!.why).toContain(`bytes: { offset: ${budgeted.metadata.next_byte_offset}, length: 40000 }`);
+    });
+
+    test('N2 (cursor + explicit offset: 0): compaction drop notice computes nextOffset from shown_from - 1, not offset: 0', () => {
+      const filler = 'Quarterly status update '.repeat(450);
+      const rows = Array.from({ length: 80 }, (_, i) => ({
+        slug: `notes/cursor-offset-${i}`,
+        title: `Cursor Offset ${i}`,
+        chunk_text: `${filler} targetphrase ${i}`,
+        score: 1 - i * 0.001,
+      }));
+      const budgeted = budgetMcpSearchResult(
+        'search',
+        rows,
+        { query: 'targetphrase', match: 'keyword', cursor: 'opaque-cursor-token', offset: 0, limit: 80 },
+        { remote: true, maxBodyChars: 12_000, retrievalMeta: { shown_from: 21, shown_to: 100, next: { cursor: 'rebound-cursor' } } },
+      );
+      expect(budgeted.compacted).toBe(true);
+      const kept = budgeted.result as unknown[];
+      expect(kept.length).toBeLessThan(rows.length);
+      expect(budgeted.notice?.code).toBe('search_result_compacted');
+      const expectedNextOffset = 20 + kept.length;
+      expect(budgeted.notice!.why).toContain(`offset: ${expectedNextOffset}`);
+      expect(budgeted.notice!.why).not.toContain(`offset: ${kept.length} `);
+    });
+
+    test('redacted stored alias never leaks in content, _meta, or base64-decoded cursor across originally-final and later pages on stdio and HTTP', async () => {
+      // Synthetic token constructed at runtime so static fixture scanners stay clean while runtime secret-scan classifies github_token.
+      const secretAlias = 'ghp_' + '0123456789abcdefghijklmnopqrstuvwxyz';
+      const secretLower = secretAlias.toLowerCase();
+      const filler = Array.from({ length: 28 }, (_, k) =>
+        `Line ${k + 1}: Routine engineering status line ${k + 1} with baseline review commentary.`,
+      ).join('\n');
+
+      await asOwner(engine, async tx => {
+        await importFromContent(
+          tx,
+          'people/alice-redact-example',
+          serializeMarkdown({ aliases: [secretAlias] }, '# Alice Redact Example\n\nProfile note for Alice Redact Example.', '', { type: 'person', title: 'Alice Redact Example', tags: [] }),
+          { noEmbed: true, forceRechunk: true },
+        );
+        for (let i = 0; i < 95; i++) {
+          const slug = `notes/alice-redact-${String(i).padStart(3, '0')}`;
+          const body = `${filler}\n\nLine 29: Project milestone authored by Alice Redact Example item ${i}.\nLine 30: End.`;
+          await importFromContent(
+            tx,
+            slug,
+            serializeMarkdown({}, body, '', { type: 'note', title: `Alice Redact Note ${i}`, tags: [] }),
+            { noEmbed: true, forceRechunk: true },
+          );
+        }
+      });
+
+      const assertNoSecretAnywhere = (res: ToolResult, label: string) => {
+        const whole = JSON.stringify(res);
+        expect(whole.toLowerCase(), `${label}: raw response JSON`).not.toContain(secretLower);
+        const cursors: string[] = [];
+        const metaNextCursor = (res._meta as { retrieval?: { next?: { cursor?: unknown } } } | undefined)?.retrieval?.next?.cursor;
+        if (typeof metaNextCursor === 'string') cursors.push(metaNextCursor);
+        for (const block of res.content) {
+          for (const m of block.text.matchAll(/"cursor"\s*:\s*"([^"]+)"/g)) {
+            if (m[1]) cursors.push(m[1]);
+          }
+        }
+        for (const c of cursors) {
+          const decoded = Buffer.from(c, 'base64url').toString('utf8');
+          expect(decoded.toLowerCase(), `${label}: base64url-decoded cursor`).not.toContain(secretLower);
+        }
+      };
+
+      const checkResponses = (resFinal: ToolResult, resPage1: ToolResult, resLater: ToolResult, transportLabel: string) => {
+        // 1. Originally-final page (limit 120 >= 96 total matches) shrunk by MCP inline budget
+        expect(resFinal.isError).not.toBe(true);
+        expect(totalVisibleChars(resFinal)).toBeLessThan(MCP_COMPACT_CUTOFF_CHARS);
+        assertNoSecretAnywhere(resFinal, `${transportLabel} originally-final`);
+        const finalRows = JSON.parse(resFinal.content[0]!.text) as Array<{ slug: string }>;
+        expect(finalRows.length).toBeGreaterThan(0);
+        expect(finalRows.length).toBeLessThan(96);
+        const finalRetrieval = (resFinal._meta as { retrieval?: Record<string, unknown> } | undefined)?.retrieval;
+        expect(finalRetrieval?.truncated).toBe(true);
+        expect(finalRetrieval?.next).toBeUndefined();
+        const finalText = resFinal.content.map(c => c.text).join('\n');
+        expect(finalText).not.toContain('No more keyword matches.');
+        expect(finalText).toMatch(/offset:\s*\d+|smaller limit/i);
+        expect(finalText).not.toContain('continue with the returned next.cursor');
+
+        // 2. Non-final first page (limit 20 < 96 total matches)
+        expect(resPage1.isError).not.toBe(true);
+        expect(totalVisibleChars(resPage1)).toBeLessThan(MCP_COMPACT_CUTOFF_CHARS);
+        assertNoSecretAnywhere(resPage1, `${transportLabel} page-1`);
+        const p1Retrieval = (resPage1._meta as { retrieval?: Record<string, unknown> } | undefined)?.retrieval;
+        expect(p1Retrieval?.truncated).toBe(true);
+        expect(p1Retrieval?.next).toBeUndefined();
+        const p1Text = resPage1.content.map(c => c.text).join('\n');
+        expect(p1Text).not.toContain('No more keyword matches.');
+        expect(p1Text).toMatch(/offset:\s*\d+|smaller limit/i);
+
+        // 3. Later page (offset 10, limit 120 -> covers remaining 86 rows and gets shrunk by inline budget)
+        expect(resLater.isError).not.toBe(true);
+        expect(totalVisibleChars(resLater)).toBeLessThan(MCP_COMPACT_CUTOFF_CHARS);
+        assertNoSecretAnywhere(resLater, `${transportLabel} later-page`);
+        const laterRows = JSON.parse(resLater.content[0]!.text) as Array<{ slug: string }>;
+        expect(laterRows.length).toBeGreaterThan(0);
+        expect(laterRows.length).toBeLessThan(86);
+        const laterRetrieval = (resLater._meta as { retrieval?: Record<string, unknown> } | undefined)?.retrieval;
+        expect(laterRetrieval?.shown_from).toBe(11);
+        expect(laterRetrieval?.truncated).toBe(true);
+        expect(laterRetrieval?.next).toBeUndefined();
+        const laterText = resLater.content.map(c => c.text).join('\n');
+        expect(laterText).not.toContain('No more keyword matches.');
+        expect(laterText).toMatch(/offset:\s*\d+|smaller limit/i);
+        expect(laterText).not.toContain('continue with the returned next.cursor');
+      };
+
+      // Direct backstop check on final egress redaction even if upstream emits a cursor carrying a secret
+      const rawCursor = Buffer.from(JSON.stringify({ v: 1, s: 1, p: 2, n: 5, f: 'abc', b: 1, m: ['Alice Redact Example', secretAlias] })).toString('base64url');
+      const prepared = prepareRedactedEgress(
+        [{ slug: 'notes/a', chunk_text: `note mentioning ${secretAlias}` }],
+        [{ code: 'search_result_compacted', kind: 'info', why: `Dropped 5 rows; continue with the returned next.cursor (or pass offset: 5 without cursor, or a smaller limit) to read more. ${secretAlias}` }],
+        [],
+        { retrieval: { match: 'keyword', truncated: true, shown_from: 1, shown_to: 5, next: { query: `"Alice" OR "${secretAlias}"`, match: 'keyword', cursor: rawCursor } } },
+        { hot_note: secretAlias },
+      );
+      expect((prepared.meta.retrieval as Record<string, unknown>).next).toBeUndefined();
+      expect((prepared.meta.retrieval as Record<string, unknown>).truncated).toBe(true);
+      expect(JSON.stringify(prepared).toLowerCase()).not.toContain(secretLower);
+      expect(prepared.shown[0]!.why).not.toContain('continue with the returned next.cursor');
+      const syntheticBuilt = { content: [{ type: 'text' as const, text: '[]' }, { type: 'text' as const, text: `[gbrain search] tail ${secretAlias}` }] };
+      sweepRedactedToolBlocks(syntheticBuilt);
+      expect(syntheticBuilt.content[1]!.text.toLowerCase()).not.toContain(secretLower);
+
+      // Stdio remote caller
+      const stdioOpts = { remote: true, transport: 'stdio' as const, sourceId: 'default', takesHoldersAllowList: ['world'] };
+      const stdioFinal = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+        dispatchToolCall(engine, 'search', { query: 'Alice Redact Example', match: 'keyword', limit: 120, include_meta: true }, stdioOpts as never),
+      );
+      const stdioPage1 = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+        dispatchToolCall(engine, 'search', { query: 'Alice Redact Example', match: 'keyword', limit: 20, include_meta: true }, stdioOpts as never),
+      );
+      const stdioLater = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+        dispatchToolCall(engine, 'search', { query: 'Alice Redact Example', match: 'keyword', offset: 10, limit: 120, include_meta: true }, stdioOpts as never),
+      );
+      checkResponses(stdioFinal, stdioPage1, stdioLater, 'stdio');
+
+      // Real HTTP remote caller via startHttpTransport
+      const minted = await mintLegacyToken(engine, { name: 'redact-http-example', scopes: ['read'], takesHolders: ['world'], sourceGrant: ['default'] });
+      const mkLimiter = () => new RateLimiter({ limit: 10_000, windowMs: 60_000, lruCap: 100 });
+      const server = await startHttpTransport({ port: 0, engine, surface: 'full', limiters: { ip: mkLimiter(), token: mkLimiter() } });
+      try {
+        const callHttp = async (args: Record<string, unknown>): Promise<ToolResult> => {
+          const resp = await fetch(`http://127.0.0.1:${server.port}/mcp`, {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${minted.token}`,
+              'content-type': 'application/json',
+              accept: 'application/json, text/event-stream',
+            },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search', arguments: args } }),
+          });
+          expect(resp.status).toBe(200);
+          const raw = await resp.text();
+          const payload = raw.startsWith('{') ? raw : raw.split('\n').find(l => l.startsWith('data: '))!.slice(6);
+          return (JSON.parse(payload) as { result: ToolResult }).result;
+        };
+        const httpFinal = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+          callHttp({ query: 'Alice Redact Example', match: 'keyword', limit: 120, include_meta: true }),
+        );
+        const httpPage1 = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+          callHttp({ query: 'Alice Redact Example', match: 'keyword', limit: 20, include_meta: true }),
+        );
+        const httpLater = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+          callHttp({ query: 'Alice Redact Example', match: 'keyword', offset: 10, limit: 120, include_meta: true }),
+        );
+        checkResponses(httpFinal, httpPage1, httpLater, 'http');
+      } finally {
+        server.stop(true);
+      }
+    });
+
+    test('ordinary non-secret alias search still pages through every matching page exactly once across compacted cursor pages', async () => {
+      const filler = Array.from({ length: 24 }, (_, k) =>
+        `Section ${k + 1}: Weekly design review log ${k + 1} covering milestones and checklists.`,
+      ).join('\n');
+      const expectedSlugs = new Set<string>(['people/bob-alias-example']);
+
+      await asOwner(engine, async tx => {
+        await importFromContent(
+          tx,
+          'people/bob-alias-example',
+          serializeMarkdown({ aliases: ['Bobby-Alias-Tag'] }, '# Bob Alias Example\n\nProfile for Bob Alias Example.', '', { type: 'person', title: 'Bob Alias Example', tags: [] }),
+          { noEmbed: true, forceRechunk: true },
+        );
+        for (let i = 0; i < 36; i++) {
+          const slug = `notes/bob-alias-${String(i).padStart(3, '0')}`;
+          expectedSlugs.add(slug);
+          const mention = i % 2 === 0 ? 'Bob Alias Example' : 'Bobby-Alias-Tag';
+          const body = `${filler}\n\nSection 25: Deliverable owned by ${mention} entry ${i}.\nSection 26: Done.`;
+          await importFromContent(
+            tx,
+            slug,
+            serializeMarkdown({}, body, '', { type: 'note', title: `Bob Alias Note ${i}`, tags: [] }),
+            { noEmbed: true, forceRechunk: true },
+          );
+        }
+      });
+
+      const stdioOpts = { remote: true, transport: 'stdio' as const, sourceId: 'default', takesHoldersAllowList: ['world'] };
+      const seen: string[] = [];
+      let aliasMarkedCount = 0;
+      let pagesWalked = 0;
+      let nextArgs: Record<string, unknown> | undefined = { query: 'Bob Alias Example', match: 'keyword', limit: 25, include_meta: true };
+
+      while (nextArgs) {
+        pagesWalked++;
+        expect(pagesWalked).toBeLessThanOrEqual(10);
+        const res = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+          dispatchToolCall(engine, 'search', nextArgs!, stdioOpts as never),
+        );
+        expect(res.isError).not.toBe(true);
+        expect(totalVisibleChars(res)).toBeLessThan(MCP_COMPACT_CUTOFF_CHARS);
+        const rows = JSON.parse(res.content[0]!.text) as Array<{ slug: string; matched_alias?: string }>;
+        for (const r of rows) {
+          seen.push(r.slug);
+          if (r.matched_alias) aliasMarkedCount++;
+        }
+        const retrieval = (res._meta as { retrieval?: { truncated?: boolean; next?: Record<string, unknown> } } | undefined)?.retrieval;
+        if (retrieval?.truncated) {
+          expect(retrieval.next).toBeDefined();
+          expect(typeof retrieval.next?.cursor).toBe('string');
+          nextArgs = retrieval.next;
+        } else {
+          expect(retrieval?.next).toBeUndefined();
+          nextArgs = undefined;
+        }
+      }
+
+      expect(pagesWalked).toBeGreaterThanOrEqual(2);
+      expect(seen.length).toBe(expectedSlugs.size);
+      expect(new Set(seen).size).toBe(expectedSlugs.size);
+      for (const slug of expectedSlugs) expect(seen).toContain(slug);
+      expect(aliasMarkedCount).toBeGreaterThan(0);
     });
   });
 }

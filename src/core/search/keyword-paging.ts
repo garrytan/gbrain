@@ -42,6 +42,7 @@ import { trackSearchArm } from './outcome-telemetry.ts';
 import { loadConfigWithEngine } from '../config.ts';
 import { resolveCjkKeywordDeadlineMs } from './cjk-keyword-deadline.ts';
 import { resolveSearchDateBounds } from './date-bounds.ts';
+import { redactionAltersValue } from './output-redaction.ts';
 import { requestSignal, withRequestSignal } from '../request-signal.ts';
 
 export type SearchMatch = 'hybrid' | 'keyword';
@@ -576,12 +577,13 @@ export async function readKeywordPage(engine: BrainEngine, p: Record<string, unk
   const start = paging.cursor ? paging.cursor.shown : paging.offset;
   const truncated = probe.length > limit;
   const last = rows[rows.length - 1];
-  const buildNextFor = (row: SearchResult, shownTo: number): Record<string, unknown> => {
+  const buildNextFor = (row: SearchResult, shownTo: number): Record<string, unknown> | undefined => {
     const out: Record<string, unknown> = { query: queryText, match: 'keyword' };
     for (const key of CARRIED_PARAMS) {
       const value = carriedParamValue(key, p[key]);
       if (value !== undefined) out[key] = value;
     }
+    if (redactionAltersValue(out) || (names !== null && redactionAltersValue(names))) return undefined;
     out.cursor = encodeCursor({ score: row.score, page_id: row.page_id }, shownTo, p, names);
     return out;
   };
@@ -608,9 +610,11 @@ export async function readKeywordPage(engine: BrainEngine, p: Record<string, unk
     }
     if (!matched) return false;
     const shownTo = start + keptRows.length;
+    const reboundNext = buildNextFor(matched, shownTo);
     targetMeta.truncated = true;
     targetMeta.shown_to = shownTo;
-    targetMeta.next = buildNextFor(matched, shownTo);
+    if (reboundNext) targetMeta.next = reboundNext;
+    else delete targetMeta.next;
     return true;
   });
   return {
@@ -688,11 +692,16 @@ export function searchCountLine(rows: unknown, retrieval: unknown, tool = 'searc
       return (entry?.stage === 'keyword_arm_failed' || entry?.stage === 'keyword_candidates_incomplete')
         && (entry?.reason === 'timeout' || entry?.reason === 'skipped_after_timeout');
     });
+    const fallbackOffset = typeof r.shown_to === 'number' && Number.isFinite(r.shown_to) && r.shown_to > 0
+      ? Math.floor(r.shown_to)
+      : (Array.isArray(rows) ? rows.length : 0);
     const tail = r.next
       ? ` More: call search with next = ${JSON.stringify(r.next)}`
-      : pageTimedOut && Array.isArray(rows) && rows.length === 0
-        ? ' Keyword page read timed out; not proof of no matches.'
-        : ' No more keyword matches.';
+      : r.truncated === true
+        ? ` More keyword matches exist past row ${fallbackOffset}; continuation cursor omitted — rerun with offset: ${fallbackOffset} or a smaller limit.`
+        : pageTimedOut && Array.isArray(rows) && rows.length === 0
+          ? ' Keyword page read timed out; not proof of no matches.'
+          : ' No more keyword matches.';
     return `[gbrain search] ${total}; ${shown}.`
       + (omitted ? ` ${omitted} row(s) have evidence_omitted: true (text did not fit token_budget; read with get_page).` : '')
       + tail;

@@ -76,7 +76,7 @@ import { egressAccessMeta, hotMemoryOnIn, includeFullMeta, includeMetaIn, leanRe
 import { withRemoteCaller } from '../core/remote-caller.ts';
 import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
 import { countOperation } from '../core/telemetry/client.ts';
-import { applyMcpResultBudget, clampCompactExtraBlocks, mcpResultFormat } from './mcp-result-format.ts';
+import { applyMcpResultBudget, clampCompactExtraBlocks, isRetrievalRedactedPolicy, mcpResultFormat, prepareRedactedEgress, sweepRedactedToolBlocks } from './mcp-result-format.ts';
 import { currentScopedGrant, dispatchScopedToolCall, scopeRefusalForEngine, type ScopedGrantContext } from './scope-middleware.ts';
 import { EPISODE_QUERY_OP_NAME, EPISODES_PUBLISH_GATE_KEY, episodesCallerEligible } from './publish-gates.ts';
 import { episodeRefusal } from './episode-admission.ts';
@@ -1207,17 +1207,17 @@ async function roomCapFallback(build: (meta: Record<string, unknown>, extra: Not
 }
 
 function assembleToolResult(
-  call: { name: string; result: unknown; batchError: boolean; evidence: (retrieval: unknown) => string[]; tail: ToolTail | undefined; opts: DispatchOpts; params: Record<string, unknown> },
+  call: { name: string; result: unknown; batchError: boolean; redactEgress?: boolean; evidence: (retrieval: unknown) => string[]; tail: ToolTail | undefined; opts: DispatchOpts; params: Record<string, unknown> },
   body: unknown, shown: Notice[], stamped: Notice[], meta: Record<string, unknown>, hook: Record<string, unknown> | undefined,
 ): ToolResult {
+  const redact = call.redactEgress === true && call.opts.remote !== false && !call.batchError; if (redact) ({ body, shown, stamped, meta, hook } = prepareRedactedEgress(body, shown, stamped, meta, hook));
   const built: ToolResult = call.batchError ? toolErrorResult(body as never) : toolResultWithNotices(body, shown, dispatchRenderContext(call.opts), { format: mcpResultFormat(call.name, call.params, call.opts) });
   const evidenceBlocks = call.evidence(meta.retrieval);
   if (evidenceBlocks.length > 0) { built.content.splice(1, 0, ...evidenceBlocks.map(text => ({ type: 'text' as const, text }))); clampCompactExtraBlocks(call.name, built, evidenceBlocks.length, call.opts); }
-  // _meta assembly (WP2 amendment 9): evidence & degradedStampFor read full meta; lean egress strips routine diagnostics only.
   const full = call.opts.includeMeta ?? includeFullMeta({ remote: call.opts.remote ?? true, thinClient: call.opts.thinClient }, call.params);
   attachResponseMeta(built, full ? meta : leanResponseMeta(meta), degradedStampFor(call.name, call.result, meta, stamped)); if (call.tail) appendToolTail(built, call.tail);
   if (hook && Object.keys(hook).length > 0) built._meta = { ...(built._meta ?? {}), ...hook };
-  return built;
+  if (redact) sweepRedactedToolBlocks(built); return built;
 }
 
 async function dispatchResolvedCall(
@@ -1485,7 +1485,7 @@ async function dispatchResolvedCall(
     let { hookOut, room } = !currentScopedGrant() && opts.roomDeclaration && ctx.remote !== false && !batchError ? await markForRoom(engine, opts, name, budgeted, responseMeta.retrieval, ctx, metaHook && (earlyMeta ?? runMetaHook(metaHook, name, ctx))) : { hookOut: undefined, room: null };
     const admitted = admitNotices(room ? [...notices, ...room.notices] : notices, opts);
     const assemble = (body: unknown, shown: Notice[], stamped: Notice[], meta: Record<string, unknown>, hook: Record<string, unknown> | undefined) =>
-      assembleToolResult({ name, result: budgeted, batchError, evidence, tail, opts, params: safeParams }, body, shown, stamped, meta, hook);
+      assembleToolResult({ name, result: budgeted, batchError, redactEgress: isRetrievalRedactedPolicy(op.outputRedaction), evidence, tail, opts, params: safeParams }, body, shown, stamped, meta, hook);
     if (opts.transport === 'stdio' && !ctx.dryRun && !isReadOnlyEngine(engine)) maybeRefreshBackupStatusInProcess(engine);
     // v0.31 (eD3 + eE4): best-effort _meta.brain_hot_memory injection (absorbs errors).
     if (metaHook && !hookOut && !currentScopedGrant()) hookOut = await (earlyMeta ?? runMetaHook(metaHook, name, ctx));

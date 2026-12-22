@@ -94,6 +94,9 @@ export function redactRetrievalOutput<T, M>(results: T[], meta: M, opts: Retriev
       }
       Object.defineProperty(out, key, { value: next, enumerable: true, writable: true, configurable: true });
     }
+    if ((value as Record<symbol, unknown>)[GUEST_STAMP] === true) {
+      (out as Record<symbol, unknown>)[GUEST_STAMP] = true;
+    }
     copyDeliveredLineMeta(value, out);
     return out;
   }
@@ -158,9 +161,22 @@ export function redactQueryForDiagnostics(query: string): string {
  * uncapped redactor; `localVerbatim` keys stay raw for the trusted local CLI.
  * Every other policy returns the handler unchanged.
  */
+/** True when an operation's policy routes stored-text outputs through retrieval redaction. */
+export function isRetrievalRedactedPolicy(
+  policy: Operation['outputRedaction'],
+): policy is 'retrieval' | { retrieval: { localVerbatim: readonly string[] } } {
+  return policy === 'retrieval' || (typeof policy === 'object' && 'retrieval' in policy);
+}
+
+/** True when running uncapped retrieval redaction modifies the serialized value. */
+export function redactionAltersValue(value: unknown): boolean {
+  const redacted = redactRetrievalOutput([value], {}, { uncapped: true }).results[0];
+  return JSON.stringify(redacted) !== JSON.stringify(value);
+}
+
 export function withOutputRedaction(op: Pick<Operation, 'handler' | 'outputRedaction'>): Operation['handler'] {
   const { handler, outputRedaction: policy } = op;
-  if (policy !== 'retrieval' && !(typeof policy === 'object' && 'retrieval' in policy)) return handler;
+  if (!isRetrievalRedactedPolicy(policy)) return handler;
   const localVerbatim = policy === 'retrieval' ? [] : policy.retrieval.localVerbatim;
   return async (ctx, params) => {
     const result = await handler(ctx, params);

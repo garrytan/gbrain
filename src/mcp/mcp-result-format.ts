@@ -28,6 +28,7 @@ import {
   type UnwrappedProtectedText,
 } from './search-inline-budget.ts';
 import { WHOLE_READ_MAX_RESULT_CHARS } from './tool-defs.ts';
+export { isRetrievalRedactedPolicy, prepareRedactedEgress, sweepRedactedToolBlocks } from './egress-redaction.ts';
 
 /** Body ceiling for multiline whole-read JSON, leaving headroom for notices and room marks under 300,000 chars. */
 export const WHOLE_READ_BODY_MAX_CHARS = WHOLE_READ_MAX_RESULT_CHARS - 20_000;
@@ -363,7 +364,7 @@ function capFetchWholeRead(result: unknown): { result: unknown; notice?: Notice 
       why: failedClosed
         ? 'fetch omitted the raw body because it exceeded the 300,000-char whole-read limit with an unrecognized protection wrapper; use get_page with lines or cursor to read it safely.'
         : midLineCut
-          ? `fetch returned lines 1-${keptLines} of ${totalLines} (line ${keptLines} cut mid-line at UTF-8 byte ${keptBytes}) to stay within the 300,000-char whole-read limit; use get_page with bytes: { offset: ${keptBytes}, length: 40000 } or cursor to read further.`
+          ? `fetch returned lines 1-${keptLines} of ${totalLines} (line ${keptLines} cut mid-line at UTF-8 byte ${keptBytes}) to stay within the 300,000-char whole-read limit; use get_page with body: "window", view: "markdown", bytes: { offset: ${keptBytes}, length: 40000 } or cursor to read further.`
           : `fetch returned lines 1-${keptLines} of ${totalLines} to stay within the 300,000-char whole-read limit; use get_page with lines or cursor to read further.`,
     },
   };
@@ -390,10 +391,10 @@ export function applyMcpResultBudget(
       : budgetMcpRecallResult(result, params, opts);
   }
   if (name === 'search' || name === 'query') {
-    const { result: budgeted, notice } = budgetMcpSearchResult(name, result, params, opts);
-    if (name === 'search' && Array.isArray(result) && Array.isArray(budgeted) && budgeted.length < result.length) {
-      rebindKeywordRetrievalMeta(opts.retrievalMeta, budgeted);
-    }
+    const { result: budgeted, notice } = budgetMcpSearchResult(name, result, params, {
+      ...opts,
+      onRowsDropped: name === 'search' ? kept => { rebindKeywordRetrievalMeta(opts.retrievalMeta, kept); } : undefined,
+    });
     if (notice) notices.push(notice);
     return budgeted;
   }
