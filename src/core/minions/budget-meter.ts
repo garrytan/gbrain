@@ -193,7 +193,7 @@ export interface GroupSpend {
   committedCents: number;
   overdueCents: number;
   liveCents: number;
-  /** Calls admitted without a known maximum whose cost is still unknown: none of these totals counts them. */
+  /** Calls admitted without a known maximum whose cost is still unknown, when there are any: none of these totals counts them. */
   uncountedCalls?: number;
 }
 
@@ -215,11 +215,12 @@ export async function readGroupSpend(engine: BrainEngine, budgetKey: string): Pr
       (SELECT COUNT(*)::int FROM mcp_spend_reservations
         WHERE budget_key = ${budgetKey} AND NOT estimate_known AND status <> 'settled') AS uncounted
   `;
+  const uncounted = Number(rows[0]?.uncounted ?? 0);
   return {
     committedCents: requiredFiniteTotal(rows[0]?.committed_text, 'committed spend'),
     overdueCents: requiredFiniteTotal(rows[0]?.overdue_text, 'overdue spend'),
     liveCents: requiredFiniteTotal(rows[0]?.live_text, 'pending spend'),
-    uncountedCalls: Number(rows[0]?.uncounted ?? 0),
+    ...(uncounted > 0 ? { uncountedCalls: uncounted } : {}),
   };
 }
 

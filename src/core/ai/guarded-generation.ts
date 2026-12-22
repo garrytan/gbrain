@@ -3,9 +3,9 @@ import { resolveChatContextTokens, resolveRecipe } from './model-resolver.ts';
 
 /** Tokens a provider adds around the request text: message framing and its own tool-use prompt. */
 const REQUEST_FRAMING_TOKENS = 4_096;
-/** Provider options that add no input and leave the output cap and the rates as declared, by namespace. */
+/** Provider options that add no input and leave the output cap as declared, and whose rate the call states, by namespace. */
 const NEUTRAL_OPTIONS: Record<string, readonly string[]> = {
-  anthropic: ['cacheControl', 'effort', 'thinking'], openai: ['promptCacheKey', 'reasoningEffort'], google: ['thinkingConfig'],
+  anthropic: ['cacheControl', 'effort', 'inferenceGeo', 'thinking'], openai: ['promptCacheKey', 'reasoningEffort'], google: ['thinkingConfig'],
 };
 /** Each native provider's base URL setting and its own endpoint. Any other base URL may be a proxy that adds input. */
 const ENDPOINTS: Record<string, { env: string; host: string }> = {
@@ -13,6 +13,8 @@ const ENDPOINTS: Record<string, { env: string; host: string }> = {
   openai: { env: 'OPENAI_BASE_URL', host: 'api.openai.com' },
   google: { env: 'GOOGLE_GENERATIVE_AI_BASE_URL', host: 'generativelanguage.googleapis.com' },
 };
+/** Anthropic bills US-only inference at 1.1x every rate (platform.claude.com pricing page, checked 2026-12-22). */
+const ANTHROPIC_US_ONLY_MULT = 1.1;
 /** Models that read more than the request: hosted search and research models add what they find to the billed input. */
 const RETRIEVING_MODEL = /search|research/i;
 
@@ -141,7 +143,8 @@ export function createGuardedGeneration(defaultMaxOutputTokens: () => number, op
     if (opts.providerOptions !== undefined) opts = { ...opts, providerOptions: atStandardRate(opts.providerOptions) };
     const request = Object.keys(opts).every(key => opts[key] === undefined || KNOWN_REQUEST_KEYS.has(key)) ? opts as ChatRequest : undefined;
     return invokeAI({ ...chatInvocation(operation, model, maxOutputTokens, request, env()),
-      cacheWriteTtl: ttl ?? opts.providerOptions?.anthropic?.cacheControl?.ttl ?? '5m' },
+      cacheWriteTtl: ttl ?? opts.providerOptions?.anthropic?.cacheControl?.ttl ?? '5m',
+      ...(opts.providerOptions?.anthropic?.inferenceGeo === 'us' ? { rateMultiplier: ANTHROPIC_US_ONLY_MULT } : {}) },
       () => transport({ ...opts, maxOutputTokens, maxRetries: 0 }), sdkInvocationUsage);
   };
 }

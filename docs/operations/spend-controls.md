@@ -98,7 +98,8 @@ reserves the model's whole context window.
 A metered attempt is always sent at the standard rate the price table lists:
 configured fast modes, dearer service tiers, 12-hour cache writes and
 server-side model fallbacks are left out of the request, because each would bill
-more than was reserved.
+more than was reserved. Anthropic's US-only inference stays on and is reserved
+and charged at its 1.1x rate.
 
 When attempts in flight leave no room, an attempt first waits for the job's own
 attempts to finish, however long they take. If other jobs hold the room, the

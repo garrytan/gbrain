@@ -40,7 +40,7 @@ export function maximumInvocationCents(call: AIInvocation, overrides?: PricingOv
     || !Number.isSafeInteger(maxOutputTokens) || maxOutputTokens! < 0) return null;
   // Full declared input ceiling covers cache, tools and provider framing.
   // 1h cache writes can cost 2x base input; reserve that worst case.
-  return Math.ceil((call.maxInputTokens! * Math.max(p.input * 2, p.read, p.write) + maxOutputTokens! * p.output) / 100) / 100;
+  return Math.ceil((call.maxInputTokens! * Math.max(p.input * 2, p.read, p.write) + maxOutputTokens! * p.output) * (call.rateMultiplier ?? 1) / 100) / 100;
 }
 
 /** Why maximumInvocationCents is null: a known price with no declared input ceiling is `no_context_ceiling` (#6990). */
@@ -55,7 +55,7 @@ export function actualCents(call: AIInvocation, usage: AIInvocationUsage | null,
   if (call.kind === 'chat') {
     const cost = priceChatUsage({ ...usage, modelId: call.model, uncachedInputTokens: usage.inputTokens,
       cacheWriteTtl: call.cacheWriteTtl, route: call.route, overrides });
-    return cost === null ? null : cost * 100;
+    return cost === null ? null : cost * 100 * (call.rateMultiplier ?? 1);
   }
   const p = prices(call, overrides);
   return p && (values[0]! * p.input + values[1]! * p.output + values[2]! * p.read + values[3]! * p.write) / 10_000;

@@ -8,6 +8,8 @@ export interface AIInvocation {
   maxInputTokens?: number;
   maxOutputTokens?: number;
   cacheWriteTtl?: '5m' | '1h';
+  /** What the provider bills this call at, as a multiple of the model's standard rates. */
+  rateMultiplier?: number;
   /** The input tokens the request is estimated at, for meters when the provider reports no usage. */
   estimatedInputTokens?: number;
   /** `batch`: the call is an Anthropic batch, billed at the batch rate (model-pricing.ts pricingForRoute). */

@@ -2,8 +2,12 @@ import { priceAtPromptSize, pricingForRoute, type PricingRoute } from '../model-
 import { priceFor, type PricingOverrides } from './reservation-cost.ts';
 
 export const ANTHROPIC_CACHE_WRITE_1H_MULT = 2;
-/** OpenAI bills a 30-minute cache write at 1.25x input; models that bill none report no write tokens (developers.openai.com prompt-caching guide, checked 2026-12-22). */
+/** GPT-5.6 and later bill a 30-minute cache write at 1.25x input; earlier models bill none (developers.openai.com prompt-caching guide, checked 2026-12-22). */
 const OPENAI_CACHE_WRITE_MULT = 1.25;
+function openAIBillsCacheWrites(modelId: string): boolean {
+  const version = /^(?:openai:)?gpt-(\d+)(?:\.(\d+))?(?![\w.])/i.exec(modelId);
+  return version !== null && (Number(version[1]) > 5 || Number(version[1]) === 5 && Number(version[2] ?? 0) >= 6);
+}
 export type CacheWriteTtl = '5m' | '1h';
 
 function firstCount(...values: unknown[]): number | undefined {
@@ -65,7 +69,7 @@ export function chatRates(modelId: string, prompt: number, overrides?: PricingOv
   const row = priceFor(modelId, 'chat', overrides);
   if (!row) return null;
   const p = priceAtPromptSize(pricingForRoute(row.pricing, route), prompt);
-  const write = p.cache_write ?? (row.source === 'table' && /^(openai:)?gpt-/i.test(modelId) ? p.input * OPENAI_CACHE_WRITE_MULT : p.input);
+  const write = p.cache_write ?? (row.source === 'table' && openAIBillsCacheWrites(modelId) ? p.input * OPENAI_CACHE_WRITE_MULT : p.input);
   const hourly = p.cache_write === undefined ? write
     : row.source === 'table' ? p.input * ANTHROPIC_CACHE_WRITE_1H_MULT : p.cache_write * 1.6;
   return { input: p.input, output: p.output, read: p.cache_read ?? p.input, write, hourly };

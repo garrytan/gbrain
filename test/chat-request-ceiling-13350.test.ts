@@ -146,5 +146,19 @@ describe('what a call is charged', () => {
     expect(actualCents(call, { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 100_000 })).toBeCloseTo(100, 6);
     expect(actualCents(call, { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 300_000 })).toBeCloseTo(600, 6);
     expect(actualCents(call, { inputTokens: 100_000, outputTokens: 0 })).toBeCloseTo(80, 6);
+    expect(actualCents({ ...call, model: 'openai:gpt-5.5' }, { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 100_000 })).toBeCloseTo(40, 6);
+  });
+
+  test('US-only inference on Anthropic is held and charged at 1.1 times the standard rate', async () => {
+    const seen: AIInvocation[] = [];
+    for (const inferenceGeo of ['global', 'us']) {
+      await withAIInvocationGuard(async call => { seen.push(call); return { settle: async () => {} }; }, () => createGuardedGeneration(() => 100, 'test', () => ({}))(
+        MODEL, async () => ({}), { prompt: 'Hello.', providerOptions: { anthropic: { inferenceGeo } } }));
+    }
+    const [global, us] = seen as [AIInvocation, AIInvocation];
+    expect(us.maxInputTokens).toBe(global.maxInputTokens);
+    expect(actualCents(global, { inputTokens: 100_000, outputTokens: 10_000 })).toBeCloseTo(60, 6);
+    expect(actualCents(us, { inputTokens: 100_000, outputTokens: 10_000 })).toBeCloseTo(66, 6);
+    expect(maximumInvocationCents(us)! / maximumInvocationCents(global)!).toBeCloseTo(1.1, 2);
   });
 });
