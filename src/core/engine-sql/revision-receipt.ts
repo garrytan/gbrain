@@ -331,14 +331,12 @@ export interface RecordedVectorInputs {
 /** The pages' current chunks in order, each with the embedding input recorded when its vector was written, and what that input is made from. */
 export async function readRecordedVectorInputsSql(engine: BrainEngine, pageIds: number[]): Promise<RecordedVectorInputs[]> {
   if (pageIds.length === 0) return [];
-  const rows = await engine.executeRaw<Omit<RecordedVectorInputs, 'chunks'> & RecordedVectorInputs['chunks'][number]>(
-    `SELECT p.id, p.source_id, p.slug, p.title, p.contextual_retrieval_mode AS mode, p.corpus_generation, p.body_storage = 'segmented' AS segmented,
+  const q = renderFragment(sqlFragment`SELECT p.id, p.source_id, p.slug, p.title, p.contextual_retrieval_mode AS mode, p.corpus_generation, p.body_storage = 'segmented' AS segmented,
             cc.chunk_text, cc.chunk_source, cc.occurrence_id, cc.embedding_input_hash
      FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
-     WHERE cc.page_id = ANY($1::int[]) AND ${chunkGenerationFilter('p', 'cc')}
-     ORDER BY p.id, cc.chunk_index`,
-    [pageIds],
-  );
+     WHERE cc.page_id = ANY(${pageIds}::int[]) AND ${trustedSql(chunkGenerationFilter('p', 'cc'))}
+     ORDER BY p.id, cc.chunk_index`);
+  const rows = await engine.executeRaw<Omit<RecordedVectorInputs, 'chunks'> & RecordedVectorInputs['chunks'][number]>(q.text, q.params);
   const pages = new Map<number, RecordedVectorInputs>();
   for (const { chunk_text, chunk_source, occurrence_id, embedding_input_hash, ...page } of rows) {
     const id = Number(page.id);

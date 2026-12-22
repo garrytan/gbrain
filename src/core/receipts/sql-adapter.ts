@@ -906,14 +906,14 @@ const COVERAGE_NOTES: Record<CoverageGap, string> = {
 
 function receiptNotes(twins: Map<string, string[]>, customColumns: string[], counters: LiveEvalCounters, coverageGap: CoverageGap | null, filesCompared: boolean): string[] {
   return [
-    ...(filesCompared ? ['Markdown files were compared with their pages by text, title and stored details, and images by their bytes. A pass does not mean that a Markdown file has the same bytes: its formatting may differ.'] : []),
+    ...(filesCompared ? ['Markdown files were compared with their pages by text, title and stored details, and images by their bytes. A pass does not mean that a Markdown file has the same bytes: its formatting may differ. A page over 1 MiB is the exception: it passes only when its file has exactly the bytes gbrain writes for it.'] : []),
     ...[...twins].map(([path, slugs]) => `${slugs.length} pages are recorded for ${path}: ${slugs.join(', ')}. Name the one you mean by its slug.`),
     ...(customColumns.length > 0
       ? [`Embeddings cannot be proven in this brain because of its custom embedding column (${customColumns.join(', ')}): a chunk does not record which model filled which column.${customColumns.includes(DROPPED_COLUMN) ? ' A dropped column still counts, and this stays so: a vector from before it was dropped can look current, and Postgres no longer says what the column held.' : ''}`]
       : counters.anyCustomEmbedding
         ? ['Embeddings cannot be proven for pages whose text also has a vector in embedding_image or embedding_multimodal: a chunk does not record which model filled which column.']
         : []),
-    ...(counters.anyVectorUnproven ? ['Some embeddings are not shown to be current (embed_input_not_proven): nothing records that the stored vector was made for this column from the page as it is now. It may predate that record, belong to another column, or be on a page that is embedded without its title. This does not resolve by itself. Embedding the page again with its title does, but that sends its text to the embedding provider and costs money, so it is the owner\'s choice.'] : []),
+    ...(counters.anyVectorUnproven ? ['Some embeddings are not shown to be current (embed_input_not_proven): nothing records that the stored vector was made for this column from the page as it is now. It may predate that record, belong to another column, or be on a page that is embedded without its title. This does not resolve by itself, and what helps depends on how the page was embedded. With its title: gbrain embed --all --source <id>. Without it, embedding again changes nothing. A page that records no contextual mode needs gbrain repair contextual-mode --source <id> --apply, a brain in tokenmax mode needs gbrain reindex --synopsis --source <id> --yes, and any other page gets its title when its text next changes. Each of these sends text to the provider and costs money, so it is the owner\'s choice.'] : []),
     ...(coverageGap ? [COVERAGE_NOTES[coverageGap]] : []),
   ];
 }

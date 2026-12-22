@@ -9,7 +9,8 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, chmodSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { reembedPageWithContextualRetrieval } from '../src/core/contextual-retrieval-service.ts';
 import { runSchemaTransition } from '../src/core/embedding-migration.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
 import { reconcileContextualEmbeddingInputs } from '../src/core/page-state/contextual-proof.ts';
@@ -37,7 +38,7 @@ const commit = (root: string) => {
   git(root, 'commit', '-qm', 'notes', '--allow-empty');
 };
 /** What the receipt says beside its fields whenever it compared files. */
-const COMPARED = 'Markdown files were compared with their pages by text, title and stored details, and images by their bytes. A pass does not mean that a Markdown file has the same bytes: its formatting may differ.';
+const COMPARED = 'Markdown files were compared with their pages by text, title and stored details, and images by their bytes. A pass does not mean that a Markdown file has the same bytes: its formatting may differ. A page over 1 MiB is the exception: it passes only when its file has exactly the bytes gbrain writes for it.';
 /** Runs with `model` as the configured embedding model. */
 const withModel = async (model: string, dims: number, run: () => Promise<void>) => {
   configureGateway({ embedding_model: model, embedding_dimensions: dims, env: {} });
@@ -855,6 +856,42 @@ for (const backend of testBackends()) {
         expect(await embed()).toEqual(unproven);
         await storeVectors(engine, model, dims);
         expect(await embed()).toEqual(['embedding_complete', 'text_not_in_revision']);
+      }), 120_000);
+
+    test('in per_chunk_synopsis mode a page passes with its title and with its synopses, and a page that is never embedded keeps its source incomplete by name', () =>
+      brain({ ...PLAIN, 'notes/kept.md': '---\ntype: note\ntitle: Kept\nembed_skip: true\n---\n\nThe kept body.\n' }, async ({ engine }) => {
+        const [{ dims }] = (await engine.executeRaw<{ dims: number }>(`SELECT atttypmod AS dims FROM pg_attribute WHERE attrelid = 'content_chunks'::regclass AND attname = 'embedding'`)) as [{ dims: number }];
+        const model = 'openai:text-embedding-3-large';
+        const embed = async (paths?: string[]) => {
+          const r = await receipt(engine, paths, { embedding_enabled: true, embedding_signature: `${model}:${dims}` });
+          return [r.verdict, ...r.paths.map((p) => [p.path, p.status, p.reason_code])];
+        };
+        const synopses = async (synopsis: string | null) => {
+          configureGateway({ embedding_model: model, embedding_dimensions: dims, env: { OPENAI_API_KEY: 'synthetic' } });
+          __setEmbedTransportForTests((async ({ values }: { values: string[] }) => ({ embeddings: values.map(() => Array(dims).fill(synopsis ? 2 : 1)), usage: { tokens: 1 } })) as never);
+          try {
+            return await reembedPageWithContextualRetrieval({
+              engine, pageSlug: 'notes/plan', sourceId: 'default', globalMode: 'per_chunk_synopsis',
+              generateSynopsis: async () => (synopsis ? { kind: 'success', synopsis } : { kind: 'empty' }),
+            });
+          } finally {
+            __setEmbedTransportForTests(null);
+            resetGateway();
+          }
+        };
+        const mode = async () => (await engine.executeRaw<{ mode: string }>(`SELECT contextual_retrieval_mode AS mode FROM pages WHERE slug = 'notes/plan'`))[0]!.mode;
+        const plan = ['notes/plan.md', 'embedding_complete', null];
+        const kept = ['notes/kept.md', 'embedding_pending', 'embed_pending'];
+
+        expect((await synopses(null)).kind).toBe('page_fallback');
+        expect([await mode(), await embed(['notes/plan.md'])]).toEqual(['title', ['pass', plan]]);
+        expect((await synopses('The plan of alice-example.')).kind).toBe('success');
+        expect([await mode(), await embed(['notes/plan.md'])]).toEqual(['per_chunk_synopsis', ['pass', plan]]);
+        expect(await embed(['notes/kept.md'])).toEqual(['incomplete', kept]);
+        expect(await embed()).toEqual(['incomplete', kept, plan]);
+        await direct(engine, `UPDATE pages SET title = 'Another plan' WHERE slug = 'notes/plan'`);
+        await direct(engine, `UPDATE pages SET text_projection_revision = knowledge_revision WHERE slug = 'notes/plan'`);
+        expect((await embed(['notes/plan']))[1]!.slice(1)).toEqual(['embedding_pending', 'embed_input_not_proven']);
       }), 120_000);
   });
 }
