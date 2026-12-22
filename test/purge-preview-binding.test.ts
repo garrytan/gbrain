@@ -19,6 +19,10 @@ import { operations } from '../src/core/operations.ts';
 import { runForgetPurge, type PurgeCliIo } from '../src/commands/forget-purge.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
+import { openTwinBrain } from './helpers/segmented-twins.ts';
+import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const EARLY = 'Clock drift was -5ms';
@@ -156,6 +160,18 @@ describe('a fact purge deletes only what the user saw', () => {
     expect(JSON.stringify(journal)).not.toContain('5ms');
   });
 
+  each('--all-subjects names what other people\'s pages lose, and the printed command keeps the flag', async engine => {
+    await save(engine, [EARLY]);
+    const id = await idOf(engine, EARLY);
+    await engine.insertFact({ fact: LATE, kind: 'fact', visibility: 'world', source: 'chat', entity_slug: 'people/bob-example' } as never, { source_id: 'default' });
+    expect((await dryRun(engine, id)).would_delete).toHaveLength(1);
+    const wide = JSON.parse((await cli(engine, [String(id), '--purge', '--all-subjects', '--dry-run', '--json'])).out);
+    expect(wide.would_delete[1]).toMatchObject({ store: 'facts', about: 'people/bob-example', same_text: false, text: LATE });
+    expect(wide.next.at(-1)).toContain('--all-subjects');
+    expect((await confirm(engine, id, wide.expected_revision)).code).toBe(3);
+    expect(await stored(engine)).toEqual([EARLY, LATE]);
+  });
+
   each('purge_fact itself refuses a confirmation that carries no revision', async engine => {
     await save(engine, [EARLY]);
     const id = await idOf(engine, EARLY);
@@ -168,3 +184,23 @@ describe('a fact purge deletes only what the user saw', () => {
     expect(await stored(engine)).toEqual([EARLY]);
   });
 });
+
+for (const kind of testBackends()) test(`${kind}: a table row of a page stored in segments is named like one of an inline page`, async () => {
+  const slugs = { inline: 'people/ina-example', segmented: 'people/sei-example' };
+  const brain = await openTwinBrain(kind, [slugs.inline], async seed => {
+    await seed.setSwitch(false); await seed.put(slugs.inline, 1_100_000);
+    await seed.setSwitch(true); await seed.put(slugs.segmented, 1_100_000);
+  });
+  try {
+    for (const [storage, slug] of Object.entries(slugs)) {
+      brain.setChatReply(JSON.stringify({ facts: [{ fact: LATE, kind: 'fact', entity: slug, confidence: 1, notability: 'high' }] }));
+      expect(await brain.call('extract_facts', { turn_text: `Synthetic record. ${LATE}.`, visibility: 'world' }, slug)).toMatchObject({ inserted: 1 });
+      expect(await brain.storageOf(slug)).toBe(storage);
+      await brain.engine.transaction(tx => withCoordinatedWrite(tx, [brain.sourceId],
+        () => tx.executeRaw('UPDATE facts SET fact=$3 WHERE source_id=$1 AND source_markdown_slug=$2', [brain.sourceId, slug, EARLY]), TEST_WRITE_ATTRIBUTION));
+      const [fact] = await brain.engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [brain.sourceId, slug]);
+      const dry = await brain.call('purge_fact', { id: Number(fact!.id), dry_run: true }, slug);
+      expect(dry.would_delete).toContainEqual({ store: 'facts_table', page: slug, same_text: false, text: LATE });
+    }
+  } finally { await brain.close(); }
+}, 600_000);
