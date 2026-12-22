@@ -12,5 +12,5 @@ important: data-loss
 - The same event on two different days is kept as two facts. A repeat on the same day, or a repeat that gives no date, is still treated as a duplicate.
 
 ### Known limits
-- When two pages state the same fact, GBrain still stores it under only one of them. If that page is deleted, the fact disappears until the page is restored or the fact is extracted again from the other page. This release does not change that.
+- When two pages state the same fact, GBrain still stores it under only one of them. If that page is deleted, the fact disappears until the page is restored or the fact is extracted again from the other page. If that page is purged, the claim stays blocked even when the other page is extracted again. This release does not change either behavior.
 - An event first saved without a date is stored under its page's date. Saving it again with a different date adds a second fact.
