@@ -315,7 +315,7 @@ export function buildPartialResult(opts: {
   modified: number;
   deleted: number;
   renamed: number;
-  reason: 'timeout' | 'pull_timeout' | 'pull_failed' | 'behind_other_host' | 'stall_timeout' | 'checkpoint_unavailable' | 'unreadable_paths';
+  reason: 'timeout' | 'pull_timeout' | 'pull_failed' | 'behind_other_host' | 'stall_timeout' | 'checkpoint_unavailable' | 'unreadable_paths' | 'rename_unclear';
   bankedFiles?: number;
 }): SyncResult {
   return {

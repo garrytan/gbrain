@@ -27,7 +27,7 @@ export function shouldNudgeAfterSync(status: SyncResult['status']): boolean {
  */
 export function isFailedPartial(result: Pick<SyncResult, 'status' | 'reason'>): boolean {
   return result.status === 'partial'
-    && (result.reason === 'pull_failed' || result.reason === 'behind_other_host' || result.reason === 'unreadable_paths' || result.reason === 'connector_item_failures' || result.reason === 'connector_partial');
+    && (result.reason === 'pull_failed' || result.reason === 'behind_other_host' || result.reason === 'unreadable_paths' || result.reason === 'rename_unclear' || result.reason === 'connector_item_failures' || result.reason === 'connector_partial');
 }
 
 /**
@@ -186,6 +186,11 @@ export function printSyncResult(result: SyncResult, sink: NodeJS.WriteStream = p
             : `unreadable path(s) could not be checked on disk; kept live page(s).`),
         );
         write(`  Restore directory/file permissions (see the warning above), then re-run 'gbrain sync' (last_commit unchanged; safe to retry).`);
+        break;
+      }
+      if (result.reason === 'rename_unclear') {
+        write(`Sync INCOMPLETE at ${result.fromCommit?.slice(0, 8) ?? '<initial>'}: the last synced commit is gone and sync can't tell which file some pages belong to now. It kept the pages.`);
+        write(`  Put the right file back at each page's old path (see the warning above), commit, then re-run 'gbrain sync' (last_commit unchanged; safe to retry).`);
         break;
       }
       if (result.reason === 'connector_item_failures') {

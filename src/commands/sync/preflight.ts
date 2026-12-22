@@ -74,7 +74,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   const repo = await resolveSyncRepo(engine, opts);
   if ('done' in repo) return repo;
   const { company, repoPath, syncActivePack, gitContextRoot, syncScopeRoot, syncScopeRelPath, scoped, anchorPath, slugRootMode } = repo;
-  const fullSyncRoots = { gitContextRoot, syncScopeRoot, anchorPath, slugRootMode };
+  const fullSyncRoots = { gitContextRoot, syncScopeRoot, anchorPath, slugRootMode, syncActivePack };
 
   const head = await pullAndResolveHead(engine, opts, company, repoPath, gitContextRoot);
   if ('done' in head) return head;
@@ -1125,7 +1125,7 @@ async function computeFilteredDelta(
     lastCommit: string;
     headCommit: string;
     pin: string;
-    fullSyncRoots: { gitContextRoot: string; syncScopeRoot: string; anchorPath: string; slugRootMode: SlugRootMode };
+    fullSyncRoots: Parameters<typeof performFullSync>[1];
     importWorkingTree: boolean;
     workingTreeManifest: ConfirmedManifest;
     workingTreeBytes: BytePaths;
