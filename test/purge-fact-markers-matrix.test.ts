@@ -357,6 +357,18 @@ for (const kind of testBackends()) {
       }
     });
 
+    test('a row that names no source is searched too', () => withEnv(env, async () => {
+      const fact = 'Acme Example leased a crane.', id = await remember(brain.engine, fact);
+      await published(brain.engine);
+      try {
+        await brain.engine.executeRaw(`INSERT INTO migration_impact_log(remediation_id,metric_name,details) VALUES ('r','m',$1::text::jsonb)`, [JSON.stringify({ note: fact })]);
+        const { done } = await purge(brain.engine, id);
+        expect({ completion: done.completion, left: left(done) }).toEqual({ completion: 'incomplete', left: { migration_impact_log: [] } });
+      } finally {
+        await brain.engine.executeRaw("DELETE FROM migration_impact_log WHERE remediation_id='r'");
+      }
+    }), 60_000);
+
     test.skipIf(kind !== 'postgres')('a linked row filed after the preview is never deleted unseen', () => withEnv(env, async () => {
       const id = await remember(brain.engine, 'Acme Example bought a van.');
       await published(brain.engine);

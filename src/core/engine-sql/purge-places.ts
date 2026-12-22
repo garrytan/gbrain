@@ -69,7 +69,8 @@ export async function searchPurgePlaceTable(raw: EngineRawRead, place: PlaceTabl
     : own && place.has.has('page_slug') ? sqlFragment`t.page_slug` : joined ? sqlFragment`p.slug` : sqlFragment`NULL`;
   const state = place.table === 'pages' ? sqlFragment`CASE WHEN t.deleted_at IS NULL THEN 'live' ELSE 'trashed' END`
     : place.table === 'persistence_requests' ? sqlFragment`CASE WHEN t.state IN ('committed','conflict','failed','cancelled') THEN 'receipt' ELSE 'queued' END` : sqlFragment`NULL`;
-  const scope = own ? sqlFragment`t.source_id=${sourceId}` : joined ? sqlFragment`p.source_id=${sourceId}` : sqlFragment`true`;
+  // A row that names no source could be about this one.
+  const scope = own ? sqlFragment`(t.source_id=${sourceId} OR t.source_id IS NULL)` : joined ? sqlFragment`p.source_id=${sourceId}` : sqlFragment`true`;
   // A segment text a stored body still uses is reported with that body. An extraction outcome row is bookkeeping with a
   // fixed text, never a copy of a user's claim (#7778).
   const skip = place.table === 'page_segment_texts' && place.has.has('sha256')
