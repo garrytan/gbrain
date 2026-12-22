@@ -86,8 +86,8 @@ This invokes the `unify-types` handler in dry-run mode and prints:
 A redirect or edge page is deleted only after its alias or link has been stored
 and read back, in the page's own source. A page that can't be replaced (the
 page it points to doesn't exist in that source or is itself being replaced, or
-a saved link or another name still depends on the page)
-stays as it is, isn't counted as converted and is named in the warnings; the
+a saved link or another name still depends on the page, or its note can't be
+kept) stays as it is, isn't counted as converted and is named in the warnings; the
 full list is under `per_phase.page_to_link.kept` and
 `per_phase.page_to_alias.kept` in the job's result. Correct those pages and run
 the job again to convert them.

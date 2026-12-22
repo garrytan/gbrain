@@ -1315,6 +1315,7 @@ test/trust-release-strict-home-gst2676.test.ts
 test/trust-relower-managed-sync-children.test.ts
 test/trust-relower-owner-decision-10178.test.ts
 test/unbound-source-6536.test.ts
+test/unify-types-keeps-unconverted-13393.test.ts
 test/unindexed-files-convergence-7149.test.ts
 test/unindexed-files.test.ts
 test/unsupported-write-previews.test.ts

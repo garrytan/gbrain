@@ -22,7 +22,7 @@ import { stripTakesFence } from '../takes-fence.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { loadActivePackBestEffort } from './best-effort.ts';
 import type { PackResolverSpec } from './manifest-v1.ts';
-import { firstBodyLink, pageRef, readConversionPages, readDependedOn, readLivePageTypes, replacePage, type ConversionPage, type KeptPage, type SharedKeptReason } from './page-conversion.ts';
+import { firstBodyLink, pageRef, readConversionPages, readDependedOn, readLivePageTypes, replacePage, unreadable, type ConversionPage, type KeptPage, type ReadablePage, type SharedKeptReason } from './page-conversion.ts';
 
 export interface PageToLinkRule {
   from_type: string;
@@ -56,7 +56,7 @@ export interface PageToLinkOpts {
 export type PageToLinkKeptReason =
   | 'no_source' | 'no_target' | 'cycle'
   | 'source_missing' | 'target_missing' | 'source_converted' | 'target_converted'
-  | 'link_not_stored' | 'note_not_stored' | SharedKeptReason;
+  | 'link_not_stored' | SharedKeptReason;
 
 export interface PerPageToLinkResult {
   rule_index: number;
@@ -118,15 +118,15 @@ type LinkNotes = Map<string, string>;
 
 interface PlannedLink { page: ConversionPage; from: string; to: string; note: string }
 
-/** The manual links of `linkType` between these pages. */
-async function readStoredLinks(engine: BrainEngine, linkType: string, links: PlannedLink[]): Promise<LinkNotes> {
+/** The manual links of `linkType` between these pages. `hold` keeps them stored until the transaction ends. */
+async function readStoredLinks(engine: BrainEngine, linkType: string, links: PlannedLink[], hold = false): Promise<LinkNotes> {
   if (!links.length) return new Map();
   const rows = await engine.executeRaw<{ ref: string; context: string | null }>(
     `SELECT l.link_type || ' ' || f.source_id || ':' || f.slug || ' ' || t.slug AS ref, l.context
      FROM (SELECT DISTINCT * FROM unnest($1::text[], $2::text[], $3::text[]) AS u(source_id, from_slug, to_slug)) r
      JOIN pages f ON f.source_id = r.source_id AND f.slug = r.from_slug JOIN pages t ON t.source_id = r.source_id AND t.slug = r.to_slug
      JOIN links l ON l.from_page_id = f.id AND l.to_page_id = t.id
-     WHERE l.link_type = $4 AND l.link_source = 'manual' AND l.origin_page_id IS NULL`,
+     WHERE l.link_type = $4 AND l.link_source = 'manual' AND l.origin_page_id IS NULL${hold ? ' FOR SHARE OF l' : ''}`,
     [links.map(link => link.page.source_id), links.map(link => link.from), links.map(link => link.to), linkType],
   );
   return new Map(rows.map(row => [row.ref, row.context ?? '']));
@@ -140,14 +140,15 @@ async function planLinks(engine: BrainEngine, rule: PageToLinkRule, pages: Conve
   const kept: KeptPage<PageToLinkKeptReason>[] = [];
   const keep = ({ slug, source_id }: ConversionPage, reason: PageToLinkKeptReason) => { kept.push({ slug, source_id, reason }); };
   for (const page of pages) {
-    if (!page.frontmatter) { keep(page, 'parse_failed'); continue; }
-    const view = { ...page, frontmatter: page.frontmatter };
+    const unread = unreadable(page);
+    if (unread) { keep(page, unread); continue; }
+    const view = page as ReadablePage;
     const from = resolveSlug(rule.source_slug_from, view);
     const to = resolveSlug(rule.target_slug_from, view);
     if (!from) keep(page, 'no_source');
     else if (!to) keep(page, 'no_target');
     else if (from === to) keep(page, 'cycle');
-    else planned.push({ page, from, to, note: rule.preserve_notes ? sanitizeForJsonb(stripTakesFence(stripFactsFence(page.compiled_truth)).slice(0, 240)) : '' });
+    else planned.push({ page, from, to, note: rule.preserve_notes ? sanitizeForJsonb(stripTakesFence(stripFactsFence(view.compiled_truth)).slice(0, 240)) : '' });
   }
   const live = await readLivePageTypes(engine, planned.flatMap(({ page: { source_id }, from, to }) => [{ source_id, slug: from }, { source_id, slug: to }]), hold);
   const dependedOn = await readDependedOn(engine, planned.map(({ page }) => page));
@@ -180,7 +181,7 @@ async function storeLink(tx: BrainEngine, rule: PageToLinkRule, page: Conversion
     from_source_id: page.source_id,
     to_source_id: page.source_id,
   }]);
-  const stored = (await readStoredLinks(tx, rule.link_type, [link])).get(linkRef(rule.link_type, link));
+  const stored = (await readStoredLinks(tx, rule.link_type, [link], true)).get(linkRef(rule.link_type, link));
   return stored === undefined ? 'link_not_stored' : link.note && stored !== link.note ? 'note_not_stored' : null;
 }
 

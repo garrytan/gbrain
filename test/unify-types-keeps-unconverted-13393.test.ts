@@ -222,21 +222,62 @@ for (const backend of testBackends()) {
         const redirect = (slug: string) => put(slug, 'concept-redirect', { body: '[[concepts/kept]] is the page this name redirects to.' });
         for (const slug of [ALICE, ACME, 'concepts/kept']) await put(slug, 'concept');
         await put('notes/team', 'note', { source: 'team' });
-        for (const slug of ['concepts/linked', 'concepts/linking', 'concepts/named', 'concepts/mentioned']) await redirect(slug);
+        for (const slug of ['concepts/linked', 'concepts/linking', 'concepts/named', 'concepts/mentioned', 'concepts/unknown-from', 'concepts/unknown-to']) await redirect(slug);
         for (const slug of [EDGE, 'atoms/linked']) await put(slug, 'atom-partner-link', { frontmatter: ends });
         const saved = (from_slug: string, to_slug: string, link_source: string, from_source_id = 'default') => ({ from_slug, to_slug, link_type: 'relates_to', link_source, from_source_id, to_source_id: 'default' });
         await engine.addLinksBatch([saved(ALICE, 'concepts/linked', 'manual'), saved('concepts/linking', ALICE, 'my-import'), saved('notes/team', 'atoms/linked', 'manual', 'team'),
-          saved(ALICE, 'concepts/mentioned', 'markdown'), saved(ALICE, EDGE, 'wikilink-resolved')]);
+          saved(ALICE, 'concepts/mentioned', 'markdown'), saved(ALICE, EDGE, 'wikilink-resolved'), saved('concepts/unknown-from', ALICE, 'unknown'), saved(ALICE, 'concepts/unknown-to', 'unknown')]);
+        await engine.executeRaw(`UPDATE links SET link_source = NULL WHERE link_source = 'unknown'`);
         await engine.executeRaw(`INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug) VALUES ('default', 'concepts/older', 'concepts/named')`);
         const preview = await run({ apply: false, source_id: 'default' });
         const result = await run({ source_id: 'default' });
         await engine.purgeDeletedPages(0);
-        const kept = ['atoms/linked', 'concepts/linked', 'concepts/linking', 'concepts/named'].map(slug => `default:${slug}`);
+        const kept = ['atoms/linked', 'concepts/linked', 'concepts/linking', 'concepts/named', 'concepts/unknown-from', 'concepts/unknown-to'].map(slug => `default:${slug}`);
         expect(phases(result)).toEqual({ link: [1, 1], alias: [1, 1], kept: kept.map(ref => `${ref} still_linked`) });
         expect(phases(preview).kept).toEqual(phases(result).kept);
         expect((await live()).filter(ref => kept.includes(ref))).toEqual(kept);
         expect(await links()).toEqual([`default:${ALICE} partner_of default:${ACME}`, `default:${ALICE} relates_to default:concepts/linked`, 'team:notes/team relates_to default:atoms/linked']);
         expect(await engine.resolveSlugWithAlias('concepts/older', 'default')).toBe('concepts/named');
+      });
+    }, 60_000);
+
+    test('a redirect page whose note the stored name does not hold keeps it', async () => {
+      await withBrain(backend, ['team'], async ({ engine, put, run, pack, live }) => {
+        await put('concepts/kept', 'concept', { source: 'team' });
+        const body = '[[concepts/kept]] is the page this name redirects to.';
+        for (const slug of ['concepts/renamed', 'concepts/same', 'concepts/unnoted']) await put(slug, 'concept-redirect', { source: 'team', body });
+        const notes: Record<string, string | null> = { 'concepts/renamed': 'rename', 'concepts/same': body, 'concepts/unnoted': null };
+        for (const [slug, note] of Object.entries(notes)) await engine.executeRaw(`INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ('team', $1, 'concepts/kept', $2)`, [slug, note]);
+        const preview = await run({ apply: false });
+        const result = await run();
+        await engine.purgeDeletedPages(0);
+        const kept = ['team:concepts/renamed', 'team:concepts/unnoted'];
+        expect(phases(result)).toEqual({ link: [0, 0], alias: [1, 1], kept: kept.map(ref => `${ref} note_not_stored`) });
+        expect(phases(preview)).toEqual({ ...phases(result), alias: [1, 0] });
+        expect(await live()).toEqual(['team:concepts/kept', ...kept]);
+        expect(Object.fromEntries((await engine.executeRaw<{ alias_slug: string; notes: string | null }>('SELECT alias_slug, notes FROM slug_aliases')).map(row => [row.alias_slug, row.notes]))).toEqual(notes);
+
+        for (const slug of ['atoms/one', 'atoms/two']) await put(slug, 'named', { frontmatter: { alias: 'concepts/shared' }, body: `${body} ${slug}` });
+        await put('concepts/kept', 'concept');
+        const target_pack = pack('shared-pack', [{ kind: 'page_to_alias', from_type: 'named', canonical_from: 'body_first_link', alias_slug_from: { frontmatter_field: 'alias' }, notes_from: 'body_excerpt' }]);
+        const shared = [await run({ target_pack, apply: false }), await run({ target_pack })].map(phases);
+        for (const { alias: [would], kept: stays } of shared) expect([would, stays]).toEqual([1, ['default:atoms/two note_not_stored']]);
+      });
+    }, 60_000);
+
+    test('a page whose text is stored in parts stays', async () => {
+      await withBrain(backend, [], async ({ engine, put, run, pack, live }) => {
+        await put(ALICE, 'person');
+        await put(ACME, 'company');
+        await put('atoms/large', 'edge', { frontmatter: ends, body: 'Met at a conference.' });
+        await put('atoms/large-name', 'named', { frontmatter: { page: ACME } });
+        await engine.executeRaw(`UPDATE pages SET body_storage = 'segmented', compiled_truth = NULL, timeline = NULL, body_bytes = 128, body_generation = 1 WHERE slug LIKE 'atoms/%'`);
+        const target_pack = pack('large-pack', [
+          { kind: 'page_to_link', from_type: 'edge', link_type: 'partner_of', source_slug_from: { frontmatter_field: 'source' }, target_slug_from: { frontmatter_field: 'target' }, preserve_notes: true },
+          { kind: 'page_to_alias', from_type: 'named', canonical_from: { frontmatter_field: 'page' }, alias_slug_from: 'slug', notes_from: 'body_excerpt' }]);
+        const before = await live();
+        for (const apply of [false, true]) expect(phases(await run({ target_pack, apply }))).toEqual({ link: [0, 0], alias: [0, 0], kept: ['default:atoms/large text_too_large', 'default:atoms/large-name text_too_large'] });
+        expect(await live()).toEqual(before);
       });
     }, 60_000);
 
@@ -247,8 +288,10 @@ for (const backend of testBackends()) {
         await put('symlinks/example', 'symlink', { frontmatter: { target: 'concepts/three' }, body: '![logo](logo.png) From [the web](https://example.com/a), see [[concepts/two|two]] and [one](concepts/one).' });
         await put('concepts/code', 'concept-redirect', { body: 'Do not use `[old](concepts/two)`. Redirect to [[concepts/one]].' });
         await put('concepts/logo', 'concept-redirect', { body: '![[concepts/two]] Redirect: [![logo](concepts/two)](concepts/one).' });
+        await put('concepts/comment', 'concept-redirect', { body: '<!-- was [two](concepts/two)\nand [[concepts/two]] --> Redirect: [[concepts/one]].' });
+        await put('concepts/escaped', 'concept-redirect', { body: 'Not \\[two](concepts/two) or \\[\\[concepts/two]] but \\\\[one](concepts/one).' });
         await run();
-        for (const slug of ['concepts/old', 'concepts/code', 'concepts/logo']) expect(await engine.resolveSlugWithAlias(slug, 'default')).toBe('concepts/one');
+        for (const slug of ['concepts/old', 'concepts/code', 'concepts/logo', 'concepts/comment', 'concepts/escaped']) expect(await engine.resolveSlugWithAlias(slug, 'default')).toBe('concepts/one');
         expect(await links()).toEqual(['default:concepts/two relates_to default:concepts/three']);
       });
     }, 60_000);
@@ -329,27 +372,33 @@ for (const backend of testBackends()) {
       });
     }, 60_000);
 
-    test('an end deleted while the job runs keeps the page, and one the job is linking cannot be deleted under it', async () => {
+    test('an end deleted while the job runs keeps the page; the link and the ends a page was replaced with cannot be removed before it is', async () => {
       await withBrain(backend, [], async ({ engine, put, live, links }) => {
         for (const [slug, type] of [[ALICE, 'person'], [ACME, 'company'], ['companies/leaving', 'company']] as const) await put(slug, type);
         await put('atoms/a', 'atom-partner-link', { frontmatter: ends });
         await put('atoms/b', 'atom-partner-link', { frontmatter: { source: ALICE, target: 'companies/leaving' } });
         const rule = { from_type: 'atom-partner-link', link_type: 'partner_of', source_slug_from: { frontmatter_field: 'source' }, target_slug_from: { frontmatter_field: 'target' } };
-        let transactions = 0, deleted = false, during: Promise<unknown> | undefined;
+        await engine.addLinksBatch([{ from_slug: ALICE, to_slug: ACME, link_type: 'partner_of', link_source: 'manual', from_source_id: 'default', to_source_id: 'default' }]);
+        let transactions = 0, checked = 0, during: Promise<unknown> | undefined;
+        // PGLite has one connection, so there everything else waits for the transaction by itself.
+        const heldByJob = async (target: BrainEngine, row: string) => {
+          checked++;
+          if (backend === 'postgres') expect(await target.executeRaw(`${row} FOR UPDATE NOWAIT`).then(() => 'free', (e: unknown) => String(e))).toContain('could not obtain lock');
+        };
         const run = new Proxy(engine, { get: (target, key) => key === 'transaction'
           ? async (fn: (tx: BrainEngine) => Promise<unknown>) => {
             if (++transactions === 2) await target.softDeletePage('companies/leaving', { sourceId: 'default' });
-            return target.transaction(tx => fn(new Proxy(tx, { get: (inner, name) => name === 'addLinksBatch'
-              ? async (rows: never) => {
-                // A second connection; PGLite has one, so there the delete waits for the transaction by itself.
-                during = target.softDeletePage(ACME, { sourceId: 'default' }).then(() => { deleted = true; });
-                await new Promise(resolve => setTimeout(resolve, 300));
-                expect(deleted).toBe(false);
-                return inner.addLinksBatch(rows);
+            return target.transaction(tx => fn(new Proxy(tx, { get: (inner, name) => name === 'softDeletePage'
+              ? async (...args: Parameters<BrainEngine['softDeletePage']>) => {
+                await heldByJob(target, `SELECT 1 FROM pages WHERE slug = '${ACME}'`);
+                await heldByJob(target, 'SELECT 1 FROM links');
+                during = target.softDeletePage(ACME, { sourceId: 'default' });
+                return inner.softDeletePage(...args);
               } : bound(inner, name) })));
           } : bound(target, key) });
         const { per_rule: [result] } = await runPageToLinkCore({ engine: run, config: {}, remote: false } as unknown as OperationContext, { rules: [rule], apply: true });
         await during;
+        expect(checked).toBe(2);
         expect(result!.converted).toBe(1);
         expect(result!.unresolved).toEqual([{ slug: 'atoms/b', source_id: 'default', reason: 'target_missing' }]);
         expect(await links()).toEqual([`default:${ALICE} partner_of default:${ACME}`]);

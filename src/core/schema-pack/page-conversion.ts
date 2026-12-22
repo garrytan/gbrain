@@ -12,7 +12,8 @@ import { maintenanceTransaction } from '../persistence/attribution.ts';
 export interface ConversionPage {
   source_id: string;
   slug: string;
-  compiled_truth: string;
+  /** Null when the text is too large to be stored in one piece; such a page is kept. */
+  compiled_truth: string | null;
   /** Null when the stored frontmatter cannot be read. */
   frontmatter: Record<string, unknown> | null;
 }
@@ -20,13 +21,18 @@ export interface ConversionPage {
 export interface KeptPage<Reason extends string> { slug: string; source_id: string; reason: Reason }
 
 /** Why either conversion keeps a page: `still_linked` is a saved link of the page, or another name that leads to it. */
-export type SharedKeptReason = 'parse_failed' | 'still_linked' | 'page_changed';
+export type SharedKeptReason = 'text_too_large' | 'parse_failed' | 'still_linked' | 'note_not_stored' | 'page_changed';
+
+/** A page whose text and frontmatter were read, as the rules' resolvers need it. */
+export type ReadablePage = ConversionPage & { compiled_truth: string; frontmatter: Record<string, unknown> };
+export const unreadable = (page: ConversionPage): 'text_too_large' | 'parse_failed' | null =>
+  page.compiled_truth === null ? 'text_too_large' : page.frontmatter === null ? 'parse_failed' : null;
 
 export const pageRef = (page: { source_id: string; slug: string }) => `${page.source_id}:${page.slug}`;
 
 type StoredPage = Omit<ConversionPage, 'frontmatter'> & { frontmatter: Record<string, unknown> | string | null };
 const readPage = (row: StoredPage): ConversionPage =>
-  ({ ...row, compiled_truth: row.compiled_truth ?? '', frontmatter: readFrontmatter(row.frontmatter, row.compiled_truth ?? '') });
+  ({ ...row, frontmatter: readFrontmatter(row.frontmatter, row.compiled_truth ?? '') });
 
 /**
  * The live pages of `type`, of one source or of all of them, up to `limit`; `limited` says there are more. The pages in
@@ -54,9 +60,9 @@ function readFrontmatter(stored: Record<string, unknown> | string | null, body: 
   }
 }
 
-/** The slug of the first link in a page's text, `[[slug]]` or `[text](slug)`; code, images and web addresses are not links to a page. */
+/** The slug of the first link in a page's text, `[[slug]]` or `[text](slug)`; code, comments, escaped brackets, images and web addresses are not links to a page. */
 export function firstBodyLink(body: string): string | undefined {
-  const text = stripCodeBlocks(body).replace(/!\[\[[^\]]*\]\]|!\[[^\]]*\]\([^)]*\)/g, 'image');
+  const text = stripCodeBlocks(body, { onHtmlComment: () => {} }).replace(/\\[\\[\]]/g, ' ').replace(/!\[\[[^\]]*\]\]|!\[[^\]]*\]\([^)]*\)/g, 'image');
   for (const [, wiki, target] of text.matchAll(/\[\[([^\]|]+)|\[[^\]]+\]\(([^)]+)\)/g)) {
     if (wiki) return wiki.trim();
     if (target && !/^(?:[a-z][a-z0-9+.-]*:\/\/|mailto:)/i.test(target.trim())) return target.trim();
@@ -77,15 +83,15 @@ export async function readLivePageTypes(engine: BrainEngine, refs: ReadonlyArray
 
 /**
  * Those of `pages` that something else depends on: a link that no text can bring back once the purge removes the page
- * (any but the ones derived from page text), or another name that leads to it.
+ * (any but the ones known to be derived from page text), or another name that leads to it.
  */
 export async function readDependedOn(engine: BrainEngine, pages: ReadonlyArray<{ source_id: string; slug: string }>): Promise<Set<string>> {
   if (!pages.length) return new Set();
   const rows = await engine.executeRaw<{ source_id: string; slug: string }>(
     `SELECT p.source_id, p.slug FROM pages p JOIN unnest($1::text[], $2::text[]) AS r(source_id, slug)
      ON p.source_id = r.source_id AND p.slug = r.slug
-     WHERE EXISTS (SELECT 1 FROM links l WHERE l.to_page_id = p.id AND l.link_source <> ALL($3::text[]))
-       OR EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND l.link_source <> ALL($3::text[]))
+     WHERE EXISTS (SELECT 1 FROM links l WHERE l.to_page_id = p.id AND (l.link_source = ANY($3::text[])) IS NOT TRUE)
+       OR EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND (l.link_source = ANY($3::text[])) IS NOT TRUE)
        OR EXISTS (SELECT 1 FROM slug_aliases a WHERE a.source_id = p.source_id AND a.canonical_slug = p.slug)`,
     [pages.map(page => page.source_id), pages.map(page => page.slug), MANAGED_LINK_SOURCES],
   );

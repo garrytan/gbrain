@@ -132,12 +132,13 @@ const KEPT_BECAUSE: Record<PageToLinkKeptReason | PageToAliasKeptReason, string>
   no_target: 'it does not say which page the link goes to',
   cycle: 'it links a page to itself',
   parse_failed: 'its frontmatter cannot be read',
+  text_too_large: 'its text is too large to carry over',
   source_missing: 'the page its link starts from does not exist in its source',
   target_missing: 'the page its link goes to does not exist in its source',
   source_converted: 'the page its link starts from is itself of a type this upgrade replaces',
   target_converted: 'the page its link goes to is itself of a type this upgrade replaces',
   link_not_stored: 'its link was not stored',
-  note_not_stored: 'the same link already holds a different note',
+  note_not_stored: 'the same link or name already holds a different note',
   still_linked: 'a saved link of this page, or another name that leads to it, would be lost',
   canonical_unreachable: 'it does not say which page it redirects to',
   canonical_missing: 'the page it redirects to does not exist in its source',
@@ -159,6 +160,14 @@ function keptWarnings(phase: 'page_to_link' | 'page_to_alias', apply: boolean, k
   const named = kept.slice(0, KEPT_NAMED).map(page => `${pageRef(page)} (${KEPT_BECAUSE[page.reason]})`).join('; ');
   const rest = kept.length > KEPT_NAMED ? `; and ${kept.length - KEPT_NAMED} more, all listed under per_phase.${phase}.kept in the job's result` : '';
   return [`${kept.length} page(s) ${apply ? 'were' : 'would be'} kept, not turned into ${phase === 'page_to_link' ? 'links' : 'aliases'}: ${named}${rest}. Correct them, or create the page they need, and run the job again.`];
+}
+
+/** The preview cannot show which pages a retype would move into, or out of, a type whose pages are then deleted. */
+function refuseRetypeOfReplacedTypes(targetPack: string, replacedTypes: ReadonlySet<string>, retypes: ReadonlyArray<{ from_type: string; to_type: string }>): void {
+  const clash = retypes.find(rule => replacedTypes.has(rule.from_type) || replacedTypes.has(rule.to_type));
+  if (!clash) return;
+  throw new Error(`[unify-types] target pack '${targetPack}' retypes '${clash.from_type}' to '${clash.to_type}' and also turns pages of one of these types into links or aliases; ` +
+    'give the type to one kind of mapping rule. No page was changed.');
 }
 
 /**
@@ -281,14 +290,9 @@ export async function runUnifyTypes(
       }
     }
 
-    // The preview cannot show which pages a retype would move into, or out of, a type whose pages are then deleted.
     const replacedTypes = new Set([...pageToLinkRules, ...pageToAliasRules].map(rule => rule.from_type));
-    const clash = [...explicitRetypeRules, ...(catchAllRule ? [{ from_type: UNKNOWN_TYPE_SENTINEL, to_type: catchAllRule.to_type }] : [])]
-      .find(rule => replacedTypes.has(rule.from_type) || replacedTypes.has(rule.to_type));
-    if (clash) {
-      throw new Error(`[unify-types] target pack '${input.target_pack}' retypes '${clash.from_type}' to '${clash.to_type}' and also turns pages of one of these types into links or aliases; ` +
-        'give the type to one kind of mapping rule. No page was changed.');
-    }
+    refuseRetypeOfReplacedTypes(input.target_pack, replacedTypes,
+      [...explicitRetypeRules, ...(catchAllRule ? [{ from_type: UNKNOWN_TYPE_SENTINEL, to_type: catchAllRule.to_type }] : [])]);
 
     // 4a. Explicit retype rules
     onProgress(`[unify-types] phase: retype-explicit (${explicitRetypeRules.length} rules)`);
@@ -311,8 +315,6 @@ export async function runUnifyTypes(
       // are claimed by their dedicated phases (4c + 4d). Without this, the
       // catch-all retypes them to `note` BEFORE the alias/link phases can
       // process them, breaking the migration.
-      const pageToLinkTargets = new Set(pageToLinkRules.map((r) => r.from_type));
-      const pageToAliasTargets = new Set(pageToAliasRules.map((r) => r.from_type));
       // Find distinct types in the brain not covered by any other phase.
       const where = sourceId
         ? `WHERE deleted_at IS NULL AND type IS NOT NULL AND source_id = $1`
@@ -326,8 +328,7 @@ export async function runUnifyTypes(
         .map((r) => r.type)
         .filter((t) => !declaredTypes.has(t)
           && !explicitTargets.has(t)
-          && !pageToLinkTargets.has(t)
-          && !pageToAliasTargets.has(t));
+          && !replacedTypes.has(t));
       onProgress(
         `[unify-types] phase: retype-catch-all (${unknownTypes.length} synthesized rules)`,
       );
