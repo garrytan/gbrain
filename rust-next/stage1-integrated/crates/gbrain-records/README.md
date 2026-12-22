@@ -29,7 +29,7 @@ The record store for the native engine. Opt-in and not used by anything yet: Pos
 
 **A save says who asks for it,** with `Change::By`. If that member couldn't read a purged page, naming it as an origin does nothing: they can't tell that it was there. Where a page made from it was before, or the owner is saving, the new page is closed to everybody but its writer. That writer gets in only while the page holds nobody else's words. A rename, a deletion and restore, or a tag set by the brain itself changes none of this.
 
-**A name may have belonged to several pages:** a live one, renamed or deleted ones, a purged one. What is made from that name is open only to who may read all of them, so nobody has to guess which one was meant.
+**A name may have belonged to several pages:** a live one, renamed or deleted ones, a purged one. What is made from that name is open only to who may read all of them, so nobody has to guess which one was meant. **So a page can stay closed because a purged page once had the name it was made from.** Renaming the live page and saving again with its new name opens it.
 
 The rules are held to shipped GBrain. `tests/data/access-cases.json` has random brains with the answers of the shipped `remoteCallerAccess` and `privatePagesFilterForCaller`, and `tests/access-cases.ts` writes it.
 

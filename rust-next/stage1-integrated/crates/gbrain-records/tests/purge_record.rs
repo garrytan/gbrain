@@ -1354,6 +1354,37 @@ fn every_page_that_had_a_name_restricts_what_is_made_from_it() {
                     "{shut} is closed, link: {by_link}, saved by {who:?}"
                 );
             }
+            // Under a name that only the live page has, nothing else counts.
+            if shut != "live" {
+                e.commit(
+                    &Change::Rename {
+                        source: "s".into(),
+                        from: "m".into(),
+                        to: "mine".into(),
+                    },
+                    None,
+                )
+                .unwrap();
+                let c = number(
+                    &e,
+                    &if by_link {
+                        page(
+                            "own",
+                            "concept",
+                            json!({ "synthesized_by": "cycle", "visibility": "world" }),
+                            &["mine"],
+                        )
+                    } else {
+                        page(
+                            "own",
+                            "note",
+                            json!({ "derived_from": "mine", "visibility": "world" }),
+                            &[],
+                        )
+                    },
+                );
+                assert!(sees(&e, &bob, c));
+            }
         }
     }
 }
