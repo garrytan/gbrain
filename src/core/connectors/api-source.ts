@@ -118,6 +118,7 @@ export async function gitCheckoutOf(dir: string | null): Promise<string | null> 
 
 export interface PublishSummary {
   added: number; modified: number; deleted: number; chunksCreated: number; embedded: number; pagesAffected: string[]; factsRetired: number;
+  savedRevisions?: Record<string, string | undefined>;
 }
 
 export interface StagedConnectorWrite {
@@ -329,6 +330,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   let markdown = page.markdown;
   let status: 'imported' | 'skipped';
   let created: boolean;
+  let revision: string | undefined;
   if (managed) {
     if (ctx.record === 'git' && !managed.bound) throw connectorBindingMissing(ctx.label, sourceId);
     const result = await managed.importMarkdown(relPath, markdown);
@@ -396,6 +398,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
         status = dbRes.status === 'imported' ? 'imported' : 'skipped';
         created = !existing;
         summary.chunksCreated += dbRes.chunks;
+        revision = dbRes.revision;
       } else if (isNoop) {
         return 'unchanged';
       } else {
@@ -425,6 +428,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       status = dbRes.status === 'imported' ? 'imported' : 'skipped';
       created = !existing;
       summary.chunksCreated += dbRes.chunks;
+      revision = dbRes.revision;
       await page.onStage?.('imported');
     }
   } else {
@@ -452,10 +456,12 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     if (result.status === 'error' || result.error) throw new Error(result.error ?? `Import failed for ${relPath}`);
     status = result.status === 'imported' ? 'imported' : 'skipped';
     created = !existing;
+    revision = result.revision;
     summary.chunksCreated += result.chunks;
   }
   if (status !== 'imported') return 'unchanged';
   summary.pagesAffected.push(slug);
+  (summary.savedRevisions ??= {})[slug] = revision;
   if (created) { summary.added++; return 'added'; }
   summary.modified++;
   const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed });
@@ -553,6 +559,7 @@ export async function flushStagedConnectorGit(
     ctx.summary.chunksCreated += result.chunks;
     if (result.status === 'imported') {
       ctx.summary.pagesAffected.push(w.slug);
+      (ctx.summary.savedRevisions ??= {})[w.slug] = result.revision;
       if (w.created) ctx.summary.added++;
       else {
         ctx.summary.modified++;
@@ -627,7 +634,7 @@ export async function afterConnectorPublish(ctx: Pick<ConnectorPublishCtx, 'engi
         const page = await engine.getPage(slug, { sourceId });
         if (!page || isSegmentedPage(page)) continue;
         await runFactsBackstop({ slug, type: page.type, compiled_truth: page.compiled_truth ?? '', frontmatter: page.frontmatter ?? {} },
-          { engine, sourceId, sessionId: connectorFactsSession(sourceId, slug), source: 'sync:import', mode: 'queue', notabilityFilter: 'high-only', sourceSlug: slug });
+          { engine, sourceId, sessionId: connectorFactsSession(sourceId, slug), source: 'sync:import', mode: 'queue', notabilityFilter: 'high-only', sourceSlug: slug, offeredRevision: summary.savedRevisions?.[slug] ?? null });
       } catch (error) {
         failed++;
         firstError ||= error instanceof Error ? error.message : String(error);

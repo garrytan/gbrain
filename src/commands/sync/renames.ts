@@ -357,6 +357,7 @@ async function applyRename(
   // the sentinel — the rename did not converge.
   if (!reconcileFailed && !importErrored) succeededPaths.push(renameSentinelPath(to));
   pagesAffected.push(newSlug);
+  run.savedRevisions.set(newSlug, importResult?.revision);
   deletedSlugs.delete(newSlug); // #1284: rename landed on a previously-deleted slug → embeddable again
   // A failed reconcile OR a failed destination import must NOT checkpoint:
   // banking `to` would make the resume filter skip this rename on the

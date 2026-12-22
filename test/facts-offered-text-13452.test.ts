@@ -118,6 +118,17 @@ for (const backend of testBackends()) {
       } finally { rmSync(dir, { recursive: true, force: true }); }
       expect((await engine.getPage('notes/plan', { sourceId: 'default' }))!.compiled_truth).toContain(body);
     }
+    /** Runs `during` once, after a sync saved its pages and before it offers them. */
+    async function beforeOffer(during: () => Promise<void>, act: () => Promise<unknown>): Promise<void> {
+      const logIngest = engine.logIngest;
+      let ran = false;
+      engine.logIngest = async (entry) => {
+        if (!ran) { ran = true; await during(); }
+        return logIngest.call(engine, entry);
+      };
+      try { await act(); } finally { engine.logIngest = logIngest; }
+      expect(ran).toBe(true);
+    }
     const jobs = () => engine.executeRaw<{ status: string; error_text: string | null; skipped: string | null }>(
       "SELECT status, error_text, result->>'skipped' AS skipped FROM minion_jobs WHERE name = 'facts-absorb' ORDER BY id");
 
@@ -198,6 +209,34 @@ for (const backend of testBackends()) {
       await drainTwice();
       expect(sent).toEqual([]);
     }, 60_000);
+
+    for (const [lane, residentProcess] of [['a command', false], ['a long-running process', true]] as const) {
+      test(`text that gbrain import writes between the save and the offer of a sync is not sent (${lane})`, async () => {
+        if (residentProcess) { __resetShortLivedCliForTests(); __resetFactsQueueForTests(); }
+        writePlan(repo, OFFERED, 'draft');
+        git('add', '-A');
+        git('commit', '-qm', 'plan');
+        await beforeOffer(() => importPlan(`${OFFERED} ${NOT_OFFERED}`, 'draft'), () => sync());
+        if (residentProcess) { await getFactsQueue().drainPending({ timeout: 10_000 }); markShortLivedCliProcess(); }
+        await drainTwice();
+        expect(sent).toEqual([]);
+      }, 60_000);
+    }
+
+    for (const changed of [false, true]) {
+      test(`a renamed page is offered as the sync saved it (${changed ? 'new' : 'same'} text)`, async () => {
+        await save(OFFERED, { noExtract: true });
+        const body = changed ? `${OFFERED} The summary now goes out on Thursdays.` : OFFERED;
+        git('mv', 'notes/plan.md', 'notes/plan-b.md');
+        writeFileSync(join(repo, 'notes', 'plan-b.md'), `---\ntype: note\ntitle: plan\ntags: [draft]\n---\n\n${body}\n`);
+        git('add', '-A');
+        git('commit', '-qm', 'rename');
+        await sync();
+        await drainTwice();
+        expect(sent).toHaveLength(1);
+        expect(sent[0]).toContain(body);
+      }, 60_000);
+    }
 
     test('a connector sync with --no-extract ends the offer when only the link of a meeting changed', async () => {
       const now = Date.parse('2026-06-15T12:00:00Z');

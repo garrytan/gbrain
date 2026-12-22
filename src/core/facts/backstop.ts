@@ -142,6 +142,8 @@ export interface FactsBackstopCtx {
    * ambient-writeback lane uses 'medium-and-up' in salient mode; page-write
    * jobs carry `facts.page_write_notability_filter` (notability-filter.ts). */
   notabilityFilter?: FactNotabilityFilter;
+  /** Queue mode: the revision the caller saved, null when it doesn't know. Another one on the page is not offered (#13452). */
+  offeredRevision?: string | null;
   /** Abort signal for shutdown propagation. */
   abortSignal?: AbortSignal;
   /**
@@ -207,7 +209,7 @@ export type FactsBackstopResult =
       mode: 'queue';
       enqueued: boolean;
       queueDepth: number;
-      skipped?: 'extraction_disabled' | 'extraction_unavailable' | 'queue_overflow' | 'queue_shutdown' | 'body_unchanged' | 'held' | `eligibility_failed:${string}`;
+      skipped?: 'extraction_disabled' | 'extraction_unavailable' | 'queue_overflow' | 'queue_shutdown' | 'body_unchanged' | 'held' | 'superseded' | `eligibility_failed:${string}`;
     }
   | {
       mode: 'inline';
@@ -481,6 +483,7 @@ export async function runFactsBackstop(
         const { resolveDefaultVisibility } = await import('./visibility.ts');
         const resolvedVis = ctx.visibility ?? (await resolveDefaultVisibility(ctx.engine));
         const pageRow = await ctx.engine.readPageSnapshot(parsedPage.slug, { sourceId: ctx.sourceId });
+        if (ctx.offeredRevision !== undefined && pageRow?.revision !== ctx.offeredRevision) return { mode: 'queue', enqueued: false, queueDepth: 0, skipped: 'superseded' };
         let liveBodyForHash = parsedPage.compiled_truth;
         if (pageRow && !pageRow.page.deleted_at) {
           const { computeFactsPolicyHash, isMissingDerivedCoverageSchemaError, markFactsPending } = await import('./durable-coverage.ts');
@@ -587,6 +590,7 @@ export async function runFactsBackstop(
       remote: ctx.remote === true,
       sessionId: ctx.sessionId ?? null,
       policyHash: queuePolicyHash,
+      offeredRevision: ctx.offeredRevision,
     });
     if (pendingRes.skipReason) {
       return { mode: 'queue', enqueued: false, queueDepth: 0, skipped: pendingRes.skipReason };

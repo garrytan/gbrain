@@ -106,6 +106,8 @@ export interface SyncRun {
   /** Pages the un-syncable-modified sweep soft-deleted before the checkpoint opened (#4786). */
   readonly swept: number;
   readonly pagesAffected: string[];
+  /** The revision each page had when this run saved it; only that one is offered for fact extraction (#13452). */
+  readonly savedRevisions: Map<string, string | undefined>;
   /** #12922: slugs skipped via unchanged content_hash; re-extracted on recovery if still stale. */
   readonly unchangedSlugs: string[];
   /** #1284: slugs deleted this run; never handed to auto-embed. */
@@ -175,6 +177,7 @@ export function createSyncRun(
     yieldEvery: resolveSyncYieldEvery(),
     swept: init.swept,
     pagesAffected: [],
+    savedRevisions: new Map(),
     unchangedSlugs: [],
     deletedSlugs: new Set<string>(),
     succeededPaths: [],

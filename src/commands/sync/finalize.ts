@@ -820,6 +820,7 @@ async function backstopAffectedPageFacts(run: SyncRun, plan: Pick<SyncPlan, 'opt
             source: 'sync:import',
             mode: 'queue',
             notabilityFilter: 'high-only',
+            offeredRevision: run.savedRevisions.get(slug) ?? null,
           },
         );
       } catch { /* per-page enqueue is best-effort */ }

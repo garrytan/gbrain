@@ -102,6 +102,8 @@ export interface ImportEmbeddingResult {
 
 export interface ImportResult {
   slug: string;
+  /** The page revision that holds this file's text: the one this import saved, or found unchanged. */
+  revision?: string;
   status: 'imported' | 'skipped' | 'error';
   chunks: number;
   error?: string;
@@ -575,13 +577,13 @@ export async function importFromContent(
       }
       await persistUnchanged();
       const resealed = reseal ? await resealSafeChunks(engine, slug, sourceId ?? 'default') : null;
-      return { slug, status: 'skipped', chunks: 0, parsedPage, ...(typeWarning ? { type_warning: typeWarning } : {}), ...(resealed ? { resealed } : {}), ...fenceFields };
+      return { slug, revision: existing.knowledge_revision, status: 'skipped', chunks: 0, parsedPage, ...(typeWarning ? { type_warning: typeWarning } : {}), ...(resealed ? { resealed } : {}), ...fenceFields };
     }
 
     if (existing && legacyHashMatch && bodyStorageOf(existing) === 'segmented') throw pageBodySegmentedError(existing, 'legacy hash reconciliation');
     if (existing && legacyHashMatch && fileBodyMatchesStored(content, slug, existing) && await persistUnchanged(true)) {
       const resealed = await projectionBelowSafeFence(engine, existing.id) ? await resealSafeChunks(engine, slug, sourceId ?? 'default') : null;
-      return { slug, status: 'skipped', chunks: 0, parsedPage, ...(typeWarning ? { type_warning: typeWarning } : {}), ...(resealed ? { resealed } : {}), ...fenceFields };
+      return { slug, revision: existing.knowledge_revision, status: 'skipped', chunks: 0, parsedPage, ...(typeWarning ? { type_warning: typeWarning } : {}), ...(resealed ? { resealed } : {}), ...fenceFields };
     }
 
     // Identity dedup (#1309): move, skip a true duplicate, or index both.
@@ -713,6 +715,7 @@ export async function importFromContent(
     // for single-source callers.
     const txOpts = { sourceId: sourceId ?? 'default' };
     let persistedProjection: ProjectionSnapshot | null = null;
+    let savedRevision: string | undefined;
     const [timeZone, mentionPolicy] = await Promise.all([loadBrainTimeZone(engine), readMentionPolicy(engine).catch(() => null)]);
     let chunkReplacementDeferred = false;
     const applyPrepared = async (tx: BrainEngine, preimage?: PageSnapshot | null) => {
@@ -856,7 +859,7 @@ export async function importFromContent(
         await tx.transaction(savepoint => addCodeReferenceLinks(savepoint, slug, sourceId || 'default',
           codeRefs.map(ref => ({ codeSlug: slugifyCodePath(ref.path), path: ref.path, line: ref.line })))).catch(() => undefined);
       }
-      if (!opts.coordinated) await verifyPageReadable(tx, slug, hash, sourceId, 'importFromContent');
+      if (!opts.coordinated) savedRevision = (await verifyPageReadable(tx, slug, hash, sourceId, 'importFromContent')).knowledge_revision;
       await opts.beforeCommit?.(tx, slug);
       await disposition.persistReceipt(tx, { existed: !!existing });
       if (postCommitEmbedding && !noEmbed && chunks.length > 0) {
@@ -915,6 +918,7 @@ export async function importFromContent(
 
     return {
       slug,
+      revision: savedRevision,
       status: 'imported',
       chunks: segmented ? segmented.prepared.rows.chunks : chunks.length,
       parsedPage,
@@ -945,8 +949,8 @@ export async function verifyPageReadable(
   sourceId: string | undefined,
   caller: string,
   /** The caller's own read of the live page after the write (null: not found); read here when omitted. */
-  read?: Pick<Page, 'content_hash'> | null,
-): Promise<void> {
+  read?: Pick<Page, 'content_hash' | 'knowledge_revision'> | null,
+): Promise<Pick<Page, 'content_hash' | 'knowledge_revision'>> {
   const readBack = read !== undefined ? read : await engine.getPage(slug, { sourceId: sourceId ?? 'default' });
   if (!readBack) {
     // Log to ingest_log before throwing so the failure is durable and
@@ -987,6 +991,7 @@ export async function verifyPageReadable(
       `has a stale row. This indicates a silent desync — the operation must fail loudly.`,
     );
   }
+  return readBack;
 }
 
 /**

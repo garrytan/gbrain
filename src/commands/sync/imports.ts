@@ -366,6 +366,7 @@ async function importOnePath(run: SyncRun, ctx: ImportContext, eng: BrainEngine,
     } else if (result.status === 'imported') {
       run.chunksCreated += result.chunks;
       pagesAffected.push(result.slug);
+      run.savedRevisions.set(result.slug, result.revision);
       deletedSlugs.delete(result.slug); // #1284: deleted-then-re-added in the same run → embeddable again
       // issue #1939: record the file path (not slug) so the gate clears any
       // prior failure-ledger row — success resets the auto-skip attempt streak.

@@ -301,10 +301,12 @@ export async function markUnmanagedInProcessFactsPending(
     remote: boolean;
     sessionId: string | null;
     policyHash: string;
+    offeredRevision?: string | null;
   },
-): Promise<{ unmanaged: UnmanagedPendingTarget | null; skipReason: 'body_unchanged' | 'held' | null }> {
+): Promise<{ unmanaged: UnmanagedPendingTarget | null; skipReason: 'body_unchanged' | 'held' | 'superseded' | null }> {
   // silent-read-ok: unmanaged pending stamp is best-effort when page snapshot is not yet readable
   const snap = await engine.readPageSnapshot(params.slug, { sourceId: params.sourceId }).catch((err) => { rethrowCapabilityRefusal(err); return null; });
+  if (params.offeredRevision !== undefined && snap?.revision !== params.offeredRevision) return { unmanaged: null, skipReason: 'superseded' };
   if (!snap || snap.page.deleted_at) return { unmanaged: null, skipReason: null };
   const segmented = isSegmentedPage(snap.page);
   const pageId = Number(snap.page.id);
