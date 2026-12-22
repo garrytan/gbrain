@@ -44,6 +44,7 @@ import type {
   TranscriptMessage,
 } from './types.ts';
 import { TRANSCRIPT_JSONL_HARD_CAP } from './types.ts';
+import { LibraryMarkTracker } from '../libraries/session-mark.ts';
 
 export const GROK_SPEC_TARGET: HostSpecTarget = {
   id: 'grok-chat-history-2026-08',
@@ -332,6 +333,7 @@ export const grokAdapter: TranscriptAdapter = {
     let typedLines = 0;
     let malformedRows = 0;
     const messages: TranscriptMessage[] = [];
+    const library = new LibraryMarkTracker();
 
     for (const line of raw.split('\n')) {
       const t = line.trim();
@@ -343,6 +345,7 @@ export const grokAdapter: TranscriptAdapter = {
         skippedLines++;
         continue;
       }
+      library.observe(entry);
       const mapped = mapGrokLine(entry);
       if (mapped.kind === 'skip') continue;
       if (mapped.kind === 'malformed') {
@@ -354,7 +357,7 @@ export const grokAdapter: TranscriptAdapter = {
         continue;
       }
       typedLines++;
-      if (mapped.kind === 'message') messages.push(mapped.message);
+      if (mapped.kind === 'message') messages.push(library.keep(mapped.message));
     }
 
     const fromPath = identityFromPath(path);

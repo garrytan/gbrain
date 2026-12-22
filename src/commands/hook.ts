@@ -1421,7 +1421,7 @@ async function hookCompact(io: HookIo): Promise<number> {
       if (!conf.ok) { outcome = 'degraded'; reason = `transcript_${conf.reason}`; return; }
       transcriptPath = conf.path;
       try {
-        const parsed = parseTranscript(conf.path, { maxBytes: USER_PROMPT_TRANSCRIPT_MAX_BYTES });
+        const parsed = parseTranscript(conf.path, { maxBytes: USER_PROMPT_TRANSCRIPT_MAX_BYTES, checkSkippedForLibraries: true });
         allTurns = parsed.turns;
         boundaryTurnIndexes = parsed.boundaryTurnIndexes;
         turns = parsed.turns.slice(-COMPACT_WINDOW_TURNS);
@@ -1816,7 +1816,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
       // "conversations", and synthesize mints duplicate idea pages.
       segmentMode = 'self_transcript';
     } else {
-      const parsed = spec.parse(conf.path, { collectToolCalls: memorableAllowed });
+      const parsed = spec.parse(conf.path, { collectToolCalls: memorableAllowed, checkSkippedForLibraries: true });
       if (sessionId === 'unknown') {
         // Stdin payload carried no session_id (observed on codex): adopt the
         // transcript's own id so successive such sessions don't collapse onto

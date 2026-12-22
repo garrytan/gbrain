@@ -74,6 +74,8 @@ export interface HermesSessionDedupCache {
   readonly undatedUidKeyTins: Map<string, number | number[]>;
   readonly exactKeyTins: Map<string, number | number[]>;
   readonly failedSessions: Map<string, string>;
+  /** Sessions where library text reached the assistant; a continued session inherits its parent's mark. */
+  readonly libraryMarked: Set<string>;
 }
 
 export interface HermesSnapshotHandle {
@@ -249,6 +251,7 @@ export function openHermesSnapshot(path: string, opts: OpenHermesSnapshotOpts): 
           undatedUidKeyTins: new Map(),
           exactKeyTins: new Map(),
           failedSessions: new Map(),
+          libraryMarked: new Set(),
         };
       }
       return sessionDedupCache;
@@ -263,6 +266,7 @@ export function openHermesSnapshot(path: string, opts: OpenHermesSnapshotOpts): 
         sessionDedupCache.undatedUidKeyTins.clear();
         sessionDedupCache.exactKeyTins.clear();
         sessionDedupCache.failedSessions.clear();
+        sessionDedupCache.libraryMarked.clear();
       }
       sessionDedupCache = null;
       try {

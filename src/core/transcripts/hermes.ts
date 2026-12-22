@@ -37,6 +37,8 @@ import type {
   TranscriptAdapter,
   TranscriptMessage,
 } from './types.ts';
+import { LIBRARY_QUOTE_HEADER_PREFIX } from '../libraries/envelope-markers.ts';
+import { LIBRARY_REPLY_WITHHELD, LibraryMarkTracker } from '../libraries/session-mark.ts';
 
 export const HERMES_SPEC_TARGET: HostSpecTarget = {
   id: 'hermes-state-db-2026-08',
@@ -245,6 +247,7 @@ interface MessageRow {
   content: unknown;
   timestamp: number | null;
   tool_call_id: string | null;
+  tool_name: string | null;
   display_kind: string | null;
   message_uid: string | null;
   _compressed_summary: unknown;
@@ -492,6 +495,9 @@ function parseHermesSession(
   let filteredSyntheticRows = 0;
   let dedupedCarriedRows = 0;
   let unexplainedEmptyRows = 0;
+  const effectiveParent = forest.effectiveParentById.get(row.id);
+  const library = new LibraryMarkTracker();
+  if (effectiveParent && dedupCache.libraryMarked.has(effectiveParent)) library.inherit();
 
   for (const m of rows) {
     const ts = epochToIso(m.timestamp);
@@ -500,6 +506,7 @@ function parseHermesSession(
     const bucketNotices = isDated ? datedNotices : undatedNotices;
     const uid = normalizeMessageUid(m.message_uid);
     if (m.role === 'tool') {
+      library.observe(m);
       if (typeof m.content !== 'string') continue;
       const answers = clarifyAnswers(m.content);
       if (answers.length === 0) continue;
@@ -526,7 +533,8 @@ function parseHermesSession(
       if (clarifyUidKey !== null) (isDated ? ownUidKeys : ownUndatedUidKeys).add(clarifyUidKey);
       if (clarifyExactKey !== null && ownExactKeys) ownExactKeys.add(clarifyExactKey);
       const bucketClarifies = isDated ? datedClarifies : undatedClarifies;
-      for (const answer of answers) {
+      for (const { text, question: asked } of answers) {
+        const answer = { text, question: library.marked && asked.trim() ? LIBRARY_REPLY_WITHHELD : asked };
         // The question the assistant asked comes first, so the answer reads in context; it is never user speech.
         if (answer.question.trim()) bucketMessages.push({ role: 'assistant', timestamp: ts, text: answer.question });
         bucketClarifies.push({ toolCallId: m.tool_call_id, question: answer.question, index: bucketMessages.length });
@@ -603,8 +611,9 @@ function parseHermesSession(
     }
     if (uidKey !== null) (isDated ? ownUidKeys : ownUndatedUidKeys).add(uidKey);
     if (exactKey !== null && ownExactKeys) ownExactKeys.add(exactKey);
-    bucketMessages.push({ role, timestamp: ts, text: outText });
+    bucketMessages.push(library.keep({ role, timestamp: ts, text: outText }));
   }
+  if (library.marked) dedupCache.libraryMarked.add(row.id);
 
   const messages = undatedMessages.length > 0 ? [...undatedMessages, ...datedMessages] : datedMessages;
   let clarified = 0;
@@ -738,9 +747,9 @@ export const hermesAdapter: TranscriptAdapter = {
         const orderByTs =
           "ORDER BY CASE WHEN typeof(timestamp) IN ('integer', 'real') AND timestamp > 0 THEN 0 ELSE 1 END, timestamp, id";
         const msgSql = toolColumns
-          ? 'SELECT role, content, timestamp, tool_call_id, ' + displayKindExpr + ', ' + messageUidExpr + ', ' + compressedSummaryExpr + ' FROM messages WHERE session_id = ? ' +
-            "AND (role IN ('user','assistant') OR (role = 'tool' AND tool_name = 'clarify')) " + orderByTs
-          : 'SELECT role, content, timestamp, NULL AS tool_call_id, ' + displayKindExpr + ', ' + messageUidExpr + ', ' + compressedSummaryExpr + ' FROM messages WHERE session_id = ? ' +
+          ? 'SELECT role, content, timestamp, tool_call_id, tool_name, ' + displayKindExpr + ', ' + messageUidExpr + ', ' + compressedSummaryExpr + ' FROM messages WHERE session_id = ? ' +
+            "AND (role IN ('user','assistant') OR (role = 'tool' AND (tool_name = 'clarify' OR content LIKE '%" + LIBRARY_QUOTE_HEADER_PREFIX + "%'))) " + orderByTs
+          : 'SELECT role, content, timestamp, NULL AS tool_call_id, NULL AS tool_name, ' + displayKindExpr + ', ' + messageUidExpr + ', ' + compressedSummaryExpr + ' FROM messages WHERE session_id = ? ' +
             "AND role IN ('user','assistant') " + orderByTs;
         const msgQuery = db.query<MessageRow, [string]>(msgSql);
         let chainFailedReason: string | undefined;

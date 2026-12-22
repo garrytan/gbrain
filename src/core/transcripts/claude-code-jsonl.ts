@@ -36,6 +36,8 @@ import { stripPastedContent } from './pasted-content.ts';
 import { claudeProjectsDir, type HostSpecTarget } from '../bootstrap/host-specs.ts';
 import type { WindowTurn } from '../context/entity-salience.ts';
 import { isCandidateWriteToolCall } from '../facts/write-promise-ops.ts';
+import { LibraryMarkTracker } from '../libraries/session-mark.ts';
+import { observeSkippedRange, sessionSideFileReader } from './library-side-reads.ts';
 
 // ── Spec target [ENG-7 discipline, G3/A6] ───────────────────────────────────
 
@@ -288,6 +290,8 @@ export interface ParsedTranscript {
    * Session-end reads it as an empty session instead of parser drift.
    */
   recognizedOnly?: boolean;
+  /** Set when library text reached the assistant in this session; its later replies are withheld from `turns`. */
+  libraryMarked?: true;
   /**
    * Opt-in (#12828 write-promise diagnostic): session metadata, per-turn line
    * numbers & timestamps, sidechain/truncation markers, and bounded (<=64 KB)
@@ -344,6 +348,8 @@ export function parseTranscript(
     collectToolCalls?: boolean;
     collectWriteResultMeta?: boolean;
     writeResultMetaMaxBytes?: number;
+    /** Memory-writing lanes only: also look for library excerpts in the beginning a bounded read skips. */
+    checkSkippedForLibraries?: boolean;
   } = {},
 ): ParsedTranscript {
   // Tool calls exist only for the memorable receipt, so collection is OPT-IN:
@@ -377,6 +383,8 @@ export function parseTranscript(
     }
   }
 
+  const library = new LibraryMarkTracker(sessionSideFileReader(path));
+  if (opts.checkSkippedForLibraries === true) observeSkippedRange(path, 0, size - bytesRead, library);
   const lines = raw.split('\n');
   const turns: WindowTurn[] = [];
   const genuineUserTurnIndexes: number[] = [];
@@ -419,6 +427,7 @@ export function parseTranscript(
       continue;
     }
     parsedLines++;
+    library.observe(entry);
     if (collectWriteResultMeta && typeof entry === 'object' && entry !== null) {
       const e = entry as Record<string, unknown>;
       if (!sessionId && typeof e.sessionId === 'string' && e.sessionId) sessionId = e.sessionId;
@@ -461,7 +470,7 @@ export function parseTranscript(
     const parsedTurn = entryToTurn(entry);
     if (parsedTurn) {
       if (parsedTurn.genuineUser) genuineUserTurnIndexes.push(turns.length);
-      turns.push(parsedTurn.turn);
+      turns.push(library.keep(parsedTurn.turn));
       if (collectWriteResultMeta) {
         const e = entry as Record<string, unknown>;
         turnLineNumbers.push(lineIdx + 1);
@@ -514,6 +523,7 @@ export function parseTranscript(
     boundaryTurnIndexes,
     toolCalls: joinedToolCalls,
     toolCallTurnIndexes,
+    ...(library.marked ? { libraryMarked: true as const } : {}),
     ...(recognizedOnly ? { recognizedOnly } : {}),
     ...(writeMeta ? { writeMeta } : {}),
   };
@@ -883,6 +893,7 @@ export function parseClaudeSessionFile(
     throw new Error(`transcript too large for import: ${size} bytes (cap ${cap})`);
   }
   const raw = readFileSync(path, 'utf8');
+  const library = new LibraryMarkTracker(sessionSideFileReader(path));
   const turns: TimedTurn[] = [];
   let sessionId = '';
   let cwd: string | undefined;
@@ -900,6 +911,7 @@ export function parseClaudeSessionFile(
       skippedLines++;
       continue;
     }
+    library.observe(entry);
     const e = entry as Record<string, unknown>;
     if (!sessionId && typeof e.sessionId === 'string' && e.sessionId) sessionId = e.sessionId;
     if (!cwd && typeof e.cwd === 'string' && e.cwd) cwd = e.cwd;
@@ -914,7 +926,7 @@ export function parseClaudeSessionFile(
     if (!turn) continue;
     if (turn.turn.role === 'user') userEntrypoints.add(e.entrypoint);
     const timestamp = typeof e.timestamp === 'string' ? e.timestamp : '';
-    turns.push({ role: turn.turn.role, text: turn.turn.text, timestamp });
+    turns.push(library.keep({ role: turn.turn.role, text: turn.turn.text, timestamp }));
   }
   return {
     sessionId,
