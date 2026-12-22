@@ -23,7 +23,7 @@ import { ARCHIVE_MAINTENANCE_FLOOR_KEY, readArchiveMaintenance, runArchiveMainte
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { waitFor } from './helpers/wait-for.ts';
-import { archivedPages, conversation, staticReader } from './helpers/transcript-archive.ts';
+import { archivedPages, conversation, staticReader, type Turn } from './helpers/transcript-archive.ts';
 
 const NOW = new Date('2026-11-10T09:00:00Z');
 let engine: PGLiteEngine;
@@ -137,6 +137,24 @@ describe('accepted writes on a writer-claimed brain (review fixes)', () => {
     const second = await backfill();
     expect(second.errors).toEqual([]);
     expect((await archivedPages(engine)).some(p => p.body.includes('canary-accepted-0021'))).toBe(true);
+  }, 240_000);
+
+  test('a catch-up rewrite of a day already open for embedding is held before the coordinator publishes it', async () => {
+    const turns: Turn[] = [['user', '2026-10-01T10:00:00.000Z', 'first question']];
+    const archive = (mode: 'run' | 'backfill', now: string, deadline?: number) => withEnv({ GBRAIN_HOME: dir, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_WRITE_WAIT_MS: undefined },
+      () => runTranscriptArchive(engine, { mode, ...(mode === 'backfill' ? { from: '2026-10-01', to: '2026-10-01' } : {}), now: new Date(now),
+        readers: [staticReader('codex', [conversation('codex', 'caught-up-later', turns)])],
+        makeContext: source => makeContext(engine, { source, dry_run: false }), ...(deadline ? { deadlineAtMs: deadline } : {}) }));
+    const budget = () => engine.executeRaw<{ state: string; reason: string | null }>("SELECT b.state, b.reason FROM page_embedding_budget b JOIN pages p ON p.id = b.page_id WHERE p.slug LIKE 'conversations/codex/2026-10-01/%'");
+    await archive('run', '2026-10-01T10:05:00Z');
+    await archive('run', '2026-10-02T09:00:00Z');
+    expect(await budget()).toEqual([{ state: 'open', reason: null }]);
+    turns.push(['user', '2026-10-01T18:00:00.000Z', 'a turn the pass missed']);
+    const restore = stallCoordinator();
+    try {
+      expect((await archive('backfill', '2026-10-10T00:00:00Z', Date.now() + 1_500)).accepted).toBeGreaterThanOrEqual(1);
+      expect(await budget()).toEqual([{ state: 'held', reason: 'archive_backfill' }]);
+    } finally { restore(); }
   }, 240_000);
 
   test('a day still queued when the brain becomes shared gets an owner-only rule', async () => {

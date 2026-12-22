@@ -13,7 +13,7 @@ import { classifyItemFailure } from '../item-failure.ts';
 import { detectAdapter, harnessRoots, type HarnessRoot } from './detect.ts';
 import { discoverTranscriptFiles } from './discover.ts';
 import { openclawGatewayReader } from './openclaw-gateway.ts';
-import { archiveMessageId, type ArchiveConversation, type ArchiveReader } from './archive.ts';
+import { archiveMessageId, type ArchiveConversation, type ArchiveReader, type ArchiveScanOpts } from './archive.ts';
 import { addScanOnlyTurn, scanOnlyTurns, setScanOnlyTurns, type ScanOnlyTurns } from './render.ts';
 import { effectiveArchiveMaxBytes, isSqliteTranscriptFormat } from './byte-cap.ts';
 import type { HermesSnapshotPool } from './hermes-snapshot.ts';
@@ -27,9 +27,9 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
     harness: root.format,
     name: root.format + '-files',
     ...(present ? {} : { unavailable: NO_SESSIONS(root.format) }),
-    async *scan({ sinceMs, minMtimeMs, dayOf, maxBytes, snapshotPool, includeGuardian }) {
+    async *scan({ sinceMs, minMtimeMs, dayOf, maxBytes, snapshotPool, includeGuardian, pinDays }) {
       const floor = minMtimeMs ?? sinceMs;
-      const found = new Map<string, { harness: TranscriptFormat; sessionId: string; dayIds: Map<string, Set<string>>; newest?: string; positions?: boolean; paths: string[] }>();
+      const found = new Map<string, { harness: TranscriptFormat; sessionId: string; dayIds: Map<string, Set<string>>; newest?: string; paths: string[] }>();
       let readerErr: unknown;
       for (const file of discoverTranscriptFiles([root], { includeArchived: true, ...(includeGuardian ? { includeGuardian: true } : {}) })) {
         if (floor !== undefined) {
@@ -41,6 +41,7 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
             ...(maxBytes !== undefined ? { maxBytes } : {}),
             ...(snapshotPool ? { snapshotPool } : {}),
             ...(includeGuardian ? { includeGuardian: true } : {}),
+            ...(pinDays ? { pinDays } : {}),
           })) {
             const key = session.meta.harness + '\u0000' + session.meta.sessionId;
             const seen = found.get(key) ?? { harness: session.meta.harness, sessionId: session.meta.sessionId, dayIds: new Map<string, Set<string>>(), paths: [] };
@@ -51,7 +52,6 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
               const day = dayOf(m.timestamp);
               const ids = seen.dayIds.get(day) ?? new Set<string>();
               seen.dayIds.set(day, ids.add(archiveMessageId(m)));
-              if (m.position !== undefined) seen.positions = true;
               if (!seen.newest || m.timestamp > seen.newest) seen.newest = m.timestamp;
             }
           }
@@ -63,11 +63,12 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
       for (const s of found.values()) {
         yield {
           harness: s.harness, conversationKey: s.sessionId, sessionId: s.sessionId, via: 'file' as const,
-          days: [...s.dayIds.keys()], dayIds: Object.fromEntries([...s.dayIds].map(([d, ids]) => [d, [...ids]])), ...(s.newest ? { newest: s.newest } : {}), ...(s.positions ? { positions: true } : {}),
+          days: [...s.dayIds.keys()], dayIds: Object.fromEntries([...s.dayIds].map(([d, ids]) => [d, [...ids]])), ...(s.newest ? { newest: s.newest } : {}),
           load: () => loadSession(s.harness, s.sessionId, s.paths, {
             ...(maxBytes !== undefined ? { maxBytes } : {}),
             ...(snapshotPool ? { snapshotPool } : {}),
             ...(includeGuardian ? { includeGuardian: true } : {}),
+            ...(pinDays ? { pinDays } : {}),
           }),
         };
       }
@@ -79,17 +80,18 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
 export async function* parseFile(
   path: string,
   format: TranscriptFormat,
-  opts: { strict?: boolean; maxBytes?: number; sessionId?: string; snapshotPool?: HermesSnapshotPool; includeGuardian?: boolean } = {},
+  opts: { strict?: boolean; maxBytes?: number; sessionId?: string; snapshotPool?: HermesSnapshotPool; includeGuardian?: boolean; pinDays?: ArchiveScanOpts['pinDays'] } = {},
 ): AsyncGenerator<ParsedSession> {
   const detected = detectAdapter(path, { explicitFormat: format });
   if (!detected.ok) return;
   const effectiveMaxBytes = effectiveArchiveMaxBytes(format, opts.maxBytes);
   const sqlite = isSqliteTranscriptFormat(format);
   const parseOpts: ParseSessionsOpts | undefined =
-    effectiveMaxBytes !== undefined || opts.includeGuardian || (sqlite && (opts.sessionId !== undefined || opts.snapshotPool !== undefined))
+    format === 'gemini-cli' || effectiveMaxBytes !== undefined || opts.includeGuardian || (sqlite && (opts.sessionId !== undefined || opts.snapshotPool !== undefined))
       ? {
           ...(effectiveMaxBytes !== undefined ? { maxBytes: effectiveMaxBytes } : {}),
           ...(opts.includeGuardian ? { includeGuardian: true } : {}),
+          ...(format === 'gemini-cli' ? { stalePairCopy: true } : {}),
           ...(sqlite && opts.sessionId !== undefined ? { sessionId: opts.sessionId } : {}),
           ...(sqlite && opts.snapshotPool !== undefined ? { snapshotPool: opts.snapshotPool } : {}),
         }
@@ -98,6 +100,7 @@ export async function* parseFile(
   try {
     let step = await gen.next();
     while (!step.done) {
+      if (step.value.messages[0]?.position !== undefined) await opts.pinDays?.(step.value);
       if (step.value.messages.length) yield step.value;
       step = await gen.next();
     }
@@ -116,7 +119,7 @@ export async function loadSession(
   harness: TranscriptFormat,
   sessionId: string,
   paths: string[],
-  opts: { maxBytes?: number; snapshotPool?: HermesSnapshotPool; includeGuardian?: boolean } = {},
+  opts: { maxBytes?: number; snapshotPool?: HermesSnapshotPool; includeGuardian?: boolean; pinDays?: ArchiveScanOpts['pinDays'] } = {},
 ): Promise<ArchiveConversation | null> {
   let meta: ParsedSession['meta'] | undefined;
   let metaNewest = '';
@@ -135,6 +138,7 @@ export async function loadSession(
       ...(harness === 'hermes' ? { sessionId } : {}),
       ...(opts.snapshotPool ? { snapshotPool: opts.snapshotPool } : {}),
       ...(opts.includeGuardian ? { includeGuardian: true } : {}),
+      ...(opts.pinDays ? { pinDays: opts.pinDays } : {}),
     })) {
       if (session.meta.harness !== harness || session.meta.sessionId !== sessionId) continue;
       matchedPath = true;
@@ -179,7 +183,7 @@ export async function loadSession(
   if (!allMutableClean && meta.raw && 'mutable_clean_parse' in meta.raw) {
     meta = { ...meta, raw: { ...meta.raw, mutable_clean_parse: false } };
   }
-  messages.sort((a, b) => (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0));
+  messages.sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0));
   const session = { meta, messages, ...(filteredIds.size ? { filteredMessageIds: [...filteredIds] } : {}) };
   setScanOnlyTurns(session, turns);
   return { harness, conversationKey: sessionId, session, via: 'file' };

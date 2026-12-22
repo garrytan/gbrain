@@ -2,10 +2,9 @@
  * #12639: Grok's chat_history.jsonl records no time per message, so each message takes a session time that moves as
  * the session grows and is shared by repeated replies. The conversation archive told messages apart by role, time and
  * text: the first archived day of a session was then "kept" as if the log had been reset, and a reply given twice was
- * archived once. A Grok message is now told apart by its place in the session. The day a message is dated can still
- * move, so a message found on another day of the session is not lost, and a day behind the run window that gained
- * messages is rewritten. A log that really lost messages still keeps its page. PGLite, and Postgres with DATABASE_URL;
- * synthetic sessions only.
+ * archived once. A Grok message is now told apart by its place in the session, and keeps the day and time it was first
+ * archived with; messages written since get the session's latest time. A log that lost messages still keeps its page.
+ * PGLite, and Postgres with DATABASE_URL; synthetic sessions only.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
@@ -94,30 +93,34 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     expect(body.indexOf('Deploy as well?')).toBeLessThan(body.lastIndexOf(': yes'));
   }, 120_000);
 
-  test('a session resumed over several days loses no turn: the last message moves back to the first day as it grows', async () => {
+  /** Every archived turn's text, in page order: a turn held by two pages shows twice. */
+  const turns = async () => [...(await archive()).matchAll(/\((?:\d{4}-\d{2}-\d{2} \d{1,2}:\d{2} [AP]M)\): (.*)$/gm)].map(m => m[1]!).sort();
+
+  test('a session resumed over three days adds each new turn to the day it was written, once', async () => {
     writeFileSync(log, SYSTEM + user('day one question') + assistant('day one answer'));
     summary('2026-11-10T10:00:00Z', '2026-11-10T11:00:00Z');
     await run('2026-11-10T12:00:00Z');
     appendFileSync(log, user('day two question') + assistant('day two answer'));
     summary('2026-11-10T10:00:00Z', '2026-11-11T10:00:00Z');
-    await run('2026-11-11T12:00:00Z');
+    expect(await statuses('2026-11-11T12:00:00Z')).toEqual([['2026-11-10', 'written', 2], ['2026-11-11', 'written', 2]]); // the first day closed
     appendFileSync(log, user('day two later question') + assistant('day two last answer'));
     summary('2026-11-10T10:00:00Z', '2026-11-11T14:00:00Z');
-    expect(await statuses('2026-11-11T18:00:00Z')).toEqual([['2026-11-10', 'written', 5], ['2026-11-11', 'written', 1]]);
-    expect(await page('2026-11-11')).toContain('day two last answer');
-    expect((await archive()).match(/day two answer/g)).toHaveLength(1);
+    expect(await statuses('2026-11-11T18:00:00Z')).toEqual([['2026-11-10', 'unchanged', 2], ['2026-11-11', 'written', 4]]);
+    appendFileSync(log, user('day three question'));
+    summary('2026-11-10T10:00:00Z', '2026-11-12T09:00:00Z');
+    expect(await statuses('2026-11-12T10:00:00Z')).toEqual([['2026-11-10', 'unchanged', 2], ['2026-11-11', 'written', 4], ['2026-11-12', 'written', 1]]);
+    expect(await turns()).toEqual(['day one answer', 'day one question', 'day three question', 'day two answer', 'day two last answer', 'day two later question', 'day two question']);
   }, 120_000);
 
-  test('a session resumed after its first day left the run window still gains its new turns', async () => {
+  test('a session resumed after its first day left the run window gains its new turns', async () => {
     writeFileSync(log, SYSTEM + user('day one question') + assistant('day one answer'));
     summary('2026-11-10T10:00:00Z', '2026-11-10T11:00:00Z');
     await run('2026-11-10T12:00:00Z');
     appendFileSync(log, user('a week later question') + assistant('a week later answer') + user('thanks') + assistant('you are welcome'));
     summary('2026-11-10T10:00:00Z', '2026-11-17T10:00:00Z');
-    expect(await statuses('2026-11-17T12:00:00Z')).toEqual([['2026-11-10', 'written', 5], ['2026-11-17', 'written', 1]]);
-    const all = await archive();
-    for (const text of ['day one answer', 'a week later question', 'a week later answer', 'thanks', 'you are welcome']) expect(all).toContain(text);
-    expect(await statuses('2026-11-17T18:00:00Z')).toEqual([['2026-11-17', 'unchanged', 1]]);
+    expect(await statuses('2026-11-17T12:00:00Z')).toEqual([['2026-11-17', 'written', 4]]);
+    expect(await turns()).toEqual(['a week later answer', 'a week later question', 'day one answer', 'day one question', 'thanks', 'you are welcome']);
+    expect(await statuses('2026-11-17T18:00:00Z')).toEqual([['2026-11-17', 'unchanged', 4]]);
   }, 120_000);
 
   test('a running session that passes midnight and then ends loses no turn', async () => {
@@ -129,53 +132,34 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     await run('2026-11-11T01:00:00Z');
     appendFileSync(log, user('closing question') + assistant('closing answer'));
     summary('2026-11-10T23:00:00Z', '2026-11-11T02:00:00Z');
-    expect(await statuses('2026-11-11T09:00:00Z')).toEqual([['2026-11-10', 'written', 5], ['2026-11-11', 'written', 1]]);
-    const all = await archive();
-    for (const text of ['late answer', 'past midnight answer', 'closing question', 'closing answer']) expect(all).toContain(text);
+    expect(await statuses('2026-11-11T09:00:00Z')).toEqual([['2026-11-10', 'unchanged', 2], ['2026-11-11', 'written', 4]]);
+    expect(await turns()).toEqual(['closing answer', 'closing question', 'late answer', 'late question', 'past midnight answer', 'past midnight question']);
   }, 120_000);
 
-  /** One archived day of a two-day session, then more turns: its last reply is dated back to the first day, never archived. */
-  const resumedAfterScopedBackfill = async () => {
+  test('a run leaves a day before its window to backfill, which holds its embedding', async () => {
+    writeFileSync(log, SYSTEM + user('friday question') + assistant('friday answer'));
+    summary('2026-11-10T10:00:00Z', '2026-11-10T11:00:00Z');
+    expect(await statuses('2026-11-13T12:00:00Z')).toEqual([]);
+    expect((await backfill('2026-11-01', '2026-11-11', '2026-11-13T12:00:00Z')).written).toBe(1);
+    expect(await engine.executeRaw("SELECT b.state, b.reason FROM page_embedding_budget b JOIN pages p ON p.id = b.page_id WHERE p.slug LIKE 'conversations/grok/%'")).toEqual([{ state: 'held', reason: 'archive_backfill' }]);
+  }, 120_000);
+
+  test('a repeated one-day backfill adds the new turns and keeps every archived one, one day per run too', async () => {
+    await engine.setConfig('transcripts.archive.backfill_days_per_run', '1');
     writeFileSync(log, SYSTEM + user('day one question') + assistant('day one answer') + user('day two question') + assistant('day two answer'));
     summary('2026-11-10T10:00:00Z', '2026-11-11T10:00:00Z');
     expect((await backfill('2026-11-11', '2026-11-11', '2026-11-11T12:00:00Z')).written).toBe(1);
     appendFileSync(log, user('day two later question') + assistant('day two last answer'));
     summary('2026-11-10T10:00:00Z', '2026-11-11T14:00:00Z');
-  };
-
-  test('a repeated one-day backfill keeps a reply that moved to a day it leaves out', async () => {
-    await resumedAfterScopedBackfill();
-    for (const now of ['2026-11-11T18:00:00Z', '2026-11-12T18:00:00Z']) {
-      const again = await backfill('2026-11-11', '2026-11-11', now);
-      expect(again.days.map(d => [d.day, d.status])).toEqual([['2026-11-11', 'kept']]);
-      expect(again.days[0]!.message).toContain('not archived yet');
-      expect(await page('2026-11-11')).toContain('day two answer');
-    }
-    const plan = await backfill('2026-11-10', '2026-11-11', '2026-11-12T18:30:00Z', true);
-    expect(plan.days.map(d => [d.day, d.status]).sort()).toEqual([['2026-11-10', 'planned'], ['2026-11-11', 'planned']]);
-    expect(await statuses('2026-11-12T19:00:00Z')).toEqual([['2026-11-10', 'written', 5], ['2026-11-11', 'written', 1]]);
-    const all = await archive();
-    for (const text of ['day one answer', 'day two answer', 'day two later question', 'day two last answer']) expect(all).toContain(text);
+    expect((await backfill('2026-11-11', '2026-11-11', '2026-11-12T18:00:00Z')).days.map(d => [d.day, d.status, d.messages])).toEqual([['2026-11-11', 'written', 3]]);
+    expect((await backfill('2026-11-10', '2026-11-11', '2026-11-12T18:00:00Z')).days.map(d => [d.day, d.status, d.messages])).toEqual([['2026-11-10', 'written', 3]]);
+    expect(await turns()).toEqual(['day one answer', 'day one question', 'day two answer', 'day two last answer', 'day two later question', 'day two question']);
   }, 120_000);
 
-  test('a day keeps a moved reply while the write of the day it moved to fails', async () => {
-    await resumedAfterScopedBackfill();
-    await engine.executeRaw("CREATE OR REPLACE FUNCTION refuse_day_one() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.slug LIKE 'conversations/grok/2026-11-10/%' THEN RAISE EXCEPTION 'refused'; END IF; RETURN NEW; END $$");
-    await engine.executeRaw('CREATE TRIGGER refuse_day_one BEFORE INSERT ON pages FOR EACH ROW EXECUTE FUNCTION refuse_day_one()');
-    try {
-      expect((await run('2026-11-11T18:00:00Z')).days.map(d => [d.day, d.status]).sort()).toEqual([['2026-11-10', 'error'], ['2026-11-11', 'kept']]);
-      expect(await page('2026-11-11')).toContain('day two answer');
-    } finally {
-      await engine.executeRaw('DROP TRIGGER refuse_day_one ON pages');
-      await engine.executeRaw('DROP FUNCTION refuse_day_one()');
-    }
-    expect(await statuses('2026-11-11T19:00:00Z')).toEqual([['2026-11-10', 'written', 5], ['2026-11-11', 'written', 1]]);
-  }, 120_000);
-
-  /** The ledger rows as an earlier release wrote them: ids from role, session time and text, and no positions flag. */
+  /** The ledger rows as an earlier release wrote them: ids from role, session time and text, and no times. */
   const asEarlierRelease = async (ids: string[][]) => {
     const [row] = await engine.executeRaw<{ key: string; value: string }>("SELECT key, value FROM config WHERE key LIKE 'transcripts.archive.ledger.%'");
-    const { positions: _positions, ...value } = JSON.parse(row!.value) as Record<string, unknown>;
+    const { times: _times, ...value } = JSON.parse(row!.value) as Record<string, unknown>;
     const old = ids.map(parts => createHash('sha256').update(parts.join('\u0000')).digest('hex').slice(0, 16));
     await engine.setConfig(row!.key, JSON.stringify({ ...value, ids: old, source: createHash('sha256').update([...old].sort().join(',')).digest('hex') }));
   };
@@ -189,7 +173,7 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     appendFileSync(log, user('one more thing') + assistant('here it is'));
     summary('2026-11-10T10:00:00Z', '2026-11-10T13:30:00Z');
     expect(await statuses('2026-11-10T14:00:00Z')).toEqual([['2026-11-10', 'written', 4]]);
-    expect((await readArchiveLedger(engine, 'conversations'))[0]).toMatchObject({ positions: true, messages: 4 });
+    expect((await readArchiveLedger(engine, 'conversations'))[0]).toMatchObject({ messages: 4, times: ['2026-11-10T10:00:00.000Z', '2026-11-10T11:00:00.000Z', '2026-11-10T13:30:00.000Z', '2026-11-10T13:30:00.000Z'] });
   }, 120_000);
 
   test('a day an earlier release archived is kept when the log now holds fewer messages', async () => {
@@ -201,6 +185,17 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     touch('2026-11-10T13:00:00Z');
     expect(await statuses('2026-11-10T14:00:00Z')).toEqual([['2026-11-10', 'kept', 1]]);
     expect(await page('2026-11-10')).toContain('second question');
+  }, 120_000);
+
+  test('a day an earlier release archived is kept when the log was reset and grew to as many messages', async () => {
+    writeFileSync(log, SYSTEM + user('first question') + assistant('first answer'));
+    summary('2026-11-10T10:00:00Z', '2026-11-10T11:00:00Z');
+    await run('2026-11-10T12:00:00Z');
+    await asEarlierRelease([['user', '2026-11-10T10:00:00.000Z', 'first question'], ['assistant', '2026-11-10T11:00:00.000Z', 'first answer']]);
+    writeFileSync(log, SYSTEM + user('a different question') + assistant('a different answer') + user('and more'));
+    summary('2026-11-10T10:00:00Z', '2026-11-10T13:00:00Z');
+    expect((await statuses('2026-11-10T14:00:00Z')).map(d => d[1])).toEqual(['kept']);
+    expect(await turns()).toEqual(['first answer', 'first question']);
   }, 120_000);
 
   test('a log that lost messages keeps the archived page', async () => {

@@ -10,8 +10,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
+import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
+import { fileArchiveReaders } from '../src/core/transcripts/archive-readers.ts';
 import { testBackends } from './helpers/test-backends.ts';
-import { openTranscriptEngine } from './helpers/transcript-archive.ts';
+import { archivedPages, openTranscriptEngine } from './helpers/transcript-archive.ts';
 
 const SID = 'ef123456-1111-4222-8333-444455556666';
 const line = (o: unknown) => JSON.stringify(o) + '\n';
@@ -98,5 +100,21 @@ for (const backend of testBackends()) describe(`[${backend}] a Gemini CLI sessio
     const result = await ingest([jsonl, json], JSON.stringify({ ...header, messages: before }).length + 1);
     expect(result).toMatchObject({ erroredFiles: 1, cleanScan: false });
     expect((await bodies())[0]).toContain('Moved.');
+  }, 120_000);
+
+  test('the archive reads the .json of a pair whose .jsonl is over the cap, and never shrinks a fuller page with it', async () => {
+    await setArchiveEnabled(engine, true);
+    await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
+    writeFileSync(jsonl, line(header) + before.map(line).join('') + line({ $set: { sessionId: SID } }) + after.map(line).join(''));
+    const cap = JSON.stringify({ ...header, messages: before }).length + 1;
+    const archive = async (maxBytes?: number) => {
+      const result = await runTranscriptArchive(engine, { mode: 'backfill', from: '2026-12-08', now: new Date('2026-12-10T00:00:00Z'), ...(maxBytes ? { maxBytes } : {}),
+        readers: fileArchiveReaders([{ format: 'gemini-cli', root: join(base, '.gemini', 'tmp'), extension: '.jsonl', extensions: ['.jsonl', '.json'] }]).filter(r => r.harness === 'gemini-cli') });
+      return result.days.map(d => [d.day, d.status, d.messages]);
+    };
+    expect(await archive(cap)).toEqual([['2026-12-08', 'written', 2]]);
+    expect(await archive()).toEqual([['2026-12-08', 'written', 4]]);
+    expect(await archive(cap)).toEqual([['2026-12-08', 'kept', 2]]);
+    expect((await archivedPages(engine)).map(p => p.body).join('\n')).toContain('Moved.');
   }, 120_000);
 });

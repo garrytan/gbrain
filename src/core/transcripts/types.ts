@@ -188,6 +188,8 @@ export interface ParseSessionsOpts {
   tmpRoot?: string;
   /** #12830: opt in to importing Codex guardian_review approval rollouts (skipped by default). */
   includeGuardian?: boolean;
+  /** #12640: read a Gemini `.json` whose resumed `.jsonl` cannot be read, as a partial copy that never replaces fuller text. */
+  stalePairCopy?: boolean;
 }
 
 export interface TranscriptAdapter {
