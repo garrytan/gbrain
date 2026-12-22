@@ -327,12 +327,14 @@ export async function heldGenerationStillActive(
   raw: EngineRawRead,
   key: { sourceId: string; kind: string; ownerKey: string },
   holdId: string,
+  partial?: boolean,
 ): Promise<boolean> {
+  const partialPart = partial === undefined ? sqlFragment`` : sqlFragment` AND (COALESCE(held_context->>'partial', 'false') = 'true') = ${partial}`;
   const { text, params } = renderFragment(
     sqlFragment`SELECT 1 AS ok
       FROM derived_generations
       WHERE source_id = ${key.sourceId} AND kind = ${key.kind} AND owner_key = ${key.ownerKey}
-        AND state = 'held' AND hold_id = ${holdId}
+        AND state = 'held' AND hold_id = ${holdId}${partialPart}
       LIMIT 1`,
   );
   const rows = await raw<{ ok: number }>(text, params);

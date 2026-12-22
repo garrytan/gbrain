@@ -2349,8 +2349,8 @@ once to an instant the preview and apply carry), `--key <owner>`
   `gbrain delete <slug>` if you don't want it. The release is refused when an
   edited page sits where the only new atom would go, and when the atoms' origin
   page changed after the hold (the next extraction reads it again).
-  A retired page's file that holds an unsynced edit stays (`file_holds`), and
-  the next sync brings that page back. `--mode restore` undoes a release and
+  A retired page's file that holds an unsynced edit, an uncommitted comment
+  included, stays (`file_holds`), and the next sync brings that page back. `--mode restore` undoes a release and
   leaves the kept pages as they are. Explicit page purge (`gbrain delete --purge`) and
   managed expired-tombstone purges drop all page-origin holds owned by that
   page (fence, atom, chronicle_event, extracted_facts, and single-page holds)

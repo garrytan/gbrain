@@ -88,15 +88,6 @@ export async function importPageItem(tx: BrainEngine, sourceId: string, slug: st
   await importFromContent(tx, slug, content, { noEmbed: true, ...opts, sourceId, preserveGateMarkers: true });
 }
 
-/** Of these pages, the ones without a saved version: every save over a page keeps one, so nobody has edited these since they were created. */
-export async function neverSavedAgain(engine: BrainEngine, sourceId: string, slugs: readonly string[]): Promise<Set<string>> {
-  if (!slugs.length) return new Set();
-  const rows = await engine.executeRaw<{ slug: string }>(
-    `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND NOT EXISTS (SELECT 1 FROM page_versions v WHERE v.page_id = p.id)`,
-    [sourceId, [...slugs]]);
-  return new Set(rows.map(row => row.slug));
-}
-
 /**
  * Rows whose retained page version was written by the producer (`producer`: a predicate over version alias `v`) at the row's identity.
  * The version is compared under the row's own visibility, which `repair visibility` stamps after the fact (#9386); adoption keeps

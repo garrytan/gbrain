@@ -290,9 +290,11 @@ function describeEntry(entry: Entry): string {
 
 async function hashParts(engine: BrainEngine, scope: RepairScope, selection: GenerationsSelection, entries: Entry[]) {
   const sources = await engine.executeRaw<{ id: string; incarnation: string }>('SELECT id, incarnation::text AS incarnation FROM sources WHERE id=ANY($1::text[]) ORDER BY id', [scope.source_ids]);
-  // v2 (#13265): a gbrain from before releases kept edited pages must refuse this preview, never apply it its own way.
   return { kind: selection.mode === 'release-held' ? 'generations-v2' : 'generations-v1', brain_id: scope.brain_id, sources, selection, entries };
 }
+
+/** #13265: releases have their own approvals, so a gbrain from before they kept edited pages finds none and refuses, instead of applying this preview its own way. */
+const approvalCommand = (selection: GenerationsSelection) => selection.mode === 'release-held' ? 'generations-release' as const : 'generations' as const;
 
 function previewCommand(scope: RepairScope, selection: GenerationsSelection): string {
   return ['gbrain', 'repair', 'generations', ...(scope.source_ids.length === 1 ? ['--source', scope.source_ids[0]!] : []), ...generationsSelectionArgv(selection)].join(' ');
@@ -320,7 +322,7 @@ export const generationsRepair: RepairHandler = {
     if (!opts?.apply) {
       const entries = await selectEntries(engine, adapter, scope.source_ids, selection);
       const hash = previewHash(await hashParts(engine, scope, selection, entries));
-      if (entries.length) await saveApprovedSet<Approved>(engine, { command: 'generations', hash }, entries.map(entry => ({ ...entry, selection, sources: scope.source_ids })));
+      if (entries.length) await saveApprovedSet<Approved>(engine, { command: approvalCommand(selection), hash }, entries.map(entry => ({ ...entry, selection, sources: scope.source_ids })));
       return { items: entries.map((entry, index) => item(entry, hash, index === entries.length - 1)), preview_hash: hash,
         residuals: { keys: entries.length, refused: entries.filter(entry => entry.refused.length).length },
         listing: entries.map(entry => ({ item: `${entry.source_id}:${entry.mode === 'cleanup' ? entry.slug : entry.owner_key}`,
@@ -336,7 +338,7 @@ export const generationsRepair: RepairHandler = {
       throw new OperationError('invalid_params', 'gbrain repair generations --apply applies only the set a preview printed.',
         `Preview first: ${command} — then run the apply command it prints: ${command} --apply --expect <preview-hash> --yes`, 'docs/guides/repair.md#generations');
     }
-    const approved = await loadApprovedSet<Approved>(engine, { command: 'generations', hash: opts.expect, previewCommand: command,
+    const approved = await loadApprovedSet<Approved>(engine, { command: approvalCommand(selection), hash: opts.expect, previewCommand: command,
       emptyHash: async () => previewHash(await hashParts(engine, scope, selection, [])) });
     if (approved.items.some(entry => stableJson(entry.selection) !== stableJson(selection) || stableJson(entry.sources) !== stableJson(scope.source_ids))) {
       throw previewChangedError(opts.expect, command);
@@ -348,7 +350,7 @@ export const generationsRepair: RepairHandler = {
     const { entry, hash, last, selection } = raw as EntryItem;
     const adapter = generationAdapter(selection.kind)!;
     const outcome = await applyEntry(ctx, adapter, entry, selection);
-    if (last) await clearApprovedSet(ctx.engine, { command: 'generations', hash });
+    if (last) await clearApprovedSet(ctx.engine, { command: approvalCommand(selection), hash });
     return outcome;
   },
   async report(_ctx, _scope, result, opts) {
@@ -392,7 +394,8 @@ async function applyEntry(ctx: OperationContext, adapter: GenerationAdapter<unkn
     if (!inspected || inspected.hold_id !== approved.hold_id) return changed('the held result changed or was released since the preview');
     if (inspected.origin_slug !== null && inspected.origin_live !== true) return changed(`origin page ${inspected.origin_slug} is no longer live`);
     if (adapter.publishesInPlace) {
-      const drifted = await driftedFiles(ctx.engine, key.sourceId, row.proposal.map(item => item.key));
+      const { releasedFilesDrifted } = await import('../cycle/derived-write-through.ts');
+      const drifted = await releasedFilesDrifted(ctx.engine, key.sourceId, row.proposal);
       if (drifted.length) return changed(`${approved.owner_key}: the file of ${drifted.join(', ')} was edited or removed and is not synced yet; nothing was retired`);
     }
     // The input the result was derived from: a page changed since is refused (`pin_moved`), a transcript's is what the generation records.
@@ -415,7 +418,7 @@ async function applyEntry(ctx: OperationContext, adapter: GenerationAdapter<unkn
       throw error;
     }
     if (outcome.state === 'held') return { applied: false, outcome: 'refused', reason: `${approved.owner_key}: still held (${outcome.reason})` };
-    if (outcome.state === 'unchanged') return { applied: true, outcome: 'released', detail: { generation: outcome.generation } };
+    if (outcome.state === 'unchanged') return { applied: true, outcome: 'released', detail: { generation: outcome.generation, ...keptEdited(outcome.edited) } };
     const fileHolds = adapter.publishesInPlace ? await removeReleasedFiles(ctx.engine, key.sourceId, outcome.retired) : [];
     return { applied: true, outcome: 'released', detail: { generation: outcome.generation, retired: outcome.retired.length, ...keptEdited(outcome.edited),
       ...(fileHolds.length ? { file_holds: fileHolds } : {}) } };
@@ -523,20 +526,6 @@ async function removeReleasedFiles(engine: BrainEngine, sourceId: string, retire
   const held: string[] = [];
   for (const slug of retired) { const file = await removeReleasedPageFile(engine, slug, sourceId); if (file.held) held.push(file.held); }
   return held;
-}
-
-/** The live pages whose recorded file is gone, or holds an edit the database lacks. A source without a checkout here has none. */
-async function driftedFiles(engine: BrainEngine, sourceId: string, slugs: readonly string[]): Promise<string[]> {
-  const { resolvePageWriteTarget } = await import('../write-through.ts');
-  const { replaceableFile } = await import('../facts/file-body-guard.ts');
-  const drifted: string[] = [];
-  for (const slug of slugs) {
-    const target = await resolvePageWriteTarget(engine, slug, sourceId);
-    if (!target.ok) continue;
-    const file = await replaceableFile(engine, sourceId, slug, target.filePath);
-    if (!file.ok || (file.expectedFileBytes === null && (await engine.readPageFileOrigin(sourceId, slug))?.source_path)) drifted.push(slug);
-  }
-  return drifted;
 }
 
 /** The pages a release left live because they no longer say what gbrain recorded, or it has no record of them. */

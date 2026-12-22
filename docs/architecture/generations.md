@@ -142,13 +142,14 @@ the plan approved on Oct 21: replace only on a complete, non-empty result, alway
   per run window and holds the rest (`valve`).
 - `--mode release-held` (unmanaged brains, `transcript:` keys) activates a held result whose pages are still live as
   the result has them, in the database and in their files (`changed_since_preview` otherwise, nothing retired), and
-  removes the retired pages' files where a file says exactly what its page did.
+  removes the retired pages' files where a file says exactly what its page did and its bytes are in HEAD or are what
+  gbrain renders from the page.
 - A release of an atom or synthesis result (`releaseKeepsEdited`) retires or overwrites only items that still have the
   identity the live generation recorded. Every other live item stays and is named (`kept_edited`), one without a record
-  included: on a brain from before the ledger, the earlier atoms stay, except one the first result replaces in place
-  and that has no saved version, so nobody edited it. An edited item stays in the ledger as recorded
+  included: on a brain from before the ledger, the earlier atoms stay, also where the
+  result names them. An edited item stays in the ledger as recorded
   (`carried`), so the next release leaves it alone too. A release that would retire pages while none of the result goes
-  live is refused and the hold stays, and so is one whose origin page changed since the hold.
+  live as its own is refused and the hold stays, and so is one whose origin page changed since the hold.
 - `--mode restore` brings a retired earlier output back from its ledger preimage, retires the outputs that replaced it
   and puts the files back the same way (unmanaged brains). A managed brain admits the activation and one versioned
   delete per retirement (`managed_generation_retire`, `generations/managed-retire.ts`) in one transaction; the next run

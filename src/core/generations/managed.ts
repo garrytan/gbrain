@@ -84,7 +84,7 @@ export const memberRequestId = (activationId: string, slug: string, action: stri
 
 export type ManagedPlan =
   | { kind: 'held'; outcome: Extract<PublishOutcome, { state: 'held' }> }
-  | { kind: 'unchanged' }
+  | { kind: 'unchanged'; edited: string[] }
   | { kind: 'publish'; intent: ActivationPlanIntent; edited: string[]; members: Array<ActivationMember & { item?: ProposedItem }> };
 
 /**
@@ -101,7 +101,7 @@ export async function planManagedGeneration<C>(engine: BrainEngine, adapter: Gen
   const stopped = await exhaustedHold(engine, planned as PublishRequest<unknown>, config, initialSetHash);
   if (stopped?.state === 'held') return { kind: 'held', outcome: stopped };
   const { input, rows, plan, proposal } = await planPublication(engine, adapter, planned, config, live, [], { managed: true });
-  const edited = plan.kind === 'publish' ? plan.edited : [];
+  const edited = plan.kind === 'held' ? [] : plan.edited;
   const effectivePlanned = proposal === planned.items ? planned : { ...planned, items: proposal };
   const setHash = proposal === planned.items ? initialSetHash : requestSetHash(effectivePlanned);
   if (setHash !== initialSetHash) {
@@ -113,7 +113,7 @@ export async function planManagedGeneration<C>(engine: BrainEngine, adapter: Gen
     const outcome = await engine.transaction(tx => recordHeld(tx, request.key, config, effectivePlanned as PublishRequest<unknown>, setHash, plan.reason, plan.context));
     return { kind: 'held', outcome: outcome as Extract<PublishOutcome, { state: 'held' }> };
   }
-  if (plan.kind === 'unchanged' && (!proposal.length || adapter.publishesInPlace)) return { kind: 'unchanged' };
+  if (plan.kind === 'unchanged' && (!proposal.length || adapter.publishesInPlace)) return { kind: 'unchanged', edited };
   const retires = plan.kind === 'publish' ? plan.retires : [];
   // A kind whose producer already wrote its items (publishesInPlace) keeps each one live at its identity without a member.
   const inPlace = adapter.publishesInPlace === true ? proposal.filter(item => { const row = rows.get(item.key); return row?.live && row.identityHash === item.identityHash; }) : [];
@@ -170,8 +170,8 @@ export async function prepareGenerationActivation(engine: BrainEngine, row: Writ
         ? p.releaseHoldId
         : (typeof p.note?.released === 'string' && typeof p.runId === 'string' && p.runId.startsWith('release:') ? p.runId.slice('release:'.length) : null);
       if (releaseHoldId) {
-        if (!await heldGenerationStillActive(tx.executeRaw.bind(tx), p.key, releaseHoldId)) {
-          throw generationFenced('stale_generation', p.key, `held generation ${releaseHoldId} is no longer held (activation ${p.activationId})`);
+        if (!await heldGenerationStillActive(tx.executeRaw.bind(tx), p.key, releaseHoldId, adapter.releaseKeepsEdited ? p.partial : undefined)) {
+          throw generationFenced('stale_generation', p.key, `held generation ${releaseHoldId} is no longer held as released (activation ${p.activationId})`);
         }
       }
       const input = await adapter.readInput(tx, p.key, p.context);

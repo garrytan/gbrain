@@ -18,7 +18,6 @@ import { faultPoint } from '../persistence/fault-points.ts';
 import { LATEST_VERSION } from '../migrate.ts';
 import { policyHash, readGenerationsConfig, type GenerationsConfig } from './config.ts';
 import type { DerivedRetiredBy } from '../persistence/derived-retirement-hold.ts';
-import { neverSavedAgain } from './adapters/page.ts';
 import type { GenerationAdapter, GenerationKey, HeldReason, InputState, ItemRow, Preimage, ProposedItem } from './contract.ts';
 import { planGeneration, resultLands, type LiveGeneration, type Plan } from './plan.ts';
 import type { WriteTrust } from '../trust/tier.ts';
@@ -60,7 +59,7 @@ export interface PublishRequest<C = unknown> {
 
 export type PublishOutcome =
   | { state: 'published'; generationId: number; generation: number; puts: string[]; kept: string[]; adopted: string[]; retired: string[]; protected: string[]; edited?: string[] }
-  | { state: 'unchanged'; generation: number | null; retired: string[]; protected: string[] }
+  | { state: 'unchanged'; generation: number | null; retired: string[]; protected: string[]; edited?: string[] }
   | { state: 'held'; reason: HeldReason; holdId: string; context: Record<string, unknown> };
 
 /** Item-set hash of a result: what an identical replay and a held row bind. */
@@ -251,14 +250,13 @@ export async function planPublication<C>(db: BrainEngine, adapter: GenerationAda
   const rows = await adapter.readItems(db, key, itemKeys, request.context);
   const unrecorded = [...rows.values()].filter(row => row.owned && row.live && !live?.items.has(row.key) && !named.has(row.key));
   const keepEdited = request.release !== undefined && adapter.releaseKeepsEdited === true;
-  const evidence = keepEdited ? live ? new Set<string>() : await neverSavedAgain(db, key.sourceId, proposal.map(item => item.key))
-    : unrecorded.length ? await adapter.legacyEvidence(db, key, unrecorded) : new Set<string>();
+  const evidence = unrecorded.length && !keepEdited ? await adapter.legacyEvidence(db, key, unrecorded) : new Set<string>();
   const valve = await readValve(db, key, request.runId);
   const proven = request.proof?.kind === 'originIneligible' ? await adapter.proofHolds?.(db, key, request.proof) === true
     : request.proof ? proofHolds(request.proof, input, live?.inputPin) : false;
   const plan = planGeneration({ live, rows, proposal, input, config, modelProduced: adapter.modelProduced, inPlace: adapter.publishesInPlace, strictOrder: adapter.strictOrder, additive: request.partial === true,
     proofHolds: proven, evidence, valve, release: request.release?.reason, keepEdited, approvedRetire: request.approved?.retire, approvedExpect: request.approved?.expect });
-  if (keepEdited && plan.kind === 'publish' && !resultLands(plan, proposal, rows)) throw liveConflict(key, proposal.map(item => item.key));
+  if (keepEdited && plan.kind === 'publish' && !resultLands(plan, proposal)) throw liveConflict(key, proposal.map(item => item.key));
   return { input, rows, plan, proposal };
 }
 
@@ -308,6 +306,9 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
       if (request.release && !holdActive) {
         throw generationFenced('stale_generation', key, `held generation ${request.release.holdId} was already released or superseded`);
       }
+      if (request.release && !await heldGenerationStillActive(tx.executeRaw.bind(tx), key, request.release.holdId, request.partial === true)) {
+        throw generationFenced('stale_generation', key, `held generation ${request.release.holdId} changed between partial and complete`);
+      }
       const live = await readLiveGeneration(tx, key);
       if (request.release && adapter.releaseKeepsEdited && [...(live?.items.keys() ?? [])].some(itemKey => !itemKeys.includes(itemKey))) {
         throw generationFenced('stale_generation', key, 'the live generation changed while the release was starting');
@@ -355,7 +356,7 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
           }
         }
         await request.onActivated?.(tx, { state: 'unchanged', live, itemKeys: [...(live?.items.keys() ?? [])] });
-        return { state: 'unchanged', generation: live?.generation ?? null, retired: [], protected: plan.protectedKeys } satisfies PublishOutcome;
+        return { state: 'unchanged', generation: live?.generation ?? null, retired: [], protected: plan.protectedKeys, edited: plan.edited } satisfies PublishOutcome;
       }
       if (plan.puts.length) await adapter.publishItems(tx, key, plan.puts, request.context, { liveLocator: live?.locator ?? null, liveItemKeys, rawItems, ...(request.release ? { releaseHeld: true } : {}) });
       await faultPoint('generation:published', { sourceId: key.sourceId, operation: key.kind });
