@@ -586,9 +586,9 @@ export const geminiCliAdapter: TranscriptAdapter = {
 
     const meta: GeminiMetadata = {};
     const messagesMap = new Map<string, GeminiMessage>();
-    // Every message version the log replaced or removed; the first `removals` of them had a rewind or patch at or after them.
+    // Every message version the log itself replaced or removed.
     const takenOut: GeminiMessage[] = [];
-    let removals = 0;
+    let hasMutationOp = false;
     const withoutId = new Map<string, number>();
     let resumed = !pair;
     let skippedLines = 0;
@@ -684,13 +684,13 @@ export const geminiCliAdapter: TranscriptAdapter = {
         if (typeof obj.$rewindTo === 'string') {
           recognized = true;
           applyRewind(messagesMap, obj.$rewindTo, takenOut);
-          removals = takenOut.length;
+          hasMutationOp = true;
           continue;
         }
         if (obj.$patch && typeof obj.$patch === 'object' && !Array.isArray(obj.$patch)) {
           recognized = true;
           applyPatch(messagesMap, obj.$patch as Record<string, unknown>, takenOut);
-          removals = takenOut.length;
+          hasMutationOp = true;
           continue;
         }
         if (isGeminiMessageRecord(obj)) {
@@ -722,10 +722,10 @@ export const geminiCliAdapter: TranscriptAdapter = {
       if (turn) turns.push(turn);
       else if ((msg.type === 'user' || msg.type === 'gemini') && !isRecognizedNonTextTurn(msg)) malformedTurns++;
     }
-    // An archived day may lose only what the log took out, and only when every line of it was read. A list or a repeated
-    // record is not proof by itself (a compressed history is a list too); a rewind or patch after it is.
+    // An archived day may lose only what the log took out, and only when every line was read. In a log without a rewind
+    // or patch, a list or a repeated record is no proof that it did (a compressed history is a list too).
     const kept = new Set(turns.map(archiveMessageId));
-    const removed = partial || skippedLines || malformedTurns ? [] : takenOut.slice(0, removals)
+    const removed = partial || !hasMutationOp || skippedLines || malformedTurns ? [] : takenOut
       .flatMap((msg) => toTurn(msg) ?? []).map(archiveMessageId).filter((id) => !kept.has(id));
 
     const ancestry = resolveChatAncestry(path);

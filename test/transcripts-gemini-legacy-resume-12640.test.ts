@@ -217,7 +217,7 @@ for (const backend of testBackends()) describe(`[${backend}] a Gemini CLI sessio
     }
   }, 120_000);
 
-  test('a prompt taken back by a list before a rewind does not stop the day from growing', async () => {
+  test('a prompt taken back by a list before or after a rewind does not stop the day from growing', async () => {
     rmSync(json);
     const taken = message(5, 'user', 'A prompt whose request failed.');
     const start = line(header) + [...before, ...after, taken].map(line).join('');
@@ -229,6 +229,12 @@ for (const backend of testBackends()) describe(`[${backend}] a Gemini CLI sessio
       writeFileSync(jsonl, start + line(back) + line({ $rewindTo: 'm3' }) + line(next));
       expect(timesHeld(await archiveRun(), ['Summarize the roadmap.', 'Milestone 1 ships next week.', 'Move milestone 1', 'Moved.', 'A prompt whose', 'What about milestone 2?'])).toEqual([1, 1, 0, 0, 0, 1]);
     }
+    await reset();
+    const rewound = line(header) + [...before, ...after].map(line).join('') + line({ $rewindTo: 'm3' }) + line(taken);
+    writeFileSync(jsonl, rewound);
+    await archiveRun();
+    writeFileSync(jsonl, rewound + line({ $set: { messages: before } }) + line(next));
+    expect(timesHeld(await archiveRun(), ['Summarize the roadmap.', 'Milestone 1 ships next week.', 'A prompt whose', 'What about milestone 2?'])).toEqual([1, 1, 0, 1]);
   }, 120_000);
 
   const starts: Array<[string, string, string[]]> = [
