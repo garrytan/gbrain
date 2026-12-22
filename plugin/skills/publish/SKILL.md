@@ -45,20 +45,21 @@ says "open", "no password", or "public".
 If no password is specified, auto-generate one. Share the password via a different
 channel than the URL.
 
+**Never write the password into the chat**, not in the summary and not later: chats
+are saved and can be archived. See "Giving the user the password".
+
 ## Quick Reference
 
 ```bash
 # Basic publish (outputs local HTML file)
 gbrain publish brain/companies/acme.md
 
-# Password protected (auto-generate password)
-gbrain publish brain/companies/acme.md --password
-
-# Password protected (specific password)
-gbrain publish brain/companies/acme.md --password "secret123"
+# Password protected: the generated password goes into a file only the user's account can read
+install -m 600 /dev/null ~/acme-password.txt
+gbrain publish brain/companies/acme.md --password --out ~/Desktop/acme.html 2> ~/acme-password.txt
 
 # Custom title
-gbrain publish brain/companies/acme.md --password --title "Acme -- Deal Analysis"
+gbrain publish brain/companies/acme.md --title "Acme -- Deal Analysis"
 
 # Custom output path
 gbrain publish brain/companies/acme.md --out /tmp/acme-share.html
@@ -66,6 +67,25 @@ gbrain publish brain/companies/acme.md --out /tmp/acme-share.html
 # Stripped markdown for another renderer (brain-pdf uses this)
 gbrain publish brain/companies/acme.md --markdown --out /tmp/acme-clean.md
 ```
+
+## Giving the user the password
+
+`gbrain publish --password` prints a generated password to stderr. Run without the
+`2>` above, it lands in your own transcript.
+
+1. Run the two commands above. Keep the password file out of the brain folder and
+   away from the HTML file, so it is never committed, uploaded or shared with it.
+2. Exit code 0: tell the user the path of the password file and don't open it. They
+   open it themselves, pass the password on, then delete the file.
+3. Any other exit code: nothing was published. The error is in that file, and a
+   password printed there opens nothing. Show the error with
+   `grep -v '^Password: ' ~/acme-password.txt`.
+
+- **The user can't open files on this machine:** ask how they want to receive the
+  password before you publish.
+- **The user wants their own password:** they run `gbrain publish` with
+  `--password "..."` in their own terminal. If they already wrote it to you, use it
+  and don't repeat it.
 
 ## What Gets Stripped
 
@@ -91,16 +111,18 @@ Stripping fails closed: anything after a section that never closes (a fence or c
 ### Option A: Local file (simplest)
 
 ```bash
-gbrain publish brain/people/jane-doe.md --password --out ~/Desktop/jane-briefing.html
+install -m 600 /dev/null ~/jane-briefing-password.txt
+gbrain publish brain/people/jane-doe.md --password --out ~/Desktop/jane-briefing.html 2> ~/jane-briefing-password.txt
 ```
 
-Share the HTML file via email, Slack, Airdrop. Share the password separately.
+Share the HTML file via email, Slack, Airdrop. The user shares the password separately.
 
 ### Option B: Upload to cloud storage
 
 ```bash
 # Publish locally first
-gbrain publish brain/companies/acme.md --password "secret" --out /tmp/acme.html
+install -m 600 /dev/null ~/acme-password.txt
+gbrain publish brain/companies/acme.md --password --out /tmp/acme.html 2> ~/acme-password.txt
 
 # Upload to Supabase Storage
 gbrain files upload /tmp/acme.html --page shares/acme
@@ -109,7 +131,7 @@ gbrain files upload /tmp/acme.html --page shares/acme
 gbrain files signed-url shares/acme/acme.html
 ```
 
-Share the signed URL + password. URL expires in 1 hour. Re-generate as needed.
+Share the signed URL. The user shares the password through another channel. URL expires in 1 hour. Re-generate as needed.
 
 ### Option C: Static hosting (Render, Netlify, S3)
 
@@ -139,12 +161,14 @@ not present anywhere in the file.
 
 ## Updating a Published Page
 
-Re-run the publish command with the same output path:
+Re-run the publish commands with the same output path:
 ```bash
-gbrain publish brain/companies/acme.md --password "same-password" --out shares/acme.html
+install -m 600 /dev/null ~/acme-password.txt
+gbrain publish brain/companies/acme.md --password --out shares/acme.html 2> ~/acme-password.txt
 ```
 
-Same file, same URL (if hosted), updated content.
+Same file, same URL (if hosted), updated content, new password. To keep the old
+password, the user runs it in their own terminal with `--password "..."`.
 
 ## Revoking Access
 
@@ -161,6 +185,7 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
 ## Anti-Patterns
 
 - **Publishing without encryption.** Brain content is private. Default to password-protected unless the user explicitly says "open", "no password", or "public".
+- **Repeating the password.** Say whether the file is encrypted and where the password file is, never the password.
 - **Sharing password and URL in the same channel.** Always share the password via a different channel than the URL for security.
 - **Assuming the user wants raw markdown.** The publish command produces beautiful HTML. Don't copy-paste markdown when `gbrain publish` exists.
 - **Including internal metadata.** Never manually share content that contains frontmatter, source citations, or timeline sections. Let the publish command strip it.
@@ -173,12 +198,14 @@ PUBLISHED: [page title]
 
 File: [output path]
 Encrypted: [yes (AES-256-GCM) / no]
-Password: [auto-generated password / user-provided / none]
 Size: [file size]
 
 Share the file via: [email / Slack / Airdrop / cloud upload]
-Share the password via: [a different channel]
 ```
+
+For an encrypted file with a generated password, add one line under the block: where
+the password file is, and that the user shares it through another channel. Never the
+password itself.
 
 ## Tools Used
 
