@@ -238,7 +238,9 @@ describe('a forced kill at every step', () => {
       expect(kill(m, String(at), apply, key).signal).toBe('SIGKILL');
       const left = found(m), files = join(folder, 'files');
       expect([steps[at - 1], left]).toEqual([steps[at - 1], at <= names[0]! ? [] : at === names[1] ? [join(files, 'one')] : [join(files, 'one'), join(files, 'two')]]);
-      if (left.length > 0) {
+      // The restore was saved as done, so these are the owner's files now.
+      if (steps[at - 1] === 'settled') { expect(JSON.stringify((await m.run(['status'])).json)).not.toContain(folder); rmSync(folder, { recursive: true }); }
+      else if (left.length > 0) {
         const { notices } = (await m.run(['list'])).json;
         expect(notices.find((item: any) => item.code === 'custody_restore_partial').detail).toEqual({ folder, files: left, fix: null });
         for (const command of [['auto-backup', 'off'], ['remove', '--leftover-notices']]) { await m.run(command); expect([at, found(m)]).toEqual([at, left]); }
@@ -624,12 +626,12 @@ describe('a restore that was cut short', () => {
   test('status, doctor and the strict check call it unfinished from the first write on, until the same restore is done or the owner ends the notice', async () => {
     const a = machine(); const { key } = await a.init(); for (const id of ['one', 'two']) await a.run(['put', id, '--type', 'secret_file', '--stdin'], piped(`readable text of ${id}`));
     const kept = mkdtempSync(join(tmpdir(), 'custody-kept-')), file = join(kept, 'b.age'), other = join(kept, 'c.age'), source = (await a.run(['backup', '--out', file])).json.bundle_id; await a.run(['backup', '--out', other]);
-    let exported = 0;
+    let exported = 0, settled = 0;
     for (const existing of [false, true]) for (const write of [false, true]) for (let at = 1; ; at++) {
       const m = machine(); if (existing) await m.init();
       const args = (from: string, folder: string) => ['restore', from, '--recovery-key-stdin', ...(write ? ['--write-files', join(m.root, folder)] : [])];
       const apply = async (from: string, folder: string) => [...args(from, folder), '--apply', '--expect', (await m.run(args(from, folder), piped(key))).json.hash];
-      const { signal } = kill(m, String(at), await apply(file, 'opened'), key);
+      const { signal } = kill(m, String(at), await apply(file, 'opened'), key), files = join(m.root, 'opened', 'files');
       const row = { kind: 'restore', path: m.gbrain, keep: 'unfinished', source };
       if (!signal) { expect([at > 8, await cutShort(m)]).toEqual([true, []]); break; }
       // The first two steps write and sync the record itself, before anything else of the restore is there.
@@ -640,6 +642,8 @@ describe('a restore that was cut short', () => {
         exported++; expect([left.json.readable_pending, (await m.run(['status', '--require-protected'], { target: memoryStorage().target })).exit]).toEqual([join(m.root, 'opened'), 1]);
         await m.run(['auto-backup', 'off']); expect([existsSync(join(m.root, 'opened')), await cutShort(m)]).toEqual([true, []]); cleanMachines(); continue;
       }
+      // Saved as done: it is not unfinished any more, and both files are whole.
+      if (write && left.json.leftovers.length === 0) { settled++; expect([readdirSync(files).map(name => readFileSync(join(files, name), 'utf8')).sort(), m.state().unverified.length]).toEqual([['readable text of one', 'readable text of two'], 2]); cleanMachines(); continue; }
       expect([existing, write, at, await cutShort(m), (await m.text(['doctor'])).out.includes(source)]).toEqual([existing, write, at, [row], true]);
       const strict = await m.run(['status', '--require-protected'], { target: memoryStorage().target }); expect([at, strict.exit, strict.json.code, strict.json.leftovers.some((item: any) => item.kind === 'restore')]).toEqual([at, 1, 'custody_not_protected', true]);
       await m.run(['auto-backup', 'off']); rmSync(join(m.root, 'opened'), { recursive: true, force: true });
@@ -651,7 +655,7 @@ describe('a restore that was cut short', () => {
       }
       cleanMachines();
     }
-    expect([exported > 0, exported < 12]).toEqual([true, true]);
+    expect([exported > 0, exported < 12, settled]).toEqual([true, true, 2]);
     rmSync(kept, { recursive: true });
   }, 600_000);
 
@@ -903,7 +907,7 @@ describe('cleaning up never deletes a file that another program put there', () =
       const { m, folder, key, apply } = await ready(), [mine, other] = ['file-1', 'file-0'].map(name => join(folder, 'files', name));
       const done = run(m, how, step.replace('<folder>', folder), await apply(), key, { CUSTODY_TEST_REPLACE: other! }), here = [other!, ...(step.startsWith('name') && how === 'EIO' ? [] : [mine!])], said = String(done.stderr) + String(done.stdout);
       expect([how, step, done.status, readable(m).sort()]).toEqual([how, step, how === 'EIO' ? 1 : CODES[how as keyof typeof CODES], here]);
-      expect([how, step, said.includes('were deleted'), said.includes('What this command had written could not be deleted'), here.every(path => said.includes(path))]).toEqual([how, step, false, true, true]);
+      expect([how, step, said.includes('were deleted'), said.includes('What this command had written could not all be deleted'), here.every(path => said.includes(path))]).toEqual([how, step, false, true, true]);
       const at = inoOf(other!), before = readFileSync(other!);
       for (const command of [['status'], ['auto-backup', 'off'], ['remove', '--leftover-notices']]) { const text = await m.text(command); expect([how, step, command, (text.out + text.err).includes(other!)]).toEqual([how, step, command, true]); }
       expect([inoOf(other!), readFileSync(other!).equals(before)]).toEqual([at, true]);
@@ -1080,6 +1084,16 @@ describe('cleaning up never deletes a file that another program put there', () =
     }
   }, 120_000);
 
+  test('a stop right after a trial that had to leave its folder does not keep the answer from naming it', async () => {
+    const { m, key, storage } = await stored();
+    for (const how of ['SIGINT', 'SIGTERM', 'SIGHUP']) for (const step of ['delete ', 'state.json']) {
+      const temporary = mkdtempSync(join(m.root, 't-'));
+      const done = run(m, how, step === 'delete ' ? step + temporary : step, ['recovery', 'confirm', '--recovery-key-stdin'], key, { TMPDIR: temporary, CUSTODY_TEST_STORAGE: storage, CUSTODY_TEST_BESIDE: temporary }), folder = join(temporary, readdirSync(temporary)[0]!);
+      expect([how, step, done.signal, done.status !== 0, `${done.stdout}${done.stderr}`.includes(`rm -r -- ${folder}`), readFileSync(join(folder, 'mine'), 'utf8')]).toEqual([how, step, null, true, true, 'not from gbrain']);
+      await followLine(m, folder); await m.run(['auto-backup', 'off']);
+    }
+  }, 60_000);
+
   test('a file that is swapped while the trial folder is being deleted stays, with everything after it', async () => {
     const { m, key, storage } = await stored(), temporary = mkdtempSync(join(m.root, 't-')); let kept = '', rest = '';
     __setChangeStepForTest(step => { const path = /^delete (.*\.age)$/.exec(step)?.[1]; if (path && !kept) { kept = path; swapFor(path); rest = tree(temporary); } });
@@ -1121,8 +1135,8 @@ describe('cleaning up never deletes a file that another program put there', () =
 
 describe('the very end of a restore with readable files', () => {
   test('a stop that comes after the restore was saved as done changes nothing, and the answer lists the files', async () => {
-    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) for (const again of ['', 'SIGKILL delete ']) {
-      const { m, folder, key, apply } = await ready();
+    for (const existing of [false, true]) for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) for (const again of ['', 'SIGKILL delete ']) {
+      const { m, folder, key, apply } = await ready(); if (existing) await m.init();
       const done = run(m, signal, 'settled', await apply(), key, again ? { CUSTODY_TEST_THEN: again } : {}), said = `${done.stdout}${done.stderr}`;
       expect([signal, done.signal, done.status, readable(m).length, said.includes(join(folder, 'files', 'file-1')), said.includes(`rm -r -- ${folder}`)]).toEqual([signal, null, 0, 2, true, true]);
       expect((await m.run(['status'])).json.readable_pending).toBe(null);

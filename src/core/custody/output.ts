@@ -15,7 +15,7 @@ import { holding, isHolding, Made } from './made.ts';
 import { shellPath } from './shown.ts';
 import { keyLeftAt } from './keys.ts';
 import { keysInUse, keyWithHome, LOCK_WAIT_MS, nameAway, stagedLeft, stampedName, unfinishedFolder, unpublishedKeys } from './state.ts';
-import { holdStops, noticeStops, throwIfStopped } from './stop.ts';
+import { holdStops, ignoreStops, noticeStops, throwIfStopped } from './stop.ts';
 import { moveNew, noUnnamedFiles, writeUnnamed, type UnnamedFile } from './unnamed.ts';
 
 /** Random names of the private folders that gbrain makes: beside an output, and for a trial restore. */
@@ -31,7 +31,8 @@ export async function withTemporary<T>(dirs: CustodyDirs, temporary: string, wor
     try { return await holding(made, () => work(made)); }
     finally { reachedStep(`delete ${temporary}`); made.drop(); made.close(); }
   });
-  if (isThere(temporary)) throw left();
+  // From here on only the answer is left, and a stop must not keep it from naming the folder.
+  if (isThere(temporary)) { ignoreStops(); throw left(); }
   return done;
 }
 /** What can't be looked at counts as there. */
@@ -117,17 +118,18 @@ async function visitRecords(dirs: CustodyDirs, visit: (record: Unfinished, base:
   }
 }
 
-/** Everything that killed commands left, for a command that only looks. */
-export async function leftovers(dirs: CustodyDirs): Promise<Leftover[]> {
+/** Everything that killed commands left, for a command that only looks. With `sure` it waits for a running command, and never answers without having looked. */
+export async function leftovers(dirs: CustodyDirs, sure = false): Promise<Leftover[]> {
   const found: Leftover[] = [];
   await visitRecords(dirs, async (record, base) => { const left = await leftoverOf(dirs, record, base); if (left) found.push(left); }, path => found.push({ kind: 'record', path, keep: 'unreadable' }));
-  const store = join(dirs.home, 'custody.lock'), lock = existsSync(store) ? acquireNativeLockSync(store, { timeoutMs: 0 }) : null;
-  // While another command holds the store, a new one may be on its way.
-  if (lock) try {
-    const staged = stagedLeft(dirs).filter(({ only }) => only.length > 0);
+  const store = join(dirs.home, 'custody.lock'), isMade = existsSync(store), lock = isMade ? acquireNativeLockSync(store, { timeoutMs: sure ? LOCK_WAIT_MS : 0 }) : null;
+  // While another command holds the store, a new one may be on its way. Every command makes the lock first, so none runs without it.
+  if (isMade && !lock && sure) throw custodyError('custody_not_protected', 'Another custody command is running, so nothing is known about what it writes.', { next: 'Run the check again when no other custody command is running.', reason: 'changed_during_check' });
+  if (lock || !isMade) try {
+    const staged = (await stagedLeft(dirs)).filter(({ only }) => only.length > 0);
     for (const { folder } of staged) found.push({ kind: 'encrypted_files', path: folder, keep: null });
     for (const key of unpublishedKeys(dirs)) { const at = await keyLeftAt(key); if (at) found.push({ kind: 'machine_key', path: key.path, keep: staged.some(({ folder }) => folder === join(dirs.home, key.store)) ? 'needed' : key.away ? key.away : at === 'cut_off' ? at : key.beside ? null : 'other_disk' }); }
-  } finally { lock.release(); }
+  } finally { lock?.release(); }
   return found;
 }
 

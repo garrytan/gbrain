@@ -9,6 +9,7 @@ import { describeStorage, listStorage, whereIs } from '../src/core/custody/bundl
 import { __setChangeStepForTest } from '../src/core/custody/change.ts';
 import { readInputFile } from '../src/core/custody/entries.ts';
 import { configuredDestination, configuredTarget } from '../src/core/custody/places.ts';
+import { acquireNativeLockSync } from '../src/core/persistence/native-lock.ts';
 import type { StorageBackend } from '../src/core/storage.ts';
 import { S3Storage } from '../src/core/storage/s3.ts';
 import { SupabaseStorage } from '../src/core/storage/supabase.ts';
@@ -150,14 +151,17 @@ describe('storage on this machine never counts as off the machine', () => {
     const m = machine(), aws = join(m.root, 'aws-config');
     writeFileSync(aws, '[default]\nregion = us-east-1\n[profile here]\nendpoint_url = http://127.0.0.1:9000\n[profile split]\nservices = mine\n[services mine]\ns3 =\n  endpoint_url = http://localhost:9001\n');
     for (const [more, destination] of [
-      [{ AWS_ENDPOINT_URL_S3: 'http://127.0.0.1:9000' }, 's3:127.0.0.1:9000/bucket'], [{ AWS_ENDPOINT_URL: 'http://localhost:9000' }, 's3:localhost:9000/bucket'],
-      [{ AWS_CONFIG_FILE: aws, AWS_PROFILE: 'here' }, 's3:127.0.0.1:9000/bucket'], [{ AWS_CONFIG_FILE: aws, AWS_PROFILE: 'split' }, 's3:localhost:9001/bucket'],
+      [{ AWS_ENDPOINT_URL_S3: 'http://127.0.0.1:9000' }, 's3:127.0.0.1:9000/bucket'], [{ AWS_ENDPOINT_URL: 'http://localhost:9000' }, 's3:bucket.localhost:9000/bucket'],
+      [{ AWS_CONFIG_FILE: aws, AWS_PROFILE: 'here' }, 's3:127.0.0.1:9000/bucket'], [{ AWS_CONFIG_FILE: aws, AWS_PROFILE: 'split' }, 's3:bucket.localhost:9001/bucket'],
     ] as const) {
       expect([more, await settings(m, {}, more, configuredTarget)]).toMatchObject([more, { remote: false, destination }]);
-      expect(await settings(m, {}, more, configuredDestination)).toBe(null);
+      expect(await settings(m, {}, more, configuredDestination)).toEqual({ destination: null, note: null });
       expect(await settings(m, { endpoint: 'https://192.0.2.10' }, more, configuredTarget)).toMatchObject({ remote: true, destination: 's3:192.0.2.10/bucket' });
-      expect(await settings(m, { endpoint: 'https://192.0.2.10' }, more, configuredDestination)).toBe('s3:192.0.2.10/bucket');
+      expect(await settings(m, { endpoint: 'https://192.0.2.10' }, more, configuredDestination)).toEqual({ destination: 's3:192.0.2.10/bucket', note: null });
     }
+    // The name that gets the request has the bucket in front, so that one is looked up.
+    expect(await settings(m, {}, { AWS_ENDPOINT_URL: 'http://store.invalid:9000' }, configuredTarget)).toMatchObject({ remote: false, destination: 's3:bucket.store.invalid:9000/bucket' });
+    expect(await settings(m, {}, {}, configuredDestination)).toMatchObject({ destination: 's3:bucket.s3.us-east-1.amazonaws.com/bucket' });
   });
 
   test('a name that cannot be looked up does not count either, unless a proxy looks it up, and the answer says so', async () => {
@@ -165,6 +169,9 @@ describe('storage on this machine never counts as off the machine', () => {
     const lost = await settings(m, at, {}, configuredTarget), proxied = await settings(m, at, { HTTPS_PROXY: 'http://192.0.2.1:3128' }, configuredTarget);
     expect([lost!.remote, lost!.note!.includes('does not count'), proxied!.remote, proxied!.note!.includes('a proxy is set')]).toEqual([false, true, true, true]);
     await m.init(); await put(m, 'one', 'one');
+    const looks = async (command: string[], more: Record<string, string> = {}): Promise<Answer[]> => settings(m, at, more, async () => { const asked = { target: undefined }; return [await m.run(command, asked), await m.text(command, asked)]; });
+    for (const command of [['list'], ['status'], ['status', 'one'], ['doctor']]) for (const [index, answer] of (await looks(command)).entries()) expect([command, index, (index ? answer.out : JSON.stringify(answer.json)).includes('could not look up just now')]).toEqual([command, index, true]);
+    expect((await looks(['status', '--require-protected']))[0]!.exit).toBe(1);
     for (const { remote, note } of [lost!, proxied!]) {
       const { target } = memoryStorage({ remote }), done = await m.run(['backup'], { target: { ...target, note } });
       expect([done.exit, done.json.state, done.json.note]).toEqual([0, remote ? 'uploaded' : 'exported', note]);
@@ -210,6 +217,32 @@ describe('encrypted files that a stopped command had not put in place', () => {
     await copy.run(['get', 'two', '--version', found.version_id, '--recovery-key-stdin', '--out', out], piped(key));
     expect(readFileSync(out, 'latin1')).toBe('the only copy');
   });
+
+  test('stay when they are sealed to a new recovery key that the store in the copy does not have yet', async () => {
+    const m = machine(), copy = machine(); await m.init(); await put(m, 'one', 'the only copy');
+    const next = join(m.root, 'next.key'), machineKey = m.state().machine_key.path;
+    copyAt(m, copy, 'commit'); expect((await m.run(['recovery', 'rotate', '--recovery-out', next], owner)).exit).toBe(0);
+    const key = readFileSync(next, 'utf8').trim(), start = ['init', '--start-over', '--use-existing', '--recovery-key-stdin', '--machine-key', join(copy.root, 'new.key')];
+    rmSync(m.gbrain, { recursive: true }); rmSync(machineKey);
+    await copy.run(['auto-backup', 'off']);
+    const { previous_folder: folder } = (await copy.run(start, piped(key))).json;
+    await restore(copy, [folder], key);
+    const [found] = copy.state().unverified, out = join(copy.root, 'one');
+    await copy.run(['get', 'one', '--version', found.version_id, '--recovery-key-stdin', '--out', out], piped(key));
+    expect(readFileSync(out, 'latin1')).toBe('the only copy');
+  });
+
+  test('fail the strict check also when the copy has no lock file, or another command holds it', async () => {
+    const m = machine(), copy = machine(); await m.init();
+    copyAt(m, copy, 'commit'); await put(m, 'two', 'the only copy');
+    const lock = join(copy.gbrain, 'custody.lock'); rmSync(lock, { force: true });
+    const done = await strict(copy);
+    expect([done.exit, done.json.leftovers.map((item: any) => item.kind), existsSync(lock)]).toEqual([1, ['encrypted_files'], false]);
+    expect((await copy.run(['status'])).json.leftovers.length).toBe(1);
+    const empty = machine(); await empty.init(); expect((await strict(empty)).exit).toBe(0);
+    const held = acquireNativeLockSync(join(empty.gbrain, 'custody.lock'), { timeoutMs: 0 });
+    try { expect((await strict(empty)).json).toMatchObject({ code: 'custody_not_protected', reason: 'changed_during_check' }); } finally { held!.release(); }
+  }, 30_000);
 
   test('go when the store has the same version undamaged, and never take a file of someone else with them', async () => {
     const m = machine(); await m.init(); await put(m, 'one', 'one');

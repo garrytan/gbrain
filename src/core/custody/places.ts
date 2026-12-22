@@ -78,22 +78,24 @@ export async function destinationRules(dirs: CustodyDirs, open: OpenEngine | nul
 }
 
 const configuredStorage = (config: GBrainConfig | null) => config?.storage as (StorageConfig & { prefix?: string }) | undefined;
-/** Without an address in the settings, the S3 client takes one from the environment or from an AWS profile. A link that it signs names that one, and signing asks nobody. */
-async function addressed<T extends StorageConfig>(config: T): Promise<T> {
-  if (config.backend !== 's3' || config.endpoint) return config;
-  const { protocol, host } = new URL(await (await createStorage(config)).getUrl('gbrain-custody'));
-  return { ...config, endpoint: `${protocol}//${config.bucket && host.startsWith(`${config.bucket}.`) ? host.slice(config.bucket.length + 1) : host}` };
+/**
+ * Without an address in the settings, the S3 client takes one from the environment or from an AWS profile, and can put the
+ * bucket in front of it, which may lead somewhere else. A link that it signs names the final one, and signing asks nobody.
+ */
+async function addressOf(config: StorageConfig): Promise<string | undefined> {
+  return config.backend !== 's3' || config.endpoint ? config.endpoint : new URL(await (await createStorage(config)).getUrl('gbrain-custody')).origin;
 }
 async function placeOf({ prefix, ...rest }: StorageConfig & { prefix?: string }): Promise<{ destination: string; where: Awaited<ReturnType<typeof whereIs>> }> {
-  const config = await addressed(rest), { destination, remote } = describeStorage(config);
+  const config = { ...rest, endpoint: await addressOf(rest) }, { destination, remote } = describeStorage(config);
   return { destination: prefix ? `${destination}/${prefix}` : destination, where: remote ? await whereIs(config) : 'here' };
 }
 /** Its name only, for a command that just looks. Null without storage, when it is on this machine, and when the settings can't be read: then no backup counts. */
-export async function configuredDestination(): Promise<string | null> {
+export async function configuredDestination(): Promise<{ destination: string | null; note: string | null }> {
   const config = configuredStorage(settings().config);
-  try { const place = config && await placeOf(config); return place && place.where !== 'here' ? place.destination : null; } catch { return null; } // silent-read-ok: storage without a place holds no backup
+  try { const place = config && await placeOf(config); return { destination: place && place.where !== 'here' ? place.destination : null, note: place?.where === 'unknown' ? NOTES.now : null }; } catch { return { destination: null, note: null }; } // silent-read-ok: storage without a place holds no backup
 }
 const NOTES = {
+  now: 'gbrain could not look up just now where the address of the storage leads, so it could not check that your backups are still off this machine. They count here as before. gbrain custody status --require-protected does not count them.',
   unknown: 'gbrain could not look up where the address of the storage leads, so this backup does not count as off this machine. Back up again when the network works.',
   proxy: 'gbrain could not look up where the address of the storage leads. It counts as off this machine because a proxy is set, which does the lookup.',
 } as const;
@@ -105,6 +107,6 @@ export async function configuredTarget(): Promise<StoreTarget | null> {
   const config = configuredStorage(all);
   if (!config) return null;
   const { prefix, ...rest } = config, { destination, where } = await placeOf(config);
-  return { storage: prefixedStorage(await createStorage({ ...rest, privateMode: true }), prefix), destination, remote: where === 'away' || where === 'proxy', ...(where in NOTES ? { note: NOTES[where as keyof typeof NOTES] } : {}) };
+  return { storage: prefixedStorage(await createStorage({ ...rest, privateMode: true }), prefix), destination, remote: where === 'away' || where === 'proxy', ...(where === 'unknown' || where === 'proxy' ? { note: NOTES[where] } : {}) };
 }
 export const storageConfigured = (): boolean => Boolean(settings().config?.storage);

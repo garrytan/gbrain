@@ -317,12 +317,16 @@ describe('a restore that does not finish', () => {
         expect([status.readable_pending, status.notices[0].code, doctor.findings.some((item: any) => item.path === folder)]).toEqual([folder, 'custody_restore_partial', true]);
         expect((await m.run(['status', '--require-protected'])).json.readable_pending).toBe(folder);
       }
+      // Saved as done: then these are the owner's files, and nothing names them any more.
+      const settled = published && m.state().readable_pending === null && existsSync(folder);
       const next = published ? await m.run(['auto-backup', 'off']) : await m.run(['init', '--recovery-out', join(m.root, 'n.key')]);
       expect([step, next.exit]).toEqual([step, 0]);
-      const left = findLeaks(m.root, values.map(item => Buffer.from(item))); expect([step, left.every(path => path.startsWith(join(folder, 'files')) && next.out.includes(path)), machineKeys(m).filter(name => join(m.keys, name) !== m.state().machine_key.path).every(name => next.out.includes(`rm -- ${join(m.keys, name)}`))]).toEqual([step, true, true]);
+      // The store that was not put in place stays, and its key with it, when it holds copies that are not stored here.
+      const waits = readdirSync(m.gbrain).some(name => name.startsWith('custody.new-') && readdirSync(join(m.gbrain, name), { recursive: true }).some(path => String(path).endsWith('.age')));
+      const left = findLeaks(m.root, values.map(item => Buffer.from(item))); expect([step, left.every(path => path.startsWith(join(folder, 'files')) && (settled || next.out.includes(path))), machineKeys(m).filter(name => join(m.keys, name) !== m.state().machine_key.path).every(name => next.out.includes(`${waits ? '' : 'rm -- '}${join(m.keys, name)}`))]).toEqual([step, true, true]);
       if (published && killedWhileWriting) expect([step, existsSync(join(folder, 'files', 'mine'))]).toEqual([step, true]);
       else expect([step, names(m)]).toEqual([step, []]);
-      expect(readdirSync(m.gbrain).filter(name => name.startsWith('custody.new-'))).toEqual([]);
+      expect([step, waits && published, readdirSync(m.gbrain).filter(name => name.startsWith('custody.new-')).length]).toEqual([step, false, waits ? 1 : 0]);
       expect(machineKeys(m)).toContain(`${m.state().machine_key.id}.key`);
       rmSync(folder, { recursive: true, force: true });
       if (published) {

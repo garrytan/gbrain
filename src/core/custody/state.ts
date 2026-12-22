@@ -292,28 +292,33 @@ function noteKey(dirs: CustodyDirs, machine_key: { id: string; path: string }, s
 }
 export const unfinishedFolder = (dirs: Pick<CustodyDirs, 'home'>): string => join(dirs.home, 'custody-unfinished');
 /**
- * The folders in which killed commands were writing encrypted files. `only` lists what is in them and not stored here,
- * undamaged. In a copied home one of those can be the only copy, because the first home may have finished the change.
+ * The folders in which killed commands were writing encrypted files. `only` lists what is in them and can't be read from
+ * this store now. In a copied home one of those can be the only copy, because the first home may have finished the change.
+ * The same version under other keys counts too, so a version is spared only when this machine's key opens it here.
  */
-export function stagedLeft(dirs: CustodyDirs): Array<{ folder: string; only: string[] }> {
+export async function stagedLeft(dirs: CustodyDirs): Promise<Array<{ folder: string; only: string[] }>> {
   const { custody, creds, home } = dirs, at = join(custody, 'staged');
   let state: CustodyState | null = null;
   try { if (storeStatus(dirs) === 'present') state = readState(dirs); } catch { /* silent-read-ok: then nothing here counts as stored */ }
   const folders = [
     ...stagedFoldersIn(dirs).filter(name => name.slice(8) !== state?.applying?.op).map(name => join(creds, name)),
     ...listFolder(at).filter(name => /^[0-9a-f]{16}$/.test(name) && name !== state?.applying?.op).map(name => join(at, name)), ...unpublishedStores(dirs).map(name => join(home, name)),
-  ];
-  if (folders.length === 0) return [];
-  const damaged = state ? damagedVersions(dirs, state) : new Set<string>(), here = new Set(state ? versionIdsOf(state).filter(id => !damaged.has(id)) : []);
+  ].map(folder => ({ folder, paths: readdirSync(folder, { recursive: true, encoding: 'utf8' }).map(name => join(folder, name)) }));
+  const versionOf = (path: string): string | undefined => /(?:^|-)(cu_[0-9a-f]{16})\.age$/.exec(basename(path))?.[1];
+  const named = new Set(folders.flatMap(({ paths }) => paths.flatMap(path => versionOf(path) ?? []))), opens = new Set<string>();
+  if (state && named.size > 0) try {
+    const session = await openStore(dirs), { openVersion } = await import('./entries.ts');
+    for (const { record, path } of storedFiles(dirs, session.state)) if (named.has(record.version_id)) try { await openVersion(session, session.machine.identity, record, path); opens.add(record.version_id); } catch { /* silent-read-ok: a version that doesn't open is not counted */ }
+  } catch { /* silent-read-ok: without the machine key nothing here counts as stored */ }
   const isSpent = (path: string): boolean => {
-    const stat = lstatSync(path), version = /(?:^|-)(cu_[0-9a-f]{16})\.age$/.exec(basename(path))?.[1];
-    return stat.isDirectory() || stat.isFile() && (stat.size === 0 || version !== undefined && here.has(version) || /^(?:state\.json(?:\.new)?|\.[0-9a-f]{64}\.tmp\..+)$/.test(basename(path)));
+    const stat = lstatSync(path);
+    return stat.isDirectory() || stat.isFile() && (stat.size === 0 || opens.has(versionOf(path) ?? '') || /^(?:state\.json(?:\.new)?|\.[0-9a-f]{64}\.tmp\..+)$/.test(basename(path)));
   };
-  return folders.map(folder => ({ folder, only: readdirSync(folder, { recursive: true, encoding: 'utf8' }).map(name => join(folder, name)).filter(path => !isSpent(path)) }));
+  return folders.map(({ folder, paths }) => ({ folder, only: paths.filter(path => !isSpent(path)) }));
 }
 /** Deletes those that hold nothing of their own. The machine key of a store that was never put in place stays, and gets a record of its own, so every command names it until the owner deletes it. */
 export async function sweepStaged(dirs: CustodyDirs): Promise<void> {
-  const spent = stagedLeft(dirs).filter(({ only }) => only.length === 0).map(({ folder }) => folder);
+  const spent = (await stagedLeft(dirs)).filter(({ only }) => only.length === 0).map(({ folder }) => folder);
   if (spent.length === 0) return;
   for (const { id, path, store } of unpublishedKeys(dirs)) if (spent.includes(join(dirs.home, store)) && await keyLeftAt({ id, path })) noteKey(dirs, { id, path }, store.slice(-16));
   for (const folder of spent) rmSync(folder, { recursive: true, force: true });

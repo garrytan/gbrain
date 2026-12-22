@@ -223,7 +223,12 @@ const notFound = (from: { unreadable: Array<{ file: string; reason: string }>; u
 const movedTo = (done: object): string[] => 'previous_folders' in done ? [`The old store was moved, unchanged, to ${(done.previous_folders as string[]).map(shellPath).join(' and ')}. Automatic backup is ${(done as { auto_backup?: boolean }).auto_backup ? 'on' : 'off'}.`] : [];
 const LOSS_HINT = ['Back up first, and keep this until you no longer need anything in it. If the owner agrees to lose it, preview again with --accept-loss.'];
 /** The storage that the settings name now, without asking it anything. */
-const storageOf = async ({ deps }: Pick<Run, 'deps'>): Promise<string | null> => deps.target !== undefined ? countedPlace(deps.target) : configuredDestination();
+const placeNow = async ({ deps }: Pick<Run, 'deps'>): Promise<{ storage: string | null; notices: Notice[] }> => {
+  if (deps.target !== undefined) return { storage: countedPlace(deps.target), notices: [] };
+  const { destination, note } = await configuredDestination();
+  return { storage: destination, notices: note ? [{ code: 'custody_backup_location_unknown', message: note }] : [] };
+};
+const storageOf = async (run: Pick<Run, 'deps'>): Promise<string | null> => (await placeNow(run)).storage;
 /** Reads a backup back from the storage in use, right before the copies here go. */
 const heldElsewhere = (run: Run): HeldElsewhere => async (state, records) => heldInStorage(await run.target().catch(() => null), state, records);
 const olderVersions = (older: readonly Older[], source: string, written = false): string[] => older.length === 0 ? [] : [
@@ -234,8 +239,8 @@ const HOME_COPY = 'A copy of .gbrain alone opens nothing. A copy of your whole h
 
 const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
   async list(run) {
-    const credentials = await listCredentials(custodyDirs(), await storageOf(run));
-    return { result: { ok: true, credentials }, text: credentials.length === 0 ? ['No credentials are stored here.'] : credentials.map(row => `${row.id}  ${row.type ?? 'unknown'}  ${row.state}${row.reason ? ` (${row.reason})` : ''}  backup: ${row.backup}  protected: ${row.protected ? 'yes' : 'no'}${row.live === 'plaintext' ? '  live: plaintext' : ''}`) };
+    const { storage, notices } = await placeNow(run), credentials = await listCredentials(custodyDirs(), storage);
+    return { result: { ok: true, credentials, notices }, text: credentials.length === 0 ? ['No credentials are stored here.'] : credentials.map(row => `${row.id}  ${row.type ?? 'unknown'}  ${row.state}${row.reason ? ` (${row.reason})` : ''}  backup: ${row.backup}  protected: ${row.protected ? 'yes' : 'no'}${row.live === 'plaintext' ? '  live: plaintext' : ''}`).concat(say(notices)) };
   },
 
   async status(run) {
@@ -244,17 +249,19 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     const scope = { scope: 'credentials_only', memory: 'not_checked' } as const;
     if (run.parsed.has('require-protected')) {
       if (id !== undefined) throw invalid('--require-protected checks every credential, so it takes no name.', { detail: { field: 'require-protected' } });
-      const left = storeStatus(dirs) === 'absent' ? await leftovers(dirs) : [];
+      const left = storeStatus(dirs) === 'absent' ? await leftovers(dirs, true) : [];
       if (left.length > 0) throw custodyError('custody_not_protected', 'A command was stopped before this gbrain home had an encrypted credential store, so nothing is protected.', { detail: { ...scope, ok: false, leftovers: left } });
       const check = await checkProtected(dirs, await run.target().catch(() => null));
       if (!check.ok) throw custodyError('custody_not_protected', 'At least one credential is not protected. This checks credentials only, and not memory.', { detail: { ...scope, ...check, ok: false } });
       return { result: { ...scope, ...check, ok: true }, text: ['Every credential is protected.', 'This checked credentials only. It did not check memory, and it does not say that this machine is safe to retire.'] };
     }
+    const { storage, notices } = await placeNow(run);
     if (id !== undefined) {
-      const row = await statusOf(dirs, requireId(id), await storageOf(run));
-      return { result: { ok: true, ...row }, text: [`${row.id}: ${row.type ?? 'unknown'}, ${row.state}`, ...row.versions.map(item => `  ${item.version_id}  ${item.role}  ${item.created_at}  origin: ${item.origin}  protected: ${item.protected ? 'yes' : 'no'}`)] };
+      const row = await statusOf(dirs, requireId(id), storage);
+      return { result: { ok: true, ...row, notices }, text: [`${row.id}: ${row.type ?? 'unknown'}, ${row.state}`, ...row.versions.map(item => `  ${item.version_id}  ${item.role}  ${item.created_at}  origin: ${item.origin}  protected: ${item.protected ? 'yes' : 'no'}`), ...say(notices)] };
     }
-    const summary = await storeSummary(dirs, await storageOf(run), storageConfigured());
+    const summary = await storeSummary(dirs, storage, storageConfigured());
+    summary.notices.push(...notices);
     if (!summary.initialized) return { result: { ok: true, ...scope, ...summary }, text: ['Encrypted credentials are not set up here. Run gbrain custody init --recovery-out <file>.'] };
     return {
       result: { ok: true, ...scope, ...summary },
@@ -267,7 +274,8 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
   },
 
   async doctor(run) {
-    const findings = await examineStore(custodyDirs(), await storageOf(run));
+    const { storage, notices } = await placeNow(run), findings = await examineStore(custodyDirs(), storage);
+    for (const { code, message } of notices) findings.push({ code, id: null, path: null, line: null, fix: message, snippet: null });
     return { result: { ok: findings.length === 0, findings }, text: findings.length === 0 ? ['No problems found.'] : findings.flatMap(item => [`${item.code}${item.id ? ` (${item.id})` : ''}`, `  fix: ${item.fix}`]), exit: findings.length === 0 ? 0 : 1 };
   },
 

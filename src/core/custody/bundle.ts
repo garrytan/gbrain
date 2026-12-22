@@ -82,7 +82,7 @@ export async function buildBundle(session: Session, signIns: number): Promise<Bu
   }
   // Someone may count on a file that no record names, and it is not in this backup.
   for (const stray of strayFiles(dirs, state)) if (stray.reason === 'unknown_copy') omitted.push({ id: isText(CREDENTIAL_ID, stray.id) ? stray.id : 'unnamed-file', version_id: null, reason: stray.reason });
-  for (const { only } of stagedLeft(dirs)) for (const _ of only) omitted.push({ id: 'unnamed-file', version_id: null, reason: 'unknown_copy' });
+  for (const { only } of await stagedLeft(dirs)) for (const _ of only) omitted.push({ id: 'unnamed-file', version_id: null, reason: 'unknown_copy' });
   entries.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : ROLE_ORDER[a.role] - ROLE_ORDER[b.role]);
   const body: BundleBody = {
     version: 1, bundle_id: newId('cb'), recovery_id: state.recovery.recovery_id, created_at: now(), origin_id: state.origin_id,

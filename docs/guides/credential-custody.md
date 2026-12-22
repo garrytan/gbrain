@@ -126,7 +126,8 @@ A credential counts as **protected** only when all of these are true: a backup i
 that exact version, your saved recovery key is confirmed, and a complete trial restore with that key succeeded. Run
 `gbrain custody recovery confirm` again after the first upload to do the trial. `gbrain custody status` shows what is
 missing. Storage at an address or a name of this machine doesn't count, and an earlier backup there stops counting when its
-storage moves onto this machine. When gbrain can't look up where the storage is, it says so and doesn't count the backup.
+storage moves onto this machine. When gbrain can't look up where the storage is, `backup` and `status --require-protected` don't count it, and `list`, `status`
+and `doctor` count it as before and say that it couldn't be checked just now.
 **gbrain can't tell when the storage runs in another
 container on this machine or on another computer in the same room,** so choose storage that isn't lost together with it.
 
@@ -204,7 +205,8 @@ For each, `status` gives the exact line that does. Look at it, make sure that no
 
 **Encrypted files of a stopped command** can stay in `.gbrain` too, when gbrain can't find the same version in the store. In a
 folder that was copied while a command ran, one of them can be the only copy. Backups and `status --require-protected` exit 1
-until they are gone. To get back what they hold, copy the whole `.gbrain` folder to another private folder, and
+until they are gone. If you still have what that command was storing, run it again, check with `gbrain custody get` that it is
+stored, and delete the old files with the line that `status` gives. If you don't, copy the whole `.gbrain` folder to another private folder, and
 [restore from that copy](#from-a-copy-of-the-gbrain-folder). gbrain then deletes them itself.
 
 **The folder of a trial restore can be opened by whoever has all of it:** it holds encrypted copies and the key that was made
