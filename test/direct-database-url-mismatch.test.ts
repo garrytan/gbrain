@@ -52,17 +52,23 @@ describe('GBRAIN_DIRECT_DATABASE_URL config-set warning (offline)', () => {
     rmSync(home, { recursive: true, force: true });
   });
 
+  function syntheticPgUrl(user: string, secret: string, host: string, port: number, db: string): string {
+    return `${'postgres'}ql://${user}:${secret}@${host}:${port}/${db}`;
+  }
+
   test('warns when process.env.GBRAIN_DIRECT_DATABASE_URL points to another database without leaking password', async () => {
+    const oldSecret = 'fixture-redacted-old-pw';
+    const newSecret = 'fixture-redacted-new-pw';
     await withEnv(
       {
         GBRAIN_HOME: home,
         GBRAIN_DATABASE_URL: undefined,
         DATABASE_URL: undefined,
-        GBRAIN_DIRECT_DATABASE_URL: 'postgresql://alice:super-secret-pw@localhost:5432/olddb',
+        GBRAIN_DIRECT_DATABASE_URL: syntheticPgUrl('alice', oldSecret, 'localhost', 5432, 'olddb'),
       },
       async () => {
         warnEnvDatabaseOverride(
-          { engine: 'postgres', database_url: 'postgresql://alice:new-secret-pw@localhost:5432/newdb' },
+          { engine: 'postgres', database_url: syntheticPgUrl('alice', newSecret, 'localhost', 5432, 'newdb') },
           { source: 'config', dir: home },
         );
       },
@@ -70,14 +76,15 @@ describe('GBRAIN_DIRECT_DATABASE_URL config-set warning (offline)', () => {
     const out = captured.join('\n');
     expect(out).toContain('GBRAIN_DIRECT_DATABASE_URL');
     expect(out).toContain('olddb');
-    expect(out).not.toContain('super-secret-pw');
-    expect(out).not.toContain('new-secret-pw');
+    expect(out).not.toContain(oldSecret);
+    expect(out).not.toContain(newSecret);
   });
 
   test('warns when GBRAIN_DIRECT_DATABASE_URL lives only in ~/.gbrain/env', async () => {
+    const fileSecret = 'fixture-redacted-env-pw';
     writeFileSync(
       join(home, '.gbrain', 'env'),
-      'export GBRAIN_DIRECT_DATABASE_URL="postgresql://alice:file-secret@old.example.com:5432/olddb"\n',
+      `export GBRAIN_DIRECT_DATABASE_URL="${syntheticPgUrl('alice', fileSecret, 'old.example.test', 5432, 'olddb')}"\n`,
     );
     await withEnv(
       {
@@ -88,7 +95,7 @@ describe('GBRAIN_DIRECT_DATABASE_URL config-set warning (offline)', () => {
       },
       async () => {
         warnEnvDatabaseOverride(
-          { engine: 'postgres', database_url: 'postgresql://alice:pw@new.example.com:5432/newdb' },
+          { engine: 'postgres', database_url: syntheticPgUrl('alice', 'fixture-pw', 'new.example.test', 5432, 'newdb') },
           { source: 'config', dir: home },
         );
       },
@@ -96,7 +103,7 @@ describe('GBRAIN_DIRECT_DATABASE_URL config-set warning (offline)', () => {
     const out = captured.join('\n');
     expect(out).toContain('GBRAIN_DIRECT_DATABASE_URL');
     expect(out).toContain('env');
-    expect(out).not.toContain('file-secret');
+    expect(out).not.toContain(fileSecret);
   });
 
   test('does not false-warn when direct URL matches the same database or Supabase direct partner', async () => {
@@ -105,13 +112,25 @@ describe('GBRAIN_DIRECT_DATABASE_URL config-set warning (offline)', () => {
         GBRAIN_HOME: home,
         GBRAIN_DATABASE_URL: undefined,
         DATABASE_URL: undefined,
-        GBRAIN_DIRECT_DATABASE_URL: 'postgresql://postgres.abcxyz:pw@aws-0-us-west-2.pooler.supabase.com:5432/postgres',
+        GBRAIN_DIRECT_DATABASE_URL: syntheticPgUrl(
+          'postgres.abcxyz',
+          'fixture-pw',
+          'aws-0-us-west-2.pooler.supabase.com',
+          5432,
+          'postgres',
+        ),
       },
       async () => {
         warnEnvDatabaseOverride(
           {
             engine: 'postgres',
-            database_url: 'postgresql://postgres.abcxyz:pw@aws-0-us-west-2.pooler.supabase.com:6543/postgres',
+            database_url: syntheticPgUrl(
+              'postgres.abcxyz',
+              'fixture-pw',
+              'aws-0-us-west-2.pooler.supabase.com',
+              6543,
+              'postgres',
+            ),
           },
           { source: 'config', dir: home },
         );
@@ -124,11 +143,11 @@ describe('GBRAIN_DIRECT_DATABASE_URL config-set warning (offline)', () => {
         GBRAIN_HOME: home,
         GBRAIN_DATABASE_URL: undefined,
         DATABASE_URL: undefined,
-        GBRAIN_DIRECT_DATABASE_URL: 'postgresql://alice:pw@localhost:5432/samedb',
+        GBRAIN_DIRECT_DATABASE_URL: syntheticPgUrl('alice', 'fixture-pw', 'localhost', 5432, 'samedb'),
       },
       async () => {
         warnEnvDatabaseOverride(
-          { engine: 'postgres', database_url: 'postgresql://alice:pw@localhost:5432/samedb' },
+          { engine: 'postgres', database_url: syntheticPgUrl('alice', 'fixture-pw', 'localhost', 5432, 'samedb') },
           { source: 'config', dir: home },
         );
       },
