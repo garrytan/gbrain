@@ -342,7 +342,7 @@ export async function handleDbPlaneRoutedKeys(key: string, value: string): Promi
   }
   const { configPath, isThinClient, saveConfig } = await import('../core/config.ts');
   const { readConfigFileStrict } = await import('../core/gbrain-home-guard.ts');
-  const cfg = (readConfigFileStrict(configPath) ?? {}) as Parameters<typeof saveConfig>[0] & Record<string, unknown>;
+  const cfg = (readConfigFileStrict(configPath, { emptyIsAbsent: true }) ?? {}) as Parameters<typeof saveConfig>[0] & Record<string, unknown>;
   if (isThinClient(cfg as Parameters<typeof isThinClient>[0])) {
     console.error('[config] this machine is a thin client (remote MCP) — a local database_url would conflict with the remote setup.');
     console.error('[config] To convert it to a local brain deliberately: gbrain init --url <conn> --force');
@@ -505,7 +505,7 @@ async function setFileWriteWait(cfg: GBrainConfig, value: string, saveConfig: (c
 async function loadConfigStrictForWrite() {
   const { configPath, saveConfig } = await import('../core/config.ts');
   const { readConfigFileStrict } = await import('../core/gbrain-home-guard.ts');
-  return { cfg: (readConfigFileStrict(configPath) ?? { engine: 'pglite' }) as unknown as Parameters<typeof saveConfig>[0], saveConfig };
+  return { cfg: (readConfigFileStrict(configPath, { emptyIsAbsent: true }) ?? { engine: 'pglite' }) as unknown as Parameters<typeof saveConfig>[0], saveConfig };
 }
 
 async function setFilePlaneKey(key: string, value: string, tail: string[]): Promise<void> {

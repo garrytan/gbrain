@@ -20,7 +20,7 @@
  * the file existing). A file that exists but cannot be read or parsed is
  * never rewritten: skill_resolver_config_unreadable.
  */
-import { accessSync, constants as fsConstants, existsSync, readFileSync, statSync, unlinkSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, lstatSync, readFileSync, statSync, unlinkSync } from 'node:fs';
 import { dirname, isAbsolute, join, normalize, resolve } from 'node:path';
 import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
 import { assertConfigDirWriteAllowed } from '../gbrain-home-guard.ts';
@@ -46,10 +46,12 @@ export type ResolverConfigRead = { state: 'absent'; path: string } | { state: 'o
 
 export function readResolverConfig(home: string): ResolverConfigRead {
   const path = join(home, 'config.json');
-  if (!existsSync(path)) return { state: 'absent', path };
   try {
+    if (!lstatSync(path, { throwIfNoEntry: false })) return { state: 'absent', path };
     if (statSync(path).size > CONFIG_CAP_BYTES) return { state: 'unreadable', path, why: 'it is over 1 MB' };
-    const v = JSON.parse(readFileSync(path, 'utf8')) as unknown;
+    const raw = readFileSync(path, 'utf8');
+    if (!raw.trim()) return { state: 'absent', path };
+    const v = JSON.parse(raw) as unknown;
     if (!v || typeof v !== 'object' || Array.isArray(v)) return { state: 'unreadable', path, why: 'it is not a JSON object' };
     return { state: 'ok', path, doc: v as Record<string, unknown> };
   } catch (e) {

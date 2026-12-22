@@ -79,8 +79,9 @@ On Windows, a PGLite brain with history returns `graduation_unsupported_platform
 
 1. **Auto-repair (default):** `PGLiteEngine.connect()` backs up `pg_wal/` and `pg_control` to `<dataDir>.wal-repair-backup-<ts>/` (last 3 retained), resets the WAL in place, and retries once. Afterwards run `gbrain reindex --vectors` and `gbrain doctor`. Kill switch: `GBRAIN_PGLITE_WAL_REPAIR=off`; cooldown: `GBRAIN_PGLITE_WAL_REPAIR_COOLDOWN_SECONDS` (default 3600).
 2. **Manual repair:** `gbrain pglite-repair --dry-run` (read-only), then `gbrain pglite-repair --yes` (refuses if another gbrain process holds the brain).
-3. **Rebuild (required for catalog corruption / 58P01):** `gbrain reinit-pglite` wipes and recreates the PGLite brain from your synced sources, or move `brain.pglite` aside and run `gbrain init --pglite`, `gbrain sync`, `gbrain embed`.
-4. **Switch to Postgres:** `gbrain init --supabase` or self-hosted Postgres (below). `gbrain doctor` (`pglite_data_dir`) flags recurring repairs so you know when to switch.
+3. **Blocked after a full or read-only disk:** a disk that refuses writes is reported as `disk_unwritable` and nothing is repaired. A brain an earlier release blocked that way may be healthy: free the space, then `gbrain pglite-repair --recheck` opens a temporary copy and lifts the block if the copy opens ([details](guides/troubleshooting.md#disk-unwritable)).
+4. **Rebuild (required for catalog corruption / 58P01):** `gbrain reinit-pglite` wipes and recreates the PGLite brain from your synced sources, or move `brain.pglite` aside and run `gbrain init --pglite`, `gbrain sync`, `gbrain embed`.
+5. **Switch to Postgres:** `gbrain init --supabase` or self-hosted Postgres (below). `gbrain doctor` (`pglite_data_dir`) flags recurring repairs so you know when to switch.
 
 <a id="pglite-live-serve"></a>
 ### PGLite while `gbrain serve` runs (`pglite_busy` reason `live_serve`)

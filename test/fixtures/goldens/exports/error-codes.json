@@ -220,6 +220,7 @@
     "destination_not_ready",
     "direct_database_mismatch",
     "dirty_tree",
+    "disk_unwritable",
     "doctor_alert_act",
     "doctor_alert_unknown",
     "doctor_tier_unavailable",

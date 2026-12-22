@@ -27,6 +27,7 @@ import { currentExitCode } from '../core/cli-force-exit.ts';
 import { HANDS_OFF_BRAIN_FILES, WAL_REPAIR_BACKUP_SUFFIX, WAL_REPAIR_RISK, walRepairPlan } from '../core/pglite-repair-consent.ts';
 import { consentGate } from '../core/consent-cli.ts';
 import { loadConfig, gbrainPath } from '../core/config.ts';
+import { diskUnwritableError, probeDataDirWrite } from '../core/pglite-disk.ts';
 import { acquireLock, releaseLock, LiveServeLockError, msSinceLastReap } from '../core/pglite-lock.ts';
 import {
   clearRepairFailedMarker,
@@ -34,6 +35,7 @@ import {
   readRepairFailedMarker,
   listRepairBackups,
   readRepairSidecar,
+  recheckRefusal,
   recordRepairAttempt,
   repairPgliteWal,
   validateWalRepairTarget,
@@ -47,12 +49,13 @@ interface RepairCmdOpts {
   customPath: string | null;
   help: boolean;
   legacyLock: boolean;
+  recheck: boolean;
 }
 
 class UnknownFlagError extends Error {}
 
 function parseArgs(args: string[]): RepairCmdOpts {
-  const opts: RepairCmdOpts = { dryRun: false, yes: false, jsonOutput: false, customPath: null, help: false, legacyLock: false };
+  const opts: RepairCmdOpts = { dryRun: false, yes: false, jsonOutput: false, customPath: null, help: false, legacyLock: false, recheck: false };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--dry-run') opts.dryRun = true;
@@ -72,10 +75,12 @@ function parseArgs(args: string[]): RepairCmdOpts {
     }
     else if (a === '--help' || a === '-h') opts.help = true;
     else if (a === '--legacy-lock') opts.legacyLock = true;
+    else if (a === '--recheck') opts.recheck = true;
     // Reject unknown args on a DESTRUCTIVE command (codex): silently ignoring
     // a typo like `--dry-rnu` would run a real WAL reset instead of a dry run.
     else throw new UnknownFlagError(`unknown argument: ${a}`);
   }
+  if (opts.recheck && (opts.dryRun || opts.legacyLock || opts.yes)) throw new UnknownFlagError('--recheck cannot be combined with --dry-run, --yes or --legacy-lock');
   return opts;
 }
 
@@ -94,6 +99,8 @@ Usage:
   gbrain pglite-repair --dry-run [--json] [--path <dir>]   diagnose only
   gbrain pglite-repair [--yes --expect <plan_hash>] [--json] [--path <dir>]
                                                            repair (asks first)
+  gbrain pglite-repair --recheck [--json] [--path <dir>]
+                                                           check a blocked brain
   gbrain pglite-repair --legacy-lock --dry-run [--json] [--path <dir>]
                                                            preview a legacy lock
   gbrain pglite-repair --legacy-lock [--yes --expect <plan_hash>] [--json] [--path <dir>]
@@ -108,6 +115,11 @@ Flags:
                 user_message to the user).
   --json        Machine-readable output on stdout.
   --path <dir>  Repair a specific data dir (default: the configured brain).
+  --recheck     For a brain gbrain stopped opening after a failed automatic
+                repair, when the cause may be gone (the disk was full or
+                read-only). Opens a temporary copy without repairing anything;
+                if the copy opens, gbrain uses the brain again. Needs free
+                space for the copy; the brain's own files are not changed.
   --legacy-lock Act on a lock folder (.gbrain-lock) left by an older gbrain whose
                 owner cannot be proven dead (pglite_busy reason
                 legacy_owner_unverified) instead of the WAL. The preview's
@@ -189,6 +201,7 @@ export async function runPgliteRepair(args: string[]): Promise<number> {
 
   if (opts.dryRun) {
     const repairFailed = readRepairFailedMarker(dataDir);
+    const recheckArgv = repairFailed && recheckRefusal(dataDir, repairFailed) === null ? ['gbrain', 'pglite-repair', ...(opts.customPath ? ['--path', opts.customPath] : []), '--recheck'] : null;
     if (opts.jsonOutput) {
       console.log(JSON.stringify({
         status: 'ok',
@@ -197,7 +210,7 @@ export async function runPgliteRepair(args: string[]): Promise<number> {
         validation,
         diagnosis,
         ...(validation.ok ? { plan_hash: repairPlan(dataDir, diagnosis).plan_hash, risk: REPAIR_RISK } : {}),
-        ...(repairFailed ? { repair_failed: repairFailed, note: HANDS_OFF_BRAIN_FILES } : {}),
+        ...(repairFailed ? { repair_failed: repairFailed, note: HANDS_OFF_BRAIN_FILES, ...(recheckArgv ? { recheck: { argv: recheckArgv } } : {}) } : {}),
       }));
     } else {
       console.log(`PGLite data dir: ${dataDir}`);
@@ -223,6 +236,7 @@ export async function runPgliteRepair(args: string[]): Promise<number> {
       }
       if (repairFailed) {
         console.log(`  Automatic repair failed${repairFailed.ts ? ` at ${new Date(repairFailed.ts).toISOString()}` : ''}; gbrain refuses to open this brain until a repair completes.`);
+        if (recheckArgv) console.log(`  If the disk was full or read-only then, the brain may be fine. Check a copy first (no approval needed): ${shellQuote(recheckArgv)}`);
         console.log(`  ${HANDS_OFF_BRAIN_FILES}`);
       }
     }
@@ -254,12 +268,23 @@ export async function runPgliteRepair(args: string[]): Promise<number> {
     return 1;
   }
 
+  const unwritable = probeDataDirWrite(dataDir);
+  if (unwritable) {
+    const e = diskUnwritableError(dataDir, unwritable, unwritable);
+    emitError(opts.jsonOutput, e.code, `${e.message} ${e.suggestion}`);
+    return 1;
+  }
+  if (opts.recheck && !readRepairFailedMarker(dataDir)) {
+    console.log(opts.jsonOutput ? JSON.stringify({ status: 'ok', action: 'recheck', data_dir: dataDir, blocked: false }) : `Nothing to recheck: gbrain is not refusing to open ${dataDir}.`);
+    return 0;
+  }
+
   // Consent (A4): destructive, bound to the diagnosed state (data dir + its
   // WAL segments). The approved command is `--yes --expect <plan_hash>`; a
   // bare `--yes` re-asks. The risk text names the backup and the undo.
-  process.stderr.write(`About to reset the WAL of ${dataDir} in place.\n${REPAIR_RISK}\n`);
+  if (!opts.recheck) process.stderr.write(`About to reset the WAL of ${dataDir} in place.\n${REPAIR_RISK}\n`);
   const plan = repairPlan(dataDir, diagnosis);
-  const auth = await consentGate({
+  const auth = opts.recheck || await consentGate({
     command: 'pglite-repair',
     effects: ['destructive'],
     actor: 'agent',
@@ -318,6 +343,14 @@ export async function runPgliteRepair(args: string[]): Promise<number> {
     if (!revalidation.ok) {
       emitError(opts.jsonOutput, `refused_${revalidation.reason}`, revalidation.detail);
       return 1;
+    }
+
+    if (opts.recheck) {
+      const result = await (await import('./pglite-repair-recheck.ts')).recheckBlockedBrain(dataDir);
+      if (!result.ok) { emitError(opts.jsonOutput, result.code, result.message); return 1; }
+      console.log(opts.jsonOutput ? JSON.stringify({ status: 'ok', action: 'recheck', data_dir: dataDir, blocked: false, pages: result.pages, chunks: result.chunks })
+        : `A copy of the brain opened (${result.pages} page${result.pages === 1 ? '' : 's'}), so gbrain will use ${dataDir} again. Nothing in the brain was changed.`);
+      return 0;
     }
 
     process.stderr.write(`Repairing WAL of ${dataDir} in place…\n`);

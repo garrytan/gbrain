@@ -1,0 +1,143 @@
+/**
+ * #12138: a disk that stops taking writes must not get a healthy PGLite brain marked as damaged. Real brains under a
+ * real file-size limit (`ulimit -f`, EFBIG): the WASM runtime aborts at open there exactly as it does on a torn WAL.
+ *
+ * .serial: PGLite cold starts, console patching and child processes.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
+import { runPgliteRepair } from '../src/commands/pglite-repair.ts';
+import { statusReasonForError } from '../src/commands/serve-status.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { asDiskUnwritable } from '../src/core/pglite-disk.ts';
+import { repairFailedRefusal } from '../src/core/pglite-repair-consent.ts';
+import { readRepairFailedMarker, readRepairSidecar, recordRepairAttempt, writeRepairFailedMarker } from '../src/core/pglite-repair.ts';
+import type { EngineConfig } from '../src/core/types.ts';
+
+const TIMEOUT = 120_000;
+const config = (dir: string) => ({ engine: 'pglite', database_path: dir }) as EngineConfig;
+let root = '';
+let crashed = '';
+
+/** A brain as a kill leaves it: copied while open, so its newest page is only in the WAL and the next open must write. */
+beforeAll(async () => {
+  root = mkdtempSync(join(tmpdir(), 'gbrain-full-disk-'));
+  const live = join(root, 'live', 'brain.pglite');
+  mkdirSync(dirname(live), { recursive: true });
+  const engine = new PGLiteEngine();
+  await engine.connect(config(live));
+  await engine.initSchema();
+  await engine.db.exec('CHECKPOINT');
+  await engine.putPage('notes/alice-example', { type: 'note', title: 'Alice', compiled_truth: 'only in the WAL', timeline: '' });
+  crashed = join(root, 'crashed.pglite');
+  cpSync(live, crashed, { recursive: true, filter: source => basename(source) !== '.gbrain-lock' });
+  await engine.disconnect();
+}, TIMEOUT);
+afterAll(() => { rmSync(root, { recursive: true, force: true }); });
+
+function brain(name: string): string {
+  const dir = join(root, name, 'brain.pglite');
+  cpSync(crashed, dir, { recursive: true });
+  return dir;
+}
+const siblings = (dir: string) => readdirSync(dirname(dir)).filter(name => /repair|recheck/.test(name));
+const files = (dir: string) => Object.fromEntries(readdirSync(dir, { recursive: true, withFileTypes: true })
+  .filter(e => e.isFile() && !e.parentPath.includes('.gbrain-lock'))
+  .map(e => [join(e.parentPath, e.name).slice(dir.length), Bun.hash(readFileSync(join(e.parentPath, e.name))).toString()]));
+function damageWal(dir: string): void {
+  for (const name of readdirSync(join(dir, 'pg_wal')).filter(f => /^[0-9A-F]{24}$/.test(f))) writeFileSync(join(dir, 'pg_wal', name), Buffer.alloc(16 * 1024 * 1024, 0xff));
+}
+/** What the old release left behind: a failed, undone automatic repair and the block. */
+function block(dir: string): void {
+  const backup = `${dir}.wal-repair-backup-1`;
+  mkdirSync(backup);
+  recordRepairAttempt(dir, 'failed', backup);
+  writeRepairFailedMarker(dir, { ts: Date.now(), repair: 'failed-restored', backup_path: backup, detail: 'Aborted()' });
+}
+async function readAlice(dir: string): Promise<{ text: string | undefined; repaired: boolean }> {
+  const engine = new PGLiteEngine();
+  await engine.connect(config(dir));
+  try { return { text: (await engine.getPage('notes/alice-example'))?.compiled_truth, repaired: engine.walRepairReceipt !== null }; }
+  finally { await engine.disconnect(); }
+}
+async function repairCommand(...args: string[]): Promise<{ exit: number; doc: Record<string, unknown> }> {
+  const lines: string[] = [];
+  const log = console.log;
+  console.log = (...parts: unknown[]) => { lines.push(parts.join(' ')); };
+  try { return { exit: await runPgliteRepair([...args, '--json']), doc: JSON.parse(lines.at(-1)!) }; }
+  finally { console.log = log; }
+}
+
+describe('a PGLite brain on a disk that takes no writes', () => {
+  test('the open names the disk and leaves no block; with space back the brain opens with its data and no repair', async () => {
+    const dir = brain('full');
+    const script = `const { PGLiteEngine } = await import(${JSON.stringify(join(import.meta.dir, '../src/core/pglite-engine.ts'))});
+      try { await new PGLiteEngine().connect({ engine: 'pglite', database_path: ${JSON.stringify(dir)} }); console.log('{}'); }
+      catch (e) { console.log(JSON.stringify({ code: e.code, reason: e.reason, message: e.message })); }
+      process.exit(0);`;
+    const { GBRAIN_PGLITE_WAL_REPAIR: _off, ...env } = process.env;
+    const child = Bun.spawnSync(['bash', '-c', 'ulimit -f 128 && exec "$0" -e "$1"', process.execPath, script], { env, stdout: 'pipe', stderr: 'pipe', timeout: 60_000 });
+    const error = JSON.parse(child.stdout.toString().trim().split('\n').at(-1)!);
+    expect(error).toMatchObject({ code: 'disk_unwritable', reason: 'EFBIG' });
+    expect(error.message).not.toMatch(/damaged|corrupt|pglite-repair/);
+    expect(siblings(dir)).toEqual([]);
+    expect(await readAlice(dir)).toEqual({ text: 'only in the WAL', repaired: false });
+  }, TIMEOUT);
+
+  test('a lock file the disk refuses is reported as the disk, and serve answers in status-only mode', () => {
+    const error = asDiskUnwritable(Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }), '/brains/example');
+    expect(error).toMatchObject({ code: 'disk_unwritable', reason: 'ENOSPC' });
+    expect(statusReasonForError(error)).toBe('brain_unopenable');
+    const other = new Error('busy');
+    expect(asDiskUnwritable(other, '/brains/example')).toBe(other);
+  });
+
+  test('a brain that really is damaged is still repaired automatically', async () => {
+    const dir = brain('damaged');
+    damageWal(dir);
+    expect((await readAlice(dir)).repaired).toBe(true);
+  }, TIMEOUT);
+});
+
+describe('gbrain pglite-repair --recheck: the way back for a brain already blocked', () => {
+  test('a healthy blocked brain is unblocked without a repair, and its files are not touched', async () => {
+    const dir = brain('blocked');
+    block(dir);
+    const before = files(dir);
+    await expect(readAlice(dir)).rejects.toMatchObject({ code: 'confirmation_required' });
+    expect(repairFailedRefusal(dir, readRepairFailedMarker(dir)!).consent.user_message).toContain('--recheck');
+    expect(await repairCommand('--recheck', '--path', dir)).toEqual({ exit: 0, doc: { status: 'ok', action: 'recheck', data_dir: dir, blocked: false, pages: 1, chunks: 0 } });
+    expect(files(dir)).toEqual(before);
+    expect(siblings(dir).filter(name => name.includes('recheck'))).toEqual([]);
+    expect(await readAlice(dir)).toEqual({ text: 'only in the WAL', repaired: false });
+  }, TIMEOUT);
+
+  test('a damaged blocked brain stays blocked and untouched', async () => {
+    const dir = brain('blocked-damaged');
+    damageWal(dir);
+    block(dir);
+    const before = files(dir);
+    expect(await repairCommand('--recheck', '--path', dir)).toMatchObject({ exit: 1, doc: { code: 'recheck_failed' } });
+    expect(files(dir)).toEqual(before);
+    expect(readRepairFailedMarker(dir)).not.toBeNull();
+    expect(siblings(dir).filter(name => name.includes('recheck'))).toEqual([]);
+  }, TIMEOUT);
+
+  test('refuses, and is not offered, while the original WAL is still in the repair backup', async () => {
+    const dir = brain('blocked-wal-moved');
+    block(dir);
+    mkdirSync(join(readRepairSidecar(dir).episodeBackupPath!, 'pg_wal'));
+    expect(await repairCommand('--recheck', '--path', dir)).toMatchObject({ exit: 1, doc: { code: 'refused_wal_in_backup' } });
+    expect(readRepairFailedMarker(dir)).not.toBeNull();
+    expect(repairFailedRefusal(dir, readRepairFailedMarker(dir)!).consent.user_message).not.toContain('--recheck');
+  }, TIMEOUT);
+
+  test('says so when nothing is blocked, and refuses to be combined with a repair', async () => {
+    const dir = brain('open');
+    expect(await repairCommand('--recheck', '--path', dir)).toMatchObject({ exit: 0, doc: { blocked: false } });
+    expect(existsSync(`${dir}.repair-failed.json`)).toBe(false);
+    expect((await repairCommand('--recheck', '--yes', '--path', dir)).exit).toBe(2);
+  });
+});

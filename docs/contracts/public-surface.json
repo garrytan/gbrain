@@ -3179,6 +3179,7 @@
     "destination_not_ready": 1,
     "direct_database_mismatch": 1,
     "dirty_tree": 1,
+    "disk_unwritable": 1,
     "doctor_alert_act": 17,
     "doctor_alert_unknown": 18,
     "doctor_tier_unavailable": 1,

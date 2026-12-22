@@ -341,6 +341,7 @@ test/persistence-sync-company.serial.test.ts	global-state	global-state: spyOn gl
 test/persistence-sync-failures.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll; patches process stdout/stderr/console
 test/persistence-sync-options.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll; process-wide test seams __setPackLocatorForTests; spyOn globalThis.setInterval
 test/pglite-engine-disconnect.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll; R4: PGLiteEngine without an afterAll disconnect
+test/pglite-full-disk-12138.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll; R4: PGLiteEngine without an afterAll disconnect; patches console
 test/pglite-in-memory-create-retry.serial.test.ts	R2	R2: mock.module(@electric-sql/pglite) replaces modules for every file in the process
 test/pglite-reconnect.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll; R4: PGLiteEngine without an afterAll disconnect
 test/pglite-repair-command.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll; R4: PGLiteEngine without an afterAll disconnect; patches process stdout/stderr/console

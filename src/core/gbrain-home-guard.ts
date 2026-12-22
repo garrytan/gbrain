@@ -1,7 +1,7 @@
 /**
  * Guard for GBRAIN_HOME split-brain misconfigurations and fail-closed config.json reads (#12590).
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { canonicalizePathWithAncestors } from './path-confine.ts';
@@ -91,9 +91,10 @@ export function assertValidGbrainHomeForWrite(env?: NodeJS.ProcessEnv): void {
 /**
  * Fail-closed config.json reader for loadConfig(): returns null ONLY on genuine ENOENT
  * with a valid GBRAIN_HOME, and throws a GBrainError (mapped to config_error) on invalid
- * or split-brain GBRAIN_HOME, non-ENOENT read errors, or malformed/non-object JSON.
+ * or split-brain GBRAIN_HOME, non-ENOENT read errors, a link whose target is missing, or
+ * malformed/non-object JSON. `emptyIsAbsent` is for writers: an empty file holds no settings to lose.
  */
-export function readConfigFileStrict(resolveConfigPath: () => string): Record<string, unknown> | null {
+export function readConfigFileStrict(resolveConfigPath: () => string, opts: { emptyIsAbsent?: boolean } = {}): Record<string, unknown> | null {
   let cfgPath: string;
   try {
     cfgPath = resolveConfigPath();
@@ -116,6 +117,15 @@ export function readConfigFileStrict(resolveConfigPath: () => string): Record<st
     if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
       const diag = diagnoseInvalidGbrainHome();
       if (diag) throw new GBrainError(diag.message, 'Invalid GBRAIN_HOME configuration', diag.suggestion, undefined, diag.reason);
+      if (lstatSync(cfgPath, { throwIfNoEntry: false })) {
+        throw new GBrainError(
+          `Configuration file ${cfgPath} is a link to a file that is not there.`,
+          'Unreadable gbrain config.json',
+          `Reconnect the drive or restore the file ${cfgPath} points to before continuing.`,
+          undefined,
+          'config_unreadable',
+        );
+      }
       return null;
     }
     throw new GBrainError(
@@ -126,6 +136,8 @@ export function readConfigFileStrict(resolveConfigPath: () => string): Record<st
       'config_unreadable',
     );
   }
+
+  if (opts.emptyIsAbsent && !raw.trim()) return null;
 
   let parsed: unknown;
   try {

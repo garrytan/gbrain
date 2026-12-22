@@ -55,7 +55,7 @@ import {
 import type { SchemaPackManifest, PackPrimitive } from '../core/schema-pack/manifest-v1.ts';
 import { PACK_PRIMITIVES } from '../core/schema-pack/manifest-v1.ts';
 import { bundledPackPath } from '../core/schema-pack/bundled-assets.ts';
-import { gbrainPath, loadConfig, configPath, toEngineConfig, isThinClient, type GBrainConfig } from '../core/config.ts';
+import { gbrainPath, loadConfig, saveConfig, configPath, toEngineConfig, isThinClient, type GBrainConfig } from '../core/config.ts';
 import { opError } from '../core/ops/contract.ts';
 import { readDbSchemaPack } from '../core/schema-pack/best-effort.ts';
 import { sanitizeTypeForDisplay } from '../core/schema-pack/type-usage.ts';
@@ -405,8 +405,7 @@ function runUse(args: string[]): void {
   const cfg = loadConfig() ?? { engine: 'pglite' as const };
   const updated = { ...cfg, schema_pack: packName };
   const cfgPath = configPath();
-  mkdirSync(dirname(cfgPath), { recursive: true });
-  writeFileSync(cfgPath, JSON.stringify(updated, null, 2) + '\n', 'utf-8');
+  saveConfig(updated);
   console.log(`✓ Active schema pack set to: ${packName}`);
   console.log(`  Written to: ${cfgPath}`);
   console.log(`\nRun \`gbrain schema active\` to verify resolution.`);
@@ -932,10 +931,9 @@ async function runDowngradeCmd(args: string[]): Promise<void> {
     restoredTo = 'gbrain-base';
   }
   const cfg = loadConfig();
-  const updated = { ...cfg, schema_pack: restoredTo };
+  const updated = { ...cfg, schema_pack: restoredTo } as GBrainConfig;
   const path = configPath();
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify(updated, null, 2));
+  saveConfig(updated);
   if (json) {
     console.log(JSON.stringify({ schema_version: 1, downgraded_to: restoredTo }, null, 2));
     return;

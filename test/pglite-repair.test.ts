@@ -7,7 +7,8 @@
  * The real-engine regression (corrupt a real brain → connect() auto-repairs →
  * row readable) lives in test/pglite-wal-repair.serial.test.ts.
  */
-import { describe, test, expect } from 'bun:test';
+import { describe, test, expect, spyOn } from 'bun:test';
+import * as fs from 'node:fs';
 import {
   mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync,
   symlinkSync, rmSync, utimesSync,
@@ -546,5 +547,78 @@ describe('inspectPgliteDataDir', () => {
 
     recordRepairAttempt(dir, 'failed', null); // opens an episode
     expect(inspectPgliteDataDir(dir).verdict).toBe('wal-corruption-likely');
+  });
+});
+
+describe('attemptWalRepairAndRetry on a disk that takes no writes (#12138)', () => {
+  /** Every byte in and beside the data dir, so "nothing changed" covers backups, sidecars and markers too. */
+  function tree(dir: string): Record<string, string> {
+    const root = join(dir, '..');
+    return Object.fromEntries(readdirSync(root, { recursive: true, withFileTypes: true })
+      .map(e => [join(e.parentPath, e.name).slice(root.length), e.isFile() ? Bun.hash(readFileSync(join(e.parentPath, e.name))).toString() : 'dir']));
+  }
+  /** From the moment `full.on` is set, writing bytes to an open file fails with `code`, as on a full disk. */
+  async function withFullDisk<T>(code: string, on: boolean, run: (full: { on: boolean }) => Promise<T>): Promise<T> {
+    const full = { on };
+    const real = fs.writeSync;
+    const spy = spyOn(fs, 'writeSync').mockImplementation(((...args: unknown[]) => {
+      if (full.on) throw Object.assign(new Error(`${code}: injected`), { code });
+      return (real as (...a: unknown[]) => number)(...args);
+    }) as typeof fs.writeSync);
+    try { return await run(full); } finally { spy.mockRestore(); }
+  }
+  const enabled = <T>(fn: () => Promise<T>) => withEnv({ GBRAIN_PGLITE_WAL_REPAIR: undefined, GBRAIN_PGLITE_WAL_REPAIR_COOLDOWN_SECONDS: undefined }, fn);
+
+  for (const code of ['ENOSPC', 'EDQUOT', 'EFBIG', 'EROFS', 'EIO', 'EACCES', 'EPERM']) {
+    test(`${code}: no repair, no backup, no record, every file unchanged`, async () => {
+      const dir = makeLayout({ postmasterPid: true });
+      const before = tree(dir);
+      let retries = 0;
+      const attempt = await enabled(() => withFullDisk(code, true, () => attemptWalRepairAndRetry(dir, async () => { retries++; return 'x'; })));
+      expect(attempt).toEqual({ status: 'disk-unwritable', code: code as 'ENOSPC' });
+      expect(retries).toBe(0);
+      expect(tree(dir)).toEqual(before);
+    });
+  }
+
+  test('the disk fills during the repair: the brain is put back, the 16 MB attempt is dropped and nothing is recorded', async () => {
+    const dir = makeLayout();
+    const before = tree(dir);
+    const attempt = await enabled(() => withFullDisk('ENOSPC', false, full => attemptWalRepairAndRetry(dir, async () => {
+      full.on = true;
+      throw new Error('Aborted()');
+    })));
+    expect(attempt).toEqual({ status: 'disk-unwritable', code: 'ENOSPC' });
+    expect(tree(dir)).toEqual(before);
+    // With space back, a brain that still does not open gets its repair, not a cooldown.
+    expect((await enabled(() => attemptWalRepairAndRetry(dir, async () => 'db'))).status).toBe('repaired');
+  });
+
+  test('the disk fills but the brain cannot be put back: the failure and its backup stay on record', async () => {
+    const dir = makeLayout();
+    const attempt = await enabled(() => withFullDisk('ENOSPC', false, full => attemptWalRepairAndRetry(dir, async () => {
+      const foreign = join(dir, 'pg_wal', xlogFileName(1, 99n, SEG_SIZE));
+      writeFileSync(foreign, 'live-writer-bytes');
+      utimesSync(foreign, new Date(Date.now() + 60_000), new Date(Date.now() + 60_000));
+      full.on = true;
+      throw new Error('Aborted()');
+    })));
+    expect(attempt).toMatchObject({ status: 'failed', restored: false });
+    expect(existsSync(join(readRepairSidecar(dir).episodeBackupPath!, 'pg_wal'))).toBe(true);
+  });
+
+  test('a real file-size limit that stops the new WAL segment: put back byte-identical, nothing recorded', async () => {
+    const dir = makeLayout();
+    const control = makeControl();
+    control.writeUInt32LE(64 * 1024 * 1024, 228); // a 64 MB segment passes the 16 MB probe and fails the 20 MB limit below
+    control.writeUInt32LE(crc32c([control.subarray(0, 288)]), 288);
+    writeFileSync(join(dir, 'global', 'pg_control'), control);
+    const before = tree(dir);
+    const script = `const { attemptWalRepairAndRetry } = await import(${JSON.stringify(join(import.meta.dir, '../src/core/pglite-repair.ts'))});
+      console.log(JSON.stringify(await attemptWalRepairAndRetry(${JSON.stringify(dir)}, async () => 'x')));`;
+    const { GBRAIN_PGLITE_WAL_REPAIR: _off, ...env } = process.env;
+    const child = Bun.spawnSync(['bash', '-c', 'ulimit -f 20480 && exec "$0" -e "$1"', process.execPath, script], { env, stdout: 'pipe', stderr: 'pipe' });
+    expect(JSON.parse(child.stdout.toString().trim().split('\n').at(-1)!)).toEqual({ status: 'disk-unwritable', code: 'EFBIG' });
+    expect(tree(dir)).toEqual(before);
   });
 });

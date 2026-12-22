@@ -813,25 +813,14 @@ async function cmdRegistry(args: string[]): Promise<void> {
 
   if (setUrl) {
     // Persist to ~/.gbrain/config.json under skillpack.registry_url.
-    const { gbrainPath } = await import('../core/config.ts');
-    const cfgPath = gbrainPath('config.json');
-    let cfg: Record<string, unknown> = {};
-    if (existsSync(cfgPath)) {
-      try {
-        cfg = JSON.parse(readFileSync(cfgPath, 'utf-8')) as Record<string, unknown>;
-      } catch {
-        cfg = {};
-      }
-    }
-    (cfg as Record<string, unknown>).skillpack = {
+    const { configPath, saveConfig } = await import('../core/config.ts');
+    const { readConfigFileStrict } = await import('../core/gbrain-home-guard.ts');
+    const cfg: Record<string, unknown> = readConfigFileStrict(configPath, { emptyIsAbsent: true }) ?? {};
+    cfg.skillpack = {
       ...((cfg.skillpack as Record<string, unknown>) ?? {}),
       registry_url: setUrl,
     };
-    const tmp = cfgPath + '.tmp';
-    const fs = await import('fs');
-    fs.mkdirSync(require('path').dirname(cfgPath), { recursive: true });
-    fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + '\n');
-    fs.renameSync(tmp, cfgPath);
+    saveConfig(cfg as unknown as Parameters<typeof saveConfig>[0]);
     if (!json) {
       const { redactRegistryUrl: redactSetUrl } = await import('../core/skillpack/registry-client.ts');
       console.log(`Set skillpack.registry_url = ${redactSetUrl(setUrl)}`);

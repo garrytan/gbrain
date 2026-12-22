@@ -1929,6 +1929,8 @@ export function isConfigTruthy(raw: unknown): boolean {
 
 export function saveConfig(config: GBrainConfig): void {
   assertValidGbrainHomeForWrite();
+  // #12139: the rename below replaces even a file this process cannot read, so a config that exists but cannot be read throws here.
+  readConfigFileStrict(getConfigPath, { emptyIsAbsent: true });
   mkdirSync(getConfigDir(), { recursive: true });
   // Atomic write (tmp + rename): long-lived workers re-read this file per job
   // (gateway env refresh, keyed/keyless classification) — a truncate-then-write
