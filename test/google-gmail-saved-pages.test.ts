@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import { readGoogleState, writeGoogleState } from '../src/core/google/sweep-shared.ts';
 import { gbrainioRunner, type GbrainioRunResult } from '../src/core/google/gbrainio-gmail.ts';
+import { ensurePolicyState } from '../src/core/access/policy.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { upsertOpenLoop } from '../src/core/loops/loops-store.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
@@ -396,5 +397,17 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     expect([...await pagesWithAdditions(deps, pages)]).toEqual([]);
     await engine.executeRaw(`UPDATE pages SET body_storage='segmented', compiled_truth=NULL, timeline=NULL, body_bytes=10, body_generation=1 WHERE source_id=$1 AND slug=$2`, [box.id, pages[0]!.slug]);
     expect([...await pagesWithAdditions(deps, pages)]).toEqual([pages[0]!.slug]);
+  }), 120_000);
+
+  test('the first message is gone and an access rule names the page: the page keeps the name the rule covers', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [m1({ to: OWNER }), m2({ to: OWNER })]);
+    await box.sync();
+    const { slug } = await box.only();
+    await ensurePolicyState(engine, box.id);
+    await engine.executeRaw(`INSERT INTO access_rules(source_id,rule_id,prefix,readable_by,revision) VALUES($1,'r1',$2,ARRAY['member:alice-example'],1)`, [box.id, slug]);
+    await box.sync([m2({ to: OWNER })]);
+    const page = await box.only();
+    expect(page.slug).toBe(slug);
+    await box.expectTextGone(page, 'Marigolds');
   }), 120_000);
 });

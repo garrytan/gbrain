@@ -71,13 +71,14 @@ export function savedPagesRewriteTier(pages: SourceEmailPage[], thread: GmailThr
   return duplicates || pages.some((p) => holdsRemovedMessage(p, thread)) ? (listed ? 'private' : 'record') : null;
 }
 
-/** The slugs among these pages that carry more than the provider's render: a facts or takes fence, a fact, a take, a timeline entry, a tag, or a link that is not gbrain's own. A page stored in segments has no inline body to read here, so it counts as one of them. */
+/** The slugs among these pages that carry more than the provider's render: a facts or takes fence, a fact, a take, a timeline entry, a tag, a link that is not gbrain's own, or an access rule that names the page. A page stored in segments has no inline body to read here, so it counts as one of them. */
 export async function pagesWithAdditions(deps: GoogleSyncDeps, pages: SourceEmailPage[]): Promise<Set<string>> {
   if (pages.length === 0) return new Set();
   const rows = await deps.engine.executeRaw<{ slug: string }>(
     `SELECT p.slug FROM pages p
       WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.deleted_at IS NULL
-        AND (p.compiled_truth IS NULL OR strpos(p.compiled_truth, $3) > 0 OR strpos(p.compiled_truth, $4) > 0
+        AND (p.compiled_truth IS NULL OR EXISTS (SELECT 1 FROM access_rules r WHERE r.source_id = p.source_id AND r.prefix = p.slug)
+          OR strpos(p.compiled_truth, $3) > 0 OR strpos(p.compiled_truth, $4) > 0
           OR COALESCE(p.timeline, '') <> ''
           OR EXISTS (SELECT 1 FROM timeline_entries e WHERE e.page_id = p.id)
           OR EXISTS (SELECT 1 FROM tags t WHERE t.page_id = p.id)
