@@ -639,7 +639,8 @@ export interface ContentDriftBatch {
  * selectors can't re-embed them, so NULLing would strand them. S2: keyed on
  * the registry-ACTIVE column (the caller resolves it with the loud resolver).
  * The cursor and limit are inlined, not bound, so a prepared statement never
- * switches to a generic plan that scans the whole table (migration-preludes.ts).
+ * switches to a generic plan that scans the whole table (migration-preludes.ts);
+ * the text is then new per batch, so it runs unprepared (#12211).
  */
 export async function invalidateContentDriftBatch(
   inTransaction: ChunkTransactionRunner,
@@ -672,7 +673,7 @@ export async function invalidateContentDriftBatch(
             AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip') AND NOT ${budgetLimited}${srcClause}
           RETURNING 1)
         SELECT (SELECT max(id) FROM b) AS last_id, (SELECT count(*) FROM b)::int AS checked, (SELECT count(*) FROM w)::int AS drifted`);
-      const [row] = await tx.executeRaw<{ last_id: number | string | null; checked: number | string; drifted: number | string }>(text, params);
+      const [row] = await tx.executeRaw<{ last_id: number | string | null; checked: number | string; drifted: number | string }>(text, params, { prepare: false });
       return {
         checked: Number(row?.checked ?? 0),
         drifted: Number(row?.drifted ?? 0),

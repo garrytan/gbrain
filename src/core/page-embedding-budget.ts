@@ -86,6 +86,9 @@ export type PageEmbedDecision =
   | { kind: 'held'; reason: string }
   | { kind: 'grant'; grant: PageEmbedGrant };
 
+/** Wraps the write that reserves a page's spend and the grant it returns, for a caller that must know whether a hold may be left behind. */
+export type TrackReservation = (reserve: () => Promise<PageEmbedDecision>) => Promise<PageEmbedDecision>;
+
 interface BudgetRow { state: PageBudgetState; reason: string | null; embedding_signature: string | null; spent_usd: number; reserved_usd: number; stale_reservation: boolean; cap_usd: number | null }
 
 /** A segmented page (Wave B) carries `body_bytes` and no body strings; an inline page carries its body. */
@@ -152,7 +155,7 @@ export async function holdPageEmbedding(engine: Pick<BrainEngine, 'executeRaw'>,
  */
 export async function planPageEmbedding(engine: BrainEngine, page: BudgetPage,
   stale: ReadonlyArray<{ chunk_index: number; chunk_text: string }>,
-  opts: { signature?: string | null; approvedCapUsd?: number; maxMarkupRatio?: number } = {}): Promise<PageEmbedDecision> {
+  opts: { signature?: string | null; approvedCapUsd?: number; maxMarkupRatio?: number; trackReservation?: TrackReservation } = {}): Promise<PageEmbedDecision> {
   if (stale.length === 0) return { kind: 'unmetered' };
   const approved = opts.approvedCapUsd !== undefined;
   // One point read per plan: the archive's frontmatter hold marker (transcript_archive.embedding_hold) and the page's
@@ -184,29 +187,32 @@ export async function planPageEmbedding(engine: BrainEngine, page: BudgetPage,
     chunks: stale.map(chunk => ({ chunkIndex: chunk.chunk_index, costUsd: estimateCostFromChars(chunk.chunk_text.length, rate) })),
     junk: !approved && (holds.state === null || holds.state === 'open') ? await assessJunk() : null,
   };
-  let reservation = await engine.reservePageEmbedding(page.id, input);
-  if (reservation.kind === 'needs_junk') reservation = await engine.reservePageEmbedding(page.id, { ...input, junk: await assessJunk() });
-  if (reservation.kind === 'needs_junk') throw new Error(`page ${page.id}: the embedding grant asked twice for a junk verdict`);
-  if (reservation.kind !== 'grant') return reservation;
-  const { chunkIndexes, reservedUsd, deferred, capUsd, window } = reservation;
-  const grantedSet = new Set(chunkIndexes);
-  const grantedCosts = input.chunks.filter(c => grantedSet.has(c.chunkIndex)).map(c => c.costUsd);
-  const grant: PageEmbedGrant = {
-    chunkIndexes: grantedSet, reservedUsd, deferred, capUsd,
-    settle: ({ ok, completed }) => {
-      let bookedUsd = 0;
-      if (ok) {
-        if (!completed) bookedUsd = reservedUsd;
-        else if (completed.length === grantedCosts.length) {
-          bookedUsd = Math.min(reservedUsd, grantedCosts.reduce((sum, cost, i) => sum + (completed[i] ? cost : 0), 0));
-        } else {
-          bookedUsd = reservedUsd * (completed.filter(Boolean).length / Math.max(1, completed.length));
+  const reserve = async (): Promise<PageEmbedDecision> => {
+    let reservation = await engine.reservePageEmbedding(page.id, input);
+    if (reservation.kind === 'needs_junk') reservation = await engine.reservePageEmbedding(page.id, { ...input, junk: await assessJunk() });
+    if (reservation.kind === 'needs_junk') throw new Error(`page ${page.id}: the embedding grant asked twice for a junk verdict`);
+    if (reservation.kind !== 'grant') return reservation;
+    const { chunkIndexes, reservedUsd, deferred, capUsd, window } = reservation;
+    const grantedSet = new Set(chunkIndexes);
+    const grantedCosts = input.chunks.filter(c => grantedSet.has(c.chunkIndex)).map(c => c.costUsd);
+    const grant: PageEmbedGrant = {
+      chunkIndexes: grantedSet, reservedUsd, deferred, capUsd,
+      settle: ({ ok, completed }) => {
+        let bookedUsd = 0;
+        if (ok) {
+          if (!completed) bookedUsd = reservedUsd;
+          else if (completed.length === grantedCosts.length) {
+            bookedUsd = Math.min(reservedUsd, grantedCosts.reduce((sum, cost, i) => sum + (completed[i] ? cost : 0), 0));
+          } else {
+            bookedUsd = reservedUsd * (completed.filter(Boolean).length / Math.max(1, completed.length));
+          }
         }
-      }
-      return engine.settlePageEmbeddingReservation(page.id, { window, reservedUsd, bookedUsd, unpricedCalls: ok && !priced ? 1 : 0 });
-    },
+        return engine.settlePageEmbeddingReservation(page.id, { window, reservedUsd, bookedUsd, unpricedCalls: ok && !priced ? 1 : 0 });
+      },
+    };
+    return { kind: 'grant', grant };
   };
-  return { kind: 'grant', grant };
+  return opts.trackReservation ? opts.trackReservation(reserve) : reserve();
 }
 
 /**
@@ -410,7 +416,7 @@ async function pageApproveCommand(page: { slug: string; source_id?: string }, wa
  * otherwise `chunks` is the batch to embed, every candidate on an unmetered page.
  */
 export async function meterPageBatch<C extends { chunk_index: number; chunk_text: string }>(engine: BrainEngine, page: BudgetPage & { slug: string; source_id?: string },
-  candidates: readonly C[], opts: { signature?: string | null; approvedCapUsd?: number; announceHeld?: boolean }): Promise<{ grant?: PageEmbedGrant; chunks: C[] } | null> {
+  candidates: readonly C[], opts: { signature?: string | null; approvedCapUsd?: number; announceHeld?: boolean; trackReservation?: TrackReservation }): Promise<{ grant?: PageEmbedGrant; chunks: C[] } | null> {
   const decision = await planPageEmbedding(engine, page, candidates, opts);
   if (decision.kind === 'unmetered') return { chunks: [...candidates] };
   if (decision.kind === 'held') {

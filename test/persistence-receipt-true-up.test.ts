@@ -184,6 +184,44 @@ for (const kind of testBackends()) {
       expect(await engine.getConfig(COMPACTED_SWEEP_KEY)).toBe('done');
     });
 
+    /** `count` receipts as an older release compacted them, still charged the full reservation, at sequences from 5 on: 5..9 sort after 10..14 as text. */
+    async function legacyCompacted(engine: BrainEngine, count: number): Promise<string[]> {
+      const requests = await requestFixture(engine);
+      await engine.executeRaw("SELECT setval(pg_get_serial_sequence('persistence_requests','sequence'), 4)");
+      const ids: string[] = [];
+      for (let i = 0; i < count; i++) {
+        ids.push((await requests.admit(`legacy-${i}`)).id);
+        const claimed = (await claimNextWrite(engine, localHostId()))!;
+        await engine.transaction(tx => completeWrite(tx, claimed, 'failed', {}, { code: 'storage_error', message: 'generic failure' }));
+      }
+      await engine.transaction(async tx => {
+        await declarePersistenceProtocol(tx);
+        await tx.executeRaw('UPDATE persistence_requests SET intent=NULL,compacted=true,error_message=NULL,terminal_reservation=$1', [RECEIPT_RESERVATION_FLOOR]);
+        await tx.executeRaw("UPDATE persistence_counters SET terminal_bytes=$1 WHERE key='brain' OR key LIKE 'principal:%'", [RECEIPT_RESERVATION_FLOOR * count]);
+      });
+      return ids;
+    }
+    async function expectAllTruedUp(engine: BrainEngine, ids: string[]) {
+      const done = await Promise.all(ids.map(id => row(engine, id)));
+      expect(done.filter(r => Number(r.terminal_reservation) !== retainedReceiptBytes(r, { stage: 'compacted' })).map(r => Number(r.sequence))).toEqual([]);
+      for (const value of Object.values(await counters(engine))) expect(value).toBe(done.reduce((total, r) => total + Number(r.terminal_reservation), 0));
+    }
+    const sweepAll = async (engine: BrainEngine) => { for (let i = 0; i < 20; i++) if ((await sweepCompactedReservations(engine, 5)).done) return; throw new Error('the sweep did not finish'); };
+
+    check('#12181: the sweep visits every sequence in number order, so no compacted receipt keeps its reservation', async engine => {
+      const ids = await legacyCompacted(engine, 12);
+      await sweepAll(engine);
+      await expectAllTruedUp(engine, ids);
+    });
+
+    check('#12181: a brain whose earlier sweep finished is swept once more for the receipts it skipped', async engine => {
+      const ids = await legacyCompacted(engine, 6);
+      await engine.setConfig('persistence.true_up.compacted_through', 'done'); // pregate-literal: COMPACTED_SWEEP_KEY=persistence.true_up.compacted_through the earlier sweep's key is this test's input
+      await sweepAll(engine);
+      await expectAllTruedUp(engine, ids);
+      expect(await sweepCompactedReservations(engine, 5)).toEqual({ freed_bytes: 0, done: true });
+    });
+
     check('a lifecycle change recorded committed is charged its retained bytes, not 16 KiB', async engine => {
       const requests = await requestFixture(engine);
       const [writer] = await engine.executeRaw<{ id: string }>('SELECT id FROM persistence_local_writers LIMIT 1');

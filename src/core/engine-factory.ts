@@ -20,14 +20,38 @@ export async function createEngine(config: EngineConfig): Promise<BrainEngine> {
   // route to a closed engine. Concurrent multi-engine attribution remains
   // top-of-stack best-effort; the sink is fail-open, so a not-yet-migrated
   // engine never breaks a chat call. An engine opened from settings never
-  // comes through here (engine-open.ts): its sink is its own.
+  // comes through here (engine-open.ts): its sink is its own. #12783: an engine
+  // whose first connect fails drops its entry, since no caller disconnects an
+  // engine that never connected; a later connect that succeeds adds it again.
   const usageSink = makeEngineChatUsageSink(engine);
-  const deregisterUsageSink = registerChatUsageSink(usageSink, engine);
+  let deregisterUsageSink: (() => void) | undefined = registerChatUsageSink(usageSink, engine);
+  let connected = false;
+  const leaveStack = () => {
+    deregisterUsageSink?.();
+    deregisterUsageSink = undefined;
+    connected = false;
+  };
+  const origConnect = engine.connect.bind(engine);
+  engine.connect = async (...args: Parameters<BrainEngine['connect']>): Promise<void> => {
+    try {
+      await origConnect(...args);
+    } catch (error) {
+      if (!connected) leaveStack();
+      throw error;
+    }
+    connected = true;
+    deregisterUsageSink ??= registerChatUsageSink(usageSink, engine);
+  };
   const origDisconnect = engine.disconnect.bind(engine);
   engine.disconnect = async (): Promise<void> => {
-    deregisterUsageSink();
-    await usageSink.drain();
-    await origDisconnect();
+    leaveStack();
+    try {
+      await usageSink.drain();
+      await origDisconnect();
+    } finally {
+      // A connect that overlapped this close registered the engine it closed.
+      leaveStack();
+    }
   };
 
   // Rust engine shadow mode (docs/ENGINES.md "Rust engine shadow mode"): off unless `gbrain engine shadow start`

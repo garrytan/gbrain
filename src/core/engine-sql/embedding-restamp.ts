@@ -35,7 +35,8 @@ const CHUNK_GENERATION = trustedSql(chunkGenerationFilter('p', 'cc'));
  *      select pages whose every live chunk already holds a current-space vector.
  *
  * The keyset bounds and limit are inlined as validated integers so Postgres
- * never switches a prepared statement to a generic full-table scan.
+ * never switches a prepared statement to a generic full-table scan; the text
+ * is then new per window, so it runs unprepared (#12211).
  */
 export async function selectRestampWindow(
   engine: Pick<BrainEngine, 'executeRaw'>,
@@ -90,7 +91,7 @@ export async function selectRestampWindow(
     slug: string | null;
     revision: string | null;
     signature: string | null;
-  }>(windowSql.text, windowSql.params);
+  }>(windowSql.text, windowSql.params, { prepare: false });
 
   const first = windowRows[0];
   const scanned = Number(first?.scanned ?? 0);

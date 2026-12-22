@@ -3,7 +3,7 @@ import { unverifiedExtractionFragment } from '../extraction-review.ts';
 import { chunkGenerationProbe, currentTextProjectionFilter, protectedBodyFilter, protectedTakesFilter, requiresSafeChunks, safeChunksFilter } from './safe-chunks.ts';
 import { hasReadPolicy, originBackedLinkCutoffSql, originlessLinkVisibleAtCutoffSql, pageReadFilter, takeActiveAtCutoffSql, takeEffectiveTimestampSql } from './read-policy-sql.ts';
 import { ownerWidened } from './private-visibility.ts';
-import { relationshipFilterSql } from '../link-validity.ts';
+import { bindDays, relationshipFilterSql } from '../link-validity.ts';
 import { pageHasMarkedTakeSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { rankingLinkSql } from '../link-ranking-policy.ts';
 
@@ -70,7 +70,7 @@ export async function readRelationalFanout(query: ReadQuery, seeds: string[], op
       ? `p2.slug || '|' || l.link_type || '|' || w.slug`
       : `CASE WHEN l.from_page_id = w.id THEN w.slug || '|' || l.link_type || '|' || p2.slug
               ELSE p2.slug || '|' || l.link_type || '|' || w.slug END`;
-  const temporalFilter = opts?.temporal ? `AND ${relationshipFilterSql('l', { ...opts.temporal, excludePrivate: opts.excludePrivate })}` : '';
+  const temporalFilter = opts?.temporal ? `AND ${relationshipFilterSql('l', { ...opts.temporal, excludePrivate: opts.excludePrivate }, bindDays(params))}` : '';
   const recurStep = direction === 'out'
     ? 'JOIN links l ON l.from_page_id = w.id JOIN pages p2 ON p2.id = l.to_page_id'
     : direction === 'in'
@@ -122,7 +122,7 @@ export async function readRelationalFanout(query: ReadQuery, seeds: string[], op
  */
 export const CHAIN_DEGREE_SATURATION = 300;
 
-/** Integer ids inlined into SQL (never bound): see readAdjacencyBoosts for the generic-plan reason. */
+/** Integer ids inlined into SQL (never bound): see readAdjacencyBoosts for the generic-plan reason. The text is then new per id set, so Postgres runs it unprepared (#12161). */
 function inlineIds(ids: number[], label: string): string {
   return `ARRAY[${ids.map(id => {
     if (!Number.isSafeInteger(id)) throw new TypeError(`${label}: page id ${String(id)} is not an integer`);
@@ -157,7 +157,7 @@ export async function readChainHop(query: ReadQuery, frontier: number[], opts: C
     const originless = originlessLinkCutoffSql(`${a}l`, `${a}f`, `${a}t`, policy, params);
     const originBacked = originBackedCutoffSql(`${a}l`, policy, params);
     const origin = `(${originless} OR (EXISTS (SELECT 1 FROM ${byId(`${a}l.origin_page_id`)} ${a}g WHERE ${og})${originBacked}))`;
-    const live = opts.temporal ? `AND ${relationshipFilterSql(`${a}l`, { ...opts.temporal, excludePrivate: opts.excludePrivate })}` : '';
+    const live = opts.temporal ? `AND ${relationshipFilterSql(`${a}l`, { ...opts.temporal, excludePrivate: opts.excludePrivate }, bindDays(params))}` : '';
     return `SELECT f.id AS fid, ${a}l.id AS lid, ${a}l.link_type, ${a}l.from_page_id, ${a}l.to_page_id, ${a}l.origin_page_id,
         ${a}l.link_source, ${a}f.type AS from_type, ${a}t.type AS to_type, ${a}f.source_id
       FROM f CROSS JOIN LATERAL (
@@ -177,7 +177,7 @@ export async function readChainHop(query: ReadQuery, frontier: number[], opts: C
   const dg = pageReadFilter('dg', policy, params, true);
   const degOriginless = originlessLinkCutoffSql('dn', 'f', 'nb', policy, params);
   const degOriginBacked = originBackedCutoffSql('dn', policy, params);
-  const degreeLive = opts.temporal ? `AND ${relationshipFilterSql('dl', { ...opts.temporal, excludePrivate: opts.excludePrivate })}` : '';
+  const degreeLive = opts.temporal ? `AND ${relationshipFilterSql('dl', { ...opts.temporal, excludePrivate: opts.excludePrivate }, bindDays(params))}` : '';
   const ev = pageReadFilter('ev', policy, params, true);
   // GST-3058: the owner's own direct remote call reads the stored context (ownerWidened); one whose credential names a holders list still skips takes-bearing evidence.
   const textGate = !requiresSafeChunks(policy) ? ''
