@@ -2,7 +2,6 @@
  * #13162: a converted document keeps the values and text a person sees in it.
  *
  * XLSX: a date cell stores a serial number; only its number format in `xl/styles.xml` says it is a date.
- * CSV: spreadsheet programs separate fields with `;` where the decimal separator is a comma.
  * PPTX: SmartArt text sits in `ppt/diagrams/dataN.xml`, not in the slide.
  * DOCX: the id of a heading style is localized; its name in `word/styles.xml` is not.
  */
@@ -102,11 +101,23 @@ describe('XLSX dates, times, durations and percentages', () => {
   test('date with time, time of day, and seconds only when there are any', async () => {
     expect(await cellsOf([
       [22, 46098.60416666666], ['yyyy\\-mm\\-dd\\ hh:mm:ss', 46098.60420138889], [22, 46098], [14, 46098.60416666666],
-      [20, 0.375], [18, 0.75], ['h:mm AM/PM', 0.5], [21, 0.99999999],
+      [20, 0.375], [18, 0.75], ['h:mm AM/PM', 0.5],
     ])).toEqual([
       '2026-03-17 14:30', '2026-03-17 14:30:03', '2026-03-17 00:00', '2026-03-17 14:30',
-      '09:00', '18:00', '12:00', '1900-01-01 00:00',
+      '09:00', '18:00', '12:00',
     ]);
+  });
+
+  test('a moment just before midnight stays on its own day', async () => {
+    const late = 46112.99999884259;
+    expect(await cellsOf([
+      [14, late], ['yyyy\\-mm\\-dd\\ hh:mm:ss', late], ['yyyy\\-mm\\-dd\\ hh:mm:ss.000', late], [21, 0.99999999],
+      [22, 46112.99999999999], [14, 46112.99999999999], [22, 46098.99998842593], [20, 0.33333],
+    ])).toEqual([
+      '2026-03-31 23:59:59', '2026-03-31 23:59:59', '2026-03-31 23:59:59.9', '23:59:59',
+      '2026-04-01 00:00', '2026-04-01', '2026-03-17 23:59:59', '08:00',
+    ]);
+    expect(await cellsOf([[14, 44650.99999884259]], DATE_1904)).toEqual(['2026-03-31 23:59:59']);
   });
 
   test('durations run past 24 hours, and minutes with seconds are never read as hours', async () => {
@@ -192,87 +203,35 @@ describe('XLSX dates, times, durations and percentages', () => {
     }
   });
 
+  test('a comment naming the element after the cell formats does not hide their cost', async () => {
+    for (const inert of ['<!-- <cellStyles> follows -->', '<!-- <x:cellStyles/> -->']) {
+      const bytes = buildSyntheticXlsx({
+        stylesXml: stylesXml([0, ...Array.from({ length: 1_200 }, () => 14)]).replace('<numFmts>', `${inert}<numFmts>`),
+        sheets: [{ name: 'Data', rowsXml: '<row r="1"><c s="1"><v>46098</v></c></row><row r="2"><c><v>12</v></c></row>' }],
+      });
+      const result = await convert(bytes, 'data.xlsx', { maxXmlNodes: 1_000 });
+      expect(result.truncatedReason).toBe('xml_budget (number formats)');
+      expect(result.markdown).toContain('| 46098 |');
+      expect(result.markdown).toContain('| 12 |');
+    }
+  });
+
+  test('control: a comment before the cell formats does not switch them off', async () => {
+    const bytes = buildSyntheticXlsx({
+      stylesXml: stylesXml([0, 14]).replace('<numFmts>', '<!-- <cellStyles> follows --><numFmts>'),
+      sheets: [{ name: 'Data', rowsXml: '<row r="1"><c s="1"><v>46098</v></c></row>' }],
+    });
+    const result = await convert(bytes, 'data.xlsx');
+    expect(result.truncated).toBe(false);
+    expect(result.markdown).toContain('| 2026-03-17 |');
+  });
+
   test('a DOCTYPE in the styles part is refused', async () => {
     const bytes = buildSyntheticXlsx({
       stylesXml: `${HEAD}<!DOCTYPE x [<!ENTITY a "b">]><styleSheet xmlns="${S_NS}"/>`,
       sheets: [{ name: 'Data', rowsXml: '<row r="1"><c><v>1</v></c></row>' }],
     });
     await expect(convert(bytes, 'data.xlsx')).rejects.toMatchObject({ code: 'document_unreadable' });
-  });
-});
-
-describe('CSV delimiter', () => {
-  const csv = async (text: string, filename = 'prices.csv') => {
-    const { markdown, truncated } = await convert(Buffer.from(text, 'utf8'), filename);
-    expect(truncated).toBe(false);
-    return bodyLines(markdown).filter((line) => !/^\| ---/.test(line));
-  };
-
-  test('semicolon fields keep their decimal commas', async () => {
-    expect(await csv('Product;Net price;Tax\r\nWidget A;12,50;2,50\r\nWidget B;8,00;1,60\r\n'))
-      .toEqual(['| Product | Net price | Tax |', '| Widget A | 12,50 | 2,50 |', '| Widget B | 8,00 | 1,60 |']);
-  });
-
-  test('a file without a header, where the comma also cuts evenly', async () => {
-    expect(await csv('1,50;2,50\n3,00;4,10\n')).toEqual(['| 1,50 | 2,50 |', '| 3,00 | 4,10 |']);
-    expect(await csv('A;"1,50"\nB;"2,50"\n')).toEqual(['| A | 1,50 |', '| B | 2,50 |']);
-    expect(await csv('"Doe, Jane";1,50\n"Roe, Max";2,75\n')).toEqual(['| Doe, Jane | 1,50 |', '| Roe, Max | 2,75 |']);
-    expect(await csv('A;"3, ""new"""\nB;"4, used"\n')).toEqual(['| A | 3, "new" |', '| B | 4, used |']);
-  });
-
-  test('control: a comma file whose quoted fields begin and end with semicolons', async () => {
-    expect(await csv('"a;",";b"\n"c;",";d"\n')).toEqual(['| a; | ;b |', '| c; | ;d |']);
-    expect(await csv('"a;b,c",1\n"d;e,f",2\n')).toEqual(['| a;b,c | 1 |', '| d;e,f | 2 |']);
-  });
-
-  test('a row shorter than the rest does not make either delimiter cut through quoted fields', async () => {
-    expect(await csv('Code,"Name; Label",Comment\nA,"Red; blue"\nB,"Green; gold",OK\n'))
-      .toEqual(['| Code | Name; Label | Comment |', '| A | Red; blue |  |', '| B | Green; gold | OK |']);
-    expect(await csv('Item;"Price, EUR";Notes\nA;"12,50";paid\nTotal;"28,25"\n'))
-      .toEqual(['| Item | Price, EUR | Notes |', '| A | 12,50 | paid |', '| Total | 28,25 |  |']);
-  });
-
-  test('a quoted field late in the file still decides', async () => {
-    const lines = await csv(`${'Doe, Jane;1,50\n'.repeat(101)}"Roe, Max; Jr";2,50\n`);
-    expect(lines[0]).toBe('| Doe, Jane | 1,50 |');
-    expect(lines.at(-1)).toBe('| Roe, Max; Jr | 2,50 |');
-  });
-
-  test('quoted semicolons, blank lines, a title line and a short total row', async () => {
-    expect(await csv('Report 2026\n\nProduct;Net;Tax\n"Widget; blue";12,50;2,50\nWidget B;8,00;1,60\nTotal;20,50\n')).toEqual([
-      '| Report 2026 |  |  |', '|  |  |  |', '| Product | Net | Tax |', '| Widget; blue | 12,50 | 2,50 |',
-      '| Widget B | 8,00 | 1,60 |', '| Total | 20,50 |  |',
-    ]);
-  });
-
-  test('a `sep=` first line names the delimiter and is not a row', async () => {
-    expect(await csv('sep=;\r\nItem;Price\r\nA;1,50\r\n')).toEqual(['| Item | Price |', '| A | 1,50 |']);
-    expect(await csv('sep=,\nItem,Tags\nA,x;y\n')).toEqual(['| Item | Tags |', '| A | x;y |']);
-  });
-
-  test('more columns than the output keeps', async () => {
-    const row = Array.from({ length: 150 }, (_, i) => `${i},5`).join(';');
-    const { markdown, truncatedReason } = await convert(Buffer.from(`${row};notes, more\n${row};other\n`), 'wide.csv');
-    expect(truncatedReason).toBe('max_cols (100)');
-    expect(markdown).toStartWith('| 0,5 | 1,5 |');
-  });
-
-  test('a file longer than the sampled part', async () => {
-    const lines = await csv(`Name;Price\n${'Widget;12,50\n'.repeat(9_000)}`);
-    expect(lines).toHaveLength(9_001);
-    expect(new Set(lines.slice(1))).toEqual(new Set(['| Widget | 12,50 |']));
-  });
-
-  test('control: comma-separated files with semicolons in their text still split on commas', async () => {
-    expect(await csv('Product,Notes\nWidget A,red; blue; green\nWidget B,"plain; matte, new"\n'))
-      .toEqual(['| Product | Notes |', '| Widget A | red; blue; green |', '| Widget B | plain; matte, new |']);
-    expect(await csv('A,red;blue\nB,black;white\n')).toEqual(['| A | red;blue |', '| B | black;white |']);
-    expect(await csv('Team,Members (a;b)\nCore,x;y\n')).toEqual(['| Team | Members (a;b) |', '| Core | x;y |']);
-  });
-
-  test('control: one column of prose and tab-separated files are not split on semicolons', async () => {
-    expect(await csv('Notes\nred; blue\ngreen; yellow\n')).toEqual(['| Notes |', '| red; blue |', '| green; yellow |']);
-    expect(await csv('Item\tPrice\nA;B\t1,50\n', 'prices.tsv')).toEqual(['| Item | Price |', '| A;B | 1,50 |']);
   });
 });
 
@@ -478,7 +437,6 @@ for (const kind of testBackends()) describe(`capture and import store what the d
     else { engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema(); }
     fs.writeFileSync(path.join(dir, 'renewals.xlsx'), workbookOf([[14, 46098], [22, 46098.60416666666], [46, 1.09375], [9, 0.25]]));
     fs.writeFileSync(path.join(dir, 'renewals-mac.xlsx'), workbookOf([[14, 44636]], DATE_1904));
-    fs.writeFileSync(path.join(dir, 'prices.csv'), 'Product;Net price;Tax\nWidget A;12,50;2,50\n');
     fs.writeFileSync(path.join(dir, 'launch.pptx'), buildSyntheticPptx({
       slides: [{ id: 1, slideXml: slideXml('Launch steps', smartArtFrame('rIdD1')), diagrams: [{ relId: 'rIdD1', dataXml: dataModel(point('1', 'Collect feedback')) }] }],
     }));
@@ -498,7 +456,6 @@ for (const kind of testBackends()) describe(`capture and import store what the d
   const expected: Array<[file: string, slug: string, text: string]> = [
     ['renewals.xlsx', 'renewals-xlsx', '| acme-example | 2026-03-17 | 2026-03-17 14:30 | 26:15 | 25% |'],
     ['renewals-mac.xlsx', 'renewals-mac-xlsx', '| acme-example | 2026-03-17 |'],
-    ['prices.csv', 'prices-csv', '| Widget A | 12,50 | 2,50 |'],
     ['launch.pptx', 'launch-pptx', '- Collect feedback'],
     ['plan.docx', 'plan-docx', '# Project plan'],
   ];

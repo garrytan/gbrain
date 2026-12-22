@@ -220,7 +220,8 @@ export function renderXlsxNumber(
   if (section.kind !== 'duration' && section.kind !== 'moment') return stored;
 
   const unit = section.fraction ? 1 : 1_000;
-  const totalMs = Math.round((Math.abs(value) * MS_PER_DAY) / unit) * unit;
+  const exactMs = Math.abs(value) * MS_PER_DAY;
+  const totalMs = Math.round(exactMs / unit) * unit;
   if (!Number.isSafeInteger(totalMs)) return stored;
 
   if (section.kind === 'duration') {
@@ -228,8 +229,9 @@ export function renderXlsxNumber(
   }
   if (value < 0) return stored;
 
-  const day = Math.floor(totalMs / MS_PER_DAY);
-  const clockMs = totalMs % MS_PER_DAY;
+  // Whole milliseconds absorb the noise of a stored fraction; rounding to the second must not reach the next day.
+  const day = Math.floor(Math.round(exactMs) / MS_PER_DAY);
+  const clockMs = Math.min(totalMs - day * MS_PER_DAY, MS_PER_DAY - unit);
   // Day 0 of the 1900 system is no calendar day, and a time-only format has none in either system.
   if (day === 0 && !(date1904 && section.calendar)) {
     return section.clock || clockMs > 0 ? renderClock(clockMs, section.clock && !section.hours) : stored;

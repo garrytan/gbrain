@@ -122,7 +122,9 @@ export function readAuxiliaryPart(
   const nodesLeft = budget?.remainingXmlNodes() ?? limits.maxXmlNodes;
   const textBytesLeft = limits.maxXmlTextBytes - (budget?.xmlTextBytes ?? 0);
   const stopAt = opts.stopBefore ? raw.toString('latin1').search(opts.stopBefore.openingTag) : -1;
-  const end = stopAt === -1 ? raw.length : stopAt;
+  // A comment can name the tag before the real one, so the whole part is counted when there is one.
+  const inert = raw.indexOf('<!');
+  const end = stopAt === -1 || (inert !== -1 && inert < stopAt) ? raw.length : stopAt;
   if (end > textBytesLeft * opts.budgetShare || countXmlElements(raw, end) > nodesLeft * opts.budgetShare) {
     return { status: 'over_budget' };
   }

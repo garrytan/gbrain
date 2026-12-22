@@ -19,13 +19,11 @@ function parseDelimitedRows(
   delimiter: string,
   maxRows: number,
   maxCols: number,
-): { rows: string[][]; brokenQuotes: boolean; truncatedReason?: string } {
+): { rows: string[][]; truncatedReason?: string } {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = '';
   let inQuotes = false;
-  let quoteClosed = false;
-  let brokenQuotes = false;
   let truncatedReason: string | undefined;
   let colCapped = false;
   let i = 0;
@@ -38,7 +36,6 @@ function parseDelimitedRows(
       colCapped = true;
     }
     field = '';
-    quoteClosed = false;
   };
 
   const pushRow = (): boolean => {
@@ -66,7 +63,6 @@ function parseDelimitedRows(
           i += 2;
         } else {
           inQuotes = false;
-          quoteClosed = true;
           i++;
         }
       } else {
@@ -90,7 +86,6 @@ function parseDelimitedRows(
       i++;
       if (!pushRow()) break;
     } else {
-      if (ch === '"' || (quoteClosed && ch.trim())) brokenQuotes = true;
       field += ch;
       i++;
     }
@@ -103,52 +98,8 @@ function parseDelimitedRows(
     truncatedReason = `max_cols (${maxCols})`;
   }
 
-  return { rows, brokenQuotes, ...(truncatedReason ? { truncatedReason } : {}) };
+  return { rows, ...(truncatedReason ? { truncatedReason } : {}) };
 }
-
-const DELIMITER_SAMPLE_CHARS = 64 * 1024;
-
-/**
- * Picks the field delimiter of a `.csv` file. Spreadsheet programs write `;` where the decimal
- * separator is a comma, so splitting such a file on commas cuts every amount in two. A delimiter that
- * divides most records without cutting through a quoted field beats one that cuts through any. Otherwise
- * `;` is chosen only when it divides the records more regularly than the comma does, or as regularly while
- * every unquoted comma sits between digits.
- */
-function detectCsvDelimiter(text: string): ',' | ';' {
-  if (!text.includes(';')) return ',';
-  const clipped = text.length > DELIMITER_SAMPLE_CHARS;
-  const sample = clipped ? text.slice(0, DELIMITER_SAMPLE_CHARS) : text;
-
-  /** Share of records that have the most common field count, where that count is two or more. */
-  const measure = (delimiter: string): { rows: string[][]; share: number; brokenQuotes: boolean } => {
-    const parsed = parseDelimitedRows(sample, delimiter, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY);
-    const rows = (clipped ? parsed.rows.slice(0, -1) : parsed.rows)
-      .filter((row) => row.length > 1 || row[0]!.trim().length > 0);
-    const counts = new Map<number, number>();
-    for (const row of rows) if (row.length > 1) counts.set(row.length, (counts.get(row.length) ?? 0) + 1);
-    const share = rows.length > 0 ? Math.max(0, ...counts.values()) / rows.length : 0;
-    return { rows, share, brokenQuotes: parsed.brokenQuotes };
-  };
-
-  const semicolon = measure(';');
-  const comma = measure(',');
-  if (comma.share > 0.5 && !comma.brokenQuotes && semicolon.brokenQuotes) return ',';
-  if (semicolon.share > 0.5 && !semicolon.brokenQuotes && comma.brokenQuotes) return ';';
-  if (semicolon.share === 1 && comma.share === 1) {
-    const unquoted = sample.replace(/"[^"]*"/g, '""');
-    return /,/.test(unquoted) && !/(?<!\d),|,(?!\d)/.test(unquoted) ? ';' : ',';
-  }
-  if (semicolon.share === 1) return ';';
-  if (semicolon.share <= comma.share) return ',';
-  // Neither is regular (a title line, a short total row): require a decimal comma as evidence.
-  return semicolon.rows.some((row) => row.length > 1 && row.some((field) => /^[^,]*\d,\d[^,]*$/.test(field)))
-    ? ';'
-    : ',';
-}
-
-/** The `sep=;` first line that tells a spreadsheet program the delimiter; it is not part of the table. */
-const SEPARATOR_DIRECTIVE_RE = /^"?sep=([,;|\t])"?(?:\r\n|\r|\n)/i;
 
 export class CsvConverter implements DocumentConverter {
   readonly id = 'csv';
@@ -212,11 +163,9 @@ export class CsvConverter implements DocumentConverter {
     const isTsv =
       info.extension?.toLowerCase() === '.tsv' ||
       info.mimetype?.toLowerCase() === MIME_TSV;
-    const directive = isTsv ? null : SEPARATOR_DIRECTIVE_RE.exec(text);
-    const table = directive ? text.slice(directive[0].length) : text;
-    const delimiter = isTsv ? '\t' : (directive?.[1] ?? detectCsvDelimiter(table));
+    const delimiter = isTsv ? '\t' : ',';
     const { rows, truncatedReason } = parseDelimitedRows(
-      table,
+      text,
       delimiter,
       limits.maxCsvRows,
       limits.maxCsvCols,
