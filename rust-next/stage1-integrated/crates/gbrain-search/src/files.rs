@@ -126,6 +126,19 @@ impl Handle {
         self.file.read_exact_at(buf, at)
     }
 
+    /// Reads the file to its end and keeps nothing, so that the system has it in memory.
+    pub fn read_ahead(&self) -> io::Result<()> {
+        let (mut buf, mut at) = (vec![0; 1 << 20], 0);
+        loop {
+            match self.file.read_at(&mut buf, at) {
+                Ok(0) => return Ok(()),
+                Ok(n) => at += n as u64,
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
     pub fn write_at(&self, data: &[u8], at: u64) -> io::Result<()> {
         self.dir.step(&self.name, &Step::Write { at, data })?;
         self.file.write_all_at(data, at)

@@ -121,6 +121,13 @@ impl Indexes {
         self.checked.store(true, SeqCst);
     }
 
+    /// Reads every index file once, so that the system has them in memory. Searches after a start are slow until it does. Takes as long as
+    /// the disk needs, and holds up nothing: call it in the background after `open`.
+    pub fn read_ahead(&self) -> io::Result<()> {
+        self.text.read_ahead()?;
+        self.columns.values().try_for_each(Vectors::read_ahead)
+    }
+
     /// Returns once everything put before the call is on disk.
     pub fn flush(&self) -> io::Result<()> {
         self.text.flush()?;

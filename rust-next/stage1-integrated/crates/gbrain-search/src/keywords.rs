@@ -309,6 +309,10 @@ impl Keywords {
         self.parts().segments.iter().map(|s| s.bytes).collect()
     }
 
+    pub fn read_ahead(&self) -> io::Result<()> {
+        self.parts().segments.iter().try_for_each(|s| s.read_ahead())
+    }
+
     /// Adds a page's chunks. A newer `text_lsn` replaces what the page had, an older one changes nothing, and the same one adds what is missing.
     pub fn put(&self, page: u32, text_lsn: u64, chunks: &[(u32, &str)]) {
         let count = |(number, text): &(u32, &str)| {

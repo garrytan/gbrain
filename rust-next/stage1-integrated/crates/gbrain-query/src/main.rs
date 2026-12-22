@@ -293,6 +293,8 @@ fn serve(dir: &Path, idle: u64) -> Result<()> {
     std::io::stdout().flush()?;
     std::thread::scope(|threads| {
         let (brain, activity, socket) = (&brain, &activity, &socket);
+        // A file that can't be read shows in the answers of the searches that need it.
+        threads.spawn(|| drop(brain.indexes.read_ahead()));
         threads.spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_millis(500));

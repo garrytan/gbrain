@@ -231,6 +231,10 @@ pub fn name(id: u64) -> String {
 }
 
 impl Segment {
+    pub fn read_ahead(&self) -> io::Result<()> {
+        self.file.read_ahead()
+    }
+
     pub fn open(dir: &Dir, id: u64) -> io::Result<Self> {
         let file = dir.file(&name(id))?;
         let bad = || damaged(format!("keyword file {id:x}"));

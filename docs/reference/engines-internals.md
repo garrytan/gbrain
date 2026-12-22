@@ -2146,6 +2146,7 @@ other command refuses a `rust-next` brain with `engine_capability_missing`.
 - **Links, names and dates.** After the search, the engine takes a question apart, follows links between notes and shows the notes behind the answer
   first; `_meta.retrieval.steps` has the evidence. `GBRAIN_SEARCH_STAGES` or `search_stages` lists the stages that may run (`links`, `names`,
   `time`, `beliefs`, or `none`).
+- **Changed beliefs aren't finished.** A question about how somebody's view changed gets the notes that search finds, not the statements in order.
 - **Switching a search off.** `GBRAIN_SEARCH_ARMS` or `search_arms` in the config: `hybrid`, `keyword` or `vector`.
 - **Reranking, off unless it is named.** `GBRAIN_SEARCH_RERANK` or `search_rerank`: `llama-server-reranker:<model>`. The model reads the first 25 passages
   again. It must run on the same machine (`LLAMA_SERVER_RERANKER_BASE_URL`), or the question is refused. If it fails, the order stays as it was and
