@@ -1326,7 +1326,7 @@ async function cmdHarvest(args: string[]): Promise<void> {
       if (result.filesCopied.length)
         console.log(`  files: ${result.filesCopied.length} copied`);
       else if (result.status === 'harvested')
-        console.log('  files: 0 copied (gbrain already has every file, and harvest never replaces one)');
+        console.log('  files: 0 copied (harvest never replaces a file gbrain already has)');
       if (result.pairedSources.length)
         console.log(`  paired sources: ${result.pairedSources.join(', ')}`);
       if (result.manifestUpdated) console.log('  openclaw.plugin.json updated');
