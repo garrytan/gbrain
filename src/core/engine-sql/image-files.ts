@@ -77,6 +77,28 @@ export function isRepoOnlyFileMetadata(metadata: unknown): boolean {
   return record.storage == null && record.storage_origin === IMAGE_IMPORT_STORAGE_ORIGIN;
 }
 
+/**
+ * True when a purged image page's `files` row has no explicit backend storage
+ * lane (e.g. a pre-upgrade `{}` image row or one clobbered to `{}` by an older
+ * importer) and its `storage_path` matches the image page's own `source_path`.
+ * Routing those legacy rows to `repoBlobs` prevents `finishPagePurge` from
+ * calling `storage.delete` on an unrelated uploaded object at that key while
+ * keeping backend deletion intact for explicit `metadata.storage` attachments.
+ */
+export function isLegacyUnmarkedImageSourceFile(
+  metadata: unknown,
+  storagePath: string,
+  pageType: string | null | undefined,
+  pageSourcePath: string | null | undefined,
+): boolean {
+  if (pageType !== 'image' || !pageSourcePath) return false;
+  if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
+    const record = metadata as Record<string, unknown>;
+    if (typeof record.storage === 'string' && record.storage.length > 0) return false;
+  }
+  return normalizeImageStoragePath(storagePath).toLowerCase() === normalizeImageStoragePath(pageSourcePath).toLowerCase();
+}
+
 const UPSERT_IMAGE_ASSET_FILE_SQL = `
   INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)

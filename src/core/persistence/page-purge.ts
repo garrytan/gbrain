@@ -37,7 +37,7 @@ import type { OperationContext } from '../ops/contract.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { isEmbeddedEngine } from '../embedded-engine.ts';
-import { isRepoOnlyFileMetadata, normalizeImageStoragePath } from '../engine-sql/image-files.ts';
+import { isLegacyUnmarkedImageSourceFile, isRepoOnlyFileMetadata, normalizeImageStoragePath } from '../engine-sql/image-files.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { WriteRequest } from './model.ts';
 import { enterClaimStep, type ClaimPhaseClock } from './claim-phase.ts';
@@ -414,6 +414,8 @@ export interface PurgedPageSweep {
   derivedTombstonedClaims?: string[];
   derivedTombstonedHashes?: string[];
   derivedNeedlesTruncated?: boolean;
+  pageType?: string | null;
+  pageSourcePath?: string | null;
 }
 
 /** The stores the shared sweep touches that an older restored archive may not have yet. */
@@ -509,8 +511,14 @@ export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): 
   const repoBlobs: string[] = [];
   for (const f of files) {
     if (!f.storage_path) continue;
-    if (!isRepoOnlyFileMetadata(f.metadata)) blobs.push(f.storage_path);
-    else repoBlobs.push(f.storage_path);
+    if (
+      isRepoOnlyFileMetadata(f.metadata)
+      || isLegacyUnmarkedImageSourceFile(f.metadata, f.storage_path, input.pageType, input.pageSourcePath)
+    ) {
+      repoBlobs.push(f.storage_path);
+    } else {
+      blobs.push(f.storage_path);
+    }
   }
   return { removed, blobs, repoBlobs, missingCaches, complete };
 }
@@ -631,6 +639,8 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   const lateNeedles = needles.filter(n => !sweptSet.has(n));
   let recheck: JournalRecheck = { targets: [], tail: 0, pendingRechecked: 0, complete: true };
   const { removed, blobs, repoBlobs, missingCaches, complete } = await sweepPurgedPage(tx, { sourceId, slug, pageId: page.id, requestId: row.id, factIds, takeIds, needles, reasons, lookup,
+    pageType: page.type,
+    pageSourcePath: page.source_path,
     derivedFactIds: derivedScrub.tombstonedFactIds,
     derivedTombstonedClaims: derivedScrub.tombstonedClaims,
     derivedTombstonedHashes: derivedScrub.tombstonedHashes,
@@ -682,7 +692,9 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
         const allRepoBlobs = [...repoBlobs];
         if (page.type === 'image' && page.source_path) {
           const normalized = normalizeImageStoragePath(page.source_path);
-          if (normalized && !allRepoBlobs.includes(normalized)) allRepoBlobs.push(normalized);
+          if (normalized && !allRepoBlobs.some(p => normalizeImageStoragePath(p).toLowerCase() === normalized.toLowerCase())) {
+            allRepoBlobs.push(normalized);
+          }
         }
         return allRepoBlobs.length ? { repo_blobs: allRepoBlobs } : {};
       })() } };

@@ -1652,6 +1652,28 @@ for (const backend of testBackends()) {
           [grLegacyRel]: pngWithTag(`git-root-legacy-${tag}`),
         });
         expect((await performManagedSync(engine, { sourceId: grLegacySrc, noPull: true })).status).toBe('first_sync');
+        // Attach an explicit backend file to the same legacy image page (must still be deleted on purge)
+        // AND place an unrelated backend object at the unmarked legacy image-source key (must survive purge).
+        const grLegacyPage = (await engine.getPage(grLegacyRel, { sourceId: grLegacySrc }))!;
+        const explicitAttKey = `explicit-att-${tag}/notes.pdf`;
+        const explicitAttBytes = Buffer.from(`explicit-backend-attachment-${tag}`);
+        mkdirSync(join(storageDir, explicitAttKey, '..'), { recursive: true });
+        writeFileSync(join(storageDir, explicitAttKey), explicitAttBytes);
+        await engine.upsertFile({
+          source_id: grLegacySrc,
+          page_slug: grLegacyRel,
+          page_id: grLegacyPage.id,
+          filename: 'notes.pdf',
+          storage_path: explicitAttKey,
+          mime_type: 'application/pdf',
+          size_bytes: explicitAttBytes.length,
+          content_hash: sha(explicitAttBytes),
+          metadata: { storage: 'local' },
+        });
+        expect(existsSync(join(storageDir, explicitAttKey))).toBe(true);
+        const unrelatedGrBytes = Buffer.from(`unrelated-uploaded-object-at-legacy-gr-${tag}`);
+        mkdirSync(join(storageDir, grLegacyRel, '..'), { recursive: true });
+        writeFileSync(join(storageDir, grLegacyRel), unrelatedGrBytes);
         await executeRawJsonb(engine, 'UPDATE files SET metadata = $2::jsonb WHERE storage_path = $1', [grLegacyRel], [{}]);
         const grLegacySnap = await engine.readPageSnapshot(grLegacyRel, { sourceId: grLegacySrc, includeDeleted: true });
         // Purge WITH local storage configured (pre-upgrade upgraded-brain scenario).
@@ -1662,6 +1684,32 @@ for (const backend of testBackends()) {
           expected_revision: grLegacySnap!.revision,
         });
         expect(grLegacyPurged.status).toBe('purged');
+        // Explicit backend attachment is deleted; unrelated backend object at the legacy {} image key survives intact.
+        expect(existsSync(join(storageDir, explicitAttKey))).toBe(false);
+        expect(existsSync(join(storageDir, grLegacyRel))).toBe(true);
+        expect(readFileSync(join(storageDir, grLegacyRel))).toEqual(unrelatedGrBytes);
+        expect(grLegacyPurged.purge.blobs_deleted).toBe(1);
+
+        // An explicit metadata.storage='local' row even at the image's own source_path IS still deleted from storage.
+        const grExplicitSameRel = `brain/photos/explicit-same-${tag}.png`;
+        const { sourceId: grExplicitSameSrc } = await setupGitRootSubdirSource('brain', {
+          [grExplicitSameRel]: pngWithTag(`git-root-explicit-same-${tag}`),
+        });
+        expect((await performManagedSync(engine, { sourceId: grExplicitSameSrc, noPull: true })).status).toBe('first_sync');
+        mkdirSync(join(storageDir, grExplicitSameRel, '..'), { recursive: true });
+        writeFileSync(join(storageDir, grExplicitSameRel), Buffer.from(`explicit-same-key-${tag}`));
+        await executeRawJsonb(engine, 'UPDATE files SET metadata = $2::jsonb WHERE storage_path = $1', [grExplicitSameRel], [{ storage: 'local' }]);
+        const grExplicitSameSnap = await engine.readPageSnapshot(grExplicitSameRel, { sourceId: grExplicitSameSrc, includeDeleted: true });
+        const grExplicitSamePurged = await callOp('delete_page', grExplicitSameSrc, {
+          slug: grExplicitSameRel,
+          purge: true,
+          request_id: randomUUID(),
+          expected_revision: grExplicitSameSnap!.revision,
+        });
+        expect(grExplicitSamePurged.status).toBe('purged');
+        expect(existsSync(join(storageDir, grExplicitSameRel))).toBe(false);
+        expect(grExplicitSamePurged.purge.blobs_deleted).toBe(1);
+        expect(grExplicitSamePurged.purge.blobs_remaining).toEqual([grExplicitSameRel]);
         expect(grLegacyPurged.purge.blobs_remaining).toEqual([grLegacyRel]);
         const grLegacyStores = (grLegacyPurged.receipt?.stores ?? []) as Array<{ store: string; status: string; items?: string[] }>;
         expect(grLegacyStores.find(s => s.store === 'file_blobs')).toMatchObject({
@@ -1700,6 +1748,9 @@ for (const backend of testBackends()) {
         expect(extPurged.receipt?.completion).toBe('incomplete');
         expect(extPurged.receipt?.exit_code).toBe(75);
 
+        const unrelatedExtBytes = Buffer.from(`unrelated-uploaded-object-at-legacy-ext-${tag}`);
+        mkdirSync(join(storageDir, extLegacyRel, '..'), { recursive: true });
+        writeFileSync(join(storageDir, extLegacyRel), unrelatedExtBytes);
         const extLegacySnap = await engine.readPageSnapshot(extLegacyRel, { sourceId: extSrc.sourceId, includeDeleted: true });
         const extLegacyPurged = await callOp('delete_page', extSrc.sourceId, {
           slug: extLegacyRel,
@@ -1708,6 +1759,9 @@ for (const backend of testBackends()) {
           expected_revision: extLegacySnap!.revision,
         });
         expect(extLegacyPurged.status).toBe('purged');
+        expect(existsSync(join(storageDir, extLegacyRel))).toBe(true);
+        expect(readFileSync(join(storageDir, extLegacyRel))).toEqual(unrelatedExtBytes);
+        expect(extLegacyPurged.purge.blobs_deleted).toBe(0);
         expect(extLegacyPurged.purge.blobs_remaining).toEqual([extLegacyRel]);
         const extLegacyStores = (extLegacyPurged.receipt?.stores ?? []) as Array<{ store: string; status: string; items?: string[] }>;
         expect(extLegacyStores.find(s => s.store === 'file_blobs')).toMatchObject({
