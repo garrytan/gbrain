@@ -30,7 +30,7 @@ import { loadWriteGateConfig } from '../trust/gate-outcomes.ts';
 import { fenceOwnerKey, readFenceBlocks, TAKE_FENCE_KIND } from '../generations/fence.ts';
 import { projectFactFenceGeneration } from '../generations/adapters/fact-rows.ts';
 import { openedFactRowSql } from './context.ts';
-import { fenceRowKeys, moveKeptRows, pageFenceRowKeys } from '../generations/fence-evidence.ts';
+import { fenceRowKeys, moveKeptRows, pageFenceRowKeys, takesFenceHeld, type StoredTakeRef } from '../generations/fence-evidence.ts';
 import { projectTakeFenceGeneration } from '../generations/adapters/take-rows.ts';
 import { linksFenceProjectionRows, projectLinksFence } from '../links-fence-projection.ts';
 
@@ -694,11 +694,13 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
     .filter(row => row.next !== row.detail);
   // GBRA-161 PR 2: a write that dropped the takes fence was held and left its rows stored; once a fence parses again it
   // is compared with those rows, not with the fenceless body before it.
-  // #12365: a take stored after the hold (an unmanaged `consolidate` promotion) was in no fence, so a body without it did not remove it.
-  const takesAtHold = !!prior && projectFences && fenceReads.takes.state === 'parsed' ? await engine.executeRaw<{ row_num: number }>(
-    `SELECT t.row_num FROM takes t JOIN derived_generations g ON g.source_id=$1 AND g.kind=$2 AND g.owner_key=$3 AND g.state='held' AND g.held_reason='fence_absent'
+  // #12365, #12746: a take no fence of this page held (an unmanaged `consolidate` promotion, or one another page's rename or merge moved here) is in no
+  // body that could have removed it, so only the takes the fence is known to have held count.
+  const takesAtHold = !!prior && projectFences && fenceReads.takes.state === 'parsed' ? await engine.executeRaw<StoredTakeRef>(
+    `SELECT t.id, t.row_num, t.claim, t.kind, t.holder, extract(epoch FROM t.created_at)::float8 AS stored_at FROM takes t JOIN derived_generations g ON g.source_id=$1 AND g.kind=$2 AND g.owner_key=$3 AND g.state='held' AND g.held_reason='fence_absent'
       WHERE t.page_id=$4 AND t.created_at < g.created_at`, [sourceId, TAKE_FENCE_KIND, fenceOwnerKey(slug), prior.page.id]) : [];
-  const priorTakes = new Set([...(prior_?.takeRows ?? []), ...takesAtHold.map(r => Number(r.row_num))]);
+  const inFence = takesAtHold.length ? await takesFenceHeld(engine, { sourceId, slug, rows: takesAtHold, numbers: new Set(takes.map(t => t.rowNum)) }) : null;
+  const priorTakes = new Set([...(prior_?.takeRows ?? []), ...takesAtHold.filter(r => inFence!.held.has(Number(r.id)) || inFence!.numbered.has(Number(r.id))).map(r => Number(r.row_num))]);
   // TE1 (#6188): when the prior takes fence does not parse, its stored rows count as prior canonical rows, so a
   // row Tier 1 normalized (same number, holder `system` -> `brain`) updates its stored take instead of colliding.
   const priorCanonical = prior && prior_?.takesWarn

@@ -36,7 +36,7 @@ import {
 import { resolveSourceId } from '../core/source-resolver.ts';
 import { DEFAULT_OWNER_HOLDER, resolveOwnerHolder, resolveOwnerHolders } from '../core/owner-holder.ts';
 import { embedStaleTakes } from '../core/embed-takes.ts';
-import { MOVED_TAKE_ROW_FLOOR } from '../core/page-state/carry-page-takes.ts';
+import { MOVED_TAKE_ROW_BLOCK } from '../core/page-state/carry-page-takes.ts';
 import { assertBrainEmbeddingEnabled } from '../core/embedding-dim-check.ts';
 import { loadConfig } from '../core/config.ts';
 import { embedQueryWithPrefix } from '../core/search/query-prefix.ts';
@@ -196,8 +196,8 @@ async function cmdList(engine: BrainEngine, args: string[]): Promise<void> {
     const where = slug ? '' : `${t.page_slug} `;
     console.log(`${where}#${t.row_num} [${t.kind} • ${t.holder} • w=${w}${since ? ` • ${since}` : ''}]${tag}\n  ${t.claim}${src}\n`);
   }
-  if (takes.some(t => t.row_num > MOVED_TAKE_ROW_FLOOR)) {
-    console.log(`Numbers above #${MOVED_TAKE_ROW_FLOOR} are expected: a take that moved here when a page was renamed or merged, and is not in this page's takes section, is numbered from there, and later takes on the page continue from it.`);
+  if (takes.some(t => t.row_num > MOVED_TAKE_ROW_BLOCK)) {
+    console.log(`Numbers above #${MOVED_TAKE_ROW_BLOCK} are expected: a take that moved here when a page was renamed or merged, and is not in this page's takes section, gets a number far above the others, and later takes on the page continue from it.`);
   }
 }
 

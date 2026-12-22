@@ -24,7 +24,7 @@ import { extractTakesFromDb } from '../src/core/cycle/extract-takes.ts';
 import { parseTakesFence, TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../src/core/takes-fence.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
 import { operationsByName } from '../src/core/operations.ts';
-import { OperationError, type OperationContext } from '../src/core/ops/contract.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -294,40 +294,29 @@ for (const kind of testBackends()) {
       });
     }, 120_000);
 
-    test('#12746 mergeTwinInto carries twin-only consolidated takes, grades, grade cache, and facts.consolidated_into through purge, while twinMergeConflicts refuses contradictory resolutions', async () => {
+    test('#12746 mergeTwinInto carries the twin's takes, grades, grade cache and facts.consolidated_into through purge, and two different grades of one take are both kept', async () => {
       const source = `tw-${randomUUID().replace(/-/g, '').slice(0, 12)}`;
       await engine.executeRaw("INSERT INTO sources(id,name,config) VALUES($1,$1,'{}')", [source]);
       const [{ incarnation }] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [source]);
       const survivor = await engine.putPage('people/twin-survivor', { type: 'person', title: 'Twin', compiled_truth: 'Same body' }, { sourceId: source });
       const twin = await engine.putPage('people/twin-copy', { type: 'person', title: 'Twin', compiled_truth: 'Same body' }, { sourceId: source });
 
-      // Contradictory resolution on same take -> twinMergeConflicts refuses before writing
-      const conflictSurvivor = await engine.putPage('people/conflict-survivor', { type: 'person', title: 'Conflict', compiled_truth: 'Same body' }, { sourceId: source });
-      const conflictTwin = await engine.putPage('people/conflict-twin', { type: 'person', title: 'Conflict', compiled_truth: 'Same body' }, { sourceId: source });
+      // The same take, graded differently on each page: nothing is refused and neither grade is dropped.
+      const pairSurvivor = await engine.putPage('people/pair-survivor', { type: 'person', title: 'Pair', compiled_truth: 'Same body' }, { sourceId: source });
+      const pairTwin = await engine.putPage('people/pair-twin', { type: 'person', title: 'Pair', compiled_truth: 'Same body' }, { sourceId: source });
       await engine.addTakesBatch([
-        { page_id: conflictSurvivor.id, row_num: 1, claim: 'Contradicted bet', kind: 'bet', holder: 'self', weight: 0.7 },
-        { page_id: conflictTwin.id, row_num: 1, claim: 'Contradicted bet', kind: 'bet', holder: 'self', weight: 0.7 },
+        { page_id: pairSurvivor.id, row_num: 1, claim: 'Contradicted bet', kind: 'bet', holder: 'self', weight: 0.7 },
+        { page_id: pairTwin.id, row_num: 1, claim: 'Contradicted bet', kind: 'bet', holder: 'self', weight: 0.7 },
       ]);
-      await engine.resolveTake(conflictSurvivor.id, 1, { outcome: true, quality: 'correct', source: 's', resolvedBy: 'op' });
-      await engine.resolveTake(conflictTwin.id, 1, { outcome: false, quality: 'incorrect', source: 't', resolvedBy: 'op' });
-      expect(await twinMergeConflicts(engine, conflictSurvivor.id, conflictTwin.id)).toEqual([
-        expect.objectContaining({ table: 'takes' }),
-      ]);
-      let conflictErr: unknown;
-      try {
-        await maintenanceTransaction(engine, tx => mergeTwinInto(tx, {
-          sourceId: source,
-          incarnation: incarnation!,
-          survivor: { page_id: conflictSurvivor.id, slug: 'people/conflict-survivor' },
-          twin: { page_id: conflictTwin.id, slug: 'people/conflict-twin' },
-        }));
-      } catch (e) { conflictErr = e; }
-      expect(conflictErr).toBeInstanceOf(OperationError);
-      expect((conflictErr as OperationError).code).toBe('revision_conflict');
-      expect((await getPageRow(source, 'people/conflict-twin'))?.deleted_at).toBeNull();
+      await engine.resolveTake(pairSurvivor.id, 1, { outcome: true, quality: 'correct', source: 's', resolvedBy: 'op' });
+      await engine.resolveTake(pairTwin.id, 1, { outcome: false, quality: 'incorrect', source: 't', resolvedBy: 'op' });
+      expect(await twinMergeConflicts(engine, pairSurvivor.id, pairTwin.id)).toEqual([]);
+      await maintenanceTransaction(engine, tx => mergeTwinInto(tx, { sourceId: source, incarnation: incarnation!,
+        survivor: { page_id: pairSurvivor.id, slug: 'people/pair-survivor' }, twin: { page_id: pairTwin.id, slug: 'people/pair-twin' } }));
+      expect(await engine.executeRaw('SELECT row_num, resolved_quality FROM takes WHERE page_id=$1 ORDER BY row_num', [pairSurvivor.id])).toEqual([
+        { row_num: 1, resolved_quality: 'correct' }, { row_num: 100_001, resolved_quality: 'incorrect' }]);
 
-      // Lossless merge: shared take graded on survivor, twin-only consolidated take + facts.consolidated_into,
-      // and shared take graded ONLY on twin with take_grade_cache -> all survive merge + purge!
+      // Shared take graded on the survivor only, a twin-only take facts were consolidated into, and a shared take graded on the twin only.
       await engine.addTakesBatch([
         { page_id: survivor.id, row_num: 1, claim: 'Shared bet', kind: 'bet', holder: 'self', weight: 0.7 },
         { page_id: twin.id, row_num: 1, claim: 'Shared bet', kind: 'bet', holder: 'self', weight: 0.7 },
@@ -339,7 +328,6 @@ for (const kind of testBackends()) {
       await engine.resolveTake(twin.id, 3, { outcome: true, quality: 'correct', source: 'twin-grade', resolvedBy: 'op' });
       const [twinConsol] = await engine.executeRaw<{ id: number }>('SELECT id FROM takes WHERE page_id=$1 AND row_num=2', [twin.id]);
       const [twinGraded] = await engine.executeRaw<{ id: number }>('SELECT id FROM takes WHERE page_id=$1 AND row_num=3', [twin.id]);
-      const [survGraded] = await engine.executeRaw<{ id: number }>('SELECT id FROM takes WHERE page_id=$1 AND row_num=3', [survivor.id]);
       const f = await engine.insertFact({ fact: 'Twin-only consolidated take', entity_slug: 'people/twin-copy', source: 'cli:remember' }, { source_id: source });
       await engine.consolidateFact(f.id, Number(twinConsol!.id));
       await engine.executeRaw(
@@ -360,18 +348,9 @@ for (const kind of testBackends()) {
       await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE id = $1", [twin.id]);
       await engine.purgeDeletedPages(0);
 
-      const survivingTakes = await engine.executeRaw<{ id: number; claim: string; resolved_quality: string | null; resolved_source: string | null }>(
-        'SELECT id, claim, resolved_quality, resolved_source FROM takes WHERE page_id=$1 ORDER BY claim',
-        [survivor.id],
-      );
-      expect(survivingTakes.map(t => t.claim)).toEqual(['Graded only on twin', 'Shared bet', 'Twin-only consolidated take']);
-      const gradedRow = survivingTakes.find(t => t.claim === 'Graded only on twin')!;
-      expect(gradedRow.resolved_quality).toBe('correct');
-      expect(gradedRow.resolved_source).toBe('twin-grade');
-      expect(Number(gradedRow.id)).toBe(Number(survGraded!.id));
-
-      const cacheRows = await engine.executeRaw<{ verdict: string }>('SELECT verdict FROM take_grade_cache WHERE take_id=$1', [Number(survGraded!.id)]);
-      expect(cacheRows.map(r => r.verdict)).toEqual(['correct']);
+      expect((await engine.executeRaw<{ row_num: number; claim: string; resolved_source: string | null }>('SELECT row_num, claim, resolved_source FROM takes WHERE page_id=$1 ORDER BY row_num', [survivor.id]))
+        .map(t => [t.row_num, t.claim, t.resolved_source])).toEqual([[1, 'Shared bet', 's'], [3, 'Graded only on twin', null], [100_001, 'Twin-only consolidated take', null], [100_002, 'Graded only on twin', 'twin-grade']]);
+      expect(await engine.executeRaw('SELECT verdict FROM take_grade_cache WHERE take_id=$1', [Number(twinGraded!.id)])).toEqual([{ verdict: 'correct' }]);
 
       const [factAfter] = await engine.executeRaw<{ consolidated_into: number | null }>('SELECT consolidated_into FROM facts WHERE id=$1', [f.id]);
       expect(Number(factAfter!.consolidated_into)).toBe(Number(twinConsol!.id));
@@ -434,6 +413,7 @@ for (const kind of testBackends()) {
         await engine.resolveTake(bob.id, 1, { outcome: false, quality: 'incorrect', value: 0, unit: 'pct', source: 'audit', resolvedBy: 'operator' });
 
         const [aliceT1] = await engine.executeRaw<{ id: number }>('SELECT id FROM takes WHERE page_id=$1 AND row_num=1', [alice.id]);
+        const [bobT1] = await engine.executeRaw<{ id: number }>('SELECT id FROM takes WHERE page_id=$1 AND row_num=1', [bob.id]);
         const aliceTakeId = Number(aliceT1!.id);
         await engine.executeRaw("INSERT INTO take_grade_cache (take_id, prompt_version, judge_model_id, evidence_signature, verdict, confidence) VALUES ($1, 'v1', 'm1', 'p13sig', 'correct', 0.95)", [aliceTakeId]);
         await engine.executeRaw("INSERT INTO take_horizons (take_id, claim_sha256, horizon_date, basis) VALUES ($1, 'p13h', '2027-06-01', 'stated')", [aliceTakeId]);
@@ -446,7 +426,7 @@ for (const kind of testBackends()) {
         const synced = await performSync(engine, { repoPath: root, sourceId: source, noPull: true, noEmbed: true, noExtract: true, concurrency: 1 });
         expect(synced.status).toBe('synced');
 
-        // Now run gbrain extract takes: Alice's graded take MUST survive at row 1 with quality='correct' and all child rows intact!
+        // Now run gbrain extract takes: the file's section takes rows 1 and 2 over from bob's old text, and alice's graded take keeps its grade and child rows under its own number
         await extractTakesFromDb(engine, { sourceId: source });
 
         const bobTakes = await engine.executeRaw<{ id: number; row_num: number; claim: string; resolved_quality: string | null }>(
@@ -454,8 +434,9 @@ for (const kind of testBackends()) {
           [bob.id],
         );
         expect(bobTakes.map(t => ({ id: Number(t.id), row_num: Number(t.row_num), claim: t.claim, quality: t.resolved_quality }))).toEqual([
-          { id: aliceTakeId, row_num: 1, claim: 'Acme hits plan', quality: 'correct' },
+          { id: Number(bobT1!.id), row_num: 1, claim: 'Acme hits plan', quality: null },
           { id: expect.any(Number), row_num: 2, claim: 'Alice prefers email', quality: null },
+          { id: aliceTakeId, row_num: 100_001, claim: 'Acme hits plan', quality: 'correct' },
         ]);
         expect(await engine.executeRaw('SELECT take_id FROM take_grade_cache WHERE take_id=$1', [aliceTakeId])).toHaveLength(1);
         expect(await engine.executeRaw('SELECT take_id FROM take_horizons WHERE take_id=$1', [aliceTakeId])).toHaveLength(1);
@@ -463,7 +444,7 @@ for (const kind of testBackends()) {
           'SELECT take_page_id, take_row_num FROM synthesis_evidence WHERE synthesis_page_id=$1',
           [synth.id],
         );
-        expect(cites.map(c => [Number(c.take_page_id), Number(c.take_row_num)])).toEqual([[bob.id, 1]]);
+        expect(cites.map(c => [Number(c.take_page_id), Number(c.take_row_num)])).toEqual([[bob.id, 100_001]]);
 
         // Case B: destination has an unindexed live fence at row 1 with a different claim -> carried take must NOT land on row 1 and lend its grade to the different claim
         const fromU = await engine.putPage('people/p13-unidx-from', { type: 'person', title: 'From U', compiled_truth: 'A' }, { sourceId: source });
@@ -482,6 +463,7 @@ for (const kind of testBackends()) {
         );
         expect(toUTakes.map(t => ({ row_num: Number(t.row_num), claim: t.claim, quality: t.resolved_quality }))).toEqual([
           { row_num: 1, claim: 'Widget will win', quality: null },
+          { row_num: 100_001, claim: 'Acme will fail', quality: 'correct' },
         ]);
       });
     }, 120_000);
@@ -652,7 +634,8 @@ for (const kind of testBackends()) {
         );
         expect(bobTakes.map(t => ({ row_num: Number(t.row_num), claim: t.claim, quality: t.resolved_quality }))).toEqual([
           { row_num: 1, claim: 'Widget ships late', quality: null },
-          { row_num: 2, claim: 'Acme hits plan', quality: 'correct' },
+          { row_num: 2, claim: 'Acme hits plan', quality: null },
+          { row_num: 100_001, claim: 'Acme hits plan', quality: 'correct' },
         ]);
 
         // Case B: direct carryPageTakes onto an unindexed segmented page without opts.liveFence MUST NOT place a carried graded take onto unread fence row 1
@@ -674,7 +657,7 @@ for (const kind of testBackends()) {
           [carol.id],
         );
         expect(carolAfterDirect.map(t => ({ row_num: Number(t.row_num), claim: t.claim, quality: t.resolved_quality }))).toEqual([
-          { row_num: 100001, claim: 'Unrelated graded bet', quality: 'correct' },
+          { row_num: expect.any(Number), claim: 'Unrelated graded bet', quality: 'correct' },
         ]);
       });
     }, 120_000);
@@ -695,6 +678,7 @@ for (const kind of testBackends()) {
       await engine.executeRaw('DELETE FROM pages WHERE id=$1', [twin.id]);
       expect(await engine.executeRaw('SELECT row_num, since_date, resolved_quality FROM takes WHERE page_id=$1 ORDER BY row_num', [survivor.id])).toEqual([
         { row_num: 1, since_date: '2025-01', resolved_quality: 'incorrect' },
+        { row_num: 2, since_date: '2026-01', resolved_quality: null },
         { row_num: 100_001, since_date: '2026-01', resolved_quality: 'correct' },
       ]);
     }, 120_000);

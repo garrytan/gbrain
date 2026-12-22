@@ -12,6 +12,7 @@ import { importFile, isImageFilePath as isImageImportPath, importImageFile } fro
 import { maintenanceTransaction } from '../../core/persistence/attribution.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { movePageIdReferences, moveSlugBindings, recordRenameAlias } from '../../core/page-state/rename-alias.ts';
+import { repeatedTakesNote, type RepeatedTake } from '../../core/page-state/carry-page-takes.ts';
 import { segmentedTakesFence } from '../../core/page-body/segment-takes.ts';
 import { renamePageOntoSlug } from './rename-collision.ts';
 import { workingTreeIdentityHead } from '../../core/sync-rename-identity.ts';
@@ -380,15 +381,18 @@ export async function carryRenameIdentity(engine: BrainEngine, sourceId: string,
     'SELECT slug, id FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])', [sourceId, [staleSlug, newSlug]]);
   const from = rows.find(r => r.slug === staleSlug), to = rows.find(r => r.slug === newSlug);
   if (!from || !to || from.id === to.id) return;
+  let repeated: RepeatedTake[] = [];
   const publication = await maintenanceTransaction(engine, async tx => {
     await tx.lockPageKeys([{ sourceId, slug: staleSlug }, { sourceId, slug: newSlug }]);
     return recordFallbackRename(tx, { sourceId, staleSlug, newSlug, fromPageId: Number(from.id), toPageId: Number(to.id) }, async () => {
       await recordRenameAlias(tx, sourceId, staleSlug, newSlug);
       await moveSlugBindings(tx, sourceId, staleSlug, newSlug);
-      await movePageIdReferences(tx, Number(from.id), Number(to.id), { liveFence: await segmentedTakesFence(tx, { id: Number(to.id), slug: newSlug, source_id: sourceId }) });
+      ({ repeated } = await movePageIdReferences(tx, Number(from.id), Number(to.id), { liveFence: segmentedTakesFence(tx, { id: Number(to.id), slug: newSlug, source_id: sourceId }) }));
     });
   });
   if (publication) await markBeliefCommits(engine, [publication]).catch(() => undefined);
+  const note = repeatedTakesNote(sourceId, newSlug, repeated);
+  if (note) serr(`  [sync] ${note}`);
 }
 
 /** The reconcile's own "cannot prove the old row stale" verdict: the one throw that keeps the `<rename:…>` sentinel by design. */

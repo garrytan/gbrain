@@ -4,7 +4,7 @@ import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
 import { carryHoldsToPage } from '../write-gate-binding.ts';
 import { withTrustKeep } from '../persistence/context.ts';
-import { carryPageTakes, type CarryPageTakesOptions } from './carry-page-takes.ts';
+import { carryPageTakes, type CarriedTakes, type CarryPageTakesOptions } from './carry-page-takes.ts';
 
 /**
  * Record `old -> new` in slug_aliases when a page is renamed, inside the
@@ -150,10 +150,10 @@ export async function movePageIdReferences(
   fromPageId: number,
   toPageId: number,
   takes?: CarryPageTakesOptions,
-): Promise<void> {
-  if (fromPageId === toPageId) return;
+): Promise<CarriedTakes> {
+  if (fromPageId === toPageId) return { movedTakeIds: [], repeated: [] };
   // Before the links move: a concept page's owner-only lineage is read from its provenance links.
-  await carryPageTakes(tx, fromPageId, toPageId, takes);
+  const carried = await carryPageTakes(tx, fromPageId, toPageId, takes);
   const statements: Array<[string, unknown[]]> = [
     [`DELETE FROM links s WHERE s.from_page_id = $1 AND EXISTS (SELECT 1 FROM links o WHERE o.from_page_id = $2 AND o.to_page_id = s.to_page_id
         AND o.link_type = s.link_type AND o.link_source IS NOT DISTINCT FROM s.link_source AND o.origin_page_id IS NOT DISTINCT FROM s.origin_page_id)`, [fromPageId, toPageId]],
@@ -176,4 +176,5 @@ export async function movePageIdReferences(
   ];
   for (const [sql, params] of statements) await tx.executeRaw(sql, params);
   await carryHoldsToPage(tx, fromPageId, toPageId);
+  return carried;
 }

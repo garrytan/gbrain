@@ -32,6 +32,7 @@ import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { maintenancePreflight, submitDatabaseMaintenanceIntent } from '../persistence/prepared-maintenance.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { mergeTwinInto } from '../persistence/twin-merge.ts';
+import { repeatedTakesNote } from '../page-state/carry-page-takes.ts';
 import { readMovedPage, type MovedEvidence, type MovedHeldReason, type MovedPageRef } from '../persistence/moved-pages.ts';
 import { readDeletionProvenance } from '../persistence/sync-origin-evidence.ts';
 import { clearGitHold, movedPagesPreviewArgv } from '../persistence/sync-holds.ts';
@@ -212,7 +213,7 @@ async function applyFold(tx: BrainEngine, pair: MovedPair, incarnation: string):
   const restore = ['gbrain', 'restore', pair.old.slug, '--source-id', pair.source_id];
   return { status: 'moved_page_folded', source_id: pair.source_id, old_slug: pair.old.slug, old_path: pair.old.path, survivor_slug: pair.survivor.slug, survivor_path: pair.survivor.path,
     move_commit: pair.move_commit, old_blob: pair.old_blob, evidence: pair.evidence, links_moved: merged.links_moved.length, link_ids: merged.links_moved, facts_moved: merged.facts_moved.length,
-    transitions_moved: merged.transitions_moved, tags_moved: merged.tags_moved, versions_moved: versions.length, deduplicated: merged.deduplicated, hold_cleared: holdCleared, restore_argv: restore,
+    transitions_moved: merged.transitions_moved, tags_moved: merged.tags_moved, versions_moved: versions.length, deduplicated: merged.deduplicated, hold_cleared: holdCleared, ...(merged.takes_repeated.length ? { takes_repeated: merged.takes_repeated, takes_note: repeatedTakesNote(pair.source_id, pair.survivor.slug, merged.takes_repeated) } : {}), restore_argv: restore,
     restore_note: `${restore.join(' ')} brings back ${pair.old.slug}'s own text as a database-only page within ${MOVED_PAGES_PURGE_FUSE_HOURS} h; references and versions moved to ${pair.survivor.slug} stay there.` };
 }
 

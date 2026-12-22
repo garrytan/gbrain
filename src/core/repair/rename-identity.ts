@@ -36,6 +36,7 @@ import type { Action } from '../agent-output.ts';
 import { parseFactsFence } from '../facts-fence.ts';
 import { importFile } from '../import-file.ts';
 import { movePageIdReferences } from '../page-state/rename-alias.ts';
+import { repeatedTakesNote, type RepeatedTake } from '../page-state/carry-page-takes.ts';
 import { withTrustKeep } from '../persistence/context.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
@@ -247,6 +248,7 @@ async function carryIdentity(engine: BrainEngine, record: IdentityDowngrade, has
     if (checks.some(collides)) throw factRowsCollide(record, checks);
     const oldId = live.old.page_id, provisionalId = live.new.page_id, retired = purgedSlug(newSlug, provisionalId);
     const merged = checks.filter(check => check.new_id !== null);
+    let repeated: RepeatedTake[] = [];
     await lockedBeliefBatch(tx, { sourceId, slugs: [oldSlug, newSlug], publicationId, op: 'rename_identity', remote: false, report }, async () => {
       for (const check of merged) {
         await tx.executeRaw('UPDATE facts SET superseded_by = $1 WHERE superseded_by = $2', [check.old_id, check.new_id]);
@@ -262,13 +264,13 @@ async function carryIdentity(engine: BrainEngine, record: IdentityDowngrade, has
       await assertOriginUnclaimed(tx, { sourceId, pageId: oldId, sourcePath: record.to, revive: true });
       // origin-guard-ok: assertOriginUnclaimed above revives and assigns in the same transaction
       await tx.executeRaw('UPDATE pages SET deleted_at = NULL, source_path = $1, updated_at = now() WHERE id = $2', [record.to, oldId]);
-      await movePageIdReferences(tx, provisionalId, oldId, { liveFenceText: file.text });
+      ({ repeated } = await movePageIdReferences(tx, provisionalId, oldId, { liveFenceText: file.text }));
     });
     const imported = await importFile(tx, file.path, record.to, { noEmbed: true, sourceId });
     if (imported.slug !== newSlug || imported.error) throw changedSincePreview(record, `the new file did not import onto ${newSlug} (${imported.error ?? imported.slug})`);
     if (!await settleIdentityDowngrade(tx, oldId, 'remedied')) throw changedSincePreview(record, 'its record was settled since the preview');
     return { applied: true, outcome: 'carried', detail: { old_page_id: oldId, from: oldSlug, to: newSlug, retired_page_id: provisionalId, retired_slug: retired,
-      facts_merged: merged.length, import: imported.status } } satisfies RepairItemOutcome;
+      facts_merged: merged.length, import: imported.status, ...(repeated.length ? { takes_repeated: repeated, takes_note: repeatedTakesNote(sourceId, newSlug, repeated) } : {}) } } satisfies RepairItemOutcome;
   });
   if (report.appended) await markBeliefCommits(engine, [publicationId]).catch(() => undefined);
   return outcome;

@@ -61,6 +61,7 @@ import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, sa
 import { readSyncImportProvenance, recordSyncImportProvenance } from '../persistence/sync-holds.ts';
 import { bindOrigin } from '../persistence/origin-guard.ts';
 import { mergeTwinInto, twinMergeConflicts } from '../persistence/twin-merge.ts';
+import { repeatedTakesNote } from '../page-state/carry-page-takes.ts';
 import { MASS_RECONCILE_MIN_PAGES, MASS_RECONCILE_RATIO, massReconcileAllowed } from '../sync-reconcile.ts';
 import type { GhostOwner } from '../ghost-pages.ts';
 import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairScope } from './core.ts';
@@ -365,7 +366,7 @@ async function applyTwinMerge(tx: BrainEngine, pair: LegacyTwinPair, incarnation
     await recordSyncImportProvenance(tx, { ...record, page_id: legacy.page_id, revision: now!.revision });
   }
   return { status: 'merged', legacy_slug: legacy.slug, twin_slug: twin.slug, source_id: sourceId, links_moved: merged.links_moved.length, facts_moved: merged.facts_moved.length,
-    import_record_moved: record !== null };
+    import_record_moved: record !== null, ...(merged.takes_repeated.length ? { takes_repeated: merged.takes_repeated, takes_note: repeatedTakesNote(sourceId, legacy.slug, merged.takes_repeated) } : {}) };
 }
 
 /**

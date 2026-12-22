@@ -119,8 +119,12 @@ export async function parseTakesFenceBlocks(blocks: AsyncIterable<BodyBlock>, pa
   return scan.result();
 }
 
-/** The takes fence of a segmented live page, for `carryPageTakes`; undefined for an inline page, which that function reads itself. */
-export async function segmentedTakesFence(tx: BrainEngine, page: { id: number; slug: string; source_id: string }): Promise<ParseResult | undefined> {
-  const [row] = await tx.executeRaw<{ body_storage: string | null }>('SELECT body_storage FROM pages WHERE id = $1', [page.id]);
-  return row?.body_storage === 'segmented' ? (await parseTakesFenceBlocks(bodyBlocks(tx, page), page)).parsed : undefined;
-}
+/** Reads the takes fence of a segmented live page for `carryPageTakes`; null when a section is too large to read whole. */
+export const segmentedTakesFence = (tx: BrainEngine, page: { id: number; slug: string; source_id: string }) => async (): Promise<ParseResult | null> => {
+  try {
+    return (await parseTakesFenceBlocks(bodyBlocks(tx, page), page)).parsed;
+  } catch (error) {
+    if ((error as { code?: string }).code === 'page_body_segmented') return null;
+    throw error;
+  }
+};
