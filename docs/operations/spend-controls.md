@@ -579,8 +579,19 @@ cent of daily headroom.
   releasing the per-source lock, so a paid failure followed by a $0 retry keeps
   the paid attempt in the rolling window and a job queued more than 24 hours
   ago but retried and charged today still counts. Unsettled reservations on
-  non-terminal rows count across the 24-hour cutoff, and an interrupted worker
-  leaves a bounded unknown-cost hold windowed by interruption time.
+  non-terminal rows count across the 24-hour cutoff.
+- **What a stopped worker holds.** An attempt raises its durable hold before
+  each provider call, to the most its sent calls can cost plus at most $0.10
+  (1% of a cap under $10). A worker that is restarted or dies leaves only the
+  part of that hold it never recorded, as unknown cost for 24 hours from the
+  stop; the next worker continues the job with the rest of the cap. A worker
+  whose job was handed to another one cannot raise its hold, so it cannot
+  spend past what was already counted. Attempts interrupted by a release
+  before this rule still hold their whole job cap until it expires.
+- **Free models are never capped.** When the configured embedding model costs
+  $0 (local inference, or a $0 rate you registered), its attempts hold
+  nothing, and a daily or per-job cap that is already used up neither refuses
+  the submission nor stops the worker.
 - **Worker enforcement.** Submit persists `maxCostUsd = min(jobCap, remaining24hHeadroom)`
   on the job row, and the worker rechecks live headroom under the source lock
   before making any provider call. Setting `embed.backfill_max_usd_per_source_24h`
@@ -610,6 +621,21 @@ cached tokens twice.
 - **Unknown usage.** When a provider response omits token counts,
   `BudgetTracker` charges the held reservation ceiling so caps stay real while
   `chat_usage_log` records `cost_usd = NULL` rather than fabricating `$0`.
+
+### Retries of a capped chat call
+
+Under a dollar cap the SDK's hidden retries are off, because every provider
+attempt needs its own reservation. `gateway.chat()` makes them instead: at
+most two more attempts, only for failures the SDK marks retryable (429, 5xx, a
+lost connection), after the provider's `retry-after`, else 2 s and then 4 s.
+
+- Each attempt reserves its worst case and is booked once. A failed attempt
+  that reports no usage stays charged at its full reservation.
+- When the cap has no room for another attempt, the provider asks for more
+  than a minute, the wait would pass the call's own timeout, or the provider
+  account is out of credit, the call fails at once with the provider's error.
+- Callers that set `maxRetries` and calls inside a job's spend approval keep
+  their own attempt count.
 
 ### Multimodal image and OCR embed consent (`--no-images`)
 
