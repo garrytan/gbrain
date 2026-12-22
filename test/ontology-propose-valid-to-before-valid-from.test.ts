@@ -146,4 +146,32 @@ describe('#13064: ontology_propose rejects valid_to <= valid_from', () => {
     }
     expect(await currentRoles(slug)).toEqual(['advisor']);
   }, 60_000);
+
+  test('normalizes offset-less valid_from/valid_to to UTC before DB write under non-UTC session TimeZone', async () => {
+    const slug = 'people/frank-example';
+    await seedAdvisor(slug);
+    await engine.executeRaw("SELECT set_config('TimeZone', 'America/Los_Angeles', false)");
+    try {
+      const out = await callTool('ontology_propose', {
+        entity: slug,
+        dimension: 'role',
+        value: 'interim',
+        valid_from: '2030-06-01T00:00:00',
+        valid_to: '2030-06-01T02:00:00Z',
+        visibility: 'world',
+      });
+      expect(out.isError).toBe(false);
+      const rows = await engine.executeRaw<{ valid_from: string; valid_until: string }>(
+        "SELECT valid_from, valid_until FROM facts WHERE entity_slug = 'people/frank-example' AND value = 'interim' ORDER BY id DESC LIMIT 1",
+      );
+      expect(rows.length).toBe(1);
+      const fromIso = new Date(rows[0]!.valid_from).toISOString();
+      const untilIso = new Date(rows[0]!.valid_until).toISOString();
+      expect(fromIso).toBe('2030-06-01T00:00:00.000Z');
+      expect(untilIso).toBe('2030-06-01T02:00:00.000Z');
+      expect(Date.parse(untilIso)).toBeGreaterThan(Date.parse(fromIso));
+    } finally {
+      await engine.executeRaw("SELECT set_config('TimeZone', 'UTC', false)");
+    }
+  }, 60_000);
 });

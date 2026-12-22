@@ -259,10 +259,12 @@ const ontology_propose: Operation = {
         { def: ontology_propose.params.valid_to, example: '2026-06-01' },
       );
     }
-    const parseIsoUtc = (s: string): number =>
-      !s.includes('T') ? Date.parse(`${s}T00:00:00Z`) : /(?:Z|[+-]\d{2}:\d{2})$/.test(s) ? Date.parse(s) : Date.parse(`${s}Z`);
-    const fromMs = typeof p.valid_from === 'string' ? parseIsoUtc(p.valid_from) : Date.now();
-    const toMs = typeof p.valid_to === 'string' ? parseIsoUtc(p.valid_to) : null;
+    const normalizeIsoUtc = (s: string): string =>
+      !s.includes('T') ? `${s}T00:00:00Z` : /(?:Z|[+-]\d{2}:\d{2})$/.test(s) ? s : `${s}Z`;
+    const validFrom = typeof p.valid_from === 'string' ? normalizeIsoUtc(p.valid_from) : undefined;
+    const validTo = typeof p.valid_to === 'string' ? normalizeIsoUtc(p.valid_to) : undefined;
+    const fromMs = validFrom !== undefined ? Date.parse(validFrom) : Date.now();
+    const toMs = validTo !== undefined ? Date.parse(validTo) : null;
     if (toMs !== null && toMs <= fromMs) {
       const nextDay = new Date(fromMs + 86_400_000);
       const example = nextDay.getUTCFullYear() <= 9999 ? nextDay.toISOString().slice(0, 10) : '9999-12-31';
@@ -297,8 +299,8 @@ const ontology_propose: Operation = {
       value: ctx.remote === false ? String(p.value) : unquoteFactText(String(p.value)),
       confidence: typeof p.confidence === 'number' ? p.confidence : undefined,
       source: typeof p.source === 'string' && p.source ? p.source : 'manual',
-      validFrom: typeof p.valid_from === 'string' ? p.valid_from : undefined,
-      validTo: typeof p.valid_to === 'string' ? p.valid_to : undefined,
+      validFrom,
+      validTo,
       visibility,
       sourceId,
     });

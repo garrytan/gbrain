@@ -442,7 +442,7 @@ async function advance(ctx: OperationContext, r: CorrectReceipt, owner: boolean,
         }
         const gone = own?.state !== 'committed' && (r.fact.action === 'withdraw'
           ? tried && !!(await readForgetTarget(engine, Number(r.fact.id), r.source_id, false, false))?.expired_at
-          : r.fact.action === 'replace' && (await engine.readReplacementTarget({ targetId: Number(r.fact.id), sourceId: r.source_id, ownPage: null }))?.superseded_by != null);
+          : r.fact.action === 'replace' && tried && (await engine.readReplacementTarget({ targetId: Number(r.fact.id), sourceId: r.source_id, ownPage: null }))?.superseded_by != null);
         if (gone) r.steps.fact!.already = true;
         if (own?.state === 'committed') {
           const done = throwIfHeld(writeResponse(own));
@@ -860,6 +860,13 @@ export async function approveRule(engine: BrainEngine, ref: string, opts: { sour
   const shown = receipt?.rule ?? rule;
   const target = fact ? await readForgetTarget(engine, Number(fact.id), sourceId, false, false) : null;
   if (fact?.action === 'replace' && (receipt!.fact.entity?.toLowerCase() ?? null) !== (target?.entity_slug?.toLowerCase() ?? null)) throw changedReceipt(rule.id);
+  if (fact?.action === 'replace' && !(receipt!.author.owner && receipt!.steps.fact?.principal)) {
+    const repl = await engine.readReplacementTarget({ targetId: Number(fact.id), sourceId, ownPage: null });
+    if (repl?.superseded_by != null) {
+      throw opError('invalid_params', `Fact ${fact.id} was already superseded by fact ${repl.superseded_by}, so rule ${rule.id} was not approved.`,
+        `Recall ${receipt!.fact.entity ?? 'the entity'} to check fact ${repl.superseded_by}, retire ${rule.id} with gbrain rules retire, or save a new correction against fact ${repl.superseded_by}.`);
+    }
+  }
   const argv = ['gbrain', 'rules', 'approve', `${rule.id}@${revision}`];
   const bound = approvalDigest(digest, fact);
   const proof = opts.proof ? opts.proof(bound) : await confirmOnTerminal({ argv, digest: bound, probe: opts.probe, subject: 'standing rule',
