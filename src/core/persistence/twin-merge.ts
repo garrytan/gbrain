@@ -89,7 +89,7 @@ export async function twinMergeConflicts(exec: Exec, survivorId: number, twinId:
   return [...links, ...transitions, ...timeline, ...raw, ...takes];
 }
 
-/** One take both pages state, whose grade or owner-set horizon disagree. A claim restated for another date is another take: the merge keeps both. */
+/** One take both pages state, whose grade or owner-set horizon disagree. A claim restated for another date, at another weight or from another source is another take: the merge keeps both. */
 async function twinTakeConflicts(exec: Exec, params: number[]): Promise<TwinMergeConflict[]> {
   type Row = { id: number; claim: string; grades_differ: boolean; twin: OwnerHorizon; survivor: OwnerHorizon };
   const horizon = (h: string) => `jsonb_build_object('horizon_date', ${h}.horizon_date::text, 'horizon_basis', ${h}.basis, 'horizon_claim_sha256', ${h}.claim_sha256)`;
@@ -97,7 +97,7 @@ async function twinTakeConflicts(exec: Exec, params: number[]): Promise<TwinMerg
   const rows = await exec.executeRaw<Row>(`SELECT s.id, s.claim, ${graded('s')} AND ${graded('o')}
         AND (s.resolved_quality, s.resolved_outcome, s.resolved_value, s.resolved_unit) IS DISTINCT FROM (o.resolved_quality, o.resolved_outcome, o.resolved_value, o.resolved_unit) AS grades_differ,
       ${horizon('hs')} AS twin, ${horizon('ho')} AS survivor
-    FROM takes s JOIN takes o ON o.page_id=$2::int AND o.claim=s.claim AND o.kind=s.kind AND o.holder=s.holder AND o.active=s.active
+    FROM takes s JOIN takes o ON o.page_id=$2::int AND o.claim=s.claim AND o.kind=s.kind AND o.holder=s.holder AND o.weight=s.weight AND o.active=s.active AND COALESCE(o.source, '')=COALESCE(s.source, '')
         AND (s.since_date, s.until_date) IS NOT DISTINCT FROM (o.since_date, o.until_date) AND s.superseded_by IS NULL AND o.superseded_by IS NULL
     LEFT JOIN take_horizons hs ON hs.take_id=s.id LEFT JOIN take_horizons ho ON ho.take_id=o.id
     WHERE s.page_id=$1::int ORDER BY s.id, o.id`, params);

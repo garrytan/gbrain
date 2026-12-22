@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
-import { parseTakesFence, type ParsedTake } from '../takes-fence.ts';
+import { normalizeWeightForStorage, parseTakesFence, type ParsedTake } from '../takes-fence.ts';
 
 type RawExec = Pick<BrainEngine, 'executeRaw'>;
 type Statement = [sql: string, params: unknown[]];
@@ -14,6 +14,8 @@ interface StoredTake extends OwnerHorizon {
   claim: string;
   kind: string;
   holder: string;
+  weight: number;
+  source: string | null;
   active: boolean;
   since_date: string | null;
   until_date: string | null;
@@ -70,13 +72,16 @@ function sameResolution(a: StoredTake, b: StoredTake): boolean {
     && numOrNull(a.resolved_value) === numOrNull(b.resolved_value) && a.resolved_unit === b.resolved_unit;
 }
 
-type FenceShape = Pick<StoredTake, 'claim' | 'kind' | 'holder' | 'active' | 'since_date' | 'until_date'>;
-const looseKey = (t: FenceShape) => JSON.stringify([t.claim, t.kind, t.holder]);
-const exactKey = (t: FenceShape) => JSON.stringify([t.claim, t.kind, t.holder, Boolean(t.active), t.since_date ?? null, t.until_date ?? null]);
-const fenceShape = (f: ParsedTake): FenceShape =>
-  ({ claim: f.claim, kind: f.kind, holder: f.holder, active: f.active, since_date: f.sinceDate ?? null, until_date: f.untilDate ?? null });
+type Bet = Pick<StoredTake, 'claim' | 'kind' | 'holder' | 'weight' | 'source' | 'active' | 'since_date' | 'until_date'>;
+/** Everything a fence row states about a take. A grade scores all of it, so two takes are one bet only when all of it agrees. */
+const betKey = (t: Bet) => JSON.stringify([t.claim, t.kind, t.holder, t.weight, t.source || null, Boolean(t.active), t.since_date || null, t.until_date || null]);
+/** A fence row as extraction stores it. */
+const fenceBet = (f: ParsedTake): Bet => ({ claim: f.claim, kind: f.kind, holder: f.holder, weight: normalizeWeightForStorage(f.weight).weight,
+  source: f.source ?? null, active: f.active, since_date: f.sinceDate ?? null, until_date: f.untilDate ?? null });
+/** The survivor's own row restated in place: extraction updates that row, with or without a rename. */
+const restates = (f: ParsedTake, t: StoredTake) => f.claim === t.claim && f.kind === t.kind && f.holder === t.holder;
 
-/** Two rows with one `exactKey` hold nothing that disagrees, so one row can carry what both hold. */
+/** Two rows with one `betKey` hold nothing that disagrees, so one row can carry what both hold. */
 function canMerge(a: StoredTake, b: StoredTake): boolean {
   return a.superseded_by == null && b.superseded_by == null
     && !hasContradictoryOwnerHorizons(a.claim, a, b)
@@ -85,14 +90,14 @@ function canMerge(a: StoredTake, b: StoredTake): boolean {
 
 async function loadTakes(tx: RawExec, pageId: number, survivorId: number): Promise<StoredTake[]> {
   const rows = await tx.executeRaw<StoredTake>(
-    `SELECT t.id, t.row_num, t.claim, t.kind, t.holder, t.active, t.since_date, t.until_date, t.superseded_by,
+    `SELECT t.id, t.row_num, t.claim, t.kind, t.holder, t.weight, t.source, t.active, t.since_date, t.until_date, t.superseded_by,
         t.resolved_at, t.resolved_outcome, t.resolved_value, t.resolved_unit, t.resolved_source, t.resolved_by, t.resolved_quality, t.trust_tier,
         h.horizon_date::text AS horizon_date, h.basis AS horizon_basis, h.claim_sha256 AS horizon_claim_sha256,
         EXISTS (SELECT 1 FROM pages tp JOIN take_purges p ON p.source_id = tp.source_id AND (p.subject = '*' OR p.subject = tp.slug)
            AND p.claim_hash = gbrain_fact_fingerprint(t.claim) WHERE tp.id = $2) AS purged_at_dest
       FROM takes t LEFT JOIN take_horizons h ON h.take_id = t.id
      WHERE t.page_id = $1 ORDER BY t.row_num, t.id`, [pageId, survivorId]);
-  return rows.map(r => ({ ...r, id: Number(r.id), row_num: Number(r.row_num), superseded_by: numOrNull(r.superseded_by) }));
+  return rows.map(r => ({ ...r, id: Number(r.id), row_num: Number(r.row_num), weight: Number(r.weight), superseded_by: numOrNull(r.superseded_by) }));
 }
 
 type RlsCommand = 'r' | 'a' | 'w' | 'd';
@@ -370,16 +375,17 @@ interface Placement {
 }
 
 /**
- * Decide every take's final row on the surviving page. The page's live fence says which claim a row number belongs to
- * (extract-takes later writes the fence over the stored rows by number), so a stored take must sit on the row that states
- * it: every take that matches a fence row exactly, from either page, is placed before any take that matches only by claim,
- * kind and holder. The rest keep their number when it is free and move past the highest one when it is not.
+ * Decide every take's final row on the surviving page. The page's live fence says which bet a row number belongs to
+ * (extract-takes later writes the fence over the stored rows by number and keeps the grade), so a take from the old page may
+ * only take the number of a fence row that states the same bet. The rest keep their number when it is free and move past the
+ * highest one when it is not. A take of the survivor's own keeps its number when the fence restates its claim there and no
+ * take states that row exactly, unless it just received the old page's grade.
  */
 function placeTakes(survivorTakes: readonly StoredTake[], oldTakes: readonly StoredTake[], fence: LiveTakesFence | null): Placement[] {
   const placements: Placement[] = survivorTakes.map(t => ({ origin: 'survivor', keep: t, drop: null, home: t.row_num, row: null }));
-  const stated = Map.groupBy(placements, p => exactKey(p.keep));
+  const stated = Map.groupBy(placements, p => betKey(p.keep));
   for (const t of oldTakes) {
-    const twins = (stated.get(exactKey(t)) ?? []).filter(p => !p.drop && canMerge(t, p.keep));
+    const twins = (stated.get(betKey(t)) ?? []).filter(p => !p.drop && canMerge(t, p.keep));
     const twin = twins.find(p => p.home === t.row_num) ?? twins[0];
     if (!twin) { placements.push({ origin: 'old', keep: t, drop: null, home: t.row_num, row: null }); continue; }
     if (tierRank(t.trust_tier) > tierRank(twin.keep.trust_tier)) Object.assign(twin, { keep: t, drop: twin.keep });
@@ -388,17 +394,17 @@ function placeTakes(survivorTakes: readonly StoredTake[], oldTakes: readonly Sto
 
   const live = fence?.takes ?? [];
   const free = new Set(live.map(f => f.rowNum));
-  for (const keyOf of [exactKey, looseKey]) {
-    const rowsStating = Map.groupBy(live, f => keyOf(fenceShape(f)));
-    for (const origin of ['survivor', 'old'] as const) {
-      for (const atHome of [true, false]) {
-        for (const p of placements) {
-          if (p.origin !== origin || p.row !== null) continue;
-          const hit = rowsStating.get(keyOf(p.keep))?.find(f => free.has(f.rowNum) && (!atHome || f.rowNum === p.home));
-          if (hit) { p.row = hit.rowNum; free.delete(hit.rowNum); }
-        }
+  const claimRow = (p: Placement, f: ParsedTake | undefined) => { if (f) { p.row = f.rowNum; free.delete(f.rowNum); } };
+  const rowsStating = Map.groupBy(live, f => betKey(fenceBet(f)));
+  for (const origin of ['survivor', 'old'] as const) {
+    for (const atHome of [true, false]) {
+      for (const p of placements) {
+        if (p.origin === origin && p.row === null) claimRow(p, rowsStating.get(betKey(p.keep))?.find(f => free.has(f.rowNum) && (!atHome || f.rowNum === p.home)));
       }
     }
+  }
+  for (const p of placements) {
+    if (p.origin === 'survivor' && !p.drop && p.row === null) claimRow(p, live.find(f => f.rowNum === p.home && free.has(f.rowNum) && restates(f, p.keep)));
   }
 
   const fenceRows = new Set(live.map(f => f.rowNum));

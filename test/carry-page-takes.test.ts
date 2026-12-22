@@ -911,8 +911,8 @@ for (const kind of testBackends()) {
       const pFrom = await engine.putPage('notes/ef-from', { type: 'note', title: 'EF From', compiled_truth: 'F' }, { sourceId: srcId });
       const pTo = await engine.putPage('notes/ef-to', { type: 'note', title: 'EF To', compiled_truth: destBody }, { sourceId: srcId });
       await engine.addTakesBatch([
-        { page_id: pFrom.id, row_num: 1, claim: 'Revenue doubles', kind: 'bet', holder: 'self', weight: 0.8, since_date: '2025-01' },
-        { page_id: pFrom.id, row_num: 2, claim: 'Revenue doubles', kind: 'bet', holder: 'self', weight: 0.8, since_date: '2026-01' },
+        { page_id: pFrom.id, row_num: 1, claim: 'Revenue doubles', kind: 'bet', holder: 'self', weight: 0.8, since_date: '2025-01', source: 'memo' },
+        { page_id: pFrom.id, row_num: 2, claim: 'Revenue doubles', kind: 'bet', holder: 'self', weight: 0.8, since_date: '2026-01', source: 'memo' },
       ]);
       const fromRows = await engine.executeRaw<{ id: number; row_num: number }>('SELECT id, row_num FROM takes WHERE page_id=$1 ORDER BY row_num', [pFrom.id]);
       await engine.executeRaw("UPDATE takes SET resolved_at = now(), resolved_quality = 'incorrect', resolved_outcome = false WHERE id = $1", [fromRows[0]!.id]);
@@ -928,9 +928,9 @@ for (const kind of testBackends()) {
       expect(liveTake).toEqual({ since_date: '2026-01', resolved_quality: 'correct' });
     });
 
-    const fenceBody = (rows: Array<[row: number, claim: string, since: string]>) => ['## Takes', TAKES_FENCE_BEGIN, '| # | claim | kind | who | weight | since | source |', '|---|---|---|---|---|---|---|',
-      ...rows.map(([row, claim, since]) => `| ${row} | ${claim} | bet | self | 0.8 | ${since} | memo |`), TAKES_FENCE_END].join('\n');
-    const bet = (page_id: number, row_num: number, claim: string, since_date: string) => ({ page_id, row_num, claim, kind: 'bet', holder: 'self', weight: 0.8, since_date });
+    const fenceBody = (rows: Array<[row: number, claim: string, since: string, weight?: number, source?: string]>) => ['## Takes', TAKES_FENCE_BEGIN, '| # | claim | kind | who | weight | since | source |', '|---|---|---|---|---|---|---|',
+      ...rows.map(([row, claim, since, weight = 0.8, source = 'memo']) => `| ${row} | ${claim} | bet | self | ${weight} | ${since} | ${source} |`), TAKES_FENCE_END].join('\n');
+    const bet = (page_id: number, row_num: number, claim: string, since_date: string, weight = 0.8, source = 'memo') => ({ page_id, row_num, claim, kind: 'bet', holder: 'self', weight, since_date, source });
     const grades = (pageId: number) => engine.executeRaw<{ id: number; row_num: number; claim: string; since_date: string; resolved_quality: string | null }>(
       'SELECT id, row_num, claim, since_date, resolved_quality FROM takes WHERE page_id=$1 ORDER BY row_num', [pageId]);
 
@@ -954,6 +954,77 @@ for (const kind of testBackends()) {
 
       await extractTakesFromDb(engine, { slugs: ['notes/bet-new'], sourceId: src });
       expect((await grades(to.id))[0]).toEqual({ id: incoming!.id, row_num: 1, claim: 'Revenue doubles', since_date: '2026-01', resolved_quality: 'correct' });
+    });
+
+    const pair = async (toBody: string) => {
+      const src = `bet-${randomUUID().slice(0, 8)}`;
+      await engine.executeRaw("INSERT INTO sources(id,name,config) VALUES($1,$1,'{}')", [src]);
+      const from = await engine.putPage('notes/bet-old', { type: 'note', title: 'Old', compiled_truth: 'Old' }, { sourceId: src });
+      const to = await engine.putPage('notes/bet-new', { type: 'note', title: 'New', compiled_truth: toBody }, { sourceId: src });
+      const move = async () => {
+        await maintenanceTransaction(engine, tx => movePageIdReferences(tx, from.id, to.id));
+        await engine.executeRaw('DELETE FROM pages WHERE id=$1', [from.id]);
+      };
+      const rows = async () => (await engine.executeRaw<{ row_num: number; weight: number; since_date: string; source: string; resolved_quality: string | null }>(
+        'SELECT row_num, weight, since_date, source, resolved_quality FROM takes WHERE page_id=$1 ORDER BY row_num', [to.id]))
+        .map(t => [Number(t.row_num), Number(t.weight), t.since_date, t.source, t.resolved_quality]);
+      const extract = () => extractTakesFromDb(engine, { slugs: ['notes/bet-new'], sourceId: src });
+      return { from, to, move, rows, extract };
+    };
+    const wrong = { outcome: false, quality: 'incorrect' as const, source: 'books', resolvedBy: 'operator' };
+    const right = { outcome: true, quality: 'correct' as const, source: 'books', resolvedBy: 'operator' };
+
+    for (const [what, fenceRow, kept] of [
+      ['date', [1, 'Revenue doubles', '2026-03'], [2, 0.8, '2025-03', 'memo', 'incorrect']],
+      ['weight', [1, 'Revenue doubles', '2025-03', 0.1], [2, 0.8, '2025-03', 'memo', 'incorrect']],
+      ['source', [1, 'Revenue doubles', '2025-03', 0.8, 'board deck'], [2, 0.8, '2025-03', 'memo', 'incorrect']],
+    ] as const) {
+      test(`a moved grade never lands on a fence row that states the claim with another ${what}`, async () => {
+        const { from, move, rows, extract } = await pair(fenceBody([[...fenceRow]]));
+        await engine.addTakesBatch([bet(from.id, 1, 'Revenue doubles', '2025-03')]);
+        await engine.resolveTake(from.id, 1, wrong);
+        await move();
+        expect(await rows()).toEqual([[...kept]]);
+        await extract();
+        expect((await rows())[0]).toEqual([1, fenceRow[3] ?? 0.8, fenceRow[2], fenceRow[4] ?? 'memo', null]);
+      });
+    }
+
+    test('forecasts of one claim at different weights stay two takes, each with its own grade', async () => {
+      const { from, to, move, rows, extract } = await pair(fenceBody([[1, 'Revenue doubles', '2026-03', 0.9, 'forecast a'], [2, 'Revenue doubles', '2026-03', 0.1, 'forecast b']]));
+      await engine.addTakesBatch([bet(from.id, 1, 'Revenue doubles', '2026-03', 0.9, 'forecast a'), bet(to.id, 2, 'Revenue doubles', '2026-03', 0.1, 'forecast b')]);
+      await engine.resolveTake(from.id, 1, right);
+      await move();
+      const expected = [[1, 0.9, '2026-03', 'forecast a', 'correct'], [2, 0.1, '2026-03', 'forecast b', null]];
+      expect(await rows()).toEqual(expected);
+      await extract();
+      expect(await rows()).toEqual(expected);
+    });
+
+    test('a grade merged into the same bet on the surviving page does not follow it onto a row restated for another date', async () => {
+      const { from, to, move, rows, extract } = await pair(fenceBody([[1, 'Revenue doubles', '2026-03']]));
+      await engine.addTakesBatch([bet(from.id, 1, 'Revenue doubles', '2025-03'), bet(to.id, 1, 'Revenue doubles', '2025-03')]);
+      await engine.resolveTake(from.id, 1, wrong);
+      await move();
+      expect(await rows()).toEqual([[2, 0.8, '2025-03', 'memo', 'incorrect']]);
+      await extract();
+      expect((await rows())[0]).toEqual([1, 0.8, '2026-03', 'memo', null]);
+    });
+
+    test('extracted takes match their own fence rows again on the surviving page, leaving no duplicates', async () => {
+      const body = fenceBody([[1, 'Revenue doubles', '2026-03', 0.83], [2, 'Revenue doubles', '2025-03', 1.4, 'memo \\| appendix'], [4, '~~Revenue halves~~', '', 0.5, '']]);
+      const { from, to, move, rows, extract } = await pair(body);
+      await engine.executeRaw('UPDATE pages SET compiled_truth=$2 WHERE id=$1', [from.id, body]);
+      await extractTakesFromDb(engine, { slugs: ['notes/bet-old'], sourceId: from.source_id });
+      await engine.resolveTake(from.id, 1, right);
+      const stored = async (id: number) => (await grades(id)).map(t => [Number(t.id), Number(t.row_num), t.resolved_quality]);
+      const before = await stored(from.id);
+      expect(before.map(t => t[1])).toEqual([1, 2, 4]);
+      await move();
+      expect(await stored(to.id)).toEqual(before);
+      await extract();
+      expect(await stored(to.id)).toEqual(before);
+      expect((await rows())[0]![1]).toBe(0.85);
     });
 
     test('destination takes follow their claims when the live fence numbers them differently', async () => {

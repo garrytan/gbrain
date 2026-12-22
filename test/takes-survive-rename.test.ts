@@ -7,18 +7,21 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { performSync } from '../src/commands/sync.ts';
+import { runThinkCli } from '../src/commands/think.ts';
+import { __setChatTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { carryPageTakes } from '../src/core/page-state/carry-page-takes.ts';
 import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { mergeTwinInto, twinMergeConflicts } from '../src/core/persistence/twin-merge.ts';
 import { extractTakesFromDb } from '../src/core/cycle/extract-takes.ts';
-import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../src/core/takes-fence.ts';
+import { parseTakesFence, TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../src/core/takes-fence.ts';
+import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { OperationError, type OperationContext } from '../src/core/ops/contract.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -693,6 +696,65 @@ for (const kind of testBackends()) {
         { row_num: 1, since_date: '2025-01', resolved_quality: 'incorrect' },
         { row_num: 2, since_date: '2026-01', resolved_quality: 'correct' },
       ]);
+    }, 120_000);
+
+    test('gbrain think --take after a rename gives the new take a number of its own, and the moved take keeps its grade', async () => {
+      const source = `think-${randomUUID().replace(/-/g, '').slice(0, 10)}`;
+      const root = join(home, source);
+      mkdirSync(join(root, 'people'), { recursive: true });
+      git(root, 'init', '-q', '-b', 'main');
+      git(root, 'config', 'user.email', 'example@example.invalid');
+      git(root, 'config', 'user.name', 'Example');
+      const page = (since: string) => ['---', 'type: person', 'title: Alice Example', '---', '', 'Alice Example runs planning at Acme Example.', '', '## Takes', '', TAKES_FENCE_BEGIN,
+        '| # | claim | kind | who | weight | since | source |', '|---|---|---|---|---|---|---|', `| 1 | Revenue doubles | bet | self | 0.8 | ${since} | memo |`, TAKES_FENCE_END].join('\n') + '\n';
+      writeFileSync(join(root, 'people/alice-think.md'), page('2025-03'));
+      git(root, 'add', '-A');
+      git(root, 'commit', '-qm', 'add alice');
+      await engine.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,'{}')", [source, root]);
+      const NEW_CLAIM = 'Alice Example will run the 2027 offsite.';
+      configureGateway({ chat_model: 'anthropic:claude-haiku-4-5-20251001', env: { ANTHROPIC_API_KEY: 'test-key' } });
+      __setChatTransportForTests(async () => {
+        const text = JSON.stringify({ answer: NEW_CLAIM, citations: [], gaps: [] });
+        return { text, blocks: [{ type: 'text' as const, text }], stopReason: 'end' as const, usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 },
+          model: 'anthropic:claude-haiku-4-5-20251001', providerId: 'anthropic' };
+      });
+      const repoPath = await engine.getConfig('sync.repo_path');
+      try {
+        await withEnv(env, async () => {
+          await engine.setConfig('sync.repo_path', root);
+          _resetWriteThroughCacheForTest();
+          const sync = () => performSync(engine, { repoPath: root, sourceId: source, noPull: true, noEmbed: true, noExtract: true, concurrency: 1 });
+          await sync();
+          await extractTakesFromDb(engine, { sourceId: source });
+          const alice = (await getPageRow(source, 'people/alice-think'))!;
+          await engine.resolveTake(alice.id, 1, { outcome: false, quality: 'incorrect', source: 'books', resolvedBy: 'operator' });
+          const [moved] = await engine.executeRaw<{ id: number }>('SELECT id FROM takes WHERE page_id=$1', [alice.id]);
+
+          await engine.putPage('people/bob-think', { type: 'person', title: 'Placeholder', compiled_truth: 'Placeholder' }, { sourceId: source });
+          git(root, 'mv', 'people/alice-think.md', 'people/bob-think.md');
+          writeFileSync(join(root, 'people/bob-think.md'), page('2026-03'));
+          git(root, 'add', '-A');
+          git(root, 'commit', '-qm', 'rename alice and restate the bet for another date');
+          expect((await sync()).status).toBe('synced');
+          const bob = (await getPageRow(source, 'people/bob-think'))!;
+
+          const printed = JSON.parse(await captureConsole(() => runThinkCli(engine, ['What will Alice Example run?', '--take', '--anchor', 'people/bob-think', '--source', source, '--json'])));
+          const stored = await engine.executeRaw<{ id: number; row_num: number; claim: string; since_date: string | null; resolved_quality: string | null }>(
+            'SELECT id, row_num, claim, since_date, resolved_quality FROM takes WHERE page_id=$1 ORDER BY row_num', [bob.id]);
+          expect(stored.map(t => [Number(t.row_num), t.claim, t.since_date, t.resolved_quality])).toEqual([
+            [2, 'Revenue doubles', '2025-03', 'incorrect'],
+            [3, NEW_CLAIM, null, null],
+          ]);
+          expect(stored[0]!.id).toBe(moved!.id);
+          expect(printed.take_row).toBe(3);
+          expect(parseTakesFence(readFileSync(join(root, 'people/bob-think.md'), 'utf8')).takes.map(t => [t.rowNum, t.claim])).toEqual([[1, 'Revenue doubles'], [3, NEW_CLAIM]]);
+        });
+      } finally {
+        __setChatTransportForTests(null);
+        resetGateway();
+        await engine.setConfig('sync.repo_path', repoPath ?? '');
+        _resetWriteThroughCacheForTest();
+      }
     }, 120_000);
   });
 }
