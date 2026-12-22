@@ -55,3 +55,28 @@ export async function primeRelationSemantics(engine: Partial<Pick<BrainEngine, '
     // keep the semantics already installed
   }
 }
+
+/**
+ * Load the active packs for `engine` and install their semantics, failing closed
+ * when pack configuration or any active pack cannot be read. Dated manual-link
+ * mutations call this so an unreadable pack on a cold worker never falls back
+ * to built-in defaults and merges away custom event dates as state.
+ */
+export async function requireRelationSemantics(
+  engine: Partial<Pick<BrainEngine, 'getConfig' | 'listConfigKeys'>>,
+): Promise<void> {
+  if (!engine.getConfig || !engine.listConfigKeys) {
+    throw new Error('Brain engine cannot read schema pack configuration.');
+  }
+  const configured = engine as Pick<BrainEngine, 'getConfig' | 'listConfigKeys'>;
+  const [{ loadActivePackForEngine }, sourceKeys] = await Promise.all([
+    import('./schema-pack/engine-resolution.ts'),
+    configured.listConfigKeys(SOURCE_PACK_PREFIX),
+  ]);
+  const sourceIds = [...new Set(sourceKeys.map(k => k.slice(SOURCE_PACK_PREFIX.length)).filter(Boolean))];
+  const packs = await Promise.all([
+    loadActivePackForEngine(configured, { remote: false }),
+    ...sourceIds.map(sourceId => loadActivePackForEngine(configured, { remote: false, sourceId })),
+  ]);
+  setPackRelationSemantics(packRelationSemantics(packs.map(p => p.manifest)));
+}
