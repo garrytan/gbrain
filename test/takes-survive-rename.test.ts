@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { performSync } from '../src/commands/sync.ts';
+import { runTakes } from '../src/commands/takes.ts';
 import { runThinkCli } from '../src/commands/think.ts';
 import { __setChatTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { carryPageTakes } from '../src/core/page-state/carry-page-takes.ts';
@@ -191,7 +192,7 @@ for (const kind of testBackends()) {
         expect(await engine.executeRaw('SELECT take_id FROM take_horizons WHERE take_id=$1', [t1])).toHaveLength(1);
         expect(await engine.executeRaw('SELECT take_id FROM take_domain_assignments WHERE take_id=$1', [t1])).toHaveLength(1);
         const drift = await engine.executeRaw<{ page_id: number; row_num: number }>('SELECT page_id, row_num FROM drift_decisions WHERE take_id=$1', [t2]);
-        expect(drift.map(r => ({ page_id: Number(r.page_id), row_num: Number(r.row_num) }))).toEqual([{ page_id: dest.id, row_num: 2 }]);
+        expect(drift.map(r => ({ page_id: Number(r.page_id), row_num: Number(r.row_num) }))).toEqual([{ page_id: dest.id, row_num: 100_002 }]);
         expect(await engine.executeRaw('SELECT take_id FROM take_grade_cache WHERE take_id=$1', [t1])).toHaveLength(1);
         expect(await engine.executeRaw('SELECT take_id FROM take_nudge_log WHERE take_id=$1', [t1])).toHaveLength(1);
 
@@ -206,7 +207,7 @@ for (const kind of testBackends()) {
           'SELECT synthesis_page_id, take_page_id, take_row_num FROM synthesis_evidence WHERE synthesis_page_id=$1',
           [synth.id],
         );
-        expect(seAsTake.map(r => [Number(r.synthesis_page_id), Number(r.take_page_id), Number(r.take_row_num)])).toEqual([[synth.id, dest.id, 1]]);
+        expect(seAsTake.map(r => [Number(r.synthesis_page_id), Number(r.take_page_id), Number(r.take_row_num)])).toEqual([[synth.id, dest.id, 100_001]]);
 
         const seAsSynth = await engine.executeRaw<{ synthesis_page_id: number; take_page_id: number; take_row_num: number }>(
           'SELECT synthesis_page_id, take_page_id, take_row_num FROM synthesis_evidence WHERE synthesis_page_id=$1',
@@ -694,7 +695,7 @@ for (const kind of testBackends()) {
       await engine.executeRaw('DELETE FROM pages WHERE id=$1', [twin.id]);
       expect(await engine.executeRaw('SELECT row_num, since_date, resolved_quality FROM takes WHERE page_id=$1 ORDER BY row_num', [survivor.id])).toEqual([
         { row_num: 1, since_date: '2025-01', resolved_quality: 'incorrect' },
-        { row_num: 2, since_date: '2026-01', resolved_quality: 'correct' },
+        { row_num: 100_001, since_date: '2026-01', resolved_quality: 'correct' },
       ]);
     }, 120_000);
 
@@ -742,16 +743,74 @@ for (const kind of testBackends()) {
           const stored = await engine.executeRaw<{ id: number; row_num: number; claim: string; since_date: string | null; resolved_quality: string | null }>(
             'SELECT id, row_num, claim, since_date, resolved_quality FROM takes WHERE page_id=$1 ORDER BY row_num', [bob.id]);
           expect(stored.map(t => [Number(t.row_num), t.claim, t.since_date, t.resolved_quality])).toEqual([
-            [2, 'Revenue doubles', '2025-03', 'incorrect'],
-            [3, NEW_CLAIM, null, null],
+            [100_001, 'Revenue doubles', '2025-03', 'incorrect'],
+            [100_002, NEW_CLAIM, null, null],
           ]);
           expect(stored[0]!.id).toBe(moved!.id);
-          expect(printed.take_row).toBe(3);
-          expect(parseTakesFence(readFileSync(join(root, 'people/bob-think.md'), 'utf8')).takes.map(t => [t.rowNum, t.claim])).toEqual([[1, 'Revenue doubles'], [3, NEW_CLAIM]]);
+          expect(printed.take_row).toBe(100_002);
+          expect(parseTakesFence(readFileSync(join(root, 'people/bob-think.md'), 'utf8')).takes.map(t => [t.rowNum, t.claim])).toEqual([[1, 'Revenue doubles'], [100_002, NEW_CLAIM]]);
+
+          const listed = await captureConsole(() => runTakes(engine, ['people/bob-think']));
+          expect(listed).toContain('#100001 [bet • self • w=0.80 • 2025-03]');
+          expect(listed).toContain('Numbers above #100000 are expected');
+          expect(JSON.parse(await captureConsole(() => runTakes(engine, ['people/bob-think', '--json']))).length).toBe(2);
         });
       } finally {
         __setChatTransportForTests(null);
         resetGateway();
+        await engine.setConfig('sync.repo_path', repoPath ?? '');
+        _resetWriteThroughCacheForTest();
+      }
+    }, 120_000);
+
+    test('a row typed by hand after a rename never takes the grade of a moved take, through sync and gbrain takes rebuild', async () => {
+      const source = `typed-${randomUUID().replace(/-/g, '').slice(0, 10)}`;
+      const root = join(home, source);
+      mkdirSync(join(root, 'people'), { recursive: true });
+      git(root, 'init', '-q', '-b', 'main');
+      git(root, 'config', 'user.email', 'example@example.invalid');
+      git(root, 'config', 'user.name', 'Example');
+      const page = (since: string) => ['---', 'type: person', 'title: Alice Example', '---', '', 'Alice Example runs planning at Acme Example.', '', '## Takes', '', TAKES_FENCE_BEGIN,
+        '| # | claim | kind | who | weight | since | source |', '|---|---|---|---|---|---|---|', `| 1 | Revenue doubles | bet | self | 0.8 | ${since} | memo |`, TAKES_FENCE_END].join('\n') + '\n';
+      writeFileSync(join(root, 'people/alice-typed.md'), page('2025-03'));
+      git(root, 'add', '-A');
+      git(root, 'commit', '-qm', 'add alice');
+      await engine.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,'{}')", [source, root]);
+      const repoPath = await engine.getConfig('sync.repo_path');
+      try {
+        await withEnv(env, async () => {
+          await engine.setConfig('sync.repo_path', root);
+          _resetWriteThroughCacheForTest();
+          const sync = () => performSync(engine, { repoPath: root, sourceId: source, noPull: true, noEmbed: true, noExtract: true, concurrency: 1 });
+          await sync();
+          await extractTakesFromDb(engine, { sourceId: source });
+          const alice = (await getPageRow(source, 'people/alice-typed'))!;
+          await engine.resolveTake(alice.id, 1, { outcome: false, quality: 'incorrect', source: 'books', resolvedBy: 'operator' });
+          const [moved] = await engine.executeRaw<{ id: number }>('SELECT id FROM takes WHERE page_id=$1', [alice.id]);
+
+          await engine.putPage('people/bob-typed', { type: 'person', title: 'Placeholder', compiled_truth: 'Placeholder' }, { sourceId: source });
+          git(root, 'mv', 'people/alice-typed.md', 'people/bob-typed.md');
+          writeFileSync(join(root, 'people/bob-typed.md'), page('2026-03'));
+          git(root, 'add', '-A');
+          git(root, 'commit', '-qm', 'rename alice and restate the bet for another date');
+          expect((await sync()).status).toBe('synced');
+          const bob = (await getPageRow(source, 'people/bob-typed'))!;
+
+          const path = join(root, 'people/bob-typed.md');
+          writeFileSync(path, readFileSync(path, 'utf8').replace(TAKES_FENCE_END, `| 2 | Revenue doubles | bet | self | 0.8 | 2027-03 | memo |\n${TAKES_FENCE_END}`));
+          git(root, 'add', '-A');
+          git(root, 'commit', '-qm', 'type the next row by hand');
+          expect((await sync()).status).toBe('synced');
+          const stored = () => engine.executeRaw<{ id: number; row_num: number; since_date: string; resolved_quality: string | null }>(
+            'SELECT id, row_num, since_date, resolved_quality FROM takes WHERE page_id=$1 AND resolved_quality IS NOT NULL ORDER BY row_num', [bob.id]);
+          expect(await stored()).toEqual([{ id: moved!.id, row_num: 100_001, since_date: '2025-03', resolved_quality: 'incorrect' }]);
+          await captureConsole(() => runTakes(engine, ['rebuild', 'people/bob-typed', '--source-id', source]));
+          expect(await engine.executeRaw('SELECT row_num, since_date, resolved_quality FROM takes WHERE page_id=$1 AND row_num<100000 ORDER BY row_num', [bob.id])).toEqual([
+            { row_num: 1, since_date: '2026-03', resolved_quality: null },
+            { row_num: 2, since_date: '2027-03', resolved_quality: null },
+          ]);
+        });
+      } finally {
         await engine.setConfig('sync.repo_path', repoPath ?? '');
         _resetWriteThroughCacheForTest();
       }

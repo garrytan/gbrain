@@ -92,7 +92,7 @@ for (const kind of testBackends()) {
       expect(remaining.find(r => Number(r.id) === d1)?.row_num).toBe(1);
       expect(remaining.find(r => Number(r.id) === d2)?.row_num).toBe(2);
       const merged3 = remaining.find(r => Number(r.id) === d3)!;
-      expect(merged3.row_num).toBe(3);
+      expect(merged3.row_num).toBeGreaterThan(100_000);
       expect(merged3.resolved_quality).toBe('incorrect');
 
       const moved1 = remaining.find(r => Number(r.id) === f1)!;
@@ -749,7 +749,7 @@ for (const kind of testBackends()) {
         'SELECT take_page_id, take_row_num FROM synthesis_evidence WHERE synthesis_page_id=$1 ORDER BY citation_index',
         [synthP.id],
       );
-      expect(ev.map(e => [Number(e.take_page_id), Number(e.take_row_num)])).toEqual([[toP.id, 2]]);
+      expect(ev.map(e => [Number(e.take_page_id), Number(e.take_row_num)])).toEqual([[toP.id, 100_001]]);
       await engine.executeRaw('DELETE FROM take_purges WHERE source_id=$1', [sourceId]);
     });
 
@@ -949,7 +949,7 @@ for (const kind of testBackends()) {
       await engine.executeRaw('DELETE FROM pages WHERE id=$1', [from.id]);
       expect(await grades(to.id)).toEqual([
         { id: incoming!.id, row_num: 1, claim: 'Revenue doubles', since_date: '2026-01', resolved_quality: 'correct' },
-        { id: indexed!.id, row_num: 2, claim: 'Revenue doubles', since_date: '2025-01', resolved_quality: 'incorrect' },
+        { id: indexed!.id, row_num: 100_001, claim: 'Revenue doubles', since_date: '2025-01', resolved_quality: 'incorrect' },
       ]);
 
       await extractTakesFromDb(engine, { slugs: ['notes/bet-new'], sourceId: src });
@@ -975,9 +975,9 @@ for (const kind of testBackends()) {
     const right = { outcome: true, quality: 'correct' as const, source: 'books', resolvedBy: 'operator' };
 
     for (const [what, fenceRow, kept] of [
-      ['date', [1, 'Revenue doubles', '2026-03'], [2, 0.8, '2025-03', 'memo', 'incorrect']],
-      ['weight', [1, 'Revenue doubles', '2025-03', 0.1], [2, 0.8, '2025-03', 'memo', 'incorrect']],
-      ['source', [1, 'Revenue doubles', '2025-03', 0.8, 'board deck'], [2, 0.8, '2025-03', 'memo', 'incorrect']],
+      ['date', [1, 'Revenue doubles', '2026-03'], [100_001, 0.8, '2025-03', 'memo', 'incorrect']],
+      ['weight', [1, 'Revenue doubles', '2025-03', 0.1], [100_001, 0.8, '2025-03', 'memo', 'incorrect']],
+      ['source', [1, 'Revenue doubles', '2025-03', 0.8, 'board deck'], [100_001, 0.8, '2025-03', 'memo', 'incorrect']],
     ] as const) {
       test(`a moved grade never lands on a fence row that states the claim with another ${what}`, async () => {
         const { from, move, rows, extract } = await pair(fenceBody([[...fenceRow]]));
@@ -1006,9 +1006,46 @@ for (const kind of testBackends()) {
       await engine.addTakesBatch([bet(from.id, 1, 'Revenue doubles', '2025-03'), bet(to.id, 1, 'Revenue doubles', '2025-03')]);
       await engine.resolveTake(from.id, 1, wrong);
       await move();
-      expect(await rows()).toEqual([[2, 0.8, '2025-03', 'memo', 'incorrect']]);
+      expect(await rows()).toEqual([[100_001, 0.8, '2025-03', 'memo', 'incorrect']]);
       await extract();
       expect((await rows())[0]).toEqual([1, 0.8, '2026-03', 'memo', null]);
+    });
+
+    test('moved takes outside the takes section never share a number, across several takes and several renames', async () => {
+      const { from, to, move, rows } = await pair(fenceBody([[1, 'Revenue doubles', '2028-03']]));
+      const numbered = async () => (await grades(to.id)).map(t => [Number(t.id), Number(t.row_num), t.since_date, t.resolved_quality]);
+      await engine.addTakesBatch([bet(from.id, 1, 'Revenue doubles', '2025-03'), bet(from.id, 2, 'Revenue doubles', '2026-03'), bet(to.id, 1, 'Revenue doubles', '2028-03')]);
+      await engine.resolveTake(from.id, 1, wrong);
+      await engine.resolveTake(from.id, 2, right);
+      await move();
+      expect((await rows()).map(t => [t[0], t[2], t[4]])).toEqual([[1, '2028-03', null], [100_001, '2025-03', 'incorrect'], [100_002, '2026-03', 'correct']]);
+      const first = await numbered();
+
+      const second = await engine.putPage('notes/bet-older', { type: 'note', title: 'Older', compiled_truth: 'Older' }, { sourceId: to.source_id });
+      await engine.addTakesBatch([bet(second.id, 1, 'Revenue doubles', '2023-03'), bet(second.id, 100_001, 'Revenue doubles', '2024-03')]);
+      await engine.resolveTake(second.id, 1, right);
+      await engine.resolveTake(second.id, 100_001, wrong);
+      await maintenanceTransaction(engine, tx => movePageIdReferences(tx, second.id, to.id));
+      const both = await numbered();
+      expect(both.slice(0, 3)).toEqual(first);
+      expect(both.slice(3).map(t => t.slice(1))).toEqual([[100_003, '2023-03', 'correct'], [100_004, '2024-03', 'incorrect']]);
+
+      const next = await engine.putPage('notes/bet-newest', { type: 'note', title: 'Newest', compiled_truth: fenceBody([[1, 'Revenue doubles', '2028-03']]) }, { sourceId: to.source_id });
+      await maintenanceTransaction(engine, tx => movePageIdReferences(tx, to.id, next.id));
+      expect((await grades(next.id)).map(t => [Number(t.id), Number(t.row_num), t.since_date, t.resolved_quality])).toEqual(both);
+    });
+
+    test('a grade merged into the same bet outside the takes section moves it past the numbers a person could type', async () => {
+      const { from, to, move, rows } = await pair(fenceBody([[1, 'Beta ships', '2026-03']]));
+      await engine.addTakesBatch([bet(from.id, 1, 'Revenue doubles', '2025-03'), bet(to.id, 2, 'Revenue doubles', '2025-03')]);
+      await engine.resolveTake(from.id, 1, wrong);
+      await move();
+      expect(await rows()).toEqual([[100_001, 0.8, '2025-03', 'memo', 'incorrect']]);
+
+      const ungraded = await pair('No takes section');
+      await engine.addTakesBatch([bet(ungraded.from.id, 1, 'Revenue doubles', '2025-03'), bet(ungraded.to.id, 2, 'Revenue doubles', '2025-03')]);
+      await ungraded.move();
+      expect(await ungraded.rows()).toEqual([[2, 0.8, '2025-03', 'memo', null]]);
     });
 
     test('extracted takes match their own fence rows again on the surviving page, leaving no duplicates', async () => {

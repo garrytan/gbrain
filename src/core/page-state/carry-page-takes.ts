@@ -369,6 +369,8 @@ interface Placement {
   origin: 'survivor' | 'old';
   keep: StoredTake;
   drop: StoredTake | null;
+  /** The merge gave the survivor's ungraded take the old page's grade. */
+  gainedGrade?: boolean;
   /** The row number it holds before the move. */
   home: number;
   row: number | null;
@@ -377,9 +379,9 @@ interface Placement {
 /**
  * Decide every take's final row on the surviving page. The page's live fence says which bet a row number belongs to
  * (extract-takes later writes the fence over the stored rows by number and keeps the grade), so a take from the old page may
- * only take the number of a fence row that states the same bet. The rest keep their number when it is free and move past the
- * highest one when it is not. A take of the survivor's own keeps its number when the fence restates its claim there and no
- * take states that row exactly, unless it just received the old page's grade.
+ * only take the number of a fence row that states the same bet; otherwise it is numbered past `MOVED_TAKE_ROW_FLOOR`. A take
+ * of the survivor's own keeps its number when no fence row has it, or when the fence restates its claim there and no take
+ * states that row exactly, unless the merge gave it the old page's grade.
  */
 function placeTakes(survivorTakes: readonly StoredTake[], oldTakes: readonly StoredTake[], fence: LiveTakesFence | null): Placement[] {
   const placements: Placement[] = survivorTakes.map(t => ({ origin: 'survivor', keep: t, drop: null, home: t.row_num, row: null }));
@@ -388,6 +390,7 @@ function placeTakes(survivorTakes: readonly StoredTake[], oldTakes: readonly Sto
     const twins = (stated.get(betKey(t)) ?? []).filter(p => !p.drop && canMerge(t, p.keep));
     const twin = twins.find(p => p.home === t.row_num) ?? twins[0];
     if (!twin) { placements.push({ origin: 'old', keep: t, drop: null, home: t.row_num, row: null }); continue; }
+    twin.gainedGrade = isResolved(t) && !isResolved(twin.keep);
     if (tierRank(t.trust_tier) > tierRank(twin.keep.trust_tier)) Object.assign(twin, { keep: t, drop: twin.keep });
     else twin.drop = t;
   }
@@ -409,18 +412,21 @@ function placeTakes(survivorTakes: readonly StoredTake[], oldTakes: readonly Sto
 
   const fenceRows = new Set(live.map(f => f.rowNum));
   const taken = new Set([...fenceRows, ...(fence?.reservedRowNums ?? []), ...survivorTakes.map(t => t.row_num)]);
-  let last = Math.max(fence ? 0 : UNREAD_FENCE_ROW_FLOOR, ...taken, ...oldTakes.map(t => t.row_num));
+  let last = Math.max(MOVED_TAKE_ROW_FLOOR, ...taken, ...oldTakes.map(t => t.row_num));
   for (const p of placements) {
     if (p.row !== null) continue;
-    const homeFree = p.origin === 'survivor' ? !fenceRows.has(p.home) : fence !== null && !taken.has(p.home);
+    const homeFree = p.origin === 'survivor' ? !p.gainedGrade && !fenceRows.has(p.home) : p.home > MOVED_TAKE_ROW_FLOOR && !taken.has(p.home);
     p.row = homeFree ? p.home : ++last;
     taken.add(p.row);
   }
   return placements;
 }
 
-/** A segmented page whose fence the caller did not read: carried rows start past any number its fence could hold. */
-const UNREAD_FENCE_ROW_FLOOR = 100_000;
+/**
+ * A moved take that no row of the surviving page's takes section states is numbered past this. A small number is one a person
+ * could type next in the section, and extraction would then put the moved take's grade on that new row.
+ */
+export const MOVED_TAKE_ROW_FLOOR = 100_000;
 
 async function readLiveFence(tx: RawExec, pageId: number, opts: CarryPageTakesOptions): Promise<LiveTakesFence | null> {
   if (opts.liveFence) return opts.liveFence;

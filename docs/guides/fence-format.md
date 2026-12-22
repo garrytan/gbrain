@@ -141,6 +141,7 @@ A takes `who` cell is one of `world`, `brain`, `people/<slug>`, `companies/<slug
 - A struck row keeps its number, and `superseded by #N` must name a row on the page.
 - gbrain renumbers a row whose number is zero, negative, not a number or a duplicate. When two rows share a number, the row that matches the stored row keeps it. A new number is one above every number on the page (live and struck, both sections) and every stored row number of the page, so a freed number is not reused. A number whose only trace was deleted before this release is not known and could be reused.
 - gbrain does not renumber a duplicate that a `superseded by #N` reference names (`superseded_ambiguous`), or rows hidden from a remote caller.
+- Numbers above 100000 are expected on a page that another page was renamed onto or merged into. A take that moved there and is not in the page's takes section is numbered from 100001, and takes added later continue from there.
 
 <a id="examples"></a>
 ## Examples
