@@ -15,6 +15,7 @@ import { performSync } from '../src/commands/sync/perform.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { purgeDeletedPagesForCycle } from '../src/core/persistence/purge-deleted.ts';
 import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { managedBrain, settleManagedGitEffects, type ManagedBrain } from './helpers/managed-brain.ts';
 
 const note = (title: string, text: string) => `---\ntitle: ${title}\ntype: note\n---\n${text}\n`;
@@ -160,6 +161,29 @@ for (const url of [undefined, ...(process.env.DATABASE_URL ? [process.env.DATABA
       expect(await b.pages()).toMatchObject(before);
       expect(await b.holds()).toEqual(['inbox/idea.md file_drift']);
       expect((await b.engine.executeRaw<{ body: string }>("SELECT compiled_truth AS body FROM pages WHERE slug='projects/idea'"))[0]!.body).toContain('A project.');
+    }), 180_000);
+
+    test('a committed note moved onto the name of a page stored without a file keeps its page and records', () => brain(async b => {
+      const { 'people/alice-example': id } = await b.pages();
+      await b.remember('Alice likes tea.', 'people/alice-example');
+      await b.attach('people/alice-example');
+      await b.engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await b.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.putPage('people/alice', { type: 'note', title: 'Alice', compiled_truth: 'Another page.' }, { sourceId: 'default' }), TEST_WRITE_ATTRIBUTION));
+      await b.engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      const { 'people/alice': stored } = await b.pages();
+      b.move('people/alice-example.md', 'people/alice.md');
+      b.commit();
+      for (const extra of [{}, {}, { full: true }]) await b.sync(extra);
+      await purgeDeletedPagesForCycle(b.engine, 0);
+      await b.sync();
+      expect(await b.pages()).toMatchObject({ 'people/alice-example': id!, 'people/alice': stored! });
+      expect(await b.records(id!)).toMatchObject({ files: 1, raw: 1, facts: 1 });
+      expect(await b.holds()).toEqual(['people/alice.md file_drift']);
+      b.move('people/alice.md', 'people/alice-smith.md');
+      b.commit();
+      await b.sync();
+      expect(await b.pages()).toMatchObject({ 'people/alice-smith': id!, 'people/alice': stored! });
+      expect(await b.records(id!)).toMatchObject({ files: 1, raw: 1, facts: 1 });
     }), 180_000);
 
     test('a page deleted under the new name does not cost the moved page its records', () => brain(async b => {
