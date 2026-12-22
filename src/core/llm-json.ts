@@ -125,12 +125,16 @@ function inJsonStringAt(text: string, start: number, limit: number): boolean {
   return depth > 0 && inString;
 }
 
-function openJsonBefore(text: string, limit: number, from = 0): number {
+function unclosedJsonBefore(text: string, limit: number, from = 0): number {
   let attempts = 0;
   for (let at = nextJsonOpener(text, from); at !== -1 && at < limit && attempts < MAX_JSON_CANDIDATES; attempts++) {
-    if (inJsonStringAt(text, at, limit)) return at;
-    const close = matchingCloseBracket(text, at);
-    at = nextJsonOpener(text, close >= 0 && close < limit ? close + 1 : at + 1);
+    if (looksLikeJsonOpener(text, at)) {
+      const close = matchingCloseBracket(text, at);
+      if (close === -1 || close > limit) return at;
+      at = nextJsonOpener(text, close + 1);
+      continue;
+    }
+    at = nextJsonOpener(text, at + 1);
   }
   return -1;
 }
@@ -180,27 +184,34 @@ interface ParsedFence {
 const MAX_FENCE_PEELS = 16;
 
 function firstFence(text: string): ParsedFence | null {
-  const m = /```([a-z0-9_+-]*)[ \t]*\r?\n?([\s\S]*?)```/i.exec(text);
+  const m = /(`{3,})([a-z0-9_+-]*)[ \t]*\r?\n?([\s\S]*?)(`{3,})/i.exec(text);
   if (!m) return null;
   const fenceStart = m.index;
   const fenceEnd = fenceStart + m[0].length;
-  const body = m[2]!;
-  const bodyEnd = fenceEnd - 3;
+  const body = m[3]!;
+  const bodyEnd = fenceEnd - m[4]!.length;
   const bodyStart = bodyEnd - body.length;
-  return { lang: m[1]!, body, fenceStart, fenceEnd, bodyStart, bodyEnd };
+  return { lang: m[2]!, body, fenceStart, fenceEnd, bodyStart, bodyEnd };
 }
 
-function isJsonCandidateFence(f: ParsedFence): boolean {
+function isJsonFenceBody(f: ParsedFence): boolean {
+  const trimmed = f.body.trim();
+  if (!/^[[{]/.test(trimmed)) return false;
   const lang = f.lang.toLowerCase();
-  if (lang !== '' && lang !== 'json') return false;
-  return /^[[{]/.test(f.body.trim());
+  if (lang === '' || lang === 'json' || lang === 'js' || lang === 'javascript') return true;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return parsed !== null && typeof parsed === 'object';
+  } catch {
+    return false;
+  }
 }
 
 function isEmptyJsonValue(trimmed: string): boolean {
   return trimmed === '[]' || trimmed === '{}';
 }
 
-function hasNonEmptyValidJson(text: string): boolean {
+function hasNonEmptyStructuredJson(text: string, requireObjectArray = false): boolean {
   let attempts = 0;
   for (let at = nextJsonOpener(text, 0); at !== -1 && attempts < MAX_JSON_CANDIDATES; attempts++) {
     const close = matchingCloseBracket(text, at);
@@ -210,8 +221,10 @@ function hasNonEmptyValidJson(text: string): boolean {
     }
     try {
       const val: unknown = JSON.parse(text.slice(at, close + 1));
-      if (Array.isArray(val) && val.length > 0) return true;
-      if (val && typeof val === 'object' && !Array.isArray(val) && Object.keys(val).length > 0) return true;
+      if (Array.isArray(val) && val.some((el) => el !== null && typeof el === 'object')) return true;
+      if (!requireObjectArray && val && typeof val === 'object' && !Array.isArray(val) && Object.keys(val).length > 0) {
+        return true;
+      }
     } catch { /* continue */ }
     at = nextJsonOpener(text, at + 1);
   }
@@ -234,25 +247,27 @@ export function jsonReplyText(raw: string, depth = 0): string {
 
   const spannedLeading = valueAcrossTick(text, 0, first.fenceStart);
   if (spannedLeading !== null) return spannedLeading;
-  const openLeading = openJsonBefore(text, first.fenceStart);
+  const openLeading = unclosedJsonBefore(text, first.fenceStart);
   if (openLeading !== -1) return text.slice(openLeading);
 
-  if (!isJsonCandidateFence(first)) {
+  const trimmed = first.body.trim();
+  if (/^[[{]/.test(trimmed)) {
+    const spannedInner = valueAcrossTick(text, first.bodyStart, first.bodyEnd);
+    if (spannedInner !== null) return spannedInner;
+    const openInner = unclosedJsonBefore(text, first.bodyEnd, first.bodyStart);
+    if (openInner !== -1) return text.slice(openInner);
+  }
+
+  if (!isJsonFenceBody(first)) {
     const rest = text.slice(first.fenceEnd).trim();
     return rest ? jsonReplyText(rest, depth + 1) : '';
   }
 
-  const spannedInner = valueAcrossTick(text, first.bodyStart, first.bodyEnd);
-  if (spannedInner !== null) return spannedInner;
-  const openInner = openJsonBefore(text, first.bodyEnd, first.bodyStart);
-  if (openInner !== -1) return text.slice(openInner);
-
-  const trimmed = first.body.trim();
-  if (isEmptyJsonValue(trimmed)) {
+  if (isEmptyJsonValue(trimmed) || trimmed.startsWith('{')) {
     const rest = text.slice(first.fenceEnd).trim();
     if (rest) {
       const later = jsonReplyText(rest, depth + 1);
-      if (later && hasNonEmptyValidJson(later)) return later;
+      if (later && hasNonEmptyStructuredJson(later, trimmed.startsWith('{'))) return later;
     }
   }
   return trimmed;
@@ -269,12 +284,13 @@ export function parseLlmJson<T>(raw: string, opts: { array?: boolean } = {}): T 
   if (direct !== null && !isEmptyParsedShape(direct, opts)) return direct;
   // A fallback LADDER, not a pre-filter: the raw text is parsed first, so every
   // existing call site behaves byte-for-byte as before and a payload that
-  // legitimately contains "<think>"/"<thinking>" is unaffected. The retry runs
-  // when the raw parse failed or yielded an empty shape while a reasoning block
-  // precedes a non-empty answer (#13394).
+  // legitimately contains "<think>"/"<thinking>" is unaffected. When raw failed
+  // or returned an empty draft while a reasoning block precedes other text,
+  // trust the reasoning-stripped answer (including a refusal, #13394).
   const stripped = stripReasoningBlocks(raw);
   if (stripped && stripped !== raw.trim()) {
     const retry = parseLlmJsonInner<T>(stripped, opts);
+    if (direct !== null) return retry;
     if (retry !== null) return retry;
   }
   return direct;
@@ -301,29 +317,31 @@ function parseLlmJsonInner<T>(raw: string, opts: { array?: boolean } = {}, depth
         }
       }
     }
-    if (openJsonBefore(raw, first.fenceStart) !== -1) return null;
+    if (unclosedJsonBefore(raw, first.fenceStart) !== -1) return null;
 
-    if (!isJsonCandidateFence(first)) {
+    const bodyTrim = first.body.trim();
+    if (/^[[{]/.test(bodyTrim)) {
+      const spannedInner = valueAcrossTick(raw, first.bodyStart, first.bodyEnd, opts.array ? '[' : undefined);
+      if (spannedInner !== null) {
+        const decoded = decodeShape<T>(spannedInner, opts);
+        if (decoded !== null) return decoded;
+      }
+      if (unclosedJsonBefore(raw, first.bodyEnd, first.bodyStart) !== -1) return null;
+    }
+
+    if (!isJsonFenceBody(first)) {
       const rest = raw.slice(first.fenceEnd).trim();
       return rest ? parseLlmJsonInner<T>(rest, opts, depth + 1) : null;
     }
 
-    const spannedInner = valueAcrossTick(raw, first.bodyStart, first.bodyEnd, opts.array ? '[' : undefined);
-    if (spannedInner !== null) {
-      const decoded = decodeShape<T>(spannedInner, opts);
-      if (decoded !== null) return decoded;
-    }
-    if (openJsonBefore(raw, first.bodyEnd, first.bodyStart) !== -1) return null;
-
-    const bodyTrim = first.body.trim();
-    if (isEmptyJsonValue(bodyTrim)) {
+    if (isEmptyJsonValue(bodyTrim) || (opts.array && bodyTrim.startsWith('{'))) {
       const rest = raw.slice(first.fenceEnd).trim();
       if (rest) {
         const later = parseLlmJsonInner<T>(rest, opts, depth + 1);
         if (later !== null && !isEmptyParsedShape(later, opts)) return later;
       }
     }
-    const m = raw.slice(first.fenceStart, first.fenceEnd).match(/```(?:json)?\s*\n?([\s\S]*?)```/i);
+    const m = raw.slice(first.fenceStart, first.fenceEnd).match(/`{3,}[a-z0-9_+-]*[ \t]*\r?\n?([\s\S]*?)`{3,}/i);
     if (m) {
       m.index = first.fenceStart;
       fenceMatch = m;

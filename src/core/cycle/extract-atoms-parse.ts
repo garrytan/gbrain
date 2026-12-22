@@ -70,7 +70,8 @@ function parseAtomsText(raw: string): AtomsParseOutcome {
   const stripped = stripReasoningBlocks(raw);
   if (stripped && stripped !== raw.trim()) {
     const retry = parseAtomsOutcomeInner(stripped);
-    if (retry.ok && (!direct.ok || retry.atoms.length > 0)) return retry;
+    if (direct.ok) return retry;
+    if (retry.ok) return retry;
   }
   return direct;
 }

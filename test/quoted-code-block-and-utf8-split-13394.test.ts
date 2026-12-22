@@ -172,6 +172,60 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
     expect(parseJudgeJson(oddQuoteMalformed)).toBeNull();
   });
 
+  test('R1: odd-quote with trailing concepts:[], 4-backtick fences, and js/javascript fences never drop enclosing brackets', () => {
+    const oddQuoteWithConcepts = `[{"title":"T","atom_type":"insight","body":"B","source_quote":"5" ${TICKS}ts\nconst x = 1;\n${TICKS}","concepts":[]}]`;
+    expect(parseAtomsOutcome(oddQuoteWithConcepts).ok).toBe(false);
+
+    const oddQuoteEventWithWho = `[{"when":"2026-12-10T16:00:00Z","what":"5" ${TICKS}ts\nconst x = 1;\n${TICKS}","who":[],"kind":"decision"}]`;
+    expect(parseJudgeJson(oddQuoteEventWithWho)).toBeNull();
+
+    const FOUR = '`'.repeat(4);
+    const fourTickAtom = `${FOUR}json\n[{"title":"T","atom_type":"insight","body":"B","source_quote":"use ${TICKS} here","concepts":[]}]\n${FOUR}`;
+    const fourTickOutcome = parseAtomsOutcome(fourTickAtom);
+    expect(fourTickOutcome.ok).toBe(true);
+    if (fourTickOutcome.ok) expect(fourTickOutcome.atoms).toHaveLength(1);
+
+    const fourTickEvent = `${FOUR}json\n[{"when":"2026-12-10T16:00:00Z","who":[],"what":"use ${TICKS} here","kind":"decision"}]\n${FOUR}`;
+    expect(parseJudgeJson(fourTickEvent)).toHaveLength(1);
+
+    const jsFenceTruncated = `${TICKS}js\n[{"title":"T","atom_type":"insight","body":"B","source_quote":"${TICKS}ts\nconst x = 1;\n${TICKS}","concepts":[]}`;
+    expect(parseAtomsOutcome(jsFenceTruncated).ok).toBe(false);
+
+    const jsFenceValid = `${TICKS}javascript\n${JSON.stringify([ATOM_ORDINARY_CODE])}\n${TICKS}`;
+    const jsValidOutcome = parseAtomsOutcome(jsFenceValid);
+    expect(jsValidOutcome.ok).toBe(true);
+    if (jsValidOutcome.ok) expect(jsValidOutcome.atoms).toHaveLength(1);
+  });
+
+  test('R2: quoted JSON object before real array and empty <think> draft before truncated answer never return silent []', () => {
+    const validAtomJson = JSON.stringify([ATOM_ORDINARY_CODE]);
+    const validEventJson = JSON.stringify([EVENT_ORDINARY_CODE]);
+    const quotedObjThenAtom = `The page quotes:\n${fence('{"seen": []}')}\n\n${fence(validAtomJson)}`;
+    const quotedObjAtomOut = parseAtomsOutcome(quotedObjThenAtom);
+    expect(quotedObjAtomOut.ok).toBe(true);
+    if (quotedObjAtomOut.ok) expect(quotedObjAtomOut.atoms).toHaveLength(1);
+
+    const quotedObjThenEvent = `The page quotes:\n${fence('{"seen": []}')}\n\n${fence(validEventJson)}`;
+    expect(parseJudgeJson(quotedObjThenEvent)).toEqual([EVENT_ORDINARY_CODE]);
+
+    const msgs = [{ speaker: 'Alice Example', timestamp: '2024-03-15T18:37:00Z', text: 'hello' }];
+    const quotedObjThenMsgs = `The page quotes:\n${fence('{"seen": []}')}\n\n${fence(JSON.stringify(msgs))}`;
+    expect(parseLlmJson<unknown[]>(quotedObjThenMsgs, { array: true })).toEqual(msgs);
+
+    // Empty <think> draft followed by truncated or malformed real answer must be refused, not []
+    const thinkEmptyThenTruncated = `<think>maybe ${fence('[]')} no</think>\n[{"title":"T","when":"2026`;
+    expect(parseAtomsOutcome(thinkEmptyThenTruncated).ok).toBe(false);
+    expect(parseJudgeJson(thinkEmptyThenTruncated)).toBeNull();
+    expect(parseLlmJson<unknown[]>(thinkEmptyThenTruncated, { array: true })).toBeNull();
+
+    const thinkEmptyThenTrailingComma = `<think>maybe ${fence('[]')} no</think>\n[${JSON.stringify(msgs[0])},]`;
+    expect(parseLlmJson<unknown[]>(thinkEmptyThenTrailingComma, { array: true })).toBeNull();
+
+    // Honest empty fenced reply followed by numeric citation [1] stays empty []
+    expect(parseAtomsOutcome(`${fence('[]')}\nSee [1].`)).toEqual({ ok: true, atoms: [] });
+    expect(parseJudgeJson(`${fence('[]')}\nSee [1].`)).toEqual([]);
+  });
+
   test('D3: parseLlmJson handles citation preamble, malformed trailing comma, and prose code before answer', () => {
     const msgs = [{ speaker: 'Alice Example', timestamp: '2024-03-15T18:37:00Z', text: `${TICKS}ts\nconst seen = [];\n${TICKS}` }];
     const withCitation = `Parsed [Source: chat]:\n${JSON.stringify(msgs)}`;

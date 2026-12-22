@@ -441,7 +441,8 @@ export function parseJudgeJson(text: string): ChronicleEventProposal[] | null {
   const stripped = stripReasoningBlocks(text);
   if (stripped && stripped !== text.trim()) {
     const retry = parseJudgeJsonInner(stripped);
-    if (retry !== null && (direct === null || retry.length > 0)) return retry;
+    if (direct !== null) return retry;
+    if (retry !== null) return retry;
   }
   return direct;
 }
