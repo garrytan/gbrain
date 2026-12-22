@@ -62,13 +62,22 @@ for (const backend of testBackends()) describe(`a take graded only in the databa
     rmSync(repo, { recursive: true, force: true });
   });
 
+  /** A write that takes over 5 s on a busy machine answers `write_pending`; asking again with the same request ID gives its result. */
   async function call(operation: string, params: Record<string, unknown>, remote = false) {
+    const request = { request_id: randomUUID(), ...params };
+    for (;;) {
+      const answer = await callOnce(operation, request, remote);
+      if (answer.body.error !== 'write_pending') return answer;
+      await Bun.sleep(100);
+    }
+  }
+  async function callOnce(operation: string, params: Record<string, unknown>, remote: boolean) {
     if (operation === 'takes_remove' && !remote) return withVerifiedLocalRegistration(engine, writers.cli, () => operationsByName[operation]!.handler({ engine,
       config: { engine: backend, embedding_disabled: true } as never, remote: false, sourceId: 'default', dryRun: false, logger: { info() {}, warn() {}, error() {} } },
-    { request_id: randomUUID(), ...params })).then(body => ({ isError: false, body: body as Record<string, unknown> }),
+    params)).then(body => ({ isError: false, body: body as Record<string, unknown> }),
       (error: OperationError) => ({ isError: true, body: { error: error.code, message: error.message, suggestion: error.suggestion } as Record<string, unknown> }));
     const result = await withVerifiedLocalRegistration(engine, remote ? writers.stdio : writers.cli, () => dispatchToolCall(engine, operation,
-      { request_id: randomUUID(), ...params }, { config: { engine: backend, embedding_disabled: true } as never, sourceId: 'default',
+      params, { config: { engine: backend, embedding_disabled: true } as never, sourceId: 'default',
         ...(remote ? { remote: true, transport: 'stdio' as const, takesHoldersAllowList: ['world'] } : { remote: false as const }) }));
     return { isError: result.isError ?? false, body: JSON.parse(result.content[0]!.text) as Record<string, unknown> };
   }
