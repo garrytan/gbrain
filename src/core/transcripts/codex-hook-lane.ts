@@ -214,7 +214,7 @@ export function parseCodexHookTranscript(
         if (collectToolCalls) {
           // Same per-string bound as the claude lane's record — one ceiling
           // for every harness, or the receipt-size cap only holds for one.
-          toolCalls.push({ name: mapped.name, input: capToolCallInput(mapped.input) });
+          toolCalls.push({ name: mapped.name, input: library.marked && opts.checkSkippedForLibraries === true ? {} : capToolCallInput(mapped.input) });
           toolCallTurnIndexes.push(turns.length);
         }
         break;

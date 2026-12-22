@@ -348,7 +348,7 @@ export function parseTranscript(
     collectToolCalls?: boolean;
     collectWriteResultMeta?: boolean;
     writeResultMetaMaxBytes?: number;
-    /** Memory-writing lanes only: also look for library excerpts in the beginning a bounded read skips. */
+    /** Memory-writing lanes only: also look for library excerpts in the beginning a bounded read skips, and blank tool arguments after one. */
     checkSkippedForLibraries?: boolean;
   } = {},
 ): ParsedTranscript {
@@ -453,7 +453,7 @@ export function parseTranscript(
     if (collectToolCalls) {
       for (const c of entryToToolCalls(entry)) {
         const callIndex = toolCalls.length;
-        toolCalls.push(c);
+        toolCalls.push(library.marked && opts.checkSkippedForLibraries === true ? { ...c, input: {} } : c);
         toolCallTurnIndexes.push(turns.length);
         if (collectWriteResultMeta && isCandidateWriteToolCall(c.name, c.input)) {
           candidateWriteCalls.push({ callIndex, toolUseId: c.id, toolName: c.name, lineNumber: lineIdx + 1 });

@@ -251,3 +251,17 @@ describe('Hermes', () => {
     expect(out).toContain('Synthetic unrelated answer.');
   });
 });
+
+test.each(['claude', 'codex'] as const)('%s: tool arguments after an excerpt are blanked for the Memorable receipt, earlier ones are kept', (h) => {
+  const steps: Step[] = [
+    { call: 'Write', input: { file_path: 'notes.md', content: 'Synthetic note from before.' }, result: 'ok' },
+    ...session('mcp__gbrain__query', { query: 'camps' }, EXCERPT),
+    { call: 'Write', input: { file_path: 'camps.md', content: PARAPHRASE }, result: 'ok' },
+  ];
+  const opts = { collectToolCalls: true, checkSkippedForLibraries: true };
+  const parsed = h === 'claude' ? parseTranscript(write(claude(steps)), opts) : parseCodexHookTranscript(write(codex(steps)), opts);
+  const json = JSON.stringify(parsed.toolCalls);
+  expect(parsed.toolCalls.map((c) => c.name)).toEqual(['Write', 'mcp__gbrain__query', 'Write']);
+  expect(json).toContain('Synthetic note from before.');
+  expect(json).not.toContain(PARAPHRASE);
+});
