@@ -249,14 +249,27 @@ export function copyStagedExclusiveFallback(
       closeSync(srcFd);
     }
   } finally {
-    closeSync(dstFd);
-    if (!copied) {
-      try {
-        unlinkSync(destPath);
-      } catch { // silent-read-ok: best-effort cleanup of a newly exclusively created file after mid-copy write failure
-      }
+    try {
+      if (!copied) removeOwnFile(destPath, dstFd);
+    } finally {
+      closeSync(dstFd);
     }
   }
+}
+
+/** Deletes the file that is open as `fd`, but not another program's file that has its name by now. */
+function removeOwnFile(path: string, fd: number): void {
+  const own = fstatSync(fd, { bigint: true });
+  const isOwn = (at: string): boolean => { const now = lstatSync(at, { bigint: true }); return now.dev === own.dev && now.ino === own.ino; };
+  const movedTo = atomicStagingPath(path);
+  try {
+    if (!isOwn(path)) return;
+    renameSync(path, movedTo);
+  } catch { // silent-read-ok: best-effort cleanup of a newly exclusively created file after mid-copy write failure
+    return;
+  }
+  if (!isOwn(movedTo)) throw new Error(`atomic-copy: another program just wrote ${path}. That file is now ${movedTo}`);
+  unlinkSync(movedTo);
 }
 
 /**

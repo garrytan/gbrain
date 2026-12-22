@@ -64,6 +64,8 @@ export function readRedirectPointer(filePath: string): { content: string; fields
   return (fields.storage_path && fields.target) || (fields.path && fields.moved_to) ? { content, fields } : null;
 }
 
+/** Differs after every write to a file, also one through a handle that was opened earlier. */
+const versionOf = (path: string): string => { const { dev, ino, size, mtimeNs, ctimeNs } = lstatSync(path, { bigint: true }); return [dev, ino, size, mtimeNs, ctimeNs].join(':'); };
 const placeOf = (path: string): string => { const { dev, ino } = statSync(path, { bigint: true }); return `${dev}:${ino}`; };
 
 /** Every folder that belongs to a storage folder, and every file that a link in it leads to. Links to folders count as part of it. */
@@ -99,7 +101,8 @@ export function removeCheckedFile(path: string, isChecked: (movedTo: string) => 
   const movedTo = join(dirname(path), `${name}.gbrain-${randomBytes(8).toString('hex')}`);
   renameSync(path, movedTo);
   try {
-    if (isChecked(movedTo)) {
+    const before = versionOf(movedTo);
+    if (isChecked(movedTo) && versionOf(movedTo) === before) {
       unlinkSync(movedTo);
       return null;
     }
@@ -155,8 +158,8 @@ export function replaceWithPointer(filePath: string, isStored: (movedTo: string)
   if (pointer !== null && !writeNewFile(pointerPath, pointer)) return `another program just wrote ${pointerPath}, and the pointer would overwrite it`;
   const keptAt = removeCheckedFile(filePath, movedTo => lstatSync(movedTo).isFile() && isStored(movedTo));
   if (keptAt === null) return null;
-  if (pointer !== null) removeCheckedPointer(pointerPath, pointer);
-  return `another program changed it while its stored file was checked${keptAt === filePath ? '' : `. That file is now ${keptAt}`}`;
+  const pointerReason = pointer === null ? null : removeCheckedPointer(pointerPath, pointer);
+  return `another program changed it while its stored file was checked${keptAt === filePath ? '' : `. That file is now ${keptAt}`}${pointerReason === null ? '' : `. Its pointer stays too: ${pointerReason}`}`;
 }
 
 /** Deletes a pointer whose file is back, only if it still has the text that was read. Throws when another program changed it. */
@@ -166,27 +169,54 @@ export function dropRestoredPointer(pointerPath: string, content: string): void 
   if (keptAt !== null) throw new Error(`the file is back, but another program changed its pointer, which is kept at ${keptAt}`);
 }
 
-/** A check for one run of `clean`: why a pointer has to stay, or null when this storage holds exactly the file it points to. */
-export function pointerCheck(open: { storage: StorageBackend; storageConfig: StorageConfig } | null) {
+type OpenStorage = { storage: StorageBackend; storageConfig: StorageConfig };
+
+/** True when a pointer names this backend and bucket, and the same stored file in every field. */
+function pointsHere(fields: Record<string, string>, config: StorageConfig, storagePath: string): boolean {
+  const bucket = config.bucket || 'brain-files';
+  return fields.bucket === bucket
+    && (fields.target ? fields.target === `${config.backend}://${bucket}/${storagePath}` : fields.moved_to === config.backend);
+}
+
+/** Tells for one run whether a file lies in the local storage folder, or in a place that a link in there leads to. */
+function storedFileCheck({ storage, storageConfig: config }: OpenStorage) {
   let places: Set<string> | null = null;
+  return async (filePath: string): Promise<boolean> => {
+    if (config.backend !== 'local') return false;
+    const storageFolder = dirname((await storage.getUrl('pointer')).slice('file://'.length));
+    places ??= storedPlaces(storageFolder);
+    return isPathContained(filePath, storageFolder) || places.has(placeOf(dirname(filePath))) || places.has(placeOf(filePath));
+  };
+}
+
+/**
+ * A check for one run of `restore`. `refuse`: why nothing can be restored from this file. `keep`: why the file stays after its
+ * original is back, or null when it's only a pointer and can go.
+ */
+export function restoreCheck(open: OpenStorage) {
+  const isStored = storedFileCheck(open);
+  return async (pointerPath: string, content: string, storagePath: string, hasHash: boolean): Promise<{ refuse: string } | { keep: string | null }> => {
+    if (await isStored(pointerPath)) return { refuse: 'it lies in your storage folder, or a link in there leads to it, so it is a stored file itself' };
+    const pointer = readRedirectPointer(pointerPath);
+    const isPointer = pointer?.content === content;
+    if (!isPointer) return hasHash ? { keep: 'it holds more than one pointer\'s own fields' } : { refuse: 'it isn\'t a plain gbrain pointer and has no hash, so it may be a file of your own' };
+    const isSure = hasHash || pointsHere(pointer.fields, open.storageConfig, storagePath);
+    return { keep: isSure ? null : 'it names other storage and has no hash, so the restored file may be another one' };
+  };
+}
+
+/** A check for one run of `clean`: why a pointer has to stay, or null when this storage holds exactly the file it points to. */
+export function pointerCheck(open: OpenStorage | null) {
+  const isStored = open && storedFileCheck(open);
   return async (filePath: string, fields: Record<string, string>): Promise<string | null> => {
-    if (!open) return 'no storage is configured, or its folder is missing, so the stored file cannot be checked';
+    if (!open || !isStored) return 'no storage is configured, or its folder is missing, so the stored file cannot be checked';
     const { storage, storageConfig: config } = open;
     try {
       const storagePath = validateRestoreStoragePath(fields.storage_path || fields.path!);
       const recorded = parseRecordedSha256(fields.hash || fields.original_hash);
       if (recorded.state !== 'valid') return 'it has no valid hash, so the stored file cannot be checked';
-      const bucket = config.bucket || 'brain-files';
-      const pointsHere = fields.bucket === bucket
-        && (fields.target ? fields.target === `${config.backend}://${bucket}/${storagePath}` : fields.moved_to === config.backend);
-      if (!pointsHere) return `it points to other storage than ${config.backend}://${bucket}`;
-      if (config.backend === 'local') {
-        const storageFolder = dirname((await storage.getUrl('pointer')).slice('file://'.length));
-        places ??= storedPlaces(storageFolder);
-        if (isPathContained(filePath, storageFolder) || places.has(placeOf(dirname(filePath))) || places.has(placeOf(filePath))) {
-          return 'it lies in your storage folder, or a link in there leads to it, so it is a stored file itself';
-        }
-      }
+      if (!pointsHere(fields, config, storagePath)) return `it points to other storage than ${config.backend}://${config.bucket || 'brain-files'}`;
+      if (await isStored(filePath)) return 'it lies in your storage folder, or a link in there leads to it, so it is a stored file itself';
       if (!(await storage.exists(storagePath))) return `${storagePath} is not in storage`;
       const stored = await hashStoredObject(storage, storagePath);
       return stored.sha256 === recorded.hex ? null : `${storagePath} in storage is not the file it points to`;

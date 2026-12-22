@@ -25,7 +25,7 @@ import { humanSize } from '../core/file-resolver.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import { firstPositionalArg, hasExplicitDryRunOrPreviewFlag } from './dry-run-args.ts';
-import { dropRestoredPointer, existingPointer, isRedirectBreadcrumb, isTheStoredFile, parseRecordedSha256, pointerCheck, readRedirectPointer, removeCheckedPointer, replaceWithPointer, validateRestoreStoragePath, writeNewFile } from './files-redirect-checks.ts';
+import { dropRestoredPointer, existingPointer, isRedirectBreadcrumb, isTheStoredFile, parseRecordedSha256, pointerCheck, readRedirectPointer, removeCheckedPointer, replaceWithPointer, restoreCheck, validateRestoreStoragePath, writeNewFile } from './files-redirect-checks.ts';
 
 /** Size threshold: files >= 100 MB use TUS resumable upload */
 const SIZE_THRESHOLD = 100 * 1024 * 1024;
@@ -1256,7 +1256,9 @@ async function restoreFiles(args: string[]) {
   }
 
   const { parse: parseYaml } = await import('../core/yaml-lite.ts');
-  const { storage } = await requireStorageBackend('restore');
+  const open = await requireStorageBackend('restore');
+  const { storage } = open;
+  const checkPointer = restoreCheck(open);
 
   let restored = 0;
   let failed = 0;
@@ -1288,6 +1290,8 @@ async function restoreFiles(args: string[]) {
     assertManagedFilesystemWrite(originalPath);
     assertManagedFilesystemWrite(redirectPath);
     try {
+      const checked = await checkPointer(redirectPath, pointerText, storagePath, recordedHash.state === 'valid');
+      if ('refuse' in checked) throw new Error(`${redirectPath} stays: ${checked.refuse}`);
       const data = await storage.download(storagePath);
       const actualHash = createHash('sha256').update(data).digest('hex');
       if (recordedHash.state === 'valid' && actualHash !== recordedHash.hex) {
@@ -1319,12 +1323,12 @@ async function restoreFiles(args: string[]) {
           failed++;
           continue;
         }
-        dropRestoredPointer(redirectPath, pointerText);
-        restored++;
-        continue;
+      } else {
+        if (!writeNewFile(originalPath, data)) throw new Error(`another program just wrote ${originalPath}, and restoring would overwrite it`);
+        if (fileHash(originalPath) !== actualHash) throw new Error(`another program changed ${originalPath} while it was restored (keeping ${redirectPath} intact)`);
       }
-      if (!writeNewFile(originalPath, data)) throw new Error(`another program just wrote ${originalPath}, and restoring would overwrite it`);
-      dropRestoredPointer(redirectPath, pointerText);
+      if (checked.keep) console.error(`  Restored ${originalPath}, keeping ${redirectPath}: ${checked.keep}`);
+      else dropRestoredPointer(redirectPath, pointerText);
       restored++;
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);

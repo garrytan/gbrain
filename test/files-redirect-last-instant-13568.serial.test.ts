@@ -16,11 +16,18 @@ const real = { ...fs };
 let watched = '';
 let otherProgram: (() => void) | null = null;
 const before = (...paths: unknown[]) => { if (paths.includes(watched) && otherProgram) { const write = otherProgram; otherProgram = null; write(); } };
+let linkWorks = true;
+let onRead: ((fd: number) => void) | null = null;
+let onOpen: ((path: string, fd: number) => void) | null = null;
+let onWrite: ((fd: number) => void) | null = null;
 const mocked = {
   ...real,
+  openSync: (path: string, ...rest: [number, number?]) => { const fd = real.openSync(path, ...rest); onOpen?.(path, fd); return fd; },
+  writeSync: (fd: number, ...rest: unknown[]) => { onWrite?.(fd); return (real.writeSync as (...a: unknown[]) => number)(fd, ...rest); },
+  readSync: (fd: number, ...rest: unknown[]) => { const size = (real.readSync as (...a: unknown[]) => number)(fd, ...rest); onRead?.(fd); return size; },
   unlinkSync: (path: string) => { before(path); real.unlinkSync(path); },
   renameSync: (from: string, to: string) => { before(from, to); real.renameSync(from, to); },
-  linkSync: (from: string, to: string) => { before(to); real.linkSync(from, to); },
+  linkSync: (from: string, to: string) => { before(to); if (!linkWorks) throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); real.linkSync(from, to); },
 };
 mock.module('node:fs', () => mocked);
 mock.module('fs', () => mocked);
@@ -31,6 +38,7 @@ let dir: string;
 let photo: string;
 
 beforeEach(async () => {
+  watched = '';
   root = real.mkdtempSync(join(tmpdir(), 'gbrain-redirect-instant-'));
   dir = join(root, 'notes');
   photo = join(dir, 'photo.txt');
@@ -38,6 +46,8 @@ beforeEach(async () => {
   real.writeFileSync(join(root, 'home/.gbrain/config.json'), JSON.stringify({ engine: 'pglite', storage: { backend: 'local', bucket: 'brain-files', localPath: join(root, 'store') } }));
   real.writeFileSync(photo, 'version 1');
   otherProgram = null;
+  onRead = onOpen = onWrite = null;
+  linkWorks = true;
   expect((await files('mirror', dir)).exit).toBe(0);
 });
 afterEach(() => { real.rmSync(root, { recursive: true, force: true }); });
@@ -113,6 +123,60 @@ test('redirect and restore work with a name that is almost as long as the disk a
   expect(Object.keys(notes())).toEqual([`${name}.redirect.yaml`]);
   expect((await files('restore', dir)).exit).toBe(0);
   expect(notes()).toEqual({ [name]: 'version 1' });
+});
+
+test('redirect keeps an edit that is saved while the moved file is being hashed', async () => {
+  const open = real.openSync(photo, 'r+');
+  let moved: number | null = null;
+  onOpen = (path, fd) => { if (path.startsWith(`${photo}.gbrain-`)) moved = fd; };
+  onRead = fd => { if (fd === moved) { onRead = null; real.writeSync(open, 'V', 0); } };
+  const { exit } = await files('redirect', dir);
+  real.closeSync(open);
+  expect(onRead).toBeNull();
+  expect({ exit, notes: notes() }).toEqual({ exit: 1, notes: { 'photo.txt': 'Version 1' } });
+});
+
+test('restore on a disk without hard links keeps a file that another program swaps in while the copy fails', async () => {
+  expect((await files('redirect', dir)).exit).toBe(0);
+  linkWorks = false;
+  let final: number | null = null;
+  onOpen = (path, fd) => { if (path === photo) final = fd; };
+  onWrite = fd => {
+    if (fd !== final) return;
+    onWrite = null;
+    real.writeFileSync(join(root, 'new'), 'my only copy');
+    real.renameSync(join(root, 'new'), photo);
+    throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+  };
+  const { exit } = await files('restore', dir);
+  expect(onWrite).toBeNull();
+  expect({ exit, photo: notes()['photo.txt'], pointer: 'photo.txt.redirect.yaml' in notes() }).toEqual({ exit: 1, photo: 'my only copy', pointer: true });
+});
+
+test('restore keeps files that are not plain pointers', async () => {
+  expect((await files('redirect', dir)).exit).toBe(0);
+  const pointer = notes()['photo.txt.redirect.yaml']!;
+  const storedPath = /^storage_path: (.+)$/m.exec(pointer)![1]!;
+  const own = {
+    'list.redirect': `my own notes, not a pointer\npath: ${storedPath}\n`,
+    'joined.redirect.yaml': `${pointer.replaceAll('local://', 'supabase://')}${pointer}`,
+    'noted.redirect.yaml': `${pointer}Ask Alice before you delete this.\n`,
+    'elsewhere.redirect.yaml': pointer.replace(/^hash: .*\n/m, '').replace('local://', 'supabase://'),
+  };
+  for (const [name, content] of Object.entries(own)) real.writeFileSync(join(dir, name), content);
+  const { exit, out } = await files('restore', dir);
+  expect(exit).toBe(1);
+  expect(notes()).toEqual({ ...own, 'photo.txt': 'version 1', joined: 'version 1', noted: 'version 1', elsewhere: 'version 1' });
+  for (const name of Object.keys(own)) expect(out).toContain(name);
+});
+
+test('restore keeps a pointer that is itself a stored file', async () => {
+  expect((await files('redirect', dir)).exit).toBe(0);
+  const stored = join(root, 'store/kept.redirect.yaml');
+  const text = notes()['photo.txt.redirect.yaml']!;
+  real.writeFileSync(stored, text);
+  expect((await files('restore', join(root, 'store'))).exit).toBe(1);
+  expect(real.readFileSync(stored, 'utf-8')).toBe(text);
 });
 
 test('without another program redirect leaves only its pointer and restore only the file', async () => {
