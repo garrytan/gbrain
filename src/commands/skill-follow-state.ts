@@ -348,8 +348,7 @@ export async function verifyThinClientPersonalAccess(
       reason: `This remote credential is not granted access to source "${sourceId}".`,
     };
   }
-  const list = await client.call<SharedSkillList>('list_skills', { schema_version: 2, source_id: sourceId }, { source: sourceId });
-  const st = list?.source_status;
+  const { skills, sourceStatus: st } = await listAllSkillsForSource(client, sourceId);
   if (!st || st.source_id !== sourceId || typeof st.source_incarnation !== 'string' || !st.source_incarnation) {
     return {
       ok: false,
@@ -377,7 +376,7 @@ export async function verifyThinClientPersonalAccess(
   return {
     ok: true,
     ownerMember: member,
-    skillsCount: Array.isArray(list?.skills) ? list.skills.length : 0,
+    skillsCount: skills.length,
     sourceIncarnation: st.source_incarnation,
   };
 }
