@@ -3,7 +3,7 @@
  * (COO 260881674673254400 §1, COO 260883983851515904, Related to #6333).
  *
  * Covers:
- * - FF-9 (P0): duplicate removal (retireDuplicateFact -> expired_at/superseded_by, ZERO fact_withdrawals
+ * - FF-9 (P0): duplicate removal (repair duplicate-facts -> expired_at/superseded_by, ZERO fact_withdrawals
  *   tombstone) strictly distinct from semantic withdrawal (forget -> tombstone prevents re-extraction);
  *   ambiguous learned_undo on active duplicate clusters or fingerprint collisions fails closed (local &
  *   remote=true without leaking hidden sibling IDs).
@@ -35,7 +35,6 @@ import {
 } from '../src/core/facts/capture-dedup.ts';
 import { decideSingleFact } from '../src/core/facts/single-prepare.ts';
 import { checkFactAgainstSaved } from '../src/core/facts/backstop.ts';
-import { retireDuplicateFact } from '../src/core/facts/duplicate-retire.ts';
 import { duplicateFactsRepair, findDuplicateFacts } from '../src/core/repair/duplicate-facts.ts';
 import { prepareManagedFactsMutation } from '../src/core/persistence/facts-prepare.ts';
 import type { WriteRequest } from '../src/core/persistence/model.ts';
@@ -170,7 +169,7 @@ for (const backend of testBackends()) {
       expect(decisions[0]!.reason).toMatch(/duplicate/i);
     });
 
-    test('FF-9b: dedicated retireDuplicateFact removes ONLY the surplus row (expired_at + superseded_by), and writes ZERO tombstones', async () => {
+    test('FF-9b: repair duplicate-facts removes ONLY the surplus row (expired_at + superseded_by), and writes ZERO tombstones', async () => {
       const claim = 'Alice prefers TypeScript over JavaScript.';
       await seedConversationPage('conversations/ff9-p1', claim);
       await seedConversationPage('conversations/ff9-p2', claim);
@@ -180,8 +179,10 @@ for (const backend of testBackends()) {
       ], { source_id: SRC });
       const [id1, id2] = inserted.ids;
 
-      const retired = await retireDuplicateFact(engine, { sourceId: SRC, duplicateId: id2!, survivingId: id1! });
-      expect(retired).toEqual({ retired: true, retiredId: id2!, survivingId: id1! });
+      const scope = { brain_id: 'test-brain', source_ids: [SRC] };
+      const preview = await duplicateFactsRepair.plan(engine, scope, null, { apply: false });
+      const plan = await duplicateFactsRepair.plan(engine, scope, null, { apply: true, expect: preview.preview_hash });
+      for (const entry of plan.items) await duplicateFactsRepair.apply({ ...localCtx(), sourceIds: [SRC] } as unknown as Parameters<typeof duplicateFactsRepair.apply>[0], entry);
       expect(await tombstoneCount()).toBe(0);
 
       const active = await activeFactsFor(ALICE);
@@ -219,16 +220,15 @@ for (const backend of testBackends()) {
       expect(await activeFactsFor(ALICE)).toHaveLength(0);
     });
 
-    test('FF-9d: retireDuplicateFact and learned_undo fail closed on #11165 fingerprint collisions (-5ms vs 5ms) and distinct-date events', async () => {
+    test('FF-9d: duplicate repair and learned_undo leave #11165 fingerprint collisions (-5ms vs 5ms) alone', async () => {
       await seedConversationPage('conversations/ff9-collision', 'Clock drift threshold is -5ms and 5ms.');
       const inserted = await engine.insertFacts([
         { entity_slug: NORTHWIND, fact: 'Clock drift threshold is -5ms.', kind: 'fact', visibility: 'world', source: CONV_SOURCE, source_markdown_slug: 'conversations/ff9-collision', row_num: 1 },
         { entity_slug: NORTHWIND, fact: 'Clock drift threshold is 5ms.', kind: 'fact', visibility: 'world', source: CONV_SOURCE, source_markdown_slug: 'conversations/ff9-collision', row_num: 2 },
       ], { source_id: SRC });
-      const [negId, posId] = inserted.ids;
+      expect(inserted.ids).toHaveLength(2);
 
-      const badRetire = await retireDuplicateFact(engine, { sourceId: SRC, duplicateId: posId!, survivingId: negId! });
-      expect(badRetire.retired).toBe(false);
+      expect(await findDuplicateFacts(engine, [SRC])).toEqual([]);
       expect(await activeFactsFor(NORTHWIND)).toHaveLength(2);
 
       // learned_undo on -5ms must fail closed rather than collaterally expiring 5ms via shared fingerprint!
