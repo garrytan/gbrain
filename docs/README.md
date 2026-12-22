@@ -33,7 +33,7 @@ Use this map to find the right doc in one jump. Start with the track that matche
 ## 4. Contributors
 
 1. [Contributing guide](../CONTRIBUTING.md) and [repository orientation](../CLAUDE.md) — where changes go, invariants, and ship rules.
-2. [Key files index](architecture/KEY_FILES.md) — subsystem-by-subsystem map of `src/`, plus [retrieval](architecture/RETRIEVAL.md), [system of record](architecture/system-of-record.md), [thin client](architecture/thin-client.md), and the [Rust engine roadmap](architecture/rust-roadmap.md).
+2. [Key files index](architecture/KEY_FILES.md) — subsystem-by-subsystem map of `src/`, plus [retrieval](architecture/RETRIEVAL.md), [system of record](architecture/system-of-record.md), [storage correctness contract](architecture/storage-contract.md), [thin client](architecture/thin-client.md), and the [Rust engine roadmap](architecture/rust-roadmap.md).
 3. [Testing guide](TESTING.md) — unit, serial, slow, and E2E tiers, [CI guards](ci-guards.md), [CI event parity](ci-event-parity.md), and [CI red runbook](ci-red-runbook.md).
 4. [Releasing guide](RELEASING.md) — changelog fragments, direct landing, and the stable channel.
 5. [Eval benchmarks](eval-bench.md) and [proof table](proof.md) — BrainBench, LongMemEval, and query replay.

@@ -57,7 +57,7 @@ workflow jobs.
 | Label-gated heavy test suite | `ubicloud-standard-30-ubuntu-2404` | 30 vCPU, 120 GB RAM |
 | Native ARM64 glibc and musl tests | `ubicloud-standard-4-arm-ubuntu-2404` | 4 vCPU |
 | Selected E2E (one Bun process each), persistence soak, reconciliation crashes, planning, status aggregation, dependency audit, gitleaks and security regressions | `ubicloud-standard-2-ubuntu-2404` | 2 vCPU, 8 GB RAM |
-| Low-concurrency workflows (Semgrep, actionlint, TLA+, short Rust engine jobs + fork fallbacks, upgrade matrix, convergence nightly, watchers, harness check, skill benches, full-ci dispatch, planners) | `ubuntu-latest` | GitHub-hosted |
+| Low-concurrency workflows (Semgrep, actionlint, TLA+, short Rust engine jobs + fork fallbacks, upgrade matrix, convergence and storage contract nightlies, watchers, harness check, skill benches, full-ci dispatch, planners) | `ubuntu-latest` | GitHub-hosted |
 
 macOS and Windows matrices stay on GitHub-hosted runners. Release building and
 publishing also stay unchanged. The pinned upstream OSV reusable workflow does
@@ -295,6 +295,7 @@ JSONB, locking and pooler behavior are not established by a PGLite pass.
 | All interleavings of a TLA+ model | `tla-spec.yml`, `spec/tla/README.md` | Behavior outside the model |
 | Native lock ABI and compiled-process exclusion | `native-locks.yml`, compiled smoke and release validation | All compiled CLI features or native-harness activation |
 | Browser journeys | Required `admin-browser` job and `admin/e2e/*.pw.ts` | Vendor-native agent behavior |
+| What every storage engine must do with saved pages, names, corrections and deletions ([contract](architecture/storage-contract.md)) | `storage-contract-nightly.yml` on PGLite, PostgreSQL and Rust; the core scenarios on PGLite in the unit shards | A `known failure`, `unsupported` or `could not run` result is not a pass |
 | Native agent doors and heavier operational scenarios | Explicit jobs in `heavy-tests.yml` | A passing skipped door or generic protocol test is not native activation |
 | Live-provider and optional recipe/eval behavior | Their explicitly configured opt-in commands/jobs | A missing key, early return or skipped assertion is not live-provider evidence |
 | Line-coverage accounting | PR `prCorpus` and nightly `fullCorpus` reports | Subprocess coverage, all platforms or proof that every discovered case executed |

@@ -50,6 +50,7 @@ on:
       - Heavy Tests
       - Scale tier
       - Convergence nightly
+      - Storage contract nightly
       - Sync freshness gate
       - Production soak schedule
       - macOS 26 validation

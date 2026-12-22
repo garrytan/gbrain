@@ -1,0 +1,91 @@
+name: Storage contract nightly
+
+# The storage correctness contract (docs/architecture/storage-contract.md) on each storage engine: the same
+# scenarios and expected outcomes on PGLite, PostgreSQL and Rust, through the command line, MCP and the page
+# files, plus every planted fault, which has to be caught on that engine too. A known failure keeps its issue
+# number and never counts as a pass; a new broken step, a known one that starts passing and an uncaught fault
+# turn the job red (nightly-watch.yml files the issue). Rust prints "unsupported" until its public surface
+# can save, read and import. No secret is read: a local stub stands in for the extraction model.
+
+on:
+  schedule:
+    - cron: '53 9 * * *'
+  # A pull request that changes the suite runs it. No other pull request does; the core set also runs on
+  # PGLite in the unit shards (test/storage-contract/pglite-core.slow.test.ts).
+  pull_request:
+    paths:
+      - .github/workflows/storage-contract-nightly.yml
+      - test/storage-contract/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  contract:
+    name: Storage contract / ${{ matrix.engine }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [pglite, postgres, rust]
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: '1.4.4'
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
+      - name: Run every scenario and every planted fault
+        env:
+          ENGINE: ${{ matrix.engine }}
+          STORAGE_CONTRACT_POSTGRES_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+        run: |
+          set -o pipefail
+          mkdir -p .context/storage-contract
+          bun --no-env-file test/storage-contract/check-engine.ts "$ENGINE" --planted --out .context/storage-contract 2>&1 | tee ".context/storage-contract/$ENGINE.log"
+      - name: Write the results to the summary
+        if: always()
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          {
+            echo "### Storage contract on $ENGINE"
+            echo '```'
+            grep -vE '^    ' ".context/storage-contract/$ENGINE.log" | head -c 60000 || echo 'no output: the run never started'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload every result
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: storage-contract-${{ matrix.engine }}
+          path: .context/storage-contract
+          include-hidden-files: true
+          if-no-files-found: warn

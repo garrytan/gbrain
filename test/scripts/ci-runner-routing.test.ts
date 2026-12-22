@@ -50,6 +50,7 @@ describe('CI runner routing', () => {
       'tla-spec.yml',
       'semgrep.yml',
       'convergence-nightly.yml',
+      'storage-contract-nightly.yml',
       'vorflux-notify.yml',
       'nightly-watch.yml',
       'fix-wave-gate.yml',
