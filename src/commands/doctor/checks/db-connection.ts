@@ -506,7 +506,7 @@ async function checkDirectRouteForDoctor(
     message:
       `GBRAIN_DIRECT_DATABASE_URL in ${staticMismatch.source} (${staticMismatch.directTarget}) uses a different ${staticMismatch.kind} than database_url (${staticMismatch.mainTarget}) and could not be verified from this shell. ` +
       `If your pooler and direct host legitimately differ (for example PgBouncer, Neon, or RDS Proxy), confirm they reach the same database with \`gbrain engine status --probe\` under your service environment.`,
-    details: { code: 'direct_database_mismatch', reason: 'direct_route_unverified_host_diff', source: staticMismatch.source, kind: staticMismatch.kind },
+    details: { code: 'direct_database_mismatch', reason: 'direct_route_unverified_host_diff', database_reached: true, source: staticMismatch.source, kind: staticMismatch.kind },
   };
 }
 
