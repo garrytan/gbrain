@@ -96,7 +96,7 @@ export interface StoreTarget { storage: StorageBackend; destination: string; rem
 /** A name for a storage place that survives a changed login but not a changed bucket, folder or address. Holds no secret. */
 export function describeStorage(config: { backend: string; bucket?: string; endpoint?: string; projectUrl?: string; localPath?: string; region?: string }): { destination: string; remote: boolean } {
   if (config.backend === 'local') {
-    if (!config.localPath) throw invalid('Local storage has no folder set, and its default is a shared temporary folder.', { next: 'Set storage.localPath in the gbrain configuration, or use backup --out.', detail: { field: 'storage' } });
+    if (!config.localPath) throw invalid('Local storage has no folder set, and its default is a shared temporary folder.', { next: 'Set storage.localPath in .gbrain/config.json, or use backup --out.', detail: { field: 'storage' } });
     return { destination: `local:${resolveReal(config.localPath)}`, remote: false };
   }
   const address = config.projectUrl ?? config.endpoint ?? `s3.${config.region ?? 'default'}.amazonaws.com`;

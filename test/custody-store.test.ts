@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { nearlyFull } from '../src/core/custody/state.ts';
-import { cleanMachines, findLeaks, hasSshKeygen, machine, memoryStorage, piped, printed, sshKey, tree, type Machine } from './helpers/custody-home.ts';
+import { cleanMachines, findLeaks, hasSshKeygen, machine, memoryStorage, owner, piped, printed, sshKey, tree, type Machine } from './helpers/custody-home.ts';
 
 afterEach(() => { cleanMachines(); printed.length = 0; });
 
@@ -49,7 +49,7 @@ describe('custody init', () => {
     try {
       expect((await m.run(['init', '--recovery-out', join(folder, 'r.key')])).exit).toBe(0);
       await m.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('a value that is short-lived'));
-      expect((await m.run(['get', 'one', '--out', join(folder, 'one')])).exit).toBe(0);
+      expect((await m.run(['get', 'one', '--out', join(folder, 'one')], owner)).exit).toBe(0);
       expect(readFileSync(join(folder, 'one'), 'utf8')).toBe('a value that is short-lived');
       expect((await m.run(['backup', '--out', join(folder, 'b.age')])).json.code).toBe('custody_destination_unsafe');
       expect(readdirSync(folder).sort()).toEqual(['one', 'r.key']);
