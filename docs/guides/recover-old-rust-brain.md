@@ -9,8 +9,9 @@ Most people never had one. A Postgres or PGLite brain needs nothing from this pa
 ## Ask your agent
 
 > My gbrain config names the retired Rust engine. Follow docs/guides/recover-old-rust-brain.md in the gbrain repository:
-> export the brain to a new folder, tell me what the manifest says was exported and what was not readable, and ask me before
-> you import anything or save any fact again. Do not delete or change the old brain folder.
+> export the brain to a new folder, tell me what the manifest says was exported, left out and not readable, and ask me before
+> you import anything. Save a fact or take again only after I confirm that one, never in bulk. Do not delete or change the old
+> brain folder.
 
 ## Export it
 
@@ -39,25 +40,35 @@ folder. The export needs free space for that copy and for the text itself, and a
 
 | Path | What it holds | Can gbrain import it? |
 |---|---|---|
-| `pages/<source>/` | Live pages as Markdown | Yes |
-| `owner-only-pages/<source>/` | Live pages that only the owner could read | Yes, but the mark is lost |
-| `deleted-pages/<source>/` | Pages that had been deleted | Yes, but that brings them back |
-| `owner-only-deleted-pages/<source>/` | Deleted pages that only the owner could read | Yes, but that brings them back and the mark is lost |
+| `pages/<source>/` | Live pages, as Markdown. Each one is marked private | Yes |
+| `deleted-pages/<source>/` | Pages that had been deleted, marked private as well | Yes, but that brings them back |
+| `pages-with-tables.jsonl` | The text, as it was stored, of each page that had a table of facts or takes | No, see [below](#facts-and-takes) |
 | `records/<type>.jsonl` | Every record of the brain, one JSON object per line | No, for reading only |
 | `<folder>/_by-id/<source>/` | Pages of that folder that `gbrain import` would skip or save under another name, or that not every computer can store under their own name | One at a time, see below |
 | `backup-files/` | For a backup: the other files it held, such as the notes folder | Copy them where you want them |
 | `manifest.json` | Counts per record type, what was unreadable, and the size and SHA-256 of every file | No |
 | `README.txt` | A short version of this page | No |
 
-Import the pages into a new brain:
+Import the pages into a new brain. Make it first, all in one terminal, and keep that terminal for the rest of this page:
 
 ```bash
-gbrain init --pglite
+unset GBRAIN_DATABASE_URL DATABASE_URL
+export GBRAIN_BRAIN_ID=host
+test ! -e ~/.gbrain/recovered.pglite && gbrain init --pglite --path ~/.gbrain/recovered.pglite && gbrain stats
+```
+
+If this prints nothing, that folder is already there: name another one in both places. The first lines make sure that the commands go to
+the new brain, and not to another database or a mounted brain. From then on your config names the new brain.
+
+**Go on only if the last command says `Pages:` and 0.** Otherwise it is a brain that has pages, and an import would replace every page
+there that has the same name. Then import:
+
+```bash
 gbrain import ~/old-brain-export/pages/default --source default
 ```
 
 Add `--no-embed` to each import if the brain has no embedding key. The import should end with `0 pages skipped`. If it skips any, it
-names each one and says why.
+names each one and says why. Your agent finds none of the pages yet: see [below](#let-your-agent-read-the-pages).
 
 If `pages/` holds other folders, each one except `_by-id` is a source. Register it before you import it, and name it with
 `--source` every time. Without that, pages can go into another source, where one with the same name is skipped or replaced:
@@ -66,6 +77,75 @@ If `pages/` holds other folders, each one except `_by-id` is a source. Register 
 gbrain sources add work --path ~/old-brain-export/pages/work --force
 gbrain import ~/old-brain-export/pages/work --source work
 ```
+
+### Let your agent read the pages
+
+The script does not work out who could read a page in the old brain. So each Markdown page has `visibility: private`, and after the
+import only you can read it: with the `gbrain` command, or with an agent the brain knows is yours. A new brain does not know that yet.
+Until you name its owner, your agent finds none of these pages, and the brain looks empty to it. Name yourself, with any short id in
+place of `me`, and connect your agent as that person:
+
+```bash
+gbrain access member add me
+gbrain access owner set me
+gbrain setup claude-code --stdio-member me
+```
+
+For Codex, write `codex` in place of `claude-code`. Then start a new session. For other agents, see
+[who the owner is](access-designations.md).
+
+### Let others read pages
+
+The line `visibility: private` keeps a page from every agent that is not yours, unless this brain is set to show private pages to all
+of them. A new brain is not. Before you connect anyone else, check that `gbrain config get search.remote_private_pages` has no value
+and that `GBRAIN_REMOTE_PRIVATE_PAGES` is not set where the server runs. A connection made with `--private-pages granted-sources` can
+read private pages too, so do not give that to anyone else.
+
+Do this only for pages you have looked at. The line `visibility: private` is on every page, also on those that were private in the old
+brain, and the script does not tell them apart. `records/pages.jsonl` has each page's own frontmatter as it was, and `sources.jsonl`
+next to it has the settings of its source, such as `owner_only`. A page can also be private because of where its text came from, and
+then neither file says so.
+
+For one page, delete the line `visibility: private` from its file. For a folder in which you have looked at every page, delete it from
+all of them, then import again. Only the changed pages are saved:
+
+```bash
+find ~/old-brain-export/pages/default/recipes -name '*.md' -exec perl -i -ne 'print unless /^visibility: private$/ && !$seen{$ARGV}++' {} +
+gbrain import ~/old-brain-export/pages/default --source default
+```
+
+Some pages name their own readers in a `readable_by:` line. That line is still there. Without the line `visibility: private` it works
+as before: only the people it names can read the page, once they are members of the new brain (`gbrain access member add`). Your own
+agent cannot read such a page either, unless it names you or you run `gbrain access owner reads-restricted on`.
+
+If you had limited folders to some members, those rules come out only as JSON (`access_folder_rules.jsonl` and the files beside
+it). Set them again before you let others read those folders. Pages under `memory/members/` belong to one member each.
+
+### Facts and takes
+
+A page can hold a table of facts or takes, between lines such as `<!--- gbrain:facts:begin -->` and `<!--- gbrain:facts:end -->`. The
+script leaves these tables out of the Markdown. A row in one can have been withdrawn, replaced or purged without a mark in the table,
+and an import would make it current again. So no fact or take comes into the new brain by itself.
+
+Each such page says so at the top of its text. `manifest.json` lists the pages under `tables_left_out`, each with how many
+rows it lost, and counts them under `tables_left_out_total`. `pages-with-tables.jsonl` has their full text as it was stored. More
+than the table can be missing from the Markdown. When the first and last lines of the tables do not pair up, all text between them is
+left out, or all text to the start or end of the page. The same goes for a page that only mentions such a line. Look at the listed
+pages, and copy back what you want to keep.
+
+Every fact and take is also a line in `records/facts.jsonl` or `records/takes.jsonl`. Have your agent go through them with you, and
+save one again only after you confirm that it is still true. It must not save them in bulk: that would bring back what you had withdrawn.
+When you are done with a page, you can delete the line that starts with `> The facts and takes in the tables of this page`. Delete only
+that one: the lines above it, between the two `---`, keep the page private.
+
+The `status` on each line helps:
+
+- `withdrawn_or_expired`: the fact was withdrawn, replaced, or is past its end date. `status_reason` says which.
+- `inactive`: the take had been replaced or closed.
+- `unknown`: nothing says that it ended. That does not mean it is still true: the page or the note it came from can be gone. The script
+  does not work this out, so check it yourself.
+
+### Pages in `_by-id/`
 
 `_by-id/` holds each page `gbrain import` would not take under its own name. The script asks the import's own checks. Most often
 the name has a colon, is in a folder named `build` or `skills`, or differs from another page only in upper and lower case.
@@ -81,47 +161,37 @@ If `gbrain put` refuses the page, it says why:
   a sign such as `?`, `#`, `&` or `'`, an emoji, two hyphens in a row (`--`), or an ending of `.md` or `.mdx`. No part of it can
   start with `-` or `.`, end with `-`, be a name Windows keeps for itself (`aux`, `con`, `nul`), or be longer than about 235 bytes.
   `skillpack.json` and everything in a top-level `skills/` folder belong to shared skills. Capital letters are saved in lower case.
-- **The text is not allowed**, for example a facts table that is not closed. Correct the file at the place the message names.
+- **The text is not allowed**, for example a table of links that is not closed. Correct the file at the place the message names.
 - **The page already exists.** Pick another name. Do not force the write: it would replace that page.
 
 If the answer has a `duplicate_revision`, the new brain already has a page with the same `id:` line, title and text, and
 no second page was saved. Change or remove the `id:` line if you want both.
 
-An import carries over a page's text, title, type, tags, timeline and frontmatter. These come out only as JSON, because
-gbrain has no import for them: facts, takes, link context, open loops and the reasons they were closed, raw data, the
-ingest log, jobs, settings, page versions and access rules. Give the files to your agent, or read them yourself, and save
-again what still matters.
+An import carries over a page's text, title, type, tags, timeline and frontmatter. A number in the frontmatter that gbrain would
+round, such as an account number of 16 digits or more, is written as text so that it keeps every digit. If a page's text has a line that
+gbrain reads as the start of the timeline, such as `<!-- timeline -->`, the import puts what follows it in the timeline. Nothing is lost,
+and `manifest.json` lists such pages under `text_read_as_timeline`. Blank space at the start and end of a page's text is dropped, and a
+page without a title gets one from its first heading or its name. `records/pages.jsonl` has both as they were.
 
-Before you do, look at two labels on each line:
+These come out only as JSON, because gbrain has no import for them: facts, takes, link context, open loops and the reasons they were
+closed, raw data, the ingest log, jobs, settings, page versions and access rules. Give the files to your agent, or read them yourself,
+and save again what still matters.
 
-- `status` on a fact or a take. Save it again as current only when this says `active`. `withdrawn_or_expired` means it was withdrawn,
-  replaced, past its end date or from a deleted page. `inactive` means the take had been replaced or closed. `unconfirmed` means the script could not tell, for example because the
-  page it was read from is gone; check it yourself.
-  `status_reason` says why.
-- `"owner_only": true` means people you share the brain with could not see it. `"owner_only": "unknown"` means the record
-  names a page, fact or take that is gone, a fact whose own page is gone, or none at all, so the script could not tell. Treat it as owner-only until you have read it. The same goes for
-  a fact whose `visibility` is `private`.
-
-The label comes from the marks and source settings saved in the brain, including source settings a restore kept aside.
-
-If you had limited folders or pages to some members, those rules come out only as JSON (`access_folder_rules.jsonl` and the files beside
-it). Set them again before anyone else can read the new brain. Pages under `memory/members/` belong to one member each.
-
-A shadow copy does not say reliably which pages were owner-only. For one, the manifest says `"owner_only_unknown": true`, every
-record is labelled owner-only and every live page is in `owner-only-pages/`. Your Postgres or PGLite brain has the right marks.
+The JSON files do not say who could read a record. Treat all of them as private.
 
 ## The JSON files
 
 Each line of `records/<type>.jsonl` holds:
 
 - `record`: the record exactly as the engine stored it, with every field and id. A record whose fields are all in its key
-  has `null` here.
+  has `null` here. A long page can be stored in parts: its text is then `null` in `pages.jsonl` and in pieces in the
+  `page_body_*.jsonl` files. Its Markdown file has the text put together.
 - `kind`, `key_hex` and, when the key is text, `key_parts`: the record type and its key.
-- Labels worked out from other records: `status`, `status_reason`, `owner_only`, and for each page the
-  record names by id its slug and whether it was deleted, such as `page_slug`, `from_slug` or `to_deleted`.
+- Labels: `status` and `status_reason` on pages, facts and takes, and for each page the record names by id its slug and
+  whether it was deleted, such as `page_slug`, `from_slug` or `to_deleted`.
 
 Records point at each other by the ids inside `record`, such as `page_id`, `fact_id` or `source_id`. Times that end in `_us`
-are microseconds since 1970. An attachment appears in `files.jsonl` with its name, storage path and hash; the engine never
+are microseconds since 1970, but `-9223372036854775808` means that no date was known, as in `valid_from_us` of many facts. An attachment appears in `files.jsonl` with its name, storage path and hash; the engine never
 held the file itself. `index-entries.jsonl` holds lookup entries, counters and vectors, which only repeat the records.
 `unreadable.jsonl` is there only when something could not be read, and holds its key and value as they were stored.
 
