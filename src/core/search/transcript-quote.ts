@@ -39,6 +39,7 @@
  * ops/get-page-projection.ts and get-page-body.ts) are fenced only, so the
  * text inside stays byte-exact.
  */
+import { createHash } from 'node:crypto';
 import { BUILTIN_PATTERNS } from '../conversation-parser/builtins.ts';
 import { ALLOWED_TYPE_ALIASES } from '../facts/conversation-types.ts';
 import { CONVERSATION_FACTS_SOURCE_PREFIX } from '../facts/audit-sources.ts';
@@ -339,29 +340,6 @@ function xmlNames(block: string): string[] {
   return [...new Set(names.filter(n => NAME_RE.test(n)))];
 }
 
-const isMarkup = (name: string, text: string, after: number) =>
-  ENDS_LINE_RE.test(text.slice(after, after + 64)) || (name === 'tool_call' && /^\s*\{/.test(text.slice(after, after + 64)));
-
-/** Whether an opening call tag met outside any call starts one. */
-function opensCall(name: string, attrs: string, text: string, after: number): boolean {
-  const named = /\bname\s*=/.test(attrs);
-  return name === 'parameter' ? named : isMarkup(name, text, after) || (name === 'invoke' && named);
-}
-
-/** The XML call element, if any, `paragraph` leaves open, given the one open before it. A message anchor line ends one. */
-function openCallAfter(paragraph: string, open: { name: string; depth: number } | null): { name: string; depth: number } | null {
-  if (!paragraph.includes('<') && !open) return null;
-  const from = anchorsOf(paragraph).texts.at(-1);
-  if (from !== undefined) open = null;
-  for (const m of paragraph.matchAll(XML_TAG_RE)) {
-    const [tag, slash, name, attrs] = m as unknown as [string, string, string, string];
-    if (m.index < (from ?? 0)) continue;
-    if (open) { if (name === open.name && (open.depth += slash ? -1 : 1) === 0) open = null; }
-    else if (!slash && opensCall(name, attrs, paragraph, m.index + tag.length)) open = { name, depth: 1 };
-  }
-  return open;
-}
-
 /**
  * XML-style call blocks: the outermost function_calls, invoke or tool_use
  * element (namespace prefix optional) with its parameter children. A block
@@ -398,11 +376,11 @@ function xmlEdits(segment: string): Edit[] {
       if (stack.length === 0) add(blockStart, after);
       continue;
     }
-    if (slash) { if (isMarkup(name, segment, after)) add(floor(m.index), after); continue; }
-    if (!opensCall(name, attrs, segment, after)) continue;
-    blockStart = name === 'parameter' ? floor(m.index) : m.index;
-    blockEnd = bound(segment, a, m.index);
-    reset(name);
+    const markup = ENDS_LINE_RE.test(segment.slice(after, after + 64)) || (name === 'tool_call' && /^\s*\{/.test(segment.slice(after, after + 64)));
+    const named = /\bname\s*=/.test(attrs);
+    if (slash) { if (markup) add(floor(m.index), after); continue; }
+    if (name === 'parameter') { if (named) { blockStart = floor(m.index); blockEnd = bound(segment, a, m.index); reset(name); } continue; }
+    if (markup || (name === 'invoke' && named)) { blockStart = m.index; blockEnd = bound(segment, a, m.index); reset(name); }
   }
   if (stack.length > 0) add(blockStart, blockEnd);
   return spans.map(({ start, end }) => ({ start, end, text: summary(xmlNames(segment.slice(start, end))) }));
@@ -477,9 +455,6 @@ function neutralizeWithMap(text: string, header: boolean, untrusted = false): { 
 
 /** The longest quote fence line looked for across chunks (holdsReadQuote): a host's is one longer than the longest backtick run it quotes. */
 const MAX_FENCE_CHARS = 1024 * 1024;
-/** Stands for a literal summary while the text around it is read (summaryTally); no page can name this process's. */
-const LITERAL_MARK = `gbrainsummary${Math.random().toString(36).slice(2)}x`;
-const LITERAL_MARK_RE = new RegExp(`${LITERAL_MARK}(\\d+)${LITERAL_MARK}`, 'g');
 const SUMMARY_RE = /\[tool calls?(?:: [^\]\n]*)?, arguments omitted\]/g;
 
 /**
@@ -488,11 +463,12 @@ const SUMMARY_RE = /\[tool calls?(?:: [^\]\n]*)?, arguments omitted\]/g;
  */
 function summaryTally(s: string): { literal: Map<string, number>; calls: Map<string, number> } {
   const add = (counts: Map<string, number>, summary: string) => counts.set(summary, (counts.get(summary) ?? 0) + 1);
+  const mark = `gbrainsummary${Math.random().toString(36).slice(2)}x`;
   const literals: string[] = [];
-  const read = neutralizeToolCalls(s.replace(SUMMARY_RE, summary => `${LITERAL_MARK}${literals.push(summary) - 1}${LITERAL_MARK}`));
+  const read = neutralizeToolCalls(s.replace(SUMMARY_RE, summary => `${mark}${literals.push(summary) - 1}${mark}`));
   const literal = new Map<string, number>();
   const calls = new Map<string, number>();
-  for (const [, i] of read.matchAll(LITERAL_MARK_RE)) add(literal, literals[Number(i)]!);
+  for (const [, i] of read.matchAll(new RegExp(`${mark}(\\d+)${mark}`, 'g'))) add(literal, literals[Number(i)]!);
   for (const [summary] of read.matchAll(SUMMARY_RE)) add(calls, summary);
   return { literal, calls };
 }
@@ -514,65 +490,88 @@ export function holdsSummarizedToolCalls(stored: string, text: string): boolean 
     || (!page.calls.has(s) && !page.literal.has(s) && (lostCall || /^\[tool calls?, /.test(s))));
 }
 
-/** What a text says of its tool calls, by summary text: the literal summaries outside its call blocks and the calls a whole read of it summarizes. */
-export interface ToolCallTally { literal: Map<string, number>; calls: Map<string, number> }
+/** The tool calls of a body, each by a hash of its exact text with the summaries inside it, and every summary in the body, calls included. */
+export interface ToolCalls {
+  calls: Map<string, { n: number; summary: string; inside: Map<string, number> }>;
+  summaries: Map<string, number>;
+}
 
-const BLANK_LINE_RE = /\n[ \t\r]*\n/;
-
-/**
- * #13054: the tally of a body of any size, read in `chunks` and counted one paragraph at a time, so the same paragraph
- * counts the same in every body. A paragraph that leaves an XML call open is counted with the ones that finish it. At
- * most `cap` characters are held; a longer run is cut there, at the same place each time.
- */
-export async function tallyToolCalls(chunks: AsyncIterable<string>, cap: number): Promise<ToolCallTally> {
-  const total: ToolCallTally = { literal: new Map(), calls: new Map() };
-  const add = (counts: Map<string, number>, summary: string, n = 1) => counts.set(summary, (counts.get(summary) ?? 0) + n);
-  const count = (text: string) => {
-    for (let at = 0; at < text.length; at += cap) {
-      const part = text.slice(at, at + cap);
-      // Every call block has one of these, and most paragraphs of a large page have neither.
-      const tally = /["<]/.test(part) ? summaryTally(part) : null;
-      tally?.calls.forEach((n, summary) => add(total.calls, summary, n));
-      // A block that names no tool can be what a cut read left around a call's summary, so a summary in it is not the block's.
-      if (tally && ![...tally.calls.keys()].some(summary => /^\[tool calls?, /.test(summary))) tally.literal.forEach((n, summary) => add(total.literal, summary, n));
-      else for (const [summary] of part.matchAll(SUMMARY_RE)) add(total.literal, summary);
+/** #13054: the tool calls and summaries of a body of any size, read in `chunks`. One over `cap` characters is read in parts, cut at a blank line. */
+export async function readToolCalls(chunks: AsyncIterable<string>, cap: number): Promise<ToolCalls> {
+  const found: ToolCalls = { calls: new Map(), summaries: new Map() };
+  const count = (text: string, into: Map<string, number>) => { for (const [summary] of text.matchAll(SUMMARY_RE)) into.set(summary, (into.get(summary) ?? 0) + 1); };
+  const add = (text: string, edits: Edit[]) => {
+    for (const { start, end, text: summary } of edits) {
+      const call = text.slice(start, end).trimEnd();
+      const key = createHash('sha256').update(call).digest('base64');
+      const seen = found.calls.get(key);
+      if (seen) { seen.n++; continue; }
+      const inside = new Map<string, number>();
+      count(call, inside);
+      found.calls.set(key, { n: 1, summary, inside });
     }
   };
-  let held = '';
-  let open: ReturnType<typeof openCallAfter> = null;
-  const paragraph = (text: string) => {
-    open = openCallAfter(text, open);
-    held += held ? `\n\n${text}` : text;
-    if (!open || held.length >= cap) { count(held); held = ''; open = null; }
+  const read = (part: string) => {
+    count(part, found.summaries);
+    for (const segment of part.split(OMISSION)) {
+      const xml = xmlEdits(segment);
+      add(segment, xml);
+      const rest = applyEdits(segment, xml.map(edit => ({ ...edit, text: ' ' })));
+      add(rest, jsonEdits(rest));
+    }
   };
   let rest = '';
   for await (const chunk of chunks) {
-    const paragraphs = (rest + chunk).split(BLANK_LINE_RE);
-    rest = paragraphs.pop()!;
-    paragraphs.forEach(paragraph);
-    if (rest.length >= cap) { const whole = rest.length - rest.length % cap; paragraph(rest.slice(0, whole)); rest = rest.slice(whole); }
+    rest += chunk;
+    while (rest.length > cap) {
+      const blank = rest.lastIndexOf('\n\n', cap);
+      const end = blank > 0 ? blank : cap;
+      read(rest.slice(0, end));
+      rest = rest.slice(end);
+    }
   }
-  paragraph(rest);
-  count(held);
-  return total;
+  read(rest);
+  return found;
 }
 
 /**
- * #13054: writing `sent` over `stored` replaces a tool call with its summary: `sent` has a literal summary the page did
- * not and fewer of a call it may stand for, one that names no tool or shares a name (a cut read names only some of a
- * block's tools, a summary lists five at most, and the later paragraphs of a lost call count as nameless). Unlike holdsSummarizedToolCalls, a summary added while every call
- * stays is text like any other.
+ * #13054: the first call that writing `sent` over `stored` would replace with a summary, or null. A write does that when
+ * a stored call is no longer there word for word and `sent` has a summary that can stand for it (it shares a tool name, or
+ * either names none, as a cut read leaves) more often than the stored page has it outside the calls the write drops.
+ * `insideCall`: that summary is part of the dropped call's own text.
  */
-export function replacesToolCalls(stored: ToolCallTally, sent: ToolCallTally): boolean {
+export function summarizedToolCall(stored: ToolCalls, sent: ToolCalls): { tools: string[]; insideCall: boolean } | null {
   const names = (summary: string) => /^\[tool calls?: (.*), arguments omitted\]$/.exec(summary)?.[1]!.split(', ') ?? [];
-  const added = [...sent.literal].filter(([summary, n]) => n > (stored.literal.get(summary) ?? 0)).map(([summary]) => names(summary));
-  const lost = [...stored.calls].filter(([summary, n]) => (sent.calls.get(summary) ?? 0) < n).map(([summary]) => names(summary));
-  const named = lost.filter(l => l.length);
-  return lost.length > 0 && added.some(a => !a.length || !named.length || named.some(l => l.length >= 5 || a.some(name => l.includes(name))));
+  const kept = new Map(stored.summaries);
+  const dropped = [...stored.calls].flatMap(([key, call]) => {
+    const n = call.n - (sent.calls.get(key)?.n ?? 0);
+    if (n <= 0) return [];
+    for (const [summary, inside] of call.inside) kept.set(summary, kept.get(summary)! - inside * n);
+    return [call];
+  });
+  const added = [...sent.summaries].filter(([summary, n]) => n > (kept.get(summary) ?? 0)).map(([summary]) => summary);
+  for (const { summary, inside } of dropped) {
+    const tools = names(summary);
+    // A summary lists five tools at most.
+    if (added.some(a => !tools.length || !names(a).length || tools.length >= 5 || names(a).some(name => tools.includes(name)))) return { tools, insideCall: added.some(a => inside.has(a)) };
+  }
+  return null;
 }
 
-/** How many quotes still open at once holdsReadQuote follows; unquoteTranscriptText gives up after about as many. */
-const MAX_OPEN_QUOTES = 8;
+/** #13054: whether a body, read in `chunks`, holds the header line a quote of `slug` starts with, fenced or not. */
+export async function holdsQuoteHeader(slug: string, chunks: AsyncIterable<string>): Promise<boolean> {
+  const marker = markerLine(slug);
+  let rest = '';
+  for await (const chunk of chunks) {
+    const text = rest + chunk;
+    for (let at = text.indexOf(marker); at >= 0; at = text.indexOf(marker, at + 1)) if (/^\r?\n/.test(text.slice(at + marker.length, at + marker.length + 2))) return true;
+    rest = text.slice(-marker.length - 1);
+  }
+  return rest.endsWith(marker);
+}
+
+/** How many quotes still open at once holdsReadQuote follows; unquoteTranscriptText gives up sooner. */
+const MAX_OPEN_QUOTES = 64;
 
 /**
  * #13054: whether a body of any size, read in `chunks`, holds a quote fence naming `slug`: what unquoteTranscriptText
@@ -595,7 +594,10 @@ export async function holdsReadQuote(slug: string, chunks: AsyncIterable<string>
     rest = lines.pop()!;
     if (lines.some(line => closes(line, true))) return true;
     // Only a line's first and last characters say what it is, so a long one is not held whole.
-    if (rest.length > 2 * MAX_FENCE_CHARS) rest = rest.slice(0, MAX_FENCE_CHARS) + rest.slice(-marker.length - 1);
+    if (rest.length > 2 * MAX_FENCE_CHARS) {
+      const tail = -marker.length - 1;
+      rest = rest.slice(0, MAX_FENCE_CHARS) + (/[^ \t]/.test(rest.slice(MAX_FENCE_CHARS, tail)) ? '.' : '') + rest.slice(tail);
+    }
   }
   return closes(rest, false);
 }

@@ -53,7 +53,7 @@ import { copyWriteAdvisoryMarkers, withLiveDanglingLinks } from './page-advisori
 import { ADMISSION_SOURCE_SQL, cachedPreadmitBrain, dropPreadmitCache, preadmitReads, preadmitRecheckFailed } from './preadmit-cache.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import { EXISTING_PAGE_OPERATIONS, refuseLegacySpelling, storedWriteSlug } from './legacy-slug-put.ts';
-import { holdsSummarizedToolCalls, isQuotedPageType, holdsReadQuote, quotesTier, unquoteTranscriptText } from '../search/transcript-quote.ts';
+import { holdsQuoteHeader, holdsReadQuote, holdsSummarizedToolCalls, isQuotedPageType, quotesTier, unquoteTranscriptText } from '../search/transcript-quote.ts';
 import { isOperatorAuthoredMeetingEdition } from '../search/operator-meetings.ts';
 import { readStoredBody } from '../facts/file-body-guard.ts';
 import { isMirrorOnlyPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
@@ -517,11 +517,19 @@ async function unquotedPageText(ctx: OperationContext, operation: string, source
   Promise<{ params: Record<string, unknown>; redacted: SecretsRedacted | null }> {
   const fragment = operation === 'edit_page' || operation === 'append_page';
   let changed = false;
-  // An edit names text by its exact bytes, so on a page that quotes itself every field is used as sent. One read answers for all of them.
-  let asSent: Promise<boolean> | undefined;
+  // On a page that quotes itself an edit's own quote can name either copy of the text, so such an edit is refused, never guessed. One read answers for every field.
+  let ownQuote: Promise<boolean> | undefined;
+  const pageHoldsQuote = async () => {
+    const snapshot = await ctx.engine.readPageSnapshot(slug, { sourceId });
+    return !!snapshot && holdsQuoteHeader(slug, (await import('./read-quote-guard.ts')).storedBodyChunks(ctx.engine, snapshot.page));
+  };
   const editText = async (value: string) => {
     const text = withoutReadQuotes(slug, value, true);
-    return text !== value && await (asSent ??= pageQuotesItself(ctx.engine, sourceId, slug)) ? value : text;
+    if (text !== value && await (ownQuote ??= pageHoldsQuote())) {
+      throw new OperationError('edit_invalid', `edit_page: this edit has a quote of ${slug}, and the page already holds a quote of itself, so the edit could change the wrong copy. Nothing was written.`,
+        'Save the whole page instead: read it with get_page include_content: true, change the text, and write it back with put_page or an upload.');
+    }
+    return text;
   };
   const unquote = async (value: unknown) => {
     if (typeof value !== 'string') return value;

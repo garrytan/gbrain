@@ -9,7 +9,7 @@ import { readSegmentedBody } from '../page-body/ingest.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import type { BodyReplacement } from '../page-body/splice.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
-import { isQuotedPageType, replacesToolCalls, tallyToolCalls } from '../search/transcript-quote.ts';
+import { isQuotedPageType, readToolCalls, summarizedToolCall } from '../search/transcript-quote.ts';
 import type { Page } from '../types.ts';
 import { authorizePageVisibility } from './page-visibility.ts';
 import type { WriteRequest } from './model.ts';
@@ -54,9 +54,13 @@ async function* splicedBytes(body: AsyncIterable<{ region: string; bytes: Uint8A
 export async function assertToolCallsKept(engine: BrainEngine, row: WriteRequest, page: Page | null | undefined, tool: 'commit_page_upload' | 'edit_page',
   sent: () => AsyncIterable<string>, stored: () => AsyncIterable<string> = () => storedBodyChunks(engine, page!)): Promise<void> {
   if (!row.authority.remote || !page || page.deleted_at || !isQuotedPageType(page.type)) return;
-  const written = await tallyToolCalls(sent(), PAGE_MAX_BYTES);
-  if (!written.literal.size || !replacesToolCalls(await tallyToolCalls(stored(), PAGE_MAX_BYTES), written)) return;
+  const written = await readToolCalls(sent(), PAGE_MAX_BYTES);
+  if (!written.summaries.size) return;
+  const lost = summarizedToolCall(await readToolCalls(stored(), PAGE_MAX_BYTES), written);
+  if (!lost) return;
   await authorizePageVisibility(engine, row.authority, row.slug);
-  throw opError('invalid_params', `${tool}: this content has tool calls that a read of ${row.slug} summarized; writing it would replace the stored calls with their summaries.`,
-    'Nothing was written. Keep each stored call as it is and use edit_page with edits for the text around it, or read the page with get_page include_content: true (its content keeps the stored text) and write that back.');
+  const call = lost.tools.length ? `the stored tool call ${lost.tools.map(name => `"${name}"`).join(', ')}` : 'a stored tool call that names no tool';
+  throw opError('invalid_params', `${tool}: this content has tool calls that a read of ${row.slug} summarized; writing it would replace ${call} with a summary, so nothing was written. To change that call on purpose, save in two steps: ${lost.insideCall
+    ? 'first the page without the call and its summary, then the page with the new text' : 'first the text with the summary next to the unchanged call, then the change to the call'}.`,
+    `Keep each stored call as it is and use edit_page with edits for the text around it, or read the page with get_page include_content: true (its content keeps the stored text) and write that back.`);
 }

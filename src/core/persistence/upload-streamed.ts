@@ -105,7 +105,8 @@ async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest
 /**
  * #13054: a smaller upload has a read's quote fences taken off (unquotedPutContent) and is refused when it puts a tool
  * call's summary in place of the call. A streamed one is stored as sent, so it is refused for either. Whether a fence is
- * the read's or the page's own is that function's answer for the text's first part, with the fence if a later part holds it.
+ * the read's or the page's own is that function's answer, asked for the frontmatter (or a text that starts with the fence)
+ * and for the body apart, since a page can quote itself in one and not the other.
  */
 async function assertNoReadText(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot | null, path: string, headText: string): Promise<void> {
   const head = stripNul(headText);
@@ -115,9 +116,13 @@ async function assertNoReadText(engine: BrainEngine, row: WriteRequest, snapshot
       for await (const chunk of decoded(file.createReadStream({ start: Buffer.byteLength(headText.slice(0, frontmatterBodyOffset(headText))), highWaterMark: 1024 * 1024, autoClose: false }))) yield stripNul(chunk);
     } finally { await file.close(); }
   };
-  const inHead = withoutReadQuotes(row.slug, head) !== head;
-  if (inHead || await holdsReadQuote(row.slug, body())) {
-    const sample = inHead ? head : `${head}\n${fenceTranscriptText('', row.slug)}\n`;
+  // The head can end inside a line, which could then read as the end of a quote.
+  const lines = Buffer.byteLength(headText) < FRONTMATTER_HEAD_MAX_BYTES ? head : head.slice(0, head.lastIndexOf('\n') + 1);
+  const front = lines.slice(0, frontmatterBodyOffset(lines)) || lines;
+  const plain = withoutReadQuotes(row.slug, front);
+  const samples = [...(plain !== front ? [front] : []),
+    ...(await holdsReadQuote(row.slug, body()) ? [`${front === lines ? '' : plain}\n${fenceTranscriptText('', row.slug)}\n`] : [])];
+  for (const sample of samples) {
     if (await unquotedPutContent(engine, row.source_id, row.slug, sample, 'commit_page_upload') !== sample) {
       await authorizePageVisibility(engine, row.authority, row.slug);
       throw opError('invalid_params', `commit_page_upload: this content has a quote fence that a read of ${row.slug} added; storing it would replace the page with a quoted copy of itself, so nothing was written.`,

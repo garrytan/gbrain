@@ -17,7 +17,7 @@ import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { prepareStreamedUpload } from '../src/core/persistence/upload-streamed.ts';
 import { registerLocalWriter, withVerifiedLocalRegistration, type LocalRegistration } from '../src/core/persistence/identity.ts';
-import { fenceTranscriptText, holdsReadQuote, neutralizeToolCalls, replacesToolCalls, tallyToolCalls, unquoteTranscriptText } from '../src/core/search/transcript-quote.ts';
+import { fenceTranscriptText, holdsQuoteHeader, holdsReadQuote, neutralizeToolCalls, readToolCalls, summarizedToolCall, unquoteTranscriptText } from '../src/core/search/transcript-quote.ts';
 import { dumpFrontmatterYaml } from '../src/core/data-frontmatter.ts';
 import { materializeSegmentedBody } from '../src/core/page-body/ingest.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
@@ -42,11 +42,12 @@ const auth = { token: 'synthetic-token', clientId: 'agent-example', principal: {
 
 describe('a body of any size, read in chunks', () => {
   const chunks = async function* (text: string, size: number) { for (let at = 0; at < text.length; at += size) yield text.slice(at, at + size); };
+  const lostCall = (...args: Parameters<typeof summarizedToolCall>) => summarizedToolCall(...args) !== null;
   const xml = ['<function_calls>', '<invoke name="fetch">', '<parameter name="query">first line', '', 'second line</parameter>', '</invoke>', '</function_calls>'].join('\n');
   const page = paragraphs('**alice-example**: looking it up', `**bob-example**: ${CALL}`, xml, `**alice-example**: noted ${CALL} and done.`);
 
   test('a call replaced by any read of the page is found; one that stays is not', async () => {
-    const refuses = async (text: string, size = 7) => replacesToolCalls(await tallyToolCalls(chunks(page, 11), 1 << 20), await tallyToolCalls(chunks(text, size), 1 << 20));
+    const refuses = async (text: string, size = 7) => lostCall(await readToolCalls(chunks(page, 11), 1 << 20), await readToolCalls(chunks(text, size), 1 << 20));
     for (const size of [1, 64, 1 << 20]) expect(await refuses(neutralizeToolCalls(page), size)).toBe(true);
     for (let cut = 1; cut < page.length; cut++) expect({ cut, refused: await refuses(neutralizeToolCalls(page.slice(0, cut)) + neutralizeToolCalls(page.slice(cut)), 1 << 20) }).toEqual({ cut, refused: true });
     for (const summary of [SUMMARY, '[tool call: fetch, arguments omitted]', '[tool call, arguments omitted]']) expect(await refuses(paragraphs(summary, page, `Again ${summary}`))).toBe(false);
@@ -56,18 +57,34 @@ describe('a body of any size, read in chunks', () => {
 
   test('a summary inside a call\'s own arguments belongs to the call', async () => {
     const tool = (name: string, text: string) => `**bob-example**: ${JSON.stringify({ type: 'tool_use', id: `toolu_${name}`, name, input: { text } })}`;
-    const refuses = async (from: string, to: string) => replacesToolCalls(await tallyToolCalls(chunks(from, 11), 1 << 20), await tallyToolCalls(chunks(to, 7), 1 << 20));
+    const refuses = async (from: string, to: string) => lostCall(await readToolCalls(chunks(from, 11), 1 << 20), await readToolCalls(chunks(to, 7), 1 << 20));
     const quoting = paragraphs('Intro.', tool('bash', `echo ${SUMMARY}`), 'Done.');
     expect(await refuses(quoting, neutralizeToolCalls(quoting))).toBe(true);
     expect(await refuses(quoting, quoting)).toBe(false);
-    expect(await refuses(tool('bash', 'ls'), tool('write', SUMMARY))).toBe(false);
-    expect(await refuses(tool('bash', 'ls'), paragraphs(tool('write', SUMMARY), SUMMARY))).toBe(true);
-    const block = (...lines: string[]) => ['**bob-example**: <function_calls>', ...lines, '</function_calls>'].join('\n');
-    const spaced = block('<invoke name="bash">', `<parameter name="command">first\n\n${SUMMARY}\n\nlast</parameter>`, '</invoke>');
-    expect(await refuses(paragraphs(spaced, 'Done.'), paragraphs(`**bob-example**: ${SUMMARY}`, 'Done.'))).toBe(true);
-    expect(await refuses(paragraphs(spaced, 'Done.'), paragraphs(spaced, `Done ${SUMMARY}.`))).toBe(false);
-    expect(await refuses(tool('bash', 'ls'), spaced)).toBe(false);
-    expect(await refuses(spaced, block(SUMMARY))).toBe(true);
+    const named = (call: string) => paragraphs('Intro.', `**bob-example**: ${call}`, 'Done.');
+    const block = (...lines: string[]) => ['<function_calls>', ...lines, '</function_calls>'].join('\n');
+    const nameless = '[tool call, arguments omitted]';
+    const shapes = {
+      'XML with blank lines inside': named(block('<invoke name="bash">', `<parameter name="command">first\n\n${SUMMARY}\n\nlast</parameter>`, '</invoke>')),
+      'JSON that names no tool': named(JSON.stringify({ type: 'tool_use', id: 'toolu_1', input: { text: nameless } })),
+      'XML that names no tool': named(block('<invoke>', `<parameter name="command">echo ${nameless}</parameter>`, '</invoke>')),
+      'JSON with a blank line inside': named(`{\n  "type": "tool_use",\n  "name": "bash",\n\n  "input": {"text": "echo ${SUMMARY}"}\n}`),
+      'two calls on neighbouring lines': [tool('bash', SUMMARY), tool('write', 'x'), '**alice-example**: ok'].join('\n'),
+    };
+    for (const [shape, stored] of Object.entries(shapes)) {
+      expect({ shape, whole: await refuses(stored, neutralizeToolCalls(stored)) }).toEqual({ shape, whole: true });
+      for (let cut = 1; cut < stored.length; cut++) {
+        const windows = neutralizeToolCalls(stored.slice(0, cut)) + neutralizeToolCalls(stored.slice(cut));
+        if (windows !== stored) expect({ shape, cut, refused: await refuses(stored, windows) }).toEqual({ shape, cut, refused: true });
+      }
+      expect({ shape, kept: await refuses(stored, paragraphs(`**alice-example**: ${SUMMARY} ${nameless}`, stored)) }).toEqual({ shape, kept: false });
+    }
+    const spaced = shapes['XML with blank lines inside'];
+    expect(await refuses(spaced, named(block(SUMMARY)))).toBe(true);
+    expect(await refuses(spaced, named('nothing'))).toBe(false);
+    expect(summarizedToolCall(await readToolCalls(chunks(spaced, 11), 1 << 20), await readToolCalls(chunks(neutralizeToolCalls(spaced), 7), 1 << 20))).toEqual({ tools: ['bash'], insideCall: true });
+    const long = paragraphs('word '.repeat(2000), tool('bash', 'ls'), 'word '.repeat(2000));
+    expect(lostCall(await readToolCalls(chunks(long, 1000), 4096), await readToolCalls(chunks(neutralizeToolCalls(long), 900), 4096))).toBe(true);
   });
 
   test('a marker line is a read quote only with its own fence, wherever the text is cut', async () => {
@@ -96,6 +113,9 @@ describe('a body of any size, read in chunks', () => {
     }
     expect(quoted).toBeGreaterThan(300);
     expect(quoted).toBeLessThan(2700);
+    for (const [text, header] of [[`Above.\n${pieces[2]}\nBelow.`, true], [`Above.\n${pieces[2]}`, true], [`${pieces[2]}\r\n`, true], [`Reads add ${pieces[2]} above the text.`, false], [fenceTranscriptText('b', 'notes/other'), false]] as const) {
+      for (let size = 1; size <= text.length; size++) expect({ text, size, header: await holdsQuoteHeader(slug, chunks(text, size)) }).toEqual({ text, size, header });
+    }
     const long = 'word '.repeat(700_000);
     expect(await holdsReadQuote(slug, chunks(`${long}\n${fenceTranscriptText(long, slug)}\n`, 1 << 16))).toBe(true);
   });
@@ -418,6 +438,7 @@ for (const backend of testBackends()) {
         for (const [name, body] of Object.entries({
           'another page quoted': fenceTranscriptText('Elsewhere.', 'notes/other-example'),
           'a quote that never closes': `Intro.\n\n${marker}\n\`\`\`text\nNo end.`,
+          'an unclosed quote where the head ends in a code block': `${marker}\n\`\`\`text\nNo end.\n${'x'.repeat(Math.max(0, 256 * 1024 - Buffer.byteLength(doc(`${marker}\n\`\`\`text\nNo end.\n\n\`\`\``)) + 1))}\n\`\`\`js\nx\n`,
           'its marker line in prose': `Reads add ${marker} above the text.\n\n${marker}\n\n\`\`\`js\nexample();\n\`\`\``,
         })) expect({ name, ...await streamed(slug, [doc(body)]) }).toMatchObject({ name, ok: true });
       }
@@ -432,27 +453,39 @@ for (const backend of testBackends()) {
         expect(await streamed(slug, [doc(`${body}\n\nMore.`)])).toMatchObject({ ok: true });
         await succeed('append_page', { slug, text: fenceTranscriptText('Second excerpt.', slug), wait_ms: 25_000 });
         expect((await upload(slug, (await readWindows(slug, 'markdown')).content.replace('Owner text.', 'Owner note.'))).ok).toBe(true);
+        const titled = `${slug}-titled`;
+        await seed(titled, doc('Owner text.', 'note', JSON.stringify(fenceTranscriptText('Owner title', titled))));
+        await promote(titled);
+        const withTitle = (text: string) => doc(text, 'note', JSON.stringify(fenceTranscriptText('Owner title', titled)));
+        expect(await streamed(titled, [withTitle('Owner text, longer.')])).toMatchObject({ ok: true });
+        expect(await streamed(titled, [withTitle(`${'word '.repeat(60_000)}\n\n${fenceTranscriptText('Owner text.', titled)}`)])).toMatchObject({ ok: false, code: 'invalid_params' });
         const { truth } = await stored(slug);
         expect({ slug, edited: truth.includes('Owner note.'), quotes: truth.split(QUOTE_MARKER).length - 1 }).toEqual({ slug, edited: true, quotes: 2 });
       }
     }, 180_000);
 
-    test('an edit on a page that quotes itself changes the text it names', async () => {
-      for (const [slug, type] of [['notes/named-text-example', 'note'], ['conversations/named-text-example', 'conversation']] as const) {
+    test('an edit that quotes a page which already quotes itself is refused, and every other save works', async () => {
+      const pages = [['notes/named-text-example', 'note', false], ['conversations/named-text-example', 'conversation', false], ['notes/named-text-segmented-example', 'note', true]] as const;
+      for (const [slug, type, segmented] of pages) for (const unclosed of [0, 12]) {
         const literal = fenceTranscriptText('Told twice.', slug);
-        const body = paragraphs('Told twice.', `Intro:\n${literal}`, 'Intro:\nTold twice.', 'End.');
-        await seed(slug, doc(body, type));
-        const edit = async (change: Record<string, unknown>) => succeed('edit_page', { slug, expected_revision: await revision(slug), ...change });
-        await edit({ edits: [{ old_text: `Intro:\n${literal}`, new_text: `Lead:\n${literal}` }] });
-        expect((await stored(slug)).truth).toBe(body.replace('Intro:', 'Lead:'));
-        await edit({ edits: [{ old_text: literal, new_text: 'Told once.' }] });
-        expect((await stored(slug)).truth).toBe(paragraphs('Told twice.', 'Lead:\nTold once.', 'Intro:\nTold twice.', 'End.'));
+        const header = literal.split('\n', 1)[0]!;
+        const body = paragraphs('Told twice.', ...Array.from({ length: unclosed }, (_, i) => `${header}\n${'`'.repeat(5 + i)}text\nNo end.`), `Intro:\n${literal}`, 'Intro:\nTold twice.', 'End.');
+        if (!segmented) await seed(slug, doc(body, type));
+        else if (unclosed) continue;
+        else await seedSegmented(slug, body, false);
+        const edit = async (change: Record<string, unknown>) => call('edit_page', { slug, expected_revision: await revision(slug), ...change });
+        for (const change of [{ edits: [{ old_text: `Intro:\n${literal}`, new_text: 'Lead.' }] }, { edits: [{ old_text: 'End.', new_text: literal }] }, { section: { heading: 'Log', mode: 'replace', content: literal } }]) {
+          expect((await refused(slug, () => edit(change), 'edit_invalid')).text).toContain('Save the whole page instead');
+        }
+        expect(await edit({ edits: [{ old_text: 'End.', new_text: `The end, not ${header} here.` }] })).toMatchObject({ ok: true });
+        const before = await stored(slug);
+        const text = segmented ? (await readWindows(slug, 'markdown')).content : (await read(slug)).content;
+        expect((await upload(slug, text)).ok).toBe(true);
+        if (!segmented) await succeed('put_page', { slug, content: text, expected_revision: await revision(slug), wait_ms: 25_000 });
+        expect(await stored(slug)).toMatchObject({ title: before.title, truth: before.truth });
+        expect((await upload(slug, text.replace('Intro:\n[quoted', 'Lead:\n[quoted'))).ok).toBe(true);
+        expect((await stored(slug)).truth).toBe(before.truth.replace('Intro:\n[quoted', 'Lead:\n[quoted'));
       }
-      const big = 'notes/named-text-segmented-example';
-      const literal = fenceTranscriptText('Told twice.', big);
-      await seedSegmented(big, paragraphs('Told twice.', literal, 'End.'), false);
-      await succeed('edit_page', { slug: big, expected_revision: await revision(big), edits: [{ old_text: literal, new_text: 'Told once.' }] });
-      expect((await stored(big)).truth.startsWith(paragraphs('Told twice.', 'Told once.', 'End.'))).toBe(true);
     }, 180_000);
 
     test('only the date line a read writes goes with its quote', async () => {
@@ -484,9 +517,21 @@ for (const backend of testBackends()) {
       await refused(slug, () => streamed(slug, [page(SUMMARY)]), 'invalid_params');
       await refused(slug, () => edit({ section: { heading: 'Turn 1', mode: 'replace', content: `**Assistant:** ${SUMMARY}\n\nDone.` } }), 'invalid_params');
       expect((await upload(slug, page(own))).ok).toBe(true);
+      const changed = own.replace('toolu_example_2', 'toolu_example_4');
+      const inside = await refused(slug, () => upload(slug, page(changed)), 'invalid_params');
+      expect(inside.text).toContain('would replace the stored tool call \\"bash\\" with a summary');
+      expect(inside.text).toContain('first the page without the call and its summary, then the page with the new text');
+      expect((await upload(slug, page('Nothing yet.'))).ok).toBe(true);
+      expect((await upload(slug, page(changed))).ok).toBe(true);
+      expect((await stored(slug)).truth).toContain(changed);
+
       const other = JSON.stringify({ type: 'tool_use', id: 'toolu_example_3', name: 'write', input: { text: SUMMARY } });
-      expect((await upload(slug, page(other))).ok).toBe(true);
-      expect((await stored(slug)).truth).toContain(other);
+      await seed(slug, page(CALL), true);
+      const beside = await refused(slug, () => edit({ edits: [{ old_text: CALL, new_text: other }] }), 'invalid_params');
+      expect(beside.text).toContain('first the text with the summary next to the unchanged call, then the change to the call');
+      expect(await edit({ edits: [{ old_text: CALL, new_text: `${CALL} ${other}` }] })).toMatchObject({ ok: true });
+      expect(await edit({ edits: [{ old_text: `${CALL} `, new_text: '' }] })).toMatchObject({ ok: true });
+      expect((await stored(slug)).truth).toContain(`**Assistant:** ${other}`);
 
       const titled = 'conversations/call-title-example';
       const title = JSON.stringify({ type: 'tool_use', name: 'search', input: {} });
@@ -512,6 +557,18 @@ for (const backend of testBackends()) {
             }
             expect(new Set(answers).size).toBe(1);
           }
+        }
+        const edits = async (slugs: string[], as?: typeof limited) => {
+          const answers = [];
+          for (const slug of slugs) answers.push(await call('edit_page', { slug, expected_revision: await revision(slug), edits: [{ old_text: 'Body.', new_text: fenceTranscriptText('Body.', slug) }] }, true, as));
+          return answers.map((out, i) => ({ code: out.code, text: out.text.replaceAll(slugs[i]!, 'SLUG') }));
+        };
+        for (const [folder, as, code] of [['team', limited, 'permission_denied'], ['notes', undefined, 'page_not_found']] as const) {
+          const slugs = [`${folder}/own-quote-one`, `${folder}/own-quote-two`];
+          for (const [i, slug] of slugs.entries()) await seed(slug, doc(i ? 'Body.' : `Body.\n\n${fenceTranscriptText('Body.', slug)}`).replace('---\n', '---\nvisibility: private\n'));
+          const [one, two] = await edits(slugs, as);
+          expect(one).toEqual(two!);
+          expect(one!.code).toBe(code);
         }
       } finally { rmSync(join(home, '.gbrain', 'config.json'), { force: true }); }
     }, 90_000);
