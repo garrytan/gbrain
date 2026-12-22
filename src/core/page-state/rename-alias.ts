@@ -4,6 +4,7 @@ import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
 import { carryHoldsToPage } from '../write-gate-binding.ts';
 import { withTrustKeep } from '../persistence/context.ts';
+import { carryPageTakes, type CarryPageTakesOptions } from './carry-page-takes.ts';
 
 /**
  * Record `old -> new` in slug_aliases when a page is renamed, inside the
@@ -137,7 +138,8 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
  * semantics (#5431) onto the row that materialized at the destination, before
  * the stale row is soft-deleted: edges where it is the source, target or
  * origin, its timeline entries, its version history and its secret store
- * occurrences (the purge cascade finds a page's originals by page id), its attachments (page id and slug) and its quarantine holds
+ * occurrences (the purge cascade finds a page's originals by page id), its attachments (page id and slug), its takes with their grades
+ * (`carryPageTakes`, carry-page-takes.ts) and its quarantine holds
  * (`carryHoldsToPage`: a hold that differs from one the surviving page already has is kept and marked, never dropped).
  * Rows the surviving page already holds under the same unique key (`links` composite key,
  * timeline dedup indexes) are dropped from the stale side, never duplicated.
@@ -147,8 +149,11 @@ export async function movePageIdReferences(
   tx: Pick<BrainEngine, 'executeRaw'>,
   fromPageId: number,
   toPageId: number,
+  takes?: CarryPageTakesOptions,
 ): Promise<void> {
   if (fromPageId === toPageId) return;
+  // Before the links move: a concept page's owner-only lineage is read from its provenance links.
+  await carryPageTakes(tx, fromPageId, toPageId, takes);
   const statements: Array<[string, unknown[]]> = [
     [`DELETE FROM links s WHERE s.from_page_id = $1 AND EXISTS (SELECT 1 FROM links o WHERE o.from_page_id = $2 AND o.to_page_id = s.to_page_id
         AND o.link_type = s.link_type AND o.link_source IS NOT DISTINCT FROM s.link_source AND o.origin_page_id IS NOT DISTINCT FROM s.origin_page_id)`, [fromPageId, toPageId]],

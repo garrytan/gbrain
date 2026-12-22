@@ -199,13 +199,29 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         const from = new Set(r.events.filter(e => e.event_type.endsWith('.transferred')).map(e => e.cause.from_key));
         expect(r.destKeys.every(k => from.has(k))).toBe(true);
         expect(r.events.filter(e => e.event_type.endsWith('.transferred')).every(e => e.cause.from_lifetime === r.absorbed)).toBe(true);
-        expect(r.events.filter(e => e.event_type === 'take.retracted').map(e => e.value)).toEqual([null]);
+        // #13003: carryPageTakes preserves stale takes across fallback rename collisions instead of retracting them.
+        expect(r.events.filter(e => e.event_type === 'take.retracted')).toEqual([]);
+        expect(r.staleKeys.every(k => r.after.includes(k))).toBe(true);
       };
       check(await run('notes/stale-example', 'notes/dest-example'));
       // Forced probe: an emitter that records the destination's beliefs as fresh assertions, leaving the ended lifetime's beliefs live, is caught.
       fault(drafts => drafts.map(d => d.eventType.endsWith('.transferred') ? { ...d, eventType: d.eventType.replace('.transferred', '.asserted') } : d));
       const forced = await run('notes/stale-two-example', 'notes/dest-two-example');
       expect(() => check(forced)).toThrow();
+      // Retraction path: when a fallback rename's moves genuinely retire a stale belief, recordFallbackRename emits *.retracted with null value.
+      const { recordFallbackRename } = await import('../src/core/belief/identity.ts');
+      await b.put('notes/retract-stale', beliefPage({ type: 'note', title: 'Retract Stale', takes: ['Dropped take'] }));
+      await b.put('notes/retract-dest', beliefPage({ type: 'note', title: 'Retract Dest', takes: ['Kept take'] }));
+      const staleRow = (await b.engine.getPage('notes/retract-stale', { sourceId: b.sourceId }))!;
+      const destRow = (await b.engine.getPage('notes/retract-dest', { sourceId: b.sourceId }))!;
+      const retractEvents = await since(b, () => b.engine.transaction(async tx => {
+        await tx.lockPageKeys([{ sourceId: b.sourceId, slug: 'notes/retract-stale' }, { sourceId: b.sourceId, slug: 'notes/retract-dest' }]);
+        await recordFallbackRename(tx, { sourceId: b.sourceId, staleSlug: 'notes/retract-stale', newSlug: 'notes/retract-dest', fromPageId: staleRow.id, toPageId: destRow.id }, async () => {
+          await tx.executeRaw('DELETE FROM takes WHERE page_id=$1', [staleRow.id]);
+          await tx.softDeletePage('notes/retract-stale', { sourceId: b.sourceId });
+        });
+      }));
+      expect(retractEvents.filter(e => e.event_type === 'take.retracted').map(e => e.value)).toEqual([null]);
     }), 120_000);
 
     test('review #31: a contested fact outside the batch\'s streams is keyed by its page\'s lifetime and hashed as its own stream', () => brain(async b => {

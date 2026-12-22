@@ -12,6 +12,7 @@ import { importFile, isImageFilePath as isImageImportPath, importImageFile } fro
 import { maintenanceTransaction } from '../../core/persistence/attribution.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { movePageIdReferences, moveSlugBindings, recordRenameAlias } from '../../core/page-state/rename-alias.ts';
+import { segmentedTakesFence } from '../../core/page-body/segment-takes.ts';
 import { renamePageOntoSlug } from './rename-collision.ts';
 import { workingTreeIdentityHead } from '../../core/sync-rename-identity.ts';
 import {
@@ -371,7 +372,7 @@ async function applyRename(
  * #5431: the stale old row's identity follows the page to the row now live at
  * `newSlug`, in one transaction: `old -> new` is recorded as a slug alias so
  * `[[old]]` keeps resolving, slug-keyed rows (facts, withdrawals, declared
- * aliases) move, and page-id-keyed rows (edges, timeline, versions) move with
+ * aliases) move, and page-id-keyed rows (edges, timeline, versions, takes) move with
  * duplicates on their unique keys dropped from the stale side.
  */
 export async function carryRenameIdentity(engine: BrainEngine, sourceId: string, staleSlug: string, newSlug: string): Promise<void> {
@@ -384,7 +385,7 @@ export async function carryRenameIdentity(engine: BrainEngine, sourceId: string,
     return recordFallbackRename(tx, { sourceId, staleSlug, newSlug, fromPageId: Number(from.id), toPageId: Number(to.id) }, async () => {
       await recordRenameAlias(tx, sourceId, staleSlug, newSlug);
       await moveSlugBindings(tx, sourceId, staleSlug, newSlug);
-      await movePageIdReferences(tx, Number(from.id), Number(to.id));
+      await movePageIdReferences(tx, Number(from.id), Number(to.id), { liveFence: await segmentedTakesFence(tx, { id: Number(to.id), slug: newSlug, source_id: sourceId }) });
     });
   });
   if (publication) await markBeliefCommits(engine, [publication]).catch(() => undefined);

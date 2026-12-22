@@ -262,7 +262,7 @@ async function carryIdentity(engine: BrainEngine, record: IdentityDowngrade, has
       await assertOriginUnclaimed(tx, { sourceId, pageId: oldId, sourcePath: record.to, revive: true });
       // origin-guard-ok: assertOriginUnclaimed above revives and assigns in the same transaction
       await tx.executeRaw('UPDATE pages SET deleted_at = NULL, source_path = $1, updated_at = now() WHERE id = $2', [record.to, oldId]);
-      await movePageIdReferences(tx, provisionalId, oldId);
+      await movePageIdReferences(tx, provisionalId, oldId, { liveFenceText: file.text });
     });
     const imported = await importFile(tx, file.path, record.to, { noEmbed: true, sourceId });
     if (imported.slug !== newSlug || imported.error) throw changedSincePreview(record, `the new file did not import onto ${newSlug} (${imported.error ?? imported.slug})`);

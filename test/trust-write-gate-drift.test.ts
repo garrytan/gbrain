@@ -40,6 +40,7 @@ const EXEMPT: Record<string, string> = {
   'src/core/facts/ontology-rekey.ts': 'drops duplicate copies of existing ontology rows before a re-key (placement)',
   'src/core/facts/proposal-supersede.ts': 'checked supersede of existing rows (lifecycle)',
   'src/core/facts/purge.ts': 'purge deletes rows',
+  'src/core/page-state/carry-page-takes.ts': 'moves existing takes and the rows recorded against them to another page id (rename collision, rename-identity repair, twin merge); writes no new claim text and keeps each row\'s trust tier',
   'src/core/page-state/materialize.ts': 'writes stored timeline rows back into the page body; no new text',
   'src/core/page-state/rename-alias.ts': 'slug alias (placement only)',
   'src/core/page-state/versions.ts': 'page_versions snapshots copy the live row',

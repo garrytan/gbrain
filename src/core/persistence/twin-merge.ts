@@ -9,6 +9,7 @@
  *   2. timeline rows and timeline events that name the twin, raw data, file attachments, user-added tags (a survivor tag
  *      the import owns becomes user-added when the twin's was), free-text page aliases and facts other pages assert
  *      about the twin;
+ *      its takes with their grades (`carryPageTakes`), a take both pages state becoming one row;
  *   3. the twin's slug becomes a `slug_aliases` row for the survivor, so links written against it keep resolving;
  *   4. the twin forgets its recorded file (`source_path`, `source_uri` cleared, marked `origin_twin`) and is soft-deleted:
  *      the file stays, the 72 h retention purge removes the twin database-only, and a restored twin writes or removes
@@ -26,6 +27,8 @@ import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
 import { noteBelief } from '../belief/ledger.ts';
 import { recordRenameAlias } from '../page-state/rename-alias.ts';
+import { carryPageTakes, hasContradictoryOwnerHorizons, type OwnerHorizon } from '../page-state/carry-page-takes.ts';
+import { segmentedTakesFence } from '../page-body/segment-takes.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
 import { refreshRelationships, type RelationshipKey } from '../link-relationships.ts';
 import { SYNC_IMPORT_PROVENANCE_OP } from './sync-holds.ts';
@@ -38,7 +41,7 @@ const DERIVED_TRANSITION_PRODUCERS = ['timeline', 'frontmatter', 'inline', 'drea
 
 export interface TwinMergePage { page_id: number; slug: string }
 export interface TwinMergeResult { links_moved: number[]; facts_moved: number[]; transitions_moved: number; tags_moved: string[]; deduplicated: number }
-export interface TwinMergeConflict { table: 'links' | 'link_transitions' | 'timeline_entries' | 'raw_data'; id: number; detail: string }
+export interface TwinMergeConflict { table: 'links' | 'link_transitions' | 'timeline_entries' | 'raw_data' | 'takes'; id: number; detail: string }
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
 
@@ -82,7 +85,26 @@ export async function twinMergeConflicts(exec: Exec, survivorId: number, twinId:
   const raw = (await exec.executeRaw<{ id: number; source: string }>(`SELECT s.id, s.source FROM raw_data s JOIN raw_data o ON o.page_id=$2::int AND o.source=s.source
       WHERE s.page_id=$1::int AND o.data IS DISTINCT FROM s.data`, params))
     .map(row => ({ table: 'raw_data' as const, id: Number(row.id), detail: `raw data of source ${row.source} that differs from the survivor's` }));
-  return [...links, ...transitions, ...timeline, ...raw];
+  const takes = await twinTakeConflicts(exec, params);
+  return [...links, ...transitions, ...timeline, ...raw, ...takes];
+}
+
+/** One take both pages state, whose grade or owner-set horizon disagree. A claim restated for another date is another take: the merge keeps both. */
+async function twinTakeConflicts(exec: Exec, params: number[]): Promise<TwinMergeConflict[]> {
+  type Row = { id: number; claim: string; grades_differ: boolean; twin: OwnerHorizon; survivor: OwnerHorizon };
+  const horizon = (h: string) => `jsonb_build_object('horizon_date', ${h}.horizon_date::text, 'horizon_basis', ${h}.basis, 'horizon_claim_sha256', ${h}.claim_sha256)`;
+  const graded = (t: string) => `(${t}.resolved_at IS NOT NULL OR ${t}.resolved_quality IS NOT NULL)`;
+  const rows = await exec.executeRaw<Row>(`SELECT s.id, s.claim, ${graded('s')} AND ${graded('o')}
+        AND (s.resolved_quality, s.resolved_outcome, s.resolved_value, s.resolved_unit) IS DISTINCT FROM (o.resolved_quality, o.resolved_outcome, o.resolved_value, o.resolved_unit) AS grades_differ,
+      ${horizon('hs')} AS twin, ${horizon('ho')} AS survivor
+    FROM takes s JOIN takes o ON o.page_id=$2::int AND o.claim=s.claim AND o.kind=s.kind AND o.holder=s.holder AND o.active=s.active
+        AND (s.since_date, s.until_date) IS NOT DISTINCT FROM (o.since_date, o.until_date) AND s.superseded_by IS NULL AND o.superseded_by IS NULL
+    LEFT JOIN take_horizons hs ON hs.take_id=s.id LEFT JOIN take_horizons ho ON ho.take_id=o.id
+    WHERE s.page_id=$1::int ORDER BY s.id, o.id`, params);
+  return rows.flatMap(row => [
+    ...(row.grades_differ ? ["a graded take whose resolution differs from the survivor's"] : []),
+    ...(hasContradictoryOwnerHorizons(row.claim, row.twin, row.survivor) ? ["a take whose owner-set horizon differs from the survivor's"] : []),
+  ].map(detail => ({ table: 'takes' as const, id: Number(row.id), detail })));
 }
 
 async function relationshipKeys(exec: Exec, table: 'links' | 'link_transitions', pageIds: number[]): Promise<RelationshipKey[]> {
@@ -101,6 +123,8 @@ export async function mergeTwinInto(tx: BrainEngine, input: { sourceId: string; 
   }
   await tx.createVersion(twin.slug, { sourceId });
   await tx.executeRaw('UPDATE pages SET source_path=NULL, source_uri=NULL, database_only_reason=$2 WHERE id=$1', [twin.page_id, ORIGIN_TWIN_REASON]);
+  // Before the links move: a concept page's owner-only lineage is read from its provenance links.
+  const { movedTakeIds } = await carryPageTakes(tx, twin.page_id, survivor.page_id, { liveFence: await segmentedTakesFence(tx, { id: survivor.page_id, slug: survivor.slug, source_id: sourceId }) });
   const before = [...await relationshipKeys(tx, 'links', [twin.page_id]), ...await relationshipKeys(tx, 'link_transitions', [twin.page_id])];
   const linkLosers = (await tx.executeRaw<{ id: number }>(LINK_LOSERS, params)).map(row => Number(row.id));
   const transitionLosers = (await tx.executeRaw<{ id: number }>(TRANSITION_LOSERS, params)).map(row => Number(row.id));
@@ -134,6 +158,7 @@ export async function mergeTwinInto(tx: BrainEngine, input: { sourceId: string; 
   await refreshRelationships(tx, [...before, ...after]);
   noteBelief({ kind: 'transferred', fromSlug: twin.slug, table: 'links', ids: movedLinks });
   noteBelief({ kind: 'transferred', fromSlug: twin.slug, table: 'facts', ids: factIds });
+  if (movedTakeIds.length) noteBelief({ kind: 'transferred', fromSlug: twin.slug, table: 'takes', ids: movedTakeIds });
   await tx.softDeletePage(twin.slug, { sourceId });
   await tx.executeRaw('DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [SYNC_IMPORT_PROVENANCE_OP, `${sourceId}:${input.incarnation}:${twin.page_id}`]);
   return { links_moved: movedLinks, facts_moved: factIds, transitions_moved: movedTransitions.length, tags_moved: tagsMoved, deduplicated: linkLosers.length + transitionLosers.length };
