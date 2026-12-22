@@ -504,9 +504,15 @@ export interface ToolCalls {
 /** How much of one body's different calls and summaries is held to compare it: each counts its summaries' characters and 100 more. */
 const MAX_HELD_CHARS = 24_000_000;
 
-/** The start of the last line of `text`, at `limit` or before it, that no trigger, tag, object or summary can run into; 0 when there is none. */
+/** The start of the last line of `text`, at `limit` or before it, that no trigger, tag, summary or omission can run into; 0 when there is none. */
 function plainLineStart(text: string, limit: number): number {
-  for (let at = limit; at > 0 && (at = text.lastIndexOf('\n', at - 1)) >= 0;) if (/[^\s{}[\]<>":,]/.test(text[at + 1] ?? '')) return at + 1;
+  for (let end = limit; end > 0;) {
+    const at = text.lastIndexOf('\n', end - 1) + 1;
+    let first = at;
+    while (first < text.length && /[^\S\n]/.test(text[first]!)) first++;
+    if (at > 0 && first < text.length && !/[\n}\]<>":,]/.test(text[first]!) && !OMISSION.includes(text.slice(first, first + 3))) return at;
+    end = at - 1;
+  }
   return 0;
 }
 
@@ -519,6 +525,16 @@ function leavesObjectOpen(rest: string): boolean {
     const scan = scanJson(rest, at, { watch: rest.length, limit: rest.length });
     work -= scan.stop - at;
     if (work < 0 || (!scan.closed && scan.end === rest.length)) return true;
+  }
+  return false;
+}
+
+/** Whether a trigger in `text` is in none of the `blocks`, which are in order. */
+function looseTrigger(text: string, blocks: Edit[]): boolean {
+  let next = 0;
+  for (const m of text.matchAll(TRIGGER_RE)) {
+    while (next < blocks.length && blocks[next]!.end <= m.index) next++;
+    if (!(next < blocks.length && blocks[next]!.start <= m.index)) return true;
   }
   return false;
 }
@@ -546,6 +562,9 @@ function cutBetweenCalls(text: string, cap: number): number {
     if (tag >= 0 && OPEN_TAG_RE.test(segment.slice(tag))) open.push(tag);
     const json = jsonEdits(rest).at(-1);
     if (json?.end === rest.length) open.push(inSegment(json.start));
+    // A key whose object or array starts right after the cut.
+    const colon = rest.trimEnd().length - 1;
+    if (rest[colon] === ':' && /^\s*[{[]/.test(text.slice(end, end + 64))) open.push(inSegment(colon));
     const last = anchorsOf(rest).lines.at(-1) ?? 0;
     let work = 4 * cap;
     for (const m of rest.slice(last).matchAll(TRIGGER_RE)) {
@@ -591,9 +610,8 @@ export async function readToolCalls(chunks: AsyncIterable<string>, cap: number, 
       add(rest, json);
       if (parts === 0 && !more) continue;
       const anchor = i > 0 ? 0 : anchorsOf(rest).lines[0] ?? rest.length;
-      // A part after a cut starts on a line that opens no block, so a block there opened before the cut. So may one whose trigger has no object in this part.
-      if (parts > 0 && i === 0) found.over ||= xml[0]?.start === 0 || json[0]?.start === 0
-        || (openObject && [...rest.slice(0, anchor).matchAll(TRIGGER_RE)].some(m => !json.some(edit => edit.start <= m.index && m.index < edit.end)));
+      // A part after a cut starts with the line break before it, so a block at 0 opened before the cut. So may one whose trigger has no object in this part.
+      if (parts > 0 && i === 0) found.over ||= xml[0]?.start === 0 || json[0]?.start === 0 || (openObject && looseTrigger(rest.slice(0, anchor), json));
       openObject = (openObject && i === 0 && anchor === rest.length) || (more && leavesObjectOpen(rest));
     }
     parts++;
@@ -605,7 +623,7 @@ export async function readToolCalls(chunks: AsyncIterable<string>, cap: number, 
       const end = cutBetweenCalls(rest, cap);
       if (end === 0) { found.over = true; break; }
       read(rest.slice(0, end), true);
-      rest = rest.slice(end);
+      rest = rest.slice(end - 1);
     }
     if (!found.over) continue;
     if (found.summaries.size > 0) return found;

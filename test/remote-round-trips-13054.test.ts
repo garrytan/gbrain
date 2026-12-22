@@ -121,6 +121,10 @@ describe('a body of any size, read in chunks', () => {
     expect(divided).toBeGreaterThan(1000);
     const turns = Array.from({ length: 40 }, (_, i) => `**Assistant:** turn ${i} with { x } and ${SUMMARY}\n\n${straddling(`run ${i}`)}`).join('\n\n');
     for (let cap = 1000; cap < turns.length; cap += 97) expect({ cap, ...await compared(turns, `${turns}\n\nMore.`, cap) }).toEqual({ cap, over: false, refused: false });
+    for (const line of ['[10:02] alice-example: hi', '   an indented line', JSON.stringify({ type: 'user', text: 'hi' }), CALL]) {
+      const log = `${`${line}\n`.repeat(60)}${CALL}\n${`${line}\n`.repeat(60)}`;
+      for (let cap = 1000; cap < log.length; cap += 97) expect({ line, cap, ...await compared(log, `${log}Noted ${SUMMARY}\n`, cap) }).toEqual({ line, cap, over: false, refused: false });
+    }
   });
 
   test('a text read in parts holds the calls the whole text does, or says it cannot be compared', async () => {
@@ -129,7 +133,7 @@ describe('a body of any size, read in chunks', () => {
     const pick = (from: readonly string[]) => from[next(from.length)]!;
     const pieces = ['word word word', '**Assistant:** hello', '**bob-example** (2026-01-02 9:00 AM): hi', SUMMARY, `see ${SUMMARY} ok`, CALL, xml, `{\n  "type": "tool_use",\n  "name": "bash",\n\n  "input": {"text": "a { b ${SUMMARY}"}\n}`,
       `{"input": {"text": "a\nline ${SUMMARY}"},\n"type": "tool_use", "name": "write"}`, '<invoke\nname="fetch">\n<parameter name="q">1</parameter>\n</invoke>', '<invoke name="fetch">\nopen', '</invoke>', '{ open', 'a } b', 'say "quote',
-      '"type": "tool_use", loose', '"type"\n:\n"tool_use"', '\n\n[…]\n\n', '{"tool_calls": [\n{"function": {"name": "f"}}', '\\ back', 'a < b'];
+      '"type": "tool_use", loose', '"type"\n:\n"tool_use"', '\n\n[…]\n\n', '{"tool_calls": [\n{"function": {"name": "f"}}', '\\ back', 'a < b', '[10:02] alice-example: hi', '  indented', JSON.stringify({ type: 'user', text: SUMMARY }), '"tool_calls":', '[', '{', '},', ']'];
     let same = 0;
     for (let i = 0; i < 20_000; i++) {
       const text = Array.from({ length: 3 + next(12) }, () => pick(pieces)).join(pick(['\n', '\n\n']));
@@ -159,6 +163,10 @@ describe('a body of any size, read in chunks', () => {
     const start = performance.now();
     expect(lostCall(stored, sent)).toBe(false);
     expect(performance.now() - start).toBeLessThan(2000);
+    const opened = performance.now();
+    const unclosed = await readToolCalls(chunks(`{ open\n${`${JSON.stringify({ type: 'tool_use', name: 'bash' })}\n`.repeat(80_000)}`, 1 << 20), 1 << 21);
+    expect({ over: unclosed.over, calls: [...unclosed.calls.values()].map(call => call.n) }).toEqual({ over: false, calls: [80_000] });
+    expect(performance.now() - opened).toBeLessThan(5000);
     const long = Array.from({ length: 4 }, (_, i) => `[tool call: ${`name${i}, `.repeat(100)}x, arguments omitted]`).join('\n');
     for (const [text, most, over] of [[calls(12), 1000, true], [summaries(12), 1000, true], [long, 1500, true], [calls(12), 2000, false]] as const) {
       const read = await readToolCalls(chunks(text, 64), 1 << 20, most);
