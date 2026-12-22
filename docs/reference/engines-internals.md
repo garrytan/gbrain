@@ -2142,7 +2142,7 @@ What it does differently from the PostgreSQL engine today:
 | PostgreSQL and PGLite | rust-next |
 |---|---|
 | Keyword search asks for all words first, then for any | Any word counts, weighed by BM25+ over the pages the caller may read |
-| A page's title is part of its keyword text | The title is an entry of its own, and a result says when it matched |
+| Titles are searched on their own, as a list beside keywords and vectors | A title is one more entry in the keyword list, and a result says when it matched |
 | Combined ranks are mixed with the cosine (0.7 and 0.3) | Ranks alone |
 | Title, backlink, salience, recency and intent boosts | None yet |
 | At most 60% of the results from one page type | No such limit |
