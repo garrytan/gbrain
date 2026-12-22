@@ -4,20 +4,22 @@ import { readFileSync, readdirSync, realpathSync, statSync, lstatSync, existsSyn
 import { join, relative, extname, basename, dirname, resolve, sep } from 'path';
 import { createHash } from 'crypto';
 import type { BrainEngine } from '../core/engine.ts';
-import { hashStorageFile, hashStoredObject, isStorageAlreadyExistsError, uploadUnchangedFile, type StorageBackend, type StorageConfig } from '../core/storage.ts';
-import { sqlQueryForEngine, executeRawJsonb, FILES_METADATA_MERGE_SQL } from '../core/sql-query.ts';
+import { hashStorageFile, hashStoredObject, isStorageAlreadyExistsError, storedObjectMatchesHash, uploadUnchangedFile, type StorageBackend, type StorageConfig } from '../core/storage.ts';
+import { sqlQueryForEngine } from '../core/sql-query.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
+import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import {
   ensureUnboundOwnerClaimed,
-  FILES_OWNERSHIP_UPSERT_WHERE_SQL,
   inspectFileUploadOwnership,
   normalizeFileHash,
   readActivePageId,
+  readUniqueActivePageForSlug,
   releaseUnboundOwnerClaim,
   storagePathConcurrentClaimError,
   storagePathExistsError,
+  upsertGuardedFileRow,
 } from '../core/engine-sql/file-upload-guard.ts';
-import { opError } from '../core/ops/contract.ts';
+import { OperationError, opError } from '../core/ops/contract.ts';
 import { humanSize } from '../core/file-resolver.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
@@ -184,8 +186,25 @@ async function listFiles(engine: BrainEngine, slug?: string) {
   }
 }
 
+function parseSourceFlag(args: string[]): string | null {
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--source' && i + 1 < args.length) return args[i + 1]!;
+    if (args[i]!.startsWith('--source=')) return args[i]!.slice('--source='.length) || null;
+  }
+  return null;
+}
+
+function localFileMatchesHash(destPath: string, expectedSha256: string, expectedSize: number): boolean {
+  try {
+    const st = lstatSync(destPath);
+    return st.isFile() && st.size === expectedSize && fileHash(destPath) === expectedSha256;
+  } catch { // silent-read-ok: probe failure fails closed so an unverified existing file is never adopted
+    return false;
+  }
+}
+
 async function resolveUploadSourceId(engine: BrainEngine, args: string[]): Promise<string> {
-  const sourceArg = args.find((a, i) => args[i - 1] === '--source') || null;
+  const sourceArg = parseSourceFlag(args);
   const { ALL_SOURCES, resolveSourceId } = await import('../core/source-resolver.ts');
   const sourceId = await resolveSourceId(engine, sourceArg);
   if (sourceId === ALL_SOURCES) {
@@ -257,14 +276,20 @@ async function uploadFile(engine: BrainEngine, args: string[]) {
 
   const claimRollback = await ensureUnboundOwnerClaimed(engine, ownership, { storagePath, sourceId, targetPageId, pageSlug, filename });
   const exclusive = ownership.kind === 'free';
+  let uploadedNewObject = false;
   const method = stat.size >= SIZE_THRESHOLD ? 'TUS resumable' : 'standard';
   console.log(`Uploading ${humanSize(stat.size)} via ${method}...`);
   try {
     await uploadUnchangedFile(storage, storagePath, filePath, hash, mimeType || undefined, { exclusive });
+    uploadedNewObject = exclusive;
   } catch (uploadErr) {
-    await releaseUnboundOwnerClaim(engine, claimRollback);
-    if (isStorageAlreadyExistsError(uploadErr)) throw storagePathExistsError(storagePath);
-    throw uploadErr;
+    if (exclusive && isStorageAlreadyExistsError(uploadErr) && await storedObjectMatchesHash(storage, storagePath, hash, stat.size)) {
+      // Pre-existing untracked object has identical bytes — adopt it without overwriting.
+    } else {
+      await releaseUnboundOwnerClaim(engine, claimRollback);
+      if (isStorageAlreadyExistsError(uploadErr)) throw storagePathExistsError(storagePath);
+      throw uploadErr;
+    }
   }
 
   // files.metadata is JSONB — bind a real object via executeRawJsonb instead
@@ -272,36 +297,23 @@ async function uploadFile(engine: BrainEngine, args: string[]) {
   // #4910: stamp the lane so readers (doctor image_assets, files verify)
   // know storage_path is a bucket key; the upsert merges metadata so a
   // legacy `{}` row heals on its next content change.
-  let written: Record<string, unknown>[];
+  let written: boolean;
   try {
-    written = await executeRawJsonb(
-      engine,
-      `INSERT INTO files (page_slug, filename, storage_path, mime_type, size_bytes, content_hash, source_id, page_id, metadata)
-       VALUES (COALESCE((SELECT p.slug FROM pages p WHERE p.id = $8 AND p.deleted_at IS NULL FOR SHARE), $1), $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
-       ON CONFLICT (storage_path) DO UPDATE SET
-         content_hash = EXCLUDED.content_hash,
-         size_bytes = EXCLUDED.size_bytes,
-         mime_type = EXCLUDED.mime_type,
-         source_id = CASE WHEN EXCLUDED.page_id IS NULL THEN files.source_id ELSE EXCLUDED.source_id END,
-         page_id = COALESCE(EXCLUDED.page_id, files.page_id),
-         page_slug = CASE WHEN EXCLUDED.page_id IS NULL THEN files.page_slug ELSE EXCLUDED.page_slug END,
-         ${FILES_METADATA_MERGE_SQL}
-       WHERE ${FILES_OWNERSHIP_UPSERT_WHERE_SQL}
-       RETURNING 1`,
-      [pageSlug, filename, storagePath, mimeType, stat.size, hash, sourceId, targetPageId],
-      [{ storage: storageConfig.backend }],
-    );
+    written = await upsertGuardedFileRow(engine, {
+      pageSlug, filename, storagePath, mimeType, sizeBytes: stat.size, contentHash: hash, sourceId, targetPageId,
+      metadata: { storage: storageConfig.backend },
+    });
   } catch (dbErr) {
     await releaseUnboundOwnerClaim(engine, claimRollback);
     rethrowCapabilityRefusal(dbErr);
-    if (exclusive) {
+    if (uploadedNewObject) {
       try {
         await storage.delete(storagePath);
       } catch { /* best effort cleanup */ }
     }
     throw dbErr;
   }
-  if (!written.length) {
+  if (!written) {
     await releaseUnboundOwnerClaim(engine, claimRollback);
     throw storagePathConcurrentClaimError(storagePath, { bytesReplaced: !exclusive });
   }
@@ -412,6 +424,7 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
     });
     if (ownership.kind === 'conflict') throw ownership.error;
 
+    const hash = fileHash(filePath);
     const claimRollback = await ensureUnboundOwnerClaimed(engine, ownership, { storagePath, sourceId, targetPageId, pageSlug, filename });
     const exclusive = ownership.kind === 'free';
     let copiedExclusively = false;
@@ -421,31 +434,21 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
         atomicCopyFileSync(filePath, dest, { exclusive });
         copiedExclusively = exclusive;
       } catch (copyErr) {
-        await releaseUnboundOwnerClaim(engine, claimRollback);
-        if (isStorageAlreadyExistsError(copyErr)) throw storagePathExistsError(storagePath);
-        throw copyErr;
+        if (exclusive && isStorageAlreadyExistsError(copyErr) && localFileMatchesHash(dest, hash, stat.size)) {
+          // Pre-existing untracked git sidecar file has identical bytes — adopt it without overwriting.
+        } else {
+          await releaseUnboundOwnerClaim(engine, claimRollback);
+          if (isStorageAlreadyExistsError(copyErr)) throw storagePathExistsError(storagePath);
+          throw copyErr;
+        }
       }
     }
-    const hash = fileHash(filePath);
-    let written: Record<string, unknown>[];
+    let written: boolean;
     try {
-      written = await executeRawJsonb(
-        engine,
-        `INSERT INTO files (page_slug, filename, storage_path, mime_type, size_bytes, content_hash, source_id, page_id, metadata)
-         VALUES (COALESCE((SELECT p.slug FROM pages p WHERE p.id = $8 AND p.deleted_at IS NULL FOR SHARE), $1), $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
-         ON CONFLICT (storage_path) DO UPDATE SET
-           content_hash = EXCLUDED.content_hash,
-           size_bytes = EXCLUDED.size_bytes,
-           mime_type = EXCLUDED.mime_type,
-           source_id = CASE WHEN EXCLUDED.page_id IS NULL THEN files.source_id ELSE EXCLUDED.source_id END,
-           page_id = COALESCE(EXCLUDED.page_id, files.page_id),
-           page_slug = CASE WHEN EXCLUDED.page_id IS NULL THEN files.page_slug ELSE EXCLUDED.page_slug END,
-           ${FILES_METADATA_MERGE_SQL}
-         WHERE ${FILES_OWNERSHIP_UPSERT_WHERE_SQL}
-         RETURNING 1`,
-        [pageSlug, filename, storagePath, mimeType, stat.size, 'sha256:' + hash, sourceId, targetPageId],
-        [{ storage: 'git', ...(fileType ? { type: fileType } : {}) }],
-      );
+      written = await upsertGuardedFileRow(engine, {
+        pageSlug, filename, storagePath, mimeType, sizeBytes: stat.size, contentHash: 'sha256:' + hash, sourceId, targetPageId,
+        metadata: { storage: 'git', ...(fileType ? { type: fileType } : {}) },
+      });
     } catch (dbErr) {
       await releaseUnboundOwnerClaim(engine, claimRollback);
       rethrowCapabilityRefusal(dbErr);
@@ -456,7 +459,7 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
       }
       throw dbErr;
     }
-    if (!written.length) {
+    if (!written) {
       await releaseUnboundOwnerClaim(engine, claimRollback);
       throw storagePathConcurrentClaimError(storagePath, { bytesReplaced: !exclusive && needsCopy });
     }
@@ -523,50 +526,43 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
 
   const claimRollback = await ensureUnboundOwnerClaimed(engine, ownership, { storagePath, sourceId, targetPageId, pageSlug, filename });
   const exclusive = ownership.kind === 'free';
+  let uploadedNewObject = false;
   const method = stat.size >= SIZE_THRESHOLD ? 'TUS resumable' : 'standard';
   console.error(`Uploading ${humanSize(stat.size)} via ${method}...`);
   try {
     await uploadUnchangedFile(storage, storagePath, filePath, hash, mimeType || undefined, { exclusive });
+    uploadedNewObject = exclusive;
   } catch (uploadErr) {
-    await releaseUnboundOwnerClaim(engine, claimRollback);
-    if (isStorageAlreadyExistsError(uploadErr)) throw storagePathExistsError(storagePath);
-    throw uploadErr;
+    if (exclusive && isStorageAlreadyExistsError(uploadErr) && await storedObjectMatchesHash(storage, storagePath, hash, stat.size)) {
+      // Pre-existing untracked object has identical bytes — adopt it without overwriting.
+    } else {
+      await releaseUnboundOwnerClaim(engine, claimRollback);
+      if (isStorageAlreadyExistsError(uploadErr)) throw storagePathExistsError(storagePath);
+      throw uploadErr;
+    }
   }
 
   // Record in DB before writing the .redirect.yaml pointer so a concurrent
   // ownership conflict never leaves a pointer referencing another page's blob.
   // files.metadata is JSONB — pass the object via executeRawJsonb with an
   // explicit ::jsonb cast so post-v0.31 reads see an actual object (D1 wave).
-  let written: Record<string, unknown>[];
+  let written: boolean;
   try {
-    written = await executeRawJsonb(
-      engine,
-      `INSERT INTO files (page_slug, filename, storage_path, mime_type, size_bytes, content_hash, source_id, page_id, metadata)
-       VALUES (COALESCE((SELECT p.slug FROM pages p WHERE p.id = $8 AND p.deleted_at IS NULL FOR SHARE), $1), $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
-       ON CONFLICT (storage_path) DO UPDATE SET
-         content_hash = EXCLUDED.content_hash,
-         size_bytes = EXCLUDED.size_bytes,
-         mime_type = EXCLUDED.mime_type,
-         source_id = CASE WHEN EXCLUDED.page_id IS NULL THEN files.source_id ELSE EXCLUDED.source_id END,
-         page_id = COALESCE(EXCLUDED.page_id, files.page_id),
-         page_slug = CASE WHEN EXCLUDED.page_id IS NULL THEN files.page_slug ELSE EXCLUDED.page_slug END,
-         ${FILES_METADATA_MERGE_SQL}
-       WHERE ${FILES_OWNERSHIP_UPSERT_WHERE_SQL}
-       RETURNING 1`,
-      [pageSlug, filename, storagePath, mimeType, stat.size, 'sha256:' + hash, sourceId, targetPageId],
-      [{ storage: backend, ...(fileType ? { type: fileType } : {}), upload_method: method }],
-    );
+    written = await upsertGuardedFileRow(engine, {
+      pageSlug, filename, storagePath, mimeType, sizeBytes: stat.size, contentHash: 'sha256:' + hash, sourceId, targetPageId,
+      metadata: { storage: backend, ...(fileType ? { type: fileType } : {}), upload_method: method },
+    });
   } catch (dbErr) {
     await releaseUnboundOwnerClaim(engine, claimRollback);
     rethrowCapabilityRefusal(dbErr);
-    if (exclusive) {
+    if (uploadedNewObject) {
       try {
         await storage.delete(storagePath);
       } catch { /* best effort cleanup */ }
     }
     throw dbErr;
   }
-  if (!written.length) {
+  if (!written) {
     await releaseUnboundOwnerClaim(engine, claimRollback);
     throw storagePathConcurrentClaimError(storagePath, { bytesReplaced: !exclusive });
   }
@@ -647,11 +643,15 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
   // "uploaded" without ever calling the storage backend — every row it produced
   // was a phantom, even on a brain WITH storage configured.
   const { storage, storageConfig } = await requireStorageBackend('sync');
+  const explicitSourceArg = parseSourceFlag(args);
+  const defaultSourceId = await resolveUploadSourceId(engine, args);
+  const sourcePinned = explicitSourceArg !== null || Boolean(process.env.GBRAIN_SOURCE);
 
   console.log(`Found ${files.length} files to sync`);
 
   let uploaded = 0;
   let skipped = 0;
+  let conflicts = 0;
 
   const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
   progress.start('files.sync', files.length);
@@ -668,39 +668,122 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
     const storagePath = relativePath.replace(/\\/g, '/');
     const mimeType = getMimeType(filePath);
 
-    const sql = sqlQueryForEngine(engine);
-    const existing = await sql`SELECT id FROM files WHERE content_hash = ${hash} AND storage_path = ${storagePath}`;
-    if (existing.length > 0) {
-      skipped++;
+    // Infer page slug from normalized directory structure
+    const pathParts = storagePath.split('/');
+    const pageSlug = pathParts.length > 1 ? pathParts.slice(0, -1).join('/') : null;
+
+    let sourceId = defaultSourceId;
+    let targetPageId = await readActivePageId(engine, sourceId, pageSlug);
+    if (!sourcePinned && targetPageId === null && pageSlug) {
+      const unique = await readUniqueActivePageForSlug(engine, pageSlug);
+      if (unique) {
+        sourceId = unique.sourceId;
+        targetPageId = unique.pageId;
+      }
+    }
+
+    const ownership = await inspectFileUploadOwnership(engine, {
+      storagePath,
+      sourceId,
+      pageSlug,
+      targetPageId,
+      filename,
+      remote: false,
+    });
+    if (ownership.kind === 'conflict') {
+      console.error(`  CONFLICT ${storagePath}: ${ownership.error.message}`);
+      conflicts++;
       continue;
     }
 
-    // Infer page slug from directory structure
-    const pathParts = relativePath.split('/');
-    const pageSlug = pathParts.length > 1 ? pathParts.slice(0, -1).join('/') : null;
+    if (ownership.kind === 'owned' && normalizeFileHash(ownership.row.content_hash) === hash) {
+      let inBackend = false;
+      try {
+        inBackend = await storage.exists(storagePath);
+      } catch { // silent-read-ok: probe failure treats object as absent so sync re-uploads
+      }
+      if (inBackend) {
+        try {
+          await ensureUnboundOwnerClaimed(engine, ownership, { storagePath, sourceId, targetPageId, pageSlug, filename });
+        } catch (claimErr) {
+          if (claimErr instanceof OperationError) {
+            console.error(`  CONFLICT ${storagePath}: ${claimErr.message}`);
+            conflicts++;
+            continue;
+          }
+          throw claimErr;
+        }
+        skipped++;
+        continue;
+      }
+    }
 
-    // Actually put the bytes in storage before recording them as stored.
-    await uploadUnchangedFile(storage, storagePath, filePath, hash, mimeType || undefined);
+    let claimRollback;
+    try {
+      claimRollback = await ensureUnboundOwnerClaimed(engine, ownership, { storagePath, sourceId, targetPageId, pageSlug, filename });
+    } catch (claimErr) {
+      if (claimErr instanceof OperationError) {
+        console.error(`  CONFLICT ${storagePath}: ${claimErr.message}`);
+        conflicts++;
+        continue;
+      }
+      throw claimErr;
+    }
+
+    const exclusive = ownership.kind === 'free';
+    let uploadedNewObject = false;
+    try {
+      await uploadUnchangedFile(storage, storagePath, filePath, hash, mimeType || undefined, { exclusive });
+      uploadedNewObject = exclusive;
+    } catch (uploadErr) {
+      if (exclusive && isStorageAlreadyExistsError(uploadErr) && await storedObjectMatchesHash(storage, storagePath, hash, stat.size)) {
+        // Pre-existing untracked object has identical bytes — adopt it without overwriting.
+      } else {
+        await releaseUnboundOwnerClaim(engine, claimRollback);
+        if (isStorageAlreadyExistsError(uploadErr)) {
+          console.error(`  CONFLICT ${storagePath}: ${storagePathExistsError(storagePath).message}`);
+          conflicts++;
+          continue;
+        }
+        throw uploadErr;
+      }
+    }
 
     // files.metadata is JSONB — bind a real object via executeRawJsonb instead
     // of casting a string into ::jsonb (the #2339 double-encode class).
-    await executeRawJsonb(
-      engine,
-      `INSERT INTO files (page_slug, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
-       ON CONFLICT (storage_path) DO UPDATE SET
-         content_hash = EXCLUDED.content_hash,
-         size_bytes = EXCLUDED.size_bytes,
-         mime_type = EXCLUDED.mime_type,
-         ${FILES_METADATA_MERGE_SQL}`,
-      [pageSlug, filename, storagePath, mimeType, stat.size, hash],
-      [{ storage: storageConfig.backend }],
-    );
+    let written: boolean;
+    try {
+      written = await upsertGuardedFileRow(engine, {
+        pageSlug, filename, storagePath, mimeType, sizeBytes: stat.size, contentHash: hash, sourceId, targetPageId,
+        metadata: { storage: storageConfig.backend },
+      });
+    } catch (dbErr) {
+      await releaseUnboundOwnerClaim(engine, claimRollback);
+      rethrowCapabilityRefusal(dbErr);
+      if (uploadedNewObject) {
+        try {
+          await storage.delete(storagePath);
+        } catch { // silent-read-ok: best-effort cleanup of a newly uploaded object after DB error
+        }
+      }
+      throw dbErr;
+    }
+    if (!written) {
+      await releaseUnboundOwnerClaim(engine, claimRollback);
+      console.error(`  CONFLICT ${storagePath}: ${storagePathConcurrentClaimError(storagePath, { bytesReplaced: !exclusive }).message}`);
+      conflicts++;
+      continue;
+    }
 
     uploaded++;
   }
 
   progress.finish();
+  if (conflicts > 0) {
+    setCliExitVerdict(1);
+    console.log(`Files sync complete: ${uploaded} uploaded, ${skipped} skipped (unchanged), ${conflicts} conflict(s)`);
+    return;
+  }
   // Stdout summary preserved for scripts/tests that grep for it.
   console.log(`Files sync complete: ${uploaded} uploaded, ${skipped} skipped (unchanged)`);
 }

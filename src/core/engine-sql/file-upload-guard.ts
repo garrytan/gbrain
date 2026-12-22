@@ -12,6 +12,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
+import { executeRawJsonb } from '../sql-query.ts';
 
 type RawExec = Pick<BrainEngine, 'executeRaw'>;
 
@@ -44,6 +45,8 @@ export type FileUploadOwnership =
   | { kind: 'conflict'; row: FileUploadOwnerRow; error: OperationError };
 
 const ACTIVE_PAGE_ID_SQL = 'SELECT id FROM pages WHERE slug = $1 AND source_id = $2 AND deleted_at IS NULL';
+
+const UNIQUE_ACTIVE_PAGE_BY_SLUG_SQL = 'SELECT id, source_id FROM pages WHERE slug = $1 AND deleted_at IS NULL LIMIT 2';
 
 const FILE_UPLOAD_OWNER_SQL = `SELECT
   f.source_id,
@@ -190,6 +193,16 @@ export async function readActivePageId(exec: RawExec, sourceId: string, pageSlug
   return row ? Number(row.id) : null;
 }
 
+export async function readUniqueActivePageForSlug(
+  exec: RawExec,
+  pageSlug: string | null,
+): Promise<{ sourceId: string; pageId: number } | null> {
+  if (!pageSlug) return null;
+  const rows = await exec.executeRaw<{ id: number; source_id: string }>(UNIQUE_ACTIVE_PAGE_BY_SLUG_SQL, [pageSlug]);
+  if (rows.length !== 1) return null;
+  return { sourceId: String(rows[0]!.source_id), pageId: Number(rows[0]!.id) };
+}
+
 export async function readFileUploadOwner(exec: RawExec, storagePath: string): Promise<FileUploadOwnerRow | null> {
   const [row] = await exec.executeRaw<FileUploadOwnerRow>(FILE_UPLOAD_OWNER_SQL, [storagePath]);
   if (!row) return null;
@@ -328,4 +341,86 @@ export async function releaseUnboundOwnerClaim(exec: RawExec, rollback: UnboundC
   } catch (err) { // silent-read-ok: best-effort rollback of an unbound claim while rethrowing the primary upload or DB error
     rethrowCapabilityRefusal(err);
   }
+}
+
+const UPSERT_GUARDED_FILE_ROW_SQL = `INSERT INTO files (page_slug, filename, storage_path, mime_type, size_bytes, content_hash, source_id, page_id, metadata)
+VALUES (COALESCE((SELECT p.slug FROM pages p WHERE p.id = $8 AND p.deleted_at IS NULL FOR SHARE), $1), $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+ON CONFLICT (storage_path) DO UPDATE SET
+  content_hash = EXCLUDED.content_hash,
+  size_bytes = EXCLUDED.size_bytes,
+  mime_type = EXCLUDED.mime_type,
+  source_id = CASE WHEN EXCLUDED.page_id IS NULL THEN files.source_id ELSE EXCLUDED.source_id END,
+  page_id = COALESCE(EXCLUDED.page_id, files.page_id),
+  page_slug = CASE WHEN EXCLUDED.page_id IS NULL THEN files.page_slug ELSE EXCLUDED.page_slug END,
+  metadata = (CASE WHEN jsonb_typeof(files.metadata) = 'object' THEN files.metadata ELSE '{}'::jsonb END) || EXCLUDED.metadata
+WHERE files.filename = EXCLUDED.filename
+  AND (
+    (
+      EXCLUDED.page_id IS NOT NULL
+      AND files.page_id = EXCLUDED.page_id
+      AND files.source_id = EXCLUDED.source_id
+      AND EXISTS (SELECT 1 FROM pages p WHERE p.id = EXCLUDED.page_id AND p.deleted_at IS NULL)
+    )
+    OR (
+      files.page_id IS NULL
+      AND files.page_slug IS NOT DISTINCT FROM $1
+      AND files.source_id = EXCLUDED.source_id
+      AND (
+        (
+          EXCLUDED.page_id IS NOT NULL
+          AND EXISTS (SELECT 1 FROM pages p WHERE p.id = EXCLUDED.page_id AND p.deleted_at IS NULL)
+          AND NOT EXISTS (
+            SELECT 1 FROM pages sp
+            WHERE sp.source_id = files.source_id
+              AND sp.slug = files.page_slug
+              AND (sp.id <> EXCLUDED.page_id OR sp.deleted_at IS NOT NULL)
+          )
+        )
+        OR (
+          EXCLUDED.page_id IS NULL
+          AND files.source_id = EXCLUDED.source_id
+          AND (
+            files.page_slug IS NULL
+            OR NOT EXISTS (
+              SELECT 1 FROM pages sp
+              WHERE sp.source_id = files.source_id
+                AND sp.slug = files.page_slug
+            )
+          )
+        )
+      )
+    )
+  )
+RETURNING 1`;
+
+export async function upsertGuardedFileRow(
+  engine: BrainEngine,
+  params: {
+    pageSlug: string | null;
+    filename: string;
+    storagePath: string;
+    mimeType: string | null;
+    sizeBytes: number;
+    contentHash: string;
+    sourceId: string;
+    targetPageId: number | null;
+    metadata: Record<string, unknown>;
+  },
+): Promise<boolean> {
+  const written = await executeRawJsonb(
+    engine,
+    UPSERT_GUARDED_FILE_ROW_SQL,
+    [
+      params.pageSlug,
+      params.filename,
+      params.storagePath,
+      params.mimeType,
+      params.sizeBytes,
+      params.contentHash,
+      params.sourceId,
+      params.targetPageId,
+    ],
+    [params.metadata],
+  );
+  return written.length > 0;
 }
