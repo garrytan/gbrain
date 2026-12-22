@@ -50,6 +50,7 @@ import {
   FACTS_FENCE_BEGIN as FB,
   FACTS_FENCE_END as FE,
   factsFenceEditor,
+  factsFenceView,
   parseFactsFence,
   renderFactsTable,
   restoreHiddenFactRows,
@@ -67,6 +68,8 @@ import { writeFactsToFence } from '../src/core/facts/fence-write.ts';
 import { planAcceptFence } from '../src/core/facts/proposal-supersede.ts';
 import { unparsedFenceRefusal } from '../src/core/fence-repair/refusal.ts';
 import { mergeHiddenFactRows } from '../src/core/import-hidden-rows.ts';
+import { incrementalFactsFenceView, segmentedFactsFenceView } from '../src/core/page-body/segment-facts.ts';
+import { materializedPage } from '../src/core/persistence/segmented-apply.ts';
 import { withdrawnFact } from '../src/core/facts/withdrawal-overlay.ts';
 import { mergePhantomFenceRows, phantomHasResidue, tryRedirectPhantom } from '../src/core/cycle/phantom-redirect.ts';
 import { redirectManagedPhantom } from '../src/core/cycle/phantom-redirect-managed.ts';
@@ -1301,6 +1304,30 @@ for (const backend of testBackends()) {
       const dupOutcome = await duplicateFactsRepair.apply({ engine, config: ctx.config, remote: false, apply: true, logger: { log() {}, warn() {}, error() {} } } as never, dupItem!);
       expect(dupOutcome).toMatchObject({ outcome: 'fence_unreadable', applied: false });
       expect((await engine.readPageSnapshot(dupApplySlug, { sourceId: 'default' }))!.page.compiled_truth).toContain(`> Became lossy ${CANARY}`);
+
+      // Segmented pages keep full unreadable:{body,timeline} parity between segmentedFactsFenceView, incrementalFactsFenceView, and factsFenceView.
+      await engine.setConfig('pages.segmented_storage', 'on');
+      const pad = '## Section\n\n' + 'Segmented filler line for parity coverage.\n'.repeat(16_000);
+      const segCleanSlug = 'companies/seg-clean-facts-parity-example';
+      const segLossySlug = 'companies/seg-lossy-facts-parity-example';
+      const segCleanDoc = pageDoc(
+        'Seg Clean Parity',
+        `${pad}\n${factsFence(FH10, FS10, '| 1 | Clean segmented fact | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |')}\n${pad}`,
+      );
+      const segLossyDoc = pageDoc(
+        'Seg Lossy Parity',
+        `${pad}\n${factsFence(`> Segmented note ${CANARY}`, FH10, FS10, '| 1 | Lossy segmented fact | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |')}\n${pad}`,
+      );
+      await operationsByName.put_page!.handler(ctx, { slug: segCleanSlug, content: segCleanDoc, request_id: randomUUID() });
+      await operationsByName.put_page!.handler(ctx, { slug: segLossySlug, content: segLossyDoc, request_id: randomUUID() });
+      for (const [segSlug, expectedBodyUnreadable] of [[segCleanSlug, false], [segLossySlug, true]] as const) {
+        const segPage = (await engine.getPage(segSlug, { sourceId: 'default' }))!;
+        expect((segPage as { body_storage?: string }).body_storage).toBe('segmented');
+        const expectedView = factsFenceView(await materializedPage(engine, segPage));
+        expect(expectedView.unreadable).toEqual({ body: expectedBodyUnreadable, timeline: false });
+        expect(await segmentedFactsFenceView(engine, segPage)).toEqual(expectedView);
+        expect(await incrementalFactsFenceView(engine, segPage)).toEqual(expectedView);
+      }
     }, { databaseUrl }), 180_000);
   });
 }
