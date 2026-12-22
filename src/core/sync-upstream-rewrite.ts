@@ -25,7 +25,7 @@
  * `gbrain git commit-push --pull`. Nothing is classified while a rebase,
  * merge, cherry-pick or revert is in progress in the checkout.
  */
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { cliRenderContext, renderAction, type Action, type RenderedAction } from './agent-output.ts';
 import type { BrainEngine } from './engine.ts';
@@ -37,6 +37,7 @@ import { execFileSync } from './spawn.ts';
 export const UPSTREAM_BASELINE_KEY = 'upstream_baseline';
 export const UPSTREAM_DIVERGENCE_KEY = 'upstream_divergence';
 export const UPSTREAM_DOCS = 'docs/guides/troubleshooting.md#upstream-rewritten';
+const REFLOG_CAP = 500;
 
 export type UpstreamCode = 'upstream_rewritten' | 'upstream_unknown' | 'upstream_diverged';
 
@@ -88,6 +89,54 @@ export function isAncestor(root: string, a: string, b: string): boolean | null {
 
 export function hasCommit(root: string, sha: string): boolean {
   return gitRead(root, ['cat-file', '-e', `${sha}^{commit}`]) !== null;
+}
+
+/**
+ * Every commit SHA the tracking ref has pointed at (both old and new values in
+ * its reflog, newest-first and capped at REFLOG_CAP). A forced fetch records the
+ * replaced tip as the old value on the reflog line.
+ */
+export function trackingRefHistory(root: string, trackingRef: string): string[] {
+  const path = gitRead(root, ['rev-parse', '--path-format=absolute', '--git-path', `logs/${trackingRef}`]);
+  if (!path || !existsSync(path)) return [];
+  let rawLines: string[];
+  try {
+    rawLines = readFileSync(path, 'utf8').split('\n').slice(-REFLOG_CAP);
+  } catch { // silent-read-ok: unreadable git reflog fails closed to empty history so rewrite proof refuses
+    return [];
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (let i = rawLines.length - 1; i >= 0; i--) {
+    const parts = rawLines[i]!.split(' ', 2);
+    for (const sha of parts) {
+      if (/^[0-9a-f]{40,64}$/.test(sha) && !/^0+$/.test(sha) && !seen.has(sha)) {
+        seen.add(sha);
+        out.push(sha);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * True when this checkout holds a published history rewrite that dropped `bookmark`:
+ * (1) HEAD matches `headCommit` and contains the current branch's upstream commit;
+ * (2) that upstream commit does NOT contain `bookmark` (strictly `false`, fail-closed
+ *     when `bookmark` is absent or ancestry cannot be proved); and
+ * (3) the current branch's own tracking ref (`state.tracking_ref`, never HEAD's reflog)
+ *     previously reached `bookmark`.
+ */
+export function publishedRewriteDroppedBookmark(root: string, headCommit: string, bookmark: string): boolean {
+  const state = readCheckoutUpstream(root);
+  if (!state || state.head !== headCommit) return false;
+  if (state.upstream !== state.head && isAncestor(root, state.upstream, state.head) !== true) return false;
+  if (state.upstream === bookmark || isAncestor(root, bookmark, state.upstream) !== false) return false;
+  for (const sha of trackingRefHistory(root, state.tracking_ref)) {
+    if (sha === bookmark) return true;
+    if (hasCommit(root, sha) && isAncestor(root, bookmark, sha) === true) return true;
+  }
+  return false;
 }
 
 /** HEAD, the branch's upstream commit and tracking ref; null when HEAD is unborn or the branch has no upstream. */
@@ -185,13 +234,62 @@ export async function settleUpstreamAfterPull(
   }
 }
 
+/**
+ * Read-only divergence classification for a sync refused by `behind_other_host`
+ * whose own pull failed. Never reads or writes the source's shared DB baseline or
+ * observation (those belong to the host that syncs the source, #13100); derives
+ * the prior upstream commit from `preFetchBaseline` (when contained in HEAD) or
+ * `git merge-base --fork-point <tracking_ref> HEAD`, so it reports on every run.
+ */
+export function diagnoseRefusedPullDivergence(
+  sourceId: string,
+  root: string,
+  preFetchBaseline?: CheckoutUpstream | null,
+): UpstreamDivergenceReport | null {
+  try {
+    if (gitOperationInProgress(root)) return null;
+    const state = readCheckoutUpstream(root);
+    if (!state || isAncestor(root, state.upstream, state.head) !== false || isAncestor(root, state.head, state.upstream) !== false) return null;
+    let known: string | null = null;
+    if (
+      preFetchBaseline &&
+      preFetchBaseline.tracking_ref === state.tracking_ref &&
+      hasCommit(root, preFetchBaseline.upstream) &&
+      (preFetchBaseline.upstream === state.head || isAncestor(root, preFetchBaseline.upstream, state.head) === true)
+    ) {
+      known = preFetchBaseline.upstream;
+    } else {
+      const forkPoint = gitRead(root, ['merge-base', '--fork-point', state.tracking_ref, state.head]);
+      if (forkPoint && hasCommit(root, forkPoint)) known = forkPoint;
+    }
+    const contained = known ? isAncestor(root, known, state.upstream) : null;
+    const code: UpstreamCode = contained === true ? 'upstream_diverged' : contained === false ? 'upstream_rewritten' : 'upstream_unknown';
+    const now = new Date().toISOString();
+    const observation: UpstreamDivergence = {
+      code,
+      source_id: sourceId,
+      repo: root,
+      branch: state.branch,
+      tracking_ref: state.tracking_ref,
+      local: state.head,
+      upstream: state.upstream,
+      previous_upstream: code === 'upstream_unknown' ? null : known,
+      first_seen: now,
+      observed_at: now,
+    };
+    return divergenceReport(observation, { refused: true });
+  } catch { // silent-read-ok: best-effort stderr diagnosis on a refused run never masks behind_other_host
+    return null;
+  }
+}
+
 /** The standing upstream reports of the given (or every) non-archived source. */
 export async function readUpstreamDivergences(engine: BrainEngine, sourceIds?: string[]): Promise<UpstreamDivergenceReport[]> {
   const rows = await engine.executeRaw<{ id: string; config: unknown }>('SELECT id, config FROM sources WHERE archived IS NOT TRUE ORDER BY id');
   return rows.filter(row => !sourceIds || sourceIds.includes(row.id))
     .map(row => asDivergence(parseConfig(row.config)[UPSTREAM_DIVERGENCE_KEY]))
     .filter((o): o is UpstreamDivergence => o !== null)
-    .map(divergenceReport);
+    .map(o => divergenceReport(o));
 }
 
 export async function readUpstreamDivergence(engine: BrainEngine, sourceId: string): Promise<UpstreamDivergenceReport | null> {
@@ -201,9 +299,11 @@ export async function readUpstreamDivergence(engine: BrainEngine, sourceId: stri
 
 const short = (sha: string | null) => (sha ?? '').slice(0, 12);
 
-export function divergenceReport(o: UpstreamDivergence): UpstreamDivergenceReport {
+export function divergenceReport(o: UpstreamDivergence, opts?: { refused?: boolean }): UpstreamDivergenceReport {
   const where = `Source ${o.source_id} (${o.tracking_ref})`;
-  const keeps = `Local HEAD ${short(o.local)} keeps syncing; upstream commits are not imported until this is resolved.`;
+  const keeps = opts?.refused
+    ? 'This checkout syncs nothing until this is resolved.'
+    : `Local HEAD ${short(o.local)} keeps syncing; upstream commits are not imported until this is resolved.`;
   const message = o.code === 'upstream_rewritten'
     ? `${where}: the upstream was rewritten (force-pushed): ${short(o.previous_upstream)}, the upstream commit this checkout last contained, is not in the new upstream ${short(o.upstream)}, so the pull cannot fast-forward. ${keeps}`
     : o.code === 'upstream_unknown'

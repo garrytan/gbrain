@@ -18,7 +18,6 @@
  * `gbrain sync --source <id>` imports the upstream commits. `--dry-run` runs
  * every check, takes no lock and changes nothing.
  */
-import { existsSync, readFileSync } from 'node:fs';
 import type { Action } from '../core/agent-output.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { acquireCommitLock, assertNoOperationInProgress, checkoutRoot } from '../core/git/commit-push.ts';
@@ -28,12 +27,11 @@ import { OperationError, opError } from '../core/ops/contract.ts';
 import { assertLegacyFilesystemWriter } from '../core/persistence/filesystem-guard.ts';
 import { execFileSync } from '../core/spawn.ts';
 import {
-  clearUpstreamDivergence, gitRead, hasCommit, readCheckoutUpstream, readUpstreamBaseline, writeUpstreamBaseline, UPSTREAM_DOCS,
+  clearUpstreamDivergence, gitRead, hasCommit, readCheckoutUpstream, readUpstreamBaseline, trackingRefHistory, writeUpstreamBaseline, UPSTREAM_DOCS,
 } from '../core/sync-upstream-rewrite.ts';
 
 const USAGE = 'Usage: gbrain sources reset-upstream <id> --expect-local <sha> --expect-upstream <sha> [--dry-run] [--json]';
 const LIST_CAP = 20;
-const REFLOG_CAP = 500;
 
 export interface ResetUpstreamReceipt {
   status: 'reset' | 'would_reset' | 'already_at_upstream';
@@ -83,13 +81,6 @@ const lines = (out: string | null) => (out ? out.split('\n').filter(Boolean) : [
 
 function refused(reason: 'expect_mismatch' | 'dirty_tree' | 'local_commits' | 'no_upstream', message: string, suggestion: string, fix: Action, detail?: unknown): OperationError {
   return opError('reset_upstream_refused', message, suggestion, { reason, fix, docs: UPSTREAM_DOCS, ...(detail === undefined ? {} : { detail: JSON.stringify(detail) }) });
-}
-
-/** Every commit the tracking ref ever pointed at, old and new values of its reflog (a forced fetch logs the rewritten tip as the old value). */
-function trackingRefHistory(root: string, trackingRef: string): string[] {
-  const path = gitRead(root, ['rev-parse', '--path-format=absolute', '--git-path', `logs/${trackingRef}`]);
-  if (!path || !existsSync(path)) return [];
-  return readFileSync(path, 'utf8').split('\n').slice(-REFLOG_CAP).flatMap(line => line.split(' ', 2)).filter(sha => /^[0-9a-f]{40,64}$/.test(sha) && !/^0+$/.test(sha));
 }
 
 /** Run the checks and, unless dry-run, the reset; returns the receipt. */
