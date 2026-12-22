@@ -5,6 +5,7 @@
  * waiting writes listed and resubmitted by `gbrain repair failed-writes`.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -285,6 +286,22 @@ describe('#12976 --retire-lost-owner', () => {
     expect(await db(b, engine => engine.executeRaw("SELECT count(*)::int AS n FROM persistence_requests WHERE slug='notes/waiting' AND state='committed'"))).toEqual([{ n: 1 }]);
     await ok(b, ['put', 'notes/later', '--json'], page('Later body.'));
   }, 300_000);
+
+  test('a source in a subfolder of a copied Git checkout is writable once its path is set', async () => {
+    const a = newHome();
+    for (const dir of ['.gbrain', 'repo/notes']) mkdirSync(join(a, dir), { recursive: true });
+    pointAt(a);
+    writeFileSync(join(a, 'repo', 'notes', 'first.md'), page('First.'));
+    const git = (...args: string[]) => execFileSync('git', ['-C', join(a, 'repo'), '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args]);
+    git('init', '-q', '-b', 'main'); git('add', '.'); git('commit', '-qm', 'first');
+    await db(a, async engine => { await engine.initSchema(); await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [join(a, 'repo', 'notes')]); });
+    await ok(a, ['put', 'seed', '--json'], page('Seed.'));
+    const b = moveTo(a);
+    await retire(b, await ok(b, [...RETIRE, '--dry-run', '--json']));
+    await ok(b, ['sources', 'set-path', 'default', join(b, 'repo', 'notes')]);
+    await ok(b, ['put', 'later', '--json'], page('Later.'));
+    expect(readFileSync(join(b, 'repo', 'notes', 'later.md'), 'utf8')).toContain('Later.');
+  }, 180_000);
 
   test.skipIf(process.getuid?.() === 0)('old markers in a folder that cannot be changed are reported, and cleared once it can', async () => {
     const a = await machineA();

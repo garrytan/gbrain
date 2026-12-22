@@ -41,7 +41,7 @@ import { assertWriterAdminState } from './admin-intent.ts';
 import { assertWriterAdminUnlocked, readWriterAdminLock, WRITER_ADMIN_LOCKED_DOCS } from './admin-lock.ts';
 import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots } from './filesystem-guard.ts';
 import { recordTopologyChange } from './topology-receipts.ts';
-import { lockTopologyPrincipal, topologyPrincipal } from './topology-locks.ts';
+import { claimedWorktreeRoot, lockTopologyPrincipal, topologyPrincipal } from './topology-locks.ts';
 import { canonicalFilesystemPath, recordRelocatedRootProvenance } from './root-registry.ts';
 import { carryHoldsToClassicState, holdCarryBlocked, planHoldCarry, type HoldCarry } from '../connectors/item-holds-store.ts';
 import { assertPhysicalRoot, assertPhysicalRootReservation, PHYSICAL_ROOT_MARKER, physicalRootReservationPath } from './physical-root-record.ts';
@@ -568,7 +568,7 @@ export async function cleanupRetiredManagedMarkers(engine: BrainEngine, claimed:
   const roots = new Set(retired.roots);
   // #12976: a checkout copied to a path no deactivation recorded still carries the retired owner's markers.
   const repoPath = await engine.getConfig('sync.repo_path');
-  for (const path of [...claimed, ...await readSourcePaths(engine), ...repoPath ? [repoPath] : []]) if (isAbsolute(path)) roots.add(canonical(path));
+  for (const path of [...claimed, ...await readSourcePaths(engine), ...repoPath ? [repoPath] : []]) if (isAbsolute(path)) for (const root of [canonical(path), claimedWorktreeRoot(path)]) if (root) roots.add(root);
   for (const file of files) {
     const path = join(registry, file);
     try {
