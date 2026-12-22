@@ -34,8 +34,7 @@ import {
   parseScopeString,
   InvalidScopeError,
   ALLOWED_SCOPES_LIST,
-  dcrScopeViolation,
-  workIsolatedScopes,
+  dcrScopeViolation, workIsolatedScopes,
 } from './scope.ts';
 import type { AuthInfo as CoreAuthInfo } from './operations.ts';
 import { TOKEN_TTL_MAX_SECONDS, authSourcesFromGrant, grantFromRow, normalizeGrantBrain, intersectGrantedScopes, privatePagesAuth, type GrantPatch } from './grants/model.ts';
