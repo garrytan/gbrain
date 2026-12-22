@@ -45,7 +45,7 @@ export function persistenceConfigForBrain(
       { fix: readFix('Lists mounted brains with their ids, aliases and enabled state.', { argv: ['gbrain', 'mounts', 'list', '--json'] }) });
   }
   const eng = mountToEngineConfig(mount);
-  return { engine: eng.engine, database_path: eng.database_path, database_url: eng.database_url } as GBrainConfig;
+  return { engine: eng.engine, database_path: eng.database_path, database_url: eng.database_url, mounted: true } as GBrainConfig;
 }
 
 /**
@@ -58,7 +58,7 @@ export function residentPersistenceConfig(hostConfig: GBrainConfig | null, cwd =
   const brainId = resolveBrainId(getCliOptions().brain, cwd);
   if (brainId === 'host') return hostConfig;
   const brain = persistenceConfigForBrain(hostConfig, brainId, loadMounts())!;
-  return { ...hostConfig, engine: brain.engine, database_path: brain.database_path, database_url: brain.database_url } as GBrainConfig;
+  return { ...hostConfig, engine: brain.engine, database_path: brain.database_path, database_url: brain.database_url, mounted: true } as GBrainConfig;
 }
 
 /** Reads an existing registration only. Revocation/missing credentials never create a new principal. */

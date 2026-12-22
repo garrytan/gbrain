@@ -811,7 +811,7 @@ export class PostgresEngine implements BrainEngine {
         parent: config.parentConnectionManager,
         readPoolOwnedExternally: true, // we own _sql; manager just routes
         onpoisoned: this.onPoisoned,
-        health: this.poolHealth,
+        health: this.poolHealth, directUrlFromEnv: !config.mounted,
         ...(embedded ? { directUrl: embeddedSettingsRecord(this)?.database.directUrl ?? null, directUrlFromEnv: false, settingsConnection: true } : {}),
       });
       this.connectionManager.setReadPool(this._sql);
@@ -831,7 +831,7 @@ export class PostgresEngine implements BrainEngine {
           parent: config.parentConnectionManager,
           readPoolOwnedExternally: true, // db.ts owns the pool
           onpoisoned: this.onPoisoned,
-          health: this.poolHealth,
+          health: this.poolHealth, directUrlFromEnv: !config.mounted,
         });
         this.connectionManager.setReadPool(db.getConnection());
       }

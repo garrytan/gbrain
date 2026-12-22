@@ -37,6 +37,7 @@ function getConfigPath() { return configPath(); }
 
 export interface GBrainConfig {
   engine: 'postgres' | 'pglite' | 'rust';
+  /** In memory only, set by the mount registry, never a config.json key: EngineConfig.mounted. */ mounted?: boolean;
   /** File-plane hook-lane keys (read by engine-free hook/push children).
    * `gbrain config set` routes these two dotted keys here, not to the DB. */
   push?: { allow_unverified_remote?: boolean };
@@ -2001,7 +2002,7 @@ export function ensureGitignore(): void {
 export function toEngineConfig(config: GBrainConfig): EngineConfig {
   const isPglite = (config.engine ?? (config.database_path ? 'pglite' : 'postgres')) === 'pglite';
   if (isPglite && !config.database_path && config.database_url) throw new GBrainError('PGLite configuration requires database_path (not database_url).', 'Missing PGLite database_path', 'Set database_path to a local filesystem directory or switch engine to postgres.', undefined, 'config_unreadable');
-  return { engine: config.engine, database_url: config.database_url, database_path: isPglite && config.database_path !== undefined ? assertValidPgliteDatabasePathForConfig(config.database_path as string) : config.database_path, keyword_statement_timeout_ms: config.search?.keyword_statement_timeout_ms };
+  return { engine: config.engine, database_url: config.database_url, database_path: isPglite && config.database_path !== undefined ? assertValidPgliteDatabasePathForConfig(config.database_path as string) : config.database_path, keyword_statement_timeout_ms: config.search?.keyword_statement_timeout_ms, ...(config.mounted ? { mounted: true } : {}) };
 }
 
 export function configDir(): string {
