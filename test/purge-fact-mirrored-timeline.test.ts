@@ -270,10 +270,19 @@ describe('purge_fact mirrored timeline_entries cascade (PGLite)', () => {
       const factIdE = Number(remE.fact_id ?? remE.id);
       const dryBeforeMirror = await callOp(engine, 'purge_fact', { id: factIdE, dry_run: true }) as unknown as { confirm_token: string; expected_revision: string };
 
-      // Add a mirrored timeline row on bob-example (not in plan.pages for alice-example!) after dry_run
+      // Add a mirrored timeline row on bob-example (not in plan.pages for alice-example!) AND a needs_rederive-hidden timeline row (#6374 regression guard)
       await engine.addTimelineEntriesBatch([
         { slug: 'people/bob-example', date: '2026-12-22', source: 'event_fact', summary: 'Cross-page mirrored event with unique token QUARTZVECTOR99 (SEARCHVEC-TOK-E5)', detail: `fact_id=${factIdE}`, source_id: 'default' },
+        { slug: 'people/bob-example', date: '2026-12-22', source: 'meeting', summary: 'Hidden derived timeline token HIDDENREDERIVE6374', detail: 'derived_hidden_ctrl', source_id: 'default' },
       ]);
+      const [hiddenTl] = await engine.executeRaw<{ id: number }>(
+        `SELECT t.id FROM timeline_entries t JOIN pages p ON p.id=t.page_id WHERE p.source_id='default' AND t.detail='derived_hidden_ctrl' LIMIT 1`,
+      );
+      expect(hiddenTl).toBeTruthy();
+      await engine.executeRaw(
+        `INSERT INTO needs_rederive (derived_table, derived_id, reason) VALUES ('timeline_entries', $1, 'purge:guard') ON CONFLICT DO NOTHING`,
+        [String(hiddenTl!.id)],
+      );
       // Stale expected_revision must reject with revision_conflict without deleting fact or timeline row
       await expect(callOp(engine, 'purge_fact', {
         id: factIdE,
@@ -306,6 +315,29 @@ describe('purge_fact mirrored timeline_entries cascade (PGLite)', () => {
       );
       expect(afterVec.length).toBe(0);
       expect((await engine.searchKeyword('QUARTZVECTOR99', { sourceId: 'default' })).length).toBe(0);
+      // #6374 invariant: search_vector refresh must NOT index needs_rederive-hidden timeline_entries into pages.search_vector
+      const hiddenVec = await engine.executeRaw<{ slug: string }>(
+        `SELECT slug FROM pages WHERE source_id='default' AND search_vector @@ plainto_tsquery('english', 'HIDDENREDERIVE6374')`,
+      );
+      expect(hiddenVec.length).toBe(0);
+    });
+  }, 30_000);
+
+  test('dry-run reports non-mirrored timeline_entries quoting purged claim as out_of_scope residual with items alongside mirrored would_remove', async () => {
+    await withEnv({ GBRAIN_HOME: homeDir }, async () => {
+      const claimG = 'Mixed timeline dry-run claim (MIXED-DRYRUN-TOK-G7).';
+      const remG = await callOp(engine, 'remember', { entity: 'people/alice-example', fact: claimG, provenance: 'synth-g', visibility: 'world', request_id: randomUUID() });
+      const factIdG = Number(remG.fact_id ?? remG.id);
+      await engine.addTimelineEntriesBatch([
+        { slug: 'people/alice-example', date: '2026-12-22', source: 'event_fact', summary: `Mirrored copy of ${claimG}`, detail: `fact_id=${factIdG}`, source_id: 'default' },
+        { slug: 'people/alice-example', date: '2026-12-22', source: 'meeting', summary: `Manual note quoting ${claimG}`, detail: 'manual_quote', source_id: 'default' },
+      ]);
+      const dryG = await callOp(engine, 'purge_fact', { id: factIdG, dry_run: true }) as unknown as PurgeReceipt;
+      expect(dryG.stores.find((s) => s.store === 'mirrored_timeline_entries')).toMatchObject({ status: 'would_remove', removed: 1 });
+      const tlResidual = dryG.residuals.find((r) => r.store === 'timeline_entries');
+      expect(tlResidual).toMatchObject({ status: 'out_of_scope', reason: 'probed_reported', remaining: 1 });
+      expect(tlResidual?.items?.length).toBe(1);
+      expect(tlResidual?.items?.[0]).toContain('people/alice-example');
     });
   }, 30_000);
 
@@ -322,7 +354,7 @@ describe('purge_fact mirrored timeline_entries cascade (PGLite)', () => {
         `SELECT t.id FROM timeline_entries t JOIN pages p ON p.id=t.page_id WHERE p.source_id='default' AND btrim(COALESCE(t.detail,''))=$1`,
         [`fact_id=${factIdF}`],
       );
-      await importFromContent(engine, 'notes/derived-replay-child', `---\ntitle: Derived Replay Child\ntype: note\n---\n\n# Derived Replay Child\n`, { sourceId: 'default' });
+      await importFromContent(engine, 'notes/derived-replay-child', `---\ntitle: Derived Replay Child\ntype: note\n---\n\n# Derived Replay Child\n`, { noEmbed: true, sourceId: 'default' });
       const derivedChild = await engine.getPage('notes/derived-replay-child', { sourceId: 'default' });
       expect(tlRowF).toBeTruthy();
       expect(derivedChild).toBeTruthy();

@@ -23,6 +23,9 @@ import type { WriteRequest } from '../persistence/model.ts';
 import { carriesClaimSql } from '../facts/claim-match-sql.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
+import { pageSearchVectorSql } from '../fts-language.ts';
+import { sanitizeRemoteBody } from '../remote-body.ts';
+import { readPageSnapshot } from '../page-state/snapshot.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
 export type { EngineRawRead } from './cli-reads-ops.ts';
@@ -999,10 +1002,12 @@ export async function deletePurgedMirroredTimelineEntries(
 }
 
 /**
- * Recomputes `pages.search_vector` via `trg_pages_search_vector` for pages whose mirrored
- * `timeline_entries` rows were deleted (since `trg_timeline_search_vector` was dropped in v0.10.1),
- * without advancing `knowledge_revision` or clearing `text_projection_revision`.
- * Call inside the purge/replay transaction under `withTrustKeep(tx, ['pages'], ...)`.
+ * Recomputes `pages.search_vector` directly using the #6374 sealed sanitized expression
+ * (`pageSearchVectorSql('p.title', 'v.timeline')` over overlaid `sanitizeRemoteBody(timeline)`)
+ * without naming `title`, `timeline`, or `timeline_lead` in `SET` so `trg_pages_search_vector`
+ * never fires (preventing raw private/withdrawn fence text or `needs_rederive`-hidden/untrusted
+ * `timeline_entries` from being indexed into `pages.search_vector`), and without advancing
+ * `knowledge_revision` or clearing `text_projection_revision`.
  */
 export async function refreshPurgedTimelinePageSearchVectors(
   raw: EngineRawRead,
@@ -1011,10 +1016,26 @@ export async function refreshPurgedTimelinePageSearchVectors(
 ): Promise<number> {
   const unique = [...new Set(pageIds.filter(id => Number.isSafeInteger(id) && id > 0))];
   if (!unique.length) return 0;
-  return (await raw(
-    `UPDATE pages SET title = title WHERE source_id = $1 AND id = ANY($2::int[]) RETURNING id`,
+  const rows = await raw<{ id: number | string | bigint; slug: string }>(
+    `SELECT id, slug FROM pages WHERE source_id = $1 AND id = ANY($2::int[]) ORDER BY id`,
     [sourceId, unique],
-  )).length;
+  );
+  if (!rows.length) return 0;
+  const ids: number[] = [];
+  const leads: string[] = [];
+  for (const row of rows) {
+    const snapshot = await readPageSnapshot(raw, row.slug, { sourceId, includeDeleted: true, includeTimelineLead: true });
+    if (!snapshot) continue;
+    ids.push(Number(row.id));
+    leads.push(sanitizeRemoteBody(snapshot.timelineLead ?? ''));
+  }
+  if (!ids.length) return 0;
+  const { text, params } = renderFragment(sqlFragment`UPDATE pages p
+    SET search_vector = ${trustedSql(pageSearchVectorSql('p.title', 'v.lead'))}
+    FROM unnest(${ids}::int[], ${leads}::text[]) AS v(id, lead)
+    WHERE p.source_id = ${sourceId} AND p.id = v.id
+    RETURNING p.id`);
+  return (await raw(text, params)).length;
 }
 
 export interface PurgeSourceLock { incarnation: string; archived: boolean }

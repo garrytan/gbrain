@@ -388,6 +388,179 @@ function replayRebuildIncomplete(sourceId: string, slugs: readonly string[], det
     { fix: readFix('Lists the restored brain\'s replay and projection findings, read-only.', { argv: ['gbrain', 'doctor', '--json'] }) });
 }
 
+async function sweepRestoredFactRows(
+  tx: BrainEngine,
+  input: {
+    intent: PurgeMirrorIntent;
+    src: string;
+    actor: string;
+    run: ReplayRun;
+    rows: Awaited<ReturnType<typeof findFactReplayRows>>['rows'];
+    takes: Awaited<ReturnType<typeof findFactReplayRows>>['takes'];
+    byScope: Awaited<ReturnType<typeof findFactReplayRows>>['byScope'];
+    claims: string[];
+    factHashes: string[];
+    proseVersionIds: number[];
+  },
+): Promise<void> {
+  const { intent, src, actor, run, rows, takes, byScope, claims, factHashes, proseVersionIds } = input;
+  const factIds = rows.map(r => Number(r.id));
+  const takeIds = takes.map(t => Number(t.id));
+  const factIdStrings = factIds.map(String);
+  const takeIdStrings = takeIds.map(String);
+  const holdIds: string[] = [];
+  if (factHashes.length && run.present.has('write_gate_holds')) {
+    for (const hash of factHashes) holdIds.push(...await tx.deletePurgeWriteGateHolds(src, hash));
+  }
+  if ((factIds.length || takeIds.length || holdIds.length) && run.present.has('write_gate_receipts')) {
+    await tx.deletePurgeWriteGateReceipts(factIdStrings, takeIdStrings, holdIds);
+  }
+  if (factHashes.length && run.present.has('take_proposals')) {
+    for (const hash of factHashes) await tx.deletePurgeTakeProposals(src, hash);
+  }
+  if (!claims.length) return;
+  const { rewritePageBodies, redactPageVersions, purgeSegmentStorage, stagingsHoldingClaim } = await import('../facts/purge.ts');
+  const rowSlugs = [...new Set(rows.flatMap(r => [r.slug, r.entity_slug]).filter((s): s is string => !!s))];
+  const takePageIds = [...new Set(takes.map(t => Number(t.page_id)))];
+  const discoveredPageIds = new Set<number>(takePageIds);
+  if (run.present.has('content_chunks') && run.present.has('page_body_manifest')) {
+    const withdrawalClaims = byScope.flatMap(({ scope, claims: scopeClaims }) => scopeClaims.map(claim => ({
+      visibility: scope.visibility,
+      fact_hash: scope.fact_hash,
+      subject: scope.subject,
+      claim,
+    })));
+    if (withdrawalClaims.length) {
+      const discovered = await discoverWithdrawalTargets(tx, src, withdrawalClaims).catch(withdrawalDiscoveryFailure);
+      for (const target of discovered) discoveredPageIds.add(Number(target.page_id));
+    }
+  }
+  const pages = await tx.executeRaw<{ slug: string; page_id: number; revision: string; deleted_at: string | null; page_kind: string }>(
+    `SELECT slug, id AS page_id, knowledge_revision::text AS revision, deleted_at::text AS deleted_at, page_kind FROM pages
+      WHERE source_id = $1 AND (slug = ANY($2::text[]) OR id = ANY($3::int[])) ORDER BY slug`,
+    [src, rowSlugs, [...discoveredPageIds]],
+  );
+  const staged = [];
+  for (const claim of claims) staged.push(await stagingsHoldingClaim(tx, src, claim));
+  if (takeIds.length) await tx.deletePurgedTakes(takeIds);
+  if (factIds.length && run.present.has('decide_review_queue')) await tx.deletePurgeReviewQueue(src, factIdStrings);
+  if (factIds.length && run.present.has('decide_review_proposals')) await tx.deletePurgeReviewProposals(src, factIdStrings);
+  if (factIds.length && run.present.has('decide_proposals')) await tx.deletePurgeDecideProposals(src, factIds);
+  if ((factIds.length || takeIds.length) && run.present.has('trust_proposals')) await tx.deletePurgeTrustProposals(src, factIds, takeIds);
+  if (factIds.length && run.present.has('open_loops')) await tx.deletePurgeOpenLoops(src, factIds);
+  if (run.present.has('core_edit_notices')) {
+    for (const claim of claims) await tx.blankPurgeCoreEditNotices(src, claim.toLowerCase());
+  }
+  // GST-2492: holding pages holding a fact for an entity with no page need a holding-page tombstone before rewritePageBodies/deletePurgedFacts.
+  for (const { scope, factIds: scopeFactIds } of byScope) {
+    if (scope.subject !== '*' && scopeFactIds.length) {
+      await tx.insertHoldingPagePurges(src, scope.visibility, scope.fact_hash, intent.request, actor, 'restore replay', scopeFactIds);
+    }
+  }
+  const mirrored = factIds.length && run.present.has('timeline_entries')
+    ? await deletePurgedMirroredTimelineEntries(tx.executeRaw.bind(tx), src, factIds, {
+        sweepTrustProposals: run.present.has('trust_proposals'),
+        sweepGateReceipts: run.present.has('write_gate_receipts'),
+      })
+    : { timelineIds: [], pageIds: [], trustProposals: 0, gateReceipts: 0 };
+  if (factIds.length) await tx.deletePurgedFacts(factIds, src);
+  await sweepPeopleStores(tx, src, { factIds });
+  await clearRebuildableCache(tx, 'query_cache');
+  const pageIds = pages.map(p => Number(p.page_id));
+  const bodies = await rewritePageBodies(tx, src, pages.map(p => ({ slug: p.slug, page_id: Number(p.page_id) })));
+  if (mirrored.pageIds.length) {
+    await withTrustKeep(tx, ['pages'], () => refreshPurgedTimelinePageSearchVectors(tx.executeRaw.bind(tx), src, mirrored.pageIds));
+  }
+  const segmented = new Set(bodies.segmented), replaced = [...bodies.replaced];
+  const inlinePages = pages.filter(p => !segmented.has(Number(p.page_id)));
+  const segmentedPages = pages.filter(p => segmented.has(Number(p.page_id)));
+  const inlineIds = inlinePages.map(p => Number(p.page_id));
+  if (inlineIds.length && run.present.has('content_chunks')) {
+    // #12501 / #8502: delete rewritten inline pages' chunks and void their projection seal, matching live purge_fact.
+    await tx.deletePurgedChunks(inlineIds);
+    if (run.present.has('page_projection_jobs')) {
+      await queueInlineProjectionJobs(tx, src, inlineIds);
+      const liveInlineSlugs = inlinePages
+        .filter(p => p.deleted_at === null && (p.page_kind === 'markdown' || p.page_kind === 'code'))
+        .map(p => p.slug);
+      if (liveInlineSlugs.length) {
+        const entry = sourceRebuildEntry(run.rebuiltBySource, src);
+        for (const s of liveInlineSlugs) entry.slugs.add(s);
+      }
+    }
+  }
+  if (segmentedPages.length && run.present.has('content_chunks')) {
+    const deletedSegIds = segmentedPages.filter(p => p.deleted_at !== null).map(p => Number(p.page_id));
+    if (deletedSegIds.length) {
+      await tx.deletePurgedChunks(deletedSegIds);
+    }
+    const liveSegPages = segmentedPages.filter(p => p.deleted_at === null);
+    if (liveSegPages.length) {
+      const entry = sourceRebuildEntry(run.rebuiltBySource, src);
+      for (const seg of liveSegPages) {
+        const pageId = Number(seg.page_id);
+        const head = await tx.readSegmentedPageHead(pageId);
+        if (head?.body_storage === 'segmented') {
+          const generation = Number(head.body_generation);
+          const live = await liveOccurrenceIds(tx, pageId, generation);
+          await tx.executeRaw(`DELETE FROM content_chunks c WHERE c.id = ANY(ARRAY(${STALE_CHUNKS_SQL}))`, [pageId, generation, live]);
+        }
+        entry.unsealed.add(seg.slug);
+      }
+    }
+  }
+  for (const claim of claims) {
+    const versions = await redactPageVersions(tx, src, claim, pageIds);
+    for (const id of versions.segmentedPages) segmented.add(id);
+    for (const pv of versions.prose) proseVersionIds.push(pv.version_id);
+    replaced.push(...versions.replaced);
+  }
+  // As purge_fact does (spec 11): segment texts that held the claim go now, not at GC, with the stagings holding them.
+  for (const [i, claim] of claims.entries()) await purgeSegmentStorage(tx, src, claim, staged[i]!, [...segmented], replaced, intent.request);
+  if (run.present.has('page_segment_derivation_purges') && claims.length) {
+    const sweepPageIds = [...new Set([...pageIds, ...segmented])];
+    await recordDerivationPurge(tx, intent.request, src, sweepPageIds, claims.flatMap(c => [c, escapeFenceCell(c)]));
+    const entry = sourceRebuildEntry(run.rebuiltBySource, src);
+    (entry.derivationPurges ??= new Set<string>()).add(intent.request);
+  }
+  if (run.present.has('derived_generations') && run.present.has('derived_generation_items')) {
+    await scrubGenerationLedger(tx, src, { needles: claims });
+  }
+  if (run.present.has('persistence_effects')) {
+    for (const claim of claims) await redactGitEffectReasons(tx, src, claim);
+  }
+  if (run.present.has('persistence_requests')) {
+    const needles = [...new Set([...claims, ...claims.map(reasonNeedle)])];
+    let census = run.census.get(intent.request);
+    const missingNeedles = census ? needles.filter(n => !census!.sweptNeedles.has(n)) : needles;
+    if (missingNeedles.length) {
+      const extra = (await sweepRequestsForGroups(tx, src, [{ key: intent.request, claims: missingNeedles }], { matchCap: Number.MAX_SAFE_INTEGER })).get(intent.request);
+      const extraComplete = Boolean(extra?.complete) && replayFault !== 'incomplete_census';
+      const mergedTargets = new Map<string, IntentRedactionTarget>();
+      for (const t of [...(census?.targets ?? []), ...(extra?.targets ?? [])]) mergedTargets.set(t.id, t);
+      const mergedPending = new Map<string, IntentRedactionTarget>();
+      for (const t of [...(census?.pendingTargets ?? []), ...(extra?.pendingTargets ?? [])]) mergedPending.set(t.id, t);
+      const mergedSwept = new Set<string>([...(census?.sweptNeedles ?? []), ...missingNeedles]);
+      census = {
+        targets: [...mergedTargets.values()],
+        pendingTargets: [...mergedPending.values()],
+        sweptNeedles: mergedSwept,
+        complete: (census ? census.complete : true) && extraComplete,
+      };
+      run.census.set(intent.request, census);
+    }
+    if (!census || !census.complete) throw replayIncomplete(intent);
+    if (census.pendingTargets.length) {
+      const ids = census.pendingTargets.map(t => t.id).join(', ');
+      throw opError('purge_blocked_pending_recovery',
+        `Purge replay for request ${intent.request} blocked: restored pending or recovering write request(s) (${ids}) still carry a purged claim.`,
+        'Cancel or resolve the carrying pending/recovering write request(s) in the restored database before retrying purge replay.',
+        { fix: readFix('Inspects pending writer requests for this source, read-only.', { argv: ['gbrain', 'sources', 'writer', 'status', '--source', src, '--json'] }) });
+    }
+    await redactRequestIntents(tx, census.targets, intent.request, { needles });
+  }
+}
+
 async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boolean, run: ReplayRun): Promise<ReplayOutcome> {
   const src = intent.source_id, actor = 'restore_replay', publicationId = randomUUID();
   await tx.executeRaw("SELECT set_config('gbrain.write_sources', $1, true)", [JSON.stringify([src])]);
@@ -466,163 +639,9 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
       ...mirroredTimeline.map(t => ({ table: 'timeline_entries', id: t.id })),
     ];
     const factHashes = [...new Set(intent.facts.map(f => f.fact_hash).filter(Boolean))];
-    if (claims.length || factHashes.length) removeRows = async () => {
-      const factIds = rows.map(r => Number(r.id));
-      const takeIds = takes.map(t => Number(t.id));
-      const factIdStrings = factIds.map(String);
-      const takeIdStrings = takeIds.map(String);
-      const holdIds: string[] = [];
-      if (factHashes.length && run.present.has('write_gate_holds')) {
-        for (const hash of factHashes) holdIds.push(...await tx.deletePurgeWriteGateHolds(src, hash));
-      }
-      if ((factIds.length || takeIds.length || holdIds.length) && run.present.has('write_gate_receipts')) {
-        await tx.deletePurgeWriteGateReceipts(factIdStrings, takeIdStrings, holdIds);
-      }
-      if (factHashes.length && run.present.has('take_proposals')) {
-        for (const hash of factHashes) await tx.deletePurgeTakeProposals(src, hash);
-      }
-      if (!claims.length) return;
-      const { rewritePageBodies, redactPageVersions, purgeSegmentStorage, stagingsHoldingClaim } = await import('../facts/purge.ts');
-      const rowSlugs = [...new Set(rows.flatMap(r => [r.slug, r.entity_slug]).filter((s): s is string => !!s))];
-      const takePageIds = [...new Set(takes.map(t => Number(t.page_id)))];
-      const discoveredPageIds = new Set<number>(takePageIds);
-      if (run.present.has('content_chunks') && run.present.has('page_body_manifest')) {
-        const withdrawalClaims = byScope.flatMap(({ scope, claims: scopeClaims }) => scopeClaims.map(claim => ({
-          visibility: scope.visibility,
-          fact_hash: scope.fact_hash,
-          subject: scope.subject,
-          claim,
-        })));
-        if (withdrawalClaims.length) {
-          const discovered = await discoverWithdrawalTargets(tx, src, withdrawalClaims).catch(withdrawalDiscoveryFailure);
-          for (const target of discovered) discoveredPageIds.add(Number(target.page_id));
-        }
-      }
-      const pages = await tx.executeRaw<{ slug: string; page_id: number; revision: string; deleted_at: string | null; page_kind: string }>(
-        `SELECT slug, id AS page_id, knowledge_revision::text AS revision, deleted_at::text AS deleted_at, page_kind FROM pages
-          WHERE source_id = $1 AND (slug = ANY($2::text[]) OR id = ANY($3::int[])) ORDER BY slug`,
-        [src, rowSlugs, [...discoveredPageIds]],
-      );
-      const staged = [];
-      for (const claim of claims) staged.push(await stagingsHoldingClaim(tx, src, claim));
-      if (takeIds.length) await tx.deletePurgedTakes(takeIds);
-      if (factIds.length && run.present.has('decide_review_queue')) await tx.deletePurgeReviewQueue(src, factIdStrings);
-      if (factIds.length && run.present.has('decide_review_proposals')) await tx.deletePurgeReviewProposals(src, factIdStrings);
-      if (factIds.length && run.present.has('decide_proposals')) await tx.deletePurgeDecideProposals(src, factIds);
-      if ((factIds.length || takeIds.length) && run.present.has('trust_proposals')) await tx.deletePurgeTrustProposals(src, factIds, takeIds);
-      if (factIds.length && run.present.has('open_loops')) await tx.deletePurgeOpenLoops(src, factIds);
-      if (run.present.has('core_edit_notices')) {
-        for (const claim of claims) await tx.blankPurgeCoreEditNotices(src, claim.toLowerCase());
-      }
-      // GST-2492: holding pages holding a fact for an entity with no page need a holding-page tombstone before rewritePageBodies/deletePurgedFacts.
-      for (const { scope, factIds: scopeFactIds } of byScope) {
-        if (scope.subject !== '*' && scopeFactIds.length) {
-          await tx.insertHoldingPagePurges(src, scope.visibility, scope.fact_hash, intent.request, actor, 'restore replay', scopeFactIds);
-        }
-      }
-      const mirrored = factIds.length && run.present.has('timeline_entries')
-        ? await deletePurgedMirroredTimelineEntries(tx.executeRaw.bind(tx), src, factIds, {
-            sweepTrustProposals: run.present.has('trust_proposals'),
-            sweepGateReceipts: run.present.has('write_gate_receipts'),
-          })
-        : { timelineIds: [], pageIds: [], trustProposals: 0, gateReceipts: 0 };
-      if (factIds.length) await tx.deletePurgedFacts(factIds, src);
-      await sweepPeopleStores(tx, src, { factIds });
-      await clearRebuildableCache(tx, 'query_cache');
-      const pageIds = pages.map(p => Number(p.page_id));
-      const bodies = await rewritePageBodies(tx, src, pages.map(p => ({ slug: p.slug, page_id: Number(p.page_id) })));
-      if (mirrored.pageIds.length) {
-        await withTrustKeep(tx, ['pages'], () => refreshPurgedTimelinePageSearchVectors(tx.executeRaw.bind(tx), src, mirrored.pageIds));
-      }
-      const segmented = new Set(bodies.segmented), replaced = [...bodies.replaced];
-      const inlinePages = pages.filter(p => !segmented.has(Number(p.page_id)));
-      const segmentedPages = pages.filter(p => segmented.has(Number(p.page_id)));
-      const inlineIds = inlinePages.map(p => Number(p.page_id));
-      if (inlineIds.length && run.present.has('content_chunks')) {
-        // #12501 / #8502: delete rewritten inline pages' chunks and void their projection seal, matching live purge_fact.
-        await tx.deletePurgedChunks(inlineIds);
-        if (run.present.has('page_projection_jobs')) {
-          await queueInlineProjectionJobs(tx, src, inlineIds);
-          const liveInlineSlugs = inlinePages
-            .filter(p => p.deleted_at === null && (p.page_kind === 'markdown' || p.page_kind === 'code'))
-            .map(p => p.slug);
-          if (liveInlineSlugs.length) {
-            const entry = sourceRebuildEntry(run.rebuiltBySource, src);
-            for (const s of liveInlineSlugs) entry.slugs.add(s);
-          }
-        }
-      }
-      if (segmentedPages.length && run.present.has('content_chunks')) {
-        const deletedSegIds = segmentedPages.filter(p => p.deleted_at !== null).map(p => Number(p.page_id));
-        if (deletedSegIds.length) {
-          await tx.deletePurgedChunks(deletedSegIds);
-        }
-        const liveSegPages = segmentedPages.filter(p => p.deleted_at === null);
-        if (liveSegPages.length) {
-          const entry = sourceRebuildEntry(run.rebuiltBySource, src);
-          for (const seg of liveSegPages) {
-            const pageId = Number(seg.page_id);
-            const head = await tx.readSegmentedPageHead(pageId);
-            if (head?.body_storage === 'segmented') {
-              const generation = Number(head.body_generation);
-              const live = await liveOccurrenceIds(tx, pageId, generation);
-              await tx.executeRaw(`DELETE FROM content_chunks c WHERE c.id = ANY(ARRAY(${STALE_CHUNKS_SQL}))`, [pageId, generation, live]);
-            }
-            entry.unsealed.add(seg.slug);
-          }
-        }
-      }
-      for (const claim of claims) {
-        const versions = await redactPageVersions(tx, src, claim, pageIds);
-        for (const id of versions.segmentedPages) segmented.add(id);
-        for (const pv of versions.prose) proseVersionIds.push(pv.version_id);
-        replaced.push(...versions.replaced);
-      }
-      // As purge_fact does (spec 11): segment texts that held the claim go now, not at GC, with the stagings holding them.
-      for (const [i, claim] of claims.entries()) await purgeSegmentStorage(tx, src, claim, staged[i]!, [...segmented], replaced, intent.request);
-      if (run.present.has('page_segment_derivation_purges') && claims.length) {
-        const sweepPageIds = [...new Set([...pageIds, ...segmented])];
-        await recordDerivationPurge(tx, intent.request, src, sweepPageIds, claims.flatMap(c => [c, escapeFenceCell(c)]));
-        const entry = sourceRebuildEntry(run.rebuiltBySource, src);
-        (entry.derivationPurges ??= new Set<string>()).add(intent.request);
-      }
-      if (run.present.has('derived_generations') && run.present.has('derived_generation_items')) {
-        await scrubGenerationLedger(tx, src, { needles: claims });
-      }
-      if (run.present.has('persistence_effects')) {
-        for (const claim of claims) await redactGitEffectReasons(tx, src, claim);
-      }
-      if (run.present.has('persistence_requests')) {
-        const needles = [...new Set([...claims, ...claims.map(reasonNeedle)])];
-        let census = run.census.get(intent.request);
-        const missingNeedles = census ? needles.filter(n => !census!.sweptNeedles.has(n)) : needles;
-        if (missingNeedles.length) {
-          const extra = (await sweepRequestsForGroups(tx, src, [{ key: intent.request, claims: missingNeedles }], { matchCap: Number.MAX_SAFE_INTEGER })).get(intent.request);
-          const extraComplete = Boolean(extra?.complete) && replayFault !== 'incomplete_census';
-          const mergedTargets = new Map<string, IntentRedactionTarget>();
-          for (const t of [...(census?.targets ?? []), ...(extra?.targets ?? [])]) mergedTargets.set(t.id, t);
-          const mergedPending = new Map<string, IntentRedactionTarget>();
-          for (const t of [...(census?.pendingTargets ?? []), ...(extra?.pendingTargets ?? [])]) mergedPending.set(t.id, t);
-          const mergedSwept = new Set<string>([...(census?.sweptNeedles ?? []), ...missingNeedles]);
-          census = {
-            targets: [...mergedTargets.values()],
-            pendingTargets: [...mergedPending.values()],
-            sweptNeedles: mergedSwept,
-            complete: (census ? census.complete : true) && extraComplete,
-          };
-          run.census.set(intent.request, census);
-        }
-        if (!census || !census.complete) throw replayIncomplete(intent);
-        if (census.pendingTargets.length) {
-          const ids = census.pendingTargets.map(t => t.id).join(', ');
-          throw opError('purge_blocked_pending_recovery',
-            `Purge replay for request ${intent.request} blocked: restored pending or recovering write request(s) (${ids}) still carry a purged claim.`,
-            'Cancel or resolve the carrying pending/recovering write request(s) in the restored database before retrying purge replay.',
-            { fix: readFix('Inspects pending writer requests for this source, read-only.', { argv: ['gbrain', 'sources', 'writer', 'status', '--source', src, '--json'] }) });
-        }
-        await redactRequestIntents(tx, census.targets, intent.request, { needles });
-      }
-    };
+    if (claims.length || factHashes.length) {
+      removeRows = () => sweepRestoredFactRows(tx, { intent, src, actor, run, rows, takes, byScope, claims, factHashes, proseVersionIds });
+    }
   }
   const walkable = run.present.has('derivation_inputs');
   const purgedHere = new Set(inputs.map(r => `${r.table}:${r.id}`));

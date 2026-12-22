@@ -40,6 +40,8 @@ export interface PageSnapshotOptions extends GetPageOpts {
   requireUnambiguous?: boolean;
   requireLiveSource?: boolean;
   preserveExactIdentity?: boolean;
+  /** Populate `timelineLead` with the withdrawal-overlaid timeline (or segmented `timeline_lead`) for FTS vector refreshes. */
+  includeTimelineLead?: boolean;
 }
 export class PageSnapshotAmbiguousError extends Error {
   constructor() {
@@ -80,6 +82,8 @@ export interface PageSnapshot {
   globalWithdrawals?: GlobalPurgeMarker;
   /** A segmented page's body generation at `revision` (readPageSnapshot): what a read that follows this snapshot pins. */
   bodyGeneration?: number;
+  /** Withdrawal-overlaid timeline (or segmented `timeline_lead`), populated only when `includeTimelineLead: true`. */
+  timelineLead?: string;
 }
 
 /** A stale expected revision; stored on receipts (#7602 matches it for fact entity requests refused before the fix). */

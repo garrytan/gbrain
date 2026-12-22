@@ -266,6 +266,10 @@ async function probeNamedRows(engine: BrainEngine, entry: InventoryEntry, source
 }
 
 /** W1 (BELIEF_LEDGER.md 6.5): a queued effect whose payload still carries the purged text would write it back after the purge. */
+async function boundedItems(engine: BrainEngine, sql: string, params: unknown[]): Promise<string[]> {
+  return (await engine.executeRaw<{ item: string }>(`SELECT * FROM (${sql}) q ORDER BY item COLLATE "C" LIMIT 20`, params)).map(r => r.item);
+}
+
 async function effectPayloadReport(engine: BrainEngine, sourceId: string, needles: readonly string[], deadline: number, removed: number,
   page?: { slug: string; reasons: readonly string[] }): Promise<StoreReport> {
   const list = needles.filter(Boolean).slice(0, 32);
@@ -284,7 +288,7 @@ async function effectPayloadReport(engine: BrainEngine, sourceId: string, needle
   const counted = await boundedCount(engine, sql, params, deadline);
   if ('unverified' in counted) return { store: 'persistence_effects', status: 'unverified', reason: counted.unverified, removed };
   if (!counted.count) return { store: 'persistence_effects', status: removed ? 'deleted' : 'not_present', removed };
-  const items = (await engine.executeRaw<{ item: string }>(`SELECT * FROM (${sql}) q ORDER BY item COLLATE "C" LIMIT 20`, params)).map(r => r.item);
+  const items = await boundedItems(engine, sql, params);
   return { store: 'persistence_effects', status: 'incomplete', remaining: counted.count, items, removed,
     detail: 'Queued or recorded effects still carry the purged text in their payload, so running them could write it back.' };
 }
@@ -575,7 +579,15 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
       );
       if ('unverified' in nonMirrored) stores.push({ store: 'timeline_entries', status: 'unverified', reason: nonMirrored.unverified });
       else if (nonMirrored.count) {
-        stores.push({ store: 'timeline_entries', status: 'out_of_scope', reason: 'probed_reported', remaining: nonMirrored.count,
+        const items = await boundedItems(
+          engine,
+          `SELECT 'timeline:' || t.id || ' ' || p.slug || ' ' || t.date::text AS item
+           FROM timeline_entries t JOIN pages p ON p.id=t.page_id
+           WHERE p.source_id=$1 AND NOT (t.id = ANY($2::bigint[]))
+             AND (strpos(lower(t.summary),$3)>0 OR strpos(lower(COALESCE(t.detail,'')),$3)>0)`,
+          [src, mirroredIds, needle],
+        );
+        stores.push({ store: 'timeline_entries', status: 'out_of_scope', reason: 'probed_reported', remaining: nonMirrored.count, items,
           detail: `${nonMirrored.count} non-mirrored row(s) still mention the purged text; purge does not rewrite manual timeline entries.` });
       } else {
         stores.push({ store: 'timeline_entries', status: 'would_remove', removed: mirroredIds.length });

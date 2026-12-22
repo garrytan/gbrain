@@ -209,8 +209,16 @@ async function readSnapshotStatement(query: ReadQuery, slug: string, opts?: Page
     page.compiled_truth = overlayWithdrawalBody(page.compiled_truth, String(row.fingerprint_body ?? ''), withdrawals);
     page.timeline = overlayWithdrawalBody(page.timeline, String(row.fingerprint_timeline ?? ''), withdrawals);
   }
+  let timelineLead: string | undefined;
+  if (opts?.includeTimelineLead) {
+    const rawLead = isSegmentedPage(page) ? String(row.timeline_lead ?? '') : (page.timeline ?? '');
+    timelineLead = isSegmentedPage(page)
+      ? (await overlayCanonicalBodies(query, '', rawLead, withdrawals, { sourceId: page.source_id, marker: globalPurges, withdrawalMarker: globalWithdrawals })).timeline
+      : rawLead;
+  }
   return { page, tags: row.snapshot_tags as string[], revision: row.knowledge_revision == null ? REVISION_BACKFILL_PENDING : String(row.knowledge_revision),
     sourceIncarnation: String(row.source_incarnation), withdrawals, ...(globalPurges.count > 0 ? { globalPurges } : {}),
     ...(globalWithdrawals.count > 0 ? { globalWithdrawals } : {}),
-    ...(isSegmentedPage(page) ? { bodyGeneration: Number(row.body_generation) } : {}) };
+    ...(isSegmentedPage(page) ? { bodyGeneration: Number(row.body_generation) } : {}),
+    ...(timelineLead !== undefined ? { timelineLead } : {}) };
 }
