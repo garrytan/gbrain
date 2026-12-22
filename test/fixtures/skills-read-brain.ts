@@ -13,7 +13,7 @@ import { resolveGrantProfile } from '../../src/core/grants/service.ts';
 import { declarePersistenceProtocol } from '../../src/core/persistence/protocol.ts';
 import { withCoordinatedWrite } from '../../src/core/persistence/context.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
-import { skillMetadata } from '../../src/core/shared-skills/manifest.ts';
+import { skillContentDigest, skillMetadata } from '../../src/core/shared-skills/manifest.ts';
 import type { SkillDependencyRef, StoredSkillFile } from '../../src/core/shared-skills/model.ts';
 import { sha256 } from '../../src/core/persistence/digest.ts';
 import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
@@ -135,4 +135,16 @@ export async function hideHead(engine: BrainEngine, name: string): Promise<void>
   const s = skill(name);
   const [row] = await engine.executeRaw<{ metadata: any; files: StoredSkillFile[] }>('SELECT metadata,files FROM shared_skill_revisions WHERE revision=$1::uuid', [s.revision]);
   await publish(engine, s, randomUUID(), { ...row!.metadata, audience: ['oauth_client:nobody'], file_policy: [{ file_class: 'prose', audience: ['oauth_client:nobody'] }] }, row!.files.map(f => ({ ...f, audience: ['oauth_client:nobody'] })));
+}
+/** Publishes a changed SKILL.md over a skill for the same audience, leaving the old revision retained. Returns the new head's pin fields. */
+export async function republish(engine: BrainEngine, name: string, change: (metadata: any) => any = m => m): Promise<{ revision: string; content_digest: string }> {
+  const s = skill(name); const revision = randomUUID();
+  const [row] = await engine.executeRaw<{ metadata: any; files: StoredSkillFile[] }>('SELECT r.metadata,r.files FROM shared_skill_heads h JOIN shared_skill_revisions r USING(source_id,source_incarnation,pack_id,name,revision) WHERE h.name=$1 AND h.source_id=$2', [name, s.source_id]);
+  const files = row!.files.map(file => {
+    if (file.path !== `skills/${name}/SKILL.md`) return file;
+    const bytes = Buffer.concat([Buffer.from(file.content, 'base64'), Buffer.from('\nReplaced by the owner.\n')]);
+    return { ...file, content: bytes.toString('base64'), size: bytes.length, sha256: sha256(bytes) };
+  });
+  await publish(engine, s, revision, change(row!.metadata), files);
+  return { revision, content_digest: skillContentDigest(files) };
 }

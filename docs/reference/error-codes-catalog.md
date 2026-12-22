@@ -7146,7 +7146,7 @@ More: [docs/guides/skill-resolver.md#skill_resolver_worker_unavailable](../../do
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The pinned revision, source incarnation or digest does not match a retained revision this connection may read; no other revision was substituted. | The request itself was wrong or no longer matches the brain; nothing was changed. | List the catalog again with schema_version 2 and pin the revision and content_digest it returns. | agent | `repeat the read that failed` | 1 | no |
+| The pinned revision, source incarnation or digest is not the current one of a skill this connection may read; no other revision was substituted. | The request itself was wrong or no longer matches the brain; nothing was changed. | List the catalog again with schema_version 2 and pin the revision and content_digest it returns. | agent | `repeat the read that failed` | 1 | no |
 
 <a id="skill_revoked"></a>
 ### skill_revoked

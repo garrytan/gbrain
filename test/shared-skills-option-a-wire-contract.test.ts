@@ -27,7 +27,7 @@ import { RateLimiter } from '../src/mcp/rate-limit.ts';
 import { hashToken } from '../src/core/utils.ts';
 import { keylessBrainEnv } from './helpers/provider-env.ts';
 import { startServeHttp } from './helpers/serve-http.ts';
-import { BRAIN_ID, FIXTURE, HOT, SKILL_READS, hideHead, live, pin, reply, setPolicy, skill, withBrain, write, type Brain, type FixtureSkill, type Reply } from './fixtures/skills-read-brain.ts';
+import { BRAIN_ID, FIXTURE, HOT, SKILL_READS, hideHead, live, pin, reply, republish, setPolicy, skill, withBrain, write, type Brain, type FixtureSkill, type Reply } from './fixtures/skills-read-brain.ts';
 
 /** Every field a v2 reply may carry. Clients refuse a reply with any other, so a new field is a contract change. */
 const ITEM_FIELDS = ['allow_follow', 'assets_manifest', 'audience', 'brain_id', 'content_digest', 'declared_tools', 'delivery', 'depends_on', 'description', 'grants_execution_authority', 'mutating', 'name', 'pack_id', 'policy_epoch',
@@ -174,6 +174,74 @@ function suite(databaseUrl?: string) {
     denied(await b.call('role_worker_a', 'get_skill', pin(s)), v.expected_error_on_policy_tighten);
     await write(b.engine, 'UPDATE sources SET incarnation=$1::uuid WHERE id=$2', [v.rotated_source_incarnation, 'source_alpha']);
     denied(await b.call('role_worker_a', 'get_skill', pin(s)), v.expected_error_on_stale_pin, 'revision_unavailable');
+  });
+
+  it('V5: a superseded revision is refused for the skill and its assets; a read connection keeps retained revisions', async b => {
+    for (const s of [skill('mutable-epoch-skill'), skill('canary-checksum-badge')]) {
+      const old = (await b.call('role_worker_a', 'get_skill', pin(s))).body;
+      const head = await republish(b.engine, s.name);
+      const calls = [['get_skill', pin(s)], ['get_skill', pin(s, { revision: s.revision.toUpperCase() })], ['get_skill', pin(s, { expected_content_digest: s.content_digest })],
+        ...s.files.map(f => ['get_skill_asset', pin(s, { path: f.path, expected_sha256: f.sha256 })] as const)] as const;
+      for (const [op, args] of calls) {
+        const refused = await b.call('role_worker_a', op, args);
+        denied(refused, 'skill_revision_mismatch', 'revision_unavailable');
+        for (const leak of [old.description, head.revision, ...s.files.map(f => f.sha256), ...s.files.map(f => Buffer.from(f.content_utf8).toString('base64'))]) expect(refused.text).not.toContain(leak);
+        expect([refused.body.body, refused.body.content]).toEqual([undefined, undefined]);
+      }
+      const current = await b.call('role_worker_a', 'get_skill', pin(s, { revision: head.revision, expected_content_digest: head.content_digest }));
+      expect(current.body).toMatchObject({ revision: head.revision, content_digest: head.content_digest });
+      expect(current.body.body).toEndWith('Replaced by the owner.\n');
+      expect((await b.call('role_worker_a', 'get_skill', pin(s, { revision: head.revision.toUpperCase() }))).body.revision).toBe(head.revision);
+      expect((await b.call('reader', 'get_skill', pin(s))).body).toMatchObject({ revision: s.revision, body: old.body });
+    }
+  });
+
+  it('V4: a replaced dependency, direct or transitive, denies its parent until the parent pins the new revision', async b => {
+    const parent = skill('dep-parent-checklist'); const child = skill('dep-child-helper'); const leaf = skill('mutable-epoch-skill');
+    const ref = (s: FixtureSkill, { revision, content_digest }: { revision: string; content_digest: string } = s, required = true): SkillDependencyRef => ({ qualified_id: live(s.qualified_id), source_incarnation: s.source_incarnation, revision, content_digest, required });
+    const dependOn = (dep: SkillDependencyRef) => (metadata: any) => ({ ...metadata, depends_on: [dep] });
+    const get = (s: FixtureSkill, revision: string, op = 'get_skill') => b.call('role_worker_a', op, pin(s, { revision, ...(op === 'get_skill_asset' ? { path: s.files[0]!.path } : {}) }));
+    const listed = async () => (await b.call('role_worker_a', 'list_skills', { schema_version: 2 })).body.skills.find((s: any) => s.name === parent.name);
+    const refused = async (revision: string) => {
+      for (const op of ['get_skill', 'get_skill_asset']) {
+        const r = await get(parent, revision, op);
+        denied(r, 'skill_dependency_denied');
+        expect(r.text).not.toContain(child.name);
+      }
+    };
+    expect(await listed()).toMatchObject({ depends_on: [{ revision: child.revision }], usable: true });
+
+    let childHead = await republish(b.engine, child.name);
+    await refused(parent.revision);
+    expect(await listed()).toMatchObject({ depends_on: [], usable: false, unavailable_requirements: ['dependency'] });
+    expect((await b.call('reader', 'get_skill', pin(parent))).body.depends_on).toEqual([ref(child)]);
+
+    childHead = await republish(b.engine, child.name, dependOn(ref(leaf)));
+    let parentHead = await republish(b.engine, parent.name, dependOn(ref(child, childHead)));
+    expect((await get(parent, parentHead.revision)).body.depends_on).toEqual([ref(child, childHead)]);
+    expect(await listed()).toMatchObject({ depends_on: [ref(child, childHead)], usable: true });
+
+    await republish(b.engine, leaf.name);
+    await refused(parentHead.revision);
+
+    parentHead = await republish(b.engine, parent.name, dependOn(ref(leaf, leaf, false)));
+    expect((await get(parent, parentHead.revision)).body.depends_on).toEqual([]);
+  });
+
+  it('V5: a source_incarnation that contradicts the qualified id is a revision mismatch, for hidden and unknown skills alike', async b => {
+    const s = skill('mutable-epoch-skill'); const other = FIXTURE.vectors.V5_revision_and_incarnation_mismatch.rotated_source_incarnation;
+    const unknown = { ...pin(s), qualified_id: `${live(s.qualified_id)}-unknown` };
+    const replies: Reply[] = [];
+    for (const args of [pin(s), pin(skill('role-b-only-skill', 'source_beta')), unknown]) {
+      for (const [op, extra] of [['get_skill', {}], ['get_skill_asset', { path: s.files[0]!.path }]] as const) replies.push(await b.call('role_worker_a', op, { ...args, ...extra, source_incarnation: other }));
+    }
+    const hidden = skill('role-b-only-skill', 'source_beta');
+    const guessed = live(hidden.qualified_id).replace(hidden.source_incarnation, other);
+    replies.push(await b.call('role_worker_a', 'get_skill', { ...pin(hidden), qualified_id: guessed, source_incarnation: hidden.source_incarnation }));
+    for (const r of replies) { denied(r, 'skill_revision_mismatch', 'revision_unavailable'); expect(r.text).toBe(replies[0]!.text); }
+    expect((await b.call('role_worker_a', 'get_skill', pin(s, { source_incarnation: s.source_incarnation }))).body.revision).toBe(s.revision);
+    denied(await b.call('role_worker_a', 'get_skill', pin(s, { source_incarnation: other, name: 'canary-checksum-badge' })), 'invalid_params', 'invalid_params');
+    denied(await b.call('reader', 'get_skill', pin(s, { source_incarnation: other })), 'invalid_params', 'invalid_params');
   });
 
   it('V6: a digest the server does not hold is refused before any content', async b => {

@@ -124,13 +124,18 @@ async function withFiles(ctx: OperationContext, snapshot: Awaited<ReturnType<typ
     return { ...skill, ...fileFields(approvedFiles(files, snapshot.policies.get(`${skill.source_id}:${skill.source_incarnation}`)!, snapshot.principal)) };
   });
 }
-/** Names only dependencies this caller can see. A skill whose required dependency it cannot see is listed as not usable. */
+/** Whether a caller may read this revision of a visible skill. `skills_read` reads the current head only, so publishing over a skill withdraws the old one. */
+function revisionOpen(ctx: OperationContext, skill: Pick<SnapshotSkill, 'revision'>, revision: string): boolean {
+  return !skillsReadOnly(ctx.auth?.scopes) || skill.revision.toLowerCase() === revision.toLowerCase();
+}
+/** Names only dependencies this caller can read. A skill whose required dependency it cannot read is listed as not usable. */
 async function withVisibleDependencies(ctx: OperationContext, skills: SharedSkillSummary[], complete: SnapshotSkill[] | null): Promise<SharedSkillSummary[]> {
   if (!skills.some(skill => skill.depends_on.length)) return skills;
-  const visible = new Set((complete ?? (await readSnapshot(ctx)).skills).map(skill => skill.qualified_id));
+  const heads = new Map((complete ?? (await readSnapshot(ctx)).skills).map(skill => [skill.qualified_id, skill]));
+  const readable = (ref: SkillDependencyRef) => { const head = heads.get(ref.qualified_id); return head !== undefined && revisionOpen(ctx, head, ref.revision); };
   return skills.map(skill => {
-    const depends_on = skill.depends_on.filter(ref => visible.has(ref.qualified_id));
-    return skill.depends_on.some(ref => ref.required && !visible.has(ref.qualified_id))
+    const depends_on = skill.depends_on.filter(readable);
+    return skill.depends_on.some(ref => ref.required && !readable(ref))
       ? { ...skill, depends_on, usable: false, unavailable_requirements: [...skill.unavailable_requirements, 'dependency'] } : { ...skill, depends_on };
   });
 }
@@ -278,7 +283,8 @@ async function dependencyReadable(ctx: OperationContext, ref: SkillDependencyRef
   try { key = parseQualifiedSkillId(ref.qualified_id); } catch { return false; }
   if (key.source_incarnation !== ref.source_incarnation || !isRevision(ref.revision)) return false;
   const snapshot = await readSnapshot(ctx, key);
-  if (!snapshot.skills.some(skill => skill.qualified_id === ref.qualified_id)) return false;
+  const head = snapshot.skills.find(skill => skill.qualified_id === ref.qualified_id);
+  if (!head || !revisionOpen(ctx, head, ref.revision)) return false;
   const row = await (await ctx.engine.sharedSkillCatalogStore()).readRevisionManifest({ ...key, revision: ref.revision });
   if (!row || appliesRemoteReadPolicy(ctx.remote) && row.metadata.private) return false;
   const files = approvedFiles(row.files, snapshot.policies.get(`${key.source_id}:${key.source_incarnation}`)!, snapshot.principal);
@@ -286,14 +292,17 @@ async function dependencyReadable(ctx: OperationContext, ref: SkillDependencyRef
   try { await authorizeDependencies(ctx, row.metadata.depends_on ?? [], checked, depth + 1); return true; }
   catch (error) { if (error instanceof OperationError && error.canonical === 'skill_dependency_denied') return false; throw error; }
 }
-function selectSkill(skills: SnapshotSkill[], params: SharedSkillSelector): SnapshotSkill {
+function selectSkill(skills: SnapshotSkill[], params: SharedSkillSelector, skillsOnly: boolean): SnapshotSkill {
   const supplied: SharedSkillSelector = params.qualified_id ? parseQualifiedSkillId(params.qualified_id) : params;
   if (!supplied.name) {
     throw opError('invalid_params', 'name or qualified_id is required.',
       'Pass the qualified_id list_skills (schema_version 2) returned, or name with pack_id and source_id.', { fix: catalogFix(params.source_id) });
   }
   skillName(supplied.name);
-  if (params.qualified_id && Object.entries(supplied).some(([key, value]) => params[key as keyof SharedSkillSelector] !== undefined && params[key as keyof SharedSkillSelector] !== value)) {
+  const conflicts = params.qualified_id ? Object.entries(supplied).filter(([key, value]) => params[key as keyof SharedSkillSelector] !== undefined && params[key as keyof SharedSkillSelector] !== value) : [];
+  // Decided from the request alone, so the refusal is the same whether or not the skill or its source exists.
+  if (skillsOnly && conflicts.length === 1 && conflicts[0]![0] === 'source_incarnation') throw revisionMismatch('The pinned source incarnation disagrees with the qualified id.');
+  if (conflicts.length) {
     throw opError('invalid_params', 'Qualified key disagrees with selector fields.',
       'Pass qualified_id alone, or selector fields (source_id, source_incarnation, pack_id, name) that match it; drop the conflicting fields.');
   }
@@ -318,7 +327,7 @@ async function detail(active: OperationContext, params: SharedSkillSelector) {
   const selector = params.qualified_id ? parseQualifiedSkillId(params.qualified_id) : params;
   const snapshot = await readSnapshot(active, selector);
   let selected: SnapshotSkill;
-  try { selected = selectSkill(snapshot.skills, params); }
+  try { selected = selectSkill(snapshot.skills, params, skillsOnly); }
   catch (error) {
     if (!skillsOnly || !(error instanceof OperationError) || error.code !== 'skill_not_found' || !isRevision(params.revision)) throw error;
     throw await pinnedSkillGone(active, selector, params.revision) ?? error;
@@ -328,6 +337,7 @@ async function detail(active: OperationContext, params: SharedSkillSelector) {
     throw opError('invalid_params', 'Invalid skill revision.', 'Pass revision as the UUID list_skills or get_skill returned, or omit it for the current head.',
       { fix: skillHeadFix(selected.source_id, selected.pack_id, selected.name) });
   }
+  if (!revisionOpen(active, selected, revision)) throw revisionMismatch('The pinned revision is not the current revision of this skill.');
   const row = await (await active.engine.sharedSkillCatalogStore()).readRevision({ ...selected, revision });
   if (!row || appliesRemoteReadPolicy(active.remote) && row.metadata.private) {
     if (skillsOnly) throw revisionMismatch('The pinned revision is not a retained revision this connection may read.');
