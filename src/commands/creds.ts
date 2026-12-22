@@ -23,12 +23,15 @@
 
 import { consentGate } from '../core/consent-cli.ts';
 import { otherKeyInUseNotice, savedKeySavedNotice } from '../core/ai/saved-key-report.ts';
-import { isProviderKeyId, savedKeyId, SAVED_KEY_PROVIDERS } from '../core/ai/saved-provider-keys.ts';
+import { ALL_SAVED_KEY_PROVIDERS, isProviderKeyId, savedKeyId } from '../core/ai/saved-provider-keys.ts';
+import { GitHubSourceRefusal, previewGitHubSource } from '../core/github-saved-key.ts';
+import type { RepoAccess } from '../core/github-source.ts';
+import type { BrainEngine } from '../core/engine.ts';
 import { randomBytes } from 'node:crypto';
 import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { gbrainPath } from '../core/config.ts';
+import { gbrainPath, loadConfig, toEngineConfig } from '../core/config.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { CredentialError, isCredentialError } from '../core/creds/errors.ts';
 import { exportBundle, importBundle, type EncryptedBundle } from '../core/creds/export.ts';
@@ -687,25 +690,37 @@ async function runList(args: string[], rt: ResolvedCredsRuntime): Promise<number
   return 0;
 }
 
+const USE_RISK: Readonly<Record<string, string>> = {
+  exa: "Runs of gbrain dedupe with --exa may then spend money on this Exa account, within dedupe.exa_run_cap and dedupe.exa_total_cap_usd. Money already spent can't be taken back.",
+  github: 'Nothing is read yet: each GitHub source also needs your yes (--source <id>). What a source has read is then in the brain for everyone who can use it.',
+};
+
 async function runUse(args: string[], rt: ResolvedCredsRuntime): Promise<number> {
   const json = args.includes('--json');
-  const [name, mode, extra] = args.filter(a => !a.startsWith('--'));
-  const provider = SAVED_KEY_PROVIDERS.find(p => p.provider === name);
+  const valued = SUBCOMMAND_FLAGS.use!.valued;
+  const flag = (name: string): string | undefined => {
+    const at = args.findIndex(a => a === name || a.startsWith(`${name}=`));
+    return at === -1 ? undefined : args[at]!.includes('=') ? args[at]!.slice(name.length + 1) : args[at + 1];
+  };
+  const [name, mode, extra] = args.filter((a, i) => !a.startsWith('--') && !valued.includes(args[i - 1] ?? ''));
+  const provider = ALL_SAVED_KEY_PROVIDERS.find(p => p.provider === name);
+  const sourceId = flag('--source');
   try {
-    if (!provider || (mode !== 'on' && mode !== 'off') || extra !== undefined) {
-      throw new CredentialError('creds_input_invalid', ` (usage: gbrain creds use <${SAVED_KEY_PROVIDERS.map(p => p.provider).join('|')}> on|off)`);
+    if (!provider || (mode !== 'on' && mode !== 'off') || extra !== undefined || (sourceId !== undefined && provider.provider !== 'github')) {
+      throw new CredentialError('creds_input_invalid', ` (usage: gbrain creds use <${ALL_SAVED_KEY_PROVIDERS.map(p => p.provider).join('|')}> on|off; --source <id> only with github)`);
     }
     const id = savedKeyId(provider.provider);
     if (!(rt.vault instanceof FileVaultBackend)) throw new CredentialError('creds_internal', ' (this vault has no switch)');
     const entry = await rt.vault.get(id);
     if (!entry) throw new CredentialError('not_connected', ` for ${id}`);
+    if (sourceId !== undefined) return await runUseForSource(sourceId, mode === 'on', entry, rt.vault, flag('--expect'), args, rt);
     if (mode === 'on' && !entry.meta.use_allowed_at) {
       const consent = await consentGate({
         command: 'creds use', effects: ['credentials'], actor: 'user',
         what: `Let GBrain call ${provider.name} with the saved key ${id}`,
         why: `${provider.name} calls that need a key fail until one is available.`,
-        risk: `Searches, imports and background jobs may then spend money on this ${provider.name} account, within the spending limits set in GBrain. Money already spent can't be taken back.`,
-        user_message: `May GBrain use your saved ${provider.name} key? Background jobs may spend money with it. You can stop it later with: gbrain creds use ${provider.provider} off`,
+        risk: USE_RISK[provider.provider] ?? `Searches, imports and background jobs may then spend money on this ${provider.name} account, within the spending limits set in GBrain. Money already spent can't be taken back.`,
+        user_message: `May GBrain use your saved ${provider.name} key?${USE_RISK[provider.provider] ? '' : ' Background jobs may spend money with it.'} You can stop it later with: gbrain creds use ${provider.provider} off`,
         argv: ['gbrain', 'creds', 'use', provider.provider, 'on'], args,
       }, { json, env: { preapprovals: {} } });
       if (!consent) return 3;
@@ -714,12 +729,50 @@ async function runUse(args: string[], rt: ResolvedCredsRuntime): Promise<number>
     const notice = otherKeyInUseNotice(provider.provider, rt.env);
     if (json) rt.stdout(JSON.stringify({ ok: true, credential_id: id, use: mode, notice }, null, 2) + '\n');
     else rt.stdout(mode === 'on'
-      ? `GBrain now uses the saved ${provider.name} key (${id}), background jobs included.${notice ? ` ${notice}` : ''}\n`
+      ? `${provider.provider in USE_RISK ? savedKeySavedNotice(provider.provider, {}) : `GBrain now uses the saved ${provider.name} key (${id}), background jobs included.`}${notice ? ` ${notice}` : ''}\n`
       : `GBrain no longer uses the saved ${provider.name} key (${id}). The key is still saved.${notice ? ` ${notice}` : ''}\n`);
     return 0;
   } catch (err) {
     return handleUnexpectedCredsError(err, { command: 'creds use', json, secrets: [], rt });
   }
+}
+
+/** One GitHub source reading with the saved key: shows the repositories first, and `--yes` counts only for the list that was shown (`--expect`). */
+async function runUseForSource(sourceId: string, on: boolean, entry: CredentialEntry, vault: FileVaultBackend, expect: string | undefined, args: string[], rt: ResolvedCredsRuntime): Promise<number> {
+  const json = args.includes('--json');
+  let privateRepos: string[] | null = null;
+  if (on) {
+    const shown = await withBrain(engine => previewGitHubSource(engine, sourceId, entry.secret.token ?? '')).catch((err: unknown) => {
+      throw err instanceof GitHubSourceRefusal ? new CredentialError('creds_input_invalid', ` (${err.message})`) : err;
+    });
+    const named = (visibility: RepoAccess['visibility']) => shown.repositories.filter(r => r.visibility === visibility).map(r => r.name).join(', ') || 'none';
+    const consent = await consentGate({
+      command: 'creds use', effects: ['credentials'], actor: 'user',
+      what: `Let the GitHub source "${sourceId}" read these repositories with the saved key. Private: ${named('private')}. Public: ${named('public')}. Not found with this key: ${named('not_found')}`,
+      why: `The source reads nothing with the saved key until you allow it.`,
+      risk: 'Their issues, pull requests and comments are then in the brain for everyone who can use it, and background syncs keep them up to date. A private repository that is added later is not read until you allow it here.',
+      user_message: `May the GitHub source "${sourceId}" read these repositories with your saved GitHub key? Private: ${named('private')}. Public: ${named('public')}. Everyone who can use this brain can then see their issues, pull requests and comments. You can stop it later with: gbrain creds use github off --source ${sourceId}`,
+      argv: ['gbrain', 'creds', 'use', 'github', 'on', '--source', sourceId, '--expect', shown.confirm],
+      args: expect === shown.confirm ? args : args.filter(a => a !== '--yes'),
+    }, { json, env: { preapprovals: {} } });
+    if (!consent) return 3;
+    privateRepos = shown.privateRepos;
+  }
+  if (!await vault.setGitHubSourceUse(sourceId, privateRepos, on ? grantGeneration(entry) : undefined)) throw new CredentialError('not_connected', ` for ${entry.id}`);
+  const notice = otherKeyInUseNotice('github', rt.env);
+  if (json) rt.stdout(JSON.stringify({ ok: true, credential_id: entry.id, source_id: sourceId, use: on ? 'on' : 'off', private_repositories: privateRepos ?? [], notice }, null, 2) + '\n');
+  else rt.stdout(`GitHub source "${sourceId}" ${on ? 'now reads' : 'no longer reads'} with the saved key.${on ? ` To read it now: gbrain sync --source ${sourceId}` : ' What it read before stays in the brain.'}${notice ? ` ${notice}` : ''}\n`);
+  return 0;
+}
+
+async function withBrain<T>(run: (engine: BrainEngine) => Promise<T>): Promise<T> {
+  const cfg = loadConfig();
+  if (!cfg) throw new CredentialError('creds_input_invalid', ' (there is no brain here yet; run gbrain init)');
+  const { createEngine } = await import('../core/engine-factory.ts');
+  const engineConfig = toEngineConfig(cfg);
+  const engine = await createEngine(engineConfig);
+  await engine.connect(engineConfig);
+  try { return await run(engine); } finally { await engine.disconnect(); }
 }
 
 async function runRemove(args: string[]): Promise<void> {
@@ -923,6 +976,7 @@ async function runImport(args: string[]): Promise<void> {
   // never prune a destination issuer validated during preflight.
   for (const e of payload.credentials) {
     delete e.meta.use_allowed_at;
+    delete e.meta.github_sources; // the yes was for the other computer's sources
     const matchingClient = resolvedClients.get(e.id);
     if (isGrantVault(vault)) {
       await vault.commitGrant({
@@ -969,9 +1023,12 @@ const HELP = `gbrain creds — the credential vault (provider-agnostic)
                                           store an API key or bearer token (fail-closed)
   status   [--provider <p> | --ids <csv>] [--json]
                                           secret-free authoritative readiness snapshot
-  use      <openai|anthropic|gemini|voyage> on|off [--yes] [--json]
+  use      <openai|anthropic|gemini|voyage|exa|github> on|off [--yes] [--json]
                                           let GBrain call that provider with the saved key
                                           (background jobs included), or stop it and keep the key
+  use      github on|off --source <id> [--expect <code> --yes] [--json]
+                                          show the repositories a GitHub source would read with
+                                          the saved key, then allow it or stop it
   remove   <id> [--json]                  delete one credential
   export   --out <file> [--ids a,b] [--passphrase-env VAR] [--json]
                                           encrypted transfer bundle (hosted upgrade)
@@ -982,7 +1039,7 @@ Secrets live in ~/.gbrain/credentials.json (0600). Provider connect flows:
 
 const SUBCOMMAND_FLAGS: Record<string, { booleans: readonly string[]; valued: readonly string[] }> = {
   list: { booleans: ['--json', '--help', '-h'], valued: ['--provider'] },
-  use: { booleans: ['--json', '--yes', '--help', '-h'], valued: [] },
+  use: { booleans: ['--json', '--yes', '--help', '-h'], valued: ['--source', '--expect'] },
   remove: { booleans: ['--json', '--help', '-h'], valued: [] },
   export: { booleans: ['--json', '--help', '-h'], valued: ['--out', '--ids', '--passphrase-env'] },
   import: { booleans: ['--json', '--help', '-h'], valued: ['--passphrase-env'] },

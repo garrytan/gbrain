@@ -5,7 +5,8 @@
 import { createHash } from 'node:crypto';
 import { providerKeySource } from '../core/ai/provider-env.ts';
 import type { ProviderKeyReport } from '../core/ai/saved-key-report.ts';
-import { SAVED_KEY_PROVIDERS } from '../core/ai/saved-provider-keys.ts';
+import { SAVED_KEY_PROVIDERS, SERVICE_KEY_PROVIDERS } from '../core/ai/saved-provider-keys.ts';
+import type { GitHubSourceKey } from '../core/github-saved-key.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { connectorEnvVarNames } from '../core/connectors/credentials.ts';
 import {
@@ -68,15 +69,15 @@ export interface ConnectionRecord {
 export type KeyTested = 'saved' | 'environment';
 
 /** One provider the page can offer: which key is in use, and for the AI providers what may spend with it. */
-export interface ProviderRow extends Omit<ProviderKeyReport, 'sources'> {
+export interface ProviderRow extends ProviderKeyReport {
   input: ConnectionKind;
   /** False when GBrain stores this provider's key but nothing reads it yet. */
   saved_key_used: boolean;
   can_test: boolean;
-  /** 'all': any source may cause a call with this key. null: not an AI provider key. */
-  sources: 'all' | null;
   /** Sources that name their own environment variable, so they ignore the key shown here. */
   sources_using_other_keys: Array<{ source_id: string; env_var_name: string }> | null;
+  /** GitHub only: the token each source reads with, and the private repositories the owner allowed for the saved key. null: could not be checked. */
+  github_sources?: Array<{ source_id: string; key: GitHubSourceKey; private_repositories: string[] }> | null;
 }
 
 export interface ParsedConnectionId {
@@ -134,11 +135,6 @@ export const CONNECTOR_STORE_PROVIDERS: readonly CredentialProviderName[] = [
 
 const CONNECTOR_STORE_SET = new Set<string>(CONNECTOR_STORE_PROVIDERS);
 const ACCOUNT_RE = /^[a-z0-9._@+-]{1,128}$/;
-
-const VAULT_ENV_VARS: Readonly<Record<string, readonly string[]>> = {
-  exa: ['EXA_API_KEY'],
-  github: ['GITHUB_TOKEN', 'GH_TOKEN'],
-};
 
 export const PROVIDER_MANUAL_REVOKE_URLS: Readonly<Record<string, string>> = {
   google: 'https://myaccount.google.com/permissions',
@@ -258,10 +254,13 @@ export function detectEnvShadow(
     const inUse = providerKeySource(null, env, aiKey.env, {});
     return inUse.kind === 'env' ? { shadowed: true, envVarName: inUse.variable, secretValue: env[inUse.variable] ?? null } : { shadowed: false, envVarName: null, secretValue: null };
   }
+  const service = SERVICE_KEY_PROVIDERS.find((p) => p.provider === provider);
+  if (service) {
+    const val = env[service.env]?.trim();
+    return { shadowed: Boolean(val), envVarName: val ? service.env : null, secretValue: val || null };
+  }
   const upper = provider.toUpperCase().replace(/-/g, '_');
-  const knownVars = Object.hasOwn(VAULT_ENV_VARS, provider) ? (VAULT_ENV_VARS[provider] ?? []) : [];
   const candidates = [
-    ...knownVars,
     `GBRAIN_CRED_${upper}_TOKEN`,
     `GBRAIN_CRED_${upper}_API_KEY`,
   ];

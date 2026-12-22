@@ -1,6 +1,6 @@
 /**
- * Dedupe v2 (GST-3609): opt-in Exa web search for pairs that would otherwise wait. Off unless the user sets EXA_API_KEY
- * and turns `dedupe.exa` on; without both, nothing leaves the machine and the X classes never fire.
+ * Dedupe v2 (GST-3609): opt-in Exa web search for pairs that would otherwise wait. Off unless there is an Exa key (EXA_API_KEY,
+ * or the saved one while its owner allows it) and the user turns `dedupe.exa` on; without both, nothing leaves the machine and the X classes never fire.
  *
  * What leaves the machine: one "<name> <clue>" query per page, sent to Exa's Lite people search (one result, no contents).
  * The clue is the existing company or job title, otherwise an alternate work field, the registrable label of an
@@ -140,7 +140,7 @@ interface Cached { url: string | null }
  * from Exa within both caps. Returns the answers it has, cached ones included.
  */
 export async function resolveExa(engine: BrainEngine, queries: ExaQuery[], blocked: ExaReport['blocked'],
-  opts: { mode: ExaMode; settings: ExaSettings; apiKey?: string; fetch?: typeof fetch; recheck?: (query: string) => Promise<boolean> }): Promise<{ hits: Map<string, string | null>; report: ExaReport }> {
+  opts: { mode: ExaMode; settings: ExaSettings; apiKey?: string | (() => string | null); fetch?: typeof fetch; recheck?: (query: string) => Promise<boolean> }): Promise<{ hits: Map<string, string | null>; report: ExaReport }> {
   const unique = [...new Map(queries.map(q => [q.query, q])).values()].sort((x, y) => (x.query < y.query ? -1 : x.query > y.query ? 1 : 0));
   const hits = new Map<string, string | null>();
   const todo: ExaQuery[] = [];
@@ -171,12 +171,14 @@ export async function resolveExa(engine: BrainEngine, queries: ExaQuery[], block
       if (spent + perQuery > settings.totalCapUsd + 1e-9) { report.stopped = 'total_cap'; break; }
       if (!live) { report.sent++; spent += EXA_COST_PER_QUERY_USD; report.cost_usd += EXA_COST_PER_QUERY_USD; continue; }
       await lock!.refresh();
+      const apiKey = typeof opts.apiKey === 'function' ? opts.apiKey() : opts.apiKey ?? '';
+      if (apiKey === null) { report.stopped = 'no_key'; break; }
       if (opts.recheck && !(await opts.recheck(q.query))) { report.withdrawn = (report.withdrawn ?? 0) + 1; continue; }
       let body: { results?: Array<{ title?: unknown; url?: unknown }>; costDollars?: { total?: unknown } };
       try {
         const res = await (opts.fetch ?? fetch)(EXA_SEARCH_URL, {
           method: 'POST',
-          headers: { 'x-api-key': opts.apiKey ?? '', 'content-type': 'application/json' },
+          headers: { 'x-api-key': apiKey, 'content-type': 'application/json' },
           body: JSON.stringify({ query: q.query, type: EXA_SEARCH_TYPE, category: 'people', numResults: 1 }),
           signal: AbortSignal.timeout(TIMEOUT_MS),
         });

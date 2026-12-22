@@ -1,4 +1,5 @@
 import { withConnectorSync, rethrowConnectorWriteError, pendingConnectorResult, type ManagedConnectorSync } from './persistence/connector-sync.ts';
+import { allowedRepos, gitHubTokenFor } from './github-saved-key.ts';
 import { resolveGitHubAccount } from './persistence/connector-account.ts';
 import { isValidRepoName } from './github-source-config.ts';
 import { connectorRender } from './connectors/connector-text.ts';
@@ -368,6 +369,25 @@ export async function resolveScopeRepos(
         )
       ).map((r) => r.full_name.toLowerCase());
   return [...new Set(names)].sort();
+}
+
+export interface RepoAccess { name: string; visibility: 'public' | 'private' | 'not_found' }
+
+/** The source's repositories and whether this token sees each as public. Anything GitHub doesn't call public counts as private. */
+export async function listRepoAccess(cfg: GitHubSourceConfig, client: GitHubClient, signal?: AbortSignal): Promise<RepoAccess[]> {
+  const of = (name: string, repo: RawRepo): RepoAccess => ({ name, visibility: repo.private === false ? 'public' : 'private' });
+  if (cfg.scope === 'auto') {
+    const rows = await client.fetchAllPages<RawRepo>('/user/repos?affiliation=owner,collaborator,organization_member&sort=full_name', { signal });
+    return [...new Map(rows.map(r => [r.full_name.toLowerCase(), of(r.full_name.toLowerCase(), r)])).values()].sort((a, b) => a.name < b.name ? -1 : 1);
+  }
+  const out: RepoAccess[] = [];
+  for (const name of await resolveScopeRepos(cfg, client, signal)) {
+    try { out.push(of(name, await client.fetchJSON<RawRepo>(`/repos/${name}`, { signal }))); } catch (err) {
+      if (!(err instanceof Error && err.message.startsWith('GitHub API HTTP 404 '))) throw err;
+      out.push({ name, visibility: 'not_found' });
+    }
+  }
+  return out;
 }
 
 // ── Item enumeration ─────────────────────────────────────────────────────────
@@ -1078,16 +1098,13 @@ export async function runGitHubSync(
 async function runGitHubSyncInner(engine: BrainEngine, sourceId: string, cfg: GitHubSourceConfig, opts: SyncOpts,
   managed: ManagedConnectorSync | null, fetchImpl?: FetchImpl): Promise<import('../commands/sync.ts').SyncResult> {
   // Credential source: a GitHub App (auto-minted hourly installation tokens)
-  // wins when configured; otherwise cfg.tokenEnv is the single source of
-  // truth (the default is GH_TOKEN; a custom --token-env that is unset fails
-  // loudly instead of silently using a different token scope, codex LOW).
-  if (!cfg.app && !process.env[cfg.tokenEnv]) {
-    throw new Error(
-      `GitHub source "${sourceId}" has no token. Set ${cfg.tokenEnv} in the environment or configure a GitHub App (gh_app_id + gh_app_pem_path).`,
-    );
-  }
+  // wins when configured; otherwise cfg.tokenEnv, and for the default
+  // GH_TOKEN the saved key its owner allowed for this source. A custom
+  // --token-env that is unset fails loudly instead of silently using a
+  // different token scope (codex LOW).
+  const own = cfg.app ? null : gitHubTokenFor(sourceId, cfg);
   const appTokens = cfg.app ? new AppTokenProvider(cfg.app, fetchImpl ?? fetch) : null;
-  const client = new GitHubClient(appTokens ?? process.env[cfg.tokenEnv] ?? '', fetchImpl, (message) => console.error(message));
+  const client = new GitHubClient(appTokens ?? own!.token, fetchImpl, (message) => console.error(message));
   if (managed) await managed.assertAccount(await resolveGitHubAccount(cfg, client, appTokens, opts.signal)); // #5686 installation/login pin
   const deps: GitHubSyncDeps = { engine, sourceId, cfg, opts, client, managed };
   const summary: GitHubSyncSummary = {
@@ -1131,7 +1148,9 @@ async function runGitHubSyncInner(engine: BrainEngine, sourceId: string, cfg: Gi
     const stopScopeHb = startHeartbeat(progress, 'resolving repo scope');
     let repos: string[];
     try {
-      repos = await resolveScopeRepos(cfg, client, opts.signal);
+      const item = opts.githubItem?.repo.toLowerCase();
+      repos = own?.allowed ? await allowedRepos(sourceId, item && cfg.scope === 'repos' ? { ...cfg, repos: cfg.repos.filter(r => r === item) } : cfg, client, own.allowed, opts.signal)
+        : await resolveScopeRepos(cfg, client, opts.signal);
     } finally {
       stopScopeHb();
     }

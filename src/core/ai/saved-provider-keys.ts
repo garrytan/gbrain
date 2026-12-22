@@ -34,6 +34,14 @@ export const SAVED_KEY_PROVIDERS: readonly SavedKeyProvider[] = [
   { provider: 'voyage', name: 'Voyage', env: 'VOYAGE_API_KEY' },
 ];
 
+/** Saved keys GBrain uses outside AI calls: Exa's web search and GitHub sources. A GitHub source also needs its owner's yes for that source (`savedGitHubUse`). */
+export const SERVICE_KEY_PROVIDERS: readonly SavedKeyProvider[] = [
+  { provider: 'exa', name: 'Exa', env: 'EXA_API_KEY' },
+  { provider: 'github', name: 'GitHub', env: 'GH_TOKEN' },
+];
+export const ALL_SAVED_KEY_PROVIDERS: readonly SavedKeyProvider[] = [...SAVED_KEY_PROVIDERS, ...SERVICE_KEY_PROVIDERS];
+const isService = (p: SavedKeyProvider): boolean => SERVICE_KEY_PROVIDERS.some(s => s.provider === p.provider);
+
 export type SavedKeyState = 'none' | 'usable' | 'waiting' | 'declined' | 'off' | 'removed' | 'expired' | 'redirected' | 'config_unreadable' | 'other_brain' | 'brain_unclear' | 'unreadable';
 /** `stopped`: GBrain called the provider with a saved key before and may not now, so the provider refuses instead of handing its work to another one. */
 export interface SavedKeyStatus extends SavedKeyProvider { id: string; state: SavedKeyState; stopped: boolean }
@@ -41,7 +49,7 @@ export interface SavedKeyStatus extends SavedKeyProvider { id: string; state: Sa
 export const savedKeyId = (provider: string): string => `${provider}:default`;
 
 /** True for a vault id whose key GBrain itself calls a provider with. */
-export const isProviderKeyId = (id: string): boolean => SAVED_KEY_PROVIDERS.some(p => savedKeyId(p.provider) === id);
+export const isProviderKeyId = (id: string): boolean => ALL_SAVED_KEY_PROVIDERS.some(p => savedKeyId(p.provider) === id);
 
 /** Changes with whatever changes which keys may be used: the vault's files, a key passing its expiry, the brain in use, and config.json turning unreadable. */
 export function savedKeysRevision(): string {
@@ -87,7 +95,7 @@ function readVault(): VaultRead {
   let used: Record<string, string> = {};
   if (usedFile !== 'absent') {
     try { used = readUsedKeys(credentialsPath()); } catch { // silent-read-ok: any provider may have been in use, so each counts as one, and the state is 'unreadable'
-      used = Object.fromEntries(SAVED_KEY_PROVIDERS.map(p => [savedKeyId(p.provider), 'unknown']));
+      used = Object.fromEntries(ALL_SAVED_KEY_PROVIDERS.map(p => [savedKeyId(p.provider), 'unknown']));
       entries = null;
     }
   }
@@ -100,7 +108,7 @@ function readVault(): VaultRead {
       entries = null;
     }
   }
-  const saved = SAVED_KEY_PROVIDERS.flatMap(p => entries?.[savedKeyId(p.provider)] ?? []);
+  const saved = ALL_SAVED_KEY_PROVIDERS.flatMap(p => entries?.[savedKeyId(p.provider)] ?? []);
   for (const { secret } of saved) if (secret?.token?.trim()) seen.add(secret.token.trim());
   cached = { revision, entries, used, expiries: saved.map(e => Date.parse(e.secret?.expiry ?? '')).filter(Number.isFinite) };
   return cached;
@@ -137,11 +145,11 @@ function stateOf(envName: string, entry: CredentialEntry | undefined, used: bool
 
 export const savedKeyStopped = (envName: string): boolean => savedKeyStatuses().some(s => s.env === envName && s.stopped);
 
-export function savedKeyStatuses(): SavedKeyStatus[] {
+export function savedKeyStatuses(providers: readonly SavedKeyProvider[] = SAVED_KEY_PROVIDERS): SavedKeyStatus[] {
   const { entries, used } = readVault();
   let where: ReturnType<typeof vaultBrain> | undefined;
   const brain = () => where ??= vaultBrain();
-  return SAVED_KEY_PROVIDERS.map(p => {
+  return providers.map(p => {
     const id = savedKeyId(p.provider);
     const state = entries ? stateOf(p.env, entries[id], !!used[id], brain) : 'unreadable';
     return { ...p, id, state, stopped: !!used[id] && state !== 'usable' && brain() === 'home' };
@@ -157,8 +165,22 @@ export function savedProviderKeys(): Record<string, string> {
   return out;
 }
 
+/** The saved Exa or GitHub key, while its owner lets GBrain use it. */
+export function savedServiceKey(provider: 'exa' | 'github'): string | null {
+  const status = savedKeyStatuses(SERVICE_KEY_PROVIDERS).find(s => s.provider === provider)!;
+  return status.state === 'usable' ? readVault().entries![status.id]!.secret.token!.trim() : null;
+}
+
+/** The saved GitHub key and the private repositories its owner allowed for this source, or null when the source may not use it. */
+export function savedGitHubUse(sourceId: string): { token: string; privateRepos: string[] } | null {
+  const token = savedServiceKey('github');
+  const sources = readVault().entries?.[savedKeyId('github')]?.meta?.github_sources;
+  const yes = sources && Object.hasOwn(sources, sourceId) ? sources[sourceId] : undefined;
+  return token && Array.isArray(yes?.private_repos) ? { token, privateRepos: yes.private_repos } : null;
+}
+
 const STAYS = (name: string): string => `so GBrain no longer calls ${name} and doesn't move that work to another key or provider.`;
-const switchOn = (s: SavedKeyStatus): string => `To let GBrain call ${s.name} with it, background jobs included, run \`gbrain creds use ${s.provider} on\`${s.state === 'waiting' ? ' or save the key again' : ''}. To delete it, run \`gbrain creds remove ${s.id}\`.`;
+const switchOn = (s: SavedKeyStatus): string => `To let GBrain call ${s.name} with it${isService(s) ? '' : ', background jobs included'}, run \`gbrain creds use ${s.provider} on\`${s.state === 'waiting' ? ' or save the key again' : ''}. To delete it, run \`gbrain creds remove ${s.id}\`.`;
 
 /** Why a saved key is not used, as a sentence for an error or status; null when there is none or it is usable. */
 export function savedKeyReason(status: SavedKeyStatus): string | null {
@@ -168,7 +190,7 @@ export function savedKeyReason(status: SavedKeyStatus): string | null {
       return `A saved ${status.name} key (${status.id}) is off: it was saved before GBrain used saved keys. ${switchOn(status)}`;
     case 'declined': return `The saved ${status.name} key (${status.id}) is switched off. ${switchOn(status)}`;
     case 'off': return `The saved ${status.name} key (${status.id}) is switched off, ${STAYS(status.name)} ${switchOn(status)}`;
-    case 'removed': return `The saved ${status.name} key was removed, ${STAYS(status.name)} Save a new key, set ${status.env}, or choose another model.`;
+    case 'removed': return `The saved ${status.name} key was removed, ${STAYS(status.name)} Save a new key${isService(status) ? ` or set ${status.env}` : `, set ${status.env}, or choose another model`}.`;
     case 'expired': return `The saved ${status.name} key (${status.id}) is past the expiry date saved with it. Save a new one.`;
     case 'redirected':
       return `The saved ${status.name} key (${status.id}) isn't used, because this brain's settings send ${status.name} calls to another address (provider_base_urls.${status.provider}). If that address is right, put it in config.json, or set ${status.env}.`;
@@ -188,7 +210,7 @@ export const stoppedKeysNote = (): string => savedKeyStatuses().filter(s => s.st
 
 /** ` <reason>` for the provider behind `envName` when a saved key exists but is not used, else ''. Appended to missing-key errors. */
 export function savedKeyNote(envName: string | undefined): string {
-  const status = savedKeyStatuses().find(s => s.env === envName);
+  const status = savedKeyStatuses(ALL_SAVED_KEY_PROVIDERS).find(s => s.env === envName);
   const reason = status && (status.state !== 'unreadable' || status.stopped) ? savedKeyReason(status) : null;
   return reason ? ` ${reason}` : '';
 }

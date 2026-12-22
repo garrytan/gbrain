@@ -79,6 +79,8 @@ export interface CredentialMetaFields {
   use_allowed_at?: string;
   /** When the owner last said no to that. It stays through a replacement or an import until they say yes. */
   use_declined_at?: string;
+  /** `github:default` only: the sources its owner allowed to read with this key, and which private repositories each may read (core/github-saved-key.ts). */
+  github_sources?: Record<string, { allowed_at: string; private_repos: string[] }>;
   last_refresh_ok_at?: string;
   /** Gmail send-as aliases — the "my addresses" identity set. */
   sendas_aliases?: string[];
@@ -657,10 +659,13 @@ function usedKeysOrNull(vaultPath: string): Record<string, string> | null {
   try { return readUsedKeys(vaultPath); } catch { return null; } // silent-read-ok: savedKeyStatuses reports it as 'unreadable'
 }
 
-/** Writes `entry` (or, null, removes `id`). The owner's no carries over to the next key. */
+/** Writes `entry` (or, null, removes `id`). The owner's no, and the GitHub sources they allowed, carry over to the next key. */
 function setEntry(shape: VaultFileShape, id: string, entry: CredentialEntry | null): void {
   const before = shape.credentials[id]?.meta;
-  if (entry) shape.credentials[id] = before?.use_declined_at && !entry.meta.use_allowed_at ? { ...entry, meta: { use_declined_at: before.use_declined_at, ...entry.meta } } : entry;
+  if (entry) {
+    const kept = { ...(before?.use_declined_at && !entry.meta.use_allowed_at ? { use_declined_at: before.use_declined_at } : {}), ...(before?.github_sources ? { github_sources: before.github_sources } : {}) };
+    shape.credentials[id] = Object.keys(kept).length > 0 ? { ...entry, meta: { ...kept, ...entry.meta } } : entry;
+  }
   else delete shape.credentials[id];
 }
 
@@ -977,6 +982,36 @@ export class FileVaultBackend implements GrantVault {
       shape.grant_generations = { ...(shape.grant_generations ?? {}), [id]: next };
       this.write(shape);
       return entry;
+    });
+  }
+
+  /**
+   * The owner's yes (with the private repositories they were shown) or no (null) to one GitHub source reading with the
+   * saved key. A yes also switches the key on. Returns null when no GitHub key is saved; `expectedGeneration` refuses a
+   * yes that was given for a key replaced since.
+   */
+  async setGitHubSourceUse(sourceId: string, privateRepos: readonly string[] | null, expectedGeneration?: number | null): Promise<CredentialEntry | null> {
+    const id = 'github:default';
+    return withVaultLockAsync(this.path, () => {
+      const shape = this.read();
+      const current = shape.credentials[id];
+      if (!current) return null;
+      const currentGen = grantGeneration(current);
+      if (expectedGeneration !== undefined && currentGen !== expectedGeneration) {
+        throw new CredentialError('vault_generation_changed', ` for ${id} (read ${String(expectedGeneration)}, now ${String(currentGen)})`);
+      }
+      const { [sourceId]: _before, ...others } = current.meta.github_sources ?? {};
+      const now = new Date().toISOString();
+      const meta: CredentialMetaFields = { ...current.meta, github_sources: privateRepos ? { ...others, [sourceId]: { allowed_at: now, private_repos: [...privateRepos] } } : others };
+      if (privateRepos && !meta.use_allowed_at) {
+        delete meta.use_declined_at;
+        meta.use_allowed_at = now;
+        meta.grant_generation = Math.max(currentGen ?? 0, shape.grant_generations?.[id] ?? 0) + 1;
+        shape.grant_generations = { ...(shape.grant_generations ?? {}), [id]: meta.grant_generation };
+      }
+      shape.credentials[id] = { ...current, meta };
+      this.write(shape);
+      return shape.credentials[id]!;
     });
   }
 
