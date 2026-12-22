@@ -1,9 +1,10 @@
 /**
  * The private-page rule (privatePagesFilterFragment) as Postgres plans it.
  *
- * Declared lineage matches `derived_from` slugs with `= ANY(ARRAY(...))`
- * instead of `IN (SELECT ... jsonb_array_elements_text(...))`. The two forms
- * select the same pages, but the planner priced the IN form as a 100-row
+ * Declared lineage is one call of gbrain_declared_lineage_private (v360) per
+ * page that names an origin, instead of a subquery with
+ * `IN (SELECT ... jsonb_array_elements_text(...))`. The two forms select the
+ * same pages of this fixture, but the planner priced the IN form as a 100-row
  * semi-join per page, so every read carrying the rule (list_pages, backlink
  * counts, search legs for remote callers) cost about 1,500 per page and
  * crossed `jit_above_cost`: Postgres then spent tens of milliseconds
@@ -24,18 +25,25 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { getEngine, hasDatabase, setupDB, teardownDB } from './helpers.ts';
 import { privatePagesFilterFragment, withCallerAccess } from '../../src/core/search/private-visibility.ts';
-import { v311 } from '../../src/core/schema-migrations/v311-concept-inputs-private.ts';
+import { v360 } from '../../src/core/schema-migrations/v360-declared-lineage-private.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 
 const PAGES = 3_000;
 /** The slug_rename_history rows the analyzed case writes. */
 const FIXTURE_HISTORY = `new_slug LIKE 'archive/notes/n-%'`;
 
-/** The pre-change declared-lineage spelling, rebuilt from the emitted fragment. */
+const DECLARED_CALL = /gbrain_declared_lineage_private\((\w+)\.source_id, \1\.frontmatter->'derived_from', (?:true|false)\)/g;
+
+/** The declared-lineage test as a subquery in the IN spelling, in place of the function call the rule emits (v360). */
 function inSubqueryForm(fragment: string): string {
-  const out = fragment.replaceAll('.slug = ANY(ARRAY(\n        SELECT', '.slug IN (\n        SELECT')
-    .replaceAll('AS declared(slug)))) ELSE false END', 'AS declared(slug))) ELSE false END');
-  if (out === fragment || out.includes('ANY(ARRAY(')) throw new Error('declared-lineage spelling changed; update inSubqueryForm');
+  const out = fragment.replace(DECLARED_CALL, (_call, page: string) => `EXISTS (
+      SELECT 1 FROM pages declared_origin
+      WHERE declared_origin.source_id = ${page}.source_id AND declared_origin.frontmatter->>'visibility' = 'private'
+        AND declared_origin.slug IN (
+        SELECT regexp_replace(declared.slug, '\\.md$', '') FROM jsonb_array_elements_text(
+          CASE jsonb_typeof(${page}.frontmatter->'derived_from') WHEN 'array' THEN ${page}.frontmatter->'derived_from'
+            WHEN 'string' THEN jsonb_build_array(${page}.frontmatter->'derived_from') ELSE '[]'::jsonb END) AS declared(slug)))`);
+  if (out === fragment || /gbrain_declared_lineage_private\(\w+\.source_id, \w+\.frontmatter/.test(out)) throw new Error('declared-lineage spelling changed; update inSubqueryForm');
   return out;
 }
 
@@ -44,17 +52,17 @@ async function planCost(sql: string): Promise<number> {
   return row['QUERY PLAN'][0].Plan['Total Cost'];
 }
 
-/** The rule a remote request on a v311 brain emits: the concept-input test as gbrain_concept_inputs_private (GST-2687). */
+/** The rule a remote request on a v360 brain emits: the lineage walks and the concept-input test (GST-2687) as functions. */
 function remoteFragment(): string {
-  const fragment = withCallerAccess({ remotePolicy: { privacyRelaxed: false, restricted: true, schemaVersion: v311.version } }, () => privatePagesFilterFragment('p'));
+  const fragment = withCallerAccess({ remotePolicy: { privacyRelaxed: false, restricted: true, schemaVersion: v360.version } }, () => privatePagesFilterFragment('p'));
   expect(fragment).toContain('gbrain_concept_inputs_private(');
   return fragment;
 }
 
 /**
- * The estimated cost per page of the IN spelling (before), the remote rule (after), a local read's rule in its v311
+ * The estimated cost per page of the IN spelling (before), the remote rule (after), a local read's rule in its v360
  * engine's scope (local), the inline concept-input test (inline), and the jit budget per page. Inline is what a read
- * plans before v311 applies or with no recorded version: the mid-upgrade state, logged and not held to the budget.
+ * plans before v360 applies or with no recorded version: the mid-upgrade state, logged and not held to the budget.
  */
 async function costPerPage(): Promise<{ before: number; after: number; local: number; inline: number; budget: number }> {
   const [{ jit_above_cost }] = await getEngine().executeRaw<{ jit_above_cost: string }>(`SELECT current_setting('jit_above_cost') AS jit_above_cost`);

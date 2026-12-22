@@ -99,8 +99,8 @@ function atomLineagePrivateSql(p: string, shadowedPages: boolean): string {
 
 /** Synthesized concept or question `p` has a private input (conceptInputsPrivateSql), or an input whose lineage is private (lineageWalkSql). */
 function conceptLineagePrivateSql(p: string, shadowedPages: boolean): string {
-  return lineageFunctions(shadowedPages) ? `(gbrain_concept_inputs_private((${p}.id)::integer) OR gbrain_concept_lineage_private((${p}.id)::integer, ${honorAliases()}))`
-    : `(${conceptInputsPrivateSql(p, shadowedPages)} OR ${lineageWalkSql(`${p}.source_id`, conceptInputSlugsSql(p), shadowedPages)})`;
+  return `(${conceptInputsPrivateSql(p, shadowedPages)} OR ${lineageFunctions(shadowedPages) ? `gbrain_concept_lineage_private((${p}.id)::integer, ${honorAliases()})`
+    : lineageWalkSql(`${p}.source_id`, conceptInputSlugsSql(p), shadowedPages)})`;
 }
 
 /** Page `p` is not private by its own fields, and a page it was made from keeps it private. An event whose meeting page is missing has no such page. */
