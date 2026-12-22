@@ -58,11 +58,12 @@ async function freshBrain() {
 }
 
 describe('D2: Multi-source grouped evidence, follow-up pinning, 4+1 coverage, cold HTTP 206 reopen', () => {
-  test('CORE_OPS and STARTER_OPS expose library_list and library_cite; leanRetrievalMeta preserves library_evidence', () => {
-    expect(CORE_OPS.has('library_list')).toBe(true);
-    expect(CORE_OPS.has('library_cite')).toBe(true);
+  test('STARTER_OPS exposes library_list and library_cite while CORE_OPS serves library_evidence on search/query/recall; leanRetrievalMeta preserves library_evidence', () => {
     expect(STARTER_OPS.has('library_list')).toBe(true);
     expect(STARTER_OPS.has('library_cite')).toBe(true);
+    expect(CORE_OPS.has('search')).toBe(true);
+    expect(CORE_OPS.has('query')).toBe(true);
+    expect(CORE_OPS.has('recall')).toBe(true);
 
     const sampleBundle = { groups: [], items: [], coverage: [{ library_slug: 'x', state: 'missing_issue', message: 'gap', do_not_infer_silence: true }], pins: [] };
     const leaned = leanRetrievalMeta({ library_evidence: sampleBundle, timings: { total: 5 } });

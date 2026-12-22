@@ -34,7 +34,7 @@ into a portable GBrain Reference Library on the Brain Host.
 This skill guarantees:
 - **Strictly read-only source access.** External archives are opened only through `ReadOnlyLibraryStorage` and any bucket or local directory overlapping GBrain's backup destination or `$GBRAIN_HOME/.gbrain` is refused (`library_backup_bucket_forbidden`).
 - **Preview before attach and index.** `gbrain library inspect` always runs first and reports all four preview sections (contents/formats, sample parsed records, coverage/gaps, and disk/request/egress estimates) before any local index build or remote egress beyond bounded header probes.
-- **Zero personal-memory pollution.** Reference library excerpts stay isolated from personal pages, conversation archives, dream synthesis, ambient writeback, and default `remember` calls unless explicitly promoted with `promote_from_library: true` and provenance.
+- **Personal-memory isolation.** Reference library excerpts stay isolated from personal pages, `eval_candidates`, and default `remember` calls unless explicitly promoted with `promote_from_library: true` and provenance; cross-surface session scrubbing across conversation archives, dream synthesis, hooks, ContextEngine, and Memorable ships in the companion isolation follow-up.
 - **Zero-LLM, zero-embedding default.** Indexing uses deterministic local SQLite FTS5 snapshots with portable content-addressed `cit:v1` citations and `$0` model/embedding spend by default.
 
 ## Step 1 — Inspect Before Attaching (Read-Only Preview)
@@ -48,7 +48,7 @@ gbrain library inspect <uri> [--adapter <adapter-id>] [--manifest <path>] [--end
 ```
 
 Report:
-1. **Contents & formats:** object count, total bytes, recognized adapter + framing (`raw`, `bgzf`, `gzip_members`, `stream_unframed`), and any unrecognized files.
+1. **Contents & formats:** object count, total bytes, recognized adapter + framing (`raw`, `bgzf`, `gzip_members`, `bz2_multistream`, `stream_unframed`), and any unrecognized files.
 2. **Sample parsed records:** 2–3 parsed titles, dates, `evidence_group_label`, and preview `cit:v1` IDs.
 3. **Coverage & gaps:** `inventory_complete`, date bounds, known missing issues, incomplete OCR issues, and uncertain items.
 4. **Disk, time, request & egress estimates:** estimated local index bytes, requests, egress bytes, resume egress note for nonseekable streams, and explicit `unknown` for provider egress billing.
@@ -76,7 +76,7 @@ Wait for explicit user confirmation before proceeding to attach and index.
 
 - Grant or revoke per-principal access on shared brains with `gbrain library grant <slug> member:<id>` (or `group:<id>` / `client:<id>`) and `gbrain library revoke <slug> <principal>`.
 - Inspect or pin third-party adapters with `gbrain library adapters list` and `gbrain library adapters trust <adapter-id>`.
-- Reference library excerpts remain visually grouped and separate from personal notes, are wrapped in untrusted quotation fences (`gbrain-library-quote`), and are excluded from personal conversation archiving, dream synthesis, ambient writeback, and default `remember` calls (explicit promotion requires `promote_from_library: true` with `provenance`).
+- Reference library excerpts remain visually grouped and separate from personal notes, are wrapped in untrusted quotation fences (`gbrain-library-quote`), and are excluded from personal `eval_candidates` and default `remember` calls (explicit promotion requires `promote_from_library: true` with `provenance`); cross-surface session scrubbing across conversation archiving, dream synthesis, hooks, ContextEngine, and Memorable ships in the companion isolation follow-up.
 - Disconnect cleanly at any time with `gbrain library disconnect <slug> --yes` (revokes grants and removes local index and cache immediately while leaving the remote bucket untouched).
 
 ## Output Format

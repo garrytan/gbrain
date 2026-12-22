@@ -1,5 +1,5 @@
 /**
- * Reference Libraries (Alexandria) metadata, grant, and session-taint ledger schema (v359).
+ * Reference Libraries (Alexandria) metadata, grant, and session-taint ledger schema (v360).
  *
  * Strictly metadata & access-control only — zero corpus documents, chunks, or
  * autobiographical memory text live in Postgres/PGLite. Derived FTS5 indexes

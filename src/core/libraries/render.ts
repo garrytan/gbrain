@@ -227,11 +227,40 @@ export function formatLibraryEvidenceBlock(
   const header = '[gbrain reference_library_evidence]';
 
   const footerLines: string[] = [];
+  const rawFooterCandidates: string[] = [];
   for (const cov of bundle!.coverage) {
-    footerLines.push(`[coverage library=${sanitizeLibraryMetaField(cov.library_slug, 64)} state=${sanitizeLibraryMetaField(cov.state, 32)}] ${sanitizeLibraryMetaField(cov.message, 280)}`);
+    rawFooterCandidates.push(`[coverage library=${sanitizeLibraryMetaField(cov.library_slug, 64)} state=${sanitizeLibraryMetaField(cov.state, 32)}] ${sanitizeLibraryMetaField(cov.message, 280)}`);
   }
   for (const deg of bundle!.degraded ?? []) {
-    footerLines.push(`[gbrain degraded: ${sanitizeLibraryMetaField(deg.reason, 64)} library=${sanitizeLibraryMetaField(deg.library_slug, 64)}] ${sanitizeLibraryMetaField(deg.message, 280)}`);
+    rawFooterCandidates.push(`[gbrain degraded: ${sanitizeLibraryMetaField(deg.reason, 64)} library=${sanitizeLibraryMetaField(deg.library_slug, 64)}] ${sanitizeLibraryMetaField(deg.message, 280)}`);
+  }
+  const footerBudget = Math.max(0, maxChars - header.length - 1);
+  const overflowReserve = 96;
+  let footerChars = 0;
+  let omittedFooters = 0;
+  for (let i = 0; i < rawFooterCandidates.length; i++) {
+    const line = rawFooterCandidates[i]!;
+    const sep = footerLines.length > 0 ? 1 : 0;
+    const remainingAfter = rawFooterCandidates.length - i - 1;
+    const neededReserve = remainingAfter > 0 ? overflowReserve : 0;
+    if (footerChars + sep + line.length + neededReserve > footerBudget) {
+      omittedFooters = rawFooterCandidates.length - i;
+      break;
+    }
+    footerLines.push(line);
+    footerChars += sep + line.length;
+  }
+  if (omittedFooters > 0) {
+    const overflowLine = `[coverage/degraded +${omittedFooters} additional notice(s) omitted to fit budget; do not infer silence]`;
+    const sep = footerLines.length > 0 ? 1 : 0;
+    if (footerChars + sep + overflowLine.length <= footerBudget) {
+      footerLines.push(overflowLine);
+    } else if (overflowLine.length <= footerBudget) {
+      while (footerLines.length > 0 && footerLines.join('\n').length + 1 + overflowLine.length > footerBudget) {
+        footerLines.pop();
+      }
+      footerLines.push(overflowLine);
+    }
   }
 
   const keptPins: LibraryPinToken[] = [];

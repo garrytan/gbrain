@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { fenceLibraryExcerpt } from '../../src/core/libraries/envelope.ts';
+import { classifyLibraryCoverage } from '../../src/core/libraries/coverage.ts';
 import { formatLibraryEvidenceBlock } from '../../src/core/libraries/render.ts';
 import {
   attachLibraryHost,
@@ -641,5 +642,47 @@ describe('PR 1 p6-ro Stage 1 blocker regressions', () => {
     });
     expect(searchRes.items.length).toBe(2);
     expect(new Set(searchRes.items.map((i) => i.citation_id)).size).toBe(2);
+  });
+
+  test('Blocker 9 (p11-ro): dense known_missing_issues coverage notices stay bounded and formatLibraryEvidenceBlock enforces maxChars across footerLines', () => {
+    const manyGaps = Array.from({ length: 500 }, (_, i) => ({
+      date: `1906-04-${String((i % 28) + 1).padStart(2, '0')}`,
+      reason: `Gap #${i}: ${'missing archive microfilm reel '.repeat(14)}`.slice(0, 480),
+      nearest_available: ['1906-04-01', '1906-04-30'],
+    }));
+    const notices = classifyLibraryCoverage({
+      librarySlug: 'dense-gaps-lib',
+      declarations: {
+        inventory_complete: true,
+        date_bounds: { min_date: '1906-01-01', max_date: '1906-12-31' },
+        known_missing_issues: manyGaps,
+      },
+      matchedItems: [],
+      explicitScope: true,
+      since: '1906-04-01',
+      until: '1906-04-30',
+    });
+    expect(notices.length).toBeLessThanOrEqual(10);
+    expect(notices.some((n) => n.state === 'missing_issue' && n.do_not_infer_silence === true)).toBe(true);
+    expect(notices.some((n) => /additional missing issue/i.test(n.message))).toBe(true);
+    expect(JSON.stringify(notices).length).toBeLessThan(8_000);
+
+    // Direct formatLibraryEvidenceBlock call with 500 synthetic coverage notices still strictly obeys maxChars
+    const hugeBundle: LibraryEvidenceBundle = {
+      groups: [],
+      items: [],
+      pins: [],
+      coverage: manyGaps.map((g, idx) => ({
+        library_slug: 'dense-gaps-lib',
+        state: 'missing_issue' as const,
+        message: `Gap ${idx}: ${g.reason}`,
+        do_not_infer_silence: true,
+      })),
+      degraded: [],
+    };
+    const rendered = formatLibraryEvidenceBlock(hugeBundle, { maxChars: 2_000 });
+    expect(rendered).not.toBeNull();
+    expect(rendered!.length).toBeLessThanOrEqual(2_000);
+    expect(rendered!).toContain('do not infer silence');
   });
 });

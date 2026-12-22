@@ -16,7 +16,7 @@ Search and query rows are lean for remote callers by default; see [Search and qu
 | Surface | Tools | Purpose |
 | --- | ---: | --- |
 | `verbs` | 7 | Frozen [MEMORY_VERBS v1](../protocol/MEMORY_VERBS_v1.md) quickstart verbs only. |
-| `core` | 27 | Pure memory tools (<5K tokens, Codex default; no `request_tools`). |
+| `core` | 25 | Pure memory tools (<5K tokens, Codex default; no `request_tools`). |
 | `starter` | 37 | Daily-driver memory tools plus `request_tools` discovery (documented below). |
 | `full` | 204 | Every non-localOnly operation, including `search_exact`, `append_page`, and upload sessions (see [MCP tool catalog](../TOOL_CATALOG.md)). |
 
@@ -344,7 +344,7 @@ Read your durable write receipt by request_id. Requires write scope and this ope
 
 ## `library_cite`
 
-**Surfaces:** `core`, `starter`, `full` · **Scope:** `read` · **Area:** `libraries` · **Hints:** read-only
+**Surfaces:** `starter`, `full` · **Scope:** `read` · **Area:** `libraries` · **Hints:** read-only
 
 Reopen and cryptographically verify a cit:v1 reference-library citation from read-only storage or local cache.
 
@@ -355,7 +355,7 @@ Reopen and cryptographically verify a cit:v1 reference-library citation from rea
 
 ## `library_list`
 
-**Surfaces:** `core`, `starter`, `full` · **Scope:** `read` · **Area:** `libraries` · **Hints:** read-only
+**Surfaces:** `starter`, `full` · **Scope:** `read` · **Area:** `libraries` · **Hints:** read-only
 
 List attached external reference libraries authorized for this caller (read-only).
 

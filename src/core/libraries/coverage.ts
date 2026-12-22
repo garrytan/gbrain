@@ -197,22 +197,41 @@ export function classifyLibraryCoverage(input: {
   const decl = input.declarations;
 
   // 1. Check declared known_missing_issues against requested window (honoring open-ended since/until)
+  const MAX_MISSING_ISSUE_NOTICES = 8;
+  const MAX_GAP_REASON_CHARS = 160;
   let hitMissingIssue = false;
+  let emittedMissingIssues = 0;
+  let omittedMissingIssues = 0;
   if (hasDateWindow && decl.known_missing_issues && decl.known_missing_issues.length > 0) {
     for (const gap of decl.known_missing_issues) {
       const gStart = isoDatePrefix(gap.date_from ?? gap.date);
       const gEnd = isoDatePrefix(gap.date_to ?? gap.date) ?? gStart;
       if (gStart && gEnd && rangesOverlap(effSince, effUntil, gStart, gEnd)) {
         hitMissingIssue = true;
-        notices.push({
-          library_slug: input.librarySlug,
-          state: 'missing_issue',
-          message: `Archive missing issue(s) for ${gStart}${gEnd !== gStart ? ` to ${gEnd}` : ''}: ${gap.reason} Do NOT infer silence from missing issues.`,
-          do_not_infer_silence: true,
-          ...reqFields,
-          ...(gap.nearest_available ? { nearest_available: gap.nearest_available } : {}),
-        });
+        if (emittedMissingIssues < MAX_MISSING_ISSUE_NOTICES) {
+          emittedMissingIssues++;
+          const reason = gap.reason.length > MAX_GAP_REASON_CHARS ? `${gap.reason.slice(0, MAX_GAP_REASON_CHARS)}...` : gap.reason;
+          notices.push({
+            library_slug: input.librarySlug,
+            state: 'missing_issue',
+            message: `Archive missing issue(s) for ${gStart}${gEnd !== gStart ? ` to ${gEnd}` : ''}: ${reason} Do NOT infer silence from missing issues.`,
+            do_not_infer_silence: true,
+            ...reqFields,
+            ...(gap.nearest_available ? { nearest_available: gap.nearest_available } : {}),
+          });
+        } else {
+          omittedMissingIssues++;
+        }
       }
+    }
+    if (omittedMissingIssues > 0) {
+      notices.push({
+        library_slug: input.librarySlug,
+        state: 'missing_issue',
+        message: `+ ${omittedMissingIssues} additional missing issue gap(s) overlap the requested window. Do NOT infer silence from missing issues.`,
+        do_not_infer_silence: true,
+        ...reqFields,
+      });
     }
   }
 

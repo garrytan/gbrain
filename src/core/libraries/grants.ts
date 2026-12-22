@@ -300,7 +300,7 @@ export async function resolveAuthorizedLibraries(
   let rows: RawLibraryRow[];
   try {
     rows = await selectAllLibraries(engine);
-  } catch (err) { // silent-read-ok: pre-v359 schemas lack the libraries table
+  } catch (err) { // silent-read-ok: pre-v360 schemas lack the libraries table
     rethrowCapabilityRefusal(err);
     if (isMissingSchemaObject(err, 'table', ['libraries'])) return [];
     throw err;

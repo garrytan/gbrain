@@ -23,6 +23,8 @@ any external server or SSH tunnel.
 - **Zero-LLM, zero-embedding default:** indexing uses SQLite FTS5 with BM25 ranking and a
   deterministic relevance gate—zero embedding API calls and zero LLM calls by default.
 
+**Say to your agent:** *"Inspect this read-only archive bucket and attach it as a GBrain reference library without touching my personal memory."* (uses the bundled [archive-to-library](../../skills/archive-to-library/SKILL.md) skill)
+
 ## Quick Start
 
 ```bash
@@ -54,12 +56,14 @@ gbrain library cite "cit:v1:sf-newspapers-1906:..."
 
 ## MCP & Harness Integration
 
-- `library_list` and `library_cite` are available on `core`, `starter`, and `full` MCP surfaces.
+- `library_list` and `library_cite` are available on `starter` and `full` MCP surfaces; `query`, `search`, and `recall` return `library_evidence` on `core`, `starter`, and `full`.
 - `query`, `search`, and `recall` accept optional `libraries`, `include_libraries` (default `true`),
   and stateless follow-up `library_pins`.
-- Library evidence is returned both in `_meta.retrieval.library_evidence` (preserved by lean meta)
-  and as a model-visible text block in `content[]` so harnesses that strip `_meta` still see
-  grouped excerpts, OCR caveats, 4-state coverage notices, and follow-up pins.
+- For `query` and `search`, library evidence is returned both in `_meta.retrieval.library_evidence`
+  (preserved by lean meta) and as a model-visible text block in `content[]` so harnesses that strip
+  `_meta` still see grouped excerpts, OCR caveats, 4-state coverage notices, and follow-up pins.
+  For `recall`, `library_evidence` is returned directly as a top-level field in the JSON response
+  body (bounded by `recall`'s inline budget).
 - Every excerpt is wrapped in an untrusted quotation fence (`gbrain-library-quote`).
 
 ## Coverage & Freshness Semantics
@@ -72,15 +76,17 @@ Library search distinguishes four honest data states from runtime failures:
 4. `searched_no_match` — inventory and OCR are verified complete for the queried scope with zero matching passages.
 
 Runtime failures (`library_deadline_exceeded`, `library_index_unavailable`,
-`library_range_not_supported`) surface formal degraded notices or structured errors instead of false "no coverage" claims.
+`library_range_not_supported`, `library_range_read_failed`) surface formal degraded notices or structured errors instead of false "no coverage" claims.
 
 ## Security, Revocation & Personal Memory Isolation
 
 - **Live cross-process revocation:** `gbrain library grant <slug> member:<id>` (also `group:<id>`
   or `client:<id>`), `gbrain library revoke <slug> <principal>`, and
   `gbrain library disconnect <slug> --yes` update Postgres/PGLite epochs immediately. Every search and
-  `library_cite` re-checks authorization live before returning data, collapsing unknown, revoked,
-  and disconnected libraries into an indistinguishable not-found response.
+  `library_cite` re-checks authorization live before returning data: `library_cite` fails closed
+  with `library_citation_not_found` for unknown, revoked, or disconnected libraries, while
+  `query`, `search`, and `recall` collapse unauthorized/unknown/disconnected libraries into
+  indistinguishable empty or omitted `library_evidence` so personal results remain unaffected.
 - **Eval-capture & explicit promotion guards:** library-bearing queries and cited library excerpts
   are excluded from personal `eval_candidates` capture, and `remember` refuses fenced or cited
   library excerpts before unquoting unless the caller explicitly passes `promote_from_library: true`

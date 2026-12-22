@@ -86,7 +86,6 @@ export const CORE_OPS: ReadonlySet<string> = new Set([
   'get_page', 'put_page', 'edit_page', 'list_pages', 'capture', 'resolve_slugs',
   'get_backlinks', 'traverse_graph', 'add_timeline_entry', 'entity_timeline', 'find_conflicts', 'correct',
   'whoami', 'memory_conversation_mode', 'get_recent_salience', 'get_write_request',
-  'library_list', 'library_cite',
 ]);
 
 const FALLBACK_DAILY_OPS: readonly string[] = [

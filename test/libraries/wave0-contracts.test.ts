@@ -294,7 +294,7 @@ describe('Wave 0: Citation ID, Manifest, Prompt-Injection Fencing & Built-in Ada
   });
 });
 
-describe('Wave 0: v359 DB Ledger (PGLite) & NDJSON Subprocess Adapter IPC', () => {
+describe('Wave 0: v360 DB Ledger (PGLite) & NDJSON Subprocess Adapter IPC', () => {
   let engine: PGLiteEngine;
   beforeAll(async () => {
     engine = new PGLiteEngine();
@@ -305,7 +305,7 @@ describe('Wave 0: v359 DB Ledger (PGLite) & NDJSON Subprocess Adapter IPC', () =
     await engine.disconnect();
   });
 
-  test('v359 transactional grant/revoke, atomic disconnect, and session taint work on PGLite', async () => {
+  test('v360 transactional grant/revoke, atomic disconnect, and session taint work on PGLite', async () => {
     {
       const inserted = await insertLibraryRow(engine, {
         libraryId: 'sf-call-1906',
