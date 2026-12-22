@@ -13,7 +13,7 @@ import { assertFenceRewritable, escapeFenceCell, FenceRewriteRefusal, isSeparato
 import { locateOutsideCode } from '../fence-scan.ts';
 import {
   FACTS_FENCE_BEGIN, FACTS_FENCE_COLUMNS, FACTS_FENCE_END, factsFenceEditor, factsHeaderLayout, hasRepeatedFactsFenceMarker, hasRepeatedSectionFactsFence,
-  HOLDING_FACTS_COLUMNS, isHoldingSlug, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, upsertFactRow,
+  HOLDING_FACTS_COLUMNS, isHoldingSlug, normalizeClaimWhitespace, parseAllFactsFencesFor, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, upsertFactRow,
   type FactsFenceColumn, type FactsFenceParseOpts, type FactsFenceParseResult, type NewFactRow, type ParsedFact,
 } from '../facts-fence.ts';
 import { rewriteLossyFactsBlock } from './withdrawal-overlay.ts';
@@ -22,9 +22,9 @@ type NumberedRow = NewFactRow & { rowNum: number };
 
 const besideText = (parsed: FactsFenceParseResult): boolean => parsed.warnings.length === 0 && (parsed.rewriteWarnings?.length ?? 0) > 0;
 
-/** Whether the facts table of `body` (a section, or a whole page file) reads every row and holds other text, so rows go in beside it. */
+/** Whether the facts tables of `body` (a section, or a whole page file with one table in each) read every row and hold other text, so rows go in beside it. */
 export function factsTableHoldsText(body: string, opts?: FactsFenceParseOpts): boolean {
-  return !hasRepeatedSectionFactsFence(body) && besideText(parseFactsFenceFor(body, opts));
+  return !hasRepeatedSectionFactsFence(body) && besideText(parseAllFactsFencesFor(body, opts));
 }
 
 function sameRows(before: readonly ParsedFact[], after: FactsFenceParseResult, changed: ReadonlySet<number>): boolean {
@@ -34,15 +34,19 @@ function sameRows(before: readonly ParsedFact[], after: FactsFenceParseResult, c
 
 /**
  * `body` with row `rowNum` replaced by `end(row)`, an ended row: the table is re-rendered when it holds only rows, and
- * only that line changes when it holds other text. Null when the table lacks the row or its markers, or has a row that
- * cannot be read. `opts.slug` names the page, so a holding page's `entity` column is read.
+ * only that line changes when it holds other text. Null when the table lacks the row or its markers, has a row that
+ * cannot be read, or holds other text in a section that repeats the markers. `opts.slug` names the page, so a holding
+ * page's `entity` column is read. `opts.claim` is the ending fact's claim: a row that says something else took the
+ * number since the caller read the fact, and is not ended.
  */
-export function endFactRow(body: string, rowNum: number, end: (fact: ParsedFact) => ParsedFact, opts?: FactsFenceParseOpts): string | null {
+export function endFactRow(body: string, rowNum: number, end: (fact: ParsedFact) => ParsedFact, opts?: FactsFenceParseOpts & { claim?: string }): string | null {
   const parsed = parseFactsFenceFor(body, opts);
   const target = parsed.facts.find(fact => fact.rowNum === rowNum);
   if (parsed.warnings.length > 0 || !target) return null;
+  if (opts?.claim !== undefined && normalizeClaimWhitespace(target.claim) !== normalizeClaimWhitespace(opts.claim)) return null;
   const ended = end(target);
   if (!besideText(parsed)) return replaceOrInsertFactsFence(body, renderFactsTable(parsed.facts.map(fact => fact === target ? ended : fact)));
+  if (hasRepeatedSectionFactsFence(body)) return null;
   const { beginIdx, endIdx } = locateOutsideCode(body, FACTS_FENCE_BEGIN, FACTS_FENCE_END);
   const blockEnd = endIdx + FACTS_FENCE_END.length;
   const next = body.slice(0, beginIdx) + rewriteLossyFactsBlock(body.slice(beginIdx, blockEnd), new Set(), new Map([[rowNum, ended]])) + body.slice(blockEnd);
@@ -60,7 +64,7 @@ function appendBesideText(body: string, rows: readonly NumberedRow[], opts?: Fac
   const lines = body.slice(start, endIdx).split('\n');
   const isTableLine = (line: string) => parseRowCells(line) !== null;
   const headerAt = lines.findIndex(isTableLine);
-  const cr = lines[0]!.endsWith('\r') ? '\r' : '';
+  const cr = (lines.length > 1 ? lines[0]!.endsWith('\r') : body.includes('\r\n')) ? '\r' : '';
   if (headerAt === -1) {
     const last = lines.pop()!;
     lines.push(...(last.trim() ? [last + cr] : []), cr, ...rendered.map(line => line + cr), '');
@@ -76,8 +80,7 @@ function appendBesideText(body: string, rows: readonly NumberedRow[], opts?: Fac
         lines[at] = `${lines[at]!.trimEnd().replace(/\|?$/, '|')} ${cells.join(' | ')} |${lines[at]!.endsWith('\r') ? '\r' : ''}`;
       };
       widen(headerAt, missing);
-      const separatorAt = lines.findIndex((line, i) => i > headerAt && isSeparatorRow(parseRowCells(line) ?? []));
-      if (separatorAt !== -1) widen(separatorAt, missing.map(() => '---'));
+      if (isSeparatorRow(parseRowCells(lines[headerAt + 1] ?? '') ?? [])) widen(headerAt + 1, missing.map(() => '---'));
     }
     const written = added.map(cells => {
       const row = layout.map(column => escapeFenceCell(cells[columns.indexOf(column)] ?? ''));
@@ -85,7 +88,10 @@ function appendBesideText(body: string, rows: readonly NumberedRow[], opts?: Fac
       return `| ${row.join(' | ')} |${cr}`;
     });
     const lastTableLine = lines.findLastIndex(isTableLine);
-    if (lastTableLine === lines.length - 1) lines.push('');
+    if (lastTableLine === lines.length - 1) {
+      lines[lastTableLine] += cr;
+      lines.push('');
+    }
     lines.splice(lastTableLine + 1, 0, ...written);
   }
   const next = body.slice(0, start) + lines.join('\n') + body.slice(endIdx);

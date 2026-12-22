@@ -18,7 +18,7 @@ import { withPageLock } from '../page-lock.ts';
 import { assertSourceFilesystemActive, hasSourceFilesystemLock, withSourceFilesystemLock } from '../minions/source-filesystem.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget } from '../write-through.ts';
 import { readOnlyCheckout } from '../persistence/mirror-read-only.ts';
-import { formatFenceDate, parseFactsFence, renderFactsTable, type ParsedFact } from '../facts-fence.ts';
+import { formatFenceDate, parseFactsFence, parseFactsFenceFor, renderFactsTable, type ParsedFact } from '../facts-fence.ts';
 import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { contentHash } from '../utils.ts';
 import { locateOutsideCode } from '../fence-scan.ts';
@@ -54,6 +54,7 @@ interface FactDbRow {
   source_markdown_slug: string | null;
   expired_at: Date | null;
   visibility: string;
+  fact: string;
 }
 
 interface SourceRow {
@@ -200,7 +201,7 @@ export async function forgetFactInFence(
     : opts.retired !== undefined ? retiredFact(fact, today, opts.retired) : withdrawnFact(fact, today, reason);
 
   const readFact = (db: BrainEngine) => db.executeRaw<FactDbRow>(
-    `SELECT id, source_id, entity_slug, row_num, source_markdown_slug, expired_at, visibility
+    `SELECT id, source_id, entity_slug, row_num, source_markdown_slug, expired_at, visibility, fact
        FROM facts WHERE id = $1`,
     [factId],
   );
@@ -223,6 +224,8 @@ export async function forgetFactInFence(
   // that lock: it restores this call's expiry, or reports the lost race (another forget expired the reactivated row
   // first, or the row left a world-only call's scope) and the strike does not run.
   const expiresOnly = supersession !== undefined || opts.retired !== undefined;
+  // Nobody asked to end what a row says now: only the claim this fact holds is struck.
+  const endsClaim = expiresOnly ? row.fact : undefined;
   let reassertExpiry = async (): Promise<ReassertOutcome> => true;
   if (expiresOnly) {
     const expire = (tx: BrainEngine, validUntil: string | null) => tx.executeRaw<{ valid_until: Date | string; token: string }>(
@@ -265,7 +268,7 @@ export async function forgetFactInFence(
     await maintenanceTransaction(engine, tx => rewriteLiveSegmentedFences(tx, pageId, async (fence, at) => {
       if (!first || !regions.includes(at.region) || !fence.includes(FENCE_BEGIN)) return fence;
       first = false;
-      return endFactRow(fence, row.row_num!, strikeRow, { slug: row.source_markdown_slug }) ?? fence;
+      return endFactRow(fence, row.row_num!, strikeRow, { slug: row.source_markdown_slug, claim: endsClaim }) ?? fence;
     }));
   };
   let mirrorWarning: string | undefined;
@@ -276,7 +279,7 @@ export async function forgetFactInFence(
     const page = await engine.getPage(slug, { sourceId: row.source_id });
     if (!page) return;
     if (isSegmentedPage(page)) return strikeSegments(page.id, ['truth']);
-    const struck = endFactRow(page.compiled_truth ?? '', row.row_num, strike, { slug });
+    const struck = endFactRow(page.compiled_truth ?? '', row.row_num, strike, { slug, claim: endsClaim });
     if (struck === null) return;
     // The FILE was not rewritten on this tier, so the row must NOT keep the
     // importer's hash: sync would see file == row and skip, leaving
@@ -375,14 +378,14 @@ export async function forgetFactInFence(
       // Fence missing the row (DB drifted from markdown) or its markers (race /
       // corruption): fall through to legacy expire so the user's intent
       // succeeds; doctor surfaces the drift separately.
-      const newBody = endFactRow(body, targetRowNum, strike, { slug });
+      const newBody = endFactRow(body, targetRowNum, strike, { slug, claim: endsClaim });
       if (newBody === null) return legacyExpire(true);
 
       // Atomic .tmp + parse-validate + rename.
       assertSourceFilesystemActive();
       writeFileSync(tmpPath, newBody, 'utf-8');
       const tmpBody = readFileSync(tmpPath, 'utf-8');
-      const validate = parseFactsFence(tmpBody);
+      const validate = parseFactsFenceFor(tmpBody, { slug });
       if (validate.warnings.length > 0) {
         // Quarantine .tmp; leave the canonical file alone; fall back to
         // DB expire so the user's forget intent still succeeds.
@@ -427,7 +430,7 @@ export async function forgetFactInFence(
         const page = await engine.getPage(slug, { sourceId: row.source_id });
         // The withdrawal already struck the segmented row with the overlay's reason; it takes the file's row, as the
         // inline body takes the file's text, so the caller's reason reaches the stored body.
-        const fileRow = parseFactsFence(tmpBody).facts.find(f => f.rowNum === targetRowNum);
+        const fileRow = parseFactsFenceFor(tmpBody, { slug }).facts.find(f => f.rowNum === targetRowNum);
         if (page && isSegmentedPage(page)) await strikeSegments(page.id, ['truth', 'timeline'], fileRow ? () => fileRow : strike);
       } catch { /* degrades to the pre-#4696 window (stale until the next sync) */ }
 

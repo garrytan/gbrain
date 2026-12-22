@@ -755,8 +755,8 @@ export const CORPUS_WINDOW_FAILURE_CAP = 5;
  */
 export const CORPUS_DETERMINISTIC_FAILURE_CODES: readonly string[] = ['page_body_segmented', 'facts_refused'];
 /**
- * #13277: the extraction ran, but a page refused its facts (its `## Facts` table has a row that cannot be read, or the
- * page's own write request was refused). The window is held, never finished, so those facts are not lost with it.
+ * #13277: the extraction ran, but a page refused its facts because its stored `## Facts` table has a row that cannot be
+ * read. The window is held, never finished, so those facts are not lost with it; the rest of the file waits with it.
  */
 export const CORPUS_FACTS_REFUSED = 'facts_refused';
 
@@ -780,6 +780,8 @@ export interface CorpusFailureRecord {
   upgrade_retried?: boolean;
   /** #9279: true once a deterministic failure held the window; retention keeps its file until it commits or an operator retries it. */
   held?: boolean;
+  /** #13277: the pages whose table refused the window's facts, and the row or line to repair. */
+  pages?: Array<{ slug: string; where: string }>;
 }
 
 /** The failure record, or null when absent or unparseable. Never throws. */
@@ -792,7 +794,8 @@ export function readCorpusFailure(full: string): CorpusFailureRecord | null {
       || !(r.fingerprint === null || typeof r.fingerprint === 'string') || typeof r.rearmed !== 'boolean'
       || !(r.build === undefined || typeof r.build === 'string')
       || !(r.upgrade_retried === undefined || typeof r.upgrade_retried === 'boolean')
-      || !(r.held === undefined || typeof r.held === 'boolean')) return null;
+      || !(r.held === undefined || typeof r.held === 'boolean')
+      || !(r.pages === undefined || (Array.isArray(r.pages) && r.pages.every((p) => typeof p?.slug === 'string' && typeof p.where === 'string')))) return null;
     return r;
   } catch {
     return null;
@@ -802,6 +805,12 @@ export function readCorpusFailure(full: string): CorpusFailureRecord | null {
 /** #9279: a window stopped by a deterministic failure: its file is never extracted until a retry, so retention keeps it. */
 export function corpusFailureHeld(record: CorpusFailureRecord | null): boolean {
   return !!record && (record.held === true || (record.count >= CORPUS_WINDOW_FAILURE_CAP && CORPUS_DETERMINISTIC_FAILURE_CODES.includes(record.last_code)));
+}
+
+/** The pages to repair before a retry can save the window's facts, as one phrase; '' when no page refused them. */
+export function corpusRefusedPages(records: readonly CorpusFailureRecord[]): string {
+  const pages = [...new Set(records.flatMap((r) => r.pages ?? []).map((p) => `${p.slug} (${p.where})`))];
+  return pages.slice(0, 5).join('; ') + (pages.length > 5 ? `; and ${pages.length - 5} more` : '');
 }
 
 /** Every corpus `.txt` in `dir` with a failure record. Missing dir = empty; never throws. */

@@ -761,7 +761,7 @@ async function runCorpusIngestPass(
 
   // #6268: source-stamped files live in the spool subdirectory (listed
   // first); top-level files are the legacy, unstamped corpus.
-  const { CORPUS_SPOOL_SUBDIR, corpusSpoolDir, parseWbFileName, selfCaptureSidecarJson, corpusFileSessionId, corpusFileCompletion, corpusFileFinished, CORPUS_WINDOW_FAILURE_CAP } = await import('./context/corpus-segments.ts');
+  const { CORPUS_SPOOL_SUBDIR, corpusSpoolDir, parseWbFileName, selfCaptureSidecarJson, corpusFileSessionId, corpusFileCompletion, corpusFileFinished, corpusFailureHeld, corpusRefusedPages, readCorpusFailure, CORPUS_WINDOW_FAILURE_CAP } = await import('./context/corpus-segments.ts');
   const { extractableCorpusText } = await import('./context/ambient-recall-strip.ts');
   const spoolDir = corpusSpoolDir(dir);
   const windows = await import('./context/corpus-windows.ts');
@@ -849,6 +849,13 @@ async function runCorpusIngestPass(
   const { claudeCliSelfProjectDirs, isClaudeCliSelfSessionId } = await import('./ai/providers/claude-cli-scratch.ts');
   const selfProjectDirs = claudeCliSelfProjectDirs();
 
+  const stoppedLine = (full: string, label: string): string => {
+    const record = readCorpusFailure(full);
+    const pages = corpusRefusedPages(record ? [record] : []);
+    return `[sweep] ${label}: corpus_window_dead_lettered — ` + (pages
+      ? `a page could not take this session's facts, so the rest of the session waits: ${pages}. Repair the page, then preview a retry: gbrain sweep --retry-failed`
+      : `its next window failed ${record?.count ?? CORPUS_WINDOW_FAILURE_CAP} times after the model call, so the sweep stopped paying for it. Fix the cause, then preview a retry: gbrain sweep --retry-failed`);
+  };
   let windowsLeft = windows.resolveCorpusWindowsPerSweepTotal(process.env, log);
   for (let i = 0; i < candidates.length; i++) {
     if (overBudget()) {
@@ -950,7 +957,7 @@ async function runCorpusIngestPass(
         if (turn.status !== 'complete') {
           abortLoop = turn.status === 'unavailable';
           skip(CORPUS_WINDOW_SKIP[turn.status], abortLoop ? candidates.length - i : 1);
-          if (turn.status === 'dead_lettered') log(deadLetterLine(label, CORPUS_WINDOW_FAILURE_CAP));
+          if (turn.status === 'dead_lettered') log(stoppedLine(full, label));
           continue;
         }
         r = turn.result;
@@ -967,7 +974,7 @@ async function runCorpusIngestPass(
         if (run.status !== 'complete') {
           abortLoop = run.status === 'aborted' || run.status === 'unavailable';
           skip(CORPUS_WINDOW_SKIP[run.status], abortLoop ? candidates.length - i : 1);
-          if (run.status === 'dead_lettered') log(deadLetterLine(label, CORPUS_WINDOW_FAILURE_CAP));
+          if (run.status === 'dead_lettered') log(stoppedLine(full, label));
           continue;
         }
         r = run.result;
@@ -1019,6 +1026,7 @@ async function runCorpusIngestPass(
         skip('corpus_file_error');
         const code = (e as { code?: unknown }).code;
         log(`[sweep] corpus ingest failed for ${name}${typeof code === 'string' ? ` (${code})` : ''}: ${e instanceof Error ? e.message : String(e)}`);
+        if (corpusFailureHeld(readCorpusFailure(full))) log(stoppedLine(full, label));
       }
     } finally {
       // #6785: every attempted window counts against the total, a thrown one included.
@@ -1078,11 +1086,6 @@ async function corpusWriterPreflight(engine: BrainEngine, log: (msg: string) => 
     }
     return held.get(sourceId)!;
   };
-}
-
-function deadLetterLine(label: string, cap: number): string {
-  return `[sweep] ${label}: corpus_window_dead_lettered — its next window failed ${cap} times after the model call, `
-    + 'so the sweep stopped paying for it. Fix the cause, then preview a retry: gbrain sweep --retry-failed';
 }
 
 /**

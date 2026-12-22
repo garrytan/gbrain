@@ -38,6 +38,7 @@ import { declareDerivation, type DerivationDeclaration } from '../trust/taint.ts
 import type { TaintInput, WriteTrust } from '../trust/tier.ts';
 import { withSpeakerNote } from '../facts/speaker-context.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { refusedFence, type RefusedFence } from '../fence-repair/refusal.ts';
 
 export interface ManagedFactsResult {
   inserted: number; duplicate: number; superseded: number; fact_ids: number[]; entity_slugs: string[]; write_requests: WriteReceipt[];
@@ -49,6 +50,8 @@ export interface ManagedFactsResult {
   dedup_vetoed?: number;
   /** GBRA-130 A-36: entity requests that ended refused for their own page; the other entities' facts committed. */
   refused?: ManagedFactsRefusal[];
+  /** #13277: the refusals above that a stored facts or takes fence caused, located. */
+  refused_fences?: RefusedFence[];
 }
 export interface ManagedFactsRefusal { slug: string; code: string; request_id: string }
 export interface ManagedFactsDestinationRefusal {
@@ -430,6 +433,10 @@ export function factsRefusalAttribution(err: unknown): ManagedFactsRefusalAttrib
   return attached && typeof attached === 'object' ? attached as ManagedFactsRefusalAttribution : null;
 }
 
+/** The pages whose stored fence refused their facts in a batch that threw. */
+export const refusedFencesOf = (err: unknown): RefusedFence[] =>
+  (factsRefusalAttribution(err)?.destinations ?? []).flatMap(d => refusedFence(d.target_slug, d.error_message));
+
 function toDestinationRefusal(
   row: WriteRequest,
   fallbackOrigin: string | null,
@@ -532,7 +539,10 @@ async function collectManagedFacts(engine: BrainEngine, session: ManagedFactsSes
   if (refused.length && !(session.reportRefusals && committed)) {
     throwAttributedWriteResponse(refused[0], session, refused, true);
   }
-  if (refused.length) result.refused = refused.map(row => ({ slug: row.slug, code: row.error_code!, request_id: row.request_id }));
+  if (refused.length) {
+    result.refused = refused.map(row => ({ slug: row.slug, code: row.error_code!, request_id: row.request_id }));
+    result.refused_fences = refused.flatMap(row => refusedFence(row.slug, row.error_message));
+  }
   return result;
 }
 

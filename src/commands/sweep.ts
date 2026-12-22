@@ -187,6 +187,7 @@ async function runRetryFailed(engine: BrainEngine, args: string[]): Promise<void
     stopped: f.record.count >= CORPUS_WINDOW_FAILURE_CAP,
     last_code: f.record.last_code,
     last_failed_at: new Date(f.record.last_at).toISOString(),
+    ...(f.record.pages ? { pages: f.record.pages } : {}),
   }));
   if (json) {
     console.log(JSON.stringify({ applied: apply, cap: CORPUS_WINDOW_FAILURE_CAP, files: rows }, null, 2));
@@ -201,6 +202,7 @@ async function runRetryFailed(engine: BrainEngine, args: string[]): Promise<void
     : `${rows.length} corpus file(s) have a window that failed after the model call:`);
   for (const r of rows) {
     console.log(`  ${r.file}: ${r.attempts} failed attempt(s), last ${r.last_code} at ${r.last_failed_at}${r.stopped ? ' (stopped)' : ' (retrying with backoff)'}`);
+    for (const p of r.pages ?? []) console.log(`    repair ${p.slug}: ${p.where}`);
   }
   if (!apply) console.log('Fix the cause first (the last code names it), then retry them (paid): gbrain sweep --retry-failed --apply');
 }

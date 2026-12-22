@@ -57,7 +57,7 @@ export async function prepareConnectorFactRetirement(engine: BrainEngine, row: W
   const live = await ownedRows(engine, row, intent);
   if (!live.length) return { observedRevision, noop: true, apply: async () => ({ facts_retired: 0 }) };
   const rowNums = live.flatMap(r => r.row_num === null ? [] : [r.row_num]);
-  const page = rowNums.length ? await prepareFenceRowRetirement(engine, row, config, row.slug, { rowNum: rowNums, note: intent.note, validUntil: new Date() }) : null;
+  const page = rowNums.length ? await prepareFenceRowRetirement(engine, row, config, row.slug, { rowNum: rowNums, note: intent.note, validUntil: new Date(), besideText: true }) : null;
   const key = JSON.stringify(live);
   const validate = async (tx: BrainEngine) => {
     if (JSON.stringify(await ownedRows(tx, row, intent, true)) !== key) throw refusal(row, 'The connector\'s facts changed during preparation.', 'A fact this request retires changed while it was prepared.');

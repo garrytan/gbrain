@@ -1,11 +1,37 @@
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
-import { parseAllFactsFencesFor, parseFactsFenceFor, hasRepeatedFactsFenceMarker, renderFactsTable, restoreHiddenFactRows, settleRepeatedHiddenRows, factsGapWarning, replaceOrInsertFactsFence } from './facts-fence.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseAllFactsFencesFor, parseFactsFenceFor, hasRepeatedFactsFenceMarker, renderFactsTable, restoreHiddenFactRows, settleRepeatedHiddenRows, factsGapWarning, replaceOrInsertFactsFence } from './facts-fence.ts';
 import { fenceRewriteWarnings } from './fence-shared.ts';
+import { locateOutsideCode } from './fence-scan.ts';
+import { renderFactsRegion } from './remote-body.ts';
+import type { OperationError } from './ops/contract.ts';
 import { loadFenceChunkOverlay } from './eligibility/fence-overlay.ts';
 import { fenceBody } from './page-body/page-shape.ts';
 import { fenceOperationError, targetFenceRefusal } from './fence-repair/refusal.ts';
 import { isInt4RowRef } from './facts/supersede-resolve.ts';
+
+/**
+ * #13277: a stored facts table that also holds text a person typed. A remote read renders its world rows and leaves the
+ * text out, so a writer that sends back exactly that table changed nothing in it: `incoming` with the stored table put
+ * back byte for byte, or null when the writer's table differs in any way from the one it read.
+ */
+function keepStoredTableAsRead(incoming: string, stored: string, held?: ReadonlySet<number>): string | null {
+  const block = (body: string) => {
+    const { beginIdx, endIdx } = locateOutsideCode(body, FACTS_FENCE_BEGIN, FACTS_FENCE_END);
+    return beginIdx === -1 || endIdx < beginIdx ? null : { start: beginIdx, end: endIdx + FACTS_FENCE_END.length, text: body.slice(beginIdx, endIdx + FACTS_FENCE_END.length) };
+  };
+  const [sent, kept] = [block(incoming), block(stored)];
+  if (!sent || !kept || hasRepeatedFactsFenceMarker(incoming)) return null;
+  return sent.text.replace(/\r\n/g, '\n') === renderFactsRegion(kept.text, true, held) ? incoming.slice(0, sent.start) + kept.text + incoming.slice(sent.end) : null;
+}
+
+/** The same words whether or not the table also holds rows this writer cannot read. */
+function typedTextRefusal(error: OperationError, slug: string): OperationError {
+  const where = error.message.slice(0, error.message.indexOf('. ') + 2);
+  error.message = `${where}Page ${slug} was not saved: its Facts table contains a line gbrain cannot read as a fact (text typed inside the table), and this write changes that table. `
+    + 'To save the rest of the page, send the table back exactly as you read it. To change the table, ask the user to move that line outside it first.';
+  return error;
+}
 
 /**
  * #2044 / #4548: row-level, visibility-aware fence merge for one page
@@ -68,7 +94,11 @@ function mergeHiddenFactRowsIntoBody(
     const existingLossy = (existingFacts.rewriteWarnings?.length ?? 0) > 0;
     if (!ownerRemoteWriter) {
       if (incomingLossy) throw fenceOperationError({ ...location, reason: 'unparseable' }, slug, sourceId);
-      if (existingLossy && !existingDeleted) throw targetFenceRefusal({ ...location, reason: 'target_fence_malformed' }, slug, sourceId);
+      if (existingLossy && !existingDeleted) {
+        const kept = keepStoredTableAsRead(incomingBody, existingBody, held);
+        if (kept === null) throw typedTextRefusal(targetFenceRefusal({ ...location, reason: 'target_fence_malformed' }, slug, sourceId), slug);
+        return kept;
+      }
     } else if (incomingLossy) {
       const incomingByRowNum = new Map(incomingFacts.facts.map((f) => [f.rowNum, f]));
       const needsRestore = existingFacts.facts.some((h) => {

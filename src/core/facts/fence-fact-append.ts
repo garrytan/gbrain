@@ -36,7 +36,7 @@ import { getWorktreeBinding } from '../persistence/ownership.ts';
 import { sourceMirrorReadOnly } from '../persistence/mirror-read-only.ts';
 import { CONNECTOR_BOUND_HINT, CONNECTOR_BOUND_MESSAGE, UNBOUND_PUBLICATION_MESSAGE, UNBOUND_SOURCE_DOCS, unboundPublicationHint } from '../persistence/unbound-source.ts';
 import { readFix } from '../ops/op-fix.ts';
-import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, factsFenceSection, fenceCellReadBackProblem, formatFenceDate, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, strikeFactRowInPage, upsertFactRow } from '../facts-fence.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, factsFenceSection, fenceCellReadBackProblem, formatFenceDate, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, strikeFactRowInPage, upsertFactRow, type ParsedFact } from '../facts-fence.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { isSegmentedPage, pageBodyOverCeilingError } from '../page-body/page-shape.ts';
 import { materializedPage, segmentedOverCeiling } from '../persistence/segmented-apply.ts';
@@ -53,7 +53,8 @@ import type { CompanionPage, PreparedMutation } from '../persistence/coordinator
 import type { WriteRequest } from '../persistence/model.ts';
 import { normalizeTargetFences } from '../fence-repair/import-step.ts';
 import { refuseUnparsedRewrite } from '../fence-repair/refusal.ts';
-import { assertFenceRewritable } from '../fence-shared.ts';
+import { assertFenceRewritable, FenceRewriteRefusal } from '../fence-shared.ts';
+import { endFactRow, factsTableHoldsText } from './fence-in-place.ts';
 import { pageFencesNormalized } from '../fence-repair/report.ts';
 import { withPendingFenceRows } from '../eligibility/fence-overlay.ts';
 import { withPageTierKept } from '../trust/fence-append.ts';
@@ -336,7 +337,7 @@ export async function assertFileBackedRetirementWorktree(
  * row is gone (nothing in a file to strike). The page write is prepared unprojected, as remember's own is.
  */
 export async function prepareFenceRowRetirement(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, slug: string,
-  retire: { rowNum: number | readonly number[]; note: string; validUntil: Date | null; forgotten?: boolean; remove?: boolean; drop?: readonly number[]; multiPageTargets?: boolean }, signal?: AbortSignal):
+  retire: { rowNum: number | readonly number[]; note: string; validUntil: Date | null; forgotten?: boolean; remove?: boolean; drop?: readonly number[]; multiPageTargets?: boolean; besideText?: boolean }, signal?: AbortSignal):
   Promise<(CompanionPage & { mutation: PreparedMutation }) | null> {
   const retired = new Set([retire.rowNum].flat()), drop = new Set(retire.drop ?? []);
   const snapshot = await engine.readPageSnapshot(slug, { sourceId: row.source_id, includeDeleted: true });
@@ -351,13 +352,22 @@ export async function prepareFenceRowRetirement(engine: BrainEngine, row: WriteR
   await assertFileBackedRetirementWorktree(engine, row, slug, snapshot.page.source_path);
   const until = retire.validUntil ? formatFenceDate(retire.validUntil) : undefined;
   const parsed = parseFactsFenceFor(fenced[section], { slug });
-  refuseUnparsedRewrite(target.page, slug, row.source_id, () => assertFenceRewritable('facts', parsed));
+  // #13277: a connector ends its rows beside a person's own text in the table; every other caller refuses there.
+  const beside = retire.besideText === true && factsTableHoldsText(fenced[section], { slug });
+  if (!beside) refuseUnparsedRewrite(target.page, slug, row.source_id, () => assertFenceRewritable('facts', parsed));
   // GST-2492: a forgotten held row is struck as a withdrawal strikes a row (`forgotten: <note>`), so it reads back forgotten;
   // `remove` takes the rows out (a fact moved into a page not every reader can read leaves nothing on the holding page);
   // `drop` takes out struck rows (the withdrawn held rows of an entity that leaves the holding page).
-  const rows = parsed.facts.filter(f => !(drop.has(f.rowNum) && !f.active) && (!retire.remove || !retired.has(f.rowNum) || !f.active)).map(f => !retired.has(f.rowNum) || !f.active ? f : retire.forgotten ? withdrawnFact(f, (retire.validUntil ?? new Date()).toISOString().slice(0, 10), retire.note)
-    : { ...f, active: false, context: [retire.note, f.context?.trim()].filter(Boolean).join(' | '), ...(until ? { validUntil: until } : {}) });
-  const next = { ...fenced, [section]: replaceOrInsertFactsFence(fenced[section], renderFactsTable(rows)) };
+  const end = (f: ParsedFact): ParsedFact => !retired.has(f.rowNum) || !f.active ? f : retire.forgotten ? withdrawnFact(f, (retire.validUntil ?? new Date()).toISOString().slice(0, 10), retire.note)
+    : { ...f, active: false, context: [retire.note, f.context?.trim()].filter(Boolean).join(' | '), ...(until ? { validUntil: until } : {}) };
+  const rendered = () => replaceOrInsertFactsFence(fenced[section], renderFactsTable(parsed.facts
+    .filter(f => !(drop.has(f.rowNum) && !f.active) && (!retire.remove || !retired.has(f.rowNum) || !f.active)).map(end)));
+  const struckBeside = () => parsed.facts.filter(f => retired.has(f.rowNum) && f.active).reduce((text, f) => {
+    const struck = endFactRow(text, f.rowNum, end, { slug, claim: f.claim });
+    if (struck === null) throw new FenceRewriteRefusal('facts', parsed.rewriteWarnings ?? []);
+    return struck;
+  }, fenced[section]);
+  const next = { ...fenced, [section]: beside ? refuseUnparsedRewrite(target.page, slug, row.source_id, struckBeside) : rendered() };
   const clearHold = readFenceBlocks(next, 'facts').state === 'parsed';
   const content = serializePageToMarkdown({ ...base, ...next }, snapshot.tags);
   const prepared = await preparePageMutation(engine, { ...row, slug, page_id: snapshot.page.id,

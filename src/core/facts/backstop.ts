@@ -48,6 +48,7 @@ import type { PageType } from '../types.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import type { WriteReceipt } from '../persistence/types.ts';
 import type { ManagedFactsRefusal, ManagedFactsSession } from '../persistence/facts-maintenance.ts';
+import { refusedFence, type RefusedFence } from '../fence-repair/refusal.ts';
 import type { ExtractedFact } from './extract.ts';
 import type { GBrainConfig } from '../config.ts';
 import { isAvailable } from '../ai/gateway.ts';
@@ -257,7 +258,7 @@ interface PipelineInput {
 }
 
 /** One page or turn pipeline run's counts (runPipelineWithBody). */
-interface PipelineResult { inserted: number; duplicate: number; superseded: number; fact_ids: number[]; entity_slugs: string[]; skipped_reason?: import('./extract.ts').ExtractFailureReason; write_gate?: GateTally; fence_refused?: number; would_dedup_same_page?: number; dedup_vetoed?: number; withdrawn_skipped?: number; refused?: ManagedFactsRefusal[]; segmented_stop?: 'cap_reached' | 'purge_sweep_pending' | 'interrupted' | 'skipped'; noop_settled?: boolean }
+interface PipelineResult { inserted: number; duplicate: number; superseded: number; fact_ids: number[]; entity_slugs: string[]; skipped_reason?: import('./extract.ts').ExtractFailureReason; write_gate?: GateTally; fence_refused?: number; would_dedup_same_page?: number; dedup_vetoed?: number; withdrawn_skipped?: number; refused?: ManagedFactsRefusal[]; refused_fences?: RefusedFence[]; segmented_stop?: 'cap_reached' | 'purge_sweep_pending' | 'interrupted' | 'skipped'; noop_settled?: boolean }
 
 interface ParsedPageInput {
   slug: string;
@@ -706,6 +707,8 @@ export async function runFactsPipeline(
   withdrawn_skipped?: number;
   /** GBRA-130 A-36 (managed): entity requests refused for their own page; the other entities' facts committed. */
   refused?: ManagedFactsRefusal[];
+  /** #13277: the pages whose facts fence refused their facts, and the row or line at fault. */
+  refused_fences?: RefusedFence[];
 }> {
   return runPipelineWithBody({
     turnText,
@@ -799,6 +802,7 @@ async function runSegmentedPipeline(parsedPage: ParsedPageInput, pageId: number,
     skipped_reason: a.skipped_reason ?? b.skipped_reason, write_gate: mergeGateTally(a.write_gate, b.write_gate),
     fence_refused: sum(a.fence_refused, b.fence_refused), would_dedup_same_page: sum(a.would_dedup_same_page, b.would_dedup_same_page), dedup_vetoed: sum(a.dedup_vetoed, b.dedup_vetoed),
     withdrawn_skipped: sum(a.withdrawn_skipped, b.withdrawn_skipped), refused: a.refused || b.refused ? [...a.refused ?? [], ...b.refused ?? []] : undefined,
+    refused_fences: a.refused_fences || b.refused_fences ? [...a.refused_fences ?? [], ...b.refused_fences ?? []] : undefined,
   }), { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [] });
   return stop ? { ...reduced, segmented_stop: stop } : reduced;
 }
@@ -1207,6 +1211,7 @@ async function runPipelineBodyInner(
   // Cathedral 5: slugs whose fence-write actually inserted a fact this run.
   const fencedSlugs = new Set<string>();
   let fenceRefused = 0;
+  const refusedFences: RefusedFence[] = [];
 
   // Phase 1: per-fact filter + dedup. Surviving facts (no dedup hit)
   // get grouped by entity_slug for the fence-write phase below.
@@ -1394,7 +1399,8 @@ async function runPipelineBodyInner(
       // every fact in this entity group as not-inserted (no fact_id
       // returned). Do NOT fall through to legacy DB-only — that
       // would write rows to a DB index whose fence is broken.
-      if (result.fenceRefusal) fenceRefused++;
+      fenceRefused++;
+      if (result.fenceRefusal) refusedFences.push(...refusedFence(slug, result.fenceRefusal.message));
       continue;
     }
     if (result.stubGuardBlocked || result.targetUnresolvable) {
@@ -1465,5 +1471,5 @@ async function runPipelineBodyInner(
     if (result.inserted > 0) fencedSlugs.add(slug);
   }
 
-  return { ...counts, entity_slugs: [...fencedSlugs], write_gate, ...(fenceRefused ? { fence_refused: fenceRefused } : {}), ...shadow };
+  return { ...counts, entity_slugs: [...fencedSlugs], write_gate, ...(fenceRefused ? { fence_refused: fenceRefused, refused_fences: refusedFences } : {}), ...shadow };
 }

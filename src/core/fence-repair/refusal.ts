@@ -223,6 +223,15 @@ export function parseFenceMessage(message: string | null | undefined): FenceMess
     line: match[6] ? Number(match[6]) : null };
 }
 
+/** A page whose stored fence refused its new facts, and where: fence, section, row numbers and line only, never a cell. */
+export interface RefusedFence { slug: string; where: string }
+
+/** `slug`'s refusal, when `message` is a `fenceMessage`. */
+export function refusedFence(slug: string, message: string | null | undefined): RefusedFence[] {
+  const location = parseFenceMessage(message);
+  return location ? [{ slug, where: fenceWhere(location) }] : [];
+}
+
 /** The exact messages older gbrain versions stored for the same fence refusals; they named no section. */
 const LEGACY_MESSAGES: ReadonlyArray<readonly [code: string, pattern: RegExp, reason: FenceReason, fence?: FenceKind]> = [
   ['invalid_params', /^Each canonical body section must contain at most one facts fence and one takes fence\.$/, 'repeated_marker'],

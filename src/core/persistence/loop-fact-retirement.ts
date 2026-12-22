@@ -108,7 +108,7 @@ export async function prepareLoopFactRetirement(engine: BrainEngine, row: WriteR
   if (held) return { observedRevision, noop: true, apply: async () => ({ fact_expired: held === 'already_expired', retryable: false, reason: held }) };
   const fact = state.fact!;
   const struck = fact.row_num !== null && fact.source_markdown_slug === row.slug && snapshot
-    ? endFactRow(snapshot.page.compiled_truth, fact.row_num, f => closedLoopRow(f, formatFenceDate(new Date()), state.loop!.status), { slug: row.slug }) : null;
+    ? endFactRow(snapshot.page.compiled_truth, fact.row_num, f => closedLoopRow(f, formatFenceDate(new Date()), state.loop!.status), { slug: row.slug, claim: fact.fact }) : null;
   const page = struck !== null ? await (await import('./page-prepare.ts')).preparePageMutation(engine, { ...row, intent: {
     content: serializePageToMarkdown({ ...snapshot!.page, compiled_truth: struck }, snapshot!.tags), expected_revision: observedRevision, force: false,
   } }, config) : undefined;

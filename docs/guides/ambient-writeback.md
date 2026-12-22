@@ -216,7 +216,11 @@ the file's claim and before any provider call:
    40 minutes, and then stops paying for it (`corpus_window_dead_lettered`).
    Changing the extraction model or provider retries it once more. Fix the
    cause, then run `gbrain sweep --retry-failed` to see the stopped files
-   and `gbrain sweep --retry-failed --apply` to retry them (paid). A source
+   and `gbrain sweep --retry-failed --apply` to retry them (paid). When a
+   page's `## Facts` table has a row that cannot be read, the first refusal
+   stops the window and the rest of that session waits: the sweep's log,
+   `gbrain sweep --retry-failed` and `gbrain doctor` name the page and the
+   row to repair, and one retry after the repair reads all of it. A source
    whose canonical worktree is claimed but not activated is held before any
    model call; `gbrain sources writer status <source>` says what to do.
    With no usable extraction model, files stay pending instead of being

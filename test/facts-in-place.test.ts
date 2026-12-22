@@ -6,7 +6,7 @@
 import { describe, expect, test } from 'bun:test';
 import { FenceRewriteRefusal } from '../src/core/fence-shared.ts';
 import { FACTS_FENCE_BEGIN as B, FACTS_FENCE_END as E, factsFenceEditor, parseFactsFenceFor, upsertFactRow, type NewFactRow, type ParsedFact } from '../src/core/facts-fence.ts';
-import { addFactRow, endFactRow, factRowEditor } from '../src/core/facts/fence-in-place.ts';
+import { addFactRow, endFactRow, factRowEditor, factsTableHoldsText } from '../src/core/facts/fence-in-place.ts';
 
 const HEADER = '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |';
 const RULE = '|---|---|---|---|---|---|---|---|---|---|';
@@ -85,8 +85,46 @@ describe('one row of a facts table that holds other text', () => {
     expect(endFactRow(unreadable, 1, end)).toBeNull();
     const twice = table(HEADER, RULE, ONE, NOTE) + table(HEADER, RULE, TWO);
     expect(() => addFactRow(twice, row())).toThrow(FenceRewriteRefusal);
+    expect(endFactRow(twice, 1, end)).toBeNull();
     for (const compiled_truth of [unreadable, twice]) {
       expect(() => factRowEditor({ compiled_truth, timeline: table(HEADER, RULE, TWO, NOTE) }, 'compiled_truth').append(row())).toThrow(FenceRewriteRefusal);
+    }
+  });
+});
+
+describe('the edges of an edit beside text', () => {
+  test('a row that no longer says what the ending fact says is left alone, with and without other text', () => {
+    for (const body of [table(HEADER, RULE, ONE, TWO), table(HEADER, RULE, ONE, TWO, NOTE)]) {
+      expect(endFactRow(body, 2, end, { claim: 'Alice adopted a cat' })).toBeNull();
+      expect(facts(endFactRow(body, 2, end, { claim: ' Alice runs the lab\r\n' })!)[1]!.active).toBe(false);
+    }
+  });
+
+  test('a page file reads the tables of both its sections', () => {
+    const split = (body: string, timeline: string) => `${body}\n<!-- timeline -->\n\n${timeline}`;
+    const [clean, noted] = [table(HEADER, RULE, ONE), table(HEADER, RULE, TWO, NOTE)];
+    const next = addFactRow(split(clean, noted), row());
+    expect(next.endsWith(noted)).toBe(true);
+    expect(facts(next).map(f => f.rowNum)).toEqual([1, 7]);
+    const unreadable = table(HEADER, RULE, '| 3 | Alice likes tea | fact |');
+    expect(factsTableHoldsText(split(noted, clean))).toBe(true);
+    expect(factsTableHoldsText(split(noted, unreadable))).toBe(false);
+  });
+
+  test("only the rule right under the header is widened, never a person's own line of dashes", () => {
+    const [header, rule] = ['| # | kind | claim | confidence | visibility | notability | valid_from | valid_until | source |', '|---|---|---|---|---|---|---|---|---|'];
+    const [first, own] = ['| 1 | fact | Alice likes tea | 1 | world | low |  |  | manual |', '| --- | --- |'];
+    const body = table(header, NOTE, first, own);
+    for (const next of [addFactRow(body, row({ context: 'from mail' })), endFactRow(body, 1, end)!]) {
+      expect(next).toContain(`\n${own}\n`);
+      expect(facts(next).at(-1)!.context).toBeTruthy();
+    }
+    expect(addFactRow(table(header, rule, first, own, NOTE), row({ context: 'from mail' }))).toContain(`${rule} --- |\n`);
+  });
+
+  test('Windows line endings stay when the end marker shares a line with the table', () => {
+    for (const body of [table(HEADER, RULE, NOTE, ONE).replace(`\n${E}`, E), `# Alice\n\n${B}${NOTE}${E}\n`].map(b => b.replace(/\n/g, '\r\n'))) {
+      expect(addFactRow(body, row()).replace(/\r\n/g, '')).not.toContain('\n');
     }
   });
 });

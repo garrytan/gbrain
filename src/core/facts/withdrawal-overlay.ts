@@ -194,8 +194,7 @@ export function rewriteLossyFactsBlock(
   const inner = blockText.slice(FACTS_FENCE_BEGIN.length, blockText.length - FACTS_FENCE_END.length);
   const lines = inner.split('\n');
   let sawHeader = false;
-  let addedContextCol = false;
-  let extendedSeparator = false;
+  let separatorLine = -1;
   let layout: FactsFenceColumn[] = [];
   let named = 0;
   let rowNumCol = 0;
@@ -203,7 +202,7 @@ export function rewriteLossyFactsBlock(
   let validUntilCol = -1;
   let contextCol = -1;
   const kept: string[] = [];
-  for (const line of lines) {
+  for (const [at, line] of lines.entries()) {
     if (!line.trim()) { kept.push(line); continue; }
     const cells = parseRowCells(line);
     if (!cells) { kept.push(line); continue; }
@@ -223,7 +222,7 @@ export function rewriteLossyFactsBlock(
             contextCol = layout.length;
             layout = [...layout, 'context'];
             named += 1;
-            addedContextCol = true;
+            separatorLine = at + 1;
             kept.push(`| ${[...cells.map(c => escapeFenceCell(c)), 'context'].join(' | ')} |${cr}`);
             continue;
           }
@@ -233,8 +232,7 @@ export function rewriteLossyFactsBlock(
       continue;
     }
     if (isSeparatorRow(cells)) {
-      if (addedContextCol && !extendedSeparator) {
-        extendedSeparator = true;
+      if (at === separatorLine) {
         const cr = line.endsWith('\r') ? '\r' : '';
         kept.push(`| ${[...cells, '---'].join(' | ')} |${cr}`);
       } else {

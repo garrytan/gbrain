@@ -11,7 +11,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { CapabilityReport } from '../src/core/capability.ts';
@@ -24,6 +24,9 @@ import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../src/core/facts-fence.ts';
 import { forgetFactInFence } from '../src/core/facts/forget.ts';
 import { retireFactsFromPage } from '../src/core/facts/retire.ts';
+import { corpusFileStat, runCorpusWindows } from '../src/core/context/corpus-windows.ts';
+import { corpusRefusedPages, readCorpusFailure } from '../src/core/context/corpus-segments.ts';
+import { retireConnectorFacts } from '../src/core/persistence/connector-fact-retirement.ts';
 import { runLoopsExtract } from '../src/core/google/loops-extract.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { upsertOpenLoop } from '../src/core/loops/loops-store.ts';
@@ -66,6 +69,8 @@ ${FACTS_FENCE_END}
 `;
 const MAIL = '---\ntype: email\ntitle: Contract thread\nthread_id: contract-thread\nfrom: alice@example.invalid\n---\n\nI will send the signed contract by Friday.\n';
 const NOTED = page('Alice', COMMITMENT, TICKET, '', NOTE);
+const SPLIT = (body: string, timeline: string) => `${body}\n<!-- timeline -->\n\n${timeline.slice(timeline.indexOf('## Facts'))}`;
+const CAT = '| 2 | Alice adopted a cat | fact | 1 | private | medium | 2026-02-06 |  | manual |  |';
 
 const moved = (slug: string) => `${slug} moved to Paris`;
 const KEYED: CapabilityReport = { embeddings: { available: false }, extraction: { available: true, provider: 'anthropic' }, search: 'keyword-only', mode: 'keyed' };
@@ -131,13 +136,13 @@ const unmanaged = (databaseUrl?: string) => async (pages: Record<string, string>
 };
 
 /** One captured session, read by the maintenance sweep; whether the sweep marked it as ingested. */
-async function sweep({ engine, root }: Brain): Promise<boolean> {
+async function sweep({ engine, root }: Brain, log: (line: string) => void = () => {}): Promise<boolean> {
   const corpus = join(root, '..', 'transcripts');
   mkdirSync(corpus, { recursive: true });
   await engine.setConfig('dream.synthesize.session_corpus_dir', corpus);
   const transcript = join(corpus, 'session-example.txt');
   if (!existsSync(transcript)) writeFileSync(transcript, toCorpusText([{ role: 'user', text: 'Alice and Bob told me they moved to Paris.' }, { role: 'assistant', text: 'Noted.' }]));
-  await runMaintenanceSweep(engine, { sourceId: 'default', capabilities: KEYED, budgetMs: 120_000, batchLimit: 20 });
+  await runMaintenanceSweep(engine, { sourceId: 'default', capabilities: KEYED, budgetMs: 120_000, batchLimit: 20, log });
   return existsSync(transcript + CORPUS_INGESTED_SUFFIX);
 }
 
@@ -153,8 +158,16 @@ function expectOtherLinesKept(before: string, after: string, changed: string[] =
 }
 
 /** What reads the page's table again later. */
-const LATER: Array<[string, (brain: Brain) => Promise<void>]> = [
-  ['the next edit of the page', async (brain) => {
+const LATER: Array<[string, (brain: Brain, kind: 'managed' | 'unmanaged') => Promise<void>]> = [
+  ['the next edit of the page', async (brain, kind) => {
+    if (kind === 'unmanaged') {
+      const text = file(brain).replace('spring workshop.', 'spring workshop in May.');
+      writeFileSync(join(brain.root, `${ALICE}.md`), text);
+      await importFromContent(brain.engine, ALICE, text, { noEmbed: true, sourceId: 'default', sourcePath: `${ALICE}.md` });
+      await runExtractFacts(brain.engine, { sourceId: 'default', slugs: [ALICE] });
+      expect(await stored(brain)).toContain('workshop in May.');
+      return;
+    }
     const snapshot = (await brain.engine.readPageSnapshot(ALICE, { sourceId: 'default' }))!;
     const content = serializePageToMarkdown(snapshot.page, snapshot.tags).replace('spring workshop.', 'spring workshop in May.');
     await operationsByName.put_page!.handler(brain.ctx, { slug: ALICE, content, expected_revision: snapshot.revision, request_id: randomUUID() });
@@ -176,7 +189,7 @@ for (const backend of testBackends()) {
           expect(modelCalls).toBe(1);
           expect(file(brain)).toContain(`| ${moved(ALICE)} |`);
           expectOtherLinesKept(NOTED, file(brain));
-          for (const [, later] of LATER.slice(1)) await later(brain);
+          for (const [, later] of LATER.slice(1)) await later(brain, kind);
           expect(await saved(brain)).toEqual([...slugs]);
         }), 180_000);
       }
@@ -196,13 +209,24 @@ for (const backend of testBackends()) {
           const text = page('Alice', COMMITMENT, UNREADABLE, '', NOTE);
           return onBrain({ [ALICE]: text, [BOB]: page('Bob', COMMITMENT) }, async (brain) => {
             extracting(...slugs);
-            for (let i = 0; i < 6; i++) expect({ ingested: await sweep(brain), saved: await saved(brain), file: file(brain) }).toEqual({ ingested: false, saved: [...others], file: text });
+            const lines: string[] = [];
+            for (let i = 0; i < 6; i++) expect({ ingested: await sweep(brain, line => { lines.push(line); }), saved: await saved(brain), file: file(brain) }).toEqual({ ingested: false, saved: [...others], file: text });
             expect(modelCalls).toBe(1);
+            const fault = /people\/alice-example \(the facts fence \(body\), row 3, at line \d+\)/;
+            const stopped = lines.filter(line => line.includes('corpus_window_dead_lettered'));
+            expect(stopped).toHaveLength(6);
+            for (const line of stopped) {
+              expect(line).toMatch(fault);
+              expect(line).toContain('gbrain sweep --retry-failed');
+              expect(line).not.toContain('failed 5 times');
+            }
             const out = await operationsByName.extract_facts!.handler(brain.ctx, { turn_text: 'Alice said she moved to Paris again.', session_id: 'example' }).catch(error => ({ refused: error.reason }));
             expect(out).toMatchObject(kind === 'unmanaged' ? { fence_refused: 1 } : { refused: others.length ? [{ slug: ALICE }] : 'target_fence_malformed' });
             const check = await buildMemoryWritebackCheck(brain.engine);
             expect(check).toMatchObject({ status: 'warn', details: { corpus_failed_windows: { stopped: 1, held: 1, last_codes: { facts_refused: 1 } } } });
             expect(check.message).toContain('gbrain sweep --retry-failed --apply');
+            expect(check.message).toMatch(fault);
+            expect(check.message + stopped.join()).not.toContain('likes tea');
             if (kind === 'managed') return;
             const repaired = text.replace(`${UNREADABLE}\n`, '');
             writeFileSync(join(brain.root, `${ALICE}.md`), repaired);
@@ -213,6 +237,26 @@ for (const backend of testBackends()) {
           }, true);
         }, 180_000);
       }
+
+      test('a page whose timeline table has a row nobody can read is held back, though its body table holds only a note', () => {
+        const text = SPLIT(NOTED, page('Alice', UNREADABLE));
+        return onBrain({ [ALICE]: text }, async (brain) => {
+          extracting(ALICE);
+          expect({ ingested: await sweep(brain), saved: await saved(brain), file: file(brain) }).toEqual({ ingested: false, saved: [], file: text });
+          expect(existsSync(join(brain.root, `${ALICE}.md.tmp`))).toBe(false);
+          expect((await buildMemoryWritebackCheck(brain.engine)).message).toContain(`${ALICE} (the facts fence (timeline), row 3`);
+        }, true);
+      }, 180_000);
+
+      test('a clean body table takes the fact while the timeline table holds a note', () => {
+        const text = SPLIT(page('Alice', COMMITMENT), page('Alice', TICKET, '', NOTE));
+        return onBrain({ [ALICE]: text }, async (brain) => {
+          extracting(ALICE);
+          expect({ ingested: await sweep(brain), saved: await saved(brain) }).toEqual({ ingested: true, saved: [ALICE] });
+          expect(file(brain)).toContain(NOTE);
+          expect(file(brain)).toContain(TICKET);
+        });
+      }, 180_000);
 
       test('a commitment found in mail is saved with its loop', () => onBrain({ [ALICE]: NOTED, 'emails/example': MAIL }, async (brain) => {
         configureGateway({ chat_model: 'anthropic:test-stub', env: { ANTHROPIC_API_KEY: 'test-key' } });
@@ -231,7 +275,7 @@ for (const backend of testBackends()) {
         test(`a fact taken back with its connector item stays ended after ${name}`, () => onBrain({ [ALICE]: NOTED }, async (brain) => {
           expect(await retireFactsFromPage(brain.engine, { sourceId: 'default', slug: ITEM, reason: 'item changed', managed: kind === 'managed' })).toMatchObject({ retired: 1, failed: 0 });
           expect((await factAt(brain, 2)).ended).toBe(true);
-          await later(brain);
+          await later(brain, kind);
           expect((await factAt(brain, 2)).ended).toBe(true);
           expect((await factAt(brain, 1)).ended).toBe(false);
           if (kind === 'managed') await settleManagedGitEffects(brain.engine);
@@ -241,16 +285,118 @@ for (const backend of testBackends()) {
         }), 180_000);
       }
 
-      test('a replaced fact stays ended', () => onBrain({ [ALICE]: NOTED }, async (brain) => {
-        if (kind === 'managed') return;
+      test('a row that took the number of an ended fact is left alone', () => onBrain({ [ALICE]: NOTED }, async (brain) => {
+        const { engine } = brain;
+        const changed = NOTED.replace(TICKET, CAT);
+        let edited = false;
+        const edit = async () => {
+          if (edited) return;
+          edited = true;
+          if (kind === 'managed') {
+            const { revision } = (await engine.readPageSnapshot(ALICE, { sourceId: 'default' }))!;
+            await operationsByName.put_page!.handler(brain.ctx, { slug: ALICE, content: changed, expected_revision: revision, request_id: randomUUID() });
+            return settleManagedGitEffects(engine);
+          }
+          writeFileSync(join(brain.root, `${ALICE}.md`), changed);
+          await importFromContent(engine, ALICE, changed, { noEmbed: true, sourceId: 'default', sourcePath: `${ALICE}.md` });
+        };
+        if (kind === 'unmanaged') await edit();
+        const racing = new Proxy(engine, { get(target, key) {
+          const value = Reflect.get(target, key);
+          if (key === 'readPageSnapshot' && !edited) return async (...args: Parameters<BrainEngine['readPageSnapshot']>) => { await edit(); return target.readPageSnapshot(...args); };
+          return typeof value === 'function' ? value.bind(target) : value;
+        } });
+        await retireFactsFromPage(racing, { sourceId: 'default', slug: ITEM, reason: 'item changed', managed: kind === 'managed', ctx: brain.ctx });
+        if (kind === 'managed') await settleManagedGitEffects(engine);
+        expect(file(brain)).toContain(CAT);
+        expect(await stored(brain)).toContain(CAT);
+      }), 180_000);
+
+      if (kind === 'unmanaged') test('a replaced fact stays ended', () => onBrain({ [ALICE]: NOTED }, async (brain) => {
         const { id } = await factAt(brain, 2);
         expect(await forgetFactInFence(brain.engine, id, { sourceId: 'default', supersededBy: { rowNum: 1 } })).toMatchObject({ ok: true, path: 'fence' });
         await runExtractFacts(brain.engine, { sourceId: 'default' });
         expect((await factAt(brain, 2)).ended).toBe(true);
         expectOtherLinesKept(NOTED, file(brain), [TICKET]);
       }), 180_000);
+
+      if (kind === 'unmanaged') test('a fact on a holding page is struck in its file and stays ended', () => {
+        const slug = 'memory/unattributed';
+        const text = page('Memory', '| 1 | Alice asked for a refund | fact | 1 | world | medium | 2026-01-05 |  | manual | ' + ITEM + ' |  |  |  |  |  | people/alice-example |', '', NOTE)
+          .replace(`${HEADER}\n${RULE}`, `${HEADER} claim_metric | claim_value | claim_unit | claim_period | attributed_to | entity |\n${RULE}---|---|---|---|---|---|`);
+        return onBrain({ [slug]: text }, async (brain) => {
+          expect(await retireFactsFromPage(brain.engine, { sourceId: 'default', slug: ITEM, reason: 'item changed', managed: false })).toMatchObject({ retired: 1, failed: 0 });
+          expect(file(brain, slug)).toContain('~~Alice asked for a refund~~');
+          expect(file(brain, slug)).toContain(NOTE);
+          expect(existsSync(join(brain.root, `${slug}.md.tmp`))).toBe(false);
+          await runExtractFacts(brain.engine, { sourceId: 'default' });
+          expect(await brain.engine.executeRaw('SELECT expired_at IS NOT NULL AS ended FROM facts WHERE source_markdown_slug=$1', [slug])).toEqual([{ ended: true }]);
+        });
+      }, 180_000);
     });
   }
+
+  describe(`managed brain (${backend}): a connected agent and a table that holds a note`, () => {
+    const onBrain = managed(databaseUrl);
+    const PRIVATE = TICKET.replace('world', 'private');
+    const CONTACT = TICKET.replace('| manual |', '| example-connector |');
+    test('a connector ends its facts beside the note', () => onBrain({ [ALICE]: NOTED.replace(TICKET, CONTACT) }, async (brain) => {
+      const { id } = await factAt(brain, 2);
+      expect(await retireConnectorFacts(brain.engine, 'default', ALICE, { factSource: 'example-connector', factIds: [id], note: 'contact changed' })).toMatchObject({ facts_retired: 1, fence_struck: true });
+      await settleManagedGitEffects(brain.engine);
+      await runExtractFacts(brain.engine, { sourceId: 'default' });
+      expect((await factAt(brain, 2)).ended).toBe(true);
+      expect(parseFactsFence(file(brain)).facts.map(r => [r.rowNum, r.active])).toEqual([[1, true], [2, false]]);
+      expectOtherLinesKept(NOTED.replace(TICKET, CONTACT), file(brain), [CONTACT]);
+    }), 180_000);
+
+    /** What the agent is told, with the parts that differ between any two requests taken out. */
+    const told = (answer: unknown) => JSON.stringify(answer, (key, value) => value instanceof Error ? { ...value, message: value.message } : value)
+      .replace(/[0-9a-f]{8}-[0-9a-f-]{27}|[0-9a-f]{16,}|\d{4}-\d\d-\d\dT[\d:.]+Z/g, '<id>').replace(/"(\w*(_ms|_at|bytes|sequence|id))":\d+/g, '"$1":0');
+    const asAgent = async (table: string[], edit: (content: string) => string) => {
+      const text = page('Alice', ...table);
+      let result: { told: string; error: { message?: string } | null; text: string } | undefined;
+      await onBrain({ [ALICE]: text }, async (brain) => {
+        const remote = { ...brain.ctx, remote: true };
+        const read = await operationsByName.get_page!.handler(remote, { slug: ALICE, include_content: true }) as { content: string; revision: string };
+        expect(read.content).not.toContain(NOTE);
+        expect(read.content).not.toContain('waiting on legal');
+        let error: { message?: string } | null = null;
+        const answer = await operationsByName.put_page!.handler(remote, { slug: ALICE, content: edit(read.content), expected_revision: read.revision, request_id: randomUUID() }).catch(e => { error = e; return e; });
+        await settleManagedGitEffects(brain.engine);
+        expect(await stored(brain)).toContain(table.join('\n'));
+        result = { told: told(answer), error, text: file(brain) };
+      });
+      return result!;
+    };
+    const prose = (content: string) => content.replace('spring workshop.', 'spring workshop in May.');
+
+    test('the page is saved when the agent sends the table back as it read it, and the answer does not tell of the note or a private row', async () => {
+      const [shared, withPrivate] = [await asAgent([COMMITMENT, '', NOTE], prose), await asAgent([COMMITMENT, PRIVATE, '', NOTE], prose)];
+      for (const { error, text } of [shared, withPrivate]) {
+        expect(error).toBeNull();
+        expect(text).toContain('workshop in May.');
+      }
+      expect(withPrivate.told).toBe(shared.told);
+      expect(withPrivate.told).not.toMatch(/private|Lisbon|waiting on legal/i);
+    }, 180_000);
+
+    for (const [name, change] of [
+      ['reworded', (content: string) => prose(content).replace('the deck by Friday', 'the deck by Monday')],
+      ['taken out', (content: string) => prose(content).replace(/<!--- gbrain:facts:begin -->[\s\S]*<!--- gbrain:facts:end -->/, '')],
+      ['given a guess at a hidden row', (content: string) => prose(content).replace(`\n${FACTS_FENCE_END}`, `\n${PRIVATE.replace('private', 'world')}\n${FACTS_FENCE_END}`)],
+    ] as const) {
+      test(`a table the agent changed is refused in plain words and nothing is lost (${name})`, async () => {
+        const [shared, withPrivate] = [await asAgent([COMMITMENT, '', NOTE], change), await asAgent([COMMITMENT, PRIVATE, '', NOTE], change)];
+        for (const { error, text } of [shared, withPrivate]) {
+          expect(error?.message).toContain(`Page ${ALICE} was not saved: its Facts table contains a line gbrain cannot read as a fact`);
+          expect(text).not.toContain('workshop in May.');
+        }
+        expect(withPrivate.told).toBe(shared.told);
+        expect(withPrivate.told).not.toMatch(/private|hidden|Lisbon|waiting on legal/i);
+      }, 180_000);
+    }
+  });
 
   describe(`managed brain (${backend}): a closed commitment in a facts table that holds a note`, () => {
     const onBrain = managed(databaseUrl);
@@ -260,7 +406,7 @@ for (const backend of testBackends()) {
         const loop = await upsertOpenLoop(engine, { sourceId: 'default', dedupKey: 'commit:example', loopType: 'commitment_owed_by_me',
           summary: 'Send Alice the deck by Friday', evidence: [], threadId: 'example', pageSlug: ALICE, detector: 'llm_extract', factId: (await factAt(brain, 1)).id });
         expect(await operationsByName.loops_close!.handler({ ...ctx, remote }, { id: loop.id, status: 'done' })).toMatchObject({ closed: true, fact_expired: true });
-        await later(brain);
+        await later(brain, 'managed');
         expect({ ended: (await factAt(brain, 1)).ended, other: (await factAt(brain, 2)).ended }).toEqual({ ended: true, other: false });
         const text = await stored(brain);
         expect(parseFactsFence(text).facts.map(r => [r.rowNum, r.active])).toEqual([[1, false], [2, true]]);
@@ -269,3 +415,19 @@ for (const backend of testBackends()) {
     }
   });
 }
+
+test('a refusal with no unreadable table is retried with a delay, not held at once', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'facts-refusal-'));
+  try {
+    const full = join(home, 'session-example.txt');
+    const raw = toCorpusText([{ role: 'user', text: 'Alice moved to Paris.' }]);
+    writeFileSync(full, raw);
+    const run = (now: number, extra: object) => runCorpusWindows({ full, raw, fileStat: corpusFileStat(statSync(full)), maxWindows: 8, overBudget: () => false, signal: new AbortController().signal,
+      failures: { fingerprint: 'example', now: () => now }, extract: async () => ({ inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [], ...extra }) });
+    expect((await run(1, { refused: [{ slug: ALICE, code: 'revision_conflict', request_id: randomUUID() }] })).status).toBe('backoff');
+    expect(readCorpusFailure(full)).toMatchObject({ count: 1, last_code: 'revision_conflict' });
+    expect(corpusRefusedPages([readCorpusFailure(full)!])).toBe('');
+    expect((await run(2, {})).status).toBe('complete');
+    expect(readCorpusFailure(full)).toBeNull();
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
