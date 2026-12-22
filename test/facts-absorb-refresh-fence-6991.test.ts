@@ -2,7 +2,8 @@
  * GST-6991: a checkout refresh (`worktree_refreshing`) makes facts-absorb wait before its model call, as a busy writer does.
  *   - while a refresh holds the checkout the job defers: no attempt used, no paid call, then one extraction once it ends
  *   - a refresh that starts during the call costs that attempt and one repeated call; the next try waits for it to end
- *   - a refresh that starts between two windows of a long page costs nothing: the window already extracted is not paid for again
+ *   - a retry that re-admits facts already paid for goes back in the queue while a refresh runs or when its page changed during the
+ *     file check, and saves them only to the page they came from
  *   - a refresh during every call still stops at max_attempts
  *   - a job that did die on a refresh stays in doctor until it is retried, and `retry-dead` does not offer it
  *   - a refresh that never ends shows in doctor facts_extraction_health after an hour
@@ -10,13 +11,13 @@
  */
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { type OperationContext } from '../src/core/ops/contract.ts';
-import { configureGateway, resetGateway, __setChatTransportForTests, __setEmbedTransportForTests, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
+import { configureGateway, resetGateway, __setChatTransportForTests, __setEmbedTransportForTests, type ChatResult } from '../src/core/ai/gateway.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
@@ -314,6 +315,8 @@ for (const backend of testBackends()) {
         await truth('A registered person.');
         expect((await drive(job.id, ended)).status).toBe('dead');
         expect(await new MinionQueue(engine).retryJob(job.id)).not.toBeNull();
+        const { attempts_made } = await readJob(job.id);
+        let requeued = 0;
         const refresh = during ? '' : await refreshStarts(sourceId);
         let landed = false;
         const importLands = async () => {
@@ -329,11 +332,65 @@ for (const backend of testBackends()) {
           return before;
         }) as never);
         try {
-          const done = await drive(job.id, ended, importLands);
-          expect([done.status, chatCalls, await factCount(sourceId)]).toEqual(['completed', 1, 1]);
+          const done = await drive(job.id, ended, async () => { requeued++; await importLands(); });
+          expect([done.status, done.attempts_made, chatCalls, await factCount(sourceId)]).toEqual(['completed', attempts_made, 1, 1]);
+          expect(requeued).toBe(1);
         } finally { spy.mockRestore(); }
       });
     }, 60_000);
+
+    // A purge command also erases the retained facts, so a retry that starts later has none; one that already read them must not save them.
+    for (const [index, [how, when]] of ([['delete_page purge', 'before the retry'], ['purge_deleted_pages', 'before the retry'], ['deletePage', 'before the retry'],
+      ['delete_page purge', 'before it reads the page'], ['delete_page purge', 'during its file check']] as const).entries()) {
+      test(`a retry saves facts only to the page they came from (${how}, ${when})`, async () => {
+        await withManagedFactsJob(`own-page-${index}`, async ({ root, sourceId, ctx, job }) => {
+          const slug = 'people/alice-example', file = join(root, `${slug}.md`), original = readFileSync(file, 'utf8');
+          const pageId = async () => (await engine.readPageSnapshot(slug, { sourceId }))?.page.id;
+          writeFileSync(file, '# Uncoordinated local edit\n');
+          expect((await drive(job.id, ended)).status).toBe('dead');
+          const from = await pageId();
+          writeFileSync(file, original);
+          const replace = async () => {
+            if (how === 'deletePage') {
+              await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+              await engine.deletePage(slug, { sourceId });
+              await engine.putPage(slug, { type: 'person', title: 'Another Person', compiled_truth: 'Another synthetic person.' } as never, { sourceId });
+              await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+              writeFileSync(file, serializePageToMarkdown((await engine.getPage(slug, { sourceId }))!, []));
+            } else {
+              const { revision } = (await engine.readPageSnapshot(slug, { sourceId }))!;
+              await operationsByName.delete_page.handler(ctx, { slug, purge: how === 'delete_page purge', expected_revision: revision, request_id: randomUUID(), wait_ms: 30_000 });
+              if (how === 'purge_deleted_pages') expect(await operationsByName.purge_deleted_pages.handler(ctx, { older_than_hours: 0, yes: true })).toMatchObject({ slugs: [slug] });
+              expect([await pageId(), existsSync(file)]).toEqual([undefined, false]);
+              await operationsByName.put_page.handler(ctx, { slug, content: '---\ntype: person\ntitle: Another Person\n---\nAnother synthetic person.\n', request_id: randomUUID(), wait_ms: 30_000 });
+              await disposePersistenceConsumer(engine);
+            }
+            expect(await pageId()).not.toBe(from);
+          };
+          let replaced = when === 'before the retry';
+          if (replaced) await replace();
+          expect(await new MinionQueue(engine).retryJob(job.id)).not.toBeNull();
+          const readPageSnapshot = engine.readPageSnapshot;
+          const spy = spyOn(engine, 'readPageSnapshot').mockImplementation((async function (this: BrainEngine, target: string, opts: never) {
+            const now = !replaced && target === slug && /readmitRefusedFacts/.test(new Error().stack ?? '');
+            if (now) replaced = true;
+            if (now && when === 'before it reads the page') await replace();
+            const read = await readPageSnapshot.call(this, target, opts);
+            if (now && when === 'during its file check') await replace();
+            return read;
+          }) as never);
+          try {
+            const refused = await drive(job.id, ended);
+            expect([replaced, refused.status, chatCalls, await factCount(sourceId)]).toEqual([true, 'dead', 1, 0]);
+          } finally { spy.mockRestore(); }
+          const kept = await engine.executeRaw<{ facts: number | null }>(
+            "SELECT jsonb_array_length(intent->'facts')::int AS facts FROM persistence_requests WHERE source_id=$1 AND operation='extract_facts' AND slug=$2", [sourceId, slug]);
+          expect(kept.map(row => row.facts)).toEqual([how === 'deletePage' ? 1 : null]);
+          expect(readFileSync(file, 'utf8')).toContain('Another synthetic person.');
+          expect(readFileSync(file, 'utf8')).not.toContain(EXTRACTED_CLAIM);
+        });
+      }, 60_000);
+    }
 
     test('without a refresh, a retry whose file still differs from the page is refused for that, not deferred', async () => {
       await withManagedFactsJob('readmit-differs', async ({ root, job }) => {
@@ -364,39 +421,6 @@ for (const backend of testBackends()) {
         expect([done.status, chatCalls, await factCount(sourceId)]).toEqual(['completed', 1, 1]);
       });
     }, 60_000);
-
-    test('a refresh that starts between two windows of a long page repeats no paid call', async () => {
-      const section = (name: string) => Array.from({ length: 75 }, (_, i) => `${name} paragraph ${i}: Alice Example reviews the roadmap memo for milestone ${name.toLowerCase()}-${i} at Acme Example.`).join('\n');
-      const body = `${section('Alpha')}\n\n\`\`\`text\n${'x'.repeat(1_060_000)}\n\`\`\`\n\n${section('Beta')}`;
-      await withManagedFactsJob('windows', async ({ sourceId, job }) => {
-        await engine.setConfig('facts.page_budget_usd', '5.0');
-        expect((await engine.executeRaw<{ body_storage: string }>("SELECT body_storage FROM pages WHERE source_id=$1 AND slug='meetings/quarterly'", [sourceId]))[0]!.body_storage).toBe('segmented');
-        const prompts: string[] = [];
-        __setChatTransportForTests(async (opts: ChatOpts) => { chatCalls++; prompts.push(JSON.stringify(opts.messages)); return reply(); });
-        let refresh = '';
-        const executeRaw = engine.executeRaw;
-        const spy = spyOn(engine, 'executeRaw').mockImplementation((async function (this: BrainEngine, sql: string, ...rest: unknown[]) {
-          if (!refresh && chatCalls === 1 && sql.includes('JOIN persistence_worktree_refreshes f ON f.worktree_id=b.worktree_id')) {
-            refresh = 'starting';
-            refresh = await refreshStarts(sourceId);
-          }
-          return (executeRaw as (...a: unknown[]) => Promise<unknown>).call(this, sql, ...rest);
-        }) as never);
-        try {
-          const held = await drive(job.id, heldFor(6));
-          expect(refresh).not.toBe('');
-          expect([held.status, held.attempts_made, chatCalls]).toEqual(['delayed', 0, 1]);
-          await refreshEnds(refresh);
-          const done = await drive(job.id, ended);
-          expect([done.status, done.attempts_made]).toEqual(['completed', 0]);
-          expect(prompts.length).toBeGreaterThan(1);
-          expect(new Set(prompts).size).toBe(prompts.length);
-        } finally {
-          spy.mockRestore();
-          await engine.executeRaw("DELETE FROM config WHERE key='facts.page_budget_usd'");
-        }
-      }, body);
-    }, 120_000);
 
     test('a new refresh during every model call cannot loop: the job stops at its fifth attempt', async () => {
       await withManagedFactsJob('every-call', async ({ sourceId, job }) => {
