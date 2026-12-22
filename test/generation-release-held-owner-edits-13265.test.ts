@@ -325,7 +325,7 @@ for (const backend of testBackends()) {
       const root = join(home, 'brain');
       await heldSynthesis(engine, { root });
       const file = join(root, `${OLD[0]}.md`), before = readFileSync(file, 'utf8');
-      writeFileSync(join(root, '.git/hooks/pre-commit'), `#!/bin/sh\nunset GIT_INDEX_FILE\ncd '${root}'\ncp '${file}' .git/keep\nprintf '%s\\n' '${NOTE}' >> '${file}'\ngit add '${file}'\ncp .git/keep '${file}'\nexit 1\n`, { mode: 0o755 });
+      writeFileSync(join(root, '.git/hooks/pre-commit'), `#!/bin/sh\nunset GIT_INDEX_FILE\ncd '${root}'\n[ -e .git/keep ] && exit 1\ncp '${file}' .git/keep\nprintf '%s\\n' '${NOTE}' >> '${file}'\ngit add '${file}'\ncp .git/keep '${file}'\nexit 1\n`, { mode: 0o755 });
       const applied = await release(engine, 'synthesis', (await release(engine, 'synthesis')).preview_hash!);
       expect(applied.outcome_items).toEqual(released({ retired: 4, file_holds: OLD.map(slug => expect.stringContaining(slug)) }));
       expect(readFileSync(file, 'utf8')).toBe(before);
