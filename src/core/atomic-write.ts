@@ -41,6 +41,7 @@ import { createHash, randomUUID } from 'crypto';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { assertManagedFilesystemWrite } from './persistence/filesystem-guard.ts';
 import { flushDirectory } from './fs-durable.ts';
+import { assertNotLossyRewrite } from './lossy-rewrite.ts';
 import { StorageAlreadyExistsError } from './storage.ts';
 
 export interface AtomicWriteOpts {
@@ -126,6 +127,7 @@ export function validateAtomicStagingPath(filePath: string, stagingPath: string)
 
 export function atomicWriteFileSync(filePath: string, content: string | Uint8Array, opts?: AtomicWriteOpts): void {
   assertManagedFilesystemWrite(filePath);
+  assertNotLossyRewrite(filePath, content);
   if (opts?.stagingPath) validateAtomicStagingPath(filePath, opts.stagingPath);
   const tmpPath = opts?.stagingPath ?? atomicStagingPath(filePath);
   const buf = typeof content === 'string' ? Buffer.from(content, 'utf-8') : Buffer.from(content);

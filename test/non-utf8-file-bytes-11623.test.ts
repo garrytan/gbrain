@@ -20,6 +20,7 @@ import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { writePageThrough } from '../src/core/write-through.ts';
 import { writeFactsToFence } from '../src/core/facts/fence-write.ts';
 import { forgetFactInFence } from '../src/core/facts/forget.ts';
+import { connectorFactsSession, retireFactsFromPage } from '../src/core/facts/retire.ts';
 import { writeTimelineEntryThrough } from '../src/core/timeline-write-through.ts';
 import { addTakeToPage } from '../src/core/takes-write.ts';
 import { applyProposalAction } from '../src/core/facts/proposal-supersede.ts';
@@ -314,22 +315,42 @@ each('managed: importing a UTF-8 file from another folder does not replace a fil
   expect(f.bytes('plain').toString('utf8')).toContain('Rewritten.');
 });
 
-each('unmanaged: a fact superseded on a page whose file is not UTF-8 stays superseded after facts are extracted again', async engine => {
-  const f = await fixture(engine, false, { menu: note('Menu'), low: note('Low'), plain: note('Plain') });
+each('unmanaged: a fact on a page whose file is not UTF-8 is superseded or retired only once the file can record it', async engine => {
+  const f = await fixture(engine, false, { menu: note('Menu'), item: note('Item'), plain: note('Plain') });
   const old = await factOnResavedNote(f, 'menu', 'The kitchen opens at noon');
   const next = await writeFactsToFence(engine, target(f, 'plain'), [FACT('The kitchen opens at one')]);
-  expect(await forgetFactInFence(engine, old.id, { sourceId: f.id, supersededBy: { rowNum: null, factId: next.ids[0]! } })).toMatchObject({ ok: true, warning: expect.stringContaining('file_not_utf8') });
-  await runExtractFacts(engine, { sourceId: f.id, slugs: ['menu'] });
-  const active = (fact: string) => engine.executeRaw('SELECT id FROM facts WHERE source_id=$1 AND fact=$2 AND expired_at IS NULL', [f.id, fact]);
-  expect(await active('The kitchen opens at noon')).toEqual([]);
-  expect(f.bytes('menu').equals(old.original)).toBe(true);
+  const item = await factOnResavedNote(f, 'item', 'The terrace opens in May');
+  await engine.executeRaw('UPDATE facts SET source_session=$2 WHERE id=$1', [item.id, connectorFactsSession(f.id, 'item')]);
+  const supersede = () => forgetFactInFence(engine, old.id, { sourceId: f.id, supersededBy: { rowNum: null, factId: next.ids[0]! } });
+  const retire = () => retireFactsFromPage(engine, { sourceId: f.id, slug: 'item', reason: 'changed upstream', managed: false });
+  const active = async () => (await engine.executeRaw<{ fact: string }>("SELECT fact FROM facts WHERE source_id=$1 AND expired_at IS NULL AND fact <> 'The kitchen opens at one' ORDER BY fact", [f.id])).map(r => r.fact);
+  // An ordinary sync reads the row back from the file, so an expiry the file does not record would not last.
+  const again = async () => { await engine.executeRaw('UPDATE pages SET content_hash=$2 WHERE source_id=$1', [f.id, 'stale']); await f.sync(); await runExtractFacts(engine, { sourceId: f.id, slugs: ['menu', 'item'] }); };
 
-  // Extraction reads a lone fence below the timeline too.
+  expect(await supersede()).toMatchObject({ ok: false, path: 'file_not_utf8', warning: expect.stringContaining('stays active') });
+  expect(await retire()).toMatchObject({ retired: 0, failed: 1 });
+  expect(await active()).toEqual(['The kitchen opens at noon', 'The terrace opens in May']);
+  await again();
+  expect(await active()).toEqual(['The kitchen opens at noon', 'The terrace opens in May']);
+  expect([f.bytes('menu').equals(old.original), f.bytes('item').equals(item.original)]).toEqual([true, true]);
+
+  for (const [slug, original] of [['menu', old.original], ['item', item.original]] as const) writeFileSync(f.path(slug), original.toString('latin1'));
+  commit(f.root); await f.sync();
+  await engine.executeRaw('UPDATE facts SET source_session=$2 WHERE id=$1', [item.id, connectorFactsSession(f.id, 'item')]);
+  expect(await supersede()).toMatchObject({ ok: true, path: 'fence' });
+  expect(await retire()).toMatchObject({ retired: 1, failed: 0 });
+  commit(f.root); await again();
+  expect(await active()).toEqual([]);
+});
+
+each('unmanaged: a withdrawal of a fact below the timeline of a page whose file is not UTF-8 is struck in the stored page', async engine => {
+  const f = await fixture(engine, false, { low: note('Low') });
   const low = await factOnResavedNote(f, 'low', 'The terrace opens in May', text => { const at = text.indexOf('## Facts'); return `${text.slice(0, at)}<!-- timeline -->\n\n- **2026-12-01** | Tasting\n\n${text.slice(at)}`; });
-  expect((await engine.getPage('low', { sourceId: f.id }))!.timeline).toContain('The terrace opens in May');
-  expect(await forgetFactInFence(engine, low.id, { sourceId: f.id, supersededBy: { rowNum: null, factId: next.ids[0]! } })).toMatchObject({ ok: true });
+  expect((await engine.getPage('low', { sourceId: f.id }))!.timeline).toContain('| The terrace opens in May');
+  expect(await forgetFactInFence(engine, low.id, { sourceId: f.id })).toMatchObject({ ok: true, warning: expect.stringContaining('file_not_utf8') });
+  expect((await engine.getPage('low', { sourceId: f.id }))!.timeline).toContain('~~The terrace opens in May~~');
   await runExtractFacts(engine, { sourceId: f.id, slugs: ['low'] });
-  expect(await active('The terrace opens in May')).toEqual([]);
+  expect(await engine.executeRaw('SELECT id FROM facts WHERE source_id=$1 AND expired_at IS NULL', [f.id])).toEqual([]);
   expect(f.bytes('low').equals(low.original)).toBe(true);
 });
 

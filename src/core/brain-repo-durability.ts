@@ -44,6 +44,7 @@ import { ensureGbrainHome, resolveGbrainHome } from './gbrain-home.ts';
 import { binaryOnPath } from './execution-env.ts';
 import { loadFilingRules, type FilingRulesDoc } from './filing-audit.ts';
 import { classifyGitCheckout } from './git-checkout.ts';
+import { fileNotUtf8 } from './file-encoding.ts';
 import { OperationError, opError } from './ops/contract.ts';
 import { readFix } from './ops/op-fix.ts';
 // Bundled into the --compile binary as the fallback taxonomy for repos that
@@ -508,8 +509,7 @@ function patchResolverFile(repoPath: string, dryRun: boolean, managed?: { source
   const block = renderManagedBlock(repoPath, managed);
   const name = relative(repoPath, target) || target;
 
-  let current = '';
-  if (existsSync(target)) current = readFileSync(target, 'utf-8');
+  const current = existsSync(target) ? readFileSync(target, 'utf-8') : '';
 
   let next: string;
   const b = current.indexOf(AGENTS_BEGIN);
@@ -525,6 +525,7 @@ function patchResolverFile(repoPath: string, dryRun: boolean, managed?: { source
     next = current.replace(/\s*$/, '') + '\n\n' + block + '\n';
   }
 
+  if (next.includes('\uFFFD') && fileNotUtf8(target)) return { status: 'needs_attention', detail: `${name} is not UTF-8 text, so it was left unchanged; save it as UTF-8, then run this again to add the durability rules` };
   if (dryRun) return { status: 'fixed', detail: `${name}: would write durability rules (dry-run)` };
   writeFileSync(target, next);
   return { status: 'fixed', detail: `${name}: durability rules written` };
@@ -574,12 +575,8 @@ export function ensureExcluded(repoPath: string, relPath: string): void {
   const exclude = gitDirPath(repoPath, 'info/exclude');
   try {
     mkdirSync(dirname(exclude), { recursive: true });
-    let body = existsSync(exclude) ? readFileSync(exclude, 'utf-8') : '';
-    if (!body.split('\n').some(l => l.trim() === relPath)) {
-      if (body.length && !body.endsWith('\n')) body += '\n';
-      body += `${relPath}\n`;
-      writeFileSync(exclude, body);
-    }
+    const body = existsSync(exclude) ? readFileSync(exclude, 'utf-8') : '';
+    if (!body.split('\n').some(l => l.trim() === relPath)) appendFileSync(exclude, `${body && !body.endsWith('\n') ? '\n' : ''}${relPath}\n`);
   } catch { /* best-effort */ }
 }
 
@@ -601,7 +598,7 @@ function installLocalHook(repoPath: string, dryRun: boolean): { status: StepStat
       return { status: 'fixed', detail: `refreshed ${relative(repoPath, hookPath)}` };
     }
     // Foreign post-commit hook present — back it up, then install ours.
-    if (!dryRun) writeFileSync(hookPath + '.bak', cur);
+    if (!dryRun) writeFileSync(hookPath + '.bak', readFileSync(hookPath));
   }
   if (dryRun) return { status: 'fixed', detail: `would install ${relative(repoPath, hookPath)} (dry-run)` };
   mkdirSync(dir, { recursive: true });

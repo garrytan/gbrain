@@ -16,6 +16,7 @@
 import { assertLegacySkillFilesystemWrite, confinedSkillChildWrite } from './writer-guard.ts';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'fs';
 import { join } from 'path';
+import { isUtf8 } from 'node:buffer';
 
 import {
   enumerateScaffoldEntries,
@@ -247,7 +248,7 @@ function applyOne(
   if (aBuf.equals(bBuf)) {
     return { ...base, status: 'identical' };
   }
-  if (aBuf.includes(0) || bBuf.includes(0)) {
+  if (aBuf.includes(0) || bBuf.includes(0) || !isUtf8(bBuf)) {
     return { ...base, status: 'binary_skip' };
   }
 

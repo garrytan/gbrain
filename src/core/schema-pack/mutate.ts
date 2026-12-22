@@ -52,6 +52,7 @@ import {
 } from 'node:fs';
 import { extname, join } from 'node:path';
 import { gbrainPath } from '../config.ts';
+import { assertNotLossyRewrite } from '../lossy-rewrite.ts';
 import { computeManifestSha8, parseSchemaPackManifest } from './manifest-v1.ts';
 import type {
   PackLinkType,
@@ -292,6 +293,7 @@ function emitYamlMapping(obj: Record<string, unknown>, indent: number): string {
 
 /** Write `body` to `path` atomically via .tmp + fsync + rename. */
 function writeAtomic(path: string, body: string): void {
+  assertNotLossyRewrite(path, body);
   const tmpPath = `${path}.tmp.${process.pid}.${Date.now()}`;
   let fd = -1;
   try {

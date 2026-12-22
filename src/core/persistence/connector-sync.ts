@@ -306,10 +306,8 @@ async function connectorFileTarget(engine: BrainEngine, row: Pick<WriteRequest, 
     `The file for ${row.slug} would resolve outside the registered root of ${row.source_id}, so nothing was written. Check the root with gbrain sources writer status --source ${row.source_id} --json before syncing again.`,
     { fix: ownerStatusFix(row.source_id, 'Shows the registered canonical root the connector file must stay inside.') });
   const before = persistenceFileHash(path);
-  if (before && content !== null && before !== sha256(content)) {
-    if (fileNotUtf8(path)) throw fileNotUtf8Refusal(row.slug, row.source_id);
-    throw new OperationError('source_changed', 'An unindexed file already occupies the canonical page path.', 'Import the file before replacing it.');
-  }
+  if (before && content !== null && before !== sha256(content)) throw fileNotUtf8(path) ? fileNotUtf8Refusal(row.slug, row.source_id)
+    : new OperationError('source_changed', 'An unindexed file already occupies the canonical page path.', 'Import the file before replacing it.');
   return { path, root, content, expectedBeforeHash: before };
 }
 

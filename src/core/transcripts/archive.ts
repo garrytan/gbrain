@@ -45,6 +45,7 @@ import { BULK_CONFIG_EXCLUDED_PREFIX } from '../config-snapshot.ts';
 import type { Action } from '../agent-output.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { importFromContent } from '../import-file.ts';
+import { FILE_NOT_UTF8, fileNotUtf8, fileNotUtf8Token } from '../file-encoding.ts';
 import { embedStalePages } from '../embed-stale.ts';
 import { embedBatchWithBackoff } from '../embed-retry.ts';
 import { currentEmbeddingSignature } from '../embedding.ts';
@@ -1271,6 +1272,12 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
     if (recheck) await recheck();
     const root = target.root!;
     const paths: string[] = [];
+    for (const w of writes) {
+      const unreadable = [...w.parts.map(p => p.slug), ...w.staleSlugs].find(slug => fileNotUtf8(join(root, slug + '.md')));
+      if (unreadable) Object.assign(w.outcome, { status: 'error', code: FILE_NOT_UTF8, message: fileNotUtf8Token(unreadable, sourceId, 'this day waits') });
+    }
+    writes = writes.filter(w => w.outcome.code !== FILE_NOT_UTF8);
+    if (!writes.length) return;
     for (const w of writes) {
       for (const part of w.parts) {
         const file = join(root, part.slug + '.md');

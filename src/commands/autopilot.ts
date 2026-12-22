@@ -57,6 +57,7 @@ import { readHostBun } from '../core/bun-floor.ts';
 import { detectInstallMethod, readInstallTargetFloor } from './upgrade.ts';
 import { evaluateQuietHours } from '../core/minions/quiet-hours.ts';
 import { inspectLock } from '../core/db-lock.ts';
+import { assertCrontabReadable, assertNotLossyRewrite } from '../core/lossy-rewrite.ts';
 import { relativeSourceLocalPathSkipWarning } from '../core/sources-load.ts';
 import { installRepoFallback } from './autopilot/install-repo.ts';
 // Path helpers live in a LEAF core module so other commands (gbrain migrate)
@@ -1275,6 +1276,7 @@ echo \$! > ${shellQuote(pidPath)}
         // Backup before edit
         const stamp = new Date().toISOString().replace(/[:.]/g, '-');
         const bakPath = `${candidate}.bak.${stamp}`;
+        assertNotLossyRewrite(candidate, existing);
         writeFileSync(bakPath, existing);
         const snippet = `\n${marker}\nbash ${scriptPath}\n`;
         writeFileSync(candidate, existing.trimEnd() + snippet);
@@ -1294,6 +1296,7 @@ function installCrontab(wrapperPath: string, home: string, job: AutopilotJob) {
   const cronLine = `*/5 * * * * ${shellQuote(wrapperPath)} >> ${shellQuote(job.logPath)} 2>&1${job.cronMarker ? ` ${job.cronMarker}` : ''}`;
   try {
     let existing = execSync('crontab -l 2>/dev/null || true', { encoding: 'utf-8' });
+    assertCrontabReadable(existing);
     // A line of this brain is stale when it predates the brain's marker (a
     // pre-#5195 shared line) or runs a wrapper that is not this brain's
     // current one (the brain moved): either is replaced, never duplicated.
@@ -1431,6 +1434,7 @@ export function uninstallDaemon() {
   // --target linux-cron` on a different machine that now has the crontab).
   try {
     const existing = execSync('crontab -l 2>/dev/null || true', { encoding: 'utf-8' });
+    assertCrontabReadable(existing);
     const lines = existing.split('\n');
     const filtered = lines.filter(l => !cronLineBelongsToBrain(l, job));
     if (filtered.length !== lines.length) {

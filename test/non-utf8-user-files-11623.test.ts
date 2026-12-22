@@ -1,0 +1,176 @@
+/**
+ * #11623, outside brain pages: gbrain keeps its own block or lines in files the user writes (AGENTS.md, CLAUDE.md, Memory.md,
+ * a shell start file, .gitignore) and rewrites day pages of the conversation archive. A file saved as Windows-1252 or Latin-1
+ * keeps every byte: the writer says the file is not UTF-8 and leaves it, or adds its lines without reading the rest back.
+ */
+import { afterAll, afterEach, beforeAll, expect, spyOn, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { atomicWriteFileSync } from '../src/core/atomic-write.ts';
+import { atomicWriteTextFile } from '../src/core/bootstrap/atomic-write.ts';
+import { repairWritebackContract } from '../src/core/bootstrap/contract.ts';
+import { installAmbientWritebackBlockAt, stripAmbientWritebackBlockAt } from '../src/core/bootstrap/instructions-block.ts';
+import { ensureExcluded, patchManagedDurabilityBlock } from '../src/core/brain-repo-durability.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { brainFirstTargetAt, syncBrainFirst } from '../src/core/setup/brain-first.ts';
+import { applyScaffold } from '../src/core/skillify/generator.ts';
+import { atomicWrite } from '../src/core/skillopt/apply-edits.ts';
+import { runMigrateFence } from '../src/core/skillpack/migrate-fence.ts';
+import { runScrubLegacy } from '../src/core/skillpack/scrub-legacy.ts';
+import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
+import { manageGitignore } from '../src/commands/sync/gitignore.ts';
+import { runProfileExport } from '../src/commands/profile-export.ts';
+import { writeBrainPage } from '../src/core/brain-writer.ts';
+import { BOOTSTRAP_MARKER, stripBootstrapLines } from '../src/commands/autopilot/jobs.ts';
+import { installSchedule } from '../src/commands/maintain-schedule.ts';
+import { conversation, staticReader } from './helpers/transcript-archive.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const LINE = 'Réponds en français, même au café.';
+const latin1 = (text: string) => Buffer.from(text, 'latin1');
+let dir: string, n = 0;
+beforeAll(() => { dir = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-11623-files-'))); });
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+const spies: Array<{ mockRestore(): void }> = [];
+afterEach(() => { while (spies.length) spies.pop()!.mockRestore(); });
+/** A new folder holding `files`, each saved as Latin-1. */
+function folder(files: Record<string, string>): string {
+  const root = join(dir, `w${++n}`);
+  mkdirSync(root);
+  for (const [name, text] of Object.entries(files)) { mkdirSync(dirname(join(root, name)), { recursive: true }); writeFileSync(join(root, name), latin1(text)); }
+  return root;
+}
+const bytes = (root: string, name: string) => readFileSync(join(root, name));
+const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+test('the atomic writers refuse text read from a file that is not UTF-8, and still replace it with text that keeps none of it', () => {
+  const root = folder({ 'a.md': LINE });
+  const path = join(root, 'a.md'), decoded = readFileSync(path, 'utf8');
+  for (const write of [atomicWriteFileSync, atomicWriteTextFile, atomicWrite]) {
+    expect(() => write(path, `${decoded}\nmore\n`)).toThrow('not UTF-8 text');
+    expect(readFileSync(path).equals(latin1(LINE))).toBe(true);
+    expect(readdirSync(root)).toEqual(['a.md']);
+    write(path, 'new\n');
+    expect(readFileSync(path, 'utf8')).toBe('new\n');
+    write(path, 'a literal \uFFFD\n'); write(path, 'a literal \uFFFD stays\n');
+    expect(readFileSync(path, 'utf8')).toBe('a literal \uFFFD stays\n');
+    writeFileSync(path, latin1(LINE));
+  }
+});
+
+const RESOLVER = `# Agents\n\n${LINE}\n\n<!-- gbrain:skillpack:begin -->\n\n<!-- gbrain:skillpack:manifest cumulative-slugs="demo" version="0.32.0" -->\n\n| Trigger | Skill |\n|---------|-------|\n| "demo" | \`skills/demo/SKILL.md\` |\n\n<!-- gbrain:skillpack:end -->\n`;
+const SKILL = '---\nname: demo\ntriggers:\n  - "demo"\n---\n# demo\n';
+const INSTRUCTIONS: Array<[string, string, Record<string, string>, (root: string) => unknown]> = [
+  ['gbrain bootstrap contract --repair', 'AGENTS.md', { 'AGENTS.md': `# Rules\n\n${LINE}\n` }, root => repairWritebackContract(root)],
+  ['the ambient write-back block', 'CLAUDE.md', { 'CLAUDE.md': `${LINE}\n` }, root => installAmbientWritebackBlockAt(join(root, 'CLAUDE.md'), 'Body')],
+  ['gbrain skillpack migrate-fence', 'AGENTS.md', { 'AGENTS.md': RESOLVER, 'skills/demo/SKILL.md': SKILL }, root => runMigrateFence({ targetWorkspace: root, gbrainRoot: null })],
+  ['gbrain skillpack scrub-legacy-fence-rows', 'AGENTS.md', { 'AGENTS.md': `${LINE}\n\n| "demo" | \`skills/demo/SKILL.md\` |\n`, 'skills/demo/SKILL.md': SKILL }, root => runScrubLegacy({ targetWorkspace: root })],
+  ['gbrain skillify scaffold', 'AGENTS.md', { 'AGENTS.md': `${LINE}\n` }, root => applyScaffold({ files: [{ path: join(root, 'skills/new/SKILL.md'), kind: 'new', content: SKILL }], resolverFile: join(root, 'AGENTS.md'), resolverAppend: '\n| "new" | `skills/new/SKILL.md` |\n' })],
+  ['the page writer', 'page.md', { 'page.md': `${LINE}\n` }, root => writeBrainPage(join(root, 'page.md'), `---\ntitle: Page\n---\n${readFileSync(join(root, 'page.md'), 'utf8')}`, { sourcePath: root })],
+];
+for (const [name, file, files, write] of INSTRUCTIONS) test(`${name} leaves a file that is not UTF-8 unchanged and says so; the same file in UTF-8 is written`, () => withEnv({ GBRAIN_HOME: join(dir, 'home') }, () => {
+  const root = folder(files);
+  const before = readdirSync(root, { recursive: true }).sort();
+  expect(() => write(root)).toThrow('Save it as UTF-8');
+  expect(bytes(root, file).equals(latin1(files[file]!))).toBe(true);
+  expect(readdirSync(root, { recursive: true }).sort()).toEqual(before);
+  writeFileSync(join(root, file), files[file]!);
+  write(root);
+  expect(bytes(root, file).toString()).not.toBe(files[file]);
+  expect(bytes(root, file).toString()).toContain(LINE);
+}));
+
+test('removing the ambient write-back block keeps a file saved as Latin-1 since the block was added', () => {
+  const root = folder({ 'CLAUDE.md': '' }), path = join(root, 'CLAUDE.md');
+  writeFileSync(path, `${LINE}\n`);
+  installAmbientWritebackBlockAt(path, 'Body');
+  const resaved = latin1(readFileSync(path, 'utf8').replaceAll(/[^\x00-\xff]/g, '-'));
+  writeFileSync(path, resaved);
+  expect(() => stripAmbientWritebackBlockAt(path)).toThrow('not UTF-8 text');
+  expect(readFileSync(path).equals(resaved)).toBe(true);
+});
+
+test('setup reports the instructions file it left alone', () => withEnv({ GBRAIN_HOME: join(dir, 'home') }, () => {
+  const root = folder({ 'CLAUDE.md': `${LINE}\n` }), path = join(root, 'CLAUDE.md');
+  const sync = () => syncBrainFirst({ target: brainFirstTargetAt('claude-code', path), access: { kind: 'mcp', server: 'gbrain' }, decision: { value: 'accepted', source: 'flag' }, writer: 'test', dryRun: false });
+  expect(sync()).toMatchObject({ action: 'preserve', detail: expect.stringContaining('not UTF-8 text') });
+  expect(readFileSync(path).equals(latin1(`${LINE}\n`))).toBe(true);
+  writeFileSync(path, `${LINE}\n`);
+  expect(sync().action).toBe('write');
+}));
+
+test('a brain repository keeps the bytes of its rules, .gitignore and exclude files', () => {
+  const root = folder({ 'AGENTS.md': `${LINE}\n`, '.gitignore': '# été\nbuild/', 'gbrain.yml': 'storage:\n  db_only:\n    - media/\n' });
+  git(root, 'init', '-q');
+  expect(patchManagedDurabilityBlock(root, 'example', false)).toMatchObject({ status: 'needs_attention', detail: expect.stringContaining('not UTF-8 text') });
+  expect(bytes(root, 'AGENTS.md').equals(latin1(`${LINE}\n`))).toBe(true);
+  manageGitignore(root);
+  expect(bytes(root, '.gitignore').equals(latin1('# été\nbuild/\n\n# Auto-managed by gbrain (db_only directories)\n/media/\n'))).toBe(true);
+  writeFileSync(join(root, '.git/info/exclude'), latin1('# été'));
+  ensureExcluded(root, '.githooks/post-commit');
+  expect(bytes(root, '.git/info/exclude').equals(latin1('# été\n.githooks/post-commit\n'))).toBe(true);
+});
+
+test('removing autopilot keeps a shell start file that is not UTF-8, and a schedule keeps a crontab that is not', async () => {
+  const start = 'hooks/bootstrap/ensure-services.sh', text = `# ${LINE}\n${BOOTSTRAP_MARKER}\nbash /opt/example/start.sh\n`;
+  const root = folder({ [start]: text });
+  spies.push(spyOn(console, 'log').mockImplementation(() => {}), spyOn(console, 'error').mockImplementation(() => {}));
+  const strip = () => withEnv({ OPENCLAW_HOME: root, HOME: root }, () => stripBootstrapLines('/opt/example/start.sh'));
+  expect(await strip()).toBe(0);
+  expect(bytes(root, start).equals(latin1(text))).toBe(true);
+  expect(readdirSync(dirname(join(root, start)))).toEqual(['ensure-services.sh']);
+  writeFileSync(join(root, start), text);
+  expect(await strip()).toBe(1);
+  expect(bytes(root, start).toString()).toBe(`# ${LINE}\n`);
+
+  let table = latin1(`# ${LINE}\n`);
+  const run = async (argv: string[]) => { if (argv[1] !== '-l') table = readFileSync(argv[1]!); return { status: 0, stdout: argv[1] === '-l' ? table.toString('utf8') : '', stderr: '' }; };
+  const schedule = () => installSchedule('linux-cron', { platform: 'linux', executionEnv: 'local', home: root, dir: root, names: { label: 'example', unit: 'example', cronMarker: '# example' }, gbrainCommand: ['gbrain'], run, systemdBooted: false } as never);
+  expect((await schedule()).error).toContain('not UTF-8');
+  expect(table.equals(latin1(`# ${LINE}\n`))).toBe(true);
+  table = Buffer.from(`# ${LINE}\n`);
+  expect((await schedule()).error).toBeUndefined();
+  expect(table.toString()).toStartWith(`# ${LINE}\n`);
+});
+
+test('gbrain profile export --into keeps a Memory.md that is not UTF-8', async () => {
+  const root = folder({ 'Memory.md': `# Mémoire\n\n- ${LINE}\n` }), path = join(root, 'Memory.md');
+  const profile = { entity: { slug: 'memory/owner', basis: 'reserved_page' }, constraints: [], preferences: [], relationships: [], withheld: 0,
+    facets: [{ fact_id: '1', source_id: 'default', facet: 'diet', claim: 'Eats vegetarian', provenance: 'told me', content_origin: 'user_said', valid_from: '2026-11-01T00:00:00.000Z', visibility: 'world', confidence: 1 }] };
+  const run = () => runProfileExport(['--for', 'muse', '--into', path], (async () => ({ profile })) as never);
+  spies.push(spyOn(console, 'log').mockImplementation(() => {}), spyOn(console, 'error').mockImplementation(() => {}), spyOn(process.stdout, 'write').mockImplementation((() => true) as never));
+  await expect(run()).rejects.toThrow('not UTF-8 text');
+  expect(readFileSync(path).equals(latin1(`# Mémoire\n\n- ${LINE}\n`))).toBe(true);
+  expect(readdirSync(root)).toEqual(['Memory.md']);
+  writeFileSync(path, `# Mémoire\n\n- ${LINE}\n`);
+  await run();
+  expect(readFileSync(path, 'utf8')).toContain(LINE);
+  expect(readFileSync(path, 'utf8')).toContain('Eats vegetarian');
+});
+
+test('the conversation archive keeps a day page that is not UTF-8, names it, writes the other days, and catches up once it is', async () => {
+  const engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema();
+  try {
+    const root = folder({}); git(root, 'init', '-q');
+    await engine.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES('conversations','conversations',$1,'{}')", [root]);
+    await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC'); await setArchiveEnabled(engine, true);
+    const archive = (more: Array<['user', string, string]>) => withEnv({ GBRAIN_HOME: join(dir, 'home') }, () => runTranscriptArchive(engine, { mode: 'backfill', from: '2026-11-08', to: '2026-11-09', now: new Date('2026-11-12T00:00:00Z'),
+      readers: [staticReader('codex', [conversation('codex', 'codex-example-1', [['user', '2026-11-08T08:00:00.000Z', 'plan the garden'], ['user', '2026-11-09T09:00:00.000Z', 'and the beans?'], ...more])])],
+      commitPaths: async () => {}, syncSource: async () => {} }));
+    expect((await archive([])).errors).toEqual([]);
+    const pages = (readdirSync(root, { recursive: true }) as string[]).filter(p => p.includes('codex') && p.endsWith('.md'));
+    const [first, second] = ['2026-11-08', '2026-11-09'].map(day => join(root, pages.find(p => p.includes(day))!));
+    const edited = latin1(`${readFileSync(first!, 'latin1')}\n${LINE}\n`);
+    writeFileSync(first!, edited);
+    const more: Array<['user', string, string]> = [['user', '2026-11-08T10:00:00.000Z', 'plant the peas'], ['user', '2026-11-09T10:00:00.000Z', 'water the beans']];
+    const held = await archive(more);
+    expect(readFileSync(first!).equals(edited)).toBe(true);
+    expect(JSON.stringify(held)).toContain('file_not_utf8');
+    expect(readFileSync(second!, 'utf8')).toContain('water the beans');
+    writeFileSync(first!, edited.toString('latin1'));
+    expect(JSON.stringify(await archive(more))).not.toContain('file_not_utf8');
+    expect(readFileSync(first!, 'utf8')).toContain('plant the peas');
+  } finally { await engine.disconnect(); }
+}, 120_000);

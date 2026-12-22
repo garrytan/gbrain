@@ -23,6 +23,7 @@ import {
   type ScaffoldVars,
 } from './templates.ts';
 import { findResolverFile, RESOLVER_FILENAMES_LABEL } from '../resolver-filenames.ts';
+import { assertNotLossyRewrite } from '../lossy-rewrite.ts';
 
 export interface ScaffoldPlan {
   files: Array<{ path: string; kind: 'new' | 'overwrite' | 'append'; content: string }>;
@@ -200,7 +201,10 @@ export function applyScaffold(plan: Omit<ScaffoldPlan, 'skipped'>): void {
 /** A new file is created exclusively, so two scaffolds of one name never overwrite each other; --force overwrites. */
 function writeScaffoldFiles(plan: Omit<ScaffoldPlan, 'skipped'>): void {
   for (const f of plan.files) assertLegacySkillFilesystemWrite(f.path);
-  if (plan.resolverFile && plan.resolverAppend !== null) assertLegacySkillFilesystemWrite(plan.resolverFile);
+  if (plan.resolverFile && plan.resolverAppend !== null) {
+    assertLegacySkillFilesystemWrite(plan.resolverFile);
+    if (existsSync(plan.resolverFile)) assertNotLossyRewrite(plan.resolverFile, readFileSync(plan.resolverFile, 'utf-8'));
+  }
   let current = '';
   const created: string[] = [];
   try {

@@ -13,6 +13,7 @@ import { EXPORT_FORMATS, EXPORT_PRESET_FORMAT, INSTRUCTION_BOXES, isFacetFilter,
 import { PROFILE_CLAIM_CAP, type ProfileBlock, type ProfileFact } from '../core/profile/read.ts';
 import type { ImportCall } from '../core/profile/import-run.ts';
 import { opError } from '../core/ops/contract.ts';
+import { fileNotUtf8 } from '../core/file-encoding.ts';
 import { replaceSignedStorageLinks } from '../core/signed-storage-links.ts';
 import { writeJsonDocument } from '../core/cli-force-exit.ts';
 
@@ -106,6 +107,10 @@ const instructionsTarget = (f: Pick<ExportFlags, 'preset'>): 'chatgpt' | 'grok' 
  * file changed after it was read.
  */
 function writeWhole(path: string, text: string, before: string, ownerOnly: boolean): void {
+  if (text.includes('\uFFFD') && fileNotUtf8(path)) {
+    throw opError('invalid_params', `profile export: ${path} is not UTF-8 text (often a Windows-1252 or Latin-1 save), so it was left as it is: rewriting it would lose the letters gbrain cannot read.`,
+      'Save the file as UTF-8 in your editor, then export again.');
+  }
   const mode = ownerOnly ? 0o600 : existsSync(path) ? statSync(path).mode & 0o777 : 0o600;
   const tmp = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
   const fd = openSync(tmp, 'wx', 0o600);

@@ -16,6 +16,7 @@ import {
 } from '../../core/autopilot-paths.ts';
 import { errorFor } from '../../core/errors.ts';
 import type { InstallTarget } from '../autopilot.ts';
+import { assertNotLossyRewrite } from '../../core/lossy-rewrite.ts';
 
 export function plistPath(label: string): string {
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- label is grammar-checked by autopilotLaunchdLabel(); HOME is the operator's own
@@ -142,6 +143,7 @@ export function stripBootstrapLines(scriptPath: string): number {
         }
         // Backup before edit
         const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        assertNotLossyRewrite(candidate, content);
         writeFileSync(`${candidate}.bak.${stamp}`, content);
         writeFileSync(candidate, cleaned.join('\n'));
         console.log(`Removed bootstrap marker from: ${candidate}`);

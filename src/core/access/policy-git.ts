@@ -26,6 +26,7 @@ import { readSyncAnchor } from '../sync-anchor.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { execFileBounded } from '../bounded-child-exec.ts';
 import { HARDENED_GIT_ARGS, NO_LAZY_FETCH_ENV, unbornHead } from '../hardened-git.ts';
+import { assertNotLossyRewrite } from '../lossy-rewrite.ts';
 import { acquireCommitLock, checkoutRoot, commitAndPush, COMMIT_LOCK_ENV, type CommitPushResult } from '../git/commit-push.ts';
 import { parsePolicyYaml, rulebookDigest, serializePolicyYaml, type FolderRule, type PolicyProblem } from './folder-rules.ts';
 import { clearPolicyInvalid, coverageRows, getRevision, listRevisions, markPolicyInvalid, proposeRevision, readAccessStore, writeAccessStore, type ProposalResult, type RestampProgress } from './policy.ts';
@@ -242,6 +243,7 @@ export async function commitPolicyFile(root: string, relPath: string, edit: (cur
       const current = existsSync(file) ? readFileSync(file, 'utf8') : null;
       mkdirSync(join(root, POLICY_DIR), { recursive: true });
       const next = edit(current);
+      assertNotLossyRewrite(file, next);
       writeFileSync(file, next);
       try {
         const r = commitAndPush({ repo: root, cwd: root, paths: [file], message });

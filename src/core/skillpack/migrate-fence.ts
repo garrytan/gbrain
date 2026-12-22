@@ -27,6 +27,7 @@ import { join } from 'path';
 import { copyArtifacts, walkSourceDir } from './copy.ts';
 import { findGbrainRoot, loadBundleManifest } from './bundle.ts';
 import { findResolverFile } from '../resolver-filenames.ts';
+import { assertNotLossyRewrite } from '../lossy-rewrite.ts';
 
 const MANAGED_BEGIN = '<!-- gbrain:skillpack:begin -->';
 const MANAGED_END = '<!-- gbrain:skillpack:end -->';
@@ -259,6 +260,7 @@ export function runMigrateFence(opts: MigrateFenceOptions): MigrateFenceResult {
     };
   }
 
+  if (!dryRun) assertNotLossyRewrite(resolverFile, stripFence(content, parsed));
   const { slugs, usedRowFallback } = resolveFenceSlugs(parsed);
 
   // Copy any missing skills additively (uses scaffold's underlying
