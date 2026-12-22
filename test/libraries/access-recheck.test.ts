@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import type { AuthInfo } from '../../src/core/ops/contract.ts';
 import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
 import { hashToken } from '../../src/core/utils.ts';
@@ -66,7 +67,7 @@ for (const backend of testBackends()) {
 
     const mint = async (secret: string, name: string, member: string | null): Promise<string> => (await engine.executeRaw<{ id: string }>(
       "INSERT INTO access_tokens (name, token_hash, scopes, member_id) VALUES ($1, $2, ARRAY['read']::text[], $3) RETURNING id::text AS id", [name, hashToken(secret), member]))[0]!.id;
-    const verify = (secret: string) => new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) }).verifyAccessToken(secret);
+    const verify = async (secret: string) => await new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) }).verifyAccessToken(secret) as unknown as AuthInfo;
     const call = async (auth: unknown, op: string, params: Record<string, unknown>, opts: Record<string, unknown> = {}) => {
       const res = await withEnv({ GBRAIN_HOME: home }, () =>
         dispatchToolCall(engine, op, params, { remote: true, transport: 'http', sourceId: 'default', auth, includeMeta: true, ...opts } as Parameters<typeof dispatchToolCall>[3]));
