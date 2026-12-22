@@ -40,6 +40,7 @@ import {
 } from './mcp-expose-probe.ts';
 // The probes were peeled into `mcp-expose-probe.ts`; the default TCP probe keeps its import site here.
 export { defaultTcpProbe };
+import { exposeRepair, PUBLISH_FLAGS_UNKNOWN } from './mcp-expose-repair.ts';
 import {
   adminTokenPath as adminTokenPathFor, detectServiceTarget, ensureAdminToken, installServeService, launchdBootoutFailed, launchdPlistPath,
   readExposeReceipt, receiptPath as receiptPathFor, renderServeWrapper, resolveServeGbrainCommand, serveCommandArgv,
@@ -1137,8 +1138,9 @@ async function runStatus(d: Resolved, s: Session, opts: ExposeOptions): Promise<
   }
   s.say(`GBrain MCP server (${receipt.mode}) — ${receipt.mcp_url}`);
   for (const c of s.checks) s.say(`  ${c.status.padEnd(8)} ${c.name.padEnd(18)} ${c.detail}`);
-  if (!allOk) s.nextActions.push('gbrain mcp expose --yes');
-  if (!allOk) return s.finish('error', 1, { receipt, reason: 'status_unhealthy' });
+  const repair = exposeRepair(receipt, DEFAULT_EXPOSE_PORT);
+  if (!allOk && repair.command) s.nextActions.push(repair.command);
+  if (!allOk) return s.finish('error', 1, { receipt, reason: 'status_unhealthy', message: repair.message });
   // Spec: --status exits 0 only when EVERYTHING verifies. A pending tailnet
   // certificate is reported as `pending` (not `error`) so callers can tell
   // "wait a minute" from "broken", but it is still a non-zero exit.
@@ -1212,6 +1214,7 @@ async function runStatusWithoutReceipt(d: Resolved, s: Session, opts: ExposeOpti
   else if (lo.serveUnreadable) s.check('tailscale.publish', 'warn', `${describeServeReadFailure(d, lo.serveUnreadable).detail}; a handler for port ${opts.port} could not be checked`);
   if (lo.wrapperExists) { s.check('files', 'warn', `wrapper ${tildify(lo.wrapper, d.home)} exists without a receipt`); found.push(`the wrapper ${tildify(lo.wrapper, d.home)}`); }
   if (found.length === 0) {
+    if (existsSync(receiptPathFor(d.serveDir))) return s.finish('not_exposed', s.json ? 2 : 0, { reason: 'not_exposed', message: `not exposed, and the expose receipt ${tildify(receiptPathFor(d.serveDir), d.home)} can't be read. ${PUBLISH_FLAGS_UNKNOWN}` });
     s.say('not exposed — run: gbrain mcp expose');
     s.nextActions.push('gbrain mcp expose');
     return s.finish('not_exposed', s.json ? 2 : 0, { reason: 'not_exposed' });
@@ -1220,7 +1223,7 @@ async function runStatusWithoutReceipt(d: Resolved, s: Session, opts: ExposeOpti
   s.say(`not exposed, but an interrupted \`gbrain mcp expose\` left these behind (port ${opts.port}): ${found.join('; ')}`);
   s.say(`  Clean up: ${rerun}`);
   s.nextActions.push(rerun);
-  return s.finish('error', 1, { reason: 'leftovers_without_receipt', message: `leftovers without a receipt: ${found.join('; ')} — run ${rerun}` });
+  return s.finish('error', 1, { reason: 'leftovers_without_receipt', message: `leftovers without a receipt: ${found.join('; ')} — run ${rerun}. ${PUBLISH_FLAGS_UNKNOWN}` });
 }
 
 // ---------------------------------------------------------------------------

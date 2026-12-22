@@ -112,7 +112,9 @@ gbrain mcp expose --status --json
   `reason: "leftovers_without_receipt"` (exit 1) → an interrupted run left
   the wrapper, the unit / service or a `:443` handler behind; run the exact
   `gbrain mcp expose --remove --yes …` line from `next_actions` (it carries
-  `--force` only when a handler stands alone), then Phase 2.
+  `--force` only when a handler stands alone), then Phase 2. If the user had
+  published before, ask which flags they used (`message` lists them) and pass
+  the same ones; the defaults can publish more than they chose.
 - The brain is already reachable over HTTPS by other means (an existing
   `serve --http` behind ngrok / a reverse proxy, or a brain hosted elsewhere) →
   do NOT run `gbrain mcp expose`. Go straight to hosted access: choose the
@@ -184,7 +186,7 @@ Relay every prompt the command surfaces:
 | `tailscale_missing` (exit 1, `--no-install`) / `tailscale_unsupported_platform` / `tailscale_install_failed` (exit 1) | Tailscale is not installed and was not (or could not be) installed. Relay the printed install command or `https://tailscale.com/download`, have the user sign in, then re-run |
 | `tailscale_publish_unconfirmed` (exit 1) — `serve --bg` exited 0 but the re-read shows no handler (or could not be read) | Run `tailscale serve status`; `gbrain mcp expose --remove --yes` clears a handler for the port without a receipt (`--force` when no wrapper or service of gbrain's exists yet), then re-run |
 | `service_install_failed` (exit 1) | The handler IS published and the receipt written with `service.state: stopped`. Read the error and `~/.gbrain/serve/serve.err`, fix, re-run; or `gbrain mcp expose --remove --yes` |
-| `status_unhealthy` (`--status`, exit 1) | A named check failed (`tailscale.publish`, `service`, `verify.local`); apply that row, then `gbrain mcp expose --yes` repairs |
+| `status_unhealthy` (`--status`, exit 1) | A named check failed (`tailscale.publish`, `service`, `verify.local`); apply that row, then run the exact `gbrain mcp expose … --yes` line from `next_actions`; it repeats the settings the user published with. No such line → `message` names the flags the receipt doesn't hold: ask the user what they used, never publish with the defaults instead |
 | `recovered_without_receipt` (`--remove`, exit 0) | The receipt-less recovery finished: report what was removed and what was left (the admin token stays) |
 
 Never work around a classified error by editing Tailscale state by hand;
