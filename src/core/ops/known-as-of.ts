@@ -186,8 +186,14 @@ export async function getVersionsKnownAsOf(ctx: OperationContext, p: Record<stri
   const owner = await ownerPageRule(ctx);
   const sourceId = await targetSource(ctx, p, 'get_versions', owner);
   const wantBody = p.include_body === true;
-  const read = await readAsCaller(ctx, { sourceId, slug, at, history: true, withBodies: wantBody || p.diff === true ? true : owner !== null ? 'frontmatter' : false }, true, owner);
-  const intervals = await readable(ctx, read, read.intervals, p.min_trust, owner);
+  const metadata = !wantBody && p.diff !== true;
+  const read = await readAsCaller(ctx, { sourceId, slug, at, history: true, withBodies: !metadata ? true : appliesRemoteReadPolicy(ctx.remote) ? 'frontmatter' : false }, true, owner);
+  let intervals = await readable(ctx, read, read.intervals, p.min_trust, owner);
+  // A version's own readers are in its frontmatter, which is read to judge the interval; only the owner gets it in a list without bodies.
+  if (metadata && owner === null && appliesRemoteReadPolicy(ctx.remote)) {
+    const admitted = new Set(intervals.map(i => i.event.id));
+    intervals = (await readPageAtTime(ctx.engine, { sourceId, slug, at, history: true, withBodies: false })).intervals.filter(i => admitted.has(i.event.id));
+  }
   if (!intervals.length) throw pageNotFoundError(ctx, slug, { includeDeleted: true, sourceIdParam: sourceId });
   const inlineMax = await inlineBodyBytes(ctx);
   const views = await Promise.all(intervals.map(async (i, n) => {

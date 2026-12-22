@@ -523,6 +523,9 @@ calendar pages."*
   - `gbrain restore <slug> --source-id <id>` brings a hidden page back
     earlier. Without the managed writer add `--detach`: the page then lives in
     the database only.
+  - An older gbrain on the same database purges hidden pages after 72 hours
+    even while their mail is in Gmail. Upgrade every machine, or run
+    `gbrain config set purge.retention_hours 876000` until you have.
 - **A message you removed can stay in the page's history.** When a page has
   additions, sync writes the remaining mail onto it, so the removed message
   leaves the page, its file and search. The page's earlier version still has

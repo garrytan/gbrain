@@ -19,6 +19,7 @@ import { hasScope } from '../scope.ts';
 import { viewedEngine } from './switches.ts';
 import { ownerOnlyPresentSql, ownerOnlySourceSql, ownerOnlySourcesPresent, sourceIsOwnerOnly } from '../access/owner-only.ts';
 import { renderWriterReadPolicy, type WriterReadPolicy } from '../engine-sql/remote-links.ts';
+import { googleHiddenPageSql } from '../engine-sql/google-hidden.ts';
 
 /** An engine that also reads a stored writer's slug fence (storedOwnerSpeaksForItself and the checks that call it). */
 /** An engine that resolves a writer's live member identity (access/caller.ts memberIdentityFor). */
@@ -61,7 +62,7 @@ export async function authorizePageVisibility(engine: VisibilityEngine, authorit
       WHERE source_id=$1 AND slug=$2 AND NOT (${readPolicyFragment('pages', [], true)}) LIMIT 1`;
   // The owner-only tests (access/owner-only.ts) ride on the same read, so a write on a brain with no owner-only source
   // costs no extra statement; an unreadable probe reads them live, and an unreadable live read counts as owner-only.
-  let probe: { any_labelled?: boolean; identity_may_open: boolean | null; owner_only_source?: boolean; owner_only_any?: boolean } | undefined;
+  let probe: { any_labelled?: boolean; identity_may_open: boolean | null; owner_only_source?: boolean; owner_only_any?: boolean; google_hidden?: boolean } | undefined;
   if (excludePrivate) {
     try {
       probe = await engine.readWriteVisibilityProbe(authority.sourceId, slug);
@@ -74,6 +75,9 @@ export async function authorizePageVisibility(engine: VisibilityEngine, authorit
   if ((probe?.owner_only_source ?? await sourceIsOwnerOnly(engine, authority.sourceId)) && !await storedOwnerSpeaksForItself(engine, authority)) {
     throw pageNotVisibleError();
   }
+  // A page a Google sync hid reads as missing to everyone but the owner (syncHiddenPagesClosed), and so does a write to it.
+  const googleHidden = probe?.google_hidden ?? (await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND ${googleHiddenPageSql('pages')} LIMIT 1`, [authority.sourceId, slug])).length > 0;
+  if (googleHidden && !await storedOwnerSpeaksForItself(engine, authority)) throw pageNotVisibleError();
   const ownerOnlyPresent = probe?.owner_only_any;
   const anyLabelled = excludePrivate ? probe?.any_labelled ?? true : await anyLabelledOnlyMember(engine);
   const labelled = anyLabelled && await writerLabelledOnly(engine, authority, await writerIdentities(engine, authority));

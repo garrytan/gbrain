@@ -398,6 +398,8 @@ export interface PageFilters {
    * (search/private-visibility.ts) in BOTH engines.
    */
   excludePrivate?: boolean;
+  /** Leave out pages a Google sync hid (google/hidden-pages.ts), with `includeDeleted`: for a caller who may not see that they exist. */
+  excludeGoogleHidden?: boolean;
   /**
    * #5154: select only the listing columns (identity, type, title, dates).
    * `compiled_truth` and `timeline` come back as '' and `frontmatter` as {},

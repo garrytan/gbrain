@@ -286,7 +286,7 @@ export async function importRendered(
   countedSlugs: Set<string>,
   identity: Record<string, string | readonly string[]> = {},
   legacyPurgeCheckMarkdown?: string,
-  out?: { pendingWriteId?: string },
+  out?: { pendingWriteId?: string; hide?: boolean },
 ): Promise<string | null> {
   markdown = connectorRender(markdown, { path: relPath, account: deps.cfg.account, ...identity });
   const slug = slugifyPath(relPath);
@@ -307,7 +307,7 @@ export async function importRendered(
     }
   }
   if (deps.managed) {
-    const result = await deps.managed.importMarkdown(relPath, markdown);
+    const result = await deps.managed.importMarkdown(relPath, markdown, out?.hide);
     if (result.purged) return null;
     if (result.pending && result.writeId && out) out.pendingWriteId = result.writeId;
     if (result.status === 'imported') {
@@ -364,11 +364,13 @@ export async function importRendered(
       }
       if (edited()) throw drift();
       await settleGmailHistory(tx, deps.sourceId, done.slug);
+      if (out?.hide) await hideInTransaction(tx, deps.sourceId, [{ slug: done.slug, mailInGmail: true }]);
       return done;
     });
     // An edit saved while the transaction ran stays in the file, and the next sync holds it.
     if (edited()) throw drift();
-    if (guard?.ok) renameSync(tmpPath, filePath);
+    if (guard?.ok && out?.hide) rmSync(filePath, { force: true });
+    else if (guard?.ok) renameSync(tmpPath, filePath);
     if (result.status === 'imported') {
       summary.pagesAffected.push(result.slug);
       summary.chunksCreated += result.chunks;
@@ -389,6 +391,12 @@ export interface HiddenPage { slug: string; source_path: string | null; mailInGm
 
 const HIDE_BATCH = 200;
 
+async function hideInTransaction(tx: BrainEngine, sourceId: string, pages: ReadonlyArray<Pick<HiddenPage, 'slug' | 'mailInGmail'>>): Promise<number> {
+  const slugs = await tx.softDeletePages(pages.map((p) => p.slug), { sourceId });
+  for (const inGmail of [true, false]) await recordHiddenGooglePages(tx, sourceId, pages.filter((p) => !!p.mailInGmail === inGmail).map((p) => p.slug), inGmail);
+  return slugs.length;
+}
+
 /** Soft-deletes the pages and removes their files; `gbrain restore` brings both back. Returns how many were live. */
 export async function hidePages(deps: Pick<GoogleSyncDeps, 'engine' | 'sourceId' | 'managed' | 'cfg'>, pages: readonly HiddenPage[]): Promise<number> {
   let hidden = 0;
@@ -398,11 +406,7 @@ export async function hidePages(deps: Pick<GoogleSyncDeps, 'engine' | 'sourceId'
   }
   for (let i = 0; i < pages.length; i += HIDE_BATCH) {
     const batch = pages.slice(i, i + HIDE_BATCH);
-    hidden += await maintenanceTransaction(deps.engine, async (tx) => {
-      const slugs = await tx.softDeletePages(batch.map((p) => p.slug), { sourceId: deps.sourceId });
-      for (const inGmail of [true, false]) await recordHiddenGooglePages(tx, deps.sourceId, batch.filter((p) => !!p.mailInGmail === inGmail).map((p) => p.slug), inGmail);
-      return slugs.length;
-    });
+    hidden += await maintenanceTransaction(deps.engine, (tx) => hideInTransaction(tx, deps.sourceId, batch));
     for (const p of batch) {
       if (!p.source_path) continue;
       const file = join(deps.cfg.dir, p.source_path);

@@ -6,7 +6,7 @@ import { FENCE_CANDIDATE_OP, FENCE_SCAN_OP } from './fence-repair/census-store.t
 import { FENCE_UNCOMMITTED_OP } from './fence-repair/uncommitted.ts';
 import { SYNC_PASS_ROW_OPS } from './persistence/sync-pass-row.ts';
 import { SYNC_DELETE_TOMBSTONE_OP } from './persistence/sync-delete-tombstones.ts';
-import { GOOGLE_HIDDEN_OP, googleHiddenRecordSql } from './google/hidden-pages.ts';
+import { GOOGLE_HIDDEN_OP, googleHiddenRecordSql } from './engine-sql/google-hidden.ts';
 import { TRUST_SCAN_CHECKPOINT } from './engine-sql/trust-scan.ts';
 import { OWNER_ENTITY_RECORD_OP } from './identity/owner-entity-record.ts';
 
@@ -519,7 +519,9 @@ export async function purgeStaleCheckpoints(
     const rows = await engine.executeRaw<{ count: string | number }>(
       `WITH deleted AS (
          DELETE FROM op_checkpoints
-         WHERE updated_at < now() - ($1 || ' days')::interval
+         WHERE op='${GOOGLE_HIDDEN_OP}' AND NOT EXISTS (SELECT 1 FROM pages p WHERE ${googleHiddenRecordSql('p', 'op_checkpoints')})
+           OR updated_at < now() - ($1 || ' days')::interval
+           AND op<>'${GOOGLE_HIDDEN_OP}'
            AND op NOT IN ('managed-atoms','managed-atoms-generation','managed-connector','managed-connector-retry','managed-connector-state','managed-connector-migration')
            AND op<>'connector-hold-retry'
            AND op<>'connector-db-cursor'
@@ -528,7 +530,6 @@ export async function purgeStaleCheckpoints(
            AND op<>'${TRUST_SCAN_CHECKPOINT.op}'
            AND NOT (op='${SYNC_DELETE_TOMBSTONE_OP}' AND EXISTS (
              SELECT 1 FROM pages p WHERE p.id::text=op_checkpoints.fingerprint AND p.deleted_at=(op_checkpoints.completed_keys->0->>'deleted_at')::timestamptz))
-           AND NOT (op='${GOOGLE_HIDDEN_OP}' AND EXISTS (SELECT 1 FROM pages p WHERE ${googleHiddenRecordSql('p', 'op_checkpoints')}))
            AND op<>'purge-deleted-park'
            AND op<>'derived-origin-park'
            AND op<>'owed-page-purge'

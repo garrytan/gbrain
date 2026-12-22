@@ -1,5 +1,5 @@
 import { PAGE_MUTATION_PARAMS, REASON_PARAM } from '../persistence/params.ts';
-import { readPolicyOpts } from './context.ts';
+import { excludePrivateVersions, readPolicyOpts } from './context.ts';
 import { attributeVersions, canReadWriteAttribution } from './attribution.ts';
 import { GET_VERSIONS_DEFAULT_LIMIT, GET_VERSIONS_REMOTE_MAX_LIMIT, pagingLimit, reportVersionPage } from './read-paging.ts';
 import { sanitizeRemoteBody } from '../remote-body.ts';
@@ -294,7 +294,7 @@ const get_versions: Operation = {
     const { limit, clampedFrom } = pagingLimit(ctx, 'get_versions', p.limit, GET_VERSIONS_DEFAULT_LIMIT, GET_VERSIONS_REMOTE_MAX_LIMIT);
     if (p.known_as_of !== undefined) return getVersionsKnownAsOf(ctx, p, limit);
     if (p.diff !== undefined || p.source_id !== undefined) throw opError('invalid_params', 'get_versions: diff and source_id need known_as_of.', 'Pass known_as_of (an ISO 8601 instant) with them, or drop them for the snapshot list.');
-    const opts = { ...(await readPolicyOpts(ctx)), limit: limit + 1 };
+    const opts = { ...(await readPolicyOpts(ctx)), excludePrivate: await excludePrivateVersions(ctx), limit: limit + 1 };
     const caller = currentCallerAccess();
     const hideDeleted = (ctx.remote !== false || caller.applyRemoteReadPolicy || opts.excludePrivate === true) && !caller.owner;
     const page = <T>(rows: T[]): T[] => {

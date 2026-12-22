@@ -16,34 +16,36 @@ import { hasExcludedGmailPageLabel, isExcludedGmailMessage, type GmailThreadData
 import { pageLabelIds } from './loops-exclusion.ts';
 import { ruleCovers, ruleCoversSql } from '../access/folder-rules.ts';
 import { withStoredAccess } from './google-render.ts';
+import { GOOGLE_HIDDEN_OP, googleHiddenPageSql, googleHiddenRecordSql } from '../engine-sql/google-hidden.ts';
 
-export const GOOGLE_HIDDEN_OP = 'google-hidden-page';
-
-/** SQL: `alias` (a `pages` row) is still the soft delete its open record was made for. */
-export const googleHiddenRecordSql = (alias: string, record = 'ghp'): string => `${record}.op = '${GOOGLE_HIDDEN_OP}' AND ${record}.fingerprint = ${alias}.id::text
-  AND ${alias}.deleted_at = (${record}.completed_keys->0->>'deleted_at')::timestamptz`;
+/**
+ * A record is stamped far ahead: an older gbrain on the same database deletes any record it does not know that was not
+ * touched for a week, and the page would then be purged and readable. `purgeStaleCheckpoints` deletes it once its page
+ * is no longer hidden.
+ */
+const KEPT_UNTIL = "now() + interval '100 years'";
 
 /** Records the pages a Google sync soft-deleted in this transaction (`deleted_at = now()`), contacts and calendar events included. */
 export async function recordHiddenGooglePages(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: string[], mailInGmail: boolean): Promise<void> {
   if (slugs.length === 0) return;
   await tx.executeRaw(`INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
     SELECT '${GOOGLE_HIDDEN_OP}', p.id::text, jsonb_build_array(jsonb_build_object('source_id', p.source_id, 'slug', p.slug, 'deleted_at', p.deleted_at)
-        || CASE WHEN $3::boolean THEN '{}'::jsonb ELSE jsonb_build_object('removed_at', now()) END), now()
+        || CASE WHEN $3::boolean THEN '{}'::jsonb ELSE jsonb_build_object('removed_at', now()) END), ${KEPT_UNTIL}
       FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.deleted_at = now()
-    ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = now()`, [sourceId, slugs, mailInGmail]);
+    ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = EXCLUDED.updated_at`, [sourceId, slugs, mailInGmail]);
 }
 
 /** The mail of these hidden pages has left Gmail: they are purged a retention window after it was first seen gone. */
 export async function releaseHiddenGmailPages(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: string[]): Promise<void> {
   if (slugs.length === 0) return;
-  await engine.executeRaw(`UPDATE op_checkpoints ghp SET completed_keys = jsonb_set(ghp.completed_keys, '{0,removed_at}', to_jsonb(now())), updated_at = now()
+  await engine.executeRaw(`UPDATE op_checkpoints ghp SET completed_keys = jsonb_set(ghp.completed_keys, '{0,removed_at}', to_jsonb(now())), updated_at = ${KEPT_UNTIL}
      FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND ${googleHiddenRecordSql('p')} AND ghp.completed_keys->0->>'removed_at' IS NULL`, [sourceId, slugs]);
 }
 
 /** The mail of these hidden pages is in Gmail (again): the automatic purge leaves them alone. */
 export async function holdHiddenGmailPages(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: string[]): Promise<void> {
   if (slugs.length === 0) return;
-  await engine.executeRaw(`UPDATE op_checkpoints ghp SET completed_keys = ghp.completed_keys #- '{0,removed_at}', updated_at = now()
+  await engine.executeRaw(`UPDATE op_checkpoints ghp SET completed_keys = ghp.completed_keys #- '{0,removed_at}', updated_at = ${KEPT_UNTIL}
      FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND ${googleHiddenRecordSql('p')} AND ghp.completed_keys->0->>'removed_at' IS NOT NULL`, [sourceId, slugs]);
 }
 
@@ -80,7 +82,7 @@ export async function threadPages(engine: Pick<BrainEngine, 'executeRaw'>, sourc
   return engine.executeRaw<ThreadPage & Record<string, unknown>>(
     `SELECT q.slug, q.source_path, q.type, q.frontmatter, q.state, q.added, q.rules FROM (
       SELECT p.id, p.slug, p.source_path, p.type, p.frontmatter,
-        CASE WHEN p.deleted_at IS NULL THEN 'live' WHEN EXISTS (SELECT 1 FROM op_checkpoints ghp WHERE ${googleHiddenRecordSql('p')}) THEN 'hidden' ELSE 'deleted' END AS state,
+        CASE WHEN p.deleted_at IS NULL THEN 'live' WHEN ${googleHiddenPageSql('p')} THEN 'hidden' ELSE 'deleted' END AS state,
         (p.content_author IS DISTINCT FROM 'connector:google'
           OR CASE WHEN p.body_storage = 'segmented' THEN p.body_flags->>'has_protected' IS DISTINCT FROM 'false' ELSE strpos(p.compiled_truth, $3) > 0 OR strpos(p.compiled_truth, $4) > 0 END
           OR btrim(COALESCE(p.timeline, p.timeline_lead, '')) <> ''

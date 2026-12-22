@@ -59,7 +59,8 @@ import { GbrainioGmailReader } from './gbrainio-gmail.ts';
 import { applyTierFrontmatter, classifyThreadTier, entryHash, isPrivateThread, type IngestTier, type PrivateSenders } from './ingest-tiers.ts';
 import { renderThreadPage, threadRelPath } from './google-render.ts';
 import { gmailRedactionOn, redactThreadBodies } from './gmail-redact.ts';
-import { googleHiddenRecordSql, holdHiddenGmailPages, mayShowRemovedMail, releaseHiddenGmailPages, showsRemovedMail, threadPagePath, threadPages, withThreadAccess, type ThreadPage } from './hidden-pages.ts';
+import { googleHiddenPageSql } from '../engine-sql/google-hidden.ts';
+import { holdHiddenGmailPages, mayShowRemovedMail, releaseHiddenGmailPages, showsRemovedMail, threadPagePath, threadPages, withThreadAccess, type ThreadPage } from './hidden-pages.ts';
 import { OperationError } from '../ops/contract.ts';
 import {
   ALL_GOOGLE_SERVICES,
@@ -236,7 +237,6 @@ async function hideThreadPages(deps: GoogleSyncDeps, thread: GmailThreadData, fe
   for (const p of [...live, ...hidden]) {
     if (left(p) || !(redacted || mayShowRemovedMail(p, thread)) || !await rewriteForHiding(deps, thread, p, saved, activePack)) continue;
     noteRemovedMail(summary, p, thread);
-    if (p.state === 'hidden') await hidePages(deps, [{ ...p, mailInGmail: true }]);
   }
   return hidePages(deps, live.map((p) => ({ ...p, mailInGmail: !left(p) })));
 }
@@ -245,7 +245,7 @@ function noteRemovedMail(summary: GoogleSyncSummary, page: ThreadPage | undefine
   if (page && showsRemovedMail(page, thread)) (summary.removedMailInHistory ??= []).push(page.slug);
 }
 
-/** Writes the thread's current mail over `page`, at the tier that opts out of every model read. False when the page can't take it. */
+/** Writes the thread's current mail over `page`, at the tier that opts out of every model read. A hidden page stays hidden. False when the page can't take it. */
 async function rewriteForHiding(deps: GoogleSyncDeps, thread: GmailThreadData, page: ThreadPage, saved: ThreadPage[], activePack: ActivePack): Promise<boolean> {
   const rendered = renderThreadPage(thread, undefined, { noise: true });
   if (!rendered) return false;
@@ -254,7 +254,7 @@ async function rewriteForHiding(deps: GoogleSyncDeps, thread: GmailThreadData, p
   const summary = { pagesAffected: [] as string[], added: 0, modified: 0, chunksCreated: 0 } as unknown as GoogleSyncSummary;
   try {
     return await importRendered(deps, path, markdown, activePack, summary, new Set(),
-      { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) }) !== null;
+      { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) }, undefined, { hide: page.state === 'hidden' }) !== null;
   } catch (e) {
     if (!(e instanceof OperationError) || (e.code !== 'connector_fence_below_timeline' && e.code !== 'file_database_drift')) throw e;
     deps.log(`[google] ${page.slug} is hidden with its earlier text: ${e.message}`);
@@ -1030,7 +1030,7 @@ async function reconcileGmailDeletes(
   const liveThreads = new Set(ids.map((m) => m.threadId));
   const rows = await deps.engine.executeRaw<{ slug: string; source_path: string | null; frontmatter: unknown; live: boolean }>(
     `SELECT slug, source_path, frontmatter, deleted_at IS NULL AS live FROM pages p WHERE source_id = $1 AND slug LIKE 'emails/%'
-       AND (deleted_at IS NULL OR EXISTS (SELECT 1 FROM op_checkpoints ghp WHERE ${googleHiddenRecordSql('p')}))`,
+       AND (deleted_at IS NULL OR ${googleHiddenPageSql('p')})`,
     [deps.sourceId],
   );
   const stale: Array<{ slug: string; source_path: string | null; live: boolean }> = [];

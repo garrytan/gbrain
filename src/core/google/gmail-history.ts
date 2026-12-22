@@ -13,22 +13,27 @@ import { hasExcludedGmailPageLabel } from './types.ts';
 
 const idsOf = (frontmatter: Record<string, unknown> | null) => Array.isArray(frontmatter?.message_ids) ? frontmatter.message_ids.map(String) : null;
 
-/** Runs after a write of the page, in its transaction. */
-export async function settleGmailHistory(tx: BrainEngine, sourceId: string, slug: string): Promise<void> {
-  const [page] = await tx.executeRaw<{ id: number | string; ids: unknown }>(
+/** The versions of a live page that are to be closed and are not yet. */
+export async function versionsToClose(engine: BrainEngine, sourceId: string, slug: string): Promise<{ pageId: number; ids: number[] }> {
+  const [page] = await engine.executeRaw<{ id: number | string; ids: unknown }>(
     `SELECT id, frontmatter->'message_ids' AS ids FROM pages WHERE source_id = $1 AND slug = $2 AND type = 'email' AND deleted_at IS NULL`, [sourceId, slug]);
-  if (!page) return;
+  if (!page) return { pageId: 0, ids: [] };
   const shown = new Set(idsOf({ message_ids: typeof page.ids === 'string' ? JSON.parse(page.ids) : page.ids }) ?? []);
-  const redacting = await gmailRedactionOn(tx);
-  const versions = await tx.executeRaw<{ id: number | string; frontmatter: unknown }>(
+  const redacting = await gmailRedactionOn(engine);
+  const versions = await engine.executeRaw<{ id: number | string; frontmatter: unknown }>(
     `SELECT id, frontmatter FROM page_versions WHERE page_id = $1 AND NOT (frontmatter->>'visibility' IS NOT DISTINCT FROM 'private' AND frontmatter->'readable_by' IS NOT DISTINCT FROM '[]'::jsonb)`, [Number(page.id)]);
   const closing = versions.filter((v) => {
     const frontmatter = (typeof v.frontmatter === 'string' ? JSON.parse(v.frontmatter) : v.frontmatter) as Record<string, unknown> | null;
     const ids = idsOf(frontmatter);
     return redacting || ids === null || ids.some((id) => !shown.has(id)) || hasExcludedGmailPageLabel(pageLabelIds(frontmatter ?? {}));
   });
-  if (closing.length === 0) return;
+  return { pageId: Number(page.id), ids: closing.map((v) => Number(v.id)) };
+}
+
+/** Runs after a write of the page, in its transaction, and for a sync that finds the page unchanged. */
+export async function settleGmailHistory(tx: BrainEngine, sourceId: string, slug: string): Promise<void> {
+  const { pageId, ids } = await versionsToClose(tx, sourceId, slug);
+  if (ids.length === 0) return;
   // An empty readers list is read by no remote caller, one with access to private pages included.
-  await tx.executeRaw(`UPDATE page_versions SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"visibility":"private","readable_by":[]}'::jsonb WHERE page_id = $1 AND id = ANY($2::bigint[])`,
-    [Number(page.id), closing.map((v) => Number(v.id))]);
+  await tx.executeRaw(`UPDATE page_versions SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"visibility":"private","readable_by":[]}'::jsonb WHERE page_id = $1 AND id = ANY($2::bigint[])`, [pageId, ids]);
 }

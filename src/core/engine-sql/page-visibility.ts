@@ -16,14 +16,16 @@ import { ANY_OWNER_ONLY_SQL, OWNER_ONLY_LINEAGE_PRESENT_SQL, READ_SOURCE_OWNER_O
 import { readPolicyFragment } from '../search/private-visibility.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
+import { googleHiddenPageSql } from './google-hidden.ts';
 
 /**
  * The opening read of a remote page write's visibility check (authorizePageVisibility), one statement: whether any
  * access member is labelled-only, whether a reader identity could open the page `slug` of `sourceId` that the
  * empty-identity policy with privacy hides (null when no row of it, live or soft-deleted, is hidden; else whether the
- * row names readers or sits under a folder rule), and whether that source, or any source, is owner-only.
+ * row names readers or sits under a folder rule), whether that source, or any source, is owner-only, and whether a Google
+ * sync hid the page.
  */
-export interface WriteVisibilityProbe { any_labelled: boolean; identity_may_open: boolean | null; owner_only_source: boolean; owner_only_any: boolean }
+export interface WriteVisibilityProbe { any_labelled: boolean; identity_may_open: boolean | null; owner_only_source: boolean; owner_only_any: boolean; google_hidden?: boolean }
 
 /**
  * readWriteVisibilityProbe: see WriteVisibilityProbe. Undefined only when the statement returns no row. The text is
@@ -35,7 +37,8 @@ export async function readWriteVisibilityProbe(exec: LegacyUnscopedRead, sourceI
   const { rows: [row] } = await exec.run<WriteVisibilityProbe>(
     sqlFragment`SELECT EXISTS (SELECT 1 FROM access_members WHERE labelled_only) AS any_labelled, (SELECT (page_readers IS NOT NULL OR folder_rule_ids IS NOT NULL) FROM pages
       WHERE source_id=${sourceId} AND slug=${slug} AND NOT (${trustedSql(readPolicyFragment('pages', [], true))}) LIMIT 1) AS identity_may_open,
-          EXISTS (SELECT 1 FROM sources read_source WHERE read_source.id = ${sourceId} AND ${trustedSql(READ_SOURCE_OWNER_ONLY_SQL)}) AS owner_only_source, ${trustedSql(ownerOnlyLineage ? OWNER_ONLY_LINEAGE_PRESENT_SQL : ANY_OWNER_ONLY_SQL)} AS owner_only_any`);
+          EXISTS (SELECT 1 FROM sources read_source WHERE read_source.id = ${sourceId} AND ${trustedSql(READ_SOURCE_OWNER_ONLY_SQL)}) AS owner_only_source, ${trustedSql(ownerOnlyLineage ? OWNER_ONLY_LINEAGE_PRESENT_SQL : ANY_OWNER_ONLY_SQL)} AS owner_only_any,
+          EXISTS (SELECT 1 FROM pages p WHERE p.source_id=${sourceId} AND p.slug=${slug} AND ${trustedSql(googleHiddenPageSql('p'))}) AS google_hidden`);
   return row;
 }
 

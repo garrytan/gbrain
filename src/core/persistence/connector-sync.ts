@@ -58,7 +58,7 @@ import { intentCarriesPurgedContent } from './purged-intent.ts';
 import { PERSISTENCE_IPC_MAX_BYTES } from './ipc.ts';
 import { prepareFactsBackstop, type FactsBackstopStatus } from './effect-facts.ts';
 import { CONNECTOR_FACTS_PAGE_LIMIT } from '../connectors/api-source.ts';
-import type { GoogleSourceConfig } from '../google/types.ts'; import { recordHiddenGooglePages } from '../google/hidden-pages.ts'; import { settleGmailHistory } from '../google/gmail-history.ts';
+import type { GoogleSourceConfig } from '../google/types.ts'; import { recordHiddenGooglePages } from '../google/hidden-pages.ts'; import { settleGmailHistory, versionsToClose } from '../google/gmail-history.ts';
 import { isTrustTier, minTrust } from '../trust/tier.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from './content-author-schema.ts';
 import { carryOwnerTranscriptFence } from '../published-works/transcript-fence.ts';
@@ -192,7 +192,7 @@ interface ConnectorIntent extends Record<string, unknown> {
   sourcePath: string | null;
   content?: string;
   googleReceipts?: GoogleReceipts;
-  googlePageId?: number; mailInGmail?: true;
+  googlePageId?: number; mailInGmail?: true; hide?: true;
   noEmbed: boolean;
   noSchemaPack: boolean;
   /** #9552: a Slack or meetings import queues no automatic fact extraction (`--no-extract`, or past the run's limit). Not part of the request identity. */
@@ -769,9 +769,9 @@ export class ManagedConnectorSync {
     return snapshot?.page ?? null;
   }
   /** `purged` marks a skip because the content matches a page purge tombstone (#8938), so the caller derives nothing from it. */
-  async importMarkdown(sourcePath: string, content: string): Promise<{ slug: string; chunks: number; status: 'imported' | 'skipped'; created: boolean; purged?: true; pending?: true; writeId?: string }> {
+  async importMarkdown(sourcePath: string, content: string, hide = false): Promise<{ slug: string; chunks: number; status: 'imported' | 'skipped'; created: boolean; purged?: true; pending?: true; writeId?: string }> {
     const slug = slugifyPath(sourcePath);
-    const done = await this.submit('connector_v2_import', slug, sourcePath, { content });
+    const done = await this.submit('connector_v2_import', slug, sourcePath, { content, ...(hide ? { hide } : {}) });
     if (!done.row) return { slug, chunks: 0, status: 'skipped', created: false, ...(done.purged ? { purged: true as const } : {}) };
     if (done.pending) return { slug, chunks: 0, status: 'imported', created: done.created, pending: true, writeId: done.row.id };
     return { slug, chunks: Number(done.row.outcome?.chunks ?? 0), status: done.row.outcome?.noop ? 'skipped' : 'imported', created: done.row.outcome?.status === 'created' };
@@ -1118,7 +1118,7 @@ export class ManagedConnectorSync {
         // #10559: like working-tree sync (#5751), a pending contextual-mode stamp is waived: a no-op publication never
         // stamps it, so admitting it wrote a receipt for the same unchanged page on every sweep that re-fetched it.
         const verdict = await inspectUnchanged(reads, { prepared, snapshot, sourcePath, databaseOnly, waive: ['contextual_mode'] });
-        if (verdict.admitReason) return false;
+        if (verdict.admitReason || this.connector === 'google' && (await versionsToClose(reads, this.sourceId, slug)).ids.length > 0) return false;
       }
       await prepared.validate?.(reads);
       return true;
@@ -1146,7 +1146,7 @@ export class ManagedConnectorSync {
     const strictPrivate = kind === 'connector_v2_import' && sourcePath && typeof extra.content === 'string'
       ? await strictPrivateFile(reads, target, extra.content, sourcePath, snapshot) : null;
     const file = kind === 'connector_v2_checkpoint' ? undefined : strictPrivate ? strictPrivate.file
-      : await connectorFileTarget(reads, target, snapshot, extra.content ?? null, sourcePath, this.canonicalRoot);
+      : await connectorFileTarget(reads, target, snapshot, extra.hide ? null : extra.content ?? null, sourcePath, this.canonicalRoot);
     if (file && sourcePath && resolve(file.path) !== resolve(this.canonicalRoot!, sourcePath)) {
       throw opError('source_changed', 'The connector source path no longer names its canonical file.',
         `The recorded path of ${slug} no longer resolves to its canonical file under the root of ${this.sourceId}, so nothing was submitted. Inspect the root and binding before running gbrain sync --source ${this.sourceId} again.`,
@@ -1377,13 +1377,12 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
       `Page ${row.slug} in ${row.source_id} changed after this connector write was admitted.`);
   }
   const deleteFile = p.kind === 'connector_v2_delete' ? await prepareFileTarget(engine, row, snapshot, null) : undefined;
+  const hidePage = async (tx: BrainEngine) => { await tx.createVersion(row.slug, { sourceId: row.source_id }); await tx.softDeletePage(row.slug, { sourceId: row.source_id });
+    if (p.connector === 'google') await recordHiddenGooglePages(tx, row.source_id, [row.slug], p.mailInGmail === true || p.hide === true); };
   if (p.kind === 'connector_v2_delete') return { observedRevision: snapshot?.revision ?? null, sourceExclusive: true, validate,
     file: deleteFile, ...databaseOnlyPublication(row, deleteFile),
     noop: !snapshot || snapshot.page.deleted_at != null, apply: async tx => {
-      if (snapshot && snapshot.page.deleted_at == null) {
-        await tx.createVersion(row.slug, { sourceId: row.source_id });
-        await tx.softDeletePage(row.slug, { sourceId: row.source_id }); if (p.connector === 'google') await recordHiddenGooglePages(tx, row.source_id, [row.slug], p.mailInGmail === true);
-      }
+      if (snapshot && snapshot.page.deleted_at == null) await hidePage(tx);
       return { status: 'soft_deleted', slug: row.slug, source_id: row.source_id, noop: !snapshot || snapshot.page.deleted_at != null };
     } };
   if (p.kind === 'connector_v2_google_receipts') {
@@ -1449,7 +1448,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   if (ready.noop && snapshot) page.frontmatter = suppliedTrustMarkerView(page.frontmatter, snapshot.page.frontmatter.trust_tier);
   const strictPrivate = await strictPrivateFile(engine, row, p.content, p.sourcePath, snapshot);
   const target = strictPrivate ? strictPrivate.file
-    : await connectorFileTarget(engine, row, snapshot, serializePageToMarkdown(page, tags), p.sourcePath, p.canonicalRoot);
+    : await connectorFileTarget(engine, row, snapshot, p.hide ? null : serializePageToMarkdown(page, tags), p.sourcePath, p.canonicalRoot);
   // Google pages hold private mail: derived here from the stored connector, never submitted, so request ids are unchanged.
   const file = target && p.connector === 'google' ? { ...target, publishMode: 0o600 } : target;
   if (file && (file.path !== p.filePath || file.expectedBeforeHash !== p.fileBeforeHash)) throw connectorPublicationRefusal('source_changed', 'The connector canonical file changed during preparation.', row,
@@ -1460,7 +1459,8 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     ...(ready.afterCommit ? { afterCommit: (target: BrainEngine) => ready.afterCommit!(target) } : {}), apply: async tx => {
     const installed = await ready.apply(tx);
     // A body stored in segments was sealed by its import's apply when complete (sealSegmentedPage); the inline text seal reads the whole timeline.
-    if (!ready.noop) { await project(tx); if (!installed?.segmented) await sealPageTextProjection(tx, row.slug, row.source_id); if (p.connector === 'google') await settleGmailHistory(tx, row.source_id, row.slug); }
+    if (!ready.noop) { await project(tx); if (!installed?.segmented) await sealPageTextProjection(tx, row.slug, row.source_id); }
+    if (p.connector === 'google') await settleGmailHistory(tx, row.source_id, row.slug); if (p.hide) await hidePage(tx);
     return { status: ready.noop ? 'skipped' : snapshot ? 'updated' : 'created', slug: row.slug, source_id: row.source_id,
       chunks: result.chunks, noop: ready.noop, imported_file: true, connector_database: !row.worktree_id, ...(facts ? { facts_backstop: facts } : {}) };
   } };

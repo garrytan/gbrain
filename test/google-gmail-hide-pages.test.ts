@@ -643,6 +643,169 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     for (const who of everyone) expect((await shows(box, slug, 'Marigolds', who)).filter((name) => name !== 'get_versions')).toEqual(live);
   }), 120_000);
 
+  test('a version closed to readers stays closed when private pages are open to remote readers', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [m1({ to: OWNER }), m2({ to: OWNER }), PEER]);
+    await box.sync();
+    const { slug } = await box.only();
+    await box.addToPage(slug);
+    await box.sync([m2({ to: OWNER }), PEER]);
+    expect((await box.only()).slug).toBe(slug);
+    const history = async () => {
+      const found: string[] = [];
+      for (const [name, params] of [['get_versions', { include_body: true }], ['get_versions', {}], ['get_page', { as_of: new Date(NOW - DAY).toISOString().slice(0, 10) }], ['get_write_attribution', { versions: true, source_id: box.id }]] as const) {
+        const result = await operationsByName[name]!.handler(box.ctx(true), { slug, ...params }).catch((e) => { expect(['page_not_found', 'valid_time_undeclared']).toContain(e.code); return []; });
+        const listed = Array.isArray(result) ? result : (result as { versions?: unknown[] }).versions ?? [];
+        if (listed.length > 0 || JSON.stringify(result).includes('Marigolds')) found.push(name);
+      }
+      return found;
+    };
+    expect(await withEnv({ ...env, GBRAIN_REMOTE_PRIVATE_PAGES: '1' }, history)).toEqual([]);
+    await engine.setConfig('search.remote_private_pages', 'visible');
+    try { expect(await history()).toEqual([]); } finally { await engine.setConfig('search.remote_private_pages', 'hidden'); }
+  }), 120_000);
+
+  test('a list of versions at a recorded time leaves out the closed ones', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [m1({ to: OWNER }), m2({ to: OWNER }), PEER]);
+    await direct(engine, () => enableBeliefLedger(engine, box.id));
+    await box.sync();
+    const { slug } = await box.only();
+    await box.addToPage(slug);
+    await Bun.sleep(20);
+    const list = async (remote: boolean) => ((await operationsByName.get_versions!.handler(box.ctx(remote), { slug, source_id: box.id, known_as_of: new Date().toISOString() })) as { versions: Array<Record<string, unknown>> }).versions;
+    const [first] = await list(true);
+    expect(first).toMatchObject({ slug, body: 'live' });
+    for (const key of ['title', 'frontmatter', 'tags']) expect(first).not.toHaveProperty(key);
+    await box.sync([m2({ to: OWNER }), PEER]);
+    expect((await box.only()).slug).toBe(slug);
+    await Bun.sleep(20);
+    const local = await list(false);
+    expect(local.length).toBeGreaterThan(1);
+    expect((await list(true)).map((v) => v.event_id)).toEqual([local[0]!.event_id]);
+  }), 120_000);
+
+  test('an older gbrain that clears old records from the same database does not free a hidden page', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [starred(), PEER], { tiers: true });
+    await box.sync();
+    const { slug } = await box.only();
+    await box.sync([promo(), PEER]);
+    const records = async () => (await engine.executeRaw("SELECT 1 FROM op_checkpoints WHERE op='google-hidden-page' AND completed_keys->0->>'source_id'=$1", [box.id])).length;
+    for (const mail of [[starred({ labels: ['TRASH', 'STARRED'] }), PEER], [promo(), PEER]]) {
+      await age(engine, box.id);
+      await engine.executeRaw("DELETE FROM op_checkpoints WHERE updated_at < now() - interval '7 days'");
+      expect(await records()).toBe(1);
+      await box.sync(mail);
+    }
+    await box.sync([starred(), PEER]);
+    expect((await box.only()).slug).toBe(slug);
+    await purgeStaleCheckpoints(engine, 7);
+    expect(await records()).toBe(0);
+  }), 120_000);
+
+  test('a list that reaches a hidden page does not name it or its time', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [m1({ to: OWNER }), PEER]);
+    await box.sync();
+    const { slug } = await box.only();
+    await box.sync([m1({ to: OWNER, labels: ['TRASH'] }), PEER]);
+    for (const who of [undefined, bob, grantee(box.id)]) for (const sort of ['updated_asc', 'updated_desc', 'slug']) {
+      const seen: unknown[] = [];
+      const ctx = { ...box.ctx(true), emitResponseMeta: (...meta: unknown[]) => { seen.push(meta); }, emitNotice: (notice: unknown) => { seen.push(notice); } } as unknown as OperationContext;
+      const rows = await withCallerAccess(who ?? currentCallerAccess(), () => operationsByName.list_pages!.handler(ctx, { source_id: box.id, include_deleted: true, sort, limit: 1 })) as Array<{ slug: string }>;
+      expect(rows).toHaveLength(1);
+      expect(JSON.stringify([rows, seen])).not.toContain(slug);
+    }
+  }), 120_000);
+
+  test('a hidden page is never readable while a sync writes it again', () => each(mode, async (engine) => {
+    const second = promo({ id: M2, ms: NOW - 5 * DAY, body: 'Foxgloves go by the wall.' });
+    const box = await mailbox(engine, mode, [starred(), second, PEER], { tiers: true });
+    await box.sync();
+    const { slug } = await box.only();
+    await box.addToPage(slug);
+    await box.sync([promo(), second, PEER]);
+    expect(await box.live()).toEqual([]);
+    await engine.executeRaw('CREATE TABLE IF NOT EXISTS hide_seen (slug text)');
+    await engine.executeRaw(`CREATE OR REPLACE FUNCTION hide_see() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+      INSERT INTO hide_seen SELECT slug FROM pages WHERE id = NEW.id AND deleted_at IS NULL; RETURN NULL; END $$`);
+    await engine.executeRaw('CREATE CONSTRAINT TRIGGER hide_see AFTER UPDATE ON pages DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION hide_see()');
+    try {
+      await box.sync([second, PEER]);
+      expect(await engine.executeRaw('SELECT slug FROM hide_seen WHERE slug=$1', [slug])).toEqual([]);
+    } finally {
+      await engine.executeRaw('DROP TRIGGER hide_see ON pages');
+      await engine.executeRaw('DROP FUNCTION hide_see()');
+      await engine.executeRaw('DROP TABLE hide_seen');
+    }
+    const [page] = await box.rows();
+    expect(page).toMatchObject({ slug });
+    expect(page!.compiled_truth).not.toContain('Marigolds');
+    expect(box.fileText(page!)).toBeNull();
+    await age(engine, box.id);
+    await cleanup(engine, box);
+    await box.sync([{ ...second, labels: starred().labels }, PEER]);
+    expect((await box.only()).slug).toBe(slug);
+    if (mode === 'unmanaged') await cleanup(engine, box); // the nightly cycle reads the facts of the page back from its text
+    await box.expectAdditions(slug);
+  }), 120_000);
+
+  test('a sync that finds a page unchanged still closes the versions an older gbrain left open', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [m1({ to: OWNER }), m2({ to: OWNER }), PEER]);
+    await box.sync();
+    const { slug } = await box.only();
+    await box.addToPage(slug);
+    const left = [m2({ to: OWNER }), PEER];
+    await box.sync(left);
+    await direct(engine, () => engine.executeRaw(`UPDATE page_versions SET frontmatter = frontmatter - 'visibility' - 'readable_by' WHERE page_id = (SELECT id FROM pages WHERE source_id=$1 AND slug=$2)`, [box.id, slug]));
+    expect(await shows(box, slug, 'Marigolds')).toEqual(['get_versions']);
+    const { revision } = await box.only();
+    await box.sync(left);
+    expect(await shows(box, slug, 'Marigolds')).toEqual([]);
+    expect((await box.only()).revision).toBe(revision);
+  }), 120_000);
+
+  test('a write to a hidden page by someone else answers as if there is no page', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [m1({ to: OWNER }), PEER]);
+    await box.sync();
+    const { slug } = await box.only();
+    await box.sync([m1({ to: OWNER, labels: ['TRASH'] }), PEER]);
+    const answers = async (page: string) => {
+      const found: unknown[] = [];
+      for (const [name, params] of [['restore_page', {}], ['delete_page', {}]] as const)
+        found.push(await withCallerAccess(bob, () => operationsByName[name]!.handler(box.ctx(true), { slug: page, source_id: box.id, ...params, request_id: crypto.randomUUID() })).then(() => 'done', (e) => e.code));
+      return found;
+    };
+    expect(await answers(slug)).toEqual(await answers('emails/2026/12/no-such-page'));
+    const content = '---\ntype: email\n---\n\nMine.';
+    expect(await withCallerAccess(bob, () => operationsByName.put_page!.handler(box.ctx(true), { slug, content, source_id: box.id, request_id: crypto.randomUUID() })).catch((e) => e.code)).toBe('page_not_found');
+    expect((await box.rows()).map((r) => r.deleted_at !== null)).toEqual([true]);
+  }), 120_000);
+
+  test('a page that keeps its address shows it to the same readers as before', () => each(mode, async (engine) => {
+    for (const limit of [null, 'readable_by: ["member:bob-example"]', 'visibility: private']) {
+      const box = await mailbox(engine, mode, [m1({ to: OWNER }), m2({ to: OWNER, subject: 'Re: Garden plan' }), PEER]);
+      await box.sync();
+      const { slug } = await box.only();
+      await box.addToPage(slug);
+      if (limit) {
+        const page = (await engine.getPage(slug, { sourceId: box.id }))!;
+        await box.op('put_page', { slug, content: serializePageToMarkdown(page, []).replace('---\n', `---\n${limit}\n`) });
+      }
+      const readers = async () => {
+        const found: boolean[] = [];
+        for (const who of [undefined, bob, grantee(box.id)]) for (const [name, params] of [['list_pages', { type: 'email' }], ['find_pages', { pattern: '*garden-plan*' }]] as const)
+          found.push(JSON.stringify(await withCallerAccess(who ?? currentCallerAccess(), () => operationsByName[name]!.handler(box.ctx(true), { ...params, source_id: box.id }))).includes(slug));
+        return found;
+      };
+      const before = await readers();
+      expect(before.includes(true)).toBe(true);
+      await box.sync([m2({ to: OWNER, subject: 'Re: Garden plan' }), PEER]);
+      const page = await box.only();
+      expect(page.slug).toBe(slug);
+      expect(slug).toContain('-garden-plan-');
+      expect(page.compiled_truth).toContain('Garden plan');
+      expect(await readers()).toEqual(before);
+    }
+  }), 120_000);
+
   test('an earlier version is closed when it does not say which messages it shows, or shows an excluded one', () => each(mode, async (engine) => {
     for (const labels of [null, ['INBOX', 'TRASH']]) {
       const box = await mailbox(engine, mode, [...(labels ? [] : [m1({ to: OWNER })]), m2({ to: OWNER }), PEER]);
