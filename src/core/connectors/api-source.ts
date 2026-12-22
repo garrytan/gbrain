@@ -20,7 +20,7 @@
  */
 import { createHash } from 'node:crypto';
 import { join, relative } from 'node:path';
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -431,6 +431,16 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     const existing = await engine.getPage(slug, { sourceId });
     markdown = await carryStoredFences(sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
     const isPrivate = /^visibility: private$/m.test(markdown.split('\n---\n')[0] ?? '');
+    const doImport = async () => {
+      const { importFromContent } = await import('../import-file.ts');
+      const res = await importFromContent(engine, slug, markdown, { noEmbed: true, sourceId, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true,
+        content_author: `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`,
+        ...(ctx.gated ? { writeGate: { tier: 'external_untrusted' as const, origin: { channel: `connector:${ctx.tag}`, connector: ctx.tag, source_uri: relPath }, requestId: null } } : {}) });
+      if (res.status === 'error' || res.error) throw new Error(res.error ?? `Import failed for ${relPath}`);
+      return res;
+    };
+    let result: Awaited<ReturnType<typeof doImport>> | null = null;
+    let factsAlreadyRetired = false;
     if (ctx.record === 'git') {
       const root = await gitCheckoutOf(ctx.dir);
       if (!root || !ctx.dir) throw connectorBindingMissing(ctx.label, sourceId);
@@ -448,19 +458,26 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       }
       const { commitPathsLocked } = await import('../git/commit-push.ts');
       if (isPrivate) {
+        if (existing) {
+          result = await doImport();
+          if (result.status === 'imported') {
+            const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: false });
+            summary.factsRetired += retired.retired;
+            factsAlreadyRetired = true;
+          }
+        }
         if (existsSync(filePath)) {
           const repoRel = checkoutPath(root, ctx.dir, relPath);
           if (preserveWorkingFile) {
             const { git } = await import('../git/git-run.ts');
             if (git(root, ['ls-files', '--error-unmatch', '--', repoRel]).code === 0) {
-              const backupPath = `${filePath}.gbrain-preserve-${process.pid}-${Date.now()}`;
-              renameSync(filePath, backupPath);
               try {
-                commitPathsLocked(ctx.dir, [repoRel], page.privateMessage, { lockWaitMs: 30_000 });
-              } finally {
-                renameSync(backupPath, filePath);
+                commitPathsLocked(ctx.dir, [repoRel], page.privateMessage, { lockWaitMs: 30_000, untrack: true });
+                process.stderr.write(`[${ctx.tag}] ${sourceId}: removed ${relPath} from Git HEAD because the page is now private, and kept your local edits on disk as an untracked file (do not re-add it to Git)\n`);
+              } catch (error) {
+                process.stderr.write(`[${ctx.tag}] ${sourceId}: marked ${slug} private and retired its facts, but could not remove ${relPath} from Git HEAD (${error instanceof Error ? error.message : String(error)}); your local file was kept on disk and ${relPath} is still tracked in HEAD\n`);
+                throw error;
               }
-              process.stderr.write(`[${ctx.tag}] ${sourceId}: removed ${relPath} from Git HEAD because the page is now private, and kept your local edits on disk as an untracked file\n`);
             }
           } else {
             rmSync(filePath);
@@ -473,20 +490,27 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
         try {
           commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.commitMessage, { lockWaitMs: 30_000 });
         } catch (error) {
-          if (disk) atomicWriteFileSync(filePath, disk.text, { mode: 0o600 });
-          else try { rmSync(filePath); } catch { /* already gone */ }
+          if (readWorkingFile(filePath)?.text === markdown) {
+            if (disk) atomicWriteFileSync(filePath, disk.text, { mode: 0o600 });
+            else try { rmSync(filePath); } catch { /* already gone */ }
+          }
           throw error;
         }
       }
     }
-    const { importFromContent } = await import('../import-file.ts');
-    const result = await importFromContent(engine, slug, markdown, { noEmbed: true, sourceId, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true,
-      content_author: `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`,
-      ...(ctx.gated ? { writeGate: { tier: 'external_untrusted' as const, origin: { channel: `connector:${ctx.tag}`, connector: ctx.tag, source_uri: relPath }, requestId: null } } : {}) });
-    if (result.status === 'error' || result.error) throw new Error(result.error ?? `Import failed for ${relPath}`);
+    if (!result) result = await doImport();
     status = result.status === 'imported' ? 'imported' : 'skipped';
     created = !existing;
     summary.chunksCreated += result.chunks;
+    if (status !== 'imported') return 'unchanged';
+    summary.pagesAffected.push(slug);
+    if (created) { summary.added++; return 'added'; }
+    summary.modified++;
+    if (!factsAlreadyRetired) {
+      const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: false });
+      summary.factsRetired += retired.retired;
+    }
+    return 'modified';
   }
   if (status !== 'imported') return 'unchanged';
   summary.pagesAffected.push(slug);

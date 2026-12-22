@@ -671,6 +671,106 @@ function registerSuite(backend: TestBackend) {
         const page = await engine.getPage(slugifyPath(slackPagePath(CH, dayOf(1))), { sourceId: id });
         expect(page?.compiled_truth).toContain('Third message.');
       });
+
+      test('B2-R/RT-3: Slack channel turning private with local edit and failing commit still hides DB page and retires facts on run 1, keeps edit, and untracks from HEAD once hook is fixed', async () => {
+        const dir = join(home, `git-priv-fail-${++seq}`);
+        initRepo(dir);
+        const fake: FakeSlack = {
+          teamId: 'TACME00001',
+          users: { UALICE0001: { name: 'Alice Example' } },
+          calls: [],
+          channels: [{
+            id: CH,
+            name: 'priv-fail',
+            isPrivate: false,
+            messages: [{ ts: slackTs(at(1, 9)), user: 'UALICE0001', text: 'Sensitive message.' }],
+          }],
+        };
+        const config = { kind: 'slack', s_channels: CH, s_record: 'git', s_dir: dir, federated: false };
+        const id = await makeSource(config, dir);
+        const sync = (nowMs: number) => runSlackSync(
+          engine,
+          id,
+          parseSlackSourceConfig(config, ''),
+          { ...options },
+          { now: () => nowMs, api: slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', minDelayMs: 0, sleep: async () => {}, now: () => nowMs, fetchImpl: slackFetch(fake) }) },
+        );
+        await sync(NOW);
+        const relPath = slackPagePath(CH, dayOf(1));
+        const slug = slugifyPath(relPath);
+        const filePath = join(dir, relPath);
+        await engine.executeRaw(
+          `INSERT INTO facts (fact, source, source_id, source_session, visibility) VALUES ($1, 'sync:import', $2, $3, 'world')`,
+          ['Fact before private', id, connectorFactsSession(id, slug)],
+        );
+        writeFileSync(filePath, readFileSync(filePath, 'utf8') + '\nLOCAL NOTE DURING FAILING HOOK\n');
+        const hook = join(dir, '.git', 'hooks', 'pre-commit');
+        writeFileSync(hook, '#!/bin/sh\nexit 1\n');
+        chmodSync(hook, 0o755);
+
+        fake.channels[0]!.isPrivate = true;
+        const rFail = await sync(NOW + 3_600_000);
+        expect(rFail.status).toBe('partial');
+        const [row] = await engine.executeRaw<{ visibility: string | null }>(
+          `SELECT frontmatter->>'visibility' AS visibility FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL`,
+          [id, slug],
+        );
+        expect(row?.visibility).toBe('private');
+        const activeFacts = await engine.executeRaw<{ fact: string }>(
+          'SELECT fact FROM facts WHERE source_id=$1 AND source_session=$2 AND expired_at IS NULL',
+          [id, connectorFactsSession(id, slug)],
+        );
+        expect(activeFacts).toEqual([]);
+        expect(readFileSync(filePath, 'utf8')).toContain('LOCAL NOTE DURING FAILING HOOK');
+
+        // Once the hook is removed, the next sync untracks the file from HEAD while preserving the local file.
+        rmSync(hook);
+        const rFix = await sync(NOW + 7_200_000);
+        expect(rFix.failedFiles ?? 0).toBe(0);
+        const headTree = spawnSync('git', ['ls-tree', '-r', '--name-only', 'HEAD'], { cwd: dir, encoding: 'utf8' }).stdout;
+        expect(headTree).not.toContain(relPath);
+        expect(readFileSync(filePath, 'utf8')).toContain('LOCAL NOTE DURING FAILING HOOK');
+      });
+
+      for (const existedBefore of [true, false]) {
+        test(`B3: concurrent edit written during a failing Git commit is preserved (existedBefore=${existedBefore})`, async () => {
+          const dir = join(home, `git-b3-${existedBefore ? 'exist' : 'new'}-${++seq}`);
+          initRepo(dir);
+          const fake: FakeSlack = {
+            teamId: 'TACME00001',
+            users: { UALICE0001: { name: 'Alice Example' } },
+            calls: [],
+            channels: [{
+              id: CH,
+              name: 'b3-chan',
+              messages: [{ ts: slackTs(at(1, 9)), user: 'UALICE0001', text: 'Initial message.' }],
+            }],
+          };
+          const config = { kind: 'slack', s_channels: CH, s_record: 'git', s_dir: dir, federated: false };
+          const id = await makeSource(config, dir);
+          const sync = (nowMs: number) => runSlackSync(
+            engine,
+            id,
+            parseSlackSourceConfig(config, ''),
+            { ...options },
+            { now: () => nowMs, api: slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', minDelayMs: 0, sleep: async () => {}, now: () => nowMs, fetchImpl: slackFetch(fake) }) },
+          );
+          if (existedBefore) {
+            await sync(NOW);
+            fake.channels[0]!.messages.push({ ts: slackTs(at(1, 10)), user: 'UALICE0001', text: 'Second message.' });
+          }
+          const relPath = slackPagePath(CH, dayOf(1));
+          const filePath = join(dir, relPath);
+          const hook = join(dir, '.git', 'hooks', 'pre-commit');
+          writeFileSync(hook, `#!/bin/sh\nprintf '\\nCONCURRENT EDITOR SAVE\\n' >> "${filePath}"\nexit 1\n`);
+          chmodSync(hook, 0o755);
+
+          const rFail = await sync(NOW + 3_600_000);
+          expect(rFail.status).toBe('partial');
+          expect(existsSync(filePath)).toBe(true);
+          expect(readFileSync(filePath, 'utf8')).toContain('CONCURRENT EDITOR SAVE');
+        });
+      }
     });
   });
 }
