@@ -18,7 +18,8 @@ import type { GBrainConfig } from './config.ts';
 import { shellQuote, type Action } from './agent-output.ts';
 import { embeddingEnablement } from './readiness.ts';
 import { OperationError } from './ops/contract.ts';
-import { PGVECTOR_HNSW_VECTOR_MAX_DIMS, hnswMaxDimsForType } from './vector-index.ts';
+import { HALFVEC_CHUNK_INDEX_NAME, PGVECTOR_HNSW_HALFVEC_MAX_DIMS, PGVECTOR_HNSW_VECTOR_MAX_DIMS, hnswMaxDimsForType } from './vector-index.ts';
+import { VECTOR_HALFVEC_STATE_KEY } from './search/vector-halfvec-index.ts';
 import { gbrainPath, loadConfig } from './config.ts';
 import { resolveRecipe } from './ai/model-resolver.ts';
 import type { Recipe } from './ai/types.ts';
@@ -229,9 +230,12 @@ export function embeddingMismatchMessage(opts: EmbeddingMismatchOpts): string {
 
   // Postgres branch — preserve the existing SQL recipe.
   const supportsHnsw = requestedDims <= PGVECTOR_HNSW_VECTOR_MAX_DIMS;
+  const supportsHalfvecHnsw = !supportsHnsw && requestedDims <= PGVECTOR_HNSW_HALFVEC_MAX_DIMS;
   const reindexLine = supportsHnsw
     ? `CREATE INDEX IF NOT EXISTS idx_chunks_embedding\n  ON content_chunks USING hnsw (embedding vector_cosine_ops);`
-    : `-- Skip reindex. dims=${requestedDims} exceeds pgvector's HNSW cap of ${PGVECTOR_HNSW_VECTOR_MAX_DIMS};\n-- searchVector falls back to exact scan.`;
+    : supportsHalfvecHnsw
+      ? `-- Skip reindex. dims=${requestedDims} exceeds pgvector's HNSW cap of ${PGVECTOR_HNSW_VECTOR_MAX_DIMS} for fp32 vector;\n-- for pgvector >= 0.7 (up to ${PGVECTOR_HNSW_HALFVEC_MAX_DIMS} dims), run \`gbrain embeddings halfvec build\` after re-init.`
+      : `-- Skip reindex. dims=${requestedDims} exceeds pgvector's HNSW cap of ${PGVECTOR_HNSW_VECTOR_MAX_DIMS} (fp32) and ${PGVECTOR_HNSW_HALFVEC_MAX_DIMS} (halfvec);\n-- searchVector falls back to exact scan.`;
 
   const modelArg = requestedModel ? ` --embedding-model ${requestedModel}` : '';
   const lines = [
@@ -247,6 +251,8 @@ export function embeddingMismatchMessage(opts: EmbeddingMismatchOpts): string {
     ``,
     `  BEGIN;`,
     `  DROP INDEX IF EXISTS idx_chunks_embedding;`,
+    `  DROP INDEX IF EXISTS ${HALFVEC_CHUNK_INDEX_NAME};`,
+    `  DELETE FROM config WHERE key = '${VECTOR_HALFVEC_STATE_KEY}' AND value IS DISTINCT FROM 'opted_out';`,
     `  -- NULL embeddings BEFORE the alter: pgvector refuses to cast existing`,
     `  -- vectors across dimensions and aborts the transaction. NULLs cast fine.`,
     `  UPDATE content_chunks SET embedding = NULL, embedded_at = NULL, embedding_pending_since = now();`,
