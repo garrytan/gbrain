@@ -907,7 +907,6 @@ src/core/cycle/extract-atoms.ts#runPhaseExtractAtoms>recordItemFailureCount	capa
 src/core/cycle/extract-atoms.ts#tombstonedTranscriptsForHashes	capability_refusal_swallowed	1
 src/core/cycle/filing-rules.ts#loadFromCandidates	catch_empty	1
 src/core/cycle/filing-rules.ts#resolveBrainRepoPath	catch_empty	1
-src/core/cycle/grade-takes.ts#GradeTakesPhase.process	capability_refusal_swallowed	1
 src/core/cycle/grade-takes.ts#GradeTakesPhase.process	promise_catch_empty	1
 src/core/cycle/grounding-decide.ts#embedWindows	catch_empty	1
 src/core/cycle/inline-drain.ts#drainLoop	capability_refusal_swallowed	1
@@ -1840,7 +1839,6 @@ src/core/skillpack/bundle.ts#walkScaffoldFiles	catch_empty	1
 src/core/skillpack/copy.ts#walk	catch_empty	1
 src/core/skillpack/file-lock.ts#tryAcquire>release	catch_empty	1
 src/core/skillpack/harness-bridge.ts#runHarnessReference>slugMode	catch_empty	1
-src/core/skillpack/harvest.ts#rollbackHarvest	catch_empty	2
 src/core/skillpack/installer.ts#applyUninstall	catch_empty	1
 src/core/skillpack/installer.ts#diffSkill	catch_empty	1
 src/core/skillpack/installer.ts#planInstall<anon@1>	catch_empty	1

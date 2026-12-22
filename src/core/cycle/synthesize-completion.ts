@@ -108,7 +108,7 @@ async function readManagedSourceIncarnation(engine: BrainEngine, sourceId: strin
  * transcripts already synthesized BEFORE building their link manifest:
  *  - D8 legacy `dream:synth:<filePath>:<hash16>[:c<i>of<n>]` (pre-v2 shape;
  *    must not be re-submitted under v2 keys);
- *  - current `dream:synth-v2:<source>:filename:<basename>:<hash16>[:c<i>of<n>]`
+ *  - current `dream:synth-v2:<source>:filename:<basename>:<hash16>[:c<i>of<n>[t]]`
  *    (the queue's idempotency dedupe would coalesce these too, but only after
  *    the manifest build, and the coalesced children would re-enter writtenRefs).
  * `dream:synth:%` does not match `dream:synth-v2:` keys.
@@ -183,19 +183,29 @@ export function resynthesisHoldUntil(recent: Array<{ key: string; at: number }>,
   return latest > 0 ? new Date(latest + hours * 3_600_000).toISOString() : null;
 }
 
-const SYNTH_V2_CHUNK_SUFFIX_RE = /^:c(\d+)of(\d+)$/;
+const SYNTH_V2_CHUNK_SUFFIX_RE = /^:c(\d+)of(\d+)(t\d+)?$/;
+
+/**
+ * The chunk part of a synth-v2 key, for each chunk. `t<budget>` marks a split whose boundaries the token count moved
+ * (Japanese, Chinese or Korean text, #12685), so a chunk finished under the older character split, or under another
+ * budget, never fills a set of this one.
+ */
+export function synthV2ChunkSuffixes(chunks: string[], characterSplit: string[], maxChars: number): string[] {
+  const moved = chunks.length !== characterSplit.length || chunks.some((chunk, i) => chunk !== characterSplit[i]);
+  return chunks.map((_, i) => `:c${i}of${chunks.length}${moved ? `t${maxChars}` : ''}`);
+}
 
 function synthV2Prefix(identity: string, filePath: string, hash16: string): string {
   return `dream:synth-v2:${encodeURIComponent(identity)}:filename:${encodeURIComponent(basename(filePath))}:${hash16}`;
 }
 
-function parseSynthV2ChunkSuffix(suffix: string): { i: number; n: number } | null {
+function parseSynthV2ChunkSuffix(suffix: string): { i: number; n: number; set: string } | null {
   const m = SYNTH_V2_CHUNK_SUFFIX_RE.exec(suffix);
   if (!m) return null;
   const i = Number(m[1]);
   const n = Number(m[2]);
   if (n < 1 || i < 0 || i >= n) return null;
-  return { i, n };
+  return { i, n, set: `${n}${m[3] ?? ''}` };
 }
 
 function synthV2ChildBaseKey(key: string): string | null {
@@ -216,7 +226,7 @@ export interface CompletedSynthChildRow {
  * `idempotency_key = ANY($1::text[])` lookup (served by
  * `uniq_minion_jobs_idempotency`), instead of an unindexable per-transcript
  * `OR left(idempotency_key, ...)` sequential scan. Only exact unchunked keys
- * and strict `:c<i>of<n>` chunk keys (`0 <= i < n`) are queried.
+ * and strict `:c<i>of<n>[t<budget>]` chunk keys (`0 <= i < n`) are queried.
  */
 export async function loadCompletedSynthChildren(
   engine: Pick<BrainEngine, 'executeRaw'>,
@@ -238,12 +248,13 @@ export async function loadCompletedSynthChildren(
     const hash16 = t.contentHash.slice(0, 16);
     const prefix = synthV2Prefix(identity, t.filePath, hash16);
     const bucket = keysByBase.get(prefix);
-    if (!bucket || !findSynthV2Completion(bucket, t.filePath, hash16, identity)) continue;
+    const completed = bucket ? completedSynthV2Keys(bucket, prefix) : [];
+    if (completed.length === 0) continue;
     let paths = pathsByPrefix.get(prefix);
     if (!paths) {
       paths = [t.filePath];
       pathsByPrefix.set(prefix, paths);
-      for (const key of bucket) pathsByKey.set(key, paths);
+      for (const key of completed) pathsByKey.set(key, paths);
     } else if (!paths.includes(t.filePath)) {
       paths.push(t.filePath);
     }
@@ -279,20 +290,26 @@ export function findSynthV2Completion(
   sourceId: string,
 ): 'single' | 'chunked' | null {
   const prefix = synthV2Prefix(sourceId, filePath, hash16);
-  const chunkSets = new Map<number, Set<number>>();
+  const completed = completedSynthV2Keys(successfulKeys, prefix);
+  if (completed.includes(prefix)) return 'single';
+  return completed.length > 0 ? 'chunked' : null;
+}
+
+/** The keys that complete the transcript: the unchunked key and every chunk of a full set, never those of a partial set. */
+function completedSynthV2Keys(successfulKeys: string[], prefix: string): string[] {
+  const chunkSets = new Map<string, Map<number, string>>();
   for (const key of successfulKeys) {
-    if (key === prefix) return 'single';
     if (!key.startsWith(prefix)) continue;
     const chunk = parseSynthV2ChunkSuffix(key.slice(prefix.length));
     if (!chunk) continue;
-    let seen = chunkSets.get(chunk.n);
-    if (!seen) chunkSets.set(chunk.n, seen = new Set());
-    seen.add(chunk.i);
+    let seen = chunkSets.get(chunk.set);
+    if (!seen) chunkSets.set(chunk.set, seen = new Map());
+    seen.set(chunk.i, key);
   }
-  for (const [n, seen] of chunkSets) {
-    if (seen.size === n) return 'chunked';
-  }
-  return null;
+  return [
+    ...(successfulKeys.includes(prefix) ? [prefix] : []),
+    ...[...chunkSets].flatMap(([set, seen]) => seen.size === parseInt(set, 10) ? [...seen.values()] : []),
+  ];
 }
 
 /**

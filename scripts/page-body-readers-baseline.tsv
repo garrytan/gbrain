@@ -155,7 +155,7 @@ src/core/cycle/extract-facts.ts	expireDeletedPageFacts	sql	INLINE	reads the dele
 src/core/cycle/extract-facts.ts	planFenceReconcile	field	NONE	view.timeline is the parsed facts fence of the timeline section (FactsFenceView); a segmented page reads it from its marker segments (segmentedFactsFenceView)
 src/core/cycle/extract-facts.ts	sameBody	field	INLINE	inline arm; segmented pages compare content_hash and body_bytes
 src/core/cycle/extract-takes.ts	readPageTakes	field	INLINE	inline arm; a segmented page streams through parseTakesFenceBlocks (page-body/segment-takes.ts)
-src/core/cycle/grade-takes.ts	GradeTakesPhase.process	field	STREAM	
+src/core/cycle/grade-takes.ts	applyManagedVerdict	field	STREAM	
 src/core/cycle/link-manifest.ts	buildLinkManifest	field	STREAM	
 src/core/cycle/pattern-claim-sources.ts	dedupePatternClaimSources	call:serializePageToMarkdown	SEGW	
 src/core/cycle/patterns.ts	gatherReflections	field	LEAD	bounded prefix row

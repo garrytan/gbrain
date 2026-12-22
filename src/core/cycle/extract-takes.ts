@@ -470,8 +470,8 @@ async function plannedTakes(db: BrainEngine, page: { id: number; slug: string; s
  * canonical publication projects (the shared
  * `takesPreparation.toCanonicalBatchInput`), so a page it already projected
  * keeps the same values and admits nothing. Resolution columns stay
- * untouched, as on the unmanaged path: some resolutions live only in the
- * database.
+ * untouched unless the claim changed, as on the unmanaged path: some
+ * resolutions live only in the database.
  */
 async function reextractCoordinated(
   engine: BrainEngine,

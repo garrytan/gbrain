@@ -65,24 +65,44 @@ async function _addTakesBatchOnce(exec: SqlExecutor, rowsIn: TakeBatchInput[]): 
     // A stored row that already holds the values is left unwritten (no trigger,
     // no updated_at bump) and still counts: every row is inserted, updated or
     // already current, else the statement throws.
+    // A rewritten claim drops what was derived from the old one: its embedding,
+    // its grade_takes verdicts (#12739) and its resolution. The first statement
+    // waits for a grade being saved on such a row, so the second one sees it.
     const { rows, weightClamped } = buildTakeRows(rowsIn);
     if (weightClamped > 0) {
       process.stderr.write(`[takes] TAKES_WEIGHT_CLAMPED: ${weightClamped} row(s) had weight outside [0,1]; clamped\n`);
     }
     await executeRawJsonb(
       exec,
-      `INSERT INTO takes (page_id, row_num, claim, kind, holder, weight, since_date, until_date, source, superseded_by, active)
-       SELECT v.page_id, v.row_num, v.claim, v.kind, v.holder, v.weight,
-              v.since_date, v.until_date, v.source, v.superseded_by, v.active
-       FROM jsonb_to_recordset(($1::jsonb)->'rows') AS v(
+      `SELECT t.id FROM takes t JOIN jsonb_to_recordset(($1::jsonb)->'rows') AS v(page_id int, row_num int, claim text)
+         ON t.page_id = v.page_id AND t.row_num = v.row_num
+       WHERE t.claim IS DISTINCT FROM v.claim ORDER BY t.id FOR UPDATE OF t`,
+      [],
+      [{ rows }],
+    );
+    await executeRawJsonb(
+      exec,
+      `WITH v AS (SELECT * FROM jsonb_to_recordset(($1::jsonb)->'rows') AS r(
          page_id int, row_num int, claim text, kind text, holder text, weight real,
          since_date text, until_date text, source text, superseded_by int, active boolean
-       )
+       )), stale_verdicts AS (DELETE FROM take_grade_cache g USING v JOIN takes t ON t.page_id = v.page_id AND t.row_num = v.row_num
+         WHERE g.take_id = t.id AND t.claim IS DISTINCT FROM v.claim)
+       INSERT INTO takes (page_id, row_num, claim, kind, holder, weight, since_date, until_date, source, superseded_by, active)
+       SELECT v.page_id, v.row_num, v.claim, v.kind, v.holder, v.weight,
+              v.since_date, v.until_date, v.source, v.superseded_by, v.active
+       FROM v
        ON CONFLICT (page_id, row_num) DO UPDATE SET
          embedding          = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.embedding END,
          embedded_at        = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.embedded_at END,
          embedding_model    = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.embedding_model END,
          embedded_text_hash = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.embedded_text_hash END,
+         resolved_at      = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_at END,
+         resolved_quality = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_quality END,
+         resolved_outcome = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_outcome END,
+         resolved_source  = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_source END,
+         resolved_value   = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_value END,
+         resolved_unit    = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_unit END,
+         resolved_by      = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_by END,
          claim         = EXCLUDED.claim,
          kind          = EXCLUDED.kind,
          holder        = EXCLUDED.holder,
@@ -326,7 +346,7 @@ export async function listTakes(exec: LegacyUnscopedRead, opts: TakesListOpts = 
         AND (${opts.sinceOnOrBefore ?? null}::text IS NULL OR (t.since_date IS NOT NULL AND NOT (
           t.since_date ~ '^[0-9]{4}-[0-9]{2}(-[0-9]{2})?$'
           AND (CASE WHEN length(t.since_date) = 7 THEN t.since_date || '-15' ELSE t.since_date END) > ${opts.sinceOnOrBefore ?? null}::text)))
-        ${sourceFilter}${takeEligibility(opts.eligibility)}
+        ${sourceFilter}${opts.excludeFacts ? sqlFragment` AND t.kind <> 'fact'` : sqlFragment``}${takeEligibility(opts.eligibility)}
       ORDER BY
         ${opts.ungradedFirst ? sqlFragment`EXISTS (SELECT 1 FROM take_grade_cache g WHERE g.take_id = t.id
           AND g.prompt_version = ${opts.ungradedFirst.promptVersion} AND g.judge_model_id = ${opts.ungradedFirst.judgeModelId}),` : sqlFragment``}

@@ -58,6 +58,7 @@ import { submitPageMutation } from '../persistence/page-mutations.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { utcDate } from './cycle-date.ts';
 import { isConfigTruthy } from '../config.ts';
+import { estimateTokens } from '../search/token-budget.ts';
 
 /**
  * Bump when the judge prompt or the JSON output shape changes. Old verdicts
@@ -571,13 +572,12 @@ export async function defaultJudge(input: {
   evidence: string;
   modelHint?: string;
 }, chatFn: typeof gatewayChat = gatewayChat): Promise<JudgeVerdict> {
-  const prompt = GRADE_TAKE_PROMPT
-    .replace('{CLAIM}', input.take.claim)
-    .replace('{KIND}', input.take.kind)
-    .replace('{HOLDER}', input.take.holder)
-    .replace('{SINCE_DATE}', input.take.since_date ?? 'unknown')
-    .replace('{WEIGHT}', String(input.take.weight))
-    .replace('{EVIDENCE_BLOCK}', input.evidence);
+  // One pass with a function: `$$` or `{KIND}` inside a claim is text, so the judge reads the claim as it is stored.
+  const values: Record<string, string> = {
+    CLAIM: input.take.claim, KIND: input.take.kind, HOLDER: input.take.holder, SINCE_DATE: input.take.since_date ?? 'unknown',
+    WEIGHT: String(input.take.weight), EVIDENCE_BLOCK: input.evidence,
+  };
+  const prompt = GRADE_TAKE_PROMPT.replace(/\{([A-Z_]+)\}/g, (slot, name: string) => values[name] ?? slot);
 
   const callOpts = resolveGradeJudgeCallOptions(input.modelHint ?? getChatModel());
   const result = await chatFn({
@@ -606,7 +606,8 @@ export async function defaultJudge(input: {
  * The phase's work window: eligible unresolved active takes (excluding
  * soft-deleted, quarantined, and needs_rederive pages/takes, #10923),
  * oldest-first. Ungraded takes come before cached ones so graded takes leave
- * room for the ones behind them.
+ * room for the ones behind them. `fact` takes are left out: the scorecard, the
+ * calibration curve and profile and the forecast journal read none (#12366).
  */
 function listGradeWindow(engine: BrainEngine, opts: { minAgeMonths: number; promptVersion: string; judgeModelId: string; limit: number; offset?: number; now: Date }): Promise<Take[]> {
   const cutoff = new Date(opts.now);
@@ -615,7 +616,7 @@ function listGradeWindow(engine: BrainEngine, opts: { minAgeMonths: number; prom
     resolved: false, active: true, sortBy: 'since_date', oldestFirst: true, sinceOnOrBefore: utcDate(cutoff),
     ungradedFirst: { promptVersion: opts.promptVersion, judgeModelId: opts.judgeModelId }, limit: opts.limit,
     ...(opts.offset ? { offset: opts.offset } : {}),
-    eligibility: {},
+    eligibility: {}, excludeFacts: true,
   });
 }
 
@@ -628,7 +629,7 @@ async function takeStillEligible(engine: BrainEngine, take: Take): Promise<boole
   const seen = new Set<number>();
   for (let offset = 0; ; offset += TAKE_RECHECK_PAGE) {
     const live = await engine.listTakes({
-      page_id: take.page_id, active: true, resolved: false, eligibility: {}, sortBy: 'since_date', oldestFirst: true,
+      page_id: take.page_id, active: true, resolved: false, eligibility: {}, excludeFacts: true, sortBy: 'since_date', oldestFirst: true,
       limit: TAKE_RECHECK_PAGE, ...(offset ? { offset } : {}),
     });
     if (live.some((t) => t.id === take.id && t.claim === take.claim)) return true;
@@ -636,6 +637,65 @@ async function takeStillEligible(engine: BrainEngine, take: Take): Promise<boole
     for (const t of live) seen.add(t.id);
     if (live.length < TAKE_RECHECK_PAGE || seen.size === before) return false;
   }
+}
+
+class JudgedTakeChanged extends Error {}
+
+/** The page that holds the judged claim, by page identity: a rename during judging must not redirect the grade to another page. */
+async function judgedTakePage(engine: BrainEngine, take: Take): Promise<{ slug: string; source_id: string } | undefined> {
+  return (await engine.executeRaw<{ slug: string; source_id: string }>(
+    `SELECT p.slug, p.source_id FROM pages p JOIN takes t ON t.page_id=p.id
+      WHERE p.id=$1 AND p.deleted_at IS NULL AND t.row_num=$2 AND t.claim=$3`, [take.page_id, take.row_num, take.claim]))[0];
+}
+
+/**
+ * Writes the verdict, and on an unmanaged brain the resolution, only while the take still holds the claim the judge
+ * read (same id and claim, not a fact, active, unresolved, page servable). Page edits publish under the same page lock, so an edit
+ * commits either before it, and nothing is written, or after it, and clears what was written. The insert locks the take
+ * row against writers that take no page lock. Returns false when the take changed.
+ */
+async function recordJudgedVerdict(engine: BrainEngine, take: Take, key: readonly [number, string, string, string],
+  verdict: JudgeVerdict, applied: boolean, resolution: TakeResolution | null): Promise<boolean> {
+  try {
+    await maintenanceTransaction(engine, async tx => {
+      const page = await judgedTakePage(tx, take);
+      if (page) await tx.lockPageKeys([{ sourceId: page.source_id, slug: page.slug }]);
+      // A conflict means another run stored this verdict first.
+      await tx.executeRaw(
+        `INSERT INTO take_grade_cache
+           (take_id, prompt_version, judge_model_id, evidence_signature, verdict, confidence, applied)
+         SELECT t.id, $2::text, $3::text, $4::text, $5::text, $6::real, $7::boolean FROM takes t
+          WHERE t.id = $1 AND t.claim = $8 AND t.active AND t.resolved_at IS NULL AND t.kind <> 'fact' FOR UPDATE
+         ON CONFLICT (take_id, prompt_version, judge_model_id, evidence_signature) DO NOTHING`,
+        [...key, verdict.verdict, verdict.confidence, applied, take.claim],
+      );
+      if (!(await takeStillEligible(tx, take))) throw new JudgedTakeChanged();
+      if (resolution) await tx.resolveTake(take.page_id, take.row_num, resolution);
+    });
+    return true;
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    if (err instanceof JudgedTakeChanged) return false;
+    throw err;
+  }
+}
+
+/** Managed brains: publish the resolution through takes_resolve against the exact page revision whose fence holds the judged claim. */
+async function applyManagedVerdict(engine: BrainEngine, take: Take, resolution: TakeResolution, evidenceSig: string): Promise<void> {
+  const page = await judgedTakePage(engine, take);
+  if (!page) throw new Error('the judged take moved or changed during grading; it is graded again next run');
+  const snapshot = await engine.readPageSnapshot(page.slug, { sourceId: page.source_id });
+  // The resolution publishes against this exact revision, so the judged
+  // claim must be the row this revision's fence holds, and still not a fact.
+  const fenced = snapshot ? parseTakesFence(snapshot.page.compiled_truth ?? '').takes.find(t => t.rowNum === take.row_num) : undefined;
+  if (!snapshot || snapshot.page.id !== take.page_id || fenced?.claim !== take.claim || fenced.kind === 'fact') {
+    throw new Error('the judged page changed during grading; it is graded again next run');
+  }
+  await submitPageMutation({ engine, config: { engine: engine.kind } as never, remote: false, sourceId: page.source_id,
+    dryRun: false, logger: { info() {}, warn() {}, error() {} } }, { operation: 'takes_resolve', params: {
+    slug: page.slug, source_id: page.source_id, expected_revision: snapshot.revision, row_num: take.row_num, quality: resolution.quality,
+    evidence: resolution.source, resolved_by: resolution.resolvedBy,
+    request_id: createHash('sha256').update(`grade_takes:${take.id}:${evidenceSig}:${snapshot.revision}`).digest('hex').replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*/, '$1-$2-4$3-a$4-$5') } });
 }
 
 async function maybeWriteGstackCoupling(take: Take, verdict: JudgeVerdict, warnings: string[]): Promise<void> {
@@ -865,7 +925,7 @@ class GradeTakesPhase extends BaseCyclePhase {
           continue;
         }
 
-        const minInputTokens = Math.ceil((GRADE_TAKE_PROMPT.length + take.claim.length) / 4);
+        const minInputTokens = estimateTokens(GRADE_TAKE_PROMPT + take.claim);
         if (!this.canAffordBudget({ modelId: judgeModelFull, estimatedInputTokens: minInputTokens, maxOutputTokens: maxJudgeOutputTokens })) {
           const denied = this.checkBudget({ modelId: judgeModelFull, estimatedInputTokens: minInputTokens, maxOutputTokens: maxJudgeOutputTokens });
           result.budget_exhausted = true;
@@ -895,7 +955,7 @@ class GradeTakesPhase extends BaseCyclePhase {
 
         const budget = this.checkBudget({
           modelId: judgeModelFull,
-          estimatedInputTokens: Math.ceil((GRADE_TAKE_PROMPT.length + take.claim.length + evidence.length) / 4),
+          estimatedInputTokens: estimateTokens(GRADE_TAKE_PROMPT + take.claim + evidence),
           maxOutputTokens: maxJudgeOutputTokens,
         });
         if (!budget.allowed) {
@@ -1032,57 +1092,44 @@ class GradeTakesPhase extends BaseCyclePhase {
         ? sig
         : evidenceSignature(evidence, recordedJudgeModelId);
 
-      // Write the verdict to the cache. Idempotency conflict means another
-      // run beat us to it; either way the row exists with consistent state.
-      await engine.executeRaw(
-        `INSERT INTO take_grade_cache
-           (take_id, prompt_version, judge_model_id, evidence_signature, verdict, confidence, applied)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
-         ON CONFLICT (take_id, prompt_version, judge_model_id, evidence_signature) DO NOTHING`,
-        [take.id, promptVersion, recordedJudgeModelId, recordedSig, recordedVerdict.verdict, recordedVerdict.confidence, shouldApply],
-      );
-      result.verdicts_written += 1;
+      // Bind the verdict to the claim it was given for: the judge call is the slow step, and the take can be edited,
+      // superseded, resolved or hidden meanwhile (#12738).
+      const verdictKey = [take.id, promptVersion, recordedJudgeModelId, recordedSig] as const;
+      const applyHere = shouldApply && resolution && !managed ? resolution : null;
+      let recorded: boolean;
+      let appliedNow = false;
+      try {
+        recorded = await recordJudgedVerdict(engine, take, verdictKey, recordedVerdict, applyHere !== null, applyHere);
+        appliedNow = recorded && applyHere !== null;
+      } catch (err) {
+        if (!applyHere) throw err;
+        // The grade was not written: keep the paid verdict for review, as not applied, instead of buying it again.
+        result.warnings.push(`auto-apply failed on take ${take.id}: ${err instanceof Error ? err.message : String(err)}`);
+        recorded = await recordJudgedVerdict(engine, take, verdictKey, recordedVerdict, false, null);
+      }
       leftWindowPlace += 1;
+      if (!recorded) {
+        result.warnings.push(`verdict dropped on take ${take.id}: the take changed during grading (edited, superseded, resolved or hidden)`);
+        if (!rateLimitedThisTake) llmHalt.reset();
+        continue;
+      }
+      result.verdicts_written += 1;
 
-      // Apply to canonical takes if eligible.
-      if (shouldApply && resolution) {
+      if (shouldApply && resolution && managed) {
         try {
-          if (managed) {
-            // Resolve the judged take by page identity, not the cached slug: a
-            // rename during judging must not redirect the resolution to another page.
-            const [page] = await engine.executeRaw<{ slug: string; source_id: string }>(
-              `SELECT p.slug, p.source_id FROM pages p JOIN takes t ON t.page_id=p.id
-                WHERE p.id=$1 AND p.deleted_at IS NULL AND t.row_num=$2 AND t.claim=$3`, [take.page_id, take.row_num, take.claim]);
-            if (!page) throw new Error('the judged take moved or changed during grading; it is graded again next run');
-            const snapshot = await engine.readPageSnapshot(page.slug, { sourceId: page.source_id });
-            // The resolution publishes against this exact revision, so the judged
-            // claim must be the row this revision's fence holds.
-            const fenced = snapshot ? parseTakesFence(snapshot.page.compiled_truth ?? '').takes.find(t => t.rowNum === take.row_num) : undefined;
-            if (!snapshot || snapshot.page.id !== take.page_id || fenced?.claim !== take.claim) {
-              throw new Error('the judged page changed during grading; it is graded again next run');
-            }
-            await submitPageMutation({ engine, config: { engine: engine.kind } as never, remote: false, sourceId: page.source_id,
-              dryRun: false, logger: { info() {}, warn() {}, error() {} } }, { operation: 'takes_resolve', params: {
-              slug: page.slug, source_id: page.source_id, expected_revision: snapshot.revision, row_num: take.row_num, quality: resolution.quality,
-              evidence: resolution.source, resolved_by: resolution.resolvedBy,
-              request_id: createHash('sha256').update(`grade_takes:${take.id}:${recordedSig}:${snapshot.revision}`).digest('hex').replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*/, '$1-$2-4$3-a$4-$5') } });
-          } else {
-            await maintenanceTransaction(engine, tx => tx.resolveTake(take.page_id, take.row_num, resolution));
-          }
-          result.auto_applied += 1;
-
-          if (opts.writeGstackLearnings === true) {
-            await maybeWriteGstackCoupling(take, recordedVerdict, result.warnings);
-          }
+          await applyManagedVerdict(engine, take, resolution, recordedSig);
+          appliedNow = true;
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           result.warnings.push(`auto-apply failed on take ${take.id}: ${msg}`);
-          // Managed: drop the cached verdict so the next run grades the take
-          // again instead of skipping it as already applied.
-          if (managed) await engine.executeRaw(`DELETE FROM take_grade_cache
-            WHERE take_id=$1 AND prompt_version=$2 AND judge_model_id=$3 AND evidence_signature=$4`,
-          [take.id, promptVersion, recordedJudgeModelId, recordedSig]);
         }
+        // Marked applied only once the page is written. After a failure the verdict is dropped, so the next run grades the take again.
+        await engine.executeRaw(`${appliedNow ? 'UPDATE take_grade_cache SET applied=true' : 'DELETE FROM take_grade_cache'}
+          WHERE take_id=$1 AND prompt_version=$2 AND judge_model_id=$3 AND evidence_signature=$4`, [...verdictKey]);
+      }
+      if (appliedNow) {
+        result.auto_applied += 1;
+        if (opts.writeGstackLearnings === true) await maybeWriteGstackCoupling(take, recordedVerdict, result.warnings);
       }
 
       // #3044: a take that completed without any rate_limit-classified LLM
