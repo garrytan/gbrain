@@ -315,15 +315,23 @@ export async function prepareManagedFactsSession(ctx: FactsBackstopCtx,
       let authorizedRevisionMatches = original.outcome?.revision === snapshot.revision;
       if (!authorizedRevisionMatches) {
         const { readDerivedCoverageRowSql } = await import('../engine-sql/derived-coverage.ts');
-        const { computeExtractableContentHash, isMissingDerivedCoverageSchemaError } = await import('../facts/durable-coverage.ts');
+        const { computeExtractableContentHash, computeFactsPolicyHash, isMissingDerivedCoverageSchemaError } = await import('../facts/durable-coverage.ts');
         const cov = await readDerivedCoverageRowSql(engine, Number(snapshot.page.id), 'facts_backstop')
           .catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
         const wp = cov?.write_policy;
         if (cov && cov.authority_request_id === ctx.persistenceRequestId && wp?.authority_revision === snapshot.revision) {
-          authorizedRevisionMatches = isSegmentedPage(snapshot.page)
-            ? (wp.authority_body_generation != null && wp.authority_body_generation === snapshot.bodyGeneration)
-            : (wp.authority_extractable_hash != null
-              && wp.authority_extractable_hash === computeExtractableContentHash(snapshot.page.compiled_truth));
+          const livePolicyMatches = !cov.policy_hash || cov.policy_hash === computeFactsPolicyHash({
+            notabilityFilter: wp.notability_filter ?? ctx.notabilityFilter ?? 'all',
+            visibility: wp.visibility ?? ctx.visibility ?? 'private',
+            originKind: wp.origin_kind ?? ctx.source,
+            page: snapshot.page,
+          });
+          if (livePolicyMatches) {
+            authorizedRevisionMatches = isSegmentedPage(snapshot.page)
+              ? (wp.authority_body_generation != null && wp.authority_body_generation === snapshot.bodyGeneration)
+              : (wp.authority_extractable_hash != null
+                && wp.authority_extractable_hash === computeExtractableContentHash(snapshot.page.compiled_truth));
+          }
         }
       }
       if (!authorizedRevisionMatches) throw opError('revision_conflict', 'The original page write has been superseded.',

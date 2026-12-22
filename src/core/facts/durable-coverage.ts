@@ -67,6 +67,8 @@ import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { guestSourceSkip, isGuestWrite, skipsGuestNote } from '../guests/derived.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { isConnectorIntentKind } from '../persistence/connector-identity.ts';
+import { normalizeReaders } from '../access/principals.ts';
+import { isDerivationPrivate } from '../search/private-visibility.ts';
 import { OperationError } from '../ops/contract.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import type { FactsBackstopResult } from './backstop.ts';
@@ -222,16 +224,29 @@ export function normalizeFactsOriginKind(raw?: string | null): CanonicalFactsOri
   return 'mcp:put_page';
 }
 
+export interface FactsPolicyHashPageInput {
+  type?: string | null;
+  frontmatter?: unknown;
+  folder_restricted?: boolean | null;
+}
+
 export function computeFactsPolicyHash(opts: {
   notabilityFilter: string;
   visibility: string;
   originKind?: string;
+  page?: FactsPolicyHashPageInput | null;
 }): string {
-  const canonical = JSON.stringify({
+  const base: Record<string, unknown> = {
     notabilityFilter: opts.notabilityFilter || 'all',
     visibility: opts.visibility || 'private',
     originKind: normalizeFactsOriginKind(opts.originKind),
-  });
+  };
+  if (opts.page) {
+    if (isDerivationPrivate(opts.page)) base.pagePrivate = true;
+    const readers = normalizeReaders(opts.page.frontmatter);
+    if (readers !== null) base.pageReaders = readers;
+  }
+  const canonical = JSON.stringify(base);
   return createHash('sha256').update(canonical, 'utf8').digest('hex').slice(0, 32);
 }
 
@@ -288,19 +303,25 @@ export async function markUnmanagedInProcessFactsPending(
     sessionId: string | null;
     policyHash: string;
   },
-): Promise<{ unmanaged: UnmanagedPendingTarget | null; skipReason: 'body_unchanged' | 'held' | null }> {
+): Promise<{ unmanaged: UnmanagedPendingTarget | null; skipReason: 'body_unchanged' | 'held' | null; policyHash: string }> {
   // silent-read-ok: unmanaged pending stamp is best-effort when page snapshot is not yet readable
   const snap = await engine.readPageSnapshot(params.slug, { sourceId: params.sourceId }).catch((err) => { rethrowCapabilityRefusal(err); return null; });
-  if (!snap || snap.page.deleted_at) return { unmanaged: null, skipReason: null };
+  if (!snap || snap.page.deleted_at) return { unmanaged: null, skipReason: null, policyHash: params.policyHash };
   const segmented = isSegmentedPage(snap.page);
   const pageId = Number(snap.page.id);
+  const effectivePolicyHash = computeFactsPolicyHash({
+    notabilityFilter: params.notabilityFilter,
+    visibility: params.visibility,
+    originKind: params.source,
+    page: snap.page,
+  });
   const marked = await markFactsPending(engine, {
     pageId,
     revision: snap.revision,
     compiledTruth: segmented ? null : snap.page.compiled_truth,
     segmented,
     bodyGeneration: segmented ? (snap.bodyGeneration ?? null) : null,
-    policyHash: params.policyHash,
+    policyHash: effectivePolicyHash,
     authorityRequestId: null,
     writePolicy: {
       origin_kind: params.source,
@@ -313,9 +334,9 @@ export async function markUnmanagedInProcessFactsPending(
     if (!isMissingDerivedCoverageSchemaError(err)) throw err;
     return { noopAdvanced: false, held: false };
   });
-  if (marked.noopAdvanced) return { unmanaged: null, skipReason: 'body_unchanged' };
-  if (marked.held) return { unmanaged: null, skipReason: 'held' };
-  return { unmanaged: { pageId, revision: snap.revision, segmented }, skipReason: null };
+  if (marked.noopAdvanced) return { unmanaged: null, skipReason: 'body_unchanged', policyHash: effectivePolicyHash };
+  if (marked.held) return { unmanaged: null, skipReason: 'held', policyHash: effectivePolicyHash };
+  return { unmanaged: { pageId, revision: snap.revision, segmented }, skipReason: null, policyHash: effectivePolicyHash };
 }
 
 export type FactsClaimAction =
@@ -975,7 +996,14 @@ export async function reconcileDueFactsPages(
           liveHash = computeExtractableContentHash(truth);
           unchanged = row.write_policy.authority_extractable_hash === liveHash;
         }
-        if (unchanged) {
+        const livePolicyHash = computeFactsPolicyHash({
+          notabilityFilter: row.write_policy?.notability_filter ?? 'all',
+          visibility: row.write_policy?.visibility === 'world' ? 'world' : (row.write_policy?.visibility ?? defaultVisibility),
+          originKind: normalizeFactsOriginKind(row.write_policy?.origin_kind),
+          page: snap.page,
+        });
+        const samePolicy = row.policy_hash === null || row.policy_hash === livePolicyHash;
+        if (unchanged && samePolicy) {
           await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
             pageId: row.page_id,
             pipeline: 'facts_backstop',

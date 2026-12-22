@@ -185,7 +185,7 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
           ? 'high-only'
           : ((nfRaw == null ? null : parseNotabilityFilter(nfRaw)) ?? PAGE_WRITE_NOTABILITY_FILTER_DEFAULT);
         const originKind = connector ? 'sync:import' : 'mcp:put_page';
-        const policyHash = computeFactsPolicyHash({ notabilityFilter, visibility, originKind });
+        const policyHash = computeFactsPolicyHash({ notabilityFilter, visibility, originKind, page: snapshot.page });
         const segmented = isSegmentedPage(snapshot.page);
         const resurrected = Boolean(opts.beforeSnapshot?.page.deleted_at);
         const marked = await markFactsPending(tx, {

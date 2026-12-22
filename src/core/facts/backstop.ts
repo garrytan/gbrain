@@ -496,7 +496,7 @@ export async function runFactsBackstop(
             compiledTruth: liveCompiledTruth,
             segmented: seg,
             bodyGeneration: seg ? (pageRow.bodyGeneration ?? null) : null,
-            policyHash: computeFactsPolicyHash({ notabilityFilter: ctx.notabilityFilter ?? 'all', visibility: resolvedVis, originKind: ctx.source }),
+            policyHash: computeFactsPolicyHash({ notabilityFilter: ctx.notabilityFilter ?? 'all', visibility: resolvedVis, originKind: ctx.source, page: pageRow.page }),
             authorityRequestId: null,
             writePolicy: {
               origin_kind: ctx.source,
@@ -597,7 +597,8 @@ export async function runFactsBackstop(
     if (!queueModel) {
       return { mode: 'queue', enqueued: false, queueDepth: 0, skipped: 'extraction_unavailable' };
     }
-    ctx = { ...ctx, model: queueModel, visibility: resolvedVisibility, policyHash: queuePolicyHash };
+    const effectiveQueuePolicyHash = pendingRes.policyHash ?? queuePolicyHash;
+    ctx = { ...ctx, model: queueModel, visibility: resolvedVisibility, policyHash: effectiveQueuePolicyHash };
     const { getFactsQueue } = await import('./queue.ts');
     const queue = getFactsQueue();
     const enqueued = queue.enqueue(async (signal) => {
@@ -608,8 +609,8 @@ export async function runFactsBackstop(
           sourceId: ctx.sourceId ?? 'default',
           queuedExtractableHash,
           queuedBodySha256,
-        queuedBodySha256Candidates,
-          policyHash: queuePolicyHash,
+          queuedBodySha256Candidates,
+          policyHash: effectiveQueuePolicyHash,
           signal,
           matchesSnapshot: (snap) => queuedExtractableHash === null
             ? isSegmentedPage(snap.page)

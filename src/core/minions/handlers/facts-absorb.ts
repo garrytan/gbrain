@@ -177,7 +177,7 @@ async function recordFactsAbsorbCatchCoverage(
     await recordCoverageSafe({
       pageId, attemptId, readRevision, policyHash, outcome: 'deferred',
       errorCode: deferred.reason || 'deferred', retryDelayMs: deferred.retryInMs,
-      preserveDispatchedAt: llmDispatched,
+      preserveDispatchedAt: segmented ? false : llmDispatched,
     }).catch(() => undefined);
   } else if (findErrorInChain(err, e => e instanceof JobRefusedError || e instanceof UnrecoverableError)) {
     const isWriteRefused = findErrorInChain(
@@ -223,14 +223,14 @@ async function recordFactsAbsorbCatchCoverage(
     const errCode = (err as { code?: string; reason?: string } | null)?.code
       ?? (err as { reason?: string } | null)?.reason
       ?? (err instanceof Error ? err.name : 'facts_absorb_error');
-    const preserveDispatched = isPostDispatchAbort || (segmented && llmDispatched && revConflictErr !== null);
+    const preserveDispatched = isPostDispatchAbort;
     const retryDelayMs = Math.min(3_600_000, 60_000 * Math.pow(2, Math.min(priorConsecutiveFailures, 6)));
     await recordCoverageSafe({
       pageId, attemptId, readRevision, policyHash, outcome: 'failed',
       errorCode: isPostDispatchAbort ? 'aborted_post_dispatch' : String(errCode),
       retryDelayMs, budgetDelta: 1,
       preserveDispatchedAt: preserveDispatched,
-      ...(isUncommittedRevisionConflict ? { clearDispatchedOnRevisionConflict: true } : {}),
+      ...(isUncommittedRevisionConflict || (segmented && revConflictErr !== null) ? { clearDispatchedOnRevisionConflict: true } : {}),
     }).catch(() => undefined);
   }
 }
@@ -275,7 +275,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
       ? String((page as { knowledge_revision?: unknown }).knowledge_revision)
       : (typeof job.data.revision === 'string' ? job.data.revision : '');
     const extractableHash = segmented ? null : computeExtractableContentHash(page.compiled_truth);
-    const policyHash = computeFactsPolicyHash({ notabilityFilter, visibility, originKind: source });
+    const policyHash = computeFactsPolicyHash({ notabilityFilter, visibility, originKind: source, page });
 
     let attemptId: string | null = null;
     let priorConsecutiveFailures = 0;

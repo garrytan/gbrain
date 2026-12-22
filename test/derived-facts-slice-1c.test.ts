@@ -63,6 +63,7 @@ import { housekeepReceipts } from '../src/core/persistence/compaction-pass.ts';
 import { PersistenceConsumer } from '../src/core/persistence/consumer.ts';
 import { stopPersistenceConsumer } from '../src/core/persistence/service.ts';
 import { MinionQueue, retryMinionJobWithGuard } from '../src/core/minions/queue.ts';
+import { JobDeferredError } from '../src/core/minions/errors.ts';
 import { MinionWorker } from '../src/core/minions/worker.ts';
 import { __setFactsReconcileIntervalForTests } from '../src/core/minions/facts-reconcile-timer.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
@@ -268,7 +269,6 @@ function makeFakeJob(id: number, data: Record<string, unknown>, abort?: AbortCon
 for (const backend of testBackends()) {
   describe(`derived-facts Slice 1c (${backend})`, () => {
     let engine: BrainEngine;
-    let legacyPglite: PGLiteEngine | null = null;
     let cleanupPg: (() => Promise<void>) | null = null;
     let adminDatabaseUrl: string | null = null;
     beforeAll(async () => {
@@ -282,10 +282,6 @@ for (const backend of testBackends()) {
         await pg.connect({});
         await pg.initSchema();
         engine = pg;
-        const legacy = new PGLiteEngine();
-        await legacy.connect({});
-        await legacy.initSchema();
-        legacyPglite = legacy;
       }
     }, 120_000);
 
@@ -309,7 +305,6 @@ for (const backend of testBackends()) {
 
     afterAll(async () => {
       await stopPersistenceConsumer(engine).catch(() => undefined);
-      if (legacyPglite) await legacyPglite.disconnect().catch(() => undefined);
       if (cleanupPg) await cleanupPg();
       else await engine.disconnect();
     });
@@ -988,20 +983,26 @@ for (const backend of testBackends()) {
 
       // Pre-v358 rolling-upgrade compaction guard works with 0 42703 / 25P02 errors on missing v358 columns.
       if (backend === 'pglite') {
-        const legacyPg = legacyPglite!;
-        const p = await insertInlinePage(legacyPg, { slug: 'legacy-compact-page' });
-        const req = await seedCommittedRequest(legacyPg, { slug: p.slug, pageId: p.id, revision: p.revision });
-        await legacyPg.executeRaw(
-          `UPDATE persistence_requests SET completed_at = now() - interval '60 days' WHERE id = $1::uuid`,
-          [req.id],
-        );
-        await legacyPg.executeRaw(`ALTER TABLE page_extraction_state DROP COLUMN authority_request_id, DROP COLUMN outcome`);
-        const compacted = await compactWriteReceiptsDetailed(legacyPg, 1);
-        expect(compacted.compacted).toBeGreaterThanOrEqual(1);
-        const hk = await housekeepReceipts(legacyPg);
-        expect(hk.skipped_by_reason.housekeeping_error ?? 0).toBe(0);
-        const single = await compactReceipt(legacyPg, { id: req.id, principal_kind: 'local_cli', principal_id: req.principalId });
-        expect('skipped' in single).toBe(true);
+        const legacyPg = new PGLiteEngine();
+        await legacyPg.connect({});
+        await legacyPg.initSchema();
+        try {
+          const p = await insertInlinePage(legacyPg, { slug: 'legacy-compact-page' });
+          const req = await seedCommittedRequest(legacyPg, { slug: p.slug, pageId: p.id, revision: p.revision });
+          await legacyPg.executeRaw(
+            `UPDATE persistence_requests SET completed_at = now() - interval '60 days' WHERE id = $1::uuid`,
+            [req.id],
+          );
+          await legacyPg.executeRaw(`ALTER TABLE page_extraction_state DROP COLUMN authority_request_id, DROP COLUMN outcome`);
+          const compacted = await compactWriteReceiptsDetailed(legacyPg, 1);
+          expect(compacted.compacted).toBeGreaterThanOrEqual(1);
+          const hk = await housekeepReceipts(legacyPg);
+          expect(hk.skipped_by_reason.housekeeping_error ?? 0).toBe(0);
+          const single = await compactReceipt(legacyPg, { id: req.id, principal_kind: 'local_cli', principal_id: req.principalId });
+          expect('skipped' in single).toBe(true);
+        } finally {
+          await legacyPg.disconnect().catch(() => undefined);
+        }
       } else {
         // Real PostgreSQL 16 rolling-upgrade compaction test + real PostgreSQL RLS test
         const isoLegacy = await isolatedPersistencePostgres(adminDatabaseUrl!);
@@ -1603,8 +1604,11 @@ for (const backend of testBackends()) {
       let legacyEngine: BrainEngine;
       let closeLegacy: () => Promise<void>;
       if (backend === 'pglite') {
-        legacyEngine = legacyPglite!;
-        closeLegacy = async () => {};
+        const freshLegacy = new PGLiteEngine();
+        await freshLegacy.connect({});
+        await freshLegacy.initSchema();
+        legacyEngine = freshLegacy;
+        closeLegacy = () => freshLegacy.disconnect().catch(() => undefined);
       } else {
         const iso = await isolatedPersistencePostgres(adminDatabaseUrl!);
         legacyEngine = iso.engine;
@@ -1837,7 +1841,7 @@ for (const backend of testBackends()) {
       expect(seenKeys2).toEqual(seenKeys1);
     });
 
-    test('20. facts-absorb self-fence CAS on failure/deferral, pre-LLM deferral leaves dispatched_at null, segmented revision_conflict keeps dispatched_at', async () => {
+    test('20. facts-absorb self-fence CAS on failure/deferral, pre-LLM deferral leaves dispatched_at null, segmented revision_conflict clears dispatched_at for resume', async () => {
       // 20a. Pre-LLM BudgetExhausted deferral records outcome='deferred' with dispatched_at=NULL.
       const p1 = await insertInlinePage(engine, { slug: 'notes/pre-llm-budget-defer' });
       const policyHash = computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'mcp:put_page' });
@@ -1891,7 +1895,7 @@ for (const backend of testBackends()) {
       expect(cov2?.outcome).toBe('deferred');
       expect(cov2?.dispatched_at).toBeNull();
 
-      // 20c. Segmented page revision_conflict after LLM dispatch MUST NOT wipe dispatched_at.
+      // 20c. Segmented page revision_conflict after LLM dispatch clears dispatched_at so Attempt 2 resumes remaining windows instead of deadlocking in ambiguous_held.
       const seg = await insertSegmentedPage(engine, { slug: 'notes/seg-revconflict-cutc', doc: `## Section\n\n${EXTRACTABLE_BODY}\n` });
       await markFactsPending(engine, {
         pageId: seg.id, revision: seg.revision, compiledTruth: null, segmented: true, bodyGeneration: seg.bodyGeneration,
@@ -1912,8 +1916,7 @@ for (const backend of testBackends()) {
       await expect(handler(buildJobContext(engine, queue, cl3!, cl3!.lock_token!, ac3.signal, ac3.signal))).rejects.toThrow(/revision conflict|provider_error/);
       const cov3 = await readDerivedCoverageRowSql(engine, seg.id, 'facts_backstop');
       expect(cov3?.outcome).toBe('failed');
-      // dispatched_at MUST stay set on segmented revision_conflict so Cut C reconciles before retrying earlier windows!
-      expect(cov3?.dispatched_at).not.toBeNull();
+      expect(cov3?.dispatched_at).toBeNull();
     });
 
     test('21. self-fenced failure retries preserve failure_budget_spent and allow operator jobs retry on unmanaged claimed_revision without clobbering unrelated revisions', async () => {
@@ -2350,6 +2353,313 @@ for (const backend of testBackends()) {
       const unheldChain = await readDerivedCoverageRowSql(engine, pChain.id, 'facts_backstop');
       expect(unheldChain?.outcome).toBe('pending');
       expect(unheldChain?.failure_budget_spent).toBe(0);
+    });
+
+    test('26. privacy policy_hash & carriedOrigin restriction (visibility:private & readable_by), segmented writer_lock_unavailable & revision_conflict resume, and carried R1->R2 liveRev retry', async () => {
+      const queue = new MinionQueue(engine);
+      const handler = makeFactsAbsorbHandler(engine);
+
+      // 26a. Privacy hard-blocker #1: metadata-only put_page adding visibility: private MUST invalidate policy_hash, replace authority_request_id, block stale world facts via carriedOrigin, and block stale coverage completion.
+      await engine.setConfig('facts.default_visibility', 'world');
+      const pVis = await insertInlinePage(engine, { slug: 'notes/privacy-race-vis' });
+      const alice = await insertInlinePage(engine, { slug: 'people/alice-example', body: 'Alice Example profile.' });
+      const w1 = await seedCommittedRequest(engine, { slug: pVis.slug, pageId: pVis.id, revision: pVis.revision, remote: false });
+      const snapR1 = (await engine.readPageSnapshot(pVis.slug, { sourceId: pVis.sourceId }))!;
+      await engine.transaction(async (tx) => {
+        await queuePublicationEffects(tx, {
+          id: w1.id, sequence: 1, request_id: w1.id, operation: 'put_page', source_id: pVis.sourceId,
+          source_incarnation: w1.sourceIncarnation, slug: pVis.slug, page_id: pVis.id,
+          principal_kind: 'local_cli', principal_id: w1.principalId,
+          intent: {}, authority: {
+            version: 1, sourceId: pVis.sourceId, sourceIncarnation: w1.sourceIncarnation,
+            principal: { kind: 'local_cli', id: w1.principalId }, remote: false, scopes: ['write'], operations: null, slugPrefixes: null,
+          },
+          state: 'committed', outcome: { revision: pVis.revision },
+          error_code: null, error_message: null, error_detail: null, topology_generation: null,
+          execution_token: null, claim_expires_at: null, recovery: null, recovery_bytes: 0,
+          worktree_id: null, intent_bytes: 0, terminal_reservation: 4096, blocked_reason: null,
+          compacted: false, publication_started: true, created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(), completed_at: new Date().toISOString(),
+        }, snapR1, { facts_backstop: { queued: true } }, { lockedPage: { revision: snapR1.revision, deletedAt: null } });
+      });
+      const covVis1 = await readDerivedCoverageRowSql(engine, pVis.id, 'facts_backstop');
+      expect(covVis1?.authority_request_id).toBe(w1.id);
+      const w1PolicyHash = covVis1!.policy_hash!;
+      // Simulate W1 in-flight (active lease + Cut C dispatched_at set) before user restricts page via metadata-only put_page W2:
+      const clVis = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: pVis.id, pipeline: 'facts_backstop', readRevision: pVis.revision,
+        extractableHash: computeExtractableContentHash(pVis.body), policyHash: w1PolicyHash, owner: 'job:vis1', idempotencyKey: 'key-vis1',
+      });
+      expect(clVis.claimed).toBe(true);
+      if (!clVis.claimed) throw new Error('expected claim');
+      await markDerivedDispatchedSql(engine, pVis.id, clVis.attemptId, 'facts_backstop', { readRevision: pVis.revision });
+
+      const r2Vis = randomUUID();
+      await engine.executeRaw(
+        `UPDATE pages SET knowledge_revision = $1::uuid, frontmatter = $2::jsonb WHERE id = $3`,
+        [r2Vis, JSON.stringify({ visibility: 'private' }), pVis.id],
+      );
+      const w2 = await seedCommittedRequest(engine, { slug: pVis.slug, pageId: pVis.id, revision: r2Vis, remote: false });
+      const snapR2 = (await engine.readPageSnapshot(pVis.slug, { sourceId: pVis.sourceId }))!;
+      await engine.transaction(async (tx) => {
+        await queuePublicationEffects(tx, {
+          id: w2.id, sequence: 2, request_id: w2.id, operation: 'put_page', source_id: pVis.sourceId,
+          source_incarnation: w2.sourceIncarnation, slug: pVis.slug, page_id: pVis.id,
+          principal_kind: 'local_cli', principal_id: w2.principalId,
+          intent: {}, authority: {
+            version: 1, sourceId: pVis.sourceId, sourceIncarnation: w2.sourceIncarnation,
+            principal: { kind: 'local_cli', id: w2.principalId }, remote: false, scopes: ['write'], operations: null, slugPrefixes: null,
+          },
+          state: 'committed', outcome: { revision: r2Vis },
+          error_code: null, error_message: null, error_detail: null, topology_generation: null,
+          execution_token: null, claim_expires_at: null, recovery: null, recovery_bytes: 0,
+          worktree_id: null, intent_bytes: 0, terminal_reservation: 4096, blocked_reason: null,
+          compacted: false, publication_started: true, created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(), completed_at: new Date().toISOString(),
+        }, snapR2, { facts_backstop: { queued: true } }, { beforeSnapshot: snapR1, lockedPage: { revision: snapR2.revision, deletedAt: null } });
+      });
+      const covVis2 = await readDerivedCoverageRowSql(engine, pVis.id, 'facts_backstop');
+      expect(covVis2?.authority_request_id).toBe(w2.id);
+      expect(covVis2?.policy_hash).not.toBe(w1PolicyHash);
+      expect(covVis2?.dispatched_at).toBeNull();
+
+      // Stale W1 coverage completion with W1's policyHash MUST be refused:
+      const staleComplete = await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pVis.id, pipeline: 'facts_backstop', readRevision: r2Vis, outcome: 'covered_populated',
+        attemptId: clVis.attemptId, policyHash: w1PolicyHash,
+      });
+      expect(staleComplete.applied).toBe(false);
+
+      // Defense-in-depth: even if authority_request_id were still W1 and authority_revision = r2Vis, prepareManagedFactsMutation MUST refuse carriedOrigin for stale world facts onto a third-party entity page!
+      await engine.executeRaw(
+        `UPDATE page_extraction_state SET authority_request_id = $1::uuid, write_policy = jsonb_set(COALESCE(write_policy, '{}'::jsonb), '{authority_revision}', to_jsonb($2::text)) WHERE page_id = $3 AND pipeline = 'facts_backstop'`,
+        [w1.id, r2Vis, pVis.id],
+      );
+      const staleWorldRow: WriteRequest = {
+        id: randomUUID(), sequence: 3, request_id: randomUUID(), operation: 'extract_facts',
+        source_id: pVis.sourceId, source_incarnation: w1.sourceIncarnation, slug: alice.slug, page_id: alice.id,
+        principal_kind: 'local_cli', principal_id: w1.principalId,
+        intent: {
+          kind: 'managed_facts_entity', batchKey: 'batch-vis-leak', originalRequestId: w1.id,
+          origin: { slug: pVis.slug, pageId: pVis.id, revision: pVis.revision },
+          facts: [{
+            claim: 'Sensitive private fact from origin page', kind: 'fact', entity_slug: alice.slug,
+            visibility: 'world', source_page_id: pVis.id, source_slug: pVis.slug,
+          }],
+        },
+        authority: {
+          version: 1, sourceId: pVis.sourceId, sourceIncarnation: w1.sourceIncarnation,
+          principal: { kind: 'local_cli', id: w1.principalId }, remote: false, scopes: ['write'], operations: null, slugPrefixes: null,
+        },
+        state: 'queued', outcome: null, error_code: null, error_message: null, error_detail: null,
+        topology_generation: null, execution_token: null, claim_expires_at: null, recovery: null,
+        recovery_bytes: 0, worktree_id: null, intent_bytes: 0, terminal_reservation: 4096,
+        blocked_reason: null, compacted: false, publication_started: false,
+        created_at: new Date().toISOString(), updated_at: new Date().toISOString(), completed_at: null,
+      };
+      await expect(prepareManagedFactsMutation(engine, staleWorldRow, { engine: engine.kind })).rejects.toMatchObject({ code: 'revision_conflict' });
+
+      // 26b. Privacy hard-blocker #2 (local + remote: true): metadata-only put_page adding readable_by MUST invalidate policy_hash, replace authority_request_id, and defense-in-depth MUST block carriedOrigin targeting a third-party entity page (even with visibility:'private').
+      const pRead = await insertInlinePage(engine, { slug: 'notes/privacy-race-readers' });
+      const r1Read = await seedCommittedRequest(engine, { slug: pRead.slug, pageId: pRead.id, revision: pRead.revision, remote: false });
+      const snapRd1 = (await engine.readPageSnapshot(pRead.slug, { sourceId: pRead.sourceId }))!;
+      await engine.transaction(async (tx) => {
+        await queuePublicationEffects(tx, {
+          id: r1Read.id, sequence: 10, request_id: r1Read.id, operation: 'put_page', source_id: pRead.sourceId,
+          source_incarnation: r1Read.sourceIncarnation, slug: pRead.slug, page_id: pRead.id,
+          principal_kind: 'local_cli', principal_id: r1Read.principalId,
+          intent: {}, authority: {
+            version: 1, sourceId: pRead.sourceId, sourceIncarnation: r1Read.sourceIncarnation,
+            principal: { kind: 'local_cli', id: r1Read.principalId }, remote: false, scopes: ['write'], operations: null, slugPrefixes: null,
+          },
+          state: 'committed', outcome: { revision: pRead.revision },
+          error_code: null, error_message: null, error_detail: null, topology_generation: null,
+          execution_token: null, claim_expires_at: null, recovery: null, recovery_bytes: 0,
+          worktree_id: null, intent_bytes: 0, terminal_reservation: 4096, blocked_reason: null,
+          compacted: false, publication_started: true, created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(), completed_at: new Date().toISOString(),
+        }, snapRd1, { facts_backstop: { queued: true } }, { lockedPage: { revision: snapRd1.revision, deletedAt: null } });
+      });
+      const covRd1 = await readDerivedCoverageRowSql(engine, pRead.id, 'facts_backstop');
+      const r2ReadRev = randomUUID();
+      await engine.executeRaw(
+        `UPDATE pages SET knowledge_revision = $1::uuid, frontmatter = $2::jsonb WHERE id = $3`,
+        [r2ReadRev, JSON.stringify({ readable_by: ['alice-example'] }), pRead.id],
+      );
+      const r2Read = await seedCommittedRequest(engine, { slug: pRead.slug, pageId: pRead.id, revision: r2ReadRev, remote: true });
+      const snapRd2 = (await engine.readPageSnapshot(pRead.slug, { sourceId: pRead.sourceId }))!;
+      await engine.transaction(async (tx) => {
+        await queuePublicationEffects(tx, {
+          id: r2Read.id, sequence: 11, request_id: r2Read.id, operation: 'put_page', source_id: pRead.sourceId,
+          source_incarnation: r2Read.sourceIncarnation, slug: pRead.slug, page_id: pRead.id,
+          principal_kind: 'local_cli', principal_id: r2Read.principalId,
+          intent: {}, authority: {
+            version: 1, sourceId: pRead.sourceId, sourceIncarnation: r2Read.sourceIncarnation,
+            principal: { kind: 'local_cli', id: r2Read.principalId }, remote: true, scopes: ['write'], operations: null, slugPrefixes: null,
+          },
+          state: 'committed', outcome: { revision: r2ReadRev },
+          error_code: null, error_message: null, error_detail: null, topology_generation: null,
+          execution_token: null, claim_expires_at: null, recovery: null, recovery_bytes: 0,
+          worktree_id: null, intent_bytes: 0, terminal_reservation: 4096, blocked_reason: null,
+          compacted: false, publication_started: true, created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(), completed_at: new Date().toISOString(),
+        }, snapRd2, { facts_backstop: { queued: true } }, { beforeSnapshot: snapRd1, lockedPage: { revision: snapRd2.revision, deletedAt: null } });
+      });
+      const covRd2 = await readDerivedCoverageRowSql(engine, pRead.id, 'facts_backstop');
+      expect(covRd2?.authority_request_id).toBe(r2Read.id);
+      expect(covRd2?.policy_hash).not.toBe(covRd1!.policy_hash);
+      expect(covRd2?.write_policy?.remote_write).toBe(true);
+
+      // Defense-in-depth check on readable_by for third-party entity page even with visibility:'private' (local & remote: true):
+      await engine.executeRaw(
+        `UPDATE page_extraction_state SET authority_request_id = $1::uuid, write_policy = jsonb_set(COALESCE(write_policy, '{}'::jsonb), '{authority_revision}', to_jsonb($2::text)) WHERE page_id = $3 AND pipeline = 'facts_backstop'`,
+        [r1Read.id, r2ReadRev, pRead.id],
+      );
+      const staleReaderRow: WriteRequest = {
+        ...staleWorldRow,
+        id: randomUUID(), request_id: randomUUID(),
+        source_incarnation: r1Read.sourceIncarnation, principal_id: r1Read.principalId,
+        intent: {
+          kind: 'managed_facts_entity', batchKey: 'batch-readers-leak', originalRequestId: r1Read.id,
+          origin: { slug: pRead.slug, pageId: pRead.id, revision: pRead.revision },
+          facts: [{
+            claim: 'Member-restricted claim must not land on third-party page', kind: 'fact', entity_slug: alice.slug,
+            visibility: 'private', source_page_id: pRead.id, source_slug: pRead.slug,
+          }],
+        },
+        authority: {
+          ...staleWorldRow.authority, sourceIncarnation: r1Read.sourceIncarnation,
+          principal: { kind: 'local_cli', id: r1Read.principalId },
+        },
+      };
+      await expect(prepareManagedFactsMutation(engine, staleReaderRow, { engine: engine.kind })).rejects.toMatchObject({ code: 'revision_conflict' });
+      const staleReaderRemoteRow: WriteRequest = {
+        ...staleReaderRow,
+        id: randomUUID(), request_id: randomUUID(),
+        authority: { ...staleReaderRow.authority, remote: true },
+      };
+      await expect(prepareManagedFactsMutation(engine, staleReaderRemoteRow, { engine: engine.kind })).rejects.toMatchObject({
+        code: expect.stringMatching(/^(revision_conflict|not_found|permission_denied)$/),
+      });
+      await engine.setConfig('facts.default_visibility', 'private');
+
+      // 26c. Segmented Window-2 JobDeferredError('writer_lock_unavailable') clears dispatched_at so Attempt 2 resumes Window 2 instead of ambiguous_held.
+      const bigBody = Array.from({ length: 400 }, (_, i) => `Section ${i}: Alice Example coordinates durable workstream ${i} with Acme Example.`).join('\n\n');
+      const segWl = await insertSegmentedPage(engine, { slug: 'notes/seg-w2-writer-lock', doc: `## Part 1\n\n${bigBody}\n\n## Part 2\n\n${bigBody}\n` });
+      const basePol = computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'mcp:put_page' });
+      await markFactsPending(engine, {
+        pageId: segWl.id, revision: segWl.revision, compiledTruth: null, segmented: true, bodyGeneration: segWl.bodyGeneration,
+        policyHash: basePol, writePolicy: { origin_kind: 'mcp:put_page', pending_revision: segWl.revision, authority_body_generation: segWl.bodyGeneration },
+      });
+      let wlCalls = 0;
+      configureGateway({ chat_model: 'openai:gpt-4o-mini', env: { OPENAI_API_KEY: 'sk-test' } });
+      __setChatTransportForTests(async () => {
+        wlCalls++;
+        if (wlCalls === 2) {
+          throw new JobDeferredError('writer_lock_unavailable', 'canonical writer busy on window 2', 5_000);
+        }
+        return { text: '{"facts":[]}', blocks: [], stopReason: 'end', model: 'gpt-4o-mini', providerId: 'openai', usage: { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, cache_creation_tokens: 0 } } as ChatResult;
+      });
+      const jobWl = await queue.add('facts-absorb', {
+        slug: segWl.slug, sourceId: segWl.sourceId, source: 'mcp:put_page',
+        sessionId: `put_page:${segWl.slug}`, notabilityFilter: 'all', visibility: 'private',
+        page_id: segWl.id, revision: segWl.revision,
+      }, { queue: 'default', max_attempts: 5 });
+      const clWl1 = await queue.claim('w-wl-1', 60_000, 'default', ['facts-absorb']);
+      const acWl1 = new AbortController();
+      await expect(handler(buildJobContext(engine, queue, clWl1!, clWl1!.lock_token!, acWl1.signal, acWl1.signal))).rejects.toThrow(/writer busy|JobDeferredError/);
+      expect(wlCalls).toBe(2);
+      const covWl1 = await readDerivedCoverageRowSql(engine, segWl.id, 'facts_backstop');
+      expect(covWl1?.outcome).toBe('deferred');
+      expect(covWl1?.last_error_code).toBe('writer_lock_unavailable');
+      expect(covWl1?.dispatched_at).toBeNull();
+      await engine.executeRaw(`UPDATE minion_jobs SET status = 'waiting', lock_token = NULL, lock_until = NULL WHERE id = $1`, [jobWl.id]);
+      await engine.executeRaw(`UPDATE page_extraction_state SET next_retry_at = NULL WHERE page_id = $1`, [segWl.id]);
+      const clWl2 = await queue.claim('w-wl-2', 60_000, 'default', ['facts-absorb']);
+      const acWl2 = new AbortController();
+      await handler(buildJobContext(engine, queue, clWl2!, clWl2!.lock_token!, acWl2.signal, acWl2.signal));
+      const covWl2 = await readDerivedCoverageRowSql(engine, segWl.id, 'facts_backstop');
+      expect(covWl2?.outcome).toBe('covered_empty');
+
+      // 26d. Segmented Window-2 revision_conflict clears dispatched_at so Attempt 2 resumes Window 2 instead of ambiguous_held.
+      const segRc = await insertSegmentedPage(engine, { slug: 'notes/seg-w2-rev-conflict', doc: `## Part 1\n\n${bigBody}\n\n## Part 2\n\n${bigBody}\n` });
+      await markFactsPending(engine, {
+        pageId: segRc.id, revision: segRc.revision, compiledTruth: null, segmented: true, bodyGeneration: segRc.bodyGeneration,
+        policyHash: basePol, writePolicy: { origin_kind: 'mcp:put_page', pending_revision: segRc.revision, authority_body_generation: segRc.bodyGeneration },
+      });
+      let rcCalls = 0;
+      __setChatTransportForTests(async () => {
+        rcCalls++;
+        if (rcCalls === 2) {
+          throw Object.assign(new Error('target entity revision_conflict on window 2'), { code: 'revision_conflict' });
+        }
+        return { text: '{"facts":[]}', blocks: [], stopReason: 'end', model: 'gpt-4o-mini', providerId: 'openai', usage: { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, cache_creation_tokens: 0 } } as ChatResult;
+      });
+      const jobRc = await queue.add('facts-absorb', {
+        slug: segRc.slug, sourceId: segRc.sourceId, source: 'mcp:put_page',
+        sessionId: `put_page:${segRc.slug}`, notabilityFilter: 'all', visibility: 'private',
+        page_id: segRc.id, revision: segRc.revision,
+      }, { queue: 'default', max_attempts: 5 });
+      const clRc1 = await queue.claim('w-rc-1', 60_000, 'default', ['facts-absorb']);
+      const acRc1 = new AbortController();
+      await expect(handler(buildJobContext(engine, queue, clRc1!, clRc1!.lock_token!, acRc1.signal, acRc1.signal))).rejects.toThrow(/revision_conflict|provider_error/);
+      expect(rcCalls).toBe(2);
+      const covRc1 = await readDerivedCoverageRowSql(engine, segRc.id, 'facts_backstop');
+      expect(covRc1?.outcome).toBe('failed');
+      expect(covRc1?.dispatched_at).toBeNull();
+      await engine.executeRaw(`UPDATE minion_jobs SET status = 'waiting', lock_token = NULL, lock_until = NULL WHERE id = $1`, [jobRc.id]);
+      await engine.executeRaw(`UPDATE page_extraction_state SET next_retry_at = NULL WHERE page_id = $1`, [segRc.id]);
+      const clRc2 = await queue.claim('w-rc-2', 60_000, 'default', ['facts-absorb']);
+      const acRc2 = new AbortController();
+      await handler(buildJobContext(engine, queue, clRc2!, clRc2!.lock_token!, acRc2.signal, acRc2.signal));
+      const covRc2 = await readDerivedCoverageRowSql(engine, segRc.id, 'facts_backstop');
+      expect(covRc2?.outcome).toBe('covered_empty');
+
+      // 26e. resetHeldDerivedCoverageForRetrySql unholds carried R1->R2 held rows when expectedRevision equals liveRev R2 (both transient_budget_only and all).
+      const pCarry = await insertInlinePage(engine, { slug: 'notes/carried-r1-r2-liverev-retry' });
+      const r1Carry = pCarry.revision;
+      const r2Carry = randomUUID();
+      const hashCarry = computeExtractableContentHash(pCarry.body);
+      const clCarry = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: pCarry.id, pipeline: 'facts_backstop', readRevision: r1Carry, extractableHash: hashCarry,
+        policyHash: basePol, owner: 'job:26e', idempotencyKey: 'key-26e',
+      });
+      expect(clCarry.claimed).toBe(true);
+      if (!clCarry.claimed) throw new Error('expected claim');
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pCarry.id, pipeline: 'facts_backstop', readRevision: r1Carry, outcome: 'budget_exhausted',
+        attemptId: clCarry.attemptId, budgetDelta: 5, errorCode: 'provider_error',
+      });
+      await engine.executeRaw(`UPDATE pages SET knowledge_revision = $1::uuid WHERE id = $2`, [r2Carry, pCarry.id]);
+      await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
+        pageId: pCarry.id, pipeline: 'facts_backstop', readRevision: r2Carry, extractableHash: hashCarry,
+      });
+      expect(await resetHeldDerivedCoverageForRetrySql(engine, {
+        pageId: pCarry.id, pipeline: 'facts_backstop', mode: 'transient_budget_only', expectedRevision: r2Carry,
+      })).toBe(1);
+      const afterBudReset = await readDerivedCoverageRowSql(engine, pCarry.id, 'facts_backstop');
+      expect(afterBudReset?.outcome).toBe('pending');
+      expect(afterBudReset?.failure_budget_spent).toBe(0);
+
+      // Same check for ambiguous_held + mode='all' on expectedRevision = liveRev R2:
+      const clAmb = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: pCarry.id, pipeline: 'facts_backstop', readRevision: r2Carry, extractableHash: hashCarry,
+        policyHash: basePol, owner: 'job:26e-amb', idempotencyKey: 'key-26e-amb',
+      });
+      if (!clAmb.claimed) throw new Error('expected claim');
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pCarry.id, pipeline: 'facts_backstop', readRevision: r2Carry, outcome: 'ambiguous_held',
+        attemptId: clAmb.attemptId, budgetDelta: 1, errorCode: 'post_dispatch_unknown',
+      });
+      const r3Carry = randomUUID();
+      await engine.executeRaw(`UPDATE pages SET knowledge_revision = $1::uuid WHERE id = $2`, [r3Carry, pCarry.id]);
+      await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
+        pageId: pCarry.id, pipeline: 'facts_backstop', readRevision: r3Carry, extractableHash: hashCarry,
+      });
+      expect(await resetHeldDerivedCoverageForRetrySql(engine, {
+        pageId: pCarry.id, pipeline: 'facts_backstop', mode: 'all', expectedRevision: r3Carry,
+      })).toBe(1);
+      expect((await readDerivedCoverageRowSql(engine, pCarry.id, 'facts_backstop'))?.outcome).toBe('pending');
     });
   });
 }

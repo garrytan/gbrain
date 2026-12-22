@@ -826,7 +826,12 @@ export async function resetHeldDerivedCoverageForRetrySql(
             $5::text IS NULL
             OR (
               $6::text = $5::text
-              AND (COALESCE(last_attempted_revision, covered_revision) IS NULL OR COALESCE(last_attempted_revision, covered_revision) = $5::text)
+              AND (
+                COALESCE(last_attempted_revision, covered_revision) IS NULL
+                OR COALESCE(last_attempted_revision, covered_revision) = $5::text
+                OR write_policy->>'authority_revision' = $5::text
+                OR write_policy->>'pending_revision' = $5::text
+              )
             )
             OR (
               $6::text IS NOT NULL
