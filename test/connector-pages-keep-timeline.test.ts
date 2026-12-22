@@ -2,7 +2,7 @@
  * A dated note somebody adds to a page a connector keeps stays when the connector writes the page again: a note added
  * by command, a dated one written by hand and an undated one, in the page and, where the source keeps files, in the
  * file. Every connector that renders its own pages: Slack (database-recorded and Git-recorded), meetings, iMessage,
- * Apple Contacts and Google (contacts and mail). PGLite, and PostgreSQL when DATABASE_URL is set. Synthetic data only, no network.
+ * Apple Contacts, Google (contacts and mail) and GitHub. PGLite, and PostgreSQL when DATABASE_URL is set. Synthetic data only, no network.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -14,6 +14,7 @@ import { parseAppleContactsSourceConfig } from '../src/core/apple-contacts/sourc
 import { imessageHelper } from '../src/core/apple/helper-client.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
+import { parseGitHubSourceConfig, runGitHubSync } from '../src/core/github-source.ts';
 import { runIMessageSync } from '../src/core/imessage/imessage-source.ts';
 import { parseIMessageSourceConfig } from '../src/core/imessage/source-config.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
@@ -26,7 +27,7 @@ import { runSlackSync } from '../src/core/slack/slack-source.ts';
 import { parseSlackSourceConfig } from '../src/core/slack/source-config.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
 import { ContactsStub, STUB_TOKEN } from './helpers/apple-contacts-stub.ts';
-import { contact, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
+import { contact, issueFixture, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
 import { HELPER_TEST_TOKEN, helperFetch, type FakeHelper } from './helpers/imessage-helper-fixture.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { slackFetch, slackTestToken, slackTs, type FakeSlack } from './helpers/slack-fixture.ts';
@@ -40,8 +41,8 @@ const COMMAND_NOTE = 'Agreed to send the draft on Friday';
 const HAND_NOTE = '- **2026-06-02** | Phone call — Prefers mornings';
 const LOOSE_NOTE = 'Ask about the harbor trip next time.';
 
-/** One connector source with one page: `change` alters what the provider says and `marker` is what that page must then hold. */
-interface Source { id: string; sync(): Promise<unknown>; change(): void; marker: string; root?: string }
+/** One connector source with one page (`slug` when it saves others too): `change` alters what the provider says and `marker` is what that page must then hold. */
+interface Source { id: string; sync(full?: boolean): Promise<unknown>; change(): void; marker: string; root?: string; slug?: string }
 type Setup = (engine: BrainEngine, home: string) => Promise<Source>;
 
 const add = (engine: BrainEngine, id: string, config: Record<string, unknown>, dir: string | null = null) =>
@@ -71,7 +72,7 @@ const slack = (recorded: 'database' | 'git'): Setup => async (engine, home) => {
   let now = NOW;
   return { id, marker: 'The launch review moved to three.', ...(dir ? { root: dir } : {}),
     change: () => { fake.channels[0]!.messages[0]!.text = 'The launch review moved to three.'; now += 60_000; },
-    sync: () => runSlackSync(engine, id, parseSlackSourceConfig(config, ''), { ...options, full: true } as typeof options, { now: () => now,
+    sync: (full = false) => runSlackSync(engine, id, parseSlackSourceConfig(config, ''), { ...options, full } as typeof options, { now: () => now,
       api: slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', fetchImpl: slackFetch(fake), sleep: async () => {}, minDelayMs: 0, now: () => now }) }) };
 };
 
@@ -89,7 +90,7 @@ const meetings: Setup = async (engine) => {
   const config = { kind: 'meetings', m_provider: 'fireflies', m_record: 'database', federated: false };
   await add(engine, 'meetings', config);
   return { id: 'meetings', marker: 'The plan was changed.', change: () => { overview = 'The plan was changed.'; now += 60_000; },
-    sync: () => runMeetingsSync(engine, 'meetings', parseMeetingsSourceConfig(config, ''), { ...options, full: true } as typeof options, { now: () => now,
+    sync: (full = false) => runMeetingsSync(engine, 'meetings', parseMeetingsSourceConfig(config, ''), { ...options, full } as typeof options, { now: () => now,
       provider: firefliesProvider({ token: 'synthetic-fixture-key', userAgent: 'gbrain-test', now: () => now, fetchImpl, sleep: async () => {} }) }) };
 };
 
@@ -100,7 +101,7 @@ const imessage: Setup = async (engine) => {
   const config = { kind: 'imessage', federated: false };
   await add(engine, 'imessage', config);
   return { id: 'imessage', marker: 'Lunch at one tomorrow?', change: () => { fake.chats[0]!.messages[0] = { rowid: 10, at: NOW - DAY, text: 'Lunch at one tomorrow?', edited: true }; },
-    sync: () => runIMessageSync(engine, 'imessage', parseIMessageSourceConfig(config), options,
+    sync: (full = false) => runIMessageSync(engine, 'imessage', parseIMessageSourceConfig(config), { ...options, full } as typeof options,
       { helper: imessageHelper({ sourceId: 'test', port: 47001, token: HELPER_TEST_TOKEN, fetchImpl: helperFetch(fake) }), now: () => NOW }) };
 };
 
@@ -116,7 +117,7 @@ const appleContacts: Setup = async (engine, home) => {
   const config = { kind: 'apple-contacts', ac_helper_host: '127.0.0.1', ac_helper_port: server.port, ac_token_file: tokenFile, owner_only: true, federated: false };
   await add(engine, 'apple-contacts', config);
   return { id: 'apple-contacts', marker: 'Harbor Example', change: () => card('Harbor Example'),
-    sync: () => runAppleContactsSync(engine, 'apple-contacts', parseAppleContactsSourceConfig(config), options as never, { log: () => {} } as never) };
+    sync: (full = false) => runAppleContactsSync(engine, 'apple-contacts', parseAppleContactsSourceConfig(config), { ...options, full } as never, { log: () => {} } as never) };
 };
 
 const googleContacts: Setup = async (engine, home) => {
@@ -129,7 +130,7 @@ const googleContacts: Setup = async (engine, home) => {
     return json({ connections: [{ ...contact('c1', 'Alice Example'), organizations: [{ name: company }] }], nextSyncToken: company });
   }, OWNER);
   return { id: 'google-contacts', root: dir, marker: 'Harbor Example', change: () => { company = 'Harbor Example'; },
-    sync: () => runGoogleSync(engine, 'google-contacts', parseGoogleSourceConfig(config, dir), { ...options, sourceId: 'google-contacts' } as never, fetch) };
+    sync: (full = false) => runGoogleSync(engine, 'google-contacts', parseGoogleSourceConfig(config, dir), { ...options, sourceId: 'google-contacts', full } as never, fetch) };
 };
 
 const gmail: Setup = async (engine, home) => {
@@ -152,11 +153,29 @@ const gmail: Setup = async (engine, home) => {
     throw new Error(`Unexpected Google fixture route: ${url}`);
   }, OWNER);
   return { id: 'gmail', root: dir, marker: 'A second draft follows.', change: () => { messages.push({ id: '18c2f4a9b3d20002', at: at + DAY, body: 'A second draft follows.' }); },
-    sync: () => runGoogleSync(engine, 'gmail', parseGoogleSourceConfig(config, dir), { ...options, sourceId: 'gmail' } as never, fetch) };
+    sync: (full = false) => runGoogleSync(engine, 'gmail', parseGoogleSourceConfig(config, dir), { ...options, sourceId: 'gmail', full } as never, fetch) };
+};
+
+const github: Setup = async (engine, home) => {
+  const repo = 'acme/app';
+  const issue = { ...issueFixture, number: 1, title: 'Synthetic issue', body: 'The first description.', updated_at: '2026-02-01T00:00:00Z', html_url: `https://github.com/${repo}/issues/1` };
+  const dir = join(home, 'github');
+  mkdirSync(dir);
+  const config = { kind: 'github', gh_token_env: 'CONNECTOR_TEST_TOKEN', gh_scope: 'repos', gh_repos: repo };
+  await add(engine, 'github', config, dir);
+  const fetch = async (url: string) => {
+    const { pathname } = new URL(url);
+    if (pathname === `/repos/${repo}/issues`) return json([issue]);
+    if (pathname === `/repos/${repo}/issues/1`) return json(issue);
+    if (pathname === `/repos/${repo}`) return json({ full_name: repo, private: true, archived: false, default_branch: 'main', description: null });
+    return json([]);
+  };
+  return { id: 'github', slug: 'gh/acme/app/1', root: dir, marker: 'The second description.', change: () => { issue.body = 'The second description.'; issue.updated_at = '2026-03-01T00:00:00Z'; },
+    sync: (full = false) => runGitHubSync(engine, 'github', parseGitHubSourceConfig(config, dir), { sourceId: 'github', noExtract: true, noEmbed: true, full } as never, fetch) };
 };
 
 const SETUPS: Record<string, Setup> = { 'Slack, database-recorded': slack('database'), 'Slack, Git-recorded': slack('git'), meetings, iMessage: imessage,
-  'Apple Contacts': appleContacts, 'Google Contacts': googleContacts, Gmail: gmail };
+  'Apple Contacts': appleContacts, 'Google Contacts': googleContacts, Gmail: gmail, GitHub: github };
 
 for (const backend of testBackends()) describe(`a connector page keeps the notes somebody added (${backend})`, () => {
   let home: string;
@@ -174,7 +193,7 @@ for (const backend of testBackends()) describe(`a connector page keeps the notes
     const source = await setup(engine, home);
     const first = await source.sync() as { failedFiles?: number };
     expect(first.failedFiles ?? 0).toBe(0);
-    const pages = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL', [source.id]);
+    const pages = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND slug=COALESCE($2,slug)', [source.id, source.slug ?? null]);
     expect(pages).toHaveLength(1);
     const { slug } = pages[0]!;
     const page = async () => (await engine.getPage(slug, { sourceId: source.id }))!;
@@ -188,18 +207,33 @@ for (const backend of testBackends()) describe(`a connector page keeps the notes
     const noted = await page();
     for (const note of [COMMAND_NOTE, HAND_NOTE, LOOSE_NOTE]) expect(noted.timeline).toContain(note);
 
+    const remembered = name === 'GitHub' ? 'Alice asked for this issue' : null;
+    if (remembered) await operationsByName.remember!.handler(ctx, { fact: remembered, entity: slug, source_id: source.id, provenance: 'owner note', content_origin: 'user_said', infer_entity: false });
+
     source.change();
     const result = await source.sync() as { failedFiles?: number };
     expect(result.failedFiles ?? 0).toBe(0);
     const after = await page();
     expect(after.compiled_truth).toContain(source.marker);
     expect(after.timeline).toBe(noted.timeline);
+    if (remembered) expect(after.compiled_truth).toContain(remembered);
     if (source.root && existsSync(join(source.root, `${slug}.md`))) for (const text of [source.marker, COMMAND_NOTE, HAND_NOTE, LOOSE_NOTE]) expect(file()).toContain(text);
     const entries = await engine.getTimeline(slug, { sourceId: source.id });
     expect(entries.map(entry => entry.summary).sort()).toEqual([COMMAND_NOTE, 'Prefers mornings'].sort());
 
-    const version = after.content_hash;
     await source.sync();
-    expect((await page()).content_hash).toBe(version);
+    expect((await page()).content_hash).toBe(after.content_hash);
+
+    // A note an earlier release dropped is still in the page's history: revert brings it back, and the next sync keeps it.
+    const revision = async () => (await engine.readPageSnapshot(slug, { sourceId: source.id }))!.revision;
+    await operationsByName.put_page!.handler(ctx, { slug, expected_revision: await revision(), content: serializePageToMarkdown({ ...after, timeline: '' }, await engine.getTags(slug, { sourceId: source.id })) });
+    expect((await page()).timeline).not.toContain(LOOSE_NOTE);
+    const versions = await operationsByName.get_versions!.handler(ctx, { slug, include_body: true }) as Array<{ id: number; timeline?: string }>;
+    const saved = versions.find(version => version.timeline?.includes(LOOSE_NOTE))!;
+    await operationsByName.revert_version!.handler(ctx, { slug, version_id: saved.id, expected_revision: await revision() });
+    expect((await page()).timeline).toBe(noted.timeline);
+    await source.sync(true);
+    expect((await page()).timeline).toBe(noted.timeline);
+    expect((await page()).compiled_truth).toContain(source.marker);
   }), 180_000);
 });

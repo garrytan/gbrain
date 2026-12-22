@@ -504,7 +504,8 @@ calendar pages."*
   source has no checkout), source-scoped and bounded by the cycle's 3-minute
   stale-drain budget; a large backlog finishes over later cycles. The cycle
   reports `extract: ok` with `database_only: true`. On demand:
-  `gbrain extract --stale`.
+  `gbrain extract --stale`. Notes you add to a page's timeline stay when the
+  connector updates that page.
 - **Open loops.** Every Gmail sweep queues commitment extraction for the
   threads it touched, on managed and unmanaged brains. The sync result carries
   `loops_enqueue` (`enqueued`, `deferred`, `skipped_reason`), and every skip is
