@@ -123,6 +123,12 @@ watermark alone; for facts from a restored session, run
 
 **Say to your agent:** *"Restore the codex sessions that lost my side of the conversation"* (your agent runs the preview, shows you the counts, and applies after you agree).
 
+Sessions imported before gbrain told other agents' messages from yours (#12768,
+#12725) can name you as the speaker of a teammate's message, or of a Codex
+thread another program opened. Importing the session file again corrects its
+page in place: name the files you imported, or use `--all` if you imported
+everything. A page whose session file is gone stays as it is.
+
 ### Credential redaction
 
 Transcript pages also redact a password typed after a credential label,

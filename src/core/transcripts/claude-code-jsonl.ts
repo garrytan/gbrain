@@ -20,6 +20,8 @@
  *   - user text with a non-empty structured origin.kind other than 'human'
  *     is excluded; absent/unstructured origins stay compatible. Non-text
  *     placeholders and assistant text are retained, not classified by origin.
+ *   - user text another Claude session or an agent-team teammate sent is
+ *     excluded the same way, by its envelope: it carries no origin (#12768).
  *   - type 'summary' entries and system/compact-boundary entries are skipped.
  *   - malformed lines are counted (skippedLines), never fatal.
  *
@@ -221,6 +223,8 @@ export interface ParsedTranscript {
    * consumers can select structurally without matching rendered text.
    */
   genuineUserTurnIndexes: number[];
+  /** Set when messages other agents sent were set aside (#12768): a session with them and no typed turn is a teammate's own, not one that lost its human side. */
+  relayedMessages?: number;
   /**
    * Context blocks a gbrain hook previously INJECTED this session, oldest →
    * newest. Claude Code records a UserPromptSubmit hook's additionalContext
@@ -393,6 +397,7 @@ export function parseTranscript(
   // commands, meta user records) is empty, not drifted.
   let messageRecords = 0;
   let scaffoldRecords = 0;
+  let relayedMessages = 0;
 
   // Opt-in write-promise diagnostic state (strictly unused when collectWriteResultMeta is false).
   let sessionId = '';
@@ -427,6 +432,7 @@ export function parseTranscript(
     }
     if (carriesConversationMessage(entry)) messageRecords++;
     else if (isSessionScaffold(entry)) scaffoldRecords++;
+    if ((entry as { type?: unknown } | null)?.type === 'user' && isRelayedSessionMessage(entry as Record<string, unknown>)) relayedMessages++;
     // v0.45.7: count compaction boundaries (system entries — disjoint from
     // attachments and turns) so post-compaction rehydration can detect them.
     // Cathedral 5: also record the boundary's position in turns-index space.
@@ -515,6 +521,7 @@ export function parseTranscript(
     toolCalls: joinedToolCalls,
     toolCallTurnIndexes,
     ...(recognizedOnly ? { recognizedOnly } : {}),
+    ...(relayedMessages ? { relayedMessages } : {}),
     ...(writeMeta ? { writeMeta } : {}),
   };
 }
@@ -615,15 +622,27 @@ function isSkippedTurnEntry(e: Record<string, unknown>): boolean {
   return e.isSidechain === true || e.isMeta === true || e.isCompactSummary === true;
 }
 
+/**
+ * #12768: an agent-team teammate's message. Claude Code records it with no `origin`, with the lead-in of a message from
+ * another session or without one.
+ */
+const TEAM_MESSAGE_RE = /^\s*(?:Another Claude session sent a message(?: while you were working)?:\s*)?<(?:teammate|agent)-message[\s>]/;
+
+/** Whether a prompt's text is a message Claude Code relayed from another session or a teammate. */
+export function isRelayedMessageText(text: string): boolean {
+  return TEAM_MESSAGE_RE.test(text) || RELAYED_SESSION_MESSAGE_RE.test(text);
+}
+
 /** Claude Code's lead-in on a message another Claude session sent (#9768): an agent wrote it, not the owner. */
 const RELAYED_SESSION_MESSAGE_RE = /^\s*Another Claude session sent a message(?: while you were working)?:\s*<cross-session-message[\s>]/;
 
 function isRelayedSessionMessage(e: Record<string, unknown>): boolean {
+  if ((e.origin as { kind?: unknown } | null | undefined)?.kind === 'human') return false; // typed, whatever it quotes
   const content = typeof e.message === 'object' && e.message !== null ? (e.message as Record<string, unknown>).content : undefined;
   const first = Array.isArray(content)
     ? (content.find(b => typeof b === 'object' && b !== null && (b as Record<string, unknown>).type === 'text') as Record<string, unknown> | undefined)?.text
     : content;
-  return typeof first === 'string' && RELAYED_SESSION_MESSAGE_RE.test(first);
+  return typeof first === 'string' && isRelayedMessageText(first);
 }
 
 function hasNonHumanOrigin(e: Record<string, unknown>): boolean {
@@ -860,9 +879,15 @@ export interface ParsedClaudeSession {
    */
   excludedUserLines: number;
   /**
+   * #12768: the messages other agents sent that were set aside, as a reader without that rule took them, so the
+   * conversation archive can tell one it wrote earlier from a message the source lost.
+   */
+  relayedTurns: TimedTurn[];
+  /**
    * GST-3216: every user turn came from a record whose `entrypoint` is `cli`, the interactive terminal a person types
    * into. An SDK or `claude -p` run (`sdk-ts`, `sdk-cli`, ...) or a record with no entrypoint is driven by a
-   * program or another agent, so its user turns stay speaker-unknown.
+   * program or another agent, so its user turns stay speaker-unknown. So do those of a teammate's own session: other
+   * agents sent it messages and no person typed one (#12768).
    */
   interactive: boolean;
 }
@@ -889,6 +914,8 @@ export function parseClaudeSessionFile(
   let skippedLines = 0;
   let turnShapedLines = 0;
   let excludedUserLines = 0;
+  let typedTurns = 0;
+  const relayedTurns: TimedTurn[] = [];
   const userEntrypoints = new Set<unknown>();
   for (const line of raw.split('\n')) {
     const t = line.trim();
@@ -901,6 +928,10 @@ export function parseClaudeSessionFile(
       continue;
     }
     const e = entry as Record<string, unknown>;
+    if (e.type === 'user' && isRelayedSessionMessage(e)) {
+      const relayed = entryToTurn({ ...e, origin: { kind: 'human' } });
+      if (relayed) relayedTurns.push({ ...relayed.turn, timestamp: typeof e.timestamp === 'string' ? e.timestamp : '' });
+    }
     if (!sessionId && typeof e.sessionId === 'string' && e.sessionId) sessionId = e.sessionId;
     if (!cwd && typeof e.cwd === 'string' && e.cwd) cwd = e.cwd;
     const turn = entryToTurn(entry);
@@ -913,6 +944,7 @@ export function parseClaudeSessionFile(
     if (e.type === 'user' && (isSkippedTurnEntry(e) || hasNonHumanOrigin(e))) excludedUserLines++;
     if (!turn) continue;
     if (turn.turn.role === 'user') userEntrypoints.add(e.entrypoint);
+    if (turn.genuineUser) typedTurns++;
     const timestamp = typeof e.timestamp === 'string' ? e.timestamp : '';
     turns.push({ role: turn.turn.role, text: turn.turn.text, timestamp });
   }
@@ -925,7 +957,8 @@ export function parseClaudeSessionFile(
     skippedLines,
     turnShapedLines,
     excludedUserLines,
-    interactive: userEntrypoints.size === 1 && userEntrypoints.has('cli'),
+    relayedTurns,
+    interactive: userEntrypoints.size === 1 && userEntrypoints.has('cli') && (typedTurns > 0 || relayedTurns.length === 0),
   };
 }
 

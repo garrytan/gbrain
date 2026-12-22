@@ -7,7 +7,7 @@
  * accepted but has not published yet counts as accepted and is not written again. Synthetic sessions only.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -19,7 +19,8 @@ import { addMember } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { makeContext } from '../src/cli/main.ts';
 import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
-import { ARCHIVE_MAINTENANCE_FLOOR_KEY, readArchiveMaintenance, runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
+import { ARCHIVE_BACKFILL_STATE_KEY, ARCHIVE_MAINTENANCE_FLOOR_KEY, ARCHIVE_SPEAKER_RULES_KEY, readArchiveMaintenance, runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
+import { fileReader } from '../src/core/transcripts/archive-readers.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { waitFor } from './helpers/wait-for.ts';
@@ -80,6 +81,31 @@ describe('the maintenance pass on a writer-claimed brain', () => {
     const rows = await requests();
     expect(rows.length).toBe(pages.length);
     for (const row of rows) expect(row).toMatchObject({ state: 'committed', principal_kind: 'local_cli', principal_id: cli.id });
+  }, 120_000);
+
+  test('a day saved with another program\'s words as the owner\'s is corrected through the coordinator, once (#12725)', async () => {
+    await addMember(engine, 'alice-example', { email: 'alice@example.com' });
+    await setOwner(engine, 'alice-example');
+    await engine.setConfig('brain.audience', 'personal');
+    const run = (readers: ReturnType<typeof sessions>) => withEnv({ GBRAIN_HOME: dir, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_WRITE_WAIT_MS: undefined },
+      () => runArchiveMaintenance(engine, { runner: 'test', now: NOW, readers }));
+    const day = async () => (await archivedPages(engine)).find(p => p.slug.startsWith('conversations/codex/2026-10-01/'))!;
+    const c = conversation('codex', 'plugin', [['user', '2026-10-01T08:01:00.000Z', 'List the risks.'], ['assistant', '2026-10-01T08:02:00.000Z', 'Two risks.']]);
+    await run([staticReader('codex', [{ ...c, session: { ...c.session, meta: { ...c.session.meta, ownerBasis: 'session_user' } } }])]);
+    expect((await day()).frontmatter.speaker_owner).toMatchObject({ turns: 1 });
+    expect(await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY)).toContain('"done":true');
+
+    mkdirSync(join(dir, 'codex'));
+    writeFileSync(join(dir, 'codex', 'rollout-plugin.jsonl'), [
+      { type: 'session_meta', timestamp: '2026-10-01T08:00:00.000Z', payload: { id: 'plugin', cwd: '/tmp/example', timestamp: '2026-10-01T08:00:00.000Z', source: 'vscode', originator: 'Claude Code' } },
+      { type: 'event_msg', timestamp: '2026-10-01T08:01:00.000Z', payload: { type: 'user_message', message: 'List the risks.' } },
+      { type: 'response_item', timestamp: '2026-10-01T08:02:00.000Z', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Two risks.' }] } },
+    ].map(l => JSON.stringify(l)).join('\n') + '\n');
+    const readers = [fileReader({ root: join(dir, 'codex'), format: 'codex', extension: '.jsonl' })];
+    expect((await run(readers)).record).toMatchObject({ status: 'ok', written: 1, errors: [] });
+    expect((await day()).frontmatter.speaker_owner).toBeUndefined();
+    expect((await requests()).every(r => r.state === 'committed')).toBe(true);
+    expect(await engine.getConfig(ARCHIVE_SPEAKER_RULES_KEY)).toBe('1');
   }, 120_000);
 
   test('a pass called inside a coordinated write (the owner publishing) submits nothing and records archive_inside_publication', async () => {

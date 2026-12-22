@@ -58,7 +58,8 @@ export const CODEX_SPEC_TARGET: HostSpecTarget = {
     "'session_meta' header carries payload.{id, session_id, cwd, timestamp, " +
     "cli_version, source}; identity = payload.id (per-thread; session_id is the root " +
     "session shared by forked/subagent threads), first header wins. payload.source is a string ('cli', 'exec', ...) " +
-    "or {subagent: ...} for a sub-agent thread, whose task arrives only as injected context. User turns: type 'event_msg' with payload.type " +
+    "or {subagent: ...} for a sub-agent thread, whose task arrives only as injected context. The app-server writes 'vscode' " +
+    "for every client, whose name is in payload.originator (openai/codex bdb67be, 2026-12-22). User turns: type 'event_msg' with payload.type " +
     "'user_message' (payload.message = typed text) through 0.152; from 0.153 " +
     "type 'event_msg' with payload.type 'item_completed' and " +
     "payload.item.{type:'UserMessage', content:[{type:'text', text}]} (other " +
@@ -189,7 +190,7 @@ export function isCodexGuardianReviewPayload(payload: Record<string, unknown>): 
 }
 
 export type CodexLineResult =
-  | { kind: 'session'; sessionId?: string; cwd?: string; startedAt?: string; cliVersion?: string; modelProvider?: string; subagent?: true; guardianReview?: true; source?: string }
+  | { kind: 'session'; sessionId?: string; cwd?: string; startedAt?: string; cliVersion?: string; modelProvider?: string; subagent?: true; guardianReview?: true; source?: string; originator?: string }
   | { kind: 'user'; message: TranscriptMessage }
   | { kind: 'assistant'; message: TranscriptMessage }
   | { kind: 'tool_call'; name: string; input: unknown }
@@ -211,6 +212,22 @@ function tolerantJson(v: unknown): unknown {
  * another agent drives it) and a sub-agent rollout is another agent's, so their user turns stay speaker-unknown.
  */
 const CODEX_INTERACTIVE_SOURCES: readonly string[] = ['cli', 'vscode'];
+/**
+ * #12725: `source` does not name the client: the app-server records `vscode` for every program that opens a thread, and
+ * `originator` carries the client's own name (Claude Code's Codex plugin writes `Claude Code`). These are Codex's own
+ * clients a person types into, as openai/codex names them; `codex_cli_rs` is the CLI before the app-server. Any other
+ * name, a new Codex client included, is not shown to be a person until it is listed here. Rollouts from releases that
+ * wrote no originator keep the source rule.
+ */
+const CODEX_INTERACTIVE_ORIGINATORS: readonly string[] = [
+  'codex_cli_rs', 'codex-tui', 'codex_vscode', 'Codex Desktop',
+  'codex_work_desktop', 'codex_work_web', 'codex_work_mobile',
+  'codex_atlas', 'codex_chatgpt_desktop', 'codex_chatgpt_ios_remote', 'codex_chatgpt_android_remote',
+];
+
+function isPersonTyped(source: string | undefined, originator: string | undefined): boolean {
+  return CODEX_INTERACTIVE_SOURCES.includes(source ?? '') && (originator === undefined || CODEX_INTERACTIVE_ORIGINATORS.includes(originator));
+}
 
 export function mapCodexLine(entry: unknown): CodexLineResult {
   if (typeof entry !== 'object' || entry === null) return { kind: 'skip' };
@@ -235,6 +252,7 @@ export function mapCodexLine(entry: unknown): CodexLineResult {
       ...(typeof payload.source === 'object' && payload.source !== null && 'subagent' in payload.source ? { subagent: true as const } : {}),
       ...(isCodexGuardianReviewPayload(payload) ? { guardianReview: true as const } : {}),
       ...(typeof payload.source === 'string' ? { source: payload.source } : {}),
+      ...(typeof payload.originator === 'string' ? { originator: payload.originator } : {}),
     };
   }
   if (e.type === 'compacted') return { kind: 'boundary' };
@@ -368,7 +386,7 @@ export const codexAdapter: TranscriptAdapter = {
             zeroSessionsReason: 'codex guardian_review rollout skipped by default (pass --include-guardian or set transcripts.codex.include_guardian true to import)',
           };
         }
-        interactive = !subagent && !guardianReview && CODEX_INTERACTIVE_SOURCES.includes(mapped.source ?? '');
+        interactive = !subagent && !guardianReview && isPersonTyped(mapped.source, mapped.originator);
         rawMeta = {
           session_id: sessionId,
           cwd: cwd ?? null,

@@ -15,6 +15,7 @@ import type {
 } from './types.ts';
 import { TRANSCRIPT_JSONL_HARD_CAP, utcTimestamp } from './types.ts';
 import { parseClaudeSessionFile, SPEC_TARGET } from './claude-code-jsonl.ts';
+import { archiveMessageId } from './archive-message-id.ts';
 import { basename } from 'node:path';
 import { closeSync, openSync, readSync } from 'node:fs';
 
@@ -223,6 +224,7 @@ export const claudeCodeAdapter: TranscriptAdapter = {
           timestamp: utcTimestamp(t.timestamp),
           text: t.text,
         })),
+        ...(r.relayedTurns.length ? { filteredMessageIds: r.relayedTurns.map((t) => archiveMessageId({ ...t, timestamp: utcTimestamp(t.timestamp) })) } : {}),
       };
     }
     // A file with NO turn-shaped records never had anything to import: a

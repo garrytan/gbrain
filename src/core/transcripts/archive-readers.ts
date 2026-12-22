@@ -30,6 +30,7 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
     async *scan({ sinceMs, minMtimeMs, dayOf, maxBytes, snapshotPool, includeGuardian }) {
       const floor = minMtimeMs ?? sinceMs;
       const found = new Map<string, { harness: TranscriptFormat; sessionId: string; dayIds: Map<string, Set<string>>; newest?: string; paths: string[] }>();
+      const ownerUnproven = new Set<string>();
       let readerErr: unknown;
       for (const file of discoverTranscriptFiles([root], { includeArchived: true, ...(includeGuardian ? { includeGuardian: true } : {}) })) {
         if (floor !== undefined) {
@@ -46,6 +47,7 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
             const seen = found.get(key) ?? { harness: session.meta.harness, sessionId: session.meta.sessionId, dayIds: new Map<string, Set<string>>(), paths: [] };
             found.set(key, seen);
             if (!seen.paths.includes(file.path)) seen.paths.push(file.path);
+            if (!session.meta.ownerBasis) ownerUnproven.add(key);
             for (const m of session.messages) {
               if (!m.timestamp) continue;
               const day = dayOf(m.timestamp);
@@ -63,6 +65,7 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
         yield {
           harness: s.harness, conversationKey: s.sessionId, sessionId: s.sessionId, via: 'file' as const,
           days: [...s.dayIds.keys()], dayIds: Object.fromEntries([...s.dayIds].map(([d, ids]) => [d, [...ids]])), ...(s.newest ? { newest: s.newest } : {}),
+          ...(ownerUnproven.has(s.harness + '\u0000' + s.sessionId) ? { ownerSpoke: false } : {}),
           load: () => loadSession(s.harness, s.sessionId, s.paths, {
             ...(maxBytes !== undefined ? { maxBytes } : {}),
             ...(snapshotPool ? { snapshotPool } : {}),

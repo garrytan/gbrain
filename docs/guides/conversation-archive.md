@@ -152,6 +152,19 @@ days, then reads again only the conversations on the days it writes, and writes 
 thousands of sessions stays bounded in memory. Backfilled pages are searchable by keyword at once, and their
 embedding is held until you approve its cost (`gbrain embed --held --dry-run` shows it, `gbrain embed --held` runs it).
 
+## Whose words a page holds
+
+An archive page names the brain owner as a speaker only when the session file shows a person typed it. Messages that
+other Claude Code sessions or agent-team teammates sent are left out of the page, and a Codex thread another program
+opened (its `originator` is not one of Codex's own apps, for example Claude Code's Codex plugin) keeps its user turns
+without naming you as the speaker.
+
+Days archived before gbrain knew these rules are corrected by themselves: after its first backfill has finished, the
+maintenance pass reads the Claude Code and Codex sessions still on disk once more and rewrites only the days that
+were wrong. `gbrain transcripts archive backfill --from <date>` does the same at once. A day whose session file is
+gone stays as it was saved. Facts already extracted from a corrected page leave the owner the next time facts are
+extracted from it.
+
 ## Setup history import
 
 A brain that `gbrain setup claude-code` or `gbrain setup codex` creates starts empty, so setup offers to import the

@@ -128,6 +128,8 @@ export interface ArchiveScanEntry {
   days: string[];
   /** Per day, the identities (archiveMessageId) of its messages, so backfill can tell a finished day from a changed one. */
   dayIds?: Record<string, string[]>;
+  /** False when the scan read the session and nothing shows its user turns are the owner's; absent when the reader cannot tell. */
+  ownerSpoke?: boolean;
   newest?: string;
   load(): Promise<ArchiveConversation | null>;
 }
@@ -911,6 +913,10 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   const legacy = await legacyCovered(engine, await configuredSource(engine, opts.sourceId));
   const covered = (harness: string, day: string) => legacy.has(harness + '.' + day) || legacy.has('*.' + day);
 
+  // A finished day that names an owner its session no longer shows (#12725) has unchanged messages, so only its page says
+  // it has to be written again.
+  const ownerMarked = opts.mode === 'backfill' ? await ownerMarkedPages(engine, sourceId) : new Set<string>();
+
   interface Item { entry: ArchiveScanEntry; hash: string; days: string[] }
   const items: Item[] = [];
   const allDays = new Set<string>();
@@ -921,6 +927,11 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       if (covered(entry.harness, day)) {
         result.days.push({ harness: entry.harness, conversation_key_hash: hash, day, status: 'skipped_legacy' });
         result.skipped_legacy++;
+        continue;
+      }
+      if (entry.ownerSpoke === false && partSlugs(ledger.get(entry.harness + '.' + hash + '.' + day)).some(slug => ownerMarked.has(slug))) {
+        live.push(day);
+        allDays.add(day);
         continue;
       }
       const done = ledger.get(entry.harness + '.' + hash + '.' + day);
@@ -1229,6 +1240,13 @@ function readDays(value: string | null): string[] {
 
 async function pageExists(engine: BrainEngine, sourceId: string, slug: string): Promise<boolean> {
   return (await engine.executeRaw('SELECT 1 FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [sourceId, slug])).length > 0;
+}
+
+const partSlugs = (e: ArchiveLedgerEntry | undefined): string[] => (e?.slug ? [e.slug, ...Array.from({ length: Math.max(0, (e.parts ?? 1) - 1) }, (_, i) => e.slug + '-p' + (i + 2))] : []);
+
+async function ownerMarkedPages(engine: BrainEngine, sourceId: string): Promise<Set<string>> {
+  const rows = await engine.executeRaw<{ slug: string }>(`SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND (frontmatter->'${SPEAKER_OWNER_KEY}') IS NOT NULL`, [sourceId]);
+  return new Set(rows.map(r => r.slug));
 }
 
 async function defaultCommit(root: string, paths: string[], message: string): Promise<void> {
