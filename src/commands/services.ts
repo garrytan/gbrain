@@ -54,16 +54,16 @@ const OPTIONS = {
 type Values = ReturnType<typeof parse>['values'];
 const parse = (args: string[]) => parseArgs({ args, options: OPTIONS, allowPositionals: true, strict: true });
 
-const ALLOWED: Record<string, { positional: boolean; needs: Array<keyof Values>; may: Array<keyof Values> }> = {
-  add: { positional: true, needs: ['url'], may: ['yes'] },
-  login: { positional: true, needs: ['account'], may: ['scope', 'client-id', 'paste', 'yes'] },
-  tools: { positional: true, needs: ['account'], may: [] },
-  allow: { positional: true, needs: ['account', 'client', 'tools'], may: ['user', 'yes'] },
-  deny: { positional: true, needs: ['client'], may: ['user'] },
-  logout: { positional: true, needs: ['account'], may: [] },
-  remove: { positional: true, needs: [], may: [] },
-  list: { positional: false, needs: [], may: [] },
-  serve: { positional: false, needs: ['client'], may: ['user'] },
+const ALLOWED: Record<string, { usage: string; needs: Array<keyof Values>; may: Array<keyof Values> }> = {
+  add: { usage: '<service> --url <https address>', needs: ['url'], may: ['yes'] },
+  login: { usage: '<service> --account <name>', needs: ['account'], may: ['scope', 'client-id', 'paste', 'yes'] },
+  tools: { usage: '<service> --account <name>', needs: ['account'], may: [] },
+  allow: { usage: '<service> --account <name> --client <agent> --tools <a,b>', needs: ['account', 'client', 'tools'], may: ['user', 'yes'] },
+  deny: { usage: '<service> --client <agent>', needs: ['client'], may: ['user'] },
+  logout: { usage: '<service> --account <name>', needs: ['account'], may: [] },
+  remove: { usage: '<service>', needs: [], may: [] },
+  list: { usage: '', needs: [], may: [] },
+  serve: { usage: '--client <agent>', needs: ['client'], may: ['user'] },
 };
 
 /** The brain a rule belongs to: named, or the only one. A folder or an environment variable never picks it, because the agent controls both. */
@@ -207,20 +207,23 @@ export async function runServices(args: string[]): Promise<void> {
   try {
     if (!sub || sub === 'help' || args.includes('--help') || args.includes('-h')) { process.stdout.write(HELP); return; }
     const spec = Object.hasOwn(ALLOWED, sub) ? ALLOWED[sub]! : undefined;
-    if (!spec) throw usageError(`There is no gbrain services ${sub}.`, 'See gbrain services --help.', { code: 'unknown_command' });
+    if (!spec) throw usageError(`There is no gbrain services ${sub}.`, `Use one of: ${Object.keys(ALLOWED).join(', ')}.`, { code: 'unknown_command' });
+    const usage = `Use: gbrain services ${sub} ${spec.usage}`.trim();
     let parsed: ReturnType<typeof parse>;
-    try { parsed = parse(rest); } catch { throw usageError(`gbrain services ${sub} got an option it doesn't know, or one without its value.`, 'See gbrain services --help.'); }
+    try { parsed = parse(rest); } catch { throw usageError(`gbrain services ${sub} got an option it doesn't know, or one without its value.`, usage); }
     const { values, positionals } = parsed;
     const given = (Object.keys(values) as Array<keyof Values>).filter(k => k !== 'json' || sub === 'serve');
     const missing = spec.needs.filter(k => !values[k]);
     const extra = given.filter(k => !spec.needs.includes(k) && !spec.may.includes(k));
-    if (positionals.length !== (spec.positional ? 1 : 0) || missing.length || extra.length) {
-      throw usageError(`gbrain services ${sub} needs ${[...(spec.positional ? ['a service name'] : []), ...spec.needs.map(k => `--${k}`)].join(', ') || 'no arguments'}${extra.length ? `, and doesn't take ${extra.map(k => `--${k}`).join(', ')}` : ''}.`, 'See gbrain services --help.');
+    const named = spec.usage.startsWith('<service>');
+    if (positionals.length !== (named ? 1 : 0) || missing.length || extra.length) {
+      const needs = [...(named ? ['one service name'] : []), ...spec.needs.map(k => `--${k}`)].join(', ') || 'nothing else';
+      throw usageError(`gbrain services ${sub} needs ${needs}${extra.length ? `, and doesn't take ${extra.map(k => `--${k}`).join(', ')}` : ''}.`, usage);
     }
     if (sub === 'serve') return await serveServices(principal(values));
     let result: Awaited<ReturnType<typeof run>>;
     try { result = await run(sub, positionals[0] ?? '', values); } catch (e) {
-      throw e instanceof InputError ? usageError(`${e.message}.`, 'See gbrain services --help.') : e;
+      throw e instanceof InputError ? usageError(`${e.message}.`, usage) : e;
     }
     if (json) await writeJsonDocument(JSON.stringify({ ok: true, ...result.doc }, null, 2));
     else process.stdout.write(`${result.lines.join('\n')}\n`);

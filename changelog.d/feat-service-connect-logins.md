@@ -1,5 +1,7 @@
 **Connect a service once with `gbrain services`, and choose which of your agents may read it.**
 
+<!-- public-surface: no-behavior-change: adds the new command gbrain services with its own error codes; no existing command, flag or code changes -->
+
 ### Added
 - `gbrain services add`, `login`, `allow` and `list` approve a service, log in to it with OAuth and say exactly which tools each agent may use. The commands that give access ask you first. `deny`, `logout` and `remove` take it away at the agent's next call.
 - `gbrain services serve --client <agent>` is the MCP server you add to Claude Code, Codex or another agent. The agent gets the service's answers and never sees the login. Only reading is supported.
