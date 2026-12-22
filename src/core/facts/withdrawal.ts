@@ -290,14 +290,11 @@ export async function preserveWithdrawnFenceRows(engine: BrainEngine, sourceId: 
     const dates = await withdrawalDates(engine, sourceId, block.parsed.facts, subject ?? null);
     if (!dates.size) continue;
     const strikeRows = new Map<number, ParsedFact>();
-    const facts = block.parsed.facts.map(f => {
+    for (const f of block.parsed.facts) {
       const date = dates.get(f.rowNum);
-      if (!date) return f;
-      const struck = withdrawnFact(f, date);
-      strikeRows.set(f.rowNum, struck);
-      return struck;
-    });
-    body = body.slice(0, block.start) + overlayFactsFence(body.slice(block.start, block.end), facts, new Set(), strikeRows) + body.slice(block.end);
+      if (date) strikeRows.set(f.rowNum, withdrawnFact(f, date));
+    }
+    body = body.slice(0, block.start) + overlayFactsFence(body.slice(block.start, block.end), block.parsed.facts, new Set(), strikeRows) + body.slice(block.end);
   }
   return body;
 }

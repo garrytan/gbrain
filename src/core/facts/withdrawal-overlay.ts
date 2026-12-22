@@ -260,16 +260,39 @@ export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<
   return FACTS_FENCE_BEGIN + kept.join('\n') + FACTS_FENCE_END;
 }
 
+/** Each row of a facts fence as its non-empty cells by column name. */
+function factsFenceCells(fence: string): Map<string, string>[] {
+  let names: string[] | undefined;
+  return fence.slice(FACTS_FENCE_BEGIN.length, -FACTS_FENCE_END.length).split('\n').flatMap(line => {
+    const cells = parseRowCells(line)?.map(cell => cell.trim());
+    if (!cells || isSeparatorRow(cells)) return [];
+    if (names) return [new Map(cells.flatMap((cell, i) => cell ? [[names![i] ?? '', cell] as const] : []))];
+    names = cells.map(cell => cell.toLowerCase());
+    return [];
+  });
+}
+
+/** Whether rendering `rows`, the parsed rows of `fence`, keeps every line and every cell a person wrote there. */
+function renderKeepsFence(fence: string, rows: ParsedFact[]): boolean {
+  if (fence.slice(FACTS_FENCE_BEGIN.length, -FACTS_FENCE_END.length).split('\n').some(line => line.trim() && !parseRowCells(line))) return false;
+  const rendered = factsFenceCells(renderFactsTable(rows));
+  return factsFenceCells(fence).every((row, i) => [...row].every(([name, cell]) => {
+    const after = rendered[i]?.get(name);
+    return after === cell || (name === 'confidence' && Number(after) === Number(cell));
+  }));
+}
+
 /**
- * One complete facts fence with the rows in `drop` removed and those in `strikeRows` struck; `facts` are the rows that
- * stay. A table that holds only rows is rendered from them when a row is struck, as every other writer does. One that
- * holds other lines keeps each of them: this text replaces the stored page, so a note lost here is lost for good (#13031).
+ * One complete facts fence, parsed as `rows`, with the rows in `drop` removed and those in `strikeRows` struck. A table
+ * the renderer can write without losing anything is rendered when a row is struck, as every other writer does. Any other
+ * keeps its lines, such as a note or a price with its currency sign: this text replaces the stored page, so what is lost
+ * here is lost for good (#13031).
  */
-export function overlayFactsFence(fence: string, facts: ParsedFact[], drop: ReadonlySet<number>, strikeRows: ReadonlyMap<number, ParsedFact>): string {
+export function overlayFactsFence(fence: string, rows: ParsedFact[], drop: ReadonlySet<number>, strikeRows: ReadonlyMap<number, ParsedFact>): string {
   const kept = drop.size ? dropFactsFenceRows(fence, drop) : fence;
   if (!strikeRows.size) return kept;
-  const otherLines = fence.slice(FACTS_FENCE_BEGIN.length, -FACTS_FENCE_END.length).split('\n').some(line => line.trim() && !parseRowCells(line));
-  return otherLines ? strikeFactsFenceRows(kept, strikeRows) : renderFactsTable(facts);
+  const stay = rows.filter(row => !drop.has(row.rowNum));
+  return renderKeepsFence(kept, stay) ? renderFactsTable(stay.map(row => strikeRows.get(row.rowNum) ?? row)) : strikeFactsFenceRows(kept, strikeRows);
 }
 
 /** Apply hashes from DB-normalized companion text to the original Markdown. */
@@ -288,21 +311,15 @@ export function overlayWithdrawalBody(body: string, normalizedBody: string, with
     const drop = new Set<number>();
     const strikeRows = new Map<number, ParsedFact>();
     // A purge tombstone drops the row (the claim leaves the canonical text); a withdrawal strikes it.
-    const facts = block.parsed.facts.flatMap(f => {
+    for (const f of block.parsed.facts) {
       const claim = claims.get(f.rowNum);
-      if (claim === undefined) return [f];
+      if (claim === undefined) continue;
       const entry = ledger.get(`${f.visibility}:${createHash('sha256').update(normalizeLoweredClaim(claim)).digest('hex')}`)
         ?? ledger.get(`${f.visibility}:${createHash('sha256').update(claim).digest('hex')}`);
-      if (!entry) return [f];
-      if (entry.purged) {
-        drop.add(f.rowNum);
-        return [];
-      }
-      const struck = withdrawnFact(f, new Date(entry.withdrawn_at).toISOString().slice(0, 10));
-      strikeRows.set(f.rowNum, struck);
-      return [struck];
-    });
-    if (drop.size || strikeRows.size) body = body.slice(0, block.start) + overlayFactsFence(body.slice(block.start, block.end), facts, drop, strikeRows) + body.slice(block.end);
+      if (entry?.purged) drop.add(f.rowNum);
+      else if (entry) strikeRows.set(f.rowNum, withdrawnFact(f, new Date(entry.withdrawn_at).toISOString().slice(0, 10)));
+    }
+    if (drop.size || strikeRows.size) body = body.slice(0, block.start) + overlayFactsFence(body.slice(block.start, block.end), block.parsed.facts, drop, strikeRows) + body.slice(block.end);
   }
   return body;
 }

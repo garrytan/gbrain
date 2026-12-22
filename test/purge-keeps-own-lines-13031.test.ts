@@ -202,6 +202,24 @@ for (const [title, setup] of [['a page with a file', initGit], ['a page only in 
     expect(versions.length).toBeGreaterThan(0);
     for (const version of versions) expect(notes.filter(part => version.includes(part))).toEqual(notes.slice(0, 3));
   }, { databaseUrl: PG, setup }), 180_000);
+
+  test(`${title}: a fact forgotten earlier doesn't cost another row its currency sign or exact confidence`, () => managedBrain(async ({ engine, ctx, root }) => {
+    const price = '| 3 | Sample price | fact | 0.734 | world | medium | 2026-01-03 |  | manual |  | cost | €1,200 |  |  |';
+    const wide = (row: string) => `${row} |  |  |  |`;
+    const rows = (...lines: string[]) => [FB, '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context | claim_metric | claim_value | claim_unit | claim_period |', '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|', ...lines, FE].join('\n');
+    await put(ctx, `---\ntitle: Alice Example\ntype: person\n---\n# Alice Example\n\n## Facts\n\n${rows(wide('| 1 | Alice works at Acme | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |'), wide(FACT_ROW), price)}\n`);
+    await settled(engine);
+    const [other] = await engine.executeRaw<{ id: number }>("SELECT id FROM facts WHERE fact='Alice works at Acme'");
+    await operationsByName.forget!.handler(ctx, { fact_id: String(other!.id), request_id: randomUUID() });
+    await settled(engine);
+    await purge(engine, ctx);
+    await settled(engine);
+    const { live, versions } = await stored(engine);
+    expect(versions.length).toBeGreaterThan(0);
+    const texts = [live, ...versions, (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.page.compiled_truth, ...(setup === initGit ? [readFileSync(join(root, `${slug}.md`), 'utf8')] : [])];
+    expect(texts.map(text => [text.includes(price), text.includes(CLAIM)])).toEqual(texts.map(() => [true, false]));
+    expect(live).toContain('~~Alice works at Acme~~');
+  }, { databaseUrl: PG, setup }), 180_000);
 }
 
 test('a note that quotes the purged claim stays, and the receipt says the claim is still in the page', () => managedBrain(async ({ engine, ctx }) => {
