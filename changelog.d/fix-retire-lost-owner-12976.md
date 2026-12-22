@@ -7,9 +7,11 @@
 - What the old machine had set or half done carries over. Git commits and pushes it had turned off stay off, a waiting upload keeps its text, and a save it had already committed to Git is listed for review instead of being made again.
 - `gbrain repair failed-writes` resubmits the page saves, timeline entries and facts a retired machine left waiting, each under its original author. A save whose page has changed since is held as `page_changed`. Edits, tags, links, takes, deletes, `forget` and half-finished writes are listed as `review` with their full content and never resubmitted. A write whose author has lost access (a revoked token, a disabled member, a page now private from them) is listed as `no_access` without its text.
 
+- `gbrain doctor` names the lost machine and the takeover before a move, the writes left to resubmit or review after it, and tells a retired machine that it is retired.
+
 ### Fixed
 - `gbrain repair failed-writes` no longer resubmits a failed write whose token is bound to a disabled or removed member.
 - `gbrain sources set-path` on a classic brain moves the fallback folder (`sync.repo_path`) along with the source it pointed at, and clears a retired owner's markers from the new folder.
-- Registering a source path now sees an overlap with another source whose folder is absent below a symlinked parent, and uses the platform's own path separator.
+- Registering a source path now sees an overlap with another source whose folder is absent below a symlinked parent, and compares Windows paths with their own separator and without regard to case.
 
 Contributed by @KusumaBrata-dev. Contributed by @Masashi-Ono0611.

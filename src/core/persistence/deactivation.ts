@@ -118,7 +118,7 @@ export async function deactivationBlockers(engine: BrainEngine, lost: string[] =
      WHERE (state IN ('queued','deferred','running','recovering') OR recovery IS NOT NULL) AND NOT COALESCE(worktree_id=ANY($1::uuid[]),false) ORDER BY sequence LIMIT 50`, [lost]);
   for (const r of requests) {
     blockers.push({ kind: 'request', id: r.request_id, source_id: r.source_id, detail: `${r.operation} ${r.state}${r.recovering ? ', recovering' : ''} (${r.source_id}:${r.slug})`,
-      exit: r.state === 'queued' && !r.recovering ? `gbrain cancel-write-request ${r.request_id} (MCP: cancel_write_request), or wait for the owner to publish it`
+      exit: r.state === 'queued' && !r.recovering ? lost.length ? `save any page or fact on this machine, which also publishes this one, then run this again (gbrain cancel-write-request ${r.request_id} would drop it)` : `gbrain cancel-write-request ${r.request_id} (MCP: cancel_write_request), or wait for the owner to publish it`
         : r.state === 'running' && !r.recovering ? 'wait for the owner to finish publishing it, then rerun deactivate'
           : `gbrain sync --source ${r.source_id} --no-pull` });
   }

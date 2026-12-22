@@ -409,6 +409,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     if(input.operation==='claim'&&!currentBinding&&source?.local_path&&canonicalizePathWithAncestors(source.local_path)!==root!.source&&!await sourceReleasedByRetirement(tx,input.sourceId))
       throw opError('source_changed','The requested claim path differs from the configured source root.',
         `Claim '${input.sourceId}' at the local_path the command in fix reports, or move it to the new directory with gbrain sources set-path ${input.sourceId}; nothing was claimed.`,{fix:sourcesListFix()});
+    if(input.operation==='claim'&&!currentBinding&&source?.local_path&&await sourceReleasedByRetirement(tx,input.sourceId)) await (await import('../sources-ops.ts')).assertNoOverlappingPath(tx,input.sourceId,root!.source);
     const expired=input.expiredOnly?await tx.executeRaw(`SELECT id FROM sources WHERE id=$1 AND ${EXPIRED_ARCHIVE_SQL}`,[input.sourceId]):null;
     const noop=expired?.length===0 || input.operation==='archive'&&source?.archived || input.operation==='restore'&&!source?.archived
       || ['claim','rebind'].includes(input.operation)&&sameBinding&&!!source?.local_path&&nativeFilesystemPath(source.local_path)===nativeFilesystemPath(root!.source)

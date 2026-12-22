@@ -22,6 +22,7 @@ import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { runSources } from '../src/commands/sources.ts';
+import { treesOverlap } from '../src/core/path-confine.ts';
 
 describe('gbrain sources set-path', () => {
   let engine: PGLiteEngine;
@@ -277,6 +278,22 @@ describe('gbrain sources set-path', () => {
     expect(await engine.getConfig('sync.repo_path')).toBe(first);
     await runSources(engine, ['set-path', 'default', second]);
     expect(await engine.getConfig('sync.repo_path')).toBe(second);
+  });
+
+  test('a default source that never had a folder of its own takes the fallback folder with it (#12976)', async () => {
+    const [old, moved] = [makeDir(), makeDir()];
+    await engine.setConfig('sync.repo_path', old);
+    expect(await readLocalPath('default')).toBeNull();
+    await runSources(engine, ['set-path', 'default', moved]);
+    expect(await engine.getConfig('sync.repo_path')).toBe(moved);
+  });
+
+  test('Windows folders overlap when one holds the other or only their case differs (#12976)', () => {
+    for (const [a, b] of [['C:\\brain\\other', 'C:\\brain\\other\\nested'], ['C:\\brain', 'C:\\brain\\other'], ['C:\\', 'C:\\brain'], ['C:\\Brain\\other', 'c:\\brain\\other'], ['\\\\host\\share', '\\\\host\\share\\notes']]) {
+      expect([a, b, treesOverlap(a, b, '\\'), treesOverlap(b, a, '\\')]).toEqual([a, b, true, true]);
+    }
+    expect(treesOverlap('C:\\brain', 'C:\\brain-2', '\\')).toBe(false);
+    expect(treesOverlap('/brain', '/Brain', '/')).toBe(false);
   });
 
   test('--force still bypasses the realpath overlap guard', async () => {

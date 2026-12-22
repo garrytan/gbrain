@@ -39,8 +39,8 @@ import { managedPersistenceEnabled } from './persistence/ownership.ts';
  */
 
 import { existsSync, mkdirSync, renameSync, rmSync, lstatSync } from 'fs';
-import { join, dirname, basename, isAbsolute, resolve as resolvePath, sep } from 'path';
-import { canonicalizePathWithAncestors, isHostAbsolutePath, isPathContained, msysToNativePath, resolvedPrefixContained } from './path-confine.ts';
+import { join, dirname, basename, isAbsolute, resolve as resolvePath } from 'path';
+import { canonicalizePathWithAncestors, isHostAbsolutePath, isPathContained, msysToNativePath, treesOverlap } from './path-confine.ts';
 import { mkdirPrivate } from './atomic-write.ts';
 import { randomBytes } from 'crypto';
 import type { BrainEngine } from './engine.ts';
@@ -420,13 +420,12 @@ export async function assertNoOverlappingPath(
   // through its deepest existing parent (#12976: a moved brain's other sources
   // still name folders of the old machine); the stored value and the error
   // message keep the spelling.
-  const overlaps = (x: string, y: string): boolean => resolvedPrefixContained(x, y, sep) || resolvedPrefixContained(y, x, sep);
   const realPath = canonicalizePathWithAncestors(path);
   for (const other of others) {
     const b = other.local_path;
     // #7630: a relative local_path names whatever directory gbrain runs from, never a tree, so it overlaps nothing.
     if (!isAbsolute(b)) continue;
-    if (overlaps(path, b) || overlaps(realPath, canonicalizePathWithAncestors(b))) {
+    if (treesOverlap(path, b) || treesOverlap(realPath, canonicalizePathWithAncestors(b))) {
       throw new SourceOpError(
         'overlapping_path',
         `path "${path}" overlaps with existing source "${other.id}" at "${b}". ` +

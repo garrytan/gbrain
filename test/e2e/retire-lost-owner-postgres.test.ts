@@ -6,7 +6,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -112,6 +112,27 @@ for (const backend of testBackends()) {
         });
       } finally { rmSync(home, { recursive: true, force: true }); }
     }, { databaseUrl }), 180_000);
+
+    if (backend === 'postgres') test('a claim after the takeover refuses a folder that holds another source nobody has claimed', () => managedBrain(async ({ engine }) => {
+      const [home, folder, free] = ['home', 'folder', 'free'].map(name => mkdtempSync(join(tmpdir(), `gb-claim-${name}-`)));
+      mkdirSync(join(folder, 'other'));
+      try {
+        await withEnv({ GBRAIN_HOME: home }, async () => {
+          await deactivatePersistence(engine, { retireLostOwner: { copiedIdentity: false } });
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=false');
+          await engine.executeRaw("INSERT INTO sources(id,name,local_path) VALUES('other','other',$1)", [join(folder, 'other')]);
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true');
+          const claim = async (path: string) => runPersistenceAdministration(engine, 'writer_claim' as never, { source_id: 'default', path, admin_intent: 'writer_claim', expected_state: await writerAdminState(engine) });
+          const before = await engine.executeRaw('SELECT id, local_path FROM sources ORDER BY id');
+          await expect(claim(folder)).rejects.toMatchObject({ code: 'overlapping_path' });
+          expect(await engine.executeRaw('SELECT id, local_path FROM sources ORDER BY id')).toEqual(before);
+          expect(readdirSync(folder)).toEqual(['other']);
+          await claim(free);
+          expect(await engine.executeRaw("SELECT local_path FROM sources WHERE id='default'")).toEqual([{ local_path: realpathSync(free) }]);
+          await disposePersistenceConsumer(engine);
+        });
+      } finally { for (const dir of [home, folder, free]) rmSync(dir, { recursive: true, force: true }); }
+    }, { databaseUrl }), 120_000);
 
     if (backend === 'postgres') test('the machine that owns every checkout has nothing to retire', () => managedBrain(async ({ engine }) => {
       const before = await engine.executeRaw('SELECT id::text, state, owner_host_id::text FROM persistence_worktrees');

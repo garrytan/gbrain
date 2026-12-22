@@ -64,6 +64,8 @@ export function resolvedPrefixContained(
   const parentWithSep = resolvedParent.endsWith(sepChar) ? resolvedParent : resolvedParent + sepChar;
   return resolvedChild === resolvedParent || resolvedChild.startsWith(parentWithSep);
 }
+/** Whether two resolved folders are the same or one holds the other; Windows ignores upper and lower case. */
+export const treesOverlap = (x: string, y: string, s: string = sep): boolean => { const [a, b] = s === '\\' ? [x.toLowerCase(), y.toLowerCase()] : [x, y]; return resolvedPrefixContained(a, b, s) || resolvedPrefixContained(b, a, s); };
 
 /**
  * True when a `path.relative(root, x)` result leaves `root`: it is exactly

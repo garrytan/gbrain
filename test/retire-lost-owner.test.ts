@@ -5,7 +5,8 @@
  */
 import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { OperationContext } from '../src/core/ops/contract.ts';
@@ -13,6 +14,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { writerAdminState } from '../src/core/persistence/admin-intent.ts';
 import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
 import { deactivatePersistence } from '../src/core/persistence/deactivation.ts';
+import { graduationBlockers } from '../src/core/persistence/graduation-drain.ts';
 import { localHostId, registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { compactWriteReceipts } from '../src/core/persistence/journal.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
@@ -193,6 +195,26 @@ describe('#12976 the work a lost owner left', () => {
     });
   }, 120_000);
 
+  test('a fact waiting for the database only is published here before the retirement, never dropped', async () => {
+    const root = temp('db-only');
+    await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [root]);
+    const remember = (fact: string) => submitRememberMutation({ ...ctxFor('default'), writeWaitMs: 8000 } as OperationContext, { fact, entity: 'people/example', provenance: 'test', visibility: 'private', request_id: randomUUID() }, 8000);
+    await on(oldHome, async () => {
+      await claimWorktree(engine, 'default', root);
+      await queue('default', 'remember', { fact: 'Example waits', entity: 'people/example', provenance: 'test', visibility: 'private' });
+      await disposePersistenceConsumer(engine);
+    });
+    await on(newHome, async () => {
+      await registerLocalWriter(engine, 'cli');
+      expect(await count("persistence_requests WHERE state='queued' AND worktree_id IS NULL")).toBe(1);
+      expect((await retire({ dryRun: true })).blockers).toMatchObject([{ kind: 'request', exit: expect.stringContaining('save any page or fact on this machine') }]);
+      await expect(retire()).rejects.toMatchObject({ code: 'writer_not_quiesced' });
+      await remember('Example saved here');
+      expect((await retire()).retirement?.writes.waiting).toBe(0);
+      expect(await count("facts WHERE fact='Example waits'")).toBe(1);
+    });
+  }, 120_000);
+
   test('two waiting saves of one page never overwrite each other silently', async () => {
     const root = temp('twice');
     await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [root]);
@@ -280,6 +302,29 @@ describe('#12976 the work a lost owner left', () => {
       expect((await retire()).retirement!.owners[0].source_ids).toEqual(expect.arrayContaining(['default', 'old-notes']));
       await write('default', 'put_page', { slug: 'notes/after', content: page('After', 'After.') });
       expect(readFileSync(join(root, 'notes', 'after.md'), 'utf8')).toContain('After.');
+      // No folder of the lost owner is left behind to stop a later move to Postgres or to be named in a Git message.
+      expect((await graduationBlockers(engine, localHostId())).filter(blocker => blocker.kind === 'foreign_host_binding')).toEqual([]);
+      expect(await engine.executeRaw('SELECT DISTINCT host_id::text AS host FROM persistence_host_bindings')).toEqual([{ host: localHostId() }]);
+    });
+  }, 120_000);
+
+  test('an archived source in the same checkout holds up neither the retirement nor the claim at the same path', async () => {
+    const root = temp('shared');
+    for (const id of ['notes', 'old-notes']) { mkdirSync(join(root, id)); writeFileSync(join(root, id, 'readme.md'), page(id, id)); }
+    for (const args of [['init', '-q', '-b', 'main'], ['add', '.'], ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'start']]) execFileSync('git', ['-C', root, ...args]);
+    for (const id of ['notes', 'old-notes']) await engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [id, join(root, id)]);
+    await on(oldHome, async () => { for (const id of ['notes', 'old-notes']) await claimWorktree(engine, id, join(root, id)); });
+    expect(await count("persistence_worktrees WHERE state='active'")).toBe(1);
+    await engine.executeRaw("UPDATE sources SET archived=true WHERE id='old-notes'");
+    await on(newHome, async () => {
+      await registerLocalWriter(engine, 'cli');
+      await retire();
+      await write('notes', 'put_page', { slug: 'after', content: page('After', 'After.') });
+      expect(readFileSync(join(root, 'notes', 'after.md'), 'utf8')).toContain('After.');
+      expect(await engine.executeRaw('SELECT source_id FROM persistence_source_bindings')).toEqual([{ source_id: 'notes' }]);
+      await engine.executeRaw("UPDATE sources SET archived=false WHERE id='old-notes'");
+      await write('old-notes', 'put_page', { slug: 'back', content: page('Back', 'Back.') });
+      expect(readFileSync(join(root, 'old-notes', 'back.md'), 'utf8')).toContain('Back.');
     });
   }, 120_000);
 
@@ -363,13 +408,14 @@ describe('#12976 the fence', () => {
     await on(oldHome, () => claimWorktree(engine, 'default', root));
     await on(newHome, async () => {
       await registerLocalWriter(engine, 'cli');
-      await on(temp('author'), async () => { await registerLocalWriter(engine, 'cli'); await queue('default', 'put_page', { slug: 'private/plan', content: page('Plan', 'Secret plan.') }); });
+      await on(temp('author'), async () => { await registerLocalWriter(engine, 'cli'); await queue('default', 'put_page', { slug: 'private/plan', content: page('Plan', 'Secret plan.') });
+        await queue('default', 'remember', { fact: 'The example fact is secret', provenance: 'test', visibility: 'private' }); });
       const own = (await registerLocalWriter(engine, 'cli')).id;
       await engine.executeRaw(`UPDATE persistence_local_writers SET grant_ceiling=jsonb_set(grant_ceiling,'{slugPrefixes}','["notes/"]') WHERE id=$1::uuid`, [own]);
       await expect(retire({ dryRun: true })).rejects.toMatchObject({ code: 'permission_denied' });
       await engine.executeRaw(`UPDATE persistence_local_writers SET grant_ceiling=grant_ceiling||'{"slugPrefixes":null,"scopes":["read"]}' WHERE id=$1::uuid`, [own]);
       for (const dryRun of [true, false]) await expect(retire({ dryRun })).rejects.toMatchObject({ code: 'permission_denied' });
-      expect(await count("persistence_requests WHERE state='queued'")).toBe(1);
+      expect(await count("persistence_requests WHERE state='queued'")).toBe(2);
       await engine.executeRaw(`UPDATE persistence_local_writers SET grant_ceiling=jsonb_set(grant_ceiling,'{scopes}','["read","write"]') WHERE id=$1::uuid`, [own]);
       await engine.executeRaw(`UPDATE persistence_local_writers SET grant_ceiling=jsonb_set(grant_ceiling,'{slugPrefixes}','null') WHERE id=$1::uuid`, [own]);
       await retire();
@@ -377,11 +423,15 @@ describe('#12976 the fence', () => {
         await declarePersistenceProtocol(tx);
         await tx.executeRaw(`UPDATE persistence_requests SET error_detail=error_detail||'{"half_finished":true}' WHERE error_code='owner_retired'`);
       });
-      expect(JSON.stringify((await repair('default')).listing)).toContain('Secret plan.');
-      await engine.executeRaw(`UPDATE persistence_local_writers SET grant_ceiling=jsonb_set(grant_ceiling,'{slugPrefixes}','["notes/"]') WHERE id=$1::uuid`, [own]);
-      const limited = JSON.stringify((await repair('default')).listing);
-      expect(limited).toContain('withheld');
-      expect(limited).not.toContain('Secret plan.');
+      const full = JSON.stringify((await repair('default')).listing);
+      for (const text of ['Secret plan.', 'example fact is secret']) expect(full).toContain(text);
+      // Also with the prefix the waiting fact itself is stored under.
+      for (const prefix of ['notes/', 'memory/', 'people/']) {
+        await engine.executeRaw(`UPDATE persistence_local_writers SET grant_ceiling=jsonb_set(grant_ceiling,'{slugPrefixes}',jsonb_build_array($2::text)) WHERE id=$1::uuid`, [own, prefix]);
+        const limited = JSON.stringify((await repair('default')).listing);
+        expect(limited).toContain('withheld');
+        for (const text of ['Secret plan.', 'example fact is secret']) expect(limited).not.toContain(text);
+      }
     });
   }, 120_000);
 

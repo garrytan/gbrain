@@ -926,7 +926,9 @@ runs gbrain. Show me what is still waiting for it, then take the brain over."*
    A connector source with held items whose folder is not on this machine blocks,
    and the blocker says where to put it, so no held item is dropped. A waiting
    upload keeps its text; one over 24 MiB holds the takeover up, by name, until
-   its author or you cancel it.
+   its author or you cancel it. A write that waits for the database only, such as
+   a private fact, blocks too: save any page or fact on this machine, which also
+   publishes that one, then preview again.
 4. Take the sources over:
    - *PGLite:* the brain is classic now, and the next write claims it for this
      machine. If the folder moved, first run
