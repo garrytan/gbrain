@@ -1381,13 +1381,13 @@ for (const backend of testBackends()) {
         // The link is held under the page's current name, as after an add_link.
         await putManagedPage(engine, 'default', ALICE, before.text.replace(`| ${ZEBRA} |`, `| ${ALPHA_CO} |`));
         await settleManagedGitEffects(engine);
-        const prepare = (authority: Record<string, unknown>, operation: string) => prepareManualLinkMutation(engine, {
-          request_id: randomUUID(), source_id: 'default', slug: ALICE, page_id: alice.id, operation, intent: { slug: ALICE, to: ZEBRA, link_type: 'works_at', context: 'a new note' },
+        const prepare = (authority: Record<string, unknown>, operation: string, filter: Record<string, unknown>) => prepareManualLinkMutation(engine, {
+          request_id: randomUUID(), source_id: 'default', slug: ALICE, page_id: alice.id, operation, intent: { slug: ALICE, to: ZEBRA, context: 'a new note', ...filter },
           authority: { version: 1, remote: false, principal: { kind: 'local_cli', id: 'local' }, scopes: [], operations: null, slugPrefixes: null, sourceId: 'default', sourceIncarnation: 'inc-1', ...authority },
         } as unknown as WriteRequest, ctx.config);
         const attribution = await maintenanceAttribution(engine);
-        const publish = async (authority: Record<string, unknown>, operation = 'remove_link') => {
-          const prepared = await prepare(authority, operation);
+        const publish = async (authority: Record<string, unknown>, operation = 'remove_link', filter: Record<string, unknown> = { link_type: 'works_at' }) => {
+          const prepared = await prepare(authority, operation, filter);
           return engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => prepared.apply(tx, null), attribution));
         };
         expect(await publish({})).toMatchObject({ status: 'ok', removed: 0 });
@@ -1395,6 +1395,12 @@ for (const backend of testBackends()) {
         expect(await publish({}, 'add_link')).toMatchObject({ status: 'ok' });
         expect(file(ALICE)).toContain(`| ${ALPHA_CO} | works_at | manual | 2021-03-04 |`);
         expect({ edges: await rawEdgesFrom(engine, 'default'), dates: await rawTransitionsFrom(engine, 'default') }).toEqual({ edges: before.edges, dates: before.dates });
+        await engine.addLink(ALICE, ALPHA_CO, 'from the text', 'mentions', 'markdown');
+        const old = await publish({}, 'remove_link', {});
+        expect(old).toMatchObject({ status: 'ok', removed: 0 });
+        expect(old).not.toHaveProperty('derived_from_text');
+        expect(old).not.toHaveProperty('derived_message');
+        expect(await publish({ enforcedMember: null }, 'remove_link', {})).toHaveProperty('derived_from_text', [{ link_type: 'mentions', link_source: 'markdown' }]);
       });
     }, 120_000);
 

@@ -99,19 +99,20 @@ async function assertRemovalAttributable(engine: BrainEngine, pageId: number, re
  * The name whose rows the request edits, and which of the page's old names count as it: an old-name row is the same link
  * only when `oldNameLinks` says so. `remove_link` of an old name edits only the rows written under it, because the page
  * that name now opens may have a link of its own. A local `add_link` an older version queued was accepted for the name
- * as written, so it follows no old name (`enforcedMember`).
+ * as written, so it follows no old name (`enforcedMember`), and its reply, `reported`, says nothing about the page the name now opens.
  */
 async function editedLinkTarget(engine: BrainEngine, row: WriteRequest, link: { to: string; canonicalTo: string; targetAliases: string[] },
-  rows: readonly LinksFenceRow[]): Promise<{ target: string; aliases: string[]; sameLink: (row: LinksFenceRow) => boolean }> {
+  rows: readonly LinksFenceRow[]): Promise<{ target: string; reported: string; aliases: string[]; sameLink: (row: LinksFenceRow) => boolean }> {
   const { to, canonicalTo, targetAliases } = link;
   const queuedBefore = !row.authority.remote && row.authority.enforcedMember === undefined;
-  if (queuedBefore || (row.operation === 'remove_link' && canonicalTo !== to)) return { target: to, aliases: [], sameLink: () => false };
-  if (!rows.some(r => targetAliases.includes(r.to))) return { target: canonicalTo, aliases: [], sameLink: () => false };
+  const reported = queuedBefore ? to : canonicalTo;
+  if (queuedBefore || (row.operation === 'remove_link' && canonicalTo !== to)) return { target: to, reported, aliases: [], sameLink: () => false };
+  if (!rows.some(r => targetAliases.includes(r.to))) return { target: canonicalTo, reported, aliases: [], sameLink: () => false };
   const [targets, { edges, statements }] = await Promise.all([
     resolveLinksFenceTargets(engine, row.source_id, rows.map(r => r.to)), storedFenceState(engine, Number(row.page_id))]);
   const sameLink = oldNameLinks(rows, targets, edges.map(e => ({ to_page_id: e.to_page_id, link_type: e.type, link_source: e.source })),
     statements.map(s => ({ to_page_id: s.to_page_id, link_type: s.type, link_source: s.source, kind: s.kind, occurred_on: s.on })));
-  return { target: canonicalTo, aliases: targetAliases, sameLink };
+  return { target: canonicalTo, reported, aliases: targetAliases, sameLink };
 }
 
 /**
@@ -183,7 +184,7 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
   const pageId = Number(stored.page.id);
   const { state: priorState, rows: priorRows } = readPageLinksFence(snapshot.page);
   const absent = priorState === 'absent';
-  const { target, aliases, sameLink } = await editedLinkTarget(engine, row, { to, canonicalTo, targetAliases }, priorRows);
+  const { target, reported, aliases, sameLink } = await editedLinkTarget(engine, row, { to, canonicalTo, targetAliases }, priorRows);
   if (row.operation === 'add_link' && absent && row.authority.remote) {
     const targets = await engine.executeRaw<{ slug: string; deleted: boolean }>(`SELECT DISTINCT t.slug, t.deleted_at IS NOT NULL AS deleted
       FROM links l JOIN pages t ON t.id=l.to_page_id WHERE l.from_page_id=$1 AND l.origin_page_id=$1 AND l.origin_field=$2`, [pageId, LINKS_FENCE_ORIGIN_FIELD]);
@@ -256,7 +257,7 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
   const linksTo = (slug: string) => [pageId, row.source_id, slug, MANAGED_LINK_SOURCES, linkType ?? null, linkSource ?? null];
   return { ...prepared, additionalPageKeys, validate, apply: async tx => {
     const count = async () => Number((await tx.executeRaw<{ n: number }>(
-      `SELECT count(*)::int AS n FROM links l, pages t WHERE ${RELATIONSHIP} AND ((${DATABASE_ONLY}) OR (${FENCED}))`, linksTo(canonicalTo)))[0]?.n ?? 0);
+      `SELECT count(*)::int AS n FROM links l, pages t WHERE ${RELATIONSHIP} AND ((${DATABASE_ONLY}) OR (${FENCED}))`, linksTo(reported)))[0]?.n ?? 0);
     const before = await count();
     // A page whose body dropped its whole fence keeps the fence's edges (an absent fence retires nothing), so
     // removing the relationship removes those orphans too: no row in git backs them.
@@ -280,7 +281,7 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
     const outcome = await prepared.apply(tx);
     if (fence) await projectLinksFence(tx, origin, fence, priorFence);
     const derived = await tx.executeRaw<{ link_type: string; link_source: string }>(`SELECT DISTINCT l.link_type, l.link_source FROM links l, pages t
-      WHERE ${RELATIONSHIP} AND l.link_source = ANY($4::text[]) ORDER BY l.link_type, l.link_source`, linksTo(canonicalTo));
+      WHERE ${RELATIONSHIP} AND l.link_source = ANY($4::text[]) ORDER BY l.link_type, l.link_source`, linksTo(reported));
     return { ...outcome, status: 'ok', removed: before - await count(), ...(derived.length ? { derived_from_text: derived,
       derived_message: `${derived.length === 1 ? 'An edge' : `${derived.length} edges`} from ${row.slug} to ${to} ${derived.length === 1 ? 'comes' : 'come'} from the page text (links, wikilinks or frontmatter), so remove_link kept ${derived.length === 1 ? 'it' : 'them'}. Edit the text of ${row.slug} (edit_page) to remove ${derived.length === 1 ? 'it' : 'them'}.` } : {}) };
   } };
