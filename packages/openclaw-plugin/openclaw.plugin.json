@@ -4,8 +4,7 @@
   "version": "0.1.0",
   "description": "Local keyless GBrain memory for OpenClaw over supervised loopback HTTP MCP (zero Bun, zero API keys).",
   "categories": [
-    "memory",
-    "research"
+    "memory"
   ],
   "activation": {
     "onStartup": true
