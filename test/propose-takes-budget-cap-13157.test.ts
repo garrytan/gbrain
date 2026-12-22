@@ -46,6 +46,9 @@ type StubReply = {
   unknownUsage?: boolean;
   omitInput?: boolean;
   omitOutput?: boolean;
+  /** Emit 0 for input/output without setting unknown_usage (mimics AI SDK nullish coercion). */
+  zeroInputNoFlag?: boolean;
+  zeroOutputNoFlag?: boolean;
 };
 
 const homes: string[] = [];
@@ -99,8 +102,8 @@ function attachMeteredStub(
       model: servedModel,
       providerId: 'anthropic',
       usage: {
-        input_tokens: reply.omitInput ? 0 : inputTokens,
-        output_tokens: reply.omitOutput ? 0 : outputTokens,
+        input_tokens: reply.omitInput || reply.zeroInputNoFlag ? 0 : inputTokens,
+        output_tokens: reply.omitOutput || reply.zeroOutputNoFlag ? 0 : outputTokens,
         cache_read_tokens: 0,
         cache_creation_tokens: 0,
         ...(reply.unknownUsage || reply.omitInput || reply.omitOutput ? { unknown_usage: true } : {}),
@@ -627,6 +630,77 @@ for (const { backend, databaseUrl } of arms) {
         expect(stub.calls.length).toBeLessThan(50);
         // Bounded to at most one admitted page past the $5 cap (~$5.16), never 100x.
         expect(stub.totalUsd()).toBeLessThanOrEqual(5.25);
+      }), 120_000);
+
+    test('zero input or output count without unknown_usage flag is treated as unknown when text is non-empty, while real empty replies stay 0', () =>
+      withBrain(async (engine, home) => {
+        // 1) Coerced input_tokens:0 without unknown_usage on 200k-char pages (Haiku 5.5 -> Fable 5.1, $5 cap).
+        // Without the impossible-zero guard, meter charges only output ($0.1024/page) and spends ~$29.81 (6x cap).
+        resetGateway();
+        configureGateway({
+          chat_model: 'anthropic:claude-haiku-5-5',
+          env: { ANTHROPIC_API_KEY: 'sk-ant-test' },
+        });
+        await engine.setConfig('cycle.propose_takes.budget_usd', '5');
+        for (let i = 0; i < 30; i++) {
+          await seedPage(engine, `notes/zero-in-${String(i).padStart(2, '0')}`, fillerText(200_000), i);
+        }
+        const stubIn = attachMeteredStub(() => ({
+          text: VALID_TAKE_JSON,
+          model: 'anthropic:claude-fable-5-1',
+          outputTokens: 2048,
+          zeroInputNoFlag: true,
+        }));
+        const phaseIn = await runProposeTakesDream(engine, home);
+        expect(phaseIn.details.budget_exhausted).toBe(true);
+        expect(stubIn.calls.length).toBeLessThanOrEqual(10);
+        expect(stubIn.totalUsd()).toBeLessThanOrEqual(5.6);
+
+        // 2) Coerced output_tokens:0 without unknown_usage on non-empty replies (2k-char pages, Haiku 5.5 -> Fable 5.1, $5 cap).
+        // Without the guard, meter charges only input (~$0.011/page) and runs all 80 pages (~$9.07 real spend).
+        const { engine: eng2, close: close2 } = await isolatedSharedSkillsEngine(databaseUrl);
+        const home2 = makeHome();
+        try {
+          await eng2.setConfig('cycle.propose_takes.budget_usd', '5');
+          for (let i = 0; i < 80; i++) {
+            await seedPage(eng2, `notes/zero-out-${String(i).padStart(2, '0')}`, fillerText(2_000), i);
+          }
+          const stubOut = attachMeteredStub(() => ({
+            text: VALID_TAKE_JSON,
+            model: 'anthropic:claude-fable-5-1',
+            outputTokens: 2048,
+            zeroOutputNoFlag: true,
+          }));
+          const phaseOut = await runProposeTakesDream(eng2, home2);
+          expect(phaseOut.details.budget_exhausted).toBe(true);
+          expect(stubOut.calls.length).toBeLessThan(80);
+          expect(stubOut.totalUsd()).toBeLessThanOrEqual(5.25);
+        } finally {
+          await close2();
+        }
+
+        // 3) Control: a real empty reply (no text/blocks, stopReason 'end', output_tokens: 0) keeps outputTokens === 0.
+        const { defaultExtractor } = await import('../src/core/cycle/propose-takes.ts');
+        const seenUsage: Array<{ inputTokens: number; outputTokens: number; unknownInput?: boolean; unknownOutput?: boolean }> = [];
+        __setChatTransportForTests(async () => ({
+          text: '',
+          blocks: [],
+          stopReason: 'end',
+          model: 'anthropic:claude-fable-5-1',
+          providerId: 'anthropic',
+          usage: { input_tokens: 1200, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 },
+        } as ChatResult));
+        await expect(defaultExtractor({
+          pagePath: 'notes/empty-reply',
+          pageBody: 'Acme Example short note.',
+          existingTakes: [],
+          onUsage: (u) => seenUsage.push(u),
+        })).rejects.toThrow();
+        expect(seenUsage).toHaveLength(1);
+        expect(seenUsage[0]!.inputTokens).toBe(1200);
+        expect(seenUsage[0]!.outputTokens).toBe(0);
+        expect(seenUsage[0]!.unknownInput).toBeUndefined();
+        expect(seenUsage[0]!.unknownOutput).toBeUndefined();
       }), 120_000);
   });
 }

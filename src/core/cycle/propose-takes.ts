@@ -221,7 +221,7 @@ export type ProposeTakesExtractor = (input: {
    */
   authorizeRetry?: (retryMaxTokens: number, observedInputTokens?: number) => 'allow' | 'deferred' | 'exceeds_cap';
   /** Reports provider token usage after each completed call for upward budget reconciliation. */
-  onUsage?: (usage: { modelId?: string; inputTokens: number; outputTokens: number; unknownUsage?: boolean; isRetry: boolean }) => void;
+  onUsage?: (usage: { modelId?: string; inputTokens: number; outputTokens: number; unknownUsage?: boolean; unknownInput?: boolean; unknownOutput?: boolean; isRetry: boolean }) => void;
   /** #5425: include EXTRACT_TAKES_ATTRIBUTION_RULES (opt-in). */
   attributionRules?: boolean;
   /**
@@ -580,8 +580,10 @@ function makePageBudgetHooks(args: {
       if (!target) return;
       const estIn = u.isRetry ? retryInputTokens : args.estimatedInputTokens;
       const estOut = u.isRetry ? retryMaxTokens : args.baseMaxTokens;
-      const inTok = u.unknownUsage ? Math.max(estIn, Number.isFinite(u.inputTokens) && u.inputTokens >= 0 ? u.inputTokens : 0) : u.inputTokens;
-      const outTok = u.unknownUsage ? Math.max(estOut, Number.isFinite(u.outputTokens) && u.outputTokens >= 0 ? u.outputTokens : 0) : u.outputTokens;
+      const rawIn = Number.isFinite(u.inputTokens) && u.inputTokens >= 0 ? u.inputTokens : 0;
+      const rawOut = Number.isFinite(u.outputTokens) && u.outputTokens >= 0 ? u.outputTokens : 0;
+      const inTok = u.unknownUsage || u.unknownInput ? Math.max(estIn, rawIn) : u.inputTokens;
+      const outTok = u.unknownUsage || u.unknownOutput ? Math.max(estOut, rawOut) : u.outputTokens;
       const added = args.reconcileActual(target, { modelId: u.modelId ?? args.modelId, inputTokens: inTok, outputTokens: outTok });
       if (!u.isRetry) {
         baseOverageUsd += added;
@@ -670,12 +672,18 @@ export async function defaultExtractor(
       ? usage.input_tokens : undefined;
     const validOut = typeof usage?.output_tokens === 'number' && Number.isFinite(usage.output_tokens) && usage.output_tokens >= 0
       ? usage.output_tokens : undefined;
-    const unknownUsage = !usage || usage.unknown_usage === true || validIn === undefined || validOut === undefined;
+    const hasReplyText = (res.text?.length ?? 0) > 0 ||
+      (res.blocks?.some((b) => (b.type === 'text' || b.type === 'reasoning') && b.text.length > 0) ?? false);
+    const unknownAll = !usage || usage.unknown_usage === true;
+    const unknownInput = unknownAll || validIn === undefined || (validIn === 0 && prompt.length > 0);
+    const unknownOutput = unknownAll || validOut === undefined || (validOut === 0 && (hasReplyText || res.stopReason === 'length'));
     input.onUsage?.({
       modelId: served,
       inputTokens: validIn ?? 0,
       outputTokens: validOut ?? 0,
-      ...(unknownUsage ? { unknownUsage: true } : {}),
+      ...(unknownInput && unknownOutput ? { unknownUsage: true } : {}),
+      ...(unknownInput ? { unknownInput: true } : {}),
+      ...(unknownOutput ? { unknownOutput: true } : {}),
       isRetry,
     });
     return validIn !== undefined && validIn > 0 ? validIn : undefined;
