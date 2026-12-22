@@ -5,12 +5,13 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cliOptsToProgressOptions, getCliOptions } from '../../core/cli-options.ts';
-import { listSkipWorktreePaths } from '../../core/sync-reconcile.ts';
+import { listEverCommittedPaths, listSkipWorktreePaths } from '../../core/sync-reconcile.ts';
 import { classifyClassicFile, classifyPreservedSourcePath } from '../../core/classic-file-holds.ts';
 import { serr } from '../../core/console-prefix.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { applyInference } from '../../core/frontmatter-inference.ts';
 import { parseMarkdown } from '../../core/markdown.ts';
+import { isPrivatePage } from '../../core/search/private-visibility.ts';
 import { createProgress } from '../../core/progress.ts';
 import { buildLosslessWorkingTreeManifest, computeLosslessSyncDelta, mergeSyncManifests } from '../../core/sync-delta.ts';
 import { confirmRenameIdentities, explicitIdVeto, frontmatterIdentity, workingTreeHead, type ConfirmedManifest } from '../../core/sync-rename-identity.ts';
@@ -75,18 +76,20 @@ export async function followRenames(engine: BrainEngine, input: FullSyncPaths & 
 
 /**
  * The pairs that still hold for the files on disk, which are what the walk imports: the old file is gone, the page records
- * exactly that file, the new file isn't another note, and no live page has the new name. The walk handles the rest as if
+ * exactly that file, the new file isn't another note, and no live page or other renamed file has the new name. The walk handles the rest as if
  * they weren't renames, and the delete limits count the pages that lose their file.
  */
 async function stillRenamed<T extends { from: string; to: string }>(engine: BrainEngine, sourceId: string, pageRoot: string, rows: Array<{ slug: string; source_path: string }>, pairs: T[]): Promise<T[]> {
   const slugs = new Map(rows.map(row => [row.source_path, row.slug]));
+  const names = pairs.map(pair => resolveSlugForPath(pair.to));
   const kept: T[] = [];
-  for (const pair of pairs) {
-    const slug = slugs.get(pair.from);
+  for (const [index, pair] of pairs.entries()) {
+    const slug = slugs.get(pair.from), name = names[index]!;
+    if (names.indexOf(name) !== names.lastIndexOf(name)) continue;
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- existence probe of a path Git reported; nothing is read through it
     if (slug === undefined || existsSync(join(pageRoot, pair.from))) continue;
     const page = await engine.getPage(slug, { sourceId });
-    const holder = await engine.getPage(resolveSlugForPath(pair.to), { sourceId });
+    const holder = await engine.getPage(name, { sourceId });
     if (!page || (holder && holder.id !== page.id) || explicitIdVeto(frontmatterIdentity(workingTreeHead(pageRoot, pair.to)).id, pageIdentity(page))) continue;
     kept.push(pair);
   }
@@ -103,8 +106,8 @@ const pageIdentity = (page: { frontmatter?: Record<string, unknown> | null }): s
  * The last synced commit is gone, so Git can't say what was renamed. A page whose file is gone moves to the new file that
  * has its text unchanged. When that isn't exactly one page and one file, nothing moves and the caller keeps them all.
  */
-async function followUnchangedText(engine: BrainEngine, sourceId: string, input: FullSyncPaths & { gitContextRoot: string }): Promise<{ renamed: number; unclear: UnclearRename[] }> {
-  const { pageRoot, gitContextRoot, selected } = input;
+async function followUnchangedText(engine: BrainEngine, sourceId: string, input: FullSyncPaths & Pick<SyncPlan, 'gitContextRoot' | 'holds'>): Promise<{ renamed: number; unclear: UnclearRename[] }> {
+  const { pageRoot, gitContextRoot, selected, holds } = input;
   const nothing = { renamed: 0, unclear: [] };
   const rows = await input.pages();
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- existence probe of a stored page path; nothing is read through it
@@ -113,14 +116,16 @@ async function followUnchangedText(engine: BrainEngine, sourceId: string, input:
   const skipWorktree = listSkipWorktreePaths(pageRoot);
   if (skipWorktree === null) return nothing;
   const held = await heldRenameOrigins(engine, sourceId);
-  const gone = missing.filter(row => !held.has(row.source_path) && !probeUncheckablePath(pageRoot, row.source_path)
+  // A file that no commit ever had is not renamed but lost: the reconcile writes it again.
+  const committed = new Set([...listEverCommittedPaths(gitContextRoot) ?? []].map(input.pagePath));
+  const gone = missing.filter(row => committed.has(row.source_path) && !held.has(row.source_path) && !probeUncheckablePath(pageRoot, row.source_path)
     && !classifyPreservedSourcePath(pageRoot, row.source_path, { gitRoot: gitContextRoot, skipWorktree }));
   const owned = new Set(rows.map(row => row.source_path));
   const textKey = (page: { compiled_truth: string; timeline?: string | null }) => `${page.compiled_truth.trim()}\0${(page.timeline ?? '').trim()}`;
   const newFiles = new Map<string, Array<{ path: string; content: string }>>();
   if (gone.length) for (const path of input.walked().filter(path => isMarkdownFilePath(path) && selected(path) && !owned.has(path))) {
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- path comes from the source's own walk; a file sync would refuse takes no page
-    if (classifyClassicFile(pageRoot, path, gitContextRoot) || screenLegacyFile(join(pageRoot, path), path).refusal) continue;
+    if (holds?.existing.get(path)?.meta.rename_from || classifyClassicFile(pageRoot, path, gitContextRoot) || screenLegacyFile(join(pageRoot, path), path).refusal) continue;
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- path comes from the source's own walk and was just checked to be a regular file inside it
     const content = readFileSync(join(pageRoot, path), 'utf-8').replace(/^\uFEFF/, '');
     const key = textKey(parseMarkdown(content, path));
@@ -134,7 +139,10 @@ async function followUnchangedText(engine: BrainEngine, sourceId: string, input:
     if (!page?.compiled_truth?.trim()) continue;
     // Read as if it were still at the page's old path, the file gives the page's title too.
     const pageId = pageIdentity(page);
-    const files = (newFiles.get(textKey(page)) ?? []).filter(({ content }) => !explicitIdVeto(frontmatterIdentity(content).id, pageId) && parseMarkdown(applyInference(row.source_path, content).content, row.source_path).title === page.title);
+    const files = (newFiles.get(textKey(page)) ?? []).filter(({ content }) => {
+      const file = parseMarkdown(applyInference(row.source_path, content).content, row.source_path);
+      return file.title === page.title && !explicitIdVeto(frontmatterIdentity(content).id, pageId) && readers(file) === readers(page);
+    });
     if (files.length) matches.push({ slug: row.slug, path: row.source_path, files: files.map(file => file.path) });
   }
   const claims = new Map<string, number>();
@@ -149,6 +157,9 @@ async function followUnchangedText(engine: BrainEngine, sourceId: string, input:
   }
   return { renamed, unclear };
 }
+
+/** Who may read a page or file, as far as its own frontmatter says. */
+const readers = (page: { type?: string | null; frontmatter?: Record<string, unknown> | null }): string => JSON.stringify([isPrivatePage(page), page.frontmatter?.readable_by ?? null]);
 
 /** What sync says when it can't tell which file a page belongs to. */
 export function unclearRenameMessage(unclear: UnclearRename[]): string {

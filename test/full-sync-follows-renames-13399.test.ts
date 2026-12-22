@@ -187,6 +187,19 @@ for (const kind of testBackends()) describe(`full sync follows renames (${kind})
     } finally { await engine.setConfig('sync.max_deletes', '500'); }
   }, 120_000);
 
+  test('sync.max_deletes=0: two files renamed onto one page name keep both pages', async () => {
+    const id = await arrange();
+    await engine.setConfig('sync.max_deletes', '0');
+    try {
+      const before = await live();
+      mv('people/old.md', 'people/New Name.md'); mv('people/peer.md', 'people/new-name.md'); commit();
+      await sync({ full: true });
+      await purge();
+      expect(await live()).toEqual(expect.arrayContaining(before));
+      expect(await page(id)).toMatchObject({ live: true, ...ROWS });
+    } finally { await engine.setConfig('sync.max_deletes', '500'); }
+  }, 120_000);
+
   test('a file moved out of an excluded folder does not take a page stored without a file at its old name', async () => {
     await arrange();
     mkdirSync(file('drafts'), { recursive: true }); writeFileSync(file('drafts/plan.md'), person('Plan', 'A draft plan.')); commit();
@@ -227,20 +240,57 @@ for (const kind of testBackends()) describe(`full sync follows renames (${kind})
     await moved(id);
   }, 120_000);
 
-  for (const [what, head] of [['another numeric id', 'id: 456'], ['a page name of another page', 'slug: people/another']] as const) {
-    test(`a rewritten history: a new file with the text of a never committed note and ${what} does not take its page`, async () => {
+  for (const [what, before, after] of [['another numeric id', 'id: 123', 'id: 456'], ['a page name of another page', 'id: 123', 'id: 123\nslug: people/another'],
+    ['no private label', 'visibility: private', 'aliases: []'], ['other readers', 'readable_by:\n  - member:alice-example', 'aliases: []']] as const) {
+    test(`a rewritten history: a new file with a note's text and ${what} does not take its page`, async () => {
       await arrange();
-      writeFileSync(file('people/note.md'), person('Note Example', 'A long enough note about one thing.').replace('type: person', 'type: person\nid: 123'));
+      const body = (head: string) => person('Note Example', 'A long enough note about one thing.').replace('type: person', `type: person\n${head}`);
+      writeFileSync(file('people/note.md'), body(before)); commit();
       await sync({ full: true });
       const [{ id }] = await engine.executeRaw<{ id: number }>("SELECT id::int AS id FROM pages WHERE source_id=$1 AND slug='people/note'", [source]) as [{ id: number }];
-      rmSync(file('people/note.md'));
       rewriteHistory();
-      writeFileSync(file('people/other.md'), person('Note Example', 'A long enough note about one thing.').replace('type: person', `type: person\n${head}`)); commit();
+      git('rm', '-q', 'people/note.md'); writeFileSync(file('people/other.md'), body(after)); commit();
       await sync();
-      await purge();
-      expect(await page(id)).toMatchObject({ slug: 'people/note', live: true });
+      expect(await page(id)).toMatchObject({ slug: 'people/note' });
     }, 180_000);
   }
+
+  test('a rewritten history: a new file with the text of a private note that no commit had does not take its page', async () => {
+    await arrange();
+    const body = person('Note Example', 'A long enough note about one thing.');
+    writeFileSync(file('people/note.md'), body);
+    await sync({ full: true });
+    const [{ id }] = await engine.executeRaw<{ id: number }>("SELECT id::int AS id FROM pages WHERE source_id=$1 AND slug='people/note'", [source]) as [{ id: number }];
+    rmSync(file('people/note.md'));
+    rewriteHistory();
+    writeFileSync(file('people/public-note.md'), body); commit();
+    await sync();
+    await purge();
+    expect(await page(id)).toMatchObject({ slug: 'people/note', live: true });
+    expect(await live()).toContain('people/public-note');
+  }, 180_000);
+
+  test('a rewritten history with an unclear page keeps what another held rename still owes', async () => {
+    const id = await arrange();
+    writeFileSync(file('people/held.md'), person('Held Example')); commit();
+    await sync();
+    const [{ id: other }] = await engine.executeRaw<{ id: number }>("SELECT id::int AS id FROM pages WHERE source_id=$1 AND slug='people/held'", [source]) as [{ id: number }];
+    mv('people/held.md', 'people/refused.md'); writeFileSync(file('people/refused.md'), person('Held Example').replace('type: person', 'type: person\nslug: people/another')); commit();
+    await sync({ full: true });
+    const before = await holds();
+    writeFileSync(file('people/refused.md'), person('Held Example'));
+    git('commit', '-qam', 'fix it');
+    await engine.executeRaw("UPDATE pages SET compiled_truth='Edited in the brain.', knowledge_revision=gen_random_uuid() WHERE id=$1", [other]);
+    rewriteHistory();
+    copyFileSync(file('people/old.md'), file('people/copy.md')); mv('people/old.md', 'people/new.md'); commit();
+    expect(await sync()).toMatchObject({ status: 'partial', reason: 'rename_unclear' });
+    expect((await holds()).map(([path]) => path)).toEqual(before.map(([path]) => path));
+    mv('people/copy.md', 'people/old.md'); commit();
+    await sync();
+    await purge();
+    expect(await page(other)).toMatchObject({ slug: 'people/held', live: true });
+    expect(await page(id)).toMatchObject({ slug: 'people/old', live: true });
+  }, 180_000);
 
   test('a deleted file still deletes its page: --full, and after a history rewrite', async () => {
     const id = await arrange();

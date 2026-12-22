@@ -133,7 +133,7 @@ export async function performFullSync(
     selected: path => path.startsWith(rules.scopePrefix) && isSyncable(path, rules.syncOpts) && !(opts.exclude?.length && matchesAnyGlob(rules.scopeRel(path), opts.exclude)),
     pages: () => livePagesWithFile(engine, opts.sourceId ?? DEFAULT_SOURCE_ID),
     walked: () => collectSyncableFiles(syncScopeRoot, { strategy: opts.strategy ?? 'markdown', includeGitignored: opts.includeGitignored, includeHidden: opts.includeHidden, metafilePages })
-      .map(abs => relative(holdRoot, abs).replace(/\\/g, '/')),
+      .map(abs => sep === '\\' ? relative(holdRoot, abs).replace(/\\/g, '/') : relative(holdRoot, abs)),
   });
   if (followed.done) return followed.done;
   if (followed.unclear.length) serr(unclearRenameMessage(followed.unclear));
@@ -216,7 +216,7 @@ export async function performFullSync(
       const rel = relative(holdRoot, abs);
       return sep === '\\' ? rel.replace(/\\/g, '/') : rel;
     }));
-    await settleFullSyncHolds(engine, holds, { root: holdRoot, gitRoot: gitContextRoot, walked, failed: fullFailureSet, unreadableDirs: holdUnreadable });
+    await settleFullSyncHolds(engine, holds, { root: holdRoot, gitRoot: gitContextRoot, walked, failed: new Set([...fullFailureSet, ...followed.unclear.flatMap(({ files }) => files)]), unreadableDirs: holdUnreadable });
   }
   const importUnreadableSet = new Set(holdUnreadable.map(u => u.path));
   const isUnreadableImportPath = (p: string): boolean =>
