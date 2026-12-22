@@ -21,6 +21,7 @@ import { factRowIdentity, fenceRowKey, FACT_FENCE_KIND, publishFenceGeneration, 
 import { activateGeneration, generationKeyLock, itemSetHash, readLiveGeneration, recordHeld } from '../publish.ts';
 import { factsFenceHeld, fenceRefKey } from '../fence-evidence.ts';
 import { addedFactIds } from '../../facts/filed-facts.ts';
+import { FENCE_SOURCE_DEFAULT } from '../../facts/extract-from-fence.ts';
 import { openedFactRowSql } from '../../persistence/context.ts';
 
 export const CONSOLIDATION_KIND = 'consolidation';
@@ -70,7 +71,7 @@ export async function factPreimages(db: BrainEngine, sourceId: string, ids: read
  * Held: the caller expires nothing.
  */
 export async function projectFactFenceGeneration(tx: BrainEngine, input: { sourceId: string; slug: string; read: FenceRead; incoming: string;
-  rows: ReadonlyArray<{ row_num: number; fact: string; visibility?: string | null }>; writer: string; prior?: ReadonlySet<string> | null; keepUnseen?: boolean }):
+  rows: ReadonlyArray<{ row_num: number; fact: string; visibility?: string | null; source?: string | null }>; writer: string; prior?: ReadonlySet<string> | null; keepUnseen?: boolean }):
   Promise<FenceGenerationOutcome & { retiring: number; retireIds: number[]; kept: number[]; unseen: number[] }> {
   const candidates = (await tx.executeRaw<{ preimage: FactPreimage }>(`SELECT ${FACT_PREIMAGE_SQL} AS preimage FROM facts f
       WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.row_num IS NOT NULL
@@ -83,7 +84,8 @@ export async function projectFactFenceGeneration(tx: BrainEngine, input: { sourc
   const extractor = (row: FactPreimage) => (row.source ?? '').startsWith('cli:extract-conversation-facts');
   const { held } = await factsFenceHeld(tx, { sourceId: input.sourceId, slug: input.slug, rows: candidates.filter(row => !extractor(row)), prior: input.prior });
   const claims = new Set(input.rows.map(row => row.fact));
-  const missing = input.keepUnseen && input.prior ? candidates.filter(row => !extractor(row) && held.has(Number(row.id)) && !claims.has(row.fact)
+  const missing = input.keepUnseen && input.prior ? candidates.filter(row => (extractor(row) || held.has(Number(row.id)))
+    && !input.rows.some(mine => mine.fact === row.fact && (mine.source ?? FENCE_SOURCE_DEFAULT) === row.source)
     && !input.prior!.has(fenceRefKey(row))).map(row => Number(row.id)) : [];
   const unseen = missing.length ? await addedFactIds(tx, input.sourceId, input.slug, missing) : [];
   const retire = candidates.filter(row => !unseen.includes(Number(row.id)) && (extractor(row) || held.has(Number(row.id)) || claims.has(row.fact)));

@@ -62,7 +62,7 @@ export async function settlePageFacts(engine: BrainEngine, input: { sourceId: st
   const unseen = seen || emptied ? omitted.filter(row => !visible(row)) : omitted;
   return { gone, restore: async merged => {
     if (!unseen.length || readFenceBlocks(merged, 'facts').state === 'absent') return;
-    const holds = (row: FiledFact) => tables(merged, slug).some(part => part.parsed.facts.some(have => have.rowNum === row.row_num && have.claim === row.fact));
+    const holds = (row: FiledFact) => tables(merged, slug).some(part => part.parsed.facts.some(have => have.rowNum === row.row_num && have.claim === row.fact && have.active && label(have) === row.source));
     const missing = unseen.filter(row => !holds(row));
     const back = missing.length ? await heldFenceFactRows(engine, sourceId, slug, { prior: await pageFenceRowKeys(engine, prior, slug, sourceId), added: new Set(missing.filter(row => row.added).map(row => row.id)) }) : [];
     const numbers = new Set(missing.map(row => row.row_num)), restoring = back.filter(row => numbers.has(row.rowNum));

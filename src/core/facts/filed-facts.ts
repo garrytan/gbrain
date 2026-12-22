@@ -10,7 +10,8 @@ export interface FiledFact { id: number; row_num: number; fact: string; visibili
 
 /**
  * The page's live, numbered facts and where each came from. `write_origin` names the channel that first wrote a row and
- * outlives the receipt's intent, so a row nothing can place counts as added. An edit through a synced file leaves only
+ * outlives the receipt's intent, so a row nothing can place counts as added. A save that changes another cell of a row
+ * restamps it, so the operation that created the row decides first. An edit through a synced file leaves only
  * the sync as the row's last writer, so that makes a fact added too. Before an automatic one is dropped, ask
  * `rememberedIds`.
  */
@@ -21,9 +22,10 @@ export async function filedFacts(engine: BrainEngine, sourceId: string, slug: st
         AND NOT EXISTS (SELECT 1 FROM persistence_requests w WHERE w.id = f.last_write_request_id AND w.operation <> 'extract_facts'
           AND NOT (w.operation = 'submit_job' AND COALESCE(w.intent->>'kind', 'managed_sync') NOT LIKE 'managed\\_sync%')) AS automatic,
       COALESCE(f.source_session, '') = ANY($4::text[]) AS own_text,
-      COALESCE(f.write_origin->>'channel', '') !~ ':(put_page|put_pages|capture)$' AND NOT EXISTS (SELECT 1 FROM persistence_requests a
+      (COALESCE(f.write_origin->>'channel', '') !~ ':(put_page|put_pages|capture)$' AND NOT EXISTS (SELECT 1 FROM persistence_requests a
         WHERE a.id = f.write_request_id AND f.write_origin IS NULL AND a.operation IN ('put_page', 'capture') AND a.intent IS NOT NULL
-          AND NOT starts_with(COALESCE(a.intent->>'kind', ''), 'managed_file_')) AS added,
+          AND NOT starts_with(COALESCE(a.intent->>'kind', ''), 'managed_file_')))
+        OR EXISTS (SELECT 1 FROM persistence_requests a WHERE a.id = f.write_request_id AND a.operation NOT IN ('put_page', 'capture')) AS added,
       COALESCE(f.source, '') LIKE 'cli:extract-conversation-facts%' AND COALESCE(f.write_origin->>'channel', '') !~ ':remember$' AS extractor
     FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NOT NULL AND f.expired_at IS NULL) filed
     WHERE NOT extractor ORDER BY row_num`,

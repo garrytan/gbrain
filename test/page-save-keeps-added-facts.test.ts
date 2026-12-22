@@ -292,6 +292,55 @@ for (const { backend, databaseUrl } of pathologicalArms()) describe(`[${backend}
     });
   }, 300_000);
 
+  test('a struck copy, a changed cell or a used row number does not cost an added fact', async () => {
+    await brain(databaseUrl, async b => {
+      const root = dirname(dirname(b.file)), imported = () => runImport(b.engine, [root, '--source', b.sourceId, '--no-embed']);
+      const save = async (slug: string, body: string) => {
+        const prior = await b.engine.readPageSnapshot(slug, { sourceId: b.sourceId });
+        await b.op('put_page', { slug, content: body, request_id: randomUUID(), ...(prior ? { expected_revision: prior.revision } : {}) });
+      };
+      const add = async (slug: string, provenance = 'test') => Number((await b.op('remember', { fact: OWNER, entity: slug, provenance, content_origin: 'user_said', visibility: 'world', request_id: randomUUID() })).id);
+      const live = async (id: number) => (await b.engine.executeRaw<{ active: boolean }>('SELECT expired_at IS NULL AS active FROM facts WHERE id=$1', [id]))[0]!.active;
+      const typed = (slug: string, row: string) => { const file = join(root, `${slug}.md`); writeFileSync(file, `${readFileSync(file, 'utf8').trimEnd()}\n\n${FACTS_FENCE(row)}`); };
+
+      // Another source's struck copy on the fact's row number: in a save, then in a file edit after a save without a table.
+      await save('notes/struck', PAGE('Text.'));
+      const struck = await add('notes/struck');
+      await save('notes/struck', PAGE('Text.', ROW(1, `~~${OWNER}~~`)));
+      expect(await live(struck)).toBe(true);
+      await save('notes/struck-file', PAGE('Text.'));
+      const inFile = await add('notes/struck-file');
+      await save('notes/struck-file', PAGE('Other text.'));
+      typed('notes/struck-file', ROW(2, `~~${OWNER}~~`));
+      await imported();
+      expect(await live(inFile)).toBe(true);
+      // A save that states the fact and changes one of its cells does not make it the program's own.
+      await save('notes/cell', PAGE('Text.'));
+      const cell = await add('notes/cell', 'report-example');
+      await save('notes/cell', PAGE('Text.', ROW(1, OWNER).replace('| fact |', '| preference |')));
+      await save('notes/cell', PAGE('Text.', ROW(2, 'Report row')));
+      expect(await live(cell)).toBe(true);
+      // A remembered fact under the conversation extractor's label, left out by a file edit.
+      await save('notes/label-file', PAGE('Text.'));
+      const labelled = await add('notes/label-file', 'cli:extract-conversation-facts');
+      await save('notes/label-file', PAGE('Other text.'));
+      typed('notes/label-file', ROW(1, 'Written by hand'));
+      await imported();
+      expect(await live(labelled)).toBe(true);
+      // The number a fact without an entity moves to is one no table of the page ever used.
+      const slug = 'memory/unattributed', remember = async (fact: string) => Number((await b.op('remember', { fact, infer_entity: false, provenance: 'test', content_origin: 'user_said', visibility: 'world', request_id: randomUUID() })).id);
+      await remember('Something else');
+      await remember(OWNER);
+      await save(slug, PAGE('Text.', ''));
+      const again = await remember(OWNER);
+      await save(slug, PAGE('Other text.'));
+      typed(slug, ROW(1, 'Written by hand'));
+      await imported();
+      await runExtractFacts(b.engine, { slugs: [slug], sourceId: b.sourceId });
+      expect(await live(again)).toBe(true);
+    });
+  }, 300_000);
+
   test('an automatic fact a person corrected in a synced file outlives its text', async () => {
     await brain(databaseUrl, async b => {
       const root = dirname(dirname(b.file)), git = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=dev@example.com', ...args], { stdio: 'pipe' });
