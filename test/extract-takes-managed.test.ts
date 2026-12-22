@@ -62,7 +62,8 @@ for (const backend of testBackends()) {
       // The index still holds a row that has since left the fence (9) and a take
       // graded only in the database (3). A page without a fence gets no
       // coordinated write, and a page in a second source writes under its own.
-      const page = await engine.putPage(SLUG, { title: 'Alice Example', type: 'person', compiled_truth: BODY });
+      const page = await engine.putPage(SLUG, { title: 'Alice Example', type: 'person',
+        compiled_truth: BODY.replace('<!--- gbrain:takes:end', '| 9 | Removed from the fence | take | world | 0.5 |  | old |\n<!--- gbrain:takes:end') });
       await engine.putPage('people/bob-example', { title: 'Bob Example', type: 'person', compiled_truth: '# Bob Example\n\nNo takes here.\n' });
       await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ($1, 'Notes example')`, [OTHER_SOURCE]);
       await engine.putPage(OTHER_SLUG, { title: 'Carol Example', type: 'person', compiled_truth: OTHER_BODY }, { sourceId: OTHER_SOURCE });
@@ -72,6 +73,8 @@ for (const backend of testBackends()) {
         { page_id: page.id, row_num: 9, claim: 'Removed from the fence', kind: 'take',
           holder: 'world', weight: 0.5, source: 'old', active: true, superseded_by: null },
       ]);
+      await engine.createVersion(SLUG);
+      await engine.putPage(SLUG, { title: 'Alice Example', type: 'person', compiled_truth: BODY });
       await engine.resolveTake(page.id, 3, { quality: 'correct', source: 'grader note', resolvedBy: 'people/alice-example' });
     } });
   }, 120_000);
