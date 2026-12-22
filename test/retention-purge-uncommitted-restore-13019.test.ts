@@ -778,6 +778,102 @@ for (const backend of testBackends()) {
       },
     }), 240_000);
 
+    test('with write-through off when the purge runs, a page that records no path still has its restored file named, and sync asks', () => managedBrain(async ({ engine, ctx, root }) => {
+      const slug = 'notes/no-path', rel = 'notes/no-path.md';
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      writeFileSync(join(root, rel), ROADMAP_NOTE);
+      await commitAll(root, 'add note');
+      await performManagedSync(engine, SYNC_OPTS);
+      await raw(engine, "UPDATE pages SET source_path=NULL, source_uri=NULL WHERE source_id='default' AND slug=$1", [slug]);
+      const live = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      await submitPageMutation(ctx, { operation: 'delete_page', params: { slug, expected_revision: live.revision, request_id: randomUUID() } });
+      await settleManagedGitEffects(engine);
+      await commitAll(root, 'commit the deletion');
+      await performManagedSync(engine, SYNC_OPTS);
+      await restoreUncommittedFromHistory(root, rel);
+      await engine.setConfig('sync.write_through', 'false');
+      const purged = await purgeDeletedPagesCoordinated(engine, 0);
+      expect(purged.kept_files).toEqual([{ source_id: 'default', slug, path: rel }]);
+      await expectSyncAsks(engine, root, rel, slug);
+    }, { databaseUrl, setup: repoSetup }), 240_000);
+
+    for (const removed of [false, true] as const) test(`a deleted code page: its ${removed ? 'restored' : 'left'} file stays, is named, and never brings the page back without asking`, () => managedBrain(async ({ engine, ctx, root }) => {
+      const rel = 'lib/sample.ts', code = { ...SYNC_OPTS, strategy: 'code' as const };
+      mkdirSync(join(root, 'lib'), { recursive: true });
+      writeFileSync(join(root, rel), 'export function sample(): number {\n  return 1;\n}\n');
+      await commitAll(root, 'add code');
+      await performManagedSync(engine, code);
+      const [{ slug }] = await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id='default' AND source_path=$1", [rel]) as [{ slug: string }];
+      await engine.setConfig('sync.write_through', 'false');
+      const live = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      await submitPageMutation(ctx, { operation: 'delete_page', params: { slug, expected_revision: live.revision, request_id: randomUUID() } });
+      await engine.setConfig('sync.write_through', 'true');
+      if (removed) {
+        rmSync(join(root, rel));
+        await commitAll(root, 'user removes the code');
+        await performManagedSync(engine, code);
+        await restoreUncommittedFromHistory(root, rel);
+      }
+      const bytes = readFileSync(join(root, rel), 'utf8');
+      const purged = await purgeDeletedPagesCoordinated(engine, 0);
+      expect(purged.slugs).toEqual([slug]);
+      expect(purged.kept_files).toEqual([{ source_id: 'default', slug, path: rel }]);
+      expect(await originDeletedMarkers(engine, rel)).toBe(1);
+      await commitAll(root, 'commit the code');
+      await performManagedSync(engine, code);
+      expect(await engine.readPageSnapshot(slug, { sourceId: 'default', includeDeleted: true })).toBeNull();
+      expect(readFileSync(join(root, rel), 'utf8')).toBe(bytes);
+    }, { databaseUrl, setup: repoSetup }), 240_000);
+
+    for (const when of ['before the purge', 'after the purge was prepared'] as const) test(`strict canonical:git, a page written and deleted between two syncs: its file restored ${when} stays, and the page stays deleted`, () => managedBrain(async ({ engine, ctx, root }) => {
+      await engine.executeRaw(`UPDATE sources SET config = config || '{"canonical":"git"}'::jsonb WHERE id='default'`);
+      await performManagedSync(engine, SYNC_OPTS);
+      const slug = 'notes/short-lived';
+      await submitPageMutation(ctx, { operation: 'put_page', params: { slug, content: ROADMAP_NOTE, request_id: randomUUID() } });
+      const live = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      const rel = live.page.source_path!;
+      await submitPageMutation(ctx, { operation: 'delete_page', params: { slug, expected_revision: live.revision, request_id: randomUUID() } });
+      await settleManagedGitEffects(engine);
+      await commitAll(root, 'commit the deletion');
+      await performManagedSync(engine, SYNC_OPTS);
+      expect(existsSync(join(root, rel))).toBe(false);
+      let restored = when === 'before the purge';
+      if (restored) await restoreUncommittedFromHistory(root, rel);
+      else installFaultHook(async (point, detail) => {
+        if (point !== 'consumer:prepared' || detail.operation !== 'delete_page' || restored) return;
+        restored = true;
+        await restoreUncommittedFromHistory(root, rel);
+      });
+      let purged: Awaited<ReturnType<typeof purgeDeletedPagesCoordinated>>;
+      try { purged = await purgeDeletedPagesCoordinated(engine, 0); } finally { installFaultHook(undefined); }
+      expect([restored, purged.slugs]).toEqual([true, [slug]]);
+      expect(purged.kept_files).toEqual([{ source_id: 'default', slug, path: rel }]);
+      await expectStaysDeleted(engine, root, rel, slug);
+    }, { databaseUrl, setup: repoSetup }), 240_000);
+
+    for (const committed of [false, true] as const) test(`with write-through off when the purge runs, a page sync itself deleted still comes back with its file (${committed ? 'committed before' : 'committed after'} the purge)`, () => managedBrain(async ({ engine, root }) => {
+      const twinA = 'notes/quiet-a.md', twinB = 'notes/quiet-b.md', slug = 'notes/quiet-a';
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      writeFileSync(join(root, twinA), ROADMAP_NOTE);
+      writeFileSync(join(root, twinB), ROADMAP_NOTE);
+      await commitAll(root, 'add twins');
+      await performManagedSync(engine, SYNC_OPTS);
+      rmSync(join(root, twinA));
+      await commitAll(root, 'remove one twin');
+      await performManagedSync(engine, SYNC_OPTS);
+      await restoreUncommittedFromHistory(root, twinA);
+      if (committed) await commitAll(root, 'commit the restored twin');
+      await engine.setConfig('sync.write_through', 'false');
+      const purged = await purgeDeletedPagesCoordinated(engine, 0);
+      expect([purged.slugs, purged.deferred]).toEqual(committed ? [[], 1] : [[slug], 0]);
+      expect(await originDeletedMarkers(engine, twinA)).toBe(0);
+      await commitAll(root, 'commit the restored twin');
+      await performManagedSync(engine, SYNC_OPTS);
+      expect(await syncHolds(engine)).toEqual({});
+      expect((await engine.readPageSnapshot(slug, { sourceId: 'default' }))?.page.source_path).toBe(twinA);
+      expect(readFileSync(join(root, twinA), 'utf8')).toBe(ROADMAP_NOTE);
+    }, { databaseUrl, setup: repoSetup }), 240_000);
+
     // A managed concept normally has no file; one can come from an import, an older brain or a person writing at its path.
     const comment = (file: string) => file.replace(/^---\n/, '---\n# A note only this file holds.\n');
     const line = (file: string) => `${file}\nA line only this file holds.\n`;
