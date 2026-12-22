@@ -4,7 +4,7 @@
  * under its original name (tests and external callers import them from
  * doctor.ts) and buildChecks / doctorReportRemote consume them.
  */
-import { existsSync, readFileSync } from 'fs';
+import { existsSync, readFileSync, statSync } from 'fs';
 import type { BrainEngine } from '../../../core/engine.ts';
 import { gbrainPath } from '../../../core/config.ts';
 import { embedBackfillWorkerSurface } from '../../../core/minions/embed-backfill-admission.ts';
@@ -400,6 +400,17 @@ export async function checkOauthClientScopeHealth(engine: BrainEngine): Promise<
   }
 }
 
+/** One file under two spellings (`~/.gbrain` symlinked into GBRAIN_HOME): same device and inode. */
+function isSameFile(a: string, b: string): boolean {
+  try {
+    const x = statSync(a, { bigint: true });
+    const y = statSync(b, { bigint: true });
+    return x.dev === y.dev && x.ino === y.ino;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * v0.37.7.0 — Tier 5M autopilot_lock_scope (PID-safe hint per codex CF11).
  *
@@ -416,7 +427,7 @@ export function checkAutopilotLockScope(): Check {
     const home = process.env.HOME || '';
     const legacy = home ? `${home}/.gbrain/autopilot.lock` : '';
     // Same path → nothing to surface.
-    if (canonical === legacy || !legacy || !existsSync(legacy)) {
+    if (canonical === legacy || !legacy || !existsSync(legacy) || isSameFile(canonical, legacy)) {
       return { name: 'autopilot_lock_scope', status: 'ok', message: `Lock path: ${canonical}` };
     }
     // legacy lock exists outside GBRAIN_HOME. Read its PID for a safe hint.

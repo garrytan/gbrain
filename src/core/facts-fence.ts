@@ -256,12 +256,26 @@ export function factsRowProblem(layout: readonly FactsFenceColumn[], named: numb
   return layout.slice(cells.length, named).some(column => !FACTS_OPTIONAL_COLUMNS.has(column)) ? 'short' : null;
 }
 
+const SUPERSEDED_BY_CONTEXT_RE = /(superseded by #)(\d+)/i;
+
 function parseSupersededByFromContext(context: string | undefined): number | undefined {
   if (!context) return undefined;
-  const m = context.match(/superseded by #(\d+)/i);
+  const m = SUPERSEDED_BY_CONTEXT_RE.exec(context);
   if (!m) return undefined;
-  const n = parseInt(m[1], 10);
+  const n = parseInt(m[2], 10);
   return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+function effectiveSupersededBy(fact: ParsedFact): number | undefined {
+  if (fact.active) return undefined;
+  return parseSupersededByFromContext(fact.context) ?? fact.supersededBy;
+}
+
+function rewriteSupersededByContext(context: string | undefined, from: number, to: number): string | undefined {
+  if (!context) return context;
+  return context.replace(SUPERSEDED_BY_CONTEXT_RE, (match, prefix: string, digits: string) =>
+    parseInt(digits, 10) === from ? `${prefix}${to}` : match,
+  );
 }
 
 function parseForgottenFromContext(context: string | undefined): boolean {
@@ -632,7 +646,10 @@ export function renderFactsTable(facts: ParsedFact[]): string {
  *     landed on a hidden number. The hidden row keeps its stable number;
  *     the caller's row is renumbered onto fresh appended numbers
  *     (max rowNum across both sets + 1), matching upsertFactRow's
- *     append-only contract.
+ *     append-only contract. Incoming `superseded by #N` links targeting a
+ *     renumbered row are rewritten to the new number (matching
+ *     `parseSupersededByFromContext`) unless the same `(rowNum, claim)`
+ *     identity already carried that `supersededBy` link in `existing`.
  *   - Same rowNum + same claim: the caller already carries the row (e.g.
  *     a full-content write-through) — the incoming version wins, nothing
  *     restored, so the merge is idempotent.
@@ -685,13 +702,43 @@ export function restoreHiddenFactRows(
     ...existing.facts.map((f) => f.rowNum),
   ) + 1;
   const renumbered: Array<{ from: number; to: number }> = [];
+  const renumberedByFrom = new Map<number, number>();
+  for (const f of incoming.facts) {
+    if (heldAsStored.has(f.rowNum) || !collidingRowNums.has(f.rowNum)) continue;
+    const to = next++;
+    renumbered.push({ from: f.rowNum, to });
+    renumberedByFrom.set(f.rowNum, to);
+  }
+  const storedSupersededBy = new Set<string>();
+  if (renumberedByFrom.size > 0) {
+    for (const f of existing.facts) {
+      const target = effectiveSupersededBy(f);
+      if (target !== undefined && renumberedByFrom.has(target)) {
+        storedSupersededBy.add(`${f.rowNum}\u0000${target}\u0000${f.claim}`);
+      }
+    }
+  }
   const kept = incoming.facts.map((f) => {
     const asStored = heldAsStored.get(f.rowNum);
     if (asStored) return asStored;
-    if (!collidingRowNums.has(f.rowNum)) return f;
-    const to = next++;
-    renumbered.push({ from: f.rowNum, to });
-    return { ...f, rowNum: to };
+    const toRowNum = renumberedByFrom.get(f.rowNum);
+    let updated = toRowNum !== undefined ? { ...f, rowNum: toRowNum } : f;
+    if (renumberedByFrom.size > 0) {
+      const target = effectiveSupersededBy(f);
+      const rewrittenTarget = target !== undefined ? renumberedByFrom.get(target) : undefined;
+      if (
+        rewrittenTarget !== undefined
+        && (toRowNum !== undefined || !storedSupersededBy.has(`${f.rowNum}\u0000${target}\u0000${f.claim}`))
+      ) {
+        const nextContext = rewriteSupersededByContext(f.context, target!, rewrittenTarget);
+        updated = {
+          ...updated,
+          supersededBy: rewrittenTarget,
+          ...(nextContext !== f.context ? { context: nextContext } : {}),
+        };
+      }
+    }
+    return updated;
   });
   const merged = [...kept, ...restored].sort((a, b) => a.rowNum - b.rowNum);
   return { merged, restored, renumbered };

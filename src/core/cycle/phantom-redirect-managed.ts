@@ -17,20 +17,175 @@
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { Page } from '../types.ts';
+import type { PageSnapshot } from '../page-state/types.ts';
 import type { PreparedMutation } from '../persistence/coordinator.ts';
-import type { WriteRequest } from '../persistence/model.ts';
-import { opError } from '../ops/contract.ts';
+import { digest } from '../persistence/digest.ts';
+import { getWriteRequest } from '../persistence/journal.ts';
+import { isTerminal, type WriteRequest } from '../persistence/model.ts';
+import { isWriteTargetContained } from '../path-confine.ts';
+import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { parseFactsFence } from '../facts-fence.ts';
-import { serializePageToMarkdown } from '../markdown.ts';
+import { serializePageToMarkdown, type ParseOpts } from '../markdown.ts';
 import { logPhantomEvent } from '../facts/phantom-audit.ts';
 import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 import { withHeldFactsFence } from '../facts/unfenced-facts.ts';
 import { recordRenameAlias } from '../page-state/rename-alias.ts';
 import { noteBelief } from '../belief/ledger.ts';
-import { preparePageMutation } from '../persistence/page-prepare.ts';
-import { maintenancePreflight, submitMaintenanceIntent } from '../persistence/prepared-maintenance.ts';
-import { mergePhantomFenceRows, mergePhantomLinks, movePhantomFacts, phantomHasResidue, type RedirectResult } from './phantom-redirect.ts';
+import { hashFile } from '../persistence/large-file.ts';
+import { prepareFileTarget, preparePageMutation } from '../persistence/page-prepare.ts';
+import { CANONICAL_FILE_MISSING } from '../persistence/publication-failure.ts';
+import { writeFailureDiagnostic } from '../persistence/verb-errors.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { maintenancePreflight, submitMaintenanceIntent, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
+import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
+import { inspectRegularFile, mergePhantomFenceRows, mergePhantomLinks, movePhantomFacts, pathsReferToSameFile, phantomHasResidue, type RedirectResult } from './phantom-redirect.ts';
+
+async function loadOptionalActivePack(engine: BrainEngine, sourceId: string, remote: boolean): Promise<ParseOpts['activePack']> {
+  try {
+    return (await loadActivePackForEngine(engine, { remote, sourceId })).manifest;
+  } catch (err) { // silent-read-ok: optional custom schema pack fallback matching page-prepare.ts; prepareFileTarget validates with default parsing
+    rethrowCapabilityRefusal(err);
+    return undefined;
+  }
+}
+
+const PHANTOM_FILE_DRIFT_ORIGINS = new Set<string>([
+  CANONICAL_FILE_MISSING,
+  'file_database_drift',
+  'raw_file_changed',
+  'unsafe_file_target',
+  'path_escapes_source_root',
+  'refusal_breaker',
+  'pending_import',
+  'sync_held',
+  'uncommitted_local_edit',
+  'canonical_path_occupied',
+  'pinned_git_worktree_conflict',
+  'sync_lag_file_ahead',
+  'true_divergence',
+]);
+
+const NATIVE_TARGET_UNSAFE_MESSAGE = 'The canonical file target has no unambiguous native identity.';
+const MAX_PHANTOM_MAINTENANCE_ATTEMPTS = 64;
+
+function phantomRequestId(
+  authority: MaintenanceAuthority,
+  slug: string,
+  intent: Record<string, unknown>,
+  attempt: number,
+): string {
+  const key = digest({ authority: authority.writer, slug, intent, ...(attempt ? { attempt } : {}) });
+  return `${key.slice(0, 8)}-${key.slice(8, 12)}-4${key.slice(13, 16)}-a${key.slice(17, 20)}-${key.slice(20, 32)}`;
+}
+
+async function nextPhantomRequestId(
+  engine: BrainEngine,
+  authority: MaintenanceAuthority,
+  slug: string,
+  intent: Record<string, unknown>,
+): Promise<string> {
+  for (let attempt = 0; attempt < MAX_PHANTOM_MAINTENANCE_ATTEMPTS; attempt++) {
+    const requestId = phantomRequestId(authority, slug, intent, attempt);
+    const prior = await getWriteRequest(engine, authority.writer.principal, requestId);
+    if (!prior || prior.state === 'committed' || !isTerminal(prior)) return requestId;
+  }
+  return phantomRequestId(authority, slug, intent, MAX_PHANTOM_MAINTENANCE_ATTEMPTS);
+}
+
+function isPhantomFileDriftRefusal(err: unknown): err is OperationError {
+  if (!(err instanceof OperationError) || err.code !== 'source_changed') return false;
+  if (err.message === NATIVE_TARGET_UNSAFE_MESSAGE) return true;
+  const origin = (err.writeRequest as { write_error_detail?: { origin?: unknown } } | undefined)?.write_error_detail?.origin;
+  const diagnosed = writeFailureDiagnostic(err.code, err.message).reason;
+  return [err.detail, err.reason, origin, diagnosed].some(
+    (tag): tag is string => typeof tag === 'string' && PHANTOM_FILE_DRIFT_ORIGINS.has(tag),
+  );
+}
+
+async function verifyManagedPhantomFileTarget(
+  engine: BrainEngine,
+  target: Pick<WriteRequest, 'source_id' | 'worktree_id'> & Partial<Pick<WriteRequest, 'source_incarnation'>>,
+  phantomSlug: string,
+  phantom: PageSnapshot,
+  activePack?: ParseOpts['activePack'],
+  remote = false,
+): Promise<PreparedMutation['file']> {
+  return prepareFileTarget(
+    engine,
+    {
+      source_id: target.source_id,
+      worktree_id: target.worktree_id,
+      slug: phantomSlug,
+      source_incarnation: target.source_incarnation,
+    },
+    phantom,
+    null,
+    undefined,
+    { activePack, remote },
+  );
+}
+
+function reverifyManagedPhantomFile(
+  phantomFile: PreparedMutation['file'],
+  sourceId: string,
+  phantomSlug: string,
+): void {
+  if (!phantomFile) return;
+  if (!isWriteTargetContained(phantomFile.path, phantomFile.root)) {
+    throw opError(
+      'source_changed',
+      'The canonical file target is outside its registered source.',
+      `Nothing was written for ${phantomSlug} in '${sourceId}': the resolved file path escaped its source worktree root.`,
+      { detail: 'unsafe_file_target' },
+    );
+  }
+  const kind = inspectRegularFile(phantomFile.path);
+  if (kind === 'not_regular') {
+    throw opError(
+      'source_changed',
+      'The canonical file contains an uncoordinated local edit.',
+      `Nothing was written for ${phantomSlug} in '${sourceId}': the target on disk is no longer a regular file. Inspect the worktree and retry with a new request_id.`,
+      { detail: 'file_database_drift' },
+    );
+  }
+  let currentHash: string | null = null;
+  if (kind === 'regular') {
+    try {
+      currentHash = hashFile(phantomFile.path);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+  }
+  if (phantomFile.expectedBeforeHash === undefined) return;
+  const driftError = () => opError(
+    'source_changed',
+    'The canonical file contains an uncoordinated local edit.',
+    `On the brain host, run gbrain sources reconcile ${sourceId} ${phantomSlug} --brain <brain id, host by default> --preview, review and apply the resolved preview, then retry this write with a new request_id. Neither copy was overwritten.`,
+    {
+      detail: 'file_database_drift',
+      fix: readFix(
+        `Previews how page ${phantomSlug}'s canonical file and database copy reconcile; a preview never changes canonical content.`,
+        { argv: ['gbrain', 'sources', 'reconcile', sourceId, phantomSlug, '--brain', 'host', '--preview'] },
+      ),
+    },
+  );
+  if (phantomFile.expectedBeforeHash === null) {
+    if (currentHash !== null) throw driftError();
+    return;
+  }
+  if (currentHash === null) {
+    throw opError(
+      'source_changed',
+      'The canonical file was removed outside coordinated publication.',
+      `Import the local deletion or recover the canonical file before editing this page. To narrow who reads it without restoring its file, add a page rule: gbrain access rule add --slug ${phantomSlug} --readers <member> --source ${sourceId} (it previews; --yes applies).`,
+      { detail: CANONICAL_FILE_MISSING },
+    );
+  }
+  if (currentHash !== phantomFile.expectedBeforeHash) {
+    throw driftError();
+  }
+}
 
 export async function redirectManagedPhantom(engine: BrainEngine, page: Page, canonical: string, sourceId: string): Promise<RedirectResult> {
   const authority = (await maintenancePreflight(engine, sourceId))!;
@@ -51,22 +206,72 @@ export async function redirectManagedPhantom(engine: BrainEngine, page: Page, ca
   const phantomFence = parseFactsFence(page.compiled_truth ?? '');
   if (phantomFence.warnings.length > 0) return drift('phantom facts fence does not parse cleanly');
   if (parseFactsFence(target.page.compiled_truth).warnings.length > 0) return drift('canonical facts fence does not parse cleanly');
+  if (authority.binding) {
+    const activePack = await loadOptionalActivePack(engine, sourceId, authority.writer.remote);
+    const bindingTarget = {
+      source_id: sourceId,
+      worktree_id: authority.binding.worktree_id,
+      source_incarnation: authority.writer.sourceIncarnation,
+    };
+    try {
+      const phantomFile = await verifyManagedPhantomFileTarget(
+        engine,
+        bindingTarget,
+        page.slug,
+        phantom,
+        activePack,
+        authority.writer.remote,
+      );
+      const canonicalFile = await verifyManagedPhantomFileTarget(
+        engine,
+        bindingTarget,
+        canonical,
+        target,
+        activePack,
+        authority.writer.remote,
+      );
+      if (phantomFile && canonicalFile && pathsReferToSameFile(phantomFile.path, canonicalFile.path)) {
+        return drift('phantom file path resolves to canonical file');
+      }
+    } catch (err) {
+      if (isPhantomFileDriftRefusal(err)) return drift(err.message);
+      throw err;
+    }
+  }
   const canonicalBody = (await withHeldFactsFence(engine, sourceId, canonical, { compiled_truth: target.page.compiled_truth, timeline: target.page.timeline })).compiled_truth;
   const merged = mergePhantomFenceRows(canonicalBody, phantomFence.facts, Number(dbMax?.n ?? 0));
   if (merged.body !== null && parseFactsFence(merged.body).warnings.length > 0) return drift('rendered fence failed re-parse');
-  const outcome = await submitMaintenanceIntent(engine, authority, canonical, {
+  const mergeIntent = {
     kind: 'managed_maintenance_phantom_merge', expected_revision: target.revision,
     content: serializePageToMarkdown({ ...target.page, compiled_truth: merged.body ?? target.page.compiled_truth }, target.tags),
     phantom_slug: page.slug, phantom_page_id: page.id, phantom_revision: phantom.revision, row_map: [...merged.renumber],
-  });
+  };
+  const mergeRequestId = await nextPhantomRequestId(engine, authority, canonical, mergeIntent);
+  let outcome: Record<string, unknown>;
+  try {
+    outcome = await submitMaintenanceIntent(engine, authority, canonical, mergeIntent, mergeRequestId);
+  } catch (err) {
+    if (isPhantomFileDriftRefusal(err)) return drift(err.message);
+    throw err;
+  }
 
   // The delete is bound to the revision that was merged: an edit committed
   // since then never reached the canonical page, so the next run remerges it.
   const current = await engine.readPageSnapshot(page.slug, { sourceId });
   if (current?.page.id === page.id) {
     if (current.revision !== phantom.revision) return drift('phantom page edited after its merge; delete deferred to the next run');
-    await submitMaintenanceIntent(engine, authority, page.slug, { kind: 'managed_maintenance_phantom_delete',
-      expected_revision: phantom.revision, canonical_slug: canonical });
+    const deleteIntent = {
+      kind: 'managed_maintenance_phantom_delete',
+      expected_revision: phantom.revision,
+      canonical_slug: canonical,
+    };
+    const deleteRequestId = await nextPhantomRequestId(engine, authority, page.slug, deleteIntent);
+    try {
+      await submitMaintenanceIntent(engine, authority, page.slug, deleteIntent, deleteRequestId);
+    } catch (err) {
+      if (isPhantomFileDriftRefusal(err)) return drift(err.message);
+      throw err;
+    }
   }
   logPhantomEvent({ phantom_slug: page.slug, canonical_slug: canonical, outcome: 'redirected',
     fact_count: Number(outcome.facts_moved ?? 0), source_id: sourceId });
@@ -86,11 +291,30 @@ export async function preparePhantomMerge(engine: BrainEngine, row: WriteRequest
         `Phantom page ${phantomSlug} in source ${row.source_id} changed before request ${row.request_id} could redirect it, so nothing was merged. Review the page; the next cycle re-evaluates it.`,
         { fix: readFix(`Shows page ${phantomSlug} as it is now, read-only.`, { argv: ['gbrain', 'get', '--source', row.source_id, '--', phantomSlug] }) });
     }
+    return phantom;
   };
-  await phantomUnchanged(engine);
+  const phantom = await phantomUnchanged(engine);
+  const activePack = await loadOptionalActivePack(engine, row.source_id, row.authority.remote);
+  const phantomFile = await verifyManagedPhantomFileTarget(engine, row, phantomSlug, phantom, activePack, row.authority.remote);
   const page = await preparePageMutation(engine, row, config);
+  const canonicalSnap = !page.file && row.worktree_id ? await engine.readPageSnapshot(row.slug, { sourceId: row.source_id }) : null;
+  const canonicalFile = page.file ?? (canonicalSnap
+    ? await verifyManagedPhantomFileTarget(engine, row, row.slug, canonicalSnap, activePack, row.authority.remote)
+    : undefined);
+  if (phantomFile && canonicalFile && pathsReferToSameFile(phantomFile.path, canonicalFile.path)) {
+    throw opError(
+      'source_changed',
+      'The canonical file contains an uncoordinated local edit.',
+      `Nothing was written for ${phantomSlug} in '${row.source_id}': the phantom page resolves to the same checkout file as canonical page ${row.slug}.`,
+      { detail: 'file_database_drift' },
+    );
+  }
   return { ...page, additionalPageKeys: [...(page.additionalPageKeys ?? []), { sourceId: row.source_id, slug: phantomSlug }],
-    validate: async tx => { await page.validate?.(tx); await phantomUnchanged(tx); },
+    validate: async tx => {
+      await page.validate?.(tx);
+      await phantomUnchanged(tx);
+      reverifyManagedPhantomFile(phantomFile, row.source_id, phantomSlug);
+    },
     apply: async tx => {
       // Withdrawals move first so the trigger honors them as the rows take the
       // canonical subject; moved rows then match the published fence rows.

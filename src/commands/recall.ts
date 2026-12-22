@@ -149,11 +149,11 @@ export function parseFlags(args: string[]): ParsedFlags {
   let positional: string | null = null;
   let entityFlag: string | null = null;
   let rawBudget: string | undefined;
-  let endOfOptions = false;
+  let endOfOptions = false, postDashPositional = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--' && !endOfOptions) { endOfOptions = true; continue; }
-    if (endOfOptions) { if (positional !== null) throw extraPositional(a); positional = a; continue; }
+    if (endOfOptions) { if (positional === null) { positional = a; postDashPositional = true; continue; } if (postDashPositional && (a === '--json' || a === '--json=true' || a === '--json=false')) { out.json = a !== '--json=false'; continue; } throw extraPositional(a); }
     if (a === '--since') {
       const raw = args[i + 1];
       const valueGiven = raw !== undefined && !raw.startsWith('--');
