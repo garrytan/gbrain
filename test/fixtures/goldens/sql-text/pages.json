@@ -2138,14 +2138,10 @@
               "string",
               "string",
               "string",
-              "string",
-              "string",
-              "string",
-              "string",
               "string"
             ],
-            "sql": "UPDATE chronicle_page_state SET slug = $1, updated_at = now() WHERE source_id = $2 AND slug <> $3 AND ( (slug = $4 AND page_id IN (SELECT id FROM pages WHERE source_id = $5 AND slug IN ($6, $7))) OR page_id IN (SELECT id FROM pages WHERE source_id = $8 AND slug = $9) )",
-            "textSha256": "ae799954d132a719614e6cae82614c5548d50edfb201ad83319e66740099b3eb"
+            "sql": "UPDATE chronicle_page_state c SET slug = $1 FROM pages p WHERE c.source_id = $2 AND p.source_id = $3 AND p.slug = $4 AND c.page_id = p.id AND c.slug <> $5",
+            "textSha256": "b59994f0dc4e1c1b597b5431c4bd9ea26e4ac29de45067be75fca06596db62f6"
           },
           {
             "event": "savepoint-release",
@@ -2158,67 +2154,18 @@
           {
             "lane": "tx>sp",
             "params": [
-              "array<string>",
-              "array<string>",
-              "array<string>",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
               "string"
             ],
-            "sql": "SELECT g.id, g.kind, g.owner_key, g.state, (g.owner_key = m.old_key) AS is_moving FROM derived_generations g JOIN unnest($1::text[], $2::text[], $3::text[]) AS m(kind, old_key, new_key) ON g.kind = m.kind AND (g.owner_key = m.old_key OR (g.owner_key = m.new_key AND g.state = 'held')) WHERE g.source_id = $4",
-            "textSha256": "4736fef951e5258e22a5998011b46297e9f99987f140f95a1ae4acb1c1a179a8"
-          },
-          {
-            "event": "savepoint-release",
-            "lane": "tx>sp"
-          },
-          {
-            "event": "savepoint",
-            "lane": "tx>sp"
-          },
-          {
-            "lane": "tx>sp",
-            "params": [
-              "string"
-            ],
-            "sql": "SELECT 1 FROM derived_generations WHERE source_id = $1 AND kind = 'extracted_facts' LIMIT 1",
-            "textSha256": "e8b14cbf009c2e834ec28ea69214ea90b090c5e3f4a9a32540c1edd692087bcd"
-          },
-          {
-            "event": "savepoint-release",
-            "lane": "tx>sp"
-          },
-          {
-            "event": "savepoint",
-            "lane": "tx>sp"
-          },
-          {
-            "lane": "tx>sp",
-            "params": [
-              "array<string>",
-              "array<string>",
-              "array<string>",
-              "string"
-            ],
-            "sql": "UPDATE derived_generation_attempts a SET owner_key = m.new_key, updated_at = now() FROM unnest($1::text[], $2::text[], $3::text[]) AS m(kind, old_key, new_key) WHERE a.source_id = $4 AND a.kind = m.kind AND a.owner_key = m.old_key",
-            "textSha256": "dd8277bf4132d7ddc5b78e3ad0211e5fe1d827fb279b9293ca87e89fe6173b2f"
-          },
-          {
-            "event": "savepoint-release",
-            "lane": "tx>sp"
-          },
-          {
-            "event": "savepoint",
-            "lane": "tx>sp"
-          },
-          {
-            "lane": "tx>sp",
-            "params": [
-              "array<string>",
-              "array<string>",
-              "array<string>",
-              "string"
-            ],
-            "sql": "UPDATE derived_generation_activations a SET owner_key = m.new_key, updated_at = now() FROM unnest($1::text[], $2::text[], $3::text[]) AS m(kind, old_key, new_key) WHERE a.source_id = $4 AND a.kind = m.kind AND a.owner_key = m.old_key",
-            "textSha256": "d5e20d5795dac53a12e06c7ecf8dc599cba130b86347b30a541ade447c711e52"
+            "sql": "SELECT EXISTS (SELECT 1 FROM derived_generations WHERE source_id = $1 AND kind = 'chronicle_event' AND owner_key = $2 AND state = 'live') AS moving, (SELECT id FROM derived_generations WHERE source_id = $3 AND kind = 'chronicle_event' AND owner_key = $4 AND state = 'live') AS occupant, EXISTS (SELECT 1 FROM derived_generations WHERE source_id = $5 AND kind = 'chronicle_event' AND owner_key IN ($6, $7) AND state = 'held') AS held, EXISTS (SELECT 1 FROM pages WHERE source_id = $8 AND slug = $9) AS fallback",
+            "textSha256": "c56d96edc536e26624e27e93df790e2be7db6aa78b24ed28e54e4a842f30e40f"
           },
           {
             "event": "savepoint-release",
