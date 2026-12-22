@@ -91,7 +91,7 @@ async function authorizeEmbed(engine: BrainEngine, args: string[]): Promise<{ au
       '--dry-run',
     ];
     const authorization = await requireEmbedBackfillConsent(engine, {
-      command: 'embed', argv, args, scope, plan,
+      command: 'embed', argv, args, scope, plan, queued: args.includes('--background'),
       ...(estimable && !opts.includes('--facts') ? { preview_argv: previewArgv } : {}),
     });
     return { authorization, plan };

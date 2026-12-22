@@ -389,7 +389,7 @@ async function embedWithinDailyCap(engine: BrainEngine, now: Date, signal: Abort
         : call.kind === 'rerank' ? 'rerank' : call.kind === 'decide' ? 'decide' : 'chat';
       const boundTokens = call.maxInputTokens ?? call.estimatedInputTokens;
       const projected = boundTokens === undefined ? null
-        : reservationCostUsd(call.model, budgetKind, boundTokens, call.maxOutputTokens ?? 0, pricingOverrides);
+        : reservationCostUsd(call.model, budgetKind, boundTokens, call.maxOutputTokens ?? 0, pricingOverrides, { cacheWriteTtl: call.cacheWriteTtl });
       if (projected === null) {
         throw new BudgetExhausted(`embed model ${call.model} has no known price or token bound under the daily cap`, {
           reason: 'no_pricing', spent: spentBefore + settled + inflight, cap, modelId: call.model, capSource: 'user',

@@ -1141,7 +1141,7 @@ export async function runEnrich(engine: BrainEngine, args: string[]): Promise<vo
       argv: ['gbrain', 'enrich', ...base, ...(background && parsed.maxCostUsd === undefined ? ['--max-usd', derivedCapUsd(estUsd).toFixed(2)] : [])],
       preview_argv: ['gbrain', 'enrich', ...base.filter(a => a !== '--json' && a !== '--background' && a !== '--follow'), '--dry-run'],
       est_usd: estUsd,
-      args,
+      args, queued: background,
     }, { json: parsed.json === true, env: engineConsentEnv(engine, await tokenmaxUncappedEnv(engine, parsed.maxCostUsd !== undefined)) });
     if (maxCostUsd === undefined && auth.cap_usd !== null) maxCostUsd = auth.cap_usd;
     if (background) spend = jobSpendAuthorization(auth, { command: 'enrich', est_usd: estUsd, of: sourceIds.length, argv: ['gbrain', 'enrich', ...base] });

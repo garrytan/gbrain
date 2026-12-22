@@ -1234,8 +1234,6 @@ src/core/minions/queue.ts#MinionQueue.handleStalled<anon@2>	catch_empty	1
 src/core/minions/queue.ts#MinionQueue.releaseConfigurationJob	capability_refusal_swallowed	1
 src/core/minions/rss-default.ts#readCgroupMemLimitBytes	catch_empty	2
 src/core/minions/spend-authorization.ts#jobGroupAmounts	catch_empty	1
-src/core/minions/spend-authorization.ts#pressureRenewals	capability_refusal_swallowed	1
-src/core/minions/spend-authorization.ts#pressureRenewals	catch_empty	1
 src/core/minions/spend-authorization.ts#recordRefusal	capability_refusal_swallowed	1
 src/core/minions/spend-authorization.ts#recordRefusal	promise_catch_empty	1
 src/core/minions/supervisor-pid.ts#readSupervisorBuild	catch_empty	1

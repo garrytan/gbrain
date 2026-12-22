@@ -1067,12 +1067,14 @@ in job data, and all of them share one approved total (a spend group). The
 `enrich --background` payload's `fix` already carries `--yes --max-usd
 <derived cap>`, so it runs verbatim once the user agrees.
 
-The worker enforces the group's total on every provider attempt. What you
-see:
+The worker enforces the group's total on every provider attempt. Only the last
+call of a group can go over it, by at most that call's own maximum cost; the
+approval question says so, so relay it whole. `book-mirror` ends with the
+approved and the spent amount. What you see:
 
 | Situation | Outcome |
 |---|---|
-| Sibling jobs' calls in flight fill the group | the job is delayed (no attempt burned) and retried; after 6 retries it dies like exhaustion |
+| Sibling jobs' calls in flight fill the group | the job is delayed (no attempt burned) and retried until a call settles |
 | The group's settled spend reaches its cap | the job dies with `derived_cap_exhausted` (derived cap) or `cost_cap_exceeded`; its `result.spend_refusal` envelope carries the group's spent, reserved and remaining amounts and a `fix` that reruns the command with twice the cap (`next: ask_user`) |
 | A model with no known price, derived or default cap | runs, but gbrain cannot price its calls, so they add nothing to the group's spend and the cap does not limit them; it warns `BUDGET_TRACKER_NO_PRICING` once per job. Register the rate with `gbrain pricing set` to meter it |
 | A model with no known price, user cap | dies with `no_pricing` before the provider call; register the rate with `gbrain pricing set` and rerun |

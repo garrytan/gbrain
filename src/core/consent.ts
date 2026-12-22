@@ -60,7 +60,12 @@ export interface ConsentRequest {
   selection?: unknown;
   /** Raw argv, for --yes/--max-usd/--expect/--apply/--trust/--non-interactive. */
   args: readonly string[];
+  /** The approved amount is enforced on queued jobs, so the question says what LAST_CALL_NOTE says. */
+  queued?: boolean;
 }
+
+/** How far a group of queued jobs can go over its approved amount (budget-meter.ts reserveGroup). */
+export const LAST_CALL_NOTE = 'The last call can go over the approved amount, by at most its own maximum cost.';
 
 /** The ambient inputs requireConsent reads; every field defaults to the live process. */
 export interface ConsentEnv {
@@ -255,7 +260,8 @@ async function promptConsent(req: ConsentRequest, env: ConsentEnv): Promise<bool
  * printed by `printConsentRefusal`), or `preview_changed` when `--expect`
  * names a different plan than the one being applied.
  */
-export async function requireConsent(req: ConsentRequest, env: ConsentEnv = {}): Promise<Authorization> {
+export async function requireConsent(request: ConsentRequest, env: ConsentEnv = {}): Promise<Authorization> {
+  const req = request.queued ? { ...request, user_message: `${request.user_message} ${LAST_CALL_NOTE}` } : request;
   if (req.effects.length === 0) return { consented_effects: [], cap_usd: null, cap_source: null, via: 'yes' };
   const flags = parseConsentFlags(req.args);
   if (req.effects.includes('destructive') && req.plan_hash && flags.expect !== null && flags.expect !== req.plan_hash) {

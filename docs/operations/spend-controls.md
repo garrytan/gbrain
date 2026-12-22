@@ -89,8 +89,20 @@ worker enforces it:
 
 Each provider attempt reserves its maximum cost against the group in the
 durable spend meter and settles its measured usage; an attempt that never
-reports usage stays charged. When other jobs' attempts are in flight the job
-waits (delayed, no attempt burned, at most 6 times); when settled spend
+reports usage stays charged. For a text request to Anthropic, OpenAI or Google
+at its own endpoint, the maximum is the request's own size, counted as one
+token per byte (tool definitions twice) plus the output cap. Any other request
+(another provider, a proxy, images, files, replayed reasoning, hosted tools)
+reserves the model's whole context window.
+
+When attempts in flight leave no room, an attempt first waits for the job's own
+attempts to finish. If other jobs hold the room, the job is delayed (no attempt
+burned) until one of them settles, however long that takes. An attempt that is
+alone may run with less room left than its maximum. So the last call of a group
+can go over the approved amount, by at most its own maximum cost; only one call
+of a group can. The approval question says so, and `book-mirror`,
+`reindex --synopsis` and `jobs list --group` show what was approved and what was
+really spent, also when it went over. When settled spend
 reaches the cap the job dies with `derived_cap_exhausted` or
 `cost_cap_exceeded`, the group amounts and the rerun command. `--max-usd off`
 (or `spend.posture=tokenmax` on `enrich`) stores an uncapped approval: nothing

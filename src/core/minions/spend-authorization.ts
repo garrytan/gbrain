@@ -18,11 +18,11 @@
 import { randomUUIDv7 } from 'bun';
 import type { BrainEngine } from '../engine.ts';
 import { shellQuote, type Action, type Effect } from '../agent-output.ts';
-import { DEFAULT_PAID_CAP_USD, resumeMaxUsd, type Authorization } from '../consent.ts';
+import { DEFAULT_PAID_CAP_USD, LAST_CALL_NOTE, resumeMaxUsd, type Authorization } from '../consent.ts';
 import { opError } from '../ops/contract.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
 import { withAIInvocationGuard } from '../ai/invocation-guard.ts';
-import { GroupBudgetRefusal, RESERVATION_TTL_MS, readGroupSpend, reserveGroup, settle, type GroupSpend } from './budget-meter.ts';
+import { GroupBudgetRefusal, RESERVATION_TTL_MS, readGroupSpend, reserveGroup, settle, type GroupSpend, type Reservation } from './budget-meter.ts';
 import { actualCents, maximumInvocationCents, unboundedInvocationCause } from './delegated-spend.ts';
 import { UnrecoverableError } from './errors.ts';
 import { RateLeaseUnavailableError } from './rate-leases.ts';
@@ -36,11 +36,14 @@ export const LEGACY_SPEND_KEY_PREFIXES = { subagent: ['book-mirror:'], enrich: [
 
 /** A queued spend-authorized row waiting longer than this while workers run is flagged by doctor. */
 export const FENCED_ROW_WAIT_MS = 10 * 60 * 1000;
-/** A job delayed by live holds of its group retries this many times (one reservation TTL) before it dies. */
-export const MAX_PRESSURE_RENEWALS = 6;
-let pressureRetryMs = Math.floor(RESERVATION_TTL_MS / MAX_PRESSURE_RENEWALS);
+/**
+ * How long a job is delayed when live holds of its group leave no room. The number of delays has no limit: a hold
+ * settles, or passes its TTL and counts as spent, so either room returns or the group is exhausted.
+ */
+const GROUP_PRESSURE_RETRY_MS = Math.floor(RESERVATION_TTL_MS / 6);
+let pressureRetryMs = GROUP_PRESSURE_RETRY_MS;
 export function __setGroupPressureRetryMsForTests(ms: number | null): void {
-  pressureRetryMs = ms ?? Math.floor(RESERVATION_TTL_MS / MAX_PRESSURE_RENEWALS);
+  pressureRetryMs = ms ?? GROUP_PRESSURE_RETRY_MS;
 }
 
 /** The record a consent-gated producer stores on each job it queues. */
@@ -123,6 +126,14 @@ export function groupAmounts(record: SpendAuthorization, spend: GroupSpend) {
   };
 }
 
+/** What a finished command spent, next to what was approved. */
+export function groupSpendLine(command: string, g: ReturnType<typeof groupAmounts>): string {
+  const over = g.cap_usd === null ? 0 : usd(cents(g.spent_usd) - cents(g.cap_usd));
+  return `[spend] ${command}: spent $${g.spent_usd.toFixed(2)}${g.cap_usd === null ? ' (uncapped)' : ` of the approved $${g.cap_usd.toFixed(2)}`}`
+    + `${over > 0 ? `, $${over.toFixed(2)} over. ${LAST_CALL_NOTE}` : '.'}`
+    + `${g.reserved_usd > 0 ? ` Up to $${g.reserved_usd.toFixed(2)} more is held by calls that have not reported their cost.` : ''}`;
+}
+
 /** A group's amounts (read-only), or null when the meter tables are unavailable. */
 export async function jobGroupAmounts(engine: BrainEngine, record: SpendAuthorization): Promise<ReturnType<typeof groupAmounts> | null> {
   try { return groupAmounts(record, await readGroupSpend(engine, `group:${record.group_id}`)); }
@@ -162,6 +173,27 @@ export class SpendGroupPressureError extends RateLeaseUnavailableError {
   }
 }
 
+/** True once one of the calls lands; false when there is none, or none lands within `ms`. Throws the abort reason. */
+async function oneLands(calls: ReadonlySet<Promise<void>>, ms: number, signal: AbortSignal | undefined): Promise<boolean> {
+  signal?.throwIfAborted();
+  if (calls.size === 0 || ms <= 0) return false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let abort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      Promise.race(calls).then(() => true),
+      new Promise<boolean>((resolve, reject) => {
+        timer = setTimeout(() => resolve(false), ms);
+        abort = () => reject(signal!.reason);
+        signal?.addEventListener('abort', abort, { once: true });
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    if (abort) signal?.removeEventListener('abort', abort);
+  }
+}
+
 /** A worker without the spend-enforcement capability in its job child: the row is released, not failed. */
 export class SpendEnforcementUnavailableError extends RateLeaseUnavailableError {
   constructor() {
@@ -195,7 +227,7 @@ export async function spendRefusal(
   engine: BrainEngine,
   job: Pick<MinionJob, 'id' | 'name'>,
   record: SpendAuthorization,
-  cause: { kind: 'cost'; overdueHolds?: boolean } | { kind: 'no_pricing' | 'no_context_ceiling'; model: string },
+  cause: { kind: 'cost' } | { kind: 'no_pricing' | 'no_context_ceiling'; model: string },
 ): Promise<SpendGroupRefusedError> {
   const group = groupAmounts(record, await readGroupSpend(engine, `group:${record.group_id}`));
   const listArgv = ['gbrain', 'jobs', 'list', '--group', record.group_id, '--json'];
@@ -227,11 +259,13 @@ export async function spendRefusal(
   const derived = record.cap_source === 'derived';
   const resume = resumeArgv(record, cap);
   const n = resumeMaxUsd(cap);
-  const reconcile = cause.kind === 'cost' && cause.overdueHolds && group.overdue_usd > 0
-    ? ` $${group.overdue_usd.toFixed(2)} of it is held by attempts that never reported usage; they count as spent until reconciled.`
-    : '';
-  const message = `Job ${job.id} (${record.command}) stopped: its group ${record.group_id} reached the $${cap.toFixed(2)} ${derived ? 'cost cap derived from the estimate' : `${record.cap_source} cost cap`} `
-    + `(spent $${group.spent_usd.toFixed(2)}, reserved $${group.reserved_usd.toFixed(2)}, remaining $${(group.remaining_usd ?? 0).toFixed(2)}).${reconcile}`;
+  const capName = `$${cap.toFixed(2)} ${derived ? 'cost cap derived from the estimate' : `${record.cap_source} cost cap`}`;
+  const amounts = `(spent $${group.spent_usd.toFixed(2)}, reserved $${group.reserved_usd.toFixed(2)}, remaining $${(group.remaining_usd ?? 0).toFixed(2)})`;
+  // Calls that never reported usage count at their maximum, so a group can be out of room with less than its cap spent.
+  const unreported = group.spent_usd < cap && group.overdue_usd > 0;
+  const message = `Job ${job.id} (${record.command}) stopped: its group ${record.group_id} ` + (unreported
+    ? `has no room left under the ${capName}, but has not spent it ${amounts}. $${group.overdue_usd.toFixed(2)} is held by calls that never reported what they cost; it counts as spent until reconciled.`
+    : `reached the ${capName} ${amounts}.`);
   const e = opError(derived ? 'derived_cap_exhausted' : 'cost_cap_exceeded', message,
     resume
       ? `Ask the user whether to continue with a $${n.toFixed(2)} cap, then run: ${shellQuote(resume)} (completed work is skipped; inspect the group with ${shellQuote(listArgv)}).`
@@ -240,18 +274,12 @@ export async function spendRefusal(
       fix: resume
         ? { argv: resume, consent: ['paid'], actor: 'agent', requires_exclusive: false,
           why: `Queues the unfinished work under a new $${n.toFixed(2)} group.`,
-          user_message: `${record.command} spent its $${cap.toFixed(2)} budget before finishing. Continue with up to $${n.toFixed(2)} more?`,
+          user_message: unreported
+            ? `${record.command} stopped before finishing. It spent $${group.spent_usd.toFixed(2)} of its $${cap.toFixed(2)} budget, and calls that never reported a cost hold up to $${group.overdue_usd.toFixed(2)}. Continue with up to $${n.toFixed(2)} more? ${LAST_CALL_NOTE}`
+            : `${record.command} spent $${group.spent_usd.toFixed(2)} of its $${cap.toFixed(2)} budget before finishing. Continue with up to $${n.toFixed(2)} more? ${LAST_CALL_NOTE}`,
           verify: { argv: listArgv } }
         : { argv: listArgv, consent: [], actor: 'agent', requires_exclusive: false, why: 'Shows the group\'s jobs and amounts before the user decides on a rerun.' } as Action });
   return new SpendGroupRefusedError({ ...e.toJSON(), group } as SpendRefusalEnvelope);
-}
-
-async function pressureRenewals(engine: BrainEngine, jobId: number, budgetKey: string): Promise<number> {
-  try {
-    const rows = await engine.executeRaw<{ n: number | string }>(
-      'SELECT count(*)::int AS n FROM minion_lease_pressure_log WHERE job_id = $1 AND lease_key = $2', [jobId, budgetKey]);
-    return Number(rows[0]?.n ?? 0);
-  } catch { return 0; }
 }
 
 async function recordRefusal(engine: BrainEngine, job: MinionJob, error: SpendGroupRefusedError): Promise<void> {
@@ -285,8 +313,8 @@ async function logSpendBasis(engine: BrainEngine, job: MinionJob, record: SpendA
  * attempt reserves its maximum against the group and settles its usage; an
  * attempt with unknown usage keeps its maximum charged. Refusals are typed:
  * settled exhaustion (or a model without a price under a user cap) is
- * terminal and recorded on the row; live-hold pressure delays the job, at
- * most `MAX_PRESSURE_RENEWALS` times.
+ * terminal and recorded on the row; live-hold pressure waits for the job's
+ * own calls in flight, then delays the job.
  */
 export async function runWithJobSpend<T>(
   engine: BrainEngine,
@@ -306,6 +334,9 @@ export async function runWithJobSpend<T>(
   const capCents = cents(record.cap_usd!);
   const seen: { refusal: SpendGroupRefusedError | SpendGroupPressureError | null } = { refusal: null };
   let warned = false;
+  // This job's own admitted calls. Delaying the job drops what they are being paid for, so a call short of room waits for them first.
+  const inFlight = new Set<Promise<void>>();
+  let landed = 0;
   const pricingOverrides = await loadPricingOverrides(engine);
   const guard = async (call: Parameters<Parameters<typeof withAIInvocationGuard>[0]>[0]) => {
     const max = maximumInvocationCents(call, pricingOverrides);
@@ -319,25 +350,35 @@ export async function runWithJobSpend<T>(
           : `[budget] BUDGET_TRACKER_NO_PRICING: model "${call.model}" has no known price; job ${job.id} runs it unmetered under its ${record.cap_source} $${record.cap_usd!.toFixed(2)} cap. Register its rate with \`gbrain pricing set\` to meter it.\n`);
       }
     }
-    let hold;
-    try {
-      hold = await reserveGroup(engine, { budgetKey, capCents, estimatedCents: max ?? 0, estimateKnown: max !== null,
-        model: call.model, provider: call.model.split(':')[0] || 'unknown', jobId: job.id });
-    } catch (error) {
-      if (!(error instanceof GroupBudgetRefusal)) throw error;
-      if (error.kind === 'pressure' && await pressureRenewals(engine, job.id, budgetKey) < MAX_PRESSURE_RENEWALS) {
-        throw (seen.refusal = new SpendGroupPressureError(budgetKey, error.spend.liveCents, capCents));
+    const waitUntil = Date.now() + pressureRetryMs;
+    const reserve = async (): Promise<Reservation> => {
+      for (;;) {
+        const before = landed;
+        try {
+          return await reserveGroup(engine, { budgetKey, capCents, estimatedCents: max ?? 0, estimateKnown: max !== null,
+            model: call.model, provider: call.model.split(':')[0] || 'unknown', jobId: job.id });
+        } catch (error) {
+          if (!(error instanceof GroupBudgetRefusal)) throw error;
+          if (error.kind === 'exhausted') throw (seen.refusal = await spendRefusal(engine, job, record, { kind: 'cost' }));
+          if (landed !== before || await oneLands(inFlight, waitUntil - Date.now(), ctx.signal)) continue;
+          throw (seen.refusal = new SpendGroupPressureError(budgetKey, error.spend.liveCents, capCents));
+        }
       }
-      throw (seen.refusal = await spendRefusal(engine, job, record, { kind: 'cost', overdueHolds: true }));
-    }
+    };
+    const hold = await reserve();
+    let land!: () => void;
+    const flight = new Promise<void>(resolve => { land = () => { landed++; inFlight.delete(flight); resolve(); }; });
+    inFlight.add(flight);
     return { async settle(usage: Parameters<typeof actualCents>[1]) {
-      const c = actualCents(call, usage, pricingOverrides);
-      if (c !== null) await settle(engine, hold.reservationId, c, call.operation);
-      else await engine.executeRaw(
-        `UPDATE mcp_spend_reservations SET usage_unknown_reason = $2 WHERE reservation_id = $1 AND status IN ('pending','expired')`,
-        [hold.reservationId, usage === null ? 'provider_usage_unknown' : 'pricing_unknown'],
-      );
-    }, reservationIds: [hold.reservationId], async defer() { /* the hold stays open at its maximum until settled by id */ } };
+      try {
+        const c = actualCents(call, usage, pricingOverrides);
+        if (c !== null) await settle(engine, hold.reservationId, c, call.operation);
+        else await engine.executeRaw(
+          `UPDATE mcp_spend_reservations SET usage_unknown_reason = $2 WHERE reservation_id = $1 AND status IN ('pending','expired')`,
+          [hold.reservationId, usage === null ? 'provider_usage_unknown' : 'pricing_unknown'],
+        );
+      } finally { land(); }
+    }, reservationIds: [hold.reservationId], async defer() { land(); /* the hold stays open at its maximum until settled by id */ } };
   };
   let result: T;
   try {
@@ -373,7 +414,7 @@ export function spendSubmitSummary(record: SpendAuthorization, jobs: MinionJob[]
     } else reused.push(job.id);
   }
   const lines = [`[spend] ${record.command}: ${fresh.length} job(s) queued or re-authorized under group ${record.group_id} `
-    + `(${record.uncapped ? 'uncapped, spend ledgered' : `$${record.cap_usd!.toFixed(2)} ${record.cap_source} cap shared by the group`}).`];
+    + `(${record.uncapped ? 'uncapped, spend ledgered' : `$${record.cap_usd!.toFixed(2)} ${record.cap_source} cap shared by the group`}).${record.uncapped ? '' : ` ${LAST_CALL_NOTE}`}`];
   for (const k of kept.values()) {
     lines.push(`[spend] ${k.job_ids.length} job(s) (${k.job_ids.join(', ')}) keep their earlier authorization: group ${k.group_id}, `
       + `${k.cap_usd === null ? 'uncapped' : `$${k.cap_usd.toFixed(2)} cap`}. To run them under the new cap: gbrain jobs cancel --group ${k.group_id}, then ${shellQuote(rerunArgv)}`);

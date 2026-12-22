@@ -89,8 +89,9 @@ import { installAICallLogFromEnv } from './call-log.ts';
 import { cachedQueryEmbedding, clearQueryEmbedCache, queryEmbedCacheKey, queryEmbedGeneration, storeQueryEmbedding } from './query-embed-cache.ts';
 import { createGuardedGeneration, chatInvocation } from './guarded-generation.ts';
 installAiSdkWarningWriter();
-const guardedGeneration = createGuardedGeneration(() => DEFAULT_MAX_OUTPUT_TOKENS);
-const guardedExpansion = createGuardedGeneration(() => DEFAULT_MAX_OUTPUT_TOKENS, 'gateway.expand');
+function providerEnv() { return gw().config?.env; }
+const guardedGeneration = createGuardedGeneration(() => DEFAULT_MAX_OUTPUT_TOKENS, 'gateway.generate', providerEnv);
+const guardedExpansion = createGuardedGeneration(() => DEFAULT_MAX_OUTPUT_TOKENS, 'gateway.expand', providerEnv);
 
 // ---- Gateway-wide AI-HTTP timeout (v0.42.20.0, #1762/#1775) ----
 //
@@ -3632,7 +3633,7 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
   };
   if (_chatTransport && !lane) {
     try {
-      const res = await invokeAI({ ...chatInvocation('gateway.chat', modelStrEarly, maxOutputTokens), cacheWriteTtl },
+      const res = await invokeAI({ ...chatInvocation('gateway.chat', modelStrEarly, maxOutputTokens, { system: opts.system, messages: opts.messages, tools: opts.tools, providerOptions }, providerEnv()), cacheWriteTtl },
         () => _chatTransport!(opts), sdkInvocationUsage);
       const usage = res.usage;
       settle(res.model ?? modelStrEarly, res.providerId, usage?.cache_creation_tokens !== undefined

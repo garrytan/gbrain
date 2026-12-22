@@ -1,0 +1,126 @@
+/**
+ * What one chat call holds against a cap (#13350): src/core/ai/guarded-generation.ts.
+ *
+ * Protects: a call to a provider's own endpoint holds the most ITS request can bill; that is never less than one token
+ * per byte sent, tools and framing included; any request that does not show all its billed input, or that can bill more
+ * output than it declares, holds the model's whole context window.
+ */
+import { afterEach, describe, expect, test } from 'bun:test';
+import { jsonSchema } from 'ai';
+import { withAIInvocationGuard, type AIInvocation } from '../src/core/ai/invocation-guard.ts';
+import { chatInvocation, createGuardedGeneration, type ChatRequest } from '../src/core/ai/guarded-generation.ts';
+import { __setChatTransportForTests, chat, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { maximumInvocationCents, actualCents } from '../src/core/minions/delegated-spend.ts';
+
+const MODEL = 'anthropic:claude-opus-5-5';
+const WINDOW = 1_000_000;
+const ceiling = (request: ChatRequest, model = MODEL) => chatInvocation('test', model, 32_000, request, {}).maxInputTokens!;
+const user = (content: unknown) => ({ messages: [{ role: 'user', content }] });
+const bytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
+
+afterEach(() => { __setChatTransportForTests(null); resetGateway(); });
+
+describe('a request that shows all its input', () => {
+  const tool = { description: 'Reads a page. '.repeat(20), inputSchema: jsonSchema({ type: 'object', properties: { slug: { type: 'string', description: 'x'.repeat(500) } } }) };
+  const turns = [
+    { role: 'user', content: 'Read the page.' },
+    { role: 'assistant', content: [{ type: 'text', text: 'Reading.' }, { type: 'tool-call', toolCallId: 'a', toolName: 'read', input: { slug: 'notes/one' } }] },
+    { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'a', toolName: 'read', output: { type: 'text', value: '語'.repeat(9_000) } }] },
+  ];
+
+  test.each([
+    ['ascii', { system: 'S', ...user('a'.repeat(50_000)) }, 50_000],
+    ['three-byte characters', user('語'.repeat(50_000)), 150_000],
+    ['emoji', user('🧭'.repeat(10_000)), 40_000],
+    ['tool rounds and their results', { messages: turns, tools: { read: tool } }, bytes(turns) + 2 * (280 + 500)],
+  ])('holds at least one token per byte, far below the window: %s', (_name, request, sent) => {
+    expect(ceiling(request)).toBeGreaterThanOrEqual(sent + 4_096);
+    expect(ceiling(request)).toBeLessThan(sent + 12_000);
+  });
+
+  test('covers a character that normalization expands', () => {
+    // U+FDFA is 3 bytes and becomes 18 characters, 33 bytes, under NFKC.
+    expect(ceiling(user('\uFDFA'.repeat(1_000)))).toBeGreaterThanOrEqual(33_000);
+  });
+
+  test('never holds more than the window', () => {
+    expect(ceiling(user('a'.repeat(1_100_000)))).toBe(WINDOW);
+  });
+
+  test('covers the dearest way to bill it: every byte a token, all of it written to the 1h cache, the full output', () => {
+    const request = user('a'.repeat(100_000));
+    const call: AIInvocation = { ...chatInvocation('test', MODEL, 32_000, request, {}), cacheWriteTtl: '1h' };
+    const worst = actualCents(call, { inputTokens: 0, outputTokens: 32_000, cacheWriteTokens: bytes(request.messages), cacheWrite1hTokens: bytes(request.messages) })!;
+    expect(maximumInvocationCents(call)!).toBeGreaterThanOrEqual(worst);
+    expect(maximumInvocationCents(call)!).toBeLessThan(worst * 1.1);
+  });
+
+  test('adds the output cap for each turn that replays thinking, when the caller vouches for it', () => {
+    const messages = [{ role: 'user', content: 'Go.' },
+      { role: 'assistant', content: [{ type: 'thinking', thinking: 'short', signature: 's' }, { type: 'text', text: 'ok' }] }, { role: 'user', content: 'More.' }];
+    expect(ceiling({ messages })).toBe(WINDOW);
+    expect(ceiling({ messages, turnOutputCap: 32_000 })).toBeGreaterThan(32_000 + 4_096);
+    expect(ceiling({ messages, turnOutputCap: 32_000 })).toBeLessThan(40_000);
+  });
+});
+
+describe('a request with input or output it does not show holds the window', () => {
+  const text = user('Hello.');
+  test.each<[string, ChatRequest]>([
+    ['an image', user([{ type: 'image', image: 'data:image/png;base64,AAAA' }])],
+    ['a file', user([{ type: 'file', data: 'AAAA', mediaType: 'application/pdf' }])],
+    ['media in a tool result', user([{ type: 'tool-result', toolCallId: 'a', toolName: 'b', output: { type: 'content', value: [] } }])],
+    ['an image in a raw tool result', user([{ type: 'tool_result', tool_use_id: 'a', content: [{ type: 'image' }] }])],
+    ['replayed reasoning', user([{ type: 'reasoning', text: 'summary' }])],
+    ['an item the provider stores', user([{ type: 'text', text: 'x', providerOptions: { openai: { itemId: 'msg_1' } } }])],
+    ['a hosted tool', { ...text, tools: { web: { type: 'provider', id: 'anthropic.web_search', inputSchema: {} } } }],
+    ['an output schema', { ...text, output: {} }],
+    ['cached content', { ...text, providerOptions: { google: { cachedContent: 'cachedContents/x' } } }],
+    ['a stored conversation', { ...text, providerOptions: { openai: { previousResponseId: 'resp_1' } } }],
+    ['MCP servers', { ...text, providerOptions: { anthropic: { mcpServers: [] } } }],
+    ['a dearer service tier', { ...text, providerOptions: { openai: { serviceTier: 'priority' } } }],
+    ['a thinking budget the SDK adds to the output cap', { ...text, providerOptions: { anthropic: { thinking: { type: 'enabled', budgetTokens: 16_000 } } } }],
+    ['enabled thinking with the default budget', { ...text, providerOptions: { anthropic: { thinking: { type: 'enabled' } } } }],
+  ])('%s', (_name, request) => { expect(ceiling(request)).toBe(WINDOW); });
+
+  test('options that change neither keep the small hold', () => {
+    expect(ceiling({ ...text, providerOptions: { anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' }, thinking: { type: 'adaptive' }, effort: 'low' } } })).toBeLessThan(5_000);
+  });
+
+  test('a provider that wraps the prompt, a compatible endpoint and a research model', () => {
+    for (const model of ['claude-cli:claude-opus-5-5', 'openrouter:anthropic/claude-opus-5-5', 'openai:o3-deep-research']) {
+      expect([model, chatInvocation('test', model, 1, text, {}).maxInputTokens]).toEqual([model, chatInvocation('test', model, 1).maxInputTokens]);
+    }
+  });
+
+  test('an SDK option nobody listed, and a model behind a proxy', async () => {
+    const hold = async (env: Record<string, string> | undefined, extra: object) => {
+      let seen = 0;
+      await withAIInvocationGuard(async call => { seen = call.maxInputTokens!; return { settle: async () => {} }; },
+        () => createGuardedGeneration(() => 100, 'test', () => env)(MODEL, async () => ({}), { prompt: 'Hello.', ...extra }));
+      return seen;
+    };
+    expect(await hold({}, {})).toBeLessThan(5_000);
+    expect(await hold({}, { schema: {} })).toBe(WINDOW);
+    expect(await hold(undefined, {})).toBe(WINDOW);
+    expect(await hold({ ANTHROPIC_BASE_URL: 'https://proxy.example' }, {})).toBe(WINDOW);
+  });
+});
+
+describe('through the gateway', () => {
+  const answer = { text: 'ok', blocks: [], stopReason: 'end' as const, model: MODEL, providerId: 'anthropic', usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 } };
+  const held = async (env: Record<string, string>) => {
+    configureGateway({ chat_model: MODEL, env: { ANTHROPIC_API_KEY: 'test-key', ...env } } as never);
+    __setChatTransportForTests(async () => answer);
+    let seen = 0;
+    await withAIInvocationGuard(async call => { seen = call.maxInputTokens!; return { settle: async () => {} }; },
+      () => chat({ model: MODEL, system: 'S', messages: [{ role: 'user', content: 'Hello.' }], maxTokens: 100 }));
+    return seen;
+  };
+  test('a chat holds its own size on the provider endpoint and the window behind a proxy', async () => {
+    expect(await held({})).toBeLessThan(5_000);
+    expect(await held({ ANTHROPIC_BASE_URL: 'https://api.anthropic.com' })).toBeLessThan(5_000);
+    expect(await held({ ANTHROPIC_BASE_URL: 'https://proxy.example/v1' })).toBe(WINDOW);
+    expect(await held({ ANTHROPIC_BASE_URL: 'not a url' })).toBe(WINDOW);
+  });
+});

@@ -106,7 +106,7 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
     try {
       const auth = await requireEmbedBackfillConsent(engine, {
         command: 'jobs submit', argv, preview_argv: [...argv, '--dry-run'], args,
-        scope: { all: data.all === true, ...(typeof data.sourceId === 'string' ? { sourceId: data.sourceId } : {}), unestimated: Array.isArray(data.slugs), noImages: true },
+        scope: { all: data.all === true, ...(typeof data.sourceId === 'string' ? { sourceId: data.sourceId } : {}), unestimated: Array.isArray(data.slugs), noImages: true }, queued: true,
       });
       if (auth?.cap_source === 'user' && Number.isFinite(auth.cap_usd)) spendAuthorization = jobSpendAuthorization(auth, { command: `jobs submit ${name}`, of: 1, argv });
     } catch (e) {
@@ -126,7 +126,7 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
     const pending = await countPending(engine, null, false);
     const target = typeof data.limit === 'number' && data.limit > 0 ? Math.min(data.limit, pending) : pending;
     try {
-      const gate = await requireReindexConsent(engine, { args, type: null, target, argv, preview_argv: ['gbrain', 'reindex', '--markdown', '--dry-run'] });
+      const gate = await requireReindexConsent(engine, { args, type: null, target, argv, preview_argv: ['gbrain', 'reindex', '--markdown', '--dry-run'], queued: true });
       if (gate) spendAuthorization = jobSpendAuthorization(gate.auth, { command: 'jobs submit reindex', of: 1, argv, ...(gate.plan.est_usd !== null ? { est_usd: gate.plan.est_usd } : {}) });
     } catch (e) {
       if (!isConsentRefusal(e)) throw e;
@@ -309,7 +309,7 @@ async function authorizePaidSubmit(engine: JobsCommandContext['engine'], name: s
     user_message: estUsd !== null
       ? `Queue an enrich job that spends about $${estUsd.toFixed(2)}?`
       : `Queue a subagent job that spends up to $5 unless you set another cap?`,
-    argv, preview_argv: [...argv, '--dry-run'], est_usd: estUsd, args,
+    argv, preview_argv: [...argv, '--dry-run'], est_usd: estUsd, args, queued: true,
   }, { json: hasFlag(args, '--json'), env: engineConsentEnv(engine) });
   return auth ? jobSpendAuthorization(auth, { command: `jobs submit ${name}`, of: 1, argv, ...(estUsd !== null ? { est_usd: estUsd } : {}) }) : null;
 }

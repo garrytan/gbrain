@@ -189,6 +189,7 @@ export async function requireEmbedBackfillConsent(engine: BrainEngine, opts: {
   args: readonly string[];
   scope: EmbedBackfillScope;
   plan?: EmbedBackfillPlan;
+  queued?: boolean;
 }): Promise<Authorization | null> {
   const plan = opts.plan ?? await planEmbedBackfill(engine, opts.scope);
   if (!plan.paid) return null;
@@ -207,6 +208,7 @@ export async function requireEmbedBackfillConsent(engine: BrainEngine, opts: {
     ...(opts.preview_argv ? { preview_argv: opts.preview_argv } : {}),
     est_usd: est,
     args: opts.args,
+    queued: opts.queued,
   }, { getConfig: (key) => engine.getConfig(key) });
   if (auth.cap_usd !== null && est !== null && est > auth.cap_usd) {
     throw opError('cost_cap_exceeded',

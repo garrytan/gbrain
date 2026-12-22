@@ -69,6 +69,7 @@ export async function requireReindexConsent(engine: BrainEngine, opts: {
   /** The approved command without `--yes` (default `gbrain reindex <args>`), and its free preview. */
   argv?: string[];
   preview_argv?: string[];
+  queued?: boolean;
 }): Promise<{ auth: Authorization; plan: ReindexSpendPlan; pricingOverrides: PricingOverrides } | null> {
   const pricingOverrides = await loadPricingOverrides(engine) ?? {};
   if (opts.target <= 0 || !(await embedWouldSpend(engine, { pricingOverrides }))) return null;
@@ -95,6 +96,7 @@ export async function requireReindexConsent(engine: BrainEngine, opts: {
     preview_argv: opts.preview_argv ?? ['gbrain', 'reindex', ...plain, '--dry-run'],
     est_usd: plan.est_usd,
     args: opts.args,
+    queued: opts.queued,
   }, { getConfig: (key) => engine.getConfig(key), ...(opts.interactive === false ? { interactive: false } : {}) });
   if (auth.cap_usd !== null && plan.est_usd !== null && plan.est_usd > auth.cap_usd) {
     throw opError('cost_cap_exceeded',

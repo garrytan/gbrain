@@ -171,6 +171,7 @@ const DEFAULT_SYSTEM = DEFAULT_SUBAGENT_SYSTEM;
  */
 export interface MessagesClient {
   create(params: Anthropic.MessageCreateParamsNonStreaming, opts?: { signal?: AbortSignal; maxRetries?: number }): Promise<Anthropic.Message>;
+  readonly baseURL?: string; // Where the calls go; when unknown, each one holds the model's whole context window.
 }
 
 export interface SubagentDeps {
@@ -273,10 +274,13 @@ async function runLoopConvertingLeaseLoss<T>(
 
 /** The legacy path's client: #2048 key (env, then config; an embedded engine's own key and endpoint, in its scope) on first use; #5137 scrubbed errors. */
 function legacyMessagesClient(engine: BrainEngine, make?: () => Anthropic): MessagesClient {
-  let messages: MessagesClient | undefined, env: Record<string, string | undefined> = {};
-  return { async create(params, opts) {
-    if (!messages) { const options = make ? undefined : withEngineScope(engine, anthropicClientOptions); env = { ANTHROPIC_API_KEY: options?.apiKey }; messages = (make ? make() : new Anthropic(options)).messages; }
-    try { return await messages.create(params, opts); } catch (err) {
+  let sdk: Anthropic | undefined, env: Record<string, string | undefined> = {};
+  const connect = (): Anthropic => {
+    if (!sdk) { const options = make ? undefined : withEngineScope(engine, anthropicClientOptions); env = { ANTHROPIC_API_KEY: options?.apiKey }; sdk = make ? make() : new Anthropic(options); }
+    return sdk;
+  };
+  return { get baseURL() { return connect().baseURL; }, async create(params, opts) {
+    try { return await connect().messages.create(params, opts); } catch (err) {
       if (err instanceof Error) for (const field of ['message', 'stack'] as const) err[field] = redactProviderKeys(err[field] ?? '', env);
       if (err && typeof err === 'object' && 'error' in err) (err as { error: unknown }).error = JSON.parse(redactProviderKeys(JSON.stringify((err as { error: unknown }).error) ?? 'null', env));
       throw err;
@@ -896,7 +900,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
         };
 
         const combinedSignal = mergeSignals(mergeSignals(ctx.signal, ctx.shutdownSignal), leaseLost.signal);
-        assistantMsg = await invokeAI({ ...chatInvocation('subagent_legacy', normalizeModelId(model), maxOutputTokens), cacheWriteTtl: '5m' },
+        assistantMsg = await invokeAI({ ...chatInvocation('subagent_legacy', normalizeModelId(model), maxOutputTokens, { ...params, turnOutputCap: maxOutputTokens }, client.baseURL ? { ANTHROPIC_BASE_URL: client.baseURL } : undefined), cacheWriteTtl: '5m' },
           () => client.create(params, { signal: combinedSignal, ...(hasAIInvocationGuard() ? { maxRetries: 0 } : {}) }), sdkInvocationUsage);
       } catch (err) {
         // Release lease eagerly on error so we don't starve capacity.

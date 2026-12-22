@@ -34,6 +34,7 @@ const TERMINAL = new Set(['completed', 'failed', 'dead', 'cancelled']);
 export interface SynopsisSweepRun {
   group_id: string;
   cap_usd: number | null;
+  spent_usd?: number;
   job_ids: number[];
   /** Pages whose job at their current text revision already finished in an earlier run (not queued again). */
   already_attempted: number;
@@ -152,7 +153,7 @@ export async function runReindexSynopsis(engine: BrainEngine, args: string[], op
 
   const { requireConsent } = await import('../core/consent.ts');
   const { engineConsentEnv } = await import('../core/consent-cli.ts');
-  const { jobSpendAuthorization, spendSubmitSummary } = await import('../core/minions/spend-authorization.ts');
+  const { groupSpendLine, jobGroupAmounts, jobSpendAuthorization, spendSubmitSummary } = await import('../core/minions/spend-authorization.ts');
   const argv = ['gbrain', 'reindex', ...args.filter(a => a !== '--yes' && a !== '--json')];
   const previewArgv = argv.filter((a, i) => a !== '--max-usd' && argv[i - 1] !== '--max-usd' && !a.startsWith('--max-usd='));
   const auth = await requireConsent({
@@ -162,7 +163,7 @@ export async function runReindexSynopsis(engine: BrainEngine, args: string[], op
     risk: 'Spends money with the chat and embedding providers. Search keeps working on the current vectors while it runs; a page whose synopsis is refused stays on the title tier.',
     user_message: `Put ${plan.pages.length} page(s) on the per-chunk synopsis tier for up to ${usd(plan.est_usd)}?`,
     argv, preview_argv: previewArgv,
-    est_usd: plan.est_usd, args,
+    est_usd: plan.est_usd, args, queued: true,
   }, engineConsentEnv(engine));
   const spend = jobSpendAuthorization(auth, { command: 'reindex --synopsis', of: plan.pages.length, argv, ...(plan.est_usd !== null ? { est_usd: plan.est_usd } : {}) });
   if (spend.cap_usd !== null && plan.est_usd !== null && plan.est_usd > spend.cap_usd) {
@@ -220,6 +221,8 @@ export async function runReindexSynopsis(engine: BrainEngine, args: string[], op
     'SELECT id, status, result, error_text FROM minion_jobs WHERE id = ANY($1::int[])', [jobs.map(j => j.id)]);
   const run: SynopsisSweepRun = { group_id: spend.group_id, cap_usd: spend.cap_usd, job_ids: jobs.map(j => j.id), already_attempted: alreadyAttempted,
     synopsis: 0, title: 0, skipped: 0, failed: 0 };
+  const amounts = await jobGroupAmounts(engine, spend);
+  if (amounts) run.spent_usd = amounts.spent_usd;
   for (const row of finished) {
     const result = (typeof row.result === 'string' ? JSON.parse(row.result) : row.result) as { mode_applied?: string } | null;
     if (row.status !== 'completed') { run.failed++; continue; }
@@ -229,6 +232,7 @@ export async function runReindexSynopsis(engine: BrainEngine, args: string[], op
   }
   const coverageAfter = await readSynopsisCoverage(engine, { config: plan.config, ...(sourceId ? { sourceIds: [sourceId] } : {}) });
   say(`  Done: ${run.synopsis} page(s) on the synopsis tier, ${run.title} on the title tier (synopsis refused), ${run.skipped} skipped, ${run.failed} failed.`);
+  if (amounts) say(`  ${groupSpendLine('reindex --synopsis', amounts)}`);
   if (run.failed) say(`  Failed jobs keep their reason: gbrain jobs list --status dead. Run the same command again to resume.`);
   say(`  ${formatSynopsisCoverageLine(coverageAfter)}`);
   if (run.failed) setCliExitVerdict(1);
