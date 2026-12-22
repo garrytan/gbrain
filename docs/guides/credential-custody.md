@@ -218,7 +218,7 @@ shasum -a 256 open-custody-backup.py
 ```
 
 The script that belongs to this guide has the SHA-256
-`644a2898040f1a0e87b3ad61a4e08e239d80a3bff76e30d8b67bbd41261702d1`. **Save the script and this page with
+`c7502ac962c31b3d605b348946c3b4dfe5c58ff46bdfa091b16d982d235d2f09`. **Save the script and this page with
 your recovery key,** so you never depend on a download.
 
 **3. Run it.** Name the backup, a file with the recovery key, a folder that doesn't exist yet, and the SHA-256 that you saved
@@ -229,8 +229,8 @@ python3 -I open-custody-backup.py gbrain-credentials.age gbrain-recovery.key ope
 ```
 
 **The files in the new folder are your secrets, readable.** On Linux, name a folder under `/dev/shm/` to keep them in memory
-only. The script lists every credential with the file that its program reads. An older version has its version id in the
-file name. **A copy that nobody approved has `unverified` in its name:** don't use it before you know where it came from.
+only. The script lists every credential with the file that its program reads. An older version has `+previous+` and its
+version id in the file name. **A copy that nobody approved has `+unverified+` in its name:** don't use it before you know where it came from.
 Copy what you need, then delete the folder, and the key file if it isn't one of your saved copies.
 
 **The script checks that the backup was made with your recovery key,** as gbrain does, and refuses one that was damaged,

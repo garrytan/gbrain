@@ -309,6 +309,26 @@ describe('custody storage', () => {
     expect((await restore(machine(), bundle, key)).json.code).toBe('custody_damaged');
   });
 
+  test('a store at its size limit still backs up and restores whole, and one byte more is refused', async () => {
+    const mib = 1024 * 1024, m = machine();
+    const { key } = await m.init();
+    const values = Array.from({ length: 64 }, () => randomBytes(mib));
+    for (const [index, value] of values.entries()) expect((await m.run(['put', `v${index}`, '--type', 'secret_file', '--stdin'], piped(value))).exit).toBe(0);
+    expect((await m.text(['status'])).out).toMatch(/100 ?%/);
+    const before = tree(m.custody);
+    expect((await m.run(['put', 'more', '--type', 'secret_file', '--stdin'], piped('x'))).json.code).toBe('custody_store_full');
+    expect(tree(m.custody)).toBe(before);
+    const bundle = join(m.root, 'out', 'full.age');
+    expect((await m.run(['backup', '--out', bundle])).exit).toBe(0);
+    const clean = machine();
+    expect((await restored(clean, bundle, key)).json.restored).toHaveLength(64);
+    for (const index of [0, 31, 63]) {
+      const out = join(clean.root, `v${index}`);
+      expect((await clean.run(['get', `v${index}`, '--recovery-key-stdin', '--out', out, '--version', clean.state().unverified.find((record: any) => record.id === `v${index}`).version_id], piped(key))).exit).toBe(0);
+      expect(readFileSync(out).equals(values[index]!)).toBe(true);
+    }
+  }, 180_000);
+
   test('a local folder never counts as off the machine, and a key is never beside a backup', async () => {
     const storage = memoryStorage({ remote: false });
     const { a } = await source({ one: 'one' });

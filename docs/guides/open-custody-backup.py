@@ -14,8 +14,11 @@ ARCHIVE = b"GBRAIN-BACKUP-1\n"
 AGE = b"age-encryption.org/v1\n"
 MAIN = "credentials/bundle.age"
 KEPT = re.compile(r"credentials/pending/(cb_[0-9a-f]{16})\.age")
+NAME = r"[a-z0-9][a-z0-9._-]{0,63}"
+VERSION = r"cu_[0-9a-f]{16}"
 MAX_LIST = 16 * 1024 * 1024
 MAX_BUNDLE = 134_217_728
+MAX_KEPT = 4 * MAX_BUNDLE
 ORIGINS = ("local", "own_receipt", "bundle_hash", "fingerprint", "owner_checked", "unverified")
 REFERENCES = ("vault_ref", "harness_grant")
 FILES = ("ssh_private_key", "secret_file", "rclone_config")
@@ -50,11 +53,14 @@ def check_tools():
 
 
 def read_key(path):
+    """The recovery key, and whether other accounts can read its file."""
     with open(path, encoding="utf-8") as file:
-        lines = [line.strip() for line in file.read(65536).splitlines()]
+        text, mode = file.read(65537), os.fstat(file.fileno()).st_mode
+    need(len(text) <= 65536, "the key file is too large.")
+    lines = [line.strip() for line in text.splitlines()]
     keys = [line.upper() for line in lines if line and not line.startswith("#")]
     need(len(keys) == 1 and matches(r"AGE-SECRET-KEY-PQ-1[A-Z0-9]+", keys[0]), "the key file does not hold one recovery key.")
-    return keys[0].encode()
+    return keys[0].encode(), bool(stat.S_IMODE(mode) & 0o077)
 
 
 def auth_key_of(key):
@@ -77,13 +83,13 @@ def read_backup(path, auth_key):
             need(len(data) == size, "the file is cut short.")
             return data
 
-        if total < len(ARCHIVE) or file.peek(len(ARCHIVE))[: len(ARCHIVE)] != ARCHIVE:
+        start = take(min(total, len(ARCHIVE)))
+        if start != ARCHIVE:
             need(total <= MAX_BUNDLE, "the file is larger than any backup that gbrain writes.")
-            bundle = take(total)
+            bundle = start + take(total - len(start))
             need(not file.read(1), "the file changed while it was read.")
             return digest.hexdigest(), bundle, None, []
 
-        take(len(ARCHIVE))
         size = struct.unpack(">I", take(4))[0]
         need(size <= MAX_LIST, "its list of parts is larger than any that gbrain writes.")
         raw = take(size)
@@ -95,13 +101,18 @@ def read_backup(path, auth_key):
         need(len(ARCHIVE) + 4 + size + sum(e["size"] for e in entries) == total, "this archive is cut short, or longer than its own list of parts.")
         if MAIN in paths:
             mark = listed["credentials"]["mark"]
-            need(matches(r"[0-9a-f]{64}", mark) and raw.count(b'"mark":"') == 1 and raw.count(mark.encode()) == 1)
+            need(matches(r"[0-9a-f]{64}", mark) and raw.count(b'"mark":"') == raw.count(mark.encode()) == raw.count(b'"mark":"%s"' % mark.encode()) == 1)
             need(same(mark, auth_key, b"gbrain-archive/1\n" + raw.replace(mark.encode(), b"0" * 64)), "this archive was not made with this recovery key, or someone changed it.")
 
-        bundle, kept, notes = None, {}, []
+        bundle, kept, notes, room = None, {}, [], MAX_KEPT
         for entry in entries:
-            keep = entry["path"] == MAIN or KEPT.fullmatch(entry["path"])
-            need(not keep or entry["size"] <= MAX_BUNDLE)
+            sealed = KEPT.fullmatch(entry["path"])
+            need(entry["path"] != MAIN or entry["size"] <= MAX_BUNDLE)
+            if sealed and entry["size"] > room:
+                sealed = None
+                notes.append(f"Too large to copy with the others: {shown(entry['path'])}. Restore this archive with gbrain to get it.")
+            room -= entry["size"] if sealed else 0
+            keep = entry["path"] == MAIN or sealed
             data, left, check = [], entry["size"], hashlib.sha256()
             while left:
                 block = take(min(left, 1 << 20))
@@ -115,10 +126,10 @@ def read_backup(path, auth_key):
                 bundle = b"".join(data)
             elif not good:
                 notes.append(f"Damaged, and not opened: {shown(entry['path'])}.")
-            elif keep:
-                kept[KEPT.fullmatch(entry["path"])[1]] = b"".join(data)
+            elif sealed:
+                kept[sealed[1]] = b"".join(data)
         need(not file.read(1), "the file changed while it was read.")
-        need(bundle is not None or kept, "this archive holds no credentials.")
+        need(any(path == MAIN or KEPT.fullmatch(path) for path in paths), "this archive holds no credentials.")
         return digest.hexdigest(), bundle, kept, notes
 
 
@@ -143,11 +154,14 @@ def open_bundle(sealed, key, auth_key):
 
 def credentials_in(bundle):
     """Each file to write with its exact bytes, a line about each one, and what the bundle lacks."""
-    need(bundle["version"] == 1 and matches(r"cb_[0-9a-f]{16}", bundle["bundle_id"]) and bundle["partial"] is (len(bundle["omitted"]) > 0))
+    need(type(bundle["version"]) is int and bundle["version"] == 1 and matches(r"cb_[0-9a-f]{16}", bundle["bundle_id"]))
+    need(all(isinstance(bundle[part], list) for part in ("entries", "omitted", "excluded")) and bundle["partial"] is (len(bundle["omitted"]) > 0))
+    for item in bundle["omitted"] + bundle["excluded"]:
+        need(matches(NAME, item["id"]) and matches(r"[a-z_]{1,40}", item["reason"]) and (item["version_id"] is None or matches(VERSION, item["version_id"])))
     files, lines, missing, versions = {}, [], [], set()
     for entry in bundle["entries"]:
         name, version, role, status, kind, path = entry["id"], entry["version_id"], entry["role"], entry["from"]["status"], entry["type"], entry["path"]
-        need(matches(r"[a-z0-9][a-z0-9._-]{0,63}", name) and matches(r"cu_[0-9a-f]{16}", version) and version not in versions)
+        need(matches(NAME, name) and matches(VERSION, version) and version not in versions)
         need(role in ("live", "current", "contested", "previous") and status in ORIGINS and kind in FILES + REFERENCES and (path is None or isinstance(path, str)))
         versions.add(version)
         if kind in REFERENCES:
@@ -157,28 +171,25 @@ def credentials_in(bundle):
         value = base64.b64decode(entry["value_b64"], validate=True)
         need(value and base64.b64encode(value).decode() == entry["value_b64"])
         label = "unverified" if status == "unverified" else role
-        file = name if label in ("live", "current") and name not in files else f"{name}.{label}.{version}"
+        file = name if label in ("live", "current") and name not in files else f"{name}+{label}+{version}"
         need(file not in files)
         files[file] = value
         lines.append(f"{file}: {len(value)} bytes. " + (f"Its program reads {shown(path)}." if path else "No path was saved.") + (" NOT APPROVED: nobody confirmed where this copy came from." if label == "unverified" else ""))
     for item in bundle["omitted"]:
-        missing.append(f"Missing from this backup: {shown(str(item['id']))} ({shown(str(item['reason']))}).")
+        missing.append(f"Missing from this backup: {item['id']} ({item['reason']}).")
     for item in bundle["excluded"]:
-        lines.append(f"Left out of this backup on purpose: {shown(str(item['id']))} ({shown(str(item['reason']))}).")
+        lines.append(f"Left out of this backup on purpose: {item['id']} ({item['reason']}).")
     return files, lines, missing
 
 
-def interrupted(number, frame):
+def interrupted(number=None, frame=None):
     stop("it was interrupted.")
 
 
-def handle_signals(handler):
-    for number in SIGNALS:
-        signal.signal(number, handler)
-
-
 def write(folder, files):
-    work, made = os.path.normpath(folder) + ".unfinished", []
+    """Signals are held back here and looked at between two files, so no file is ever made without being known."""
+    signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+    work, made = folder + ".unfinished", []
     try:
         os.mkdir(work, 0o700)
     except FileExistsError:
@@ -186,15 +197,16 @@ def write(folder, files):
     try:
         for name, content in files.items():
             path = os.path.join(work, name)
-            with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+            with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as out:
                 made.append(path)
                 out.write(content)
                 out.flush()
                 os.fsync(out.fileno())
-        handle_signals(signal.SIG_IGN)
+            if signal.sigpending() & set(SIGNALS):
+                interrupted()
+        need(not os.path.lexists(folder), "something else made the new folder in the meantime.")
         os.rename(work, folder)
     except BaseException:
-        handle_signals(signal.SIG_IGN)
         try:
             for path in made:
                 os.unlink(path)
@@ -209,19 +221,20 @@ def main():
         sys.exit("Use: python3 -I open-custody-backup.py <backup> <recovery key file> <new folder> [<saved SHA-256>]")
     sys.stdout.reconfigure(errors="backslashreplace")
     check_tools()
-    handle_signals(interrupted)
-    backup, key_file, folder = sys.argv[1:4]
+    for number in SIGNALS:
+        signal.signal(number, interrupted)
+    backup, key_file, folder = sys.argv[1], sys.argv[2], os.path.abspath(sys.argv[3] or ".")
     need(not os.path.lexists(folder), "the new folder already exists. Name one that doesn't.")
     try:
-        key = read_key(key_file)
+        key, key_is_shared = read_key(key_file)
         auth_key = auth_key_of(key)
         digest, sealed, kept, missing = read_backup(backup, auth_key)
         hashes = [digest] + ([hashlib.sha256(sealed).hexdigest()] if sealed is not None else [])
         need(len(sys.argv) == 4 or sys.argv[4].strip().lower() in hashes, "the backup does not have the SHA-256 that you saved.")
         files, lines, lacks = credentials_in(open_bundle(sealed, key, auth_key)) if sealed is not None else ({}, [], [])
         for name, content in (kept or {}).items():
-            files[f"{name}.age"] = content
-            lacks.append(f"{name}.age: a backup that was kept unopened inside this archive. It was copied as it is, still encrypted. Open it by itself with this script, its own recovery key and its own SHA-256.")
+            files[f"kept+{name}.age"] = content
+            lacks.append(f"kept+{name}.age: a backup that was kept unopened inside this archive. It was copied as it is, still encrypted. Open it by itself with this script, its own recovery key and its own SHA-256.")
         lines += missing + lacks
     except OSError as error:
         stop(f"a file could not be read ({error.strerror}).")
@@ -235,9 +248,11 @@ def main():
     print("\n".join(lines))
     if kept is not None:
         print("Only the credentials were checked and opened, not the memory in this archive.")
-    if len(sys.argv) == 4:
+    if len(sys.argv) == 4 and sealed is None:
+        print("NOTHING WAS CHECKED: no saved SHA-256 was given, and your recovery key can't check an archive that holds only kept backups. Anyone could have made this file.")
+    elif len(sys.argv) == 4:
         print("No saved SHA-256 was given. The backup was made with your recovery key, but someone who once took this key's machine could have made it too.")
-    if stat.S_IMODE(os.stat(key_file).st_mode) & 0o077:
+    if key_is_shared:
         print("Other accounts on this computer can read your recovery key file.")
     if missing or lacks or not files:
         sys.exit("Not everything is here. Look for the rest in another backup." if files else "Nothing was written, because this backup holds no credential files.")
