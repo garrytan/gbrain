@@ -340,6 +340,9 @@ class EmbeddingSendBlocked extends Error {
   constructor(readonly result: ReembedPageResult) { super('embedding send blocked'); }
 }
 
+/** Stops of a send that leave the page's text as it was; after any other one, nothing about that text is saved. */
+const TEXT_STANDS: ReadonlySet<string> = new Set(['budget_limited', 'embedding_disabled', 'embed_skip', 'source_archived']);
+
 /** A job queued, or a page already in flight, when the owner turned embedding off sends nothing more. */
 async function assertEmbeddingSendAllowed(engine: BrainEngine): Promise<void> {
   if (!await embeddingSendBlocked(engine)) return;
@@ -665,9 +668,11 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page, sendin
           return classifyEmbedError(err, err instanceof Error ? err.message : String(err));
         }
       }).catch(async err => {
-        // The run's cap stopped the segment: keep the windows already settled at the title tier, so the next run does not pay for them again.
-        if (segmentFallback && isAIInvocationPolicyError(err) && !(err instanceof EmbeddingSendBlocked)) {
-          await derivation(segment, 'partial', anchors, { reason: 'budget_limited', fallback_kind: segmentFallback });
+        // The run's cap or the owner stopped the segment, whose text still stands: keep the windows already settled at the title tier, so the next run does not pay for them again.
+        const reason = !(err instanceof EmbeddingSendBlocked) ? isAIInvocationPolicyError(err) ? 'budget_limited' : null
+          : err.result.kind === 'skipped' && TEXT_STANDS.has(err.result.reason) ? err.result.reason : null;
+        if (segmentFallback && reason) {
+          await derivation(segment, 'partial', anchors, { reason, fallback_kind: segmentFallback });
         }
         throw err;
       });

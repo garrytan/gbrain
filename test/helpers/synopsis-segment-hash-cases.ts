@@ -653,10 +653,10 @@ export function defineSynopsisSegmentHashCases(opts: { getBrain: () => AppendBra
     expect(deleted).toMatchObject({ result: { kind: 'skipped', reason: 'soft_deleted' }, asked: [], embedded: [] });
   }, 300_000);
 
-  test('#13113: a run its own cap stops part-way through a segment keeps the window the model refused, so the next run does not pay for it again', async () => {
+  for (const stop of ['its own cap', 'an approval hold'] as const) test(`#13113: a run ${stop} stops part-way through a segment keeps the window the model refused, so the next run does not pay for it again`, async () => {
     const brain = opts.getBrain();
     await roomyCap();
-    const slug = 'notes/synopsis-run-cap';
+    const slug = `notes/synopsis-stopped-by-${stop.replaceAll(' ', '-')}`;
     await brain.seed(slug, page(days(1_300_000).body));
     const { id } = await pageRow(slug);
     const all = await chunks(slug);
@@ -668,7 +668,10 @@ export function defineSynopsisSegmentHashCases(opts: { getBrain: () => AppendBra
     const pass = async () => {
       const asked: string[] = [];
       const result = await withAIInvocationGuard(async call => {
-        if (stopped && call.kind === 'chat' && brain.embedded.length > 0) throw new Error('fixture run cap');
+        if (stopped && call.kind === 'chat' && brain.embedded.length > 0) {
+          if (stop === 'its own cap') throw new Error('fixture run cap');
+          await brain.engine.holdPageEmbedding(id, 'archive_backfill');
+        }
         return { settle: async () => {} };
       }, () => runPaid(slug, o => {
         const text = JSON.stringify(o);
@@ -678,9 +681,10 @@ export function defineSynopsisSegmentHashCases(opts: { getBrain: () => AppendBra
       return { result, asked };
     };
     reset();
-    expect((await pass()).result).toBe('fixture run cap');
+    expect((await pass()).result).toEqual(stop === 'its own cap' ? 'fixture run cap' : { kind: 'skipped', reason: 'budget_limited' });
     expect(brain.embedded.length).toBe(first!.chunks.length);
     stopped = false;
+    if (stop === 'an approval hold') await brain.engine.openPageEmbeddingHold(id);
     const next = await pass();
     expect(next.result).toMatchObject({ kind: 'page_fallback', fallback_kind: 'refusal' });
     expect(next.asked.length).toBeGreaterThan(0);
