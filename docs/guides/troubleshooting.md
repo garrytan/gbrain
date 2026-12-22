@@ -427,9 +427,10 @@ signal-detector) survive a re-chunk. The reindex DB-only fallback also
 reconstructs the full markdown (frontmatter + body + timeline) before
 re-chunking, so a page with no on-disk source keeps its frontmatter,
 title, and timeline instead of getting overwritten with empty
-frontmatter. Trade-off: removing a tag from a page's frontmatter does
-not remove it from the DB on the next sync (frontmatter-tag removal
-needs a provenance column, deferred).
+frontmatter. To take a tag off a page, use `remove_tag` or edit it out of
+the page's frontmatter with `edit_page`. A tag you remove in the file also
+leaves the page when it syncs from a checkout gbrain only reads (another
+tool commits there) and the file once had that tag; elsewhere it stays.
 
 **`gbrain sync` wedges on a large brain (no progress, high CPU)?**
 Three tools. First, name the stalling file:

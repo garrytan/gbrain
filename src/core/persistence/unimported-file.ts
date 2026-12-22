@@ -80,6 +80,17 @@ export async function gbrainWroteHeldBytes(engine: BrainEngine, pins: Pick<Recon
   return rows.length > 0;
 }
 
+/**
+ * #13300: whether sync stored the page's live revision from a file with exactly these bytes. An import can store another
+ * form than the file holds (a normalized fence, a tag the file never had) and leave a foreign checkout as it is, so such
+ * a file is the one the page came from, not a local edit. Any later write moves the revision, so a stale file is one.
+ */
+export async function pageCameFromBytes(engine: BrainEngine, page: { id: number | string; source_id: string }, revision: string, hash: string): Promise<boolean> {
+  const [source] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [page.source_id]);
+  const record = source && await readSyncImportProvenance(engine, page.source_id, source.incarnation, Number(page.id));
+  return !!record && record.revision === revision && record.disk_sha256 === hash;
+}
+
 /** The canonical file of a reconcile state when its bytes are not ones gbrain imported or wrote; null when they are, or when the file is absent. */
 export async function unimportedFile(engine: BrainEngine, state: Pick<ReconcileState, 'root' | 'path' | 'raw' | 'pins'>): Promise<UnimportedFile | null> {
   const { pins } = state;

@@ -30,3 +30,11 @@ export async function mutatePageTag(engine: BrainEngine, key: PageKey, tag: stri
 export async function addPageTags(engine: Pick<BrainEngine, 'addPageTagsById'>, pageId: number, tags: readonly string[], tagSource?: 'frontmatter'): Promise<void> {
   await engine.addPageTagsById(pageId, tags, tagSource ? { tagSource } : undefined);
 }
+
+/**
+ * #13300: `edit_page` edits the page's text with its tags in it, so a stored tag the edited text no longer has was taken out,
+ * as any other frontmatter line would be: the edited list replaces the stored one. Undefined when the edit took none out.
+ */
+export function tagsLeftByEdit(stored: readonly string[], edited: string[]): string[] | undefined {
+  return stored.every(tag => edited.includes(tag)) ? undefined : edited;
+}

@@ -1,0 +1,246 @@
+/**
+ * #13300: what a person or an agent takes out of a note leaves the brain, and the page stays writable.
+ *
+ * Managed brain, notes in a Git checkout the user commits (gbrain does not). Fails when: a tag removed in the file stays
+ * on the page, comes back into the note, or locks the page (`source_changed`); sync calls a source up to date while the
+ * page holds an agent's edit the user undid; or `edit_page` keeps a tag it was told to delete. PGLite; Postgres too when
+ * DATABASE_URL is set. Writes go through the MCP dispatcher as a remote client. Synthetic content only.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { claimWorktree } from '../src/core/persistence/ownership.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { performManagedSync } from '../src/core/persistence/sync-run.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const note = (tags: string[], body = 'The garden needs a new fence.') =>
+  `---\ntype: note\ntitle: Garden\n${tags.length ? `tags:\n${tags.map(tag => `  - ${tag}\n`).join('')}` : ''}---\n# Garden\n\n${body}\n`;
+const FACTS = 'The fence.\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | Acme quoted the fence at 900 | partnership | 1.0 | private | medium | 2026-01-01 |  | chat |  |\n<!--- gbrain:facts:end -->';
+
+for (const backend of testBackends()) {
+  describe(`what is taken out of a note leaves the brain (${backend})`, () => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-removed-'));
+    const env = <T>(run: () => Promise<T>) => withEnv({ GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home }, run);
+    let engine: BrainEngine, close: () => Promise<void>;
+
+    beforeAll(() => env(async () => {
+      ({ engine, close } = await isolatedSharedSkillsEngine(backend === 'postgres' ? requirePostgresTestDatabase() : undefined));
+    }), 120_000);
+    afterAll(async () => { await disposePersistenceConsumer(engine); await close(); rmSync(home, { recursive: true, force: true }); });
+
+    async function source(files: Record<string, string>, opts: { durable?: boolean } = {}) {
+      const id = `notes-${randomUUID().slice(0, 8)}`, root = join(home, id);
+      const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+      mkdirSync(root);
+      git('init', '-q', '-b', 'main'); git('config', 'user.name', 'Example'); git('config', 'user.email', 'example@example.invalid');
+      if (opts.durable) { writeFileSync(join(root, '.git/hooks/post-commit'), '#!/bin/sh\n# gbrain brain-durability post-commit hook (v0.42.44+)\nexit 0\n'); chmodSync(join(root, '.git/hooks/post-commit'), 0o755); }
+      const file = (slug: string) => join(root, `${slug}.md`), read = (slug: string) => readFileSync(file(slug), 'utf8');
+      for (const [slug, text] of Object.entries(files)) writeFileSync(file(slug), text);
+      git('add', '-A'); git('commit', '-qm', 'notes');
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [id, root]);
+      await engine.executeRaw(`INSERT INTO oauth_clients (client_id, client_name, scope, source_id) VALUES ($1, $1, 'read write', $1)`, [id]);
+      await registerLocalWriter(engine, 'cli');
+      await claimWorktree(engine, id, root);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      const auth = { token: 't', clientId: id, principal: { kind: 'oauth_client', id }, scopes: ['read', 'write'], sourceId: id, allowedSources: [id] };
+      const call = async (tool: string, args: Record<string, unknown>) => {
+        const out = await dispatchToolCall(engine as never, tool, args, { remote: true, transport: 'http', sourceId: id, auth, surface: 'full' } as never);
+        return JSON.parse(out.content[0]!.text!) as Record<string, any>;
+      };
+      const revision = async (slug: string) => (await call('get_page', { slug })).revision as string;
+      const written = (answer: Record<string, any>) => answer.message ?? answer.error ?? 'written';
+      const sync = (full = false) => performManagedSync(engine, { sourceId: id, noPull: true, noEmbed: true, noExtract: true, full });
+      await sync();
+      return { id, root, git, file, read, call, revision, sync,
+        change: async (slug: string, text: string) => { writeFileSync(file(slug), text); git('add', '-A'); git('commit', '-qm', `edit ${slug}`); expect((await sync()).status).toBe('synced'); },
+        entry: async (slug: string, summary = 'Called the builder') => written(await call('add_timeline_entry', { slug, date: '2026-12-17', summary, request_id: randomUUID() })),
+        append: async (slug: string, text = 'The agent says the fence is done.') => written(await call('append_page', { slug, text, request_id: randomUUID() })),
+        written, tags: async (slug: string) => (await engine.getTags(slug, { sourceId: id })).sort(),
+        body: async (slug: string) => (await call('get_page', { slug })).compiled_truth as string,
+        held: async () => (await engine.executeRaw<{ held: string }>(`SELECT completed_keys->0->>'path' || ' ' || (completed_keys->0->>'code') AS held FROM op_checkpoints
+          WHERE completed_keys->0->>'source_id'=$1 AND completed_keys->0->>'code' IS NOT NULL ORDER BY 1`, [id])).map(row => row.held) };
+    }
+    type Source = Awaited<ReturnType<typeof source>>;
+
+    describe('a tag removed in the file', () => {
+      const WRITES: Record<string, (s: Source, slug: string) => Promise<Record<string, any>>> = {
+        put_page: async (s, slug) => s.call('put_page', { slug, expected_revision: await s.revision(slug), content: note(['house'], 'The garden needs a new gate.') }),
+        edit_page: async (s, slug) => s.call('edit_page', { slug, expected_revision: await s.revision(slug), edits: [{ old_text: 'new fence', new_text: 'new gate' }] }),
+        append_page: (s, slug) => s.call('append_page', { slug, text: 'Ask the builder.', request_id: randomUUID() }),
+        add_timeline_entry: (s, slug) => s.call('add_timeline_entry', { slug, date: '2026-12-17', summary: 'Called the builder', request_id: randomUUID() }),
+        add_tag: (s, slug) => s.call('add_tag', { slug, tag: 'garden' }),
+        takes_add: (s, slug) => s.call('takes_add', { slug, claim: 'The fence holds one more winter', kind: 'take', holder: 'world', weight: 0.5 }),
+      };
+
+      test('leaves the page, and every kind of write lands without putting it back into the note', () => env(async () => {
+        const names = Object.keys(WRITES), slug = (name: string) => name.replaceAll('_', '-');
+        const s = await source(Object.fromEntries(names.map(name => [slug(name), note(['draft', 'house'])])));
+        for (const name of names) writeFileSync(s.file(slug(name)), note(['house']));
+        s.git('commit', '-qam', 'no draft any more');
+        expect((await s.sync()).status).toBe('synced');
+        expect(s.git('status', '--porcelain')).toBe('');
+        for (const name of names) {
+          expect(await s.tags(slug(name)), name).toEqual(['house']);
+          expect(s.written(await WRITES[name]!(s, slug(name))), name).toBe('written');
+          expect(s.read(slug(name)), name).not.toContain('draft');
+          expect(s.read(slug(name)), name).not.toBe(note(['house']));
+        }
+      }), 180_000);
+
+      test('a renamed tag, a removed list and removed frontmatter', () => env(async () => {
+        const s = await source({ renamed: note(['draft', 'house']), list: note(['draft', 'house']), all: note(['draft']) });
+        await s.change('renamed', note(['final', 'house']));
+        await s.change('list', note([]));
+        await s.change('all', '# Garden\n\nNo frontmatter at all.\n');
+        expect(await Promise.all(['renamed', 'list', 'all'].map(s.tags))).toEqual([['final', 'house'], [], []]);
+        for (const slug of ['renamed', 'list', 'all']) expect(await s.entry(slug), slug).toBe('written');
+        for (const slug of ['renamed', 'list', 'all']) expect(s.read(slug), slug).not.toContain('draft');
+      }), 180_000);
+
+      test('in a note moved by the same commit', () => env(async () => {
+        const body = 'The garden needs a new fence. '.repeat(20), s = await source({ before: note(['draft', 'house'], body) });
+        renameSync(s.file('before'), s.file('after')); await s.change('after', note(['house'], body));
+        expect(await s.tags('after')).toEqual(['house']);
+        expect(await s.entry('after')).toBe('written');
+        expect(s.read('after')).not.toContain('draft');
+      }), 120_000);
+
+      test('a tag an agent added and the user committed, then removed; or removed before any commit', () => env(async () => {
+        const s = await source({ committed: note(['house']), never: note(['house']) });
+        for (const slug of ['committed', 'never']) expect(s.written(await s.call('add_tag', { slug, tag: 'agent' }))).toBe('written');
+        expect(s.read('committed')).toContain('agent');
+        s.git('commit', '-qm', 'the agent tag', '--', 'committed.md'); await s.sync();
+        await s.change('committed', note(['house']));
+        await s.change('never', note(['house'], 'The user rewrote this.'));
+        expect(await s.tags('committed')).toEqual(['house']);
+        expect(await s.tags('never')).toEqual(['house']);
+      }), 120_000);
+
+      test('control: a tag the file never had stays, and the page takes writes', () => env(async () => {
+        const s = await source({ enriched: note(['draft', 'house']) });
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        await engine.addTag('enriched', 'topic', { sourceId: s.id });
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        await s.change('enriched', note(['house'], 'The garden has a fence.'));
+        expect(await s.tags('enriched')).toEqual(['house', 'topic']);
+        expect(await s.entry('enriched')).toBe('written');
+        expect(s.read('enriched')).not.toContain('draft');
+      }), 120_000);
+
+      /** The state an older version left: the import of the file kept the tag the file lost. */
+      async function lock(s: Source, slug: string) {
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        await engine.addTag(slug, 'draft', { sourceId: s.id });
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        await engine.executeRaw(`UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys, '{0,revision}', to_jsonb(p.knowledge_revision::text)) FROM pages p
+          WHERE op='sync-import-provenance' AND p.source_id=$1 AND p.slug=$2 AND completed_keys->0->>'source_id'=$1 AND (completed_keys->0->>'page_id')::bigint=p.id`, [s.id, slug]);
+        expect(await s.tags(slug)).toEqual(['draft', 'house']);
+      }
+
+      test('a page an older version locked: sync --full takes the tag out and does not touch the note', () => env(async () => {
+        const s = await source({ garden: note(['draft', 'house']) });
+        await s.change('garden', note(['house']));
+        await lock(s, 'garden');
+        await s.sync(true);
+        expect(await s.tags('garden')).toEqual(['house']);
+        expect(s.read('garden')).toBe(note(['house']));
+        expect(s.git('status', '--porcelain')).toBe('');
+        expect(await s.entry('garden')).toBe('written');
+        expect(s.read('garden')).not.toContain('draft');
+      }), 120_000);
+
+      test('a page an older version locked takes a write before any sync', () => env(async () => {
+        const s = await source({ garden: note(['draft', 'house']) });
+        await s.change('garden', note(['house']));
+        await lock(s, 'garden');
+        expect(await s.entry('garden')).toBe('written');
+      }), 120_000);
+
+      test('control: in a checkout gbrain commits, the page and its file keep agreeing', () => env(async () => {
+        const s = await source({ garden: note(['draft', 'house']) }, { durable: true });
+        await s.change('garden', note(['house']));
+        expect(await s.entry('garden')).toBe('written');
+      }), 120_000);
+    });
+
+    test('a facts table sync normalized at import does not lock its page', () => env(async () => {
+      const s = await source({ facts: note(['house'], FACTS) });
+      expect(s.read('facts')).toBe(note(['house'], FACTS));
+      expect(await s.entry('facts')).toBe('written');
+      expect(s.read('facts')).toContain('Acme quoted the fence at 900');
+    }), 120_000);
+
+    test('control: an edit no sync imported is still refused and kept', () => env(async () => {
+      const s = await source({ edited: note(['draft', 'house']), committed: note(['draft', 'house']), back: note(['draft', 'house'], FACTS) });
+      for (const slug of ['edited', 'committed']) appendFileSync(s.file(slug), '\nAsk for a second quote.\n');
+      s.git('commit', '-qm', 'second quote', '--', 'committed.md');
+      const imported = s.read('back');
+      expect(await s.entry('back')).toBe('written');
+      writeFileSync(s.file('back'), imported);
+      for (const slug of ['edited', 'committed', 'back']) {
+        expect((await s.call('add_timeline_entry', { slug, date: '2026-12-18', summary: 'Another call', request_id: randomUUID() })).code, slug).toBe('source_changed');
+      }
+      for (const slug of ['edited', 'committed']) expect(s.read(slug)).toContain('Ask for a second quote.');
+      expect(s.read('back')).toBe(imported);
+    }), 120_000);
+
+    describe("an agent's edit the user undid in the file", () => {
+      const settle = async (s: Source) => { for (let i = 0; i < 25 && !(await s.held()).length; i++) { await s.sync(); await Bun.sleep(200); } };
+
+      test('sync names the page instead of answering up to date, and taking the file removes the text', () => env(async () => {
+        const s = await source({ restored: note(['house']), line: note(['house']), waiting: note(['house']) });
+        for (const slug of ['restored', 'line', 'waiting']) expect(await s.append(slug)).toBe('written');
+        s.git('restore', 'restored.md');
+        writeFileSync(s.file('line'), note(['house']));
+        expect(s.git('status', '--porcelain')).toBe('M waiting.md');
+        await settle(s);
+        expect(await s.held()).toEqual(['line.md file_drift', 'restored.md file_drift']);
+        expect(await s.body('restored')).toContain('The agent says');
+        expect(s.read('restored')).toBe(note(['house']));
+      }), 120_000);
+
+      test('control: an edit still in the file, committed or not, is not held', () => env(async () => {
+        const s = await source({ waiting: note(['house']), committed: note(['house']) });
+        for (const slug of ['waiting', 'committed']) expect(await s.append(slug)).toBe('written');
+        await s.sync();
+        s.git('commit', '-qm', 'the edit', '--', 'committed.md');
+        for (let i = 0; i < 4; i++) { await s.sync(); await Bun.sleep(200); }
+        expect(await s.held()).toEqual([]);
+        expect(await s.body('committed')).toContain('The agent says');
+        expect(await s.body('waiting')).toContain('The agent says');
+      }), 120_000);
+    });
+
+    describe('edit_page that deletes a tag', () => {
+      const edit = async (s: Source, slug: string, old_text: string, new_text: string) =>
+        s.call('edit_page', { slug, expected_revision: await s.revision(slug), edits: [{ old_text, new_text }] });
+
+      test('removes, renames and clears tags on the page and in its file', () => env(async () => {
+        const s = await source({ one: note(['draft', 'house']), renamed: note(['draft', 'house']), all: note(['draft', 'house']) });
+        expect(await edit(s, 'one', '  - draft\n', '')).toMatchObject({ status: 'created_or_updated', noop: false });
+        await edit(s, 'renamed', '  - draft\n', '  - final\n');
+        await edit(s, 'all', 'tags:\n  - draft\n  - house\n', '');
+        expect(await Promise.all(['one', 'renamed', 'all'].map(s.tags))).toEqual([['house'], ['final', 'house'], []]);
+        for (const slug of ['one', 'renamed', 'all']) expect(s.read(slug), slug).not.toContain('draft');
+      }), 120_000);
+
+      test('control: an edit of the text, an added tag and put_page keep every tag', () => env(async () => {
+        const s = await source({ text: note(['draft', 'house']), added: note(['draft', 'house']), put: note(['draft', 'house']) });
+        await edit(s, 'text', 'new fence', 'new gate');
+        await edit(s, 'added', '  - house\n', '  - house\n  - spring\n');
+        await s.call('put_page', { slug: 'put', expected_revision: await s.revision('put'), content: note(['house'], 'The garden needs a new gate.') });
+        expect(await Promise.all(['text', 'added', 'put'].map(s.tags))).toEqual([['draft', 'house'], ['draft', 'house', 'spring'], ['draft', 'house']]);
+      }), 120_000);
+    });
+  });
+}

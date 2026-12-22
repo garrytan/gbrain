@@ -69,7 +69,11 @@ function referenceAfterHold(s: SyncPathState): SyncClass {
     case 'FdP': case 'Fdp': {
       if (adoptable) return 'adopt';
       const keepDbWrite = !s.attested && s.record?.revision != null && s.keepDb && s.mode === 'committed' && s.dirty === 'clean';
-      return s.hold?.retried && !keepDbWrite && !s.attested && !s.dbOnly ? 'drift' : 'db_ahead';
+      if (s.hold?.retried && !keepDbWrite && !s.attested && !s.dbOnly) return 'drift';
+      // #13300: the page's own last write was in this file, and the clean checkout has the last imported bytes back.
+      const writtenHash = s.openWork || s.dbOnly ? null : s.attested?.hash ?? null;
+      const undone = writtenHash !== null && s.levelSha256 !== null && s.levelSha256 !== writtenHash && s.mode === 'committed' && (CLEAN.has(s.dirty) || s.dirty === 'deleted');
+      return undone ? 'drift' : 'db_ahead';
     }
     case 'fDP': case 'fdP': return adoptable ? 'adopt' : 'import';
     case 'fdp':
@@ -130,6 +134,9 @@ describe('rows (v3.2 §2.3)', () => {
     ['11 dirty unknown is never clean', { tree: 'B', level: 'B', dirty: 'unknown', diskOid: null }, 'dirty', false],
     ['11 dirty, published', { tree: 'B', level: 'B', dirty: 'staged', diskOid: 'C', published: true }, 'dirty', true],
     ['12 matched', {}, 'matched', true],
+    ['12 #13300 a write undone in its own file is held, not kept', { page: { live: true, revision: 'R2', originMatches: true }, attested: { hash: sha('B'), arm1: false } }, 'drift', false],
+    ['12 #13300 the same page while its write is still open', { page: { live: true, revision: 'R2', originMatches: true }, attested: { hash: sha('B'), arm1: false }, openWork: true }, 'db_ahead', true],
+    ['12 #13300 the same page over uncommitted bytes', { page: { live: true, revision: 'R2', originMatches: true }, attested: { hash: sha('B'), arm1: false }, dirty: 'modified' }, 'dirty', true],
     ['13 adopt by hash', { tree: 'B', level: 'B', levelSha256: 'h', attested: { hash: 'h', arm1: false } }, 'adopt', true],
     ['13 adopt by revision (arm 1, pre-PR 0 record)', { record: { blobOids: ['A'], revision: null, parserSame: true }, attested: { hash: null, arm1: true } }, 'adopt', true],
     ['14 reparse: parser changed on fileSame ∧ dbSame', { record: { blobOids: ['A'], revision: 'R1', parserSame: false } }, 'reparse', false],

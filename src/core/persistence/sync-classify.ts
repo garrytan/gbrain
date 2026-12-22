@@ -198,7 +198,7 @@ function firstMatch(s: SyncPathState, strict = false): Matched {
   return rest;
 }
 
-function afterHold(s: SyncPathState): Matched {
+function afterHold(s: SyncPathState, strict = false): Matched {
   const live = s.page?.live === true;
   const tombstone = s.page !== null && !s.page.live;
   const fileSame = s.level !== null && !!s.record && s.record.blobOids.includes(s.level);
@@ -259,6 +259,10 @@ function afterHold(s: SyncPathState): Matched {
       // database-side drift, whose import runs only when the file holds the page; otherwise it is held again. A pending door
       // write and a storage.db_only page keep the database copy, so their retried hold stays db_ahead.
       if (s.hold?.retried && !keepDbWrite && sub !== 'pending' && !s.dbOnly) return { cls: 'drift', settled: false, action: 'hold', side: 'database' };
+      // #13300: the page's last write was in this file, none of its work is open, and the clean checkout has the last imported
+      // bytes back: someone undid the write there (`git restore`) and the page still holds it.
+      const undone = !strict && !s.openWork && !s.dbOnly && s.mode === 'committed' && (CLEAN.has(s.dirty) || s.dirty === 'deleted') && !!s.attested?.hash && s.levelSha256 !== null && s.levelSha256 !== s.attested.hash;
+      if (undone) return { cls: 'drift', settled: false, action: 'hold', side: 'database' };
       return { cls: 'db_ahead', settled: true, action: keepDbWrite ? 'keep_db' : 'none', sub,
         ...(keepDbWrite ? { keepDbWrite: true as const } : {}), ...(s.episodeUnsatisfied && sub !== 'pending' ? { fullSkipped: true as const } : {}) };
     }
@@ -288,12 +292,12 @@ export function committedOnlyState(s: SyncPathState): SyncPathState {
  */
 function gitWins(s: SyncPathState): Matched {
   const verdict = gitVerdict(committedOnlyState(s));
-  const before = afterHold(s).cls;
+  const before = afterHold(s, true).cls;
   return verdict.cls === before ? verdict : { ...verdict, gitWins: before };
 }
 
 function gitVerdict(state: SyncPathState): Matched {
-  const rest = afterHold(state);
+  const rest = afterHold(state, true);
   const wins = (match: Matched): Matched => match;
   switch (rest.cls) {
     // G8a: a page no import record proves (legacy_unverified, typically the unknown side of a held drift) takes the commit too.
