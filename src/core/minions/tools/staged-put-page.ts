@@ -6,7 +6,7 @@
  * ledger (`subagent_tool_executions.input`) until the phase that submitted the job publishes it (cycle/patterns.ts), so no
  * row in `pages` and no commit in git exists before that publication. A failed check fails the tool call as put_page
  * would, so the child sees the refusal and a refused page is never staged. `replaces` in the output is the revision the
- * staged page may be published over (null: a new page).
+ * staged page may be published over; a new page has none.
  */
 import type { OperationContext } from '../../operations.ts';
 import { OperationError } from '../../ops/contract.ts';
@@ -44,5 +44,5 @@ export async function stagePutPage(ctx: OperationContext, params: Record<string,
     if (gate.verdict === 'reject') throw writeGateRejectedError(gate);
   }
   // The phase publishes the input's content; a type the active pack does not declare comes back normalized (page-input.ts).
-  return { status: 'staged', slug: admission.slug, source_id: admission.sourceId, replaces: stored?.revision ?? null, ...(content !== params.content ? { content } : {}) };
+  return { status: 'staged', slug: admission.slug, source_id: admission.sourceId, ...(stored ? { replaces: stored.revision } : {}), ...(content !== params.content ? { content } : {}) };
 }

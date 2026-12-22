@@ -83,7 +83,7 @@ for (const backend of testBackends()) describe(`[${backend}] patterns keep what 
     const tool = buildBrainTools({ engine: b.engine, config: { engine: b.engine.kind } as GBrainConfig, subagentId: 1, sourceId: 'default', allowedSlugPrefixes: [`${PREFIX}/*`], stageWrites: true })
       .find(t => t.name === 'brain_put_page')!;
     const stage = (input: Record<string, unknown>) => tool.execute({ slug: PATTERN, content: page(FOUND), ...input }, { engine: b.engine, jobId: 1, remote: true });
-    expect(await stage({})).toMatchObject({ status: 'staged', replaces: null });
+    expect(await stage({})).toEqual({ status: 'staged', slug: PATTERN, source_id: 'default' });
     await put(b, PATTERN, page(MINE));
     const read = await revision(b);
     await expect(stage({})).rejects.toMatchObject({ code: 'revision_required' });
