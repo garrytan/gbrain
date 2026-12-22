@@ -174,6 +174,8 @@ export interface ArchiveLedgerEntry {
   source?: string;
   /** Version of the redaction rules (built-in detectors and the user's patterns) the day was written under; backfill re-checks a day written under other rules. */
   redaction?: string;
+  /** Signature of the whole conversation's message identities at that time; backfill checks the finished days of one that has grown again. */
+  conversation?: string;
   held?: ArchiveHeld;
   /** A write the coordinator accepted and has not published: its request ids and the content hash it carries. */
   pending?: { requests: string[]; hash: string; complete: boolean };
@@ -823,6 +825,17 @@ function buildArchiveVoiceTurns(
     .map(l => ({ voice_ref: l.voice_ref, turn_id: l.turn_id, occurred_at: tsById.get(l.turn_id) ?? null }));
 }
 
+/** The days a run covers: the last few for `run`, the ones asked for in a backfill. */
+async function dayRange(engine: BrainEngine, opts: ArchiveRunOpts, today: string): Promise<{ from: string; to: string }> {
+  if (opts.mode === 'run') return { from: addDays(today, -(positiveInt(await engine.getConfig(ARCHIVE_RUN_WINDOW_KEY), DEFAULT_RUN_WINDOW_DAYS))), to: today };
+  if (!opts.from || !ARCHIVE_DAY_RE.test(opts.from) || (opts.to && !ARCHIVE_DAY_RE.test(opts.to))) {
+    const { opError } = await import('../ops/contract.ts');
+    throw opError('invalid_params', 'backfill needs --from YYYY-MM-DD (and an optional --to YYYY-MM-DD); nothing was read.',
+      'Run gbrain transcripts archive backfill --from 2026-01-01 --to 2026-01-31.');
+  }
+  return { from: opts.from, to: opts.to ?? today };
+}
+
 async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { enabled: boolean; sourceId: string; privacy: Privacy; signal?: AbortSignal }): Promise<ArchiveRunResult> {
   const dryRun = opts.dryRun === true;
   const now = opts.now ?? new Date();
@@ -843,20 +856,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   if (!tz.pinned && !dryRun) await engine.setConfig(PIN_PREFIX + sourceId, tz.timezone);
   const today = localDay(now.toISOString(), tz.timezone);
 
-  let from: string;
-  let to: string;
-  if (opts.mode === 'run') {
-    to = today;
-    from = addDays(today, -(positiveInt(await engine.getConfig(ARCHIVE_RUN_WINDOW_KEY), DEFAULT_RUN_WINDOW_DAYS)));
-  } else {
-    if (!opts.from || !ARCHIVE_DAY_RE.test(opts.from) || (opts.to && !ARCHIVE_DAY_RE.test(opts.to))) {
-      const { opError } = await import('../ops/contract.ts');
-      throw opError('invalid_params', 'backfill needs --from YYYY-MM-DD (and an optional --to YYYY-MM-DD); nothing was read.',
-        'Run gbrain transcripts archive backfill --from 2026-01-01 --to 2026-01-31.');
-    }
-    from = opts.from;
-    to = opts.to ?? today;
-  }
+  const { from, to } = await dayRange(engine, opts, today);
 
   const result = emptyResult(opts.mode, {
     enabled, dry_run: dryRun, source_id: sourceId, timezone: tz.timezone, write_mode: writeMode,
@@ -922,13 +922,15 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   const legacy = await legacyCovered(engine, configured);
   const covered = (harness: string, day: string) => legacy.has(harness + '.' + day) || legacy.has('*.' + day);
 
-  interface Item { entry: ArchiveScanEntry; hash: string; days: string[] }
+  interface Item { entry: ArchiveScanEntry; hash: string; conversation: string; days: string[] }
   const items: Item[] = [];
   const allDays = new Set<string>();
+  const newDays = new Set<string>(); // days with more to do than checking them again because their conversation has grown
   const inRange = (day: string) => day >= from && day <= to;
   const skipDeleted = await deletedDaySkipper(engine, { ledger, twin: configured === sourceId ? sourceId + '-owner' : configured, inRange, root: writeMode === 'repo' ? source.local_path : null, touched, write: !dryRun, result });
   for (const entry of scanned) {
     const hash = transcriptFullId(entry.conversationKey);
+    const conversation = daySignature(Object.values(entry.dayIds ?? {}).flat());
     const live: string[] = [];
     for (const day of entry.days.filter(d => inRange(d) && !skipDeleted({ harness: entry.harness, conversation_key_hash: hash, day: d }))) {
       if (covered(entry.harness, day)) {
@@ -938,17 +940,20 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       }
       const done = ledger.get(entry.harness + '.' + hash + '.' + day);
       const sig = entry.dayIds?.[day] ? daySignature(entry.dayIds[day]!) : undefined;
-      if (opts.mode === 'backfill' && done?.hash && !done.held && done.complete && day < today && sig && done.source === sig && done.redaction === redactionVersion) { result.unchanged++; continue; }
+      if (opts.mode === 'backfill' && done?.hash && !done.held && done.complete && day < today && sig && done.source === sig && done.redaction === redactionVersion) {
+        if (done.conversation === conversation) { result.unchanged++; continue; }
+      } else newDays.add(day);
       live.push(day);
       allDays.add(day);
     }
-    if (live.length) items.push({ entry, hash, days: live });
+    if (live.length) items.push({ entry, hash, conversation, days: live });
   }
   // A day held in the ledger for every conversation on it is retried on every backfill run without counting against
-  // the cap, and a day that fails during this run hands its slot to the next older day.
+  // the cap, and a day that fails during this run hands its slot to the next older day. Days only checked again come
+  // last, up to as many more.
   const heldDays = new Set([...allDays].filter(day => items.every(it => !it.days.includes(day) || !!ledger.get(it.entry.harness + '.' + it.hash + '.' + day)?.held)));
   const cap = opts.mode === 'backfill' ? positiveInt(await engine.getConfig(ARCHIVE_BACKFILL_CAP_KEY), DEFAULT_BACKFILL_DAYS_PER_RUN) : 0;
-  const ordered = [...allDays].filter(d => !heldDays.has(d)).sort().reverse();
+  const [ordered, recheck] = [true, false].map(isNew => [...allDays].filter(d => !heldDays.has(d) && newDays.has(d) === isNew).sort().reverse()) as [string[], string[]];
 
   const redact = opts.redact ?? ((s: ParsedSession) => redactSession(s, { patterns }));
   const pageCeiling = dryRun ? Math.floor(PAGE_MAX_BYTES * PAGE_CEILING_FILL) : await transcriptPageCeiling(engine);
@@ -961,8 +966,8 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     if (!dryRun) await writeLedger(engine, { ...(prior ?? {}), source_id: sourceId, harness: outcome.harness, conversation_key_hash: outcome.conversation_key_hash, day: outcome.day, held });
   };
 
-  let queued = 0;
-  const processRound = async (allowed: Set<string> | null) => { for (const { entry, hash, days } of items) {
+  let queued = 0; // days this run has moved on, so that a run always gets somewhere before its time limit stops it
+  const processRound = async (allowed: Set<string> | null) => { for (const { entry, hash, conversation, days } of items) {
     if (queued && pastDeadline()) break;
     const todo = [...(allowed ? days.filter(d => allowed!.has(d)) : days)].sort().reverse();
     if (todo.length === 0) continue;
@@ -1052,7 +1057,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       if (before?.hash === contentHash && !before.held && await pageExists(engine, sourceId, rendered.baseSlug)) {
         if (voiceLinks.length > 0) await upsertPageVoiceRefLinks(engine, { sourceId, slug: rendered.baseSlug, links: voiceLinks });
         outcome.status = 'unchanged';
-        if (before.redaction !== redactionVersion) await writeLedger(engine, { ...before, redaction: redactionVersion });
+        if (before.redaction !== redactionVersion || before.conversation !== conversation) { await writeLedger(engine, { ...before, redaction: redactionVersion, conversation }); queued++; }
         if (hold === 'release') await releaseOpenDayHold(engine, sourceId, rendered.parts.map(p => p.slug));
         if (embedLive) for (const part of rendered.parts) embedSlugs.add(part.slug);
         continue;
@@ -1069,7 +1074,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         harness: conv.harness,
         ...(redacted.session.meta.raw ? { raw: redacted.session.meta.raw } : {}),
         ...(voiceLinks.length > 0 ? { voiceLinks, voiceTurns } : {}),
-        ledger: { source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day, hash: contentHash, complete, slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages, ids, source: daySignature(ids), redaction: redactionVersion },
+        ledger: { source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day, hash: contentHash, complete, slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages, ids, source: daySignature(ids), redaction: redactionVersion, conversation },
         hold, ...(before ? { prior: before } : {}),
         staleSlugs: renamed.length ? renamed : Array.from({ length: Math.max(0, (before?.parts ?? 0) - rendered.parts.length) }, (_, i) => rendered.baseSlug + '-p' + (rendered.parts.length + i + 1)),
       });
@@ -1092,7 +1097,9 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       round = new Set(ordered.slice(next, next + Math.max(0, cap - good)));
       next += round.size;
     }
-    result.deferred_days = ordered.slice(next).sort();
+    const again = queued && pastDeadline() ? [] : recheck.splice(0, cap);
+    if (again.length) await processRound(new Set(again));
+    result.deferred_days = [...ordered.slice(next), ...recheck].sort();
   }
   } finally {
     snapshotPool.close();
