@@ -220,6 +220,38 @@ describe('service connect', () => {
     expect((await call(client, 'tracker__list_issues')).body.code).toBe('service_grants_invalid');
   });
 
+  function start(env: Record<string, string> = {}) {
+    const child = Bun.spawn([process.execPath, MAIN, '--user', 'alice-example', '--brain', 'brain-a', '--client', 'claude-code'],
+      { env: { PATH: process.env.PATH ?? '', HOME: home, GBRAIN_HOME: home, ...env }, stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });
+    const send = (message: object) => { child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`); };
+    send({ id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'one-shot', version: '0.0.0' } } });
+    send({ method: 'notifications/initialized' });
+    return { child, send };
+  }
+
+  test('a tool list still arrives when the client closes its input before the service answers', async () => {
+    writeGrants([grant()]);
+    tracker.setMode('slow_list');
+    const { child, send } = start();
+    send({ id: 2, method: 'tools/list' });
+    await child.stdin.end();
+    const answers = (await new Response(child.stdout).text()).trim().split('\n').map(line => JSON.parse(line));
+    expect(answers.find(a => a.id === 2)?.result.tools.map((t: { name: string }) => t.name)).toEqual(['tracker__list_issues', 'tracker__get_issue']);
+    expect(await child.exited).toBe(0);
+  });
+
+  test('with MCP_STDIO=1 it keeps running after its input ends, until it is told to stop', async () => {
+    writeGrants([grant()]);
+    const { child } = start({ MCP_STDIO: '1' });
+    try {
+      await child.stdout.getReader().read();
+      await child.stdin.end();
+      expect(await Promise.race([child.exited, Bun.sleep(1_000).then(() => 'running')])).toBe('running');
+      child.kill('SIGTERM');
+      expect(await child.exited).toBe(0);
+    } finally { child.kill('SIGKILL'); }
+  });
+
   test('it refuses to start without a user, a brain and a client', () => {
     expect(parsePrincipal(['--user', 'alice-example', '--brain', 'brain-a', '--client', 'codex'])).toEqual({ user: 'alice-example', brain: 'brain-a', client: 'codex' });
     expect(() => parsePrincipal(['--user', 'alice-example', '--client', 'codex'])).toThrow('--brain');

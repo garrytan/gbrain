@@ -149,11 +149,14 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
 
   const server = new Server({ name: 'gbrain-connect', version: VERSION }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, async () => {
+    pending++;
     try {
       return { tools: (await Promise.all([...grants().values()].map(list))).flat() };
     } catch (e) {
       log(`[gbrain-connect] ${e instanceof Refusal ? `${e.code}: ${e.message}` : 'internal_error'}`);
       return { tools: [] };
+    } finally {
+      pending--;
     }
   });
   server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {

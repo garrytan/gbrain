@@ -16,6 +16,9 @@ async function main(): Promise<void> {
   const { server, pendingCalls } = createServiceServer(parsePrincipal(process.argv.slice(2)));
   const exit = exitAfterStdoutDrains();
   let closing = false;
+  const mcpStdio = process.env.MCP_STDIO === '1';
+  // Under MCP_STDIO=1 the end of stdin is not a disconnect, and nothing else here keeps the process running.
+  const keepAlive = mcpStdio ? setInterval(() => {}, 1 << 30) : undefined;
   const triggers = installStdioShutdownTriggers({
     stdin: process.stdin, signals: process, exit, log: line => console.error(line), getParentPid: readLiveParentPid,
     setInterval: (fn, ms) => setInterval(fn, ms), clearInterval: h => clearInterval(h as ReturnType<typeof setInterval>), probeWatchdog: probeWatchdogAvailable,
@@ -24,9 +27,10 @@ async function main(): Promise<void> {
       if (closing) return;
       closing = true;
       triggers.stopWatchdog();
+      clearInterval(keepAlive);
       void server.close().finally(() => exit(0));
     },
-    isShuttingDown: () => closing, pendingRpcs: pendingCalls, eofDrainMs: resolveEofDrainMs(), mcpStdio: process.env.MCP_STDIO === '1', logPrefix: '[gbrain-connect]',
+    isShuttingDown: () => closing, pendingRpcs: pendingCalls, eofDrainMs: resolveEofDrainMs(), mcpStdio, logPrefix: '[gbrain-connect]',
   });
   await server.connect(mcpStdioTransport());
 }
