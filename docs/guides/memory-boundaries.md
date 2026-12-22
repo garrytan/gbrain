@@ -586,9 +586,18 @@ What one purge does, in one transaction:
   could never read the purged fact, so a member who saves matching text learns
   that a purge exists.
 
-On a terminal the CLI prints the dry-run receipt and asks you to type the
-fact's 8-character token; without a terminal it needs `--yes` and
-`--request-id`. `--match "<text>"` lists candidate ids and never purges.
+**The dry run lists everything the purge would delete.** "The same claim"
+ignores capitals and punctuation, so purging `Clock drift was -5ms` also
+deletes `Clock drift was 5ms`. Under "Would delete", a fact with the same text
+says so and one that differs is printed in full; the pages it would edit follow.
+Rows that match in those pages' saved versions go too.
+
+On a terminal the CLI prints that dry run and asks you to type the fact's
+8-character token. Without a terminal it needs `--yes`, `--request-id` and
+`--expect` with the revision the dry run printed; the dry run prints the whole
+command. If anything it would delete changed since, the purge refuses with
+`revision_conflict` (exit 3) and deletes nothing: show the new dry run and ask
+again. `--match "<text>"` lists candidate ids and never purges.
 `--status --request-id <id>` reports completion: `committed` (effects such as
 the file rewrite still running, exit 10), `complete` (exit 0) or `incomplete`
 (an effect failed or a swept store still holds the claim, exit 75; retry with

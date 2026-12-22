@@ -730,8 +730,8 @@ describe('issue #12501: fact-purge replay chunks & request intent redaction (PGL
           [SOURCE, targetSlug, SECRET_CLAIM],
         );
         expect(aliceRow).toBeDefined();
-        const dry = await purgeOp.handler(b.ctx, { id: Number(aliceRow!.id), dry_run: true }) as { confirm_token: string };
-        await purgeOp.handler(b.ctx, { id: Number(aliceRow!.id), confirm: dry.confirm_token, reason: 'purge alice claim' });
+        const dry = await purgeOp.handler(b.ctx, { id: Number(aliceRow!.id), dry_run: true }) as { confirm_token: string; expected_revision: string };
+        await purgeOp.handler(b.ctx, { id: Number(aliceRow!.id), confirm: dry.confirm_token, expected_revision: dry.expected_revision, reason: 'purge alice claim' });
       });
 
       const into = join(fb.home, 'restored-unbacked-holding');

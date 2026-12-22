@@ -8243,7 +8243,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "dry_run": {
         "type": "boolean",
-        "description": "Return the receipt with would-remove counts and the confirmation token; changes nothing."
+        "description": "List what the purge would delete (would_delete, would_edit_pages) with counts, the confirmation token and expected_revision; changes nothing."
       },
       "confirm": {
         "type": "string",
@@ -8251,7 +8251,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "expected_revision": {
         "type": "string",
-        "description": "The expected_revision from the dry run; refuses when the target set changed since."
+        "description": "Required to purge: the expected_revision from the dry run the user saw; refuses when what it would delete changed since."
       },
       "match": {
         "type": "string",
