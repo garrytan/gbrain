@@ -372,6 +372,7 @@
         "relay",
         "remote",
         "repair",
+        "report",
         "resolvers",
         "retrieval-upgrade",
         "routing-eval",

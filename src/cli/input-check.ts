@@ -95,3 +95,9 @@ export function assertWholeCharacters(raw: Uint8Array, label: string, requestId?
   throw opError('input_mismatch', `${label} ends in the middle of a character. Nothing was saved.`,
     `The text was probably cut short before gbrain read it all. Send the whole text again${typeof requestId === 'string' ? ` with the same request ID (${requestId}); it is still unused` : ''}.`);
 }
+
+/** Both checks: the text the caller named, and no character cut at its end. */
+export function assertWholeText(expect: InputExpectation | null | undefined, raw: Uint8Array, label: string, requestId?: unknown): void {
+  assertExpectedInput(expect, raw, label, requestId);
+  assertWholeCharacters(raw, label, requestId);
+}

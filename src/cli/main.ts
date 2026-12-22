@@ -12,7 +12,7 @@ installSigchldHandler();
 import { readFileSync, existsSync, unlinkSync } from 'fs';
 import { resolveCallerPath } from '../core/caller-path.ts';
 import { readStdinBounded as readStdinPayload } from '../core/interaction.ts';
-import { assertExpectedInput, assertWholeCharacters, inlineExpectationError, takeInputExpectation, type InputExpectation } from './input-check.ts';
+import { assertWholeText, inlineExpectationError, takeInputExpectation, type InputExpectation } from './input-check.ts';
 import { spawn } from '../core/spawn.ts';
 import {
   readUpdateCache,
@@ -562,14 +562,11 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
   // the routing seam below can decide local-vs-remote without paying a
   // PGLite migration replay on thin-client installs. The arg parser, image transform and required-param
   // check are engine-free, so they run outside the engine try/catch. Wave B: put --file runs first (cli/commands/append.ts).
-  let expect: InputExpectation | null = null;
-  let fromFile = false;
+  let expect: InputExpectation | null = null, fromFile = false;
   if (op.name === 'put_page') {
     try { ({ expect, rest: subArgs } = takeInputExpectation(subArgs)); } catch (error) { exitCliError(error, command); }
-    if (subArgs.some(a => /^--file(=|$)/.test(a))) {
-      if (await (await import('./commands/append.ts')).runPutFile(op, subArgs, { parse: parseOpArgs, connect: () => connectEngine({ readOnly: false }), format: formatResult, expect })) return;
-      fromFile = true; // its text is now put's content argument, already checked
-    }
+    fromFile = subArgs.some(a => /^--file(=|$)/.test(a)); // runPutFile checks the file's text and passes it on as put's content argument
+    if (fromFile && await (await import('./commands/append.ts')).runPutFile(op, subArgs, { parse: parseOpArgs, connect: () => connectEngine({ readOnly: false }), format: formatResult, expect })) return;
   }
   const params = op.name === 'edit_page' ? await (await import('./edit-file-args.ts')).parseEditOpArgs(op, subArgs, parseOpArgs, command) : parseOpArgs(op, subArgs);
 
@@ -1240,13 +1237,7 @@ export async function applyStdinParam(
     const read = await readStdinPayload({ maxBytes: Infinity, raw: true }); // no byte cap: the page-ceiling check below has its own message
     if (read.kind !== 'data' && read.kind !== 'empty') return; // no input arrived — let the required-param check fail fast
     const content = read.kind === 'data' ? read.text : '';
-    if (op.name === 'put_page') {
-      try {
-        const raw = read.kind === 'data' ? read.raw! : new Uint8Array();
-        assertExpectedInput(expect, raw, 'stdin', params.request_id);
-        assertWholeCharacters(raw, 'stdin', params.request_id);
-      } catch (error) { exitCliError(error, op.cliHints.name ?? op.name); }
-    }
+    if (op.name === 'put_page') try { assertWholeText(expect, read.kind === 'data' ? read.raw! : new Uint8Array(), 'stdin', params.request_id); } catch (error) { exitCliError(error, op.cliHints.name ?? op.name); }
     // #2822: empty/whitespace-only stdin is NO input, not a real value. A CI
     // step's `< /dev/null`, an agent harness's empty pipe, or a botched
     // redirect used to land '' in the param and flow into a destructive
@@ -2844,14 +2835,6 @@ const OP_HELP_EXAMPLES: Record<string, string[]> = {
   ],
 };
 
-const PUT_INPUT_HELP = `  --file                     Read the page from a file instead of stdin.
-  --expect-bytes N           Save only if the text read is exactly N bytes.
-  --expect-sha256 HEX        Save only if the text read has this SHA-256.
-
-A sender that dies partway closes the pipe like one that finished. Without
---expect-bytes or --expect-sha256, put cannot tell and saves the part it got.
-With either, it saves nothing, and the same --request-id works for the retry.`;
-
 export function printOpHelp(op: OperationMeta, invokedName?: string) {
   const positional = (op.cliHints?.positional || []).map(p => `<${p}>`).join(' ');
   // v114 (#1941): when invoked via an alias (e.g. `gbrain link-add --help`),
@@ -2873,7 +2856,7 @@ export function printOpHelp(op: OperationMeta, invokedName?: string) {
       const prefix = isPos ? `  <${key}>` : `  --${key.replace(/_/g, '-')}`;
       console.log(`${prefix.padEnd(28)} ${def.description || ''}${req}`);
     }
-    if (op.name === 'put_page') console.log(PUT_INPUT_HELP);
+    if (op.name === 'put_page') console.log(require('./help/put-input.ts').PUT_INPUT_HELP);
     if (op.name === 'edit_page') console.log("  --edits-file               Read edits JSON array from file or '-' for stdin.\n  --section-file             Read section JSON object from file or '-' for stdin.");
   }
   const examples = OP_HELP_EXAMPLES[op.name];
