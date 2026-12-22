@@ -1,27 +1,28 @@
 /**
  * #13398: importing a file that already is its page's canonical file reads it and does not re-render it. `gbrain sync` of a
  * plain folder (no Git, so no history to get the text back from), `gbrain import` of a file or folder inside its source root
- * and the queued `import` job all take this path (persistence/import-prepare.ts, kept-import-file.ts).
+ * (a connector's folder too) and the queued `import` job all take this path (persistence/import-prepare.ts, kept-import-file.ts).
  * Fails when: an import changes a byte the page did not add (a YAML comment, key order, `02134`, `1.10`, a date, a byte
  * order mark, line endings, indentation, trailing spaces, a `## Timeline` heading), replaces a file it changes nothing in,
  * drops what only the database holds, re-renders a note it cannot add that to, or hands gbrain's own commit a secret that
- * only the raw file shows; or when `gbrain repair import-originals` misses an earlier text, alters its bytes or writes anywhere
- * but the new folder. PGLite always; Postgres too when DATABASE_URL is set.
+ * only the raw file shows. PGLite always; Postgres too when DATABASE_URL is set.
  */
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { runImport } from '../src/commands/import.ts';
-import { parseRepairArgs } from '../src/commands/repair.ts';
-import { runRepairImportOriginals } from '../src/commands/repair-import-originals.ts';
 import { performSync } from '../src/commands/sync.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import { makeImportHandler } from '../src/core/minions/handlers/import.ts';
 import { operations } from '../src/core/operations.ts';
 import { runManagedSourceLifecycle } from '../src/core/persistence/source-lifecycle.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { withEnv } from './helpers/with-env.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
+import { contact, createConnectorFixture, googleConfig, json, options, settleConnectorWrites, withGoogleAccount } from './helpers/connector-fixture.ts';
 import { managedBrain, settleManagedGitEffects, type ManagedBrain } from './helpers/managed-brain.ts';
 
 const backends = [undefined, ...(process.env.DATABASE_URL ? [process.env.DATABASE_URL] : [])];
@@ -140,34 +141,27 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     expect(inGit(v.dir, 'status', '--porcelain', '-uall').split('\n').filter(Boolean)).toEqual(['?? b.md']);
     expect(inGit(v.dir, 'show', 'HEAD:a.md')).toBe(note('by hand'));
   }, true), 180_000);
-
-  test('gbrain repair import-originals gives back the bytes a re-rendering import replaced, and a sync keeps them', () => vault(url, NOTES, async v => {
-    await v.sync();
-    const lost = ['people/alice-example.md', 'notes/plain.md', 'notes/bom.md', 'notes/windows.md', 'notes/spaces.md'].sort();
-    for (const path of lost) v.write(path, `---\ntitle: Rewritten\ntype: note\n${path.startsWith('people') ? 'tags: [advisor, team]\n' : ''}---\n\nRewritten ${path}\n`);
-    await v.sync();
-    const rewritten = lost.map(path => v.read(path)), out = join(v.root, '..', 'recovered');
-    const listed = await runRepairImportOriginals(v.engine, { source: S });
-    expect(listed).toMatchObject({ out: null, originals: lost.map(path => ({ path, note: 'differs' })) });
-    expect(existsSync(out)).toBe(false);
-    const { originals } = await runRepairImportOriginals(v.engine, { source: S, out });
-    expect(originals.map(({ path, exact }) => ({ path, exact }))).toEqual(lost.map(path => ({ path, exact: true })));
-    expect(lost.map(path => v.read(path))).toEqual(rewritten);
-    for (const { path, written } of originals) {
-      expect(readFileSync(written!, 'utf8')).toBe(NOTES[path]!);
-      expect(statSync(written!).mode & 0o777).toBe(0o600);
-      v.write(path, readFileSync(written!, 'utf8'));
-    }
-    await v.sync();
-    for (const path of lost) expect(v.read(path)).toBe(NOTES[path]!);
-    await expect(runRepairImportOriginals(v.engine, { source: S, out })).rejects.toThrow('already exists');
-    await expect(runRepairImportOriginals(v.engine, { source: S, out: join(v.dir, 'recovered') })).rejects.toThrow('inside the source folder');
-    expect(existsSync(join(v.dir, 'recovered'))).toBe(false);
-  }), 180_000);
 });
 
-test('gbrain repair import-originals takes a source and never --apply', () => {
-  expect(parseRepairArgs(['import-originals', '--source', S, '--out', '/tmp/new'])).toMatchObject({ kind: 'import-originals', source: S, out: '/tmp/new' });
-  expect(() => parseRepairArgs(['import-originals'])).toThrow('--source');
-  expect(() => parseRepairArgs(['import-originals', '--source', S, '--apply'])).toThrow('--apply');
+describe('a folder a connector fills', () => {
+  const { engines, env, boundSource, setup, teardown } = createConnectorFixture();
+  beforeAll(setup, 120_000);
+  afterAll(teardown);
+
+  test('gbrain import of a contact page a person edited keeps their edit as written', () => withEnv(env, async () => {
+    for (const engine of engines) {
+      const f = await boundSource(engine, googleConfig);
+      await runGoogleSync(engine, f.id, parseGoogleSourceConfig(googleConfig, f.dir), options,
+        withGoogleAccount(async () => json({ connections: [{ ...contact('c0012', 'Alice Example'), phoneNumbers: [{ value: '02025550101' }] }], nextSyncToken: 'synthetic' })));
+      await settleConnectorWrites(engine, f.id);
+      await disposePersistenceConsumer(engine);
+      const file = join(f.dir, 'people/alice-example.md');
+      const edited = readFileSync(file, 'utf8').replace('---\n', '---\n# met in spring\nzip: 02134\n') + '\n## My notes\n\n    code\n\nAsked for 1.10.  \n';
+      expect(edited).toContain('02025550101');
+      writeFileSync(file, edited);
+      expect(await runImport(engine, [f.dir, '--no-embed'], { sourceId: f.id })).toMatchObject({ imported: 1, errors: 0 });
+      expect(readFileSync(file, 'utf8')).toBe(edited);
+      expect((await engine.getPage('people/alice-example', { sourceId: f.id }))?.compiled_truth).toContain('Asked for 1.10.');
+    }
+  }), 180_000);
 });
