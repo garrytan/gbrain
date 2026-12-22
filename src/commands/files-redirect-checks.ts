@@ -1,6 +1,6 @@
 /** What `gbrain files redirect` and `gbrain files clean` check before they delete a file: that nothing without another copy gets lost. */
 import { randomBytes } from 'crypto';
-import { linkSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync } from 'fs';
+import { closeSync, fsyncSync, linkSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync } from 'fs';
 import { basename, dirname, join } from 'path';
 import type { StorageBackend, StorageConfig } from '../core/storage.ts';
 import { hashStoredObject, StorageAlreadyExistsError } from '../core/storage.ts';
@@ -64,6 +64,19 @@ export function readRedirectPointer(filePath: string): { content: string; fields
   return (fields.storage_path && fields.target) || (fields.path && fields.moved_to) ? { content, fields } : null;
 }
 
+/** Writes what a program changed in memory to disk, because until then a further change there doesn't show in the file's times. */
+function flushFile(path: string): void {
+  if (!lstatSync(path).isFile()) return;
+  const fd = openSync(path, 'r');
+  try {
+    fsyncSync(fd);
+  } catch (error) {
+    if (process.platform !== 'win32') throw error; // Windows can't flush through a handle that only reads.
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** Differs after every write to a file, also one through a handle that was opened earlier. */
 const versionOf = (path: string): string => { const { dev, ino, size, mtimeNs, ctimeNs } = lstatSync(path, { bigint: true }); return [dev, ino, size, mtimeNs, ctimeNs].join(':'); };
 const placeOf = (path: string): string => { const { dev, ino } = statSync(path, { bigint: true }); return `${dev}:${ino}`; };
@@ -101,6 +114,7 @@ export function removeCheckedFile(path: string, isChecked: (movedTo: string) => 
   const movedTo = join(dirname(path), `${name}.gbrain-${randomBytes(8).toString('hex')}`);
   renameSync(path, movedTo);
   try {
+    flushFile(movedTo);
     const before = versionOf(movedTo);
     if (isChecked(movedTo) && versionOf(movedTo) === before) {
       unlinkSync(movedTo);
@@ -158,7 +172,12 @@ export function replaceWithPointer(filePath: string, isStored: (movedTo: string)
   if (pointer !== null && !writeNewFile(pointerPath, pointer)) return `another program just wrote ${pointerPath}, and the pointer would overwrite it`;
   const keptAt = removeCheckedFile(filePath, movedTo => lstatSync(movedTo).isFile() && isStored(movedTo));
   if (keptAt === null) return null;
-  const pointerReason = pointer === null ? null : removeCheckedPointer(pointerPath, pointer);
+  let pointerReason: string | null = null;
+  try {
+    if (pointer !== null) pointerReason = removeCheckedPointer(pointerPath, pointer);
+  } catch (error) {
+    pointerReason = error instanceof Error ? error.message : String(error);
+  }
   return `another program changed it while its stored file was checked${keptAt === filePath ? '' : `. That file is now ${keptAt}`}${pointerReason === null ? '' : `. Its pointer stays too: ${pointerReason}`}`;
 }
 
@@ -196,12 +215,15 @@ function storedFileCheck({ storage, storageConfig: config }: OpenStorage) {
 export function restoreCheck(open: OpenStorage) {
   const isStored = storedFileCheck(open);
   return async (pointerPath: string, content: string, storagePath: string, hasHash: boolean): Promise<{ refuse: string } | { keep: string | null }> => {
-    if (await isStored(pointerPath)) return { refuse: 'it lies in your storage folder, or a link in there leads to it, so it is a stored file itself' };
     const pointer = readRedirectPointer(pointerPath);
     const isPointer = pointer?.content === content;
     if (!isPointer) return hasHash ? { keep: 'it holds more than one pointer\'s own fields' } : { refuse: 'it isn\'t a plain gbrain pointer and has no hash, so it may be a file of your own' };
-    const isSure = hasHash || pointsHere(pointer.fields, open.storageConfig, storagePath);
-    return { keep: isSure ? null : 'it names other storage and has no hash, so the restored file may be another one' };
+    if (!hasHash && !pointsHere(pointer.fields, open.storageConfig, storagePath)) return { keep: 'it names other storage and has no hash, so the restored file may be another one' };
+    try {
+      return { keep: await isStored(pointerPath) ? 'it lies in your storage folder, or a link in there leads to it, so it is a stored file itself' : null };
+    } catch (error) {
+      return { keep: `part of your storage folder could not be read, so it may be a stored file itself: ${error instanceof Error ? error.message : String(error)}` };
+    }
   };
 }
 

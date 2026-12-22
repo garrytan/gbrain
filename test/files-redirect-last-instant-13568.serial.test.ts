@@ -20,10 +20,13 @@ let linkWorks = true;
 let onRead: ((fd: number) => void) | null = null;
 let onOpen: ((path: string, fd: number) => void) | null = null;
 let onWrite: ((fd: number) => void) | null = null;
+let onCall: ((call: 'chmod' | 'fsync', fd: number) => void) | null = null;
 const mocked = {
   ...real,
   openSync: (path: string, ...rest: [number, number?]) => { const fd = real.openSync(path, ...rest); onOpen?.(path, fd); return fd; },
   writeSync: (fd: number, ...rest: unknown[]) => { onWrite?.(fd); return (real.writeSync as (...a: unknown[]) => number)(fd, ...rest); },
+  fchmodSync: (fd: number, mode: number) => { real.fchmodSync(fd, mode); onCall?.('chmod', fd); },
+  fsyncSync: (fd: number) => { onCall?.('fsync', fd); real.fsyncSync(fd); },
   readSync: (fd: number, ...rest: unknown[]) => { const size = (real.readSync as (...a: unknown[]) => number)(fd, ...rest); onRead?.(fd); return size; },
   unlinkSync: (path: string) => { before(path); real.unlinkSync(path); },
   renameSync: (from: string, to: string) => { before(from, to); real.renameSync(from, to); },
@@ -46,7 +49,7 @@ beforeEach(async () => {
   real.writeFileSync(join(root, 'home/.gbrain/config.json'), JSON.stringify({ engine: 'pglite', storage: { backend: 'local', bucket: 'brain-files', localPath: join(root, 'store') } }));
   real.writeFileSync(photo, 'version 1');
   otherProgram = null;
-  onRead = onOpen = onWrite = null;
+  onRead = onOpen = onWrite = onCall = null;
   linkWorks = true;
   expect((await files('mirror', dir)).exit).toBe(0);
 });
@@ -175,8 +178,45 @@ test('restore keeps a pointer that is itself a stored file', async () => {
   const stored = join(root, 'store/kept.redirect.yaml');
   const text = notes()['photo.txt.redirect.yaml']!;
   real.writeFileSync(stored, text);
-  expect((await files('restore', join(root, 'store'))).exit).toBe(1);
-  expect(real.readFileSync(stored, 'utf-8')).toBe(text);
+  const { exit, out } = await files('restore', join(root, 'store'));
+  expect({ exit, stored: real.readFileSync(stored, 'utf-8') }).toEqual({ exit: 0, stored: text });
+  expect(out).toContain('kept.redirect.yaml: it lies in your storage folder');
+});
+
+test('restore still restores, and keeps the pointer, when a part of the storage folder cannot be read', async () => {
+  expect((await files('redirect', dir)).exit).toBe(0);
+  real.symlinkSync('round', join(root, 'store/round'));
+  const { exit, out } = await files('restore', dir);
+  expect({ exit, notes: Object.keys(notes()).sort() }).toEqual({ exit: 0, notes: ['photo.txt', 'photo.txt.redirect.yaml'] });
+  expect(out).toContain('could not be read');
+});
+
+for (const [name, at] of [['before the copy starts', 'chmod'], ['before the copy fails', 'fsync']] as const) {
+  test(`restore on a disk without hard links keeps what another program writes into the new file ${name}`, async () => {
+    expect((await files('redirect', dir)).exit).toBe(0);
+    linkWorks = false;
+    let final: number | null = null;
+    onOpen = (path, fd) => { if (path === photo && final === null) final = fd; };
+    onCall = (call, fd) => {
+      if (call !== at || fd !== final) return;
+      onCall = null;
+      real.writeFileSync(photo, 'my only copy');
+      if (at === 'fsync') throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+    };
+    const { exit } = await files('restore', dir);
+    expect(onCall).toBeNull();
+    expect({ exit, photo: notes()['photo.txt'], pointer: 'photo.txt.redirect.yaml' in notes() }).toEqual({ exit: 1, photo: 'my only copy', pointer: true });
+  });
+}
+
+test('a file is flushed to disk before it is checked, so a later change in memory shows', async () => {
+  const calls: string[] = [];
+  let moved: number | null = null;
+  onOpen = (path, fd) => { if (path.startsWith(`${photo}.gbrain-`)) moved = fd; };
+  onCall = (call, fd) => { if (fd === moved) calls.push(call); };
+  onRead = fd => { if (fd === moved) calls.push('read'); };
+  expect((await files('redirect', dir)).exit).toBe(0);
+  expect(calls.slice(0, 2)).toEqual(['fsync', 'read']);
 });
 
 test('without another program redirect leaves only its pointer and restore only the file', async () => {
