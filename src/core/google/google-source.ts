@@ -57,10 +57,9 @@ import {
 } from './google-clients.ts';
 import { GbrainioGmailReader } from './gbrainio-gmail.ts';
 import { applyTierFrontmatter, classifyThreadTier, entryHash, isPrivateThread, type IngestTier, type PrivateSenders } from './ingest-tiers.ts';
-import { renderThreadPage, threadRelPath, withPrivateVisibility } from './google-render.ts';
-import { isPrivatePage } from '../search/private-visibility.ts';
+import { renderThreadPage, threadRelPath, withStoredAccess } from './google-render.ts';
 import { gmailRedactionOn, redactThreadBodies } from './gmail-redact.ts';
-import { gmailHiddenRecordSql, releaseHiddenGmailPages, showsRemovedMail, threadPagePath, threadPages, type ThreadPage } from './hidden-pages.ts';
+import { googleHiddenRecordSql, holdHiddenGmailPages, mayShowRemovedMail, releaseHiddenGmailPages, showsRemovedMail, threadPagePath, threadPages, type ThreadPage } from './hidden-pages.ts';
 import { OperationError } from '../ops/contract.ts';
 import {
   ALL_GOOGLE_SERVICES,
@@ -229,14 +228,15 @@ const BACKFILL_BATCH_THREADS = 25;
  */
 async function hideThreadPages(deps: GoogleSyncDeps, thread: GmailThreadData, fetched: GmailThreadData, pages: ThreadPage[], activePack: ActivePack, summary: GoogleSyncSummary): Promise<number> {
   const live = pages.filter((p) => p.state === 'live');
-  const kept = pages.filter((p) => p.state === 'kept');
+  const hidden = pages.filter((p) => p.state === 'hidden');
   const left = (p: ThreadPage) => thread.messages.length === 0 || (!p.added && showsRemovedMail(p, thread));
-  await releaseHiddenGmailPages(deps.engine, deps.sourceId, kept.filter(left).map((p) => p.slug));
+  await releaseHiddenGmailPages(deps.engine, deps.sourceId, hidden.filter(left).map((p) => p.slug));
+  await holdHiddenGmailPages(deps.engine, deps.sourceId, hidden.filter((p) => !left(p)).map((p) => p.slug));
   const redacted = thread.messages.some((m, i) => m.bodyText !== fetched.messages[i]?.bodyText);
-  for (const p of [...live, ...kept]) {
-    if (left(p) || !(redacted || showsRemovedMail(p, thread)) || !await rewriteForHiding(deps, thread, p, activePack)) continue;
+  for (const p of [...live, ...hidden]) {
+    if (left(p) || !(redacted || mayShowRemovedMail(p, thread)) || !await rewriteForHiding(deps, thread, p, activePack)) continue;
     noteRemovedMail(summary, p, thread);
-    if (p.state === 'kept') await hidePages(deps, [{ ...p, mailInGmail: true }]);
+    if (p.state === 'hidden') await hidePages(deps, [{ ...p, mailInGmail: true }]);
   }
   return hidePages(deps, live.map((p) => ({ ...p, mailInGmail: !left(p) })));
 }
@@ -249,8 +249,7 @@ function noteRemovedMail(summary: GoogleSyncSummary, page: ThreadPage | undefine
 async function rewriteForHiding(deps: GoogleSyncDeps, thread: GmailThreadData, page: ThreadPage, activePack: ActivePack): Promise<boolean> {
   const rendered = renderThreadPage(thread, undefined, { noise: true });
   if (!rendered) return false;
-  let markdown = applyTierFrontmatter(rendered.markdown, 'record');
-  if (isPrivatePage(page)) markdown = withPrivateVisibility(markdown);
+  const markdown = withStoredAccess(applyTierFrontmatter(rendered.markdown, 'record'), [page]);
   const summary = { pagesAffected: [] as string[], added: 0, modified: 0, chunksCreated: 0 } as unknown as GoogleSyncSummary;
   try {
     return await importRendered(deps, threadPagePath([page], rendered.relPath, thread), markdown, activePack, summary, new Set(),
@@ -331,7 +330,9 @@ async function processThread(
     markdown = applyTierFrontmatter(markdown, tier);
   }
   const relPath = threadPagePath(saved, rendered.relPath, thread);
-  if (saved.some((p) => isPrivatePage(p))) markdown = withPrivateVisibility(markdown);
+  // The limits of the pages it replaces; a hidden one's only when there is no live one, which its owner may have opened since.
+  const live = saved.filter((p) => p.state === 'live');
+  markdown = withStoredAccess(markdown, live.length > 0 ? live : saved);
   const importOut: { pendingWriteId?: string } = {};
   const slug = await importRendered(deps, relPath, markdown, activePack, summary, countedSlugs,
     { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) }, undefined, importOut);
@@ -1030,7 +1031,7 @@ async function reconcileGmailDeletes(
   const liveThreads = new Set(ids.map((m) => m.threadId));
   const rows = await deps.engine.executeRaw<{ slug: string; source_path: string | null; frontmatter: unknown; live: boolean }>(
     `SELECT slug, source_path, frontmatter, deleted_at IS NULL AS live FROM pages p WHERE source_id = $1 AND slug LIKE 'emails/%'
-       AND (deleted_at IS NULL OR EXISTS (SELECT 1 FROM op_checkpoints ghp WHERE ${gmailHiddenRecordSql('p')}))`,
+       AND (deleted_at IS NULL OR EXISTS (SELECT 1 FROM op_checkpoints ghp WHERE ${googleHiddenRecordSql('p')}))`,
     [deps.sourceId],
   );
   const stale: Array<{ slug: string; source_path: string | null; live: boolean }> = [];

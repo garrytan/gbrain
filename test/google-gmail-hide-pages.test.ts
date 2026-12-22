@@ -24,6 +24,8 @@ import { printSyncResult } from '../src/commands/sync.ts';
 import { purgeStaleCheckpoints } from '../src/core/op-checkpoint.ts';
 import { enableBeliefLedger } from '../src/core/belief/coverage.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
+import { currentCallerAccess, withCallerAccess, type CallerAccess } from '../src/core/search/private-visibility.ts';
+import * as gmailHistory from '../src/core/google/gmail-history.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { createConnectorFixture, googleConfig, json, options, settleConnectorWrites, withGoogleAccount } from './helpers/connector-fixture.ts';
 
@@ -50,6 +52,38 @@ const m2 = (over: Partial<Msg> = {}): Msg => ({ id: M2, from: ALICE, to: GROUP, 
 type Mode = 'managed' | 'unmanaged';
 type Access = 'direct' | 'gbrainio';
 interface Row { slug: string; source_path: string | null; deleted_at: unknown; compiled_truth: string; visibility: string | null; revision: string }
+
+/** Reads of the source's pages `where` matches, and what a person can add to one. */
+function pageTools(engine: BrainEngine, mode: Mode, f: { id: string; dir: string }, where: string, param: string) {
+  const rows = () => engine.executeRaw<Row>(
+    `SELECT slug, source_path, deleted_at, compiled_truth, frontmatter->>'visibility' AS visibility, knowledge_revision AS revision
+       FROM pages WHERE source_id=$1 AND ${where} ORDER BY slug`, [f.id, param]);
+  const live = async () => (await rows()).filter((r) => !r.deleted_at);
+  const only = async () => { const l = await live(); expect(l).toHaveLength(1); return l[0]!; };
+  const fileText = (r: Row) => { const p = join(f.dir, r.source_path ?? ''); return existsSync(p) ? readFileSync(p, 'utf8') : null; };
+  const ctx = (remote: boolean) => ({ engine, config: { engine: engine.kind }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote, sourceId: f.id }) as unknown as OperationContext;
+  const revision = async (slug: string) => (await engine.readPageSnapshot(slug, { sourceId: f.id, includeDeleted: true }))?.revision;
+  const op = async (name: string, params: Record<string, unknown>, remote = false) =>
+    operationsByName[name]!.handler(ctx(remote), { ...params, source_id: f.id, expected_revision: await revision(String(params.slug)) });
+  /** What a person can add to a saved page: a fact, a tag, a dated entry. */
+  const addToPage = async (slug: string, remote = false) => {
+    await writeSingleFact(engine, f.id, { fact: 'The owner prefers tulips', kind: 'preference', entity: slug, visibility: 'private', provenance: 'user said', remote: false } as never);
+    await op('add_tag', { slug, tag: 'keep-me' }, remote);
+    await op('add_timeline_entry', { slug, date: '2026-05-01', summary: 'Planted the beds' }, remote);
+  };
+  const expectAdditions = async (slug: string, inFile = true) => {
+    const [page] = (await live()).filter((r) => r.slug === slug);
+    expect(page?.compiled_truth).toContain('tulips');
+    const facts = await engine.executeRaw<{ slug: string }>("SELECT source_markdown_slug AS slug FROM facts WHERE source_id=$1 AND expired_at IS NULL AND fact LIKE '%tulips%'", [f.id]);
+    expect(facts).toEqual([{ slug }]);
+    expect(await engine.getTags(slug, { sourceId: f.id })).toContain('keep-me');
+    expect((await engine.getTimeline(slug, { sourceId: f.id })).map((e) => e.summary)).toContain('Planted the beds');
+    expect((await engine.readPageSnapshot(slug, { sourceId: f.id }))!.page.timeline).toContain('Planted the beds');
+    if (inFile) expect(fileText(page!)).toContain('tulips');
+    if (inFile && mode === 'managed') expect(fileText(page!)).toContain('Planted the beds');
+  };
+  return { ctx, rows, live, only, fileText, op, addToPage, expectAdditions };
+}
 
 /** One source over an in-memory mailbox; `mail` is what Gmail shows now. */
 async function mailbox(engine: BrainEngine, mode: Mode, mail: Msg[], opts: { tiers?: boolean; access?: Access } = {}) {
@@ -109,34 +143,7 @@ async function mailbox(engine: BrainEngine, mode: Mode, mail: Msg[], opts: { tie
     if (mode === 'managed') await settleConnectorWrites(engine, f.id);
     return result;
   };
-  const rows = () => engine.executeRaw<Row>(
-    `SELECT slug, source_path, deleted_at, compiled_truth, frontmatter->>'visibility' AS visibility, knowledge_revision AS revision
-       FROM pages WHERE source_id=$1 AND type='email' AND frontmatter->>'thread_id'=$2 ORDER BY slug`, [f.id, T]);
-  const live = async () => (await rows()).filter((r) => !r.deleted_at);
-  const only = async () => { const l = await live(); expect(l).toHaveLength(1); return l[0]!; };
-  const fileText = (r: Row) => { const p = join(f.dir, r.source_path ?? ''); return existsSync(p) ? readFileSync(p, 'utf8') : null; };
-  const ctx = (remote: boolean) => ({ engine, config: { engine: engine.kind }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote, sourceId: f.id }) as unknown as OperationContext;
-  const revision = async (slug: string) => (await engine.readPageSnapshot(slug, { sourceId: f.id, includeDeleted: true }))?.revision;
-  const op = async (name: string, params: Record<string, unknown>, remote = false) =>
-    operationsByName[name]!.handler(ctx(remote), { ...params, source_id: f.id, expected_revision: await revision(String(params.slug)) });
-  /** What a person can add to a saved page: a fact, a tag, a dated entry. */
-  const addToPage = async (slug: string, remote = false) => {
-    await writeSingleFact(engine, f.id, { fact: 'The owner prefers tulips', kind: 'preference', entity: slug, visibility: 'private', provenance: 'user said', remote: false } as never);
-    await op('add_tag', { slug, tag: 'keep-me' }, remote);
-    await op('add_timeline_entry', { slug, date: '2026-05-01', summary: 'Planted the beds' }, remote);
-  };
-  const expectAdditions = async (slug: string, inFile = true) => {
-    const [page] = (await live()).filter((r) => r.slug === slug);
-    expect(page?.compiled_truth).toContain('tulips');
-    const facts = await engine.executeRaw<{ slug: string }>("SELECT source_markdown_slug AS slug FROM facts WHERE source_id=$1 AND expired_at IS NULL AND fact LIKE '%tulips%'", [f.id]);
-    expect(facts).toEqual([{ slug }]);
-    expect(await engine.getTags(slug, { sourceId: f.id })).toContain('keep-me');
-    expect((await engine.getTimeline(slug, { sourceId: f.id })).map((e) => e.summary)).toContain('Planted the beds');
-    expect((await engine.readPageSnapshot(slug, { sourceId: f.id }))!.page.timeline).toContain('Planted the beds');
-    if (inFile) expect(fileText(page!)).toContain('tulips');
-    if (inFile && mode === 'managed') expect(fileText(page!)).toContain('Planted the beds');
-  };
-  return { ...f, ctx, sweep, sync, rows, live, only, fileText, op, addToPage, expectAdditions, configure };
+  return { ...f, ...pageTools(engine, mode, f, "type='email' AND frontmatter->>'thread_id'=$2", T), sweep, sync, configure };
 }
 
 async function each(mode: Mode, run: (engine: BrainEngine) => Promise<void>) {
@@ -169,6 +176,22 @@ test('the sync result says when deleted pages can not be restored', () => {
   expect(printed({})).toContain('-2 soft-deleted (recoverable 72h by default)');
   expect(printed({ deletes_permanent: true })).toContain('-2 deleted for good');
 });
+
+/** A member who may read the private pages of the source, and who no page names. */
+const grantee = (sourceId: string): Partial<CallerAccess> => ({ owner: false, hidePrivate: true, privateReadableSources: [sourceId] });
+const bob: Partial<CallerAccess> = { identity: ['member:bob-example'], owner: false, hidePrivate: true };
+
+/** The MCP reads of a page, a hidden one and its history included, that show `text` to `who`. */
+async function shows(box: Pick<Awaited<ReturnType<typeof mailbox>>, 'id' | 'ctx'>, slug: string, text: string, who: Partial<CallerAccess> = {}) {
+  const calls: Array<[string, Record<string, unknown>]> = [['get_page', { slug }], ['get_page', { slug, include_deleted: true }], ['get_versions', { slug, include_body: true }], ['list_pages', { include_deleted: true, limit: 50 }]];
+  const found: string[] = [];
+  for (const [name, params] of calls) {
+    const shown: string = await withCallerAccess(Object.keys(who).length > 0 ? who : currentCallerAccess(), () => operationsByName[name]!.handler(box.ctx(true), { ...params, ...(name === 'get_versions' ? {} : { source_id: box.id }) })
+      .then((r) => JSON.stringify(r), (e) => { expect(e.code).toBe('page_not_found'); return ''; }));
+    if (name === 'list_pages' ? (JSON.parse(shown || '[]') as Array<{ slug: string; deleted_at?: string }>).some((row) => row.slug === slug && row.deleted_at) : shown.includes(text)) found.push([name, ...(name === 'get_page' && params.include_deleted ? ['include_deleted'] : [])].join('+'));
+  }
+  return found;
+}
 
 for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
   test('a hidden page comes back with its additions when its thread gets a page again', () => each(mode, async (engine) => {
@@ -268,7 +291,7 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
     for (const key of ['deleted_at', 'removed_at']) await engine.executeRaw(`UPDATE op_checkpoints SET updated_at = updated_at - interval '30 days',
       completed_keys = jsonb_set(completed_keys, ARRAY['0', $2::text], to_jsonb((completed_keys->0->>($2::text))::timestamptz - ($3 || ' hours')::interval))
-      WHERE op='gmail-hidden-page' AND completed_keys->0->>'source_id'=$1 AND completed_keys->0 ? $2::text`, [sourceId, key, String(hours)]);
+      WHERE op='google-hidden-page' AND completed_keys->0->>'source_id'=$1 AND completed_keys->0 ? $2::text`, [sourceId, key, String(hours)]);
     await engine.executeRaw(`UPDATE pages SET deleted_at = deleted_at - ($2 || ' hours')::interval WHERE source_id=$1 AND deleted_at IS NOT NULL`, [sourceId, String(hours)]);
     if (mode === 'managed') await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
   };
@@ -354,8 +377,9 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
 
   const versions = async (engine: BrainEngine, box: { id: string }) => JSON.stringify(await engine.executeRaw('SELECT v.* FROM page_versions v JOIN pages p ON p.id=v.page_id WHERE p.source_id=$1', [box.id]));
 
-  test('a code leaves the page and its history once text redaction is on', () => each(mode, async (engine) => {
+  test('a code leaves the page once text redaction is on; every earlier version stays and is closed', () => each(mode, async (engine) => {
     const coded = { body: 'Marigolds go by the gate.\nYour verification code is 482913.' };
+    const own = 'My own note. Code: 791234.';
     try {
       for (const [added, stays] of [[true, true], [true, false], [false, true], [false, false]]) {
         await engine.setConfig('google.gmail.redact_credentials', 'false');
@@ -363,16 +387,18 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
         await box.sync();
         const { slug } = await box.only();
         if (added) await box.addToPage(slug);
+        if (added) await box.op('append_page', { slug, text: own, request_id: crypto.randomUUID() });
         await engine.setConfig('google.gmail.redact_credentials', 'true');
         await box.sync(stays ? [starred(coded), reply] : [promo(coded)]);
         const [page] = (await box.rows());
         expect(page!.deleted_at === null).toBe(stays!);
         expect(page!.compiled_truth).toContain('Marigolds');
         expect(page!.compiled_truth).not.toContain('482913');
-        expect(await versions(engine, box)).not.toContain('482913');
+        expect((await versions(engine, box)).includes(own)).toBe(added!);
         await engine.setConfig('google.gmail.redact_credentials', 'false');
         await box.sync([starred({ body: 'Marigolds go by the gate.' })]);
         expect((await box.only()).slug).toBe(slug);
+        for (const who of [{}, grantee(box.id)]) expect(await shows(box, slug, '482913', who)).toEqual([]);
         if (added) await box.expectAdditions(slug);
         await direct(engine, () => engine.deletePage(slug, { sourceId: box.id }));
       }
@@ -403,9 +429,10 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     expect(result).toMatchObject({ removed_mail_in_history: [slug] });
     expect(await history(false)).toEqual([0, 1, 2, 3]);
     expect(await history(true)).toEqual([]);
+    expect(await withCallerAccess(grantee(box.id), () => history(true))).toEqual([]);
     const lines: string[] = [];
     printSyncResult(result as never, { write: (line: string) => lines.push(line) } as never);
-    expect(lines.join('')).toContain(`history, for the owner only: ${slug}. 'gbrain pages prune-history <slug> --keep 0'`);
+    expect(lines.join('')).toContain(`history, which only you can read, on the command line: ${slug}. 'gbrain pages prune-history <slug> --keep 0'`);
     const prune = async (...args: string[]) => {
       const out: string[] = [];
       const log = spyOn(process.stdout, 'write').mockImplementation(((text: string) => out.push(text)) as never);
@@ -484,15 +511,16 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     ['hiding and coming back without its first message', [promo()]],
     ['losing its first message', null],
   ] as Array<[string, Msg[] | null]>) test(`a page a person closed stays closed: ${name}`, () => each(mode, async (engine) => {
-    for (const limit of ['readable_by: [bob-example]', 'visibility: private']) {
+    for (const limit of ['readable_by: ["member:bob-example"]', 'visibility: private']) {
       const box = await mailbox(engine, mode, [starred()], { tiers: true });
       await box.sync();
       const { slug } = await box.only();
       await box.op('put_page', { slug, content: serializePageToMarkdown((await engine.getPage(slug, { sourceId: box.id }))!, []).replace('---\n', `---\n${limit}\n`) });
+      const listed = limit.startsWith('readable_by');
       const closed = async () => {
         const page = await box.only();
-        expect(page.visibility).toBe('private');
-        await expect(box.op('get_page', { slug: page.slug }, true)).rejects.toThrow();
+        const read = async (who?: Partial<CallerAccess>) => (await shows(box, page.slug, 'Another offer', who)).includes('get_page');
+        expect([await read(), await read(bob), await read(grantee(box.id))]).toEqual([false, listed, !listed]);
       };
       await box.sync([starred(), reply]);
       await closed();
@@ -500,6 +528,18 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
       await box.sync(name.endsWith('first message') ? [starred({ id: M2, ms: NOW - 2 * DAY }), reply] : [starred(), reply, promo({ id: '18ffb0000000000b', ms: NOW - 60_000 })]);
       await closed();
     }
+  }), 120_000);
+
+  test('a closed hidden copy does not close the page its owner sees', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [m1({ to: OWNER }), m2({ to: OWNER }), PEER]);
+    await box.sync();
+    const old = (await box.only()).slug;
+    await box.sync([m2({ to: OWNER }), PEER]);
+    const page = await box.only();
+    expect(page.slug).not.toBe(old);
+    await direct(engine, () => engine.executeRaw("UPDATE pages SET frontmatter = frontmatter || '{\"visibility\":\"private\"}' WHERE source_id=$1 AND slug=$2", [box.id, old]));
+    await box.sync([m2({ to: OWNER }), m2({ id: M3, to: OWNER, ms: NOW - 3_600_000, body: 'Lilies go last.' }), PEER]);
+    expect(await shows(box, page.slug, 'Lilies')).toContain('get_page');
   }), 120_000);
 
   test('a page under an access rule for it alone keeps its address when its first message is erased', () => each(mode, async (engine) => {
@@ -512,6 +552,108 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     const page = await box.only();
     expect(page.slug).toBe(slug);
     expect(page.compiled_truth).not.toContain('Marigolds');
+  }), 120_000);
+
+  test('mail that comes back from trash keeps its hidden page and additions, also when the thread still gets no page', () => each(mode, async (engine) => {
+    for (const hiddenBefore of [true, false]) {
+      const box = await mailbox(engine, mode, [starred(), PEER], { tiers: true });
+      await box.sync();
+      const { slug } = await box.only();
+      await box.addToPage(slug);
+      if (hiddenBefore) await box.sync([promo(), PEER]);
+      await box.sync([promo({ labels: ['TRASH'] }), PEER]);
+      await box.sync([promo(), PEER]);
+      await age(engine, box.id);
+      await cleanup(engine, box);
+      expect((await box.rows()).map((r) => r.slug)).toEqual([slug]);
+      await box.sync([starred(), PEER]);
+      if (mode === 'unmanaged') await cleanup(engine, box); // the nightly cycle reads the facts of the page back from its text
+      await box.expectAdditions(slug);
+    }
+  }), 120_000);
+
+  test('mail someone removed is closed to every reader but the owner, and a restore gives the readers back', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [m1({ to: OWNER }), PEER]);
+    await box.sync();
+    const { slug } = await box.only();
+    const everyone: Array<Partial<CallerAccess> | undefined> = [undefined, bob, grantee(box.id)];
+    const live = ['get_page', 'get_page+include_deleted'];
+    for (const who of everyone) expect(await shows(box, slug, 'Marigolds', who)).toEqual(live);
+    await box.sync([m1({ to: OWNER, labels: ['TRASH'] }), PEER]);
+    expect(await box.live()).toEqual([]);
+    for (const who of everyone) expect(await shows(box, slug, 'Marigolds', who)).toEqual([]);
+    expect(await shows(box, slug, 'Marigolds', { owner: true, hidePrivate: true })).toEqual(expect.arrayContaining(['get_page+include_deleted', 'list_pages']));
+    expect(JSON.stringify(await operationsByName.get_page!.handler(box.ctx(false), { slug, include_deleted: true, source_id: box.id }))).toContain('Marigolds');
+    await box.op('restore_page', { slug, ...(mode === 'unmanaged' ? { detach: true } : {}) });
+    for (const who of everyone) expect((await shows(box, slug, 'Marigolds', who)).filter((name) => name !== 'get_versions')).toEqual(live);
+  }), 120_000);
+
+  test('an earlier version is closed when it does not say which messages it shows, or shows an excluded one', () => each(mode, async (engine) => {
+    for (const labels of [null, ['INBOX', 'TRASH']]) {
+      const box = await mailbox(engine, mode, [...(labels ? [] : [m1({ to: OWNER })]), m2({ to: OWNER }), PEER]);
+      await box.sync();
+      const { slug } = await box.only();
+      const page = (await engine.getPage(slug, { sourceId: box.id }))!;
+      if (labels) Object.assign(page, { frontmatter: { ...page.frontmatter, labels }, compiled_truth: `${page.compiled_truth}\n\nMarigolds go by the gate.` }); else delete page.frontmatter.message_ids;
+      await box.op('put_page', { slug, content: serializePageToMarkdown(page, []) });
+      await box.sync([m2({ to: OWNER }), m2({ id: M3, to: OWNER, ms: NOW - 3_600_000, body: 'Lilies go last.' }), PEER]);
+      expect((await box.only()).slug).toBe(slug);
+      for (const who of [undefined, bob, grantee(box.id)]) expect(await shows(box, slug, 'Marigolds', who)).toEqual([]);
+      expect(await versions(engine, box)).toContain('Marigolds');
+    }
+  }), 120_000);
+
+  test('an older page that does not say which messages it shows is written again before it is hidden', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [starred(), promo({ id: M2, ms: NOW - 5 * DAY, body: 'Foxgloves go by the wall.' })], { tiers: true });
+    await box.sync();
+    const { slug } = await box.only();
+    const page = (await engine.getPage(slug, { sourceId: box.id }))!;
+    delete page.frontmatter.message_ids;
+    page.frontmatter.message_id = M2;
+    await box.op('put_page', { slug, content: serializePageToMarkdown(page, []) });
+    await box.sync([promo({ id: M2, ms: NOW - 5 * DAY, body: 'Foxgloves go by the wall.' }), reply]);
+    const [hidden] = await box.rows();
+    expect(hidden!.deleted_at).not.toBeNull();
+    expect(hidden!.compiled_truth).toContain('Another offer');
+    expect(hidden!.compiled_truth).not.toContain('Marigolds');
+  }), 120_000);
+
+  test('a page too large to store in one piece takes changes like any other', () => each(mode, async (engine) => {
+    const many = Array.from({ length: 60 }, (_, i) => m2({ to: OWNER, id: String(190000000010000 + i), ms: NOW - 5 * DAY + i * 100_000, body: '庭園'.repeat(3500) }));
+    for (const added of [true, false]) {
+      const box = await mailbox(engine, mode, [m1({ to: OWNER }), ...many, PEER]);
+      await box.sync();
+      const old = await box.only();
+      expect(old.compiled_truth).toBeNull();
+      if (added) await box.op('add_timeline_entry', { slug: old.slug, date: '2026-05-01', summary: 'Planted the beds' });
+      const result = await box.sync([...many, PEER]);
+      expect(result.status).not.toBe('partial');
+      const page = await box.only();
+      expect(page.slug === old.slug).toBe(added);
+      expect(page.compiled_truth).toBeNull();
+      expect(box.fileText(page)).not.toContain('Marigolds');
+      if (!added) expect(box.fileText(old)).toBeNull();
+      const body = JSON.stringify(await withCallerAccess({ owner: false, hidePrivate: true }, () => box.op('get_page', { slug: page.slug, lines: { from: 1, count: 60 } }, true)));
+      expect(body).toContain('庭園');
+      expect(body).not.toContain('Marigolds');
+      for (const who of [undefined, grantee(box.id)]) expect(await shows(box, page.slug, 'Marigolds', who)).toEqual(expect.not.arrayContaining(['get_versions']));
+      if (added) expect((await engine.getTimeline(page.slug, { sourceId: box.id })).map((e) => e.summary)).toContain('Planted the beds');
+    }
+  }), 240_000);
+
+  if (mode === 'unmanaged') test('a sync that stops while it closes earlier versions leaves the page as it was', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [m1({ to: OWNER }), m2({ to: OWNER }), PEER]);
+    await box.sync();
+    const { slug } = await box.only();
+    await box.addToPage(slug);
+    const before = await box.only();
+    const stop = spyOn(gmailHistory, 'settleGmailHistory').mockImplementation(async () => { throw new Error('stopped'); });
+    try { await box.sync([m2({ to: OWNER }), PEER]).catch(() => null); } finally { stop.mockRestore(); }
+    expect(await box.only()).toEqual(before);
+    expect(box.fileText(before)).toContain('Marigolds');
+    await box.sync([m2({ to: OWNER }), PEER], true);
+    expect((await box.only()).compiled_truth).not.toContain('Marigolds');
+    for (const who of [undefined, grantee(box.id)]) expect(await shows(box, slug, 'Marigolds', who)).toEqual([]);
   }), 120_000);
 
   test('a second page of the same thread is hidden with its additions, without a message that left Gmail', () => each(mode, async (engine) => {
@@ -536,5 +678,122 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     expect((await hidden())!.deleted_at).not.toBeNull();
     expect((await hidden())!.compiled_truth).toContain('tulips');
     expect((await hidden())!.compiled_truth).not.toContain('Marigolds');
+  }), 120_000);
+
+  test('facts saved on a page do not reach the model with its mail', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [m1({ to: OWNER }), m2({ to: OWNER }), PEER]);
+    await box.sync();
+    const { slug } = await box.only();
+    await box.op('takes_add', { slug, claim: 'Tulips will win the prize', kind: 'bet', holder: 'self' });
+    await box.addToPage(slug);
+    configureGateway({ chat_model: 'openai:gpt-4o-mini', env: { OPENAI_API_KEY: 'test' } } as never);
+    await engine.setConfig('loops.extraction_enabled', 'true');
+    const prompts: string[] = [];
+    __setChatTransportForTests(async (request) => { prompts.push(JSON.stringify(request)); return { text: '{"commitments":[],"decisions_pending":[]}', blocks: [], stopReason: 'end', usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'test:stub', providerId: 'test' }; });
+    const lilies = m2({ id: M3, to: OWNER, ms: NOW - 3_600_000, body: 'Lilies go last.' });
+    try {
+      for (const mail of [[m1({ to: OWNER }), m2({ to: OWNER }), lilies, PEER], [lilies, PEER]]) {
+        await box.sync(mail);
+        const page = await box.only();
+        prompts.length = 0;
+        expect(await runLoopsExtract(engine, { slug: page.slug, sourceId: box.id, threadId: T })).toMatchObject({ status: 'extracted' });
+        expect(prompts.join()).toContain('Lilies');
+        expect(prompts.join().toLowerCase()).not.toContain('tulips');
+      }
+    } finally {
+      __setChatTransportForTests(null);
+      resetGateway();
+      await engine.setConfig('loops.extraction_enabled', 'false');
+    }
+  }), 120_000);
+
+  /** One source over a People directory and a calendar; each sync lists what changed. */
+  const directory = async (engine: BrainEngine, kind: 'contact' | 'event') => {
+    const config = { ...googleConfig, g_account: OWNER, g_services: kind === 'contact' ? 'contacts' : 'calendar', g_history_days: 30 };
+    const f = mode === 'managed' ? await boundSource(engine, config) : await source(engine, config);
+    if (mode === 'unmanaged') await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    let token = 0;
+    const sync = async (items: unknown[]) => {
+      token++;
+      const fetcher = (async (input: unknown) => {
+        const url = String((input as { url?: string }).url ?? input);
+        if (url.includes('/people/me/connections')) return json({ connections: items, nextSyncToken: `people-${token}` });
+        if (url.includes('/contactGroups')) return json({ contactGroups: [] });
+        if (url.includes('/events')) return json({ items, nextSyncToken: `calendar-${token}` });
+        return json({ error: { message: url } }, 404);
+      }) as typeof fetch;
+      const result = await runGoogleSync(engine, f.id, parseGoogleSourceConfig(config, f.dir), options, withGoogleAccount(fetcher, OWNER));
+      if (mode === 'managed') await settleConnectorWrites(engine, f.id);
+      expect(result.status).not.toBe('partial');
+      return result;
+    };
+    const start = new Date(NOW + 2 * DAY).toISOString();
+    const item = (id: string, text = 'Marigolds') => kind === 'contact'
+      ? { resourceName: `people/${id}`, names: [{ displayName: 'Dana Example' }], emailAddresses: [{ value: `${id}@example.invalid` }], organizations: [{ name: text }] }
+      : { id, status: 'confirmed', summary: 'Garden planning', description: text, start: { dateTime: start }, end: { dateTime: new Date(NOW + 2 * DAY + 3_600_000).toISOString() }, organizer: { email: OWNER }, attendees: [] };
+    const gone = (id: string) => kind === 'contact' ? { resourceName: `people/${id}`, metadata: { deleted: true } } : { id, status: 'cancelled' };
+    return { ...f, ...pageTools(engine, mode, f, 'slug LIKE $2', kind === 'contact' ? 'people/%' : 'calendar/%'), sync, item, gone };
+  };
+
+  for (const kind of ['contact', 'event'] as const) {
+    test(`a removed ${kind} is hidden from every reader but the owner, comes back with its additions, and is purged when it stays away`, () => each(mode, async (engine) => {
+      const box = await directory(engine, kind);
+      await box.sync([box.item('one'), box.item('other', 'Roses')].slice(0, kind === 'contact' ? 1 : 2));
+      const page = (await box.live()).find((row) => row.compiled_truth.includes('Marigolds'))!;
+      await box.addToPage(page.slug);
+      for (const back of ['sync', 'restore'] as const) {
+        expect(await box.sync([box.gone('one')])).toMatchObject({ deleted: 1 });
+        expect((await box.live()).map((row) => row.slug)).not.toContain(page.slug);
+        expect(box.fileText(page)).toBeNull();
+        for (const who of [undefined, bob, grantee(box.id)]) expect(await shows(box, page.slug, 'Marigolds', who)).toEqual([]);
+        expect(await shows(box, page.slug, 'Marigolds', { owner: true, hidePrivate: true })).toEqual(['get_page+include_deleted', 'get_versions', 'list_pages']);
+        if (back === 'sync') await box.sync([box.item('one')]);
+        else await box.op('restore_page', { slug: page.slug, ...(mode === 'unmanaged' ? { detach: true } : {}) });
+        await box.expectAdditions(page.slug, back === 'sync' || mode === 'managed');
+        expect(await shows(box, page.slug, 'Marigolds')).toContain('get_page');
+      }
+      await box.op('delete_page', { slug: page.slug });
+      await age(engine, box.id);
+      await cleanup(engine, box);
+      expect((await box.rows()).map((row) => row.slug)).not.toContain(page.slug);
+    }), 120_000);
+
+    test(`a removed ${kind} that stays away is purged after the retention window`, () => each(mode, async (engine) => {
+      const box = await directory(engine, kind);
+      await box.sync([box.item('one')]);
+      await box.addToPage((await box.only()).slug);
+      await box.sync([box.gone('one')]);
+      await cleanup(engine, box);
+      expect(await box.rows()).toHaveLength(1);
+      await age(engine, box.id);
+      await cleanup(engine, box);
+      expect(await box.rows()).toEqual([]);
+    }), 120_000);
+
+    test(`a closed page of a ${kind} keeps its readers when it changes, and when it was removed in between`, () => each(mode, async (engine) => {
+      const box = await directory(engine, kind);
+      await box.sync([box.item('one')]);
+      const { slug } = await box.only();
+      await box.op('put_page', { slug, content: serializePageToMarkdown((await engine.getPage(slug, { sourceId: box.id }))!, []).replace('---\n', '---\nreadable_by: ["member:bob-example"]\n') });
+      for (const steps of [[box.item('one', 'Tulips')], [box.gone('one'), box.item('one', 'Lilies')]]) {
+        for (const step of steps) await box.sync([step]);
+        const text = steps.length === 1 ? 'Tulips' : 'Lilies';
+        for (const [who, reads] of [[undefined, false], [bob, true], [grantee(box.id), false]] as const) expect((await shows(box, slug, text, who)).includes('get_page')).toBe(reads);
+      }
+    }), 120_000);
+  }
+
+  test('what a person added to a removed contact does not go to the next contact of the same name', () => each(mode, async (engine) => {
+    const box = await directory(engine, 'contact');
+    await box.sync([box.item('one')]);
+    const { slug } = await box.only();
+    await box.addToPage(slug);
+    await box.sync([box.gone('one')]);
+    await box.sync([box.item('two', 'Roses')]);
+    const next = await box.only();
+    expect(next.slug).not.toBe(slug);
+    expect(next.compiled_truth).not.toContain('tulips');
+    await box.sync([box.item('one')]);
+    await box.expectAdditions(slug);
   }), 120_000);
 });

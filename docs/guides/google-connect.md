@@ -502,23 +502,28 @@ calendar pages."*
 - **When a saved page goes away.** A thread can stop getting a page: you
   removed its star, or its only message was trashed. Gmail sync then hides the
   page and never erases it at once. A hidden page is out of search, `gbrain
-  recall` and every paid step.
+  recall` and every paid step, and only you can read it: `include_deleted`
+  shows it to no one else.
   - While mail of the thread is still in Gmail, the page and what you added to
     it (facts, tags, dated entries, takes, links) are kept until the thread
     gets a page again, and then come back at the same address.
   - When the whole thread left Gmail, or a message you removed was on a page
     with nothing added to it, the page is purged after 72 hours
-    (`purge.retention_hours`).
+    (`purge.retention_hours`), unless the mail comes back first.
   - With `--access gbrainio`, sync sees a star only on the messages of the
     period it reads, so a new message can hide a thread whose star is on an
-    older one.
+    older one. Star the newest message to get the page back.
+  - Text you wrote into the page yourself isn't kept this way. New mail
+    replaces the page's text, and yours then stays in its version history only.
+  - Contacts and calendar pages are hidden the same way when the contact or
+    event goes away, and purged after 72 hours.
   - `gbrain restore <slug> --source-id <id>` brings a hidden page back
     earlier. Without the managed writer add `--detach`: the page then lives in
     the database only.
 - **A message you removed can stay in the page's history.** When a page has
   additions, sync writes the remaining mail onto it, so the removed message
   leaves the page, its file and search. The page's earlier version still has
-  it, for the owner only; other readers no longer get that version, and the
+  it, and only you can read that version, on the command line. The
   date and subject of a removed first message stay in the page's address. The
   sync result lists these pages (`removed_mail_in_history`). To clear them,
   preview `gbrain pages prune-history <slug> --source <id> --keep 0`, then
@@ -824,8 +829,8 @@ upstream failure rather than triggering a re-list.
   passwords with `[redacted:otp]`, `[redacted:login-link]`,
   `[redacted:credential]` or `[redacted:password]` before the text is stored,
   chunked or indexed, on every later sync of the thread too. A page stored
-  before you turned it on keeps its text until its thread syncs again; that
-  sync also deletes the page's older versions that hold such a value.
+  before you turned it on keeps its text until its thread syncs again. Its
+  older versions keep theirs, and that sync closes them to other readers.
   Unlabelled numbers and ordinary links are
   left alone, so a code with no label next to it is not caught.
 - Disconnect: `gbrain google disconnect <email>` removes local tokens; revoke

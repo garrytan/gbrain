@@ -107,7 +107,7 @@ export function printSyncResult(result: SyncResult, sink: NodeJS.WriteStream = p
       `commit them or run 'gbrain sync --working-tree'.`,
     );
   if (result.removed_mail_in_history?.length) {
-    write(`  NOTE: ${result.removed_mail_in_history.length} email page(s) keep a message that was removed from Gmail in their version history, for the owner only: ${result.removed_mail_in_history.join(', ')}. `
+    write(`  NOTE: ${result.removed_mail_in_history.length} email page(s) keep a message that was removed from Gmail in their version history, which only you can read, on the command line: ${result.removed_mail_in_history.join(', ')}. `
       + "'gbrain pages prune-history <slug> --keep 0' previews clearing it (gbrain restore a hidden page first).");
   }
   switch (result.status) {

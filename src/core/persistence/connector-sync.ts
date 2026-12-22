@@ -58,7 +58,7 @@ import { intentCarriesPurgedContent } from './purged-intent.ts';
 import { PERSISTENCE_IPC_MAX_BYTES } from './ipc.ts';
 import { prepareFactsBackstop, type FactsBackstopStatus } from './effect-facts.ts';
 import { CONNECTOR_FACTS_PAGE_LIMIT } from '../connectors/api-source.ts';
-import type { GoogleSourceConfig } from '../google/types.ts'; import { recordHiddenGmailPages } from '../google/hidden-pages.ts'; import { settleGmailHistory } from '../google/gmail-history.ts';
+import type { GoogleSourceConfig } from '../google/types.ts'; import { recordHiddenGooglePages } from '../google/hidden-pages.ts'; import { settleGmailHistory } from '../google/gmail-history.ts';
 import { isTrustTier, minTrust } from '../trust/tier.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from './content-author-schema.ts';
 import { carryOwnerTranscriptFence } from '../published-works/transcript-fence.ts';
@@ -1382,7 +1382,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     noop: !snapshot || snapshot.page.deleted_at != null, apply: async tx => {
       if (snapshot && snapshot.page.deleted_at == null) {
         await tx.createVersion(row.slug, { sourceId: row.source_id });
-        await tx.softDeletePage(row.slug, { sourceId: row.source_id }); if (p.mailInGmail) await recordHiddenGmailPages(tx, row.source_id, [row.slug]);
+        await tx.softDeletePage(row.slug, { sourceId: row.source_id }); if (p.connector === 'google') await recordHiddenGooglePages(tx, row.source_id, [row.slug], p.mailInGmail === true);
       }
       return { status: 'soft_deleted', slug: row.slug, source_id: row.source_id, noop: !snapshot || snapshot.page.deleted_at != null };
     } };

@@ -16,20 +16,21 @@ import { atomicWriteFileSync, mkdirPrivate } from '../atomic-write.ts';
 import { replaceableFile, type StoredBody } from '../facts/file-body-guard.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, replaceOrInsertFactsFence } from '../facts-fence.ts';
 import { carryStoredFences, hasFence } from '../connectors/fence-carry.ts';
-import { assertInlineBody } from '../page-body/page-shape.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { wholeBodySnapshot } from '../persistence/segmented-apply.ts';
 import { OperationError } from '../ops/contract.ts';
 import { slugifyPath } from '../sync.ts';
-import { isPrivatePage } from '../search/private-visibility.ts';
-import { withPrivateVisibility } from './google-render.ts';
+import { withPrivateVisibility, withStoredAccess } from './google-render.ts';
 import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
-import { recordHiddenGmailPages } from './hidden-pages.ts';
+import { recordHiddenGooglePages } from './hidden-pages.ts';
 import { settleGmailHistory } from './gmail-history.ts';
 import { parseMarkdown, serializePageToMarkdown, type ParseOpts } from '../markdown.ts';
 import { materializeTimeline } from '../persistence/canonical-projections.ts';
 import type { Page } from '../types.ts';
+import type { PageSnapshot } from '../page-state/types.ts';
 import type { GmailThreadData, GoogleSourceConfig, GoogleSourceState } from './types.ts';
 import type { IngestTier } from './ingest-tiers.ts';
 import type { LoopsExclusionPolicy } from './loops-exclusion.ts';
@@ -245,27 +246,35 @@ function writePrivateTemp(tmpPath: string, markdown: string): void {
 
 
 /**
- * GBRA-133 (#7292, #8645): the checkout file with one stored state's `## Facts` fence and tags put back, for
- * `replaceableFile`: gbrain writes both to the database only, so a file that lacks them holds no edit. Null when it has its own.
+ * GBRA-133 (#7292, #8645): the checkout file with one stored state's `## Facts` fence, tags and dated entries put back, for
+ * `replaceableFile`: gbrain writes them to the database only, so a file that lacks them holds no edit. Null when it has its own.
  */
 function withStoredAdditions(fileBytes: string, state: StoredBody & { tags?: unknown }): string | null {
-  const tags = Array.isArray(state.tags) && state.tags.length > 0 && fileBytes.startsWith('---\n') && parseMarkdown(fileBytes, 'page.md').tags.length === 0 ? state.tags : null;
+  const file = parseMarkdown(fileBytes, 'page.md');
+  const tags = Array.isArray(state.tags) && state.tags.length > 0 && fileBytes.startsWith('---\n') && file.tags.length === 0 ? state.tags : null;
+  const timeline = state.timeline?.trim() && !file.timeline.trim() ? `\n\n<!-- timeline -->\n\n${state.timeline}` : '';
   const tagged = tags ? `---\ntags: ${JSON.stringify(tags)}\n${fileBytes.slice(4)}` : fileBytes;
   const body = state.compiled_truth ?? '';
   const start = body.indexOf(FACTS_FENCE_BEGIN);
   const stop = start === -1 ? -1 : body.indexOf(FACTS_FENCE_END, start + FACTS_FENCE_BEGIN.length);
   const block = stop === -1 ? null : body.slice(start, stop + FACTS_FENCE_END.length);
-  if (block === null || hasFence(fileBytes)) return tags ? tagged : null;
-  return replaceOrInsertFactsFence(tagged, block);
+  if (block === null || hasFence(fileBytes)) return tags || timeline ? tagged + timeline : null;
+  return replaceOrInsertFactsFence(tagged, block) + timeline;
 }
 
 /** The dated entries stored on the page, in the text or only as rows, put into a render that has none of them (the managed connector does the same). */
-async function carryTimeline(deps: GoogleSyncDeps, slug: string, relPath: string, existing: Page, markdown: string): Promise<string> {
+async function carryTimeline(deps: GoogleSyncDeps, slug: string, relPath: string, existing: Page, snapshot: PageSnapshot | null, markdown: string): Promise<string> {
   const parsed = parseMarkdown(markdown, relPath);
-  const snapshot = await deps.engine.readPageSnapshot(slug, { sourceId: deps.sourceId, includeDeleted: true });
   const carried = await materializeTimeline(deps.engine, parsed, slug, snapshot, 'preserving');
   return carried.materialized
     ? serializePageToMarkdown({ ...existing, ...parsed, timeline: carried.timeline, type: parsed.typeExplicit ? parsed.type : existing.type }, parsed.tags) : markdown;
+}
+
+/** The stored page at `slug`, a soft-deleted one too, with its body whole: one stored in segments is read back as strings. */
+async function storedPage(deps: GoogleSyncDeps, slug: string): Promise<{ page: Page | null; snapshot: PageSnapshot | null }> {
+  const page = await deps.engine.getPage(slug, { sourceId: deps.sourceId, includeDeleted: true });
+  const snapshot = page && await wholeBodySnapshot(deps.engine, await deps.engine.readPageSnapshot(slug, { sourceId: deps.sourceId, includeDeleted: true }), 'Google connector materialization');
+  return { page: snapshot && isSegmentedPage(page!) ? { ...snapshot.page, body_storage: 'inline' } : page, snapshot };
 }
 
 export async function importRendered(
@@ -281,12 +290,13 @@ export async function importRendered(
 ): Promise<string | null> {
   markdown = connectorRender(markdown, { path: relPath, account: deps.cfg.account, ...identity });
   const slug = slugifyPath(relPath);
-  const [labels] = await deps.engine.executeRaw<{ type: string; frontmatter: unknown }>(
-    'SELECT type, frontmatter FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [deps.sourceId, slug]);
-  if (labels && isPrivatePage(labels)) markdown = withPrivateVisibility(markdown);
+  // A hidden page is written again with its limits: what a person added to it comes back with it.
+  const stored = await deps.engine.executeRaw<{ type: string; frontmatter: unknown }>(
+    'SELECT type, frontmatter FROM pages WHERE source_id = $1 AND slug = $2', [deps.sourceId, slug]);
+  markdown = withStoredAccess(markdown, stored);
   if (legacyPurgeCheckMarkdown) {
     let legacy = connectorRender(legacyPurgeCheckMarkdown, { path: relPath, account: deps.cfg.account, ...identity });
-    if (labels && isPrivatePage(labels)) legacy = withPrivateVisibility(legacy);
+    legacy = withStoredAccess(legacy, stored);
     const privateLegacy = withPrivateVisibility(legacy);
     const legacyVariants = privateLegacy === legacy ? [legacy] : [legacy, privateLegacy];
     for (const candidate of legacyVariants) {
@@ -313,10 +323,9 @@ export async function importRendered(
   const filePath = join(deps.cfg.dir, relPath);
   assertContained(deps.cfg.dir, filePath);
   // A hidden page still holds what a person added; writing it again brings that back.
-  const existing = await deps.engine.getPage(slug, { sourceId: deps.sourceId, includeDeleted: true });
-  if (existing) assertInlineBody(existing, 'Google connector materialization');
+  const { page: existing, snapshot } = await storedPage(deps, slug);
   markdown = await carryStoredFences(deps.sourceId, slug, relPath, existing, markdown, 'Google connector fence carry');
-  if (existing) markdown = await carryTimeline(deps, slug, relPath, existing, markdown);
+  if (existing) markdown = await carryTimeline(deps, slug, relPath, existing, snapshot, markdown);
   // #8644: content the owner purged is skipped before any file is touched, as the managed connector skips it (#6831).
   if (await intentCarriesPurgedContent(deps.engine, { source_id: deps.sourceId, slug, intent: { content: markdown } }, { facts: false, pages: true, activePack })) {
     deps.log(`[google] skipped ${slug}: its content matches a page purge tombstone; the rest of the sync continues. To let it back in: gbrain pages unpurge ${slug} --source ${deps.sourceId}`);
@@ -344,18 +353,19 @@ export async function importRendered(
       ...(activePack ? { activePack } : {}),
       content_author: `${CONNECTOR_AUTHOR_PREFIX}google`,
     };
-    const result = databaseOnly
-      ? await importFromContent(deps.engine, slug, markdown, { ...opts, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true })
-      : await importFile(deps.engine, tmpPath, relPath, opts);
-    if (result.status === 'error' || result.error) {
-      throw new Error(result.error ?? `Import failed for ${relPath}`);
-    }
-    if (guard?.ok) {
-      const current = existsSync(filePath) ? readFileSync(filePath, 'utf8') : null;
-      if (current !== guard.expectedFileBytes) throw drift();
-      renameSync(tmpPath, filePath);
-    }
-    await maintenanceTransaction(deps.engine, (tx) => settleGmailHistory(tx, deps.sourceId, result.slug));
+    // One transaction with the history step: the text a write takes off the page is never readable as a version in between.
+    const result = await maintenanceTransaction(deps.engine, async (tx) => {
+      const done = databaseOnly
+        ? await importFromContent(tx, slug, markdown, { ...opts, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true })
+        : await importFile(tx, tmpPath, relPath, opts);
+      if (done.status === 'error' || done.error) {
+        throw new Error(done.error ?? `Import failed for ${relPath}`);
+      }
+      if (guard?.ok && (existsSync(filePath) ? readFileSync(filePath, 'utf8') : null) !== guard.expectedFileBytes) throw drift();
+      await settleGmailHistory(tx, deps.sourceId, done.slug);
+      return done;
+    });
+    if (guard?.ok) renameSync(tmpPath, filePath);
     if (result.status === 'imported') {
       summary.pagesAffected.push(result.slug);
       summary.chunksCreated += result.chunks;
@@ -387,7 +397,7 @@ export async function hidePages(deps: Pick<GoogleSyncDeps, 'engine' | 'sourceId'
     const batch = pages.slice(i, i + HIDE_BATCH);
     hidden += await maintenanceTransaction(deps.engine, async (tx) => {
       const slugs = await tx.softDeletePages(batch.map((p) => p.slug), { sourceId: deps.sourceId });
-      await recordHiddenGmailPages(tx, deps.sourceId, batch.filter((p) => p.mailInGmail).map((p) => p.slug));
+      for (const inGmail of [true, false]) await recordHiddenGooglePages(tx, deps.sourceId, batch.filter((p) => !!p.mailInGmail === inGmail).map((p) => p.slug), inGmail);
       return slugs.length;
     });
     for (const p of batch) {

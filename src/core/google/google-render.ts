@@ -14,6 +14,8 @@ import { createHash } from 'node:crypto';
 import { renderAttachmentInspection, threadAttachmentReceipts } from './attachment-receipts.ts';
 
 import { emailCitation } from '../output/scaffold.ts';
+import { normalizeReaders } from '../access/principals.ts';
+import { isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { speakerOwnerFromTurns, type SpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 import { BUILTIN_PATTERNS, cleanSpeaker, EMAIL_THREAD_SPEAKER_CLEAN } from '../conversation-parser/builtins.ts';
@@ -371,10 +373,22 @@ export function renderThreadPage(thread: GmailThreadData, owner?: SpeakerOwnerSt
  * keeps it private: tighten-only, whoever set the label.
  */
 export function withPrivateVisibility(markdown: string): string {
+  return withFrontmatterLine(markdown, 'visibility', 'private');
+}
+
+/** The render with the limits its stored pages carry: private when one is private, and readable only by the people every page that names readers lists. */
+export function withStoredAccess(markdown: string, pages: ReadonlyArray<{ type: string; frontmatter: unknown }>): string {
+  const lists = pages.map((p) => normalizeReaders(p.frontmatter)).filter((l) => l !== null);
+  const limited = lists.length === 0 ? markdown
+    : withFrontmatterLine(markdown, 'readable_by', JSON.stringify(lists.reduce((all, l) => all.filter((r) => l.includes(r)))));
+  return pages.some((p) => isPrivacyPrivatePage(p)) ? withPrivateVisibility(limited) : limited;
+}
+
+function withFrontmatterLine(markdown: string, key: string, value: string): string {
   const match = /^---\n([\s\S]*?)\n---(\n|$)/.exec(markdown);
-  if (!match) return `---\nvisibility: private\n---\n${markdown}`;
-  const lines = match[1]!.split('\n').filter((line) => !/^visibility\s*:/.test(line));
-  return `---\n${[...lines, 'visibility: private'].join('\n')}\n---${markdown.slice(match[0].length - match[2]!.length)}`;
+  if (!match) return `---\n${key}: ${value}\n---\n${markdown}`;
+  const lines = match[1]!.split('\n').filter((line) => !(line.startsWith(key) && /^\s*:/.test(line.slice(key.length))));
+  return `---\n${[...lines, `${key}: ${value}`].join('\n')}\n---${markdown.slice(match[0].length - match[2]!.length)}`;
 }
 
 // ── Calendar event page ──────────────────────────────────────────────────────

@@ -1,7 +1,7 @@
 import type { Page } from '../types.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { isQuarantined, pageQuarantinedNotice, QUARANTINE_KEY } from '../quarantine.ts';
-import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, callerIsOwner } from '../search/private-visibility.ts';
 import { hasScope } from '../scope.ts';
 import type { OperationContext } from './contract.ts';
 import { createAuditWriter } from '../audit/audit-writer.ts';
@@ -11,6 +11,7 @@ import { loadPageTrust } from '../eligibility/stamp.ts';
 import { resolveReadEligibility, type ReadEligibility } from '../eligibility/policy.ts';
 import { admitsTrust } from '../trust/tier.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { hiddenGooglePageIds } from '../google/hidden-pages.ts';
 import { fenceTranscriptText, isQuotedPageType, isUnfencedFrontmatterScalar, neutralizeToolCalls, quotesTier } from '../search/transcript-quote.ts';
 import { isOperatorAuthoredMeetingPage } from '../search/operator-meetings.ts';
 
@@ -233,7 +234,7 @@ export function projectGetPage(stored: Page, o: GetPageProjectionOpts) {
  * hid it for re-derivation (even with include_deleted), which the caller
  * answers exactly like a missing page (no existence oracle).
  */
-export async function pageTrustForRead(ctx: Pick<OperationContext, 'engine' | 'auth'>, page: Pick<Page, 'id'>, minTrust: unknown):
+export async function pageTrustForRead(ctx: Pick<OperationContext, 'engine' | 'auth'> & Partial<Pick<OperationContext, 'remote'>>, page: Pick<Page, 'id'>, minTrust: unknown):
   Promise<{ trust: TrustFields; eligibility: ReadEligibility } | null> {
   const eligibility = await resolveReadEligibility(ctx, { minTrust });
   const trust = (await loadPageTrust(ctx.engine, [{ page_id: page.id, slug: '' }]).catch(() => null))?.byId.get(page.id)
@@ -242,8 +243,12 @@ export async function pageTrustForRead(ctx: Pick<OperationContext, 'engine' | 'a
   const [hidden] = await ctx.engine.executeRaw<{ n: number }>(
     `SELECT count(*)::int AS n FROM pages p WHERE p.id = $1 AND NOT ${rederiveHiddenSql('pages', 'p')}`, [page.id]);
   if (Number(hidden?.n) > 0) return null;
+  if (syncHiddenPagesClosed(ctx.remote) && (await hiddenGooglePageIds(ctx.engine, [Number(page.id)])).size > 0) return null;
   return { trust, eligibility };
 }
+
+/** Whether a page a Google sync hid reads as missing to this caller: `include_deleted` shows it to the local CLI and the owner only. */
+export const syncHiddenPagesClosed = (remote: boolean | undefined): boolean => appliesRemoteReadPolicy(remote) && !callerIsOwner();
 
 /**
  * fetch's `text`: get_page's round-trip `content`, so withheld for an unauthorized untrusted reader, enveloped for an authorized one (#6259, ENG-15),

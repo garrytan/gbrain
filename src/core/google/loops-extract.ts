@@ -27,6 +27,8 @@
 import { rethrowIfAborted } from '../abort-check.ts';
 import type { BrainEngine } from '../engine.ts';
 import { managedFactWritePreflight } from '../facts/managed-fact-write.ts';
+import { stripFactsFence } from '../facts-fence.ts';
+import { stripTakesFence } from '../takes-fence.ts';
 import { closeOpenLoop, loadSuppressions, upsertOpenLoop, type LoopType, type OpenLoopUpsert } from '../loops/loops-store.ts';
 import { isCalendarSystemMail, isNoiseSender, sha8 } from './google-render.ts';
 import { hasBulkCategory } from './gmail-categories.ts';
@@ -624,7 +626,8 @@ export async function runLoopsExtract(
   // fulfil an older promise or add a fresh one. Keeping the oldest 12k silently
   // hid the latest reply on long threads. Bound the same payload size, but keep
   // the tail so the newest evidence is always visible to the judge.
-  const fullBody = page.compiled_truth ?? '';
+  // The mail alone: facts and takes saved on the page are not part of it, and a private one must not reach the model.
+  const fullBody = stripTakesFence(stripFactsFence(page.compiled_truth ?? ''));
   const bodyTruncated = fullBody.length > 12_000;
   const incompleteThread = bodyTruncated || isIncompleteGmailThreadPage(fm, fullBody);
   const snapshotRevision = page.knowledge_revision ?? null;

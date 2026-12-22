@@ -101,6 +101,7 @@ interface StoredState extends StoredBody {
   title: string | null;
   type: string | null;
   tags: unknown;
+  segmented_id?: number | string | null;
 }
 
 /**
@@ -134,6 +135,7 @@ function fileHeldBy(fileBytes: string, slug: string, state: StoredState): boolea
  * connector passes the file with that state's `## Facts` fence put back: that fence is gbrain's own content, which the
  * provider's render never had, so a file that lacks only it holds no edit the database lacks. Per state (#8645): the
  * live row stores the fence without the withdrawal overlay a page read adds, while versions store the overlaid view.
+ * A live body stored in segments is read back as strings for the comparison; one over the ceiling holds no file.
  */
 export async function replaceableFile(engine: BrainEngine, sourceId: string, slug: string, filePath: string,
   alsoHeldAs?: (fileBytes: string, state: StoredBody) => string | null): Promise<{ ok: true; expectedFileBytes: string | null } | { ok: false }> {
@@ -141,12 +143,20 @@ export async function replaceableFile(engine: BrainEngine, sourceId: string, slu
   const bytes = readFileSync(filePath, 'utf-8');
   const states = await engine.executeRaw<StoredState>(
     `(SELECT p.compiled_truth, p.timeline, p.frontmatter, p.title, p.type,
-             to_jsonb(ARRAY(SELECT t.tag FROM tags t WHERE t.page_id = p.id)) AS tags
+             to_jsonb(ARRAY(SELECT t.tag FROM tags t WHERE t.page_id = p.id)) AS tags, CASE WHEN p.body_storage = 'segmented' THEN p.id END AS segmented_id
         FROM pages p WHERE p.source_id = $1 AND p.slug = $2)
      UNION ALL
-     (SELECT v.compiled_truth, v.timeline, v.frontmatter, v.title, v.type, v.tags FROM page_versions v JOIN pages p ON p.id = v.page_id
+     (SELECT v.compiled_truth, v.timeline, v.frontmatter, v.title, v.type, v.tags, NULL FROM page_versions v JOIN pages p ON p.id = v.page_id
        WHERE p.source_id = $1 AND p.slug = $2 AND v.compiled_truth IS NOT NULL ORDER BY v.id DESC LIMIT ${HISTORY_ROWS})`,
     [sourceId, slug]);
+  if (states[0]?.segmented_id != null) {
+    const page = await engine.getPage(slug, { sourceId, includeDeleted: true });
+    const { materializedPage, segmentedOverCeiling } = await import('../persistence/segmented-apply.ts');
+    if (page && !segmentedOverCeiling(page)) {
+      const whole = await materializedPage(engine, page);
+      Object.assign(states[0], { compiled_truth: whole.compiled_truth, timeline: whole.timeline });
+    }
+  }
   return states.some(state => {
     if (fileHeldBy(bytes, slug, state)) return true;
     const candidate = alsoHeldAs?.(bytes, state) ?? null;

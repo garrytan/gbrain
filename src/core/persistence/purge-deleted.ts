@@ -27,7 +27,7 @@ import { ItemRun, type ItemFailure } from '../item-failure.ts';
 import { readUnreviewedSyncTombstones, syncDeleteHeld } from './sync-delete-tombstones.ts';
 import { APPROVED_PURGE_JOB } from '../minions/handlers/purge.ts';
 import { assertBulkPurgeSafe } from './bulk-purge-breaker.ts';
-import { keptGmailPageIds } from '../google/hidden-pages.ts';
+import { keptGooglePageIds } from '../google/hidden-pages.ts';
 
 /**
  * #9653: concept tombstones the automatic purges keep, whatever their age: a concept hidden only because one of its
@@ -43,7 +43,7 @@ async function readRederiveHeldConcepts(engine: Pick<BrainEngine, 'executeRaw'>)
 
 /** Tombstones the automatic purges pass over without a report: concepts waiting for their re-derive, and saved Gmail pages hidden while their mail is in Gmail. */
 const silentlyKept = async (engine: Pick<BrainEngine, 'executeRaw'>, olderThanHours: number): Promise<number[]> =>
-  [...await readRederiveHeldConcepts(engine), ...await keptGmailPageIds(engine, olderThanHours)];
+  [...await readRederiveHeldConcepts(engine), ...await keptGooglePageIds(engine, olderThanHours)];
 
 /**
  * #9653: the preview lines for the concepts an input purge hid: how many the next concept synthesis rebuilds, and one

@@ -17,7 +17,7 @@ import type { Page } from '../types.ts';
 import { decodeDeepResearchAnchor, decodeDeepResearchId, deepResearchPageUrl } from '../deep-research-id.ts';
 import { PageSnapshotAmbiguousError, type PageSnapshot } from '../page-state/types.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
-import { pageTrustForRead, projectFetchText, projectGetPage, quotedPageMeta, readQuarantined, resolvePageQuoteFlags, unverifiedOriginNotice } from './get-page-projection.ts';
+import { pageTrustForRead, projectFetchText, projectGetPage, quotedPageMeta, readQuarantined, resolvePageQuoteFlags, syncHiddenPagesClosed, unverifiedOriginNotice } from './get-page-projection.ts';
 import { assertFullReadFits, bodyBytes, bodyStripsFor, fetchWindowResult, GET_PAGE_BODY_PARAMS, hasVisibleSoftDeletedPage, inlineBodyBytes, inspectSlugLineAnchor, parseBodyRequest, partialBodyStrips, readHistoricalWithLineAnchor, readPartialBody, resolveSlugLineAnchor, segmentedFullReadError, authorizedReadPin } from './get-page-body.ts';
 import { keepRoomBody } from '../access/page-items.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
@@ -27,6 +27,7 @@ import { getPageKnownAsOf, KNOWN_AS_OF_PARAM } from './known-as-of.ts';
 import { AS_OF_PARAM, getPageAsOf } from './valid-time-read.ts';
 import { currentValidTime } from '../valid-time.ts';
 import { stampRowTrust } from '../eligibility/stamp.ts';
+import { hiddenGooglePageIds } from '../google/hidden-pages.ts';
 import { quoteTimelineRows } from './timeline-quote.ts';
 import { withScopedEngineRead } from './scoped-raw-read.ts';
 import { isAutoLinkEnabled } from '../link-extraction.ts';
@@ -679,7 +680,8 @@ const list_pages: Operation = {
       const notice = unusedTypeNotice(p.type, await (await import('./stats-by.ts')).visiblePageTypes(ctx, scope).catch(() => null));
       if (notice) ctx.emitNotice?.(notice);
     }
-    return pages.map(pg => ({
+    const closed = syncHiddenPagesClosed(ctx.remote) ? await hiddenGooglePageIds(ctx.engine, pages.filter(pg => pg.deleted_at).map(pg => Number(pg.id))) : new Set<number>();
+    return pages.filter(pg => !closed.has(Number(pg.id))).map(pg => ({
       slug: pg.slug,
       source_id: pg.source_id,
       type: pg.type,

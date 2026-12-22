@@ -331,13 +331,20 @@ async function storedSlug(deps: GoogleSyncDeps, slug: string | null): Promise<st
 async function contactOwner(deps: GoogleSyncDeps, relPath: string): Promise<string | null> {
   if (deps.managed) {
     const page = await deps.managed.page(relPath.replace(/\.md$/, ''));
-    if (!page) return null;
+    if (!page) return hiddenContactOwner(deps, relPath);
     return typeof page.frontmatter.google_contact_id === 'string' ? page.frontmatter.google_contact_id : 'hand-authored';
   }
   const filePath = join(deps.cfg.dir, relPath);
-  if (!existsSync(filePath)) return null;
-  const m = readFileSync(filePath, 'utf-8').match(/^google_contact_id:\s*"([^"]+)"/m);
-  return m ? m[1] : 'hand-authored';
+  if (!existsSync(filePath)) return hiddenContactOwner(deps, relPath);
+  const m = readFileSync(filePath, 'utf-8').match(/^google_contact_id:\s*(["']?)(.+?)\1\s*$/m); // unquoted once a page is written again with a fact or tag on it
+  return m ? m[2]! : 'hand-authored';
+}
+
+/** The contact whose removed page still waits at the path: what a person added to it is about that contact, never the next one of the same name. */
+async function hiddenContactOwner(deps: GoogleSyncDeps, relPath: string): Promise<string | null> {
+  const [page] = await deps.engine.executeRaw<{ id: string | null }>(
+    `SELECT frontmatter->>'google_contact_id' AS id FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NOT NULL`, [deps.sourceId, slugifyPath(relPath)]);
+  return page?.id ?? null;
 }
 
 /**
