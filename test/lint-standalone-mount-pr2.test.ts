@@ -391,6 +391,37 @@ describe('PR 1 p3 follow-ups: gitIgnoresDir, list/blockquote fences, parseSource
 
     const bqListFenceWithGreaterThan = 'Sure! Here is a draft.\n\n> - ```python\n>   > line\n>\n>\n>\n>   y\n>   ```\n';
     expect(fixContent(bqListFenceWithGreaterThan)).toContain('>   > line\n>\n>\n>\n>   y');
+
+    // p7 outside-voice & red-team regressions: valid YAML frontmatter containing a fenced example
+    // (paired or unclosed inside a literal scalar) must preserve both YAML blank lines and body code blocks
+    const fmWithFencedPrompt = [
+      'Sure! Here is the page.',
+      '',
+      '---',
+      'title: Prompt page',
+      'type: note',
+      'created: 2026-04-11',
+      'prompt: |',
+      '  Intro paragraph.',
+      '',
+      '',
+      '',
+      '  Second paragraph.',
+      '  ```python',
+      '  x = 1',
+      '  ```',
+      '---',
+      '',
+      '# Body',
+      '',
+    ].join('\n');
+    expect(fixContent(fmWithFencedPrompt)).toContain('  Intro paragraph.\n\n\n\n  Second paragraph.\n  ```python');
+
+    const fmWithUnclosedScalarFence = 'Sure! Here is a draft.\n\n---\ntitle: Fences\nexample: |\n  ```python\n---\n\n# Page\n\n```\nx\n\n\n\ny\n```\n';
+    expect(fixContent(fmWithUnclosedScalarFence)).toBe('---\ntitle: Fences\nexample: |\n  ```python\n---\n\n# Page\n\n```\nx\n\n\n\ny\n```\n');
+
+    const wrappedFmUnclosedScalarFence = '````markdown\n---\ntitle: Fences\nexample: |\n  ```python\n---\n\n# Page\n\n```\nx\n\n\n\ny\n```\n````\n';
+    expect(fixContent(wrappedFmUnclosedScalarFence)).toBe('---\ntitle: Fences\nexample: |\n  ```python\n---\n\n# Page\n\n```\nx\n\n\n\ny\n```\n');
   });
 
   test('double-encoded JSON string source config still enforces strategy=code via shared parseSourceConfig', async () => {
@@ -1484,6 +1515,35 @@ describe('PR 2 standalone CLI runLint DB/mount scope & PersistenceConsumer datas
           })).rejects.toThrow('statement timeout');
         } finally {
           directClassic.listAllSources = origListAllSources;
+        }
+
+        // 10. DB error reading sync.metafile_pages on --fix must fail closed instead of defaulting to 'typed'
+        await directClassic.setConfig('sync.metafile_pages', 'off');
+        const nestedMetaDir = join(hostSrcB, 'meta-sub');
+        const nestedReadme = join(nestedMetaDir, 'README.md');
+        mkdirSync(nestedMetaDir, { recursive: true });
+        const readmeOriginal = '---\ntitle: Meta\ntype: note\n---\n\nSure! Here is a draft.\n\n# Meta\n';
+        writeFileSync(nestedReadme, readmeOriginal);
+        // Healthy control: sync.metafile_pages=off skips nested typed README.md
+        const healthyMeta = await runLintCore({ target: nestedMetaDir, fix: true, engine: directClassic, sourceId: 'host-src-b' });
+        expect(healthyMeta.total_fixed).toBe(0);
+        expect(readFileSync(nestedReadme, 'utf8')).toBe(readmeOriginal);
+        // Fault probe: getConfig('sync.metafile_pages') throwing must reject --fix and never mutate README.md
+        const origGetConfig = directClassic.getConfig.bind(directClassic);
+        directClassic.getConfig = async (key: string) => {
+          if (key === 'sync.metafile_pages') throw new Error('statement timeout');
+          return origGetConfig(key);
+        };
+        try {
+          await expect(runLintCore({
+            target: nestedMetaDir,
+            fix: true,
+            engine: directClassic,
+            sourceId: 'host-src-b',
+          })).rejects.toThrow('statement timeout');
+          expect(readFileSync(nestedReadme, 'utf8')).toBe(readmeOriginal);
+        } finally {
+          directClassic.getConfig = origGetConfig;
         }
       } finally {
         await directClassic.disconnect();

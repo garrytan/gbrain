@@ -244,7 +244,11 @@ export function stripTrailingBlankLines(text: string, eol?: string): string {
 }
 
 export function collapseBlankLinesOutsideFences(content: string): { text: string; endsInFence: boolean } {
-  const prefix = matchLeadingFrontmatter(content) ?? '';
+  const fm = matchLeadingFrontmatter(content);
+  if (fm === null && /^---[ \t]*\r?\n/.test(content)) {
+    return { text: content, endsInFence: true };
+  }
+  const prefix = fm ?? '';
   const body = prefix ? content.slice(prefix.length) : content;
   const lines = splitLineSpans(body);
 

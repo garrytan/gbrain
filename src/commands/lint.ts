@@ -41,7 +41,7 @@ import { loadActivePackForLocalEngine } from '../core/schema-pack/best-effort.ts
 import { safeCliToken, sanitizeTypeForDisplay, storedTypeMissesPack, type TypeUsagePack } from '../core/schema-pack/type-usage.ts';
 import { parseLineGrammar } from '../core/line-grammar.ts';
 import { stripCodeBlocks } from '../core/markdown-code.ts';
-import { isSyncable, isSyncStrategy, matchesAnyGlob, pathToSlug, readMetafilePagesMode } from '../core/sync.ts';
+import { isSyncable, isSyncStrategy, matchesAnyGlob, parseMetafilePagesMode, pathToSlug, readMetafilePagesMode, SYNC_METAFILE_PAGES_KEY } from '../core/sync.ts';
 import { diskMetafileHeads, metafilePagePredicate } from '../core/sync-metafile-pages.ts';
 import { isReservedSkillBundlePath } from '../core/skill-reserved-paths.ts';
 import { relativeEscapesRoot } from '../core/path-confine.ts';
@@ -1128,7 +1128,10 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
         allowIgnoredDirFallback: owner.prefix === '' || (!isNestedGitBoundary(owner.root) && gitIgnoresDir(owner.root)),
       });
       const exclude = await syncExcludePatterns(opts.engine!);
-      const metafilePage = metafilePagePredicate(await readMetafilePagesMode(opts.engine!), diskMetafileHeads(owner.root));
+      const metafileMode = opts.fix && !opts.dryRun
+        ? parseMetafilePagesMode(await opts.engine!.getConfig(SYNC_METAFILE_PAGES_KEY))
+        : await readMetafilePagesMode(opts.engine!);
+      const metafilePage = metafilePagePredicate(metafileMode, diskMetafileHeads(owner.root));
       pages = collected.filter(file => {
         const path = [owner.prefix, relative(opts.target, file).split(sep).join('/')].filter(Boolean).join('/');
         return !isReservedSkillBundlePath(path) && !matchesAnyGlob(path, exclude) && isSyncable(path, { strategy, metafilePage });
