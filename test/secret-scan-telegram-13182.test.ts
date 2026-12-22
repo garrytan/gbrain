@@ -224,8 +224,9 @@ describe('#13182 a store-backed marker is a fixed point', () => {
 });
 
 describe('#13182 only the marker itself is exempt', () => {
-  const marker = M('github_token:ss_0123456789ab');
-  const tail = 'ss_0123456789ab' + '>';
+  const id = ['ss', '0123456789ab'].join('_');
+  const marker = M(['github_token', id].join(':'));
+  const tail = `${id}>`;
 
   test('a credential glued to a store-backed marker is still found and scrubbed', () => {
     const glued = ['xy95q7ab', 'CXLMNi12t7QR'].join('');
