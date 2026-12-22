@@ -2175,3 +2175,182 @@ fn fact_store_and_sidecar_opens_fail_closed_on_symlinks_and_io_errors() {
     }
 }
 
+fn dir_contains_bytes(dir: &std::path::Path, needle: &[u8]) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for ent in entries.flatten() {
+        let p = ent.path();
+        if p.is_file()
+            && let Ok(bytes) = std::fs::read(&p)
+            && bytes.windows(needle.len()).any(|w| w == needle)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn custom_put_op(page_id: u64, dense_slot: u32, slug: &str, body: &str, revision: u64) -> WalOp {
+    WalOp::PutPage {
+        page_id,
+        dense_slot,
+        source_id: "default".into(),
+        slug: slug.into(),
+        title: format!("Title {page_id}"),
+        page_type: "note".into(),
+        body: body.into(),
+        acl_ref: 0,
+        is_public_world: true,
+        member_owner_id: None,
+        effective_date_us: 1_700_000_000_000_000,
+        revision,
+        chunks: vec![],
+        edge_deltas: vec![],
+        request_id: None,
+        payload_sha256: None,
+    }
+}
+
+#[test]
+fn meta_slot_reuse_after_purge_physically_removes_purged_disk_extents() {
+    let dir = unique_tmp_dir("meta-slot-reuse-purge-scrub");
+    let sim = gbrain_wal::fs::SimDiskFs::new();
+    let store = DemandMetaStore::open_or_empty(&dir).unwrap();
+
+    // 1. Checkpoint an initial page on slot 0.
+    store.apply_wal_op(&custom_put_op(
+        1,
+        0,
+        "notes/purged-alpha-slug",
+        "purged-alpha-unique-body-918273645",
+        1,
+    ));
+    store.checkpoint_flush(&sim).unwrap();
+    assert!(
+        dir_contains_bytes(&dir, b"notes/purged-alpha-slug"),
+        "positive control: initial slug must exist on disk after checkpoint"
+    );
+    assert!(
+        dir_contains_bytes(&dir, b"purged-alpha-unique-body-918273645"),
+        "positive control: initial body must exist on disk after checkpoint"
+    );
+
+    // 2. Purge slot 0, then reuse slot 0 with a replacement page BEFORE the next checkpoint.
+    store.apply_wal_op(&WalOp::PurgePage {
+        page_id: 1,
+        dense_slot: 0,
+        purged_at_us: 10,
+        request_id: None,
+    });
+    store.apply_wal_op(&custom_put_op(
+        2,
+        0,
+        "notes/fresh-replacement-slug",
+        "fresh-replacement-body-4455667788",
+        2,
+    ));
+    store.checkpoint_flush(&sim).unwrap();
+
+    // 3. Replacement page must be readable both live and across reopen, while zero bytes of the
+    //    purged page remain in any file on disk.
+    let snap = empty_snap();
+    let live = store
+        .get_page_by_slot(0, &snap)
+        .unwrap()
+        .expect("replacement page must be readable live");
+    assert_eq!(live.slug, "notes/fresh-replacement-slug");
+    assert_eq!(live.body, "fresh-replacement-body-4455667788");
+
+    assert!(
+        !dir_contains_bytes(&dir, b"notes/purged-alpha-slug"),
+        "purged page slug must not remain in any active disk file after slot reuse checkpoint"
+    );
+    assert!(
+        !dir_contains_bytes(&dir, b"purged-alpha-unique-body-918273645"),
+        "purged page body must not remain in any active disk file after slot reuse checkpoint"
+    );
+
+    let reopened = DemandMetaStore::open_or_empty(&dir).unwrap();
+    let after_reopen = reopened
+        .get_page_by_slot(0, &snap)
+        .unwrap()
+        .expect("replacement page must survive reopen");
+    assert_eq!(after_reopen.slug, "notes/fresh-replacement-slug");
+    assert_eq!(after_reopen.body, "fresh-replacement-body-4455667788");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn meta_concurrent_put_page_never_feeds_overlay_offsets_into_disk_decoder() {
+    let dir = unique_tmp_dir("meta-concurrent-overlay-disk-race");
+    let sim = gbrain_wal::fs::SimDiskFs::new();
+    let store = Arc::new(DemandMetaStore::open_or_empty(&dir).unwrap());
+
+    // Seed slot 0 and slot 1 with tiny bodies on disk.
+    store.apply_wal_op(&custom_put_op(1, 0, "notes/slot-zero-sentinel", "zero-0", 1));
+    store.apply_wal_op(&custom_put_op(2, 1, "notes/slot-one-v0", "one-0", 1));
+    store.checkpoint_flush(&sim).unwrap();
+
+    // Repeatedly write slot 1 with an uncompressed body much larger than the on-disk bodies file
+    // (or a distinct slug) and flush it, while concurrent readers hammer get_page_by_slot and
+    // slug_and_source_for_slot on slot 1. If an overlay FixedPageMeta (slug_offset=0,
+    // body_offset=0, uncompressed body_len) ever enters the disk decoder, readers either error
+    // with corrupt body span or return slot 0's slug.
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut readers = Vec::new();
+    for _ in 0..4 {
+        let st = Arc::clone(&store);
+        let done = Arc::clone(&stop);
+        readers.push(std::thread::spawn(move || {
+            let snap = empty_snap();
+            while !done.load(Ordering::Relaxed) {
+                let pv = st
+                    .get_page_by_slot(1, &snap)
+                    .expect("concurrent get_page_by_slot must never fail with corrupt span")
+                    .expect("slot 1 must remain present");
+                assert!(
+                    pv.slug.starts_with("notes/slot-one-v"),
+                    "slot 1 read returned wrong slug: {}",
+                    pv.slug
+                );
+                assert!(
+                    pv.body.starts_with("one-"),
+                    "slot 1 read returned corrupted body: {:?}",
+                    &pv.body[..pv.body.len().min(32)]
+                );
+                if let Some((_src, slug)) = st
+                    .slug_and_source_for_slot(1)
+                    .expect("concurrent slug_and_source_for_slot must never fail")
+                {
+                    assert!(
+                        slug.starts_with("notes/slot-one-v"),
+                        "slug_and_source_for_slot returned wrong slug: {slug}"
+                    );
+                }
+            }
+        }));
+    }
+
+    let large_pad = "x".repeat(4096);
+    for iter in 1..=500_u64 {
+        let slug = format!("notes/slot-one-v{iter}");
+        let body = if iter % 2 == 1 {
+            format!("one-{iter}-{large_pad}")
+        } else {
+            format!("one-{iter}")
+        };
+        store.apply_wal_op(&custom_put_op(2, 1, &slug, &body, iter + 1));
+        if iter % 2 == 0 {
+            store.checkpoint_flush(&sim).unwrap();
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    for h in readers {
+        h.join().unwrap();
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
