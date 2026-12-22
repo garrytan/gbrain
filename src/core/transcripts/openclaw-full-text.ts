@@ -126,6 +126,8 @@ export async function readEarlierStretches(opts: {
   sessionKey: string;
   view: GatewayRow[];
   sinceMs?: number;
+  /** What was said before this and after sinceMs is archived already. */
+  archivedUntilMs?: number;
 }): Promise<{ rows: GatewayRow[]; unread: Array<{ at: number; why: string }> }> {
   const { call, around, sessionKey, view } = opts;
   const since = opts.sinceMs ?? -Infinity;
@@ -196,7 +198,7 @@ export async function readEarlierStretches(opts: {
   }
   const unread = inRange.filter(e => !isRead(e)).map(e => ({ at: e.at, why: 'a message from before a reset is in OpenClaw, but OpenClaw did not return it' }));
   const oldest = listed.length ? Math.min(...listed.map(e => e.at)) : 0;
-  if (full && oldest > since) unread.push({ at: oldest, why: 'OpenClaw lists only the newest ' + LOG_LIMIT + ' messages of a session, so messages from before this one and before a reset could not be checked' });
+  if (full && oldest > since && oldest > (opts.archivedUntilMs ?? -Infinity)) unread.push({ at: oldest, why: 'OpenClaw lists only the newest ' + LOG_LIMIT + ' messages of a session, so messages from before this one and before a reset could not be checked' });
   stretches.sort((a, b) => timeOf(a[0]!) - timeOf(b[0]!));
   return { rows: stretches.flat(), unread };
 }

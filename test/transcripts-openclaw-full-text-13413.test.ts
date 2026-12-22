@@ -150,6 +150,22 @@ for (const backend of testBackends()) for (const mode of ['database', 'coordinat
     expect(await text()).toContain('said before it was put away');
   });
 
+  test('a session with more messages than OpenClaw lists fails a run only when some of them were never archived', async () => {
+    const s = sim.session();
+    const fill = (from: string, tag: string) => { for (let i = 0; i < 1050; i++) sim.say(s, new Date(Date.parse(from) + i * 2000).toISOString(), i % 2 ? 'assistant' : 'user', tag + ' ' + i); };
+    fill('2026-11-10T00:00:00Z', 'night');
+    expect((await archive(undefined, { now: new Date('2026-11-10T01:00:00Z') })).errors).toEqual([]);
+    sim.say(s, '2026-11-10T02:00:00Z', 'reset');
+    sim.say(s, '2026-11-10T02:01:00Z', 'user', 'after the reset');
+    expect((await archive(undefined, { now: new Date('2026-11-10T02:30:00Z') })).errors).toEqual([]);
+    fill('2026-11-10T03:00:00Z', 'morning');
+    sim.say(s, '2026-11-10T04:00:00Z', 'reset');
+    sim.say(s, '2026-11-10T04:01:00Z', 'user', 'the last word');
+    expect((await archive()).errors.map(e => e.code)).toEqual(['archive_messages_unread']);
+    const body = await text();
+    for (const said of ['night 0\n', 'after the reset', 'morning 0\n', 'morning 1049', 'the last word']) expect(count(body, said)).toBe(1);
+  });
+
   test('a Gateway that can\'t give the earlier stretch: the pages stay, the new text follows in a further part, and the run fails', async () => {
     const s = sim.session();
     sim.say(s, '2026-11-10T08:00:00Z', 'user', 'first plan of the day');

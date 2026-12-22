@@ -147,6 +147,8 @@ export interface ArchiveScanOpts {
   snapshotPool?: HermesSnapshotPool;
   /** #12830: opt in to archiving Codex guardian_review approval rollouts (skipped by default). */
   includeGuardian?: boolean;
+  /** Everything said before this instant and after sinceMs was archived by an earlier run. */
+  archivedUntilMs?: number;
   /** Told about text a list reader knows the source has and could not get. */
   onGap?: (gap: ArchiveGap) => void;
 }
@@ -155,7 +157,7 @@ export interface ArchiveReader {
   harness: TranscriptFormat;
   name: string;
   /** Every readable conversation (sinceMs narrows by activity), those archived in the harness too when asked. Throws a coded error; yields nothing partial, and tells onGap about text it could not get. */
-  list?(opts: { sinceMs?: number; includeArchived?: boolean; onGap?: (gap: ArchiveGap) => void }): Promise<ArchiveConversation[]>;
+  list?(opts: { sinceMs?: number; archivedUntilMs?: number; includeArchived?: boolean; onGap?: (gap: ArchiveGap) => void }): Promise<ArchiveConversation[]>;
   /** Streaming form for large stores: one entry per conversation, parsed one file at a time and loaded again only for the days a run writes. */
   scan?(opts: ArchiveScanOpts): AsyncIterable<ArchiveScanEntry>;
   /** Set when the harness has nothing to read on this machine: an informational line, never an error. */
@@ -223,6 +225,8 @@ interface ArchiveReadRecord {
   conversations?: number;
   newest?: string;
   error?: { at: string; code: string; message: string; fix?: Action };
+  /** When a run last archived everything this reader has for it: what was said before then needs no second look. */
+  clean_at?: string;
 }
 
 async function readArchiveReads(engine: BrainEngine, sourceId: string): Promise<Record<string, ArchiveReadRecord>> {
@@ -614,7 +618,7 @@ export async function defaultArchiveReaders(): Promise<ArchiveReader[]> {
 /** A list reader's conversations as scan entries (in memory already); a scan reader as it is. A list reader that throws yields nothing. */
 export async function* scanReader(reader: ArchiveReader, opts: ArchiveScanOpts): AsyncGenerator<ArchiveScanEntry> {
   if (reader.scan) { yield* reader.scan(opts); return; }
-  const convs = reader.list ? await reader.list({ sinceMs: opts.sinceMs, includeArchived: true, ...(opts.onGap ? { onGap: opts.onGap } : {}) }) : [];
+  const convs = reader.list ? await reader.list({ sinceMs: opts.sinceMs, includeArchived: true, ...(opts.archivedUntilMs !== undefined ? { archivedUntilMs: opts.archivedUntilMs } : {}), ...(opts.onGap ? { onGap: opts.onGap } : {}) }) : [];
   for (const conv of convs) {
     if (conv.session.messages.length === 0) continue;
     const stamps = conv.session.messages.map(m => m.timestamp).filter(Boolean);
@@ -656,13 +660,15 @@ async function readReaders(engine: BrainEngine, readers: ArchiveReader[], scanOp
   const entries: ArchiveScanEntry[] = [];
   const { result, pastDeadline } = ctx;
   const reads = new Map<string, { harness: string; conversations: number; newest?: string; error?: ArchiveReaderError }>();
+  const record = await readArchiveReads(engine, ctx.sourceId);
   for (const reader of readers) {
     if (entries.length && pastDeadline()) break;
     if (reader.unavailable) { result.info.push(reader.unavailable); continue; }
     try {
       let found = 0;
       let newest: string | undefined;
-      for await (const entry of scanReader(reader, scanOpts)) {
+      const cleanAt = record[reader.name]?.clean_at;
+      for await (const entry of scanReader(reader, cleanAt && scanOpts.sinceMs !== undefined ? { ...scanOpts, archivedUntilMs: Date.parse(cleanAt) } : scanOpts)) {
         entries.push(entry);
         found++;
         if (entry.newest && (!newest || entry.newest > newest)) newest = entry.newest;
@@ -679,7 +685,6 @@ async function readReaders(engine: BrainEngine, readers: ArchiveReader[], scanOp
   }
   if (ctx.dryRun || !reads.size) return entries;
   const { at } = ctx;
-  const record = await readArchiveReads(engine, ctx.sourceId);
   for (const [name, read] of reads) {
     const prior = record[name];
     if (read.error) {
@@ -687,10 +692,19 @@ async function readReaders(engine: BrainEngine, readers: ArchiveReader[], scanOp
       continue;
     }
     const newest = [prior?.newest, read.newest].filter((v): v is string => !!v).sort().pop();
-    record[name] = { harness: read.harness, at, mode: ctx.mode, conversations: read.conversations, ...(newest ? { newest } : {}) };
+    record[name] = { harness: read.harness, at, mode: ctx.mode, conversations: read.conversations, ...(newest ? { newest } : {}), ...(prior?.clean_at ? { clean_at: prior.clean_at } : {}) };
   }
   await engine.setConfig(LAST_READ_PREFIX + ctx.sourceId, JSON.stringify(record));
   return entries;
+}
+
+/** Notes that this run archived everything the OpenClaw Gateway has for it. OpenClaw lists only the newest messages of a session, so a later run asks only about what was said since. */
+async function recordCleanRead(engine: BrainEngine, result: ArchiveRunResult, now: Date): Promise<void> {
+  if (result.stopped_at_deadline || result.errors.some(e => e.harness === 'openclaw' || e.harness === '*') || result.days.some(d => d.harness === 'openclaw' && d.status === 'held')) return;
+  const record = await readArchiveReads(engine, result.source_id);
+  const read = record['openclaw-gateway'];
+  if (read?.at !== now.toISOString()) return;
+  await engine.setConfig(LAST_READ_PREFIX + result.source_id, JSON.stringify({ ...record, 'openclaw-gateway': { ...read, clean_at: read.at } }));
 }
 
 export async function runTranscriptArchive(engine: BrainEngine, opts: ArchiveRunOpts): Promise<ArchiveRunResult> {
@@ -726,7 +740,9 @@ export async function runTranscriptArchive(engine: BrainEngine, opts: ArchiveRun
       }
       if (locked.privacy.unproven) throw unproven();
       if (!await archiveEnabled(engine)) return off(sourceId === await configuredSource(engine, opts.sourceId));
-      return archiveSource(engine, opts, { enabled: true, sourceId, privacy: locked.privacy, signal });
+      const result = await archiveSource(engine, opts, { enabled: true, sourceId, privacy: locked.privacy, signal });
+      await recordCleanRead(engine, result, opts.now ?? new Date());
+      return result;
     });
   } catch (err) {
     if (!(err instanceof LockUnavailableError)) throw err;

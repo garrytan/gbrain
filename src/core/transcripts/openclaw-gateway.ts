@@ -305,7 +305,7 @@ function tolerantCall(transport: GatewayTransport): GatewayCall {
 
 interface HistoryRead { sessionId?: string; messages: TranscriptMessage[]; copies: CutCopy[]; cut: string[]; gaps: Array<Omit<ArchiveGap, 'conversationKey'>> }
 
-async function readHistory(call: GatewayCall, sessionKey: string, sinceMs?: number): Promise<HistoryRead> {
+async function readHistory(call: GatewayCall, sessionKey: string, span: { sinceMs?: number; archivedUntilMs?: number }): Promise<HistoryRead> {
   const page = async (at: { offset?: number; messageId?: string }) =>
     asRecord(await call('chat.history', { sessionKey, limit: HISTORY_PAGE, ...at, maxBytes: HISTORY_MAX_BYTES, maxChars: HISTORY_MAX_CHARS }));
   const rowsOf = (p: Record<string, unknown>): GatewayRow[] => (Array.isArray(p.messages) ? p.messages.map(asRecord) : []);
@@ -318,7 +318,7 @@ async function readHistory(call: GatewayCall, sessionKey: string, sinceMs?: numb
     offset = next.nextOffset;
   }
   const view = pages.reverse().flatMap(rowsOf);
-  const earlier = await readEarlierStretches({ call, around: async messageId => rowsOf(await page({ messageId })), sessionKey, view, ...(sinceMs !== undefined ? { sinceMs } : {}) });
+  const earlier = await readEarlierStretches({ call, around: async messageId => rowsOf(await page({ messageId })), sessionKey, view, sinceMs: span.sinceMs, archivedUntilMs: span.archivedUntilMs });
   const gaps: HistoryRead['gaps'] = earlier.unread.map(u => ({ at: new Date(u.at).toISOString(), code: 'archive_messages_unread', message: u.why }));
   const copies: CutCopy[] = [];
   const cut: string[] = [];
@@ -373,7 +373,7 @@ export function openclawGatewayReader(opts: { transport?: GatewayTransport } = {
   return {
     harness: 'openclaw' as const,
     name: 'openclaw-gateway',
-    async list(listOpts: { sinceMs?: number; includeArchived?: boolean; onGap?: (gap: ArchiveGap) => void } = {}): Promise<GatewayConversation[]> {
+    async list(listOpts: { sinceMs?: number; archivedUntilMs?: number; includeArchived?: boolean; onGap?: (gap: ArchiveGap) => void } = {}): Promise<GatewayConversation[]> {
       const call = tolerantCall(transport);
       const byKey = new Map<string, Record<string, unknown>>();
       for (const archived of listOpts.includeArchived ? [false, true] : [false]) {
@@ -397,7 +397,7 @@ export function openclawGatewayReader(opts: { transport?: GatewayTransport } = {
         while (!failure && next < wanted.length) {
           const i = next++;
           try {
-            histories[i] = await readHistory(call, String(wanted[i]!.key), listOpts.sinceMs);
+            histories[i] = await readHistory(call, String(wanted[i]!.key), listOpts);
           } catch (error) {
             failure ??= { error };
           }
