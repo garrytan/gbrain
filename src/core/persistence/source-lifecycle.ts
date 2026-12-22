@@ -13,7 +13,7 @@ import { parseSourceConfig } from '../sources-load.ts';
 import { defaultCloneDir, isInsideManagedClonesDir } from '../url-clone.ts';
 import { redactSourceConfig } from '../source-config-redact.ts';
 import { canonicalizePathWithAncestors } from '../path-confine.ts';
-import { sourceReleasedByRetirement } from '../engine-sql/owner-retirement.ts';
+import { gitSettingAfterRetirement, sourceReleasedByRetirement } from '../engine-sql/owner-retirement.ts';
 import { discoverGitRoot } from '../sync-git.ts';
 import { inGitCheckout, hasTrackedContent } from '../git-remote.ts';
 import { containsPath, getWorktreeBinding, humanManifestProgress, type WorktreeBinding, type WorktreeManifest, worktreeManifest } from './ownership.ts';
@@ -113,8 +113,8 @@ export async function installTopologyBinding(tx:BrainEngine,sourceId:string,inca
   const id=physical.worktreeId;
   const [existing]=await tx.executeRaw('SELECT id FROM persistence_worktrees WHERE id=$1::uuid',[id]);
   if(!existing)await tx.executeRaw('INSERT INTO persistence_worktrees(id,owner_host_id,owner_epoch) VALUES($1::uuid,$2::uuid,1)',[id,hostIdFor(tx)]);
-  await tx.executeRaw(`INSERT INTO persistence_host_bindings(worktree_id,host_id,local_path,coordination_path) VALUES($1::uuid,$2::uuid,$3,$4)
-    ON CONFLICT(worktree_id,host_id) DO NOTHING`,[id,hostIdFor(tx),worktree,physical.coordinationPath]);
+  await tx.executeRaw(`INSERT INTO persistence_host_bindings(worktree_id,host_id,local_path,coordination_path,git_durability) VALUES($1::uuid,$2::uuid,$3,$4,$5)
+    ON CONFLICT(worktree_id,host_id) DO NOTHING`,[id,hostIdFor(tx),worktree,physical.coordinationPath,await gitSettingAfterRetirement(tx,sourceId,incarnation)]);
   const rel=relative(nativeFilesystemPath(worktree),nativeFilesystemPath(root.source)).split(sep).join('/');
   await tx.executeRaw(`INSERT INTO persistence_source_bindings(source_id,source_incarnation,worktree_id,relative_path,topology_generation)
     SELECT $1,$2::uuid,$3::uuid,$4,topology_generation FROM persistence_worktrees WHERE id=$3::uuid

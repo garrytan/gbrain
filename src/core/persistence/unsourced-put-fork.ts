@@ -28,6 +28,7 @@ import { validateSlug } from '../utils.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { formatSoleNonDefaultFlip, isAuxiliaryNonKnowledgeSourceConfig, resolveRegisteredLocalPathSource } from '../source-resolver.ts';
 import { hasCapability } from '../engine-capabilities.ts';
+import { hasScope } from '../scope.ts';
 import { currentVerifiedLocalWriter, readLocalWriter, verifyLocalWriter } from './identity.ts';
 
 /**
@@ -138,10 +139,10 @@ async function localGrant(engine: BrainEngine): Promise<LocalGrant | null> {
   }
 }
 
-/** True unless `gbrain auth local-writer` narrowed this installation's CLI writer to some sources, operations or slugs (#12976). */
+/** True unless `gbrain auth local-writer` narrowed this installation's CLI writer to reads, or to some sources, operations or slugs (#12976). */
 export async function localCliUnrestricted(engine: BrainEngine): Promise<boolean> {
   const grant = await localGrant(engine);
-  return !grant || grant.sourceIds.includes('*') && grant.operations === null && grant.slugPrefixes === null;
+  return !grant || hasScope(grant.scopes, 'write') && grant.sourceIds.includes('*') && grant.operations === null && grant.slugPrefixes === null;
 }
 
 /** Restricted source set for the host local_cli writer grant; null when unrestricted or unregistered, empty set (fail closed) on verification error. */

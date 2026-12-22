@@ -924,7 +924,9 @@ runs gbrain. Show me what is still waiting for it, then take the brain over."*
    changes, the command exits 3 and prints what the owner has to run. An agent
    passes that command on and never answers for them.
    A connector source with held items whose folder is not on this machine blocks,
-   and the blocker says where to put it, so no held item is dropped.
+   and the blocker says where to put it, so no held item is dropped. A waiting
+   upload keeps its text; one over 24 MiB holds the takeover up, by name, until
+   its author or you cancel it.
 4. Take the sources over:
    - *PGLite:* the brain is classic now, and the next write claims it for this
      machine. If the folder moved, first run
@@ -941,6 +943,9 @@ runs gbrain. Show me what is still waiting for it, then take the brain over."*
    `--apply --expect <hash>` resubmits the safe ones under their original author.
    The rest are listed with their full content
    ([classes](../reference/repair-runbook.md#failed-writes)).
+
+If the old machine had Git commits and pushes turned off for a source
+(`writer git-durability --disable`), they stay off when this one claims it.
 
 An owner that is still running against a Postgres brain is refused: move its
 sources with writer transfer. If the lost machine died in the middle of a

@@ -15,7 +15,8 @@
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { hasCapability } from '../engine-capabilities.ts';
-import { countOpenWrites, lockOpenWrites, readOpenEffects, readOwnedWorktrees, lockTopologyRows, readRetiredHosts, releaseBindings, releaseRecovery, retiredHostReadmitted, retireOwners, settleOpenEffects } from '../engine-sql/owner-retirement.ts';
+import { hasPendingMigrations } from '../migrate-pending.ts';
+import { countOpenWrites, lockOpenWrites, readOpenEffects, readOwnedWorktrees, lockTopologyRows, keepGitOff, keepUploadText, readRetiredHosts, releaseBindings, releaseRecovery, retiredHostReadmitted, retireOwners, settleOpenEffects } from '../engine-sql/owner-retirement.ts';
 import { opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { promptTypedConfirmation } from '../trust/confirm.ts';
@@ -28,10 +29,13 @@ import { readPersistenceBrain } from './managed-mode.ts';
 import { OWNER_RETIRED, ownerRetired } from './owner-retired-refusal.ts';
 import { recoveryFiles } from './model.ts';
 import { ownerActivity } from './owner-activity.ts';
+import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
+import { isStagingBodyRef, stagedUploadText } from './page-upload.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 import { trueUpRequests } from './receipt-true-up.ts';
 import { lockTopologyPrincipal, topologyPrincipal } from './topology-locks.ts';
 import { recordTopologyChange } from './topology-receipts.ts';
+import { isWriteRequestId } from './types.ts';
 import { localCliUnrestricted } from './unsourced-put-fork.ts';
 
 /** What the command cannot do; printed by the preview, the prompt, the refusal and the result. */
@@ -76,7 +80,8 @@ export async function planOwnerRetirement(engine: BrainEngine, { copiedIdentity,
   const rows = await readOwnedWorktrees(engine);
   const lost = rows.filter(row => (copiedIdentity || row.owner !== self) && (!ownerHost || row.owner === ownerHost));
   const retired = await readRetiredHosts(engine);
-  if (shared && !lost.length && retired.length && !(ownerHost && !retired.includes(ownerHost)) && !retired.includes(self ?? '')) throw refuse('That machine is already retired.',
+  if (shared && self && retired.includes(self) && !await retiredHostReadmitted(engine, self)) throw ownerRetired(true); // only the current owner's transfer lets it back
+  if (shared && !lost.length && retired.length && !(ownerHost && !retired.includes(ownerHost))) throw refuse('That machine is already retired.',
     'Claim each source it owned for this machine: gbrain sources writer claim <source> --path <folder>. Then gbrain repair failed-writes lists the writes that waited for it.');
   if (!lost.length && !(self && retired.includes(self))) {
     throw rows.some(row => row.owner === self) && !ownerHost ? refuse('This machine has the same gbrain id as the owner, so there is no other owner to retire.',
@@ -105,6 +110,7 @@ export async function planOwnerRetirement(engine: BrainEngine, { copiedIdentity,
 export function retirementRequest(params: Record<string, unknown>): { retireLostOwner?: RetirementRequest; flags: string } {
   const copiedIdentity = params.copied_identity === true;
   const ownerHost = typeof params.owner_host === 'string' ? params.owner_host.toLowerCase() : undefined;
+  if (ownerHost !== undefined && !isWriteRequestId(ownerHost)) throw opError('invalid_params', '--owner-host takes the full id of a machine.', 'Copy owner_host_id from gbrain sources writer status --json.');
   if (params.retire_lost_owner === true) return { retireLostOwner: { copiedIdentity, ...(ownerHost ? { ownerHost } : {}) },
     flags: ` --retire-lost-owner${copiedIdentity ? ' --copied-identity' : ''}${ownerHost ? ` --owner-host ${ownerHost}` : ''}` };
   if (ownerHost !== undefined || copiedIdentity) throw opError('invalid_params', '--owner-host and --copied-identity apply only with --retire-lost-owner.',
@@ -115,6 +121,7 @@ export function retirementRequest(params: Record<string, unknown>): { retireLost
 /**
  * The person's word that the old computer has stopped writing: its id, typed at a terminal (the prompt every owner-only
  * action uses). A pipe, an agent's shell and `--yes` never confirm, and a delegated call has no terminal of its own.
+ * Only then is an older brain migrated, for the v360 fence.
  */
 export async function confirmOwnerStopped(engine: BrainEngine, request: RetirementRequest, command: string[]): Promise<void> {
   const plan = await planOwnerRetirement(engine, request);
@@ -122,7 +129,10 @@ export async function confirmOwnerStopped(engine: BrainEngine, request: Retireme
   const token = plan.owners[0]?.host_id.slice(0, 8) ?? 'retire';
   const answer = currentVerifiedLocalWriter() ? 'non_interactive' : await promptTypedConfirmation({ ref: token, command,
     summary: `${limit}\nThis ends the ownership of ${plan.owners.map(owner => `${owner.host_id} (${owner.source_ids.join(', ')}; last active ${owner.last_active ?? 'at no recorded time'})`).join(', ') || 'the machine this brain came back from'}. The person must type this: an agent that controls this terminal could answer the prompt, and GBrain cannot tell. Confirm only if gbrain has stopped on that computer and nobody will run it there again.` });
-  if (answer === 'confirmed') return;
+  if (answer === 'confirmed') {
+    if (await hasPendingMigrations(engine)) await engine.initSchema({ ifNeeded: true });
+    return;
+  }
   throw opError('confirmation_required', answer === 'declined' ? `Not confirmed: what was typed is not ${token}. Nothing changed.` : 'Nothing changed. The owner of this brain must confirm, at a terminal, that the old computer has stopped writing.',
     `${limit} Give the user the command in fix to run in their own terminal; it asks them to type ${token}. No flag, pipe or --yes confirms it, and an agent must not answer for them.`,
     { docs: 'docs/architecture/topologies.md#retire-lost-owner', fix: { argv: command, consent: [], actor: 'user', why: "Ends the old computer's ownership of this brain.", user_message: `${limit} If gbrain has stopped on the old computer, run this command yourself, in your own terminal, and type ${token} when it asks.`, requires_exclusive: !plan.shared } });
@@ -143,7 +153,10 @@ const EFFECT_NEXT: Record<string, string> = {
 
 /** What a retirement would end (preview). Read-only. */
 export async function describeOwnerRetirement(engine: BrainEngine, plan: RetirementPlan): Promise<OwnerRetirement> {
-  const { check_files, ...writes } = await countOpenWrites(engine, plan.worktrees);
+  const { check_files, too_large, ...writes } = await countOpenWrites(engine, plan.worktrees, PAGE_MAX_BYTES);
+  if (too_large.length) throw opError('request_too_large', `A waiting upload is too large to keep once its owner is retired: ${too_large.join(', ')}. Nothing changed.`,
+    'Ask the user: gbrain cancel-write-request <request id> drops that upload, and its text is lost unless its author still has it. Then run this again.',
+    { fix: readFix('Lists the waiting writes of each source, read-only.', { argv: ['gbrain', 'sources', 'writer', 'status', '--json'] }) });
   const effects = await readOpenEffects(engine, plan.worktrees);
   return { owners: plan.owners, writes: { ...writes, next: LIST_WRITES }, check_files,
     effects: effects.map(row => ({ ...row, count: Number(row.count), next: EFFECT_NEXT[row.kind] ?? 'read each page; its file may still show what the database withdrew' })), limit: plan.shared ? SHARED_LIMIT : COPY_LIMIT };
@@ -157,14 +170,17 @@ export async function retireLostOwners(tx: BrainEngine, plan: RetirementPlan, se
   const ended: string[] = [];
   for (const row of await lockOpenWrites(tx, plan.worktrees)) {
     ended.push(row.id);
-    const half = row.recovery !== null || row.publication_started || row.state === 'recovering';
-    await completeWrite(tx, row, 'failed', {}, { code: OWNER_RETIRED, detail: { origin: OWNER_RETIRED, half_finished: half },
-      message: half ? 'The machine that owned this write stopped while writing it. Compare the page with the write before making it again.'
+    // An upload's text waits outside the request, where it expires once the write has ended.
+    const upload = row.intent?.body_ref, text = isStagingBodyRef(upload) ? await stagedUploadText(tx, upload) : null;
+    if (text !== null) await keepUploadText(tx, row.id, row.operation === 'append_page' ? 'text' : 'content', text);
+    await completeWrite(tx, row, 'failed', {}, { code: OWNER_RETIRED, detail: { origin: OWNER_RETIRED, half_finished: row.half },
+      message: row.half ? 'The machine that owned this write stopped while writing it. Compare the page with the write before making it again.'
         : 'The machine that owned this write was retired before it ran.' });
     if (!row.recovery) continue;
     await releaseRecovery(tx, row, recoveryFiles(row.recovery).map(file => ({ path: file.path, before_hash: file.beforeHash, after_hash: file.afterHash })));
   }
   ended.push(...await settleOpenEffects(tx, plan.worktrees, OWNER_RETIRED, self));
+  await keepGitOff(tx, plan.worktrees);
   await retireOwners(tx, plan.worktrees, plan.owners.map(owner => owner.host_id), self);
   await trueUpRequests(tx, ended);
   return report;

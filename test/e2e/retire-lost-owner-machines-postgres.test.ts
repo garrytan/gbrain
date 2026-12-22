@@ -9,7 +9,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
-import { atTerminal, confirmRetirement, machineCli as cli, machineOk as ok, startMachineCli } from '../helpers/moved-brain.ts';
+import { atTerminal, beforeFence, confirmRetirement, databaseState, expectNothingBeforeConfirmation, gitCheckout, machineCli as cli, machineFiles, machineOk as ok, startMachineCli } from '../helpers/moved-brain.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from '../helpers/test-backends.ts';
 
@@ -41,9 +41,10 @@ async function dropOpenTransactions(pid: number) {
 }
 
 /** Machine A owns `default` and machine C owns `other`, on one managed brain. */
-async function twoOwners() {
+async function twoOwners(git = false) {
   await engine.executeRaw("INSERT INTO sources(id,name) VALUES('other','other')");
   const a = machine('a'), b = machine('b'), c = machine('c');
+  if (git) for (const home of [a, b]) gitCheckout(home);
   await claim(a, 'default'); await claim(c, 'other');
   await admin(a, 'writer_activate', ['activate', '--confirm-quiesced']);
   expect((await put(a, 'notes/seed', 'Seed.')).code).toBe(0);
@@ -63,6 +64,11 @@ describe.skipIf(!testBackends().includes('postgres'))('#12976 machines sharing o
     for (const home of [a, c]) expect(several.stdout).toContain(hostId(home));
     const preview = await ok(b, [...RETIRE, '--owner-host', hostId(a), '--dry-run', '--json']);
     expect(preview).toMatchObject({ dry_run: true, mode: 'managed', retirement: { owners: [{ host_id: hostId(a), source_ids: ['default'] }], writes: { waiting: 1 }, limit: expect.stringContaining('writer transfer prepare') } });
+    await ok(b, ['sources', 'writer', 'lock']);
+    const locked = await ok(b, [...RETIRE, '--owner-host', hostId(a), '--dry-run', '--json']);
+    expect(locked).toMatchObject({ blockers: [{ kind: 'writer_admin_lock', exit: 'gbrain sources writer unlock' }] });
+    expect(locked.apply_command).toBeUndefined();
+    await ok(b, ['sources', 'writer', 'unlock']);
     const piped = await cli(b, [...preview.apply_command.split(' ').slice(1), '--json'], `${hostId(a).slice(0, 8)}\n`);
     expect(piped.code).toBe(3);
     expect((await atTerminal(b, preview.apply_command, 'yes')).code).toBe(3);
@@ -83,6 +89,14 @@ describe.skipIf(!testBackends().includes('postgres'))('#12976 machines sharing o
       expect(existsSync(join(a, 'brain', `${slug}.md`))).toBe(false);
     };
     await refused('notes/gap', 'default');
+    // The retired machine cannot take itself off the list, by a preview or at its own terminal, nor retire another owner.
+    for (const args of [[], ['--owner-host', hostId(a)], ['--owner-host', hostId(c)]]) {
+      expect(JSON.parse((await cli(a, [...RETIRE, ...args, '--dry-run', '--json'])).stdout)).toMatchObject({ code: 'owner_retired' });
+    }
+    const { admin_state } = await ok(a, ['sources', 'writer', 'status', '--json']);
+    expect((await atTerminal(a, `gbrain ${RETIRE.join(' ')} --admin-intent writer_deactivate --expected-state ${admin_state}`, 'retire')).code).not.toBe(0);
+    expect(JSON.parse((await cli(a, ['sources', 'writer', 'deactivate', '--admin-intent', 'writer_deactivate', '--expected-state', admin_state, '--json'])).stdout)).toMatchObject({ code: 'owner_retired' });
+    expect(await engine.executeRaw('SELECT retired_hosts::text[] AS hosts FROM persistence_brain')).toEqual([{ hosts: [hostId(a)] }]);
     await refused('notes/elsewhere', 'other');
     expect((await put(c, 'notes/third', 'Third.', 'other')).code).toBe(0);
     // Nothing owns the source until this machine claims it, and a rerun is safe and says so.
@@ -107,6 +121,18 @@ describe.skipIf(!testBackends().includes('postgres'))('#12976 machines sharing o
     expect((await put(a, 'notes/back', 'Back.')).code).toBe(0);
     expect(await page_('notes/back')).toEqual(['Back.']);
   }, 600_000);
+
+  for (const older of [false, true]) test(`until a person confirms, nothing changes in the database, Git or the owner record${older ? ', on a brain older than the fence' : ''}`, async () => {
+    const { a, b } = await twoOwners(true);
+    expect((await put(b, 'notes/waiting', 'Waiting.', 'default', '0')).code).toBe(10);
+    if (older) await beforeFence(engine);
+    const preview = await ok(b, [...RETIRE, '--owner-host', hostId(a), '--dry-run', '--json']);
+    const state = async () => ({ here: machineFiles(b), lost: machineFiles(a), database: await databaseState(engine) });
+    await expectNothingBeforeConfirmation(b, preview.apply_command, hostId(a), state);
+    const before = await state();
+    await confirmRetirement(b, preview.apply_command, hostId(a));
+    expect(await state()).not.toEqual(before);
+  }, 300_000);
 
   test('a clone that lacks pages only the lost machine had keeps them in the brain when it claims and syncs', async () => {
     await engine.executeRaw("INSERT INTO sources(id,name) VALUES('cloned','cloned')");

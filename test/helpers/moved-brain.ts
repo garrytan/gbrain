@@ -1,7 +1,9 @@
 import { expect } from 'bun:test';
-import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { suppressConnectRootRefresh } from '../../src/core/persistence/filesystem-guard.ts';
 import { launchTty } from './tty-harness.ts';
@@ -59,4 +61,71 @@ export async function confirmRetirement(home: string, command: string, oldHost: 
   const run = await atTerminal(home, command, oldHost.slice(0, 8));
   expect({ command, code: run.code, screen: run.code ? run.screen : '' }).toEqual({ command, code: 0, screen: '' });
   return run.screen;
+}
+
+/** Makes `<home>/brain` a Git checkout with one commit pushed to the bare `<home>/remote.git`, which a copy of the home takes along. */
+export function gitCheckout(home: string) {
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, stdio: 'pipe', env: { ...process.env, HOME: home } });
+  git(home, 'init', '-q', '--bare', '-b', 'main', 'remote.git');
+  const checkout = join(home, 'brain');
+  mkdirSync(checkout, { recursive: true });
+  writeFileSync(join(checkout, 'README.md'), 'Example brain.\n');
+  git(checkout, 'init', '-q', '-b', 'main');
+  git(checkout, 'config', 'user.name', 'Example'); git(checkout, 'config', 'user.email', 'example@example.com');
+  git(checkout, 'remote', 'add', 'origin', '../remote.git');
+  git(checkout, 'add', 'README.md'); git(checkout, 'commit', '-q', '-m', 'First'); git(checkout, 'push', '-q', '-u', 'origin', 'main');
+}
+
+const COMPARED = ['.gbrain', 'brain', 'remote.git'];
+/**
+ * Every file of a machine by content: the checkout with its Git history, the remote, and the config, identity and owner records.
+ * The log of closed connections (`audit`) and the lookup cache change on every run; the PGLite database is `databaseState`'s.
+ */
+export function machineFiles(home: string, at = home): Record<string, string> {
+  return Object.assign({}, ...readdirSync(at, { withFileTypes: true }).filter(entry => at !== home || COMPARED.includes(entry.name))
+    .filter(entry => at !== join(home, '.gbrain') || !['audit', 'cache'].includes(entry.name)).map(entry => {
+      const path = join(at, entry.name);
+      return entry.isDirectory() ? { [relative(home, path)]: 'folder', ...machineFiles(home, path) }
+        : { [relative(home, path)]: createHash('sha256').update(readFileSync(path)).digest('hex') };
+    }));
+}
+
+/** Every row of every table, and the columns, functions and triggers a migration would change. */
+export async function databaseState(engine: BrainEngine): Promise<Record<string, unknown>> {
+  const state: Record<string, unknown> = {
+    columns: await engine.executeRaw("SELECT table_name, column_name, data_type, column_default FROM information_schema.columns WHERE table_schema='public' ORDER BY 1, 2"),
+    functions: await engine.executeRaw("SELECT proname::text AS name, md5(prosrc) AS body FROM pg_proc WHERE pronamespace='public'::regnamespace ORDER BY 1, 2"),
+    triggers: await engine.executeRaw("SELECT tgrelid::regclass::text AS on_table, tgname::text AS name, tgenabled::text AS enabled FROM pg_trigger WHERE NOT tgisinternal ORDER BY 1, 2"),
+  };
+  for (const { name } of await engine.executeRaw<{ name: string }>("SELECT table_name AS name FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' ORDER BY 1"))
+    state[`rows of ${name}`] = (await engine.executeRaw<{ row: string }>(`SELECT t::text AS row FROM "${name}" t ORDER BY 1`)).map(({ row }) => row.length > 400 ? createHash('sha256').update(row).digest('hex') : row);
+  return state;
+}
+
+/** Undoes migration 360 (the retired-owner fence), as a brain from the release before has it. */
+export async function beforeFence(engine: BrainEngine) {
+  await engine.executeRaw('DROP FUNCTION gbrain_guard_retired_owner() CASCADE');
+  await engine.executeRaw('ALTER TABLE persistence_brain DROP COLUMN retired_hosts');
+  await engine.setConfig('version', '359');
+}
+
+/** Every way to run the printed command without the person's word: each is refused, and `state` stays exactly as it was. */
+export async function expectNothingBeforeConfirmation(home: string, command: string, oldHost: string, state: () => Promise<Record<string, Record<string, unknown>>>) {
+  const args = command.split(' ').slice(1), id = oldHost.slice(0, 8), before = await state();
+  const attempts: Record<string, () => Promise<{ code: number | null }>> = {
+    'the preview': async () => ({ code: (await machineCli(home, [...args.slice(0, args.indexOf('--admin-intent')), '--dry-run', '--json'])).code || 3 }),
+    'no terminal': () => machineCli(home, [...args, '--json']),
+    'the id through a pipe': () => machineCli(home, [...args, '--json'], `${id}\n`),
+    'an agent at a terminal': () => atTerminal(home, command, id, { CLAUDECODE: '1' }),
+    'another answer at a terminal': () => atTerminal(home, command, 'yes'),
+    'Ctrl-C at the prompt': async () => ({ code: (await atTerminal(home, command, '\x03')).code ? 3 : 0 }),
+    '--yes': async () => ({ code: (await machineCli(home, [...args, '--yes'], `${id}\n`)).code ? 3 : 0 }),
+  };
+  for (const [name, attempt] of Object.entries(attempts)) {
+    const { code } = await attempt();
+    const after = await state();
+    const changed = Object.keys(before).flatMap(part => [...new Set([...Object.keys(before[part]), ...Object.keys(after[part])])]
+      .filter(key => !Bun.deepEquals(before[part][key], after[part][key])).map(key => ({ part, key, before: before[part][key], after: after[part][key] })));
+    expect({ name, code, changed }).toEqual({ name, code: 3, changed: [] });
+  }
 }

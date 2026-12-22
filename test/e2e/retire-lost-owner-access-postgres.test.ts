@@ -5,8 +5,9 @@
  * way `serve --http` does it, on both engines.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -18,6 +19,7 @@ import { writerAdminState } from '../../src/core/persistence/admin-intent.ts';
 import { deactivatePersistence } from '../../src/core/persistence/deactivation.ts';
 import { registerLocalWriter } from '../../src/core/persistence/identity.ts';
 import { claimWorktree } from '../../src/core/persistence/ownership.ts';
+import { declarePersistenceProtocol } from '../../src/core/persistence/protocol.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import { activateSharedSkillPersistence } from '../../src/core/persistence/skill-activation.ts';
 import { resolveRepairScope, type RepairResult } from '../../src/core/repair/core.ts';
@@ -151,5 +153,103 @@ for (const backend of testBackends()) describe(`#12976 other people's waiting wr
     const after = await repair();
     expect(byWrite(after)).toEqual({ 'notes/plan edit_page': 'no_access' });
     expect(JSON.stringify(after)).not.toContain('canaryedit');
+  }), 240_000);
+
+  /** Uploads `text` in parts and commits it while nothing publishes, so its write waits with the text only in the upload. */
+  async function queueUpload(who: string, slug: string, mode: 'create' | 'append', text: string): Promise<string> {
+    const sha = (part: string) => createHash('sha256').update(part).digest('hex');
+    const begun = await ok(who, 'begin_page_upload', { slug, mode, total_bytes: Buffer.byteLength(text), sha256: sha(text), request_id: randomUUID() });
+    const upload_id = JSON.parse(begun.text).upload_id as string;
+    const half = text.length >> 1;
+    for (const [part, slice] of [text.slice(0, half), text.slice(half)].entries()) await ok(who, 'upload_page_part', { upload_id, part, text: slice, part_sha256: sha(slice) });
+    await call(who, 'commit_page_upload', { upload_id }, 0);
+    expect(await engine.executeRaw("SELECT intent ? 'body_ref' AS ref FROM persistence_requests WHERE slug=$1 AND state='queued'", [slug])).toEqual([{ ref: true }]);
+    return upload_id;
+  }
+
+  test('a waiting upload keeps its text through the retirement, after its parts are gone', () => on(newHome, async () => {
+    await registerLocalWriter(engine, 'cli');
+    const uploaded = page('Upload', `canaryupload ${'word '.repeat(4000)}end.`);
+    const created = await queueUpload('alice', 'notes/upload', 'create', uploaded);
+    await queueUpload('alice', 'notes/open', 'append', 'canaryappend text.');
+    // An upload too large to keep as one text holds the retirement up, by name, instead of being dropped.
+    const huge = "UPDATE persistence_requests SET intent=jsonb_set(intent,'{body_ref,bytes}',to_jsonb($1::bigint)) WHERE slug='notes/upload'";
+    const setBytes = (bytes: number) => engine.transaction(async tx => { await declarePersistenceProtocol(tx); await tx.executeRaw(huge, [bytes]); });
+    await setBytes(30 * 1024 ** 2);
+    for (const dryRun of [true, false]) await expect(deactivatePersistence(engine, { dryRun, retireLostOwner: { copiedIdentity: false } })).rejects.toMatchObject({ code: 'request_too_large', message: expect.stringContaining('notes/upload') });
+    expect(await engine.executeRaw("SELECT 1 FROM persistence_requests WHERE state='queued'")).toHaveLength(2);
+    await setBytes(Buffer.byteLength(uploaded));
+
+    await takeOver();
+    // The caller asks again, every upload deadline passes and the sweep runs.
+    await call('alice', 'commit_page_upload', { upload_id: created }, 0);
+    await engine.executeRaw("UPDATE page_body_stagings SET hard_expires_at=now()-interval '3 days', idle_expires_at=now()-interval '3 days', updated_at=now()-interval '3 days'");
+    await engine.sweepSegments({ expireStagings: true });
+    expect(await engine.executeRaw('SELECT 1 FROM page_body_staging_parts')).toEqual([]);
+
+    const listed = await repair();
+    expect(byWrite(listed)).toEqual({ 'notes/upload put_page': 'replay', 'notes/open append_page': 'review' });
+    expect(JSON.stringify(listed.listing)).toContain('canaryappend text.');
+    expect((await repair(listed)).outcomes).toEqual({ replayed: 1 });
+    expect((await ok('alice', 'get_page', { slug: 'notes/upload' })).text).toContain('canaryupload');
+    const [{ body }] = await engine.executeRaw<{ body: string }>("SELECT compiled_truth AS body FROM pages WHERE slug='notes/upload'");
+    expect(body.trim()).toBe(uploaded.split('---\n').at(-1)!.trim());
+  }), 240_000);
+
+  test('an added text, a take and a capture, whose own kind is not GBrain\'s, are listed with what they say', () => on(newHome, async () => {
+    await registerLocalWriter(engine, 'cli');
+    await queue('bob', 'append_page', { slug: 'notes/open', text: 'canaryappended text.' });
+    await queue('bob', 'takes_add', { slug: 'notes/open', claim: 'canarytake holds.', kind: 'take', holder: 'world' });
+    await queue('bob', 'capture', { slug: 'inbox/note', content: 'canarycapture note.', kind: 'managed_note' });
+    await takeOver();
+    const listed = await repair();
+    expect(byWrite(listed)).toEqual({ 'notes/open append_page': 'review', 'notes/open takes_add': 'review', 'inbox/note capture': 'review' });
+    for (const text of ['canaryappended', 'canarytake', 'canarycapture']) expect(JSON.stringify(listed.listing)).toContain(text);
+  }), 240_000);
+
+  test('Git commits the lost owner had turned off stay off in a copied checkout, and a save it had already committed is not made again', () => on(newHome, async () => {
+    await registerLocalWriter(engine, 'cli');
+    const git = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    git('init', '-q');
+    git('add', 'notes');
+    git('commit', '-qm', 'start');
+    mkdirSync(join(root, '.git', 'hooks'), { recursive: true });
+    writeFileSync(join(root, '.git', 'hooks', 'post-commit'), '#!/bin/sh\n# gbrain brain-durability post-commit hook (v0.42.44+)\nexit 0\n');
+    await engine.executeRaw("UPDATE persistence_host_bindings SET git_durability='disabled'");
+    await queue('bob', 'put_page', { slug: 'notes/landed', content: page('Landed', 'canarylanded note.') });
+    await engine.transaction(async tx => {
+      await declarePersistenceProtocol(tx);
+      await tx.executeRaw(`UPDATE persistence_requests SET outcome='{"persistence":{"git_state":"committed","git_commit":"abc123","landed_before_row":true}}' WHERE slug='notes/landed'`);
+    });
+    await takeOver();
+    await ok(null, 'put_page', { slug: 'notes/after', content: page('After', 'After the move.') });
+    await disposePersistenceConsumer(engine);
+    expect(git('log', '--format=%s')).toBe('start');
+    expect(await engine.executeRaw('SELECT git_durability FROM persistence_host_bindings')).toEqual([{ git_durability: 'disabled' }]);
+    const listed = await repair();
+    expect(byWrite(listed)).toEqual({ 'notes/landed put_page': 'review' });
+    expect(listed.listing![0].write).toMatchObject({ content: { content: expect.stringContaining('canarylanded') }, git: { git_commit: 'abc123' } });
+  }), 240_000);
+
+  test('a source removed and added again shows a writer\'s old text only while that writer still has access', () => on(newHome, async () => {
+    await registerLocalWriter(engine, 'cli');
+    for (const who of ['bob', 'carol']) {
+      await queue(who, 'edit_page', { slug: 'notes/open', expected_revision: await revision('notes/open'), edits: [{ old_text: 'Open to', new_text: `canary${who} to` }] });
+      await queue(who, 'put_page', { slug: `notes/${who}`, content: page(who, `canarynew${who} note.`) });
+    }
+    await takeOver();
+    await engine.transaction(async tx => {
+      await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
+      await tx.executeRaw('DELETE FROM page_write_guards');
+      await tx.executeRaw("UPDATE sources SET incarnation=gen_random_uuid() WHERE id='default'");
+    });
+    await disableMember(engine, 'carol-example');
+    const listed = await repair();
+    expect(listed.listing!.map(entry => `${entry.item.split(' ').slice(0, 2).join(' ')} ${entry.class}`)).toEqual([
+      'default:notes/open edit_page review', 'default:notes/bob put_page review', 'default:notes/open edit_page no_access', 'default:notes/carol put_page no_access']);
+    expect(listed.affected).toBe(0);
+    expect(JSON.stringify(listed.listing)).toContain('canarybob to');
+    expect(JSON.stringify(listed.listing)).toContain('canarynewbob note.');
+    expect(JSON.stringify(listed)).not.toMatch(/canary(new)?carol/);
   }), 240_000);
 });

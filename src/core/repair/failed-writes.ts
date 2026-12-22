@@ -68,6 +68,7 @@ import { CALLER_REPLAYABLE_OPERATIONS, dispositionOf, DRIFT_REFUSAL_SQL, GUARD_R
 import { isStatementTimeout } from '../persistence/bounded-reads.ts';
 import { localCliUnrestricted } from '../persistence/unsourced-put-fork.ts';
 import { credentialMemberOff } from '../engine-sql/owner-retirement.ts';
+import { INTERNAL_INTENT_KIND_SQL } from '../trust/channel.ts';
 import { readRequestIndexStates } from '../persistence/checkpoint-validation.ts';
 import { PERSISTENCE_REQUEST_REPLAY_ID_INDEX, PERSISTENCE_REQUEST_SLUG_SEQUENCE_INDEX } from '../persistence/schema.ts';
 import { StatementDeadlineError, withStatementDeadline } from '../statement-deadline.ts';
@@ -187,7 +188,7 @@ async function failedWrites(engine: BrainEngine, sourceIds: string[], opts: { id
       to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at, r.error_detail->>'origin' AS origin, r.error_code, r.page_id::text AS page_id, r.source_incarnation::text AS source_incarnation, r.outcome,
       ${RETIRED_REFUSAL} AS retired, ${HALF_FINISHED} AS half_finished, r.error_detail->'files' AS files,
       EXISTS (SELECT 1 FROM pages p WHERE p.source_id=r.source_id AND p.slug=r.slug AND GREATEST(p.updated_at,p.deleted_at)>r.created_at) AS page_changed,
-      CASE WHEN r.operation = ANY($2::text[]) AND NOT (r.operation='put_page' AND r.intent ? 'kind') OR ${RETIRED_REFUSAL} AND NOT r.intent ? 'kind' THEN NULL
+      CASE WHEN r.operation = ANY($2::text[]) AND NOT (r.operation='put_page' AND r.intent ? 'kind') OR ${RETIRED_REFUSAL} AND NOT COALESCE(${INTERNAL_INTENT_KIND_SQL('r')}, false) THEN NULL
         ELSE r.operation || COALESCE(':' || (r.intent->>'kind'), '') END AS producer
     FROM persistence_requests r
     WHERE r.source_id = ANY($1::text[]) AND NOT r.compacted AND r.intent IS NOT NULL AND (${GUARD_REFUSAL} OR ${DRIFT_REFUSAL} OR ${RETIRED_REFUSAL}${facts ? ` OR ${FACTS_MOVED_REFUSAL}` : ''})
@@ -509,6 +510,9 @@ export const failedWritesRepair: RepairHandler = {
         const producers = new Map<string, string>();
         const replay: ApprovedWrite[] = [];
         const full = await localCliUnrestricted(engine);
+        const sources = await engine.executeRaw<{ id: string; incarnation: string }>(
+          'SELECT id, incarnation::text AS incarnation FROM sources WHERE id=ANY($1::text[]) ORDER BY id', [scope.source_ids]);
+        const incarnations = new Map(sources.map(row => [row.id, row.incarnation]));
         for (const write of rows) {
           const label = `${write.source_id}:${write.slug} ${write.operation} (${write.state} ${write.created_at}, request ${write.id})`;
           if (write.producer) {
@@ -524,17 +528,17 @@ export const failedWritesRepair: RepairHandler = {
             listing.push({ item: label, class: 'producer_owned', detail: facts ? run : `${forget ? 'resubmit' : 're-run'}: ${run}` });
             continue;
           }
-          const verdict = write.retired && !await authorHasAccess(engine, write)
+          const verdict = write.retired && !await authorHasAccess(engine, { ...write, source_incarnation: incarnations.get(write.source_id) ?? '' })
             ? { class: 'no_access' as const, detail: "its author no longer has access to this page, so it is not resubmitted and its text is not shown; restore the access (gbrain auth local-writer list, or the token's grant) and preview again" }
-            : verdicts.get(write.id)!;
+            : write.retired && write.source_incarnation !== incarnations.get(write.source_id) && verdicts.get(write.id)!.class === 'replay'
+              ? { class: 'review' as const, detail: 'its source was removed and added again after it was made; make it again yourself if it is still wanted' }
+              : verdicts.get(write.id)!;
           if (verdict.class === 'replay') replay.push({ ...write, revision: await pageRevision(engine, write.source_id, write.slug), selection: scope.source_ids });
           else residuals[verdict.class] = (residuals[verdict.class] ?? 0) + 1;
           listing.push({ item: label, class: verdict.class, ...(verdict.detail ? { detail: verdict.detail } : {}),
-            ...(write.retired && verdict.class !== 'replay' && verdict.class !== 'already_written' ? { write: { principal: write.authority.principal, ...(verdict.class === 'no_access' ? {} : full ? { content: write.intent, ...(write.files ? { files: write.files } : {}) }
+            ...(write.retired && verdict.class !== 'replay' && verdict.class !== 'already_written' ? { write: { principal: write.authority.principal, ...(verdict.class === 'no_access' ? {} : full ? { content: write.intent, ...(write.files ? { files: write.files } : {}), ...(write.outcome?.persistence ? { git: write.outcome.persistence } : {}) }
               : { withheld: "this installation's CLI writer is limited to some sources, operations or pages; list it from one with the full grant" }) } } : {}) });
         }
-        const sources = await engine.executeRaw<{ id: string; incarnation: string }>(
-          'SELECT id, incarnation::text AS incarnation FROM sources WHERE id=ANY($1::text[]) ORDER BY id', [scope.source_ids]);
         const hash = previewHash({ kind: 'failed-writes-v1', brain_id: scope.brain_id, sources, selection: { source_ids: scope.source_ids },
           replay: replay.map(write => ({ id: write.id, digest: write.digest, revision: write.revision })) });
         if (replay.length) await saveApprovedSet<ApprovedWrite>(engine, { command: 'failed-writes', hash }, replay);
@@ -613,10 +617,10 @@ async function replayParams(ctx: OperationContext, write: ApprovedWrite, request
   return { params };
 }
 
-/** Whether the write's stored authority would still be accepted; a replaced source is `replay`'s own refusal. */
+/** Whether the write's stored authority would still be accepted. The list passes the current source, so a replaced one is judged by the author's grant. */
 async function authorHasAccess(engine: BrainEngine, write: FailedWrite): Promise<boolean> {
   try { await authorizeStoredRequest(engine, write as unknown as WriteRequest); return !await credentialMemberOff(engine, write.authority.principal.id); } catch (error) {
-    if (error instanceof OperationError) return error.code === 'source_changed';
+    if (error instanceof OperationError) return false;
     throw error;
   }
 }

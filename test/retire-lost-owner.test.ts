@@ -19,6 +19,7 @@ import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { submitForgetMutation, submitRememberMutation } from '../src/core/persistence/memory-mutations.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { activeWorktreeRefreshes } from '../src/core/persistence/worktree-refresh.ts';
 import { activateSharedSkillPersistence } from '../src/core/persistence/skill-activation.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -88,8 +89,17 @@ describe('#12976 the work a lost owner left', () => {
       await queue(source, 'edit_page', { slug: 'notes/edited', expected_revision: edited!.revision, edits: [{ old_text: 'Original line.', new_text: 'Edited line.' }] });
       await queue(source, 'add_tag', { slug: 'people/bob-example', tag: 'waiting' });
       await queue(source, 'delete_page', { slug: 'notes/doomed' });
-      const waiting = await count("persistence_requests WHERE state IN ('queued','recovering')");
+      // One of them waits for a pull its owner had started.
+      const [held] = await engine.executeRaw<{ id: string; worktree: string }>("SELECT id::text AS id, worktree_id::text AS worktree FROM persistence_requests WHERE slug='notes/w0'");
+      const token = randomUUID();
+      await engine.stampWriteClaim(held.id, token, 60_000, '{}');
+      await engine.executeRaw(`UPDATE persistence_requests SET state='deferred',deferred_import_from='',execution_token=NULL,claim_expires_at=NULL,claim_phase=NULL
+        WHERE id=$1::uuid AND set_config('gbrain.persistence_protocol','2',true)='2' AND set_config('gbrain.refresh_barrier','1',true)='1'`, [held.id]);
+      await engine.executeRaw(`INSERT INTO persistence_worktree_refreshes(worktree_id,source_ids,principal_id,owner_epoch,topology_generation,state,old_head,target_head,upstream_ref)
+        VALUES($1::uuid,ARRAY[$2],gen_random_uuid(),1,1,'merged','a','b','origin/main')`, [held.worktree, source]);
+      const waiting = await count("persistence_requests WHERE state IN ('queued','deferred','recovering')");
       expect(waiting).toBe(35);
+      expect(await count("persistence_requests WHERE state='deferred'")).toBe(1);
 
       await engine.executeRaw("UPDATE persistence_consumers SET renewed_at=now()-interval '1 day'");
       const preview = await retire({ dryRun: true });
@@ -104,13 +114,14 @@ describe('#12976 the work a lost owner left', () => {
         return result;
       }, ...rest as []) as any; };
       try { await expect(retire()).rejects.toThrow('crash'); } finally { engine.transaction = transaction; }
-      expect(await count("persistence_requests WHERE state IN ('queued','recovering')")).toBe(35);
+      expect(await count("persistence_requests WHERE state IN ('queued','deferred','recovering')")).toBe(35);
       expect(await count("persistence_brain WHERE retired_hosts<>'{}'")).toBe(0);
 
       const done = await retire();
       expect(done.retirement!.writes).toMatchObject({ waiting: 35, half_finished: 1 });
       expect(await count("persistence_requests WHERE state='failed' AND error_code='owner_retired' AND intent IS NOT NULL")).toBe(35);
       expect(await count("persistence_effects WHERE state IN ('queued','running') OR recovery IS NOT NULL")).toBe(0);
+      expect(await activeWorktreeRefreshes(engine)).toEqual([]);
       const [totals] = await engine.executeRaw<{ outstanding: string; recovery: string; intent: string }>('SELECT max(outstanding_count)::text AS outstanding, max(recovery_bytes)::text AS recovery, max(intent_bytes)::text AS intent FROM persistence_counters');
       expect(totals).toEqual({ outstanding: '0', recovery: '0', intent: '0' });
 
@@ -340,6 +351,10 @@ describe('#12976 the fence', () => {
       await expect(admin({ retire_lost_owner: true, dry_run: true })).rejects.toThrow('same gbrain id');
       await expect(admin({ owner_host: randomUUID() })).rejects.toThrow('only with --retire-lost-owner');
     });
+    // A brain that came back has no other owner to compare an id with; text that is no id never reaches a printed command.
+    await engine.executeRaw('UPDATE persistence_brain SET retired_hosts=ARRAY[$1::uuid]', [await on(newHome, async () => localHostId())]);
+    await engine.executeRaw("UPDATE persistence_worktrees SET state='retired'");
+    await on(newHome, async () => { await expect(admin({ retire_lost_owner: true, owner_host: 'x; rm -rf y', dry_run: true })).rejects.toMatchObject({ code: 'invalid_params', message: expect.stringContaining('full id') }); });
   });
 
   test('an installation whose CLI writer is limited cannot retire an owner or read other callers\' kept content', async () => {
@@ -352,6 +367,10 @@ describe('#12976 the fence', () => {
       const own = (await registerLocalWriter(engine, 'cli')).id;
       await engine.executeRaw(`UPDATE persistence_local_writers SET grant_ceiling=jsonb_set(grant_ceiling,'{slugPrefixes}','["notes/"]') WHERE id=$1::uuid`, [own]);
       await expect(retire({ dryRun: true })).rejects.toMatchObject({ code: 'permission_denied' });
+      await engine.executeRaw(`UPDATE persistence_local_writers SET grant_ceiling=grant_ceiling||'{"slugPrefixes":null,"scopes":["read"]}' WHERE id=$1::uuid`, [own]);
+      for (const dryRun of [true, false]) await expect(retire({ dryRun })).rejects.toMatchObject({ code: 'permission_denied' });
+      expect(await count("persistence_requests WHERE state='queued'")).toBe(1);
+      await engine.executeRaw(`UPDATE persistence_local_writers SET grant_ceiling=jsonb_set(grant_ceiling,'{scopes}','["read","write"]') WHERE id=$1::uuid`, [own]);
       await engine.executeRaw(`UPDATE persistence_local_writers SET grant_ceiling=jsonb_set(grant_ceiling,'{slugPrefixes}','null') WHERE id=$1::uuid`, [own]);
       await retire();
       await engine.transaction(async tx => {

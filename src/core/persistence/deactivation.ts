@@ -52,7 +52,7 @@ import { lacksRawSql } from '../engine-capabilities.ts';
 import { faultPoint } from './fault-points.ts';
 import { readSourcePaths } from '../engine-sql/owner-retirement.ts';
 export { confirmOwnerStopped, retirementRequest } from './owner-retirement.ts';
-import { describeOwnerRetirement, identityAfterRetirement, planOwnerRetirement, releaseLostOwner, retireLostOwners, type OwnerRetirement, type RetirementRequest } from './owner-retirement.ts';
+import { assertHostNotRetired, describeOwnerRetirement, identityAfterRetirement, planOwnerRetirement, releaseLostOwner, retireLostOwners, type OwnerRetirement, type RetirementRequest } from './owner-retirement.ts';
 
 export const DEACTIVATE_DOCS = 'docs/architecture/topologies.md#deactivate-runbook';
 
@@ -252,6 +252,7 @@ export async function deactivatePersistence(engine: BrainEngine, opts: { dryRun?
   /** #12976: retire the owner a moved PGLite brain left behind (owner-retirement.ts). */
   retireLostOwner?: RetirementRequest;
   hooks?: { afterLocks?: () => Promise<void> } } = {}): Promise<DeactivationReport> {
+  if (!opts.dryRun && !opts.retireLostOwner) await assertHostNotRetired(engine); // a Postgres connection is not refused, since a retired machine may still read
   const brain = await readBrain(engine);
   const topology = await retiredTopology(engine);
   const kept = await keptSettings(engine, brain);
@@ -261,7 +262,8 @@ export async function deactivatePersistence(engine: BrainEngine, opts: { dryRun?
   const base = { dry_run: opts.dryRun === true, retired_worktrees: topology.worktrees, source_bindings: topology.bindings, kept,
     ...(plan ? { retirement: await describeOwnerRetirement(engine, plan) } : {}) };
   if (plan?.shared) {
-    const shared = { ...base, mode: brain.enabled ? 'managed' as const : 'classic' as const, deactivated: false, mode_epoch: Number(brain.mode_epoch), blockers: [] };
+    const shared = { ...base, mode: brain.enabled ? 'managed' as const : 'classic' as const, deactivated: false, mode_epoch: Number(brain.mode_epoch),
+      blockers: (await deactivationBlockers(engine, lost)).filter(blocker => blocker.kind === 'writer_admin_lock') };
     if (opts.dryRun) return { ...shared, retired_worktrees: topology.worktrees.filter(worktree => lost.includes(worktree.id)), source_bindings: plan.owners.flatMap(owner => owner.source_ids).length };
     return { ...shared, ...await releaseLostOwner(engine, opts.retireLostOwner!, opts), local_markers: await cleanUpAfterCommit(engine) };
   }

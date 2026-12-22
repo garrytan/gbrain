@@ -9,7 +9,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rea
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import type { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { atTerminal, confirmRetirement, machineCli as cli, machineOk as ok, movedBrainEngine, startMachineCli } from './helpers/moved-brain.ts';
+import { atTerminal, beforeFence, confirmRetirement, databaseState, expectNothingBeforeConfirmation, gitCheckout, machineCli as cli, machineFiles, machineOk as ok, movedBrainEngine, startMachineCli } from './helpers/moved-brain.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const RETIRE = ['sources', 'writer', 'deactivate', '--retire-lost-owner'];
@@ -28,9 +28,10 @@ const pointAt = (home: string, target = home) => writeFileSync(join(home, '.gbra
 function newHome(): string { const home = mkdtempSync(join(tmpdir(), 'gb-retire-')); homes.push(home); return home; }
 
 /** Machine A with a brain, its checkout and two published pages. */
-async function machineA(): Promise<string> {
+async function machineA(git = false): Promise<string> {
   const home = newHome();
   mkdirSync(join(home, '.gbrain')); mkdirSync(join(home, 'brain')); pointAt(home);
+  if (git) gitCheckout(home);
   await db(home, async engine => { await engine.initSchema(); await engine.setConfig('sync.repo_path', join(home, 'brain')); });
   await ok(home, ['put', 'notes/seed', '--json'], page('Seed body.'));
   await ok(home, ['put', 'notes/changed', '--json'], page('First body.'));
@@ -124,15 +125,27 @@ describe('#12976 --retire-lost-owner', () => {
     expect(files(join(b, 'brain'))['.gbrain-owner.json']).toBeDefined();
   }, 120_000);
 
+  for (const [name, older, copied] of [['a current brain', false, false], ['a brain older than the fence', true, false], ['a machine cloned with the old id', false, true]] as const)
+    test(`until a person confirms, nothing changes in the database, Git or the owner record: ${name}`, async () => {
+      const a = await machineA(true), b = moveTo(a, copied);
+      expect((await cli(b, ['put', 'notes/waiting', '--wait', '0', '--json'], page('Waiting.'))).code).toBe(10);
+      if (older) await db(b, beforeFence);
+      const preview = await ok(b, [...RETIRE, ...copied ? ['--copied-identity'] : [], '--dry-run', '--json']);
+      const state = async () => ({ files: machineFiles(b), database: await db(b, databaseState) });
+      await expectNothingBeforeConfirmation(b, preview.apply_command, hostId(a), state);
+      const before = await state();
+      await retire(b, preview);
+      expect(await state()).not.toEqual(before);
+    }, 300_000);
+
   test('a brain older than the fence is previewed as it is, and the state it printed still applies', async () => {
     const b = moveTo(await machineA());
     const column = "SELECT 1 FROM information_schema.columns WHERE table_name='persistence_brain' AND column_name='retired_hosts'";
-    await db(b, async engine => {
-      await engine.executeRaw('DROP FUNCTION gbrain_guard_retired_owner() CASCADE');
-      await engine.executeRaw('ALTER TABLE persistence_brain DROP COLUMN retired_hosts');
-      await engine.setConfig('version', '359');
-    });
+    await db(b, beforeFence);
     const preview = await ok(b, [...RETIRE, '--dry-run', '--json']);
+    // Neither the preview nor a run nobody confirms brings the database to the new version.
+    expect((await cli(b, [...applyArgs(preview.apply_command), '--json'], `${preview.retirement.owners[0].host_id.slice(0, 8)}\n`)).code).toBe(3);
+    expect((await atTerminal(b, preview.apply_command, 'no')).code).toBe(3);
     expect(await db(b, async engine => [await engine.executeRaw(column), await engine.getConfig('version')])).toEqual([[], '359']);
     await retire(b, preview);
     expect(await db(b, engine => engine.executeRaw('SELECT cardinality(retired_hosts)::int AS n FROM persistence_brain'))).toEqual([{ n: 1 }]);

@@ -69,6 +69,9 @@ function internalIntentKind(row: Pick<WriteRequest, 'operation' | 'intent'>): st
   return /^(?:managed_|connector_v2_|canonical_|code_projection_)/.test(kind) ? kind : '';
 }
 
+/** internalIntentKind's rule as SQL over the request alias `r`; null when the intent has no kind. */
+export const INTERNAL_INTENT_KIND_SQL = (r: string) => `(${r}.operation<>'capture' AND ${r}.intent->>'kind' ~ '^(managed_|connector_v2_|canonical_|code_projection_)')`;
+
 /** The origin channel name of a journaled request, e.g. `mcp:put_page`, `cli:remember`, `connector:google`. */
 export function requestChannel(row: Pick<WriteRequest, 'operation' | 'authority' | 'intent'>): string {
   const kind = internalIntentKind(row);
