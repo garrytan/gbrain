@@ -102,6 +102,9 @@ describe('dream.synthesize.budget_usd (#12678)', () => {
       await engine.setConfig('version', schemaVersion);
     }
   }, 60_000);
+  test('#12685: a transcript whose split did not move reuses the chunk an earlier run finished, Chinese text or not', async () => {
+    expect(await synthesize('a'.repeat(350_000) + '漢漢', chunked, () => [':c0of2'])).toEqual({ submitted: 1, skips: [] });
+  }, 60_000);
   test('#12685: an English transcript still reuses the chunk an earlier run finished', async () => {
     expect(await synthesize(fill(EN, 500_000), chunked, () => [':c1of2'])).toEqual({ submitted: 1, skips: [] });
   }, 60_000);

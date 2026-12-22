@@ -25,7 +25,7 @@ import { evaluateAnswer, newEvidenceSinceWatermark } from './freshness.ts';
 import { syncQuestionPage } from './pages.ts';
 import { LAST_PHASE_RUN_KEY } from './receipt.ts';
 import { EST_INPUT_TOKENS, answerTooLongCap, isFullRefresh, refreshPin, resolveMaxOutputTokens, resolveQuestionModel, type QuestionChatFn, type RefreshHooks } from './refresh.ts';
-import { getPin, listPins, pinId, type PinRow } from './store.ts';
+import { listPins, pinId, type PinRow } from './store.ts';
 import { DEFAULT_BUDGET_USD } from './service.ts';
 
 export interface StandingQuestionsPhaseOpts {
@@ -85,8 +85,8 @@ export async function runPhaseStandingQuestions(engine: BrainEngine, opts: Stand
   for (const { pin, needsFull } of candidates.slice(0, maxPerCycle)) {
     opts.signal?.throwIfAborted();
     if (opts.dryRun) { outcomes.push({ id: pinId(pin), status: 'dry_run' }); continue; }
-    // Its source was removed while an earlier question was being answered.
-    if (!(await getPin(engine, pin.source_id, pin.slug))) { outcomes.push({ id: pinId(pin), status: 'skipped' }); continue; }
+    // Its source was removed or archived while an earlier question was being answered.
+    if (!(await listPins(engine, { sourceIds: [pin.source_id], liveSource: true })).some(p => p.id === pin.id)) { outcomes.push({ id: pinId(pin), status: 'skipped' }); continue; }
     if (budgetExhaustedSeen) {
       const mode = isFullRefresh(pin, needsFull) ? 'full' : 'incremental';
       const estModel = await resolveQuestionModel(engine, pin, { mode });

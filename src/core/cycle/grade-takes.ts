@@ -687,9 +687,9 @@ async function applyManagedVerdict(engine: BrainEngine, take: Take, resolution: 
   if (!page) throw new Error('the judged take moved or changed during grading; it is graded again next run');
   const snapshot = await engine.readPageSnapshot(page.slug, { sourceId: page.source_id });
   // The resolution publishes against this exact revision, so the judged
-  // claim must be the row this revision's fence holds.
+  // claim must be the row this revision's fence holds, and still not a fact.
   const fenced = snapshot ? parseTakesFence(snapshot.page.compiled_truth ?? '').takes.find(t => t.rowNum === take.row_num) : undefined;
-  if (!snapshot || snapshot.page.id !== take.page_id || fenced?.claim !== take.claim) {
+  if (!snapshot || snapshot.page.id !== take.page_id || fenced?.claim !== take.claim || fenced.kind === 'fact') {
     throw new Error('the judged page changed during grading; it is graded again next run');
   }
   await submitPageMutation({ engine, config: { engine: engine.kind } as never, remote: false, sourceId: page.source_id,

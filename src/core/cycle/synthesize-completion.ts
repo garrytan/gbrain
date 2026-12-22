@@ -11,7 +11,6 @@ import type { MaintenanceAuthority } from '../persistence/prepared-maintenance.t
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import type { DiscoveredTranscript } from './transcript-discovery.ts';
 import type { PhaseResult } from '../cycle.ts';
-import { estimateTokens } from '../search/token-budget.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
 /**
@@ -187,11 +186,12 @@ export function resynthesisHoldUntil(recent: Array<{ key: string; at: number }>,
 const SYNTH_V2_CHUNK_SUFFIX_RE = /^:c(\d+)of(\d+)(t?)$/;
 
 /**
- * The chunk part of a synth-v2 key. `t` marks a transcript with Japanese, Chinese or Korean text, which is split by
- * tokens (#12685): its boundaries moved, so a chunk finished under the older split never fills a set of the new one.
+ * The chunk part of a synth-v2 key, for each chunk. `t` marks a split whose boundaries the token count moved (Japanese,
+ * Chinese or Korean text, #12685), so a chunk finished under the older character split never fills a set of the new one.
  */
-export function synthV2ChunkSuffix(content: string, i: number, n: number): string {
-  return `:c${i}of${n}${estimateTokens(content) > Math.ceil(content.length / 4) ? 't' : ''}`;
+export function synthV2ChunkSuffixes(chunks: string[], characterSplit: string[]): string[] {
+  const moved = chunks.length !== characterSplit.length || chunks.some((chunk, i) => chunk !== characterSplit[i]);
+  return chunks.map((_, i) => `:c${i}of${chunks.length}${moved ? 't' : ''}`);
 }
 
 function synthV2Prefix(identity: string, filePath: string, hash16: string): string {
@@ -247,12 +247,13 @@ export async function loadCompletedSynthChildren(
     const hash16 = t.contentHash.slice(0, 16);
     const prefix = synthV2Prefix(identity, t.filePath, hash16);
     const bucket = keysByBase.get(prefix);
-    if (!bucket || !findSynthV2Completion(bucket, t.filePath, hash16, identity)) continue;
+    const completed = bucket ? completedSynthV2Keys(bucket, prefix) : [];
+    if (completed.length === 0) continue;
     let paths = pathsByPrefix.get(prefix);
     if (!paths) {
       paths = [t.filePath];
       pathsByPrefix.set(prefix, paths);
-      for (const key of bucket) pathsByKey.set(key, paths);
+      for (const key of completed) pathsByKey.set(key, paths);
     } else if (!paths.includes(t.filePath)) {
       paths.push(t.filePath);
     }
@@ -288,20 +289,26 @@ export function findSynthV2Completion(
   sourceId: string,
 ): 'single' | 'chunked' | null {
   const prefix = synthV2Prefix(sourceId, filePath, hash16);
-  const chunkSets = new Map<string, Set<number>>();
+  const completed = completedSynthV2Keys(successfulKeys, prefix);
+  if (completed.includes(prefix)) return 'single';
+  return completed.length > 0 ? 'chunked' : null;
+}
+
+/** The keys that complete the transcript: the unchunked key and every chunk of a full set, never those of a partial set. */
+function completedSynthV2Keys(successfulKeys: string[], prefix: string): string[] {
+  const chunkSets = new Map<string, Map<number, string>>();
   for (const key of successfulKeys) {
-    if (key === prefix) return 'single';
     if (!key.startsWith(prefix)) continue;
     const chunk = parseSynthV2ChunkSuffix(key.slice(prefix.length));
     if (!chunk) continue;
     let seen = chunkSets.get(chunk.set);
-    if (!seen) chunkSets.set(chunk.set, seen = new Set());
-    seen.add(chunk.i);
+    if (!seen) chunkSets.set(chunk.set, seen = new Map());
+    seen.set(chunk.i, key);
   }
-  for (const [set, seen] of chunkSets) {
-    if (seen.size === parseInt(set, 10)) return 'chunked';
-  }
-  return null;
+  return [
+    ...(successfulKeys.includes(prefix) ? [prefix] : []),
+    ...[...chunkSets].flatMap(([set, seen]) => seen.size === parseInt(set, 10) ? [...seen.values()] : []),
+  ];
 }
 
 /**

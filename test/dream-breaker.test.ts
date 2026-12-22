@@ -158,6 +158,13 @@ describe('gbrain dream reset-key', () => {
     expect(await captured(() => runDreamResetKey(engine, ['--list']))).toContain('No tripped dream keys');
   });
 
+  test('#12685: resetting by the key of a token-split child clears its transcript', async () => {
+    for (const queue of ['t1', 't2', 't3']) await seedJob({ key: `${KEY}:c0of2t`, status: 'dead', queue, hoursAgo: 2, released: true });
+    expect((await loadDreamBreaker(engine))!.tripped.get(KEY)).toBe(3);
+    await resetDreamBreakerKey(engine, `${KEY}:c0of2t`);
+    expect((await loadDreamBreaker(engine))!.tripped.has(KEY)).toBe(false);
+  });
+
   test('the dead-submission index exists after schema init', async () => {
     const rows = await engine.executeRaw(`SELECT indexname FROM pg_indexes WHERE indexname = 'idx_minion_jobs_dead_subagent_finished'`);
     expect(rows).toHaveLength(1);

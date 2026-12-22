@@ -135,10 +135,16 @@ async function unreadableAnswers(engine: BrainEngine, sourceId: string, consent:
   const count = (c: PeopleCandidate) => keys.filter(k => k.startsWith(`${prefix(c)}${c.evidence_hash}:`)).length;
   return {
     held: (c: PeopleCandidate) => count(c) >= UNREADABLE_LIMIT,
-    /** Returns false when the count was not saved, so the run stops instead of paying for answers it cannot count. */
-    add: (c: PeopleCandidate) => {
+    /** Counts the answer before it is bought. Returns false when the count was not saved, so the run stops instead of paying for it. */
+    reserve: (c: PeopleCandidate) => {
       const next = `${prefix(c)}${c.evidence_hash}:${count(c) + 1}`;
       keys = keys.filter(k => !k.startsWith(prefix(c)) || k.startsWith(`${prefix(c)}${c.evidence_hash}:`)).concat(next);
+      return recordCompleted(engine, checkpoint, keys);
+    },
+    /** Takes the count back when no answer was bought or the answer was readable. */
+    release: (c: PeopleCandidate) => {
+      const last = `${prefix(c)}${c.evidence_hash}:${count(c)}`;
+      keys = keys.filter(k => k !== last);
       return recordCompleted(engine, checkpoint, keys);
     },
   };
@@ -177,12 +183,12 @@ export async function synthesizePeopleCyclePhase(engine: BrainEngine | null, dry
       if (!(await eligibleSources(engine, consent)).includes(sourceId)) break;
       const live = await readCandidateFacts(engine, sourceId, c.facts.map(f => f.id));
       if (evidenceHash(live) !== c.evidence_hash) { counts.discarded++; continue; }
-      const outcome = await labelOne(ledger, { ...c, facts: live }, model, cap, overrides);
-      if (outcome.kind === 'stop') { stop = outcome.reason; break; }
+      if (!(await unreadable.reserve(c))) { stop = 'unreadable_count_not_saved'; break; }
+      const outcome = await labelOne(ledger, { ...c, facts: live }, model, cap, overrides).catch(async (err: unknown) => { await unreadable.release(c); throw err; });
+      if (outcome.kind === 'stop') { await unreadable.release(c); stop = outcome.reason; break; }
       counts.spent_usd += outcome.spent;
       if (outcome.kind === 'unparsed') {
         counts.unparsed++;
-        if (!(await unreadable.add(c))) { stop = 'unreadable_count_not_saved'; break; }
         if (unreadable.held(c)) counts.held++;
         continue;
       }
@@ -198,6 +204,7 @@ export async function synthesizePeopleCyclePhase(engine: BrainEngine | null, dry
         counts.discarded++;
         continue;
       }
+      await unreadable.release(c);
       counts.labelled++;
     }
     if (stop) break;

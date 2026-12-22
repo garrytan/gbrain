@@ -26,6 +26,7 @@ beforeAll(() => {
   configureGateway({ env: { ANTHROPIC_API_KEY: 'sk-test-people', OPENAI_API_KEY: 'sk-test-people' } });
   __setChatTransportForTests(async opts => {
     calls++;
+    if (reply.text === 'throw') throw new Error('provider unavailable');
     return { text: reply.text, blocks: [{ type: 'text', text: reply.text }], stopReason: reply.stopReason, model: opts.model ?? 'anthropic:claude-haiku-5-5', providerId: 'anthropic',
       usage: { input_tokens: 100, output_tokens: 200, cache_read_tokens: 0, cache_creation_tokens: 0 } };
   });
@@ -81,6 +82,28 @@ for (const kind of testBackends()) {
       try { await expect(synthesizePeopleCyclePhase(engine, false)).rejects.toThrow('statement timeout'); } finally { engine.executeRaw = executeRaw; }
       await cycles(1);
       expect(calls).toBe(3);
+    });
+
+    test('an answer is counted before it is bought, so a count that cannot be saved buys nothing', async () => {
+      reply = { text: PROSE, stopReason: 'end' };
+      await cycles(2);
+      const executeRawDirect = engine.executeRawDirect;
+      engine.executeRawDirect = ((sql: string, params?: unknown[]) => sql.includes('INSERT INTO op_checkpoints')
+        ? Promise.reject(new Error('disk full')) : executeRawDirect.call(engine, sql, params)) as BrainEngine['executeRawDirect'];
+      try { expect(await cycles(2)).toMatchObject({ status: 'fail', details: { stopped: 'unreadable_count_not_saved', spent_usd: 0 } }); } finally { engine.executeRawDirect = executeRawDirect; }
+      expect(calls).toBe(2);
+      await cycles(3);
+      expect(calls).toBe(3);
+    });
+
+    test('a call that was not made or that failed is not counted', async () => {
+      await engine.setConfig('cycle.synthesize_people.max_daily_cost_usd', '0');
+      expect((await cycles(4)).details).toMatchObject({ stopped: 'budget_exhausted', held: 0 });
+      await engine.unsetConfig('cycle.synthesize_people.max_daily_cost_usd');
+      reply = { text: 'throw', stopReason: 'end' };
+      for (let i = 0; i < 4; i++) await synthesizePeopleCyclePhase(engine, false).catch(() => {});
+      reply = { text: GOOD, stopReason: 'end' };
+      expect(await cycles(1)).toMatchObject({ status: 'ok', details: { labelled: 1, held: 0 } });
     });
 
     test('a held candidate that drops out of one listing while another is counted stays held', async () => {

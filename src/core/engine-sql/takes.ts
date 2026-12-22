@@ -53,8 +53,6 @@ export async function addTakesBatch(sql: ExecutorSource, batchRetry: BatchRetry,
     return batchRetry(opts?.auditSite ?? 'addTakesBatch', opts?.signal, () => _addTakesBatchOnce(sql(), rowsIn), rowsIn.length);
   }
 
-const RESOLUTION_COLUMNS = ['resolved_at', 'resolved_quality', 'resolved_outcome', 'resolved_source', 'resolved_value', 'resolved_unit', 'resolved_by'];
-
 async function _addTakesBatchOnce(exec: SqlExecutor, rowsIn: TakeBatchInput[]): Promise<number> {
     // #1861: JSONB jsonb_to_recordset instead of unnest(${arr}::text[]). `claim`
     // is free LLM-extracted prose with the same array-literal crash hazard as
@@ -98,7 +96,13 @@ async function _addTakesBatchOnce(exec: SqlExecutor, rowsIn: TakeBatchInput[]): 
          embedded_at        = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.embedded_at END,
          embedding_model    = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.embedding_model END,
          embedded_text_hash = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.embedded_text_hash END,
-         ${RESOLUTION_COLUMNS.map(c => `${c} = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.${c} END`).join(',\n         ')},
+         resolved_at      = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_at END,
+         resolved_quality = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_quality END,
+         resolved_outcome = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_outcome END,
+         resolved_source  = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_source END,
+         resolved_value   = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_value END,
+         resolved_unit    = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_unit END,
+         resolved_by      = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_by END,
          claim         = EXCLUDED.claim,
          kind          = EXCLUDED.kind,
          holder        = EXCLUDED.holder,

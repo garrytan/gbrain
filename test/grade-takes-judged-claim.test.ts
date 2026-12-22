@@ -8,6 +8,7 @@
  * Seams: the phase's injected judge and evidence retriever. PGLite, and Postgres through testBackends().
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import postgres from '#postgres';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine, Take, TakeBatchInput } from '../src/core/engine.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
@@ -23,17 +24,23 @@ for (const kind of testBackends()) {
   describe(`grade_takes grades the claim it judged (${kind})`, () => {
     let engine: BrainEngine;
     let close: () => Promise<void>;
+    let watcher: postgres.Sql | undefined;
     let pageId = 0;
     let n = 0;
 
     beforeAll(async () => {
-      if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+      if (kind === 'postgres') {
+        const brain = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
+        ({ engine, close } = brain);
+        // Its own connection: with the engine's pool full, a query from the pool is sent behind the blocked edit and never answered.
+        watcher = postgres(brain.databaseUrl, { max: 1, prepare: false });
+      }
       else {
         engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema();
         close = () => engine.disconnect();
       }
     }, 120_000);
-    afterAll(async () => { await close?.(); });
+    afterAll(async () => { await watcher?.end(); await close?.(); });
     beforeEach(async () => {
       await engine.executeRaw('DELETE FROM take_grade_cache');
       await engine.executeRaw('DELETE FROM takes');
@@ -123,7 +130,7 @@ for (const kind of testBackends()) {
             engine.transaction = transaction;
             edit = rewrite();
             for (let i = 0; i < 200; i++) {
-              const [waiting] = await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'");
+              const [waiting] = await watcher!<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
               if (waiting!.n) break;
               await Bun.sleep(50);
             }

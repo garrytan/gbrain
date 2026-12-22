@@ -158,6 +158,14 @@ describe('findSynthV2Completion strict chunk-suffix matching', () => {
       { id: 21, idempotency_key: `${baseB}:c1of2` },
     ]);
   });
+
+  test('#12685: a chunk of an older, unfinished split is not replayed with the finished set', async () => {
+    const hash = 'fedcba98765432100000000000000000';
+    const base = v2Key(identity, 'chunked.txt', hash.slice(0, 16));
+    const engine = { executeRaw: async <T,>(_sql: string, params?: unknown[]): Promise<T[]> => (params![0] as string[]).map((idempotency_key, i) => ({ id: i + 1, idempotency_key })) as T[] };
+    const byPath = await loadCompletedSynthChildren(engine, [':c1of2', ':c0of2t', ':c1of2t'].map(s => base + s), [{ filePath: '/root/chunked.txt', contentHash: hash }], identity);
+    expect(byPath.get('/root/chunked.txt')!.map(c => c.idempotency_key)).toEqual([`${base}:c0of2t`, `${base}:c1of2t`]);
+  });
 });
 
 test('#11044 managed re-attach batches exact keys, rejects prefix collisions, preserves order, and uses the unique index on Postgres', async () => {

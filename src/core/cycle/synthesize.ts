@@ -81,7 +81,7 @@ import { stampDreamProvenance, summaryProvenanceLines } from './dream-provenance
 import { activateSynthesisGenerations } from './synthesize-generations.ts';
 import { summaryDerivation, withTranscriptTaint } from './dream-taint.ts';
 import { DREAM_SUMMARY_KIND, publishSinglePage } from '../generations/adapters/single-page.ts';
-import { findSynthV2Completion, loadCompletedSynthChildren, noCandidates, noNewTranscripts, partitionCompletedSynthesis, resynthesisHold, resynthesisHoldSuffix, synthV2ChunkSuffix } from './synthesize-completion.ts';
+import { findSynthV2Completion, loadCompletedSynthChildren, noCandidates, noNewTranscripts, partitionCompletedSynthesis, resynthesisHold, resynthesisHoldSuffix, synthV2ChunkSuffixes } from './synthesize-completion.ts';
 
 // Re-exports: the drain was peeled to inline-drain.ts (dream-wave C7), the
 // allow-list loader to filing-rules.ts (#2397); patterns.ts and the
@@ -264,7 +264,7 @@ function submitFailedReason(e: unknown): string {
 export function splitTranscriptByBudget(
   content: string,
   contentHash: string,
-  maxChars: number,
+  maxChars: number, maxTokens = Math.ceil(maxChars / CHARS_PER_TOKEN),
 ): string[] {
   if (maxChars <= 0) {
     throw new Error(`splitTranscriptByBudget: maxChars must be > 0, got ${maxChars}`);
@@ -273,7 +273,7 @@ export function splitTranscriptByBudget(
   const out: string[] = [];
   let remaining = content;
   for (;;) {
-    const limit = charLimitForTokens(remaining, maxChars, Math.ceil(maxChars / CHARS_PER_TOKEN));
+    const limit = charLimitForTokens(remaining, maxChars, maxTokens);
     if (remaining.length <= limit) break;
     // Jitter window is the next 10% of budget after the 50% midpoint.
     const jitterRange = Math.max(1, Math.floor(limit * 0.1));
@@ -796,6 +796,7 @@ async function runPhaseSynthesizeInner(
       const refusal = resynthesisHeld(t.filePath, hash16, synthesisIdentity) || breaker && synthBreakerRefusal(breaker, { synthesisIdentity, sourceId: cycleSourceId, filePath: t.filePath, hash16 });
       if (refusal) { process.stderr.write(`[dream] ${t.basename}: ${refusal}\n`); skipReports.push({ filePath: t.filePath, reason: refusal }); continue; }
       const chunks = splitTranscriptByBudget(t.content, t.contentHash, maxCharsPerChunk);
+      const chunkSuffixes = synthV2ChunkSuffixes(chunks, splitTranscriptByBudget(t.content, t.contentHash, maxCharsPerChunk, Infinity));
 
       // D5 cap hit: log + skip; do NOT write to dream_verdicts. Closes the
       // poison-pill class — next cycle re-attempts under whatever budget
@@ -821,9 +822,8 @@ async function runPhaseSynthesizeInner(
       // and must not be stranded for the rest of the 24h window.
       if (capActive && submittedToday + chunks.length > dailyCap) {
         const fileKeys = chunks.length > 1
-          ? chunks.map((_, i) =>
-              `dream:synth-v2:${encodeURIComponent(synthesisIdentity)}` +
-              `:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}${synthV2ChunkSuffix(t.content, i, chunks.length)}`)
+          ? chunkSuffixes.map(suffix =>
+              `dream:synth-v2:${encodeURIComponent(synthesisIdentity)}:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}${suffix}`)
           : [`dream:synth-v2:${encodeURIComponent(synthesisIdentity)}` +
               `:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}`];
         let existingKeys = 0;
@@ -937,7 +937,7 @@ async function runPhaseSynthesizeInner(
           `dream:synth-v2:${encodeURIComponent(synthesisIdentity)}` +
           `:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}`;
         const idempotency_key = isChunked
-          ? `${synthesisKey}${synthV2ChunkSuffix(t.content, i, chunks.length)}`
+          ? `${synthesisKey}${chunkSuffixes[i]}`
           : synthesisKey;
         // #4168 red-team: the phase is a FAN-OUT and children drain
         // sequentially with claim-time-anchored kill switches, so a single

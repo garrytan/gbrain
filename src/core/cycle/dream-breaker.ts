@@ -65,7 +65,7 @@ export const DEFAULT_MAX_DEAD_SUBMISSIONS = 3;
 export interface DeadDreamSubmissions { base_key: string; dead_submissions: number; last_dead_at: string }
 
 export function dreamBreakerBaseKey(key: string): string {
-  return key.replace(/:c\d+of\d+$/, '');
+  return key.replace(/:c\d+of\d+t?$/, '');
 }
 
 export function dreamBreakerResetCommand(baseKey: string): string {
