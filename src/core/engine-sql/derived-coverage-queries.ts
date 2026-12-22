@@ -591,16 +591,19 @@ export interface UnmanagedFactsJob extends FactsOffer {
 
 /**
  * Whether a retried job may release its page's hold: the job must stand for the page's current offer. A tag edit moves the
- * revision but not the text, so there the text decides, and a job queued for an earlier text never releases a later one.
+ * revision but not the text, so there the text decides. A job that names neither, one queued for another text, and one
+ * without a write request on a page a request authorizes release nothing.
  */
 async function jobHoldsCurrentOffer(tx: BrainEngine, pageId: number, pipeline: DerivedPipeline, liveRev: string | null, job: UnmanagedFactsJob): Promise<boolean> {
-  const [state] = await tx.executeRaw<{ write_policy: unknown }>(
-    'SELECT write_policy FROM page_extraction_state WHERE page_id = $1::integer AND pipeline = $2::text FOR UPDATE',
+  const [state] = await tx.executeRaw<{ write_policy: unknown; authority_request_id: string | null }>(
+    'SELECT write_policy, authority_request_id FROM page_extraction_state WHERE page_id = $1::integer AND pipeline = $2::text FOR UPDATE',
     [pageId, pipeline],
   );
   const policy = parseWritePolicy(state?.write_policy);
-  const sameRevision = job.revision === null || job.revision === liveRev;
-  if (!policy) return sameRevision;
+  if (state?.authority_request_id || policy?.authority_revision) return false;
+  const sameRevision = job.revision !== null && job.revision === liveRev;
+  // A hold from before claims recorded their offer has nothing to compare the job with.
+  if (!policy) return sameRevision || job.revision === null;
   if (!offerMatches(policy, job)) return false;
   if (sameRevision) return true;
   const [page] = await tx.executeRaw<{ body_storage: string | null; body_generation: number | string | null }>('SELECT body_storage, body_generation FROM pages WHERE id = $1::integer', [pageId]);
@@ -655,7 +658,7 @@ export async function resetHeldDerivedCoverageForRetrySql(
     if (targetPageId == null) return 0;
     if (params.unmanaged) {
       if (!(await jobHoldsCurrentOffer(tx, targetPageId, pipeline, liveRev, params.unmanaged))) return 0;
-      if (liveRev !== expectedRev) expectedRev = null;
+      expectedRev = null;
     } else if (expectedRev !== null && liveRev !== expectedRev) return 0;
 
     const rows = await tx.executeRaw<{ page_id: number }>(

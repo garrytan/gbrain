@@ -853,11 +853,34 @@ for (const backend of testBackends()) {
         const [earlierText, earlierVisibility, current] = await jobs();
         await holdNext(page.id);
         const held = await coverage(page.id);
-        for (const stale of [earlierText!, earlierVisibility!]) for (const mode of ['all', 'transient_budget_only'] as const) {
+        const { revision: _revision, offered_text: _text, ...unnamed } = current!.data;
+        for (const stale of [earlierText!, earlierVisibility!, { ...current!, data: unnamed }]) for (const mode of ['all', 'transient_budget_only'] as const) {
           expect(await resetHeldDerivedCoverageForJobRetry(engine, stale, mode)).toBe(0);
         }
         expect(await coverage(page.id)).toEqual(held);
         expect(await resetHeldDerivedCoverageForJobRetry(engine, current!)).toBe(1);
+      });
+
+      test('a job without a write request never releases a page one authorizes', async () => {
+        const page = await insertPage('meetings/managed-retry-example');
+        await publish(page.slug);
+        const [job] = await jobs();
+        await holdNext(page.id);
+        await engine.executeRaw("UPDATE page_extraction_state SET write_policy = write_policy || jsonb_build_object('authority_revision', $2::text) WHERE page_id = $1", [page.id, page.revision]);
+        const held = await coverage(page.id);
+        expect(await resetHeldDerivedCoverageForJobRetry(engine, job!)).toBe(0);
+        expect(await coverage(page.id)).toEqual(held);
+      });
+
+      test('a job queued after a tag edit releases a hold from before it', async () => {
+        const page = await insertPage('meetings/later-job-example');
+        await publish(page.slug);
+        const [job] = await jobs();
+        await holdNext(page.id);
+        await tagEdit(page.id);
+        const [live] = await engine.executeRaw<{ revision: string }>('SELECT knowledge_revision::text AS revision FROM pages WHERE id = $1', [page.id]);
+        expect((await coverage(page.id)).last_attempted_revision).not.toBe(live!.revision);
+        expect(await resetHeldDerivedCoverageForJobRetry(engine, { ...job!, data: { ...job!.data, revision: live!.revision } })).toBe(1);
       });
 
       test('a job releases its text after several tag edits and offers of the same text', async () => {
