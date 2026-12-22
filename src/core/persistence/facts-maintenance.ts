@@ -37,7 +37,7 @@ import { assertAmbientCaptureAdmissible, captureGateLaneForSource } from '../fac
 import { declareDerivation, type DerivationDeclaration } from '../trust/taint.ts';
 import type { TaintInput, WriteTrust } from '../trust/tier.ts';
 import { withSpeakerNote } from '../facts/speaker-context.ts';
-import { readClaimPurges, type SkippedClaim } from '../facts/settled-claims.ts';
+import { hasRetentionPurge, readClaimPurges, type SkippedClaim } from '../facts/settled-claims.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 
 export interface ManagedFactsResult {
@@ -104,9 +104,8 @@ export interface ManagedFactIntent extends Record<string, unknown> {
    * intent, so a replay and a resumed batch decide exactly as the admission did.
    */
   withdrawn?: 'skip';
-  /** #13259: automatic extraction from `origin`. A claim the user replaced is skipped and named; with `addedAt` (only text added then was read), one replaced after it. */
+  /** #13259: automatic extraction. A claim from `origin` that the user replaced is skipped and named, and a claim the retention purge took at any visibility refuses the group. */
   replaced?: 'skip';
-  addedAt?: string;
   /** #13259: on the completion, the claims `leaveOutPurged` kept out of the batch, without their text. */
   left_out?: SkippedClaim[];
   /**
@@ -143,6 +142,8 @@ export interface ManagedFactsSession {
    * moved, at the page's current revision. Explicit fact writers (remember, the fence writers) leave it unset and keep the refusal.
    */
   entityMoveRetry?: boolean;
+  /** #13259: the follow-up batch that extracts these entities' groups again, because the purge guard refused them and the journal kept none of their facts. */
+  reread?: { batchKey: string; slugs: string[] };
   /** #6091: set when the facts come from an ambient capture lane. */
   captureSource?: string;
   /**
@@ -562,8 +563,32 @@ export async function resumeManagedFacts(engine: BrainEngine, session: ManagedFa
   const files = session.fileRefusalRetry ? await followFileRefusals(engine, session, stored) : stored;
   const embedded = session.fileRefusalRetry || session.inputKeyed ? await followEmbeddingRefusals(engine, session, files) : files;
   const rows = session.inputKeyed ? await followWithdrawalRefusals(engine, session, embedded) : embedded;
-  return collectManagedFacts(engine, session, session.entityMoveRetry ? await followEntityMoves(engine, session, rows) : rows);
+  const settled = session.entityMoveRetry ? await followEntityMoves(engine, session, rows) : rows;
+  if (session.entityMoveRetry && !session.reread) {
+    session.reread = await rereadPurgedGroups(engine, session, settled);
+    if (session.reread) return null;
+  }
+  return collectManagedFacts(engine, session, settled);
 }
+
+/**
+ * #13259: a purge that lands while a group is being saved refuses the group, and the journal drops its text. The process
+ * that admitted it still holds the other facts (followEntityMoves); a later run does not, so it extracts the note once
+ * more, for those entities only. Undefined when there is no such group, no follow-up is left, or the source has no
+ * tombstone of the retention purge: then a person's purge refused it, and it stays refused.
+ */
+async function rereadPurgedGroups(engine: BrainEngine, session: ManagedFactsSession, rows: WriteRequest[]): Promise<ManagedFactsSession['reread']> {
+  const slugs = [...new Set(rows.filter(redactedByPurge).map(row => row.slug))];
+  if (!slugs.length || !await hasRetentionPurge(engine, session.authority.sourceId)) return undefined;
+  for (let retry = 1; retry <= MAX_FILE_REFUSAL_RETRIES; retry++) {
+    const batchKey = digest([session.batchKey, 'entity-moved-retry', retry]);
+    if (!await storedBatch(engine, followUpSession(session, batchKey))) return { batchKey, slugs };
+  }
+  return undefined;
+}
+
+const followUpSession = (session: ManagedFactsSession, batchKey: string): ManagedFactsSession =>
+  ({ ...session, batchKey, completionRequestId: managedFactRequestId(batchKey, '__managed_facts_complete__') });
 
 /**
  * Every request journaled under the session's batch key, once its completion receipt validates; null when nothing was accepted.
@@ -928,23 +953,23 @@ async function followEntityMoves(engine: BrainEngine, session: ManagedFactsSessi
 /**
  * #13259: the facts of a group to admit. A claim the retention purge took never enters a stored request: it is left out
  * here, by name, and the rest are admitted, `narrowed` for a follow-up. `owner` when an owner's purge covers a claim at its
- * retained or narrowed visibility; that claim stays in, so the purge guard refuses the whole group.
+ * retained or narrowed visibility; that claim stays in at that visibility, so the purge guard refuses the whole group.
  */
 async function leaveOutPurged(engine: BrainEngine, session: ManagedFactsSession, facts: FrozenExtractedFact[],
   narrowed: (fact: FrozenExtractedFact) => FrozenExtractedFact = fact => fact): Promise<{ facts: FrozenExtractedFact[]; owner: boolean }> {
   const kept: FrozenExtractedFact[] = [];
   let owner = false;
   for (const fact of facts) {
-    let retention = false, owned = false;
-    const visibilities = [fact.visibility ?? 'private', narrowed(fact).visibility ?? 'private'];
+    let retention = false, owned: string | undefined;
+    const visibilities: string[] = [fact.visibility ?? 'private', narrowed(fact).visibility ?? 'private'];
     for (const subject of new Set([fact.entity_slug ?? null, fact.original_entity_slug || fact.entity_slug || null])) {
-      const purges = await readClaimPurges(engine, session.authority.sourceId, visibilities, fact.fact, subject);
-      owned ||= purges.owner;
+      const purges = await readClaimPurges(engine, session.authority.sourceId, fact.fact, subject);
+      owned ??= purges.owner.find(visibility => visibilities.includes(visibility));
       retention ||= purges.retention;
     }
-    owner ||= owned;
+    owner ||= owned !== undefined;
     if (retention && !owned) (session.leftOut ??= []).push({ entity_slug: fact.entity_slug ?? null, claim: fact.fact, reason: 'purged_content' });
-    else kept.push(narrowed(fact));
+    else kept.push(owned ? { ...fact, visibility: owned as FrozenExtractedFact['visibility'] } : narrowed(fact));
   }
   return { facts: kept, owner };
 }
@@ -972,28 +997,26 @@ async function followRefusals(engine: BrainEngine, session: ManagedFactsSession,
   refused: (row: WriteRequest) => boolean,
   readmit: (engine: BrainEngine, followUp: ManagedFactsSession, refused: WriteRequest[]) => Promise<WriteRequest[] | null>,
   settle?: (batch: WriteRequest[]) => Promise<WriteRequest[]>): Promise<WriteRequest[]> {
-  const carried: WriteRequest[] = [];
+  let carried: WriteRequest[] = [];
   session.leftOut ??= [];
   let latest = stored;
   for (let retry = 1; retry <= MAX_FILE_REFUSAL_RETRIES; retry++) {
     if (latest.some(row => !isTerminal(row))) break;
     const uncommitted = latest.filter(row => isEntityRequest(row) && row.state !== 'committed');
-    const followed = uncommitted.filter(row => refused(row) && (row.intent as ManagedFactIntent | null)?.facts?.length
+    const followed = uncommitted.filter(row => refused(row) && (row.intent as ManagedFactIntent | null)?.facts
       && (row.intent as ManagedFactIntent).inputDigest === session.inputDigest);
     const retained = followed.map(row => row.intent as ManagedFactIntent);
     // #13259: a group the purge guard refused in an earlier run is followed to the batch that run admitted for the rest.
-    const redacted = settle ? latest.filter(redactedByPurge) : [];
+    const redacted = settle ? [...carried, ...latest].filter(redactedByPurge) : [];
     if (!followed.length && !redacted.length || !settle && followed.length !== uncommitted.length
       || retained.some(intent => !sameSignature(intent.embedding, retained[0]!.embedding))) break;
-    const followUpKey = digest([session.batchKey, label, retry]);
-    const followUp: ManagedFactsSession = { ...session, batchKey: followUpKey, embedding: retained[0]?.embedding ?? null,
-      completionRequestId: managedFactRequestId(followUpKey, '__managed_facts_complete__') };
+    const followUp: ManagedFactsSession = { ...followUpSession(session, digest([session.batchKey, label, retry])), embedding: retained[0]?.embedding ?? null };
     const prior = await storedBatch(engine, followUp);
     if (prior) followUp.leftOut = session.leftOut = storedLeftOut(prior);
     const admitted = prior ?? (followed.length ? await readmit(engine, followUp, followed) : null);
     if (!admitted) break;
-    carried.push(...latest.filter(row => (isEntityRequest(row) || redacted.includes(row))
-      && (row.state === 'committed' || !followed.includes(row) && !redacted.includes(row) || !admitted.some(next => next.slug === row.slug))));
+    carried = [...carried, ...latest].filter(row => (isEntityRequest(row) || redacted.includes(row))
+      && (row.state === 'committed' || !followed.includes(row) && !redacted.includes(row) || !admitted.some(next => next.slug === row.slug)));
     latest = settle ? await settle(admitted) : admitted;
   }
   return [...carried, ...latest];
@@ -1029,7 +1052,7 @@ async function readmitRefusedFacts(engine: BrainEngine, followUp: ManagedFactsSe
     }
     const { expected_revision: _refusedRevision, facts: retained, ...kept } = row.intent as ManagedFactIntent;
     const { facts } = await leaveOutPurged(engine, followUp, retained!, narrowed);
-    if (facts.length) entities.push({ slug: row.slug, pageId: page.page.id, intent: { ...kept, batchKey: followUp.batchKey, withdrawn: 'skip', expected_revision: page.revision, facts } });
+    entities.push({ slug: row.slug, pageId: page.page.id, intent: { ...kept, batchKey: followUp.batchKey, withdrawn: 'skip', replaced: 'skip', expected_revision: page.revision, facts } });
   }
   if (!entities.length) return null;
   return admitManagedFactsBatch(engine, followUp, regroupParts(followUp.batchKey, entities), entities.some(entity => entity.intent.facts!.some(fact => fact.embedding != null)));
@@ -1054,7 +1077,7 @@ async function readmitWithdrawnFacts(engine: BrainEngine, followUp: ManagedFacts
     const { expected_revision: _refusedRevision, facts: retained, ...kept } = row.intent as ManagedFactIntent;
     if (!page && (row.page_id !== null || retained!.some(fact => fact.entity_slug === row.slug))) return null;
     const { facts } = await leaveOutPurged(engine, followUp, retained!, narrowed);
-    if (facts.length) entities.push({ slug: row.slug, pageId: page?.page.id ?? null, intent: { ...kept, batchKey: followUp.batchKey, withdrawn: 'skip',
+    entities.push({ slug: row.slug, pageId: page?.page.id ?? null, intent: { ...kept, batchKey: followUp.batchKey, withdrawn: 'skip', replaced: 'skip',
       ...(page ? { expected_revision: page.revision } : {}), facts } });
   }
   if (!entities.length) return null;
@@ -1089,7 +1112,7 @@ async function readmitMovedFacts(engine: BrainEngine, followUp: ManagedFactsSess
     const { expected_revision: _movedRevision, facts: retained, ...kept } = row.intent as ManagedFactIntent;
     const { facts, owner } = await leaveOutPurged(engine, followUp, retained!, narrowed);
     if (owner && row.error_code === 'purged_content') continue;
-    if (facts.length) entities.push({ slug: row.slug, pageId: row.page_id, intent: { ...kept, batchKey: followUp.batchKey, withdrawn: 'skip',
+    entities.push({ slug: row.slug, pageId: row.page_id, intent: { ...kept, batchKey: followUp.batchKey, withdrawn: 'skip', replaced: 'skip',
       ...(page ? { expected_revision: page.revision } : {}), facts } });
   }
   if (!entities.length) return null;
@@ -1098,7 +1121,7 @@ async function readmitMovedFacts(engine: BrainEngine, followUp: ManagedFactsSess
 
 export async function publishManagedFacts(engine: BrainEngine, session: ManagedFactsSession, ctx: FactsBackstopCtx,
   facts: ExtractedFact[], visibility: 'private' | 'world', pageSlug?: string,
-  options: { supersede?: boolean; explicitContext?: boolean; attributeFallback?: boolean; withdrawn?: 'skip'; replaced?: 'skip'; addedAt?: string; originalSubjects?: ReadonlyMap<ExtractedFact, string> } = {}): Promise<ManagedFactsResult> {
+  options: { supersede?: boolean; explicitContext?: boolean; attributeFallback?: boolean; withdrawn?: 'skip'; replaced?: 'skip'; originalSubjects?: ReadonlyMap<ExtractedFact, string> } = {}): Promise<ManagedFactsResult> {
   const embedded = facts.some(fact => fact.embedding !== null && fact.embedding !== undefined);
   if (embedded) await assertManagedFactsEmbedding(engine, session.config, session.embedding);
   const sourceId = session.authority.sourceId;
@@ -1128,24 +1151,29 @@ export async function publishManagedFacts(engine: BrainEngine, session: ManagedF
     groups.set(slug, group);
   }
   const inputs: ManagedFactsEntityInput[] = [];
-  for (const [slug, found] of groups) {
-    const group = options.withdrawn === 'skip' ? (await leaveOutPurged(engine, session, found)).facts : found;
-    if (!group.length) continue;
+  const { reread } = session;
+  const batch = reread ? followUpSession(session, reread.batchKey) : session;
+  if (reread) batch.leftOut = (session.leftOut ?? []).filter(claim => !reread.slugs.includes(claim.entity_slug ?? 'memory/unattributed'));
+  for (const [slug, found] of reread ? reread.slugs.map(lost => [lost, groups.get(lost) ?? []] as const) : groups) {
+    const group = options.withdrawn === 'skip' ? (await leaveOutPurged(engine, batch, found)).facts : found;
+    if (!group.length && !reread) continue;
     const snapshot = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
+    if (!group.length && snapshot?.page.deleted_at) continue;
     if (snapshot?.page.deleted_at || group.some(fact => fact.entity_slug === slug) && !snapshot) throw opError('page_identity_changed', 'The resolved fact entity was removed.',
       `Entity page ${slug} in source ${sourceId} was deleted after the facts were resolved to it, so nothing was admitted. Run the extraction again (the same request_id is safe: nothing was accepted); it resolves entities against the current pages.`,
       { fix: pageFix(sourceId, slug) });
-    const intent: ManagedFactIntent = { kind: 'managed_facts_entity', batchKey: session.batchKey,
+    const intent: ManagedFactIntent = { kind: 'managed_facts_entity', batchKey: batch.batchKey,
       inputDigest: session.inputDigest, origin: session.origin, originalRequestId: session.originalRequestId,
       embedding: session.embedding ?? null, ...(options.supersede ? { supersede: true as const } : {}),
       ...(options.attributeFallback ? { attribute_fallback: true as const } : {}),
-      ...(options.withdrawn === 'skip' ? { withdrawn: 'skip' as const } : {}), ...(options.replaced === 'skip' ? { replaced: 'skip' as const, ...(options.addedAt ? { addedAt: options.addedAt } : {}) } : {}),
+      ...(options.withdrawn === 'skip' ? { withdrawn: 'skip' as const } : {}), ...(options.replaced === 'skip' ? { replaced: 'skip' as const } : {}),
       ...(session.captureSource ? { capture_source: session.captureSource } : {}),
       ...(session.derivation ? { derivation: session.derivation } : {}),
       ...(snapshot ? { expected_revision: snapshot.revision } : {}), facts: group };
-    inputs.push(...entityParts(session.batchKey, { slug, pageId: snapshot?.page.id ?? null, intent }));
+    inputs.push(...entityParts(batch.batchKey, { slug, pageId: snapshot?.page.id ?? null, intent }));
   }
-  const admitted = await admitManagedFactsBatch(engine, session, inputs, embedded, ctx.abortSignal);
+  const admitted = await admitManagedFactsBatch(engine, batch, inputs, embedded, ctx.abortSignal);
+  if (reread) return (await resumeManagedFacts(engine, session))!;
   return collectManagedFacts(engine, session, session.entityMoveRetry ? await followEntityMoves(engine, session, admitted) : admitted);
 }
 

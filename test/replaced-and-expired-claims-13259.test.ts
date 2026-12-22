@@ -14,11 +14,15 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { Check } from '../src/commands/doctor.ts';
+import { factsExtractionEntry } from '../src/commands/doctor/checks/knowledge-health.ts';
+import type { DoctorContext } from '../src/commands/doctor/context.ts';
+import { readLastKnown, writeLastKnown } from '../src/commands/doctor/last-known.ts';
 import { __setChatTransportForTests, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
 import { runFactsBackstop } from '../src/core/facts/backstop.ts';
-import { lineWindows } from '../src/core/facts/backstop-segments.ts';
 import { PAGE_EMBED_CAP_KEY } from '../src/core/page-embedding-budget.ts';
 import { PAGE_DERIVATION_CAP_KEY } from '../src/core/page-spend.ts';
 import { inspectManagedFactsBatchRefusals } from '../src/core/persistence/facts-maintenance.ts';
@@ -31,7 +35,7 @@ const OLD = 'Alice Example is the finance lead at Acme Example', NEW = 'Alice Ex
 const NEWER = 'Alice Example is the managing director at Acme Example', HOME = 'Alice Example lives in Porto', MOVED = 'Alice Example lives in Braga';
 const TRIP = 'Alice Example travels to Lisbon every month';
 const LATER = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
-const replaced = (claim = OLD) => ({ entity_slug: ALICE, claim, reason: 'claim_replaced' });
+const replaced = (claim = OLD) => ({ entity_slug: ALICE, claim, reason: 'claim_replaced', fact_id: expect.any(Number) });
 const purged = (claim = OLD) => ({ entity_slug: ALICE, claim, reason: 'purged_content' });
 /** The extraction requests of a note that still hold `claim`. */
 const holding = (b: NoteFactsBrain, slug: string, claim = OLD) => b.engine.executeRaw(
@@ -51,7 +55,8 @@ for (const backend of testBackends()) for (const shape of ['managed', 'classic']
     await corrected(b);
     const read = await reread(b);
     expect(await b.recalled()).toEqual([NEW, TRIP]);
-    expect(read).toMatchObject({ inserted: 1, duplicate: 0, withdrawn_skipped: 1, skipped_claims: [replaced()] });
+    expect(read).toMatchObject({ inserted: 1, duplicate: 0, withdrawn_skipped: 1 });
+    expect(read.skipped_claims).toEqual([replaced()]);
   });
 
   brain('the correction holds at any visibility, for the end of a chain of corrections, and for a claim first saved without its person', async b => {
@@ -124,18 +129,105 @@ for (const backend of testBackends()) for (const shape of ['managed', 'classic']
     expect(await b.recalled()).toEqual([OLD, NEW].sort());
   });
 
-  brain('on a page over the reading limit, text added after the correction can state the old claim again', async b => {
+  brain('one rule for every length: the old words added to a note over the reading limit stay out, also after an unrelated line', async b => {
     const long = `${OLD}.\n\n${'The committee went through the figures of the quarter once more. '.repeat(200)}`;
     await b.note(MARCH, long, [OLD]);
     await b.remember(NEW, { replaces: OLD });
-    await b.append(MARCH, `Update. ${OLD} again.`, [OLD]);
+    const again = await b.append(MARCH, `Update. ${OLD} again. ${TRIP}.`, [OLD, TRIP]);
+    expect(again).toMatchObject({ inserted: 1 });
+    expect(again.skipped_claims).toEqual([replaced()]);
+    await b.append(MARCH, 'An unrelated line.', [OLD]);
+    expect(await b.recalled()).toEqual([NEW, TRIP]);
+    await b.append(MARCH, `From next month: ${OLD}.`, [{ fact: OLD, valid_from: LATER }]);
+    expect(await b.recalled()).toEqual([OLD, NEW, TRIP].sort());
+  });
+
+  brain('an active copy for someone else to read, or from another speaker, does not cancel the correction', async b => {
+    await corrected(b);
+    await b.note(JUNE, `${OLD}.`, [{ fact: OLD, attributed_to: BOB }], { visibility: 'world' });
     expect(await b.recalled()).toEqual([OLD, NEW].sort());
-    // Text added before the correction and read after it is old text.
-    const { compiled_truth: soFar } = (await b.engine.getPage(MARCH, { sourceId: 'default' }))!;
-    await b.save(MARCH, `${soFar.trimEnd()}\n\nOnce more. ${OLD}.`, true);
-    await b.remember(NEWER, { replaces: OLD });
-    expect(await b.read(MARCH, [OLD, TRIP])).toMatchObject({ inserted: 1, skipped_claims: [replaced()] });
-    expect(await b.recalled()).toEqual([NEW, NEWER, TRIP].sort());
+    const read = await reread(b);
+    expect(read.skipped_claims).toEqual([replaced()]);
+    expect(await b.recalled()).toEqual([OLD, NEW, TRIP].sort());
+  });
+
+  brain('a correction holds for a claim and a correction that were both saved without a person', async b => {
+    await b.note(MARCH, `${HOME}.`, [{ fact: HOME, entity: null }]);
+    await b.correctedRow(HOME, MOVED);
+    await b.note(MARCH, `${HOME}. ${TRIP}.`, [HOME, TRIP]);
+    expect(await b.recalled()).toEqual([TRIP]);
+  });
+
+  brain('a figure that was corrected to its opposite in two steps stays out when its note is read for everyone', async b => {
+    const down = 'Alice Example reported a quarterly return of -10%', flat = 'Alice Example reported break-even results', up = 'Alice Example reported a quarterly return of 10%';
+    await b.note(MARCH, `${down}.`, [down]);
+    await b.remember(flat, { replaces: down });
+    await b.remember(up, { replaces: flat });
+    expect(await b.recalled()).toEqual([up]);
+    const read = await b.note(MARCH, `${down}. ${TRIP}.`, [down, TRIP], { visibility: 'world' });
+    expect(read.skipped_claims).toEqual([replaced(down)]);
+    expect(await b.recalled()).toEqual([up, TRIP].sort());
+  });
+
+  brain('a figure written with a spaced minus sign that loses the sign is a new claim', async b => {
+    const down = 'Alice Example reported a quarterly return of - 10%', flat = 'Alice Example reported break-even results', up = 'Alice Example reported a quarterly return of 10%';
+    await b.note(MARCH, `${down}.`, [down]);
+    await b.remember(flat, { replaces: down });
+    await b.note(MARCH, `${up}.`, [up]);
+    expect(await b.recalled()).toEqual([up, flat].sort());
+    const read = await b.note(MARCH, `${down}. ${TRIP}.`, [down, TRIP], { visibility: 'world' });
+    expect(read.skipped_claims).toEqual([replaced(down)]);
+  });
+
+  if (shape === 'classic') for (const fenced of [false, true]) brain(`a correction that lands after a claim was looked up and before it is written is honoured (${fenced ? 'fence' : 'database'})`, async b => {
+    await b.note(MARCH, `${OLD}.`, [OLD]);
+    await b.save(MARCH, `${OLD}. ${TRIP}.`);
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-corrected-fence-'));
+    try {
+      if (fenced) {
+        mkdirSync(join(root, 'people'));
+        writeFileSync(join(root, `${ALICE}.md`), `---\ntitle: alice-example\ntype: person\n---\n${(await b.engine.getPage(ALICE, { sourceId: 'default' }))!.compiled_truth}\n`);
+        await b.engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [root]);
+      }
+      const { readSourceLocalPath } = b.engine;
+      let once = false;
+      // The writer asks where the source's files are between its first look at the claims and the write.
+      b.engine.readSourceLocalPath = async function (this: typeof b.engine, sourceId: string) {
+        if (!once) { once = true; await b.correctedRow(OLD, NEW); }
+        return readSourceLocalPath.call(this, sourceId);
+      } as typeof readSourceLocalPath;
+      const read = await b.read(MARCH, [OLD, TRIP]);
+      expect(once).toBe(true);
+      expect(await b.recalled()).toEqual([NEW, TRIP]);
+      expect(read.skipped_claims).toEqual([replaced()]);
+      if (fenced) expect(readFileSync(join(root, `${ALICE}.md`), 'utf8')).toContain(TRIP);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  brain('doctor names the claims a background read left out, with the note and the command that saves one after all', async b => {
+    await corrected(b);
+    await b.save(MARCH, `${OLD}. ${TRIP}.`);
+    await b.read(MARCH, [OLD, TRIP]);
+    const doctor = async (remote = false) => (await factsExtractionEntry.run({ engine: b.engine, args: [], remote, ...(remote ? { sourceIds: ['default'] } : {}), progress: { heartbeat() {}, finish() {} } } as unknown as DoctorContext) as Check[])[0]!;
+    const [correction] = await b.engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1 AND expired_at IS NULL', [NEW]);
+    const count = '1 corrected claim was not saved again from old notes in the last 30 days.';
+    const found = await doctor();
+    expect(found.message).toContain(`${count} "${OLD}" in ${MARCH}. If it is true after all, ask the user, then run: gbrain remember '${OLD}' --entity ${ALICE} --replaces ${correction!.id} --visibility private --source-id default --content-origin user_said --provenance 'confirmed by the user, from ${MARCH}'`);
+    const remote = JSON.stringify(await doctor(true));
+    expect(remote).toContain(count);
+    expect(remote).not.toContain(OLD);
+    // What doctor keeps for its next run holds no claim either, so a later forget or purge has nothing to reach there.
+    await writeLastKnown(b.engine, [{ entry: factsExtractionEntry, state: 'done', checks: [found], elapsed_ms: 1 }]);
+    const stored = JSON.stringify([...(await readLastKnown(b.engine)).values()]);
+    expect(stored).toContain(count);
+    expect(stored).not.toContain(OLD);
+    const logged = await b.engine.executeRaw<{ summary: string }>("SELECT summary FROM ingest_log WHERE source_type='facts:left_out'");
+    expect(logged).toEqual([{ summary: expect.stringMatching(/^claim_replaced: fact \d+$/) }]);
+    // Once the claim is active again, or was forgotten, there is nothing left to tell.
+    await b.remember(OLD, { replaces: NEW });
+    expect((await doctor()).message).not.toContain('corrected claim');
+    await b.forget(OLD);
+    expect((await doctor()).message).not.toContain('corrected claim');
   });
 
   brain('a claim the automatic purge took refuses alone, by name, and the other facts are saved', async b => {
@@ -146,7 +238,8 @@ for (const backend of testBackends()) for (const shape of ['managed', 'classic']
     if (shape === 'classic') await b.tombstone(OLD, null, 'retention purge');
     const read = await b.note(JUNE, `${OLD}. ${TRIP}.`, [OLD, TRIP]);
     expect(await b.recalled()).toEqual([TRIP]);
-    expect(read).toMatchObject({ inserted: 1, duplicate: 0, withdrawn_skipped: 1, skipped_claims: [purged()] });
+    expect(read).toMatchObject({ inserted: 1, duplicate: 0, withdrawn_skipped: 1 });
+    expect(read.skipped_claims).toEqual([purged()]);
     expect(await b.note(JUNE, `${OLD}. ${TRIP}. ${HOME}.`, [OLD, TRIP, HOME])).toMatchObject({ inserted: 1, duplicate: 1, skipped_claims: [purged()] });
     expect(await b.recalled()).toEqual([HOME, TRIP].sort());
     if (shape === 'managed') expect(await holding(b, JUNE)).toEqual([]);
@@ -157,8 +250,11 @@ for (const backend of testBackends()) for (const shape of ['managed', 'classic']
     await b.remember(NEW, { replaces: OLD });
     await b.tombstone(HOME, null, 'retention purge');
     await b.forget(HOME);
-    expect(await b.written(MARCH, `${OLD}. ${HOME}. ${TRIP}.`, [OLD, HOME, TRIP])).toMatchObject({ inserted: 1,
-      skipped_claims: [replaced(), { entity_slug: ALICE, reason: 'purged_content' }] });
+    const read = await b.written(MARCH, `${OLD}. ${HOME}. ${TRIP}.`, [OLD, HOME, TRIP]);
+    expect(read).toMatchObject({ inserted: 1 });
+    // The job row keeps no purged text.
+    expect(read.skipped_claims).toEqual(expect.arrayContaining([replaced(), { entity_slug: ALICE, reason: 'purged_content' }]));
+    expect(read.skipped_claims).toHaveLength(2);
     expect(await b.recalled()).toEqual([NEW, TRIP]);
   });
 
@@ -183,15 +279,56 @@ for (const backend of testBackends()) for (const shape of ['managed', 'classic']
   if (shape === 'managed') brain('a purge that lands while the group is being saved leaves out its claim only', async b => {
     const read = await b.purgedWhileSaving(OLD, () => b.note(JUNE, `${OLD}. ${TRIP}.`, [OLD, TRIP]));
     expect(await b.recalled()).toEqual([TRIP]);
-    expect(read).toMatchObject({ inserted: 1, skipped_claims: [purged()] });
+    expect(read).toMatchObject({ inserted: 1 });
+    expect(read.skipped_claims).toEqual([purged()]);
     expect(await holding(b, JUNE)).toEqual([]);
     // The same text read once more answers from what was stored, which holds no purged text.
-    expect(await b.read(JUNE, [OLD, TRIP])).toMatchObject({ inserted: 1, skipped_claims: [{ entity_slug: ALICE, reason: 'purged_content' }] });
+    const again = await b.read(JUNE, [OLD, TRIP]);
+    expect(again).toMatchObject({ inserted: 1 });
+    expect(again.skipped_claims).toEqual([{ entity_slug: ALICE, reason: 'purged_content' }]);
+  });
+
+  if (shape === 'managed') brain('a purge that takes the only claim of a group leaves nothing to save and does not fail the read', async b => {
+    const read = await b.purgedWhileSaving(OLD, () => b.note(JUNE, `${OLD}.`, [OLD]));
+    expect(read).toMatchObject({ inserted: 0 });
+    expect(read.skipped_claims).toEqual([purged()]);
+    expect(await holding(b, JUNE)).toEqual([]);
+    expect(await b.read(JUNE, [OLD])).toMatchObject({ inserted: 0 });
+  });
+
+  if (shape === 'managed') brain('a purge at the other visibility that lands while a claim is being saved leaves out that claim only', async b => {
+    const read = await b.whileSaving(() => b.tombstone(OLD, null, 'retention purge', 'world'), () => b.note(JUNE, `${OLD}. ${TRIP}.`, [OLD, TRIP]));
+    expect(await b.recalled()).toEqual([TRIP]);
+    expect(read.skipped_claims).toEqual([purged()]);
+    expect(await holding(b, JUNE)).toEqual([]);
+  });
+
+  if (shape === 'managed') for (const said of [[OLD, TRIP], [OLD]]) brain(`a process that stops after that refusal loses nothing: the next run reads the note again (${said.length} claims)`, async b => {
+    const { readPageSnapshot } = b.engine;
+    let stopped = false;
+    b.engine.readPageSnapshot = async function (this: typeof b.engine, slug, opts) {
+      if (!stopped && slug === ALICE && opts?.includeDeleted === undefined && (await b.engine.executeRaw("SELECT 1 FROM persistence_requests WHERE error_code='purged_content'")).length) {
+        stopped = true;
+        throw new Error('synthetic stop');
+      }
+      return readPageSnapshot.call(this, slug, opts);
+    } as typeof readPageSnapshot;
+    const text = `${said.join('. ')}.`;
+    await expect(b.purgedWhileSaving(OLD, () => b.note(JUNE, text, said))).rejects.toThrow('synthetic stop');
+    expect(await b.recalled()).toEqual([]);
+    const read = await b.read(JUNE, said);
+    expect(read).toMatchObject({ inserted: said.length - 1 });
+    expect(await b.recalled()).toEqual(said.slice(1));
+    expect(await holding(b, JUNE)).toEqual([]);
+    // It is read again once, not on every run.
+    expect(await b.read(JUNE, [HOME])).toMatchObject({ inserted: said.length - 1 });
+    expect(await b.recalled()).toEqual(said.slice(1));
   });
 
   if (shape === 'managed') brain('a page write whose facts met that purge counts as saved', async b => {
     const read = await b.purgedWhileSaving(OLD, () => b.written(JUNE, `${OLD}. ${TRIP}.`, [OLD, TRIP]));
-    expect(read).toMatchObject({ inserted: 1, skipped_claims: [{ entity_slug: ALICE, reason: 'purged_content' }] });
+    expect(read).toMatchObject({ inserted: 1 });
+    expect(read.skipped_claims).toEqual([{ entity_slug: ALICE, reason: 'purged_content' }]);
     const [write] = await b.engine.executeRaw<{ id: string }>("SELECT id FROM persistence_requests WHERE operation='put_page' AND slug=$1", [JUNE]);
     expect(await inspectManagedFactsBatchRefusals(b.engine, write!.id)).toMatchObject({ resolved: true });
   });
@@ -207,18 +344,24 @@ for (const backend of testBackends()) for (const shape of ['managed', 'classic']
     expect(await b.recalled()).toEqual([NEW, MOVED, TRIP].sort());
   });
 
-  if (shape === 'managed') brain('a purge and a correction that land together leave no purged text in the group that is saved again', async b => {
+  if (shape === 'managed') brain('a purge and a correction that land together leave no purged text, and only the automatic purge spares the group', async b => {
     await corrected(b);
     await b.note(MARCH, `${HOME}. Later.`, [HOME]);
     await b.engine.setConfig('facts.default_visibility', 'private');
     const bikes = 'Alice Example keeps two old bicycles', cello = 'Alice Example plays the cello';
     await b.whileSaving(async () => {
       await b.correctedRow(HOME, MOVED);
-      await b.tombstone(bikes, randomUUID(), 'purge', 'world');
       await b.tombstone(cello, null, 'retention purge', 'world');
-    }, () => b.note(MARCH, `${HOME}. ${bikes}. ${cello}. ${TRIP}.`, [HOME, bikes, cello, TRIP], { visibility: 'world' }));
+    }, () => b.note(MARCH, `${HOME}. ${cello}. ${TRIP}.`, [HOME, cello, TRIP], { visibility: 'world' }));
     expect(await b.recalled()).toEqual([NEW, MOVED, TRIP].sort());
-    expect((await holding(b, MARCH, cello)).filter(request => (request as { state: string }).state === 'committed')).toEqual([]);
+    expect(await holding(b, MARCH, cello)).toEqual([]);
+    await b.note(JUNE, `${NEWER}.`, [NEWER]);
+    await b.whileSaving(async () => {
+      await b.correctedRow(NEWER, 'Alice Example is retired');
+      await b.tombstone(bikes, randomUUID(), 'purge', 'world');
+    }, () => b.note(JUNE, `${NEWER}. ${bikes}. ${OLD}.`, [NEWER, bikes, OLD], { visibility: 'world' })).catch(() => {});
+    expect(await b.recalled()).toEqual([NEW, MOVED, TRIP, 'Alice Example is retired'].sort());
+    expect(await holding(b, JUNE, bikes)).toEqual([]);
   });
 
   if (shape === 'managed') brain('a purged claim is not stored when its group is refused for another reason', async b => {
@@ -231,144 +374,44 @@ for (const backend of testBackends()) for (const shape of ['managed', 'classic']
   });
 });
 
-/** A page stored in segments: each run reads the windows no run has read, so an append also reads the window it grew. */
-for (const backend of testBackends()) describe(`${backend}, segmented page`, () => {
+/** A page stored in segments keeps the same rule: old words in a window that is read again, or added to the page, stay out. */
+for (const backend of testBackends()) test(`${backend}: on a page stored in segments the old claim stays out when it is edited, moved or added again`, async () => {
   const SLUG = 'notes/committee-log-example';
-  /** `cap`: the page's budget; `aborted`: the run is cancelled right after it saved a fact; `broken`: the second segment it reads fails. */
-  interface ReadOptions { cap?: string; aborted?: boolean; broken?: boolean }
   const lines = (tag: string, count: number) => Array.from({ length: count }, (_, i) => `${tag} ${i}: the committee went through the figures of the quarter once more.`).join('\n');
-  const large = (run: (b: { read(opts?: ReadOptions): Promise<NoteRead>; lastSegment(): Promise<string>; segments(): Promise<number>; correct(replacement: string): Promise<void>; append(text: string): Promise<void>; rewrite(text: string): Promise<void>; edit(from: string, to: string): Promise<void>;
-    active(): Promise<string[]> }) => Promise<void>, after = 300) => async () => {
-    const brain = await openAppendBrain(backend);
-    const { engine } = brain;
-    const ok = async (name: string, params: Record<string, unknown>) => {
-      const result = await brain.call(name, { request_id: randomUUID(), ...params });
-      expect(result).toMatchObject({ isError: false });
-      return result.body;
-    };
-    try {
-      await engine.setConfig(PAGE_EMBED_CAP_KEY, 'off');
-      await engine.setConfig('facts.extraction_model', 'anthropic:claude-sonnet-4-6');
-      __setChatTransportForTests((async (o: ChatOpts): Promise<ChatResult> => ({
-        text: JSON.stringify({ facts: JSON.stringify(o.messages).includes(OLD) ? [{ fact: OLD, entity: ALICE, kind: 'fact', confidence: 0.95, notability: 'high' }] : [] }),
-        blocks: [], stopReason: 'end', model: 'anthropic:claude-sonnet-4-6', providerId: 'anthropic',
-        usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 } } as unknown as ChatResult)) as never);
-      await brain.seed(ALICE, '---\ntitle: alice-example\ntype: person\n---\nAlice.\n');
-      const rewrite = (text: string) => brain.seed(SLUG, `---\ntitle: Committee log\ntype: note\n---\n\n${text}\n`);
-      await rewrite(`${lines('Start', 15_000 - after)}\n${OLD}.\n${lines('Middle', after)}`);
-      const [page] = await engine.executeRaw<{ id: number; body_storage: string }>('SELECT id,body_storage FROM pages WHERE slug=$1', [SLUG]);
-      expect(page!.body_storage).toBe('segmented');
-      const read = async (opts: ReadOptions = {}) => {
-        await engine.setConfig(PAGE_DERIVATION_CAP_KEY, opts.cap ?? 'off');
-        const stopped = new AbortController(), { insertFact, readSegmentTexts } = engine;
-        if (opts.aborted) engine.insertFact = async function (this: typeof engine, ...args: Parameters<typeof insertFact>) { const saved = await insertFact.apply(this, args); stopped.abort(); return saved; } as typeof insertFact;
-        let first: string | undefined;
-        if (opts.broken) engine.readSegmentTexts = async (source, shas) => {
-          const asked = shas.map(sha => Buffer.from(sha).toString('hex')).join();
-          if ((first ??= asked) !== asked) throw new Error('synthetic read failure');
-          return readSegmentTexts.call(engine, source, shas);
-        };
-        return await runFactsBackstop({ slug: SLUG, type: 'note', compiled_truth: `${OLD}. ${lines('Lead', 3)}`, frontmatter: {}, segmentedPageId: Number(page!.id) },
-          { engine, sourceId: 'default', sessionId: null, source: 'mcp:put_page', mode: 'inline', abortSignal: stopped.signal }).finally(() => { Object.assign(engine, { insertFact, readSegmentTexts }); }) as unknown as NoteRead;
-      };
-      const active = async () => (await engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE expired_at IS NULL ORDER BY fact')).map(f => f.fact);
-      expect(await read()).toMatchObject({ inserted: 1 });
-      const correct = async (replacement: string) => {
-        const [old] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1 AND expired_at IS NULL', [OLD]);
-        await ok('remember', { fact: replacement, entity: ALICE, provenance: 'user, chat', visibility: 'private', replaces: String(old!.id) });
-      };
-      await correct(NEW);
-      expect(await active()).toEqual([NEW]);
-      await run({ read, correct, active, rewrite,
-        segments: async () => (await engine.readManifest(Number(page!.id))).length,
-        lastSegment: async () => {
-          const at = (await engine.readManifest(Number(page!.id))).filter(row => row.region === 'truth').at(-1)!;
-          return Buffer.from((await brain.body(SLUG)).truth, 'utf8').subarray(at.byteStart, at.byteStart + at.byteLen).toString('utf8');
-        },
-        append: async text => { await ok('append_page', { slug: SLUG, text }); },
-        edit: async (from, to) => {
-          const snapshot = await engine.readPageSnapshot(SLUG, { sourceId: 'default' });
-          await ok('edit_page', { slug: SLUG, expected_revision: snapshot!.revision, edits: [{ old_text: from, new_text: to }] });
-        } });
-    } finally { __setChatTransportForTests(null); await brain.close(); }
+  const brain = await openAppendBrain(backend);
+  const { engine } = brain;
+  const ok = async (name: string, params: Record<string, unknown>) => {
+    const result = await brain.call(name, { request_id: randomUUID(), ...params });
+    expect(result).toMatchObject({ isError: false });
   };
-
-  for (const [size, end, segments] of [['', 300, 2], ['also starts another segment and ', 14_000, 3]] as const) test(`an append that ${size}states the old claim again is saved, also when the first run had no budget left`, large(async b => {
-    await b.append(`${lines('Added', 300)}\n${OLD}.\n${lines('End', end)}`);
-    expect(await b.segments()).toBe(segments);
-    expect(await b.read({ cap: '0.000001' })).toMatchObject({ inserted: 0 });
-    expect(await b.active()).toEqual([NEW]);
-    expect(await b.read()).toMatchObject({ inserted: 1 });
-    expect(await b.active()).toEqual([OLD, NEW].sort());
-  }), 240_000);
-
-  test('added text that was read before the user corrected it is old text on the next run', large(async b => {
-    await b.append(`${lines('Added', 300)}\n${OLD}.\n${lines('End', 300)}`);
-    await b.read({ aborted: true });
-    expect(await b.active()).toEqual([OLD, NEW].sort());
-    await b.correct(NEWER);
-    expect(await b.read()).toMatchObject({ inserted: 0, skipped_claims: [replaced(), replaced()] });
-    expect(await b.active()).toEqual([NEWER, NEW].sort());
-  }), 240_000);
-
-  for (const [where, after] of [['in the last segment', 300], ['in a segment the first run did not reach', 12_000]] as const) test(`an edit beside the old claim ${where} leaves it replaced when the first run had no budget left`, large(async b => {
-    await b.edit(`${OLD}.`, `${OLD}. The minutes are signed.`);
-    await b.append(lines('Added', 300));
-    expect(await b.read({ cap: '0.000001' })).toMatchObject({ inserted: 0 });
-    expect(await b.read()).toMatchObject({ inserted: 0, skipped_claims: [replaced()] });
-    expect(await b.active()).toEqual([NEW]);
-  }, after), 240_000);
-
-  test('an edit beside the old claim leaves it replaced after a run without budget and one that failed halfway', large(async b => {
-    await b.edit(`${OLD}.`, `${OLD}. The minutes are signed.`);
-    await b.append(lines('Added', 12_000));
-    await b.read({ cap: '0.000001' });
-    await expect(b.read({ broken: true })).rejects.toThrow('synthetic read failure');
-    expect(await b.read()).toMatchObject({ inserted: 0, skipped_claims: [replaced()] });
-    expect(await b.active()).toEqual([NEW]);
-  }, 12_000), 240_000);
-
-  test('an old claim edited twice while the budget was out stays replaced', large(async b => {
-    await b.edit(`${OLD}.`, `${OLD}. The minutes are signed.`);
-    await b.append(lines('Added', 3));
-    await b.read({ cap: '0.000001' });
-    await b.edit(`${OLD}. The minutes are signed.`, `${OLD}. The minutes are signed and filed.`);
-    expect(await b.read()).toMatchObject({ inserted: 0, skipped_claims: [replaced()] });
-    expect(await b.active()).toEqual([NEW]);
-  }, 12_000), 240_000);
-
-  test('added text stays new after a changed section no run could read was deleted', large(async b => {
-    const page = (middle: string, end: string) => `${lines('Start', 3_000)}\n${OLD}.\n${lines('More', 7_000)}\n${middle && `## Middle\n${lines('Middle', 4_900)}\n${middle}\n`}## End\n${lines('End', 5_000)}\n${end}`;
-    await b.rewrite(page('First draft.', 'Signed.'));
-    await b.read();
-    await b.rewrite(page('Second draft.', 'Signed and filed.'));
-    await b.read({ cap: '0.000001' });
-    await expect(b.read({ broken: true })).rejects.toThrow('synthetic read failure');
-    await b.rewrite(page('', 'Signed and filed.'));
-    await b.read();
-    expect(await b.active()).toEqual([NEW]);
-    await b.append(`${lines('Added', 300)}\n${OLD}.\n${lines('Last', 300)}`);
-    expect(await b.read()).toMatchObject({ inserted: 1 });
-  }), 240_000);
-
-  test('added text the budget left unread stays new when a second append moves it to another window', large(async b => {
-    const before = await b.lastSegment();
-    const texts = Array.from({ length: 8_000 }, (_, pad) => `${lines('Added', 200)}\n${'x'.repeat(pad + 1)}\n${OLD}.`);
-    const text = texts.find(added => lineWindows(`${before.trimEnd()}\n\n${added}`, 8_000).at(-1)!.length === 8_000)!;
-    await b.append(text);
-    expect(lineWindows(await b.lastSegment(), 8_000).at(-1)).toHaveLength(8_000);
-    await b.read({ cap: '0.000001' });
-    await b.append('Next line for the log.');
-    expect(lineWindows(await b.lastSegment(), 8_000).at(-1)).toStartWith(OLD);
-    expect(await b.read()).toMatchObject({ inserted: 1 });
-    expect(await b.active()).toEqual([OLD, NEW].sort());
-  }), 240_000);
-
-  test('a window that grew is read again with its old text, so the old claim in it stays replaced', large(async b => {
-    await b.edit(`\n${lines('Middle', 300)}`, '');
-    expect(await b.read()).toMatchObject({ inserted: 0, skipped_claims: [replaced()] });
-    await b.append('One more line for the log.');
-    expect(await b.read()).toMatchObject({ inserted: 0, skipped_claims: [replaced()] });
-    expect(await b.active()).toEqual([NEW]);
-  }), 240_000);
-});
+  try {
+    await engine.setConfig(PAGE_EMBED_CAP_KEY, 'off');
+    await engine.setConfig(PAGE_DERIVATION_CAP_KEY, 'off');
+    await engine.setConfig('facts.extraction_model', 'anthropic:claude-sonnet-4-6');
+    __setChatTransportForTests((async (o: ChatOpts): Promise<ChatResult> => ({
+      text: JSON.stringify({ facts: [OLD, TRIP].filter(fact => JSON.stringify(o.messages).includes(fact)).map(fact => ({ fact, entity: ALICE, kind: 'fact', confidence: 0.95, notability: 'high' })) }),
+      blocks: [], stopReason: 'end', model: 'anthropic:claude-sonnet-4-6', providerId: 'anthropic',
+      usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 } } as unknown as ChatResult)) as never);
+    await brain.seed(ALICE, '---\ntitle: alice-example\ntype: person\n---\nAlice.\n');
+    await brain.seed(SLUG, `---\ntitle: Committee log\ntype: note\n---\n\n${lines('Start', 14_700)}\n${OLD}.\n${lines('Middle', 300)}\n`);
+    const [page] = await engine.executeRaw<{ id: number; body_storage: string }>('SELECT id,body_storage FROM pages WHERE slug=$1', [SLUG]);
+    expect(page!.body_storage).toBe('segmented');
+    const read = () => runFactsBackstop({ slug: SLUG, type: 'note', compiled_truth: `${OLD}. ${lines('Lead', 3)}`, frontmatter: {}, segmentedPageId: Number(page!.id) },
+      { engine, sourceId: 'default', sessionId: null, source: 'mcp:put_page', mode: 'inline' }) as unknown as Promise<NoteRead>;
+    const active = async () => (await engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE expired_at IS NULL ORDER BY fact')).map(f => f.fact);
+    expect(await read()).toMatchObject({ inserted: 1 });
+    const [old] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1', [OLD]);
+    await ok('remember', { fact: NEW, entity: ALICE, provenance: 'user, chat', visibility: 'private', replaces: String(old!.id) });
+    const snapshot = await engine.readPageSnapshot(SLUG, { sourceId: 'default' });
+    await ok('edit_page', { slug: SLUG, expected_revision: snapshot!.revision, edits: [{ old_text: `${OLD}.`, new_text: `${OLD}. The minutes are signed.` }] });
+    const edited = await read();
+    expect(edited.skipped_claims).toEqual([replaced()]);
+    await ok('append_page', { slug: SLUG, text: `${lines('Added', 300)}\n${OLD}. ${TRIP}.\n${lines('End', 300)}` });
+    const added = await read();
+    expect(added).toMatchObject({ inserted: 1 });
+    expect(added.skipped_claims).toContainEqual(replaced());
+    expect(await active()).toEqual([NEW, TRIP]);
+    // Every window names the note and the claim once in doctor's list, however often it was read.
+    expect(await engine.executeRaw("SELECT DISTINCT source_ref,summary FROM ingest_log WHERE source_type='facts:left_out'")).toHaveLength(1);
+  } finally { __setChatTransportForTests(null); await brain.close(); }
+}, 240_000);

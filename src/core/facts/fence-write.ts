@@ -90,6 +90,8 @@ export interface FenceTarget {
   resolutionSource: ResolutionSource | null;
   /** Automatic extraction (the facts backstop): a claim withdrawn at any visibility is skipped, not only at the fact's own. */
   automatic?: boolean;
+  /** Automatic extraction's own check in place of that one (#13259): also leaves out a claim the user corrected, and counts what it leaves out itself. */
+  leftOut?: (engine: BrainEngine, claim: { fact: string; entity_slug: string; visibility?: string; attributed_to?: string | null; valid_from?: Date | null }, originalSubject?: string | null) => Promise<boolean>;
   /** Caller trust posture for original-subject read-only dedup inside the locked fence transaction. */
   remote?: boolean;
   excludePrivate?: boolean;
@@ -332,7 +334,9 @@ async function partitionFenceFacts(
       await assertFactNotPurged(engine, target.sourceId, { ...f, entity_slug: target.slug });
       if (f.originalSubject && f.originalSubject !== target.slug) await assertFactNotPurged(engine, target.sourceId, { ...f, entity_slug: f.originalSubject });
     }
-    if (await isBoundFactWithdrawn(engine, target.sourceId, target.automatic ? null : f.visibility, f.fact, target.slug, f.originalSubject)) {
+    if (target.leftOut && !managed) {
+      if (await target.leftOut(engine, { fact: f.fact, entity_slug: target.slug, visibility: f.visibility, attributed_to: f.attributedTo, valid_from: f.validFrom }, f.originalSubject)) continue;
+    } else if (await isBoundFactWithdrawn(engine, target.sourceId, target.automatic ? null : f.visibility, f.fact, target.slug, f.originalSubject)) {
       withdrawnSkipped++;
       continue;
     }

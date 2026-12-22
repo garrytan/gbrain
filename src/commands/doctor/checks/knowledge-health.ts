@@ -14,6 +14,7 @@ import type { Check } from '../../doctor.ts';
 import { connectedEngine, doctorSourceIds, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { inspectManagedFactsBatchRefusals, type ManagedFactsDestinationRefusal } from '../../../core/persistence/facts-maintenance.ts';
 import { agentFix, checkError, doctorVerify } from '../check-fix.ts';
+import { describeLeftOutClaims } from '../../../core/facts/settled-claims.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
 import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
 
@@ -406,6 +407,12 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
         check.message = `${check.message} Durable facts coverage attention needed (${parts.join('; ')}).`;
         check.details = { ...(check.details ?? {}), durable_facts_coverage: actionableCoverageIssues };
       }
+    }
+    // #13259: corrected claims a background read left out.
+    const leftOut = nearDeadline || sourceIds?.length === 0 ? null : await describeLeftOutClaims(engine, sourceIds);
+    if (leftOut) {
+      check.message = `${check.message} ${remote ? leftOut.count : leftOut.text}`;
+      if (!remote) check.details = { ...(check.details ?? {}), left_out_claims: leftOut };
     }
     const note = nearDeadline ? null : await conversationPipelineNote(engine, sourceIds);
     if (note) {

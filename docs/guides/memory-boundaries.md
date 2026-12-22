@@ -556,10 +556,12 @@ changed; the result lists it under `skipped_claims` with
 `reason: "claim_replaced"`. This holds while your correction is an active fact.
 The claim is saved again when the correction was forgotten or ran out, when a
 different note states it, when a number in it changed, or when the note now
-dates it later than the correction. Repeating the old words in the same note
-without a later date does not count as a change. The exception is a note too
-long to read in one pass: text added to it after your correction and read on its
-own counts as new. To go back to the old claim, `remember` it.
+dates it later than the correction. The old words added again to the same note
+without a later date stay out, however long the note is: after you correct
+"Alice is the finance lead", typing that sentence into the same note once more
+changes nothing. To go back to the old claim, `remember` it. `gbrain doctor`
+lists what was left out in the last 30 days, also from a background sync: the
+claim, the note, and the `gbrain remember` command that saves it after all.
 
 `gbrain forget <id> --purge` **purges**: an owner-only command on the brain
 host that removes the claim from the live stores gbrain controls and returns a

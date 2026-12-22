@@ -515,7 +515,7 @@ src/core/facts/reconcile-watermark.ts	execute_raw	2
 src/core/facts/relink-publish.ts	execute_raw	5
 src/core/facts/relink.ts	execute_raw	5
 src/core/facts/retire.ts	execute_raw	1
-src/core/facts/settled-claims.ts	execute_raw	2	#13259: the purge tombstones of an extracted claim with who asked for them, and whether the user replaced that claim since its page was read; both convert with the withdrawal checks of single-prepare.ts and withdrawal.ts
+src/core/facts/settled-claims.ts	execute_raw	4	#13259: the purge tombstones of an extracted claim with who asked for them, and whether the user replaced that claim since its page was read; both convert with the withdrawal checks of single-prepare.ts and withdrawal.ts
 src/core/facts/similar-active.ts	execute_raw	2
 src/core/facts/single-prepare.ts	execute_raw	2
 src/core/facts/slot-tagging.ts	execute_raw	1	GBRA-574 #9668: the live person-page read that picks slot-tagging candidates, written before this ratchet landed; moves behind a typed facts engine method with its area

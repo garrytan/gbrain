@@ -76,11 +76,17 @@ export async function readLastKnown(engine: BrainEngine): Promise<Map<string, La
   }
 }
 
+/** #13259: a stored result counts the corrected claims doctor named without their text, which a later forget or purge could not reach here. */
+function withoutClaimText(check: Check): Check {
+  const left = check.details?.left_out_claims as { count: string; text: string } | undefined;
+  return left ? { ...check, message: check.message.replace(left.text, () => left.count), details: { ...check.details, left_out_claims: { count: left.count } } } : check;
+}
+
 /** Store the entries this run finished (best-effort: a read-only role or an old schema just keeps the previous results). */
 export async function writeLastKnown(engine: BrainEngine, outcomes: readonly EntryOutcome[], now = Date.now()): Promise<void> {
   if (isReadOnlyEngine(engine)) return;
   const rows = outcomes.filter(o => o.state === 'done').map(o => ({ entry: o.entry.name,
-    value: { checks: o.checks.filter(c => c.details?.last_known === undefined), measured_at: new Date(now).toISOString(), elapsed_ms: o.elapsed_ms,
+    value: { checks: o.checks.filter(c => c.details?.last_known === undefined).map(withoutClaimText), measured_at: new Date(now).toISOString(), elapsed_ms: o.elapsed_ms,
       emits: [...o.entry.emits] } satisfies LastKnownEntry }));
   if (!rows.length) return;
   try {
