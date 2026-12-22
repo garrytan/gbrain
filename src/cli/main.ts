@@ -2531,9 +2531,10 @@ async function connectCliOnlyEngine(command: string, args: string[]): Promise<Br
   // answers in status-only mode instead of exiting; it re-probes through the throw-only connect.
   // Engine graduation (§6.4): a serve (re)launched while a run owns the host brain exits 75 with graduation_in_progress.
   const serveStatus = command === 'serve' ? await import('../commands/serve-status.ts') : null;
-  const serveIsHost = serveStatus ? await serveStatus.resolveServeStartupBrain(args, resolveBrainIdForDbMarker, getCliOptions().brain ?? null) : false;
-  // A server stays on the brain it started for: a retry, its sockets and its children must not read the folder again.
-  if (serveStatus) process.env.GBRAIN_BRAIN_ID = serveIsHost ? 'host' : resolveBrainIdForDbMarker(getCliOptions().brain ?? null);
+  // A server stays on the brain it starts for: the first answer also holds for a retry, its sockets and its children, whatever the folder says later.
+  let serveBrain = 'host';
+  const serveIsHost = serveStatus ? await serveStatus.resolveServeStartupBrain(args, brain => serveBrain = resolveBrainIdForDbMarker(brain), getCliOptions().brain ?? null) : false;
+  if (serveStatus) process.env.GBRAIN_BRAIN_ID = serveBrain;
   if (serveIsHost) (await import('../core/persistence/graduation-serve-guard.ts')).exitIfGraduationRunning(); const serveStatusEligible = !!serveStatus?.statusModeEligible(args, serveIsHost);
   const preConnectReason = serveStatusEligible ? serveStatus!.preConnectStatusReason() : null;
   if (preConnectReason) {

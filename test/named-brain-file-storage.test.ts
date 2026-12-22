@@ -118,24 +118,21 @@ describe('two PGLite brains', () => {
   test('a main-brain server that waited for its database never answers on the named brain\'s socket', async () => {
     const served = join(root, 'served-main');
     mkdirSync(served);
-    const holder = new PGLiteEngine();
-    await holder.connect({ engine: 'pglite', database_path: join(root, 'main.pglite') });
-    let held = true;
+    const holder = await serve(root);
     const client = await serve(served);
     try {
       expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(['gbrain_status']);
       writeFileSync(join(served, '.gbrain-mount'), TEAM);
-      await holder.disconnect();
-      held = false;
+      await holder.close();
       const mainSocket = persistenceSocketPathForConfig({ engine: 'pglite', database_path: join(root, 'main.pglite') })!;
       const teamSocket = persistenceSocketPathForConfig({ engine: 'pglite', database_path: teamPath() })!;
-      for (let i = 0; i < 60 && !existsSync(mainSocket) && !existsSync(teamSocket); i++) {
-        await client.callTool({ name: 'gbrain_status', arguments: {} });
+      for (let i = 0, recovered = false; i < 60 && !(recovered && (existsSync(mainSocket) || existsSync(teamSocket))); i++) {
+        recovered ||= JSON.stringify((await client.callTool({ name: 'gbrain_status', arguments: {} })).content).includes('recovered');
         await Bun.sleep(500);
       }
       expect({ main: existsSync(mainSocket), team: existsSync(teamSocket) }).toEqual({ main: true, team: false });
     } finally {
-      if (held) await holder.disconnect();
+      await holder.close();
       await client.close();
     }
   }, 120_000);
