@@ -68,9 +68,10 @@ async function deleteSlugAlias(tx: LinksTargetExecutor, sourceId: string, slug: 
 }
 
 /**
- * Before the pages `pageIds` are hard-deleted: retire each redirect that is older than the page holding its slug. The page
- * reused the name, and its row is all that disables the redirect, so without this the purge would send links written to
- * that page to the renamed one. A redirect newer than the page is where the page was merged, and stays.
+ * Before the pages `pageIds` are hard-deleted: retire each redirect that is older than the page holding its slug, when
+ * another page links to that page. The page reused the name, and its row is all that disables the redirect, so without
+ * this the purge would send those links to the renamed page. A redirect no link depends on stays (#6619), and so does one
+ * newer than the page, which is where the page was merged.
  */
 export async function retireAliasesReusedByPages(tx: LinksTargetExecutor, pageIds: readonly number[]): Promise<void> {
   const [tables] = await tx.executeRaw<{ present: boolean }>(
@@ -81,6 +82,7 @@ export async function retireAliasesReusedByPages(tx: LinksTargetExecutor, pageId
     `WITH retired AS (
        DELETE FROM slug_aliases a USING pages p
         WHERE p.id = ANY($1::int[]) AND a.source_id = p.source_id AND a.alias_slug = p.slug AND a.created_at < p.created_at
+          AND EXISTS (SELECT 1 FROM links l WHERE l.to_page_id = p.id AND l.from_page_id <> p.id)
        RETURNING a.source_id, a.alias_slug, a.canonical_slug
      )
      INSERT INTO slug_rename_history (source_id, old_slug, new_slug)
