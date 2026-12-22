@@ -207,13 +207,14 @@ for (const [title, setup] of [['a page with a file', initGit], ['a page only in 
     for (const version of versions) expect(notes.filter(part => version.includes(part))).toEqual(notes.slice(0, 3));
   }, { databaseUrl: PG, setup }), 180_000);
 
-  test(`${title}: a fact forgotten earlier doesn't cost another row its exact values, or the table an empty column`, () => managedBrain(async ({ engine, ctx, root }) => {
-    const price = '| 3 | Sample price | fact | 0.734 | world | medium | 2026-01-03 |  | manual |  | cost | €1,200 |  |  |  |';
-    const sure = '| 4 | Sample odds | fact | 0.99999999999999999 | world | medium | 2026-01-03 |  | manual |  |  |  |  |  |  |';
-    const header = '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context | claim_metric | claim_value | claim_unit | claim_period | attributed_to |';
-    const wide = (row: string) => `${row}  |  |  |  |  |`;
-    const rows = (...lines: string[]) => [FB, header, `|${'---|'.repeat(15)}`, ...lines, FE].join('\n');
-    await put(ctx, `---\ntitle: Alice Example\ntype: person\n---\n# Alice Example\n\n## Facts\n\n${rows(wide('| 1 | Alice works at Acme | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |'), wide(FACT_ROW), price, sure)}\n`);
+  // `more`: the columns after `context`. Only the first table has a value there, so each of the others shows one loss on its own.
+  for (const [lost, more] of [['exact values, or the table an empty column', 5], ['near certainty', 0], ['near certainty, or the table its empty columns', 5]] as const) test(`${title}: a fact forgotten earlier doesn't cost another row its ${lost}`, () => managedBrain(async ({ engine, ctx, root }) => {
+    const wide = (row: string) => `${row}${'  |'.repeat(more)}`;
+    const price = lost.startsWith('exact') ? ['| 3 | Sample price | fact | 0.734 | world | medium | 2026-01-03 |  | manual |  | cost | €1,200 |  |  |  |'] : [];
+    const sure = wide('| 4 | Sample odds | fact | 0.99999999999999999 | world | medium | 2026-01-03 |  | manual |  |');
+    const header = `| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |${more ? ' claim_metric | claim_value | claim_unit | claim_period | attributed_to |' : ''}`;
+    const rows = (...lines: string[]) => [FB, header, `|${'---|'.repeat(10 + more)}`, ...lines, FE].join('\n');
+    await put(ctx, `---\ntitle: Alice Example\ntype: person\n---\n# Alice Example\n\n## Facts\n\n${rows(wide('| 1 | Alice works at Acme | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |'), wide(FACT_ROW), ...price, sure)}\n`);
     await settled(engine);
     const [other] = await engine.executeRaw<{ id: number }>("SELECT id FROM facts WHERE fact='Alice works at Acme'");
     await operationsByName.forget!.handler(ctx, { fact_id: String(other!.id), request_id: randomUUID() });
@@ -223,7 +224,7 @@ for (const [title, setup] of [['a page with a file', initGit], ['a page only in 
     const { live, versions } = await stored(engine);
     expect(versions.length).toBeGreaterThan(0);
     const texts = [live, ...versions, (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.page.compiled_truth, ...(setup === initGit ? [readFileSync(join(root, `${slug}.md`), 'utf8')] : [])];
-    expect(texts.map(text => [header, price, sure, CLAIM].map(part => text.includes(part)))).toEqual(texts.map(() => [true, true, true, false]));
+    expect(texts.map(text => [header, ...price, sure, CLAIM].filter(part => text.includes(part)))).toEqual(texts.map(() => [header, ...price, sure]));
     expect(live).toContain('~~Alice works at Acme~~');
   }, { databaseUrl: PG, setup }), 180_000);
 }
