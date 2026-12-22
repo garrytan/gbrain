@@ -375,9 +375,11 @@ function writesFact(own: { operation: string; source_id: string; intent: Record<
     : own.operation === 'forget' && String(intent.id) === fact.id;
 }
 
-/** How the fact a correction saved stopped being current since (another fact replaced it, or it was withdrawn); null while it is live. */
+/** How the fact a correction saved stopped being current since (another fact replaced it, or it was withdrawn or purged); null while it is live. */
 async function replacementEnded(engine: BrainEngine, id: string, sourceId: string): Promise<string | null> {
-  if (!(await readForgetTarget(engine, Number(id), sourceId, false, false))?.expired_at) return null;
+  const saved = await readForgetTarget(engine, Number(id), sourceId, false, false);
+  if (!saved) return `fact #${id}, which this correction saved, no longer exists`;
+  if (!saved.expired_at) return null;
   const by = (await engine.readReplacementTarget({ targetId: Number(id), sourceId, ownPage: null }))?.superseded_by;
   return `fact #${id}, which this correction saved, was ${by == null ? 'withdrawn' : `replaced by fact #${by}`} since`;
 }

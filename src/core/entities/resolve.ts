@@ -155,41 +155,48 @@ async function selectLiveSlugs(
   source_id: string,
   slugs: string[],
   ctx: NormalizedResolveCtx,
-): Promise<Array<{ slug: string; type: string | null }>> {
+): Promise<Array<{ slug: string; type: string | null; title: string }>> {
   const unique = [...new Set(slugs)];
   if (!unique.length) return [];
   const params: unknown[] = [source_id, unique];
   const policy = resolvePagePolicySql('p', ctx, params);
-  return engine.executeRaw<{ slug: string; type: string | null }>(
-    `SELECT p.slug, p.type FROM pages p
+  return engine.executeRaw<{ slug: string; type: string | null; title: string }>(
+    `SELECT p.slug, p.type, p.title FROM pages p
       WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.slug = ANY($2::text[])${policy}`,
     params,
   );
 }
 
+/** A markdown file name without a folder. Left in a reference only when no page is that file's (referenceText). */
+const MARKDOWN_FILE = /^[^\s/]+\.mdx?$/i;
+
 /**
  * A reference as resolution reads it: trimmed, and a markdown file name with no whitespace
  * (`people/alice-example.md`, `alice-example.mdx`) names the page its file holds (#12452).
- * A file name without a folder does so only when a live page has exactly that slug, or, for a name of two or more words,
- * sits under it in an entity directory. Any other (`CLAUDE.md`, `README.md`) keeps the key its facts are saved under:
- * read as the bare word, it would land on whichever person, company or project shares that word (#13278).
+ * A file name without a folder names a live page with exactly that slug, or, for a name of two or more words, the one
+ * under it in an entity directory; else the one entity page titled with the file name itself (`projects/claude-md`,
+ * "CLAUDE.md"). Any other (`CLAUDE.md`, `README.md`) stays a file name, which only an alias matches: read as a name, it
+ * would land on a person, company or project that shares the word (#13278) or whose own name ends in MD.
  */
 async function referenceText(engine: BrainEngine, source_id: string, raw: string, ctx: NormalizedResolveCtx): Promise<string> {
   const trimmed = raw.trim();
   if (!/^(?:\S*[^/\s])\.mdx?$/i.test(trimmed)) return trimmed;
-  const base = trimmed.replace(/\.mdx?$/i, '').replace(/^(?:\.?\/)+/, '');
+  const file = trimmed.replace(/^(?:\.?\/)+/, '');
+  const base = file.replace(/\.mdx?$/i, '');
   if (base.includes('/')) return base;
   const names = [...new Set([fallbackSlugify(base) ?? '', normalizeSlug(base)])].filter(name => name.includes('-'));
   const own = [base, ...names.flatMap(name => NAME_KEY_PAGE_DIRS.map(dir => `${dir}/${name}`))];
   const found = await selectLiveSlugs(engine, source_id, own, ctx);
   if (found.length === 1) return found[0].slug;
-  return found.length > 1 && matchToken(`${base}.md`) ? base : trimmed;
+  if (found.length > 1) return slugify(base) === fallbackSlugify(base) ? base : file;
+  const titled = (await selectLiveSlugs(engine, source_id, NAME_KEY_PAGE_DIRS.map(dir => `${dir}/${fallbackSlugify(file)}`), ctx))
+    .filter(row => normalizeSlug(row.title) === normalizeSlug(file));
+  return titled.length === 1 ? titled[0].slug : file;
 }
 
-/** The ASCII token names are matched by. Empty for a markdown file name that loses letters in it (`設計.md`, `김-min.md`): what is left names something else. */
+/** The ASCII token names are matched by; empty for a markdown file name, which is never matched as a name. */
 function matchToken(raw: string): string {
-  const token = slugify(raw);
-  return /\.mdx?$/i.test(raw) && token !== fallbackSlugify(raw) ? '' : token;
+  return MARKDOWN_FILE.test(raw) ? '' : slugify(raw);
 }
 
 /**
@@ -830,10 +837,10 @@ export async function resolveStrictEntityReference(
     const exact = await pick(await live([exactSlugForm(trimmed)]), 'exact_page');
     if (exact) return exact;
   }
-  const token = slugify(trimmed);
+  const token = matchToken(trimmed);
   // #12451: a one-word name matches a page's whole basename only when the caller explicitly named the entity;
   // inferred subjects keep the multi-word rule so bare prose words never attach to a page.
-  if (!trimmed.includes('/') && matchToken(trimmed) && (token.includes('-') || (opts.wholeWordBasename === true && token !== ''))) {
+  if (!trimmed.includes('/') && (token.includes('-') || (opts.wholeWordBasename === true && token !== ''))) {
     const basename = await pick(await live(BASENAME_DIRS.map(dir => `${dir}/${token}`)), 'basename');
     if (basename) return basename;
   }
@@ -845,7 +852,7 @@ export async function resolveStrictEntityReference(
   } catch (err) {
     if (!isMissingSchemaObject(err, 'table', 'page_aliases')) throw err;
   }
-  if (opts.sameName && !isBareName(trimmed)) {
+  if (opts.sameName && !isBareName(trimmed) && !MARKDOWN_FILE.test(trimmed)) {
     try {
       const params: unknown[] = [source_id, trimmed.toLowerCase(), token];
       const policy = resolvePagePolicySql('p', ctx, params);
@@ -887,8 +894,9 @@ export async function entityReferenceCandidates(
   const ctx = normalizeResolveOpts(opts, false);
   assertCutoffSqlCapable(engine, ctx.beforeDate);
   const trimmed = await referenceText(engine, source_id, raw, ctx);
-  const token = matchToken(trimmed);
-  if (!token) return [];
+  const token = slugify(trimmed);
+  // A file name is suggested pages by its whole name only: what is left of `東京-acme-example.md` in ASCII names something else.
+  if (!token || (MARKDOWN_FILE.test(trimmed) && token !== fallbackSlugify(trimmed))) return [];
   const aliases = await aliasHitSlugs(engine, source_id, trimmed, ctx).catch(err => { rethrowCapabilityRefusal(err); return [] as string[]; });
   const prefixed = (await findPrefixCandidates(engine, source_id, token, ctx)).map(c => c.slug);
   const namedParams: unknown[] = [source_id, [...new Set([...(trimmed.includes('/') ? [trimmed] : []), ...BASENAME_DIRS.map(dir => `${dir}/${token}`), ...orgDirVariants(trimmed), ...aliases, ...prefixed])]];
@@ -1237,6 +1245,7 @@ async function tryFuzzyMatch(
   sameNameOnly = true,
   ctx: NormalizedResolveCtx = normalizeResolveOpts(),
 ): Promise<string | null> {
+  if (sameNameOnly && MARKDOWN_FILE.test(raw)) return null;
   const lc = raw.toLowerCase();
   const fragment = slugify(raw);
   // Prefer titles (display names) over slug fragments since user input

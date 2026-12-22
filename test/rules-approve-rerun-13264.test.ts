@@ -140,6 +140,17 @@ for (const backend of testBackends()) describe(`rules approve run again after a 
     expect(await status(withdrawn.ruleId)).toBe('proposed');
   }), 60_000);
 
+  test('the replacement was purged between the two runs: the rule is not made active', () => inHome(async () => {
+    for (const again of ['approve', 'read'] as const) {
+      const p = await propose(`Alice Example owns a red kite (${again}).`, `Alice Example owns a blue kite (${again}).`);
+      const mine = (await stopped(p.ref, beforeActivation)).receipt!.effect!.new_fact_id!;
+      await engine.executeRaw('DELETE FROM facts WHERE id=$1', [Number(mine)]);
+      const out = again === 'approve' ? (await approve(p.ref)).receipt : await correctStatus(agent() as never, p.receiptId);
+      expect(out).toMatchObject({ state: 'conflicted', error: { code: 'target_superseded' }, effect: { rule: 'proposed' } });
+      expect(await status(p.ruleId)).toBe('proposed');
+    }
+  }), 60_000);
+
   test('reading the correction afterwards does not make that rule active either', () => inHome(async () => {
     const p = await propose('Alice Example reports to Dana.', 'Alice Example reports to Erin.');
     const mine = (await stopped(p.ref, beforeActivation)).receipt!.effect!.new_fact_id!;

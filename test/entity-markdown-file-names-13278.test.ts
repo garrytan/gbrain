@@ -166,6 +166,35 @@ for (const backend of testBackends()) describe(`an entity named by a markdown fi
     }
   });
 
+  test('a file no page carries is not the person whose name ends in MD', async () => {
+    await page('people/dana-example-md', 'Dana Example, MD', 'person');
+    await savedFact('Dana Example, MD runs the clinic', 'people/dana-example-md');
+    for (const name of ['dana-example.md', './dana-example.md', 'Dana-Example.md']) {
+      expect(await resolveEntitySlugWithSource(engine, sourceId, name)).toEqual({ slug: 'dana-example-md', source: 'fallback_slugify' });
+      expect(await resolveEntitySlug(engine, sourceId, name)).toBe('dana-example-md');
+      expect((await resolveStrictEntityReference(engine, sourceId, name, { sameName: true, wholeWordBasename: true })).slug).toBeNull();
+      expect((await remember(`${name} was printed`, name)).entity_slug).not.toBe('people/dana-example-md');
+      expect(await keysOf(`${name} was printed`)).not.toContain('people/dana-example-md');
+      expect(await recall(name)).not.toContain('Dana Example, MD runs the clinic');
+    }
+    expect(await remember('dana-example.md is a draft', 'dana-example.md')).toEqual({ refused: 'entity_no_page' });
+    expect(await entityReferenceCandidates(engine, sourceId, 'dana-example.md')).toEqual(['people/dana-example-md']);
+    expect(await resolveEntitySlug(engine, sourceId, 'Dana Example, MD')).toBe('people/dana-example-md');
+  });
+
+  test('a page about the file, titled with its name, is still found by the file name', async () => {
+    await page('projects/style-md', 'STYLE.md', 'project');
+    await page('concepts/field-notes-md', 'field-notes.md', 'concept');
+    await savedFact('STYLE.md bans long sentences', 'projects/style-md');
+    for (const name of ['STYLE.md', './STYLE.md', 'style.md']) {
+      expect(await resolveEntitySlug(engine, sourceId, name)).toBe('projects/style-md');
+      expect((await resolveEntitySlugWithSource(engine, sourceId, name))?.slug).toBe('projects/style-md');
+      expect((await resolveStrictEntityReference(engine, sourceId, name)).slug).toBe('projects/style-md');
+      expect(await recall(name)).toContain('STYLE.md bans long sentences');
+    }
+    expect(await resolveEntitySlug(engine, sourceId, 'field-notes.md')).toBe('concepts/field-notes-md');
+  });
+
   test('a page a remote caller cannot read never changes what recall by file name returns', async () => {
     await savedFact('handbook.md is printed yearly', 'handbook-md');
     await savedFact('field-guide.md is printed monthly', 'field-guide-md');
