@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, HOLDING_FACTS_COLUMNS, factsHeaderLayout, factsRowProblem, parseFactsFence, parseFactsFenceFor, renderFactsTable, type FactsFenceColumn, type ParsedFact } from '../facts-fence.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, HOLDING_FACTS_COLUMNS, factsHeaderLayout, factsRowProblem, parseFactsFence, parseFactsFenceFor, type FactsFenceColumn, type ParsedFact } from '../facts-fence.ts';
 import { editTableRows, escapeFenceCell, isSeparatorRow, parseRowCells } from '../fence-shared.ts';
 import type { PageWithdrawal } from '../page-state/types.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -186,8 +186,8 @@ export function dropFactsFenceRows(fence: string, rowNums: ReadonlySet<number>):
 }
 
 /**
- * Strike the rows in `strikeRows` inside a facts fence that parses without warnings but holds other lines,
- * such as a person's note, keeping every other line byte for byte.
+ * Strike the rows in `strikeRows` inside a facts fence that parses without warnings, keeping every other line, such as a
+ * person's note, byte for byte.
  */
 export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<number, ParsedFact>): string {
   const inner = blockText.slice(FACTS_FENCE_BEGIN.length, blockText.length - FACTS_FENCE_END.length);
@@ -260,41 +260,6 @@ export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<
   return FACTS_FENCE_BEGIN + kept.join('\n') + FACTS_FENCE_END;
 }
 
-/** Each row of a facts fence as its non-empty cells by column name. */
-function factsFenceCells(fence: string): Map<string, string>[] {
-  let names: string[] | undefined;
-  return fence.slice(FACTS_FENCE_BEGIN.length, -FACTS_FENCE_END.length).split('\n').flatMap(line => {
-    const cells = parseRowCells(line)?.map(cell => cell.trim());
-    if (!cells || isSeparatorRow(cells)) return [];
-    if (names) return [new Map(cells.flatMap((cell, i) => cell ? [[names![i] ?? '', cell] as const] : []))];
-    names = cells.map(cell => cell.toLowerCase());
-    return [];
-  });
-}
-
-/** Whether rendering `rows`, the parsed rows of `fence`, keeps every line and every cell a person wrote there. */
-function renderKeepsFence(fence: string, rows: ParsedFact[]): boolean {
-  if (fence.slice(FACTS_FENCE_BEGIN.length, -FACTS_FENCE_END.length).split('\n').some(line => line.trim() && !parseRowCells(line))) return false;
-  const rendered = factsFenceCells(renderFactsTable(rows));
-  return factsFenceCells(fence).every((row, i) => [...row].every(([name, cell]) => {
-    const after = rendered[i]?.get(name);
-    return after === cell || (name === 'confidence' && Number(after) === Number(cell));
-  }));
-}
-
-/**
- * One complete facts fence, parsed as `rows`, with the rows in `drop` removed and those in `strikeRows` struck. A table
- * the renderer can write without losing anything is rendered when a row is struck, as every other writer does. Any other
- * keeps its lines, such as a note or a price with its currency sign: this text replaces the stored page, so what is lost
- * here is lost for good (#13031).
- */
-export function overlayFactsFence(fence: string, rows: ParsedFact[], drop: ReadonlySet<number>, strikeRows: ReadonlyMap<number, ParsedFact>): string {
-  const kept = drop.size ? dropFactsFenceRows(fence, drop) : fence;
-  if (!strikeRows.size) return kept;
-  const stay = rows.filter(row => !drop.has(row.rowNum));
-  return renderKeepsFence(kept, stay) ? renderFactsTable(stay.map(row => strikeRows.get(row.rowNum) ?? row)) : strikeFactsFenceRows(kept, strikeRows);
-}
-
 /** Apply hashes from DB-normalized companion text to the original Markdown. */
 export function overlayWithdrawalBody(body: string, normalizedBody: string, withdrawals: PageWithdrawal[]): string {
   if (!withdrawals.length || !body.includes('gbrain:facts:begin')) return body;
@@ -319,7 +284,13 @@ export function overlayWithdrawalBody(body: string, normalizedBody: string, with
       if (entry?.purged) drop.add(f.rowNum);
       else if (entry) strikeRows.set(f.rowNum, withdrawnFact(f, new Date(entry.withdrawn_at).toISOString().slice(0, 10)));
     }
-    if (drop.size || strikeRows.size) body = body.slice(0, block.start) + overlayFactsFence(body.slice(block.start, block.end), block.parsed.facts, drop, strikeRows) + body.slice(block.end);
+    if (!drop.size && !strikeRows.size) continue;
+    // Line by line, never rendered again from the parsed rows: this text replaces the stored page, so a note, a currency
+    // sign or a digit lost here is lost for good (#13031).
+    let fence = body.slice(block.start, block.end);
+    if (drop.size) fence = dropFactsFenceRows(fence, drop);
+    if (strikeRows.size) fence = strikeFactsFenceRows(fence, strikeRows);
+    body = body.slice(0, block.start) + fence + body.slice(block.end);
   }
   return body;
 }

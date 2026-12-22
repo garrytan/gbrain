@@ -2,7 +2,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { ParsedFact } from '../facts-fence.ts';
 import { OperationError, opError, type WithdrawnDetail } from '../ops/contract.ts';
 import { fenceOperationError } from '../fence-repair/refusal.ts';
-import { overlayFactsFence, withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
+import { strikeFactsFenceRows, withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
 import { ambiguousFenceClaims, discoverWithdrawalTargets, withdrawalDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
 import { dropPurgedFenceRows } from './purge-overlay.ts';
 import { remoteProvenanceFloorSql } from '../search/private-visibility.ts';
@@ -294,7 +294,7 @@ export async function preserveWithdrawnFenceRows(engine: BrainEngine, sourceId: 
       const date = dates.get(f.rowNum);
       if (date) strikeRows.set(f.rowNum, withdrawnFact(f, date));
     }
-    body = body.slice(0, block.start) + overlayFactsFence(body.slice(block.start, block.end), block.parsed.facts, new Set(), strikeRows) + body.slice(block.end);
+    body = body.slice(0, block.start) + strikeFactsFenceRows(body.slice(block.start, block.end), strikeRows) + body.slice(block.end);
   }
   return body;
 }

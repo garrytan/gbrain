@@ -7,19 +7,20 @@
  */
 import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
-import { FACTS_FENCE_BEGIN as FB, FACTS_FENCE_END as FE } from '../src/core/facts-fence.ts';
+import { FACTS_FENCE_BEGIN as FB, FACTS_FENCE_END as FE, parseFactsFence, renderFactsTable } from '../src/core/facts-fence.ts';
 import { dropFactFenceRowsByNumber, dropPurgedFenceRows } from '../src/core/facts/purge-overlay.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
 import { localHostId, registerLocalWriter } from '../src/core/persistence/identity.ts';
+import * as unimported from '../src/core/persistence/unimported-file.ts';
 import { readSegmentedBody } from '../src/core/page-body/ingest.ts';
 import { TAKES_FENCE_BEGIN as TB, TAKES_FENCE_END as TE, parseTakesFence } from '../src/core/takes-fence.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
@@ -203,11 +204,13 @@ for (const [title, setup] of [['a page with a file', initGit], ['a page only in 
     for (const version of versions) expect(notes.filter(part => version.includes(part))).toEqual(notes.slice(0, 3));
   }, { databaseUrl: PG, setup }), 180_000);
 
-  test(`${title}: a fact forgotten earlier doesn't cost another row its currency sign or exact confidence`, () => managedBrain(async ({ engine, ctx, root }) => {
-    const price = '| 3 | Sample price | fact | 0.734 | world | medium | 2026-01-03 |  | manual |  | cost | €1,200 |  |  |';
-    const wide = (row: string) => `${row} |  |  |  |`;
-    const rows = (...lines: string[]) => [FB, '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context | claim_metric | claim_value | claim_unit | claim_period |', '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|', ...lines, FE].join('\n');
-    await put(ctx, `---\ntitle: Alice Example\ntype: person\n---\n# Alice Example\n\n## Facts\n\n${rows(wide('| 1 | Alice works at Acme | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |'), wide(FACT_ROW), price)}\n`);
+  test(`${title}: a fact forgotten earlier doesn't cost another row its exact values, or the table an empty column`, () => managedBrain(async ({ engine, ctx, root }) => {
+    const price = '| 3 | Sample price | fact | 0.734 | world | medium | 2026-01-03 |  | manual |  | cost | €1,200 |  |  |  |';
+    const sure = '| 4 | Sample odds | fact | 0.99999999999999999 | world | medium | 2026-01-03 |  | manual |  |  |  |  |  |  |';
+    const header = '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context | claim_metric | claim_value | claim_unit | claim_period | attributed_to |';
+    const wide = (row: string) => `${row}  |  |  |  |  |`;
+    const rows = (...lines: string[]) => [FB, header, `|${'---|'.repeat(15)}`, ...lines, FE].join('\n');
+    await put(ctx, `---\ntitle: Alice Example\ntype: person\n---\n# Alice Example\n\n## Facts\n\n${rows(wide('| 1 | Alice works at Acme | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |'), wide(FACT_ROW), price, sure)}\n`);
     await settled(engine);
     const [other] = await engine.executeRaw<{ id: number }>("SELECT id FROM facts WHERE fact='Alice works at Acme'");
     await operationsByName.forget!.handler(ctx, { fact_id: String(other!.id), request_id: randomUUID() });
@@ -217,10 +220,67 @@ for (const [title, setup] of [['a page with a file', initGit], ['a page only in 
     const { live, versions } = await stored(engine);
     expect(versions.length).toBeGreaterThan(0);
     const texts = [live, ...versions, (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.page.compiled_truth, ...(setup === initGit ? [readFileSync(join(root, `${slug}.md`), 'utf8')] : [])];
-    expect(texts.map(text => [text.includes(price), text.includes(CLAIM)])).toEqual(texts.map(() => [true, false]));
+    expect(texts.map(text => [header, price, sure, CLAIM].map(part => text.includes(part)))).toEqual(texts.map(() => [true, true, true, false]));
     expect(live).toContain('~~Alice works at Acme~~');
   }, { databaseUrl: PG, setup }), 180_000);
 }
+
+/** The page's file as v0.60.881.0 wrote it when a fact was forgotten: the whole facts table rendered again from its rows. */
+async function asOlderVersionWrote(engine: BrainEngine, path: string): Promise<string> {
+  const text = readFileSync(path, 'utf8');
+  const [begin, end] = [text.indexOf(FB), text.indexOf(FE) + FE.length];
+  const older = text.slice(0, begin) + renderFactsTable(parseFactsFence(text.slice(begin, end)).facts) + text.slice(end);
+  writeFileSync(path, older);
+  await engine.transaction(async tx => {
+    await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
+    await tx.executeRaw(`UPDATE persistence_effects SET data=jsonb_set(data,'{expected_hash}',to_jsonb($1::text))
+      WHERE id=(SELECT max(id) FROM persistence_effects WHERE kind='git')`, [createHash('sha256').update(older).digest('hex')]);
+  });
+  return older;
+}
+
+for (const later of ['purge', 'another write', 'another write over a hand edit'] as const) {
+  test(`after an upgrade, a page file that lost its notes to a forgotten fact: ${later}`, () => managedBrain(async ({ engine, ctx, root }) => {
+    const path = join(root, `${slug}.md`), notes = ['FACTS-NOTE-ABOVE', 'FACTS-NOTE-BETWEEN'];
+    const holds = () => notes.filter(part => readFileSync(path, 'utf8').includes(part));
+    await put(ctx, factOnly(page('First text.')));
+    await settled(engine);
+    const [other] = await engine.executeRaw<{ id: number }>("SELECT id FROM facts WHERE fact='Alice works at Acme'");
+    await operationsByName.forget!.handler(ctx, { fact_id: String(other!.id), request_id: randomUUID() });
+    await settled(engine);
+    const older = await asOlderVersionWrote(engine, path);
+    expect(holds()).toEqual([]);
+    const entry = () => operationsByName.add_timeline_entry!.handler(ctx, { slug, date: '2026-02-01', summary: 'Met Bob', source: 'manual', request_id: randomUUID() });
+    if (later === 'another write over a hand edit') {
+      const edited = older.replace('PROSE-BELOW', 'PROSE-EDITED');
+      writeFileSync(path, edited);
+      await expect(entry()).rejects.toMatchObject({ code: 'source_changed' });
+      expect(readFileSync(path, 'utf8')).toBe(edited);
+      return;
+    }
+    if (later === 'purge') await purge(engine, ctx); else await entry();
+    await settled(engine);
+    expect(holds()).toEqual(notes);
+    expect(readFileSync(path, 'utf8').includes(CLAIM)).toBe(later !== 'purge');
+  }, { databaseUrl: PG, setup: initGit }), 180_000);
+}
+
+test('a file counts as the last write of gbrain only while nothing but purges changed the page since', () => managedBrain(async ({ engine, ctx, root }) => {
+  const path = join(root, `${slug}.md`);
+  await put(ctx, factOnly(page('First text.')));
+  await settled(engine);
+  const [other] = await engine.executeRaw<{ id: number }>("SELECT id FROM facts WHERE fact='Alice works at Acme'");
+  await operationsByName.forget!.handler(ctx, { fact_id: String(other!.id), request_id: randomUUID() });
+  await settled(engine);
+  const { page: stored } = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+  const pins = (text: string) => ({ source_id: 'default', slug, page_id: Number(stored.id), raw_file_hash: createHash('sha256').update(text).digest('hex') });
+  const wrote = readFileSync(path, 'utf8');
+  expect([await unimported.fileIsLastWrite(engine, pins(wrote)), await unimported.fileIsLastWrite(engine, pins(`${wrote}\n`))]).toEqual([true, false]);
+  await purge(engine, ctx);
+  expect(await unimported.fileIsLastWrite(engine, pins(wrote))).toBe(true); // only the purge changed the page since
+  await engine.executeRaw("INSERT INTO page_versions (page_id,compiled_truth,frontmatter,knowledge_revision) SELECT id,compiled_truth,frontmatter,gen_random_uuid() FROM pages WHERE slug=$1", [slug]);
+  expect(await unimported.fileIsLastWrite(engine, pins(wrote))).toBe(false);
+}, { databaseUrl: PG, setup: initGit }), 180_000);
 
 test('a note that quotes the purged claim stays, and the receipt says the claim is still in the page', () => managedBrain(async ({ engine, ctx }) => {
   const quoting = page('First text.').replace('FACTS-NOTE-BETWEEN', `Ask Bob whether "${CLAIM}" still holds.`);
