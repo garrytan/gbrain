@@ -526,7 +526,7 @@ async function unquotedPageText(ctx: OperationContext, operation: string, source
   const editText = async (value: string) => {
     const text = withoutReadQuotes(slug, value, true);
     if (text !== value && await (ownQuote ??= pageHoldsQuote())) {
-      throw new OperationError('edit_invalid', `edit_page: this edit has a quote of ${slug}, and the page already holds a quote of itself, so the edit could change the wrong copy. Nothing was written.`,
+      throw (await import('./page-edit.ts')).editError('edit_invalid', `edit_page: this edit has a quote of ${slug}, and the page already holds a quote of itself, so the edit could change the wrong copy. Nothing was written.`,
         'Save the whole page instead: read it with get_page include_content: true, change the text, and write it back with put_page or an upload.');
     }
     return text;

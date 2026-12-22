@@ -92,7 +92,7 @@ const SEGMENTED_REMOTE_VIEW = { keepMaterializedMarkers: true } as const;
 
 const EDIT_REFUSAL_CODES = new Set(['edit_no_match', 'edit_ambiguous_match', 'edit_protected_span', 'edit_invalid', 'protected_fence_in_section']);
 
-function editError(code: string, message: string, suggestion: string, detail?: string): OperationError {
+export function editError(code: string, message: string, suggestion: string, detail?: string): OperationError {
   const error = new OperationError(code, message, suggestion, EDIT_PAGE_DOCS);
   if (detail !== undefined) error.detail = detail;
   return error;
