@@ -391,7 +391,8 @@ describe('PR 1 p6-ro Stage 1 blocker regressions', () => {
       }) + '\n',
       'utf8',
     );
-    writeFileSync(join(corpus, 'issue.jsonl'), rawBytes);
+    const archiveFile = 'issue.jsonl';
+    writeFileSync(join(corpus, archiveFile), rawBytes);
     const sha256 = new Bun.CryptoHasher('sha256').update(rawBytes).digest('hex');
     const manifestPath = join(home, 'manifest.json');
     writeFileSync(
@@ -410,7 +411,7 @@ describe('PR 1 p6-ro Stage 1 blocker regressions', () => {
           license_note: 'Public domain synthetic test fixture',
         },
         objects: [{
-          key: 'issue.jsonl',
+          key: archiveFile,
           content_sha256: sha256,
           size_bytes: rawBytes.length,
           framing: 'raw',
