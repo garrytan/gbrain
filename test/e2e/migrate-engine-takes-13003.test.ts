@@ -165,6 +165,9 @@ const ENV = ['GBRAIN_HOME', 'DATABASE_URL', 'GBRAIN_DATABASE_URL'] as const;
       await migrate();
       expect(purged).toBe(true);
       expect(currentExitCode()).toBe(1);
+      await target.connect({ database_path: targetPath });
+      expect(await target.executeRaw('SELECT claim FROM takes')).toEqual([]);
+      await target.disconnect();
       expect(loadConfigFileOnly()?.engine).toBe('postgres');
       _resetCliExitVerdictForTests();
       await migrate('--force');
@@ -185,11 +188,10 @@ const ENV = ['GBRAIN_HOME', 'DATABASE_URL', 'GBRAIN_DATABASE_URL'] as const;
     process.env.GBRAIN_HOME = join(base, 'purge-at-switch');
     const source = await isolatedPersistencePostgres(DB_URL);
     const original = PostgresEngine.prototype.executeRaw;
-    let checks = 0;
     let purge: Promise<string | undefined> | undefined;
     const spy = spyOn(PostgresEngine.prototype, 'executeRaw').mockImplementation(async function (this: PostgresEngine, ...args: Parameters<typeof original>) {
       const rows = await original.apply(this, args);
-      if (args[0].includes('FROM sources ORDER BY id FOR SHARE') && ++checks === 2) {
+      if (!purge && args[0].includes('FROM sources ORDER BY id FOR SHARE')) {
         purge = source.engine.transaction(tx => bumpPurgeEpoch(tx, 'default')).then(() => loadConfigFileOnly()?.engine);
         await Promise.race([purge, new Promise(resolve => setTimeout(resolve, 1000))]);
       }

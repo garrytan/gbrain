@@ -61,12 +61,12 @@ async function occupiedTakeTable(target: BrainEngine): Promise<string | null> {
 
 /**
  * How often anything was permanently removed from this brain. A purge deletes what the copy may already have read, so a
- * move switches over only when this is still what it was when the target was empty. Waits for a purge that is under way; in
- * a transaction, the next one waits for that to end.
+ * move switches over only when this is still what it was when the target was empty. With `hold`, it waits for a purge
+ * that is under way, and no other can finish until the transaction ends.
  */
-export async function purgeCount(source: BrainEngine): Promise<string> {
+export async function purgeCount(source: BrainEngine, hold = false): Promise<string> {
   if (!(await tableColumns(source, 'sources')).includes('purge_epoch')) return '0';
-  return (await source.executeRaw<{ purges: string }>('SELECT COALESCE(sum(purge_epoch), 0)::text AS purges FROM (SELECT purge_epoch FROM sources ORDER BY id FOR SHARE) s'))[0]!.purges;
+  return (await source.executeRaw<{ purges: string }>(`SELECT COALESCE(sum(purge_epoch), 0)::text AS purges FROM (SELECT purge_epoch FROM sources ORDER BY id ${hold ? 'FOR SHARE' : ''}) s`))[0]!.purges;
 }
 
 /**
@@ -111,19 +111,6 @@ export async function emptyRefilledTables(source: BrainEngine, target: BrainEngi
         + 'Nothing there was replaced, and this brain stays in use. Save what you need from the new database, then run the migration with --force, which starts over and discards what is there.');
     }
     for (const { table } of REFILLED) await tx.executeRaw(`DELETE FROM ${table}`);
-  });
-}
-
-/**
- * Runs `switchOver`, unless something was purged since the move started. A purge raises the count before it can finish,
- * and here it has to wait, so none finishes on this brain between the check and the switch. It then runs on a brain that is no longer in use.
- */
-export async function switchUnlessPurged(source: BrainEngine, atStart: string | undefined, switchOver: () => void): Promise<boolean> {
-  return source.transaction(async stx => {
-    if (await purgeCount(stx) === atStart) { switchOver(); return true; }
-    console.error(`\n${PURGED_MEANWHILE} The active engine was NOT switched. Run the migration again with --force, which starts over.`);
-    setCliExitVerdict(1);
-    return false;
   });
 }
 
@@ -293,26 +280,31 @@ async function vectorSize(engine: BrainEngine): Promise<string | null> {
  * Copies takes, everything recorded against them, every row's lineage and the takes' `needs_rederive` holds in one target
  * transaction, so the target never holds a take without the hold or the owner-only mark that hides it (#13003). Take ids are
  * kept, because facts and several tables below refer to them by id; page ids are looked up again by source and slug.
- * It runs last, once everything else has landed, and only adds rows: it stops if the target has any about takes, or if
- * another move is filling it now.
+ * It runs last, once everything else has landed, and only adds rows: it stops if the target has any about takes, if
+ * another move is filling it now, or if something was purged on the source since the move started. It then switches over,
+ * and no purge can finish on the source between that last check and the switch.
  */
-async function copyMigrationTakes(source: BrainEngine, target: BrainEngine, run: string, onRow?: () => void): Promise<MigrateTakesResult> {
+async function copyTakesThenSwitch(source: BrainEngine, target: BrainEngine, move: { run: string; purge_count?: string }, switchOver: () => void, onRow?: () => void): Promise<MigrateTakesResult> {
   const result: MigrateTakesResult = { copied: 0, linked: 0, on_deleted_pages: 0, embeddings_dropped: 0, failed: [] };
-  if ((await tableColumns(source, 'takes')).length === 0) return result;
+  const hasTakes = (await tableColumns(source, 'takes')).length > 0;
   const policy = await migrationReadPolicy(source, target);
   try {
-    await target.transaction(async tx => {
-      // Until the takes are in, nobody else changes the tables this fills, who the members are, or how pages are read.
-      await tx.executeRaw(`LOCK TABLE ${[...takeTables().map(t => t.table), 'access_members', 'config'].join(', ')} IN SHARE ROW EXCLUSIVE MODE`);
-      if (await targetCopyRun(tx) !== run) throw new RowRefused('every take', new Error('another move is filling that database now'));
-      const occupied = await occupiedTakeTable(tx);
-      if (occupied) throw new RowRefused('every take', new Error(`its ${occupied} table already has rows about takes`));
-      await source.transaction(async stx => {
-        await copyTakes(stx, tx, result, policy.sourceVersion, onRow);
-        if ((await tableColumns(stx, 'derivation_inputs')).length > 0) await copyLineage(stx, tx);
-        await assertNoWiderAccess(stx, tx, policy);
-      }, { readOnly: true });
-      await copyMigrationNeedsRederive(source, tx, 'takes');
+    await source.transaction(async stx => {
+      await target.transaction(async tx => {
+        // Until the takes are in, nobody else changes the tables this fills, who the members are, or how pages are read.
+        await tx.executeRaw(`LOCK TABLE ${[...takeTables().map(t => t.table), 'access_members', 'config'].join(', ')} IN SHARE ROW EXCLUSIVE MODE`);
+        if (await targetCopyRun(tx) !== move.run) throw new RowRefused('every take', new Error('another move is filling that database now'));
+        const occupied = await occupiedTakeTable(tx);
+        if (occupied) throw new RowRefused('every take', new Error(`its ${occupied} table already has rows about takes`));
+        if (hasTakes) {
+          await copyTakes(stx, tx, result, policy.sourceVersion, onRow);
+          if ((await tableColumns(stx, 'derivation_inputs')).length > 0) await copyLineage(stx, tx);
+          await assertNoWiderAccess(stx, tx, policy);
+          await copyMigrationNeedsRederive(stx, tx, 'takes');
+        }
+        if (await purgeCount(stx, true) !== move.purge_count) throw new RowRefused('every take', new Error(`${PURGED_MEANWHILE} Run the migration again with --force`));
+      });
+      switchOver();
     });
   } catch (error) {
     rethrowCapabilityRefusal(error);
@@ -445,11 +437,11 @@ async function copyLineage(stx: BrainEngine, tx: BrainEngine): Promise<void> {
   });
 }
 
-/** Copies the takes and, when the target refused one, prints which and sets the exit verdict. */
-export async function copyTakesAndReport(source: BrainEngine, target: BrainEngine, run: string, progress: ProgressReporter): Promise<MigrateTakesResult> {
+/** Copies the takes and runs `switchOver`. When a take couldn't be copied, prints which one, sets the exit verdict and doesn't switch. */
+export async function copyTakesAndSwitch(source: BrainEngine, target: BrainEngine, move: { run: string; purge_count?: string }, switchOver: () => void, progress: ProgressReporter): Promise<MigrateTakesResult> {
   console.log('Copying takes...');
   progress.start('migrate.copy_takes');
-  const result = await copyMigrationTakes(source, target, run, () => progress.tick(1));
+  const result = await copyTakesThenSwitch(source, target, move, switchOver, () => progress.tick(1));
   progress.finish();
   for (const f of result.failed) {
     console.error(`\nNo takes were copied: the target refused ${f.row} (${f.code}): ${f.reason}`);
