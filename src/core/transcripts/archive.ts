@@ -143,7 +143,7 @@ export interface ArchiveScanOpts {
   snapshotPool?: HermesSnapshotPool;
   /** #12830: opt in to archiving Codex guardian_review approval rollouts (skipped by default). */
   includeGuardian?: boolean;
-  /** Dates the messages of a session whose format records no time per message (pinArchivedDays). */
+  /** Dates the messages of a session whose format records no time per message (pinLedgerDays). */
   pinDays?: (session: ParsedSession) => Promise<void>;
 }
 
@@ -172,7 +172,7 @@ export interface ArchiveLedgerEntry {
   messages?: number;
   /** Identities (archiveMessageId) of the messages the page holds; a rewrite that would drop one is kept instead. */
   ids?: string[];
-  times?: string[]; // each id's time, when the format records none (pinArchivedDays)
+  times?: string[]; // each id's time, when the format records none (pinLedgerDays)
   /** Signature of the source's message identities for the day when it was written; backfill skips a finished day whose source still matches. */
   source?: string;
   /** Version of the redaction rules (built-in detectors and the user's patterns) the day was written under; backfill re-checks a day written under other rules. */
@@ -1011,10 +1011,11 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       // it alone would rewrite every archived day of a session that is read again (`gbrain identity backfill` covers
       // stored Google and iMessage connector pages, not archived transcript days).
       ({ rendered, contentHash } = maybeKeepPlainArchiveDay(before?.hash, dayInput, rendered, contentHash));
-      const allowMutableRewrite = conv.harness === 'gemini-cli' && (conv.session.meta.raw as { mutable_clean_parse?: unknown } | undefined)?.mutable_clean_parse === true;
+      const parsed = conv.harness === 'gemini-cli' ? conv.session.meta.raw as { mutable_clean_parse?: unknown; partial_copy?: unknown } | undefined : undefined;
+      const allowMutableRewrite = parsed?.mutable_clean_parse === true;
       const filteredIds = conv.session.filteredMessageIds?.length ? new Set(conv.session.filteredMessageIds) : null;
       const lost = !allowMutableRewrite && (before?.ids ? before.ids.some(id => !ids.includes(id) && !filteredIds?.has(id)) : (before?.messages ?? 0) > rendered.messages);
-      if (before?.hash && lost) {
+      if ((before?.hash && lost) || (parsed?.partial_copy === true && (before?.pending || (before?.hash && before.hash !== contentHash)))) {
         outcome.status = 'kept';
         outcome.message = 'the source no longer holds every message the archive wrote for this day (a reset or compaction); the archived page is kept';
         continue;
@@ -1076,7 +1077,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     while (round.size && (!queued || !pastDeadline())) {
       const start = pending.length;
       await processRound(round);
-      const ok = new Set(pending.slice(start).filter(o => o.status !== 'held' && o.status !== 'error').map(o => o.day));
+      const ok = new Set(pending.slice(start).filter(o => o.status !== 'held' && o.status !== 'error' && o.status !== 'kept').map(o => o.day));
       good += [...round].filter(d => !heldDays.has(d) && ok.has(d)).length;
       round = new Set(ordered.slice(next, next + Math.max(0, cap - good)));
       next += round.size;

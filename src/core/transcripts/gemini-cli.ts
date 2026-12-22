@@ -729,6 +729,7 @@ export const geminiCliAdapter: TranscriptAdapter = {
             kind: meta.kind ?? null,
             source_path: path,
             mutable_clean_parse: !superseding && hasMutationOp && skippedLines === 0 && malformedTurns === 0,
+            ...(superseding ? { partial_copy: true } : {}),
           },
           ...(!isSubagent && hasUser ? { ownerBasis: 'session_user' as const } : {}),
         },

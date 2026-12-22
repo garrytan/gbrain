@@ -118,6 +118,17 @@ describe('GST-5928: live-session archive embedding option & quiet_minutes=0', ()
     expect(await embeddedChunkCount()).toBeGreaterThanOrEqual(1);
   }, 60_000);
 
+  test('embed: true leaves a backfilled day held for approval and unembedded', async () => {
+    const readers = [staticReader('gemini-cli', [conversation('gemini-cli', 'gem-held', [
+      ['user', '2026-12-08T10:00:00.000Z', 'Backfilled acme-example notes.'],
+    ])])];
+    await runTranscriptArchive(engine, { mode: 'backfill', from: '2026-12-08', readers, now: new Date('2026-12-10T10:00:00.000Z') });
+    const live = await runTranscriptArchive(engine, { mode: 'run', readers, now: new Date('2026-12-10T10:05:00.000Z'), embed: true, embedFn: fakeEmbed });
+    expect(live.unchanged).toBe(1);
+    expect(await holdStates()).toMatchObject([{ state: 'held', reason: 'archive_backfill' }]);
+    expect(await embeddedChunkCount()).toBe(0);
+  }, 60_000);
+
   test('embed: true respects embedding_disabled without failing the archive run', async () => {
     await engine.setConfig('embedding_disabled', 'true');
     const readers = [staticReader('gemini-cli', [conversation('gemini-cli', 'gem-4', [

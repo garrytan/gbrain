@@ -116,5 +116,10 @@ for (const backend of testBackends()) describe(`[${backend}] a Gemini CLI sessio
     expect(await archive()).toEqual([['2026-12-08', 'written', 4]]);
     expect(await archive(cap)).toEqual([['2026-12-08', 'kept', 2]]);
     expect((await archivedPages(engine)).map(p => p.body).join('\n')).toContain('Moved.');
+
+    writeFileSync(jsonl, line(header) + before.map(line).join('') + line({ $rewindTo: 'm2' }));
+    expect(await archive()).toEqual([['2026-12-08', 'written', 1]]);
+    expect(await archive(cap)).toEqual([['2026-12-08', 'kept', 2]]);
+    expect((await archivedPages(engine)).map(p => p.body).join('\n')).not.toContain('Milestone 1 ships next week.');
   }, 120_000);
 });

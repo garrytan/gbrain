@@ -157,6 +157,19 @@ describe('accepted writes on a writer-claimed brain (review fixes)', () => {
     } finally { restore(); }
   }, 240_000);
 
+  test('a published day whose receipt is not reconciled yet is not replaced by a partial copy', async () => {
+    const archive = (partial: boolean, deadline?: number) => withEnv({ GBRAIN_HOME: dir, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_WRITE_WAIT_MS: undefined },
+      () => runTranscriptArchive(engine, { mode: 'backfill', from: '2026-10-01', to: '2026-10-01', now: new Date('2026-10-10T00:00:00Z'),
+        readers: [staticReader('gemini-cli', [conversation('gemini-cli', 'partial-copy', [['user', '2026-10-01T10:00:00.000Z', 'first question'],
+          ...(partial ? [] : [['user', '2026-10-01T11:00:00.000Z', 'a later turn'] as Turn])], undefined, partial ? { partial_copy: true } : {})])],
+        makeContext: source => makeContext(engine, { source, dry_run: false }), ...(deadline ? { deadlineAtMs: deadline } : {}) }));
+    const restore = stallCoordinator();
+    try { expect((await archive(false, Date.now() + 1_500)).accepted).toBeGreaterThanOrEqual(1); } finally { restore(); }
+    await waitFor(async () => (await requests()).every(r => r.state === 'committed'), { timeoutMs: 30_000, label: 'the accepted writes publish' });
+    expect((await archive(true)).days.map(d => d.status)).toEqual(['kept']);
+    expect((await archivedPages(engine)).some(p => p.body.includes('a later turn'))).toBe(true);
+  }, 240_000);
+
   test('a day still queued when the brain becomes shared gets an owner-only rule', async () => {
     await engine.setConfig('brain.audience', 'personal');
     const restore = stallCoordinator();

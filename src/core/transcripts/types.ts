@@ -110,6 +110,8 @@ export interface TranscriptSessionMeta {
   model?: string;
   /** ISO 8601 UTC session start; slug date derives from this (fallback: first message). */
   startedAt?: string;
+  /** When the session was last written, set only when its messages' times do not show it (a Grok summary with no activity time). */
+  lastActiveAt?: string;
   /**
    * Raw session metadata for engine.putRawData — a plain OBJECT, never a
    * pre-stringified JSON string (the postgres.js double-encode trap).
@@ -188,7 +190,7 @@ export interface ParseSessionsOpts {
   tmpRoot?: string;
   /** #12830: opt in to importing Codex guardian_review approval rollouts (skipped by default). */
   includeGuardian?: boolean;
-  /** #12640: read a Gemini `.json` whose resumed `.jsonl` cannot be read, as a partial copy that never replaces fuller text. */
+  /** #12640: read a Gemini `.json` whose resumed `.jsonl` cannot be read, as a partial copy that never replaces an archived day. */
   stalePairCopy?: boolean;
 }
 

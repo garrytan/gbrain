@@ -41,8 +41,8 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
             ...(maxBytes !== undefined ? { maxBytes } : {}),
             ...(snapshotPool ? { snapshotPool } : {}),
             ...(includeGuardian ? { includeGuardian: true } : {}),
-            ...(pinDays ? { pinDays } : {}),
           })) {
+            await pinDays?.(session);
             const key = session.meta.harness + '\u0000' + session.meta.sessionId;
             const seen = found.get(key) ?? { harness: session.meta.harness, sessionId: session.meta.sessionId, dayIds: new Map<string, Set<string>>(), paths: [] };
             found.set(key, seen);
@@ -80,7 +80,7 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
 export async function* parseFile(
   path: string,
   format: TranscriptFormat,
-  opts: { strict?: boolean; maxBytes?: number; sessionId?: string; snapshotPool?: HermesSnapshotPool; includeGuardian?: boolean; pinDays?: ArchiveScanOpts['pinDays'] } = {},
+  opts: { strict?: boolean; maxBytes?: number; sessionId?: string; snapshotPool?: HermesSnapshotPool; includeGuardian?: boolean } = {},
 ): AsyncGenerator<ParsedSession> {
   const detected = detectAdapter(path, { explicitFormat: format });
   if (!detected.ok) return;
@@ -100,7 +100,6 @@ export async function* parseFile(
   try {
     let step = await gen.next();
     while (!step.done) {
-      if (step.value.messages[0]?.position !== undefined) await opts.pinDays?.(step.value);
       if (step.value.messages.length) yield step.value;
       step = await gen.next();
     }
@@ -138,10 +137,10 @@ export async function loadSession(
       ...(harness === 'hermes' ? { sessionId } : {}),
       ...(opts.snapshotPool ? { snapshotPool: opts.snapshotPool } : {}),
       ...(opts.includeGuardian ? { includeGuardian: true } : {}),
-      ...(opts.pinDays ? { pinDays: opts.pinDays } : {}),
     })) {
       if (session.meta.harness !== harness || session.meta.sessionId !== sessionId) continue;
       matchedPath = true;
+      await opts.pinDays?.(session);
       if ((session.meta.raw as { mutable_clean_parse?: unknown } | undefined)?.mutable_clean_parse !== true) {
         allMutableClean = false;
       }

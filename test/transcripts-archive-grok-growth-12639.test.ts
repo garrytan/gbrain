@@ -6,7 +6,7 @@
  * archived with; messages written since get the session's latest time. A log that lost messages still keeps its page.
  * PGLite, and Postgres with DATABASE_URL; synthetic sessions only.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -156,12 +156,15 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     expect(await turns()).toEqual(['day one answer', 'day one question', 'day two answer', 'day two last answer', 'day two later question', 'day two question']);
   }, 120_000);
 
-  /** The ledger rows as an earlier release wrote them: ids from role, session time and text, and no times. */
-  const asEarlierRelease = async (ids: string[][]) => {
-    const [row] = await engine.executeRaw<{ key: string; value: string }>("SELECT key, value FROM config WHERE key LIKE 'transcripts.archive.ledger.%'");
-    const { times: _times, ...value } = JSON.parse(row!.value) as Record<string, unknown>;
-    const old = ids.map(parts => createHash('sha256').update(parts.join('\u0000')).digest('hex').slice(0, 16));
-    await engine.setConfig(row!.key, JSON.stringify({ ...value, ids: old, source: createHash('sha256').update([...old].sort().join(',')).digest('hex') }));
+  /** The ledger rows, by day, as an earlier release wrote them: ids from role, session time and text, and no times. */
+  const asEarlierRelease = async (...days: string[][][]) => {
+    const rows = await engine.executeRaw<{ key: string; value: string }>("SELECT key, value FROM config WHERE key LIKE 'transcripts.archive.ledger.%' ORDER BY key");
+    expect(rows).toHaveLength(days.length);
+    for (const [i, row] of rows.entries()) {
+      const { times: _times, ...value } = JSON.parse(row.value) as Record<string, unknown>;
+      const old = days[i]!.map(parts => createHash('sha256').update(parts.join('\u0000')).digest('hex').slice(0, 16));
+      await engine.setConfig(row.key, JSON.stringify({ ...value, ids: old, source: createHash('sha256').update([...old].sort().join(',')).digest('hex') }));
+    }
   };
 
   test('a day an earlier release archived, and then kept, grows again', async () => {
@@ -207,5 +210,65 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     touch('2026-11-10T13:00:00Z');
     expect((await statuses('2026-11-10T14:00:00Z')).map(d => d[1])).toEqual(['kept']);
     expect(await page('2026-11-10')).toContain('first answer');
+  }, 120_000);
+
+  test('a day an earlier release archived is kept when a reset log repeats only the first line of a turn', async () => {
+    writeFileSync(log, SYSTEM + user('question') + assistant('Notes:\noriginal details'));
+    summary('2026-11-10T10:00:00Z', '2026-11-10T11:00:00Z');
+    await run('2026-11-10T12:00:00Z');
+    await asEarlierRelease([['user', '2026-11-10T10:00:00.000Z', 'question'], ['assistant', '2026-11-10T11:00:00.000Z', 'Notes:\noriginal details']]);
+    writeFileSync(log, SYSTEM + user('question') + assistant('Notes:\ndifferent details'));
+    summary('2026-11-10T10:00:00Z', '2026-11-10T13:00:00Z');
+    expect((await statuses('2026-11-10T14:00:00Z')).map(d => d[1])).toEqual(['kept']);
+    expect(await page('2026-11-10')).toContain('original details');
+  }, 120_000);
+
+  test('days an earlier release archived keep a repeated reply on each of them, redacted text included', async () => {
+    const secret = 'my key is sk-ant-api03-' + 'x'.repeat(80);
+    writeFileSync(log, SYSTEM + user(secret) + assistant('yes'));
+    summary('2026-11-10T10:00:00Z', '2026-11-10T11:00:00Z');
+    await run('2026-11-10T12:00:00Z');
+    appendFileSync(log, assistant('yes'));
+    summary('2026-11-10T10:00:00Z', '2026-11-11T11:00:00Z');
+    await run('2026-11-12T12:00:00Z');
+    await asEarlierRelease([['user', '2026-11-10T10:00:00.000Z', secret], ['assistant', '2026-11-10T11:00:00.000Z', 'yes']], [['assistant', '2026-11-11T11:00:00.000Z', 'yes']]);
+    appendFileSync(log, user('one more thing'));
+    summary('2026-11-10T10:00:00Z', '2026-11-12T13:00:00Z');
+    expect(await statuses('2026-11-12T14:00:00Z')).toEqual([['2026-11-10', 'unchanged', 2], ['2026-11-11', 'unchanged', 1], ['2026-11-12', 'written', 1]]);
+    expect((await turns()).filter(t => t === 'yes')).toHaveLength(2);
+  }, 120_000);
+
+  test('new turns of a session whose summary has no activity time are dated by the log', async () => {
+    const createdOnly = (writtenAt: string) => {
+      writeFileSync(join(dir, 'summary.json'), JSON.stringify({ info: { id: SESSION, cwd: '/home/alice-example/project' }, created_at: '2026-11-10T10:00:00Z' }));
+      touch(writtenAt);
+    };
+    writeFileSync(log, SYSTEM + user('first question') + assistant('first answer'));
+    createdOnly('2026-11-10T11:00:00Z');
+    expect(await statuses('2026-11-10T12:00:00Z')).toEqual([['2026-11-10', 'written', 2]]);
+    appendFileSync(log, user('a week later question'));
+    createdOnly('2026-11-17T10:00:00Z');
+    expect(await statuses('2026-11-17T12:00:00Z')).toEqual([['2026-11-17', 'written', 1]]);
+  }, 120_000);
+
+  test('a kept day does not use up a one-day backfill', async () => {
+    await engine.setConfig('transcripts.archive.backfill_days_per_run', '1');
+    writeFileSync(log, SYSTEM + user('day one question') + assistant('day one answer') + assistant('day two answer'));
+    summary('2026-11-10T10:00:00Z', '2026-11-11T10:00:00Z');
+    expect((await backfill('2026-11-11', '2026-11-11', '2026-11-13T12:00:00Z')).written).toBe(1);
+    writeFileSync(log, SYSTEM + user('a different start') + assistant('a different answer') + assistant('a different end'));
+    touch('2026-11-13T10:00:00Z');
+    const result = await backfill('2026-11-10', '2026-11-11', '2026-11-13T12:00:00Z');
+    expect(result.days.map(d => [d.day, d.status])).toEqual([['2026-11-11', 'kept'], ['2026-11-10', 'written']]);
+    expect(result.deferred_days).toEqual([]);
+  }, 120_000);
+
+  test('a failed ledger read is reported, never read as a machine with no sessions', async () => {
+    writeFileSync(log, SYSTEM + user('first question') + assistant('first answer'));
+    summary('2026-11-10T10:00:00Z', '2026-11-10T11:00:00Z');
+    await run('2026-11-10T12:00:00Z');
+    await asEarlierRelease([['user', '2026-11-10T10:00:00.000Z', 'first question'], ['assistant', '2026-11-10T11:00:00.000Z', 'first answer']]);
+    const failing = spyOn(engine, 'getPage').mockRejectedValue(new Error('synthetic page read failure'));
+    try { expect((await run('2026-11-10T13:00:00Z')).errors.map(e => e.message)).toEqual(['synthetic page read failure']); } finally { failing.mockRestore(); }
   }, 120_000);
 });
