@@ -492,7 +492,7 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
     /** GST-2468: a label-only maintenance write edits only the label lines of the file it matches (labelEditFile). */
     labelEdit?: LabelEdit;
     /** GST-5715 (Loop 3 #5): true when this publication touches companion pages in addition to row.slug (disables single-page fast-import). */
-    multiPageTargets?: boolean; /** #11623: asked without content whether a write of this page would be refused, so a file that is not UTF-8 is; a removal asks without it. */ willWrite?: boolean;
+    multiPageTargets?: boolean; /** #11623: asked without content whether a write of this page would be refused, so a file that is not UTF-8 is; a removal asks without it. The text to write, when known, says whether the page keeps a file. */ willWrite?: boolean | string;
     mirrorStrippedRows?: readonly StrippedFenceRow[] } = {}): Promise<PreparedMutation['file']> {
   if (!row.worktree_id) return undefined;
   // An in-memory canonical file over the 25 MiB push-scan cap is refused (only a page over the 24 MiB single-string
@@ -619,7 +619,7 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
       `Import the local deletion or recover the canonical file before editing this page. To narrow who reads it without restoring its file, add a page rule: gbrain access rule add --slug ${row.slug} --readers <member> --source ${row.source_id} (it previews; --yes applies).`, { detail: CANONICAL_FILE_MISSING });
   }
   // #11623: an inline page compares equal to a file that is not UTF-8 (file-encoding.ts), so a write that changes it is refused here.
-  if (before && (content !== null || options.willWrite) && (snapshot ? !bodyUnread(snapshot.page) : options.capture) && before.length <= PUSH_SCAN_MAX_FILE_BYTES && bytesNotUtf8(before) && (content !== null ? beforeHash() !== fileContentHash(content) : !(binding.canonical_git === true && snapshot && (await strictPageClass(engine, row.source_id, root, snapshot.page, snapshot.page) || await ignoredTarget(root, path))))) throw fileNotUtf8Refusal(row.slug, row.source_id);
+  if (before && (content !== null || options.willWrite) && (snapshot ? !bodyUnread(snapshot.page) : options.capture) && before.length <= PUSH_SCAN_MAX_FILE_BYTES && bytesNotUtf8(before) && (content !== null ? beforeHash() !== fileContentHash(content) : !(binding.canonical_git === true && snapshot && (await strictPageClass(engine, row.source_id, root, typeof options.willWrite === 'string' ? renderedPageForClass(row.slug, options.willWrite, snapshot) : snapshot.page, snapshot.page) || await ignoredTarget(root, path))))) throw fileNotUtf8Refusal(row.slug, row.source_id);
   // A normal edit may replace only the bytes represented by its read snapshot.
   // Unknown local edits require explicit import/recovery, even for force writes.
   if (before && snapshot) {

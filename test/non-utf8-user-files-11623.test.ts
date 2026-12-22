@@ -62,6 +62,11 @@ test('the atomic writers refuse text read from a file that is not UTF-8, and sti
     expect(readFileSync(path, 'utf8')).toBe('a literal \uFFFD stays\n');
     writeFileSync(path, latin1(LINE));
   }
+  // The owner saves the file as UTF-8 while the text read before is staged: that save is kept too.
+  const corrected = `${LINE}\nAdded by the owner.\n`;
+  expect(() => atomicWriteFileSync(path, `${decoded}\nmore\n`, { afterStagingFlush: () => writeFileSync(path, corrected) })).toThrow('not UTF-8 text');
+  expect(readFileSync(path, 'utf8')).toBe(corrected);
+  expect(readdirSync(root)).toEqual(['a.md']);
 });
 
 const RESOLVER = `# Agents\n\n${LINE}\n\n<!-- gbrain:skillpack:begin -->\n\n<!-- gbrain:skillpack:manifest cumulative-slugs="demo" version="0.32.0" -->\n\n| Trigger | Skill |\n|---------|-------|\n| "demo" | \`skills/demo/SKILL.md\` |\n\n<!-- gbrain:skillpack:end -->\n`;

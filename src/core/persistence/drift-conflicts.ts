@@ -86,7 +86,7 @@ export interface LiveDrift {
  * page cannot drift). `willWrite`: the caller goes on to write the page, so a file that is not UTF-8 counts too
  * (reason `file_not_utf8`): it reads as the page's text, and the write would be refused (#11623).
  */
-export async function liveFileDrift(engine: BrainEngine, sourceId: string, slug: string, snapshot?: PageSnapshot | null, opts: { willWrite?: boolean } = {}): Promise<LiveDrift> {
+export async function liveFileDrift(engine: BrainEngine, sourceId: string, slug: string, snapshot?: PageSnapshot | null, opts: { willWrite?: boolean | string } = {}): Promise<LiveDrift> {
   const hostId = existingHostIdFor(engine);
   const binding = hostId ? await getWorktreeBinding(engine, sourceId, hostId) : null;
   if (!binding?.local_path || binding.owner_host_id !== hostId || binding.state !== 'active') return { still_present: null, reason: 'not_owner_host' };

@@ -233,7 +233,7 @@ async function prepareMaintenanceAdmission(engine: BrainEngine, authority: Maint
   // #6643 (B1): a canonical file that already differs from the database refuses at publication; refuse before a request
   // exists, so a producer that runs every cycle stops adding a conflict receipt per cycle. A replay above still returns its receipt.
   if (file && authority.binding && snapshot && !snapshot.page.deleted_at) {
-    const live = await liveFileDrift(engine, authority.writer.sourceId, slug, snapshot, { willWrite: typeof intent.content === 'string' });
+    const live = await liveFileDrift(engine, authority.writer.sourceId, slug, snapshot, { willWrite: typeof intent.content === 'string' && intent.content });
     if (live.reason === FILE_NOT_UTF8) throw fileNotUtf8Refusal(slug, authority.writer.sourceId);
     if (live.still_present === true && await checkMaintenanceDriftAdmission(engine, {
       sourceId: authority.writer.sourceId, sourceIncarnation: authority.writer.sourceIncarnation,

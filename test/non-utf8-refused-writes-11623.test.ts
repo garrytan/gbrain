@@ -191,4 +191,22 @@ for (const backend of testBackends()) describe(`a write refused for a file that 
     expect((await liveFileDrift(engine, f.id, 'notes/menu', undefined, { willWrite: true })).reason).toBe('file_not_utf8');
     expect(await liveFileDrift(engine, f.id, 'cache/menu', undefined, { willWrite: true })).toMatchObject({ still_present: false });
   }), 240_000);
+
+  test('maintenance can still make a page private on a git-canonical source, which removes its file', () => fixture(async f => {
+    const slug = 'notes/menu', page = (visibility: string) => `---\ntype: note\ntitle: Menu\nvisibility: ${visibility}\n---\n\nServed at the caf\uFFFD.\n`;
+    await f.put(slug, page('world'));
+    const file = f.saveAsLatin1(slug);
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: f.root, encoding: 'utf8' });
+    git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.com');
+    git('add', `${slug}.md`); git('commit', '-qm', 'menu');
+    await engine.executeRaw(`UPDATE sources SET config = config || '{"canonical":"git"}'::jsonb WHERE id=$1`, [f.id]);
+    const authority = (await maintenancePreflight(engine, f.id, f.root))!;
+    const publish = async (content: string) => publishMaintenancePage(engine, authority, slug, content, { expectedRevision: (await engine.readPageSnapshot(slug, { sourceId: f.id }))!.revision });
+    await expect(publish(page('world').replace('Served', 'Still served'))).rejects.toMatchObject({ reason: 'file_not_utf8' });
+    expect(readFileSync(file.path).equals(file.latin1)).toBe(true);
+    expect(await publish(page('private'))).toMatchObject({ state: 'committed' });
+    expect(existsSync(file.path)).toBe(false);
+    expect(git('ls-tree', '--name-only', 'HEAD', `${slug}.md`)).toBe('');
+    expect((await engine.readPageSnapshot(slug, { sourceId: f.id }))!.page.frontmatter.visibility).toBe('private');
+  }), 240_000);
 });
