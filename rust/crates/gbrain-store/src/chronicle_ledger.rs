@@ -17,8 +17,7 @@ use crate::error::{Result, StoreError};
 
 mod executor;
 mod seeded;
-use crate::kv::{KvWrite, collect_prefix, scan_prefix};
-use crate::pages::read_page;
+use crate::kv::scan_prefix;
 use crate::{Store, get_json, keys, put_json};
 pub use executor::{
     ChronicleCampaignQueue, ChronicleCandidates, ChronicleDiscovery, ChronicleFinish,
@@ -83,54 +82,6 @@ fn completed_retirement(row: &LedgerRecord) -> bool {
 
 fn supersedes_extraction(row: &LedgerRecord) -> bool {
     row.state == "extracted" || completed_retirement(row)
-}
-
-#[cfg(test)]
-pub(crate) fn test_page_slugs(
-    read: &dyn crate::kv::KvRead,
-    source_id: &str,
-    page_id: u64,
-) -> Result<Vec<String>> {
-    Ok(scan::<LedgerRecord>(
-        read,
-        &page_prefix(source_id, page_id as i64),
-        "chronicle row",
-    )?
-    .into_iter()
-    .map(|r| r.slug)
-    .collect())
-}
-
-/// Re-key `chronicle_page_state.slug` for a renamed page (`cascade::rename_slug_rows`, #13022).
-pub(crate) fn rename_slug_rows(
-    tx: &mut dyn KvWrite,
-    source_id: &str,
-    old_slug: &str,
-    new_slug: &str,
-) -> Result<()> {
-    if old_slug == new_slug || source_id.contains('\0') {
-        return Ok(());
-    }
-    let mut targets: Vec<(u64, bool)> = Vec::new();
-    if let Some(moved) = read_page(&*tx, source_id, new_slug)? {
-        targets.push((moved.id, true));
-    }
-    if let Some(old_page) = read_page(&*tx, source_id, old_slug)?
-        && !targets.iter().any(|(id, _)| *id == old_page.id)
-    {
-        targets.push((old_page.id, false));
-    }
-    for (page_id, is_new) in targets {
-        let prefix = page_prefix(source_id, page_id as i64);
-        for (k, v) in collect_prefix(&*tx, &prefix, false, usize::MAX)? {
-            let mut row: LedgerRecord = decode(&v, "chronicle row")?;
-            if row.slug != new_slug && (is_new || row.slug == old_slug) {
-                row.slug = new_slug.to_string();
-                put_json(tx, &k, &row)?;
-            }
-        }
-    }
-    Ok(())
 }
 
 pub(crate) fn backfill_done(

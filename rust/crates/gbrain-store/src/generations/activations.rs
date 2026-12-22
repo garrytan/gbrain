@@ -152,36 +152,6 @@ pub(super) fn unlink_generation(tx: &mut dyn KvWrite, generation_id: u64) -> Res
     Ok(())
 }
 
-#[cfg(test)]
-pub(super) fn test_owner_key(read: &dyn KvRead, id: &str) -> Result<Option<String>> {
-    Ok(read_activation(read, id)?.map(|r| r.owner_key))
-}
-
-/// Re-key `derived_generation_activations.owner_key` on page rename (#13022).
-pub(super) fn rename_owner_keys(
-    tx: &mut dyn KvWrite,
-    source_id: &str,
-    renames: &[(&str, &str, &str)],
-) -> Result<()> {
-    if renames.is_empty() {
-        return Ok(());
-    }
-    for (id, mut record) in all_activations(&*tx)? {
-        if record.source_id != source_id {
-            continue;
-        }
-        if let Some((_, _, to_owner)) = renames
-            .iter()
-            .find(|(kind, from_owner, _)| record.kind == *kind && record.owner_key == *from_owner)
-        {
-            record.owner_key.clear();
-            record.owner_key.push_str(to_owner);
-            put_json(tx, &activation_key(&id), &record)?;
-        }
-    }
-    Ok(())
-}
-
 /// `ON DELETE CASCADE` of `derived_generation_activations.source_id`.
 pub(super) fn remove_source_activations(tx: &mut dyn KvWrite, source_id: &str) -> Result<()> {
     for (id, record) in all_activations(&*tx)? {

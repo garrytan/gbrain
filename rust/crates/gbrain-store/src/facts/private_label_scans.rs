@@ -14,7 +14,6 @@
 
 use super::privacy::{alias_private, privacy_allows};
 use crate::Store;
-use crate::aliases::{read_slug_alias, renamed_to};
 use crate::error::Result;
 use crate::keys;
 use crate::kv::KvRead;
@@ -96,9 +95,8 @@ impl KvRead for Shadowed<'_> {
     }
 }
 
-/// The references a page names (`refs`): its `source_slug`, its `event.depth` (plus any `rename`
-/// alias target or `slug_rename_history` target), and each `derived_from` slug without `.md`.
-fn refs_of(read: &dyn KvRead, page: &PageRecord) -> Result<Vec<(&'static str, String)>> {
+/// The references a page names (`refs`): its `source_slug`, its `event.depth`, and each `derived_from` slug without `.md`.
+fn refs_of(page: &PageRecord) -> Vec<(&'static str, String)> {
     let fm = &page.frontmatter;
     let mut out = Vec::new();
     if let Some(slug) = field(fm, "source_slug") {
@@ -109,14 +107,6 @@ fn refs_of(read: &dyn KvRead, page: &PageRecord) -> Result<Vec<(&'static str, St
         .and_then(|e| e.get("depth"))
         .and_then(jsonb_field_text)
     {
-        if let Some(alias) = read_slug_alias(read, &page.source_id, &depth)?
-            && alias.notes.as_deref() == Some("rename")
-        {
-            out.push(("depth", alias.canonical_slug));
-        }
-        for moved in renamed_to(read, &page.source_id, &depth)? {
-            out.push(("depth", moved));
-        }
         out.push(("depth", depth));
     }
     let declared: Vec<&Value> = match fm.get("derived_from") {
@@ -132,7 +122,7 @@ fn refs_of(read: &dyn KvRead, page: &PageRecord) -> Result<Vec<(&'static str, St
             ));
         }
     }
-    Ok(out)
+    out
 }
 
 fn category(page: &PageRecord) -> &'static str {
@@ -264,15 +254,11 @@ impl Store {
         let sources: BTreeSet<&str> = cleared.iter().map(|c| c.1).collect();
         let pages: Vec<PageRecord> = all_pages(&*read)?;
         // refs: every page of the cleared sources (deleted or not) and the references it names.
-        let mut refs: Vec<(&PageRecord, &'static str, String)> = Vec::new();
-        for p in pages
+        let refs: Vec<(&PageRecord, &'static str, String)> = pages
             .iter()
             .filter(|p| sources.contains(p.source_id.as_str()))
-        {
-            for (kind, r) in refs_of(&*read, p)? {
-                refs.push((p, kind, r));
-            }
-        }
+            .flat_map(|p| refs_of(p).into_iter().map(move |(kind, r)| (p, kind, r)))
+            .collect();
         // hits: a reference to a cleared page of the same source.
         let mut hits: Vec<(&PageRecord, &'static str, u64)> = Vec::new();
         for (page, kind, r) in &refs {
@@ -370,93 +356,5 @@ impl Store {
             }
         }
         Ok(out)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::pages::{PageInput, PutPageOptions, read_page};
-    use crate::test_support::store;
-
-    fn put_page(s: &Store, slug: &str, page_type: &str, frontmatter: Value) -> u64 {
-        let input: PageInput = serde_json::from_value(json!({
-            "type": page_type,
-            "title": slug,
-            "compiled_truth": "body",
-            "timeline": "",
-            "frontmatter": frontmatter,
-        }))
-        .unwrap();
-        s.put_page(slug, &input, &PutPageOptions::default())
-            .unwrap();
-        read_page(&*s.read().unwrap(), "default", slug)
-            .unwrap()
-            .unwrap()
-            .id
-    }
-
-    #[test]
-    fn list_clear_dependents_finds_chronicle_events_across_renamed_depth_pages() {
-        let s = store();
-        // Direct renamed depth page: clearing visibility on meetings/new exposes event naming meetings/old.
-        let depth_id = put_page(
-            &s,
-            "meetings/new",
-            "meeting",
-            json!({ "visibility": "private" }),
-        );
-        s.record_rename_alias("default", "meetings/old", "meetings/new")
-            .unwrap();
-        let event_id = put_page(
-            &s,
-            "life/events/ev-direct",
-            "event",
-            json!({ "visibility": "world", "captured_via": "life-chronicle:test", "event": { "depth": "meetings/old" } }),
-        );
-
-        // Transitive derived_from: clearing visibility on secrets/root exposes event whose renamed depth declares derived_from secrets/root.
-        let secret_id = put_page(
-            &s,
-            "secrets/root",
-            "note",
-            json!({ "visibility": "private" }),
-        );
-        let _derived_depth_id = put_page(
-            &s,
-            "meetings/derived-new",
-            "meeting",
-            json!({ "visibility": "world", "derived_from": ["secrets/root"] }),
-        );
-        s.record_rename_alias("default", "meetings/derived-old", "meetings/derived-new")
-            .unwrap();
-        let derived_event_id = put_page(
-            &s,
-            "life/events/ev-derived",
-            "event",
-            json!({ "visibility": "world", "captured_via": "life-chronicle:test", "event": { "depth": "meetings/derived-old" } }),
-        );
-
-        let deps = s
-            .list_clear_dependents(&ClearDependentsArgs {
-                ids: vec![depth_id as i64, secret_id as i64],
-                source_ids: vec!["default".into(), "default".into()],
-                slugs: vec!["meetings/new".into(), "secrets/root".into()],
-                keys: vec!["visibility".into(), "visibility".into()],
-                honor_aliases: true,
-            })
-            .unwrap();
-        assert!(
-            deps.iter().any(|d| d["id"] == json!(event_id)
-                && d["cleared_id"] == json!(depth_id)
-                && d["category"] == json!("life_chronicle")),
-            "expected renamed direct depth event in {deps:?}"
-        );
-        assert!(
-            deps.iter().any(|d| d["id"] == json!(derived_event_id)
-                && d["cleared_id"] == json!(secret_id)
-                && d["category"] == json!("life_chronicle")),
-            "expected renamed derived_from depth event in {deps:?}"
-        );
     }
 }
