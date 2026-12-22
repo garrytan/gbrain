@@ -230,6 +230,13 @@ describe('#12353 a missing brain the config or this home alone cannot point at',
 });
 
 describe('#12353 the first run after an upgrade, when this home has no record of the brain yet', () => {
+  let engine: PGLiteEngine, reconnecting: PGLiteEngine;
+  beforeAll(() => {
+    engine = new PGLiteEngine();
+    reconnecting = new PGLiteEngine(); // loses its drive while it is open
+  });
+  afterAll(async () => { await engine.disconnect(); await reconnecting.disconnect().catch(() => {}); });
+
   /** A database-only brain: no managed-root record, and its owner marker sits on the drive beside it. */
   async function upgradedHome() {
     const h = newRoot();
@@ -289,7 +296,6 @@ describe('#12353 the first run after an upgrade, when this home has no record of
     writeFileSync(config, JSON.stringify({ ...selected, database_path: move(at) }));
     await withEnv({ HOME: h, GBRAIN_HOME: h }, async () => {
       setProcessPgliteCreateGuard(async (dir, stage, written) => guardDatastoreOpen(dir, 'put', stage, written));
-      const engine = new PGLiteEngine();
       try {
         const refusal = await engine.connect({ engine: 'pglite', database_path: selected.database_path }).then(() => null, (e: unknown) => e);
         expect(refusal).toMatchObject({ code: 'brain_missing' });
@@ -305,7 +311,6 @@ describe('#12353 the first run after an upgrade, when this home has no record of
         guardDatastoreOpen(dir, 'put', stage, written);
         if (stage === true) renameSync(mountPoint, unmounted);
       });
-      const engine = new PGLiteEngine();
       try {
         const refusal = await engine.connect({ engine: 'pglite', database_path: path }).then(() => null, (e: unknown) => e);
         expect(refusal).toMatchObject({ code: 'brain_missing' });
@@ -318,15 +323,14 @@ describe('#12353 the first run after an upgrade, when this home has no record of
     const { h, mountPoint, path, unmounted } = await upgradedHome();
     await withEnv({ HOME: h, GBRAIN_HOME: h }, async () => {
       setProcessPgliteCreateGuard(async (dir, stage, written) => guardDatastoreOpen(dir, 'serve', stage, written));
-      const engine = new PGLiteEngine();
       try {
-        await engine.connect({ engine: 'pglite', database_path: path });
+        await reconnecting.connect({ engine: 'pglite', database_path: path });
         renameSync(mountPoint, unmounted);
         mkdirSync(path, { recursive: true });
-        const refusal = await engine.reconnect().then(() => null, (e: unknown) => e);
+        const refusal = await reconnecting.reconnect().then(() => null, (e: unknown) => e);
         expect(refusal).toMatchObject({ code: 'brain_missing' });
         expect(existsSync(join(path, 'PG_VERSION'))).toBe(false);
-      } finally { await engine.disconnect().catch(() => {}); setProcessPgliteCreateGuard(null); }
+      } finally { await reconnecting.disconnect().catch(() => {}); setProcessPgliteCreateGuard(null); }
     });
   });
 
