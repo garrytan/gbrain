@@ -96,8 +96,9 @@ gbrain transcripts status                    # found vs imported, per harness
 earlier, so a turn written while it was reading is picked up by the next run. A session resumed into a new file (Claude
 Code, Codex) gets its own page beside the page of the session it continues, and a Gemini CLI session resumed from a
 legacy `.json` is read from that file and the `.jsonl` beside it together, whichever of the two you name. Releases before these rules could overwrite one page with the
-other file's text; `gbrain transcripts ingest --all` (without `--since`) rewrites those pages from the files you still
-have.
+other file's text; `gbrain transcripts ingest <file>` on that session's files rewrites its page, if you still have
+them. Don't use `--all` for this: importing a Grok chat again after Grok compacted it, or a Codex chat over 50 MB,
+removes turns from its saved page.
 
 Codex `guardian_review` approval rollouts are skipped by default across discovery, `transcripts ingest`, `transcripts status`, `transcripts recover codex`, and `transcripts archive` without tripping format-drift checks or stalling `--since last` watermarks (non-guardian Codex subagents stay included); pass `--include-guardian` or run `gbrain config set transcripts.codex.include_guardian true` to opt in. Imported transcript pages also do not populate `wanted_links` (run `gbrain extract --stale` on existing brains to prune older transcript-origin wanted rows without modifying transcript pages).
 
