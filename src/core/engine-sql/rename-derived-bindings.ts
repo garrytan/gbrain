@@ -38,12 +38,14 @@ export function eventHeldElsewhereSql(sourceId: string, ownerKey: string, slug: 
  */
 export async function liveEventsHeldElsewhere(tx: Savepoint, page: { sourceId: string; pageId: number; ownerKey: string }, slugs: string[]): Promise<Map<string, boolean>> {
   const rows = await tx.executeRaw<{ slug: string; elsewhere: boolean }>(
-    `SELECT p.slug, NOT EXISTS (SELECT 1 FROM derived_generation_items i JOIN derived_generations g ON g.id = i.generation_id
-           WHERE i.item_key = p.slug AND i.action <> 'retired' AND g.source_id = $1 AND g.kind = 'chronicle_event' AND g.state = 'live' AND g.owner_key = $3)
-         AND (${eventHeldElsewhereSql('$1', '$3', 'p.slug')}
-           OR (EXISTS (SELECT 1 FROM chronicle_page_state c WHERE c.source_id = $1 AND c.page_id <> $4 AND p.slug = ANY(c.event_slugs))
-             AND NOT EXISTS (SELECT 1 FROM chronicle_page_state c WHERE c.source_id = $1 AND c.page_id = $4 AND p.slug = ANY(c.event_slugs)))) AS elsewhere
-       FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.type = 'event' AND p.deleted_at IS NULL`,
+    `SELECT p.slug, NOT held.own AND (held.other OR (ledger.other AND NOT ledger.own)) AS elsewhere
+       FROM pages p
+       CROSS JOIN LATERAL (SELECT COALESCE(bool_or(g.owner_key = $3), false) AS own, COALESCE(bool_or(g.owner_key <> $3), false) AS other
+         FROM derived_generation_items i JOIN derived_generations g ON g.id = i.generation_id
+        WHERE i.item_key = p.slug AND i.action <> 'retired' AND g.source_id = $1 AND g.kind = 'chronicle_event' AND g.state = 'live') held
+       CROSS JOIN LATERAL (SELECT COALESCE(bool_or(c.page_id = $4), false) AS own, COALESCE(bool_or(c.page_id <> $4), false) AS other
+         FROM chronicle_page_state c WHERE c.source_id = $1 AND p.slug = ANY(c.event_slugs)) ledger
+      WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.type = 'event' AND p.deleted_at IS NULL`,
     [page.sourceId, slugs, page.ownerKey, page.pageId]);
   return new Map(rows.map(row => [row.slug, row.elsewhere]));
 }
