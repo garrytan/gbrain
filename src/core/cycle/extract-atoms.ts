@@ -1094,7 +1094,7 @@ export async function runPhaseExtractAtoms(
     try {
       const omitRows = item.kind === 'page' ? await heldRowsForCaller(engine, true, { sourceId, slug: item.slug, compiled_truth: item.content }) : undefined;
       const input = item.kind === 'page'
-        ? extractAtomsInput({ ...item, content: await readTypedPage(engine, { slug: item.slug, source_id: sourceId, compiled_truth: item.content }) }, maxInputChars, (await readPageWatermark(engine, sourceId, item.slug, 'extract_atoms')).stored, omitRows)
+        ? extractAtomsInput({ ...item, content: await readTypedPage(engine, { slug: item.slug, source_id: sourceId }, item.content) }, maxInputChars, (await readPageWatermark(engine, sourceId, item.slug, 'extract_atoms')).stored, omitRows)
         : extractAtomsInput(item, maxInputChars);
       const { promptContent, truncated } = input;
       origin = managed ? { ...await readAtomOrigin(engine, managed, item), ...(truncated ? { partialInputChars: maxInputChars } : {}),

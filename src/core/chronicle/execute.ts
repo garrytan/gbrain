@@ -286,7 +286,7 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
     return done('skipped', 'no_extract');
   }
   const { page, lastMessage, bodyTruncated } = isSegmentedPage(snapshot.page) ? await segmentedJudgePage(engine, snapshot.page)
-    : await typedJudgePage(engine, snapshot.page);
+    : await typedJudgePage(engine, snapshot.page, snapshot.page.compiled_truth ?? '');
   const auto = row.trigger === 'auto';
   const eligible = isChronicleEligible({
     type: page.type, slug: page.slug, body: page.compiled_truth ?? '',

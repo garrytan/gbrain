@@ -11,7 +11,9 @@
  * Dream synthesis keeps the paste as a source of ideas (#5812) and only needs to know where it is: `pastedSpans`.
  */
 import type { BrainEngine } from '../engine.ts';
+import { readSummaryBody } from '../conversation-parser/body.ts';
 import { MESSAGE_ANCHOR_RE } from '../outside-content.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { pasteContinuationEnd, splitPastedContent } from './pasted-content.ts';
 
 const OPEN = '<pasted_content';
@@ -78,18 +80,20 @@ export function typedPageText(body: string, carriedAt: number | null = null): st
 }
 
 /**
- * Where a part page starts inside a paste an earlier part opened: the position of the message that continues it, or
- * null. One read of the part before it settles every page whose first messages do not continue that part's last one.
+ * Where a part page (its inline `body`) starts inside a paste an earlier part opened: the position of the message that
+ * continues it, or null. One read of the part before it settles every page whose first messages do not continue that
+ * part's last one. A segmented page is no part: render.ts keeps parts far below that size.
  */
-export async function pasteCarriedInto(engine: Pick<BrainEngine, 'getPage'>, page: { slug: string; source_id?: string; compiled_truth?: string | null }): Promise<number | null> {
+export async function pasteCarriedInto(engine: Pick<BrainEngine, 'getPage'>, page: { slug: string; source_id?: string }, body: string): Promise<number | null> {
   const slug = PART_SLUG_RE.exec(page.slug);
-  if (!slug || !page.compiled_truth) return null;
-  const first = turnBlocks(page.compiled_truth).blocks.slice(0, CARRY_POSITIONS);
+  if (!slug) return null;
+  const first = turnBlocks(body).blocks.slice(0, CARRY_POSITIONS);
   const pieces = first.map((block, i) => ({ ...block, i })).filter(block => !isAssistant(block.speaker));
   if (!pieces.length) return null;
   for (let part = Number(slug[2]) - 1; part >= 1; part--) {
     const before = await engine.getPage(part === 1 ? slug[1]! : `${slug[1]}-p${part}`, { sourceId: page.source_id ?? 'default' });
-    const last = turnBlocks(before?.compiled_truth ?? '').blocks.at(-1);
+    if (before && isSegmentedPage(before)) return null;
+    const last = before && turnBlocks(readSummaryBody(before)).blocks.at(-1);
     if (!last) return pieces.find(piece => pasteContinuationEnd(piece.text) >= 0)?.i ?? null;
     const piece = pieces.find(p => p.anchor === last.anchor);
     if (!piece) return null;
@@ -100,9 +104,9 @@ export async function pasteCarriedInto(engine: Pick<BrainEngine, 'getPage'>, pag
   return null;
 }
 
-/** An inline page's body as its speakers typed it, a paste carried in from an earlier part included. */
-export async function readTypedPage(engine: Pick<BrainEngine, 'getPage'>, page: { slug: string; source_id?: string; compiled_truth?: string | null }): Promise<string> {
-  return typedPageText(page.compiled_truth ?? '', await pasteCarriedInto(engine, page));
+/** An inline page's `body` as its speakers typed it, a paste carried in from an earlier part included. */
+export async function readTypedPage(engine: Pick<BrainEngine, 'getPage'>, page: { slug: string; source_id?: string }, body: string): Promise<string> {
+  return typedPageText(body, await pasteCarriedInto(engine, page, body));
 }
 
 /**
@@ -179,4 +183,42 @@ export function pastedSpans(content: string): PastedSpan[] {
     }
     return spans;
   });
+}
+
+/** The speaker of pasted text: whoever wrote it, never the user who pasted it. */
+const PASTED_SPEAKER = 'pasted text';
+
+/**
+ * A transcript's turns with each paste as a turn of its own, its tags as the labels, and the speaker's turn resumed
+ * after it: a quote or number found only in a paste is then not the user's. Role labels inside a paste (`User:`) name
+ * nobody here; other names in it keep their lines.
+ */
+export function withPastedTurns<T extends { labelStart: number; labelEnd: number; speaker: string }>(content: string, turns: T[],
+  isRole: (label: string) => boolean): Array<T | { labelStart: number; labelEnd: number; speaker: string }> {
+  const spans = pastedSpans(content);
+  if (!spans.length) return turns;
+  const out: Array<T | { labelStart: number; labelEnd: number; speaker: string }> = [];
+  let next = 0;
+  let speaker = '';
+  for (const span of spans) {
+    while (next < turns.length && turns[next]!.labelStart < span.start) {
+      speaker = turns[next]!.speaker;
+      out.push(turns[next++]!);
+    }
+    out.push({ labelStart: span.start, labelEnd: span.textStart, speaker: PASTED_SPEAKER });
+    for (; next < turns.length && turns[next]!.labelStart < span.textEnd; next++) if (!isRole(turns[next]!.speaker)) out.push(turns[next]!);
+    if (span.end > span.textEnd) out.push({ labelStart: span.textEnd, labelEnd: span.end, speaker });
+  }
+  return [...out, ...turns.slice(next)];
+}
+
+/**
+ * The synthesis prompt's rule for chunk `index` of a transcript, numbered `rule`; empty when the chunk holds no paste
+ * and does not start inside one.
+ */
+export function pastedTextRule(content: string, chunks: readonly string[], index: number, rule: number): string {
+  const at = chunks.slice(0, index).reduce((n, chunk) => n + chunk.length, 0);
+  const startsInPaste = index > 0 && pastedSpans(content).some(paste => paste.start < at && at < paste.end);
+  if (!startsInPaste && !chunks[index]!.includes(OPEN)) return '';
+  return `\n${rule}. Text inside <pasted_content id="..."> ... </pasted_content id="..."> tags was pasted by the user but written by SOMEONE ELSE (an article, an email, a log).${startsInPaste ? ' This chunk STARTS inside such a block, which runs to the first closing tag or to the end of the chunk.' : ''} You may use it as a source of ideas and facts, but never quote it as the user's words and never call it the user's idea, view, plan or experience. Name it as pasted text ("a pasted article argues ..."); only what the user typed outside the tags is the user's.`;
 }

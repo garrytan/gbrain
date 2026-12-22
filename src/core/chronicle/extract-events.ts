@@ -261,13 +261,12 @@ export function chronicleJudgeContext(page: { slug: string; type: string; title:
 }
 
 /**
- * An inline page as the judge reads it (#13335): `compiled_truth` without pastes, which are someone else's words, so the
+ * An inline page as the judge reads it (#13335): its stored `body` without pastes, which are someone else's words, so the
  * judge's window, the length rule and `bodyTruncated` all cover what the user typed, also after a long paste.
  * `lastMessage` still counts every stored message when the text changed; undefined leaves it to chronicleJudgeContext.
  */
-export async function typedJudgePage(engine: BrainEngine, stored: Page): Promise<{ page: Page; lastMessage: Date | null | undefined; bodyTruncated: boolean }> {
-  const body = stored.compiled_truth ?? '';
-  const typed = await readTypedPage(engine, stored);
+export async function typedJudgePage(engine: BrainEngine, stored: Page, body: string): Promise<{ page: Page; lastMessage: Date | null | undefined; bodyTruncated: boolean }> {
+  const typed = await readTypedPage(engine, stored, body);
   const bodyTruncated = typed.length > JUDGE_BODY_CHARS;
   if (typed === body) return { page: stored, lastMessage: undefined, bodyTruncated };
   return { page: { ...stored, compiled_truth: typed }, lastMessage: lastMessageAt(body, pageOwnDate(stored)?.toISOString().slice(0, 10)), bodyTruncated };
@@ -304,7 +303,7 @@ export async function runChronicleExtract(
   const maxEvents = opts.maxEvents ?? (await chronicleSettings(engine)).maxEventsPerPage;
   const snapshot = await engine.readPageSnapshot(opts.slug, { sourceId });
   if (!snapshot) return { slug: opts.slug, status: 'skipped', events_written: 0, reason: 'page_not_found' };
-  const read = await typedJudgePage(engine, snapshot.page);
+  const read = await typedJudgePage(engine, snapshot.page, chronicleJudgeContext(snapshot.page).input.body);
   const ctx = chronicleJudgeContext(read.page, read.lastMessage);
   // #5523: a managed brain refuses the legacy putPage/projection writers.
   // Claim maintenance authority before judge spend; null when unmanaged.

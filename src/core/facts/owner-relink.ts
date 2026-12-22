@@ -101,9 +101,10 @@ async function pageProof(db: BrainEngine, sourceId: string, page: Page) {
   const token = regularPageVersionToken(page);
   if (!audits.length || audits.some(a => a.source_session !== outcomeSession(a.source, page.slug, token)) ||
     !(await findFreshExtractionOutcomes(db, sourceId, [page], { allowSidecar: false })).has(page.slug)) return { skip: 'stale_outcome' } as const;
-  const parsed = parseConversation(readSummaryBody(page), { page });
+  const body = readSummaryBody(page);
+  const parsed = parseConversation(body, { page });
   if (parsed.phase !== 'regex_match' || parsed.unrecognized_headings?.length || parsed.date_fallback_count) return { skip: 'window_unprovable' } as const;
-  const segments = splitIntoSegments(parsed.messages, { pageTitle: page.title || page.slug, pasteCarriedAt: await pasteCarriedInto(db, page), gapMinutes: pageSegmentGapMinutes(page) ??
+  const segments = splitIntoSegments(parsed.messages, { pageTitle: page.title || page.slug, pasteCarriedAt: await pasteCarriedInto(db, page, body), gapMinutes: pageSegmentGapMinutes(page) ??
     (parsed.matched_pattern_id === 'email-thread-heading' ? MAX_PAGE_SEGMENT_GAP_MINUTES : undefined) });
   const scrubber = await resolveNoiseScrubberConfig(db);
   if (scrubber.modeReadError) return { skip: 'window_unprovable' } as const;

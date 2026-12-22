@@ -1003,8 +1003,7 @@ class ProposeTakesPhase extends BaseCyclePhase {
 
       // Skip pages that have NO prose body (e.g. metadata-only entity stubs).
       const body = page.compiled_truth ?? '';
-      if (body.trim().length === 0) continue;
-      if (skipPagesWithFence && hasCompleteFence(body)) continue;
+      if (body.trim().length === 0 || (skipPagesWithFence && hasCompleteFence(body))) continue;
 
       const ch = proposalKey(body);
       const rawCh = contentHash(body);
@@ -1025,8 +1024,7 @@ class ProposeTakesPhase extends BaseCyclePhase {
         result.cache_hits += 1; continue;
       }
       result.cache_misses += 1;
-      const typed = await readTypedPage(engine, { ...page, source_id: sourceId }); // #13335: a paste is never the user's claim
-      if (typed.trim().length === 0) continue;
+      const typed = await readTypedPage(engine, { slug: page.slug, source_id: sourceId }, body); if (!typed.trim()) continue; // #13335: a paste is never the user's claim
 
       // Budget pre-check before the LLM call. Estimate: ~1500 input tokens + 500 output.
       const budget = this.checkBudget({

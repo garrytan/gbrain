@@ -22,7 +22,7 @@ import { groundSource, verifyBody } from '../src/core/cycle/synthesize-verify.ts
 import { importFromContent } from '../src/core/import-file.ts';
 import { isSegmentedPage } from '../src/core/page-body/page-shape.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { pasteCarriedInto, pastedSpans, typedLead, typedPageText } from '../src/core/transcripts/pasted-turns.ts';
+import { pasteCarriedInto, pastedSpans, pastedTextRule, typedLead, typedPageText } from '../src/core/transcripts/pasted-turns.ts';
 import { splitIntoSegments, keepQuietClaimsForMessages, ownerHasSurvivingTextInSegment } from '../src/core/facts/conversation-windows.ts';
 import { renderSessionParts } from '../src/core/transcripts/render.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -240,7 +240,7 @@ describe('pasteCarriedInto', () => {
     const part = slug === 's' ? 1 : Number(/-p(\d+)$/.exec(slug)?.[1]);
     return bodies[part - 1] === undefined ? null : { slug, compiled_truth: bodies[part - 1] } as never;
   } });
-  const into = (bodies: string[]) => pasteCarriedInto(parts(bodies), { slug: `s-p${bodies.length}`, compiled_truth: bodies.at(-1)! });
+  const into = (bodies: string[]) => pasteCarriedInto(parts(bodies), { slug: `s-p${bodies.length}` }, bodies.at(-1)!);
   const open = `**User** ${at(1)}: mine <pasted_content id="1">\nx`;
   const middle = `**User** ${at(1)}: y`;
 
@@ -254,7 +254,11 @@ describe('pasteCarriedInto', () => {
     expect(await into([open, `**User** ${at(2)}: a new message`])).toBeNull();
   });
   test('without the part before it, a closing tag alone still marks a piece', async () => {
-    expect(await pasteCarriedInto(parts([]), { slug: 's-p2', compiled_truth: `**User** ${at(1)}: y </pasted_content id="1"> mine` })).toBe(0);
+    expect(await pasteCarriedInto(parts([]), { slug: 's-p2' }, `**User** ${at(1)}: y </pasted_content id="1"> mine`)).toBe(0);
+  });
+  test('a page named like a part, after a page stored in segments, is read without that page\'s body', async () => {
+    const segmented = { getPage: async () => ({ slug: 's', body_storage: 'segmented', get compiled_truth(): string { throw new Error('page_body_segmented'); } }) as never };
+    expect(await pasteCarriedInto(segmented, { slug: 's-p2' }, middle)).toBeNull();
   });
 });
 
@@ -274,15 +278,16 @@ describe('conversation windows', () => {
 describe('dream synthesis', () => {
   const QUOTE = 'every tool should disappear into the work';
   const MINE = 'our tools should ask fewer questions';
-  const prompt = (text: string, startsInPaste = false) => synthesizeTesting.buildSynthesisPrompt({ filePath: '/s.txt', basename: 's', contentHash: 'abcdef123456', content: text, inferredDate: '2026-10-01' },
-    text, 0, 1, '', 'wiki', '', '', [], undefined, undefined, 'agentic', '2026-10-01', false, false, startsInPaste);
+  const prompt = (text: string, before = '') => synthesizeTesting.buildSynthesisPrompt({ filePath: '/s.txt', basename: 's', contentHash: 'abcdef123456', content: text, inferredDate: '2026-10-01' },
+    text, 0, 1, '', 'wiki', '', '', [], undefined, undefined, 'agentic', '2026-10-01', false, false,
+    pastedTextRule(before + text, before ? [before, text] : [text], before ? 1 : 0, 8));
 
   test('the prompt keeps the paste and says someone else wrote it; without a paste it is unchanged', () => {
     const pasted = prompt(`**User** ${at(1)}: ${paste(QUOTE)} ${MINE}`);
     expect(pasted).toContain(QUOTE);
     expect(pasted).toContain('written by SOMEONE ELSE');
     expect(prompt('**User**: plain')).not.toContain('SOMEONE ELSE');
-    expect(prompt('**User**: middle of a paste', true)).toContain('STARTS inside such a block');
+    expect(prompt('middle of a paste', `**User** ${at(1)}: <pasted_content id="1">\nx\n`)).toContain('STARTS inside such a block');
   });
 
   for (const [format, content] of [

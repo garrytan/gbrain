@@ -104,7 +104,7 @@ import { OperationError } from '../ops/contract.ts';
 import { isRetryableConnError } from '../retry-matcher.ts';
 import { backoffUntil, recordUnreliableTriage, responseDiagnostic, triageBackoffDetails, TRIAGE_UNRELIABLE_BACKOFF, VerdictCacheWrites, type TriageDiagnostic, type VerdictCacheFailure } from './triage-backoff.ts';
 import { resolveGroundingDecide } from './grounding-decide.ts';
-import { pastedSpans } from '../transcripts/pasted-turns.ts';
+import { pastedTextRule } from '../transcripts/pasted-turns.ts';
 import { passesTriageGate, rescueConfigOf, DEFAULT_RESCUE_FLOOR, DEFAULT_RESCUE_MIN_SEGMENTS, DEFAULT_RESCUE_CONTENT_TYPES, DEFAULT_RESCUE_CONFIG, type RescueConfig, type RescueVerdictLike } from './triage-rescue.ts';
 
 // Slug grammar from validatePageSlug — shared via PAGE_SLUG_SEG (#738).
@@ -886,8 +886,6 @@ async function runPhaseSynthesizeInner(
           chunkInfo.delete(id);
         }
       };
-      const pastes = chunks.length > 1 ? pastedSpans(t.content) : [];
-      const chunkStarts = chunks.map((_, i) => chunks.slice(0, i).reduce((n, chunk) => n + chunk.length, 0));
       const prompts = chunks.map((chunk, i) => buildSynthesisPrompt(
         t, chunk, i, chunks.length, priorContradictionsBlock, config.outputRoot,
         buildTriageMapBlock(triageVerdict, chunk, chunks.length),
@@ -898,8 +896,7 @@ async function runPhaseSynthesizeInner(
         config.originalsPrefix,
         config.mode,
         summaryDate,
-        config.attributionRules, config.dateGrounding,
-        pastes.some(paste => paste.start < chunkStarts[i]! && chunkStarts[i]! < paste.end),
+        config.attributionRules, config.dateGrounding, pastedTextRule(t.content, chunks, i, config.attributionRules ? 9 : 8),
       ));
       // One atomic check for the whole chunk set, priced per request so aggregate tokens never trigger long_prompt.
       const callsPerChild = config.mode === 'agentic' ? config.maxTurns : 1;
@@ -2858,9 +2855,7 @@ function buildSynthesisPrompt(
   attributionRules = false,
   // extraction.date_grounding: the transcript's own date is the observation date;
   // the cycle date is never used to resolve relative references.
-  dateGrounding = false,
-  // #13335: this chunk starts inside a paste that opened in an earlier chunk.
-  startsInPaste = false,
+  dateGrounding = false, pasteRule = '', // pasteRule: pastedTextRule (#13335)
 ): string {
   const dateHint = t.inferredDate ?? cycleDate;
   const dateContextLine = !dateGrounding
@@ -2897,8 +2892,6 @@ function buildSynthesisPrompt(
   const allowedPathsBlock = allowedSlugPrefixes.length > 0
     ? `\n\nALLOWED WRITE PATHS (writes outside these are rejected)\n${allowedSlugPrefixes.map(p => `- ${p}`).join('\n')}`
     : '';
-  const pasteRule = startsInPaste || chunkText.includes('<pasted_content') ? `
-${attributionRules ? 9 : 8}. Text inside <pasted_content id="..."> ... </pasted_content id="..."> tags was pasted by the user but written by SOMEONE ELSE (an article, an email, a log).${startsInPaste ? ' This chunk STARTS inside such a block, which runs to the first closing tag or to the end of the chunk.' : ''} You may use it as a source of ideas and facts, but never quote it as the user's words and never call it the user's idea, view, plan or experience. Name it as pasted text ("a pasted article argues ..."); only what the user typed outside the tags is the user's.` : '';
   return `You are synthesizing a conversation transcript into the user's personal knowledge brain.
 
 CONTEXT

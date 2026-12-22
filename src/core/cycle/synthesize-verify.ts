@@ -72,7 +72,7 @@ import { prepareAutomaticLinks } from '../persistence/links-preparation.ts';
 import { isAutoLinkEnabled } from '../link-extraction.ts';
 import { resolveCycleDate, utcDate } from './cycle-date.ts';
 import { attributionChecksEnabled } from './attribution-checks.ts';
-import { pastedSpans } from '../transcripts/pasted-turns.ts';
+import { withPastedTurns } from '../transcripts/pasted-turns.ts';
 import { resolveVerifyPrior } from './synthesize-verify-epochs.ts';
 import { anchorDateMs, withRelativeDateKeys } from './synthesize-verify-relative-dates.ts';
 export { readVerifyEpoch, loadChildWriteEpochs, loadPreRunRevision, isDreamOwnedPage, resolveVerifyPrior } from './synthesize-verify-epochs.ts';
@@ -493,32 +493,6 @@ export function parseSpeakerTurns(content: string): SpeakerTurn[] {
   return turns.sort((a, b) => a.labelStart - b.labelStart);
 }
 
-/** The speaker of pasted text (#13335): whoever wrote it, never the user who pasted it. */
-const PASTED_SPEAKER = 'pasted text';
-
-/**
- * The turns with each paste as a turn of its own, its tags as the labels, and the speaker's turn resumed after it: a
- * quote or number found only in a paste is then not the user's. Role labels inside a paste (`User:`) name nobody here;
- * other names in it keep their lines.
- */
-function withPastedTurns(content: string, turns: SpeakerTurn[]): SpeakerTurn[] {
-  const spans = pastedSpans(content);
-  if (!spans.length) return turns;
-  const out: SpeakerTurn[] = [];
-  let next = 0;
-  let speaker = '';
-  for (const span of spans) {
-    while (next < turns.length && turns[next].labelStart < span.start) {
-      speaker = turns[next].speaker;
-      out.push(turns[next++]);
-    }
-    out.push({ labelStart: span.start, labelEnd: span.textStart, speaker: PASTED_SPEAKER });
-    for (; next < turns.length && turns[next].labelStart < span.textEnd; next++) if (!ROLE_ALIASES[turns[next].speaker.toLowerCase()]) out.push(turns[next]);
-    if (span.end > span.textEnd) out.push({ labelStart: span.textEnd, labelEnd: span.end, speaker });
-  }
-  return [...out, ...turns.slice(next)];
-}
-
 function turnIndexAt(turns: SpeakerTurn[], offset: number): number {
   let lo = 0, hi = turns.length - 1, found = -1;
   while (lo <= hi) {
@@ -648,7 +622,7 @@ export function statedBySpeaker(content: string, turns: SpeakerTurn[], extract: 
 /** Prepare one transcript for verification. */
 export function groundSource(path: string, content: string, opts: { tolerant?: boolean } = {}): GroundedSource {
   const { norm, map } = normalizeForGrounding(content, { tolerant: opts.tolerant });
-  const turns = withPastedTurns(content, parseSpeakerTurns(content));
+  const turns = withPastedTurns(content, parseSpeakerTurns(content), label => label.toLowerCase() in ROLE_ALIASES);
   const name = basename(path);
   const anchor = anchorDateMs(name, content);
   return {
