@@ -25,16 +25,21 @@ export function contactOf(page: { type?: string | null; frontmatter?: Record<str
   return typeof id === 'string' && ((page.type ?? type) === type || page.frontmatter?.[field] !== undefined) ? id : 'hand-authored';
 }
 
+/** SQL: the deleted page `alias` was removed with `delete_page`, by a person or an agent, and not by a sync. */
+const deletedByRequest = (alias: string) => `EXISTS (SELECT 1 FROM persistence_requests r WHERE r.source_id = ${alias}.source_id AND r.slug = ${alias}.slug
+  AND r.page_id = ${alias}.id AND r.operation = 'delete_page' AND r.state = 'committed' AND r.completed_at >= ${alias}.deleted_at)`;
+
 /**
  * The paths of the live pages sync wrote for one contact or event, newest first. A contact's are found in any directory, as the
  * contacts directory can have changed; an event's are under `calendar/`. With `returning`, an item with no live page has the
- * one deleted last, so it comes back to that page's name, private label and additions.
+ * one sync deleted last, so it comes back to that page's name, private label and additions. A page someone deleted stays deleted.
  */
 export async function ownedPagePaths(engine: Exec, sourceId: string, idKey: string, itemId: string, returning = false): Promise<string[]> {
   const { type, field } = syncedAs(idKey);
   const rows = await engine.executeRaw<{ path: string; gone: boolean }>(
-    `SELECT COALESCE(source_path, slug || '.md') AS path, deleted_at IS NOT NULL AS gone FROM pages
-      WHERE source_id = $1 AND frontmatter->>$2::text = $3 AND (type = $4 OR frontmatter ? $5::text) AND (deleted_at IS NULL OR $6::boolean)
+    `SELECT COALESCE(source_path, slug || '.md') AS path, deleted_at IS NOT NULL AS gone FROM pages p
+      WHERE source_id = $1 AND frontmatter->>$2::text = $3 AND (type = $4 OR frontmatter ? $5::text) AND (deleted_at IS NULL OR ($6::boolean
+        AND NOT ${deletedByRequest('p')}))
         AND ($2::text <> 'event_id' OR starts_with(slug, 'calendar/')) ORDER BY deleted_at DESC NULLS FIRST, id DESC`,
     [sourceId, idKey, itemId, type, field, returning]);
   return rows.filter((r, i) => !r.gone || i === 0).map(r => r.path);
@@ -69,7 +74,7 @@ const NAMED = 5;
 export async function reportPagesLeftBehind(engine: Exec, sourceId: string, idKey: string, log: (line: string) => void): Promise<void> {
   const rows = await engine.executeRaw<{ slug: string }>(
     `SELECT d.slug FROM pages d
-      WHERE d.source_id = $1 AND d.deleted_at IS NOT NULL AND d.frontmatter ? $2::text
+      WHERE d.source_id = $1 AND d.deleted_at IS NOT NULL AND d.frontmatter ? $2::text AND NOT ${deletedByRequest('d')}
         AND EXISTS (SELECT 1 FROM pages l WHERE l.source_id = $1 AND l.deleted_at IS NULL AND l.frontmatter->>$2::text = d.frontmatter->>$2::text)
         AND (EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $1 AND (f.entity_slug = d.slug OR f.source_markdown_slug = d.slug) AND f.expired_at IS NULL)
           OR EXISTS (SELECT 1 FROM takes t WHERE t.page_id = d.id)

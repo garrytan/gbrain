@@ -6,7 +6,7 @@
  *   - a page keeps the name it was created with (#13087): the page a contact owns is found by its id, in any
  *     directory, and updated where it is, so everything added to it stays. A renamed contact changes its title and
  *     content, and a changed contacts directory applies to contacts that have no page yet. A contact deleted and added
- *     again gets its deleted page back. One an earlier version left with two pages keeps both, and one is updated;
+ *     again gets the page sync deleted back. One an earlier version left with two pages keeps both, and one is updated;
  *   - a deletion retires only the page this contact owns (found by id, else among its slug candidates);
  *   - a page another contact owns at the same slug (two "Alice Example"s) is neither rewritten nor deleted: the
  *     contact gets a disambiguated slug, as it does when a deleted page that is not its own still holds the name

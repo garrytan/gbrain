@@ -610,6 +610,28 @@ describe('a name that is still held (managed brain)', () => {
       expect((await b.sync([renamed, ...others])).log).not.toContain('hold notes');
     }), TIMEOUT);
 
+    test(`${kind}: a page someone deleted stays deleted when its item comes back under another name`, () => eachEngine(kind, true, async (b) => {
+      const others = kind === 'calendar' ? [{ id: 'keep', name: 'Standing meeting' }] : KEPT;
+      const renamed = { ...A, name: 'Alice Chen' };
+      await b.sync([A, ...others]);
+      const slug = b.slug(A);
+      await b.remember(slug, 'FIRST');
+      const before = await b.memory(slug);
+      const revision = (await b.engine.readPageSnapshot(slug, { sourceId: b.sourceId } as never))!.revision;
+      await b.must('delete_page', { slug, expected_revision: revision });
+      for (const note of [undefined, 'Changed']) {
+        const run = await b.sync([{ ...renamed, ...(note ? { note } : {}) }, ...others]);
+        expect(run.failed).toBe(0);
+        expect(await b.slugsOf('c1')).toEqual([b.slug(renamed)]);
+        expect((await b.op('get_page', { slug })).body.code).toBe('page_not_found');
+        expect(run.log).not.toContain('hold notes');
+      }
+      const page = await b.engine.getPage(b.slug(renamed), { sourceId: b.sourceId });
+      expect(page?.compiled_truth).not.toContain('FIRST');
+      await restore(b, slug);
+      for (const part of ['takes', 'tags', 'timeline'] as const) expect([part, (await b.memory(slug))[part]]).toEqual([part, before[part]]);
+    }), TIMEOUT);
+
     test(`${kind}: a private page and one with named readers come back that way when the item is deleted and added again`, () => eachEngine(kind, true, async (b) => {
       const others = kind === 'calendar' ? [{ id: 'keep', name: 'Standing meeting' }] : KEPT;
       const other: Item = { id: 'c2', name: 'Bob Example' };

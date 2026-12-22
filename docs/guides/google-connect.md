@@ -318,12 +318,14 @@ title, phone numbers and user-created contact groups:
   longer name, and sync prints the command that restores the deleted one. When
   a deleted contact or event comes back, also under another name, it gets its
   own page back until deleted pages are purged (on an unmanaged brain a deleted
-  Google page is gone at once, so it gets a new one). If an earlier version left
+  Google page is gone at once, so it gets a new one). A page you deleted with
+  `gbrain delete` is not brought back under another name; the item gets a new
+  page. If an earlier version left
   an item with two pages, sync updates one, leaves the other as it is (it turns
   private when the event does) and merges neither; `gbrain delete` the one you
   do not need after moving what you want to keep. A deleted page that still
   holds notes for an item with another page is named at each sync until it is
-  purged.
+  purged, unless you deleted it yourself.
 - <a id="contact_page_owned"></a>`contact_page_owned`: when the path a new
   contact renders to already belongs to another contact, the contact is
   refused before anything is written, retried on the next sync and held after
