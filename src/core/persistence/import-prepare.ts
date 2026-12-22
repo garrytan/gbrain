@@ -13,8 +13,7 @@ import { parseMarkdown, parseMarkdownHead, serializePageToMarkdown } from '../ma
 import { applyInference } from '../frontmatter-inference.ts';
 import { getCompanyBrainProfile } from '../company-brain/profile.ts';
 import { hasMalformedPathSegment, isCodeFilePath, slugifyCodePath, slugifyPath } from '../sync.ts';
-import { exportedCodePage } from '../exported-code-page.ts';
-import { admitExportedCodePage } from '../exported-code-admission.ts';
+import { exportedCodePage, importedCodePage } from '../exported-code-page.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { contentRefusalError, importSizeLimit, screenImportContent, type ContentRefusal } from '../import-screen.ts';
 import { fenceWhere } from '../fence-repair/refusal.ts';
@@ -272,11 +271,8 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
   let prepared: (Omit<PreparedContentImport, 'parsedPage'> & { parsedPage?: PreparedContentImport['parsedPage'] }) | undefined;
   const prepare = async (value: NonNullable<typeof prepared>) => { prepared = value; return value.result; };
   const image = isImageFilePath(p.sourcePath);
-  const admitted = image || isCodeFilePath(p.sourcePath) ? null : await admitExportedCodePage(engine, { content, sourcePath: p.sourcePath, sourceId: row.source_id,
-    writeGate: frontmatter => ownerGateInput(engine, row, frontmatter, p.sourcePath) });
-  if (admitted && !admitted.exported && admitted.refusal) throw managedImportRefusal(admitted.refusal, p.sourcePath);
-  const exported = admitted?.exported ?? null;
-  const code = exported !== null || isCodeFilePath(p.sourcePath);
+  const codePage = image ? null : await importedCodePage(engine, row.source_id, content, p.sourcePath);
+  const code = codePage !== null || isCodeFilePath(p.sourcePath);
   const dbOnly = !code && !image && isSourceDbOnlySlug(root, row.slug, 'not_db_only');
   const imageBytes = image ? Buffer.from(content, 'base64') : undefined;
   const externalOriginUri = realpathOrResolve(p.inputPath) !== realpathOrResolve(path)
@@ -285,11 +281,10 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
     : undefined;
   const result = image
     ? await importImageFile(engine, p.inputPath, p.sourcePath, tagImportOriginUri({ ...source, noEmbed: p.noEmbed, bytes: imageBytes, prepare }, externalOriginUri))
-    : code
-    ? await importCodeFile(engine, exported?.file ?? p.sourcePath, exported?.page.compiled_truth ?? content,
-      tagImportOriginUri({ ...source, noEmbed: true, prepare, ...(exported ? { exported: { sourcePath: p.sourcePath, page: exported.page } } : {}) }, externalOriginUri))
-    : await importFromContent(engine, row.slug, content, { ...source, noEmbed: true, remote: false, preserveGateMarkers: true, preserveDbOnlyFences: dbOnly, prepare, fences: 'coordinated', boundedChunkWrites: true, writeGate: await ownerGateInput(engine, row, parseMarkdown(content, row.slug).frontmatter, p.sourcePath),
-      coordinated: true, existingSnapshot: snapshot, activePack: p.activePack, sourcePath: p.sourcePath, filename: basename(p.sourcePath, '.md'), allowEmptyOverwrite: true,
+    : code && !codePage
+    ? await importCodeFile(engine, p.sourcePath, content, tagImportOriginUri({ ...source, noEmbed: true, prepare }, externalOriginUri))
+    : await importFromContent(engine, row.slug, content, { ...source, noEmbed: true, remote: false, preserveGateMarkers: true, preserveDbOnlyFences: dbOnly, prepare, fences: 'coordinated', ...(codePage ? { codePage } : { boundedChunkWrites: true, coordinated: true }), writeGate: await ownerGateInput(engine, row, parseMarkdown(content, row.slug).frontmatter, p.sourcePath),
+      existingSnapshot: snapshot, activePack: p.activePack, sourcePath: p.sourcePath, filename: basename(p.sourcePath, '.md'), allowEmptyOverwrite: true,
       ...(externalOriginUri ? { source_uri: externalOriginUri } : {}),
       segmentedOwner: { kind: 'import', principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: snapshot?.revision ?? null } });
   if (!prepared && result.refusal?.code === 'invalid_fence') throw managedImportRefusal(result.refusal, p.sourcePath);

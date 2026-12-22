@@ -35,6 +35,49 @@ export async function installCodeChunkEdges(engine: BrainEngine, slug: string, s
   if (edges.length) await engine.addCodeEdges(edges);
 }
 
+/** The call edges of a page a direct import just committed (`importCodeFile`, `importFromContent` `codePage`): best effort, after the chunks. */
+export async function saveCodeChunkEdges(engine: BrainEngine, slug: string, sourceId: string, chunks: ChunkInput[], edges: ExtractedEdge[], content: string): Promise<void> {
+  if (edges.length > 0 && chunks.length > 0) {
+    try {
+      const persistedChunks = await engine.getChunks(slug, { sourceId: sourceId });
+      const byIndex = new Map<number, { id?: number; symbol_name_qualified?: string | null; start_line?: number | null; end_line?: number | null }>();
+      for (const pc of persistedChunks) {
+        byIndex.set(pc.chunk_index, pc);
+      }
+      // Per-chunk invalidation (codex SP-2): wipe old edges involving
+      // chunks whose IDs we know, so re-import doesn't leave stale
+      // edges pointing at old symbol names.
+      const chunkIds = persistedChunks
+        .map(c => c.id)
+        .filter((id): id is number => typeof id === 'number');
+      if (chunkIds.length > 0) {
+        await engine.deleteCodeEdgesForChunks(chunkIds);
+      }
+
+      // Build the chunk-range table for offset → chunk-id resolution.
+      const rangeList = chunks.map((ch, i) => {
+        const persisted = byIndex.get(i);
+        return {
+          id: persisted?.id as number | undefined,
+          startLine: ch.start_line ?? 1,
+          endLine: ch.end_line ?? 1,
+          symbol_name_qualified: ch.symbol_name_qualified ?? null,
+        };
+      });
+
+      const edgeInputs = mapCodeEdges(edges, content, rangeList, sourceId);
+      if (edgeInputs.length > 0) {
+        await engine.addCodeEdges(edgeInputs);
+      }
+    } catch (edgeErr) {
+      // Edge persistence is best-effort. A failed addCodeEdges must not
+      // fail the overall import — the chunks + embeddings already
+      // landed, which is the primary value.
+      console.warn(`[gbrain] edge extraction failed for ${slug}: ${edgeErr instanceof Error ? edgeErr.message : String(edgeErr)}`);
+    }
+  }
+}
+
 /**
  * The one mapping from extracted call sites to `code_edges_symbol` rows, shared by the inline import
  * (`importCodeFile`) and the prepared apply (`installCodeChunkEdges`). An edge hangs on the innermost persisted chunk

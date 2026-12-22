@@ -16,13 +16,12 @@ import { matchTrustAllowRule, type TrustAllowRule } from '../trust/allow-rules.t
 import { importFromContent, importCodeFile, verifyPageReadable } from '../import-file.ts';
 import { managedFileHistory } from './sync-reasons.ts';
 import type { VersionHistory } from '../page-state/versions.ts';
-import { purgedContentRefusal, screenImportContent, screenNormalized, type ContentRefusal, type ImportScreenResult, type ImportSanityConfig } from '../import-screen.ts';
+import { screenImportContent, screenNormalized, type ContentRefusal, type ImportScreenResult, type ImportSanityConfig } from '../import-screen.ts';
 import { ContentSanityBlockError } from '../content-sanity.ts';
 import { parseMarkdown, resolveParsedSubtype, serializePageToMarkdown, type ParseOpts } from '../markdown.ts';
 import { keepStoredStamps } from './align-stored.ts';
 import { resolveSlugForPath, slugifyPath, isCodeFilePath, isImageFilePath } from '../sync.ts';
-import { exportedCodePage, type ExportedCodePage } from '../exported-code-page.ts';
-import { admitExportedCodePage } from '../exported-code-admission.ts';
+import { exportedCodePage, importedCodePage, type ExportedCodePage } from '../exported-code-page.ts';
 import { prepareManagedSyncImage } from './sync-image.ts';
 import { SOURCE_CONFIG_OBJECT_SQL } from '../source-config-sql.ts';
 import { sameCanonicalImport } from '../page-state/import-guard.ts';
@@ -339,13 +338,12 @@ export function screenSyncImport(input: SyncImportScreenInput): { screen: Import
   // refusal, so a file already repaired and published is never refused for its pinned bytes.
   // The checkpoint may advance past the pinned commit's bytes because the working tree wins, as for any local edit.
   const exported = syncedExportedCodePage(input);
-  const purgedAs = exported?.purgeHashes.map(hash => input.purgedPages?.get(hash)).find(found => found !== undefined);
-  // An exported code page is stored as code, or as Markdown by an import before #12572 or one a content gate acted on.
+  // An exported code page is stored as code, or as Markdown by an import before #12572.
   const baseHolds = (markdown: ReturnType<typeof parseMarkdown>, code: ExportedCodePage | null) => sameCanonicalImport(base, markdown) || !!code && sameCanonicalImport(base, code.page);
   const newerWorkingTree = !input.companyApproval && !!base && !input.lineEndingOnly && input.rawHash !== sha256(content) && !baseHolds(parsedInput, exported);
   const gateSource = input.writeGateSource;
   const gateTrust = gateSource ? ownerPageTrust({ frontmatter: parsedInput.frontmatter, sourceConfig: gateSource.config, channel: 'managed_sync_import', sourceUri: sourcePath }) : null;
-  const screen = screenImportContent({ content, path: `${slug}.md`, activePack, expectedSlug: resolveSlugForPath(sourcePath), createsPage: !snapshot, ...(exported ? {} : { fences: 'coordinated' as const }), holdNoncanonicalPrivate: true,
+  const screen = screenImportContent({ content, path: `${slug}.md`, activePack, expectedSlug: resolveSlugForPath(sourcePath), createsPage: !snapshot, ...(exported ? { codePage: exported.page } : { fences: 'coordinated' as const }), holdNoncanonicalPrivate: true,
     ...(input.normalize === false ? { normalize: false } : {}),
     slugExempt: declared => snapshot?.page.source_path != null && syncOriginPath(snapshot.page.source_path) === syncOriginPath(sourcePath) && declared === snapshot.page.slug,
     slugConflictMessage: (found, expected) => frontmatterSlugConflictMessage(sourcePath, found, expected),
@@ -358,7 +356,6 @@ export function screenSyncImport(input: SyncImportScreenInput): { screen: Import
       const working = input.renamed ? null : readSyncFile(input.root, input.path);
       return !!working && sha256(working) === input.rawHash && baseHolds(parseMarkdown(working.toString('utf8'), `${slug}.md`, { activePack }), exportedCodePage(working.toString('utf8'), sourcePath));
     } } : {}) });
-  if (purgedAs !== undefined && screen.status === 'importable') return { screen: { status: 'refused', refusal: purgedContentRefusal(sourcePath, purgedAs) }, parsedInput, newerWorkingTree };
   return { screen, parsedInput, newerWorkingTree };
 }
 
@@ -462,24 +459,31 @@ async function recordSliceCursor(tx: BrainEngine, row: WriteRequest, p: { syncOp
 }
 
 /** The code-file branch of `prepareManagedSyncMutation`: `importCodeFile` with `prepare`, text embedding deferred to `embed --stale` (the image branch is `sync-image.ts`). */
-async function prepareManagedSyncCode(engine: BrainEngine, row: WriteRequest, p: { content: string; sourcePath: string; rawHash: string | null; lineEndingOnly?: boolean; companyApproval: boolean; exported?: ExportedCodePage },
+async function prepareManagedSyncCode(engine: BrainEngine, row: WriteRequest, p: { content: string; sourcePath: string; rawHash: string | null; lineEndingOnly?: boolean; companyApproval: boolean; codePage?: ExportedCodePage; activePack?: ParseOpts['activePack'] },
   ctx: { snapshot: Snapshot | null; validate: (tx: BrainEngine) => Promise<void>; releaseHold: (tx: BrainEngine) => Promise<void>; recordProvenance: (tx: BrainEngine) => Promise<void>; clock?: ClaimPhaseClock;
     history?: VersionHistory; refuse: (code: RegistryCode, message: string, cause: string) => OperationError; contentRefusal: (refusal: ContentRefusal) => OperationError }): Promise<SyncPreparedMutation> {
   const { snapshot, validate, releaseHold, clock, refuse } = ctx;
-  const code = p.exported?.page.compiled_truth ?? p.content, codePath = p.exported?.file ?? p.sourcePath;
   if (p.companyApproval) throw refuse('profile_incompatible', 'Company source approval permits only committed Markdown content.',
     `A company-brain source imports only committed Markdown, and ${row.slug} is a code file; remove it from the approved revision.`);
-  if (snapshot && !p.exported && !p.lineEndingOnly && p.rawHash !== sha256(p.content) && snapshot.page.compiled_truth !== code) {
+  if (snapshot && !p.codePage && !p.lineEndingOnly && p.rawHash !== sha256(p.content) && snapshot.page.compiled_truth !== p.content) {
     throw refuse('source_changed', 'Newer code file bytes disagree with the pinned import.',
       `The working tree holds newer bytes for ${row.slug} than the pinned import; sync did not overwrite them. Preserve the local edit and commit it.`);
   }
-  const codeScreen = screenImportContent({ content: code, path: codePath });
-  if (codeScreen.status === 'refused') throw ctx.contentRefusal(codeScreen.refusal);
+  if (!p.codePage) {
+    const codeScreen = screenImportContent({ content: p.content, path: p.sourcePath });
+    if (codeScreen.status === 'refused') throw ctx.contentRefusal(codeScreen.refusal);
+  }
   let prepared: PreparedContentImport | undefined;
   enterClaimStep(clock, 'code_import', undefined, 'db');
-  const result = await importCodeFile(engine, codePath, code, { sourceId: row.source_id, noEmbed: true, history: ctx.history,
-    ...(p.exported ? { exported: { sourcePath: p.sourcePath, page: p.exported.page } } : {}),
-    prepare: async value => { prepared = value; return value.result; } });
+  const prepare = async (value: PreparedContentImport) => { prepared = value; return value.result; };
+  const result = !p.codePage ? await importCodeFile(engine, p.sourcePath, p.content, { sourceId: row.source_id, noEmbed: true, history: ctx.history, prepare })
+    : await importFromContent(engine, row.slug, p.content, { sourceId: row.source_id, noEmbed: true, history: ctx.history, prepare, codePage: p.codePage, remote: row.authority.remote, preserveGateMarkers: true,
+      householdOwner: await householdOwnerOf(engine, row.authority, [p.codePage.page.frontmatter, snapshot?.page.frontmatter]), writeGate: await ownerGateInput(engine, row, p.codePage.page.frontmatter, p.sourcePath),
+      activePack: p.activePack, sourcePath: p.sourcePath, filename: basename(p.sourcePath).replace(/\.mdx?$/i, ''), allowEmptyOverwrite: true }).catch(error => {
+      if (!(error instanceof ContentSanityBlockError)) throw error;
+      throw ctx.contentRefusal({ code: 'content_rejected', message: error.message });
+    });
+  if (!prepared && result.refusal) throw ctx.contentRefusal(result.refusal);
   if (!prepared || prepared.slug !== row.slug) throw refuse('invalid_params', result.error ?? 'The code file identity could not be prepared.',
     `The code file could not be prepared as page ${row.slug}.`);
   const ready = prepared;
@@ -487,7 +491,7 @@ async function prepareManagedSyncCode(engine: BrainEngine, row: WriteRequest, p:
     `Page ${row.slug} changed while this sync was being prepared.`);
   // Code hashes include chunker/grammar versions and unsealed projections still need work even when the canonical page holds the baseline.
   return { observedRevision: ready.observedRevision, pageUnchanged: sameCanonicalImport(snapshot, ready.parsedPage),
-    trust: await ownerImportTrust(engine, row, p.exported ? p.exported.page.frontmatter : null, p.sourcePath),
+    trust: await ownerImportTrust(engine, row, p.codePage ? p.codePage.page.frontmatter : null, p.sourcePath),
     validate: async tx => { await validate(tx); await ready.validate(tx); },
     noop: ready.noop, deferEmbedding: true, apply: async tx => {
     await ready.apply(tx);
@@ -980,12 +984,9 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
     throw syncPublicationRefusal('source_changed', 'Newer working-tree bytes and the current page disagree with this pinned Git import.', row, p,
       `The working tree holds newer bytes for ${row.slug} that match neither the pinned import nor the current page; sync did not overwrite them. Preserve the local edit and commit it.`);
   }
-  if (syncedExportedCodePage({ content: p.content, sourcePath: p.sourcePath, renamed: !!renamed, companyApproval: !!p.companyApproval })) {
-    const admitted = await admitExportedCodePage(engine, { content: p.content, sourcePath: p.sourcePath, sourceId: row.source_id, writeGate: frontmatter => ownerGateInput(engine, row, frontmatter, p.sourcePath) });
-    if (!admitted.exported && admitted.refusal) throw syncContentRefusal(admitted.refusal, row, p);
-    if (admitted.exported) return prepareManagedSyncCode(engine, row, { content: p.content, sourcePath: p.sourcePath, rawHash: p.rawHash, lineEndingOnly: p.lineEndingOnly, companyApproval: false, exported: admitted.exported },
-      { snapshot, validate, history, releaseHold, recordProvenance: syncFileProvenance(row, p, root, Buffer.from(p.content), pack?.identity ?? null), clock, refuse: (code, message, cause) => syncPublicationRefusal(code, message, row, p, cause), contentRefusal: refusal => syncContentRefusal(refusal, row, p) });
-  }
+  const codePage = p.companyApproval || renamed ? null : await importedCodePage(engine, row.source_id, p.content, p.sourcePath);
+  if (codePage) return prepareManagedSyncCode(engine, row, { content: p.content, sourcePath: p.sourcePath, rawHash: p.rawHash, companyApproval: false, codePage, activePack },
+    { snapshot, validate, history, releaseHold, recordProvenance: syncFileProvenance(row, p, root, Buffer.from(p.content), pack?.identity ?? null), clock, refuse: (code, message, cause) => syncPublicationRefusal(code, message, row, p, cause), contentRefusal: refusal => syncContentRefusal(refusal, row, p) });
   const dbOnly = isSourceDbOnlySlug(root, row.slug, 'not_db_only');
   let importContent = keepDbOnlyLabels(root, row.slug, base, p.content, parsedInput.frontmatter);
   if (row.authority.remote) {

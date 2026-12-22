@@ -449,6 +449,47 @@ for (const backend of testBackends()) {
         expect(await target.getPage('src-planner-py')).toBeNull();
       }, 60_000);
 
+      test('a code page over content_sanity.bytes_block stays code and is marked not to embed', async () => {
+        const dir = await exportedCode();
+        await target.setConfig('content_sanity.bytes_block', '100');
+        expect(await importDir(dir)).toMatchObject({ imported: CODE.length, errors: 0 });
+        expect((await target.getPage('src-planner-py'))?.frontmatter).toHaveProperty('embed_skip');
+        expect(await structure(target, 'src-planner-py')).toMatchObject({ page_kind: 'code', text: PLANNER });
+      }, 60_000);
+
+      test('a trust_tier added to an exported code page is stored, not skipped as unchanged', async () => {
+        const dir = await exportedCode();
+        expect((await importDir(dir)).errors).toBe(0);
+        const path = join(dir, 'src-planner-py.md');
+        writeFileSync(path, readFileSync(path, 'utf8').replace('type: code\n', 'type: code\ntrust_tier: external_untrusted\n'));
+        expect(await importDir(dir)).toMatchObject({ imported: 1, errors: 0 });
+        expect((await target.getPage('src-planner-py'))?.frontmatter).toMatchObject({ trust_tier: 'external_untrusted' });
+      }, 60_000);
+
+      test('a second file that maps to the same page does not replace it', async () => {
+        const dir = await exportedCode();
+        expect((await importDir(dir)).errors).toBe(0);
+        const exported = readFileSync(join(dir, 'src-planner-py.md'), 'utf8');
+        writeFileSync(join(dir, 'Src Planner Py.md'), exported.replace('class WidgetPlanner', 'class OtherPlanner'));
+        await importDir(dir);
+        expect(await structure(target, 'src-planner-py')).toMatchObject({ text: PLANNER, source_path: 'src-planner-py.md' });
+      }, 60_000);
+
+      test('a household role added to an exported code page passes household admission', async () => {
+        const dir = await exportedCode();
+        const path = join(dir, 'src-planner-py.md');
+        writeFileSync(path, readFileSync(path, 'utf8').replace('type: code\n', 'type: code\nhousehold_role: child\n'));
+        await target.setConfig('access.serves', 'several');
+        try {
+          await target.putPage('household/supplies/widget-example', { type: 'household' as never, title: 'Widget supply', compiled_truth: 'Synthetic record.', timeline: '',
+            frontmatter: { kind: 'supply', about: ['src-planner-py'], household_audience: 'shared' } });
+          expect(await importDir(dir)).toMatchObject({ failures: [{ path: 'src-planner-py.md' }] });
+          expect(await target.getPage('src-planner-py')).toBeNull();
+        } finally {
+          await target.unsetConfig('access.serves');
+        }
+      }, 60_000);
+
       test('a purged page stays purged, whether an earlier import stored it as Markdown or as code', async () => {
         const dir = await exportedCode();
         const content = readFileSync(join(dir, 'src-planner-py.md'), 'utf8');

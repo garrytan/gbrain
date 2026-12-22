@@ -1,7 +1,8 @@
 /**
  * #12572: `gbrain export` writes every page as Markdown, a code page too: `<slug>.md` holding the frontmatter
  * importCodeFile built (`type: code`, `file`, `language`, tags, plus whatever the owner added) over the stored code. The
- * file extension no longer says "code", so every file importer asks here before it reads a `.md` file as Markdown.
+ * file extension no longer says "code", so every file importer asks here before it reads a `.md` file as Markdown. The page then
+ * runs the whole Markdown import (`importFromContent` `codePage`): only its body, chunks, call edges and page kind differ.
  */
 import { bareTimelineSectionLine, classifyImportHold, isBareTimelineHeading, needsEmptyTimelineSentinel, parseMarkdown } from './markdown.ts';
 import { TIMELINE_SEPARATOR } from './page-window/separator.ts';
@@ -10,15 +11,16 @@ import { EMPTY_TIMELINE_SENTINEL } from './streamed-timeline-sentinel.ts';
 import { detectCodeLanguage } from './chunkers/code.ts';
 import { noncanonicalPrivateHold } from './persistence/visibility-request.ts';
 import { noncanonicalReadersHold } from './persistence/readers-request.ts';
-import { contentHash } from './utils.ts';
+import { screenImportContent } from './import-screen.ts';
+import { isEngineCapabilityRefusal } from './engine-capability-refusal.ts';
+import { readPagePurgeTombstones } from './persistence/page-purge.ts';
+import type { BrainEngine } from './engine.ts';
 import type { ParsedPage } from './import-file.ts';
 
 export interface ExportedCodePage {
   /** The code path the page was synced from, as its frontmatter records it. */
   file: string;
   page: ParsedPage;
-  /** The content hashes a purge of this page may have recorded: stored as code, and stored as Markdown by an earlier import. */
-  purgeHashes: string[];
 }
 
 /** serializeMarkdown's frontmatter block and blank line: `type` is always its first key. */
@@ -48,7 +50,23 @@ export function exportedCodePage(content: string, sourcePath: string): ExportedC
     type: 'code', title: parsed.title, compiled_truth: code, timeline: '',
     frontmatter: { ...parsed.frontmatter, file, language: currentLanguage }, tags: [...new Set(['code', currentLanguage, ...parsed.tags])],
   };
-  return { file, page, purgeHashes: [...new Set([page, parseMarkdown(text, sourcePath)].map(contentHash))] };
+  return { file, page };
+}
+
+/**
+ * `exportedCodePage` for a file about to be imported. A page purged while it was stored as Markdown keeps the Markdown
+ * import, which the purge guard refuses by its content hash; so does one whose purges this engine cannot read.
+ */
+export async function importedCodePage(engine: BrainEngine, sourceId: string, content: string, sourcePath: string): Promise<ExportedCodePage | null> {
+  const exported = exportedCodePage(content, sourcePath);
+  if (!exported) return null;
+  try {
+    const purgedPages = await readPagePurgeTombstones(engine, sourceId);
+    return screenImportContent({ content, path: sourcePath, purgedPages }).status === 'refused' ? null : exported;
+  } catch (error) {
+    if (isEngineCapabilityRefusal(error)) return null;
+    throw error;
+  }
 }
 
 /** The stored code in an exported body: without the newline serializeMarkdown ends every file with, and without its empty timeline sentinel. */
