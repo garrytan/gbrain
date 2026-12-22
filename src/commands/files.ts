@@ -203,6 +203,7 @@ async function uploadAndRecordGuarded(
     sourceId: string; targetPageId: number | null; exclusive: boolean;
     claimRollback: Awaited<ReturnType<typeof ensureUnboundOwnerClaimed>>;
     metadata: Record<string, unknown>;
+    keepObjectOnDbError?: boolean;
   },
 ): Promise<OperationError | null> {
   let uploadedNewObject = false;
@@ -228,7 +229,7 @@ async function uploadAndRecordGuarded(
   } catch (dbErr) {
     await releaseUnboundOwnerClaim(engine, p.claimRollback);
     rethrowCapabilityRefusal(dbErr);
-    if (uploadedNewObject && await isStoragePathUnrecorded(engine, p.storagePath)) {
+    if (uploadedNewObject && !p.keepObjectOnDbError && await isStoragePathUnrecorded(engine, p.storagePath)) {
       try {
         await storage.delete(p.storagePath);
       } catch { // silent-read-ok: best-effort cleanup of a newly uploaded object after DB error
@@ -742,6 +743,7 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
       filePath, storagePath, pageSlug, filename, mimeType, sizeBytes: stat.size, hash, contentHash: hash,
       sourceId, targetPageId, exclusive: ownership.kind === 'free', claimRollback,
       metadata: { storage: storageConfig.backend },
+      keepObjectOnDbError: true,
     });
     if (conflict) {
       console.error(`  CONFLICT ${storagePath}: ${conflict.message}`);

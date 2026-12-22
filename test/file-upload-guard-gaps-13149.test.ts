@@ -787,5 +787,86 @@ for (const backend of testBackends()) {
       expect(existsSync(join(storageDir, dbDownKey))).toBe(true);
       expect(readFileSync(join(storageDir, dbDownKey), 'utf8')).toBe(dbDownBytes);
     }), 60_000);
+
+    test('Gap 4 syncFiles DB-error safety: failed sync insert keeps newly uploaded object for solo retry and concurrent identical-bytes adopter', () => withEnv(env(), async () => {
+      const tag = randomUUID().slice(0, 8);
+
+      // Case 1: Solo files sync creates a new object and its DB insert fails — storage object must be kept
+      // (matching master) and a subsequent sync cleanly adopts the identical bytes.
+      const soloSlug = `people/liam-example-${tag}`;
+      await makePage(soloSlug);
+      const soloKey = `${soloSlug}/notes.pdf`;
+      const soloBytes = 'liam-example sync bytes';
+      const soloSyncDir = join(workDir, `sync-db-err-solo-${tag}`);
+      writeTempInput(soloSyncDir, soloKey, soloBytes);
+
+      await withExecuteRawHook(
+        engine,
+        async (next, sql, params, opts) => {
+          if (sql.includes('INSERT INTO files') && params?.includes(soloKey)) {
+            throw new Error('simulated sync DB insert failure');
+          }
+          return next(sql, params, opts);
+        },
+        async () => {
+          await expect(runFilesCaptured(engine, ['sync', soloSyncDir])).rejects.toThrow(
+            'simulated sync DB insert failure',
+          );
+        },
+      );
+      expect(existsSync(join(storageDir, soloKey))).toBe(true);
+      expect(readFileSync(join(storageDir, soloKey), 'utf8')).toBe(soloBytes);
+      expect(await fileRow(soloKey)).toBeNull();
+
+      _resetCliExitVerdictForTests();
+      process.exitCode = 0;
+      const retryRes = await runFilesCaptured(engine, ['sync', soloSyncDir]);
+      expect(retryRes.exitCode).toBe(0);
+      expect(retryRes.stdout).toContain('1 uploaded');
+      expect(readFileSync(join(storageDir, soloKey), 'utf8')).toBe(soloBytes);
+      expect(await fileRow(soloKey)).toMatchObject({ page_slug: soloSlug, content_hash: sha256(soloBytes) });
+
+      // Case 2: Concurrent Sync B adopts identical bytes while Sync A's DB insert fails —
+      // Sync A must never delete the object even if Sync B commits after Sync A's failure.
+      const raceSlug = `people/maya-example-${tag}`;
+      await makePage(raceSlug);
+      const raceKey = `${raceSlug}/spec.pdf`;
+      const raceBytes = 'maya-example concurrent sync bytes';
+      const raceDirA = join(workDir, `sync-db-err-race-a-${tag}`);
+      const raceDirB = join(workDir, `sync-db-err-race-b-${tag}`);
+      writeTempInput(raceDirA, raceKey, raceBytes);
+      writeTempInput(raceDirB, raceKey, raceBytes);
+
+      let injectedConcurrentSync = false;
+      let rollbackProbeCalled = false;
+      await withExecuteRawHook(
+        engine,
+        async (next, sql, params, opts) => {
+          if (sql.includes('SELECT 1 FROM files WHERE storage_path') && params?.includes(raceKey)) {
+            rollbackProbeCalled = true;
+          }
+          if (!injectedConcurrentSync && sql.includes('INSERT INTO files') && params?.includes(raceKey)) {
+            injectedConcurrentSync = true;
+            _resetCliExitVerdictForTests();
+            process.exitCode = 0;
+            const syncBRes = await runFilesCaptured(engine, ['sync', raceDirB]);
+            expect(syncBRes.exitCode).toBe(0);
+            expect(syncBRes.stdout).toContain('1 uploaded');
+            throw new Error('simulated sync A DB failure alongside concurrent sync B');
+          }
+          return next(sql, params, opts);
+        },
+        async () => {
+          await expect(runFilesCaptured(engine, ['sync', raceDirA])).rejects.toThrow(
+            'simulated sync A DB failure alongside concurrent sync B',
+          );
+        },
+      );
+      expect(injectedConcurrentSync).toBe(true);
+      expect(rollbackProbeCalled).toBe(false);
+      expect(existsSync(join(storageDir, raceKey))).toBe(true);
+      expect(readFileSync(join(storageDir, raceKey), 'utf8')).toBe(raceBytes);
+      expect(await fileRow(raceKey)).toMatchObject({ page_slug: raceSlug, content_hash: sha256(raceBytes) });
+    }), 60_000);
   });
 }
