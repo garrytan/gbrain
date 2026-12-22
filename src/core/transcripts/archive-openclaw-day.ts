@@ -93,6 +93,9 @@ export function mergeOpenClawEntries(entries: ArchiveScanEntry[]): ArchiveScanEn
 /** This much of a cut message's opening tells it apart from any other. */
 const CUT_OPENING = 2_000;
 
+/** So many more part numbers than a write needs have to be free. */
+const SPARE_PARTS = 10;
+
 /** What a ledger row says about the day once a write is confirmed. */
 type Confirmed = Pick<ArchiveLedgerEntry, 'hash' | 'complete' | 'slug' | 'parts' | 'messages' | 'ids' | 'source' | 'redaction' | 'kept' | 'holes' | 'sums'>;
 
@@ -282,7 +285,7 @@ async function settle(engine: BrainEngine, opts: OpenClawDayOpts, source: DaySou
     const sum = sumOf(p);
     if (!p.others && sum === part.sum) return 'new';
     // The write never got here, and there was no page: someone else put this one.
-    if (part.was?.sum === undefined && !(reached(i) ?? p.marked)) return 'foreign';
+    if (part.was?.sum === undefined && !(reached(i) ?? (p.marked || shows(p, part.ids)))) return 'foreign';
     if (part.was?.sum && !(reached(i) ?? shows(p, part.ids))) {
       if (p.others || (!p.ours && sum !== part.was.sum)) changed.add(p.slug);
       return 'old';
@@ -427,10 +430,14 @@ async function planSettledDay(engine: BrainEngine, opts: OpenClawDayOpts, source
     + ', so its pages stay as they are' + (indexes.length ? ' and newer messages follow in a further part' : '')
     + (removed.length ? '; ' + removed.length + ' long message(s) that were cut in the archive stay as edited' : '');
   if (!indexes.length) return { action: 'leave', before, message };
-  // A page nobody recorded is not written over: the next parts go after the last one.
-  const first = Math.max(last, ...(await livePartNumbers(engine, place, slug)).filter(n => !stale?.includes(archivePartSlug(slug, n)))) + 1;
   const at = new Map(dayInput.slice.indexes.map((i, n) => [i, dayInput.slice.messages[n]!]));
-  return { action: 'extend', before, stale, message, removed, after: { slug, first }, slice: { day: dayInput.day, indexes, messages: indexes.map(i => at.get(i)!) } };
+  const slice = { day: dayInput.day, indexes, messages: indexes.map(i => at.get(i)!) };
+  // A page nobody recorded is not written over: the next parts take the first numbers that are free for all of them,
+  // and for a few more, because a longer number can take a part over its size.
+  const room = renderArchiveDay({ ...dayInput, slice, after: { slug, first: last + 1 } }).parts.length + SPARE_PARTS;
+  let first = last + 1;
+  for (const n of (await livePartNumbers(engine, place, slug)).filter(n => n > last && !stale?.includes(archivePartSlug(slug, n)))) if (n < first + room) first = n + 1; else break;
+  return { action: 'extend', before, stale, message, removed, after: { slug, first }, slice };
 }
 
 /** The run errors for text OpenClaw has and did not return: one per conversation, day and cause, none for a day whose page was deleted. */

@@ -66,7 +66,7 @@ export async function readDayPages(engine: BrainEngine, { sourceId, checkout }: 
     const file = checkout && join(checkout, slug + '.md');
     if (file && existsSync(file)) {
       const raw = readFileSync(file, 'utf8');
-      const head = /^---\n[\s\S]*?\n---\n/.exec(raw)?.[0] ?? '';
+      const head = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n/.exec(raw)?.[0] ?? '';
       const body = storedText(raw.slice(head.length));
       out.push({ slug, live: true, ours: false, others: false, marked: /^transcript_archive:/m.test(head), body, synced: storedBody !== null && squash(storedBody) === squash(body) });
       continue;
@@ -85,8 +85,7 @@ export async function livePartNumbers(engine: BrainEngine, { sourceId, checkout 
   const rows = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id = $1 AND starts_with(slug, $2) AND deleted_at IS NULL AND ($3::boolean OR source_path IS NULL)', [sourceId, slug + '-p', !checkout]);
   const dir = checkout && dirname(join(checkout, slug + '.md'));
   const files = dir && existsSync(dir) ? readdirSync(dir).filter(f => f.endsWith('.md')).map(f => dirname(slug) + '/' + f.slice(0, -3)) : [];
-  // No day has parts beyond four digits.
-  const numbers = [...rows.map(r => r.slug), ...files].map(s => (s.startsWith(slug + '-p') && /^[1-9]\d{0,3}$/.test(s.slice(slug.length + 2)) ? Number(s.slice(slug.length + 2)) : 0));
+  const numbers = [...rows.map(r => r.slug), ...files].map(s => (s.startsWith(slug + '-p') && /^[1-9]\d*$/.test(s.slice(slug.length + 2)) ? Number(s.slice(slug.length + 2)) : 0));
   return [...new Set(numbers)].filter(n => n > 1).sort((a, b) => a - b);
 }
 

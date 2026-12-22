@@ -237,6 +237,16 @@ for (const backend of testBackends()) for (const mode of ['database', 'coordinat
       for (let i = 0; i < 55; i++) expect(body).toContain(`: big ${i} `);
     });
 
+    test('stays when its number is very high', async () => {
+      const { s, slug } = await begin('-p9999');
+      for (const part of ['-p10000', '-p999999999']) await put(slug + part);
+      s.rows = [];
+      sim.say(s, '2026-11-10T09:00:00Z', 'user', 'two');
+      expect((await archive()).errors).toEqual([]);
+      const theirs = ['-p10000', '-p9999', '-p999999999'].map(part => [part, 'not of the archive']);
+      expect((await parts(slug)).sort()).toEqual([['', 'one'], ...theirs.slice(0, 1), ['-p2', 'two'], ...theirs.slice(1)]);
+    });
+
     for (const taken of ['-p2', '']) test(`stays when it was put there after a write that never began (${taken || 'the day\'s own name'})`, async () => {
       await engine.setConfig('content_sanity.bytes_block', '40000');
       const s = sim.session();
@@ -1160,6 +1170,34 @@ for (const backend of testBackends()) describe(`openclaw full text in a git chec
     for (const [part, said] of [['', 'taken one'], ['-p3', 'taken two']]) expect(readFileSync(join(root, slug + part + '.md'), 'utf8')).toContain(said!);
     expect(git('status', '--porcelain', '--', slug + '-p2.md')).toBe('?? ' + slug + '-p2.md\n');
     await commit([slug + '-p2.md']);
+  });
+
+  for (const [name, save] of [['with other line ends', (file: string) => file.replace(/\n/g, '\r\n')], ['without its header', (file: string) => file.replace(/^---\n[\s\S]*?\n---\n/, '')]] as const) test(`a file edited after a run stopped right behind it stays as edited, also saved ${name}`, async () => {
+    const sim = new OpenClawSim();
+    const s = sim.session('agent:main:' + name, name);
+    const run = () => withEnv({ GBRAIN_HOME: root + '-home', DATABASE_URL: databaseUrl, GBRAIN_DATABASE_URL: databaseUrl }, () => runTranscriptArchive(engine, {
+      mode: 'run', readers: [newReader(sim)], now: NOW, commitPaths: (_root, paths) => commit(paths) }));
+    sim.say(s, '2026-11-10T08:00:00Z', 'user', 'take this out ' + name);
+    sim.say(s, '2026-11-10T08:01:00Z', 'user', 'keep this in ' + name);
+    const setConfig = engine.setConfig;
+    engine.setConfig = async function (this: BrainEngine, key: string, value: string) {
+      if (key.startsWith('transcripts.archive.ledger.') && (JSON.parse(value) as { writing?: { filed?: string } }).writing?.filed) throw new Error('stopped');
+      return setConfig.call(this, key, value);
+    } as typeof engine.setConfig;
+    try { await expect(run()).rejects.toThrow('stopped'); } finally { delete (engine as { setConfig?: unknown }).setConfig; }
+    const dir = join(root, 'conversations/openclaw/2026-11-10');
+    const files = () => readdirSync(dir).map(f => join(dir, f)).filter(f => readFileSync(f, 'utf8').includes(' ' + name));
+    const [file] = files();
+    writeFileSync(file!, save(readFileSync(file!, 'utf8').replace(/\*\*User\*\* \([^)]*\): take this out [^\n]*\n\n/, '')));
+    const edited = readFileSync(file!, 'utf8');
+    expect(edited).not.toContain('take this out');
+    expect(edited).toContain('keep this in');
+    sim.say(s, '2026-11-10T09:00:00Z', 'user', 'said since ' + name);
+    for (let i = 0; i < 2; i++) expect((await run()).errors).toEqual([]);
+    expect(readFileSync(file!, 'utf8')).toBe(edited);
+    const all = files().map(f => readFileSync(f, 'utf8')).join('\n');
+    expect(all.match(/take this out|keep this in|said since/g)).toEqual(['keep this in', 'said since']);
+    await commit([file!.slice(root.length + 1)]);
   });
 
   test('a day archived before the source had a checkout goes on in the checkout', async () => {
