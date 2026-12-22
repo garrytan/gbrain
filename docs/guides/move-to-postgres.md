@@ -423,6 +423,18 @@ the agent reruns the command. Details:
   copier and refuses brains with history.
 - Postgres to Postgres moves use `pg_dump` or the provider's tooling.
 
+An interrupted copy continues when you run the same `gbrain migrate` command
+again. It copies the pages that are missing on the target and the ones you
+edited, tagged or deleted since, and it switches only when both brains hold the
+same pages. Until then, your current brain stays the active one.
+
+| What you see | What to do |
+|---|---|
+| `The target no longer holds any page the previous run copied` | Nothing. The copy starts from the beginning. |
+| `Target brain has N page(s) this migration did not copy` | Those pages exist only on the target. Save them, or choose an empty target. `--force` erases the target first. |
+| `the source changed during the copy` | Stop other agents from writing, then run the same command again. |
+| `the target's setting <name> differs from the source` | The target already had this setting, or an older version copied it there. If the target holds nothing you need, run the command again with `--force`. |
+
 ## Known limits
 
 If the process is SIGKILLed in the instant between renaming the data dir and

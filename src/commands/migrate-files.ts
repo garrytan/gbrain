@@ -173,32 +173,33 @@ function isReadPolicyConfigKey(key: string): boolean {
  *   `copyMigrationPages` inserts `readable_by` pages) and sticky non-several `serves_since` /
  *   `serves_derived='one'` on reused `--force` targets.
  * - Rejects any other pre-existing target read-policy override that differs from source.
+ * Returns what differs, or null when files may be copied.
  */
-function hasTargetPolicyMismatch(
+function targetPolicyMismatchReason(
   sourceCfg: { ok: boolean; map: Map<string, string> },
   targetCfg: { ok: boolean; map: Map<string, string> },
-): boolean {
-  if (!sourceCfg.ok || !targetCfg.ok) return true;
+): string | null {
+  if (!sourceCfg.ok || !targetCfg.ok) return `the ${sourceCfg.ok ? 'target' : 'source'} config table cannot be read`;
   const sourceServes = servesPolicyFrom(Object.fromEntries(sourceCfg.map));
   const targetNowServes = servesPolicyFrom(Object.fromEntries(targetCfg.map));
-  if (sourceServes.several || targetNowServes.several) return true;
-  if (sourceServes.enforce && !targetNowServes.enforce) return true;
+  if (sourceServes.several || targetNowServes.several) return `the ${sourceServes.several ? 'source' : 'target'} serves several people`;
+  if (sourceServes.enforce && !targetNowServes.enforce) return `the source enforces ${REQUESTER_SCOPE_ENFORCE_KEY} and the target does not`;
 
   let targetHasRemotePrivacyKey = false;
   for (const [key, targetVal] of targetCfg.map) {
     if (key === HONOR_ALIASES_KEY || SERVES_POLICY_KEYS.has(key) || !isReadPolicyConfigKey(key)) continue;
     if (key === ACCESS_RESTRICTIONS_KEY && targetVal === '1') continue;
     if (REMOTE_PRIVACY_EXACT_KEYS.includes(key)) targetHasRemotePrivacyKey = true;
-    if (sourceCfg.map.get(key) !== targetVal) return true;
+    if (sourceCfg.map.get(key) !== targetVal) return `the target's setting ${key} differs from the source`;
   }
   if (
     targetHasRemotePrivacyKey
     && sourceCfg.map.get(ACCESS_RESTRICTIONS_KEY) === '1'
     && targetCfg.map.get(ACCESS_RESTRICTIONS_KEY) !== '1'
   ) {
-    return true;
+    return `the target does not have ${ACCESS_RESTRICTIONS_KEY} set as the source does`;
   }
-  return false;
+  return null;
 }
 
 async function resolveSchemaVersion(
@@ -664,7 +665,8 @@ export async function copyMigrationFiles(
   // copyMigrationConfig copies source's visibility.honor_aliases onto target afterwards,
   // so target can rely on privacy aliases only when BOTH source and target honor them.
   const targetEffectiveHonor = sourceHonor && targetHonor;
-  const targetPolicyMismatch = hasTargetPolicyMismatch(sourceCfg, targetCfg);
+  const targetPolicyReason = targetPolicyMismatchReason(sourceCfg, targetCfg);
+  const targetPolicyMismatch = targetPolicyReason !== null;
 
   const sourceHasFullAccess = hasFullAccessPageColumns(sourcePageCols);
   const targetHasFullAccess = hasFullAccessPageColumns(targetPageCols);
@@ -786,7 +788,7 @@ export async function copyMigrationFiles(
         code: 'target_read_guard_missing',
         reason: (row.__source_has_access_members === true || targetHasAccessMembers)
           ? 'source or target has enabled access_members rows that legacy migrate-engine does not migrate; refusing to copy file'
-          : `source multi-member policy or target read-policy config prevents safe file migration${targetSlug ? ` (slug ${targetSlug})` : ''}; refusing to copy file`,
+          : `source multi-member policy or target read-policy config prevents safe file migration: ${targetPolicyReason}${targetSlug ? ` (slug ${targetSlug})` : ''}; refusing to copy file`,
       });
       onRow?.();
       continue;

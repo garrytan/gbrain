@@ -47,6 +47,8 @@ import {
   verifyFilesParity,
   type MigrateSimpleTableResult,
 } from './migrate-files.ts';
+import { checkResumeTarget, filterRemainingMigrationPages, holdSamePages, manifestKey, planResume, readPageVersions, refreshCopiedConfig } from './migrate-resume.ts';
+export { filterRemainingMigrationPages };
 export { copyMigrationEventTimeline, copyMigrationNeedsRederive, copyMigrationFiles, type MigrateSimpleTableResult };
 
 interface MigrateOpts {
@@ -97,6 +99,10 @@ function getManifestPath(): string {
 
 export interface MigrateManifest {
   completed_slugs: string[];
+  /** The version of each completed page when it was copied (readPageVersions). Absent in manifests of older versions. */
+  page_versions?: Record<string, string>;
+  /** The settings an earlier run copied to the target. */
+  config_keys?: string[];
   target_engine: string;
   target_id?: string;
   schema_version?: number;
@@ -117,7 +123,7 @@ export function manifestMatchesTarget(manifest: MigrateManifest, targetId: strin
 }
 
 function makeManifestKey(sourceId: string, slug: string): string {
-  return sourceId === 'default' ? slug : `${sourceId}::${slug}`;
+  return manifestKey({ source_id: sourceId, slug });
 }
 
 function loadManifest(): MigrateManifest | null {
@@ -665,43 +671,6 @@ export interface MigratePageFailure {
  * never swallowed into the success count; it stays OUT of completed_slugs (a
  * resume retries it; every write is an upsert) and is returned in `failures`.
  */
-/**
- * Filter `allPages` down to pages still needing copy on resume.
- * For any v3 manifest entry whose slug differs from `normalizeSlug(slug)`
- * (legacy uppercase or non-NFC spelling), verify the exact stored spelling
- * exists on `targetEngine` before skipping: an older copier normalized the
- * target row while recording the source spelling in `completed_slugs`.
- */
-export async function filterRemainingMigrationPages(
-  targetEngine: BrainEngine,
-  allPages: readonly MigratePageRef[],
-  completedSet: ReadonlySet<string>,
-): Promise<MigratePageRef[]> {
-  const remaining: MigratePageRef[] = [];
-  const legacyCompleted: MigratePageRef[] = [];
-  for (const p of allPages) {
-    if (!completedSet.has(makeManifestKey(p.source_id, p.slug))) remaining.push(p);
-    else if (p.slug !== normalizeSlug(p.slug)) legacyCompleted.push(p);
-  }
-  if (legacyCompleted.length > 0 && typeof targetEngine.listAllPageRefs === 'function') {
-    const sourceKeys = new Set(allPages.map(p => makeManifestKey(p.source_id, p.slug)));
-    const existing = new Set(
-      (await targetEngine.listAllPageRefs()).map(r => makeManifestKey(r.source_id, r.slug)),
-    );
-    for (const p of legacyCompleted) {
-      if (existing.has(makeManifestKey(p.source_id, p.slug))) continue;
-      const normKey = makeManifestKey(p.source_id, normalizeSlug(p.slug));
-      if (existing.has(normKey) && !sourceKeys.has(normKey)) {
-        throw new Error(
-          `Incompatible migration resume: target already holds normalized slug "${normalizeSlug(p.slug)}" for source page "${p.slug}" (source "${p.source_id}") from an older copier. Re-run with --force to rebuild a clean target.`,
-        );
-      }
-      remaining.push(p);
-    }
-  }
-  return remaining;
-}
-
 export async function copyMigrationPages(
   sourceEngine: BrainEngine,
   targetEngine: BrainEngine,
@@ -709,6 +678,7 @@ export async function copyMigrationPages(
   manifest: MigrateManifest,
   rowCounts: PageCopyCounts,
   progress: ProgressReporter,
+  versions: ReadonlyMap<string, string> = new Map(),
 ): Promise<{ migrated: number; failures: MigratePageFailure[]; vanished: MigratePageRef[] }> {
   let migrated = 0;
   const failures: MigratePageFailure[] = [];
@@ -724,7 +694,9 @@ export async function copyMigrationPages(
         rowCounts.tags += counts.tags;
         rowCounts.timeline_entries += counts.timeline_entries;
         rowCounts.raw_data += counts.raw_data;
-        manifest.completed_slugs.push(makeManifestKey(page.source_id, page.slug));
+        const key = makeManifestKey(page.source_id, page.slug), version = versions.get(key);
+        manifest.completed_slugs.push(key);
+        if (version !== undefined) (manifest.page_versions ??= {})[key] = version;
         saveManifest(manifest);
         migrated++;
       }
@@ -1060,6 +1032,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       console.log('Previous migration was to a different target. Starting fresh.');
       manifest = null;
     }
+    if (manifest && !opts.force) ({ manifest, refusal: nonEmptyMessage } = await checkResumeTarget(sourceEngine, targetEngine, manifest));
     const resumingMatchingManifest = manifest !== null;
 
     const targetStats = await targetEngine.getStats();
@@ -1069,7 +1042,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       manifest = null;
     } else if (targetStats.page_count > 0 && !resumingMatchingManifest) {
       nonEmptyMessage = `Target brain is not empty (${targetStats.page_count} pages).`;
-    } else if (targetStats.page_count > 0 && resumingMatchingManifest) {
+    } else if (targetStats.page_count > 0 && resumingMatchingManifest && !nonEmptyMessage) {
       console.log(`Resuming previous migration: ${manifest!.completed_slugs.length} page(s) already copied.`);
     } else if (!resumingMatchingManifest) {
       const nonEmptyTable = await targetHasFactRows(targetEngine) ? 'facts' : await targetHasFileRows(targetEngine) ? 'files' : null;
@@ -1091,7 +1064,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   // migrations don't collide on same-slug-different-source pages. Pre-v0.32.8
   // entries were bare slugs; we keep treating those as default-source for
   // back-compat resume.
-  const completedSet = new Set(manifest?.completed_slugs || []);
+  let completedSet = new Set(manifest?.completed_slugs || []);
   if (!manifest) {
     manifest = {
       completed_slugs: [],
@@ -1149,7 +1122,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   let openLoopsResult: MigrateSimpleTableResult = { copied: 0, failed: [], table_missing: true };
   let loopSuppressionsResult: MigrateSimpleTableResult = { copied: 0, failed: [], table_missing: true };
   let filesResult: MigrateSimpleTableResult = { copied: 0, failed: [], table_missing: true };
-  let loopRowsFailed = 0, filesRowsFailed = 0, configSwitched = false;
+  let loopRowsFailed = 0, filesRowsFailed = 0, configSwitched = false, samePages = true;
   let configResult: { copied: number; skipped: string[] } = { copied: 0, skipped: [] };
   try {
     sourcesCopied = await copyMigrationSources(sourceEngine, targetEngine);
@@ -1158,14 +1131,17 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     // is read in the copy loop, so memory holds refs, not the whole brain.
     sourceStats = await sourceEngine.getStats();
     const allPages = await sourceEngine.listAllPageRefs();
-    pagesToMigrate = await filterRemainingMigrationPages(targetEngine, allPages, completedSet);
+    const versions = await readPageVersions(sourceEngine);
+    ({ pages: pagesToMigrate, unchanged: completedSet } = await planResume(targetEngine, manifest, allPages, versions));
+    saveManifest(manifest);
+    await refreshCopiedConfig(sourceEngine, targetEngine, manifest);
 
     console.log(`Migrating ${pagesToMigrate.length} pages (${allPages.length} total, ${completedSet.size} already done)...`);
 
     const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
     progress.start('migrate.copy_pages', pagesToMigrate.length);
 
-    ({ migrated, failures, vanished } = await copyMigrationPages(sourceEngine, targetEngine, pagesToMigrate, manifest!, rowCounts, progress));
+    ({ migrated, failures, vanished } = await copyMigrationPages(sourceEngine, targetEngine, pagesToMigrate, manifest!, rowCounts, progress, versions));
     progress.finish();
 
     if (vanished.length > 0) {
@@ -1243,8 +1219,13 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     // sync anchors, search settings, feature toggles. Those three still copy
     // as part of copy-all. The file-plane config (`~/.gbrain/config.json`)
     // is untouched by this — the newConfig flip below preserves it.
+    // The manifest remembers which settings came from the source, so a retry can bring them up to date (refreshCopiedConfig).
     console.log('Copying config rows...');
+    manifest.config_keys = (await readMigrationConfigRows(sourceEngine)).map((row) => row.key).filter((key) => !MIGRATE_CONFIG_ENGINE_LOCAL_KEYS.has(key));
+    saveManifest(manifest);
     configResult = await copyMigrationConfig(sourceEngine, targetEngine);
+    let canSwitch = failures.length === 0 && factsResult.failed.length === 0 && loopRowsFailed === 0 && filesRowsFailed === 0
+      && (samePages = await holdSamePages(sourceEngine, targetEngine));
 
     // Update local config. v0.37 fix wave: preserve existing file-plane
     // embedding/expansion/chat config across the engine migration; only
@@ -1264,7 +1245,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     // calls), before the flip and while autopilot is paused, so the new active brain starts sealed and its first sync
     // does not replace chunks. A page whose rebuild fails blocks the flip like a page that failed to copy.
     let projectionsFailed = 0;
-    if (failures.length === 0 && factsResult.failed.length === 0 && loopRowsFailed === 0 && filesRowsFailed === 0) {
+    if (canSwitch) {
       console.log('Rebuilding text projections on the target...');
       const drained = await drainProjections(targetEngine, { reasons: MIGRATION_PROJECTION_REASONS });
       projectionsFailed = drained.failed.length;
@@ -1275,7 +1256,9 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
         setCliExitVerdict(1);
       }
     }
-    if (failures.length === 0 && factsResult.failed.length === 0 && loopRowsFailed === 0 && filesRowsFailed === 0 && projectionsFailed === 0) {
+    canSwitch = canSwitch && projectionsFailed === 0 && (samePages = await holdSamePages(sourceEngine, targetEngine));
+    if (!samePages) setCliExitVerdict(1);
+    if (canSwitch) {
       const existingFile = (await import('../core/config.ts')).loadConfigFileOnly() ?? ({} as GBrainConfig);
       const newConfig: GBrainConfig = {
         ...existingFile,
@@ -1341,6 +1324,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       factsResult.failed.length > 0 ? `${factsResult.failed.length} fact row(s) failed` : '',
       loopRowsFailed > 0 ? `${loopRowsFailed} open-loop row(s) failed` : '',
       filesRowsFailed > 0 ? `${filesRowsFailed} file row(s) failed` : '',
+      samePages ? '' : 'the source and the target hold different pages',
     ].filter(Boolean).join('; ');
     console.log(`\nMigration completed with errors. ${parts}. See failure list above.`);
     console.log(`Config NOT switched — still using engine: ${config.engine}. Re-run \`gbrain migrate --to ${opts.targetEngine}\` to retry; already-copied pages resume via the manifest.`);
