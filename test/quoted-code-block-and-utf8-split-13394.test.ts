@@ -129,6 +129,60 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
     const truncatedArr = JSON.stringify([ATOM_EMPTY_ARRAY_CODE, ATOM_ORDINARY_CODE]).slice(0, 210);
     expect(parseLlmJson<unknown[]>(truncatedArr, { array: true })).toBeNull();
   });
+
+  test('D1: malformed outer array quoting code with nested [] is refused, never accepted as empty', () => {
+    const atomWithConcepts = { ...ATOM_ORDINARY_CODE, concepts: [] };
+    const malformedTrailingComma = `[${JSON.stringify(atomWithConcepts)},]`;
+    const malformedMissingComma = `[${JSON.stringify(atomWithConcepts)} ${JSON.stringify(atomWithConcepts)}]`;
+    for (const input of [malformedTrailingComma, fence(malformedTrailingComma), malformedMissingComma, fence(malformedMissingComma)]) {
+      expect(parseAtomsOutcome(input).ok).toBe(false);
+    }
+
+    const eventWithEmptyWho = { ...EVENT_ORDINARY_CODE, who: [] };
+    const malformedEvent = `[${JSON.stringify(eventWithEmptyWho)},]`;
+    expect(parseJudgeJson(malformedEvent)).toBeNull();
+    expect(parseJudgeJson(fence(malformedEvent))).toBeNull();
+  });
+
+  test('D2: prose or <think> code block quoting [] before the real answer never hides the answer', () => {
+    const validAtomJson = JSON.stringify([ATOM_ORDINARY_CODE]);
+    const validEventJson = JSON.stringify([EVENT_ORDINARY_CODE]);
+    const proseThenFenced = `The page quotes:\n${TICKS}ts\nconst seen = [];\n${TICKS}\n\n${fence(validAtomJson)}`;
+    const proseThenUnfenced = `The page quotes:\n${TICKS}ts\nconst seen = [];\n${TICKS}\n\n${validAtomJson}`;
+    const thinkCodeThenAnswer = `<think>It has ${TICKS}ts\nconst seen = [];\n${TICKS}</think>\n${validAtomJson}`;
+    const thinkEmptyFenceThenAnswer = `<think>First try:\n${fence('[]')}</think>\n${validAtomJson}`;
+
+    for (const input of [proseThenFenced, proseThenUnfenced, thinkCodeThenAnswer, thinkEmptyFenceThenAnswer]) {
+      const outcome = parseAtomsOutcome(input);
+      expect(outcome.ok).toBe(true);
+      if (outcome.ok) expect(outcome.atoms).toHaveLength(1);
+    }
+
+    expect(parseJudgeJson(`The page quotes:\n${TICKS}ts\nconst seen = [];\n${TICKS}\n\n${fence(validEventJson)}`)).toEqual([EVENT_ORDINARY_CODE]);
+    expect(parseJudgeJson(`<think>It has ${TICKS}ts\nconst seen = [];\n${TICKS}</think>\n${validEventJson}`)).toEqual([EVENT_ORDINARY_CODE]);
+    expect(parseJudgeJson(`<think>First try:\n${fence('[]')}</think>\n${validEventJson}`)).toEqual([EVENT_ORDINARY_CODE]);
+
+    // Honest empty fenced reply followed by a bracketed citation stays empty []
+    expect(parseAtomsOutcome(`${fence('[]')}\nNote: see [Source: notes/example]`)).toEqual({ ok: true, atoms: [] });
+    expect(parseJudgeJson(`${fence('[]')}\nNote: see [Source: notes/example]`)).toEqual([]);
+
+    // Malformed odd quote before a ts code block containing [] is refused, never empty []
+    const oddQuoteMalformed = `[{"title":"A","atom_type":"insight","body":"B","source_quote":"5" ${TICKS}ts\nconst seen = [];\n${TICKS}"}]`;
+    expect(parseAtomsOutcome(oddQuoteMalformed).ok).toBe(false);
+    expect(parseJudgeJson(oddQuoteMalformed)).toBeNull();
+  });
+
+  test('D3: parseLlmJson handles citation preamble, malformed trailing comma, and prose code before answer', () => {
+    const msgs = [{ speaker: 'Alice Example', timestamp: '2024-03-15T18:37:00Z', text: `${TICKS}ts\nconst seen = [];\n${TICKS}` }];
+    const withCitation = `Parsed [Source: chat]:\n${JSON.stringify(msgs)}`;
+    expect(parseLlmJson<unknown[]>(withCitation, { array: true })).toEqual(msgs);
+
+    const malformed = `[${JSON.stringify(msgs[0])},]`;
+    expect(parseLlmJson<unknown[]>(malformed, { array: true })).toBeNull();
+
+    const proseThenJson = `The transcript quotes:\n${TICKS}ts\nconst seen = [];\n${TICKS}\n\n${fence(JSON.stringify(msgs))}`;
+    expect(parseLlmJson<unknown[]>(proseThenJson, { array: true })).toEqual(msgs);
+  });
 });
 
 describe('PGLite end-to-end: quoted code block never tombstones page or drops atoms/events (#13394)', () => {

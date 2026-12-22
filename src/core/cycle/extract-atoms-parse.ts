@@ -62,17 +62,15 @@ export function parseAtomsOutcome(raw: string, stopReason?: string): AtomsParseO
 
 function parseAtomsText(raw: string): AtomsParseOutcome {
   const direct = parseAtomsOutcomeInner(raw);
-  if (direct.ok) return direct;
-  // Same reasoning-block hazard as the facts extractor: `indexOf('[')` below
-  // finds a bracket inside <think> when the model drafts its array while
-  // reasoning, so the parse fails and the page is halted. Ladder, not a
-  // pre-filter: raw first, stripped only on failure — and the ORIGINAL
-  // outcome is returned when the retry also fails, so error reasons are
-  // unchanged for non-reasoning models.
+  if (direct.ok && direct.atoms.length > 0) return direct;
+  // Same reasoning-block hazard as the facts extractor: a bracket or fenced `[]`
+  // inside <think> can either fail the parse or shadow real atoms after </think>.
+  // Ladder, not a pre-filter: raw first, stripped on failure or empty result —
+  // keeping the original outcome when the retry fails or adds no atoms.
   const stripped = stripReasoningBlocks(raw);
   if (stripped && stripped !== raw.trim()) {
     const retry = parseAtomsOutcomeInner(stripped);
-    if (retry.ok) return retry;
+    if (retry.ok && (!direct.ok || retry.atoms.length > 0)) return retry;
   }
   return direct;
 }

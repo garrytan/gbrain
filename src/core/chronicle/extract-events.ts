@@ -10,7 +10,7 @@
 // failure (no provider, provider error, refusal, truncation, unparseable
 // output) so none is ever recorded as a genuine no_events answer.
 import type { BrainEngine } from '../engine.ts';
-import { jsonReplyText, matchingCloseBracket } from '../llm-json.ts';
+import { jsonReplyText, matchingCloseBracket, stripReasoningBlocks } from '../llm-json.ts';
 import { maintenancePreflight } from '../persistence/prepared-maintenance.ts';
 import { parseConversation } from '../conversation-parser/parse.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
@@ -421,8 +421,7 @@ export function defaultJudge(engine: BrainEngine): ChronicleJudge {
  * The slice ends at the array's own closing bracket (`matchingCloseBracket`),
  * not the last `]` in the reply, so a citation after it cannot widen it.
  */
-export function parseJudgeJson(text: string): ChronicleEventProposal[] | null {
-  if (!text) return null;
+function parseJudgeJsonInner(text: string): ChronicleEventProposal[] | null {
   const s = jsonReplyText(text);
   const start = s.indexOf('[');
   const end = matchingCloseBracket(s, start);
@@ -433,4 +432,16 @@ export function parseJudgeJson(text: string): ChronicleEventProposal[] | null {
   } catch {
     return null;
   }
+}
+
+export function parseJudgeJson(text: string): ChronicleEventProposal[] | null {
+  if (!text) return null;
+  const direct = parseJudgeJsonInner(text);
+  if (direct !== null && direct.length > 0) return direct;
+  const stripped = stripReasoningBlocks(text);
+  if (stripped && stripped !== text.trim()) {
+    const retry = parseJudgeJsonInner(stripped);
+    if (retry !== null && (direct === null || retry.length > 0)) return retry;
+  }
+  return direct;
 }
