@@ -39,10 +39,10 @@ folder. The export needs free space for that copy and for the text itself, and a
 
 | Path | What it holds | Can gbrain import it? |
 |---|---|---|
-| `pages/<source>/` | Live pages as Markdown | Yes |
-| `owner-only-pages/<source>/` | Live pages that only the owner could read | Yes, but the mark is lost |
+| `pages/<source>/` | Live pages the brain proves others could read, as Markdown | Yes |
+| `owner-only-pages/<source>/` | Live pages that were private, or that nothing proves were not | Yes, after a look, see below |
 | `deleted-pages/<source>/` | Pages that had been deleted | Yes, but that brings them back |
-| `owner-only-deleted-pages/<source>/` | Deleted pages that only the owner could read | Yes, but that brings them back and the mark is lost |
+| `owner-only-deleted-pages/<source>/` | Deleted pages of the same two kinds | Yes, after a look, but that brings them back |
 | `records/<type>.jsonl` | Every record of the brain, one JSON object per line | No, for reading only |
 | `<folder>/_by-id/<source>/` | Pages of that folder that `gbrain import` would skip or save under another name, or that not every computer can store under their own name | One at a time, see below |
 | `backup-files/` | For a backup: the other files it held, such as the notes folder | Copy them where you want them |
@@ -66,6 +66,25 @@ If `pages/` holds other folders, each one except `_by-id` is a source. Register 
 gbrain sources add work --path ~/old-brain-export/pages/work --force
 gbrain import ~/old-brain-export/pages/work --source work
 ```
+
+### Pages in `owner-only-pages/`
+
+The script puts a page in `pages/` only when the brain proves that people you share it with could read it: the page, its source and
+everything it was made from are still in the brain, and none of them is private. Every other page goes to `owner-only-pages/`. Some of
+those were never private. For example, the page they were made from is gone, or their source had folder rules or notes from guests.
+`manifest.json` counts these under `pages.unproven`, and in `records/pages.jsonl` they have `"owner_only": "unknown"`. The pages known
+to be private have `"owner_only": true`.
+
+`gbrain import` does not know which folder a page came from. If nobody else reads the new brain, import the folder as it is. If
+someone does, look at each page first, and add the line `visibility: private` to the frontmatter of every page they must not see:
+
+```bash
+gbrain import ~/old-brain-export/owner-only-pages/default --source default
+```
+
+For another source, register it first, as above.
+
+### Pages in `_by-id/`
 
 `_by-id/` holds each page `gbrain import` would not take under its own name. The script asks the import's own checks. Most often
 the name has a colon, is in a folder named `build` or `skills`, or differs from another page only in upper and lower case.
@@ -95,16 +114,17 @@ again what still matters.
 Before you do, look at two labels on each line:
 
 - `status` on a fact or a take. Save it again as current only when this says `active`. `withdrawn_or_expired` means it was withdrawn,
-  replaced, past its end date or from a deleted page. `inactive` means the take had been replaced or closed. `unconfirmed` means the script could not tell, for example because the
-  page it was read from is gone; check it yourself.
+  replaced, past its end date or from a deleted page. `inactive` means the take had been replaced or closed. `unconfirmed` means the
+  script could not tell, because a page it names or something it was made from is gone or no longer current; check it yourself.
   `status_reason` says why.
-- `"owner_only": true` means people you share the brain with could not see it. `"owner_only": "unknown"` means the record
-  names a page, fact or take that is gone, a fact whose own page is gone, or none at all, so the script could not tell. Treat it as owner-only until you have read it. The same goes for
-  a fact whose `visibility` is `private`.
+- `owner_only` on every line. `false` means the brain proves that people you share it with could read the record. Only pages, facts, takes
+  and timeline entries can have it. `true` means they could not: the record, its source or something it was made from was private.
+  `"unknown"` means the script cannot prove either. Treat `true` and `"unknown"` as private until you have read the record.
 
-The label comes from the marks and source settings saved in the brain, including source settings a restore kept aside.
+The labels come from the marks, the source settings and the lineage saved in the brain, including source settings a restore kept aside.
+A page in `pages/` can still have private rows in its facts table. They are marked `private` there, and gbrain goes on hiding them.
 
-If you had limited folders or pages to some members, those rules come out only as JSON (`access_folder_rules.jsonl` and the files beside
+If you had limited folders to some members, those rules come out only as JSON (`access_folder_rules.jsonl` and the files beside
 it). Set them again before anyone else can read the new brain. Pages under `memory/members/` belong to one member each.
 
 A shadow copy does not say reliably which pages were owner-only. For one, the manifest says `"owner_only_unknown": true`, every

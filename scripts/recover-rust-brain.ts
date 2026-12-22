@@ -17,6 +17,9 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { parseMarkdown, serializePageToMarkdown } from '../src/core/markdown.ts';
 import type { Page } from '../src/core/types.ts';
 import { normalizeSlug } from '../src/core/utils.ts';
+import { isOwnerOnlySourceConfig } from '../src/core/access/owner-only.ts';
+import { MEMBER_PAGE_PREFIX, SCOPE_PAGE_SLUG } from '../src/core/access/principals.ts';
+import { isDerivationPrivate } from '../src/core/search/private-visibility.ts';
 import { isBackupArchiveFile, readBackupArchive, readBackupManifest } from '../src/core/backup/archive.ts';
 import { protectNewBackupPath } from '../src/core/backup/private-path.ts';
 import { isValidSourceId } from '../src/core/source-id.ts';
@@ -94,7 +97,7 @@ const INDEX_TYPES = 'D G I O R T U X j l o 3:02,03,05,06 A:02,04,09 B:63,67,6b,7
   + 'm:00,02,03,04,06,09,11,14,1a,1b,1c,21,22,25,26,27,29,30 r:03 t:03,05,07,08,0b,10 u ~:6b';
 
 /** Record type by key prefix in hex, one byte or two; null for an index entry. */
-const TYPES = new Map<string, string | null>();
+export const TYPES = new Map<string, string | null>();
 const tagHex = (tag: string): string => tag.charCodeAt(0).toString(16);
 for (const line of RECORD_TYPES.trim().split('\n')) {
   const [tag, ...types] = line.split(' ') as [string, ...string[]];
@@ -126,7 +129,8 @@ export interface RecoverSummary {
   /** The store does not say reliably which records are owner-only (every shadow copy, and a brain with a global mark), so every record is labelled owner-only. */
   owner_only_unknown: boolean;
   records: number;
-  pages: { live: number; owner_only: number; deleted: number; deleted_owner_only: number };
+  /** `unproven` counts the pages of both owner-only folders that are there only because nothing in the brain proves them public. */
+  pages: { live: number; owner_only: number; deleted: number; deleted_owner_only: number; unproven: number };
   /** Pages `gbrain import` would skip or save under another slug, so they are in `_by-id/` and have to be saved by hand. */
   pages_by_id: Array<{ id: number; source_id: string; slug: string; file: string }>;
   /** Records per type, one line each in records/<type>.jsonl. */
@@ -141,38 +145,41 @@ export interface RecoverSummary {
 interface StoreFormat { format_version: number; schema_version: number; brain_id: string }
 export const newSummary = (format: StoreFormat): RecoverSummary => ({
   export_version: EXPORT_VERSION, complete: false, format_version: format.format_version, schema_version: format.schema_version, brain_id: format.brain_id, shadow_copy: false, owner_only_unknown: false, records: 0,
-  pages: { live: 0, owner_only: 0, deleted: 0, deleted_owner_only: 0 }, pages_by_id: [], exported: {}, index_entries: 0, secrets_omitted: {}, unreadable: [],
+  pages: { live: 0, owner_only: 0, deleted: 0, deleted_owner_only: 0, unproven: 0 }, pages_by_id: [], exported: {}, index_entries: 0, secrets_omitted: {}, unreadable: [],
 });
 
 interface Body { generation: number; bytes: number | null }
 interface ManifestRow { pageId: number; genFrom: number; genTo: number | null; seq: number; region: string; sourceId: string; sha256: string; stagingId: string | null }
-/** What the export of one record needs from other records, read in a first pass. */
+/** Who may read a row: `public` only when the brain proves it, `private` when something in it says so, else `unknown`. */
+type Access = 'public' | 'private' | 'unknown';
+/** Everything a row depends on, itself included, taken together. `sound`: each row it depends on is in the brain, and none was deleted, withdrawn, set aside or queued. */
+interface Verdict { access: Access; sound: boolean }
+/** What the export of one record needs from other records, read in a first pass. A row is named `<table>/<id>`. */
 interface Context {
   slugs: Map<number, { source_id: string; slug: string }>;
-  /** Page id by `<source> NUL <slug>`. */
+  /** Page id by `<source> NUL <slug>`, of every page that has a record. */
   pageIds: Map<string, number>;
-  /** Every page that has a record. */
-  pages: Set<number>;
   deletedPages: Set<number>;
-  /** Pages the engine had set aside, and `<table>/<id>` of rows it had queued to be worked out again. */
+  /** Pages the engine had set aside, and rows it had queued to be worked out again. */
   quarantinedPages: Set<number>;
   rederive: Set<string>;
   /** The withdrawal ledger: the subjects withdrawn, by `<source> NUL <visibility> NUL <claim hash>`, and every `<source> NUL <visibility>` in it. */
   withdrawals: Map<string, string[]>;
   withdrawnFrom: Set<string>;
-  /** The pages a fact was derived from. */
-  factPages: Map<string, number[]>;
-  ownerOnly: (table: string, id: number | string) => boolean;
-  /** `<table>/<id>` of every page, fact and take, and the facts whose origin page is gone. Filled only when `anyOwnerOnly`. */
-  rows: Set<string>;
-  lostFacts: Set<number>;
-  ownerOnlySources: Set<string>;
-  /** The brain holds something owner-only, so a record this script cannot tie to its page or source says so. */
-  anyOwnerOnly: boolean;
-  /** The brain does not say which records are owner-only, so every one is labelled so. */
-  allOwnerOnly: boolean;
   /** The new names of a renamed or aliased page, by `<source> NUL <old slug>`. */
   renamedTo: Map<string, string[]>;
+  /** Every source, page, fact, take and timeline entry that has a record, by what it says about itself alone. */
+  rows: Map<string, Access>;
+  /** The rows each row depends on. One that is not in `rows` is gone. */
+  inputs: Map<string, string[]>;
+  /** Rows that were deleted, withdrawn, replaced, set aside or queued. */
+  stale: Set<string>;
+  marked: Set<string>;
+  /** The brain does not say which records are owner-only, so every one is labelled so. */
+  allOwnerOnly: boolean;
+  /** A record that could say who may read another one cannot be read, so nothing is proved public. */
+  unproven: boolean;
+  verdicts: Map<string, Verdict>;
   bodies: Map<number, Body>;
   manifest: Map<number, ManifestRow[]>;
 }
@@ -203,80 +210,133 @@ function keyParts(key: Buffer): string[] | null {
 
 const metadata = (table: RedbTable, name: string): Array<[string, Buffer]> => [...table.entries(Buffer.from(`M${name}`))].map(([key, value]) => [key.toString('utf8', 1), value]);
 
-/**
- * The old engine's owner-only rule (its owner_only.rs). A row is owner-only when it is marked, when its source is, when its
- * page is, when it is a page synthesized from an owner-only page, or when any row it was derived from is. A store with a
- * global mark does not say which rows are, and a shadow copy does not say it reliably (releases up to v0.60.789.0 dropped
- * marks from it): then every row is.
- */
-function readOwnerOnly(table: RedbTable, summary: RecoverSummary, ctx: Context): Context['ownerOnly'] {
-  const sources = ctx.ownerOnlySources, marks = metadata(table, 'owner_only_mark/').map(([key]) => key.slice('owner_only_mark/'.length)), sourceOf = new Map<string, string>(), inputs = new Map<string, string[]>();
-  summary.owner_only_unknown = marks.some(mark => mark.startsWith('global/')) || summary.shadow_copy;
-  const from = (row: string, input: string): void => addTo(inputs, row, input);
-  const each = (prefix: number[], read: (record: Record<string, any>) => void): void => { for (const [, value] of table.entries(Buffer.from(prefix))) { const record = parseRecord(value); if (record) read(record); } };
-  const readSource = (s: Record<string, any>): void => { if (s.config?.kind === 'imessage' || String(s.config?.owner_only) === 'true') sources.add(s.id); };
-  each([0x53], readSource);
-  // Source settings a restore kept aside count as well.
-  for (const [key, value] of table.entries(Buffer.from('Crestore.'))) if (key.toString().endsWith('.detached_execution')) parseRecord(value)?.sources?.forEach(readSource);
-  ctx.anyOwnerOnly = summary.owner_only_unknown || sources.size > 0 || marks.length > 0;
-  ctx.allOwnerOnly = summary.owner_only_unknown;
-  if (ctx.allOwnerOnly) return () => true;
-  if (!ctx.anyOwnerOnly) return () => false;
-  each([0x50], p => { ctx.rows.add(`pages/${p.id}`); sourceOf.set(`pages/${p.id}`, p.source_id); });
-  each([0x46, 0x01], f => {
-    const origin = originOf(ctx, f);
-    ctx.rows.add(`facts/${f.id}`); sourceOf.set(`facts/${f.id}`, f.source_id);
-    if (origin.lost || (f.source_markdown_slug && !f.source_markdown_slug.startsWith('memory/') && !ctx.pageIds.has(`${f.source_id}\0${f.source_markdown_slug}`))) ctx.lostFacts.add(f.id);
-    for (const page of [f.source_markdown_slug, f.entity_slug, ...origin.slugs]) { const id = ctx.pageIds.get(`${f.source_id}\0${page}`); if (id !== undefined) from(`facts/${f.id}`, `pages/${id}`); }
-  });
-  each([0x41, 0x01], t => { ctx.rows.add(`takes/${t.id}`); from(`takes/${t.id}`, `pages/${t.page_id}`); });
-  each([0x45], e => from(`timeline_entries/${e.id}`, `pages/${e.page_id}`));
-  each([0x4C], l => { if (l.link_source === 'concept-provenance' && l.link_type === 'synthesized_from') from(`pages/${l.from_page_id}`, `pages/${l.to_page_id}`); });
-  for (const [derived, id, input, inputId] of derivations(table)) from(`${derived}/${id}`, `${input}/${input === 'pages' ? pageOf(ctx, inputId) ?? inputId : inputId}`);
-  const marked = new Set(marks), known = new Map<string, boolean>();
-  const reaches = (start: string): boolean => {
-    const seen = new Set([start]);
-    for (const row of seen) {
-      if (known.get(row) || marked.has(row) || sources.has(sourceOf.get(row) ?? '')) return true;
-      for (const input of inputs.get(row) ?? []) seen.add(input);
-    }
-    return false;
-  };
-  return (name, id) => { const row = `${name}/${id}`, value = known.get(row) ?? reaches(row); known.set(row, value); return value; };
+const stricter = (a: Access, b: Access): Access => a === 'private' || b === 'private' ? 'private' : a === 'unknown' || b === 'unknown' ? 'unknown' : 'public';
+const pageRow = (ctx: Context, source: string, slug: string): string => `pages/${ctx.pageIds.get(`${source}\0${slug}`) ?? `${source}:${slug}`}`;
+/** The row an id in the lineage names. A page is named by its number, which the engine took with leading zeroes, or by `<source>:<slug>`. */
+function rowNamed(ctx: Context, table: string, id: string): string {
+  if (/^\d{1,18}$/.test(id)) return `${table}/${BigInt(id)}`;
+  const colon = id.indexOf(':');
+  return table === 'pages' && colon > 0 ? pageRow(ctx, id.slice(0, colon), id.slice(colon + 1)) : `${table}/${id}`;
+}
+/** The rows a page name stands for: the pages it was renamed to, and the page that holds the name now. */
+function rowsAt(ctx: Context, source: string, slug: string): string[] {
+  const renamed = ctx.renamedTo.get(`${source}\0${slug}`) ?? [];
+  return [...renamed, ...(renamed.length === 0 || ctx.pageIds.has(`${source}\0${slug}`) ? [slug] : [])].map(name => pageRow(ctx, source, name));
 }
 
-/** What each derived row was derived from: derived table, derived id, input table, input id. */
-const derivations = (table: RedbTable): string[][] => [...table.entries(Buffer.from([0x68, 0x0A]))].map(([key]) => key.toString('utf8', 2).split('\0'));
-/** The page an input id names: its number, or `<source>:<slug>`. */
-function pageOf(ctx: Context, input: string): number | undefined {
-  return /^\d{1,15}$/.test(input) ? Number(input) : ctx.pageIds.get(input.replace(':', '\0'));
+/** The names a page's frontmatter gives for what it was made from; null when a field has a form this script does not know. */
+function declaredOrigins(frontmatter: Record<string, any>): string[] | null {
+  const event = frontmatter.event?.depth, named = [frontmatter.derived_from, frontmatter.source_slug, event].filter(value => value != null).flat();
+  if (named.some(name => typeof name !== 'string' || !name) || (event == null && String(frontmatter.captured_via).startsWith('life-chronicle:'))) return null;
+  return named.map(name => name.replace(/\.md$/, ''));
+}
+
+/**
+ * Who may read each page, fact, take and timeline entry, and what each depends on. A row counts as public only when the brain
+ * proves it: the row, its source and everything it was made from are there, and none of them is private. The engine hid less
+ * (its owner_only.rs and facts/privacy.rs): it took a name it could not find for no reason to hide a row.
+ */
+function readAccess(table: RedbTable, ctx: Context, pages: Array<{ key: string; page: Record<string, any> }>): void {
+  const each = (prefix: number[], read: (record: Record<string, any>, key: Buffer) => void): void => { for (const [key, value] of table.entries(Buffer.from(prefix))) { const record = parseRecord(value); if (record) read(record, key); else ctx.unproven = true; } };
+  const isWord = (value: unknown): value is string => typeof value === 'string' && value !== '';
+  const row = (name: string, access: Access, source: unknown, inputs: string[]): void => {
+    ctx.rows.set(name, stricter(access, ctx.rows.get(name) ?? 'public'));
+    for (const input of [`sources/${source}`, ...inputs]) addTo(ctx.inputs, name, input);
+  };
+  const tighten = (name: string, access: Access): void => { const own = ctx.rows.get(name); if (own) ctx.rows.set(name, stricter(access, own)); };
+  const bySettings = (config: any): Access => isOwnerOnlySourceConfig(config) ? 'private' : config !== null && typeof config === 'object' && !config.guest ? 'public' : 'unknown';
+  each([0x53], (s, key) => { ctx.rows.set(`sources/${key.toString('utf8', 1)}`, bySettings(s.config)); });
+  // Source settings a restore kept aside count as well.
+  for (const [key, value] of table.entries(Buffer.from('Crestore.'))) if (key.toString().endsWith('.detached_execution')) {
+    const kept = parseRecord(value)?.sources;
+    if (Array.isArray(kept)) for (const s of kept) tighten(`sources/${s?.id}`, bySettings(s?.config)); else ctx.unproven = true;
+  }
+  // Notes of guests, and sources with folder rules: who may read those pages is not in the page.
+  for (const [key] of table.entries(Buffer.from('0'))) tighten(`sources/${key.toString('utf8', 1)}`, 'unknown');
+  for (const [key] of table.entries(Buffer.from('z'))) tighten(`sources/${key.toString('utf8', 2).split('\0')[0]}`, 'unknown');
+
+  for (const { key, page } of pages) {
+    const frontmatter = page.frontmatter, known = frontmatter !== null && typeof frontmatter === 'object' && key === `${page.source_id}\0${page.slug}`, origins = known ? declaredOrigins(frontmatter) : null;
+    const hidden = known && (isDerivationPrivate(page) || page.slug.startsWith(MEMBER_PAGE_PREFIX));
+    row(`pages/${page.id}`, hidden ? 'private' : origins && (frontmatter.visibility ?? 'world') === 'world' && !('quarantine' in frontmatter) ? 'public' : 'unknown', page.source_id, (origins ?? []).flatMap(slug => rowsAt(ctx, page.source_id, slug)));
+    if (page.deleted_at_us != null || ctx.quarantinedPages.has(page.id)) ctx.stale.add(`pages/${page.id}`);
+  }
+  each([0x46, 0x01], f => {
+    const holder = f.source_markdown_slug, ofMember = isWord(holder) && holder.startsWith(MEMBER_PAGE_PREFIX), ofScope = holder === SCOPE_PAGE_SLUG;
+    const names = [ofMember || ofScope ? null : holder, f.entity_slug, originOf(f)].filter(isWord).flatMap(slug => rowsAt(ctx, f.source_id, slug));
+    // With no page to go by, nothing shows that the fact may be read by others.
+    row(`facts/${f.id}`, f.visibility === 'private' || ofMember ? 'private' : f.visibility === 'world' && !ofScope && names.length > 0 ? 'public' : 'unknown', f.source_id, names);
+    if (f.consolidated_into != null) addTo(ctx.inputs, `takes/${f.consolidated_into}`, `facts/${f.id}`);
+    if (ownFactStatus(f, ctx, Date.now()).status !== 'active') ctx.stale.add(`facts/${f.id}`);
+  });
+  const sourceOfPage = (id: unknown): string | undefined => ctx.slugs.get(id as number)?.source_id;
+  // A connection read only the takes of the holders it was allowed, by default those of `world`.
+  each([0x41, 0x01], t => { row(`takes/${t.id}`, t.holder === 'world' ? 'public' : 'unknown', sourceOfPage(t.page_id), [`pages/${t.page_id}`]); if (t.active === false) ctx.stale.add(`takes/${t.id}`); });
+  each([0x45], e => row(`timeline_entries/${e.id}`, 'public', sourceOfPage(e.page_id), [e.page_id, ...(e.event_page_id == null ? [] : [e.event_page_id])].map(id => `pages/${id}`)));
+
+  each([0x4C], l => { if (l.link_source === 'concept-provenance' && l.link_type === 'synthesized_from') addTo(ctx.inputs, `pages/${l.from_page_id}`, `pages/${l.to_page_id}`); });
+  for (const [key] of table.entries(Buffer.from([0x68, 0x0A]))) {
+    const [derived, id, input, inputId, more] = key.toString('utf8', 2).split('\0');
+    addTo(ctx.inputs, rowNamed(ctx, derived!, id ?? ''), inputId === undefined || more !== undefined ? 'unreadable' : rowNamed(ctx, input!, inputId));
+  }
+  for (const { page } of pages) if ((page.type === 'atom' || page.type === 'question' || page.frontmatter?.synthesized_by != null) && ctx.inputs.get(`pages/${page.id}`)!.every(input => input.startsWith('sources/'))) tighten(`pages/${page.id}`, 'unknown');
+  // A page written from takes, a guest's note, and the page the owner kept it as.
+  for (const type of [[0x41, 0x03], [0x7E, 0x67], [0x7E, 0x70]]) for (const [key] of table.entries(Buffer.from(type))) {
+    if (key.length >= 10) tighten(`pages/${key.readBigUInt64BE(2)}`, 'unknown');
+    const [source, slug] = type[1] === 0x70 ? key.toString('utf8', 10).split('\0') : [];
+    if (slug) tighten(pageRow(ctx, source!, slug), 'unknown');
+  }
+}
+
+/** The verdict on a row: its own and that of everything it depends on, at any depth. */
+function verdictOn(ctx: Context, start: string): Verdict {
+  const known = ctx.verdicts.get(start);
+  if (known) return known;
+  let access: Access = ctx.allOwnerOnly ? 'private' : ctx.unproven ? 'unknown' : 'public', sound = true;
+  const seen = new Set([start]);
+  for (const name of seen) {
+    const earlier = ctx.verdicts.get(name);
+    access = stricter(access, ctx.marked.has(name) ? 'private' : earlier?.access ?? ctx.rows.get(name) ?? 'unknown');
+    sound &&= name === start ? ctx.rows.has(name) : ctx.rows.has(name) && !ctx.stale.has(name) && !ctx.rederive.has(name) && (earlier?.sound ?? true);
+    if (!earlier) for (const input of ctx.inputs.get(name) ?? []) seen.add(input);
+  }
+  const verdict = { access, sound };
+  ctx.verdicts.set(start, verdict);
+  return verdict;
 }
 
 function readContext(table: RedbTable, summary: RecoverSummary): Context {
   summary.shadow_copy = metadata(table, 'shadow_seed').length > 0;
-  const ctx: Context = { slugs: new Map(), pageIds: new Map(), pages: new Set(), deletedPages: new Set(), quarantinedPages: new Set(), rederive: new Set(), withdrawals: new Map(), withdrawnFrom: new Set(), factPages: new Map(),
-    ownerOnly: () => true, rows: new Set(), lostFacts: new Set(), ownerOnlySources: new Set(), anyOwnerOnly: false, allOwnerOnly: false, renamedTo: new Map(), bodies: new Map(), manifest: new Map() };
+  // A store with a global mark does not say which rows are owner-only, and a shadow copy does not say it reliably (releases up to v0.60.789.0 dropped marks from it).
+  const marks = metadata(table, 'owner_only_mark/').map(([key]) => key.slice('owner_only_mark/'.length)).filter(mark => mark !== 'held'), isRowMark = (mark: string): boolean => ROW_TYPES.has(mark.split('/')[0]!);
+  summary.owner_only_unknown = summary.shadow_copy || !marks.every(isRowMark);
+  const ctx: Context = { slugs: new Map(), pageIds: new Map(), deletedPages: new Set(), quarantinedPages: new Set(), rederive: new Set(), withdrawals: new Map(), withdrawnFrom: new Set(), renamedTo: new Map(),
+    rows: new Map(), inputs: new Map(), stale: new Set(), marked: new Set(), allOwnerOnly: summary.owner_only_unknown, unproven: false, verdicts: new Map(), bodies: new Map(), manifest: new Map() };
   for (const [key, value] of table.entries(Buffer.from('I'))) {
     const target = value.toString('utf8'), nul = target.indexOf('\0');
     if (key.length === 9 && nul > 0) ctx.slugs.set(Number(key.readBigUInt64BE(1)), { source_id: target.slice(1, nul), slug: target.slice(nul + 1) });
   }
-  for (const [id, page] of ctx.slugs) ctx.pageIds.set(`${page.source_id}\0${page.slug}`, id);
-  for (const [, value] of table.entries(Buffer.from('P'))) {
-    const page = parseRecord(value);
-    if (page) ctx.pages.add(page.id);
-    if (page?.deleted_at_us != null) ctx.deletedPages.add(page.id);
-    if (page?.frontmatter && 'quarantine' in page.frontmatter) ctx.quarantinedPages.add(page.id);
+  const pages: Array<{ key: string; page: Record<string, any> }> = [];
+  for (const [key, value] of table.entries(Buffer.from('P'))) {
+    const record = parseRecord(value);
+    if (!record) { ctx.unproven = true; continue; }
+    const { id, source_id, slug, type, frontmatter, deleted_at_us } = record;
+    pages.push({ key: key.toString('utf8', 1), page: { id, source_id, slug, type, frontmatter, deleted_at_us } });
+    ctx.slugs.set(id, { source_id, slug });
+    ctx.pageIds.set(`${source_id}\0${slug}`, id);
+    if (deleted_at_us != null) ctx.deletedPages.add(id);
+    if (frontmatter && 'quarantine' in frontmatter) ctx.quarantinedPages.add(id);
   }
-  for (const [key] of table.entries(Buffer.from([0x68, 0x0C]))) ctx.rederive.add(key.toString('utf8', 2).replace('\0', '/'));
+  for (const mark of marks) if (isRowMark(mark)) ctx.marked.add(rowNamed(ctx, mark.slice(0, mark.indexOf('/')), mark.slice(mark.indexOf('/') + 1)));
+  for (const [key] of table.entries(Buffer.from([0x68, 0x0C]))) { const [name, id] = key.toString('utf8', 2).split('\0'); ctx.rederive.add(rowNamed(ctx, name!, id ?? '')); }
   for (const [key] of table.entries(Buffer.from([0x74, 0x01]))) {
     const [source, visibility, subject, hash] = key.toString('utf8', 2).split('\0') as [string, string, string, string];
     addTo(ctx.withdrawals, `${source}\0${visibility}\0${hash}`, subject);
     ctx.withdrawnFrom.add(`${source}\0${visibility}`);
   }
-  for (const [derived, id, input, inputId] of derivations(table)) { const page = derived === 'facts' && input === 'pages' ? pageOf(ctx, inputId!) : undefined; if (page !== undefined) addTo(ctx.factPages, id!, page); }
   for (const [key, value] of table.entries(Buffer.from([0x6B, 0x01]))) { const [source, alias] = key.toString('utf8', 2).split('\0'), to = parseRecord(value)?.canonical_slug; if (to) addTo(ctx.renamedTo, `${source}\0${alias}`, to); }
   for (const [key] of table.entries(Buffer.from([0x6B, 0x06]))) { const [source, old, to] = key.toString('utf8', 2).split('\0'); addTo(ctx.renamedTo, `${source}\0${old}`, to!); }
-  ctx.ownerOnly = readOwnerOnly(table, summary, ctx);
+  readAccess(table, ctx, pages);
   for (const [key, value] of table.entries(Buffer.from([0x62, 0x05]))) {
     const state = parseRecord(value);
     if (state?.body_storage === 'segmented') ctx.bodies.set(Number(key.readBigUInt64BE(2)), { generation: state.body_generation, bytes: state.body_bytes ?? null });
@@ -319,88 +379,59 @@ export function claimHashes(claim: string): string[] {
 
 /** Sources whose facts name the page they were read from in the first word of `context` (its facts/privacy.rs). */
 const PAGE_EXTRACTION_SOURCES = ['mcp:put_page', 'sync:import', 'file_upload', 'code_import', 'hook:writeback', 'mcp:extract_facts'];
-/**
- * The page a fact was read from, under its written name and every name it was renamed to. `lost` when the brain has no page
- * under one of the new names, or under any name at all.
- */
-function originOf(ctx: Context, fact: Record<string, any>): { slugs: string[]; lost: boolean } {
-  const written = (/^(?:put_page|sync):(.*)$/s.exec(fact.source_session ?? '')?.[1] ?? (PAGE_EXTRACTION_SOURCES.includes(fact.source) ? trimSpaces(fact.context ?? '').split(' ')[0]! : '')).replace(/\.md$/, '');
-  if (!written) return { slugs: [], lost: false };
-  const renamed = ctx.renamedTo.get(`${fact.source_id}\0${written}`) ?? [], missing = (slug: string): boolean => !ctx.pageIds.has(`${fact.source_id}\0${slug}`);
-  return { slugs: [written, ...renamed], lost: renamed.some(missing) || (renamed.length === 0 && missing(written)) };
+/** The name of the page a fact was read from, as it was then; empty when it names none. */
+function originOf(fact: Record<string, any>): string {
+  return (/^(?:put_page|sync):(.*)$/s.exec(fact.source_session ?? '')?.[1] ?? (PAGE_EXTRACTION_SOURCES.includes(fact.source) ? trimSpaces(fact.context ?? '').split(' ')[0]! : '')).replace(/\.md$/, '');
 }
 
-/**
- * Whether a fact was still current, by the engine's own rules (its facts.rs): not expired, not in the withdrawal ledger, and not
- * from a page that was deleted, set aside or waiting to be read again. `unconfirmed` means this script cannot tell.
- */
-function factStatus(fact: Record<string, any>, ctx: Context, now: number): { status: string; status_reason?: string } {
+/** The status a fact has by its own record and the withdrawal ledger, by the engine's rules (its facts.rs). */
+function ownFactStatus(fact: Record<string, any>, ctx: Context, now: number): Status {
   if (fact.expired_at_us != null) return { status: 'withdrawn_or_expired', status_reason: 'withdrawn or replaced' };
   if (fact.valid_until_us != null && fact.valid_until_us <= now * 1000) return { status: 'withdrawn_or_expired', status_reason: 'past its end date' };
-  const page = (slug: unknown): number | undefined => typeof slug === 'string' ? ctx.pageIds.get(`${fact.source_id}\0${slug}`) : undefined;
-  const holder = fact.source_markdown_slug ?? '', entity = fact.entity_slug ?? null, entityPage = page(entity), scope = `${fact.source_id}\0${fact.visibility}`;
-  const nameOnly = entity !== null && !entity.includes('/') && (entityPage === undefined || ctx.deletedPages.has(entityPage));
-  const covers = (subject: string): boolean => holder.startsWith('memory/members/') ? subject === holder
-    : subject === '*' || subject === (entity ?? '*') || (holder === 'memory/scope' && subject === holder) || (nameOnly && !subject.startsWith('memory/members/') && subject !== 'memory/scope');
-  if (claimHashes(String(fact.fact)).some(hash => ctx.withdrawals.get(`${scope}\0${hash}`)?.some(covers))) return { status: 'withdrawn_or_expired', status_reason: 'withdrawn' };
-  const origin = originOf(ctx, fact), pages = [page(holder), entityPage, ...origin.slugs.map(page), ...ctx.factPages.get(String(fact.id)) ?? []].filter(id => id !== undefined);
-  if (pages.some(id => ctx.deletedPages.has(id))) return { status: 'withdrawn_or_expired', status_reason: 'from a deleted page' };
-  if (ctx.rederive.has(`facts/${fact.id}`) || pages.some(id => ctx.rederive.has(`pages/${id}`) || ctx.quarantinedPages.has(id))) return { status: 'unconfirmed', status_reason: 'its page was set aside or waiting to be read again' };
-  if (origin.lost) return { status: 'unconfirmed', status_reason: 'the page it was read from is not in the brain under that name' };
+  const scope = `${fact.source_id}\0${fact.visibility}`, holder = fact.source_markdown_slug ?? '', entity = fact.entity_slug ?? null, entityPage = ctx.pageIds.get(`${fact.source_id}\0${entity}`);
   if (ctx.withdrawnFrom.has(scope) && FOLDS_DIFFER.test(fact.fact)) return { status: 'unconfirmed', status_reason: 'its text has letters this script cannot compare with the withdrawal list' };
-  return { status: 'active' };
+  const nameOnly = entity !== null && !entity.includes('/') && (entityPage === undefined || ctx.deletedPages.has(entityPage));
+  const covers = (subject: string): boolean => holder.startsWith(MEMBER_PAGE_PREFIX) ? subject === holder
+    : subject === '*' || subject === (entity ?? '*') || (holder === SCOPE_PAGE_SLUG && subject === holder) || (nameOnly && !subject.startsWith(MEMBER_PAGE_PREFIX) && subject !== SCOPE_PAGE_SLUG);
+  return claimHashes(String(fact.fact)).some(hash => ctx.withdrawals.get(`${scope}\0${hash}`)?.some(covers)) ? { status: 'withdrawn_or_expired', status_reason: 'withdrawn' } : { status: 'active' };
 }
 
-const ROW_TYPES = new Set(['pages', 'facts', 'takes', 'timeline_entries']);
-/** The status of a take, by the rule for facts: its page must still be there, and neither set aside nor waiting to be read again. */
-function takeStatus(take: Record<string, any>, ctx: Context): { status: string; status_reason?: string } {
-  if (take.active === false) return { status: 'inactive' };
-  if (!ctx.pages.has(take.page_id) || ctx.deletedPages.has(take.page_id)) return { status: 'withdrawn_or_expired', status_reason: 'from a deleted page' };
-  if (ctx.quarantinedPages.has(take.page_id) || ctx.rederive.has(`takes/${take.id}`) || ctx.rederive.has(`pages/${take.page_id}`)) return { status: 'unconfirmed', status_reason: 'its page was set aside or waiting to be read again' };
-  return { status: 'active' };
+interface Status { status: string; status_reason?: string }
+/** Whether a fact or take was still current: by its own record, and then by everything it depends on. `unconfirmed` means this script cannot tell. */
+function statusOf(name: string, own: Status, ctx: Context): Status {
+  if (own.status !== 'active') return own;
+  const inputs = ctx.inputs.get(name) ?? [];
+  if (inputs.some(input => input.startsWith('pages/') && ctx.deletedPages.has(Number(input.slice(6))))) return { status: 'withdrawn_or_expired', status_reason: 'from a deleted page' };
+  if ([name, ...inputs].some(row => ctx.rederive.has(row) || ctx.quarantinedPages.has(Number(row.replace('pages/', ''))))) return { status: 'unconfirmed', status_reason: 'its page was set aside or waiting to be read again' };
+  if (!verdictOn(ctx, name).sound) return { status: 'unconfirmed', status_reason: 'something it was made from, or a page it names, is gone or no longer current' };
+  return own;
 }
+
+/** The types a label can call public: those the engine itself could mark owner-only. */
+const ROW_TYPES = new Set(['pages', 'facts', 'takes', 'timeline_entries']);
 
 /** Types whose record names its page only in the key: 8 bytes after the type. */
 const PAGE_KEYED = new Set(['page_body_derivations', 'page_body_state', 'page_embedding_budget', 'contextual_retrieval_state', 'salience', 'page_extraction', 'page_extraction_state', 'guest_marks', 'guest_promotions', 'page_label_guards']);
-/** Types whose record names a page by the third text part of its key. */
-const SLUG_KEYED = new Set(['page_aliases', 'slug_rename_history']);
 
 /** Facts about a record that live in other records, or that a reader of the JSON should not have to work out. */
-function labelsOf(kind: string, key: Buffer, parts: string[] | null, record: Record<string, any>, ctx: Context, now: number): Record<string, unknown> {
-  const labels: Record<string, unknown> = {}, refs: Array<[string, number]> = [];
+function labelsOf(kind: string, key: Buffer, record: Record<string, any>, ctx: Context, now: number): Record<string, unknown> {
+  const labels: Record<string, unknown> = {}, name = `${kind}/${record.id}`, named: string[] = [];
   if (kind === 'pages') labels.status = record.deleted_at_us == null ? 'live' : 'deleted';
-  if (kind === 'facts') Object.assign(labels, factStatus(record, ctx, now));
-  if (kind === 'takes') Object.assign(labels, takeStatus(record, ctx));
+  if (kind === 'facts') Object.assign(labels, statusOf(name, ownFactStatus(record, ctx, now), ctx));
+  if (kind === 'takes') Object.assign(labels, statusOf(name, record.active === false ? { status: 'inactive' } : ctx.rows.has(`pages/${record.page_id}`) ? { status: 'active' } : { status: 'withdrawn_or_expired', status_reason: 'from a deleted page' }, ctx));
   const pageAt = TYPES.has(key.toString('hex', 0, 1)) ? 1 : 2, keyed: Record<string, unknown> = PAGE_KEYED.has(kind) && key.length >= pageAt + 8 ? { page_id: Number(key.readBigUInt64BE(pageAt)) } : {};
   for (const [field, id] of Object.entries({ ...keyed, ...record })) {
-    const name = /^(?:(.+)_)?page_id$|^pageId$/.exec(field);
-    if (!name || typeof id !== 'number') continue;
-    labels[`${name[1] ?? 'page'}_slug`] = ctx.slugs.get(id)?.slug ?? null;
-    if (ctx.deletedPages.has(id)) labels[`${name[1] ?? 'page'}_deleted`] = true;
-    refs.push(['pages', id]);
+    const page = /^(?:(.+)_)?page_id$|^pageId$/.exec(field), row = /(?:^|_)(fact|take)_id$/.exec(field);
+    if (typeof id !== 'number' || !(page || row)) continue;
+    named.push(row ? `${row[1]}s/${id}` : `pages/${id}`);
+    if (!page) continue;
+    labels[`${page[1] ?? 'page'}_slug`] = ctx.slugs.get(id)?.slug ?? null;
+    if (ctx.deletedPages.has(id)) labels[`${page[1] ?? 'page'}_deleted`] = true;
   }
-  if (ctx.allOwnerOnly) return { ...labels, owner_only: true };
-  if (!ctx.anyOwnerOnly) return labels;
-  const source = kind === 'sources' ? record.id : record.source_id ?? record.sourceId ?? parts?.[0], also: Array<[string, number]> = ROW_TYPES.has(kind) ? [[kind, record.id]] : [];
-  // A page named by a slug the source does not have counts as one that is gone.
-  const pageNamed = (slug: string): [string, number] => ['pages', ctx.pageIds.get(`${source}\0${slug}`) ?? -1];
-  if (SLUG_KEYED.has(kind) && parts?.[2]) refs.push(pageNamed(parts[2]));
-  for (const [field, value] of kind === 'pages' || kind === 'facts' ? [] : Object.entries(record)) {
-    if (/(^|_)(fact|take)_id$/.test(field) && typeof value === 'number') refs.push([field.endsWith('fact_id') ? 'facts' : 'takes', value]);
-    if (/(^|_)slug$/.test(field) && typeof value === 'string' && value) refs.push(pageNamed(value));
-    // A list says what the record touched, not what it is about: it can only add a reason to hold the record back.
-    if (Array.isArray(value)) for (const item of value) {
-      if (typeof item === 'string' && /slugs$|^pages_updated$/.test(field)) also.push(pageNamed(item));
-      if (typeof item === 'number' && /(^|_)(page|fact|take)_ids$/.test(field)) also.push([`${/(page|fact|take)_ids$/.exec(field)![1]}s`, item]);
-    }
-  }
-  for (const part of parts?.slice(1) ?? []) { const named = pageNamed(part); if (named[1] !== -1) also.push(named); }
-  const fromOwnerOnly = ctx.ownerOnlySources.has(source) || [...ctx.ownerOnlySources].some(id => key.includes(`${id}\0`)), rows = [...refs, ...also];
-  if (fromOwnerOnly || rows.some(([name, id]) => ctx.ownerOnly(name, id))) labels.owner_only = true;
-  else if (kind === 'facts' ? ctx.lostFacts.has(record.id) : !['sources', 'pages'].includes(kind)
-    // With no page, fact or take to go by, with one that is gone, or with a fact whose own page is gone, nothing here shows whether the record repeats something owner-only.
-    && (refs.length === 0 || rows.some(([name, id]) => name !== kind && (!ctx.rows.has(`${name}/${id}`) || (name === 'facts' && ctx.lostFacts.has(id)))))) labels.owner_only = 'unknown';
-  return labels;
+  if (ROW_TYPES.has(kind)) { const { access } = verdictOn(ctx, name); return { ...labels, owner_only: access === 'public' ? false : access === 'private' ? true : access }; }
+  // What such a record repeats is not known for every type, so none is called public. It is private when its source, or a page, fact or take it names, is.
+  const sources = [kind === 'sources' ? record.id : undefined, key.toString('utf8', pageAt).split('\0')[0], ...Object.entries(record).filter(([field]) => /(^|_)source_id$|^sourceId$/.test(field)).map(([, value]) => value)];
+  return { ...labels, owner_only: ctx.allOwnerOnly || sources.some(source => ctx.rows.get(`sources/${source}`) === 'private') || named.some(row => verdictOn(ctx, row).access === 'private') || 'unknown' };
 }
 
 /** Writes all of `data`: one write call may take only part of it, on a full disk without an error. */
@@ -452,7 +483,7 @@ class Output {
   }
   /** Import skips a page with the `id:` line, title and text of another page of its source (src/core/import-identity.ts). */
   private isCopy(folder: string, source: string, path: string, text: string): boolean {
-    const page = parseMarkdown(text, path), identity = JSON.stringify([folder, source, page.frontmatter.id, page.title, page.compiled_truth, page.timeline]);
+    const page = parseMarkdown(text, path), identity = JSON.stringify([folder.includes('deleted'), source, page.frontmatter.id, page.title, page.compiled_truth, page.timeline]);
     if (typeof page.frontmatter.id !== 'string' || !page.frontmatter.id) return false;
     return this.identities.has(identity) || !this.identities.add(identity);
   }
@@ -486,7 +517,7 @@ function writeRecords(table: RedbTable, out: Output, summary: RecoverSummary): v
     const kind = known === 'access_member_links' && record && 'token_secret' in record ? 'shared_skill_token_secret' : known === 'store_metadata' && !/^[^\x00-\x1f]*$/.test(asText(value) ?? '\0') ? null : known;
     if (kind === undefined) { unreadable('unknown', key, 'this script does not know this record type', value); continue; }
     if (kind === null) { out.line('index-entries', JSON.stringify({ key_hex, value_base64: value.toString('base64') })); summary.index_entries++; continue; }
-    const parts = keyParts(key), labels = labelsOf(kind, key, parts, record ?? {}, ctx, now), credential = CREDENTIAL_TYPES.has(kind);
+    const parts = keyParts(key), labels = labelsOf(kind, key, record ?? {}, ctx, now), credential = CREDENTIAL_TYPES.has(kind);
     let text = kind === 'config' || kind === 'store_metadata' ? plainText(value) : value.length === 0 ? 'null' : isJson(value) && !value.includes(10) ? value.toString('utf8') : null;
     if (text === null) { unreadable(kind, key, 'the record is not in the form this script knows', value); continue; }
     if (credential) { text = text.replace(SECRET_FIELDS, `"$1":"${OMITTED}"`); count(summary.secrets_omitted, kind); }
@@ -501,13 +532,14 @@ function writeRecords(table: RedbTable, out: Output, summary: RecoverSummary): v
 }
 
 function exportPage(table: RedbTable, ctx: Context, out: Output, summary: RecoverSummary, key: Buffer, record: Record<string, any>): void {
-  const deleted = record.deleted_at_us != null, ownerOnly = ctx.ownerOnly('pages', record.id);
+  const deleted = record.deleted_at_us != null, { access } = verdictOn(ctx, `pages/${record.id}`), ownerOnly = access !== 'public';
   try {
     const body = ctx.bodies.has(record.id) ? segmentedBody(table, ctx, record.id) : { truth: record.compiled_truth, timeline: record.timeline };
     if (typeof body.truth !== 'string') throw new Error('the page has no body text');
     const page = { ...record, compiled_truth: body.truth, timeline: body.timeline ?? '' } as unknown as Page;
     const file = out.page(`${ownerOnly ? 'owner-only-' : ''}${deleted ? 'deleted-' : ''}pages`, record, overrides => serializePageToMarkdown(page, record.tags ?? [], { frontmatterOverrides: overrides }));
     if (file) summary.pages_by_id.push({ id: record.id, source_id: record.source_id, slug: record.slug, file });
+    if (access === 'unknown') summary.pages.unproven++;
     summary.pages[deleted ? ownerOnly ? 'deleted_owner_only' : 'deleted' : ownerOnly ? 'owner_only' : 'live']++;
   } catch (e) { summary.unreadable.push({ kind: 'page body', key_hex: key.toString('hex'), reason: `${record.slug}: ${(e as Error).message}` }); }
 }
@@ -517,16 +549,16 @@ It is private: it holds the full text of the brain and its settings.
 
 pages/<source>/             live pages as Markdown. Import them with: gbrain import <this folder>/pages/<source> --source <source>
                             Register each source other than default first.
-owner-only-pages/<source>/  ${s.owner_only_unknown ? 'every live page: this brain does not say reliably which pages are owner-only, so treat each as if it were.' : 'live pages that only the owner could read.'} Importing them drops that mark, so decide first who may read the new brain.
+owner-only-pages/<source>/  ${s.owner_only_unknown ? 'every live page: this brain does not say reliably which pages are owner-only, so treat each as if it were.' : `live pages that were private, or that nothing in the brain proves public${s.pages.unproven ? ` (${s.pages.unproven}, counting deleted ones)` : ''}. In records/pages.jsonl the first kind has owner_only true, the second unknown.`} Look at each before you import it: gbrain import does not know it was here. To keep a page from others, give its frontmatter the line visibility: private.
 deleted-pages/<source>/     pages that were deleted. Do not import them unless you want them back.
-owner-only-deleted-pages/<source>/  deleted pages that only the owner could read${s.owner_only_unknown ? ', or that may have been' : ''}.
+owner-only-deleted-pages/<source>/  deleted pages of the same two kinds.
 .../_by-id/<source>/        pages gbrain import cannot take under their own name${s.pages_by_id.length ? ` (${s.pages_by_id.length} here, listed in manifest.json under pages_by_id)` : ' (none here)'}. Save each one with: gbrain put '<slug>' --source <source> < <file>
 records/<type>.jsonl        every record as JSON, one per line, pages included, with every field and id the engine stored. gbrain cannot import these files.
 records/index-entries.jsonl lookup entries, counters and vectors, which repeat the records or are computed from them.
 backup-files/               only for a backup: the other files it held, such as the notes folder.
 manifest.json               the layout version, the record counts, what was left out or unreadable, and the size and SHA-256 of every file.
 
-Times ending in _us are microseconds since 1970. Save a fact again as current only when its status is active. A record with owner_only true, or unknown, may hold what only the owner could see.
+Times ending in _us are microseconds since 1970. Save a fact or a take again as current only when its status is active. owner_only is false only where the brain proves that others could read the record. Treat true and unknown as private until you have read it.
 More: ${DOCS} in the gbrain repository.
 `;
 
