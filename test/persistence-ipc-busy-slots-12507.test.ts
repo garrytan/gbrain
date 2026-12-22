@@ -14,6 +14,7 @@ import {
   requestPersistenceProjectionStatus, startPersistenceIpcServer, type PersistenceIpcBinding, type PersistenceIpcRequest,
 } from '../src/core/persistence/ipc.ts';
 import { OperationError, provesNotAdmitted } from '../src/core/ops/contract.ts';
+import { pendingReceiptOf, replayWhilePending } from '../src/core/persistence/write-wait.ts';
 
 const BRAIN = '10000000-0000-4000-8000-000000000001';
 const uuid = (n: number) => `20000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -124,6 +125,32 @@ test('an answer lost after admission is still unknown and is never sent again', 
   expect((error as PersistenceIpcTransportError).toJSON()).toMatchObject({ submission_status: 'unknown', request_id: uuid(1) });
   expect(dispatches).toBe(1);
 });
+
+test('a write admitted earlier keeps its pending receipt when its replay finds no room: never "nothing was written"', async () => {
+  const path = socketPath();
+  let holding = false;
+  const release: Array<() => void> = [];
+  bindings.push((await startPersistenceIpcServer(path, { brainId: BRAIN, dispatch: async request => {
+    if (request.params.request_id !== uuid(99)) { await new Promise<void>(resolve => release.push(resolve)); return {}; }
+    const pending = new OperationError('write_pending', 'The write is queued.', 'Read its receipt.');
+    pending.writeRequest = { request_id: uuid(99), state: 'queued', retry_after_ms: 50 } as never;
+    throw pending;
+  } }))!);
+  let others: Array<Promise<unknown>> = [];
+  const error = await replayWhilePending(async () => {
+    try { return await requestPersistenceOperation(path, write(99), 1_000); } finally {
+      if (!holding) {
+        holding = true;
+        others = Array.from({ length: PERSISTENCE_IPC_MAX_CONNECTIONS }, (_, i) => requestPersistenceOperation(path, write(i)));
+        while (release.length < PERSISTENCE_IPC_MAX_CONNECTIONS) await Bun.sleep(5);
+      }
+    }
+  }, 10_000).then(() => null, e => e);
+  for (const done of release) done();
+  await Promise.all(others);
+  expect(pendingReceiptOf(error)).toMatchObject({ request_id: uuid(99), state: 'queued' });
+  expect(provesNotAdmitted(error)).toBe(false);
+}, 20_000);
 
 test('a caller past the unread-frame slots reads the refusal even though its own frame is never read', async () => {
   const path = socketPath();

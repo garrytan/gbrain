@@ -11,7 +11,7 @@ import { parseMutationPrecondition } from '../core/persistence/preconditions.ts'
 import { isWriteReceipt } from '../core/persistence/types.ts';
 import { currentCliWriteWait } from '../core/persistence/write-wait.ts';
 import { maybeDelegateLocalOperation } from '../core/persistence/local-client.ts';
-import { withCommandNotices } from '../cli/op-notices.ts';
+import { captureOpNotice, withCommandNotices } from '../cli/op-notices.ts';
 import { resolveSourceId } from '../core/source-resolver.ts';
 import { callRemoteTool, unpackToolResult } from '../core/mcp-client.ts';
 import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
@@ -123,20 +123,19 @@ export async function runTakesMutation(engine: BrainEngine | (() => Promise<Brai
       const delegated = await maybeDelegateLocalOperation(operation, params, config, {
         brain: cli.brain, source: parsed.sourceId ?? null, timeoutMs: cli.timeoutMs ?? undefined,
       });
-      if (delegated.handled) {
-        const shown = withCommandNotices(operation, delegated.result, parsed.json, delegated.meta);
-        result = shown.result as Record<string, unknown>;
-        notices = shown.stderr;
-      }
+      if (delegated.handled) result = delegated.result as Record<string, unknown>;
       else {
         const connected = typeof engine === 'function' ? await engine() : engine;
         const { operations } = await import('../core/operations.ts');
         const op = operations.find(candidate => candidate.name === operation)!;
         result = await op.handler({ engine: connected, config: config ?? { engine: 'pglite' }, remote: false,
-          sourceId: await resolveSourceId(connected, parsed.sourceId ?? null), dryRun: false, writeWaitMs: currentCliWriteWait().waitMs,
+          sourceId: await resolveSourceId(connected, parsed.sourceId ?? null), dryRun: false, writeWaitMs: currentCliWriteWait().waitMs, emitNotice: captureOpNotice,
           logger: { info: message => console.error(message), warn: message => console.error(message), error: message => console.error(message) },
         }, params) as Record<string, unknown>;
       }
+      const shown = withCommandNotices(operation, result, parsed.json, delegated.handled ? delegated.meta : undefined);
+      result = shown.result as Record<string, unknown>;
+      notices = shown.stderr;
     }
     if (isWriteReceipt(result.write_request) && result.write_request.state !== 'committed') {
       const pending = new OperationError('write_pending', 'The take mutation has not committed.', `Retry the same arguments with --request-id ${requestId}.`);
@@ -187,28 +186,25 @@ export async function runTakesRebuild(engine: BrainEngine | (() => Promise<Brain
       brain: cli.brain, source: sourceId ?? null, timeoutMs: cli.timeoutMs ?? undefined,
     });
     let result: { source_id: string; pagesScanned: number; takesUpserted: number; warnings: string[] };
-    let notices: string | undefined;
-    if (delegated.handled) {
-      const shown = withCommandNotices('takes_rebuild', delegated.result, json, delegated.meta);
-      result = shown.result as typeof result;
-      notices = shown.stderr;
-    }
+    if (delegated.handled) result = delegated.result as typeof result;
     else {
       const connected = typeof engine === 'function' ? await engine() : engine;
       const { operations } = await import('../core/operations.ts');
       const op = operations.find(candidate => candidate.name === 'takes_rebuild')!;
       result = await op.handler({ engine: connected, config: config ?? { engine: 'pglite' }, remote: false,
-        sourceId: await resolveSourceId(connected, sourceId ?? null), dryRun: false,
+        sourceId: await resolveSourceId(connected, sourceId ?? null), dryRun: false, emitNotice: captureOpNotice,
         logger: { info: message => console.error(message), warn: message => console.error(message), error: message => console.error(message) },
       }, params) as typeof result;
     }
+    const shown = withCommandNotices('takes_rebuild', result, json, delegated.handled ? delegated.meta : undefined);
+    result = shown.result as typeof result;
     if (json) await writeStdoutFinal(`${JSON.stringify(result, null, 2)}\n`);
     else if (result.pagesScanned === 0) console.error(`No page ${slug} in source ${result.source_id}.`);
     else {
       for (const warning of result.warnings) console.error(`[takes rebuild] ${warning}`);
       console.log(`Rebuilt ${result.takesUpserted} take row(s) on ${slug} from its takes fence.`);
     }
-    if (notices) process.stderr.write(notices);
+    if (shown.stderr) process.stderr.write(shown.stderr);
     if (result.pagesScanned === 0 || result.warnings.length) setCliExitVerdict(1);
   } catch (error) {
     if (!await reportPersistenceCliError(error, json)) {

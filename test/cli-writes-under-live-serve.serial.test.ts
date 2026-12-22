@@ -26,7 +26,16 @@ interface Printed { code: string; fix?: { argv?: string[]; mcp?: unknown; next?:
 const notices = (stdout: string): Printed[] => (JSON.parse(stdout) as { notices?: Printed[] }).notices ?? [];
 /** A notice block with the lane's own page names taken out, so a served run compares with the cold run of the same command. */
 const block = (stderr: string, lane: string) => stderr.split('\n').filter(line => !line.startsWith('[gbrain] content-sanity')).join('\n').replaceAll(`-${lane}`, '');
-const run = async (lane: string) => ({
+const run = async (lane: string) => {
+  const writes = await noticed(lane);
+  const forgotten = String((JSON.parse(writes.rememberJson.stdout) as { id: unknown }).id);
+  return { ...writes,
+    takesAdd: await cli(['takes', 'add', `notes/append-${lane}`, '--claim', `Acme Example grows in ${lane}`, '--kind', 'take', '--who', 'people/alice-example']),
+    takesRebuild: await cli(['takes', 'rebuild', `notes/append-${lane}`]),
+    forget: await cli(['forget', forgotten, '--source', 'notes', '--reason', 'synthetic']),
+  };
+};
+const noticed = async (lane: string) => ({
   remember: await cli(['remember', '--fact', `Alice Example likes ${lane} tea`, '--entity', `people/alice-${lane}`, '--provenance', 'synthetic', '--source', 'notes']),
   rememberJson: await cli(['remember', '--fact', `Alice Example likes ${lane} coffee`, '--entity', `people/alice-${lane}`, '--provenance', 'synthetic', '--source', 'notes', '--json']),
   put: await cli(['put', `notes/put-${lane}`], `# Gate put ${lane}\n\n${JUNK}`),
@@ -72,6 +81,12 @@ describe('a CLI write the live serve runs prints what the same write prints with
       expect(served[name].exitCode).toBe(0);
       expect(cold[name].exitCode).toBe(0);
       expect(cold[name].stderr).toContain(name === 'remember' ? '[entity_page_missing]' : '[page_quarantined]');
+      expect(block(served[name].stderr, 'served')).toBe(block(cold[name].stderr, 'cold'));
+    });
+  }
+  for (const name of ['takesAdd', 'takesRebuild', 'forget'] as const) {
+    test(`${name}: the same stderr, notices included`, () => {
+      expect([served[name], cold[name]].map(r => r.exitCode === 0 || r.stderr)).toEqual([true, true]);
       expect(block(served[name].stderr, 'served')).toBe(block(cold[name].stderr, 'cold'));
     });
   }

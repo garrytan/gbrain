@@ -177,18 +177,23 @@ export function retryableNotAdmittedDelayMs(error: unknown): number | null {
 export async function replayWhilePending<T>(send: () => Promise<T>, waitMs: number,
   sleep: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms))): Promise<T> {
   const deadline = Date.now() + waitMs;
+  let admitted: unknown; // the last answer that carried a pending receipt
   for (;;) {
     try { return await send(); }
     catch (error) {
       const receipt = pendingReceiptOf(error);
       const remaining = deadline - Date.now();
       if (receipt) {
+        admitted = error;
         if (remaining <= 0) throw error;
         await sleep(Math.min(Math.max(receipt.retry_after_ms ?? 1000, 50), remaining));
         continue;
       }
       const notAdmittedDelay = retryableNotAdmittedDelayMs(error);
-      if (notAdmittedDelay === null || remaining <= 0 || notAdmittedDelay > remaining) throw error;
+      if (notAdmittedDelay === null || remaining <= 0 || notAdmittedDelay > remaining) {
+        // #12507: a replay the owner had no room for is refused as not admitted; the write itself was, and may still commit.
+        throw admitted !== undefined && provesNotAdmitted(error) ? admitted : error;
+      }
       await sleep(Math.max(notAdmittedDelay, 50));
     }
   }

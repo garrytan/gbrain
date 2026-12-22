@@ -370,7 +370,9 @@ export async function startPersistenceIpcServer(
             { fix: ownerVersionsFix() });
           if (request.kind === 'operation' && isPersistenceIpcMutation(request.operation)) mutation = { requestId: request.params.request_id as string };
           const result = request.kind === 'administration' ? await provider.administer!(request) : await provider.dispatch(request);
-          if (mutation && record(result) && isWriteReceipt(result.write_request)) mutation.receipt = result.write_request;
+          const wrapped = record(result) ? result[PERSISTENCE_META_KEY] ?? result[PERSISTENCE_ROOM_MARKED_KEY] : undefined;
+          const body = record(wrapped) ? wrapped.result : result;
+          if (mutation && record(body) && isWriteReceipt(body.write_request)) mutation.receipt = body.write_request;
           if (!socket.destroyed) socket.end(responseFrame({ version: 1, ok: true, result }));
         } catch (error) {
           // #6989: a write whose reply is too large to frame may have committed; the error carries its request ID (and
