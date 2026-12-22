@@ -3215,8 +3215,16 @@ used to have (`people/robert-example` was renamed, then someone else's page
 took that slug). Nothing records which of the two such a fact is about, so
 gbrain writes it to neither page, keeps it active and never moves it. The line
 gives the fact ids, and says how many an older version already wrote into the
-page's Facts table. Ask the user about each one, save it again with `remember`
-under the right page, then `forget` the old copy.
+page's Facts table. The same happens to a fact under a slug whose page was purged after
+another page had left that slug. Ask the user which page each fact is about:
+
+- **The page it is listed under:** save it there again with
+  `remember --replaces <fact id>`, reworded to name who it is about. The new fact
+  goes into the page's file and the old one is superseded in the same write.
+  Without the rewording `remember` answers that the fact is a duplicate and
+  nothing changes; do not forget the fact then, it is the only copy.
+- **Another page:** save it under that page, check that the reply gives another
+  fact id, then `forget` the old id.
 
 The maintenance cycle moves the plain cases itself, before it fills Facts
 tables: a database-only fact under a slug a page was renamed away from, or

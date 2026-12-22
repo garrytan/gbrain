@@ -474,9 +474,9 @@ const recall: Operation = {
       // exactly like the since-only arm: "what happened to this entity (or
       // in this session) since T" is a question about when the underlying
       // events occurred, not about when a batch extraction wrote the rows.
-      const { resolveEntitySlug } = await import('../entities/resolve.ts');
+      const { resolveEntityForCaller } = await import('../entities/resolve.ts');
       const resolvedLists = await Promise.all(factSources.map(async (src) => {
-        const entitySlug = entityParam ? ((await resolveEntitySlug(ctx.engine, src, entityParam)) ?? entityParam) : undefined;
+        const entitySlug = entityParam ? ((await resolveEntityForCaller(ctx.engine, src, entityParam, { excludePrivate }))?.slug ?? entityParam) : undefined;
         const rows = await readEntityFacts(ctx, src, entitySlug, MAX_SEARCH_LIMIT,
           s => ctx.engine.listFactsSince(src, since, { ...listOpts, eventTime: true, includeUndated: p.include_undated === true, entitySlug: s, sessionId: sessionParam ?? undefined }));
         return { slug: entitySlug, rows };
@@ -484,9 +484,9 @@ const recall: Operation = {
       ({ ambiguousEntity, mergedSources } = await namesakesOrMerge(ctx, entityParam ? await unlinkedNamesakes(ctx.engine, resolvedLists.map(l => l.rows.map(r => ({ ...r, entity_slug: l.slug ?? r.entity_slug })))) : null));
       rows = ambiguousEntity ? [] : mergeNewest(resolvedLists.map(l => l.rows), byEventTime);
     } else if (entityParam) {
-      const { resolveEntitySlug } = await import('../entities/resolve.ts');
+      const { resolveEntityForCaller } = await import('../entities/resolve.ts');
       const resolvedLists = await Promise.all(factSources.map(async (src) => {
-        const slug = (await resolveEntitySlug(ctx.engine, src, entityParam)) ?? entityParam;
+        const slug = (await resolveEntityForCaller(ctx.engine, src, entityParam, { excludePrivate }))?.slug ?? entityParam;
         return { slug, rows: await readEntityFacts(ctx, src, slug, MAX_SEARCH_LIMIT, s => ctx.engine.listFactsByEntity(src, s!, { ...listOpts, sessionId: sessionParam ?? undefined })) };
       }));
       ({ ambiguousEntity, mergedSources } = await namesakesOrMerge(ctx, await unlinkedNamesakes(ctx.engine, resolvedLists.map(l => l.rows.map(r => ({ ...r, entity_slug: l.slug }))))));

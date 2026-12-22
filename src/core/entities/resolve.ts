@@ -54,9 +54,12 @@ export interface EntityResolveOpts {
   minTrust?: TrustTier;
   suppressFlagged?: boolean;
   liveReadPolicy?: boolean;
+  /** #13121: whether a renamed page's current slug may answer for its old one. A refused one is treated as no record. */
+  acceptRename?: (slug: string) => boolean;
 }
 
 interface NormalizedResolveCtx {
+  acceptRename?: (slug: string) => boolean;
   beforeDate?: string;
   beforeDateInclusive?: boolean;
   excludePrivate: boolean;
@@ -111,6 +114,7 @@ function normalizeResolveOpts(opts?: EntityResolveOpts, defaultForCaller = true)
     minTrust,
     suppressFlagged,
     liveReadPolicy,
+    acceptRename: opts?.acceptRename,
     hasPolicy: Boolean(beforeDate || excludePrivate || minTrust || suppressFlagged || liveReadPolicy),
   };
 }
@@ -332,14 +336,18 @@ async function tryOrgDirVariant(engine: BrainEngine, source_id: string, raw: str
 
 /**
  * #13121: the live page a path-shaped slug was renamed or merged into (`slug_aliases`, the record `get_page` follows).
- * Callers try the slug's own live page first, so another page that took the slug since still wins. Null for a bare name,
- * a slug with no record, and a page gone or outside the caller's read policy.
+ * A live page that holds the slug now wins, also when the reference spells it in another case, and one the caller may
+ * not read hides the record: the slug names that page, not the one that left it. Null for a bare name, a slug with no
+ * record, and a page gone or outside the caller's read policy.
  */
 async function followSlugAliasWithCtx(engine: BrainEngine, source_id: string, trimmed: string, ctx: NormalizedResolveCtx): Promise<{ slug: string; type: string | null } | null> {
   if (!trimmed.includes('/')) return null;
-  const target = await readSlugRedirect(engine, source_id, [storedSlugForm(trimmed)]);
-  const [page] = target.length ? await canonicalPages(engine, source_id, target, ctx.retirementPrivacy, ctx) : [];
-  return page ?? null;
+  const slug = storedSlugForm(trimmed);
+  const target = await readSlugRedirect(engine, source_id, [slug]);
+  if (!target.length) return null;
+  const held = await engine.heldTargetPageLive(source_id, slug);
+  const [page] = await canonicalPages(engine, source_id, held ? [slug] : target, ctx.retirementPrivacy, ctx);
+  return page && (held || !ctx.acceptRename || ctx.acceptRename(page.slug)) ? page : null;
 }
 
 /** #13121: `followSlugAliasWithCtx` for local maintenance, which reads every page of the source. */
@@ -771,6 +779,16 @@ export async function resolveEntitySlugWithSource(
 
   const accented = await accentedSlugFallback(engine, source_id, trimmed, ctx);
   return accented ? { slug: accented, source: 'fallback_slugify' } : fallbackResult(trimmed);
+}
+
+/**
+ * `resolveEntitySlugWithSource` for a caller that may not read private pages (#13121): the slug it gave stands when a page
+ * holds it, and any other page answers only if the caller may read it, so a page it may not read is never named.
+ */
+export async function resolveEntityForCaller(engine: BrainEngine, source_id: string, raw: string, opts: Pick<EntityResolveOpts, 'excludePrivate' | 'acceptRename'>): Promise<ResolveResult | null> {
+  const page = await resolveEntitySlugWithSource(engine, source_id, raw, { acceptRename: opts.acceptRename });
+  return !opts.excludePrivate || page?.slug === exactSlugForm(referenceText(raw)) ? page
+    : resolveEntitySlugWithSource(engine, source_id, raw, { ...opts, forCaller: true });
 }
 
 function fallbackResult(trimmed: string): ResolveResult | null {

@@ -105,7 +105,7 @@ function item(entity: PagelessEntity, index: number, hash: string, last: boolean
 function detail(entity: PagelessEntity): string {
   const kept = entity.fenced ? `; ${entity.fenced} fenced fact(s) kept` : '';
   if (entity.class === 'rehome') return `${entity.ids.length} fact(s) move to ${entity.target}${kept}`;
-  if (entity.class === 'old_slug_reused') return `fact(s) ${entity.ids.join(', ')} saved before ${entity.target} took a slug another page used to have: not moved, ask the user which page each is about`
+  if (entity.class === 'old_slug_reused') return `fact(s) ${entity.ids.join(', ')} saved before ${entity.target} took a slug another page used to have: not moved, ask the user which page each is about, then follow docs/reference/repair-runbook.md#facts-rehome`
     + (entity.slug === entity.target && entity.fenced ? `; ${entity.fenced} already in this page's Facts table` : '');
   if (entity.class === 'fence_owned') return `${entity.fenced} fact(s), all page Facts table rows: kept as is`;
   return `${entity.ids.length} fact(s) kept: ${entity.class === 'ambiguous' ? 'more than one page answers' : entity.class === 'unverified' ? 'only a bare-name guess answers' : 'no page answers'}${kept}`;

@@ -6,7 +6,8 @@
  *    rename record. When another page has taken the old slug, nobody can tell which of the two such a fact is about, so
  *    it is written to neither, stays recallable, and doctor and `repair facts-rehome` list it.
  * 2. Fails when: a fact about one person lands in another person's page file, stays outside Git although an exact page
- *    exists, moves on an ambiguous name, or a remote caller learns the new slug of a page it may not read.
+ *    exists, moves on an ambiguous name, or a remote caller learns the new slug of a page it may not read; or when the
+ *    advice doctor gives for such a fact loses its only copy.
  * 3. Existing coverage: test/held-bare-name-move-gst2492.test.ts pins the move on a strict source for a bare name.
  * 4. Real seams: the operation handlers, the extract_facts phase and sync on a Git checkout, PGLite and Postgres.
  */
@@ -42,6 +43,8 @@ const head = (root: string, slug: string) => { try { return git(root, 'show', `H
 const call = (ctx: OperationContext, name: string, params: Record<string, unknown>) =>
   operationsByName[name]!.handler(ctx, { request_id: randomUUID(), ...params }) as Promise<Record<string, any>>;
 const remember = (ctx: OperationContext, fact: string, entity: string) => call(ctx, 'remember', { fact, entity, provenance: 'chat 2026-12-22' });
+const remove = async (ctx: OperationContext, slug: string, purge = false) => call(ctx, 'delete_page', { slug, ...(purge ? { purge } : {}),
+  expected_revision: (await ctx.engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision });
 const recalls = async (ctx: OperationContext, entity: string) => JSON.stringify(await call(ctx, 'recall', { entity }));
 const fact = async (engine: BrainEngine, claim: string) => (await engine.executeRaw<{ id: number; entity_slug: string; fenced: boolean }>(
   `SELECT id::int AS id, entity_slug, row_num IS NOT NULL AS fenced FROM facts WHERE fact = $1 AND expired_at IS NULL`, [claim]))[0]!;
@@ -60,18 +63,20 @@ async function renamedPage(engine: BrainEngine, root: string, front = '') {
   expect((await sync(engine, root)).renamed).toBe(1);
 }
 const upkeep = async (engine: BrainEngine) => { await settleManagedGitEffects(engine); const r = await runExtractFacts(engine, { sourceId: 'default' }); await settleManagedGitEffects(engine); return r; };
+const ROBERT = person('Robert Example', 'A different Robert, a dentist in Porto.');
 const rehomePreview = async (engine: BrainEngine) => ((await (await repairRunner(engine, { apply: false, logger }))
   .run('facts-rehome' as RepairKind, await resolveRepairScope(engine, 'default'), { explicit: true, sourceFlag: 'default' })) as unknown as { listing: Array<{ item: string; class: string; detail: string }> }).listing;
 
 for (const backend of testBackends()) describe(`[${backend}] a remembered fact is filed on the page its name means (#13121)`, () => {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
-  const managed = (run: (brain: ManagedBrain) => Promise<void>) => managedBrain(run, { databaseUrl, setup });
+  const managed = (run: (brain: ManagedBrain) => Promise<void>, before?: (engine: BrainEngine) => Promise<unknown>) =>
+    managedBrain(run, { databaseUrl, setup: async brain => { setup(brain); await before?.(brain.engine); } });
 
   test('a fact saved under the old slug goes to the renamed page, and stays there when another person takes the slug', () => managed(async ({ engine, ctx, root }) => {
     await renamedPage(engine, root);
     const claim = 'Bob Example is allergic to peanuts.';
     expect(await remember(ctx, claim, OLD)).toMatchObject({ entity_slug: NEW, page: NEW });
-    await call(ctx, 'put_page', { slug: OLD, content: person('Robert Example', 'A different Robert, a dentist in Porto.') });
+    await call(ctx, 'put_page', { slug: OLD, content: ROBERT });
     await upkeep(engine);
     expect(head(root, NEW)).toContain(claim);
     expect(head(root, OLD)).toContain('dentist');
@@ -95,7 +100,7 @@ for (const backend of testBackends()) describe(`[${backend}] a remembered fact i
 
     const unsure = 'Is allergic to peanuts.';
     const unsureId = await legacyFact(engine, unsure, OLD);
-    await call(ctx, 'put_page', { slug: OLD, content: person('Robert Example', 'A different Robert, a dentist in Porto.') });
+    await call(ctx, 'put_page', { slug: OLD, content: ROBERT });
     const own = 'Robert Example runs a clinic.';
     await remember(ctx, own, OLD);
     const run = await upkeep(engine);
@@ -143,7 +148,7 @@ for (const backend of testBackends()) describe(`[${backend}] a remembered fact i
     expect(await fact(engine, former)).toMatchObject({ entity_slug: 'robert-example', fenced: false });
 
     // Someone else's page takes the old slug: the fact saved by that name may be about either person.
-    await call(ctx, 'put_page', { slug: OLD, content: person('Robert Example', 'A different Robert, a dentist in Porto.') });
+    await call(ctx, 'put_page', { slug: OLD, content: ROBERT });
     const run = await upkeep(engine);
     expect(run.warnings.some(w => w.startsWith('FACT_NOT_FILED: robert-example'))).toBe(true);
     expect(await fact(engine, former)).toMatchObject({ entity_slug: 'robert-example', fenced: false });
@@ -186,6 +191,130 @@ for (const backend of testBackends()) describe(`[${backend}] a remembered fact i
     expect(await fact(engine, claim)).toMatchObject({ entity_slug: OLD, fenced: false });
   }), 240_000);
 
+  test('a remote recall under the old slug finds the caller\'s own fact and never names the private page', () => managed(async ({ engine, ctx, root }) => {
+    await renamedPage(engine, root, 'visibility: private\n');
+    const claim = 'Collects maps of old harbours.';
+    const remote = (sources: string[]) => ({ ...ctx, remote: true, transport: 'stdio', takesHoldersAllowList: ['world'], auth: { allowedSources: sources } }) as unknown as OperationContext;
+    await remember({ ...ctx, remote: true, transport: 'stdio', takesHoldersAllowList: ['world'] } as OperationContext, claim, OLD);
+    await engine.transaction(tx => withCoordinatedWrite(tx, ['team'], () => tx.executeRaw(
+      `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, source) VALUES ('team', $1, 'Rows at dawn.', 'fact', 'world', 'medium', 'chat')`, [OLD]), TEST_WRITE_ATTRIBUTION));
+    for (const extra of [{}, { question: 'Which harbours does he collect maps of?' }, { since: '2020-01-01', include_undated: true }]) {
+      const own = JSON.stringify(await call(remote(['default']), 'recall', { entity: OLD, ...extra }));
+      expect(own).toContain(claim);
+      expect(own).not.toContain('bob-example');
+      const both = JSON.stringify(await call(remote(['default', 'team']), 'recall', { entity: OLD, ...extra }));
+      expect(both).toContain('ambiguous_entity');
+      expect(both).not.toContain('bob-example');
+    }
+    // The owner reads the page's own facts and the ones still under its old slug, ranked or not.
+    expect(await recalls(ctx, OLD)).toContain(claim);
+    expect(JSON.stringify(await call(ctx, 'recall', { entity: OLD, question: 'Which harbours does he collect maps of?' }))).toContain(claim);
+  }, engine => engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('team', 'team')`)), 240_000);
+
+  test('a caller limited to some prefixes keeps the slug it gave when the renamed page is outside them', () => managed(async ({ engine, ctx, root }) => {
+    await renamedPage(engine, root);
+    git(root, 'mv', `${NEW}.md`, 'bob-example.md'); mkdirSync(join(root, 'clients')); git(root, 'mv', 'bob-example.md', 'clients/bob-example.md'); git(root, 'commit', '-qm', 'move');
+    expect((await sync(engine, root)).renamed).toBe(1);
+    const notices: unknown[] = [];
+    const fenced = { ...ctx, remote: true, transport: 'stdio', takesHoldersAllowList: ['world'], emitNotice: (n: unknown) => { notices.push(n); },
+      auth: { token: 't', clientId: 'fenced-agent', scopes: ['read', 'write'], boundSlugPrefixes: ['people/'] } } as unknown as OperationContext;
+    const saved = await remember(fenced, 'Collects maps of old harbours.', OLD);
+    expect(saved.entity_slug).toBe(OLD);
+    expect(JSON.stringify([saved, notices])).not.toContain('clients/');
+  }), 240_000);
+
+  test('a fact nobody can place stays out of every file when the page that took the slug is renamed too, or is purged', () => managed(async ({ engine, ctx, root }) => {
+    await renamedPage(engine, root);
+    const unsure = 'Is allergic to peanuts.';
+    await legacyFact(engine, unsure, OLD);
+    await call(ctx, 'put_page', { slug: OLD, content: ROBERT });
+    // A reference in another case names the page that holds the slug now, not the one that left it.
+    expect(await remember(ctx, 'Robert Example runs a clinic.', 'People/Robert-Example')).toMatchObject({ entity_slug: OLD, page: OLD });
+    await settleManagedGitEffects(engine);
+    await sync(engine, root);
+    const third = 'people/rob-example';
+    git(root, 'mv', `${OLD}.md`, `${third}.md`); git(root, 'commit', '-qm', 'rename again');
+    expect((await sync(engine, root)).renamed).toBe(1);
+    const own = 'Rob Example teaches on Fridays.';
+    const ownId = await legacyFact(engine, own, third);
+    const late = 'Sings in a choir.';
+    await legacyFact(engine, late, OLD);
+    const run = await upkeep(engine);
+    expect(run.warnings.join('\n')).toContain('old_slug_reused');
+    expect(await fact(engine, own)).toEqual({ id: ownId, entity_slug: third, fenced: true });
+    for (const text of [unsure, late]) {
+      expect(await fact(engine, text)).toMatchObject({ fenced: false });
+      expect(await recalls(ctx, OLD)).toContain(text);
+      for (const slug of [NEW, third]) expect(head(root, slug)).not.toContain(text);
+    }
+
+    // The slug's third holder leaves a fact behind and is purged: the older rename record does not own that fact.
+    await call(ctx, 'put_page', { slug: OLD, content: person('Robin Example', 'A third person, a pilot.') });
+    await remove(ctx, OLD, true);
+    const orphan = 'Flies a small plane.';
+    await legacyFact(engine, orphan, OLD);
+    await upkeep(engine);
+    expect(await fact(engine, orphan)).toMatchObject({ entity_slug: OLD, fenced: false });
+  }), 240_000);
+
+  test('a purged page\'s leftover fact does not follow an older rename of its slug', () => managed(async ({ engine, ctx, root }) => {
+    await renamedPage(engine, root);
+    await call(ctx, 'put_page', { slug: OLD, content: ROBERT });
+    const orphan = 'Is allergic to peanuts.';
+    await legacyFact(engine, orphan, OLD);
+    await remove(ctx, OLD, true);
+    await upkeep(engine);
+    expect(await fact(engine, orphan)).toMatchObject({ entity_slug: OLD, fenced: false });
+    expect(head(root, NEW)).not.toContain(orphan);
+  }), 240_000);
+
+  test('a deleted page merged away and written again as someone else does not take the older facts', () => managed(async ({ engine, ctx, root }) => {
+    await call(ctx, 'put_page', { slug: OLD, content: person('Bob Example', 'Notes.') });
+    await call(ctx, 'put_page', { slug: NEW, content: person('Bob Example', 'Notes.') });
+    await remove(ctx, OLD);
+    await seed(engine, `INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ('default', $1, $2, 'rename')`, [OLD, NEW]);
+    const unsure = 'Is allergic to peanuts.';
+    await legacyFact(engine, unsure, OLD);
+    await call(ctx, 'put_page', { slug: OLD, content: ROBERT, expected_revision: (await engine.readPageSnapshot(OLD, { sourceId: 'default', includeDeleted: true }))!.revision });
+    const own = 'Robert Example runs a clinic.';
+    await legacyFact(engine, own, OLD);
+    await upkeep(engine);
+    expect(head(root, OLD)).not.toContain(unsure);
+    expect(head(root, NEW)).not.toContain(unsure);
+    expect(await fact(engine, unsure)).toMatchObject({ entity_slug: OLD, fenced: false });
+    expect(head(root, OLD)).toContain(own);
+  }), 240_000);
+
+  test('the advice for a fact nobody can place files it on either page and keeps a copy', () => managed(async ({ engine, ctx, root }) => {
+    await renamedPage(engine, root);
+    const his = 'Is allergic to peanuts.', theirs = 'Plays the cello.';
+    const hisId = await legacyFact(engine, his, OLD), theirsId = await legacyFact(engine, theirs, OLD);
+    await call(ctx, 'put_page', { slug: OLD, content: ROBERT });
+    await upkeep(engine);
+    // About the page it is listed under: the same text is a duplicate, so the reworded fact replaces it in one write.
+    expect(Number((await call(ctx, 'remember', { fact: his, entity: OLD, visibility: 'private', provenance: 'chat 2026-12-22' })).id)).toBe(hisId);
+    await call(ctx, 'remember', { fact: 'Robert Example is allergic to peanuts.', entity: OLD, replaces: String(hisId), visibility: 'private', provenance: 'chat 2026-12-22' });
+    // About the other page: a new row there, then the old copy is forgotten.
+    const moved = await call(ctx, 'remember', { fact: theirs, entity: NEW, visibility: 'private', provenance: 'chat 2026-12-22' });
+    expect(Number(moved.id)).not.toBe(theirsId);
+    await call(ctx, 'forget', { id: String(theirsId) });
+    await upkeep(engine);
+    expect(head(root, OLD)).toContain('Robert Example is allergic to peanuts.');
+    expect(head(root, OLD)).not.toContain(theirs);
+    expect(head(root, NEW)).toContain(theirs);
+    expect(await recalls(ctx, NEW)).toContain(theirs);
+    expect(await rehomePreview(engine)).toEqual([]);
+  }), 240_000);
+
+  test('a one-word name is filed too, and a note with the same title does not stop it', () => managed(async ({ engine, ctx, root }) => {
+    const claim = 'Kofi parks in spot T6-3420.';
+    expect((await remember(ctx, claim, 'Kofi')).entity_slug).toBe('kofi');
+    await call(ctx, 'put_page', { slug: 'people/kofi', content: person('Kofi', 'Notes.') });
+    await call(ctx, 'put_page', { slug: 'notes/kofi-2026', content: '---\ntype: note\ntitle: Kofi\n---\n\nNotes.\n' });
+    expect((await upkeep(engine)).factsRehomed).toBe(1);
+    expect(head(root, 'people/kofi')).toContain(claim);
+  }), 240_000);
+
   test('an unmanaged source files old-slug and by-name facts into the page files too', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-13121-'));
     try {
@@ -201,7 +330,21 @@ for (const backend of testBackends()) describe(`[${backend}] a remembered fact i
           await engine.executeRaw(`INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ('default', $1, $2, 'rename')`, [OLD, NEW]);
           await legacyFact(engine, 'Bob Example plays the cello.', OLD);
           await legacyFact(engine, 'Kofi Example parks in spot T6-3420.', 'kofi-example');
+          // A second page the name fits is written between the check and the move: the fact stays.
+          await legacyFact(engine, 'Ama Example rows at dawn.', 'ama-example');
+          writeFileSync(join(root, 'people/ama-example.md'), person('Ama Example', 'Notes.'));
+          await importFromContent(engine, 'people/ama-example', person('Ama Example', 'Notes.'), { noEmbed: true });
+          let raced = false;
+          engine.executeRaw = (async (sql: string, params?: unknown[]) => {
+            if (!sql.includes('named.slugs') || !params?.includes('people/ama-example')) return Reflect.get(Object.getPrototypeOf(engine), 'executeRaw').call(engine, sql, params);
+            raced = true;
+            delete (engine as Partial<BrainEngine>).executeRaw;
+            await importFromContent(engine, 'companies/ama-example', '---\ntype: company\ntitle: Ama Example\n---\n\nNotes.\n', { noEmbed: true });
+            return engine.executeRaw(sql, params);
+          }) as typeof engine.executeRaw;
           expect((await runExtractFacts(engine, { sourceId: 'default' })).factsRehomed).toBe(2);
+          expect(raced).toBe(true);
+          expect(await fact(engine, 'Ama Example rows at dawn.')).toMatchObject({ entity_slug: 'ama-example', fenced: false });
           expect(readFileSync(join(root, `${NEW}.md`), 'utf8')).toContain('plays the cello');
           expect(readFileSync(join(root, 'people/kofi-example.md'), 'utf8')).toContain('T6-3420');
         } finally { await close(); }

@@ -8,7 +8,7 @@ import { isAbsolute } from 'node:path';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError, OperationError, verbError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
-import { enforceClientSlugFence, enforceSubagentSlugFence, federatedSearchScope, validatePageSlug } from '../ops/context.ts';
+import { enforceClientSlugFence, enforceSubagentSlugFence, federatedSearchScope, slugOutsideCallerFence, validatePageSlug } from '../ops/context.ts';
 import { hasScope } from '../scope.ts';
 import { isNullLikeEntity } from '../facts/write-single.ts';
 import { isFactWithdrawn, planFactWithdrawal } from '../facts/withdrawal.ts';
@@ -452,7 +452,7 @@ function callerCanReadWriteSource(ctx: OperationContext, sourceId: string): bool
 async function pageRenamedFromName(ctx: OperationContext, sourceId: string, key: string): Promise<string | null> {
   if (!ctx.emitNotice || key.includes('/')) return null;
   const [page, ...others] = await readSlugRedirect(ctx.engine, sourceId, NAME_KEY_PAGE_DIRS.map(dir => `${dir}/${key}`));
-  if (!page || others.length) return null;
+  if (!page || others.length || slugOutsideCallerFence(ctx, page)) return null;
   const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
   const found = await resolveEntitySlugWithSource(ctx.engine, sourceId, page, { excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote), forCaller: true });
   return found?.source === 'exact_page' && found.slug === page ? page : null;
@@ -527,21 +527,17 @@ function withRememberTarget<T>(row: WriteRequest, reply: () => T): T {
  * #7248: an explicit entity names its page. A reference with a folder keeps
  * the lenient resolution (an existing page, the page renamed away from that
  * slug, else that exact slug for a page not written yet), and a page this
- * caller may not read is never named: its fact keeps the slug it was given
- * (#13121); a folder-less one must resolve to exactly one readable
+ * caller may not read, or a new slug outside its write prefixes, is never
+ * named: its fact keeps the slug it was given (#13121); a folder-less one must resolve to exactly one readable
  * entity page by identity evidence, else the call is refused with the pages
  * it could mean instead of keying the fact under a bare slug no page carries.
  * A name no page resembles keeps its slugified key, as a fact about an entity
  * with no page yet always has.
  */
 async function resolveRememberEntity(ctx: OperationContext, sourceId: string, entity: string): Promise<{ slug: string }> {
-  const { entityReferenceCandidates, resolveEntitySlugWithSource, resolveStrictEntityReference } = await import('../entities/resolve.ts');
+  const { entityReferenceCandidates, resolveEntityForCaller, resolveEntitySlugWithSource, resolveStrictEntityReference } = await import('../entities/resolve.ts');
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
-  if (entity.includes('/')) {
-    const page = (await resolveEntitySlugWithSource(ctx.engine, sourceId, entity))!;
-    return !excludePrivate || page.source === 'exact_page' ? page
-      : (await resolveEntitySlugWithSource(ctx.engine, sourceId, entity, { excludePrivate, forCaller: true }))!;
-  }
+  if (entity.includes('/')) return (await resolveEntityForCaller(ctx.engine, sourceId, entity, { excludePrivate, acceptRename: slug => !slugOutsideCallerFence(ctx, slug) }))!;
   const strict = await resolveStrictEntityReference(ctx.engine, sourceId, entity, { sameName: true, excludePrivate, forCaller: true, wholeWordBasename: true });
   if (strict.slug !== null) return { slug: strict.slug };
   const candidates = await entityReferenceCandidates(ctx.engine, sourceId, entity, { excludePrivate, forCaller: true });

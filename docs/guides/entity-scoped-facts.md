@@ -117,7 +117,8 @@ entity, by its slug or by its bare name, into the page's Facts table and its
 file. A name two pages answer stays where it is, and recall by that name still
 finds the fact. An old slug of a renamed page names the renamed page, so a fact
 saved under it is filed there. If another page has taken the slug since, the
-slug names that page, and a fact saved before it did is written to neither:
+slug names that page, and a fact saved before it did is written to neither, also
+after that page is renamed or purged in turn:
 `gbrain doctor` and `gbrain repair facts-rehome` list it as `old_slug_reused`
 ([repair runbook](../reference/repair-runbook.md#facts-rehome)). When a bare
 name was a page's name before a rename, the notice names that page and asks

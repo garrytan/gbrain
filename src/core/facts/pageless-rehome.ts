@@ -33,16 +33,21 @@ export interface PagelessRehomeOutcome {
   failed: Array<{ key: string; error: unknown }>;
 }
 
+/** The one page `key` names now, or null. */
+async function pageFor(engine: BrainEngine, sourceId: string, key: string): Promise<string | null> {
+  const found = await heldFactTarget(engine, sourceId, key);
+  return found && 'slug' in found ? found.slug : null;
+}
+
 export async function rehomePagelessFacts(engine: BrainEngine, sourceId: string): Promise<PagelessRehomeOutcome> {
   const outcome: PagelessRehomeOutcome = { moved: [], undecided: [], failed: [] };
   if (await readOnlyCheckout(engine, sourceId)) return outcome;
   const managed = await managedPersistenceEnabled(engine);
   const ctx = { engine, config: { engine: engine.kind }, remote: false, sourceId } as OperationContext;
-  for (const { key, target, ids } of await listPagelessKeys(engine, sourceId)) {
-    if (isRuleSlug(key) || isRuleSlug(target)) continue;
+  for (const { key, pages, ids } of await listPagelessKeys(engine, sourceId)) {
     try {
-      const confirmed = await heldFactTarget(engine, sourceId, key);
-      if (!confirmed || !('slug' in confirmed) || confirmed.slug !== target) continue;
+      const target = await pageFor(engine, sourceId, key);
+      if (!target || !pages.includes(target) || isRuleSlug(key) || isRuleSlug(target)) continue;
       if (!managed && !await pageHasFile(engine, sourceId, target, {})) continue;
       const reused = await readReusedSlugFacts(engine, sourceId, target, ids);
       if (reused.size) outcome.undecided.push({ key, page: target, ids: [...reused] });
@@ -52,6 +57,7 @@ export async function rehomePagelessFacts(engine: BrainEngine, sourceId: string)
       if (!plan || 'warnings' in plan.fence || !plan.fence.assignments.length) continue;
       const movable = plan.fence.assignments.map(a => Number(a.id));
       const move = async (tx: BrainEngine) => {
+        if (await pageFor(tx, sourceId, key) !== target) return [];
         const taken = await readReusedSlugFacts(tx, sourceId, target, movable);
         return withTrustKeep(tx, ['facts'], () => rekeyPagelessFacts(tx, sourceId, key, target, movable.filter(id => !taken.has(id))));
       };
