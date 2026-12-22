@@ -245,16 +245,19 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       ...(dedupVetoed ? { dedup_vetoed: dedupVetoed } : {}),
       fact_ids: done.flatMap(item => item.outcome.fact_ids ?? []) };
   } };
+  const facts = (p.facts ?? []).map(({ original_entity_slug, ...frozen }) => ({
+    fact: { ...thawFact(frozen), embedding_model: frozen.embedding ? p.embedding?.model ?? null : null },
+    originalSubject: original_entity_slug ?? null,
+  }));
+  // #13259: asked before the page and its file are, and again under the lock, so a refusal for either keeps no purged claim.
+  const refusePurged = async (e: BrainEngine) => { if (p.replaced === 'skip') await assertGroupNotPurged(e, row.source_id, facts); };
+  await refusePurged(engine);
   const stored = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
   if (stored?.page.deleted_at || (stored?.page.id ?? null) !== row.page_id || (stored?.revision ?? null) !== (p.expected_revision ?? null)
     && (stored?.revision ?? null) !== await predecessorPartRevision(engine, row, p)) {
     throw factsRefusal('revision_conflict', FACTS_ENTITY_CHANGED_MESSAGE, row,
       `Entity page ${row.slug} changed or was deleted after these facts were admitted, so none were published.`);
   }
-  const facts = (p.facts ?? []).map(({ original_entity_slug, ...frozen }) => ({
-    fact: { ...thawFact(frozen), embedding_model: frozen.embedding ? p.embedding?.model ?? null : null },
-    originalSubject: original_entity_slug ?? null,
-  }));
   // writeSingleFact's opt-in: an unattributed row keeps its fallback entity slug, database-only.
   const fallback = (fact: { entity_slug: string | null }) => p.attribute_fallback === true && isHoldingSlug(row.slug)
     && fact.entity_slug !== null && fact.entity_slug !== row.slug;
@@ -384,7 +387,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       const stale = () => factsRefusal('revision_conflict', FACTS_DEDUP_CHANGED_MESSAGE, row,
         `A matching fact in source ${row.source_id} was added or retired before publication, so the deduplication decision for ${row.slug} is stale and none of these facts were published.`);
       // Every claim the request stores is asked first, left out or not: a purge refuses the group, and its text goes with it.
-      if (p.replaced === 'skip') await assertGroupNotPurged(tx, row.source_id, facts);
+      await refusePurged(tx);
       const corrected = settled.filter(claim => claim.reason === 'claim_replaced');
       const now = await managedSettledClaims(tx, row.source_id, [...corrected, ...entries], p);
       if (corrected.some((claim, i) => now[i]?.reason !== claim.reason)) throw stale();
