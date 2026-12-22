@@ -93,6 +93,7 @@ fn readers_never_see_a_mix_while_pages_are_saved_flushed_and_purged() {
     let still: Pages = (1000..1500).collect();
     let done = AtomicBool::new(false);
     std::thread::scope(|s| {
+        s.spawn(|| while !done.load(SeqCst) { index.read_ahead().unwrap() });
         for reader in 0..4_u64 {
             let (index, done, still, vector) = (&index, &done, &still, &vector);
             s.spawn(move || {

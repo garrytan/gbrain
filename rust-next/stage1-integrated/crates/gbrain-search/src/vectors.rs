@@ -263,6 +263,11 @@ impl Vectors {
         Ok(())
     }
 
+    /// `open` has read the other file.
+    pub fn read_ahead(&self) -> io::Result<()> {
+        self.vectors.read_ahead()
+    }
+
     /// Whether every file could be read, since `open`.
     pub fn whole(&self) -> bool {
         !self.damage.load(SeqCst)
