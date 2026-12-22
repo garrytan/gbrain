@@ -59,7 +59,7 @@ import { maintenancePreflight, submitDatabaseMaintenanceIntent, type Maintenance
 import { opError, OperationError } from '../ops/contract.ts';
 import { publishFenceGeneration, readFenceBlocks, takeRowIdentity, TAKE_FENCE_KIND, type FenceRead } from '../generations/fence.ts';
 import { takeFenceItems, takeItem, takePreimages } from '../generations/adapters/take-rows.ts';
-import { fenceTakeIdentity, takesFenceHeld, type StoredTakeRef } from '../generations/fence-evidence.ts';
+import { fenceTakeIdentity, highestTakeNumber, takesFenceHeld, type StoredTakeRef } from '../generations/fence-evidence.ts';
 
 export interface ExtractTakesOpts {
   /** Brain repo root. Required for source='fs'. */
@@ -77,6 +77,8 @@ export interface ExtractTakesOpts {
   rebuild?: boolean;
   /** db path: only pages of this source (default: every source holding the slug). */
   sourceId?: string;
+  /** db path: told of each renumbered take once its page is stored, so a run that fails later has still named it. */
+  onMoved?: (move: MovedTake) => void;
 }
 
 export interface ExtractTakesResult {
@@ -109,10 +111,10 @@ export interface ExtractTakesResult {
   writeGate?: GateTally;
 }
 
-export interface MovedTake { slug: string; from: number; to: number }
+export interface MovedTake { source_id: string; slug: string; from: number; to: number }
 
 /** What the person running a reconcile is told about a renumbered take: a command or a note that still has the old number means the fence row now. */
-export const movedTakeLine = ({ slug, from, to }: MovedTake) => `Take #${from} of ${slug} is now take #${to}: it is stored only in the database and a fence row has number ${from}. `
+export const movedTakeLine = ({ source_id, slug, from, to }: MovedTake) => `Take #${from} of ${slug}${source_id === 'default' ? '' : ` (source ${source_id})`} is now take #${to}: it is stored only in the database and a fence row has number ${from}. `
   + `Anything that still says #${from} now means that row.`;
 
 /**
@@ -148,22 +150,25 @@ async function unheldTakes(db: BrainEngine, pageId: number, candidates: number[]
   return candidates.filter(id => !held.has(id));
 }
 
-const STORED_TAKE_COLUMNS = 'id, row_num, claim, kind, holder, extract(epoch FROM GREATEST(created_at, updated_at))::float8 AS stored_at';
+const STORED_TAKE_COLUMNS = 'id, row_num, claim, kind, holder, extract(epoch FROM GREATEST(created_at, updated_at))::float8 AS stored_at, '
+  + 'GREATEST(created_at, updated_at) = (SELECT p.updated_at FROM pages p WHERE p.id = takes.page_id) AS with_page';
 
 /**
  * #13212: the stored takes the fence does not list as they are: `left` once were in it, `kept` never were. `moves` gives
- * each kept take whose number a fence row has a number that no take and no fence row of the page uses or reserves, neither
- * in the fence being read nor in the stored page: a write that replaces that page removes the takes of the rows it drops.
+ * each kept take whose number a fence row has a free number. A take more trusted than the page is not moved: it keeps its
+ * number, and the write guard leaves the fence row unwritten and asks the owner.
  */
-async function unlistedTakes(db: BrainEngine, page: { slug: string; source_id: string }, stored: readonly StoredTakeRef[], { takes, reservedRowNums }: ParseResult) {
+async function unlistedTakes(db: BrainEngine, page: { id: number; slug: string; source_id: string }, stored: readonly StoredTakeRef[], { takes, reservedRowNums }: ParseResult) {
   const listed = new Map(takes.map(t => [t.rowNum, fenceTakeIdentity(t)]));
   const rows = stored.filter(row => listed.get(Number(row.row_num)) !== takeRowIdentity(row));
-  const held = await takesFenceHeld(db, { sourceId: page.source_id, slug: page.slug, rows });
+  const held = await takesFenceHeld(db, { sourceId: page.source_id, slug: page.slug, rows, reserved: new Set(reservedRowNums) });
   const kept = rows.filter(row => !held.has(Number(row.id)));
-  const clashing = kept.filter(row => listed.has(Number(row.row_num)));
-  const storedPage = clashing.length ? await db.getPage(page.slug, { sourceId: page.source_id }) : null;
-  const current = storedPage ? (await readPageTakes(db, storedPage)).parsed : { takes: [], reservedRowNums: [] };
-  let last = Math.max(0, ...stored.map(row => Number(row.row_num)), ...listed.keys(), ...reservedRowNums, ...current.takes.map(t => t.rowNum), ...current.reservedRowNums);
+  let clashing = kept.filter(row => listed.has(Number(row.row_num)));
+  if (clashing.length) {
+    const trusted = await heldRows(db, 'takes', clashing.map(row => Number(row.id)), { writer: (await reconcileTier(db, page.id))?.tier, pending: true });
+    clashing = clashing.filter(row => !trusted.has(Number(row.id)));
+  }
+  let last = clashing.length ? Math.max(await highestTakeNumber(db, page), ...listed.keys(), ...reservedRowNums) : 0;
   return { left: rows.filter(row => held.has(Number(row.id))), kept, moves: clashing.map(row => ({ id: Number(row.id), from: Number(row.row_num), to: ++last })) };
 }
 
@@ -198,7 +203,7 @@ async function reconcileTakesGeneration(tx: BrainEngine, page: { id: number; slu
   if (kept.length) result.takesKept = (result.takesKept ?? 0) + kept.length;
   const move = async () => {
     if (!moves.length) return;
-    (result.takesMoved ??= []).push(...moves.map(({ from, to }) => ({ slug: page.slug, from, to })));
+    (result.takesMoved ??= []).push(...moves.map(({ from, to }) => ({ source_id: page.source_id, slug: page.slug, from, to })));
     if (!dryRun) await moveTakes(tx, page.id, moves, kept.map(row => Number(row.id)));
   };
   if (dryRun || warnings.length > 0) { await move(); return takes; }
@@ -352,7 +357,7 @@ export async function extractTakesFromFs(
  */
 export async function extractTakesFromDb(
   engine: BrainEngine,
-  opts: { slugs?: string[]; dryRun?: boolean; rebuild?: boolean; sourceId?: string } = {},
+  opts: { slugs?: string[]; dryRun?: boolean; rebuild?: boolean; sourceId?: string; onMoved?: (move: MovedTake) => void } = {},
 ): Promise<ExtractTakesResult> {
   const result: ExtractTakesResult = {
     pagesScanned: 0, pagesWithTakes: 0, takesUpserted: 0, warnings: [], failedFiles: [],
@@ -371,7 +376,10 @@ export async function extractTakesFromDb(
     return authorities.get(sourceId)!;
   };
 
+  let told = 0;
+  const tellMoves = () => { for (const move of result.takesMoved?.slice(told) ?? []) { told++; opts.onMoved?.(move); } };
   for (const { slug, source_id } of refs) {
+    tellMoves();
     result.pagesScanned++;
     const page = await engine.getPage(slug, { sourceId: source_id });
     if (!page) continue;
@@ -392,6 +400,7 @@ export async function extractTakesFromDb(
     }
     result.takesUpserted += await inPageTransaction(engine, dryRun, tx => reconcilePageTakes(tx, page, read, slug, rebuild, dryRun, result));
   }
+  tellMoves();
   return result;
 }
 
@@ -503,7 +512,8 @@ async function reextractCoordinated(
       return;
     } catch (error) {
       if (error instanceof OperationError && ['revision_conflict', 'page_not_found', 'page_identity_changed', 'write_pending'].includes(error.code)) {
-        result.warnings.push(`${slug}: TAKES_REEXTRACT_DEFERRED: the page changed or its request is still pending (${error.code}); rerun to extract it`);
+        result.warnings.push(`${slug}: TAKES_REEXTRACT_DEFERRED: the page changed or its request is still pending (${error.code}); rerun to extract it`
+          + (error.code === 'write_pending' ? `. Its request ${requestId} can still finish on its own: gbrain write-request ${requestId} --json shows the result, with any take it renumbered under takes_moved` : ''));
         return;
       }
       throw error;
@@ -562,6 +572,7 @@ export async function extractTakes(
     dryRun: opts.dryRun,
     rebuild: opts.rebuild,
     sourceId: opts.sourceId,
+    onMoved: opts.onMoved,
   });
 }
 

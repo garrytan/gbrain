@@ -103,8 +103,7 @@ async function phaseBBackfill(
     // index rebuilds with `gbrain takes rebuild <slug>`. The migration's job
     // is to get the table populated for upgrade-time doctor checks.
     const { extractTakes, movedTakeLine } = await import('../../core/cycle/extract-takes.ts');
-    const result = await extractTakes(engine, { source: 'db' });
-    for (const move of result.takesMoved ?? []) console.error(movedTakeLine(move));
+    const result = await extractTakes(engine, { source: 'db', onMoved: move => console.error(movedTakeLine(move)) });
 
     // v0.32 EXP-4 producer seam (codex review #4). Holder grammar validation
     // emits TAKES_HOLDER_INVALID warnings during fence parsing; capture them

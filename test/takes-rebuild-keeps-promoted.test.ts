@@ -13,6 +13,7 @@ import { extractTakes, type ExtractTakesResult } from '../src/core/cycle/extract
 import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { parseTakesFence, renderTakesFence } from '../src/core/takes-fence.ts';
+import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { withManagedFixtureWrite } from './helpers/managed-e2e-fixture-write.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
@@ -216,6 +217,43 @@ for (const backend of testBackends()) {
       await operationsByName.put_page!.handler({ engine, config: { engine: engine.kind }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false, sourceId: 'default' } as never,
         { slug: SLUG, content: `---\ntype: person\ntitle: Alice Example\n---\n${text}`, expected_revision: revision });
       expect({ takes: await takes(engine), linked: await linked(engine) }).toEqual(kept);
+    }), 180_000);
+
+    test('a moved take skips the numbers of a second takes section in the timeline, so removing that section keeps it', brain(async engine => {
+      const { revision } = (await engine.readPageSnapshot(SLUG, { sourceId: 'default' }))!;
+      await engine.putPage(SLUG, { type: 'person', title: 'Alice Example', compiled_truth: body([[1, SHIPS], [2, HIRES], [3, LEAVES]]), timeline: body([[4, CARRIED]]) });
+      expect(await rebuild(engine)).toMatchObject({ warnings: [], takesMoved: [{ from: 3, to: 5 }] });
+      const now = (await engine.readPageSnapshot(SLUG, { sourceId: 'default' }))!.revision;
+      expect(now).not.toBe(revision);
+      await operationsByName.put_page!.handler({ engine, config: { engine: engine.kind }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false, sourceId: 'default' } as never,
+        { slug: SLUG, content: `---\ntype: person\ntitle: Alice Example\n---\n${body([[1, SHIPS], [2, HIRES], [3, LEAVES]])}`, expected_revision: now });
+      expect({ takes: await takes(engine), linked: await linked(engine) }).toEqual({ takes: [[1, SHIPS], [2, HIRES], [3, LEAVES], [5, PROMOTED]], linked: 3 });
+    }), 180_000);
+
+    for (const target of ['by a rename', 'by the rebuild itself'] as const) test(`a take moved ${target} is kept when \`takes remove\` deleted one like it on the page before`, brain(async engine => {
+      const number = target === 'by a rename' ? 100001 : 4, listed = (rows: Array<[number, string]>) => body(rows).replaceAll(`${PROMOTED} | bet | world`, `${PROMOTED} | fact | self`);
+      const text = async (compiled_truth: string) => { await engine.createVersion(SLUG, { sourceId: 'default' }); await engine.putPage(SLUG, { type: 'person', title: 'Alice Example', compiled_truth, timeline: '' }); };
+      await text(listed([[1, SHIPS], [2, HIRES], [number, PROMOTED]]));
+      await rebuild(engine);
+      await operationsByName.takes_remove!.handler({ engine, config: { engine: engine.kind }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false, sourceId: 'default' } as never, { page_slug: SLUG, slug: SLUG, row_num: number });
+      if (target === 'by a rename') {
+        await engine.executeRaw('UPDATE takes SET row_num = $1, updated_at = clock_timestamp() WHERE row_num = 3', [number]);
+      } else {
+        const clash = listed([[1, SHIPS], [2, HIRES], [3, LEAVES]]);
+        await text(clash.replace('| 2 |', `| 1 | ${SHIPS} | bet | world | 0.6 |  | notes |\n| 2 |`));
+        expect((await rebuild(engine)).takesMoved).toMatchObject([{ from: 3, to: 5 }]);
+        await text(clash);
+      }
+      for (let i = 0; i < 2; i++) await rebuild(engine);
+      expect(await takes(engine)).toContainEqual([number === 4 ? 5 : number, PROMOTED]);
+      expect(await linked(engine)).toBe(3);
+    }), 180_000);
+
+    test('a take more trusted than its page keeps its number, and the section row that has it waits for the owner', brain(async engine => {
+      await engine.transaction(tx => withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw("UPDATE takes SET trust_tier = 'user_confirmed' WHERE row_num = 3")));
+      await edit(engine, [[1, SHIPS], [2, HIRES], [3, LEAVES]]);
+      for (let i = 0; i < 2; i++) expect((await rebuild(engine)).takesMoved).toBeUndefined();
+      expect({ takes: await takes(engine), linked: await linked(engine) }).toEqual({ takes: [[1, SHIPS], [2, HIRES], [3, PROMOTED]], linked: 3 });
     }), 180_000);
 
     test('the v0.28 backfill names the takes it renumbers', brain(async engine => {

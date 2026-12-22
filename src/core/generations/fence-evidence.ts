@@ -13,7 +13,9 @@ import { parseTakesFence, type ParsedTake } from '../takes-fence.ts';
 import { factRowIdentity, fenceOwnerKey, fenceRowKey, FACT_FENCE_KIND, takeRowIdentity, TAKE_FENCE_KIND } from './fence.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { bodyUnread, isSegmentedPage } from '../page-body/page-shape.ts';
+import { bodyBlocks } from '../page-body/segment-blocks.ts';
 import { segmentedFactsFenceView } from '../page-body/segment-facts.ts';
+import { parseTakesFenceBlocks } from '../page-body/segment-takes.ts';
 
 export interface FenceRowRef { id: number; row_num: number | null; fact: string; visibility: string }
 export interface FenceBody { id?: number | string | null; compiled_truth?: string | null; timeline?: string | null; body_storage?: string | null }
@@ -87,19 +89,21 @@ export async function factsFenceHeld(db: BrainEngine, input: { sourceId: string;
   return { held, complete };
 }
 
-export interface StoredTakeRef { id: number; row_num: number; claim: string; kind: string; holder: string; stored_at: number }
+/** `with_page`: the take was last written by the same write as the stored page. */
+export interface StoredTakeRef { id: number; row_num: number; claim: string; kind: string; holder: string; stored_at: number; with_page: boolean }
 
 /**
  * The ids of the stored takes `rows` the page's takes fence once held, at the same row number, claim, kind and holder: its
- * live take_fence generation, activated since the take was stored, recorded it, the stored page body holds it, or a body
- * that was replaced after the take was last written did. A generation older than the take recorded another one like it:
- * `takes_remove` deletes a take without a new generation. Any other take was stored in the database only, or its history
- * is gone or kept in segments: nothing shows that anyone removed it.
+ * live take_fence generation recorded it, the stored page body holds it, or a body that was replaced after the take was
+ * last written did. A take written together with the stored body is the body's row, whatever its claim says now. The
+ * generation does not count for a take stored after it or for a number in `reserved`: `takes_remove` deletes a take and
+ * reserves its number without a new generation, so the take there now may be another one. Any other take was stored in the
+ * database only, or its history is gone or kept in segments: nothing shows that anyone removed it.
  */
-export async function takesFenceHeld(db: BrainEngine, input: { sourceId: string; slug: string; rows: readonly StoredTakeRef[] }): Promise<Set<number>> {
-  const { sourceId, slug, rows } = input;
+export async function takesFenceHeld(db: BrainEngine, input: { sourceId: string; slug: string; rows: readonly StoredTakeRef[]; reserved: ReadonlySet<number> }): Promise<Set<number>> {
+  const { sourceId, slug, rows, reserved } = input;
   if (!rows.length) return new Set();
-  const keys = rows.map(row => ({ id: Number(row.id), key: fenceRowKey(Number(row.row_num), takeRowIdentity(row)) }));
+  const keys = rows.filter(row => !reserved.has(Number(row.row_num))).map(row => ({ id: Number(row.id), key: fenceRowKey(Number(row.row_num), takeRowIdentity(row)) }));
   const recorded = new Set((await db.executeRaw<{ id: number }>(`SELECT t.id FROM jsonb_to_recordset($4::text::jsonb) AS k(id bigint, key text)
       JOIN takes t ON t.id = k.id
       JOIN derived_generations g ON g.source_id = $1 AND g.kind = $2 AND g.owner_key = $3 AND g.state = 'live' AND g.created_at >= t.created_at
@@ -108,8 +112,8 @@ export async function takesFenceHeld(db: BrainEngine, input: { sourceId: string;
   let open = rows.map(row => ({ ...row, identity: takeRowIdentity(row) })).filter(row => !recorded.has(Number(row.id)));
   /** Reads one body for the takes that were already stored when it was replaced. */
   const read = (body: { compiled_truth?: string | null; timeline?: string | null }, replacedAt = Infinity) => {
-    const listed = new Set(parseTakesFence(`${body.compiled_truth ?? ''}\n${body.timeline ?? ''}`).takes.map(fenceTakeIdentity));
-    open = open.filter(row => row.stored_at >= replacedAt || !listed.has(row.identity));
+    const { takes } = parseTakesFence(`${body.compiled_truth ?? ''}\n${body.timeline ?? ''}`), listed = new Set(takes.map(fenceTakeIdentity));
+    open = open.filter(row => row.stored_at >= replacedAt || !(listed.has(row.identity) || (replacedAt === Infinity && row.with_page && takes.some(t => t.rowNum === Number(row.row_num)))));
   };
   const page = open.length ? await db.getPage(slug, { sourceId }) : null;
   if (page && !isSegmentedPage(page)) read(page);
@@ -120,6 +124,23 @@ export async function takesFenceHeld(db: BrainEngine, input: { sourceId: string;
   }
   const left = new Set(open.map(row => Number(row.id)));
   return new Set(rows.map(row => Number(row.id)).filter(id => !left.has(id)));
+}
+
+/**
+ * The highest take number in use on a page: its stored takes, the rows and reservations of the takes fence in either
+ * section of its stored body, and its live take_fence generation. A take moved to a number above it is not removed by the
+ * next write of the page, which drops the takes of every row that leaves the stored body, and no record of another take
+ * matches it. Any writer that moves a take to a page numbers it from here.
+ */
+export async function highestTakeNumber(db: BrainEngine, page: { id: number; slug: string; source_id: string }): Promise<number> {
+  const [row] = await db.executeRaw<{ highest: number }>(`SELECT GREATEST((SELECT max(row_num) FROM takes WHERE page_id = $1), (SELECT max(split_part(i.item_key, ':', 2)::int)
+      FROM derived_generations g JOIN derived_generation_items i ON i.generation_id = g.id
+     WHERE g.source_id = $2 AND g.kind = $3 AND g.owner_key = $4 AND g.state = 'live'), 0)::int AS highest`, [page.id, page.source_id, TAKE_FENCE_KIND, fenceOwnerKey(page.slug)]);
+  const stored = await db.getPage(page.slug, { sourceId: page.source_id });
+  const fences = !stored ? [] : isSegmentedPage(stored)
+    ? [await parseTakesFenceBlocks(bodyBlocks(db, page, { regions: ['truth'] }), page), await parseTakesFenceBlocks(bodyBlocks(db, page, { regions: ['timeline'] }), page)].map(read => read.parsed)
+    : [stored.compiled_truth, stored.timeline ?? ''].map(section => parseTakesFence(section));
+  return Math.max(Number(row!.highest), ...fences.flatMap(fence => [...fence.takes.map(t => t.rowNum), ...fence.reservedRowNums]));
 }
 
 /** takeRowIdentity of a fence row as the takes table stores it. */
