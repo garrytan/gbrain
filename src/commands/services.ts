@@ -230,7 +230,7 @@ async function run(sub: string, name: string, v: Values): Promise<{ doc: object;
     case 'clear-write': {
       const write = lostWrites().find(w => w.id === name);
       if (!write) throw usageError(`No change with an unknown result has the id ${name}.`, 'See them with gbrain services writes.');
-      await confirmed(`Did you check in ${write.service} whether the change ${write.client} made with ${write.tool} at ${write.at} is there? After this, agents may use ${write.tool} again.`, v);
+      await confirmed(`Did you open ${write.service} as ${write.account} and look for what ${write.client} changed with ${write.tool} around ${write.at}? After this, agents may use ${write.tool} again.`, v);
       await endWrite(write.id);
       return { doc: { cleared: write }, lines: [`Agents may use ${write.tool} of ${write.service} again. If the change is missing, ask the agent to make it again.`] };
     }

@@ -1,6 +1,6 @@
 # Connected services (`gbrain services`)
 
-Connect a service such as an issue tracker once, then choose which of your agents may read it. The login stays in GBrain's [credential vault](credential-vault.md). An agent gets the answers, never the key. It needs no brain and no database.
+Connect a service such as an issue tracker once, then choose which of your agents may use it, and for what. The login stays in GBrain's [credential vault](credential-vault.md). An agent gets the answers, never the key. It needs no brain and no database.
 
 **Say to your agent:** *"Connect our issue tracker at https://tracker.example/mcp and let Codex read issues"* (it runs the commands below and asks you before each one that gives access)
 
@@ -35,6 +35,25 @@ gbrain services serve --client codex
 
 Every tool gets the service's name in front, for example `tracker__list_issues`. To switch agents, add one more rule and the same command with the other name. The login stays where it is.
 
+## Let an agent change data
+
+A rule only allows reading until you name the tools that may change something:
+
+```bash
+gbrain services allow tracker --account work --client codex --tools list_issues,get_issue --writes create_issue
+```
+
+This replaces the agent's earlier rule for the service, so name everything it may use. The question you approve says `CHANGE DATA`. The agent's own approval still works: GBrain marks these tools as changing data, whatever the service says.
+
+**A change is sent once.** Before GBrain sends it, it writes a note to `~/.gbrain/service-writes.json`: the time, the agent and the tool, never the content. If the answer is lost, nobody knows whether the change happened. That tool then stops working on that account, for every agent, because an agent often repeats a request in other words. Reading and other tools go on. The message names the account, the tool and the time, so you know what to look for in the service.
+
+```bash
+gbrain services writes             # what has an unknown result
+gbrain services clear-write <id>   # after you looked in the service itself
+```
+
+GBrain can't stop a repeat when the service answered. If the service reports an error, or an agent asks for the same change again later, the agent decides, with your approval if it asks for one.
+
 ## Take access away
 
 | Command | What stops |
@@ -48,16 +67,17 @@ Each one works at the agent's next call. You don't have to restart anything.
 ## Rules
 
 - **A rule must match exactly:** person, brain, agent, service, account and tool. There are no wildcards. If the rules file (`~/.gbrain/services.json`) is damaged, no agent may use anything.
-- **Only reading.** A tool that the service doesn't mark as read-only is refused, even if a rule names it. The service decides what it marks, so name only tools you know.
+- **Reading unless you say otherwise.** A tool that the service doesn't mark as read-only is refused, unless you named it in `--writes`. The service decides what it marks, so name only tools you know.
 - **Several brains:** name one with `--brain`, in the rule and in the agent's command. GBrain doesn't guess from the folder or the environment.
 - **Several people:** `--user` keeps their rules apart. Without it, the rule belongs to `owner`.
 - **Approved addresses only:** HTTPS, on a public network, and never through a redirect. A key or login goes only to the address you saved it for. A key saved with `gbrain creds set` was saved for no address, so it isn't used here. A service on this computer may use `http://127.0.0.1`. An HTTP proxy set in the environment stops the call, because a proxy could send it elsewhere.
 - **Limits:** GBrain waits at most 15 seconds for a service to connect and list its tools, and takes at most 10 MB per answer.
-- **Nothing is sent twice.** If an answer is lost, the agent is told that the result is unknown.
+- **A service that doesn't answer** doesn't hold up the others. The agent sees a tool such as `tracker__unavailable` instead. Calling it tries again, and once the service answers, its tools come back without a restart. An agent that ignores such updates needs a restart.
+- **GBrain never repeats a call by itself.** If an answer is lost, the agent is told that the result is unknown.
 - **Renewing:** when a login is about to run out, one agent renews it and the others wait. If GBrain is stopped in the middle of that, some services require a new login.
 
-**What it doesn't protect against:** `--client` is a label from the agent's own configuration. It stops an agent from getting another agent's access by mistake. It doesn't stop a hostile program that runs under your account, because that program can use another label, answer the questions above with `--yes`, or read the vault file itself. Use a separate account on the computer for that.
+**What it doesn't protect against:** `--client` is a label from the agent's own configuration. It stops an agent from getting another agent's access by mistake. It doesn't stop a hostile program that runs under your account, because that program can use another label, answer the questions above with `--yes`, clear a note, or read the vault file itself. Use a separate account on the computer for that.
 
-Only `add`, `login` and `allow` ask first, because they give access. The first login changes the vault file to a format that GBrain versions without per-account logins refuse to open.
+Only `add`, `login`, `allow` and `clear-write` ask first, because they give access. The first login changes the vault file to a format that GBrain versions without per-account logins refuse to open.
 
 `gbrain services list --json` shows services, logins and rules without any secret. Every refusal has a [code](error-codes.md) and the next step.

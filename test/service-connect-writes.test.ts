@@ -37,9 +37,11 @@ describe('service connect writes', () => {
     open.push(c);
     return { c, pid: transport.pid! };
   }
+  let said: string;
   async function call(c: Client, name: string, args: Record<string, unknown>, signal?: AbortSignal) {
     const r = await c.callTool({ name, arguments: args }, undefined, { signal });
-    const body = JSON.parse((r.content as Array<{ text: string }>)[0].text);
+    said = (r.content as Array<{ text: string }>)[0].text;
+    const body = JSON.parse(said);
     return r.isError ? body.code as string : body as Record<string, unknown>;
   }
   const create = (c: Client, title: string, signal?: AbortSignal) => call(c, 'tracker__create_issue', { title }, signal);
@@ -92,8 +94,10 @@ describe('service connect writes', () => {
     tracker.setMode('drop_after_call');
     const claude = await connect('claude-code');
     expect(await create(claude.c, 'Private title')).toBe('service_result_unknown');
+    expect(said).toContain('Tell the owner what create_issue was going to change, and ask them to look for it in tracker as work.');
     tracker.setMode('ok');
     expect(await create(claude.c, 'Private title')).toBe('service_write_unconfirmed');
+    expect(said).toMatch(/open tracker as work, look for what create_issue changed around 20/);
     const codex = await connect('codex');
     expect(await create(codex.c, 'Private title')).toBe('service_write_unconfirmed');
     expect(await create(codex.c, 'The same thing in other words')).toBe('service_write_unconfirmed');

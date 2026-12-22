@@ -1,10 +1,10 @@
 /**
  * GBrain Connect: an MCP server for one client that relays the tools its owner
  * granted it: read-only ones, and ones that change data if the owner named them
- * as such. The saved credential is added on the way
- * out and never reaches the client. There is no database, no listener and no
- * second credential store: grants come from grants.ts, secrets from the
- * credential vault, and each harness starts its own process.
+ * as such. The saved credential is added on the way out and never reaches the
+ * client. There is no database, no listener and no second credential store:
+ * grants come from grants.ts, secrets from the credential vault, and each
+ * harness starts its own process.
  *
  * Every request re-reads the grant and the credential, opens its own connection
  * and closes it, so the key is never used outside a call. A tools/call is sent at
@@ -211,7 +211,7 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
           throw agentRefusal('service_refused', `${service.name} refused the call: ${withoutSecret(e.message, secret)}`, 'Check the arguments.');
         }
         if (notRun(e)) throw agentRefusal('service_unavailable', `${service.name} did not accept the call.`, 'Try again later. If it keeps failing, ask the owner to check the login.');
-        throw agentRefusal('service_result_unknown', `The call reached ${service.name}, but its answer was lost. It was sent once and not repeated.`, changes ? `Don't send it again in other words. The owner has to check ${service.name} first.` : 'Check the service before trying again.', ...(changes ? [['gbrain', 'services', 'writes', '--json']] : []));
+        throw agentRefusal('service_result_unknown', `The call reached ${service.name}, account ${service.account}, but its answer was lost. It was sent once and not repeated.`, changes ? `Don't send it again, also not in other words. Tell the owner what ${toolName} was going to change, and ask them to look for it in ${service.name} as ${service.account}.` : 'Check the service before trying again.', ...(changes ? [['gbrain', 'services', 'writes', '--json']] : []));
       }
     });
   }
@@ -250,7 +250,8 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
       const write = id === undefined ? undefined : delivering.get(id);
       if (write === undefined) return;
       delivering.delete(id!);
-      await endWrite(write).catch(() => log('[gbrain-connect] could not update the record of changes'));
+      pending++;
+      await endWrite(write).catch(() => log('[gbrain-connect] could not update the record of changes')).finally(() => { pending--; });
     };
     return connect(transport);
   };

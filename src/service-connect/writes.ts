@@ -68,8 +68,8 @@ export function beginWrite(who: Principal, to: { service: string; account: strin
     const same = record.writes.filter(n => n.service === to.service && n.account === to.account && n.tool === to.tool);
     const lost = same.find(isLost);
     if (lost) {
-      throw ownerRefusal('service_write_unconfirmed', `Nothing was sent. ${lost.client} used ${to.service}__${to.tool} at ${lost.at}, and nobody knows whether that change happened.`,
-        `Ask the owner to check in ${to.service} whether the change from ${lost.at} is there, and then to run the command.`, ['gbrain', 'services', 'clear-write', lost.id]);
+      throw ownerRefusal('service_write_unconfirmed', `Nothing was sent. ${lost.client} used ${to.tool} in ${to.service}, account ${to.account}, at ${lost.at}, and nobody knows whether that change happened.`,
+        `Ask the owner to open ${to.service} as ${to.account}, look for what ${to.tool} changed around ${lost.at}, and then run the command.`, ['gbrain', 'services', 'clear-write', lost.id]);
     }
     if (same.some(n => n.fingerprint === fingerprint)) {
       throw agentRefusal('service_write_in_progress', `Nothing was sent. The same change to ${to.service} is being made right now.`, 'Wait for its result before deciding whether to send it again.', ['gbrain', 'services', 'writes', '--json']);
