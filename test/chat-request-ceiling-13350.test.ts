@@ -124,3 +124,27 @@ describe('through the gateway', () => {
     expect(await held({ ANTHROPIC_BASE_URL: 'not a url' })).toBe(WINDOW);
   });
 });
+
+describe('what a call is charged', () => {
+  const sentWith = async (guarded: boolean, providerOptions: object) => {
+    let seen: any;
+    const send = () => createGuardedGeneration(() => 100, 'test', () => ({}))(MODEL, async (opts: any) => { seen = opts.providerOptions; return {}; }, { prompt: 'Hello.', providerOptions });
+    await (guarded ? withAIInvocationGuard(async () => ({ settle: async () => {} }), send) : send());
+    return seen;
+  };
+  const dearer = { anthropic: { speed: 'fast', fallbacks: [{ model: 'claude-opus-5-5', max_tokens: 32_000 }], effort: 'low' },
+    openai: { serviceTier: 'priority', promptCacheOptions: { ttl: '12h', mode: 'implicit' }, promptCacheKey: 'k' } };
+
+  test('under a cap it is sent at the standard rate and to the priced model only', async () => {
+    expect(await sentWith(true, dearer)).toEqual({ anthropic: { effort: 'low' }, openai: { promptCacheOptions: { mode: 'implicit' }, promptCacheKey: 'k' } });
+    expect(await sentWith(true, { openai: { serviceTier: 'flex' }, anthropic: { speed: 'standard' } })).toEqual({ openai: { serviceTier: 'flex' }, anthropic: { speed: 'standard' } });
+    expect(await sentWith(false, dearer)).toEqual(dearer);
+  });
+
+  test('a cache write on OpenAI costs a quarter more than plain input, at both prompt sizes', () => {
+    const call: AIInvocation = { operation: 'test', kind: 'chat', model: 'openai:gpt-6.3-astra', maxInputTokens: 400_000, maxOutputTokens: 0 };
+    expect(actualCents(call, { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 100_000 })).toBeCloseTo(100, 6);
+    expect(actualCents(call, { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 300_000 })).toBeCloseTo(600, 6);
+    expect(actualCents(call, { inputTokens: 100_000, outputTokens: 0 })).toBeCloseTo(80, 6);
+  });
+});

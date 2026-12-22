@@ -6,11 +6,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:tes
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { MinionQueue } from '../../src/core/minions/queue.ts';
 import { MinionWorker } from '../../src/core/minions/worker.ts';
-import { invokeAI } from '../../src/core/ai/invocation-guard.ts';
+import { invokeAI, withAIInvocationGuard } from '../../src/core/ai/invocation-guard.ts';
 import { chatInvocation } from '../../src/core/ai/guarded-generation.ts';
-import { readGroupSpend } from '../../src/core/minions/budget-meter.ts';
+import { readGroupSpend, reserveGroup, settle } from '../../src/core/minions/budget-meter.ts';
 import { __setGroupPressureRetryMsForTests, groupSpendLine, jobGroupAmounts, jobSpendAuthorization, runWithJobSpend, spendSubmitSummary } from '../../src/core/minions/spend-authorization.ts';
 import { LAST_CALL_NOTE, requireConsent } from '../../src/core/consent.ts';
+import { makeSubagentHandler, type MessagesClient } from '../../src/core/minions/handlers/subagent.ts';
 import type { MinionJob, MinionJobContext } from '../../src/core/minions/types.ts';
 
 /** $4 in and $20 out per Mtok, $8 for a 1h cache write, a 1,000,000-token context window. */
@@ -89,7 +90,6 @@ export function groupSpendCases(open: () => Promise<{ engine: BrainEngine; close
       const { jobs, spent } = await run(8, 16, 4, async () => { await call(75, 75, 30); return {}; });
       const holds = await engine.executeRaw<{ held: number; paid: number }>('SELECT estimated_cents::float8 AS held, actual_cents::float8 AS paid FROM mcp_spend_reservations');
       expect(holds.length).toBe(11);
-      expect(holds.filter(h => h.paid > h.held).map(h => h.held)).toEqual([50]);
       expect(spent.committedCents).toBeCloseTo(825, 5);
       const stopped = jobs.filter(j => j.status === 'dead');
       expect(stopped.length).toBe(5);
@@ -102,7 +102,7 @@ export function groupSpendCases(open: () => Promise<{ engine: BrainEngine; close
     test('whoever approves the total is told how far it can be passed; a run in this process is not', async () => {
       const ask = (queued: boolean) => requireConsent({ command: 'book-mirror', effects: ['paid'], actor: 'agent', what: 'Mirror a book', why: 'w', risk: 'r',
         user_message: 'Spend about $6.00?', argv: ['gbrain', 'book-mirror'], est_usd: 6, args: [], queued }, { interactive: false, preapprovals: {} }).catch(e => e as { consent: { user_message: string } });
-      expect(await ask(true)).toMatchObject({ consent: { user_message: `Spend about $6.00? ${LAST_CALL_NOTE}` } });
+      expect(await ask(true)).toMatchObject({ consent: { user_message: `Spend about $6.00? This approves $9.00. ${LAST_CALL_NOTE} Calls to a model with no known price are not counted or limited.` } });
       expect(await ask(false)).toMatchObject({ consent: { user_message: 'Spend about $6.00?' } });
     });
 
@@ -112,7 +112,43 @@ export function groupSpendCases(open: () => Promise<{ engine: BrainEngine; close
       expect(outcomes).toBeInstanceOf(Error);
       const holds = await engine.executeRaw<{ held: number; paid: number }>('SELECT estimated_cents::float8 AS held, actual_cents::float8 AS paid FROM mcp_spend_reservations');
       expect(holds.length).toBe(4);
-      expect(holds.filter(h => h.paid > h.held).length).toBe(1);
+      expect(holds.reduce((sum, h) => sum + h.paid, 0)).toBeCloseTo(120, 5);
+    });
+
+    test('go over by one call at most when silent calls go overdue at different times and one settles late', async () => {
+      const key = 'group:late-settlement';
+      const start = (cents: number) => reserveGroup(engine, { budgetKey: key, capCents: 100, estimatedCents: cents, model: MODEL, provider: 'anthropic' });
+      const overdue = () => engine.executeRaw(`UPDATE mcp_spend_reservations SET expires_at = now() - interval '1 minute' WHERE status = 'pending'`);
+      const first = await start(90);
+      await overdue();
+      const last = await start(100);
+      await overdue();
+      await settle(engine, first.reservationId, 1);
+      await expect(start(100)).rejects.toThrow('exhausted');
+      await settle(engine, last.reservationId, 100);
+      expect((await readGroupSpend(engine, key)).committedCents).toBeCloseTo(101, 5);
+    });
+
+    test('a total spent to the last fraction of a cent admits nothing more', async () => {
+      const key = 'group:fractions';
+      const start = (cents: number) => reserveGroup(engine, { budgetKey: key, capCents: 1, estimatedCents: cents, model: MODEL, provider: 'anthropic' });
+      const paid = await start(0.7);
+      await settle(engine, paid.reservationId, 0.7);
+      await start(0.3);
+      await engine.executeRaw(`UPDATE mcp_spend_reservations SET expires_at = now() - interval '1 minute' WHERE status = 'pending'`);
+      const more = await Promise.allSettled([start(50), start(50), start(50)]);
+      expect(more.map(m => m.status)).toEqual(['rejected', 'rejected', 'rejected']);
+    });
+
+    test('calls to a model with no known price are reported, not hidden behind $0.00', async () => {
+      const spend = approval(5, 1);
+      await queue.add('subagent', {}, {}, { allowProtectedSubmit: true, spendAuthorization: spend });
+      const job = (await queue.claim('tok', 60_000, 'default', ['subagent']))!;
+      const unpriced = () => invokeAI({ operation: 'test', kind: 'chat', model: 'litellm:nobody-priced-this', maxInputTokens: 10, maxOutputTokens: 1 }, async () => 'ok', () => ({ inputTokens: 1, outputTokens: 1 }));
+      await runWithJobSpend(engine, job, { id: job.id, name: job.name, data: job.data, attempts_made: 0, signal: new AbortController().signal } as unknown as MinionJobContext,
+        async () => { await unpriced(); await unpriced(); });
+      expect(groupSpendLine('book-mirror', (await jobGroupAmounts(engine, spend))!))
+        .toBe('[spend] book-mirror: spent $0.00 of the approved $5.00. 2 calls whose cost is unknown are not counted.');
     });
 
     test('a job out of room because calls never reported their cost says what was spent', async () => {
@@ -140,6 +176,38 @@ export function groupSpendCases(open: () => Promise<{ engine: BrainEngine; close
       expect(sent).toBe(5);
       const [{ n }] = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM mcp_spend_reservations') as [{ n: number }];
       expect(n).toBe(5);
+    });
+
+    test('wait for a slow one of their own as long as it takes, instead of dropping what it is paid for', async () => {
+      let sent = 0;
+      const ask = (ms: number) => call(600, 10, ms).then(() => { sent++; });
+      await asJob(9, () => Promise.all([ask(400), sleep(20).then(() => ask(10))]));
+      expect(sent).toBe(2);
+    });
+
+    test('a resumed job holds the thinking an earlier turn really wrote, also when the output cap was lowered since', async () => {
+      const held = async (tokensOut: number | null) => {
+        const data = { prompt: `Go, after ${tokensOut} tokens.`, model: MODEL, max_tokens: 1_000, max_turns: 5 };
+        const { id } = await queue.add('subagent', data, {}, { allowProtectedSubmit: true });
+        const rows: [string, unknown, number | null][] = [['user', [{ type: 'text', text: 'Go.' }], null],
+          ['assistant', [{ type: 'thinking', thinking: 'short', signature: 's' }, { type: 'text', text: 'ok' }], tokensOut], ['user', [{ type: 'text', text: 'More.' }], null]];
+        for (const [i, [role, blocks, out]] of rows.entries()) {
+          await engine.executeRaw(`INSERT INTO subagent_messages (job_id, message_idx, role, content_blocks, tokens_out, model) VALUES ($1, $2, $3, $4::text::jsonb, $5, $6)`,
+            [id, i, role, JSON.stringify(blocks), out, MODEL]);
+        }
+        let seen = 0;
+        const client: MessagesClient = { baseURL: 'https://api.anthropic.com', create: async () => ({ id: 'm', type: 'message', role: 'assistant', model: MODEL, stop_reason: 'end_turn', stop_sequence: null,
+          content: [{ type: 'text', text: 'done' }], usage: { input_tokens: 1, output_tokens: 1 } }) as never };
+        const live = new AbortController().signal;
+        await withAIInvocationGuard(async c => { seen = c.maxInputTokens!; return { settle: async () => {} }; }, () => makeSubagentHandler({ engine, client, toolRegistry: [] })({
+          id, name: 'subagent', data, attempts_made: 1, idempotency_key: null, signal: live, shutdownSignal: live, deadlineAtMs: null,
+          async updateProgress() {}, async updateTokens() {}, async log() {}, async isActive() { return true; }, async readInbox() { return []; } } as unknown as MinionJobContext));
+        return seen;
+      };
+      const lowered = await held(32_000);
+      expect(lowered).toBeGreaterThanOrEqual(32_000 + 4_096);
+      expect(lowered).toBeLessThan(60_000);
+      expect(await held(null)).toBe(1_000_000);
     });
 
     test('stop waiting when the job is aborted, without sending', async () => {

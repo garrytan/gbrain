@@ -147,6 +147,8 @@ export async function runReindexSynopsis(engine: BrainEngine, args: string[], op
   if (plan.remaining_pages > 0) say(`  ${plan.remaining_pages} more pending page(s) are beyond --limit; a later run picks them up.`);
 
   if (!args.includes('--yes')) {
+    const { queuedApprovalNote } = await import('../core/consent.ts');
+    say(`  With --yes: ${queuedApprovalNote(plan.est_usd, null)}`);
     say(`  Preview only; nothing was queued or spent. Run it (paid, resumable): ${[...SYNOPSIS_SWEEP_ARGV, ...(sourceId ? ['--source', sourceId] : []), ...(limitRaw ? ['--limit', limitRaw] : []), '--yes'].join(' ')} [--max-usd <usd>]`);
     return emit({ mode: 'preview', plan, coverage });
   }

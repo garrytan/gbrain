@@ -62,10 +62,18 @@ export interface ConsentRequest {
   args: readonly string[];
   /** The approved amount is enforced on queued jobs, so the question says what LAST_CALL_NOTE says. */
   queued?: boolean;
+  /** Only an amount the user set is enforced; without one the approval carries no cap and none is named. */
+  capOnlyWhenSet?: boolean;
 }
 
 /** How far a group of queued jobs can go over its approved amount (budget-meter.ts reserveGroup). */
 export const LAST_CALL_NOTE = 'The last call can go over the approved amount, by at most its own maximum cost.';
+
+/** What approving queued jobs allows them to spend: `maxUsd` when the user set it, else the cap derived from `estUsd`. */
+export function queuedApprovalNote(estUsd: number | null | undefined, maxUsd: number | null): string {
+  const cap = maxUsd ?? (typeof estUsd === 'number' && Number.isFinite(estUsd) ? derivedCapUsd(estUsd) : DEFAULT_PAID_CAP_USD);
+  return `This approves ${formatUsdAmount(cap)}. ${LAST_CALL_NOTE}${maxUsd === null ? ' Calls to a model with no known price are not counted or limited.' : ''}`;
+}
 
 /** The ambient inputs requireConsent reads; every field defaults to the live process. */
 export interface ConsentEnv {
@@ -150,10 +158,11 @@ export function derivedCapUsd(estUsd: number): number {
   return ceilCents(Math.max(estUsd * DERIVED_CAP_MULTIPLIER, DERIVED_CAP_FLOOR_USD));
 }
 
-function capFor(req: ConsentRequest, flags: ConsentFlags, paidVia: Via, pre: ConsentPreapprovals, env: ConsentEnv): { cap_usd: number; cap_source: CapSource } {
+function capFor(req: ConsentRequest, flags: ConsentFlags, paidVia: Via, pre: ConsentPreapprovals, env: ConsentEnv): Pick<Authorization, 'cap_usd' | 'cap_source'> {
   if (flags.maxUsd !== null) return { cap_usd: flags.maxUsd, cap_source: 'user' };
   if (paidVia === 'preapproval') return { cap_usd: pre.paid!.max_usd_per_run!, cap_source: 'user' };
   if (env.configuredCapUsd !== undefined) return { cap_usd: env.configuredCapUsd, cap_source: 'user' };
+  if (req.capOnlyWhenSet) return { cap_usd: null, cap_source: null };
   const note = env.note ?? stderrLine;
   if (typeof req.est_usd === 'number' && Number.isFinite(req.est_usd)) {
     const cap = derivedCapUsd(req.est_usd);
@@ -261,7 +270,9 @@ async function promptConsent(req: ConsentRequest, env: ConsentEnv): Promise<bool
  * names a different plan than the one being applied.
  */
 export async function requireConsent(request: ConsentRequest, env: ConsentEnv = {}): Promise<Authorization> {
-  const req = request.queued ? { ...request, user_message: `${request.user_message} ${LAST_CALL_NOTE}` } : request;
+  const setUsd = parseConsentFlags(request.args).maxUsd ?? env.configuredCapUsd ?? null;
+  const req = request.queued && (setUsd !== null || !request.capOnlyWhenSet)
+    ? { ...request, user_message: `${request.user_message} ${queuedApprovalNote(request.est_usd, setUsd)}` } : request;
   if (req.effects.length === 0) return { consented_effects: [], cap_usd: null, cap_source: null, via: 'yes' };
   const flags = parseConsentFlags(req.args);
   if (req.effects.includes('destructive') && req.plan_hash && flags.expect !== null && flags.expect !== req.plan_hash) {

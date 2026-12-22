@@ -123,6 +123,7 @@ export function groupAmounts(record: SpendAuthorization, spend: GroupSpend) {
     overdue_usd: usd(spend.overdueCents),
     reserved_usd: usd(spend.liveCents + spend.overdueCents),
     remaining_usd: record.cap_usd === null ? null : usd(Math.max(0, cents(record.cap_usd) - held)),
+    ...(spend.uncountedCalls ? { uncounted_calls: spend.uncountedCalls } : {}),
   };
 }
 
@@ -131,7 +132,8 @@ export function groupSpendLine(command: string, g: ReturnType<typeof groupAmount
   const over = g.cap_usd === null ? 0 : usd(cents(g.spent_usd) - cents(g.cap_usd));
   return `[spend] ${command}: spent $${g.spent_usd.toFixed(2)}${g.cap_usd === null ? ' (uncapped)' : ` of the approved $${g.cap_usd.toFixed(2)}`}`
     + `${over > 0 ? `, $${over.toFixed(2)} over. ${LAST_CALL_NOTE}` : '.'}`
-    + `${g.reserved_usd > 0 ? ` Up to $${g.reserved_usd.toFixed(2)} more is held by calls that have not reported their cost.` : ''}`;
+    + `${g.reserved_usd > 0 ? ` Up to $${g.reserved_usd.toFixed(2)} more is held by calls that have not reported their cost.` : ''}`
+    + `${g.uncounted_calls ? ` ${g.uncounted_calls} call${g.uncounted_calls === 1 ? '' : 's'} whose cost is unknown ${g.uncounted_calls === 1 ? 'is' : 'are'} not counted.` : ''}`;
 }
 
 /** A group's amounts (read-only), or null when the meter tables are unavailable. */
@@ -173,23 +175,20 @@ export class SpendGroupPressureError extends RateLeaseUnavailableError {
   }
 }
 
-/** True once one of the calls lands; false when there is none, or none lands within `ms`. Throws the abort reason. */
-async function oneLands(calls: ReadonlySet<Promise<void>>, ms: number, signal: AbortSignal | undefined): Promise<boolean> {
+/** True once one of the calls lands, false when there is none. Throws the abort reason. */
+async function oneLands(calls: ReadonlySet<Promise<void>>, signal: AbortSignal | undefined): Promise<boolean> {
   signal?.throwIfAborted();
-  if (calls.size === 0 || ms <= 0) return false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (calls.size === 0) return false;
   let abort: (() => void) | undefined;
   try {
     return await Promise.race([
       Promise.race(calls).then(() => true),
-      new Promise<boolean>((resolve, reject) => {
-        timer = setTimeout(() => resolve(false), ms);
+      new Promise<boolean>((_, reject) => {
         abort = () => reject(signal!.reason);
         signal?.addEventListener('abort', abort, { once: true });
       }),
     ]);
   } finally {
-    clearTimeout(timer);
     if (abort) signal?.removeEventListener('abort', abort);
   }
 }
@@ -350,7 +349,6 @@ export async function runWithJobSpend<T>(
           : `[budget] BUDGET_TRACKER_NO_PRICING: model "${call.model}" has no known price; job ${job.id} runs it unmetered under its ${record.cap_source} $${record.cap_usd!.toFixed(2)} cap. Register its rate with \`gbrain pricing set\` to meter it.\n`);
       }
     }
-    const waitUntil = Date.now() + pressureRetryMs;
     const reserve = async (): Promise<Reservation> => {
       for (;;) {
         const before = landed;
@@ -360,7 +358,7 @@ export async function runWithJobSpend<T>(
         } catch (error) {
           if (!(error instanceof GroupBudgetRefusal)) throw error;
           if (error.kind === 'exhausted') throw (seen.refusal = await spendRefusal(engine, job, record, { kind: 'cost' }));
-          if (landed !== before || await oneLands(inFlight, waitUntil - Date.now(), ctx.signal)) continue;
+          if (landed !== before || await oneLands(inFlight, ctx.signal)) continue;
           throw (seen.refusal = new SpendGroupPressureError(budgetKey, error.spend.liveCents, capCents));
         }
       }

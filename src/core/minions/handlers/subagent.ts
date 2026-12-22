@@ -99,7 +99,7 @@ import { snapshotFromJob } from '../delegated-policy.ts';
 import { applyDelegatedData, guardDelegatedTools } from '../delegated-tools.ts';
 import { withDelegatedSpend } from '../delegated-spend.ts';
 import { invokeAI, sdkInvocationUsage, hasAIInvocationGuard } from '../../ai/invocation-guard.ts';
-import { chatInvocation } from '../../ai/guarded-generation.ts';
+import { chatInvocation, turnOutputCap } from '../../ai/guarded-generation.ts';
 import { resolveChatPerTurnTimeoutMs } from '../handler-timeouts.ts';
 
 // ── Defaults ────────────────────────────────────────────────
@@ -900,7 +900,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
         };
 
         const combinedSignal = mergeSignals(mergeSignals(ctx.signal, ctx.shutdownSignal), leaseLost.signal);
-        assistantMsg = await invokeAI({ ...chatInvocation('subagent_legacy', normalizeModelId(model), maxOutputTokens, { ...params, turnOutputCap: maxOutputTokens }, client.baseURL ? { ANTHROPIC_BASE_URL: client.baseURL } : undefined), cacheWriteTtl: '5m' },
+        assistantMsg = await invokeAI({ ...chatInvocation('subagent_legacy', normalizeModelId(model), maxOutputTokens, { ...params, turnOutputCap: turnOutputCap(priorMessages, maxOutputTokens) }, client.baseURL ? { ANTHROPIC_BASE_URL: client.baseURL } : undefined), cacheWriteTtl: '5m' },
           () => client.create(params, { signal: combinedSignal, ...(hasAIInvocationGuard() ? { maxRetries: 0 } : {}) }), sdkInvocationUsage);
       } catch (err) {
         // Release lease eagerly on error so we don't starve capacity.

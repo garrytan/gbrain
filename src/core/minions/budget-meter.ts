@@ -193,7 +193,12 @@ export interface GroupSpend {
   committedCents: number;
   overdueCents: number;
   liveCents: number;
+  /** Calls admitted without a known maximum whose cost is still unknown: none of these totals counts them. */
+  uncountedCalls?: number;
 }
+
+/** The ledger's unit, NUMERIC(12,4) cents: subtracting its amounts in floating point leaves crumbs of money that is not there. */
+const ledgerCents = (cents: number) => Math.round(cents * 10_000) / 10_000;
 
 /** Read-only group totals; a pending hold past its deadline reads as overdue. */
 export async function readGroupSpend(engine: BrainEngine, budgetKey: string): Promise<GroupSpend> {
@@ -206,12 +211,15 @@ export async function readGroupSpend(engine: BrainEngine, budgetKey: string): Pr
                  WHERE budget_key = ${budgetKey}
                    AND (status = 'expired' OR (status = 'pending' AND expires_at < now()))), '0') AS overdue_text,
       COALESCE((SELECT SUM(estimated_cents)::text FROM mcp_spend_reservations
-                 WHERE budget_key = ${budgetKey} AND status = 'pending' AND expires_at >= now()), '0') AS live_text
+                 WHERE budget_key = ${budgetKey} AND status = 'pending' AND expires_at >= now()), '0') AS live_text,
+      (SELECT COUNT(*)::int FROM mcp_spend_reservations
+        WHERE budget_key = ${budgetKey} AND NOT estimate_known AND status <> 'settled') AS uncounted
   `;
   return {
     committedCents: requiredFiniteTotal(rows[0]?.committed_text, 'committed spend'),
     overdueCents: requiredFiniteTotal(rows[0]?.overdue_text, 'overdue spend'),
     liveCents: requiredFiniteTotal(rows[0]?.live_text, 'pending spend'),
+    uncountedCalls: Number(rows[0]?.uncounted ?? 0),
   };
 }
 
@@ -225,11 +233,11 @@ export type GroupReserveOpts = Omit<ReserveOpts, 'clientId' | 'validateAdmission
  *
  *   1. Expire this key's pending holds past their deadline (overdue).
  *   2. Settled spend plus overdue holds at or over the cap → `exhausted`.
- *   3. The attempt reserves its maximum, bounded by the remaining headroom,
- *      so one attempt can always run while nothing else is in flight; its
- *      actual cost is charged at settle, and a settled total at the cap
- *      refuses the next reservation.
- *   4. Live holds of concurrent attempts that leave no room → `pressure`.
+ *   3. Live holds of concurrent attempts that leave no room → `pressure`.
+ *   4. The attempt reserves its maximum. Alone, it may start with less room
+ *      than that, so one attempt can always run. Its hold is still the whole
+ *      maximum: while its cost is unknown, room that an earlier attempt gives
+ *      back admits no second attempt past the cap.
  *
  * A null cap reserves without a check (spend is still ledgered). Unknown
  * estimates are admitted at their stated amount: the caller decides whether
@@ -247,7 +255,8 @@ export async function reserveGroup(engine: BrainEngine, opts: GroupReserveOpts):
   }
   const reservationId = randomUUIDv7();
   const expiresAt = new Date(Date.now() + RESERVATION_TTL_MS);
-  let estimated = opts.estimatedCents;
+  const estimated = opts.estimatedCents;
+  let taken = estimated;
   await engine.transaction(async (tx) => {
     const sql = sqlQueryForEngine(tx);
     if (tx.kind === 'postgres') {
@@ -260,13 +269,13 @@ export async function reserveGroup(engine: BrainEngine, opts: GroupReserveOpts):
     `;
     if (opts.capCents !== null) {
       const spend = await readGroupSpend(tx, key);
-      const remaining = opts.capCents - spend.committedCents - spend.overdueCents;
+      const remaining = ledgerCents(opts.capCents - spend.committedCents - spend.overdueCents);
       const knownFree = estimated === 0 && opts.estimateKnown !== false;
       if (remaining < 0 || remaining === 0 && !knownFree) throw new GroupBudgetRefusal('exhausted', key, spend, opts.capCents);
-      estimated = Math.min(estimated, remaining);
-      if (spend.liveCents > 0 && spend.liveCents + estimated > remaining) {
+      if (spend.liveCents > 0 && ledgerCents(spend.liveCents + estimated) > remaining) {
         throw new GroupBudgetRefusal('pressure', key, spend, opts.capCents);
       }
+      taken = Math.min(estimated, remaining);
     }
     await sql`
       INSERT INTO mcp_spend_reservations
@@ -276,7 +285,7 @@ export async function reserveGroup(engine: BrainEngine, opts: GroupReserveOpts):
          ${estimated}, ${opts.model}, ${opts.provider}, 'pending', ${expiresAt}, ${opts.estimateKnown !== false}, ${opts.estimateKnown === false ? 'pricing_or_bound_unknown' : null})
     `;
   });
-  return { reservationId, estimatedCents: estimated, ttlMs: RESERVATION_TTL_MS };
+  return { reservationId, estimatedCents: taken, ttlMs: RESERVATION_TTL_MS };
 }
 
 /**

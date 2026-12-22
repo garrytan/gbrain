@@ -23,6 +23,15 @@ export interface ChatRequest {
   turnOutputCap?: number;
 }
 
+/**
+ * `ChatRequest.turnOutputCap` of a conversation resumed after `prior` turns. The cap may have been higher when one of them
+ * ran, so what each reported bounds it too; undefined when a turn reported nothing.
+ */
+export function turnOutputCap(prior: readonly { role: string; tokens_out: number | null }[], maxOutputTokens: number): number | undefined {
+  const outputs = prior.filter(turn => turn.role === 'assistant').map(turn => turn.tokens_out);
+  return outputs.every(Boolean) ? Math.max(maxOutputTokens, ...outputs.map(Number)) : undefined;
+}
+
 const isRecord = (v: unknown): v is Record<string, any> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /** The most tokens a text can be: one per UTF-8 byte, also after the compatibility normalization some tokenizers apply. */
@@ -94,6 +103,25 @@ export function chatInvocation(operation: string, model: string, maxOutputTokens
   return { operation, kind: 'chat', model, maxInputTokens, maxOutputTokens };
 }
 
+/**
+ * Provider options without what bills above the price table or sends the call to another model: fast modes, dearer service
+ * tiers, 12-hour cache writes and server-side fallbacks. A capped call is held and settled at its own model's standard rate.
+ */
+function atStandardRate(options: unknown): unknown {
+  if (!isRecord(options)) return options;
+  return Object.fromEntries(Object.entries(options).map(([namespace, set]) => {
+    if (!isRecord(set)) return [namespace, set];
+    const { fallbacks: _sentElsewhere, speed, serviceTier, promptCacheOptions, ...rest } = set;
+    if (speed === 'standard') rest.speed = speed;
+    if (['auto', 'default', 'standard', 'flex'].includes(serviceTier)) rest.serviceTier = serviceTier;
+    if (isRecord(promptCacheOptions)) {
+      const { ttl, ...cache } = promptCacheOptions;
+      rest.promptCacheOptions = ttl === '30m' ? promptCacheOptions : cache;
+    }
+    return [namespace, rest];
+  }));
+}
+
 /** The AI SDK options `requestInputCeiling` reads, or that add nothing to the input. */
 const KNOWN_REQUEST_KEYS = new Set(['system', 'prompt', 'messages', 'tools', 'output', 'providerOptions',
   'model', 'maxOutputTokens', 'temperature', 'seed', 'abortSignal', 'headers', 'maxRetries']);
@@ -110,6 +138,7 @@ export function createGuardedGeneration(defaultMaxOutputTokens: () => number, op
         () => transport(opts), sdkInvocationUsage);
     }
     const maxOutputTokens = opts.maxOutputTokens ?? defaultMaxOutputTokens();
+    if (opts.providerOptions !== undefined) opts = { ...opts, providerOptions: atStandardRate(opts.providerOptions) };
     const request = Object.keys(opts).every(key => opts[key] === undefined || KNOWN_REQUEST_KEYS.has(key)) ? opts as ChatRequest : undefined;
     return invokeAI({ ...chatInvocation(operation, model, maxOutputTokens, request, env()),
       cacheWriteTtl: ttl ?? opts.providerOptions?.anthropic?.cacheControl?.ttl ?? '5m' },

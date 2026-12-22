@@ -190,12 +190,15 @@ export async function requireEmbedBackfillConsent(engine: BrainEngine, opts: {
   scope: EmbedBackfillScope;
   plan?: EmbedBackfillPlan;
   queued?: boolean;
+  /** `jobs submit` stores a cap on the job only when the user set one, so the question names none otherwise. */
+  capOnlyWhenSet?: boolean;
 }): Promise<Authorization | null> {
   const plan = opts.plan ?? await planEmbedBackfill(engine, opts.scope);
   if (!plan.paid) return null;
   const est = plan.est_usd;
   const cost = est === null ? 'cost unknown in advance' : `estimated at ${formatUsdAmount(est)}`;
-  const quote = `${plan.work}; ${cost}, ${previewCap(opts.args, est)}`;
+  const quote = `${plan.work}; ${cost}, ${opts.capOnlyWhenSet && parseConsentFlags(opts.args).maxUsd === null
+    ? 'this approval sets no cap on the job (set one with --max-usd)' : previewCap(opts.args, est)}`;
   const auth = await requireConsent({
     command: opts.command,
     effects: ['paid'],
@@ -209,6 +212,7 @@ export async function requireEmbedBackfillConsent(engine: BrainEngine, opts: {
     est_usd: est,
     args: opts.args,
     queued: opts.queued,
+    capOnlyWhenSet: opts.capOnlyWhenSet,
   }, { getConfig: (key) => engine.getConfig(key) });
   if (auth.cap_usd !== null && est !== null && est > auth.cap_usd) {
     throw opError('cost_cap_exceeded',

@@ -83,7 +83,7 @@ worker enforces it:
 |---|---|---|---|
 | `book-mirror` | one `subagent` per chapter | `authorized`, one group | the approved total, shared by the chapters |
 | `enrich --background` (Postgres) | one `enrich` per source | `authorized`, one group | the approved total, shared by the sources |
-| `jobs submit enrich\|subagent\|embed\|embed-backfill\|embed-catch-up` | one | `authorized` | the approved cap (embedding jobs record it only when you set the cap yourself, and stop at the first refusal; a backfill also keeps its own `embed.backfill_max_usd` cap, and the lower one stops it) |
+| `jobs submit enrich\|subagent\|embed\|embed-backfill\|embed-catch-up` | one | `authorized` | the approved cap (embedding jobs record it only when you set the cap yourself, else the approval question names none; they stop at the first refusal; a backfill also keeps its own `embed.backfill_max_usd` cap, and the lower one stops it) |
 | jobs of those commands queued before submit-time authorization | as above | `legacy_default`, one group per job | `enrich`: the job's `--max-usd`, else $5; `subagent`: $5 |
 | everything else (`agent run`, MCP `submit_agent`/`submit_job`, `doctor --remediate`, autopilot and dream phases, `skillopt`, `import`, `reindex`, `sync`, automatically queued embedding backfills) | various | none (`unrecorded`) | the producer's own budget: client daily budget, cycle budget, embedding caps, write-path embedding as configured, `--max-usd` for remediation |
 
@@ -95,15 +95,26 @@ token per byte (tool definitions twice) plus the output cap. Any other request
 (another provider, a proxy, images, files, replayed reasoning, hosted tools)
 reserves the model's whole context window.
 
+A metered attempt is always sent at the standard rate the price table lists:
+configured fast modes, dearer service tiers, 12-hour cache writes and
+server-side model fallbacks are left out of the request, because each would bill
+more than was reserved.
+
 When attempts in flight leave no room, an attempt first waits for the job's own
-attempts to finish. If other jobs hold the room, the job is delayed (no attempt
-burned) until one of them settles, however long that takes. An attempt that is
-alone may run with less room left than its maximum. So the last call of a group
-can go over the approved amount, by at most its own maximum cost; only one call
-of a group can. The approval question says so, and `book-mirror`,
-`reindex --synopsis` and `jobs list --group` show what was approved and what was
-really spent, also when it went over. When settled spend
-reaches the cap the job dies with `derived_cap_exhausted` or
+attempts to finish, however long they take. If other jobs hold the room, the
+job is delayed (no attempt burned) until one of them settles, however long that
+takes.
+
+An attempt that is alone may run with less room left than its maximum. So the
+last call of a group can go over the approved amount, by at most its own
+maximum cost; only one call of a group can. It reserves that whole maximum
+until its cost is known. A model with no known price is the exception: under a
+derived or default cap its calls are not limited, and the totals say how many
+were not counted. The approval question says both, and `book-mirror`,
+`reindex --synopsis` and `jobs list --group` show what was approved and what
+was really spent, also when it went over.
+
+When settled spend reaches the cap the job dies with `derived_cap_exhausted` or
 `cost_cap_exceeded`, the group amounts and the rerun command. `--max-usd off`
 (or `spend.posture=tokenmax` on `enrich`) stores an uncapped approval: nothing
 is reserved and spend is still ledgered. Group controls:
