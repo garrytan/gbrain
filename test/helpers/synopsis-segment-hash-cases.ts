@@ -332,6 +332,30 @@ export function defineSynopsisSegmentHashCases(opts: { getBrain: () => AppendBra
     }
   }, 300_000);
 
+  test('#13113: a second job that waits for the page while the first settles it pays for nothing the first one paid for', async () => {
+    const brain = opts.getBrain();
+    await roomyCap();
+    const slug = 'notes/synopsis-overlap';
+    await brain.seed(slug, page(days(1_300_000).body));
+    const all = await chunks(slug);
+    const first = nonCode(all)[0]!.chunk_index;
+    refuse = args => args.chunkIndex === first;
+    let contended!: () => void;
+    const waited = new Promise<void>(resolve => { contended = resolve; });
+    pageEmbeddingLeaseProbe.contended = () => contended();
+    let second: Promise<unknown> | null = null;
+    onSynopsis = async () => { if (!second) { second = run(slug); await Promise.race([second, waited]); } };
+    reset();
+    try {
+      expect(await run(slug)).toMatchObject({ kind: 'page_fallback', fallback_kind: 'refusal', chunks_embedded: all.length });
+      await second;
+      expect({ calls: calls.length, embedded: brain.embedded.length }).toEqual({ calls: nonCode(all).length, embedded: all.length });
+    } finally {
+      refuse = onSynopsis = null;
+      pageEmbeddingLeaseProbe.contended = undefined;
+    }
+  }, 300_000);
+
   const unitVectors = async (n: number) => {
     const dims = (await embeddingWriteTarget(opts.getBrain().engine)).column.dimensions;
     return Array.from({ length: n }, () => Float32Array.from({ length: dims }, (_, j) => (j === 1 ? 1 : 0)));

@@ -19,7 +19,8 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
-import { __setChatTransportForTests, __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { __setChatTransportForTests, __setEmbedTransportForTests, __setGenerateTextTransportForTests, chat, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { withAIInvocationGuard, type AIInvocationUsage } from '../src/core/ai/invocation-guard.ts';
 import { runReindexSynopsis } from '../src/commands/reindex-synopsis.ts';
 import { makeContextualReindexHandler } from '../src/core/minions/handlers/contextual-reindex-per-chunk.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
@@ -424,4 +425,40 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
     const [job] = await engine.executeRaw<{ key: string | null }>('SELECT idempotency_key AS key FROM minion_jobs WHERE id = $1', [first.run!.job_ids[0]]);
     expect(job!.key).toBe(synopsisSweepKey(plan.pages[0]!));
   }, 60_000);
+});
+
+describe('#13113 a chat call that waits for room under a cap', () => {
+  const answer = { text: 'ok', content: [{ type: 'text', text: 'ok' }], finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1 } };
+  const ask = async (waitMs: number, abort?: AbortController) => {
+    const settled: Array<AIInvocationUsage | null> = [];
+    let sent = 0;
+    const transport = __setChatTransportForTests as unknown as (fn: unknown) => void;
+    transport(null);
+    __setGenerateTextTransportForTests((async ({ abortSignal }: { abortSignal: AbortSignal }) => {
+      abortSignal.throwIfAborted();
+      sent++;
+      return answer;
+    }) as never);
+    try {
+      const result = await withAIInvocationGuard(async () => {
+        await new Promise(resolve => setTimeout(resolve, waitMs));
+        return { settle: async usage => { settled.push(usage); } };
+      }, () => chat({ model: MODEL, messages: [{ role: 'user', content: 'Hello.' }], maxTokens: 10, timeoutMs: 100, abortSignal: abort?.signal })).catch(e => e as Error);
+      return { result, settled, sent };
+    } finally { __setGenerateTextTransportForTests(null); }
+  };
+
+  test('starts its own timeout when it is sent, not while it waits', async () => {
+    const { result, sent } = await ask(250);
+    expect(result).toMatchObject({ text: 'ok' });
+    expect(sent).toBe(1);
+  });
+
+  test('is charged nothing when its job is cancelled before it is sent', async () => {
+    const abort = new AbortController();
+    setTimeout(() => abort.abort(new Error('job cancelled')), 20);
+    const { settled, sent } = await ask(60, abort);
+    expect(sent).toBe(0);
+    expect(settled).toEqual([{ inputTokens: 0, outputTokens: 0 }]);
+  });
 });

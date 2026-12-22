@@ -17,8 +17,13 @@ export function createGuardedGeneration(defaultMaxOutputTokens: () => number, op
         () => transport(opts), sdkInvocationUsage);
     }
     const maxOutputTokens = opts.maxOutputTokens ?? defaultMaxOutputTokens();
+    let sent = false;
     return invokeAI({ ...chatInvocation(operation, model, maxOutputTokens),
       cacheWriteTtl: ttl ?? opts.providerOptions?.anthropic?.cacheControl?.ttl ?? '5m' },
-      () => transport({ ...opts, maxOutputTokens, maxRetries: 0 }), sdkInvocationUsage);
+      () => {
+        opts.abortSignal?.throwIfAborted();
+        sent = true;
+        return transport({ ...opts, maxOutputTokens, maxRetries: 0 });
+      }, sdkInvocationUsage, () => sent ? null : { inputTokens: 0, outputTokens: 0 });
   };
 }

@@ -636,9 +636,11 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page, sendin
     await using lease = await acquirePageEmbeddingLease(engine, page.id, { signal: args.abortSignal });
     if (lease.busy) return { kind: 'transient_error', cause: 'db', detail: pageEmbeddingLeaseUnavailable(page.id, false).message };
     const anchors: Array<{ first_chunk: number; last_chunk: number; chunks: number; document_sha256: string; tier: EmbeddingTier }> = [];
+    // Read under the lease: another job may have settled the segment while this one waited for the page.
+    const fresh = await engine.readSegmentDerivations(page.id, { kind: 'synopsis', occurrenceIds: [segment.occurrenceId] });
+    if (planSegmentDerivations('synopsis', SYNOPSIS_DERIVATION_VERSION, [segment], fresh).todo.length === 0) continue;
     // A run a budget stopped part-way settled some windows at the title tier: this run does not pay for those again.
-    const stopped = rows.find(r => r.occurrenceId === segment.occurrenceId && r.state === 'partial' && r.version === SYNOPSIS_DERIVATION_VERSION
-      && Buffer.compare(r.contextHash, segment.contextHash) === 0);
+    const stopped = fresh.find(r => r.state === 'partial' && r.version === SYNOPSIS_DERIVATION_VERSION && Buffer.compare(r.contextHash, segment.contextHash) === 0);
     const titled = new Set((stopped?.output as { windows?: typeof anchors } | null)?.windows?.filter(w => w.tier === 'title').map(w => `${w.first_chunk}:${w.document_sha256}`));
     let segmentFallback: SynopsisFailureKind | null = null;
     for (const window of segmentSynopsisWindows(await listSegmentChunkRows(engine, page.id, segment.occurrenceId), lead)) {
