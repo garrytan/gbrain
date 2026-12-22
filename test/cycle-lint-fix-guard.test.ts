@@ -249,6 +249,12 @@ function defineSuite(label: 'PGLite' | 'PostgreSQL') {
           expect(fixLogs.some(l => l.includes('report only, because cycle.lint_fix is off'))).toBe(true);
           expect(readFileSync(file, 'utf8')).toBe(FIXABLE_PAGE);
 
+          // Rejecting async job.log() must be awaited/contained and never crash or fail the report-only job
+          const rejectingLintJob = { ...lintJob, log: async () => { throw new Error('simulated log write failure'); } };
+          expect(await makeLintHandler(eng)(rejectingLintJob)).toMatchObject({ report_only: true, applied_fix: false, total_fixed: 0 });
+          const rejectingFixJob = { ...fixJob, log: async () => { throw new Error('simulated log write failure'); } };
+          expect(await makeLintFixHandler(eng)(rejectingFixJob)).toMatchObject({ report_only: true, applied_fix: false, total_fixed: 0 });
+
           const { job: reportJob } = makeFakeJob({ dir: root });
           const reportRes = await makeLintHandler(eng)(reportJob) as Record<string, unknown>;
           expect(reportRes).toMatchObject({ applied_fix: false, total_fixed: 0, total_issues: 1 });

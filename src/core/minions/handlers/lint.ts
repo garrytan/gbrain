@@ -18,7 +18,14 @@ export function makeLintHandler(engine: BrainEngine): MinionHandler {
     const effectiveFix = requestedFix && (lintFixSetting?.enabled ?? false);
     const result = await runLintCore({ target, fix: effectiveFix, dryRun: !!job.data.dryRun, engine, sourceId, signal: job.signal, exclude });
     if (requestedFix && lintFixSetting && !lintFixSetting.enabled) {
-      if (typeof job.log === 'function' && lintFixSetting.message) job.log(lintFixSetting.message);
+      if (typeof job.log === 'function' && lintFixSetting.message) {
+        try {
+          await job.log(lintFixSetting.message);
+        } catch (err) {
+          // Best-effort job log: never crash the worker or fail/retry a report-only lint job if logging rejects.
+          void err;
+        }
+      }
       return {
         ...result,
         report_only: true,
