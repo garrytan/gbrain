@@ -16,7 +16,7 @@ import { assertUntracedSupported, checkRestoredSources, repairRestoredSources, t
 
 const USAGE = {
   'check-restored': 'gbrain sources check-restored [--json]',
-  'repair-restored': 'gbrain sources repair-restored [<id>...] [--apply] [--include-untraced] [--json]',
+  'repair-restored': 'gbrain sources repair-restored [<id>... | --include-untraced] [--apply] [--json]',
 } as const;
 type Sub = keyof typeof USAGE;
 
@@ -28,7 +28,9 @@ function parseArgs(sub: Sub, args: string[]): Args {
   if (unknown) throw opError('invalid_params', `Unknown flag ${unknown}.`, `Usage: ${USAGE[sub]}`);
   const ids = args.filter(arg => !arg.startsWith('-'));
   if (sub === 'check-restored' && ids.length) throw opError('invalid_params', 'check-restored takes no source id; it reports every restored source.', `Usage: ${USAGE[sub]}`);
-  return { ids, apply: args.includes('--apply'), includeUntraced: args.includes('--include-untraced') };
+  const includeUntraced = args.includes('--include-untraced');
+  if (ids.length && includeUntraced) throw opError('invalid_params', '--include-untraced covers the whole brain, so it cannot be combined with source ids; nothing was changed.', 'Repair the named sources without --include-untraced first, then preview --include-untraced on its own.');
+  return { ids, apply: args.includes('--apply'), includeUntraced };
 }
 
 /** Printed with every finding: a restored brain's grants were not re-checked by the restore. */
@@ -79,7 +81,7 @@ export async function runRestoredSources(engine: BrainEngine, sub: Sub, rest: st
     if (args.includeUntraced) await assertUntracedSupported(engine);
     const report = await checkRestoredSources(engine);
     const unknown = args.ids.find(id => !report.sources.some(s => s.source_id === id));
-    if (unknown) throw opError('invalid_params', `Source ${unknown} is not one a restore detached with settings to keep; nothing changed.`, 'Run the same command without a source id to see which sources it can repair.');
+    if (unknown) throw opError('invalid_params', `Source ${unknown} is not one a restore detached with settings to keep; nothing changed.`, `Run ${command('check-restored').join(' ')} to see which sources it can repair.`);
     if (args.apply) {
       const result: RestoredSourcesRepair = await repairRestoredSources(engine, { only: args.ids, includeUntraced: args.includeUntraced });
       const changed = result.repaired.length > 0 || result.marked_rows > 0;

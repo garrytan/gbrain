@@ -2068,7 +2068,7 @@ Subcommands:
   set-extract-atoms <id> <on|off> [--dry-run] [--expect <on|off>]
                                     Include or keep the source out of provider-based atom extraction (config.extract_atoms); pages stay searchable.
   check-restored [--json]           Read-only: sources whose settings an earlier gbrain backup restore dropped, with page counts.
-  repair-restored [<id>...] [--apply] [--include-untraced] [--json]  Put those settings back; preview unless --apply.
+  repair-restored [<id>... | --include-untraced] [--apply] [--json]  Put those settings back; preview unless --apply.
   rebind <id> [--yes]                                     Record a changed push destination for an iMessage source's folder (preview first).
   host-repo <id> --dir <path> [--push-remote <url>] [--dry-run | --expect <plan_hash>]
                                     Managed brains: host an empty source in a new bare repository with a gbrain-owned worktree; it becomes git-canonical.

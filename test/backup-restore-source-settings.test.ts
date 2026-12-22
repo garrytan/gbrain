@@ -230,7 +230,13 @@ for (const kind of testBackends()) {
       expect(Object.fromEntries((await run('check-restored')).sources.map((s: { source_id: string; status: string }) => [s.source_id, s.status]))).toEqual({
         'src-checkout': 'needs_repair', 'src-contacts': 'replaced', 'src-imessage': 'needs_repair', 'src-url': 'changed_since' });
       expect((await cli(home, ['sources', 'check-restored'])).out).toContain('src-contacts: had owner_only: true; added again since the restore without owner_only, left alone');
-      expect((await cli(home, ['sources', 'repair-restored', 'open-src', '--apply', '--json'])).code).toBe(2);
+      const mistyped = await cli(home, ['sources', 'repair-restored', 'open-src', '--apply', '--json']);
+      expect(mistyped.code).toBe(2);
+      expect(mistyped.out).toContain('gbrain --brain host sources check-restored');
+      const both = await cli(home, ['sources', 'repair-restored', 'src-imessage', '--include-untraced', '--apply', '--json']);
+      expect(both.code).toBe(2);
+      expect(both.out).toContain('cannot be combined with source ids');
+      expect(await withBrain(sourceState)).toEqual(before);
       expect((await run('repair-restored', 'src-imessage', '--apply')).repaired).toEqual([{ source_id: 'src-imessage', set: { owner_only: true } }]);
       expect(await run('repair-restored', 'src-imessage')).toMatchObject({ applied: false, needs_repair: true, next: ['gbrain', '--brain', 'host', 'sources', 'repair-restored'] });
       expect((await run('repair-restored', 'src-checkout')).next).toEqual(['gbrain', '--brain', 'host', 'sources', 'repair-restored', 'src-checkout', '--apply']);
