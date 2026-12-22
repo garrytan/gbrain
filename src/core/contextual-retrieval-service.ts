@@ -306,7 +306,12 @@ export interface ReembedPageArgs {
   chunkConcurrency?: number;
   /** @internal Synopsis generator seam (benchmark caching/metering); production callers omit this. */
   generateSynopsis?: typeof generatePerChunkSynopsis;
+  /** @internal How long a call waits for other jobs' live spend holds (default SPEND_PRESSURE_WAIT_MS); tests shorten it. */
+  spendPressureWaitMs?: number;
 }
+
+/** As long as the Minion handler's synopsis lease waits for a slot (contextual-reindex-per-chunk.ts maxAttempts). */
+const SPEND_PRESSURE_WAIT_MS = 60_000;
 
 /**
  * Re-embed one page through the active CR mode. Implements the D26 P0-2
@@ -336,9 +341,33 @@ async function assertEmbeddingSendAllowed(engine: BrainEngine): Promise<void> {
     : { kind: 'transient_error', cause: 'db', detail: 'The embedding_disabled setting could not be read, so nothing was sent; the job retries.' });
 }
 
-async function sendEmbeddings(engine: BrainEngine, texts: string[], abortSignal: AbortSignal | undefined): Promise<Float32Array[]> {
-  await assertEmbeddingSendAllowed(engine);
-  return embedBatch(texts, { abortSignal });
+async function sendEmbeddings(args: ReembedPageArgs, texts: string[]): Promise<Float32Array[]> {
+  return waitOutSpendPressure(args, async () => {
+    await assertEmbeddingSendAllowed(args.engine);
+    return embedBatch(texts, { abortSignal: args.abortSignal });
+  });
+}
+
+/** The spend guard refused the call because live holds fill the cap (SpendGroupPressureError): it fits once they settle. */
+function isSpendPressure(err: unknown): boolean {
+  return isAIInvocationPolicyError(err) && err instanceof RateLeaseUnavailableError;
+}
+
+/**
+ * #13113: run `call`, waiting while other jobs' live holds fill the spend cap. The page's finished synopses are only in
+ * memory, so delaying the job pays for them again: that happens only once the holds have outlasted the wait. The caller
+ * has no call of its own in flight, so two waiting jobs never hold the cap against each other.
+ */
+async function waitOutSpendPressure<T>(args: ReembedPageArgs, call: () => Promise<T>): Promise<T> {
+  const deadline = Date.now() + (args.spendPressureWaitMs ?? SPEND_PRESSURE_WAIT_MS);
+  for (;;) {
+    try {
+      return await call();
+    } catch (err) {
+      if (!isSpendPressure(err) || args.abortSignal?.aborted || Date.now() >= deadline) throw err;
+      await new Promise(resolve => setTimeout(resolve, Math.min(1000, Math.max(1, deadline - Date.now()))));
+    }
+  }
 }
 
 async function reembedPage(args: ReembedPageArgs): Promise<ReembedPageResult> {
@@ -607,7 +636,7 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page): Promi
         const tier: EmbeddingTier = Array.isArray(synopsized) ? 'per_chunk_synopsis' : 'title';
         const inputTexts = Array.isArray(synopsized) ? synopsized : todo.map(c => wrapChunkForEmbedding(c.chunk_text, titlePrefix, c.chunk_source));
         try {
-          return { kind: 'built' as const, tier, fallback: Array.isArray(synopsized) ? null : synopsized.cause, vectors: await sendEmbeddings(args.engine, inputTexts, args.abortSignal) };
+          return { kind: 'built' as const, tier, fallback: Array.isArray(synopsized) ? null : synopsized.cause, vectors: await sendEmbeddings(args, inputTexts) };
         } catch (err) {
           return classifyEmbedError(err, err instanceof Error ? err.message : String(err));
         }
@@ -709,7 +738,7 @@ async function tryBuildPhase1(opts: {
     );
 
     try {
-      const embeddings = await sendEmbeddings(args.engine, wrappedTexts, args.abortSignal);
+      const embeddings = await sendEmbeddings(args, wrappedTexts);
       return {
         kind: 'success',
         embeddedChunks: chunks.map((c, i) => ({
@@ -734,7 +763,7 @@ async function tryBuildPhase1(opts: {
 
   // All chunks synthesized successfully. Single batch embed (D27 P2-2).
   try {
-    const embeddings = await sendEmbeddings(args.engine, wrappedTexts, args.abortSignal);
+    const embeddings = await sendEmbeddings(args, wrappedTexts);
     return {
       kind: 'success',
       embeddedChunks: chunks.map((c, i) => ({
@@ -758,7 +787,8 @@ type SynopsisChunk = Pick<ChunkInput, 'chunk_index' | 'chunk_text' | 'chunk_sour
  *
  * #13113: each call holds its maximum cost against the job's spend cap until it settles, so a page's own calls can fill
  * a small cap. A chunk refused by such live holds runs again, one at a time, after the pool has settled this page's
- * calls. A refusal then comes from another job's holds and is thrown, so the queue delays this job.
+ * calls. A refusal then comes from another job's holds: it is waited out (waitOutSpendPressure), then thrown, so the
+ * queue delays this job.
  */
 async function synopsisWrappedTexts(opts: {
   chunks: readonly SynopsisChunk[];
@@ -771,21 +801,15 @@ async function synopsisWrappedTexts(opts: {
   const { chunks, args } = opts;
   const wrappedTexts: string[] = new Array(chunks.length);
   const pressured: number[] = [];
-  const run = async (items: number[], workers: number, onPressure?: (i: number) => void): Promise<Exclude<Phase1Result, Phase1Success> | null> => {
+  const build = async (i: number) => { wrappedTexts[i] = await buildWrappedChunkText({ ...opts, chunk: chunks[i]! }); };
+  const run = async (items: number[], workers: number, onItem: (i: number) => Promise<void>): Promise<Exclude<Phase1Result, Phase1Success> | null> => {
     const poolResult = await runSlidingPool({
       items,
       workers,
       signal: args.abortSignal,
       onError: 'abort',
       failureLabel: (i) => String(chunks[i]!.chunk_index),
-      onItem: async (i) => {
-        try {
-          wrappedTexts[i] = await buildWrappedChunkText({ ...opts, chunk: chunks[i]! });
-        } catch (err) {
-          if (!onPressure || !isSpendPressure(err)) throw err;
-          onPressure(i);
-        }
-      },
+      onItem,
     });
 
     if (poolResult.failures.length > 0) {
@@ -800,14 +824,10 @@ async function synopsisWrappedTexts(opts: {
     }
     return null;
   };
-  const failed = await run(chunks.map((_, i) => i), clampContextualChunkConcurrency(args.chunkConcurrency ?? resolveContextualChunkConcurrency()), i => pressured.push(i))
-    ?? await run(pressured, 1);
+  const failed = await run(chunks.map((_, i) => i), clampContextualChunkConcurrency(args.chunkConcurrency ?? resolveContextualChunkConcurrency()),
+    i => build(i).catch(err => { if (!isSpendPressure(err)) throw err; pressured.push(i); }))
+    ?? await run(pressured, 1, i => waitOutSpendPressure(args, () => build(i)));
   return failed ?? wrappedTexts;
-}
-
-/** The spend guard refused the call because live holds fill the cap (SpendGroupPressureError): it fits once they settle. */
-function isSpendPressure(err: unknown): boolean {
-  return isAIInvocationPolicyError(err) && err instanceof RateLeaseUnavailableError;
 }
 
 class ChunkSynopsisPhase1Error extends Error {

@@ -1,7 +1,11 @@
 **`gbrain reindex --synopsis` no longer leaves pages on the title tier when the spend cap is only busy.**
 
 ### Fixed
-- Each synopsis call holds its maximum cost against the run's spend cap until it finishes. When those holds filled the cap, the refused call was recorded as a malformed answer, so the page was embedded at the title tier, its job was marked completed, and later sweeps skipped it until the page changed. A page's own parallel calls could cause this at the default cap. The page now waits for its own calls and finishes them one at a time, and holds from another job delay the job as intended (#13113).
-- Pages already stuck this way are queued again by the next `gbrain reindex --synopsis --yes`, including large pages stored in segments. Nothing is spent until you run it. A page whose synopsis the model really refused is tried at most once more, because older jobs did not record the reason. After that it stays on the title tier until its text changes.
+- Each synopsis call holds its maximum cost against the run's spend cap until it finishes. When those holds filled the cap, the refused call was recorded as a malformed answer, so the page was embedded at the title tier, its job was marked completed, and later sweeps skipped it until the page changed. A page's own parallel calls could cause this at the default cap. The page now waits for its own calls and finishes the refused chunks one at a time (#13113).
+- When another job's calls fill the cap, the page waits up to 60 seconds and keeps the synopses it has already paid for. If the cap stays full longer than that, the job is delayed and starts the page again, at most six times, and pays again for the chunks it had finished. For a page of about 1 MB (about 350 chunks) on Claude Haiku 4.5 that is at most about $3.50 per restart before prompt caching. The run still never spends more than its cap.
+
+### To repair pages already stuck
+- Pages stuck this way do not recover by themselves. They come back only when someone runs `gbrain reindex --synopsis --yes`, which makes paid model calls. Run it without `--yes` first to see the pages and the cost. Large pages stored in segments are included and pay only for the windows that failed.
+- Older jobs did not record why a page fell back, so a page whose synopsis the model really refused is also tried once more. After that it stays on the title tier until its text changes.
 
 Contributed by @helsinglight.

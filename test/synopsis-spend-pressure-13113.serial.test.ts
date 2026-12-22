@@ -3,7 +3,8 @@
  * was embedded at the title tier, its job completed, and every later `gbrain reindex --synopsis` skipped it.
  *
  * 1. Protects: a page whose own concurrent calls fill the cap still lands on the synopsis tier, paying once per chunk;
- *    another job's live holds delay the job (SpendGroupPressureError) and leave the page as it was; a page an earlier
+ *    another job's live holds are waited out without paying for a chunk twice, and delay the job (SpendGroupPressureError)
+ *    once they outlast the wait; a page an earlier
  *    version left on the title tier is queued again by the next sweep, once; a synopsis the model refused still settles
  *    the page at the title tier and is not paid for again.
  * 2. Fails when: spend pressure is classified as a model failure, a page's own holds delay or kill its job, or a
@@ -21,6 +22,7 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { __setChatTransportForTests, __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { runReindexSynopsis } from '../src/commands/reindex-synopsis.ts';
 import { makeContextualReindexHandler } from '../src/core/minions/handlers/contextual-reindex-per-chunk.ts';
+import { reembedPageWithContextualRetrieval } from '../src/core/contextual-retrieval-service.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { reserveGroup, settle } from '../src/core/minions/budget-meter.ts';
 import { __setGroupPressureRetryMsForTests, jobSpendAuthorization, runWithJobSpend, SpendGroupPressureError } from '../src/core/minions/spend-authorization.ts';
@@ -37,6 +39,7 @@ const saved = Object.fromEntries(ENV.map(name => [name, process.env[name]]));
 let home: string;
 let calls = 0;
 let stopReason: 'end' | 'refusal' = 'end';
+let afterCall: (() => Promise<void>) | null = null;
 
 beforeAll(() => {
   home = mkdtempSync(join(tmpdir(), 'gbrain-synopsis-pressure-'));
@@ -50,6 +53,7 @@ beforeAll(() => {
   __setChatTransportForTests(async () => {
     calls++;
     await new Promise(resolve => setTimeout(resolve, 20));
+    await afterCall?.();
     return { text: 'Synopsis: a note about the example topic.', blocks: [], stopReason,
       usage: { input_tokens: 500, output_tokens: 12, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: MODEL, providerId: 'anthropic' } as never;
   });
@@ -102,7 +106,7 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
     expect(Number(pressure[0]!.n)).toBe(0);
   }, 60_000);
 
-  test('another job\'s live holds delay the job and leave the page as it was; it completes once they settle', async () => {
+  test('another job\'s live holds delay the job once they outlast the wait; holds that settle sooner cost no chunk twice', async () => {
     await seed('notes/gamma-example');
     const before = await modeOf('notes/gamma-example');
     const spend = jobSpendAuthorization({ consented_effects: ['paid'], cap_usd: 0.5, cap_source: 'user', via: 'max_usd' }, { command: 'reindex --synopsis' });
@@ -110,14 +114,30 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
     const job = (await new MinionQueue(engine).claim('tok', 60_000, 'default', [SYNOPSIS_SWEEP_JOB]))!;
     const hold = await reserveGroup(engine, { budgetKey: `group:${spend.group_id}`, capCents: 50, estimatedCents: 49, model: MODEL, provider: 'anthropic' });
     const ctx = { id: job.id, name: job.name, data: job.data, attempts_made: 0, signal: new AbortController().signal } as never;
-    const attempt = () => quiet(() => runWithJobSpend(engine, job, ctx, makeContextualReindexHandler({ engine })));
+    const attempt = (spendPressureWaitMs: number) => quiet(() => runWithJobSpend(engine, job, ctx,
+      makeContextualReindexHandler({ engine, reembedPage: args => reembedPageWithContextualRetrieval({ ...args, spendPressureWaitMs }) })));
 
-    expect(await attempt().catch(error => error)).toBeInstanceOf(SpendGroupPressureError);
+    expect(await attempt(50).catch(error => error)).toBeInstanceOf(SpendGroupPressureError);
     expect(calls).toBe(0);
     expect(await modeOf('notes/gamma-example')).toBe(before);
 
     await settle(engine, hold.reservationId, 1);
-    expect(await attempt()).toMatchObject({ ok: true, mode_applied: 'per_chunk_synopsis' });
+    // A second job takes the whole cap twice while this one runs: once after its first synopses, once before the embed.
+    const [{ n: total }] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM content_chunks c JOIN pages p ON p.id = c.page_id WHERE p.slug = 'notes/gamma-example'`) as [{ n: number }];
+    const blocked: Promise<unknown>[] = [];
+    afterCall = async () => {
+      if (calls !== 2 && calls !== Number(total)) return;
+      const [{ cents }] = await engine.executeRaw<{ cents: number }>(`SELECT COALESCE(sum(estimated_cents), 0)::float8 AS cents FROM mcp_spend_reservations WHERE budget_key = $1 AND status = 'pending'`, [`group:${spend.group_id}`]) as [{ cents: number }];
+      const id = (await engine.executeRaw<{ id: string }>(`INSERT INTO mcp_spend_reservations (reservation_id, budget_key, estimated_cents, model, provider, status, expires_at, estimate_known)
+        VALUES (gen_random_uuid(), $1, $2, $3, 'anthropic', 'pending', now() + interval '10 minutes', true) RETURNING reservation_id::text AS id`, [`group:${spend.group_id}`, 50 - Number(cents), MODEL]))[0]!.id;
+      blocked.push(new Promise(resolve => setTimeout(resolve, 1200)).then(() => settle(engine, id, 0)));
+    };
+    try {
+      expect(await attempt(20_000)).toMatchObject({ ok: true, mode_applied: 'per_chunk_synopsis' });
+    } finally { afterCall = null; }
+    await Promise.all(blocked);
+    expect(blocked).toHaveLength(2);
+    expect(calls).toBe(Number(total));
     expect(await modeOf('notes/gamma-example')).toBe('per_chunk_synopsis');
     await engine.executeRaw('DELETE FROM minion_jobs WHERE id = $1', [job.id]);
   }, 60_000);
