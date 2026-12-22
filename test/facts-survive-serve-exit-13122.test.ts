@@ -105,6 +105,7 @@ for (const backend of testBackends()) {
     });
 
     afterEach(async () => {
+      _resetStdoutRedirectForTests();
       stopWorker();
       await getFactsQueue().shutdown();
       __resetFactsQueueForTests();
@@ -310,7 +311,6 @@ for (const backend of testBackends()) {
         const served = { kind: engine.kind, disconnect: async () => { atDisconnect.push(...await engine.executeRaw('SELECT outcome, last_error_code FROM page_extraction_state')); } } as unknown as BrainEngine;
         await runServe(served, [], { stdin: stdin as never, signals: new EventEmitter() as never, exit: () => exit(), log: () => {}, startMcpServer: async () => {},
           getParentPid: () => 1, probeWatchdog: () => true, mcpStdio: false, bootTimeoutMs: 0, setInterval: () => 0, clearInterval: () => {}, sweepEnabled: false, eofDrainMs: 0, factsDrain: false });
-        _resetStdoutRedirectForTests();
         stdin.emit('end');
         await exited;
         expect(atDisconnect).toEqual([{ outcome: 'failed', last_error_code: 'shutdown_post_dispatch' }]);
