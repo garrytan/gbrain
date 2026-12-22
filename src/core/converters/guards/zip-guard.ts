@@ -490,14 +490,19 @@ function assertNonOverlappingExtents(entries: readonly SafeZipEntry[]): void {
   }
 }
 
+interface ReadTotals {
+  decompressed: number;
+  compressed: number;
+}
+
 export class SafeZipReader {
   private readonly buf: Buffer;
   private readonly limits: ConversionBudgetLimits;
   private readonly entriesList: SafeZipEntry[];
   private readonly entriesByName: Map<string, SafeZipEntry>;
   private readonly entriesByLower: Map<string, SafeZipEntry>;
-  private totalDecompressedRead = 0;
-  private totalCompressedRead = 0;
+  private readonly contentReads: ReadTotals = { decompressed: 0, compressed: 0 };
+  private readonly optionalReads: ReadTotals = { decompressed: 0, compressed: 0 };
 
   private constructor(buf: Buffer, limits: ConversionBudgetLimits, entries: SafeZipEntry[]) {
     this.buf = buf;
@@ -772,6 +777,10 @@ export class SafeZipReader {
    * against `maxTotalDecompressedBytes` so repeated reads cannot bypass budgets.
    */
   readEntry(name: string): Buffer {
+    return this.readCounted(name, this.contentReads);
+  }
+
+  private readCounted(name: string, totals: ReadTotals): Buffer {
     const budget = currentConversionBudget();
     budget?.check();
 
@@ -793,7 +802,7 @@ export class SafeZipReader {
       );
     }
 
-    const remainingLocal = this.limits.maxTotalDecompressedBytes - this.totalDecompressedRead;
+    const remainingLocal = this.limits.maxTotalDecompressedBytes - totals.decompressed;
     const remainingBudget = budget
       ? budget.limits.maxTotalDecompressedBytes - budget.totalDecompressedBytes
       : remainingLocal;
@@ -832,7 +841,9 @@ export class SafeZipReader {
               this.limits.ratioGraceBytes,
               Math.floor(entry.compressedSize * this.limits.maxCompressionRatio),
             );
-      const effectiveCap = Math.min(this.limits.maxMemberBytes, remaining, ratioCap);
+      // A failed optional read is not terminal, so it may not cost more than the size it was admitted with.
+      const declaredCap = totals === this.optionalReads ? entry.uncompressedSize + 1 : Number.POSITIVE_INFINITY;
+      const effectiveCap = Math.min(this.limits.maxMemberBytes, remaining, ratioCap, declaredCap);
 
       try {
         const inflated = zlib.inflateRawSync(compressedSlice, {
@@ -892,21 +903,21 @@ export class SafeZipReader {
     }
 
     // Charge cumulative counters locally AND on the active AsyncLocalStorage budget.
-    this.totalDecompressedRead += output.byteLength;
-    this.totalCompressedRead += entry.compressedSize;
-    if (this.totalDecompressedRead > this.limits.maxTotalDecompressedBytes) {
+    totals.decompressed += output.byteLength;
+    totals.compressed += entry.compressedSize;
+    if (totals.decompressed > this.limits.maxTotalDecompressedBytes) {
       fail(
         'document_limit_exceeded',
-        `Archive cumulative decompressed size (${this.totalDecompressedRead} bytes) exceeded the ${this.limits.maxTotalDecompressedBytes}-byte budget.`,
+        `Archive cumulative decompressed size (${totals.decompressed} bytes) exceeded the ${this.limits.maxTotalDecompressedBytes}-byte budget.`,
         'Split the archive into smaller files before importing.',
         'zip_total_decompressed_limit',
       );
     }
-    if (this.totalDecompressedRead > this.limits.ratioGraceBytes) {
+    if (totals.decompressed > this.limits.ratioGraceBytes) {
       const aggRatio =
-        this.totalCompressedRead === 0
+        totals.compressed === 0
           ? Number.POSITIVE_INFINITY
-          : this.totalDecompressedRead / this.totalCompressedRead;
+          : totals.decompressed / totals.compressed;
       if (aggRatio > this.limits.maxCompressionRatio) {
         fail(
           'document_limit_exceeded',
@@ -926,16 +937,8 @@ export class SafeZipReader {
     return this.readEntry(name);
   }
 
-  /** Reads a member on counters of its own, so it takes nothing from what later reads may use. */
-  readEntryUncounted(name: string): Buffer {
-    const { totalDecompressedRead, totalCompressedRead } = this;
-    this.totalDecompressedRead = 0;
-    this.totalCompressedRead = 0;
-    try {
-      return this.readEntry(name);
-    } finally {
-      this.totalDecompressedRead = totalDecompressedRead;
-      this.totalCompressedRead = totalCompressedRead;
-    }
+  /** Reads a part the content can do without, on totals that only such parts share. */
+  readOptionalEntry(name: string): Buffer {
+    return this.readCounted(name, this.optionalReads);
   }
 }

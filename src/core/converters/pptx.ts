@@ -61,7 +61,7 @@ function readOffset(xfrm: XmlElement | undefined): { x: number; y: number } {
   };
 }
 
-function extractTxBodyLines(txBody: XmlElement): string[] {
+function extractTxBodyLines(txBody: XmlElement, withListMarkers = true): string[] {
   const lines: string[] = [];
   for (const p of findChildren(txBody, 'p')) {
     const pPr = findChild(p, 'pPr');
@@ -88,7 +88,7 @@ function extractTxBodyLines(txBody: XmlElement): string[] {
     }
     const text = parts.join('').replace(/\s+/g, ' ').trim();
     if (!text) continue;
-    if (hasBullet || lvl > 0) {
+    if (withListMarkers && (hasBullet || lvl > 0)) {
       lines.push(`${'  '.repeat(lvl)}- ${text}`);
     } else {
       lines.push(text);
@@ -240,10 +240,10 @@ function resolveDiagrams(
       let result = read.get(path);
       if (result === undefined) {
         const part = readOptionalPart(zip, path, { ...limits, maxXmlNodes, maxXmlTextBytes });
+        maxXmlNodes = Math.max(0, maxXmlNodes - part.xmlNodes);
+        maxXmlTextBytes = Math.max(0, maxXmlTextBytes - part.xmlTextBytes);
         if (part.status === 'ok') {
-          maxXmlNodes -= part.xmlNodes;
-          maxXmlTextBytes -= part.xmlTextBytes;
-          result = renderSmartArtLines(part.root, extractTxBodyLines) ?? 'missing_part (SmartArt)';
+          result = renderSmartArtLines(part.root, (textBody) => extractTxBodyLines(textBody, false)) ?? 'missing_part (SmartArt)';
         } else {
           result = `${part.status === 'absent' ? 'missing_part' : part.status} (SmartArt)`;
         }
@@ -323,7 +323,7 @@ export class PptxConverter implements DocumentConverter {
     _info: StreamInfo,
     limits: ConversionBudgetLimits,
   ): DocumentConverterResult {
-    return preferContentOverOptionalPart(limits, 'SmartArt', (withDiagrams) =>
+    return preferContentOverOptionalPart('SmartArt', (withDiagrams) =>
       this.render(bytes, limits, withDiagrams));
   }
 

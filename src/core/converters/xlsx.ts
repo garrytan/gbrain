@@ -156,7 +156,7 @@ export class XlsxConverter implements DocumentConverter {
     _info: StreamInfo,
     limits: ConversionBudgetLimits,
   ): DocumentConverterResult {
-    return preferContentOverOptionalPart(limits, 'number formats', (withFormats) =>
+    return preferContentOverOptionalPart('number formats', (withFormats) =>
       this.render(bytes, limits, withFormats));
   }
 

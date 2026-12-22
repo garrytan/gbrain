@@ -96,9 +96,11 @@ export function parseOoxmlRelationships(
   return out;
 }
 
-export type OptionalPart =
-  | { readonly status: 'ok'; readonly root: XmlElement; readonly xmlNodes: number; readonly xmlTextBytes: number }
-  | { readonly status: 'absent' | 'xml_budget' | 'unreadable_part' };
+/** `xmlNodes` and `xmlTextBytes` are what reading the part cost, whether or not it could be read. */
+export type OptionalPart = { readonly xmlNodes: number; readonly xmlTextBytes: number } & (
+  | { readonly status: 'ok'; readonly root: XmlElement }
+  | { readonly status: 'absent' | 'xml_budget' | 'unreadable_part' }
+);
 
 const DTD_RE = /<!(?:DOCTYPE|ENTITY|ELEMENT|ATTLIST|NOTATION)/i;
 
@@ -123,18 +125,19 @@ export function readOptionalPart(
   limits: ConversionBudgetLimits,
   stopAfterChild?: SafeXmlStopAfterChild,
 ): OptionalPart {
-  if (!zip.hasEntry(path)) return { status: 'absent' };
+  if (!zip.hasEntry(path)) return { status: 'absent', xmlNodes: 0, xmlTextBytes: 0 };
   return runWithIsolatedBudget(limits, (budget): OptionalPart => {
+    const cost = () => ({ xmlNodes: budget.xmlNodes, xmlTextBytes: budget.xmlTextBytes });
     try {
-      const raw = zip.readEntryUncounted(path);
-      if (DTD_RE.test(raw.toString('latin1'))) return { status: 'unreadable_part' };
-      if (!stopAfterChild && countXmlElements(raw) > limits.maxXmlNodes) return { status: 'xml_budget' };
+      const raw = zip.readOptionalEntry(path);
+      if (DTD_RE.test(raw.toString('latin1'))) return { status: 'unreadable_part', ...cost() };
+      if (!stopAfterChild && countXmlElements(raw) > limits.maxXmlNodes) return { status: 'xml_budget', ...cost() };
       const root = parseXmlSafe(raw, limits, stopAfterChild ? { stopAfterChild } : {});
-      return { status: 'ok', root, xmlNodes: budget.xmlNodes, xmlTextBytes: budget.xmlTextBytes };
+      return { status: 'ok', root, ...cost() };
     } catch (err) {
       if (!(err instanceof DocumentConversionError)) throw err;
       const overBudget = err.reason === 'xml_node_limit' || err.reason === 'xml_text_bytes_limit';
-      return { status: overBudget ? 'xml_budget' : 'unreadable_part' };
+      return { status: overBudget ? 'xml_budget' : 'unreadable_part', ...cost() };
     }
   });
 }
@@ -149,24 +152,34 @@ export function stylesPartLimits(limits: ConversionBudgetLimits): ConversionBudg
 }
 
 /**
- * Converts with the optional part, and without it when that would push content past the output limit.
- * `render(false)` starts over on a budget of its own, as if the file had no such part.
+ * Converts with the optional part, and without it when that costs content. The part can make the text
+ * longer, which pushes content past the output limit, or shorter, which reads on into a later part that is
+ * over a limit or damaged. Both attempts start from the same point of the budget.
  */
 export function preferContentOverOptionalPart(
-  limits: ConversionBudgetLimits,
   optionalPart: string,
   render: (withOptionalPart: boolean) => DocumentConverterResult,
 ): DocumentConverterResult {
-  const full = render(true);
-  if (full.truncatedReason !== 'output_byte_limit') return full;
+  const rewindBudget = currentConversionBudget()?.mark();
+  let full: DocumentConverterResult | undefined;
   try {
-    const plain = runWithIsolatedBudget(limits, () => render(false));
-    if (plain.markdown === full.markdown) return full;
-    return { ...plain, truncated: true, truncatedReason: `output_byte_limit (${optionalPart})` };
+    full = render(true);
+    if (full.truncatedReason !== 'output_byte_limit') return full;
+  } catch (err) {
+    if (!(err instanceof DocumentConversionError)) throw err;
+  }
+  rewindBudget?.();
+  try {
+    const plain = render(false);
+    if (plain.markdown === full?.markdown) return full;
+    const cutBy = plain.truncatedReason === 'output_byte_limit' ? undefined : plain.truncatedReason;
+    const reason = `output_byte_limit (${optionalPart})`;
+    return { ...plain, truncated: true, truncatedReason: cutBy ? `${cutBy}; ${reason}` : reason };
   } catch (err) {
     // Reading on past the output limit can meet another limit; the text already converted still stands.
-    if (err instanceof DocumentConversionError) return full;
-    throw err;
+    if (!full || !(err instanceof DocumentConversionError)) throw err;
+    rewindBudget?.();
+    return full;
   }
 }
 

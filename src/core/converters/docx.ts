@@ -816,7 +816,7 @@ export class DocxConverter implements DocumentConverter {
     _info: StreamInfo,
     limits: ConversionBudgetLimits,
   ): DocumentConverterResult {
-    return preferContentOverOptionalPart(limits, 'heading styles', (withStyles) =>
+    return preferContentOverOptionalPart('heading styles', (withStyles) =>
       this.render(bytes, limits, withStyles));
   }
 

@@ -120,12 +120,15 @@ export function parseXlsxFormatCode(formatCode: string): XlsxNumberFormat {
       flush();
     } else if (token.startsWith('[')) {
       const inner = token.slice(1).replace(/\]$/, '').trim();
-      const compare = /^(<=|>=|<>|<|>|=)\s*(-?\d+(?:\.\d+)?)$/.exec(inner);
+      const compare = /^(<=|>=|<>|<|>|=)\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)$/i.exec(inner);
       if (/^(?:h+|m+|s+)$/i.test(inner)) {
         elapsed = true;
         bare += inner;
       } else if (compare) {
         condition = { op: compare[1]!, operand: Number(compare[2]) };
+      } else if (/^[<>=]/.test(inner)) {
+        // Which values the sections are for is unknown, so no value can be read by them.
+        return [];
       }
     } else if (!/^["\\_*]/.test(token)) {
       bare += token;

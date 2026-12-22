@@ -68,7 +68,7 @@ export function renderSmartArtLines(
     if (emitted.has(id)) return;
     emitted.add(id);
     const indent = '  '.repeat(Math.max(0, Math.min(depth, MAX_LIST_INDENT)));
-    for (const line of textByPoint.get(id) ?? []) lines.push(`${indent}- ${line.replace(/^\s*- /, '')}`);
+    for (const line of textByPoint.get(id) ?? []) lines.push(`${indent}- ${line}`);
   };
 
   const visited = new Set<string>();
