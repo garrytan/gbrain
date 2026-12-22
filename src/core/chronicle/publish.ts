@@ -210,7 +210,7 @@ async function awaitPriorChronicleActivation(
   engine: BrainEngine,
   maintenance: MaintenanceAuthority,
   priorAct: WriteRequest,
-  key: PublishRequest<ChronicleGenerationContext>['key'],
+  generationKey: PublishRequest<ChronicleGenerationContext>['key'],
   activationId: string,
   expectedGeneration: number,
   retired: string[],
@@ -224,7 +224,7 @@ async function awaitPriorChronicleActivation(
     const refreshed = await getWriteRequest(engine, maintenance.writer.principal, activationId);
     if (refreshed && isTerminal(refreshed) && refreshed.state !== 'committed') {
       if (refreshed.error_code && FENCED_ACTIVATION_ERROR_CODES.has(refreshed.error_code)) {
-        throw generationFenced('stale_generation', key, refreshed.error_message ?? `prior activation failed with ${refreshed.error_code}`);
+        throw generationFenced('stale_generation', generationKey, refreshed.error_message ?? `prior activation failed with ${refreshed.error_code}`);
       }
       return 'retry';
     }
