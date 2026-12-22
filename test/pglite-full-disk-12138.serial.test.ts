@@ -207,6 +207,14 @@ describe('gbrain pglite-repair --recheck: the way back for a brain already block
     expect(await repairCommand('--recheck', '--path', dir)).toMatchObject({ exit: 0, doc: { blocked: false } });
   }, TIMEOUT);
 
+  test('the refusal and the repair command agree on the plan for a configured path that ends in a slash', async () => {
+    const dir = brain('blocked-slash');
+    block(dir);
+    rmSync(join(dir, 'postmaster.pid'), { force: true });
+    const { plan_hash } = (await repairCommand('--dry-run', '--path', `${dir}/`)).doc;
+    expect(repairFailedRefusal(`${dir}/`, readRepairFailedMarker(dir)!).consent.plan_hash).toBe(String(plan_hash));
+  }, TIMEOUT);
+
   test('a repair approved while the brain was blocked is not run after the recheck cleared it', async () => {
     const dir = brain('blocked-approved');
     block(dir);
