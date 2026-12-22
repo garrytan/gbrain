@@ -313,7 +313,7 @@ describe('the library prompt gate', () => {
     const [out] = await gate('s', [listed]);
     expect(JSON.stringify(out)).not.toMatch(/camp-news|Camp News/);
     expect(out!.slice(0, 2)).toEqual(BEFORE);
-    const summary: Msg = { role: 'compactionSummary', summary: 'The user can search Camp News.', timestamp: T0 + 2 };
+    const summary: Msg = { role: 'compactionSummary', content: undefined, summary: 'The user can search Camp News.', timestamp: T0 + 2 };
     expect(JSON.stringify(await gate('s', [[summary, { role: 'user', content: 'and now?', timestamp: T0 + 3 }]]))).not.toContain('Camp News');
     answer = new Set(['camp-news']);
     expect((await gate('s', [listed]))[0]).toEqual(listed);
