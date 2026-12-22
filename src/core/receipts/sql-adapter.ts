@@ -15,6 +15,7 @@ import {
   readChunkEvidenceByPageIdsSql,
   readGenerationClockSql,
   readNeedsRederivePageIdsSql,
+  readPageClockSql,
   readPagePurgesBySlugsSql,
   readPurgedSlugsWithResidueSql,
   readSourceContentVersionSql,
@@ -606,7 +607,7 @@ function buildHoldIndex(holdsRaw: SyncHoldRecordRow[]): HoldIndex {
     for (const pid of hold.page_ids) if (!idx.byPageId.has(pid)) idx.byPageId.set(pid, entry);
     if (hold.match_name === 'never') continue;
     const slug = hold.slug ? normalizeSlug(hold.slug) : pathToSlug(path);
-    for (const key of [path, slug, `${slug}.md`]) {
+    for (const key of [path, ...[slug, ...hold.reached_slugs].flatMap((name) => [name, `${name}.md`])]) {
       if (!idx.byNameWithoutPage.has(key)) idx.byNameWithoutPage.set(key, entry);
       if (hold.match_name === 'always' && !idx.byName.has(key)) idx.byName.set(key, entry);
     }
@@ -663,60 +664,68 @@ function buildHeldPathEntry(args: {
   };
 }
 
-/** The write request is reported only when it wrote a page, or purged a slug, that this receipt describes. */
+/** What a path entry's evidence came from: a page row, or the purge of a slug no page holds. */
+interface DescribedPage {
+  row?: PageReceiptRow;
+  purge?: PagePurgeRow;
+}
+
+/** The write request is reported only when it produced a page or purge that one of the returned entries describes. */
 function resolveBoundWriteRequestId(args: {
   req: RevisionReceiptRequest;
   reqRow: WriteRequestReceiptRow | null;
   sourceIncarnation: string;
-  targets: ReceiptTarget[];
-  purgeMap: Map<string, PagePurgeRow>;
+  described: DescribedPage[];
 }): string | null {
   const { req, reqRow } = args;
-  const rows = args.targets.flatMap((t) => (t.live ? [t.live] : t.deleted));
   if (reqRow) {
     if (reqRow.state !== 'committed' || reqRow.source_incarnation !== args.sourceIncarnation) return null;
-    const writer =
-      rows.find((r) => r.slug === reqRow.slug)?.revision_write_request_id ??
-      (args.targets.some((t) => !t.live && t.deleted.length === 0 && t.slug === reqRow.slug)
-        ? args.purgeMap.get(reqRow.slug)?.request_id
-        : null);
-    if (!writer || (writer !== reqRow.id && writer !== reqRow.request_id)) return null;
+    const bound = args.described.some(({ row, purge }) => {
+      const writer = row ? row.revision_write_request_id : purge?.request_id;
+      return (row ?? purge)?.slug === reqRow.slug && (writer === reqRow.id || writer === reqRow.request_id);
+    });
+    if (!bound) return null;
     return (req.write_request_id ?? req.expected_write_request_id) === reqRow.id ? reqRow.id : reqRow.request_id;
   }
   const requested = req.write_request_id?.trim();
-  return requested && rows.some((r) => r.revision_write_request_id === requested) ? requested : null;
+  return requested && args.described.some(({ row }) => row?.revision_write_request_id === requested) ? requested : null;
 }
 
 interface ReceiptTarget {
   path: string;
   slug: string;
   live: PageReceiptRow | undefined;
-  /** Tombstones at the path when no live page is there; all of them must be cleared. */
+  /** Tombstones at the path when no live page is there, newest first; all of them must be cleared. */
   deleted: PageReceiptRow[];
 }
 
-const rowPath = (r: PageReceiptRow): string => (r.source_path ? normalizePath(r.source_path) : `${r.slug}.md`);
-
 /**
- * One target per requested path. Pages at exactly that path answer for it, live before tombstones; a slug match counts
- * only when no page is or was at the path, so a page elsewhere never stands in for one that was deleted here.
+ * One target per requested path. The pages whose source_path is exactly that path answer for it, live before
+ * tombstones; the page at the path's slug counts only when no page is or was at the path, so a page elsewhere never
+ * stands in for one that was deleted here.
  */
 function resolveRequestedTargets(requestedPaths: string[], pageRows: PageReceiptRow[]): ReceiptTarget[] {
   const byPath = new Map<string, PageReceiptRow[]>();
-  const bySlug = new Map<string, PageReceiptRow>();
+  const bySlug = new Map(pageRows.map((row) => [row.slug, row]));
   for (const row of pageRows) {
-    const at = byPath.get(rowPath(row));
-    if (at) at.push(row);
-    else byPath.set(rowPath(row), [row]);
-    bySlug.set(row.slug, row);
+    if (!row.source_path) continue;
+    const path = normalizePath(row.source_path);
+    byPath.set(path, [...(byPath.get(path) ?? []), row]);
   }
   return requestedPaths.map((path) => {
     const slug = pathToSlug(path);
-    const named = bySlug.get(path) ?? bySlug.get(slug);
+    const named = bySlug.get(slug);
     const rows = byPath.get(path) ?? (named ? [named] : []);
     const live = rows.find((r) => !r.deleted_at);
-    return { path, slug, live, deleted: live ? [] : rows };
+    const newestFirst = [...rows].sort((a, b) => Date.parse(b.deleted_at ?? '') - Date.parse(a.deleted_at ?? '') || b.id - a.id);
+    return { path, slug, live, deleted: live ? [] : newestFirst };
   });
+}
+
+/** The slugs whose writes, effects and purges bear on a target: its own pages', or its path's when it has none. */
+function targetSlugs(target: ReceiptTarget): string[] {
+  const rows = target.live ? [target.live] : target.deleted;
+  return rows.length > 0 ? rows.map((r) => r.slug) : [target.slug];
 }
 
 /**
@@ -732,7 +741,7 @@ function listSourceTargets(pageRows: PageReceiptRow[], purgedWithResidue: string
   };
   const labels = new Map<PageReceiptRow, string>();
   for (const row of [...pageRows.filter((r) => !r.deleted_at), ...pageRows.filter((r) => r.deleted_at)]) {
-    labels.set(row, claim([rowPath(row), `${row.slug}.md`], `pg-${row.id}`));
+    labels.set(row, claim([...(row.source_path ? [normalizePath(row.source_path)] : []), `${row.slug}.md`], `pg-${row.id}`));
   }
   return [
     ...pageRows.map((row) => ({
@@ -747,10 +756,11 @@ function listSourceTargets(pageRows: PageReceiptRow[], purgedWithResidue: string
 
 /** Every read shares one snapshot, so a concurrent write can never pair one version's identity with another's evidence. */
 export async function buildRevisionReceipt(engine: BrainEngine, req: RevisionReceiptRequest): Promise<RevisionReceipt> {
+  const pageClock = await readPageClockSql(engine);
   return engine.transaction(
     async (tx) => {
       await tx.beginSnapshotRead({ readOnly: true });
-      return buildReceiptInSnapshot(tx, req);
+      return buildReceiptInSnapshot(tx, req, pageClock);
     },
     { readOnly: true },
   );
@@ -759,6 +769,7 @@ export async function buildRevisionReceipt(engine: BrainEngine, req: RevisionRec
 async function buildReceiptInSnapshot(
   engine: BrainEngine,
   req: RevisionReceiptRequest,
+  pageClock: string,
 ): Promise<RevisionReceipt> {
   const nowIso = new Date().toISOString();
   const requestedPaths = (req.paths ?? []).map(normalizePath).filter(Boolean);
@@ -815,7 +826,7 @@ async function buildReceiptInSnapshot(
   const { offset, invalid: invalidCursor } = parseCursorOffset(req.cursor);
 
   const [genClock, holdsRaw, hasLoops, wreqLookup, purgedWithResidue, pagesQuery] = await Promise.all([
-    readGenerationClockSql(engine, req.source_id),
+    readGenerationClockSql(engine, req.source_id, pageClock),
     readSourceHoldsSql(engine, req.source_id, sourceMeta.incarnation),
     hasSourceOpenLoopsSql(engine, req.source_id),
     readWriteRequestAndEffectsSql(engine, req.source_id, req.write_request_id ?? req.expected_write_request_id ?? null),
@@ -828,26 +839,29 @@ async function buildReceiptInSnapshot(
     }),
   ]);
 
-  const { rows: pageRows, totalMatching } = pagesQuery;
+  const { rows: pageRows } = pagesQuery;
   const sourceWide = requestedPaths.length === 0;
-  const targets = sourceWide ? listSourceTargets(pageRows, purgedWithResidue) : resolveRequestedTargets(requestedPaths, pageRows);
-
-  const canonicalSlugs = new Set<string>();
-  for (const r of pageRows) canonicalSlugs.add(r.slug);
-  for (const t of targets) canonicalSlugs.add(t.slug);
-  const effectSlugFilter = sourceWide ? null : [...canonicalSlugs];
+  const residueStart = Math.max(0, offset - pagesQuery.totalMatching);
+  const residueSlice = purgedWithResidue.slice(
+    residueStart,
+    typeof req.limit === 'number' ? residueStart + req.limit - pageRows.length : undefined,
+  );
+  const targets = sourceWide ? listSourceTargets(pageRows, residueSlice) : resolveRequestedTargets(requestedPaths, pageRows);
+  const totalTargets = sourceWide ? pagesQuery.totalMatching + purgedWithResidue.length : targets.length;
+  const slugs = [...new Set(targets.flatMap(targetSlugs))];
 
   const livePageIds = [...new Set(pageRows.filter((r) => !r.deleted_at).map((r) => r.id))];
   const [chunkEvidenceMap, needsRederiveSet, purgeMap, sourcePendingEffects] = await Promise.all([
     readChunkEvidenceByPageIdsSql(engine, livePageIds),
     readNeedsRederivePageIdsSql(engine, livePageIds),
-    readPagePurgesBySlugsSql(engine, req.source_id, [...canonicalSlugs]),
-    readSourcePendingOrFailedEffectsSql(engine, req.source_id, sourceMeta.incarnation, effectSlugFilter),
+    readPagePurgesBySlugsSql(engine, req.source_id, slugs),
+    readSourcePendingOrFailedEffectsSql(engine, req.source_id, sourceMeta.incarnation, sourceWide ? null : slugs),
   ]);
 
   const holdIndex = buildHoldIndex(holdsRaw);
   const embedEnabled = req.embedding_enabled ?? false;
   const pathEntries: RevisionReceiptPathEntry[] = [];
+  const described: DescribedPage[] = [];
   const holdsAndSkips: HoldOrSkipSummaryEntry[] = [];
   const matchedHolds = new Set<HoldOrSkipSummaryEntry>();
   const counters: LiveEvalCounters = {
@@ -865,11 +879,13 @@ async function buildReceiptInSnapshot(
       matchedHolds.add(hold);
       const pathHold: HoldOrSkipSummaryEntry = { ...hold, path: p };
       holdsAndSkips.push(pathHold);
+      described.push({ row: live });
       pathEntries.push(buildHeldPathEntry({ path: p, hold: pathHold, live, headRevision, embedEnabled }));
       continue;
     }
 
     if (live) {
+      described.push({ row: live });
       pathEntries.push(
         evaluateLivePathEntry({
           path: p,
@@ -885,28 +901,28 @@ async function buildReceiptInSnapshot(
       continue;
     }
 
-    const deletedEntries: RevisionReceiptPathEntry[] = [];
+    const deletedEntries: Array<{ entry: RevisionReceiptPathEntry; page: DescribedPage }> = [];
     for (const deletedRow of deleted.length > 0 ? deleted : [undefined]) {
       // A purge removes the page row, so one recorded beside a tombstone belongs to an earlier page at that slug.
       const purgeRow = deletedRow ? undefined : purgeMap.get(slug);
       if (!deletedRow && !purgeRow) continue;
-      deletedEntries.push(
-        await evaluateDeletedPathEntry(engine, {
-          path: p,
-          slug: deletedRow?.slug ?? slug,
-          sourceId: req.source_id,
-          sourceIncarnation: sourceMeta.incarnation,
-          resolvedRevision,
-          headRevision,
-          revisionMatchesHead,
-          deletedRow,
-          purgeRow,
-        }),
-      );
+      const entry = await evaluateDeletedPathEntry(engine, {
+        path: p,
+        slug: deletedRow?.slug ?? slug,
+        sourceId: req.source_id,
+        sourceIncarnation: sourceMeta.incarnation,
+        resolvedRevision,
+        headRevision,
+        revisionMatchesHead,
+        deletedRow,
+        purgeRow,
+      });
+      deletedEntries.push({ entry, page: { row: deletedRow, purge: purgeRow } });
     }
-    const deletedEntry = deletedEntries.find((e) => !e.deletion_proof?.verified_absent) ?? deletedEntries[0];
+    const deletedEntry = deletedEntries.find((e) => !e.entry.deletion_proof?.verified_absent) ?? deletedEntries[0];
     if (deletedEntry) {
-      pathEntries.push(deletedEntry);
+      described.push(deletedEntry.page);
+      pathEntries.push(deletedEntry.entry);
       continue;
     }
 
@@ -938,8 +954,7 @@ async function buildReceiptInSnapshot(
     req,
     reqRow,
     sourceIncarnation: sourceMeta.incarnation,
-    targets,
-    purgeMap,
+    described,
   });
 
   const effects = buildReceiptEffects({
@@ -954,9 +969,8 @@ async function buildReceiptInSnapshot(
     sourcePendingEffects,
   });
 
-  const truncated =
-    invalidCursor || (sourceWide && (offset > 0 || (typeof req.limit === 'number' && offset + pageRows.length < totalMatching)));
-  const omittedCount = truncated ? Math.max(0, totalMatching - pageRows.length) : 0;
+  const truncated = invalidCursor || (sourceWide && targets.length < totalTargets);
+  const nextOffset = offset + targets.length;
   const activatedAtUtc =
     genClock.activated_at_utc ??
     (sourceMeta.last_sync_at ? new Date(sourceMeta.last_sync_at).toISOString() : nowIso);
@@ -1007,11 +1021,11 @@ async function buildReceiptInSnapshot(
     path_set: {
       completeness: truncated ? 'sampled' : 'exhaustive',
       exhaustive: !truncated,
-      requested_count: sourceWide ? totalMatching + purgedWithResidue.length : requestedPaths.length,
+      requested_count: totalTargets,
       returned_count: pathEntries.length,
-      omitted_count: omittedCount,
+      omitted_count: totalTargets - targets.length,
       truncated,
-      cursor: !invalidCursor && truncated && offset + pageRows.length < totalMatching ? `offset:${offset + pageRows.length}` : null,
+      cursor: !invalidCursor && nextOffset < totalTargets && targets.length > 0 ? `offset:${nextOffset}` : null,
     },
     effects,
     holds_and_skips: holdsAndSkips,

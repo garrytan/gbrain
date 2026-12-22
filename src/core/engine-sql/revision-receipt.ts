@@ -83,6 +83,8 @@ export interface SyncHoldRecordRow {
   page_ids: string[];
   /** When the hold may also match a path by name: always, only when no page row exists there, or never. */
   match_name: 'always' | 'missing_page' | 'never';
+  /** Slugs an unbound hold's own slug leads to through renames, itself included. */
+  reached_slugs: string[];
   /** The hold names a page id that cannot be read exactly, so no path can be ruled out. */
   unidentified: boolean;
   reason_code: string;
@@ -123,13 +125,22 @@ export async function readSourceReceiptMetaSql(
   return row ?? null;
 }
 
+/**
+ * The brain's page clock. A sequence ignores snapshots, so read it before opening the one that supplies the evidence:
+ * read later, it could name a write the evidence does not include.
+ */
+export async function readPageClockSql(engine: BrainEngine): Promise<string> {
+  const [row] = await engine.executeRaw<{ seq: string }>(
+    `SELECT COALESCE((SELECT last_value FROM page_generation_clock_seq), 0)::text AS seq`,
+  );
+  return row?.seq ?? '0';
+}
+
 export async function readGenerationClockSql(
   engine: BrainEngine,
   sourceId: string,
+  pageClock: string,
 ): Promise<GenerationClockRow> {
-  const [seqRow] = await engine.executeRaw<{ seq: string }>(
-    `SELECT COALESCE((SELECT last_value FROM page_generation_clock_seq), 0)::text AS seq`,
-  );
   const [dg] = await engine.executeRaw<{ id: string; generation: string; updated_at: string }>(
     `SELECT id::text AS id, generation::text AS generation, updated_at::text AS updated_at
      FROM derived_generations
@@ -138,7 +149,7 @@ export async function readGenerationClockSql(
      LIMIT 1`,
     [sourceId],
   );
-  const clockSeq = BigInt(seqRow?.seq ?? '0');
+  const clockSeq = BigInt(pageClock);
   const liveSeq = BigInt(dg?.generation ?? '0');
   const effectiveSeq = clockSeq > liveSeq ? clockSeq : liveSeq;
   const exact = effectiveSeq <= BigInt(Number.MAX_SAFE_INTEGER);
@@ -303,25 +314,31 @@ function survivingFactSql(alias: string, slug: string): string {
   return `(${alias}.expired_at IS NULL AND (${alias}.entity_slug = ${slug} OR ${alias}.source_markdown_slug = ${slug} OR ${extractedFromPageSql(alias, slug)}))`;
 }
 
-/** Purged slugs with no page row left whose facts survived the purge: residue no page entry would report. */
+/**
+ * Purged slugs whose facts survived the purge: residue no page entry would report. Where a new page has since taken the
+ * slug, only the earlier page's own facts count: filed on or extracted from it, or filed nowhere, and older than the purge.
+ */
 export async function readPurgedSlugsWithResidueSql(engine: BrainEngine, sourceId: string): Promise<string[]> {
   const q = renderFragment(sqlFragment`SELECT DISTINCT pp.slug
      FROM page_purges pp
      WHERE pp.source_id = ${sourceId}
-       AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = pp.source_id AND p.slug = pp.slug)
-       AND EXISTS (SELECT 1 FROM facts f WHERE f.source_id = pp.source_id AND ${trustedSql(survivingFactSql('f', 'pp.slug'))})
+       AND EXISTS (
+         SELECT 1 FROM facts f
+         WHERE f.source_id = pp.source_id AND ${trustedSql(survivingFactSql('f', 'pp.slug'))}
+           AND (NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = pp.source_id AND p.slug = pp.slug)
+             OR (f.created_at <= pp.purged_at AND (f.source_markdown_slug IS NULL OR f.source_markdown_slug = pp.slug))))
      ORDER BY pp.slug`);
   return (await engine.executeRaw<{ slug: string }>(q.text, q.params)).map((row) => row.slug);
 }
 
 /**
- * Version token for a source with no commit: changes whenever a page is added, edited, deleted or purged, so a token
+ * Version token for a source with no commit: changes whenever a page is added, edited, moved, deleted or purged, so a token
  * issued for one set of contents never matches another. Page generations count per page and cannot serve as one.
  */
 export async function readSourceContentVersionSql(engine: BrainEngine, sourceId: string): Promise<string> {
   const [row] = await engine.executeRaw<{ version: string }>(
     `SELECT md5(count(*)::text || ':' ||
-              COALESCE(sum(hashtextextended(id::text || ':' || knowledge_revision::text || ':' || (deleted_at IS NOT NULL)::text, 0)), 0)::text) AS version
+              COALESCE(sum(hashtextextended(jsonb_build_array(id, knowledge_revision, content_hash, slug, source_path, deleted_at IS NOT NULL)::text, 0)), 0)::text) AS version
      FROM pages WHERE source_id = $1`,
     [sourceId],
   );
@@ -408,7 +425,8 @@ export async function readSourceHoldsSql(
             CASE WHEN h.page_id IS NULL THEN ARRAY(
               SELECT p.id::text FROM (${trustedSql(holdReachCte('h'))} SELECT s FROM reach) r
               JOIN pages p ON p.source_id = h.source_id AND p.slug = r.s
-            ) END AS reached_ids
+            ) END AS reached_ids,
+            CASE WHEN h.page_id IS NULL THEN ARRAY(${trustedSql(holdReachCte('h'))} SELECT s FROM reach WHERE s <> '') END AS reached_slugs
      FROM write_gate_holds h
      WHERE h.source_id = ${sourceId} AND h.status = 'held'`);
   const [syncHolds, gateHoldRows] = await Promise.all([
@@ -427,6 +445,7 @@ export async function readSourceHoldsSql(
       page_id: string | null;
       page_candidates: string[] | null;
       reached_ids: string[] | null;
+      reached_slugs: string[] | null;
     }>(gateHolds.text, gateHolds.params),
   ]);
 
@@ -467,6 +486,7 @@ export async function readSourceHoldsSql(
       slug: rawSlug,
       page_ids: recPageId !== null ? [recPageId] : [],
       match_name: 'always',
+      reached_slugs: [],
       unidentified: row.page_id !== null && recPageId === null,
       kind: isSkip ? 'skipped' : 'held',
       reason_code: reason,
@@ -475,7 +495,7 @@ export async function readSourceHoldsSql(
   }
 
   for (const g of gateHoldRows) {
-    const rawIds = [g.page_id, ...(g.page_candidates ?? [])].filter((id) => id !== null && id !== undefined);
+    const rawIds = (g.page_id !== null ? [g.page_id] : (g.page_candidates ?? [])).filter((id) => id !== null && id !== undefined);
     const pageIds = [...new Set([...rawIds, ...(g.reached_ids ?? [])].map(canonicalPageId).filter((id): id is string => id !== null))];
     const normSlug = g.slug && g.slug.trim().length > 0 ? normalizeSlug(g.slug) : null;
     out.push({
@@ -483,6 +503,7 @@ export async function readSourceHoldsSql(
       slug: normSlug,
       page_ids: pageIds,
       match_name: g.page_id !== null ? 'never' : 'missing_page',
+      reached_slugs: g.reached_slugs ?? [],
       unidentified: rawIds.some((id) => canonicalPageId(id) === null),
       kind: 'held',
       reason_code: g.reason_families?.[0] ? `write_gate_${g.reason_families[0]}` : 'write_gate_hold',
@@ -544,38 +565,57 @@ export async function readSourcePendingOrFailedEffectsSql(
   );
 }
 
+export interface ReplayTarget {
+  sourceId: string;
+  sourceIncarnation: string;
+  lastCommit: string | null;
+  page: { id: number; contentHash: string | null; deleted: boolean } | null;
+}
+
 /**
- * Durably enqueue a projection rebuild for a live page by numeric page id without
- * clobbering active segmented_projecting:* or chunk_replacement_continuing:* leases.
- * Returns true when a live page exists and its projection job is queued or already
- * actively projecting; returns false if the live page no longer exists.
+ * True while the source head and the page are still what the receipt described, holding both rows until the effect
+ * commits. A replay planned for one revision must not run against another.
+ */
+export async function lockReplayTargetTxSql(tx: WorkLeaseSqlExec, target: ReplayTarget): Promise<boolean> {
+  const source = await tx.executeRaw(
+    `SELECT 1 AS ok FROM sources WHERE id = $1 AND incarnation = $2::uuid AND last_commit IS NOT DISTINCT FROM $3::text FOR SHARE`,
+    [target.sourceId, target.sourceIncarnation, target.lastCommit],
+  );
+  if (source.length === 0) return false;
+  if (!target.page) return true;
+  const page = await tx.executeRaw(
+    `SELECT 1 AS ok FROM pages
+     WHERE id = $1 AND source_id = $2 AND (deleted_at IS NOT NULL) = $3::boolean
+       AND ($3::boolean OR NULLIF(btrim(content_hash), '') IS NOT DISTINCT FROM $4::text)
+     FOR SHARE`,
+    [target.page.id, target.sourceId, target.page.deleted, target.page.contentHash],
+  );
+  return page.length > 0;
+}
+
+/**
+ * Durably enqueue a projection rebuild for a page `lockReplayTargetTxSql` holds, without clobbering active
+ * segmented_projecting:* or chunk_replacement_continuing:* leases.
  */
 export async function queueReplayProjectionJobTxSql(
   tx: WorkLeaseSqlExec,
   sourceId: string,
   pageId: number,
   reason: string,
-): Promise<boolean> {
-  const [live] = await tx.executeRaw<{ incarnation: string; slug: string; knowledge_revision: string }>(
-    `SELECT s.incarnation::text AS incarnation, p.slug, p.knowledge_revision::text AS knowledge_revision
-     FROM pages p
-     JOIN sources s ON s.id = p.source_id
-     WHERE p.source_id = $1 AND p.id = $2 AND p.deleted_at IS NULL`,
-    [sourceId, pageId],
-  );
-  if (!live) return false;
+): Promise<void> {
   await tx.executeRaw(
     `INSERT INTO page_projection_jobs (source_incarnation, slug, revision, reason)
-     VALUES ($1::uuid, $2, $3::uuid, $4)
+     SELECT s.incarnation, p.slug, p.knowledge_revision, $3
+     FROM pages p JOIN sources s ON s.id = p.source_id
+     WHERE p.source_id = $1 AND p.id = $2
      ON CONFLICT (source_incarnation, slug) DO UPDATE
        SET revision = EXCLUDED.revision,
            reason = EXCLUDED.reason,
            updated_at = now()
        WHERE page_projection_jobs.reason NOT LIKE 'segmented_projecting:%'
          AND page_projection_jobs.reason NOT LIKE 'chunk_replacement_continuing:%'`,
-    [live.incarnation, live.slug, live.knowledge_revision, reason],
+    [sourceId, pageId, reason],
   );
-  return true;
 }
 
 export async function hasSourceOpenLoopsSql(engine: BrainEngine, sourceId: string): Promise<boolean> {

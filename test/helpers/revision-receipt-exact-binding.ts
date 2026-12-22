@@ -295,3 +295,178 @@ export async function proveReceiptEvidenceIdentity(engine: BrainEngine, sourceId
   expect((await receipt(['a.md'], { source_id: dbOnly, revision: first.resolved_revision! })).verdict).toBe('incomplete');
   expect((await receipt(['a.md'], { source_id: dbOnly })).verdict).toBe('pass');
 }
+
+/** Runs `after` once, between the receipt's transaction and whatever the caller does next. */
+function afterFirstTransaction(engine: BrainEngine, after: () => Promise<unknown>): BrainEngine {
+  let fired = false;
+  return new Proxy(engine, {
+    get(target, key) {
+      if (key === 'transaction') {
+        return async (fn: (tx: BrainEngine) => Promise<unknown>, opts?: { readOnly?: boolean }) => {
+          const result = await target.transaction(fn, opts);
+          if (!fired) {
+            fired = true;
+            await after();
+          }
+          return result;
+        };
+      }
+      const value = Reflect.get(target, key, target) as unknown;
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+/** Whatever a receipt claims about a path, it claims about the one row it returns, however the request is batched or paged. */
+export async function proveReceiptDescribesReturnedRow(engine: BrainEngine, prefix: string): Promise<void> {
+  const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+  const q = <T = Record<string, unknown>>(sql: string, params: unknown[] = []) => engine.executeRaw<T>(sql, params);
+  const addSource = async (name: string, commit: string | null = 'rev-row-1'): Promise<string> => {
+    const id = `${prefix}-${name}`;
+    await q(`INSERT INTO sources (id, name, local_path, last_commit, last_sync_at) VALUES ($1, $1, '/tmp/' || $1, $2, now())`, [id, commit]);
+    return id;
+  };
+  const addPage = async (source: string, slug: string, sourcePath: string | null, state: 'live' | 'unindexed' | 'deleted' = 'live'): Promise<number> => {
+    const [page] = await q<{ id: number }>(
+      `INSERT INTO pages (source_id, slug, source_path, type, title, compiled_truth, content_hash, links_extracted_at, deleted_at)
+       VALUES ($1, $2, $3, 'note', $2, $2, $4, now(), CASE WHEN $5::boolean THEN now() END) RETURNING id`,
+      [source, slug, sourcePath, sha(slug), state === 'deleted'],
+    );
+    if (state === 'live') {
+      await q(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, search_vector) VALUES ($1, 0, $2, to_tsvector('english', $2))`, [page!.id, slug]);
+      await q(`UPDATE pages SET text_projection_revision = knowledge_revision WHERE id = $1`, [page!.id]);
+    }
+    return page!.id;
+  };
+  const addResidue = (pageId: number) => q(`INSERT INTO raw_data (page_id, source, data) VALUES ($1, 'row', '{}'::jsonb)`, [pageId]);
+  const addWrite = async (source: string, slug: string): Promise<{ id: string; requestId: string }> => {
+    const [id, requestId] = [randomUUID(), randomUUID()];
+    await q(
+      `INSERT INTO persistence_requests (id, principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, state, intent_bytes, terminal_reservation)
+       SELECT $1::uuid, 'local_cli', 'owner', $2::uuid, 'put_page', s.id, s.incarnation, $4, 'row', '{"version":1}', 'committed', 10, 0 FROM sources s WHERE s.id = $3`,
+      [id, requestId, source, slug],
+    );
+    return { id, requestId };
+  };
+  const addPurge = (source: string, slug: string, ago: string) =>
+    q(`INSERT INTO page_purges (source_id, slug, content_hash, request_id, purged_at) VALUES ($1, $2, $3, $4::uuid, now() - $5::interval)`, [source, slug, sha(`purged ${slug}`), randomUUID(), ago]);
+  const receipt = (source: string, paths?: string[], over: Partial<RevisionReceiptRequest> = {}): Promise<RevisionReceipt> =>
+    buildRevisionReceipt(engine, {
+      source_id: source,
+      paths,
+      embedding_enabled: false,
+      caller: { principals: ['owner:local'], role: 'owner', remote: false },
+      ...over,
+    });
+
+  const paths = await addSource('paths');
+  const oldId = await addPage(paths, 'old', 'x.md', 'deleted');
+  await addResidue(oldId);
+  await addPage(paths, 'x', null);
+  const pathless = await receipt(paths, ['x.md']);
+  expect(pathless.paths[0]!.page_id).toBe(`pg-${oldId}`);
+  expect(pathless.verdict).toBe('incomplete');
+
+  const batch = await addSource('batch');
+  await addPage(batch, 'doc', 'a.md', 'unindexed');
+  await addPage(batch, 'doc.md', 'b.md');
+  const alone = await receipt(batch, ['doc.md']);
+  const batched = await receipt(batch, ['doc.md', 'b.md']);
+  expect(batched.paths[0]!.page_id).toBe(alone.paths[0]!.page_id);
+  expect(batched.verdict).toBe('incomplete');
+
+  const effects = await addSource('effects');
+  await addPage(effects, 'custom', 'x.md');
+  await addPage(effects, 'x', 'elsewhere.md');
+  const unrelated = await addWrite(effects, 'x');
+  await q(`INSERT INTO persistence_effects (request_id, kind, state, data, error_code, source_id, source_incarnation)
+     SELECT $1::uuid, 'facts-backstop', 'failed', '{}'::jsonb, 'synthetic', id, incarnation FROM sources WHERE id = $2`, [unrelated.id, effects]);
+  expect((await receipt(effects, ['x.md'])).verdict).toBe('pass');
+  expect((await receipt(effects, ['elsewhere.md'])).verdict).toBe('incomplete');
+
+  const holds = await addSource('holds');
+  const [boundId, candidateId] = [await addPage(holds, 'bound', 'bound.md'), await addPage(holds, 'candidate', 'candidate.md')];
+  const addHold = (slug: string, pageId: number | null, candidates: string | null) =>
+    q(
+      `INSERT INTO write_gate_holds (kind, source_id, slug, page_id, page_candidates, fingerprint, detector_version, tier, reason_families, payload, status)
+       VALUES ('fact', $1, $2, $3::bigint, $4::text::bigint[], $2, 1, 'hard', ARRAY['secret_scan'], '{}'::jsonb, 'held')`,
+      [holds, slug, pageId, candidates],
+    );
+  await addHold('bound', boundId, `{${candidateId}}`);
+  expect((await receipt(holds, ['bound.md'])).paths[0]!.status).toBe('held');
+  expect((await receipt(holds, ['candidate.md'])).verdict).toBe('pass');
+  await addHold('before', null, null);
+  await q(`INSERT INTO slug_rename_history (source_id, old_slug, new_slug) VALUES ($1, 'before', 'after')`, [holds]);
+  await addPurge(holds, 'after', '1 minute');
+  expect((await receipt(holds, ['after.md'])).verdict).toBe('incomplete');
+
+  const twins = await addSource('twins');
+  const newer = await addPage(twins, 'twin-a', 'same.md', 'deleted');
+  const older = await addPage(twins, 'twin-b', 'same.md', 'deleted');
+  await q(`UPDATE pages SET deleted_at = now() - interval '1 hour' WHERE id = $1`, [older]);
+  const [writeA, writeB] = [await addWrite(twins, 'twin-a'), await addWrite(twins, 'twin-b')];
+  await q(`UPDATE pages SET revision_write_request_id = $1::uuid WHERE id = $2`, [writeA.id, newer]);
+  await q(`UPDATE pages SET revision_write_request_id = $1::uuid WHERE id = $2`, [writeB.id, older]);
+  const latest = await receipt(twins, ['same.md'], { expected_write_request_id: writeA.requestId });
+  expect(latest.paths[0]!.page_id).toBe(`pg-${newer}`);
+  expect(latest.verdict).toBe('pass');
+  const superseded = await receipt(twins, ['same.md'], { expected_write_request_id: writeB.requestId });
+  expect(superseded.write_request_id).toBeNull();
+  expect(superseded.verdict).toBe('fail_closed');
+
+  const reuse = await addSource('reuse');
+  await q(
+    `INSERT INTO facts (source_id, entity_slug, fact, kind, source, context, created_at)
+     VALUES ($1, 'people/alice-example', 'Synthetic residue', 'preference', 'sync:import', 'notes/residue — sync', now() - interval '2 hours')`,
+    [reuse],
+  );
+  await addPurge(reuse, 'notes/residue', '1 hour');
+  await addPage(reuse, 'notes/residue', 'notes/reborn.md');
+  const reborn = await receipt(reuse);
+  expect(reborn.verdict).toBe('incomplete');
+  expect(reborn.path_set.returned_count).toBe(2);
+  await q(`UPDATE facts SET created_at = now() WHERE source_id = $1`, [reuse]);
+  expect((await receipt(reuse)).verdict).toBe('pass');
+
+  const paged = await addSource('paged');
+  for (const slug of ['a', 'b']) await addPage(paged, slug, `${slug}.md`);
+  for (const slug of ['c', 'd']) {
+    await addPurge(paged, slug, '1 minute');
+    await q(`INSERT INTO facts (source_id, entity_slug, fact, kind, source) VALUES ($1, $2, 'Synthetic residue', 'preference', 'test')`, [paged, slug]);
+  }
+  const seen: string[] = [];
+  let cursor: string | null = null;
+  do {
+    const slice: RevisionReceipt = await receipt(paged, undefined, { limit: 1, cursor });
+    expect(slice.path_set.requested_count).toBe(4);
+    expect(slice.path_set.returned_count).toBe(1);
+    expect(slice.path_set.omitted_count).toBe(3);
+    expect(slice.verdict).toBe('fail_closed');
+    seen.push(...slice.paths.map((p) => p.path));
+    cursor = slice.path_set.cursor;
+  } while (cursor && seen.length < 8);
+  expect(seen).toEqual(['a.md', 'b.md', 'c.md', 'd.md']);
+
+  const moved = await addSource('moved', null);
+  const [first, second] = [await addPage(moved, 'one', 'x.md'), await addPage(moved, 'two', 'y.md')];
+  const before = await receipt(moved, ['x.md']);
+  expect(before.verdict).toBe('pass');
+  await q(`UPDATE pages SET source_path = 'z.md' WHERE id = $1`, [first]);
+  await q(`UPDATE pages SET source_path = 'x.md' WHERE id = $1`, [second]);
+  expect((await receipt(moved, ['x.md'], { revision: before.resolved_revision! })).verdict).toBe('incomplete');
+
+  for (const drift of ['head', 'page'] as const) {
+    const source = await addSource(`drift-${drift}`);
+    const pageId = await addPage(source, 'pending', 'pending.md', 'unindexed');
+    const drifting = afterFirstTransaction(engine, () =>
+      drift === 'head'
+        ? q(`UPDATE sources SET last_commit = 'rev-row-2' WHERE id = $1`, [source])
+        : q(`UPDATE pages SET compiled_truth = 'edited', content_hash = $1 WHERE id = $2`, [sha('edited'), pageId]),
+    );
+    const request = { source_id: source, revision: 'rev-row-1', paths: ['pending.md'], embedding_enabled: false, dry_run: false, caller: { principals: ['owner:local'], role: 'owner' as const, remote: false } };
+    let sideEffects = 0;
+    const refused = await replayRevisionEffects(drifting, request, { executor: async () => void (sideEffects += 1) });
+    expect([refused.refused, refused.refusal_reason, refused.executed_count, sideEffects]).toEqual([true, 'replay_target_changed', 0, 0]);
+    expect(await q(`SELECT path FROM op_checkpoint_paths WHERE fingerprint LIKE 'replay-revision:' || $1 || ':%'`, [source])).toEqual([]);
+  }
+}

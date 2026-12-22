@@ -17,7 +17,7 @@ import { JobEffectCheckpoint } from '../../src/core/work-lease/effect-checkpoint
 import { createFaultHarness } from '../../src/core/work-lease/fault-harness.ts';
 import { InjectedWorkFaultError, LeaseFencedError } from '../../src/core/work-lease/types.ts';
 import { MinionQueue } from '../../src/core/minions/queue.ts';
-import { proveExactReceiptBinding, proveReceiptEvidenceIdentity } from '../helpers/revision-receipt-exact-binding.ts';
+import { proveExactReceiptBinding, proveReceiptDescribesReturnedRow, proveReceiptEvidenceIdentity } from '../helpers/revision-receipt-exact-binding.ts';
 
 describe.skipIf(!hasDatabase)('T-PG-1: live Postgres revision receipts and monotonic work leases', () => {
   let engine: BrainEngine;
@@ -317,6 +317,54 @@ describe.skipIf(!hasDatabase)('T-PG-1: live Postgres revision receipts and monot
     expect(interleaved).toBe(1);
     expect(during.verdict).toBe('incomplete');
     expect(during.paths[0]!.reason_code).toBe('embed_pending');
+  });
+
+  test('live Postgres every claim describes the row the receipt returns, however it is batched, paged or raced', async () => {
+    await proveReceiptDescribesReturnedRow(engine, 'returned-row-pg');
+  });
+
+  test('live Postgres generation is never newer than the evidence: a write committed after the snapshot cannot satisfy a minimum', async () => {
+    const [page] = await engine.executeRaw<{ id: number }>(
+      `INSERT INTO pages (source_id, slug, source_path, type, title, compiled_truth, content_hash, links_extracted_at)
+       VALUES ('default', 'notes/pg-clock', 'notes/pg-clock.md', 'note', 'Clock', 'clock', $1, now()) RETURNING id`,
+      [createHash('sha256').update('clock').digest('hex')],
+    );
+    await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, model, search_vector) VALUES ($1, 0, 'clock', 'model-a', to_tsvector('english', 'clock'))`, [page!.id]);
+    await engine.executeRaw(`UPDATE pages SET text_projection_revision = knowledge_revision WHERE id = $1`, [page!.id]);
+    const [clock] = await engine.executeRaw<{ v: string }>(`SELECT last_value::text AS v FROM page_generation_clock_seq`);
+    let edited = false;
+    const interleaving = new Proxy(engine, {
+      get(t, key) {
+        if (key === 'transaction') {
+          return (fn: (tx: BrainEngine) => Promise<unknown>, opts?: { readOnly?: boolean }) =>
+            t.transaction(async (tx) => {
+              const executeRaw = tx.executeRaw.bind(tx);
+              tx.executeRaw = (async (sql: string, params?: unknown[]) => {
+                const rows = await executeRaw(sql, params);
+                if (!edited && sql.includes('FROM sources WHERE id')) {
+                  edited = true;
+                  await engine.executeRaw(`UPDATE pages SET compiled_truth = 'newer', content_hash = 'newer' WHERE id = $1`, [page!.id]);
+                }
+                return rows;
+              }) as typeof tx.executeRaw;
+              return fn(tx);
+            }, opts);
+        }
+        const value = Reflect.get(t, key, t) as unknown;
+        return typeof value === 'function' ? value.bind(t) : value;
+      },
+    });
+    const raced = await buildRevisionReceipt(interleaving, {
+      source_id: 'default',
+      revision: 'rev-pg-500',
+      paths: ['notes/pg-clock.md'],
+      expected_min_generation_seq: Number(clock!.v) + 1,
+      embedding_enabled: false,
+      caller: { principals: ['owner:pg-test'], role: 'owner', remote: false },
+    });
+    expect(edited).toBe(true);
+    expect(raced.generation.generation_seq).toBe(Number(clock!.v));
+    expect(raced.verdict).toBe('fail_closed');
   });
 
   test('live Postgres concurrent MonotonicLease race, fenced crash recovery, and MinionQueue generation fencing', async () => {

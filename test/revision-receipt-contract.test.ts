@@ -26,7 +26,7 @@ import {
 import { buildRevisionReceipt } from '../src/core/receipts/sql-adapter.ts';
 import { planReplayActions, replayRevisionEffects } from '../src/core/receipts/replay-plan.ts';
 import { canonicalPageId, readSourceHoldsSql } from '../src/core/engine-sql/revision-receipt.ts';
-import { proveExactReceiptBinding, proveReceiptEvidenceIdentity } from './helpers/revision-receipt-exact-binding.ts';
+import { proveExactReceiptBinding, proveReceiptDescribesReturnedRow, proveReceiptEvidenceIdentity } from './helpers/revision-receipt-exact-binding.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { enforceReadTrustFloor, OP_READ_TRUST } from '../src/core/eligibility/registry.ts';
@@ -1328,6 +1328,10 @@ describe('T-RC-2..5: live PGLite SQL adapter, deletion proof, unauthorized zero-
 
   test('T-RC-11: evidence is bound to the page, revision and lifetime the receipt names', async () => {
     await proveReceiptEvidenceIdentity(engine, 'evidence-identity-lite');
+  });
+
+  test('T-RC-12: every claim describes the row the receipt returns, however it is batched, paged or raced', async () => {
+    await proveReceiptDescribesReturnedRow(engine, 'returned-row-lite');
   });
 
   test('T-RC-10: hold ids delivered as JS bigint keep neighbours above 2^53 distinct', async () => {

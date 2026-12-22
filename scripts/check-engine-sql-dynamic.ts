@@ -148,6 +148,8 @@ const VETTED_BUILDERS: Record<string, string> = {
   precedenceSql: 'src/core/eligibility/precedence.ts: constant source-precedence CASE over caller-given constant aliases and the vetted guest predicate (no input)',
   guestSourceSql: 'src/core/guests/note.ts: constant guest-source predicate over caller-given constant aliases (no input)',
   contestedRefSql: 'src/core/eligibility/sql.ts: constant pending-supersede-proposal subquery over a caller alias; the table name comes from the facts/takes union, the actions are literals; no values',
+  holdReachCte: 'src/core/write-gate-binding.ts: the constant rename-reach CTE holdAppliesToPageSql walks, over a constant hold alias; no input',
+  survivingFactSql: 'src/core/engine-sql/revision-receipt.ts: constant active-fact predicate over a constant facts alias and a slug expression passed as a literal (a column or a $n placeholder); no input',
   holdAppliesToPageSql: 'src/core/write-gate-binding.ts: the quarantine-hold page match (bound id, unbound slug, candidates, rename reach) over constant hold alias and SQL expressions the caller passes as literals; no input',
   heldRowSql: 'src/core/eligibility/fence-overlay.ts: the held fence-cell test over constant key column aliases; widened only by memberFactAdmitSql (member id passed ACCESS_ID_RE) and grantedPrivateFactSql (each source id checked by isValidSourceId before it is quoted in); no values',
   heldNarrowerAdmitExclusionSql: 'src/core/eligibility/fence-overlay.ts: narrower-visibility fence-cell exclusion over a constant facts alias; widened only by memberFactAdmitSql (ACCESS_ID_RE) and grantedPrivateFactSql (isValidSourceId); no values',

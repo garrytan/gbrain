@@ -9,7 +9,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
-import { queueReplayProjectionJobTxSql } from '../engine-sql/revision-receipt.ts';
+import { lockReplayTargetTxSql, queueReplayProjectionJobTxSql } from '../engine-sql/revision-receipt.ts';
 import type { WorkLeaseSqlExec } from '../engine-sql/work-lease.ts';
 import { JobEffectCheckpoint } from '../work-lease/effect-checkpoint.ts';
 import { MonotonicLease } from '../work-lease/monotonic-lease.ts';
@@ -23,6 +23,8 @@ import {
   type RevisionEffectName,
   type RevisionReceipt,
 } from './types.ts';
+
+class ReplayTargetChangedError extends Error {}
 
 export type ReplayEffectExecutor = (action: ReplayEffectAction, tx: WorkLeaseSqlExec) => Promise<void>;
 
@@ -224,34 +226,31 @@ export async function replayRevisionEffects(
         continue;
       }
 
-      let livePageMissing = false;
       const outcome = await ckpt.runIdempotentEffect({
         checkpointKey: ckptKey,
         effectKey: action.effect_key,
         lease: acq.handle,
         run: async (tx) => {
-          if (opts.executor) {
-            await opts.executor(action, tx);
-            return;
-          }
-          const queued = await queueReplayProjectionJobTxSql(
-            tx,
-            receipt.source_id,
-            targetPageId!,
-            'replay_revision_effects',
-          );
-          if (!queued) {
-            livePageMissing = true;
-            throw new Error('replay_target_page_missing');
-          }
+          const current = await lockReplayTargetTxSql(tx, {
+            sourceId: receipt.source_id,
+            sourceIncarnation: receipt.source_incarnation,
+            lastCommit: receipt.checkpoint_coverage.git_published_rev,
+            page:
+              targetEntry && targetPageId !== null
+                ? { id: targetPageId, contentHash: targetEntry.content_sha256, deleted: targetEntry.status === 'deleted' }
+                : null,
+          });
+          if (!current) throw new ReplayTargetChangedError();
+          if (opts.executor) await opts.executor(action, tx);
+          else await queueReplayProjectionJobTxSql(tx, receipt.source_id, targetPageId!, 'replay_revision_effects');
         },
       }).catch((err: unknown) => {
-        if (livePageMissing) return null;
+        if (err instanceof ReplayTargetChangedError) return null;
         throw err;
       });
       if (outcome === null) {
         refusedAny = true;
-        refusalReason = refusalReason ?? 'replay_target_page_missing';
+        refusalReason = refusalReason ?? 'replay_target_changed';
         results.push({ ...action, status: 'refused' });
       } else if (outcome.alreadyCommitted) {
         skippedCount += 1;
