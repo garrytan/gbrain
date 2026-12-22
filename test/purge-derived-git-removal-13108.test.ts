@@ -1444,7 +1444,7 @@ for (const backend of testBackends()) {
       const root = mkdtempSync(join(tmpdir(), 'gbrain-micro-13108-'));
       const { engine, close: cleanup } = await isolatedSharedSkillsEngine(databaseUrl);
       try {
-        // 1. Astra Blocking #1: unborn branch records absent headPin so a later first commit with unimported D v2 is NEVER removed
+        // 1. Untracked files on unborn and existing branches are REFUSED (never unlink uncommitted files)
         const unbornDir = join(root, 'unborn-repo');
         mkdirSync(join(unbornDir, 'notes'), { recursive: true });
         await gitAsync(unbornDir, 'init', '-b', 'main');
@@ -1455,28 +1455,23 @@ for (const backend of testBackends()) {
         writeFileSync(dPath, v1);
         await importFromContent(engine, 'notes/derived', v1, { noEmbed: true, sourceId: 'default', sourcePath: 'notes/derived.md' });
         const dSnap = (await engine.readPageSnapshot('notes/derived', { sourceId: 'default' }))!;
-        const unbornPin = await verifyDerivedHeadPinForRemoval(
+        const unbornCheck = await verifyDerivedHeadPinForRemoval(
           engine, dSnap,
           { root: unbornDir, path: dPath, expectedBeforeHash: 'present', content: null },
           'notes/derived.md', 'source-root',
         );
-        expect(unbornPin.allow).toBe(true);
-        if (!unbornPin.allow) throw new Error('expected allow');
-        expect(unbornPin.headPin).toEqual({ mode: 'absent', head_blob_before: 'absent' });
-        // Now first commit adds unimported v2 and worktree copy is absent: commitGitTargets MUST refuse removal
-        writeFileSync(dPath, md('Derived', 'reflection', 'Unimported first commit v2.'));
-        await gitAsync(unbornDir, 'add', 'notes/derived.md');
-        await gitAsync(unbornDir, 'commit', '-m', 'first commit with unimported v2');
-        rmSync(dPath);
-        const results = await commitGitTargets(
-          unbornDir, ['notes/derived.md'], undefined, undefined, undefined,
-          new Map([['notes/derived.md', null]]), undefined,
-          new Map([['notes/derived.md', unbornPin.headPin!]]),
+        expect(unbornCheck.allow).toBe(false);
+        writeFileSync(join(unbornDir, 'README.md'), 'init\n');
+        await gitAsync(unbornDir, 'add', 'README.md');
+        await gitAsync(unbornDir, 'commit', '-m', 'init');
+        const untrackedExisting = await verifyDerivedHeadPinForRemoval(
+          engine, dSnap,
+          { root: unbornDir, path: dPath, expectedBeforeHash: 'present', content: null },
+          'notes/derived.md', 'source-root',
         );
-        expect(results.get('notes/derived.md')).toBeInstanceOf(Error);
-        expect(await gitAsync(unbornDir, 'ls-tree', '-r', '--name-only', 'HEAD')).toContain('notes/derived.md');
+        expect(untrackedExisting.allow).toBe(false);
 
-        // 2. Astra #10 + Opus N4: deletePageThrough beforeUnlink runs inside lock & rejects concurrent HEAD change; symlink local_path resolves via canonicalPath
+        // 2. deletePageThrough beforeUnlink runs inside lock & rechecks expectedFileBytes synchronously AFTER await
         const linkTarget = join(root, 'real-repo');
         const linkPath = join(root, 'sym-repo');
         mkdirSync(join(linkTarget, 'notes'), { recursive: true });
@@ -1493,6 +1488,34 @@ for (const backend of testBackends()) {
         expect(raceRes.removed).toBe(false);
         expect(raceRes.skipped).toBe('file_changed');
         expect(existsSync(fPath)).toBe(true);
+        const editedDuringAwait = v1 + '\nUncommitted edit saved during beforeUnlink.\n';
+        const raceEditRes = await deletePageThrough(engine, 'notes/race', {
+          sourceId: 'default',
+          target: { ok: true, scanRoot: linkPath, writeRoot: linkTarget, filePath: join(linkPath, 'notes/race.md'), sourcePathToBind: 'notes/race.md' },
+          expectedFileBytes: v1,
+          beforeUnlink: async () => {
+            writeFileSync(fPath, editedDuringAwait);
+            return true;
+          },
+        });
+        expect(raceEditRes.removed).toBe(false);
+        expect(raceEditRes.skipped).toBe('file_changed');
+        expect(readFileSync(fPath, 'utf8')).toBe(editedDuringAwait);
+        writeFileSync(fPath, v1);
+
+        // 2b. Unstaged YAML comment on tracked inline file (same parsed fields, different bytes) MUST be refused
+        await importFromContent(engine, 'notes/race', v1, { noEmbed: true, sourceId: 'default', sourcePath: 'notes/race.md' });
+        const raceSnapForYaml = (await engine.readPageSnapshot('notes/race', { sourceId: 'default' }))!;
+        const withYamlComment = v1.replace('---\ntype:', '---\n# local user YAML comment\ntype:');
+        expect(withYamlComment).not.toBe(v1);
+        writeFileSync(fPath, withYamlComment);
+        const yamlCommentCheck = await verifyDerivedHeadPinForRemoval(
+          engine, raceSnapForYaml,
+          { root: linkTarget, path: fPath, expectedBeforeHash: 'present', content: null },
+          'notes/race.md', 'source-root',
+        );
+        expect(yamlCommentCheck.allow).toBe(false);
+        writeFileSync(fPath, v1);
 
         // 3. Opus N3: core.fileMode=false allows chmod-changed file matching HEAD bytes
         await gitAsync(linkTarget, 'config', 'core.fileMode', 'false');
@@ -1555,6 +1578,57 @@ for (const backend of testBackends()) {
       expect(parkedRow?.state).toBe('failed');
       expect(parkedRow?.data?.parked?.[0]?.error_code).toBe('withdrawal_provenance');
       expect(parkedRow?.data?.parked?.[0]?.slug).toBeUndefined();
+    }, { databaseUrl }), 120_000);
+
+    test('invalid v4 manifest on non-durable repo parks cleanly instead of throwing before try, and deferred tier lowering preserves :file_removed suffix', () => managedBrain(async ({ engine, ctx }) => {
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: { slug: 'notes/bad-v4-nondurable', content: md('Bad V4 NonDurable', 'note', 'Initial.'), source_id: 'default', request_id: randomUUID() },
+      });
+      await disposePersistenceConsumer(engine);
+      const [eff] = await engine.executeRaw<{ id: number | string }>("SELECT id FROM persistence_effects WHERE kind = 'git' ORDER BY id DESC LIMIT 1");
+      await engine.transaction(async tx => {
+        await declarePersistenceProtocol(tx);
+        await tx.executeRaw(
+          "UPDATE persistence_effects SET state = 'queued', attempts = 4, next_attempt_at = now() - interval '1 minute', execution_token = NULL, claim_expires_at = NULL, data = $2::text::jsonb WHERE id = $1",
+          [eff!.id, JSON.stringify({ version: 4, target_failures: 4, slug: 'notes/bad-v4-nondurable', relative_path: 'notes/bad-v4-nondurable.md' })],
+        );
+      });
+      await runPersistenceEffects(engine, { engine: engine.kind, embedding_disabled: true }, { hostId: localHostId(), limit: 5 });
+      const [parkedRow] = await engine.executeRaw<{ state: string; data: { parked?: Array<{ error_code: string }> } }>(
+        'SELECT state, data FROM persistence_effects WHERE id = $1',
+        [eff!.id],
+      );
+      expect(parkedRow?.state).toBe('failed');
+      expect(parkedRow?.data?.parked?.[0]?.error_code).toBe('withdrawal_provenance');
+
+      const { propagateTierLowering } = await import('../src/core/trust/propagation.ts');
+      await submitPageMutation(ctx, { operation: 'put_page', params: { slug: 'notes/src-input', content: md('Input', 'note', 'input'), source_id: 'default', request_id: randomUUID() } });
+      await submitPageMutation(ctx, { operation: 'put_page', params: { slug: 'notes/dst-derived', content: md('Derived', 'reflection', 'derived'), source_id: 'default', request_id: randomUUID() } });
+      const [inPage] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE source_id='default' AND slug='notes/src-input'");
+      const [outPage] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE source_id='default' AND slug='notes/dst-derived'");
+      const origMark = '2026-01-01T00:00:00.000Z';
+      await engine.transaction(async tx => {
+        await declarePersistenceProtocol(tx);
+        await tx.executeRaw("SELECT set_config('gbrain.write_sources', '[\"default\"]', true)");
+        await tx.executeRaw("UPDATE pages SET trust_tier = 'external_untrusted' WHERE id = $1", [inPage!.id]);
+        await tx.executeRaw("UPDATE pages SET deleted_at = $2::timestamptz WHERE id = $1", [outPage!.id, origMark]);
+        await tx.executeRaw(
+          "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('pages', $1, 'pages', $2, 'default')",
+          [String(outPage!.id), String(inPage!.id)],
+        );
+        await tx.executeRaw(
+          "INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason, marked_at) VALUES ('pages', $1, 'default', 'page purge:file_removed', $2::timestamptz) ON CONFLICT (derived_table, derived_id) DO UPDATE SET reason = EXCLUDED.reason, marked_at = EXCLUDED.marked_at",
+          [String(outPage!.id), origMark],
+        );
+      });
+      await propagateTierLowering(engine, [{ table: 'pages', id: Number(inPage!.id) }]);
+      const [mark] = await engine.executeRaw<{ reason: string; same_mark: boolean }>(
+        "SELECT reason, (marked_at = $2::timestamptz) AS same_mark FROM needs_rederive WHERE derived_table='pages' AND derived_id=$1",
+        [String(outPage!.id), origMark],
+      );
+      expect(mark?.reason).toBe('input_lowered:file_removed');
+      expect(mark?.same_mark).toBe(true);
     }, { databaseUrl }), 120_000);
   });
 }

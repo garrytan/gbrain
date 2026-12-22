@@ -658,9 +658,10 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
     // #7089: a page an earlier attempt committed but failed to push may since have been skipped (its file removed or
     // edited), so a walk that ends while the root is ahead of its upstream pushes before it completes.
     const durable = hardened ?? (await gitDurabilityPolicy(binding, root)).durable;
-    const pushed = durable && await gitRootAhead(root, opts.signal) ? await pushGitRoot(root, opts.signal) : {};
-    await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, pushed);
     const savedCommit = typeof effect.data.deleted_targets_commit === 'string' ? effect.data.deleted_targets_commit : undefined;
+    const pushed = durable && (Boolean(savedCommit) || await gitRootAhead(root, opts.signal))
+      ? await pushGitRoot(root, opts.signal) : {};
+    await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, pushed);
     await completeEffect(engine, effect, savedCommit ? { ...pushed, commit: savedCommit } : pushed);
     return;
   }
@@ -1219,8 +1220,8 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
     // A single-file git effect in a repository without the durability hook
     // runs no git command and only records its outcome: acquiring the lock
     // still proves the owned root, but it is not held while recording.
-    const recordOnly = effect.kind === 'git' && hardened === false && !targetedWithdrawalEffect(effect) && !effect.data.source_scan;
     try {
+      const recordOnly = effect.kind === 'git' && hardened === false && !targetedWithdrawalEffect(effect) && !effect.data.source_scan;
       if (effect.worktree_id && !['embedding', 'facts-backstop', 'links'].includes(effect.kind)) {
         if (!binding) throw ownerUnavailable(effect);
         lock = await takeLock(binding);

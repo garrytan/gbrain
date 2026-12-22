@@ -67,7 +67,7 @@ function blockedNote(states: UnindexedState[]): string {
   const hasSoftDeleted = blockedSamples.some(sample => sample.deleted_page && (!sample.deleted_reason || sample.deleted_reason === 'soft_deleted'));
   const actions: string[] = [];
   if (hasSlugTaken) actions.push('rename one of two files that share a slug');
-  if (hasPurgeCascade) actions.push('remove obsolete files hidden by a purge cascade (or wait for retention purge)');
+  if (hasPurgeCascade) actions.push('remove obsolete files hidden by a purge cascade (or explicitly purge or rebuild the hidden derived page)');
   if (hasPurged) actions.push('remove files of permanently purged pages (gbrain restore cannot recover a purged page)');
   if (hasSoftDeleted || (!hasSlugTaken && !hasPurgeCascade && !hasPurged)) {
     actions.push('remove the file of a deleted page (or restore a soft-deleted page with gbrain restore)');

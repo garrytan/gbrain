@@ -41,44 +41,30 @@ export async function verifyDerivedHeadPinForRemoval(
 ): Promise<{ allow: true; headPin?: GitHeadPin } | { allow: false }> {
   const absentOnDisk = dFile.expectedBeforeHash === null;
   if (!insideGitCheckout(dFile.root)) return absentOnDisk ? { allow: false } : { allow: true };
-  if (!absentOnDisk && dFile.expectedHeadPin) return { allow: true, headPin: dFile.expectedHeadPin };
   const status = await headCommitStatus(dFile.root);
-  if (status.status === 'error') return { allow: false };
-  if (status.status === 'unborn') {
-    if (absentOnDisk) return { allow: false };
-    const idx = await lsFilesEol(dFile.root, relPath);
-    return idx !== null && idx.length === 0
-      ? { allow: true, headPin: { mode: 'absent', head_blob_before: 'absent' } }
-      : { allow: false };
-  }
+  if (status.status !== 'commit') return { allow: false };
   const [headEntry, idxEntries] = await Promise.all([
     lsTreeEntry(dFile.root, status.sha, relPath),
     lsFilesEol(dFile.root, relPath),
   ]);
-  if (headEntry === 'error' || idxEntries === null) return { allow: false };
-  if (headEntry === null) {
-    if (absentOnDisk || idxEntries.length > 0) return { allow: false };
-    return { allow: true, headPin: { mode: 'absent', head_blob_before: 'absent' } };
-  }
+  if (headEntry === 'error' || headEntry === null || idxEntries === null) return { allow: false };
   if (headEntry.type !== 'blob' || (headEntry.mode !== '100644' && headEntry.mode !== '100755')) return { allow: false };
   if (idxEntries.length !== 1 || idxEntries[0]!.stage !== '0' || idxEntries[0]!.oid !== headEntry.oid || idxEntries[0]!.mode !== headEntry.mode) {
     return { allow: false };
   }
-  let streamed: Awaited<ReturnType<typeof streamRegularFileDigests>> | null = null;
   if (!absentOnDisk) {
-    const [sRes, fileModeTrusted] = await Promise.all([
+    const [streamed, fileModeTrusted] = await Promise.all([
       streamRegularFileDigests(dFile.root, dFile.path),
       readCoreFileMode(dFile.root),
     ]);
-    streamed = sRes;
     if (!streamed.ok) return { allow: false };
     const diskMode = streamed.localExec ? '100755' : '100644';
     if (fileModeTrusted && diskMode !== headEntry.mode) return { allow: false };
-  }
-  if (bodyUnread(dSnap.page)) {
-    if (absentOnDisk || !streamed?.ok) return { allow: false };
     const diskOid = headEntry.oid.length === 64 ? streamed.gitSha256 : streamed.gitSha1;
     if (diskOid !== headEntry.oid) return { allow: false };
+  }
+  if (bodyUnread(dSnap.page)) {
+    if (absentOnDisk) return { allow: false };
   } else {
     const raw = await blobBytes(dFile.root, headEntry.oid, PAGE_MAX_BYTES);
     if (!raw) return { allow: false };

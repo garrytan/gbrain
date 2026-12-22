@@ -708,10 +708,13 @@ export async function deletePageThrough(
     if (!existsSync(filePath)) {
       return { removed: false, path: filePath, skipped: 'file_not_present' };
     }
-    if (opts.expectedFileBytes !== undefined && readFileSync(filePath, 'utf-8') !== opts.expectedFileBytes) {
+    if (opts.beforeUnlink && !(await opts.beforeUnlink())) {
       return { removed: false, path: filePath, skipped: 'file_changed' };
     }
-    if (opts.beforeUnlink && !(await opts.beforeUnlink())) {
+    if (!existsSync(filePath)) {
+      return { removed: false, path: filePath, skipped: 'file_not_present' };
+    }
+    if (opts.expectedFileBytes !== undefined && readFileSync(filePath, 'utf-8') !== opts.expectedFileBytes) {
       return { removed: false, path: filePath, skipped: 'file_changed' };
     }
 
