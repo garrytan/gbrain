@@ -70,6 +70,7 @@ import {
   decideCorpusMode,
   gcCorpusArtifacts,
   gcCorpusTurnFiles,
+  corpusRetentionDays,
   CORPUS_FAILURE_SUFFIX, CORPUS_PROGRESS_SUFFIX,
   CORPUS_PROGRESS_LOCK_SUFFIX,
   HARVEST_RECEIPT_SUFFIX,
@@ -149,8 +150,6 @@ export const WRITEBACK_STOP_DEADLINE_MS = 2000;
 /** Newest-tail read for locating the last user turn — one turn never needs
  * the 2MB user-prompt window, and this lane pays the parse EVERY Stop. */
 export const WRITEBACK_TRANSCRIPT_TAIL_BYTES = 128 * 1024;
-/** Default corpus retention when `dream.synthesize.corpus_retention_days` is unset [G15]. */
-export const CORPUS_RETENTION_DAYS_DEFAULT = 30;
 /**
  * Sweep sidecar suffixes — DUPLICATED from sweep.ts on purpose: hook.ts is
  * engine-free by construction (module header D5), and sweep.ts eagerly imports
@@ -1710,14 +1709,6 @@ const contextSource = (io: HookIo, cfg: GBrainConfig | null, rawSessionId: unkno
   const sid = sanitizeSessionId(rawSessionId);
   return contextSourceId(sid !== 'unknown' ? () => sessionCorpus(io, cfg, sid, cwd) : null, cwd);
 };
-
-function corpusRetentionDays(cfg: GBrainConfig | null): number {
-  // Key is plan-defined [G15] but not yet in the GBrainConfig type (config.ts
-  // is another lane's file) — read tolerantly.
-  const synth = cfg?.dream?.synthesize as Record<string, unknown> | undefined;
-  const v = synth?.corpus_retention_days;
-  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : CORPUS_RETENTION_DAYS_DEFAULT;
-}
 
 /** #4618: record the session's seat sidecar; returns heartbeat reason codes. Never throws. */
 /** #8016: drop a parser_drift status file this lane (or a pre-#8016 record naming none) wrote; best effort. */

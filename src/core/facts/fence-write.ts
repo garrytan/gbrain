@@ -203,7 +203,18 @@ function recordWriteFailure(slug: string, sourceId: string, warnings: string[], 
   }
 }
 
-const addsBesideText = (target: FenceTarget): boolean => target.automatic === true || target.besideText === true;
+const addsBesideText = (target: Pick<FenceTarget, 'automatic' | 'besideText'>): boolean => target.automatic === true || target.besideText === true;
+
+function fenceUnparsed(body: string, target: Pick<FenceTarget, 'slug' | 'automatic' | 'besideText'>): boolean {
+  if (addsBesideText(target) && factsTableHoldsText(body, { slug: target.slug })) return false;
+  return hasRepeatedSectionFactsFence(body) || fenceRewriteWarnings(parseAllFactsFencesFor(body, { slug: target.slug })).length > 0;
+}
+
+/** Whether the page's file, on an unmanaged brain, holds a facts table an automatic write refuses. */
+export async function factsFileUnparsed(engine: BrainEngine, sourceId: string, slug: string): Promise<boolean> {
+  const resolved = await resolvePageWriteTarget(engine, slug, sourceId);
+  return resolved.ok && existsSync(resolved.filePath) && fenceUnparsed(readFileSync(resolved.filePath, 'utf-8'), { slug, automatic: true });
+}
 
 /**
  * #6385 R12: rows are appended by re-rendering the fence, which would drop
@@ -212,8 +223,7 @@ const addsBesideText = (target: FenceTarget): boolean => target.automatic === tr
  * Returns the typed refusal (recorded to the failure log), or null.
  */
 function refuseUnparsedFence(body: string, target: FenceTarget, filePath: string): OperationError | null {
-  if (addsBesideText(target) && factsTableHoldsText(body, { slug: target.slug })) return null;
-  if (!hasRepeatedSectionFactsFence(body) && fenceRewriteWarnings(parseAllFactsFencesFor(body, { slug: target.slug })).length === 0) return null;
+  if (!fenceUnparsed(body, target)) return null;
   const refusal = unparsedFenceRefusal({ ...parseMarkdown(body, `${target.slug}.md`), slug: target.slug }, 'facts', target.slug, target.sourceId);
   recordWriteFailure(target.slug, target.sourceId, [`fence_input_unparsed: ${refusal.message}`], filePath);
   return refusal;

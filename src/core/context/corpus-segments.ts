@@ -641,9 +641,19 @@ export async function decideCorpusMode(
  * E-N1: a corpus `.txt` with no `.ingested` sidecar holds turns nothing has
  * extracted yet (an HTTP serve with no sweep, a refused harvest). Retention
  * removes it only at this multiple of the configured retention, and doctor
- * `memory_writeback` warns while it waits.
+ * `memory_writeback` warns while it waits. #13438: one whose extraction has
+ * started (corpusFileStarted) is not removed at all while a part is unread.
  */
 export const CORPUS_UNINGESTED_RETENTION_FACTOR = 3;
+/** Default corpus retention when `dream.synthesize.corpus_retention_days` is unset [G15]. */
+export const CORPUS_RETENTION_DAYS_DEFAULT = 30;
+
+/** The configured corpus retention. The key is not in the GBrainConfig type, so it is read tolerantly. */
+export function corpusRetentionDays(cfg: { dream?: { synthesize?: unknown } } | null): number {
+  const v = (cfg?.dream?.synthesize as Record<string, unknown> | undefined)?.corpus_retention_days;
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : CORPUS_RETENTION_DAYS_DEFAULT;
+}
+
 /** Completion sidecar suffix (sweep.ts CORPUS_INGESTED_SUFFIX; duplicated to stay engine-free). */
 const INGESTED_SUFFIX = '.ingested';
 
@@ -751,12 +761,12 @@ export const CORPUS_FAILURE_SUFFIX = '.failures.json';
 export const CORPUS_WINDOW_FAILURE_CAP = 5;
 /**
  * #9279: failure codes no retry on the same build can change (the write refuses the same way every time). One such
- * failure stops the window at once; the first sweep on another gbrain build retries it once; retention keeps the file.
+ * failure stops the window at once; the first sweep on another gbrain build retries it once.
  */
-export const CORPUS_DETERMINISTIC_FAILURE_CODES: readonly string[] = ['page_body_segmented', 'facts_refused'];
+export const CORPUS_DETERMINISTIC_FAILURE_CODES: readonly string[] = ['page_body_segmented'];
 /**
  * #13277: the extraction ran, but a page refused its facts because its stored `## Facts` table has a row that cannot be
- * read. The window is held, never finished, so those facts are not lost with it; the rest of the file waits with it.
+ * read. The window waits, unpaid, until that table can be read; the rest of the file waits with it.
  */
 export const CORPUS_FACTS_REFUSED = 'facts_refused';
 
@@ -778,9 +788,7 @@ export interface CorpusFailureRecord {
   build?: string;
   /** #9279: true once the automatic retry on a newer build ran; only an operator retry runs the window after that. */
   upgrade_retried?: boolean;
-  /** #9279: true once a deterministic failure held the window; retention keeps its file until it commits or an operator retries it. */
-  held?: boolean;
-  /** #13277: the pages whose table refused the window's facts, and the row or line to repair. */
+  /** #13277: the pages whose table refused the window's facts, and the row or line to repair. The window waits for them. */
   pages?: Array<{ slug: string; where: string }>;
 }
 
@@ -788,13 +796,12 @@ export interface CorpusFailureRecord {
 export function readCorpusFailure(full: string): CorpusFailureRecord | null {
   try {
     const r = JSON.parse(readFileSync(full + CORPUS_FAILURE_SUFFIX, 'utf8')) as CorpusFailureRecord;
-    if (!r || r.version !== 1 || typeof r.key !== 'string' || !Number.isSafeInteger(r.count) || r.count < 1
+    if (!r || r.version !== 1 || typeof r.key !== 'string' || !Number.isSafeInteger(r.count) || r.count < 0
       || !Number.isFinite(r.last_at) || !Number.isFinite(r.first_at) || typeof r.last_code !== 'string'
       || !(r.source_incarnation === null || typeof r.source_incarnation === 'string')
       || !(r.fingerprint === null || typeof r.fingerprint === 'string') || typeof r.rearmed !== 'boolean'
       || !(r.build === undefined || typeof r.build === 'string')
       || !(r.upgrade_retried === undefined || typeof r.upgrade_retried === 'boolean')
-      || !(r.held === undefined || typeof r.held === 'boolean')
       || !(r.pages === undefined || (Array.isArray(r.pages) && r.pages.every((p) => typeof p?.slug === 'string' && typeof p.where === 'string')))) return null;
     return r;
   } catch {
@@ -802,9 +809,24 @@ export function readCorpusFailure(full: string): CorpusFailureRecord | null {
   }
 }
 
-/** #9279: a window stopped by a deterministic failure: its file is never extracted until a retry, so retention keeps it. */
-export function corpusFailureHeld(record: CorpusFailureRecord | null): boolean {
-  return !!record && (record.held === true || (record.count >= CORPUS_WINDOW_FAILURE_CAP && CORPUS_DETERMINISTIC_FAILURE_CODES.includes(record.last_code)));
+/** Whether nothing extracts the record's window until something changes: at the failure cap, or a page's table to repair. */
+export function corpusFailureStopped(record: CorpusFailureRecord): boolean {
+  return record.count >= CORPUS_WINDOW_FAILURE_CAP || !!record.pages?.length;
+}
+
+/**
+ * #13438: whether extraction of an unfinished corpus file has started: a part of it was read, or an attempt failed.
+ * Retention never removes such a file, whatever its failure count says; it goes once it is read to the end, the person
+ * deletes it, or fact extraction is turned off (sweep.ts). A record or progress that cannot be parsed counts as started.
+ */
+export function corpusFileStarted(full: string): boolean {
+  if (existsSync(full + CORPUS_FAILURE_SUFFIX) || corpusSidecarState(full) === 'final') return true;
+  try {
+    const progress = parseCorpusProgress(readFileSync(full + CORPUS_PROGRESS_SUFFIX, 'utf8'));
+    return !progress || progress.turns.length > 0 || progress.continuation !== null;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
 }
 
 /** The pages to repair before a retry can save the window's facts, as one phrase; '' when no page refused them. */
@@ -837,7 +859,7 @@ export interface CorpusBacklog {
   oldestPendingMtimeMs: number | null;
   /** Pending files older than retention: kept only by the un-ingested rule, deleted at the ceiling. */
   pastRetention: number;
-  /** #9279: pending files past retention held by a deterministic failure: kept past the ceiling (corpusFailureHeld). */
+  /** #13438: pending files past retention whose extraction has started: kept past the ceiling (corpusFileStarted). */
   held: number;
 }
 
@@ -864,7 +886,7 @@ export function corpusBacklog(dir: string, retentionMs: number, now = Date.now()
     if (backlog.oldestPendingMtimeMs === null || mtimeMs < backlog.oldestPendingMtimeMs) backlog.oldestPendingMtimeMs = mtimeMs;
     if (mtimeMs < now - retentionMs) {
       backlog.pastRetention++;
-      if (corpusFailureHeld(readCorpusFailure(join(dir, name)))) backlog.held++;
+      if (corpusFileStarted(join(dir, name))) backlog.held++;
     }
   }
   return backlog;
@@ -875,10 +897,10 @@ export function corpusBacklog(dir: string, retentionMs: number, now = Date.now()
  * 'done' or 'legacy') goes at `retentionMs`; one nothing has finished
  * extracting (no sidecar, a non-terminal skip such as `chat_unavailable`
  * #6786, windows still pending, or rewritten since) stays until
- * `CORPUS_UNINGESTED_RETENTION_FACTOR` x `retentionMs` (E-N1); one held by a deterministic failure
- * (corpusFailureHeld, #9279) is never extracted until a retry, so it stays. Best-effort per file; never throws.
+ * `CORPUS_UNINGESTED_RETENTION_FACTOR` x `retentionMs` (E-N1), and past it once its extraction has started
+ * (corpusFileStarted, #13438), unless `extractionOff`: then nothing waits for it. Best-effort per file; never throws.
  */
-export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.now()): void {
+export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.now(), extractionOff = false): void {
   try {
     for (const name of readdirSync(dir)) {
       if (!name.endsWith('.txt')) continue;
@@ -888,7 +910,7 @@ export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.n
         if (age <= retentionMs) continue;
         const finished = corpusFileFinished(corpusFileCompletion(p, name));
         const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
-        if (age > ageLimit && (finished || !corpusFailureHeld(readCorpusFailure(p)))) rmSync(p, { force: true });
+        if (age > ageLimit && (finished || extractionOff || !corpusFileStarted(p))) rmSync(p, { force: true });
       } catch {
         /* per-file best effort */
       }

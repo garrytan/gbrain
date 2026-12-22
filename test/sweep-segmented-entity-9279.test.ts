@@ -184,7 +184,7 @@ for (const kind of testBackends()) {
       });
     }, TEST_MS);
 
-    test('retention keeps a file held by a deterministic refusal and doctor counts it; an ordinary stopped file still goes', async () => {
+    test('retention keeps every stopped file and doctor counts it, whatever stopped it (#13438); one nothing has tried still goes', async () => {
       await withBrain('repoless', async b => {
         const old = (Date.now() - (RETENTION_DAYS * CORPUS_UNINGESTED_RETENTION_FACTOR + 1) * DAY_MS) / 1000;
         const record = (code: string) => JSON.stringify({ version: 1, key: 'k@0', source_incarnation: b.incarnation, count: CORPUS_WINDOW_FAILURE_CAP,
@@ -196,13 +196,17 @@ for (const kind of testBackends()) {
           writeFileSync(file + CORPUS_FAILURE_SUFFIX, record(code));
           utimesSync(file, old, old);
         }
+        const untried = spoolPath(b.corpusDir, 'untried-session.txt', b.sourceId);
+        writeFileSync(untried, transcript());
+        utimesSync(untried, old, old);
         const check = await buildMemoryWritebackCheck(engine);
-        expect(check.details).toMatchObject({ corpus_failed_windows: { stopped: 2, held: 1 } });
-        expect(corpusBacklog(join(b.corpusDir, 'sourced'), RETENTION_DAYS * DAY_MS)).toMatchObject({ pastRetention: 2, held: 1 });
+        expect(check.details).toMatchObject({ corpus_failed_windows: { stopped: 2, held: 2 } });
+        expect(corpusBacklog(join(b.corpusDir, 'sourced'), RETENTION_DAYS * DAY_MS)).toMatchObject({ pastRetention: 3, held: 2 });
         expect(check.message).toContain('1 of them stopped at once on a refusal that retrying cannot change');
         gcCorpusTurnFiles(join(b.corpusDir, 'sourced'), RETENTION_DAYS * DAY_MS);
         expect(existsSync(held)).toBe(true);
-        expect(existsSync(ordinary)).toBe(false);
+        expect(existsSync(ordinary)).toBe(true);
+        expect(existsSync(untried)).toBe(false);
       });
     }, TEST_MS);
   });
@@ -266,7 +270,7 @@ describe('a deterministic refusal after the model call (#9279)', () => {
     const { dir, paid, record } = await retryHeld(() => opError('unavailable', 'The provider timed out.', 'Retry later.'));
     try {
       expect(paid).toBe(1);
-      expect(record).toMatchObject({ count: 1, last_code: 'unavailable', upgrade_retried: true, held: true });
+      expect(record).toMatchObject({ count: 1, last_code: 'unavailable', upgrade_retried: true });
       expect(corpusFailureGate(record, record.key, null, null, Date.now())).toBe('run');
       const full = join(dir, 'held-session.txt');
       const old = (Date.now() - (RETENTION_DAYS * CORPUS_UNINGESTED_RETENTION_FACTOR + 1) * DAY_MS) / 1000;

@@ -11,7 +11,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { CapabilityReport } from '../src/core/capability.ts';
@@ -25,9 +25,11 @@ import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../src/core
 import { forgetFactInFence } from '../src/core/facts/forget.ts';
 import { retireFactsFromPage } from '../src/core/facts/retire.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
+import { invokeAI } from '../src/core/ai/invocation-guard.ts';
 import { corpusFileStat, runCorpusWindows } from '../src/core/context/corpus-windows.ts';
-import { CORPUS_FAILURE_SUFFIX, corpusRefusedPages, gcCorpusTurnFiles, readCorpusFailure } from '../src/core/context/corpus-segments.ts';
+import { CORPUS_FAILURE_SUFFIX, corpusRefusedPages, gcCorpusTurnFiles, listCorpusFailures, readCorpusFailure } from '../src/core/context/corpus-segments.ts';
 import { retireConnectorFacts } from '../src/core/persistence/connector-fact-retirement.ts';
+import { compactReceipt } from '../src/core/persistence/journal.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { runLoopsExtract } from '../src/core/google/loops-extract.ts';
 import { importFromContent } from '../src/core/import-file.ts';
@@ -149,6 +151,43 @@ async function sweep({ engine, root }: Brain, log: (line: string) => void = () =
   return existsSync(transcript + CORPUS_INGESTED_SUFFIX);
 }
 
+/** Every way a managed write can have refused an entity's facts, as its receipt stores it; the last is one this build does not know. */
+const STORED_REFUSALS = ['revision_conflict', 'invalid_fence', 'target_fence_malformed', 'page_body_segmented', 'invalid_params', 'page_identity_changed', 'page_not_found',
+  'request_too_large', 'payload_too_large', 'source_changed', 'embedding_configuration', 'example_unknown'];
+
+/** A captured session of three parts, last written 100 days ago; cleanup runs after every sweep and must leave it until it is read. */
+function oldSession(brain: Brain, name = 'session-example.txt') {
+  const full = join(brain.root, '..', 'transcripts', name);
+  mkdirSync(dirname(full), { recursive: true });
+  writeFileSync(full, toCorpusText(['first', 'second', 'third'].flatMap(part => [{ role: 'user' as const, text: `The ${part} part. ${'Alice and Bob moved to Paris. '.repeat(240)}` }, { role: 'assistant' as const, text: 'Noted.' }])));
+  const written = Date.now() / 1000 - 100 * 86_400;
+  utimesSync(full, written, written);
+  const ingested = () => existsSync(full + CORPUS_INGESTED_SUFFIX);
+  const cleanup = () => { if (ingested()) return; gcCorpusTurnFiles(dirname(full), 30 * 86_400_000); expect(existsSync(full)).toBe(true); };
+  return { file: full, ingested, cleanup, sweep: async () => {
+    for (const { full: waiting, record } of listCorpusFailures(dirname(full))) writeFileSync(waiting + CORPUS_FAILURE_SUFFIX, JSON.stringify({ ...record, last_at: 0 }));
+    await brain.engine.setConfig('dream.synthesize.session_corpus_dir', dirname(full));
+    await runMaintenanceSweep(brain.engine, { sourceId: 'default', capabilities: KEYED, budgetMs: 120_000, batchLimit: 20, log: () => {} });
+    cleanup();
+    return ingested();
+  } };
+}
+
+/** What receipt retention does to refused facts after 30 days. */
+async function expireFacts(engine: BrainEngine): Promise<void> {
+  const refused = await engine.executeRaw<Parameters<typeof compactReceipt>[1]>("SELECT id, principal_kind, principal_id FROM persistence_requests WHERE operation='extract_facts' AND state<>'committed' AND NOT compacted");
+  expect(refused.length).toBeGreaterThan(0);
+  for (const row of refused) expect(await compactReceipt(engine, row, { states: ['failed', 'conflict'] })).toHaveProperty('freed_bytes');
+}
+
+/** The person fixes the page's file, and the brain reads it. */
+async function repair(brain: Brain, kind: 'managed' | 'unmanaged', text: string): Promise<void> {
+  writeFileSync(join(brain.root, `${ALICE}.md`), text);
+  if (kind === 'unmanaged') return void await importFromContent(brain.engine, ALICE, text, { noEmbed: true, sourceId: 'default', sourcePath: `${ALICE}.md` });
+  git(brain.root, 'commit', '-qam', 'repair');
+  await performSync(brain.engine, { sourceId: 'default', noPull: true, noEmbed: true });
+}
+
 /** Every line that was in the page before is still there, in order, apart from those `changed` names. */
 function expectOtherLinesKept(before: string, after: string, changed: string[] = []): void {
   const kept = before.split('\n').filter(line => !changed.includes(line));
@@ -220,24 +259,20 @@ for (const backend of testBackends()) {
             expect(stopped).toHaveLength(6);
             for (const line of stopped) {
               expect(line).toMatch(fault);
-              expect(line).toContain('gbrain sweep --retry-failed');
+              expect(line).toContain('Repair the page');
               expect(line).not.toContain('failed 5 times');
             }
             const out = await operationsByName.extract_facts!.handler(brain.ctx, { turn_text: 'Alice said she moved to Paris again.', session_id: 'example' }).catch(error => ({ refused: error.reason }));
             expect(out).toMatchObject(kind === 'unmanaged' ? { fence_refused: 1 } : { refused: others.length ? [{ slug: ALICE }] : 'target_fence_malformed' });
             const check = await buildMemoryWritebackCheck(brain.engine);
             expect(check).toMatchObject({ status: 'warn', details: { corpus_failed_windows: { stopped: 1, held: 1, last_codes: { facts_refused: 1 } } } });
-            expect(check.message).toContain('gbrain sweep --retry-failed --apply');
+            expect(check.message).toContain('Repair the page');
+            expect((check as { fix?: unknown }).fix).toBeUndefined();
             expect(check.message).toMatch(fault);
             expect(check.message + stopped.join()).not.toContain('likes tea');
             const repaired = text.replace(`${UNREADABLE}\n`, '');
-            writeFileSync(join(brain.root, `${ALICE}.md`), repaired);
-            if (kind === 'managed') {
-              git(brain.root, 'commit', '-qam', 'repair');
-              await performSync(brain.engine, { sourceId: 'default', noPull: true, noEmbed: true });
-            } else await importFromContent(brain.engine, ALICE, repaired, { noEmbed: true, sourceId: 'default', sourcePath: `${ALICE}.md` });
-            await runSweep(brain.engine, ['--retry-failed', '--apply', '--json']);
-            // A managed brain saves the facts it kept, so the retry pays for no model call.
+            await repair(brain, kind, repaired);
+            // The next sweep goes on by itself. A managed brain saves the facts it kept, so it pays for no model call.
             const paid = modelCalls;
             expect({ ingested: await sweep(brain), saved: await saved(brain), paid: modelCalls - paid }).toEqual({ ingested: true, saved: [...slugs], paid: kind === 'managed' ? 0 : 1 });
             expectOtherLinesKept(repaired, file(brain));
@@ -245,15 +280,16 @@ for (const backend of testBackends()) {
         }, 180_000);
       }
 
-      if (kind === 'managed') for (const [title, text] of [['while its facts are being written', NOTED], ['after its unreadable table held the session', page('Alice', COMMITMENT, UNREADABLE)]] as const) {
-        test(`the rest of a session is read when a page is deleted ${title}`, () => onBrain({ [ALICE]: text, [BOB]: page('Bob', COMMITMENT) }, async (brain) => {
-          extracting(ALICE, BOB);
+      if (kind === 'managed') for (const others of [[BOB], []]) for (const [title, text] of [['while its facts are being written', NOTED], ['after its unreadable table held the session', page('Alice', COMMITMENT, UNREADABLE)]] as const) {
+        test(`the rest of a session is read when ${others.length ? 'a' : 'its only'} page is deleted ${title}`, () => onBrain({ [ALICE]: text, [BOB]: page('Bob', COMMITMENT) }, async (brain) => {
+          extracting(ALICE, ...others);
           const transcript = join(brain.root, '..', 'transcripts', 'session-example.txt');
           mkdirSync(dirname(transcript), { recursive: true });
           writeFileSync(transcript, toCorpusText(['first', 'second', 'third'].flatMap(part => [{ role: 'user' as const, text: `The ${part} part. ${'Alice and Bob moved to Paris. '.repeat(240)}` }, { role: 'assistant' as const, text: 'Noted.' }])));
           const remove = async () => operationsByName.delete_page!.handler(brain.ctx, { slug: ALICE, expected_revision: (await brain.engine.readPageSnapshot(ALICE, { sourceId: 'default' }))!.revision, request_id: randomUUID() });
           const read = brain.engine.readPageSnapshot;
-          let deleted = text !== NOTED;
+          const refused = text !== NOTED;
+          let deleted = refused;
           if (!deleted) brain.engine.readPageSnapshot = async function (this: BrainEngine, slug: string, ...rest) {
             const before = await read.call(this, slug, ...rest);
             if (!deleted && slug === ALICE && /publishManagedFacts/.test(new Error().stack ?? '')) {
@@ -262,25 +298,106 @@ for (const backend of testBackends()) {
             }
             return before;
           };
-          expect(await sweep(brain)).toBe(false);
+          // A page that is gone has no table to repair, so the session is read on at once.
+          expect(await sweep(brain)).toBe(!refused);
           brain.engine.readPageSnapshot = read;
           expect(deleted).toBe(true);
           // Long past retention, and still there while any part of it is unread.
-          const old = () => { gcCorpusTurnFiles(dirname(transcript), 30 * 86_400_000, Date.now() + 100 * 86_400_000); expect(existsSync(transcript)).toBe(true); };
+          const old = () => { if (!existsSync(transcript + CORPUS_INGESTED_SUFFIX)) gcCorpusTurnFiles(dirname(transcript), 30 * 86_400_000, Date.now() + 100 * 86_400_000); expect(existsSync(transcript)).toBe(true); };
           old();
-          expect(modelCalls).toBe(1);
-          if (text !== NOTED) {
-            await remove();
-            await runSweep(brain.engine, ['--retry-failed', '--apply', '--json']);
-          }
+          if (refused) { expect(modelCalls).toBe(1); await remove(); }
           for (let i = 0; i < 5 && !existsSync(transcript + CORPUS_INGESTED_SUFFIX); i++) {
             const failed = readCorpusFailure(transcript);
             if (failed) writeFileSync(transcript + CORPUS_FAILURE_SUFFIX, JSON.stringify({ ...failed, last_at: 0 }));
             if (!await sweep(brain)) old();
           }
-          expect({ ingested: existsSync(transcript + CORPUS_INGESTED_SUFFIX), paid: modelCalls, saved: (await saved(brain)).filter(slug => slug === BOB).length, failure: readCorpusFailure(transcript) }).toEqual({ ingested: true, paid: 3, saved: 1, failure: null });
+          expect({ ingested: existsSync(transcript + CORPUS_INGESTED_SUFFIX), paid: modelCalls, saved: (await saved(brain)).filter(slug => slug === BOB).length, failure: readCorpusFailure(transcript) }).toEqual({ ingested: true, paid: 3, saved: others.length, failure: null });
         }, true), 240_000);
       }
+
+      // #13438: a session that was started is kept until all of it is read, whatever refused its facts and however often it was tried.
+      const REPAIRED = page('Alice', COMMITMENT);
+      const pages = (text: string) => ({ [ALICE]: text, [BOB]: page('Bob', COMMITMENT) });
+      for (const slugs of [[ALICE], [ALICE, BOB]]) {
+        const about = slugs.length > 1 ? 'about two people' : 'about one person';
+        for (const row of [3, 1_000_000_000]) for (const expired of kind === 'managed' ? [false, true] : [false]) {
+          test(`a session ${about} is kept while row ${row} cannot be read, and read to its end after the repair${expired ? ', when the kept facts have expired' : ''}`, () => onBrain(pages(page('Alice', COMMITMENT, UNREADABLE.replace('3', String(row)))), async (brain) => {
+            extracting(...slugs);
+            const session = oldSession(brain);
+            for (let i = 0; i < 6; i++) expect(await session.sweep()).toBe(false);
+            const waits = `${ALICE} (the facts fence (body), row ${row}, at line`;
+            const check = await buildMemoryWritebackCheck(brain.engine);
+            expect(check.message).toContain(waits);
+            expect(check.details!.transcripts_kept).toEqual([{ file: session.file, kept_since: expect.any(String), waits_for: expect.stringContaining(waits), read: expect.stringContaining('repair the page'), delete: `rm '${session.file}'` }]);
+            if (expired) { await expireFacts(brain.engine); for (let i = 0; i < 3; i++) expect(await session.sweep()).toBe(false); }
+            expect(modelCalls).toBe(1);
+            await repair(brain, kind, REPAIRED);
+            for (let i = 0; i < 4 && !await session.sweep(); i++);
+            expect({ ingested: session.ingested(), saved: await saved(brain), paid: modelCalls }).toEqual({ ingested: true, saved: slugs, paid: kind === 'managed' && !expired ? 3 : 4 });
+          }, true), 240_000);
+        }
+
+        if (kind === 'managed') test(`a session ${about} is kept after any refusal a receipt stores, and read to its end`, () => onBrain(pages(page('Alice', COMMITMENT, UNREADABLE)), async (brain) => {
+          extracting(...slugs);
+          const sessions = STORED_REFUSALS.map(code => ({ code, ...oldSession(brain, `session-${code}.txt`) })).sort((a, b) => a.file.localeCompare(b.file));
+          const sweeps = async (times: number) => { for (let i = 0; i < times; i++) { await sessions[0]!.sweep(); for (const session of sessions) session.cleanup(); } };
+          await sweeps(1);
+          await repair(brain, kind, REPAIRED);
+          await brain.engine.transaction(async (tx) => {
+            await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
+            const refused = await tx.executeRaw<{ id: string }>("SELECT id FROM persistence_requests WHERE operation='extract_facts' AND slug=$1 AND state<>'committed' ORDER BY sequence", [ALICE]);
+            expect(refused).toHaveLength(sessions.length);
+            for (const [i, { code, file: full }] of sessions.entries()) {
+              await tx.executeRaw("UPDATE persistence_requests SET error_code=$1, error_message='An example refusal.', error_detail=NULL, page_id=CASE WHEN $3 THEN NULL ELSE page_id END WHERE id=$2::uuid", [code, refused[i]!.id, code === 'page_identity_changed']);
+              const { pages: _pages, ...failure } = readCorpusFailure(full)!;
+              writeFileSync(full + CORPUS_FAILURE_SUFFIX, JSON.stringify({ ...failure, last_code: code }));
+            }
+          });
+          await sweeps(4);
+          // Every refusal this build knows is tried again with the facts it kept, unpaid. Facts for a page that is another page
+          // now are read again once, and a refusal this build does not know waits, unpaid too.
+          const waiting = sessions.filter(session => !session.ingested());
+          expect({ waiting: waiting.map(session => session.code), paid: modelCalls }).toEqual({ waiting: ['example_unknown'], paid: 3 * sessions.length - 1 });
+          await expireFacts(brain.engine);
+          for (let i = 0; i < 4 && !await waiting[0]!.sweep(); i++);
+          expect({ ingested: waiting[0]!.ingested(), saved: await saved(brain), paid: modelCalls }).toEqual({ ingested: true, saved: slugs, paid: 3 * sessions.length + 2 });
+        }, true), 240_000);
+      }
+
+      test('a session that keeps failing is kept through every retry the person asks for', () => onBrain(pages(page('Alice', COMMITMENT, UNREADABLE)), async (brain) => {
+        extracting(ALICE);
+        const session = oldSession(brain);
+        for (let i = 0; i < 7; i++) {
+          expect(await session.sweep()).toBe(false);
+          await runSweep(brain.engine, ['--retry-failed', '--apply', '--json']);
+          session.cleanup();
+        }
+        expect(modelCalls).toBe(kind === 'managed' ? 1 : 7);
+      }, true), 240_000);
+
+      test('a started session goes at the ordinary limit once extraction is turned off, and only then', () => onBrain(pages(page('Alice', COMMITMENT, UNREADABLE)), async (brain) => {
+        extracting(ALICE);
+        const session = oldSession(brain);
+        expect(await session.sweep()).toBe(false);
+        const pass = (extraction: CapabilityReport['extraction']) => runMaintenanceSweep(brain.engine, { sourceId: 'default', capabilities: { ...KEYED, extraction }, budgetMs: 120_000 });
+        await pass({ available: false } as CapabilityReport['extraction']);
+        expect(existsSync(session.file)).toBe(true);
+        await brain.engine.setConfig('facts.extraction_enabled', 'false');
+        session.cleanup();
+        expect((await buildMemoryWritebackCheck(brain.engine)).details!.transcripts_kept).toBeUndefined();
+        await pass(KEYED.extraction);
+        expect(existsSync(session.file)).toBe(false);
+      }, true), 180_000);
+
+      test('the delete command doctor prints for a kept session deletes it', () => onBrain(pages(page('Alice', COMMITMENT, UNREADABLE)), async (brain) => {
+        extracting(ALICE);
+        const session = oldSession(brain, "session of alice's example.txt");
+        expect(await session.sweep()).toBe(false);
+        const command = /To delete it unread: (rm '.*?\.txt')/.exec((await buildMemoryWritebackCheck(brain.engine)).message)![1]!;
+        execFileSync('sh', ['-c', command]);
+        expect(existsSync(session.file)).toBe(false);
+        expect((await buildMemoryWritebackCheck(brain.engine)).details!.transcripts_kept).toBeUndefined();
+      }, true), 180_000);
 
       test('a page whose timeline table has a row nobody can read is held back, though its body table holds only a note', () => {
         const text = SPLIT(NOTED, page('Alice', UNREADABLE));
@@ -524,37 +641,45 @@ for (const backend of testBackends()) {
   });
 }
 
-test('after an upgrade retries a held session, other failures still stop at the cap', async () => {
+/** What a sweep does with a transcript of one turn whose extraction pays for a model call and then answers `extra`. */
+async function onTranscript(run: (h: { full: string; attempt: (now: number, extra: object, repaired?: boolean) => Promise<string>; paid: () => number }) => Promise<void>): Promise<void> {
   const home = mkdtempSync(join(tmpdir(), 'facts-refusal-'));
   try {
     const full = join(home, 'session-example.txt');
     const raw = toCorpusText([{ role: 'user', text: 'Alice moved to Paris.' }]);
     writeFileSync(full, raw);
     let paid = 0;
-    const run = (now: number, extra: object) => runCorpusWindows({ full, raw, fileStat: corpusFileStat(statSync(full)), maxWindows: 8, overBudget: () => false, signal: new AbortController().signal,
-      failures: { fingerprint: 'example', now: () => now }, extract: async () => { paid++; return { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [], ...extra }; } });
-    await run(1, { fence_refused: 1, refused_fences: [{ slug: ALICE, where: 'the facts fence (body), row 3, at line 12' }] });
-    const held = readCorpusFailure(full)!;
-    expect(held).toMatchObject({ last_code: 'facts_refused', held: true });
-    writeFileSync(full + CORPUS_FAILURE_SUFFIX, JSON.stringify({ ...held, build: '0.0.0-example' }));
-    for (let i = 1; i <= 12; i++) await run(i * 86_400_000, { fence_refused: 1, refused_fences: [] });
-    expect(paid).toBe(1 + 5);
-    expect(readCorpusFailure(full)).toMatchObject({ last_code: 'facts_write_failed', held: true });
+    await run({ full, paid: () => paid, attempt: async (now, extra, repaired = false) => (await runCorpusWindows({ full, raw, fileStat: corpusFileStat(statSync(full)), maxWindows: 8, overBudget: () => false, signal: new AbortController().signal,
+      failures: { fingerprint: 'example', now: () => now, repaired: async () => repaired }, extract: async () => {
+        await invokeAI({ operation: 'extract', model: 'anthropic:test', kind: 'chat' }, async () => { paid++; return 'facts'; }, () => null);
+        return { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [], ...extra };
+      } })).status });
   } finally { rmSync(home, { recursive: true, force: true }); }
-});
+}
+const keptAfterCleanup = (full: string) => { gcCorpusTurnFiles(dirname(full), 30 * 86_400_000, Date.now() + 100 * 86_400_000); return existsSync(full); };
 
-test('a refusal with no unreadable table is retried with a delay, not held at once', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'facts-refusal-'));
-  try {
-    const full = join(home, 'session-example.txt');
-    const raw = toCorpusText([{ role: 'user', text: 'Alice moved to Paris.' }]);
-    writeFileSync(full, raw);
-    const run = (now: number, extra: object) => runCorpusWindows({ full, raw, fileStat: corpusFileStat(statSync(full)), maxWindows: 8, overBudget: () => false, signal: new AbortController().signal,
-      failures: { fingerprint: 'example', now: () => now }, extract: async () => ({ inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [], ...extra }) });
-    expect((await run(1, { refused: [{ slug: ALICE, code: 'revision_conflict', request_id: randomUUID() }] })).status).toBe('backoff');
-    expect(readCorpusFailure(full)).toMatchObject({ count: 1, last_code: 'revision_conflict' });
-    expect(corpusRefusedPages([readCorpusFailure(full)!])).toBe('');
-    expect((await run(2, {})).status).toBe('complete');
-    expect(readCorpusFailure(full)).toBeNull();
-  } finally { rmSync(home, { recursive: true, force: true }); }
-});
+test('a session waits unpaid for a table to be repaired, and five paid failures stop it without letting its transcript go', () => onTranscript(async ({ full, attempt, paid }) => {
+  const pages = { fence_refused: 1, refused_fences: [{ slug: ALICE, where: 'the facts fence (body), row 3, at line 12' }] };
+  for (let day = 0; day < 9; day++) expect(await attempt(day * 86_400_000, pages)).toBe('dead_lettered');
+  expect({ paid: paid(), failure: readCorpusFailure(full), kept: keptAfterCleanup(full) }).toMatchObject({ paid: 1, failure: { count: 1, last_code: 'facts_refused' }, kept: true });
+  for (let day = 10; day < 20; day++) await attempt(day * 86_400_000, { fence_refused: 1, refused_fences: [] }, true);
+  expect({ paid: paid(), failure: readCorpusFailure(full), kept: keptAfterCleanup(full) }).toMatchObject({ paid: 5, failure: { count: 5, last_code: 'facts_write_failed' }, kept: true });
+}));
+
+test('a refusal with no unreadable table is retried with a delay, not stopped at once', () => onTranscript(async ({ full, attempt }) => {
+  expect(await attempt(1, { refused: [{ slug: ALICE, code: 'revision_conflict', request_id: randomUUID() }] })).toBe('backoff');
+  expect(readCorpusFailure(full)).toMatchObject({ count: 1, last_code: 'revision_conflict' });
+  expect(corpusRefusedPages([readCorpusFailure(full)!])).toBe('');
+  expect(keptAfterCleanup(full)).toBe(true);
+  expect(await attempt(2, {})).toBe('complete');
+  expect(readCorpusFailure(full)).toBeNull();
+}));
+
+test('cleanup keeps a started transcript from an older build, whatever its records say, and drops one nobody has tried', () => onTranscript(async ({ full }) => {
+  for (const [suffix, text, kept] of [[CORPUS_FAILURE_SUFFIX, '{"version":1,"held":true}', true], [CORPUS_FAILURE_SUFFIX, 'not json', true], ['.progress', 'not json', true], ['.other', '', false]] as const) {
+    writeFileSync(full, 'example');
+    writeFileSync(full + suffix, text);
+    expect({ suffix, text, kept: keptAfterCleanup(full) }).toEqual({ suffix, text, kept });
+    rmSync(full + suffix);
+  }
+}));

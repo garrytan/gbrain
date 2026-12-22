@@ -256,7 +256,7 @@ interface PipelineInput {
 }
 
 /** One page or turn pipeline run's counts (runPipelineWithBody). */
-interface PipelineResult { inserted: number; duplicate: number; superseded: number; fact_ids: number[]; entity_slugs: string[]; skipped_reason?: import('./extract.ts').ExtractFailureReason; write_gate?: GateTally; fence_refused?: number; would_dedup_same_page?: number; dedup_vetoed?: number; withdrawn_skipped?: number; refused?: ManagedFactsRefusal[]; refused_fences?: RefusedFence[]; segmented_stop?: 'cap_reached' | 'purge_sweep_pending' | 'interrupted' | 'skipped'; noop_settled?: boolean }
+interface PipelineResult { inserted: number; duplicate: number; superseded: number; fact_ids: number[]; entity_slugs: string[]; skipped_reason?: import('./extract.ts').ExtractFailureReason; write_gate?: GateTally; fence_refused?: number; would_dedup_same_page?: number; dedup_vetoed?: number; withdrawn_skipped?: number; refused?: ManagedFactsRefusal[]; refused_fences?: RefusedFence[]; refused_gone?: string[]; segmented_stop?: 'cap_reached' | 'purge_sweep_pending' | 'interrupted' | 'skipped'; noop_settled?: boolean }
 
 interface ParsedPageInput {
   slug: string;
@@ -706,6 +706,8 @@ export async function runFactsPipeline(
   refused?: ManagedFactsRefusal[];
   /** #13277: the pages whose facts fence refused their facts, and the row or line at fault. */
   refused_fences?: RefusedFence[];
+  /** #13277 (managed): the refused pages that were deleted since. */
+  refused_gone?: string[];
 }> {
   return runPipelineWithBody({
     turnText,
@@ -800,6 +802,7 @@ async function runSegmentedPipeline(parsedPage: ParsedPageInput, pageId: number,
     fence_refused: sum(a.fence_refused, b.fence_refused), would_dedup_same_page: sum(a.would_dedup_same_page, b.would_dedup_same_page), dedup_vetoed: sum(a.dedup_vetoed, b.dedup_vetoed),
     withdrawn_skipped: sum(a.withdrawn_skipped, b.withdrawn_skipped), refused: a.refused || b.refused ? [...a.refused ?? [], ...b.refused ?? []] : undefined,
     refused_fences: a.refused_fences || b.refused_fences ? [...a.refused_fences ?? [], ...b.refused_fences ?? []] : undefined,
+    refused_gone: a.refused_gone || b.refused_gone ? [...a.refused_gone ?? [], ...b.refused_gone ?? []] : undefined,
   }), { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [] });
   return stop ? { ...reduced, segmented_stop: stop } : reduced;
 }
@@ -1397,7 +1400,7 @@ async function runPipelineBodyInner(
       // returned). Do NOT fall through to legacy DB-only — that
       // would write rows to a DB index whose fence is broken.
       fenceRefused++;
-      if (result.fenceRefusal) refusedFences.push(...refusedFence(slug, result.fenceRefusal.message));
+      if (result.fenceRefusal) refusedFences.push(...refusedFence(slug, { error_code: result.fenceRefusal.canonicalCode, error_message: result.fenceRefusal.message }));
       continue;
     }
     if (result.stubGuardBlocked || result.targetUnresolvable) {

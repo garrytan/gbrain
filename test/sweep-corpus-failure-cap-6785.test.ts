@@ -324,13 +324,15 @@ describe('#6785: a window that keeps failing after its model call is capped', ()
     expect(preview.applied).toBe(false);
     expect(preview.files).toEqual([expect.objectContaining({ file: 'failing-session.txt', attempts: 5, stopped: true })]);
     expect(JSON.parse(out[1]).applied).toBe(true);
-    expect(existsSync(file + '.failures.json')).toBe(false);
+    // #13438: the count starts over, and the record stays so the file is kept until the retry has read it.
+    expect(JSON.parse(readFileSync(file + '.failures.json', 'utf8')).count).toBe(0);
 
     failing = false;
     const r = await at(Date.UTC(2026, 9, 25, 12));
     expect(r.paid).toBe(true);
     expect(r.report.corpusIngested).toBe(1);
     expect(existsSync(file + CORPUS_INGESTED_SUFFIX)).toBe(true);
+    expect(existsSync(file + '.failures.json')).toBe(false);
     const facts = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM facts WHERE source = 'sweep:corpus'`);
     expect(facts[0].n).toBeGreaterThan(0);
   });

@@ -950,7 +950,7 @@ async function rung3SegmentHold(fullPath: string, name: string): Promise<string 
   if (!segs.corpusFileAwaitsExtraction(fullPath, name)) return 'already_ingested';
   const failing = segs.readCorpusFailure(fullPath);
   if (!failing) return null;
-  return failing.count >= segs.CORPUS_WINDOW_FAILURE_CAP ? 'corpus_window_dead_lettered' : 'corpus_window_backoff';
+  return segs.corpusFailureStopped(failing) ? 'corpus_window_dead_lettered' : 'corpus_window_backoff';
 }
 
 /**
