@@ -897,6 +897,8 @@ async function runPublish(d: Resolved, s: Session, opts: ExposeOptions): Promise
   const tokenPath = adminTokenPathFor(d.serveDir);
   const wrapper = wrapperPathFor(d.serveDir);
   let serviceReceipt: ExposeReceipt['service'] = { target, unit_path: null, plist_path: null, wrapper_path: wrapper, state: 'skipped' };
+  // A kept service still runs its own wrapper, so the receipt keeps describing that one.
+  const served = keptService && existing ? existing : { surface: opts.surface, advertise, enable_dcr: opts.enableDcr };
   const buildReceipt = (): ExposeReceipt => {
     const nowIso = d.now().toISOString();
     return {
@@ -908,9 +910,9 @@ async function runPublish(d: Resolved, s: Session, opts: ExposeOptions): Promise
       mcp_url: `${publicUrl}/mcp`,
       admin_url: `${publicUrl}/admin`,
       mode,
-      surface: opts.surface,
-      ...(advertise ? { advertise } : {}),
-      enable_dcr: opts.enableDcr,
+      surface: served.surface,
+      ...(served.advertise ? { advertise: served.advertise } : {}),
+      enable_dcr: served.enable_dcr,
       tailscale: { binary, dns_name: tsStatus?.dnsName ?? null, tailscale_version: tsStatus?.version ?? null },
       service: serviceReceipt,
       admin_token_file: tokenPath,
@@ -1138,7 +1140,8 @@ async function runStatus(d: Resolved, s: Session, opts: ExposeOptions): Promise<
   }
   s.say(`GBrain MCP server (${receipt.mode}) — ${receipt.mcp_url}`);
   for (const c of s.checks) s.say(`  ${c.status.padEnd(8)} ${c.name.padEnd(18)} ${c.detail}`);
-  const repair = exposeRepair(receipt, DEFAULT_EXPOSE_PORT);
+  const liveFunnel = serveRead?.view ? findProxiedHandler(serveRead.view, receipt.port)?.funnel ?? null : null;
+  const repair = exposeRepair(receipt, { defaultPort: DEFAULT_EXPOSE_PORT, wrapperPath: wrapperPathFor(d.serveDir), liveFunnel });
   if (!allOk && repair.command) s.nextActions.push(repair.command);
   if (!allOk) return s.finish('error', 1, { receipt, reason: 'status_unhealthy', message: repair.message });
   // Spec: --status exits 0 only when EVERYTHING verifies. A pending tailnet
@@ -1208,6 +1211,7 @@ async function runStatusWithoutReceipt(d: Resolved, s: Session, opts: ExposeOpti
   const lo = await probeLeftovers(d, opts.port);
   const found: string[] = [];
   if (lo.wrapperExists || lo.serviceFound || lo.handler) s.check('receipt', 'warn', `no expose receipt, but leftovers of an interrupted publish are on this host (port ${opts.port})`);
+  else if (existsSync(receiptPathFor(d.serveDir))) s.check('receipt', 'warn', `the expose receipt can't be read, so this may be an earlier publish`);
   else s.check('receipt', 'skipped', 'no expose receipt');
   if (lo.serviceFound) { s.check('service', 'warn', `${serviceKindLabel(lo.target)} is installed${lo.serviceState ? ` (${lo.serviceState})` : ''} without a receipt`); found.push(`the ${serviceKindLabel(lo.target)} service`); }
   if (lo.handler) { s.check('tailscale.publish', 'warn', `a :443 handler proxies ${lo.handler.proxy}${lo.handler.funnel ? ' (funnel)' : ''} without a receipt`); found.push(`the :443 handler proxying ${lo.handler.proxy}`); }

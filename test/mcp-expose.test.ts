@@ -1011,6 +1011,9 @@ describe('--status repair command', () => {
     ['an unknown listing', (r) => { r.surface = 'full'; r.advertise = 'everything'; }, ['--surface']],
     ['no DCR setting', (r) => { delete r.enable_dcr; }, ['--enable-dcr']],
     ['neither', (r) => { delete r.surface; delete r.enable_dcr; }, ['--surface', '--enable-dcr']],
+    ['an unknown service state', (r) => { (r.service as Record<string, unknown>).state = ''; }, ['--no-service']],
+    ['a blank Tailscale binary', (r) => { r.tailscale = { binary: ' ', dns_name: null }; }, ['--no-tailscale']],
+    ['no Tailscale but an https address', (r) => { r.tailscale = { binary: null, dns_name: null }; }, ['--no-tailscale']],
   ] as [string, (r: Record<string, unknown>) => void, string[]][]) {
     test(`a receipt with ${name} prints no publish command and names the missing flags`, async () => {
       const { doc } = await unhealthyAfter(['--surface', 'verbs'], edit);
@@ -1032,11 +1035,55 @@ describe('--status repair command', () => {
         const doc = jsonDoc(f);
         expect(doc).toMatchObject({ reason: published ? 'leftovers_without_receipt' : 'not_exposed', receipt: null });
         expect(publishes(doc)).toEqual([]);
+        expect(checkOf(doc, 'receipt')?.status).toBe('warn');
         for (const flag of ['--port', '--funnel', '--surface', '--enable-dcr', '--no-tailscale', '--no-service']) expect(doc.message).toContain(flag);
         expect(readFileSync(receiptPath(f.serveDir), 'utf-8')).toBe(text);
       }
     });
   }
+  test('a --no-service re-run over an installed service keeps its settings on record, and the repair keeps them too', async () => {
+    const f = fakeTailnet({ funnelCapable: true });
+    expect(await runMcpExpose(['--surface', 'verbs', '--enable-dcr', '--yes'], f.deps)).toBe(0);
+    const wrapper = serveLine(f);
+    expect(await runMcpExpose(['--no-service', '--funnel', '--yes'], f.deps)).toBe(0);
+    expect(readExposeReceipt(receiptPath(f.serveDir))).toMatchObject({ surface: 'verbs', enable_dcr: true, mode: 'funnel' });
+    f.stopService();
+    f.stdout.length = 0;
+    expect(await runMcpExpose(['--status', '--json'], f.deps)).toBe(1);
+    const [command] = publishes(jsonDoc(f));
+    expect(command).toBe('gbrain mcp expose --funnel --surface verbs --enable-dcr --yes');
+    expect(await runMcpExpose(command.split(' ').slice(3), f.deps)).toBe(0);
+    expect(serveLine(f)).toEqual(wrapper);
+  });
+  for (const [name, flags, edit, differs] of [
+    ['surface', ['--surface', 'verbs'], (r) => { r.surface = 'full'; }, '--surface'],
+    ['DCR setting', [], (r) => { r.enable_dcr = true; }, '--enable-dcr'],
+  ] as [string, string[], (r: Record<string, unknown>) => void, string][]) {
+    test(`a receipt whose ${name} differs from the installed wrapper prints no publish command`, async () => {
+      const { doc } = await unhealthyAfter(flags, edit);
+      expect(publishes(doc)).toEqual([]);
+      expect(doc.message).toContain(`does not match what is installed for ${differs}`);
+    });
+  }
+  test('a wrapper gbrain cannot read a surface from prints no publish command', async () => {
+    const f = fakeTailnet();
+    expect(await runMcpExpose(['--yes'], f.deps)).toBe(0);
+    writeFileSync(wrapperPath(f.serveDir), '#!/bin/bash\nexit 0\n');
+    f.stopService();
+    f.stdout.length = 0;
+    expect(await runMcpExpose(['--status', '--json'], f.deps)).toBe(1);
+    expect(publishes(jsonDoc(f))).toEqual([]);
+  });
+  test('a handler that is private now is never made public again by the repair', async () => {
+    const f = fakeTailnet({ funnelCapable: true });
+    expect(await runMcpExpose(['--funnel', '--yes'], f.deps)).toBe(0);
+    await f.run([TS, 'serve', '--bg', '3131']);
+    f.stdout.length = 0;
+    expect(await runMcpExpose(['--status', '--json'], f.deps)).toBe(1);
+    const doc = jsonDoc(f);
+    expect(publishes(doc)).toEqual([]);
+    expect(doc.message).toContain('does not match what is installed for --funnel');
+  });
   test('the human output prints the same command', async () => {
     const f = fakeTailnet();
     expect(await runMcpExpose(['--surface', 'verbs', '--yes'], f.deps)).toBe(0);
