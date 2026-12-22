@@ -26,7 +26,7 @@ import type { WriteRequest } from './model.ts';
 import { managedSyncWriteDiagnostic } from './sync-write-diagnostic.ts';
 import { abortStop, recordedStop, replaysUnchangedRefusal, resumableRowStop } from './sync-stop-class.ts';
 import { isConfirmedCallerAbort } from './sync-lanes.ts';
-import { adoptLegacyPage, incomingId, partialCloneTreeRefusal, syncExcludePatterns, syncGit, type LegacyIdentity, type ManagedSyncContext, type SyncDiscovery, type SyncEntry, type SyncFileRefusal, type SyncSlugCollision } from './sync-discovery.ts';
+import { adoptLegacyPage, incomingId, partialCloneTreeRefusal, syncExcludePatterns, syncGit, type LegacyIdentity, type ManagedSyncContext, type SyncDiscovery, type SyncEntry, type SyncFileRefusal, type SyncRename, type SyncSlugCollision } from './sync-discovery.ts';
 import { assertSyncDispatchActive, type SyncAuthority, type SyncProcessingOptions } from './sync-authority.ts';
 import { readFenceTrendPrefix, recordPassFenceTrend, type PassStamp, type SyncCursorOptions, type SyncIntent } from './sync-prepare.ts';
 import { OPEN_AT_STAMP_CAP, passFingerprint, readPassRow, SYNC_ORIGIN_DELETED_OP, transientEnding, writePassRow, type ManagedSyncPassValue, type PassEpisode,
@@ -208,7 +208,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   const fresh = imports.filter(entry => !entry.state.page);
   // Same-blob twins per level, and the leaving pages per recorded blob, counted once: a scan per winner was quadratic.
   const twinsAt = new Map<string | null | undefined, number>();
-  for (const entry of fresh) twinsAt.set(entry.state.level, (twinsAt.get(entry.state.level) ?? 0) + 1);
+  for (const entry of imports) if (!entry.state.page?.live) twinsAt.set(entry.state.level, (twinsAt.get(entry.state.level) ?? 0) + 1);
   const leavingAt = new Map<string, ShadowPath[]>();
   for (const gone of leaving.values()) for (const oid of new Set(leavingBlobs(gone.state))) { const at = leavingAt.get(oid); if (at) at.push(gone); else leavingAt.set(oid, [gone]); }
   // A first sync's batch is every new file: each loop below yields between stretches, as a level's own loops do.
@@ -260,7 +260,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   // GST-2843 / GST-2869: why the pass re-checks a held path, stamped on the hold it writes (passBanked reads it).
   const recheckOf = (entry: ShadowPath) => ({ ...(entry.state.hold?.moved ? { basisMoved: true as const } : {}), ...(entry.state.hold?.retryOnly ? { retryOnly: true as const } : {}) });
   const entries: PassEntry[] = [], collisions: SyncSlugCollision[] = [], skipped: ShadowPath[] = [], identity: Array<{ entry: ShadowPath; origin: ShadowPath | null; slug: string; ids: { page: string; file: string } }> = [];
-  const claims = new Map<string, ShadowPath[]>();
+  const claims = new Map<string, ShadowPath[]>(), revived: Array<[PassEntry, ShadowPath]> = [];
   for (const entry of imports) {
     if (step.due()) await step.pause();
     const paths = entryPaths(level, entry.path);
@@ -268,6 +268,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     if (entry.state.page) {
       const built: PassEntry = { ...base, slug: entry.slug!, pageId: entry.pageId, revision: entry.revision };
       if (entry.result.cls === 'drift' && entry.result.side === 'unknown' && entry.pageId !== null) historyOwed.set(built, entry);
+      if (!entry.state.page.live) revived.push([built, entry]);
       entries.push(built); continue;
     }
     const slug = slugOf.get(entry.path);
@@ -294,6 +295,41 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     downgrades.push(...manifests.flatMap(manifest => manifest.downgradedRenames ?? []).map(pair => ({ ...pair, from: entryPaths(level, pair.from).sourcePath, to: entryPaths(level, pair.to).sourcePath })));
     return new Map(manifests.flatMap(manifest => manifest.renamed.map(pair => [pair.to, { from: pair.from, ...(pair.identityHead ? { identityHead: pair.identityHead } : {}) }] as const)));
   })();
+  // #5988: a held rename destination still owes its page the move: re-bound while the origin page is unchanged, else held rename_held.
+  // A held destination renamed again (a Git rename of the held path) carries the held identity on.
+  const matchHeldRename = async (entry: ShadowPath): Promise<{ renameFrom?: SyncRename; renameHeld?: SyncRename } | null> => {
+    if (!level.heldRenames.length) return null;
+    const heldAt = (path: string | undefined) => path === undefined ? undefined : level.heldRenames.find(row => row.path === path)?.rename;
+    const held = heldAt(entry.path) ?? heldAt((await gitRenames())?.get(entry.path)?.from);
+    const origin = held ? (await engine.executeRaw<{ source_path: string | null; revision: string; deleted: boolean; fm_id: string | null }>(
+      "SELECT source_path, knowledge_revision::text AS revision, deleted_at IS NOT NULL AS deleted, frontmatter->>'id' AS fm_id FROM pages WHERE source_id=$1 AND id=$2", [level.sourceId, held.pageId]))[0] : undefined;
+    if (!held || !origin || origin.deleted || origin.source_path === null || syncOriginPath(origin.source_path) !== syncOriginPath(held.sourcePath)
+      || explicitIdVeto(incomingId(discovery, named(entry)), origin.fm_id)) return null;
+    return origin.revision === held.revision ? { renameFrom: held } : { renameHeld: held };
+  };
+  const matchLiveRename = async (entry: ShadowPath): Promise<{ gone: ShadowPath; rename: SyncRename; identityHead?: string } | null> => {
+    const moved = (leavingAt.get(entry.state.level ?? '') ?? []).filter(gone => deleteEntries.has(gone.path) && !renamed.has(gone.path));
+    const twins = twinsAt.get(entry.state.level) ?? 0;
+    // #6729: a Git rename with an edit keeps its page when Git pairs it and the identity is confirmed, as discovery's delta does.
+    const inexact = moved.length === 1 && twins === 1 ? null : (await gitRenames())?.get(entry.path);
+    const gitMoved = inexact && deleteEntries.has(inexact.from) && !renamed.has(inexact.from) ? leaving.get(inexact.from) : undefined;
+    if (gitMoved?.pageId == null && !(moved.length === 1 && twins === 1)) return null;
+    const gone = gitMoved ?? moved[0]!;
+    return { gone, rename: { sourcePath: entryPaths(level, gone.path).sourcePath, slug: gone.slug!, pageId: gone.pageId!, revision: gone.revision! },
+      ...(gitMoved && inexact?.identityHead ? { identityHead: inexact.identityHead } : {}) };
+  };
+  // #13388: a deleted page, or a stored page without a file, has the name a note was renamed to. The file is held with the
+  // rename on its hold, so the note's own page is not deleted; neither page takes the other's records.
+  const moveOwed = async (entry: ShadowPath): Promise<{ renameHeld: SyncRename; drift: 'unknown' } | null> => {
+    const held = await matchHeldRename(entry), matched = held ? null : await matchLiveRename(entry);
+    if (matched) { deleteEntries.delete(matched.gone.path); renamed.add(matched.gone.path); }
+    const owed = held?.renameFrom ?? held?.renameHeld ?? matched?.rename;
+    return owed ? { renameHeld: owed, drift: 'unknown' } : null;
+  };
+  for (const [built, entry] of revived) {
+    if (step.due()) await step.pause();
+    Object.assign(built, await moveOwed(entry));
+  }
   for (const [slug, claimants] of claims) {
     if (step.due()) await step.pause();
     const holder = holders.get(slug);
@@ -305,6 +341,10 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     if (!winner) continue;
     const paths = entryPaths(level, winner.path);
     const base = { ...paths, ...committedOnly, action: 'import' as const, working: working(winner), level: winner.state.level, slug, ...recheckOf(winner), ...legacySlugs.get(winner.path) };
+    if (holder && (holder.deleted || holder.source_path === null)) {
+      const owed = await moveOwed(winner);
+      if (owed) { entries.push({ ...base, pageId: Number(holder.id), revision: holder.revision, ...owed }); continue; }
+    }
     if (holder) {
       // #6729: a file whose frontmatter id differs from the page's is another document; it inherits nothing. GBRA-130 B-4: it is
       // held alone and the page keeps its slug (its origin's deletion waits with it); discovery still refuses the source.
@@ -324,28 +364,12 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
       if (holderPath !== null && deleteEntries.delete(holderPath)) renamed.add(holderPath);
       continue;
     }
-    // #5988: a held rename destination still owes its page the move: re-bound while the origin page is unchanged, else held rename_held.
-    // A held destination renamed again (a Git rename of the held path) carries the held identity on.
-    const heldAt = (path: string | undefined) => path === undefined ? undefined : level.heldRenames.find(row => row.path === path)?.rename;
-    const held = heldAt(winner.path) ?? (level.heldRenames.length ? heldAt((await gitRenames())?.get(winner.path)?.from) : undefined);
-    const origin = held ? (await engine.executeRaw<{ source_path: string | null; revision: string; deleted: boolean; fm_id: string | null }>(
-      "SELECT source_path, knowledge_revision::text AS revision, deleted_at IS NOT NULL AS deleted, frontmatter->>'id' AS fm_id FROM pages WHERE source_id=$1 AND id=$2", [level.sourceId, held.pageId]))[0] : undefined;
-    if (held && origin && !origin.deleted && origin.source_path !== null && syncOriginPath(origin.source_path) === syncOriginPath(held.sourcePath)
-      && !explicitIdVeto(incomingId(discovery, named(winner)), origin.fm_id)) {
-      entries.push({ ...base, pageId: null, revision: null, ...(origin.revision === held.revision ? { renameFrom: held } : { renameHeld: held }) });
-      continue;
-    }
-    const moved = (leavingAt.get(winner.state.level ?? '') ?? []).filter(gone => deleteEntries.has(gone.path) && !renamed.has(gone.path));
-    const twins = twinsAt.get(winner.state.level) ?? 0;
-    // #6729: a Git rename with an edit keeps its page when Git pairs it and the identity is confirmed, as discovery's delta does.
-    const inexact = moved.length === 1 && twins === 1 ? null : (await gitRenames())?.get(winner.path);
-    const gitMoved = inexact && deleteEntries.has(inexact.from) && !renamed.has(inexact.from) ? leaving.get(inexact.from) : undefined;
-    if (gitMoved?.pageId != null || (moved.length === 1 && twins === 1)) {
-      const gone = gitMoved ?? moved[0]!;
-      const origin = entryPaths(level, gone.path).sourcePath;
-      entries.push({ ...base, pageId: null, revision: null, renameFrom: { sourcePath: origin, slug: gone.slug!, pageId: gone.pageId!, revision: gone.revision! },
-        ...(gitMoved && inexact?.identityHead && base.working ? { identityHead: inexact.identityHead } : {}) });
-      deleteEntries.delete(gone.path); renamed.add(gone.path);
+    const held = await matchHeldRename(winner);
+    if (held) { entries.push({ ...base, pageId: null, revision: null, ...held }); continue; }
+    const matched = await matchLiveRename(winner);
+    if (matched) {
+      entries.push({ ...base, pageId: null, revision: null, renameFrom: matched.rename, ...(matched.identityHead && base.working ? { identityHead: matched.identityHead } : {}) });
+      deleteEntries.delete(matched.gone.path); renamed.add(matched.gone.path);
       continue;
     }
     entries.push({ ...base, pageId: null, revision: null });

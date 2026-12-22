@@ -36,7 +36,7 @@ import { readSyncFile, syncGitPath, type SyncDiscovery, type SyncEntry, type Syn
 import { readTreeBlobs } from './sync-blobs.ts';
 import type { SyncIntent } from './sync-prepare.ts';
 import type { HeldEntry } from './sync-screen.ts';
-import { FILE_DRIFT_VERSION, type GitHoldMeta, type GitHoldRecord, type PageWriteFailureMeta } from './sync-holds.ts';
+import { FILE_DRIFT_VERSION, renamedOntoTaken, type GitHoldMeta, type GitHoldRecord, type PageWriteFailureMeta } from './sync-holds.ts';
 import { classifyTerminal } from './terminal-classify.ts';
 import { VERSION } from '../../version.ts';
 import { concurrentWriteHold, concurrentWriteProof } from './sync-concurrent-write.ts';
@@ -153,7 +153,7 @@ export function fileDriftHold(entry: HoldEntry, slug: string, pageId: number | n
   const held = observed.sides === 'unknown' && !observed.proof
     ? `page ${slug} differs from its file and has no import record to tell whether the file or the database changed; the page also ${observed.baseline ? 'differs from the file at the last synced commit' : 'has no file at the last synced commit to compare with'}`
     : `${by} since the file was last imported and ${observed.sides === 'unknown' ? 'there is no import record to tell whether the file changed too' : file}`;
-  return base(entry, slug, pageId, 'file_drift',
+  return base(entry, slug, pageId, 'file_drift', entry.renameHeld ? `${entry.path}: ${renamedOntoTaken(entry.renameHeld, slug)}` :
     `${entry.path}: ${held}, so sync held the import instead of overwriting the database version; the rest of the source synced.`,
     intent.content ?? null, intent.blobOid, { sides: observed.sides, drift_version: FILE_DRIFT_VERSION, ...(entry.driftHistoryUnread ? { history_unread: true as const } : {}), ...(observed.sides !== 'database' ? { side: observed.sides } : {}), ...(observed.revision ? { page_revision: observed.revision } : {}),
       ...(observed.proof ? { competing_request_id: observed.proof.request_id, competing_operation: observed.proof.operation } : {}),

@@ -49,7 +49,7 @@ import { classicFileHoldFix } from '../classic-file-holds.ts';
 import { unsupportedPathHoldFix } from '../sync-byte-paths.ts';
 import { STRUCTURED_WRITE_ADVICE, type FencesNormalized } from '../fence-repair/report.ts';
 import type { SyncDiscovery, SyncRename } from './sync-discovery.ts';
-import { isCodeFilePath, isImageFilePath, isMultimodalEnabled } from '../sync.ts';
+import { isCodeFilePath, isImageFilePath, isMultimodalEnabled, resolveSlugForPath } from '../sync.ts';
 import { VERSION } from '../../version.ts';
 import { MARKDOWN_CHUNKER_VERSION } from '../chunkers/recursive.ts';
 import { chunkerStamp } from '../chunkers/code.ts';
@@ -843,6 +843,10 @@ export const FILE_DRIFT_APPLY_STEP = 'The preview writes nothing and names what 
   + '(kept_newer_file, kept_newer_delete), and a page named with --slug lists the commit it would discard. The apply it prints replaces the other copy and needs the user\'s consent: '
   + 'show them what the preview names, run the apply without --yes to get its consent message (exit 3), and add --yes only after they agree.';
 
+/** #13388: why a file renamed onto another page's name is held, and the way out that keeps both pages. */
+export const renamedOntoTaken = (rename: SyncRename, slug: string) => `it was renamed from page ${rename.slug}, but another page already has the name ${slug}, so sync kept both pages as they were. `
+  + `Rename the file to a name no page has and commit; the next sync moves page ${rename.slug} there with everything saved on it.`;
+
 /**
  * The exact next step for one hold: the repair preview for frontmatter, the
  * split or exclude for size, and for a fence hold the step its state calls
@@ -855,6 +859,9 @@ export function gitHoldFix(record: Pick<GitHoldRecord, 'source_id' | 'path' | 'c
   const repair = (ambiguous: boolean, why: string): Action => ({ argv: ['gbrain', 'repair', 'frontmatter', '--source', source, ...(ambiguous ? ['--include-ambiguous'] : [])],
     consent: [], actor: 'agent', requires_exclusive: false, why,
     verify: { argv: ['gbrain', 'sources', 'status', source, '--json'] } });
+  const moved = record.meta.rename_from;
+  if (moved && record.page_id != null && record.page_id !== moved.pageId && record.code === 'file_drift') return { argv: ['gbrain', 'sources', 'status', source, '--json'],
+    consent: [], actor: 'user', requires_exclusive: false, why: `${record.path} is held: ${renamedOntoTaken(moved, record.slug ?? resolveSlugForPath(record.path))}`, verify: { argv: ['gbrain', 'sources', 'status', source, '--json'] } };
   switch (record.code) {
     case 'invalid_fence':
       return fenceHoldFix(record, auto);
