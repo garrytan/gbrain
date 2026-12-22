@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, HOLDING_FACTS_COLUMNS, factsHeaderLayout, factsRowProblem, parseFactsFence, parseFactsFenceFor, type FactsFenceColumn, type ParsedFact } from '../facts-fence.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, HOLDING_FACTS_COLUMNS, factsHeaderLayout, factsRowProblem, parseFactsFence, parseFactsFenceFor, renderFactsTable, type FactsFenceColumn, type ParsedFact } from '../facts-fence.ts';
 import { editTableRows, escapeFenceCell, isSeparatorRow, parseRowCells } from '../fence-shared.ts';
 import type { PageWithdrawal } from '../page-state/types.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -258,6 +258,15 @@ export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<
     kept.push(`| ${escaped.join(' | ')} |${cr}`);
   }
   return FACTS_FENCE_BEGIN + kept.join('\n') + FACTS_FENCE_END;
+}
+
+/** `body` with each facts fence that parses without warnings rendered again from its rows, which loses whatever a row can't hold. For comparing only, never for storing. */
+export function renderFactsFences(body: string): string {
+  if (!body.includes('gbrain:facts:begin')) return body;
+  for (const block of withdrawalFenceBlocks(body).reverse()) {
+    if (!block.parsed.warnings.length) body = body.slice(0, block.start) + renderFactsTable(block.parsed.facts) + body.slice(block.end);
+  }
+  return body;
 }
 
 /** Apply hashes from DB-normalized companion text to the original Markdown. */

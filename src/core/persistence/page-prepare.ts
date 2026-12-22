@@ -48,6 +48,7 @@ import { absentCanonicalPath, findAbsentOverlongClaimants, findLiveFileClaimants
 import { digest, sha256 } from './digest.ts';
 import { replaceableFile } from '../facts/file-body-guard.ts';
 import { stripMirroredRows, type StrippedFenceRow } from '../facts/derived-page-purge.ts';
+import { renderFactsFences } from '../facts/withdrawal-overlay.ts';
 import { releaseHiddenMoment } from '../facts/derivation-inputs.ts';
 import { tombstoneWindow } from './concept-rebuild.ts';
 import { existingHostIdFor } from './identity.ts';
@@ -281,25 +282,28 @@ export function readCanonicalAsImported(bytes: string, sourcePath: string): { co
  * on an unmanaged brain passes `inferFrontmatter: false`).
  */
 export async function fileMatchesSnapshot(engine: BrainEngine, slug: string, bytes: string, snapshot: PageSnapshot,
-  sourcePath: string | (() => Promise<string>), activePack?: ParseOpts['activePack'], strippedRows?: readonly StrippedFenceRow[]): Promise<boolean> {
-  return (await fileSnapshotDifference(engine, slug, bytes, snapshot, sourcePath, activePack, strippedRows)).length === 0;
+  sourcePath: string | (() => Promise<string>), activePack?: ParseOpts['activePack'], strippedRows?: readonly StrippedFenceRow[], renderFacts = false): Promise<boolean> {
+  return (await fileSnapshotDifference(engine, slug, bytes, snapshot, sourcePath, activePack, strippedRows, renderFacts)).length === 0;
 }
 /**
  * GST-2603: what file bytes differ from the snapshot's page in, compared as fileMatchesSnapshot compares them (the stamps
  * only the database holds are kept on the file side, align-stored.ts), so a stamp is never named: frontmatter keys, then
  * title, type, tags, body and timeline. Empty when the file holds the page; otherwise the reading closer to the page.
+ * `renderFacts` compares each facts table as re-rendered from its rows, so what that rendering loses doesn't count.
  */
 export async function fileSnapshotDifference(engine: BrainEngine, slug: string, bytes: string, snapshot: PageSnapshot,
-  sourcePath: string | (() => Promise<string>), activePack?: ParseOpts['activePack'], strippedRows?: readonly StrippedFenceRow[]): Promise<string[]> {
+  sourcePath: string | (() => Promise<string>), activePack?: ParseOpts['activePack'], strippedRows?: readonly StrippedFenceRow[], renderFacts = false): Promise<string[]> {
+  const bodies = (page: Pick<Page, 'compiled_truth' | 'timeline'>) => renderFacts
+    ? { compiled_truth: renderFactsFences(page.compiled_truth), timeline: renderFactsFences(page.timeline ?? '') } : page;
   snapshot = (await materializedSnapshot(engine, snapshot))!;
   const stored = { ...snapshot.page, frontmatter: withoutSafetyAssessments(snapshot.page.frontmatter ?? {}) };
-  const expected = storedReadings(stored).map(page => canonical(page, snapshot.tags));
+  const expected = storedReadings(stored).map(page => canonical({ ...page, ...bodies(page) }, snapshot.tags));
   const difference = async (content: string, inferred: boolean) => {
     const parsed = parseMarkdown(content, slug, { activePack });
     const type = importedFileType(parsed, snapshot.page, inferred);
     // Withdrawal overlays intentionally precede physical mirroring.
-    const actual = canonical({ ...parsed, frontmatter: withoutSafetyAssessments(parsed.frontmatter), type, ...await overlayCanonicalBodies(engine.executeRaw.bind(engine),
-      stripMirroredRows(parsed.compiled_truth, strippedRows), stripMirroredRows(parsed.timeline ?? '', strippedRows), snapshot.withdrawals, { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals }) }, parsed.tags);
+    const actual = canonical({ ...parsed, frontmatter: withoutSafetyAssessments(parsed.frontmatter), type, ...bodies(await overlayCanonicalBodies(engine.executeRaw.bind(engine),
+      stripMirroredRows(parsed.compiled_truth, strippedRows), stripMirroredRows(parsed.timeline ?? '', strippedRows), snapshot.withdrawals, { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals })) }, parsed.tags);
     return expected.map(page => canonicalDifference(actual, page)).reduce((closer, keys) => keys.length < closer.length ? keys : closer);
   };
   const raw = await difference(bytes, false);
@@ -628,8 +632,9 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     const stripped = !snapshot.page.deleted_at ? options.mirrorStrippedRows : undefined;
     const matches = bodyUnread(snapshot.page) ? await segmentedFileMatches(engine, row.slug, before, snapshot, importPath, options.activePack, options.between, stripped)
       : beforeUtf8 !== null && (await fileMatchesSnapshot(engine, row.slug, beforeUtf8, snapshot, importPath, options.activePack, stripped)
-        // #13031: versions that struck a forgotten row by re-rendering its table left files that differ from the page without an edit.
-        || (snapshot.withdrawals.length > 0 && await fileIsLastWrite(engine, { source_id: row.source_id, slug: row.slug, raw_file_hash: beforeHash(), page_id: snapshot.page.id })));
+        // #13031: versions that struck a forgotten row by re-rendering its facts table left files that differ from the page by what that lost.
+        || (snapshot.withdrawals.length > 0 && await fileIsLastWrite(engine, { source_id: row.source_id, slug: row.slug, raw_file_hash: beforeHash(), page_id: snapshot.page.id })
+          && await fileMatchesSnapshot(engine, row.slug, beforeUtf8, snapshot, importPath, options.activePack, stripped, true)));
     // #6986: a declared db_only page or a never-filed derive-phase page (atoms/, ...) is canonical in the database, so the
     // file at its path is a cache. A cache that holds a state the database already had (the live page or a recent
     // version), left behind by a writer that skipped it, is refreshed by this write under the bytes compared; a cache

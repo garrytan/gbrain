@@ -771,6 +771,8 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
             else publishFile(files[index], record.staging?.publication?.path, () => {
               hooks.stagingFlushed?.(row);
               hooks.fileBoundary?.('staging_flushed', row, index);
+              // Again right before the rename: writing and flushing the stage leaves time for someone to save the file.
+              if (fileHash(record.path) !== record.beforeHash) throw localEditRefusal('The canonical file changed before publication.', row, skill, 'just before publication');
             });
             hooks.fileBoundary?.('after_file', row, index);
           }

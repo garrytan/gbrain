@@ -265,6 +265,23 @@ for (const later of ['purge', 'another write', 'another write over a hand edit']
   }, { databaseUrl: PG, setup: initGit }), 180_000);
 }
 
+test('a frontmatter key added by hand stays in the file through a forget and a purge', () => managedBrain(async ({ engine, ctx, root }) => {
+  const path = join(root, `${slug}.md`);
+  await put(ctx, factOnly(page('First text.')));
+  await settled(engine);
+  writeFileSync(path, readFileSync(path, 'utf8').replace('---\n', '---\ncustom_note: OWN-KEY\n'));
+  const [other] = await engine.executeRaw<{ id: number }>("SELECT id FROM facts WHERE fact='Alice works at Acme'");
+  await operationsByName.forget!.handler(ctx, { fact_id: String(other!.id), request_id: randomUUID() });
+  await settled(engine);
+  expect((await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.page.frontmatter).not.toHaveProperty('custom_note');
+  const before = readFileSync(path, 'utf8');
+  expect(before).toContain('custom_note: OWN-KEY');
+  const done = await purge(engine, ctx);
+  await runPersistenceEffects(engine, { engine: engine.kind }, { hostId: localHostId(), limit: 10 });
+  expect(readFileSync(path, 'utf8')).toBe(before);
+  expect(done.residuals.find((r: { store: string }) => r.store === 'canonical_markdown')).toMatchObject({ remaining: 1 }); // the file is left alone, and the receipt says so
+}, { databaseUrl: PG, setup: initGit }), 180_000);
+
 test('a file counts as the last write of gbrain only while nothing but purges changed the page since', () => managedBrain(async ({ engine, ctx, root }) => {
   const path = join(root, `${slug}.md`);
   await put(ctx, factOnly(page('First text.')));

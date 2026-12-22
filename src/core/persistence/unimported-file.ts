@@ -81,9 +81,9 @@ export async function gbrainWroteHeldBytes(engine: BrainEngine, pins: Pick<Recon
 }
 
 /**
- * Whether these are the bytes gbrain last wrote to the page's file, and nothing but purges changed the page since, so the
- * file holds no edit the database lacks. A withdrawal changes how a page reads at the same revision, so its file can
- * differ from the page without anyone having edited it.
+ * Whether these are the bytes gbrain last wrote to the page's file, and nothing but purges changed the page since. gbrain's
+ * own bytes can carry a person's frontmatter the database lacks (`frontmatterDriftWrite`), so this alone never makes a
+ * file replaceable; compare its content too.
  */
 export async function fileIsLastWrite(engine: BrainEngine, pins: Pick<ReconcileState['pins'], 'source_id' | 'slug' | 'raw_file_hash' | 'page_id'>): Promise<boolean> {
   const [row] = await engine.executeRaw<{ same: boolean | null }>(`WITH last AS (
