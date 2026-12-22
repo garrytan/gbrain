@@ -57,7 +57,7 @@ import { syncCheckpointKeys, resolveSyncCheckpointEvery } from './checkpoint.ts'
 import { runConnectorSync } from './connector.ts';
 import { performFullSync } from './full.ts';
 import { performChunkerUpgradeRechunk, type ChunkerUpgradeRechunkSummary } from './rechunk.ts';
-import { applyHoldsToManifest, holdUnreadableRenames, planHoldRescreen, redecideUnreadableRenames, wouldHoldFields, type LegacyHolds } from './holds.ts';
+import { applyHoldsToManifest, forgetUndoneRenames, holdUnreadableRenames, planHoldRescreen, redecideUnreadableRenames, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import type { SyncPlan, SyncActivePack } from './sync-run.ts';
 import { holdUnsupportedPaths, NO_BYTE_PATHS, selectBytePaths, type BytePaths } from './unsupported-paths.ts';
@@ -315,6 +315,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   if (holds) {
     const touched = new Set([...filtered.added, ...filtered.modified, ...filtered.deleted, ...filtered.renamed.flatMap(r => [r.from, r.to])]);
     for (let i = holds.rescreen.length - 1; i >= 0; i--) if (touched.has(holds.rescreen[i]!)) holds.rescreen.splice(i, 1);
+    forgetUndoneRenames(holds, syncImportRoot);
     // GBRA-133 S-51: a pair whose identity the database refused waits as a hold; one held earlier is decided again
     // once its file changes or a retry asks for it, before the hold replay turns it into a rename.
     if (!opts.dryRun) {

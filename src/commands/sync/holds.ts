@@ -339,6 +339,19 @@ export async function wouldHoldFields(engine: BrainEngine, holds: LegacyHolds | 
 }
 
 /**
+ * #12406: a page belongs to its file while that file exists. A held rename whose from-path is a file again was undone, so
+ * its hold no longer moves the page onto whatever file has the held name now. A from-path that a sparse checkout or a
+ * symlink hides counts as existing.
+ */
+export function forgetUndoneRenames(holds: LegacyHolds, root: string): void {
+  const existing = holds.existing as Map<string, GitHoldRecord>;
+  for (const [path, record] of existing) {
+    const { rename_from: origin, ...meta } = record.meta;
+    if (origin && (fileUnderRoot(root, origin.sourcePath) || classifyPreservedSourcePath(root, origin.sourcePath))) existing.set(path, { ...record, meta });
+  }
+}
+
+/**
  * Folds the holds into the run's manifest: a held rename destination that is
  * re-screened (or touched by Git) becomes a rename from its recorded origin,
  * so the page moves with its id once the file imports; a rename away from a
@@ -473,6 +486,7 @@ async function holdChangedRename(engine: BrainEngine, holds: LegacyHolds, to: st
  */
 export async function moveHeldRenames(engine: BrainEngine, holds: LegacyHolds | null, root: string, gitRoot: string = root): Promise<void> {
   if (!holds?.active) return;
+  forgetUndoneRenames(holds, root);
   for (const record of holds.existing.values()) {
     const origin = record.meta.rename_from;
     const filePath = fileUnderRoot(root, record.path);

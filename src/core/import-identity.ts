@@ -7,6 +7,7 @@ import { existsSync, realpathSync } from 'fs';
 import { basename, resolve, sep } from 'path';
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
+import { classifyPreservedSourcePath } from './classic-file-holds.ts';
 import { slugifyPath } from './sync.ts';
 
 export interface ImportIdentityInput {
@@ -79,6 +80,7 @@ export async function decideImportIdentity(engine: BrainEngine, input: ImportIde
  *
  *   - Its origin still exists: a move only when it is this very file, reached
  *     through another relative path (overlapping import roots converge).
+ *   - Its origin is hidden, not gone (a sparse checkout, a symlink): never a move (#12406).
  *   - Its origin is gone: this file must live under that same root. Differing
  *     content also needs continuity (the same file name or the same title), so
  *     a new note that reuses a deleted note's template id stays its own page.
@@ -90,6 +92,7 @@ async function hasMoveEvidence(engine: BrainEngine, sourceId: string, dup: Page,
   if (!origin || !incoming) return false;
   if (existsSync(origin.file)) return canonicalPath(origin.file) === canonicalPath(incoming);
   if (canonicalPath(origin.root) !== canonicalPath(sourceRoot)) return false;
+  if (classifyPreservedSourcePath(origin.root, dupSourcePath)) return false;
   return sameContent || basename(dupSourcePath) === basename(sourcePath) || dup.title === title;
 }
 

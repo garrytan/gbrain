@@ -200,6 +200,98 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
       expect(await events(holder.id)).toBe(1);
     }, 120_000);
 
+    const paragraph = 'A shared paragraph of the note.\n'.repeat(20);
+    const undoneHold = async (incoming: string) => {
+      write('archive/old.md', '---\nslug: old\n---\n# Old\n\nThe text of the old page.\n');
+      write('projects/new.md', incoming);
+      commit('an old page and an unrelated note');
+      await sync(projects, 'projects');
+      await sync(archive, 'archive');
+      const old = (await pages(archive)).find(page => page.source_path === 'old.md')!;
+      await addEvent(old.id);
+      move('archive/old.md', 'archive/plan.md');
+      expect((await sync(archive, 'archive', { workingTree: true })).held).toMatchObject([{ path: 'plan.md' }]);
+      move('archive/plan.md', 'archive/old.md');
+      return old;
+    };
+    const expectOldKept = async (old: PageRow, text: string) => {
+      const after = await pages(archive);
+      expect(after.find(page => page.source_path === 'old.md')).toEqual(old);
+      expect(await events(old.id)).toBe(1);
+      expect(after.find(page => page.source_path === 'plan.md')).toMatchObject({ slug: 'plan', body: expect.stringContaining(text) });
+    };
+
+    for (const full of [false, true]) test(`a new file at the name of an undone, held rename gets its own page${full ? ' under --full' : ''}`, async () => {
+      const old = await undoneHold('# New\n\nAn unrelated note.\n');
+      write('archive/plan.md', '# Plan\n\nA new file.\n');
+      commit('a new file');
+      await sync(archive, 'archive', { full });
+      await expectOldKept(old, 'A new file.');
+    }, 120_000);
+
+    test('an entering file that is held first and fixed later does not take the page an undone rename named', async () => {
+      const old = await undoneHold('---\nslug: wrong-slug\n---\n# New\n\nAn unrelated note.\n');
+      move('projects/new.md', 'archive/plan.md');
+      commit('move the unrelated note');
+      expect((await sync(archive, 'archive')).held).toMatchObject([{ path: 'plan.md' }]);
+      write('archive/plan.md', '# New\n\nAn unrelated note.\n');
+      commit('fix its slug');
+      await sync(archive, 'archive');
+      await expectOldKept(old, 'An unrelated note.');
+    }, 120_000);
+
+    test('an entering file edited too much to be confirmed does not take the page an undone rename named', async () => {
+      const old = await undoneHold(`# First title\n\n${paragraph}First line.\n`);
+      move('projects/new.md', 'archive/plan.md');
+      write('archive/plan.md', `# Second title\n\n${paragraph}Second line.\n`);
+      commit('move and edit the unrelated note');
+      await sync(archive, 'archive');
+      await expectOldKept(old, 'Second line.');
+    }, 120_000);
+
+    test('a new file at the name of an undone rename that could not be compared does not delete the old page', async () => {
+      const old = '---\ntitle: Old note\n---\n' + paragraph;
+      write('archive/old.md', `${old}First line.\n`);
+      commit('an old page');
+      await sync(archive, 'archive');
+      const page = (await pages(archive)).find(row => row.source_path === 'old.md')!;
+      await addEvent(page.id);
+      move('archive/old.md', 'archive/plan.md');
+      write('archive/plan.md', `${old}Second line.\n`);
+      commit('rename and edit it');
+      const refusing = new Proxy(engine, { get(target, prop) {
+        const value = Reflect.get(target, prop);
+        if (prop === 'executeRaw') return (sql: string, params: unknown[] = []) => /\btitle FROM pages\b/.test(sql) && JSON.stringify(params).includes('Old note')
+          ? Promise.reject(Object.assign(new Error('invalid byte sequence for encoding "UTF8"'), { code: '22021' })) : target.executeRaw(sql, params);
+        return typeof value === 'function' ? value.bind(target) : value;
+      } }) as BrainEngine;
+      expect((await sync(archive, 'archive', {}, refusing)).held).toMatchObject([{ path: 'plan.md' }]);
+      write('archive/old.md', `${old}First line.\n`);
+      write('archive/plan.md', '# Plan\n\nA new file.\n');
+      commit('undo the rename and add a new file');
+      await sync(archive, 'archive');
+      await expectOldKept(page, 'A new file.');
+    }, 120_000);
+
+    for (const from of ['projects/sub/note.md', null]) test(`${from ? 'an entering' : 'a new'} file with the id of a file hidden by a sparse checkout gets its own page`, async () => {
+      const text = (line: string) => `---\nid: note-example\ntitle: Note\n---\n${line}\n`;
+      write('archive/away/note.md', text('The archived note.'));
+      if (from) write(from, text('Another note.'));
+      commit('notes');
+      await sync(projects, 'projects');
+      await sync(archive, 'archive');
+      const hidden = (await pages(archive)).find(page => page.source_path === 'away/note.md')!;
+      git('sparse-checkout', 'set', '--no-cone', '/*', '!/archive/away/');
+      if (from) move(from, 'archive/here/note.md');
+      else write('archive/here/note.md', text('Another note.'));
+      commit('another note');
+      await sync(archive, 'archive');
+
+      const after = await pages(archive);
+      expect(after.find(page => page.source_path === 'away/note.md')).toEqual(hidden);
+      expect(after.find(page => page.source_path === 'here/note.md')?.body).toContain('Another note.');
+    }, 120_000);
+
     test('a move inside the source stays a rename that keeps its page', async () => {
       const notes = (await pages(archive)).find(page => page.slug === 'notes')!;
       move('archive/notes.md', 'archive/kept/notes.md');
