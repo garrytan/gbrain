@@ -250,14 +250,33 @@ for (const kind of testBackends()) {
       expect(quality).toBe('correct');
     });
 
-    describe('gbrain takes remove on a repeated take', () => {
+    describe('through the page writers', () => {
       let cli: LocalRegistration;
       beforeAll(async () => { cli = await registerLocalWriter(engine, 'cli'); });
-      const remove = (source: string, row: number, remote = false) => withVerifiedLocalRegistration(engine, cli, () => operationsByName.takes_remove!.handler({ engine,
-        config: { engine: engine.kind, embedding_disabled: true } as never, remote, sourceId: source, dryRun: false, logger: { info() {}, warn() {}, error() {} } },
-      { slug: 'notes/bet-new', row_num: row, request_id: randomUUID() })).then(() => 'removed', (error: Error) => error.message);
+      const call = (op: string, source: string, params: Record<string, unknown>) => withVerifiedLocalRegistration(engine, cli, () => operationsByName[op]!.handler({ engine,
+        config: { engine: engine.kind, embedding_disabled: true } as never, remote: false, sourceId: source, dryRun: false, logger: { info() {}, warn() {}, error() {} } },
+      { slug: 'notes/bet-new', request_id: randomUUID(), ...params }));
+      const remove = (source: string, row: number) => call('takes_remove', source, { row_num: row }).then(() => 'removed', (error: Error) => error.message);
 
-      test('removes one of two graded rows, then keeps the last one', async () => {
+      test('a moved take stays through a page saved without its takes section, the section restored from a backup, a sync and a second rename', async () => {
+        const section = fenceBody([line(1, 'In the section', '2026-01')]);
+        const { source, from, to, put, move, purge, extract } = await pages(section);
+        const save = async (body: string) => call('put_page', source, { expected_revision: (await engine.readPageSnapshot('notes/bet-new', { sourceId: source }))!.revision, content: `---\ntype: note\ntitle: notes/bet-new\n---\n\n${body}\n` });
+        await extract();
+        await engine.addTakesBatch([bet(from.id, 1, 'Moved')]);
+        await engine.resolveTake(from.id, 1, right);
+        await move();
+        await purge();
+        await save('The section was lost in an edit.');
+        await save(section);
+        await extract();
+        expect(await rowsOf(to.id)).toEqual([[1, 'In the section', '2026-01', null], [100_001, 'Moved', '2026-01', 'correct']]);
+        const next = await put('notes/bet-newest', section);
+        await maintenanceTransaction(engine, tx => movePageIdReferences(tx, to.id, next.id));
+        expect(await rowsOf(next.id)).toEqual([[1, 'In the section', '2026-01', null], [200_001, 'Moved', '2026-01', 'correct']]);
+      }, 60_000);
+
+      test('takes remove drops one of two graded rows, then keeps the last one', async () => {
         const { source, from, to, move, purge } = await pages(fenceBody([line(1, 'Revenue doubles', '2026-01')]));
         await engine.addTakesBatch([bet(from.id, 1, 'Revenue doubles'), bet(from.id, 2, 'Only here'), bet(to.id, 1, 'Revenue doubles')]);
         for (const [page, row] of [[from.id, 1], [from.id, 2], [to.id, 1]] as const) await engine.resolveTake(page, row, right);
@@ -270,7 +289,7 @@ for (const kind of testBackends()) {
         expect(await rowsOf(to.id)).toHaveLength(2);
       }, 60_000);
 
-      test('removes the page\'s own ungraded row and refuses the graded one', async () => {
+      test('takes remove drops the page\'s own ungraded row and refuses the graded one', async () => {
         const { source, from, to, move, purge } = await pages(fenceBody([line(1, 'Revenue doubles', '2026-01')]));
         await engine.addTakesBatch([bet(from.id, 1, 'Revenue doubles'), bet(to.id, 1, 'Revenue doubles')]);
         await engine.resolveTake(from.id, 1, right);

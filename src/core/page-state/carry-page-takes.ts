@@ -290,22 +290,22 @@ interface OwnTake { row_num: number; graded: boolean; trust_tier: string | null 
 
 /**
  * The surviving page's takes by what they state, as they will stand once its section is indexed: a stored take, or the
- * section's row where that is not stored yet or says something else. `listed`: the section holds it, or holds no takes.
+ * section's row where that is not stored yet or says something else; such a row gets its file's trust level, which the
+ * old page's stands for (`fileTier`). `listed`: the section holds it, or holds no takes.
  */
-function survivorTakes(stored: readonly StoredTake[], fence: LiveTakesFence | null, inPlace: ReadonlySet<number>): Map<string, Array<OwnTake & { listed: boolean }>> {
+function survivorTakes(stored: readonly StoredTake[], fence: LiveTakesFence | null, inPlace: ReadonlySet<number>, fileTier: string): Map<string, Array<OwnTake & { listed: boolean }>> {
   const rows = new Map(stored.map(t => [t.row_num, { bet: betKey(t), row_num: t.row_num, graded: isResolved(t), trust_tier: t.trust_tier, listed: !fence?.takes.length }]));
   for (const f of fence?.takes ?? []) {
     if (inPlace.has(f.rowNum)) continue;
     const bet = betKey(fenceBet(f)), own = rows.get(f.rowNum);
-    rows.set(f.rowNum, own?.bet === bet ? { ...own, listed: true } : { bet, row_num: f.rowNum, graded: f.resolvedQuality !== undefined, trust_tier: 'unknown', listed: true });
+    rows.set(f.rowNum, own?.bet === bet ? { ...own, listed: true } : { bet, row_num: f.rowNum, graded: f.resolvedQuality !== undefined, trust_tier: fileTier, listed: true });
   }
   return Map.groupBy(rows.values(), r => r.bet);
 }
 
-async function readLiveFence(tx: RawExec, pageId: number, opts: CarryPageTakesOptions): Promise<LiveTakesFence | null> {
+async function readLiveFence(tx: RawExec, pageId: number, segmented: boolean, opts: CarryPageTakesOptions): Promise<LiveTakesFence | null> {
   if (opts.liveFenceText !== undefined) return parseTakesFence(opts.liveFenceText);
-  const [page] = await tx.executeRaw<{ body_storage: string | null }>('SELECT body_storage FROM pages WHERE id = $1', [pageId]);
-  if (page?.body_storage === 'segmented') return await opts.liveFence?.() ?? null;
+  if (segmented) return await opts.liveFence?.() ?? null;
   const { truth, timeline } = await inlineRegions(tx, pageId);
   return parseTakesFence(`${truth}\n${timeline}`);
 }
@@ -334,9 +334,11 @@ export async function carryPageTakes(tx: RawExec, fromPageId: number, toPageId: 
   const oldTakes = present.takes ? await lockOldTakes(tx, fromPageId, toPageId) : [];
   const allowed = oldTakes.filter(t => !t.purged_at_dest);
   const stored = allowed.length ? await loadTakes(tx, toPageId) : [];
-  const fence = allowed.length ? await readLiveFence(tx, toPageId, opts) : null;
+  const [page] = await tx.executeRaw<{ segmented: boolean; file_tier: string | null }>(`SELECT p.body_storage = 'segmented' AS segmented, o.trust_tier AS file_tier
+    FROM pages p LEFT JOIN pages o ON o.id = $2 WHERE p.id = $1`, [toPageId, fromPageId]);
+  const fence = allowed.length ? await readLiveFence(tx, toPageId, page?.segmented === true, opts) : null;
   const inPlace = statedInPlace(allowed, new Set(stored.map(t => t.row_num)), fence);
-  const own = survivorTakes(stored, fence, new Set(allowed.filter(t => inPlace.has(t.id)).map(t => t.row_num)));
+  const own = survivorTakes(stored, fence, new Set(allowed.filter(t => inPlace.has(t.id)).map(t => t.row_num)), page?.file_tier ?? 'unknown');
   const bareCopyOf = (t: OldTake) => inPlace.has(t.id) || isResolved(t) || t.referenced ? undefined : own.get(betKey(t))?.find(o => o.listed && o.trust_tier === t.trust_tier);
   const moving = allowed.filter(t => !bareCopyOf(t));
 

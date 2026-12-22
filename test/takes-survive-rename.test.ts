@@ -294,7 +294,7 @@ for (const kind of testBackends()) {
       });
     }, 120_000);
 
-    test('#12746 mergeTwinInto carries the twin's takes, grades, grade cache and facts.consolidated_into through purge, and two different grades of one take are both kept', async () => {
+    test('#12746 mergeTwinInto carries takes, grades, grade cache and facts.consolidated_into through purge, and two different grades of one take are both kept', async () => {
       const source = `tw-${randomUUID().replace(/-/g, '').slice(0, 12)}`;
       await engine.executeRaw("INSERT INTO sources(id,name,config) VALUES($1,$1,'{}')", [source]);
       const [{ incarnation }] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [source]);
@@ -650,14 +650,15 @@ for (const kind of testBackends()) {
         await engine.addTakesBatch([{ page_id: directFrom.id, row_num: 1, claim: 'Unrelated graded bet', kind: 'bet', holder: 'self', weight: 0.7 }]);
         await engine.resolveTake(directFrom.id, 1, { outcome: true, quality: 'correct', source: 'audit', resolvedBy: 'operator' });
         await engine.transaction(tx => carryPageTakes(tx, directFrom.id, carol.id));
-        const directExtract = await extractTakesFromDb(engine, { sourceId: source, slugs: ['people/carol-seg'] });
-        expect(directExtract.warnings.some(w => w.includes('TAKES_FENCE_HELD'))).toBe(true);
+        await extractTakesFromDb(engine, { sourceId: source, slugs: ['people/carol-seg'] });
         const carolAfterDirect = await engine.executeRaw<{ row_num: number; claim: string; resolved_quality: string | null }>(
           'SELECT row_num, claim, resolved_quality FROM takes WHERE page_id=$1 ORDER BY row_num',
           [carol.id],
         );
         expect(carolAfterDirect.map(t => ({ row_num: Number(t.row_num), claim: t.claim, quality: t.resolved_quality }))).toEqual([
-          { row_num: expect.any(Number), claim: 'Unrelated graded bet', quality: 'correct' },
+          { row_num: 1, claim: 'Widget ships late', quality: null },
+          { row_num: 2, claim: 'Acme hits plan', quality: null },
+          { row_num: 1_000_100_001, claim: 'Unrelated graded bet', quality: 'correct' },
         ]);
       });
     }, 120_000);
