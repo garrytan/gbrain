@@ -4,6 +4,7 @@
  *   - a refresh that starts during the call costs that attempt and one repeated call; the next try waits for it to end
  *   - a refresh that starts between two windows of a long page costs nothing: the window already extracted is not paid for again
  *   - a refresh during every call still stops at max_attempts
+ *   - a job that did die on a refresh stays in doctor until it is retried, and `retry-dead` does not offer it
  *   - a refresh that never ends shows in doctor facts_extraction_health after an hour
  *   - a refresh that admission would let the write past does not hold the job
  */
@@ -30,6 +31,7 @@ import { JobDeferredError } from '../src/core/minions/errors.ts';
 import type { MinionJobContext } from '../src/core/minions/types.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
 import { WRITE_DEFERRED_UNADMITTED } from '../src/core/facts/absorb-log.ts';
+import { recoverStrandedFactsAbsorb } from '../src/core/facts/stranded-recovery.ts';
 import { __resetFactsDrainNoticesForTests, runFactsDrain } from '../src/core/facts/drain.ts';
 import { factsExtractionEntry } from '../src/commands/doctor/checks/knowledge-health.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
@@ -338,6 +340,38 @@ for (const backend of testBackends()) {
         __setChatTransportForTests(async () => { chatCalls++; refresh = await refreshStarts(sourceId); return reply(); });
         const dead = await drive(job.id, ended, () => refreshEnds(refresh));
         expect([dead.status, dead.attempts_made, chatCalls, await factCount(sourceId)]).toEqual(['dead', 5, 5, 0]);
+      });
+    }, 60_000);
+
+    test('a job that died on a refresh stays in doctor as still dead after the refresh ends and after 24 h, and retry-dead does not offer it', async () => {
+      await withManagedFactsJob('died', async ({ sourceId, job }) => {
+        const requests = async () => (await engine.executeRaw<{ id: string }>('SELECT id::text FROM persistence_requests WHERE source_id=$1 ORDER BY id', [sourceId])).map(r => r.id);
+        const before = await requests();
+        let refresh = '';
+        __setChatTransportForTests(async () => { chatCalls++; refresh = await refreshStarts(sourceId); return reply(); });
+        const dead = await drive(job.id, ended, () => refreshEnds(refresh));
+        await refreshEnds(refresh);
+        expect(dead.status).toBe('dead');
+        expect(dead.error_text).toContain('is fast-forwarding source');
+        expect((await absorbLog(sourceId)).some(line => line.includes('worktree_refreshing'))).toBe(true);
+        expect(await requests()).toEqual(before);
+        const paid = chatCalls;
+        const stillReported = async () => {
+          const check = await doctor(sourceId);
+          expect(check.status).toBe('warn');
+          expect(check.message).toContain('1 job still dead');
+          expect(check.message).toContain(`gbrain jobs retry ${job.id}`);
+          const plan = await recoverStrandedFactsAbsorb(engine, { dryRun: true, sourceId });
+          expect(plan.items).toHaveLength(1);
+          expect(plan.items[0]).toMatchObject({ job_id: job.id, eligible: false, action: 'skipped' });
+          expect(plan.actions.would_requeue).toBe(0);
+        };
+        await stillReported();
+        await engine.executeRaw(`UPDATE minion_jobs SET created_at=created_at-interval '3 days', started_at=started_at-interval '3 days',
+          finished_at=finished_at-interval '3 days', updated_at=updated_at-interval '3 days' WHERE id=$1`, [job.id]);
+        await engine.executeRaw("UPDATE ingest_log SET created_at=created_at-interval '3 days' WHERE source_type='facts:absorb' AND source_id=$1", [sourceId]);
+        await stillReported();
+        expect([(await readJob(job.id)).status, chatCalls, await factCount(sourceId)]).toEqual(['dead', paid, 0]);
       });
     }, 60_000);
 
