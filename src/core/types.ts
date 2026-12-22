@@ -417,6 +417,8 @@ export interface PageReadScope {
   sourceIds?: string[];
   /** Resolved by the trusted operation layer, never from MCP parameters. */
   excludePrivate?: boolean;
+  /** Resolved by the trusted operation layer: exclude life/diary/ rows before resolution or LIMIT. */
+  excludeDiary?: boolean;
   /** Untrusted chunk reads require a verified protected-body index, even with visibility opt-outs. */
   requireSafeChunks?: boolean;
   /** #5575 read floor (eligibility/policy.ts): only pages at or above this tier; a chunk's tier is its page's. */
@@ -1929,8 +1931,6 @@ export interface OntologyReadOpts extends PageReadScope {
   sourceIds?: string[];
   /** Fact visibility tiers the caller may read; undefined reads every tier. */
   visibility?: Array<'private' | 'world'>;
-  /** Leave out observations whose provenance is a life/diary/ page, before each dimension resolves (remote callers). */
-  excludeDiary?: boolean;
 }
 
 // Raw data

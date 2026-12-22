@@ -161,7 +161,14 @@
     "rust/bench/Cargo.lock": ["rust/bench/tests/sim_kill.rs"],
     "rust/bench/.gitignore": ["rust/bench/tests/sim_kill.rs"],
     "rust/concurrency-bench/**": [],
-    "rust/crates/gbrain-store/tests/fixtures/**": ["rust/crates/gbrain-store/tests/graph_parity.rs"]
+    "rust/crates/gbrain-store/tests/fixtures/**": ["rust/crates/gbrain-store/tests/graph_parity.rs"],
+    ".github/workflows/rust-next.yml": ["test/scripts/rust-next-workflow.test.ts"],
+    "rust-next/Cargo.toml": ["test/scripts/rust-next-workflow.test.ts"],
+    "rust-next/stage1-integrated/**": ["test/scripts/rust-next-workflow.test.ts"]
+  },
+  "selection": {
+    "rust-next.yml/linux-x86_64": "printf '%s\\n' test/scripts/rust-next-workflow.test.ts",
+    "rust-next.yml/macos-26-arm64-fullfsync": "printf '%s\\n' test/scripts/rust-next-workflow.test.ts"
   },
   "guards": [
     {
