@@ -21,6 +21,7 @@ import {
   DEFAULT_PARALLEL_WORKERS,
 } from '../src/core/sync-concurrency.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { markEmbeddedEngine, releaseEmbeddedEngine, type EngineSettings } from '../src/core/embedded-engine.ts';
 
 // Minimal engine stub — autoConcurrency only reads .kind.
@@ -126,19 +127,19 @@ describe('parseWorkers (Q2)', () => {
 
 describe('workerDatabaseUrl', () => {
   const url = 'postgresql://example.invalid/team';
-  const connected = (kind: 'postgres' | 'pglite') => ({ kind, connectedDatabaseUrl: url }) as unknown as BrainEngine;
+  const connected = () => ({ kind: 'postgres', connectedDatabaseUrl: url }) as unknown as BrainEngine;
 
   test('is the address the engine connected with', () => {
-    expect(workerDatabaseUrl(connected('postgres'))).toBe(url);
+    expect(workerDatabaseUrl(connected())).toBe(url);
   });
 
   test('is undefined for PGLite and for an engine without an address', () => {
-    expect(workerDatabaseUrl(connected('pglite'))).toBeUndefined();
+    expect(workerDatabaseUrl(new PGLiteEngine())).toBeUndefined();
     expect(workerDatabaseUrl(engineOfKind('postgres'))).toBeUndefined();
   });
 
   test('is undefined for an engine an embedding host opened', () => {
-    const engine = connected('postgres');
+    const engine = connected();
     markEmbeddedEngine(engine, { host: { id: '00000000-0000-4000-8000-000000000001' } } as EngineSettings);
     try { expect(workerDatabaseUrl(engine)).toBeUndefined(); }
     finally { releaseEmbeddedEngine(engine); }

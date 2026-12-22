@@ -331,6 +331,6 @@ export function resolveWorkersWithClamp(
  * through `engine`.
  */
 export function workerDatabaseUrl(engine: BrainEngine): string | undefined {
-  if (engine.kind === 'pglite' || isEmbeddedEngine(engine)) return undefined;
+  if (isEmbeddedEngine(engine)) return undefined;
   return (engine as { connectedDatabaseUrl?: string }).connectedDatabaseUrl || undefined;
 }
