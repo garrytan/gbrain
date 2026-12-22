@@ -4,8 +4,9 @@ import type { Migration } from './types.ts';
 // ("Canonical schema sources") for when schema.sql or a TS fragment also changes.
 //
 // #12976: `gbrain sources writer deactivate --retire-lost-owner` ends the ownership of a machine a PGLite brain was moved
-// away from. persistence_brain.retired_hosts lists those host ids, and gbrain_guard_retired_owner refuses what such a host
-// needs to write: owning a worktree, and committing a journaled write (a database-only one included). The one way back in
+// away from, or of a machine lost to a shared Postgres brain. persistence_brain.retired_hosts lists those host ids, and
+// gbrain_guard_retired_owner refuses what such a host needs to write: owning a worktree, submitting a journaled write, and
+// committing one (a database-only one included). The one way back in
 // is a transfer the current owner prepared (the worktree is draining), after which the host owns a live worktree again and
 // both refusals stop. The triggers hold for older builds too, which know nothing of the list.
 // Fresh installs get the column, function and triggers from this migration (as v294), so column ordinals match.
@@ -20,7 +21,7 @@ export const v360: Migration = {
       host uuid;
     BEGIN
       IF TG_TABLE_NAME='persistence_requests' THEN
-        host := NEW.consumer_host_id;
+        IF TG_OP='INSERT' THEN host := NEW.admitter_host_id; ELSE host := NEW.consumer_host_id; END IF;
       ELSE
         host := NEW.owner_host_id;
         IF TG_OP='UPDATE' AND OLD.state='draining' THEN RETURN NEW; END IF;
@@ -38,6 +39,10 @@ export const v360: Migration = {
     DROP TRIGGER IF EXISTS gbrain_request_retired_owner ON persistence_requests;
     CREATE TRIGGER gbrain_request_retired_owner BEFORE UPDATE OF state ON persistence_requests FOR EACH ROW
       WHEN (NEW.state='committed' AND OLD.state<>'committed' AND NEW.consumer_host_id IS NOT NULL)
+      EXECUTE FUNCTION gbrain_guard_retired_owner();
+    DROP TRIGGER IF EXISTS gbrain_request_retired_admitter ON persistence_requests;
+    CREATE TRIGGER gbrain_request_retired_admitter BEFORE INSERT ON persistence_requests FOR EACH ROW
+      WHEN (NEW.admitter_host_id IS NOT NULL)
       EXECUTE FUNCTION gbrain_guard_retired_owner();
   `,
 };

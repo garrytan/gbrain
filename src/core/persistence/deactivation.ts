@@ -50,7 +50,7 @@ import { PARK_AFTER_FAILURES } from './effect-model.ts';
 import { EMBEDDING_ZERO_NORM } from '../ai/embedding-guard.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import { readSourcePaths } from '../engine-sql/owner-retirement.ts';
-import { OWNER_STOPPED_CONFIRMATION, describeOwnerRetirement, identityAfterRetirement, planOwnerRetirement, retireLostOwners, type OwnerRetirement } from './owner-retirement.ts';
+import { describeOwnerRetirement, identityAfterRetirement, planOwnerRetirement, releaseLostOwner, retireLostOwners, type OwnerRetirement, type RetirementRequest } from './owner-retirement.ts';
 
 export const DEACTIVATE_DOCS = 'docs/architecture/topologies.md#deactivate-runbook';
 
@@ -247,16 +247,21 @@ async function keptSettings(engine: BrainEngine, brain: BrainRow): Promise<Deact
 
 export async function deactivatePersistence(engine: BrainEngine, opts: { dryRun?: boolean; expectedState?: string; requestId?: string;
   /** #12976: retire the owner a moved PGLite brain left behind (owner-retirement.ts). */
-  retireLostOwner?: { copiedIdentity: boolean };
+  retireLostOwner?: RetirementRequest;
   hooks?: { afterLocks?: () => Promise<void> } } = {}): Promise<DeactivationReport> {
   const brain = await readBrain(engine);
   const topology = await retiredTopology(engine);
   const kept = await keptSettings(engine, brain);
-  const plan = opts.retireLostOwner ? await planOwnerRetirement(engine, opts.retireLostOwner.copiedIdentity) : null;
+  const plan = opts.retireLostOwner ? await planOwnerRetirement(engine, opts.retireLostOwner) : null;
   const lost = plan?.worktrees ?? [];
   const keptHost = plan?.copiedIdentity ? null : existingHostIdFor(engine);
   const base = { dry_run: opts.dryRun === true, retired_worktrees: topology.worktrees, source_bindings: topology.bindings, kept,
-    ...(plan ? { retirement: { ...await describeOwnerRetirement(engine, plan), ...(opts.dryRun ? { confirmation: OWNER_STOPPED_CONFIRMATION } : {}) } } : {}) };
+    ...(plan ? { retirement: await describeOwnerRetirement(engine, plan) } : {}) };
+  if (plan?.shared) {
+    const shared = { ...base, mode: brain.enabled ? 'managed' as const : 'classic' as const, deactivated: false, mode_epoch: Number(brain.mode_epoch), blockers: [] };
+    if (opts.dryRun) return { ...shared, retired_worktrees: topology.worktrees.filter(worktree => lost.includes(worktree.id)), source_bindings: plan.owners.flatMap(owner => owner.source_ids).length };
+    return { ...shared, ...await releaseLostOwner(engine, opts.retireLostOwner!, opts), local_markers: await cleanupRetiredManagedMarkers(engine) };
+  }
   if (!brain.enabled) {
     // #6122: a disabled brain has no managed mode to convert, but sources claimed before activation fence classic sync;
     // deactivate releases them. Without claims a rerun only clears this host's retired markers.
@@ -537,15 +542,16 @@ export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise
   const known = retired.epochs.size > 0;
   /** removable, keep (normal), or a pending reason. */
   const judge = (value: Record<string, unknown>, root: string | null): 'remove' | 'keep' | string => {
+    const worktree = typeof value.worktree_id === 'string' ? value.worktree_id : typeof value.worktreeId === 'string' ? value.worktreeId : null;
+    // Worktree ids never repeat: a retired one is removed (#12976: also while the brain stays managed), any other (a newer prepared claim) is kept.
+    if (worktree && retired.worktrees.has(worktree)) return 'remove';
     const epoch = value.mode_epoch === undefined ? null : Number(value.mode_epoch);
     if (epoch !== null) {
       if (retired.epochs.has(epoch) && epoch < current) return 'remove';
       if (brain.enabled && epoch === current) return 'keep';
       return epoch > current ? 'newer_mode_epoch' : 'unknown_mode_epoch';
     }
-    // Worktree ids never repeat: a retired one is removed, any other (a newer prepared claim) is kept.
-    const worktree = typeof value.worktree_id === 'string' ? value.worktree_id : typeof value.worktreeId === 'string' ? value.worktreeId : null;
-    if (worktree) return retired.worktrees.has(worktree) ? 'remove' : 'keep';
+    if (worktree) return 'keep';
     if (root !== null && retired.roots.has(root) && !activeRoots.has(root)) return 'remove';
     return brain.enabled || !known ? 'keep' : 'unrecorded_pre_epoch_marker';
   };

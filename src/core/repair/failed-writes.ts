@@ -116,7 +116,7 @@ interface FailedWrite {
   /** #12976: a write a retired owner left; `page_changed` when its page was written or deleted after it was made. */
   retired: boolean; half_finished: boolean; page_changed: boolean; files: unknown;
 }
-type Disposition = 'replay' | 'review' | 'page_changed' | 'already_written' | 'duplicate' | 'superseded' | 'unpinned_target' | 'file_database_drift';
+type Disposition = 'replay' | 'review' | 'no_access' | 'page_changed' | 'already_written' | 'duplicate' | 'superseded' | 'unpinned_target' | 'file_database_drift';
 /** A replay bound to the page revision the preview saw (null: no live page). */
 interface ApprovedWrite extends FailedWrite { revision: string | null; selection: string[] }
 interface FailedWriteItem extends RepairItem { failed: ApprovedWrite; hash: string; last: boolean }

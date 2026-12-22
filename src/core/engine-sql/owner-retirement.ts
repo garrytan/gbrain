@@ -1,7 +1,6 @@
 /**
  * The statements behind `gbrain sources writer deactivate --retire-lost-owner` (#12976, persistence/owner-retirement.ts,
- * which holds the rules and texts). PGLite only: the command refuses every other engine before it reads. The writes run in
- * the deactivation's transaction, with the counter rows already locked.
+ * which holds the rules and texts). The writes run in the retirement's transaction, with the counter rows already locked.
  */
 import type { BrainEngine } from '../engine.ts';
 import type { WriteRequest } from '../persistence/model.ts';
@@ -71,6 +70,20 @@ export async function retireOwners(tx: RawSql, worktrees: string[], owners: stri
   await tx.executeRaw("UPDATE persistence_worktrees SET state='retired' WHERE id=ANY($1::uuid[])", [worktrees]);
   await tx.executeRaw('UPDATE persistence_brain SET retired_hosts=ARRAY(SELECT DISTINCT h FROM unnest(retired_hosts||$1::uuid[]) h WHERE h IS DISTINCT FROM $2::uuid) WHERE singleton=1',
     [owners, self]);
+}
+
+/** Unbinds the sources and checkouts of retired `worktrees`, on a shared brain whose other worktrees stay. */
+export async function releaseBindings(tx: RawSql, worktrees: string[]): Promise<{ sources: string[]; roots: Array<{ id: string; root: string }> }> {
+  const sources = await tx.executeRaw<{ source_id: string }>('DELETE FROM persistence_source_bindings WHERE worktree_id=ANY($1::uuid[]) RETURNING source_id', [worktrees]);
+  const roots = await tx.executeRaw<{ id: string; root: string }>('DELETE FROM persistence_host_bindings WHERE worktree_id=ANY($1::uuid[]) RETURNING worktree_id::text AS id, local_path AS root', [worktrees]);
+  return { sources: sources.map(row => row.source_id).sort(), roots };
+}
+
+/** Takes every worktree and source row, in the order admission does. */
+export async function lockTopologyRows(tx: RawSql): Promise<void> {
+  await tx.executeRaw("SELECT set_config('lock_timeout','5000ms',true),set_config('synchronous_commit','on',true)");
+  await tx.executeRaw('SELECT id FROM persistence_worktrees ORDER BY id FOR UPDATE');
+  await tx.executeRaw('SELECT id FROM sources ORDER BY id FOR UPDATE');
 }
 
 export async function readSourcePaths(engine: RawSql): Promise<string[]> {
