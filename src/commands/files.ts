@@ -9,14 +9,18 @@ import { executeRawJsonb, FILES_METADATA_MERGE_SQL, sqlQueryForEngine } from '..
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import {
+  classifyFileUploadOwnership,
   ensureUnboundOwnerClaimed,
   FILES_OWNERSHIP_UPSERT_WHERE_SQL,
   inspectFileUploadOwnership,
+  isOwnImagePageRow,
   isStoragePathUnrecorded,
   normalizeFileHash,
   readActivePageId,
+  readFileUploadOwner,
   readUniqueActivePageForSlug,
   releaseUnboundOwnerClaim,
+  resolveSyncedFileTarget,
   storagePathConcurrentClaimError,
   storagePathExistsError,
 } from '../core/engine-sql/file-upload-guard.ts';
@@ -655,6 +659,8 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
   const resolvedSource = await resolveUploadSourceWithTier(engine, args);
   const defaultSourceId = resolvedSource.source_id;
   const sourcePinned = resolvedSource.tier !== 'seed_default';
+  const sourceNamed = resolvedSource.tier === 'flag' || resolvedSource.tier === 'env';
+  const syncRoot = realpathSync(dir);
 
   console.log(`Found ${files.length} files to sync`);
 
@@ -679,26 +685,36 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
 
     // Infer page slug from normalized directory structure
     const pathParts = storagePath.split('/');
-    const pageSlug = pathParts.length > 1 ? pathParts.slice(0, -1).join('/') : null;
+    const folderSlug = pathParts.length > 1 ? pathParts.slice(0, -1).join('/') : null;
 
-    let sourceId = defaultSourceId;
-    let targetPageId = await readActivePageId(engine, sourceId, pageSlug);
-    if (!sourcePinned && targetPageId === null && pageSlug) {
-      const unique = await readUniqueActivePageForSlug(engine, pageSlug);
+    let runSourceId = defaultSourceId;
+    let runPageId = await readActivePageId(engine, runSourceId, folderSlug);
+    if (!sourcePinned && runPageId === null && folderSlug) {
+      const unique = await readUniqueActivePageForSlug(engine, folderSlug);
       if (unique) {
-        sourceId = unique.sourceId;
-        targetPageId = unique.pageId;
+        runSourceId = unique.sourceId;
+        runPageId = unique.pageId;
       }
     }
 
-    const ownership = await inspectFileUploadOwnership(engine, {
-      storagePath,
-      sourceId,
-      pageSlug,
-      targetPageId,
-      filename,
-      remote: false,
-    });
+    const recorded = await readFileUploadOwner(engine, storagePath);
+    // An image page's picture lives in the repo and may never have been uploaded, so an unchanged one has nothing to do.
+    if (recorded && isOwnImagePageRow(recorded, storagePath) && normalizeFileHash(recorded.content_hash) === hash
+      && (!sourceNamed || recorded.source_id === runSourceId)) {
+      skipped++;
+      continue;
+    }
+
+    const target = await resolveSyncedFileTarget(
+      engine,
+      recorded,
+      { storagePath, sourceId: runSourceId, pageSlug: folderSlug, targetPageId: runPageId, filename, remote: false },
+      { syncRoot, sourceNamed, sourcePinned },
+    );
+    const { sourceId, pageSlug, targetPageId } = target;
+    const ownership = classifyFileUploadOwnership(recorded, target);
+    // Such a row stays unmarked: any source may continue it, from any checkout of the folder.
+    const fromEarlierRelease = recorded?.source_id === 'default' && recorded.synced_from === null;
     if (ownership.kind === 'conflict') {
       console.error(`  CONFLICT ${storagePath}: ${ownership.error.message}`);
       conflicts++;
@@ -742,7 +758,7 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
     const conflict = await uploadAndRecordGuarded(engine, storage, {
       filePath, storagePath, pageSlug, filename, mimeType, sizeBytes: stat.size, hash, contentHash: hash,
       sourceId, targetPageId, exclusive: ownership.kind === 'free', claimRollback,
-      metadata: { storage: storageConfig.backend },
+      metadata: { storage: storageConfig.backend, ...(targetPageId === null && !fromEarlierRelease ? { synced_from: syncRoot } : {}) },
       keepObjectOnDbError: true,
     });
     if (conflict) {

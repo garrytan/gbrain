@@ -22,6 +22,8 @@ export interface FileUploadOwnerRow {
   filename: string;
   content_hash: string;
   storage_lane: string | null;
+  /** The folder `gbrain files sync` uploaded a page-less file from; null on rows from before #13280 and on every other lane. */
+  synced_from: string | null;
   owner_page_slug: string | null;
   owner_page_deleted_at: unknown;
   slug_page_id: number | null;
@@ -54,6 +56,7 @@ const FILE_UPLOAD_OWNER_SQL = `SELECT
   f.filename,
   f.content_hash,
   f.metadata->>'storage' AS storage_lane,
+  f.metadata->>'synced_from' AS synced_from,
   p.slug AS owner_page_slug,
   p.deleted_at AS owner_page_deleted_at,
   slug_p.id AS slug_page_id,
@@ -66,6 +69,12 @@ LEFT JOIN pages slug_p
  AND slug_p.source_id = f.source_id
  AND slug_p.slug = f.page_slug
 WHERE f.storage_path = $1`;
+
+/** A page of any source, live or not, that holds the slug, or that held it before a rename. */
+const SLUG_HELD_BY_ANOTHER_PAGE_SQL = `SELECT 1 FROM pages WHERE slug = $1 AND id IS DISTINCT FROM $2
+UNION ALL SELECT 1 FROM slug_aliases WHERE alias_slug = $1
+UNION ALL SELECT 1 FROM slug_rename_history WHERE old_slug = $1
+LIMIT 1`;
 
 const CLAIM_UNBOUND_FILE_OWNER_SQL = `UPDATE files
 SET source_id = $2,
@@ -256,6 +265,57 @@ export function classifyFileUploadOwnership(row: FileUploadOwnerRow | null, targ
 export async function inspectFileUploadOwnership(exec: RawExec, target: FileUploadTarget): Promise<FileUploadOwnership> {
   const row = await readFileUploadOwner(exec, target.storagePath);
   return classifyFileUploadOwnership(row, target);
+}
+
+/**
+ * The target of one file of a `gbrain files sync` run over a file the command has already recorded (#13280). Releases
+ * before #13163 recorded every synced file under `default` without a page (on Windows without its folder too), so a
+ * difference in source alone does not make the file somebody else's. Two rows keep the owner they were recorded with,
+ * as long as no other page of any source holds or held the file's folder:
+ *   - a page-less row. Under another source than the run's it must be a `default` row that does not name the folder it
+ *     was synced from, or come from this same folder (`syncRoot`); a run that names its source (`sourceNamed`) never
+ *     takes a row that another source than `default` recorded.
+ *   - an image page's own picture, when the run reaches the page's source.
+ * Every other row is judged against the run's own target.
+ */
+export async function resolveSyncedFileTarget(
+  exec: RawExec,
+  row: FileUploadOwnerRow | null,
+  target: FileUploadTarget,
+  run: { syncRoot: string; sourceNamed: boolean; sourcePinned: boolean },
+): Promise<FileUploadTarget> {
+  if (!row || !(await syncContinuesRow(exec, row, target, run))) return target;
+  if (target.pageSlug !== null) {
+    const held = await exec.executeRaw(SLUG_HELD_BY_ANOTHER_PAGE_SQL, [target.pageSlug, target.targetPageId]);
+    if (held.length > 0) return target;
+  }
+  return { ...target, sourceId: row.source_id, pageSlug: row.owner_page_slug ?? row.page_slug, targetPageId: row.page_id };
+}
+
+async function syncContinuesRow(
+  exec: RawExec,
+  row: FileUploadOwnerRow,
+  target: FileUploadTarget,
+  run: { syncRoot: string; sourceNamed: boolean; sourcePinned: boolean },
+): Promise<boolean> {
+  if (row.page_id !== null) {
+    if (!isOwnImagePageRow(row, target.storagePath)) return false;
+    if (row.source_id === target.sourceId) return true;
+    return !run.sourcePinned && (await readUniqueActivePageForSlug(exec, row.owner_page_slug))?.pageId === row.page_id;
+  }
+  if (row.storage_lane === 'git') return false;
+  const folderUnrecorded = row.page_slug === null && target.pageSlug !== null;
+  if (!folderUnrecorded && (row.page_slug !== target.pageSlug || target.targetPageId !== null)) return false;
+  if (row.source_id === target.sourceId) return true;
+  if (row.source_id === 'default' && row.synced_from === null) return true;
+  return row.synced_from === run.syncRoot && (row.source_id === 'default' || !run.sourceNamed);
+}
+
+/** True when the row is the picture of its own live image page: the page's slug is the picture's path (importImageFile). */
+export function isOwnImagePageRow(row: FileUploadOwnerRow, storagePath: string): boolean {
+  return row.page_id !== null
+    && row.owner_page_deleted_at == null
+    && row.owner_page_slug === storagePath.toLowerCase();
 }
 
 export async function claimUnboundFileOwner(
