@@ -927,6 +927,18 @@ describe('cleaning up never deletes a file that another program put there', () =
     if (process.platform === 'linux' && statfsSync(m.root).type === 0xef53) expect(reused).toBeGreaterThan(30);
   });
 
+  test('a file that something writes into right after gbrain wrote it stays, however soon that is and also with the same length', async () => {
+    const m = machine(), bytes = Buffer.from('what gbrain wrote'), other = Buffer.from('what another did!'), stayed: boolean[] = [];
+    for (let turn = 0; turn < 40; turn++) {
+      const made = new Made(join(m.root, `f-${turn}`)), path = join(made.path, 'file');
+      await holding(made, async () => { writeNewPrivateFile(path, bytes); });
+      __setChangeStepForTest(step => { if (step === `delete ${path}`) writeFileSync(path, other); });
+      const gone = made.drop(); __setChangeStepForTest(null); made.close();
+      stayed.push(!gone && existsSync(path) && readFileSync(path).equals(other));
+    }
+    expect(stayed).toEqual(Array(40).fill(true));
+  });
+
   test('a readable file that was changed before the restore failed stays, and the answer does not say that it was deleted', async () => {
     const { m, folder, key, apply } = await ready(), first = join(folder, 'files', 'file-0'), words = await apply();
     __setChangeStepForTest(step => { if (step === `name ${join(folder, 'files', 'file-1')}`) { writeFileSync(first, `${readFileSync(first, 'utf8')}\n`); throw Object.assign(new Error('stub'), { code: 'EIO' }); } });

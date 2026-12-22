@@ -19,6 +19,7 @@ import { isPrivateFolder } from './owner-only.ts';
 
 const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK } = constants;
 const REMOVE_FOLDER = process.platform === 'darwin' ? 0x80 : 0x200;
+const TICK_MS = 10;
 const keyOf = ({ dev, ino }: BigIntStats): string => `${dev}:${ino}`;
 const statOf = (fd: number): BigIntStats => fstatSync(fd, { bigint: true });
 
@@ -97,6 +98,7 @@ export class Made {
   }
   /** The last look at something, and what is done with it right after. */
   #again({ folder, name, held }: Item, step: string, then: () => boolean): boolean {
+    if (held.bytes !== null) olderThanATick(held.fd);
     const before = statOf(held.fd);
     if (held.bytes !== null && !hasBytes(held)) return false;
     reachedStep(step);
@@ -123,6 +125,13 @@ export class Made {
     } catch { return false; } // silent-read-ok: what stays is named by its record
   }
   close(): void { for (const { fd } of this.#all.values()) closeSync(fd); closeSync(this.#parent); this.#all.clear(); }
+}
+/**
+ * Waits until a file that was only just written gets another change time from the next write. Systems move that time in steps
+ * of up to 10 ms, so a write in the same step as the last one would not show.
+ */
+function olderThanATick(fd: number): void {
+  if (Date.now() - Number(statOf(fd).ctimeMs) < 2 * TICK_MS) Bun.sleepSync(2 * TICK_MS);
 }
 function hasBytes({ fd, bytes, length }: Held): boolean {
   const back = Buffer.alloc(length + 1);
