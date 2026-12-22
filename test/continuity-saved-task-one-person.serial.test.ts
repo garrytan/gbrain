@@ -83,6 +83,8 @@ for (const kind of testBackends()) describe(`the saved active task (${kind})`, (
   const failing = (member: string) => withMember(member, async () => { throw new Error('unreadable'); });
   /** Failing only the read that says who holds the credentials a client used. */
   const bindingsUnread = () => withMember('executeRaw', async (sql: string, params?: unknown[]) => { if (sql.includes('SELECT name, member_id FROM access_tokens')) throw new Error('unreadable'); return engine.executeRaw(sql, params as never); });
+  const usageUnread = () => withMember('executeRaw', async (sql: string, params?: unknown[]) => { if (sql.includes('mcp_request_log')) throw new Error('unreadable'); return engine.executeRaw(sql, params as never); });
+  const configured = (key: string, value: string) => withMember('getConfig', async (k: string) => k === key ? value : engine.getConfig(k));
   const block = (home: string) => (JSON.parse(readFileSync(saved(home), 'utf8')) as { rendered_block: string }).rendered_block;
   const task = (title: string, extra: Record<string, unknown> = {}) => ({ title, source_id: 'default', owner_id: 'owner', requires_confirmed_send: false, ...extra });
 
@@ -114,7 +116,7 @@ for (const kind of testBackends()) describe(`the saved active task (${kind})`, (
     const [{ id }] = await engine.executeRaw<{ id: string }>("INSERT INTO access_tokens (name, token_hash) VALUES ('harness-example', 'hash-example') RETURNING id::text AS id") as [{ id: string }];
     await engine.executeRaw("INSERT INTO mcp_request_log (token_name, operation, latency_ms, status) VALUES ('harness-example', 'query', 1, 'success')");
     try {
-      for (const on of [failing('hasNonOwnerAccessHolder'), failing('getConfig'), bindingsUnread(), withMember('getConfig', async (key: string) => key === 'brain.audience' ? 'team' : engine.getConfig(key)), '{ cut off' as const, '{"engine":"pglite","brain":{"audience":"team"}}' as const]) {
+      for (const on of [failing('hasNonOwnerAccessHolder'), failing('getConfig'), bindingsUnread(), usageUnread(), configured('brain.audience', 'team'), configured('brain.audience', 'shared'), configured('access.serves', 'several'), '{ cut off' as const, '["shared"]' as const, '{"engine":"pglite","brain":{"audience":"team"}}' as const]) {
         const home = newHome();
         await mounted(engine, home, async (post) => { await post('tasks', task('Before')); });
         const text = readFileSync(saved(home), 'utf8');
@@ -130,6 +132,15 @@ for (const kind of testBackends()) describe(`the saved active task (${kind})`, (
       await engine.executeRaw('DELETE FROM access_tokens WHERE id = $1::uuid', [id]);
       await engine.executeRaw("DELETE FROM mcp_request_log WHERE token_name = 'harness-example'");
     }
+  });
+
+  test('the config.json of the home a server saves to decides, not the one in GBRAIN_HOME', async () => {
+    const home = newHome();
+    await mounted(engine, home, async (post) => { await post('tasks', task('Mine')); });
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', brain: { audience: 'shared' } }));
+    const { recheckSavedTurn1Task } = await import('../src/commands/continuity-turn1-snapshot.ts');
+    await withEnv({ GBRAIN_HOME: newHome() }, () => recheckSavedTurn1Task(engine, join(home, '.gbrain')));
+    expect(existsSync(saved(home))).toBe(false);
   });
 
   test('a brain that becomes shared while a task change is being saved keeps no task', async () => {
@@ -227,17 +238,19 @@ for (const kind of testBackends()) describe(`the saved active task (${kind})`, (
     expect(existsSync(saved(home))).toBe(false);
   }, 60_000);
 
-  test('a claim answers without waiting for the saved task', async () => {
+  test('an approval and a claim answer without waiting for the saved task', async () => {
     const owner = `claim-${kind}`, task_id = `tsk_claim_${kind}`;
     const ctx = { remote: false, ownerId: owner, sourceId: 'default' };
     await createTask(engine, ctx, { task_id, title: 'Claim' });
     const { intent } = await proposeAction(engine, { ...ctx, remote: true }, { task_id, op_id: 'op_1', channel: 'email', intent_kind: 'send_email', audience: ['team@example.com'], payload: { body: 'Hello' } });
-    await approveAction(engine, ctx, { task_id, intent_id: intent.intent_id, approved_by: owner });
     let save!: () => void;
     const saving = new Promise<void>((resolve) => { save = resolve; });
-    const claim = claimActionExecute(engine, { ...ctx, onTurn1Envelope: () => saving }, { task_id, intent_id: intent.intent_id, harness_id: 'openclaw' });
-    try { expect(await Promise.race([claim.then((c) => c.intent.state), Bun.sleep(5_000).then(() => 'still waiting')])).toBe('claiming'); }
-    finally { save(); await claim; }
+    const slow = { ...ctx, onTurn1Envelope: () => saving };
+    const state = async (call: Promise<{ intent: { state: string } }>) => Promise.race([call.then((c) => c.intent.state), Bun.sleep(5_000).then(() => 'still waiting')]);
+    try {
+      expect(await state(approveAction(engine, slow, { task_id, intent_id: intent.intent_id, approved_by: owner }))).toBe('approved');
+      expect(await state(claimActionExecute(engine, slow, { task_id, intent_id: intent.intent_id, harness_id: 'openclaw' }))).toBe('claiming');
+    } finally { save(); }
   });
 
   test('a real server keeps the task across a restart, and loses it at the next start once the brain is shared', async () => {

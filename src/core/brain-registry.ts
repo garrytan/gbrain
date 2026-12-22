@@ -48,11 +48,11 @@ import { withPgliteClosingWaitCap } from './pglite-lifecycle.ts';
 import { loadConfig, type GBrainConfig, gbrainPath } from './config.ts';
 import { diagnoseInvalidGbrainHome } from './gbrain-home-guard.ts';
 
-const mountEngines = new WeakSet<object>();
+const MOUNT_ENGINE = Symbol('gbrain.mount-engine');
 
 /** Whether the registry opened `engine` for a mount, a view of it or a recovered wrapper around it included. The mounts file can change after that; this answer does not. */
 export function isMountEngine(engine: BrainEngine): boolean {
-  return mountEngines.has(engineKey(engine));
+  return (engineKey(engine) as { [MOUNT_ENGINE]?: true })[MOUNT_ENGINE] === true;
 }
 
 /** Host brain id. Reserved — users cannot create a mount with this id. */
@@ -596,7 +596,7 @@ export class BrainRegistry {
     try { await engine.connect({ ...engineConfig, poolSize: 5 } as EngineConfig & { poolSize: number }); }
     finally { if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, undefined); }
     await recordSchemaVersionIfKnown(engine);
-    mountEngines.add(engineKey(engine));
+    Object.defineProperty(engineKey(engine), MOUNT_ENGINE, { value: true });
     return {
       id: mount.id,
       engine,

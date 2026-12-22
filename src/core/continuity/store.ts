@@ -902,7 +902,8 @@ export async function approveAction(
       return { intent: approved, task, envelope };
     });
 
-    await notifyTurn1Snapshot(ctx.onTurn1Envelope, out.task, out.envelope);
+    // Not awaited: the approval's expiry is already running.
+    void notifyTurn1Snapshot(ctx.onTurn1Envelope, out.task, out.envelope);
     return { intent: out.intent };
   } catch (err) {
     rethrowCapabilityRefusal(err);

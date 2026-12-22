@@ -7,7 +7,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { configDir, configPath, loadConfigFileOnly } from '../core/config.ts';
+import { configDir, type GBrainConfig } from '../core/config.ts';
 import { classifyBrainAudience } from '../core/facts/writeback-audience.ts';
 import { brainServes, brainShared } from '../core/access/serves.ts';
 import { isMountEngine } from '../core/brain-registry.ts';
@@ -87,14 +87,16 @@ export function createTurn1SnapshotSyncer(gbrainHome?: string): Turn1SnapshotSyn
  * Whether the brain is confirmed to serve one person: no member besides the owner, access.serves reads one, and a
  * personal audience. Any read that fails or is not understood, an unreadable config.json or credential list included, is a no.
  */
-async function confirmedOnePerson(engine: BrainEngine): Promise<boolean> {
+async function confirmedOnePerson(engine: BrainEngine, home: string): Promise<boolean> {
   try {
     // Read here for the home's own brain: classifyBrainAudience resolves the brain again, and a mount added meanwhile would hide this file from it.
-    const file = loadConfigFileOnly();
-    if (file === null ? existsSync(configPath()) : (file.brain?.audience?.trim().toLowerCase() || 'personal') !== 'personal') return false;
+    const path = join(home, 'config.json');
+    const file = JSON.parse(existsSync(path) ? readFileSync(path, 'utf8') : '{}') as GBrainConfig | null;
+    if (file === null || typeof file !== 'object' || Array.isArray(file)) return false;
+    if ((file.brain?.audience?.trim().toLowerCase() || 'personal') !== 'personal') return false;
     return await withLiveConfigReads(async () => {
       if (await brainShared(engine) || (await brainServes(engine)).serves !== 'one') return false;
-      const audience = await classifyBrainAudience(engine);
+      const audience = await classifyBrainAudience(engine, file);
       return audience.audience === 'personal' && !audience.unproven && !audience.declared_invalid && !audience.bindings_unread;
     });
   } catch { // silent-read-ok: an answer that cannot be read is not a confirmation
@@ -111,13 +113,14 @@ let lastSync: Promise<void> = Promise.resolve();
  * `unlessChanged` leaves the file alone when it answers true right before the write.
  */
 export function onePersonTurn1Syncer(engine: BrainEngine, gbrainHome?: string, unlessChanged?: () => boolean): Turn1SnapshotSyncFn {
-  const sync = createTurn1SnapshotSyncer(gbrainHome);
+  const home = gbrainHome?.trim() || configDir();
+  const sync = createTurn1SnapshotSyncer(home);
   return (snap) => lastSync = lastSync.catch(() => {}).then(async () => {
     if (isMountEngine(engine)) return;
-    const active = snap.active && await confirmedOnePerson(engine);
+    const active = snap.active && await confirmedOnePerson(engine, home);
     if (active && unlessChanged?.()) return;
     sync({ ...snap, active });
-    if (active && !(await confirmedOnePerson(engine))) sync({ ...snap, active: false });
+    if (active && !(await confirmedOnePerson(engine, home))) sync({ ...snap, active: false });
   });
 }
 
@@ -127,7 +130,7 @@ export async function recheckSavedTurn1Task(engine: BrainEngine, gbrainHome?: st
   const path = continuityTurn1SnapshotPath(home);
   try {
     if (!existsSync(path) || isMountEngine(engine)) return;
-    if (!(await confirmedOnePerson(engine))) return clearContinuityTurn1Snapshot(home);
+    if (!(await confirmedOnePerson(engine, home))) return clearContinuityTurn1Snapshot(home);
     const text = readFileSync(path, 'utf8');
     const task = await savedTaskHere(engine, text);
     // Another server on this home may save a newer task meanwhile, by its own check.
