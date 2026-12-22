@@ -1,4 +1,4 @@
-import { assertAllowedScopes, hasScope, parseScopeString } from '../scope.ts';
+import { assertAllowedScopes, hasScope, parseScopeString, workIsolatedScopes } from '../scope.ts';
 import { coerceLegacyPermissions, normalizeTokenScopes, parseLegacyOperationGrant, parseLegacyTokenScope, parseTakesHoldersAllowList } from '../legacy-token-scope.ts';
 import { NO_SOURCES, isValidSourceId } from '../source-id.ts';
 import { isMcpSurface } from '../mcp-surface-names.ts';
@@ -88,7 +88,7 @@ export class GrantError extends Error {
 export function intersectGrantedScopes(issued: readonly string[], current: readonly string[]): string[] {
   // Intersect capabilities, not spelling: issued admin ∩ current write = write/read.
   const effective = issued.filter(scope => hasScope(current, scope));
-  for (const scope of current) {
+  for (const scope of workIsolatedScopes(current)) {
     if (hasScope(issued, scope) && !hasScope(effective, scope)) effective.push(scope);
   }
   return effective;

@@ -26,7 +26,7 @@
  */
 
 import { createHash } from 'crypto';
-import { hasScope, operationScopesAllowed } from '../core/scope.ts';
+import { hasScope, operationScopesAllowed, workIsolatedScopes } from '../core/scope.ts';
 import { createSkillResources } from './skill-resources.ts';
 import { CAPABILITIES_URI } from './capabilities.ts';
 import { resolveAuthCapabilities } from '../core/harness/capabilities.ts';
@@ -325,7 +325,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
         principal: { kind: 'legacy_token', id: rowId },
         ...withAttestRight(binding, row, 'legacy'),
         clientName: rowName,
-        scopes: grant.scopes,
+        scopes: workIsolatedScopes(grant.scopes),
         sourceId,
         ...(grant.allowedOperations === null ? {} : { allowedOperations: grant.allowedOperations }),
         ...(allowedSources ? { allowedSources } : {}), ...privatePagesAuth(grant), ...readShared,
