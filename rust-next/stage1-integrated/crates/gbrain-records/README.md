@@ -1,0 +1,53 @@
+# gbrain-records
+
+The record store for the native engine. Opt-in and not used by anything yet: PostgreSQL and PGLite stay GBrain's engines.
+
+**What it is for:** a save should cost what it changes. One page edited is a few disk pages written, whether the brain holds a thousand pages or a million.
+
+| Piece | What it does |
+|---|---|
+| `engine.rs` | Confirms a save once `gbrain-wal` has it on disk. Saves that arrive together share one write. After a crash it applies what the store lacks |
+| `store.rs` | One encrypted row for each page, text, chunk, version, link, fact and request, in one [redb](https://docs.rs/redb) file. Older snapshots stay readable and never block a save |
+| `access.rs` | `Access::may_read`, the one place that decides who reads a page: direct reads, older snapshots and search |
+| `keys.rs` | `keys.bin`, one key for each page and fact. A purge erases a key, and every copy of the rows becomes unreadable for that page |
+| `backup.rs` | Copies of the keys, backups, restores, and replacing damaged keys |
+
+## Who may read
+
+`Snapshot::read_page`, `read_body`, `read_chunks` and `read_versions` ask `may_read`. `Newest::readable` gives search the set of pages a caller may read.
+
+`Snapshot::unchecked` asks nobody. It is for importing, building indexes and tests. **Facts, links, timeline entries and takes have no checked read yet, so nothing may serve them from here.**
+
+The rules are held to shipped GBrain. `tests/data/access-cases.json` has random brains with the answers of the shipped `remoteCallerAccess` and `privatePagesFilterForCaller`, and `tests/access-cases.ts` writes it.
+
+## Keys, backups and purges
+
+**Losing every copy of `keys.bin` loses the brain.** The rows can't be read without it, and nothing can make it again.
+
+**An old copy of `keys.bin` undoes purges.** So each copy is known to the brain by its path, updated in place, and never kept as history.
+
+1. **Keep a copy somewhere else.** `Store::add_key_copy(path)` makes one and keeps it current at every checkpoint, purge and backup. Use another disk or another machine's folder, never a place that keeps old versions: no synced folder with history, no Git repository, no snapshotted volume. A place inside the brain's folder is refused, and one on the same disk is warned about.
+2. **Back up the rows** with `Store::backup(path)`, as often as you like, into a different folder. It fails if no copy of the keys is current. A copy of `records.redb` alone is not a backup.
+3. **Restore** with `backup::restore(rows, keys, folder)`. It opens every row before it reports success. Pages purged since the rows were copied stay purged, and the result lists the pages that had been made from them, which nobody can read until the owner says who may. Keys older than those of a known copy it can reach are refused. If it can't reach one and the keys are no newer than the rows, it warns that they may be an old copy.
+4. **If `keys.bin` is lost or damaged,** the brain doesn't start and says so. `backup::put_keys_back(folder, copy)` puts a copy in place and checks it before it destroys the damaged file.
+5. **If a copy is lost for good,** `forget_key_copy` and then `add_key_copy` somewhere else.
+
+**What a purge promises:** the content is unreadable in every known copy. The page is hidden and its key erased at once. Until every known copy has followed, the answer says `"finished": false` and names the copies that are missing. Asking again after a restart gives the answer as it is then.
+
+| Copy | After a purge |
+|---|---|
+| The brain's own files, freed disk pages, the log | Unreadable at once |
+| Every backup of the rows, however old | Unreadable once the known copies of the keys have followed |
+| A known copy of the keys that is away | Still opens the page. The purge stays unfinished and names it |
+| A damaged `keys.bin` set aside while it is replaced, and `.part` files a crash left | Overwritten and removed by the next start, copy or restore in the same place |
+| **A brain restored from a backup** | **A separate brain with its own keys. Purge there too** |
+| **Copies of the keys nobody told the brain about** | **Not reached.** A backup warns about those it finds in the folders it uses |
+| **Disk, volume and virtual machine snapshots** | **Not reached.** They hold the keys and the rows as they were |
+| **Exported Markdown, Git repositories, and anything already sent elsewhere** | **Not reached.** They were never encrypted with these keys |
+| **Spare blocks of an SSD, and filesystems that journal data** | **May keep the 32 bytes of the key** until the space is used again |
+
+A purge is not physical erasure, and nothing should call it that. It leaves a keyed hash of the purged text, so the same text can't be saved again.
+
+## Tests
+
+`cargo test --release -p gbrain-records`. They stop the store at every write, with whole, cut and half-lost writes, take away unsynced writes as a power loss does, and kill a real process. `KILLS=400` kills it more often. `CASES=<file>` compares more brains written by `tests/access-cases.ts`.

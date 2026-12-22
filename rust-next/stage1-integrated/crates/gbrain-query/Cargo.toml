@@ -1,0 +1,16 @@
+[package]
+name = "gbrain-query"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gbrain-records = { workspace = true }
+gbrain-search = { workspace = true }
+roaring = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
