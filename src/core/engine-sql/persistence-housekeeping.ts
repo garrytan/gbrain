@@ -49,7 +49,7 @@ export const COMPACTABLE_RECEIPTS_SQL = `SELECT * FROM persistence_requests r
               AND p.request_id=CASE WHEN l.intent->>'retryOf' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' THEN (l.intent->>'retryOf')::uuid END
             WHERE l.depth<32 AND p.sequence<l.sequence AND p.source_id=k.source_id
               AND p.source_incarnation=k.source_incarnation AND p.operation=k.operation AND p.slug=k.slug AND p.intent->>'kind'=k.intent->>'kind')
-          SELECT 1 FROM lineage WHERE request_id=k.request_id)))))
+          SELECT 1 FROM lineage WHERE request_id=k.request_id))))))
   OR (r.state='failed' AND r.error_code='owner_retired') AND NOT EXISTS (SELECT 1 FROM persistence_requests c WHERE c.source_id=r.source_id AND c.slug=r.slug
     AND c.digest=r.digest AND c.state='committed' AND c.sequence>r.sequence)), false)
     AND NOT (r.intent ? 'runId' AND EXISTS (SELECT 1 FROM op_checkpoints c

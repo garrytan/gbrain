@@ -202,6 +202,32 @@ describe('#12976 --retire-lost-owner', () => {
     expect(((await ok(b, ['repair', 'failed-writes', '--json'])).results?.[0]?.listing ?? []).filter((entry: any) => entry.class === 'replay')).toEqual([]);
   }, 300_000);
 
+  test('a machine killed right after the retirement committed leaves the old markers, and the next commands finish the takeover', async () => {
+    const a = await machineA();
+    const b = moveTo(a);
+    expect((await cli(b, ['put', 'notes/waiting', '--wait', '0', '--json'], page('Waiting body.'))).code).toBe(10);
+    const preview = await ok(b, [...RETIRE, '--dry-run', '--json']);
+    const markers = () => readdirSync(join(b, 'brain')).filter(name => name.startsWith('.gbrain-owner'));
+    expect(markers()).not.toEqual([]);
+    const killed = await atTerminal(b, preview.apply_command, hostId(a).slice(0, 8), {}, { point: 'deactivate:committed', signal: 'SIGKILL' });
+    expect(killed.code).not.toBe(0);
+    // Killed for real, between the two: the brain has retired the old machine and its markers are still in the folder.
+    expect(markers()).not.toEqual([]);
+    const after = await db(b, async engine => ({ hosts: await engine.executeRaw('SELECT retired_hosts::text[] AS hosts FROM persistence_brain'),
+      write: await engine.executeRaw("SELECT state, error_code FROM persistence_requests WHERE slug='notes/waiting'") }));
+    expect(after).toEqual({ hosts: [{ hosts: [hostId(a)] }], write: [{ state: 'failed', error_code: 'owner_retired' }] });
+
+    const again = await atTerminal(b, preview.apply_command, hostId(a).slice(0, 8));
+    expect(again.code).not.toBe(0);
+    await ok(b, ['sources', 'set-path', 'default', join(b, 'brain')]);
+    expect(markers()).toEqual([]);
+    const listed = await ok(b, ['repair', 'failed-writes', '--json']);
+    await ok(b, applyArgs((listed.results?.[0] ?? listed).apply_command));
+    expect(readFileSync(join(b, 'brain', 'notes', 'waiting.md'), 'utf8')).toContain('Waiting body.');
+    expect(await db(b, engine => engine.executeRaw("SELECT count(*)::int AS n FROM persistence_requests WHERE slug='notes/waiting' AND state='committed'"))).toEqual([{ n: 1 }]);
+    await ok(b, ['put', 'notes/later', '--json'], page('Later body.'));
+  }, 300_000);
+
   test('gbrain serve on the new machine saves pages after the retirement, and refuses to start for the old machine', async () => {
     const a = await machineA();
     const b = moveTo(a);

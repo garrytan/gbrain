@@ -23,6 +23,7 @@ export type FaultPoint = `publication:${PublicationBoundary}` | `effect:${Effect
   // before the recovery transaction renames it.
   | 'effect_recovery:before_stage' | 'effect_recovery:staged' | 'sync:mid_checkpoint' | 'sync:before_group_admission' | 'sync:mid_waiver_run' | 'sync:prescreened' | 'consumer:prepared'
   | 'consumer:preparing' | 'lane:applied'
+  | 'deactivate:committed' // #12976: a deactivation or a lost owner's retirement committed; this host's retired markers are not cleaned up yet.
   // Flip lane C: after a statement-cancelled (57014) write's attempt is charged, before its claim is released or finished.
   | 'persistence:interruption_charged'
   // Flip lane C: on publishMutation's recovery route, after a statement-cancelled (57014) write's attempt is charged, before the request is marked recovering.

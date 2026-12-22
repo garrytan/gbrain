@@ -3437,8 +3437,9 @@ shared skill's files are base64):
   `forget`), and any write the old machine had started publishing, with the
   `files` it touched. Nothing here is ever replayed for you.
 - `no_access`: the author can no longer write that page (a revoked or narrowed
-  writer or token). The text stays stored but is not shown; restore the access
-  and preview again.
+  writer or token, a disabled or removed member, or a page they may no longer
+  read). The text stays stored but is not shown; restore the access and preview
+  again.
 
 These receipts keep their content until the same write commits later, however
 old they are.

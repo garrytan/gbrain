@@ -134,7 +134,6 @@ export async function runSetPath(engine: BrainEngine, rawArgs: string[]): Promis
   const repoPath = await engine.getConfig('sync.repo_path');
   if (repoPath && (priorPath ? resolvePath(priorPath) === resolvePath(repoPath) : id === 'default')) await engine.setConfig('sync.repo_path', path);
   await (await import('../core/persistence/deactivation.ts')).cleanupRetiredManagedMarkers(engine);
-
   if (priorPath) {
     console.log(`Updated source "${id}" local_path: ${priorPath} -> ${path}`);
   } else {

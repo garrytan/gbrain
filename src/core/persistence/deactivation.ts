@@ -49,6 +49,7 @@ import { preActivationClaims, releasePreActivationClaims, type PreActivationClai
 import { PARK_AFTER_FAILURES } from './effect-model.ts';
 import { EMBEDDING_ZERO_NORM } from '../ai/embedding-guard.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
+import { faultPoint } from './fault-points.ts';
 import { readSourcePaths } from '../engine-sql/owner-retirement.ts';
 export { confirmOwnerStopped, retirementRequest } from './owner-retirement.ts';
 import { describeOwnerRetirement, identityAfterRetirement, planOwnerRetirement, releaseLostOwner, retireLostOwners, type OwnerRetirement, type RetirementRequest } from './owner-retirement.ts';
@@ -246,6 +247,7 @@ async function keptSettings(engine: BrainEngine, brain: BrainRow): Promise<Deact
   return { skill_bundles_enabled: brain.skill_bundles_enabled === true, writer_protocol_floor: brain.writer_protocol_floor ?? 1, writer_protocol_registrations: Number(n) };
 }
 
+const cleanUpAfterCommit = (engine: BrainEngine) => faultPoint('deactivate:committed').then(() => cleanupRetiredManagedMarkers(engine));
 export async function deactivatePersistence(engine: BrainEngine, opts: { dryRun?: boolean; expectedState?: string; requestId?: string;
   /** #12976: retire the owner a moved PGLite brain left behind (owner-retirement.ts). */
   retireLostOwner?: RetirementRequest;
@@ -261,7 +263,7 @@ export async function deactivatePersistence(engine: BrainEngine, opts: { dryRun?
   if (plan?.shared) {
     const shared = { ...base, mode: brain.enabled ? 'managed' as const : 'classic' as const, deactivated: false, mode_epoch: Number(brain.mode_epoch), blockers: [] };
     if (opts.dryRun) return { ...shared, retired_worktrees: topology.worktrees.filter(worktree => lost.includes(worktree.id)), source_bindings: plan.owners.flatMap(owner => owner.source_ids).length };
-    return { ...shared, ...await releaseLostOwner(engine, opts.retireLostOwner!, opts), local_markers: await cleanupRetiredManagedMarkers(engine) };
+    return { ...shared, ...await releaseLostOwner(engine, opts.retireLostOwner!, opts), local_markers: await cleanUpAfterCommit(engine) };
   }
   if (!brain.enabled) {
     // #6122: a disabled brain has no managed mode to convert, but sources claimed before activation fence classic sync;
@@ -274,7 +276,7 @@ export async function deactivatePersistence(engine: BrainEngine, opts: { dryRun?
       await assertWriterAdminUnlocked(tx);
       await retireLostOwners(tx, plan, identityAfterRetirement(engine, plan));
     });
-    if (!claims.length) return { ...classic, retired_worktrees: [], blockers: [], ...(opts.dryRun ? {} : { local_markers: await cleanupRetiredManagedMarkers(engine) }) };
+    if (!claims.length) return { ...classic, retired_worktrees: [], blockers: [], ...(opts.dryRun ? {} : { local_markers: await cleanUpAfterCommit(engine) }) };
     const blockers = [...await deactivationBlockers(engine, lost), ...await physicalRootBlockers(engine, 'classic', keptHost)];
     if (opts.dryRun) return { ...classic, retired_worktrees: [], blockers, pre_activation_claims: claims };
     if (blockers.length) throw blockedError(blockers);
@@ -284,7 +286,7 @@ export async function deactivatePersistence(engine: BrainEngine, opts: { dryRun?
       blocked: async tx => { const inside = await deactivationBlockers(tx, lost); return inside.length ? blockedError(inside) : null; } });
     const worktrees = [...new Set(released.map(claim => claim.worktree_id))];
     return { ...classic, retired_worktrees: worktrees.map(id => ({ id, roots: [...new Set(released.filter(c => c.worktree_id === id).flatMap(c => c.roots))] })),
-      blockers: [], pre_activation_claims: released, local_markers: await cleanupRetiredManagedMarkers(engine) };
+      blockers: [], pre_activation_claims: released, local_markers: await cleanUpAfterCommit(engine) };
   }
   const blockers = [...await deactivationBlockers(engine, lost), ...await physicalRootBlockers(engine, 'managed', keptHost)];
   if (opts.dryRun) {
@@ -349,7 +351,7 @@ export async function deactivatePersistence(engine: BrainEngine, opts: { dryRun?
         retired_worktrees: retired.worktrees, source_bindings: retired.bindings, blockers: [], carried_holds, failed_effects };
     });
   } finally { for (const lock of locks.reverse()) await lock.release(); }
-  return { ...report, local_markers: await cleanupRetiredManagedMarkers(engine) };
+  return { ...report, local_markers: await cleanUpAfterCommit(engine) };
 }
 
 interface RetiredRecord { epochs: Set<number>; worktrees: Set<string>; roots: Set<string> }
@@ -398,7 +400,7 @@ function isStrictChildPath(base: string, candidate: string): boolean {
  * unlinking; other brains' files and a newer prepared claim are never touched;
  * a filesystem error keeps the file and reports it pending.
  */
-export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise<LocalMarkerReport> {
+export async function cleanupRetiredManagedMarkers(engine: BrainEngine, claimed: string[] = []): Promise<LocalMarkerReport> {
   const report: LocalMarkerReport = { state: 'cleared', removed: [], pending: [] };
   if (isReadOnlyEngine(engine)) return report;
   // An engine without raw SQL (Rust, D18) has no topology-change table, so it has no retired epoch to clean up.
@@ -570,7 +572,7 @@ export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise
   const roots = new Set(retired.roots);
   // #12976: a checkout copied to a path no deactivation recorded still carries the retired owner's markers.
   const repoPath = await engine.getConfig('sync.repo_path');
-  for (const path of [...await readSourcePaths(engine), ...repoPath ? [repoPath] : []]) if (isAbsolute(path)) roots.add(canonical(path));
+  for (const path of [...claimed, ...await readSourcePaths(engine), ...repoPath ? [repoPath] : []]) if (isAbsolute(path)) roots.add(canonical(path));
   for (const file of files) {
     const path = join(registry, file);
     try {

@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
@@ -149,6 +149,62 @@ describe.skipIf(!testBackends().includes('postgres'))('#12976 machines sharing o
     await claim(b, 'default');
     const listed = await ok(b, ['repair', 'failed-writes', '--source', 'default', '--json']);
     expect((listed.results?.[0] ?? listed).listing).toMatchObject([started ? { class: 'review', write: { content: { content: page('Asleep.') } } } : { class: 'replay' }]);
+  }, 300_000);
+
+  test('a machine killed right after the retirement committed, and again partway through the replay, ends with each write applied once', async () => {
+    const { a, b } = await twoOwners();
+    const slugs = Array.from({ length: 5 }, (_, n) => `notes/r${n}`);
+    for (const slug of slugs) expect((await put(b, slug, `Body of ${slug}.`, 'default', '0')).code).toBe(10);
+    // The new machine works from a copy of the lost one's folder, with the lost owner's markers in it.
+    cpSync(join(a, 'brain'), join(b, 'brain'), { recursive: true });
+    const markers = () => readdirSync(join(b, 'brain')).filter(name => name.startsWith('.gbrain-owner'));
+    expect(markers()).not.toEqual([]);
+    const preview = await ok(b, [...RETIRE, '--owner-host', hostId(a), '--dry-run', '--json']);
+    const killed = await atTerminal(b, preview.apply_command, hostId(a).slice(0, 8), {}, { point: 'deactivate:committed', signal: 'SIGKILL' });
+    expect(killed.code).not.toBe(0);
+    expect(markers()).not.toEqual([]);
+    expect(await engine.executeRaw('SELECT retired_hosts::text[] AS hosts FROM persistence_brain')).toEqual([{ hosts: [hostId(a)] }]);
+    expect(await engine.executeRaw("SELECT DISTINCT state, error_code FROM persistence_requests WHERE slug LIKE 'notes/r%'")).toEqual([{ state: 'failed', error_code: 'owner_retired' }]);
+    expect((await put(a, 'notes/stale', 'Stale.', 'default', '5')).code).not.toBe(0);
+    expect((await atTerminal(b, preview.apply_command, hostId(a).slice(0, 8))).code).not.toBe(0);
+    expect(await engine.executeRaw('SELECT cardinality(retired_hosts)::int AS n FROM persistence_brain')).toEqual([{ n: 1 }]);
+    await claim(b, 'default');
+
+    const replayable = async () => { const listed = await ok(b, ['repair', 'failed-writes', '--source', 'default', '--json']); return listed.results?.[0] ?? listed; };
+    const crashed = startMachineCli(b, (await replayable()).apply_command.split(' ').slice(1), undefined, { point: 'publication:after_commit', signal: 'SIGKILL', nth: 3 });
+    await crashed.reached();
+    await crashed.done;
+    const [landed] = await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM pages WHERE slug LIKE 'notes/r%' AND deleted_at IS NULL");
+    expect(landed.n).toBeGreaterThan(0);
+    expect(landed.n).toBeLessThan(5);
+    await ok(b, (await replayable()).apply_command.split(' ').slice(1));
+    for (const slug of slugs) {
+      expect(await page_(slug)).toEqual([`Body of ${slug}.`]);
+      expect(readFileSync(join(b, 'brain', `${slug}.md`), 'utf8')).toContain(`Body of ${slug}.`);
+    }
+    expect(await engine.executeRaw("SELECT slug, count(*)::int AS n FROM persistence_requests WHERE state='committed' AND slug LIKE 'notes/r%' GROUP BY slug ORDER BY slug")).toEqual(slugs.map(slug => ({ slug, n: 1 })));
+    expect(((await replayable()).listing ?? []).filter((entry: any) => entry.class === 'replay')).toEqual([]);
+    expect(await page_('notes/stale')).toEqual([]);
+  }, 600_000);
+
+  test('a machine cloned with the lost owner\'s id is refused by name, and --copied-identity retires only the old id', async () => {
+    const { a, c } = await twoOwners();
+    const clone = machine('clone');
+    cpSync(join(a, '.gbrain', 'persistence'), join(clone, '.gbrain', 'persistence'), { recursive: true });
+    const same = await cli(clone, [...RETIRE, '--owner-host', hostId(a), '--dry-run', '--json']);
+    expect(same.code).not.toBe(0);
+    const old = hostId(a);
+    const preview = await ok(clone, [...RETIRE, '--copied-identity', '--owner-host', old, '--dry-run', '--json']);
+    expect(hostId(clone)).toBe(old);
+    await confirmRetirement(clone, preview.apply_command, old);
+    expect(hostId(clone)).not.toBe(old);
+    await claim(clone, 'default');
+    expect((await put(clone, 'notes/clone', 'Clone.')).code).toBe(0);
+    const stale = await put(a, 'notes/second', 'Second.', 'default', '5');
+    expect(stale.code).not.toBe(0);
+    expect(JSON.parse(stale.stdout)).toMatchObject({ code: 'owner_retired' });
+    expect(await page_('notes/second')).toEqual([]);
+    expect((await put(c, 'notes/third', 'Third.', 'other')).code).toBe(0);
   }, 300_000);
 
   test('two machines that take over at the same moment end with one owner', async () => {

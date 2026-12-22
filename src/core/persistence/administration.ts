@@ -140,6 +140,7 @@ async function writerClaim(engine: BrainEngine, params: Record<string, unknown>)
   const notice = await readManagedMode(engine) ? {} : { activation_required: CLAIM_BEFORE_ACTIVATION_NOTICE };
   // #8625: a moved checkout at the root the claim reserves is named with its exit.
   const worktree = claimedWorktreeRoot(root);
+  await (await import('./deactivation.ts')).cleanupRetiredManagedMarkers(engine, [worktree ?? root]); // #12976: a folder copied from a retired owner still carries its markers
   if (params.dry_run) {
     if (worktree) await inspectClaimedPhysicalRoot(engine, sourceId, worktree, 'claim', existingHostIdFor(engine), root);
     return { dry_run: true, action: 'writer_claim', source_id: sourceId, path: root, current: await getWorktreeBinding(engine, sourceId, existingHostIdFor(engine)), ...notice };

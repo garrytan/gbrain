@@ -934,7 +934,9 @@ runs gbrain. Show me what is still waiting for it, then take the brain over."*
      this machine's own clone, for each source of the lost machine. Until then a
      write to that source is refused with `unbound_source`. If this step was
      interrupted, run it again. A page whose file only the lost machine had stays
-     in the brain, and sync holds it for your decision.
+     in the brain, and sync holds it for your decision. If the brain shares skills,
+     [activate shared skills again](../../skills/migrations/v0.53.0.0.md#2-stop-old-writers-and-activate-the-host-protocol)
+     before saving one.
 5. `gbrain repair failed-writes` previews the writes that ended;
    `--apply --expect <hash>` resubmits the safe ones under their original author.
    The rest are listed with their full content

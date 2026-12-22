@@ -90,10 +90,9 @@ deactivate --retire-lost-owner is for a brain whose owner is another machine tha
 brain moved to this machine, or a shared Postgres brain whose owner died. --dry-run shows the old owner, when it
 was last active and what waits for it. Applying asks the brain's owner to type the old machine's id at a
 terminal, to confirm that it has stopped writing (an agent that controls a real terminal could type it, and
-GBrain cannot tell). No flag, pipe or --yes confirms it: without a terminal nothing
-changes, the command exits 3 and prints what the owner has to run. It ends the waiting writes with their content
-kept and makes this database refuse the old machine, even if it only slept, until the current owner of a source
-transfers one to it.
+GBrain cannot tell). No flag, pipe or --yes confirms it: without a terminal nothing changes, the command exits 3
+and prints what the owner has to run. It ends the waiting writes with their content kept and makes this database
+refuse the old machine, even if it only slept, until the current owner of a source transfers one to it.
 PGLite: stop the resident server here first. The brain is classic afterwards; then gbrain sources set-path
 <source> <folder> if the folder moved. GBrain cannot stop a computer it cannot reach: if the old one runs gbrain
 again it writes to its own separate copy, those changes never reach this brain, and if both push to one Git

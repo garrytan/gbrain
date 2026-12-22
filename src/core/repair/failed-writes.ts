@@ -613,9 +613,12 @@ async function replayParams(ctx: OperationContext, write: ApprovedWrite, request
   return { params };
 }
 
+/** True when the write's token or client is bound to a disabled, removed or missing member: every live call it makes is refused (access/members.ts). */
+const authorDisabled = async (engine: BrainEngine, id: string): Promise<boolean> => (await engine.executeRaw(`SELECT 1 FROM (SELECT member_id FROM access_tokens WHERE id::text=$1 UNION ALL SELECT member_id FROM oauth_clients WHERE client_id=$1) c
+  LEFT JOIN access_members m ON m.id=c.member_id AND m.disabled_at IS NULL AND m.tombstoned_at IS NULL WHERE c.member_id IS NOT NULL AND m.id IS NULL`, [id])).length > 0;
 /** Whether the write's stored authority would still be accepted; a replaced source is `replay`'s own refusal. */
 async function authorHasAccess(engine: BrainEngine, write: FailedWrite): Promise<boolean> {
-  try { await authorizeStoredRequest(engine, write as unknown as WriteRequest); return true; } catch (error) {
+  try { await authorizeStoredRequest(engine, write as unknown as WriteRequest); return !await authorDisabled(engine, write.authority.principal.id); } catch (error) {
     if (error instanceof OperationError) return error.code === 'source_changed';
     throw error;
   }
@@ -643,6 +646,7 @@ async function replay(ctx: OperationContext, failed: ApprovedWrite): Promise<Rep
     if (error instanceof OperationError) return { applied: false, outcome: 'authority_revoked', reason: `${error.code}: ${error.message}` };
     throw error;
   }
+  if (await authorDisabled(ctx.engine, stored.principal_id)) return { applied: false, outcome: 'authority_revoked', reason: 'permission_denied: its author is no longer an enabled member of this brain' };
   const prepared = await replayParams(lane, failed, attempt.id);
   if ('refused' in prepared) return prepared.refused;
   const { params } = prepared;

@@ -16,6 +16,7 @@ export async function movedBrainEngine(databasePath?: string): Promise<PGLiteEng
 }
 
 const CLI = join(import.meta.dir, '../../src/cli.ts');
+const PRELOAD = join(import.meta.dir, 'fault-cli-preload.ts');
 const CLEARED = ['DATABASE_URL', 'GBRAIN_DATABASE_URL', 'GBRAIN_SOURCE', 'GBRAIN_ACCEPT_PENDING', 'GBRAIN_WRITE_WAIT_MS', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'VOYAGE_API_KEY', 'GEMINI_API_KEY'];
 function machineEnv(home: string): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = { ...process.env, GBRAIN_HOME: home, HOME: home, GBRAIN_BRAIN_ID: 'host', GBRAIN_NO_BANNER: '1', GBRAIN_BACKUP_CHECK: '0' };
@@ -28,7 +29,7 @@ interface Fault { point: string; signal: 'SIGSTOP' | 'SIGKILL'; nth?: number }
 export function startMachineCli(home: string, args: string[], stdin?: string, fault?: Fault) {
   const file = join(home, `fault-${randomUUID()}`);
   const env = { ...machineEnv(home), ...(fault ? { GBRAIN_TEST_FAULT: `${fault.point}=${fault.signal}=${fault.nth ?? 1}`, GBRAIN_TEST_FAULT_FILE: file } : {}) };
-  const child = Bun.spawn([process.execPath, ...(fault ? ['--preload', join(import.meta.dir, 'fault-cli-preload.ts')] : []), CLI, ...args],
+  const child = Bun.spawn([process.execPath, ...(fault ? ['--preload', PRELOAD] : []), CLI, ...args],
     { cwd: home, env, stdin: stdin === undefined ? 'ignore' : new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' });
   const watchdog = setTimeout(() => child.kill('SIGKILL'), 150_000);
   const done = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]).then(([stdout, stderr, code]) => ({ stdout, stderr, code })).finally(() => clearTimeout(watchdog));
@@ -42,9 +43,10 @@ export async function machineOk(home: string, args: string[], stdin?: string): P
   try { return JSON.parse(run.stdout); } catch { return run.stdout; }
 }
 
-/** Runs a printed command at a real pseudo-terminal and types `answer` once it asks. */
-export async function atTerminal(home: string, command: string, answer: string, env: Record<string, string> = {}): Promise<{ screen: string; code: number | null }> {
-  const session = launchTty([process.execPath, CLI, ...command.split(' ').slice(1)], { cwd: home, cols: 400, rows: 50, timeoutMs: 90_000, dropEnv: CLEARED,
+/** Runs a printed command at a real pseudo-terminal and types `answer` once it asks; `fault` signals it at a crash seam. */
+export async function atTerminal(home: string, command: string, answer: string, extra: Record<string, string> = {}, fault?: Fault): Promise<{ screen: string; code: number | null }> {
+  const env = { ...extra, ...(fault ? { GBRAIN_TEST_FAULT: `${fault.point}=${fault.signal}=${fault.nth ?? 1}`, GBRAIN_TEST_FAULT_FILE: join(home, `fault-${randomUUID()}`) } : {}) };
+  const session = launchTty([process.execPath, ...(fault ? ['--preload', PRELOAD] : []), CLI, ...command.split(' ').slice(1)], { cwd: home, cols: 400, rows: 50, timeoutMs: 90_000, dropEnv: CLEARED,
     env: { GBRAIN_HOME: home, HOME: home, GBRAIN_BRAIN_ID: 'host', GBRAIN_NO_BANNER: '1', GBRAIN_BACKUP_CHECK: '0', ...env } });
   try {
     await session.waitFor(/to confirm \(/, { timeoutMs: 60_000 }).then(() => session.send(`${answer}\r`), error => { if (!session.exited()) throw error; });
