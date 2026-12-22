@@ -29,7 +29,6 @@ const EXEMPT: Record<string, string> = {
   'src/core/cycle/extract-atoms-page-state.ts': 'unchanged-input atom reuse moves existing atoms onto the page\'s new content hash under withTrustKeep; it writes no text',
   'src/core/cycle/dream-provenance.ts': 'stamps provenance frontmatter; no new text',
   'src/core/cycle/grade-takes.ts': 'writes resolution fields on existing takes; no new claim text',
-  'src/core/cycle/phantom-redirect.ts': 'slug redirect (placement only)',
   'src/core/embedding-dim-check.ts': 'embedding columns only',
   'src/core/facts/embedding-stale-members.ts': 'embedding columns only (the embed --stale --facts statements moved from src/core/embed-facts.ts, master PR #11356)',
   'src/core/extract/receipt-writer.ts': 'gbrain-generated extraction receipt page (counts, cost, model id); no external text',
