@@ -6,24 +6,26 @@ import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { ownerOnlyForm, ownerOnlyPageSql, ownerOnlySourceSql } from '../core/access/owner-only.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../core/migrate-pending.ts';
 import {
+  ALIAS_OPT_OUT_VALUES,
   folderRestrictedSql,
   HONOR_ALIASES_KEY,
   originAllowedSql,
-  OWNER_READS_RESTRICTED_KEY,
-  parseHonorAliasesConfig,
   privacyAliasSql,
   privacyPartSql,
   privateSnapshotFilterFragment,
-  REMOTE_PRIVATE_PAGES_KEY,
+  readRemotePolicyNow,
   remoteReadFloorSql,
   withCallerAccess,
-  withHonorAliases,
   withoutCallerAccess,
   withSchemaVersion,
 } from '../core/search/private-visibility.ts';
 
 const FULL_ACCESS_PREDICATE_MIN_SCHEMA = 285;
-const RELAXED_PRIVACY_VALUES = new Set(['visible', 'true', '1']);
+const MATCHED_PAGE_METADATA_COLS = ['id', 'slug', 'source_id', 'type', 'frontmatter', 'deleted_at', 'page_readers', 'folder_rule_ids'] as const;
+
+function parseHonorAliasesConfig(raw: string | null | undefined): boolean {
+  return !ALIAS_OPT_OUT_VALUES.includes(raw?.trim().toLowerCase() ?? '');
+}
 
 export interface MigrateTableFailure {
   id: string;
@@ -156,14 +158,17 @@ function withStrictAnonymousAccess<T>(schemaVer: number, honorAliases: boolean, 
         owner: false,
         labelledOnly: false,
         liveFolderCoverage: true,
+        honorAliases,
       },
-      () => withSchemaVersion(schemaVer, () => withHonorAliases(honorAliases, fn)),
+      () => withSchemaVersion(schemaVer, fn),
     ),
   );
 }
 
 function renderSnapshotPrivacySql(honorAliases: boolean, alias: string, hasTypeCol: boolean): string {
-  if (hasTypeCol) return withHonorAliases(honorAliases, () => privateSnapshotFilterFragment(alias));
+  if (hasTypeCol) {
+    return withoutCallerAccess(() => withCallerAccess({ honorAliases }, () => privateSnapshotFilterFragment(alias)));
+  }
   const aliasPart = honorAliases ? ` AND NOT (${alias}.frontmatter->>'visibility' IS NULL AND ${privacyAliasSql(alias)})` : '';
   return `(COALESCE(${alias}.frontmatter->>'visibility', 'world') <> 'private' AND NOT COALESCE(${alias}.frontmatter ? 'pinned_question', false)${aliasPart})`;
 }
@@ -358,7 +363,7 @@ function buildSourceFilesQuery(opts: {
       ${matchBySlugSql}
     ),
     matched_pages AS (
-      SELECT sp.*
+      SELECT ${MATCHED_PAGE_METADATA_COLS.filter((c) => sourcePageCols.includes(c)).map((c) => `sp."${c}"`).join(', ')}
       FROM pages sp
       JOIN matched_ids mi ON mi.id = sp.id
     ),
@@ -423,6 +428,107 @@ function buildSourceFilesQuery(opts: {
  * only with `files` rows is never silently wiped without `--force`.
  * Missing table (42P01) returns false; permission/connection errors propagate.
  */
+function createTargetGuardVerifier(opts: {
+  target: BrainEngine;
+  targetPageCols: readonly string[];
+  sourceHasFullAccess: boolean;
+  targetHasFullAccess: boolean;
+  targetHasSources: boolean;
+  targetSchemaVer: number | undefined;
+  targetEffectiveHonor: boolean;
+  targetPrivacyRelaxedUnexpectedly: boolean;
+  targetReadersRelaxedUnexpectedly: boolean;
+}): (gp: GuardedLivePageRef, targetPageId: number | null, targetSlug: string | null) => Promise<boolean> {
+  const {
+    target, targetPageCols, sourceHasFullAccess, targetHasFullAccess, targetHasSources,
+    targetSchemaVer, targetEffectiveHonor, targetPrivacyRelaxedUnexpectedly, targetReadersRelaxedUnexpectedly,
+  } = opts;
+  const targetPrivacySql = targetHasFullAccess && targetSchemaVer !== undefined && targetSchemaVer >= FULL_ACCESS_PREDICATE_MIN_SCHEMA
+    ? withStrictAnonymousAccess(targetSchemaVer, targetEffectiveHonor, () => privacyPartSql('tp'))
+    : null;
+  const targetSnapshotPrivacySql = targetPageCols.includes('frontmatter')
+    ? renderSnapshotPrivacySql(targetEffectiveHonor, 'tp', targetPageCols.includes('type'))
+    : null;
+  const targetHasSourceIdCol = targetPageCols.includes('source_id');
+  const targetHasDeletedAtCol = targetPageCols.includes('deleted_at');
+  const targetOwnerOnlySrcSql = targetHasSources && targetHasSourceIdCol ? ownerOnlySourceSql('tp.source_id') : 'FALSE';
+  const targetGuardCache = new Map<string, boolean>();
+
+  return async (gp, targetPageId, targetSlug) => {
+    if (targetPageCols.length === 0 || !targetPageCols.includes('slug')) return false;
+    if (sourceHasFullAccess && !targetHasFullAccess) return false;
+    if (targetHasFullAccess && (targetSchemaVer === undefined || targetSchemaVer < FULL_ACCESS_PREDICATE_MIN_SCHEMA)) return false;
+    if (gp.needs_privacy_guard && targetPrivacyRelaxedUnexpectedly) return false;
+    if (gp.needs_readers_guard && targetReadersRelaxedUnexpectedly) return false;
+    if (gp.needs_owner_only_source && (!targetHasSources || !targetHasSourceIdCol)) return false;
+    if (gp.needs_readers_guard && !targetPageCols.includes('frontmatter')) return false;
+    if (gp.needs_pinned_question && !targetPageCols.includes('frontmatter')) return false;
+    if (gp.needs_privacy_guard && !targetHasFullAccess && !targetSnapshotPrivacySql) return false;
+
+    const pageReadersJson = gp.page_readers == null ? null : JSON.stringify(gp.page_readers);
+    const readableByJson = gp.readable_by_json === undefined ? null : JSON.stringify(gp.readable_by_json);
+    const cacheKey = JSON.stringify([
+      gp.source_id, gp.slug, gp.needs_readers_guard, pageReadersJson, gp.has_readable_by,
+      gp.source_has_page_readers_col, readableByJson, gp.needs_owner_only_source,
+      gp.needs_pinned_question, gp.needs_privacy_guard, targetPageId, targetSlug,
+    ]);
+    const cached = targetGuardCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+
+    const conds: string[] = ['tp.slug = $1'];
+    const params: unknown[] = [gp.slug];
+    if (targetHasSourceIdCol) {
+      params.push(gp.source_id);
+      conds.push(`COALESCE(tp.source_id, 'default') = $${params.length}`);
+    }
+    if (targetHasDeletedAtCol) conds.push('tp.deleted_at IS NULL');
+
+    // Confirm fileReadableSql on target actually reaches tp for the inserted file row.
+    const reachParts: string[] = [];
+    if (targetPageId != null && targetPageCols.includes('id')) {
+      params.push(targetPageId);
+      reachParts.push(`tp.id = $${params.length}`);
+    }
+    if (targetSlug != null) {
+      params.push(targetSlug);
+      reachParts.push(`tp.slug = $${params.length}`);
+    }
+    if (reachParts.length === 0) {
+      targetGuardCache.set(cacheKey, false);
+      return false;
+    }
+    conds.push(`(${reachParts.join(' OR ')})`);
+
+    if (gp.needs_readers_guard) {
+      if (targetHasFullAccess && gp.source_has_page_readers_col) {
+        params.push(pageReadersJson);
+        const prIdx = params.length;
+        params.push(gp.has_readable_by);
+        const hrIdx = params.length;
+        conds.push(
+          `((($${prIdx}::text IS NULL AND tp.page_readers IS NULL) OR ($${prIdx}::text IS NOT NULL AND tp.page_readers IS NOT NULL AND tp.page_readers <@ ARRAY(SELECT jsonb_array_elements_text($${prIdx}::text::jsonb)) AND ARRAY(SELECT jsonb_array_elements_text($${prIdx}::text::jsonb)) <@ tp.page_readers)) AND COALESCE(tp.frontmatter ? 'readable_by', FALSE) = $${hrIdx}::boolean)`,
+        );
+      } else {
+        params.push(readableByJson);
+        const rbIdx = params.length;
+        const readersMatch = targetHasFullAccess ? ' AND tp.page_readers IS NOT DISTINCT FROM gbrain_access_readers(tp.frontmatter)' : '';
+        conds.push(`(COALESCE(tp.frontmatter ? 'readable_by', FALSE) = TRUE AND tp.frontmatter->'readable_by' IS NOT DISTINCT FROM $${rbIdx}::text::jsonb${readersMatch})`);
+      }
+    }
+    if (gp.needs_owner_only_source) conds.push(`COALESCE(${targetOwnerOnlySrcSql}, FALSE) = TRUE`);
+    if (gp.needs_pinned_question) conds.push("COALESCE(tp.frontmatter ? 'pinned_question', FALSE) = TRUE");
+    if (gp.needs_privacy_guard) conds.push(`((${targetPrivacySql ?? targetSnapshotPrivacySql!}) IS FALSE)`);
+
+    const [row] = await target.executeRaw<{ ok: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM pages tp WHERE ${conds.join(' AND ')}) AS ok`,
+      params,
+    );
+    const ok = row?.ok === true;
+    targetGuardCache.set(cacheKey, ok);
+    return ok;
+  };
+}
+
 async function deleteAllTargetFiles(target: BrainEngine): Promise<void> {
   await target.executeRaw('DELETE FROM files');
 }
@@ -504,22 +610,11 @@ export async function copyMigrationFiles(
     throw new Error('Target files table shares no columns with source files table.');
   }
 
-  const [
-    sourceHonorCfg,
-    targetHonorCfg,
-    sourceRelaxCfg,
-    targetRelaxCfg,
-    sourceOwnerRestCfg,
-    targetOwnerRestCfg,
-    sourceSchemaVer,
-    targetSchemaVer,
-  ] = await Promise.all([
+  const [sourceHonorCfg, targetHonorCfg, sourcePolicy, targetPolicy, sourceSchemaVer, targetSchemaVer] = await Promise.all([
     readConfigNoMutate(source, HONOR_ALIASES_KEY),
     readConfigNoMutate(target, HONOR_ALIASES_KEY),
-    readConfigNoMutate(source, REMOTE_PRIVATE_PAGES_KEY),
-    readConfigNoMutate(target, REMOTE_PRIVATE_PAGES_KEY),
-    readConfigNoMutate(source, OWNER_READS_RESTRICTED_KEY),
-    readConfigNoMutate(target, OWNER_READS_RESTRICTED_KEY),
+    readRemotePolicyNow(source),
+    readRemotePolicyNow(target),
     resolveSchemaVersion(source),
     resolveSchemaVersion(target),
   ]);
@@ -529,11 +624,11 @@ export async function copyMigrationFiles(
   // copyMigrationConfig copies source's visibility.honor_aliases onto target afterwards,
   // so target can rely on privacy aliases only when BOTH source and target honor them.
   const targetEffectiveHonor = sourceHonor && targetHonor;
-  const sourceRelaxesPrivacy = sourceRelaxCfg.ok ? RELAXED_PRIVACY_VALUES.has(sourceRelaxCfg.value ?? '') : false;
-  const targetRelaxesPrivacy = targetRelaxCfg.ok ? RELAXED_PRIVACY_VALUES.has(targetRelaxCfg.value ?? '') : true;
+  const sourceRelaxesPrivacy = !sourcePolicy.servesUnknown && sourcePolicy.privacyRelaxed;
+  const targetRelaxesPrivacy = targetPolicy.servesUnknown === true || targetPolicy.privacyRelaxed;
   const targetPrivacyRelaxedUnexpectedly = !sourceRelaxesPrivacy && targetRelaxesPrivacy;
-  const sourceOwnerReadsRestricted = sourceOwnerRestCfg.ok ? sourceOwnerRestCfg.value?.trim() === '1' : false;
-  const targetOwnerReadsRestricted = targetOwnerRestCfg.ok ? targetOwnerRestCfg.value?.trim() === '1' : true;
+  const sourceOwnerReadsRestricted = !sourcePolicy.servesUnknown && sourcePolicy.ownerReadsRestricted;
+  const targetOwnerReadsRestricted = targetPolicy.servesUnknown === true || targetPolicy.ownerReadsRestricted;
   const targetReadersRelaxedUnexpectedly = !sourceOwnerReadsRestricted && targetOwnerReadsRestricted;
 
   const sourceHasFullAccess = hasFullAccessPageColumns(sourcePageCols);
@@ -568,113 +663,17 @@ export async function copyMigrationFiles(
   });
   const rawRows = await source.executeRaw<Record<string, unknown>>(sourceQuery, undefined, { jitOff: true });
 
-  const targetPrivacySql = targetHasFullAccess && targetSchemaVer !== undefined && targetSchemaVer >= FULL_ACCESS_PREDICATE_MIN_SCHEMA
-    ? withStrictAnonymousAccess(targetSchemaVer, targetEffectiveHonor, () => privacyPartSql('tp'))
-    : null;
-  const targetSnapshotPrivacySql = targetPageCols.includes('frontmatter')
-    ? renderSnapshotPrivacySql(targetEffectiveHonor, 'tp', targetPageCols.includes('type'))
-    : null;
-  const targetHasSourceIdCol = targetPageCols.includes('source_id');
-  const targetHasDeletedAtCol = targetPageCols.includes('deleted_at');
-  const targetOwnerOnlySrcSql = targetHasSources && targetHasSourceIdCol ? ownerOnlySourceSql('tp.source_id') : 'FALSE';
-
-  // Cache target parity checks per (guarded live page, targetPageId, targetSlug) so multiple attachments on one page probe once.
-  const targetGuardCache = new Map<string, boolean>();
-  const verifyTargetPageGuardParity = async (
-    gp: GuardedLivePageRef,
-    targetPageId: number | null,
-    targetSlug: string | null,
-  ): Promise<boolean> => {
-    if (targetPageCols.length === 0 || !targetPageCols.includes('slug')) return false;
-    if (sourceHasFullAccess && !targetHasFullAccess) return false;
-    if (targetHasFullAccess && (targetSchemaVer === undefined || targetSchemaVer < FULL_ACCESS_PREDICATE_MIN_SCHEMA)) return false;
-    if (gp.needs_privacy_guard && targetPrivacyRelaxedUnexpectedly) return false;
-    if (gp.needs_readers_guard && targetReadersRelaxedUnexpectedly) return false;
-    if (gp.needs_owner_only_source && (!targetHasSources || !targetHasSourceIdCol)) return false;
-    if (gp.needs_readers_guard && !targetPageCols.includes('frontmatter')) return false;
-    if (gp.needs_pinned_question && !targetPageCols.includes('frontmatter')) return false;
-    if (gp.needs_privacy_guard && !targetHasFullAccess && !targetSnapshotPrivacySql) return false;
-
-    const pageReadersJson = gp.page_readers == null ? null : JSON.stringify(gp.page_readers);
-    const readableByJson = gp.readable_by_json === undefined ? null : JSON.stringify(gp.readable_by_json);
-    const cacheKey = JSON.stringify([
-      gp.source_id,
-      gp.slug,
-      gp.needs_readers_guard,
-      pageReadersJson,
-      gp.has_readable_by,
-      gp.source_has_page_readers_col,
-      readableByJson,
-      gp.needs_owner_only_source,
-      gp.needs_pinned_question,
-      gp.needs_privacy_guard,
-      targetPageId,
-      targetSlug,
-    ]);
-    const cached = targetGuardCache.get(cacheKey);
-    if (cached !== undefined) return cached;
-
-    const conds: string[] = ['tp.slug = $1'];
-    const params: unknown[] = [gp.slug];
-    if (targetHasSourceIdCol) {
-      params.push(gp.source_id);
-      conds.push(`COALESCE(tp.source_id, 'default') = $${params.length}`);
-    }
-    if (targetHasDeletedAtCol) conds.push('tp.deleted_at IS NULL');
-
-    // Confirm fileReadableSql on target actually reaches tp for the inserted file row.
-    const reachParts: string[] = [];
-    if (targetPageId != null && targetPageCols.includes('id')) {
-      params.push(targetPageId);
-      reachParts.push(`tp.id = $${params.length}`);
-    }
-    if (targetSlug != null) {
-      params.push(targetSlug);
-      reachParts.push(`tp.slug = $${params.length}`);
-    }
-    if (reachParts.length === 0) {
-      targetGuardCache.set(cacheKey, false);
-      return false;
-    }
-    conds.push(`(${reachParts.join(' OR ')})`);
-
-    if (gp.needs_readers_guard) {
-      if (targetHasFullAccess && gp.source_has_page_readers_col) {
-        params.push(pageReadersJson);
-        const prIdx = params.length;
-        params.push(gp.has_readable_by);
-        const hrIdx = params.length;
-        conds.push(
-          `((($${prIdx}::text IS NULL AND tp.page_readers IS NULL) OR ($${prIdx}::text IS NOT NULL AND tp.page_readers IS NOT NULL AND tp.page_readers <@ ARRAY(SELECT jsonb_array_elements_text($${prIdx}::text::jsonb)) AND ARRAY(SELECT jsonb_array_elements_text($${prIdx}::text::jsonb)) <@ tp.page_readers)) AND COALESCE(tp.frontmatter ? 'readable_by', FALSE) = $${hrIdx}::boolean)`,
-        );
-      } else {
-        params.push(readableByJson);
-        const rbIdx = params.length;
-        const readersMatch = targetHasFullAccess ? ' AND tp.page_readers IS NOT DISTINCT FROM gbrain_access_readers(tp.frontmatter)' : '';
-        conds.push(`(COALESCE(tp.frontmatter ? 'readable_by', FALSE) = TRUE AND tp.frontmatter->'readable_by' IS NOT DISTINCT FROM $${rbIdx}::text::jsonb${readersMatch})`);
-      }
-    }
-
-    if (gp.needs_owner_only_source) {
-      conds.push(`COALESCE(${targetOwnerOnlySrcSql}, FALSE) = TRUE`);
-    }
-
-    if (gp.needs_pinned_question) {
-      conds.push("COALESCE(tp.frontmatter ? 'pinned_question', FALSE) = TRUE");
-    }
-
-    if (gp.needs_privacy_guard) {
-      conds.push(`((${targetPrivacySql ?? targetSnapshotPrivacySql!}) IS FALSE)`);
-    }
-
-    const [row] = await target.executeRaw<{ ok: boolean }>(
-      `SELECT EXISTS (SELECT 1 FROM pages tp WHERE ${conds.join(' AND ')}) AS ok`,
-      params,
-    );
-    const ok = row?.ok === true;
-    targetGuardCache.set(cacheKey, ok);
-    return ok;
-  };
+  const verifyTargetPageGuardParity = createTargetGuardVerifier({
+    target,
+    targetPageCols,
+    sourceHasFullAccess,
+    targetHasFullAccess,
+    targetHasSources,
+    targetSchemaVer,
+    targetEffectiveHonor,
+    targetPrivacyRelaxedUnexpectedly,
+    targetReadersRelaxedUnexpectedly,
+  });
 
   const placeholders = cols.map((c, i) => {
     const idx = `$${i + 1}`;
