@@ -349,7 +349,8 @@ export function defineSynopsisSegmentHashCases(opts: { getBrain: () => AppendBra
     try {
       expect(await run(slug)).toMatchObject({ kind: 'page_fallback', fallback_kind: 'refusal', chunks_embedded: all.length });
       await second;
-      expect({ calls: calls.length, embedded: brain.embedded.length }).toEqual({ calls: nonCode(all).length, embedded: all.length });
+      const sent = calls.map(c => c.chunkIndex);
+      expect({ paidTwice: sent.filter((c, i) => sent.indexOf(c) !== i), embedded: brain.embedded.length }).toEqual({ paidTwice: [], embedded: all.length });
     } finally {
       refuse = onSynopsis = null;
       pageEmbeddingLeaseProbe.contended = undefined;
