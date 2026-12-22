@@ -522,8 +522,9 @@ calendar pages."*
     earlier. Without the managed writer add `--detach`: the page then lives in
     the database only.
   - An older gbrain on the same database leaves a hidden page alone while its
-    mail is in Gmail. It still deletes pages itself, and can show a removed
-    message from a page's earlier versions, so upgrade every machine.
+    mail is in Gmail. It still deletes pages itself, and shows a
+    hidden page with `include_deleted` to people who could read it before, so
+    upgrade every machine.
 - **Text you write into a Google page is kept.** When a sync writes the page of
   an email, event or contact again, your text moves below it, under "Notes added
   to this page", together with a title or field you changed. Edit or delete it

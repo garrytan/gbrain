@@ -558,7 +558,7 @@ src/core/github-source.ts	execute_raw	3
 src/core/google/attachment-backfill.ts	execute_raw	2
 src/core/google/counterparty.ts	execute_raw	2
 src/core/google/file-modes.ts	execute_raw	2
-src/core/google/gmail-history.ts	execute_raw	3	closes saved versions that may show a message the page no longer shows (one page read, one update, one read of its versions, in the connector write's transaction, until the Google connector moves behind engine methods)
+src/core/google/gmail-history.ts	execute_raw	4	closes saved versions that may show a message the page no longer shows (one page read, one read of its versions, one update of them and one of their recorded events, in the connector write's transaction, until the Google connector moves behind engine methods)
 src/core/google/google-source.ts	execute_raw	4	+1 GST-3452: re-tier pages whose participants joined the private-senders list (one read of connector email pages, until the Google connector moves behind engine methods)
 src/core/google/hidden-pages.ts	execute_raw	7	the record of Google pages a sync hid (op_checkpoints: write, release, hold, two reads, and the record an older gbrain's purge respects) and the saved pages of one thread; one read replaces google-source.ts's own, until the Google connector moves behind engine methods
 src/core/google/ingest-tiers.ts	execute_raw	1	GST-3452: which participants have a person page (one alias read per thread, as counterparty.ts does, until the Google connector moves behind engine methods)

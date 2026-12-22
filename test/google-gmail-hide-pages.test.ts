@@ -2,6 +2,7 @@
  * A page Gmail sync takes away is hidden, never erased at once: what a person added stays with it, and comes back when
  * the thread gets a page again.
  */
+import { readPageAtTime, remoteMayRead } from '../src/core/belief/page-at-time.ts';
 import { markRendered } from '../src/core/google/own-text.ts';
 import { EXACT_AUTHOR_MARK } from '../src/core/persistence/content-author-schema.ts';
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
@@ -688,6 +689,31 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     const local = await list(false);
     expect(local.length).toBeGreaterThan(1);
     expect((await list(true)).map((v) => v.event_id)).toEqual([local[0]!.event_id]);
+  }), 120_000);
+
+  test('an older gbrain on the same database does not show a removed message at a recorded time', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [starred(), promo({ id: M2, ms: NOW - 5 * DAY, body: 'Foxgloves go by the wall.' }), PEER], { tiers: true });
+    await direct(engine, () => enableBeliefLedger(engine, box.id));
+    await box.sync();
+    const { slug } = await box.only();
+    await box.addToPage(slug);
+    const left = promo({ id: M2, ms: NOW - 5 * DAY, body: 'Foxgloves go by the wall.', labels: ['INBOX', 'CATEGORY_PROMOTIONS', 'STARRED'] });
+    await box.sync([promo(), { ...left, labels: ['INBOX', 'CATEGORY_PROMOTIONS'] }, PEER]);
+    await box.sync([starred(), left, PEER]);
+    /** The body of every interval that the event's own visibility and the page's readers let a remote caller read, which is all an older gbrain asks. */
+    const shown = async () => {
+      await Bun.sleep(20);
+      const read = await readPageAtTime(engine, { sourceId: box.id, slug, at: new Date(), history: true });
+      const open = await Promise.all(read.intervals.map((i) => remoteMayRead(engine, read.page_id, i)));
+      return { all: JSON.stringify(read.intervals), open: JSON.stringify(read.intervals.filter((_, n) => open[n])) };
+    };
+    expect((await shown()).open).toContain('Marigolds');
+    await box.sync([left, PEER]);
+    expect((await box.only()).slug).toBe(slug);
+    const { all, open } = await shown();
+    expect(all).toContain('Marigolds');
+    expect(open).not.toContain('Marigolds');
+    expect(open).toContain('Foxgloves');
   }), 120_000);
 
   test('an older gbrain that clears old records from the same database does not free a hidden page', () => each(mode, async (engine) => {

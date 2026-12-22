@@ -4,7 +4,8 @@
  * each version that may show more mail than the page is closed instead, so no reader over MCP gets it. That is every
  * version unless it records which messages it shows and the page shows all of them, and every version at all with
  * `google.gmail.redact_credentials` on, because earlier text can hold a value redaction now takes out.
- * The owner clears them with `gbrain pages prune-history`.
+ * The owner clears them with `gbrain pages prune-history`. The recorded events of a closed version become private with it,
+ * so an older gbrain on the same database, which judges a recorded-time read by them alone, doesn't show it either.
  */
 import type { BrainEngine } from '../engine.ts';
 import { gmailRedactionOn } from './gmail-redact.ts';
@@ -36,4 +37,9 @@ export async function settleGmailHistory(tx: BrainEngine, sourceId: string, slug
   if (ids.length === 0) return;
   // An empty readers list is read by no remote caller, one with access to private pages included.
   await tx.executeRaw(`UPDATE page_versions SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"visibility":"private","readable_by":[]}'::jsonb WHERE page_id = $1 AND id = ANY($2::bigint[])`, [pageId, ids]);
+  await tx.executeRaw(`UPDATE belief_events e SET visibility = 'private' FROM belief_page_lifetimes l
+    WHERE l.page_id = $1 AND e.page_lifetime = l.page_lifetime AND e.source_id = $3 AND e.subject_kind = 'page' AND e.visibility = 'world'
+      AND (SELECT c.value->>'revision_after' FROM belief_events c WHERE c.page_lifetime = e.page_lifetime AND c.subject_kind = 'page' AND c.origin <> 'backfill' AND c.id <= e.id
+             AND c.value->>'revision_after' IS NOT NULL ORDER BY c.id DESC LIMIT 1)
+        IN (SELECT v.knowledge_revision::text FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE v.page_id = $1 AND v.id = ANY($2::bigint[]) AND v.knowledge_revision IS DISTINCT FROM p.knowledge_revision)`, [pageId, ids, sourceId]);
 }

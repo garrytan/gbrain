@@ -27,7 +27,7 @@ important: data-loss
 
 ### If an older version uses the same brain
 - An older gbrain on another machine with the same database, or one you go back to, leaves hidden pages alone while their mail is in Gmail (checked from v0.60.857.0 on; an earlier one may delete them). It doesn't bring them back, so restore the ones you need first.
-- It can still show a removed message from a page's earlier versions, and a hidden page with `include_deleted`, to people who may read the page. Upgrade every machine.
+- It doesn't show a removed message from an earlier version of a page that is kept. It can still show a hidden page, with `include_deleted`, to people who could read that page before. Upgrade every machine.
 - It still deletes email pages itself when a thread stops getting one, as before this fix.
 
 <!-- behavior-change: gmail_sync_hides_pages -->
