@@ -1,0 +1,198 @@
+/**
+ * openclaw-full-text.ts — what OpenClaw's chat.history leaves out, and how the archive gets it (#13413, #13415).
+ *
+ * chat.history is made for a chat window. Two things are missing from its answer, and OpenClaw still has both.
+ * Checked against real Gateways, OpenClaw 2026.10.9, 2026.11.3 and 2026.12.17:
+ *
+ *   - Long messages. Every text is cut at 8,000 characters unless the call names maxChars (500,000 at most), and a
+ *     message over 128 KiB is only named. Both carry __openclaw.truncated. chat.message.get {sessionKey, messageId,
+ *     maxChars} returns the message whole, up to 8,000,000 characters a text.
+ *   - What was said before a reset. /new and /reset keep the session id, and chat.history starts at the new
+ *     {kind: reset} row. With a messageId from an earlier stretch it returns that stretch, up to and including the
+ *     reset row that ended it. sessions.usage.logs lists the session's newest 1,000 messages across resets (role,
+ *     timestamp and a preview, no id), and sessions.search turns a preview's words into the id.
+ *
+ * Nothing is dropped in silence: a message that stays cut and a message that stays out of reach are both reported as
+ * a gap, and the archive run that met one does not succeed.
+ */
+
+import { archiveMessageId } from './archive-message-id.ts';
+
+export type GatewayRow = Record<string, unknown>;
+export type GatewayCall = (method: string, params: Record<string, unknown>) => Promise<unknown>;
+
+/** Text OpenClaw has that a read could not get, at the time it was said. */
+export interface ArchiveGap { conversationKey: string; at: string; code: 'archive_message_cut' | 'archive_messages_unread'; message: string }
+
+export const HISTORY_MAX_CHARS = 500_000;
+const MESSAGE_MAX_CHARS = 8_000_000;
+const LOG_LIMIT = 1000;
+const SEARCH_LIMIT = 25;
+/** sessions.search gives the time a message was stored, a little after the time it carries. */
+const SAME_MESSAGE_MS = 60_000;
+/** Searches one session read may spend on messages that no search finds; whatever is left is reported. */
+const MAX_FAILED_SEARCHES = 20;
+/** Where a cut copy may end: chat.history's default, which every earlier release archived, and the most a call may ask for. */
+const CUT_LENGTHS = [8_000, HISTORY_MAX_CHARS];
+const CUT_MARK = '\n...(truncated)...';
+const OMITTED = '[chat.history omitted: message too large]';
+
+export const asRecord = (v: unknown): GatewayRow => (v && typeof v === 'object' ? v as GatewayRow : {});
+const marks = (row: GatewayRow) => asRecord(row.__openclaw);
+const idOf = (row: GatewayRow): string | null => { const id = marks(row).id; return typeof id === 'string' ? id : null; };
+const timeOf = (row: GatewayRow): number => (typeof row.timestamp === 'number' ? row.timestamp : Date.parse(String(row.timestamp)));
+const isReset = (row: GatewayRow) => marks(row).kind === 'reset';
+
+/** A Gateway that is down or refuses the credential fails the whole read; any other refusal concerns this one call. */
+function rethrowConnection(err: unknown): void {
+  const code = (err as { code?: string } | null)?.code;
+  if (code === 'archive_gateway_unreachable' || code === 'archive_gateway_auth') throw err;
+}
+
+export function messageText(content: unknown): string {
+  if (typeof content === 'string') return content.trim();
+  return textBlocks(content).filter(t => t.trim()).join('\n').trim();
+}
+
+function textBlocks(content: unknown): string[] {
+  if (typeof content === 'string') return [content];
+  if (!Array.isArray(content)) return [];
+  return content.map(asRecord).filter(b => b.type === 'text' && typeof b.text === 'string').map(b => String(b.text));
+}
+
+/** The Gateway shortened this row's text, or named the row only. A tool payload shortened beside the text names its field. */
+const isShortened = (row: GatewayRow) => marks(row).truncated === true && marks(row).truncatedField === undefined;
+
+/** The row as OpenClaw stores it: read again with chat.message.get when chat.history shortened it. whole is false when some of its text stays missing. */
+export async function wholeRow(call: GatewayCall, sessionKey: string, row: GatewayRow): Promise<{ row: GatewayRow; whole: boolean }> {
+  if (!isShortened(row)) return { row, whole: true };
+  const messageId = idOf(row);
+  try {
+    const answer = messageId ? asRecord(await call('chat.message.get', { sessionKey, messageId, maxChars: MESSAGE_MAX_CHARS })) : {};
+    if (answer.ok === true && answer.message) {
+      const message = asRecord(answer.message);
+      const whole = !(isShortened(message) && textBlocks(message.content).some(t => t.endsWith(CUT_MARK)));
+      return { row: { ...row, ...message, timestamp: row.timestamp, role: row.role, __openclaw: row.__openclaw }, whole };
+    }
+  } catch (err) {
+    rethrowConnection(err);
+  }
+  return { row, whole: false };
+}
+
+/** The ids under which a release that kept a cut copy archived this message, so that the whole text may replace it. */
+export function cutCopyIds(role: string, timestamp: string, content: unknown): string[] {
+  const texts = CUT_LENGTHS.flatMap(max => {
+    if (!textBlocks(content).some(t => t.length > max)) return [];
+    const cut = (t: string) => (t.length <= max ? t : t.slice(0, /[\uD800-\uDBFF]/.test(t[max - 1]!) ? max - 1 : max) + CUT_MARK);
+    return [messageText(typeof content === 'string' ? cut(content)
+      : (content as unknown[]).map(b => (typeof asRecord(b).text === 'string' ? { ...asRecord(b), text: cut(String(asRecord(b).text)) } : b)))];
+  });
+  if (!texts.length && Buffer.byteLength(JSON.stringify(content) ?? '', 'utf8') < 100_000) return [];
+  return [...texts, OMITTED].map(text => archiveMessageId({ role, timestamp, text }));
+}
+
+interface LogEntry { at: number; role: string; text: string }
+
+function logEntries(answer: unknown): LogEntry[] {
+  const logs = asRecord(answer).logs;
+  return (Array.isArray(logs) ? logs : []).map(asRecord)
+    .filter(l => (l.role === 'user' || l.role === 'assistant') && typeof l.timestamp === 'number' && l.timestamp > 0 && typeof l.content === 'string')
+    .map(l => ({ at: l.timestamp as number, role: String(l.role), text: String(l.content).replace(/\[Tool(?:: [^\]\n]*| Result)\]/g, ' ').trim() }))
+    // A tool call without text and the two silent replies OpenClaw never shows are no messages of the conversation.
+    .filter(l => l.text && !/^(NO_REPLY|HEARTBEAT_OK)$/i.test(l.text));
+}
+
+/** The first words of a preview, as a literal search; a word the slice cut in two is left out. */
+function searchWords(text: string): string {
+  const slice = text.slice(0, 240).replace(/…$/, '');
+  const words = slice.split(/\s+/).filter(Boolean);
+  if (text.length > slice.length && words.length > 1) words.pop();
+  return words.slice(0, 12).join(' ').slice(0, 240);
+}
+
+/**
+ * The messages from before the resets of a session, oldest first, and when the ones out of reach were said. Costs
+ * nothing for a session whose view holds no reset row. sinceMs leaves out what was said before it.
+ */
+export async function readEarlierStretches(opts: {
+  call: GatewayCall;
+  /** chat.history around one message id. */
+  around: (messageId: string) => Promise<GatewayRow[]>;
+  sessionKey: string;
+  view: GatewayRow[];
+  sinceMs?: number;
+}): Promise<{ rows: GatewayRow[]; unread: Array<{ at: number; why: string }> }> {
+  const { call, around, sessionKey, view } = opts;
+  const since = opts.sinceMs ?? -Infinity;
+  const reset = view.find(isReset);
+  if (!reset || timeOf(reset) < since) return { rows: [], unread: [] };
+
+  let listed: LogEntry[];
+  let full = false;
+  try {
+    const answer = await call('sessions.usage.logs', { key: sessionKey, limit: LOG_LIMIT });
+    listed = logEntries(answer);
+    full = ((asRecord(answer).logs as unknown[] | undefined)?.length ?? 0) >= LOG_LIMIT;
+  } catch (err) {
+    rethrowConnection(err);
+    return { rows: [], unread: [{ at: timeOf(reset), why: 'OpenClaw did not list the messages from before the reset (' + String((err as Error)?.message ?? err).slice(0, 200) + ')' }] };
+  }
+
+  const known = new Set(view.map(idOf));
+  const times = new Set(view.map(timeOf));
+  const stretches: GatewayRow[][] = [];
+  const isRead = (e: LogEntry) => times.has(e.at) || stretches.some(s => e.at >= timeOf(s[0]!) && e.at <= timeOf(s[s.length - 1]!));
+
+  const readStretch = async (messageId: string): Promise<GatewayRow[]> => {
+    let rows = await around(messageId);
+    // A long stretch comes in windows: read on from each end until it stops growing.
+    for (const older of [true, false]) {
+      for (;;) {
+        const edge = older ? rows[0] : rows[rows.length - 1];
+        const edgeId = edge && idOf(edge);
+        if (!edge || !edgeId || (older ? marks(edge).seq === 1 || timeOf(edge) < since : isReset(edge))) break;
+        const window = await around(edgeId);
+        const i = window.findIndex(r => idOf(r) === edgeId);
+        const more = i < 0 ? [] : older ? window.slice(0, i) : window.slice(i + 1);
+        if (!more.length) break;
+        rows = older ? [...more, ...rows] : [...rows, ...more];
+      }
+    }
+    return rows;
+  };
+
+  const inRange = listed.filter(e => e.at >= since);
+  const failed = new Set<LogEntry>();
+  // A user's words are the surest to be found again, so an assistant's are only searched for a stretch without any.
+  for (const role of ['user', 'assistant']) {
+    for (const entry of inRange.filter(e => e.role === role).reverse()) {
+      if (isRead(entry) || failed.size >= MAX_FAILED_SEARCHES) continue;
+      const query = searchWords(entry.text);
+      try {
+        const hits = asRecord(await call('sessions.search', { query, sessionKeys: [sessionKey], limit: SEARCH_LIMIT })).results;
+        const near = (Array.isArray(hits) ? hits : []).map(asRecord)
+          .filter(h => typeof h.messageId === 'string' && h.role === role)
+          .sort((a, b) => Math.abs(Number(a.timestamp) - entry.at) - Math.abs(Number(b.timestamp) - entry.at));
+        for (const hit of near.slice(0, 3)) {
+          const isEntry = Math.abs(Number(hit.timestamp) - entry.at) < SAME_MESSAGE_MS;
+          const rows = known.has(String(hit.messageId)) ? view : await readStretch(String(hit.messageId));
+          const fresh = rows.filter(r => !known.has(idOf(r)));
+          if (fresh.length) stretches.push(fresh);
+          for (const r of fresh) { known.add(idOf(r)); times.add(timeOf(r)); }
+          // Found, and its stretch was read: OpenClaw leaves this row out of the chat on purpose.
+          if (isEntry && rows.length) times.add(entry.at);
+          if (isRead(entry)) break;
+        }
+      } catch (err) {
+        rethrowConnection(err);
+      }
+      if (!isRead(entry)) failed.add(entry);
+    }
+  }
+  const unread = inRange.filter(e => !isRead(e)).map(e => ({ at: e.at, why: 'a message from before a reset is in OpenClaw, but OpenClaw did not return it' }));
+  const oldest = listed.length ? Math.min(...listed.map(e => e.at)) : 0;
+  if (full && oldest > since) unread.push({ at: oldest, why: 'OpenClaw lists only the newest ' + LOG_LIMIT + ' messages of a session, so messages from before this one and before a reset could not be checked' });
+  stretches.sort((a, b) => timeOf(a[0]!) - timeOf(b[0]!));
+  return { rows: stretches.flat(), unread };
+}
