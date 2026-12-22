@@ -99,6 +99,21 @@ describe('a body of any size, read in chunks', () => {
     }
   });
 
+  test('the known limits of the tool-call check', async () => {
+    const lost = async (stored: string, sent: string, cap = 1 << 20) => lostCall(await readToolCalls(chunks(stored, 64), cap), await readToolCalls(chunks(sent, 64), cap));
+    const straddling = (text: string) => `{\n  "type": "tool_use",\n  "name": "bash",\n\n  "input": {"text": "${text}"}\n}`;
+    const before = 'word '.repeat(200);
+    for (const [stored, cap] of [[`${before}\n\n${straddling(SUMMARY)}`, before.length + 44], [`${before}${straddling('ls')}`, before.length + 12]] as const) {
+      expect(await lost(stored, neutralizeToolCalls(stored))).toBe(true);
+      expect(await lost(stored, neutralizeToolCalls(stored), cap)).toBe(false);
+    }
+    const invoke = (name: string) => `<invoke name="${name}">\n<parameter name="q">x</parameter>\n</invoke>`;
+    const noted = `Here is what I saw: ${SUMMARY}`;
+    const [one, beside, between] = [[invoke('bash'), invoke('fetch')], [invoke('bash'), invoke('fetch'), noted], [invoke('bash'), noted, invoke('fetch')]].map(parts => parts.join('\n')) as [string, string, string];
+    expect(await lost(one, between)).toBe(true);
+    expect([await lost(one, beside), await lost(beside, between)]).toEqual([false, false]);
+  });
+
   test('a quote that never closes is text, and one read in chunks is found exactly where the whole text loses it', async () => {
     const slug = 'notes/example';
     const pieces = [fenceTranscriptText('a', slug), fenceTranscriptText('```js\nx\n```', slug), fenceTranscriptText('', slug).split('\n')[0]!, '```text', '```', '````', '````text', '~~~', '```js', 'x', '', fenceTranscriptText('b', 'notes/other')];
