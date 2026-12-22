@@ -217,6 +217,20 @@ for (const backend of testBackends()) describe(`[${backend}] a Gemini CLI sessio
     }
   }, 120_000);
 
+  test('a prompt taken back by a list before a rewind does not stop the day from growing', async () => {
+    rmSync(json);
+    const taken = message(5, 'user', 'A prompt whose request failed.');
+    const start = line(header) + [...before, ...after, taken].map(line).join('');
+    const next = message(6, 'user', 'What about milestone 2?');
+    for (const back of [{ $set: { messages: [...before, ...after] } }, { ...taken, content: [] }]) {
+      await reset();
+      writeFileSync(jsonl, start);
+      await archiveRun();
+      writeFileSync(jsonl, start + line(back) + line({ $rewindTo: 'm3' }) + line(next));
+      expect(timesHeld(await archiveRun(), ['Summarize the roadmap.', 'Milestone 1 ships next week.', 'Move milestone 1', 'Moved.', 'A prompt whose', 'What about milestone 2?'])).toEqual([1, 1, 0, 0, 0, 1]);
+    }
+  }, 120_000);
+
   const starts: Array<[string, string, string[]]> = [
     ['an empty list set before the copy', line({ $set: { ...header, messages: [] } }), []],
     ['a list set before the copy that holds only the first message', line({ $set: { ...header, messages: before.slice(0, 1) } }), []],
