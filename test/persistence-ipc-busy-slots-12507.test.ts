@@ -3,7 +3,7 @@
  * read, and a caller the listener cannot take gets a typed refusal that proves it was not admitted, never a bare close
  * (which a client can only report as an unknown submission).
  */
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, spyOn, test } from 'bun:test';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import net, { type Socket } from 'node:net';
@@ -145,6 +145,30 @@ test('callers that stop reading their replies keep their slots, so unread replie
   expect(dispatches).toBe(PERSISTENCE_IPC_MAX_CONNECTIONS);
   for (const socket of stalled) socket.destroy();
   expect(await requestPersistenceOperation(path, write(9), 10_000)).toMatchObject({ page: expect.any(String) });
+}, 20_000);
+
+test('a caller that never reads its reply and never leaves loses its slot at the drain deadline', async () => {
+  const real = globalThis.setTimeout;
+  const timers = spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number, ...args: unknown[]) =>
+    real(run, ms === 30_000 ? 1_000 : ms, ...args as [])) as typeof setTimeout);
+  const stalled: Socket[] = [];
+  try {
+    const path = socketPath();
+    bindings.push((await startPersistenceIpcServer(path, { brainId: BRAIN, dispatch: async request =>
+      ({ page: request.params.request_id === uuid(9) ? 'x' : 'x'.repeat(8 * 1024 * 1024) }) }))!);
+    for (let i = 0; i < PERSISTENCE_IPC_MAX_CONNECTIONS; i++) {
+      const socket = net.createConnection(path);
+      stalled.push(socket);
+      socket.on('error', () => {});
+      socket.pause();
+      await once(socket, 'connect');
+      socket.write(JSON.stringify(write(i)) + '\n');
+    }
+    expect(await requestPersistenceOperation(path, write(9), 12_000)).toEqual({ page: 'x' });
+  } finally {
+    timers.mockRestore();
+    for (const socket of stalled) socket.destroy();
+  }
 }, 20_000);
 
 for (const [name, request, sent] of [
