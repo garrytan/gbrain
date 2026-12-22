@@ -426,9 +426,7 @@ function restoreIndex(root: string, rel: string[], before: string[], flagged: st
  * `untrack`: commit the removal of the named paths instead (#7753); `db_only` (GST-2519, a managed canonical worktree)
  * admits only files under a storage.db_only dir HEAD's gbrain.yml declares (untrackAdmitted).
  */
-export interface CommitScope { roots: string[]; lockPath: string; markHeld: boolean; owned?: true; bases?: ReadonlyMap<string, string>; untrack?: 'any' | { dbOnly: ManagedFilesystemRoot; pages?: UntrackPageVerdict };
-  /** Commit no other side of a staged rename: that path can hold another writer's staged bytes, which `commit --only` would replace with its file. */
-  withoutRenamePartners?: boolean; assertAllowedPaths?: (paths: readonly string[]) => void }
+export interface CommitScope { roots: string[]; lockPath: string; markHeld: boolean; owned?: true; bases?: ReadonlyMap<string, string>; untrack?: 'any' | { dbOnly: ManagedFilesystemRoot; pages?: UntrackPageVerdict }; /** Leave the other side of a staged rename out: `commit --only` would replace bytes staged there with its file. */ withoutRenamePartners?: boolean; assertAllowedPaths?: (paths: readonly string[]) => void }
 
 /** GST-2116: a run that left a named path uncommitted fails after committing the rest (`writer_coordinator_required` in a managed worktree, else `commit_paths_skipped`). */
 function skippedPathsError(root: string, skipped: SkippedPath[], result: CommitPushResult, managed?: ManagedFilesystemRoot, publish?: unknown, dryRun = false): OperationError {

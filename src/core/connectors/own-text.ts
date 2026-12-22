@@ -7,8 +7,7 @@
  * and neither does a text whose base is no longer in the latest commit. One `op_checkpoints` row per page.
  */
 import { createHash } from 'node:crypto';
-import { realpathSync } from 'node:fs';
-import { basename, dirname, join, relative } from 'node:path';
+import { basename, dirname } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { literalPathspecs } from '../git-env.ts';
 import type { git as runGit } from '../git/git-run.ts';
@@ -57,17 +56,17 @@ export async function dropOwnText(engine: Exec, sourceId: string, slug: string):
  * cannot say what is committed, nothing is recorded and the text counts as a person's edit.
  */
 export async function recordOwnText(engine: Exec, page: { sourceId: string; slug: string; filePath: string }, before: string, after: string): Promise<void> {
-  const [{ git }, { checkoutRoot }] = await Promise.all([import('../git/git-run.ts'), import('../git/commit-push.ts')]);
+  const { git } = await import('../git/git-run.ts');
   const recorded = await readRecorded(engine, page.sourceId, page.slug);
   let base: string;
   try {
-    const dir = realpathSync(dirname(page.filePath));
-    const root = realpathSync(checkoutRoot(dir));
-    const path = relative(root, join(dir, basename(page.filePath))).split('\\').join('/');
-    base = headBlob(git, root, path);
+    // Git reads both paths relative to the folder it runs in.
+    const dir = dirname(page.filePath);
+    const file = basename(page.filePath);
+    base = headBlob(git, dir, file);
     if (!base) return;
     if (!recorded.includes(`${base}:${textSha(before)}`)) {
-      const blob = git(root, ['hash-object', '--stdin', '--path', path], { input: before });
+      const blob = git(dir, ['hash-object', '--stdin', '--path', file], { input: before });
       if (blob.code !== 0 || blob.stdout.trim() !== base) return;
     }
   } catch { return; }

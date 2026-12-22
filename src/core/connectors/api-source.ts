@@ -559,8 +559,10 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
               wrote = true;
             },
             onCommitError: () => {
+              const now = readWorkingFile(filePath);
               let landed = false;
-              try { landed = isCommittedBlob(readVersions(git, root, relCheckout, readWorkingFile(filePath))); } catch { /* Git cannot say; the bytes the commit was to replace come back */ }
+              // silent-read-ok: Git cannot say whether the commit landed, so the bytes it was to replace come back
+              try { landed = isCommittedBlob(readVersions(git, root, relCheckout, now)); } catch { landed = false; }
               if (wrote && !landed && sha256FileIfExists(filePath) === writtenSha) {
                 if (disk) atomicWriteFileSync(filePath, disk.text, { mode: 0o600 });
                 else rmSync(filePath, { force: true });
