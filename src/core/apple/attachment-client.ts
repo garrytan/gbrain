@@ -67,7 +67,7 @@ const notRunning = (port: number | null) => new OperationError('apple_helper_not
   `${DOCS}#apple_helper_not_running`);
 
 const unauthorized = (why: string) => new OperationError('apple_helper_unauthorized', `${why} No attachment was read.`,
-  'Save a token GBrain Helper knows where gbrain reads it (GBRAIN_CONNECTOR_IMESSAGE_TOKEN, or the 0600 file ~/.gbrain/connectors/imessage.json), or name its variable with --token-env.',
+  'Save a token GBrain Helper knows where GBrain reads it (GBRAIN_CONNECTOR_IMESSAGE_TOKEN, or the 0600 file ~/.gbrain/connectors/imessage.json), or name its variable with --token-env.',
   `${DOCS}#apple_helper_unauthorized`);
 
 /** The refusals that need the owner or a newer helper, never another try. */

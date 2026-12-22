@@ -916,6 +916,16 @@
       "stdout": []
     },
     {
+      "argv": "imessage-attachment",
+      "exitCode": 1,
+      "stderr": [
+        "Error [requires_local_engine]: `gbrain imessage-attachment` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
+        "Fix: gbrain imessage-attachment",
+        "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
+      ],
+      "stdout": []
+    },
+    {
       "argv": "works",
       "exitCode": 1,
       "stderr": [
