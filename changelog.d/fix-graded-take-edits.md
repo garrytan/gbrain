@@ -1,0 +1,11 @@
+---
+important: data-loss
+---
+**A take that has been graded can no longer be changed, replaced or removed when its grade is stored only in the database (#12355).**
+
+### Fixed
+- `takes_update`, `takes_supersede` and `takes_remove` (and `gbrain takes update`, `supersede` and `remove`) used to check only the page for a grade. A grade saved straight to the database, as `grade_takes` does on an unmanaged brain, was missed, so the graded take's weight, source or date could be changed, it could be replaced, or it could be deleted with its grade. All three now check the database too, refuse with `invalid_params`, and leave the take, its grade and the page as they were.
+- The check runs again just before the write commits, so a grade saved while the change was being prepared also stops it.
+- An owner who confirms a request to remove a take with `gbrain trust confirm` can still remove it.
+- `takes_resolve` on such a take now says it already has a grade, instead of failing with `storage_error`.
+- If the page row no longer says what was graded, the refusal tells you to add the new claim as its own take.
