@@ -59,9 +59,12 @@ describe('publish skill keeps the password out of the chat', () => {
 
   test('one command publishes with a password, and other skills send the agent to it', () => {
     expect(withPassword).toHaveLength(1);
-    for (const path of ['skills/brain-link-discipline/SKILL.md', 'skills/migrations/v0.9.0.md']) {
-      expect({ path, points: /keeps (?:it|the password) out of the chat/.test(readFileSync(join(ROOT, path), 'utf8').replace(/\s+/g, ' ')) }).toEqual({ path, points: true });
-    }
+    const linkSkills = ['skills', 'plugin/skills', 'plugin-variants/gbrain-coding/skills'].map(dir => `${dir}/brain-link-discipline/SKILL.md`);
+    const text = (path: string) => readFileSync(join(ROOT, path), 'utf8');
+    for (const path of linkSkills) expect({ path, safe: /`publish` skill says[\s\S]*`--password` prints it to\s+stderr[\s\S]*new private file/.test(text(path)) }).toEqual({ path, safe: true });
+    const migration = text('skills/migrations/v0.9.0.md');
+    const replaces = migration.slice(migration.indexOf('| Old pattern'));
+    expect({ plain: /^gbrain publish .*--password/m.test(replaces), points: replaces.split('skills/publish/SKILL.md').length - 1 }).toEqual({ plain: false, points: 2 });
   });
 
   test('it shows the agent only the path of a private file, which holds the password that opens the page', () => {
@@ -94,8 +97,8 @@ describe('publish skill keeps the password out of the chat', () => {
   }, 60_000);
 
   test("the user's own password never appears as text in the command", () => {
-    const own = /`(read -rs pw [^`]*)`/.exec(skill)![1]!;
-    const { status, seen } = agentRuns(own, 'typed by the user\n');
-    expect({ status, shown: seen.includes('typed by the user'), opened: open('typed by the user')?.includes('The offsite moved to Friday.') }).toEqual({ status: 0, shown: false, opened: true });
+    const own = /`(IFS= read -rs pw [^`]*)`/.exec(skill)![1]!;
+    const { status, seen } = agentRuns(own, ' typed by the user \n');
+    expect({ status, shown: seen.includes('typed by the user'), opened: open(' typed by the user ')?.includes('The offsite moved to Friday.') }).toEqual({ status: 0, shown: false, opened: true });
   }, 60_000);
 });

@@ -71,7 +71,7 @@ pw=$(mktemp ~/acme-password.XXXXXX) &&
   password before you publish.
 - **The user wants their own password:** they run this in their own terminal, so it
   stays out of the chat and the shell history:
-  `read -rs pw && gbrain publish brain/companies/acme.md --password "$pw" --out ~/Desktop/acme.html`
+  `IFS= read -rs pw && gbrain publish brain/companies/acme.md --password "$pw" --out ~/Desktop/acme.html`
 - **The title stays readable** on the unlock screen and in the browser tab. When the
   title itself is private, add `--title` with a neutral one.
 

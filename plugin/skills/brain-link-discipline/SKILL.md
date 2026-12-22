@@ -157,7 +157,9 @@ to the ref-update evidence from the push. When in doubt, don't send the token.
    line is `Published: <local-path>`). Offer to attach or send that file —
    NEVER present it as a URL, because it isn't one. For sensitive
    content, publish with a password the way the `publish` skill says, which
-   keeps the password out of the chat.
+   keeps the password out of the chat. A plain `--password` prints it to
+   stderr, so without that skill send stderr to a new private file (`mktemp`
+   makes one) and tell the user its path.
 
 ## Subagent-relay rewrite rule
 
