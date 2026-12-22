@@ -140,6 +140,30 @@ export function policyScopeRevision(wp: DerivedCoverageWritePolicy | null | unde
   return wp?.authority_revision ?? wp?.pending_revision ?? null;
 }
 
+/** The policy an unmanaged extraction is about to publish under. */
+export interface FactsOffer {
+  visibility: string;
+  notabilityFilter: string;
+  remoteWrite: boolean;
+}
+
+/** Whether a page's newest offer was made for this body. Tag and timeline edits keep the hash, so they keep the offer. */
+export function offerCoversBody(
+  policy: DerivedCoverageWritePolicy,
+  body: { revision: string; extractableHash?: string | null; bodyGeneration?: number | null },
+): boolean {
+  if (body.extractableHash != null && policy.authority_extractable_hash != null) return policy.authority_extractable_hash === body.extractableHash;
+  if (body.bodyGeneration != null && policy.authority_body_generation != null) return policy.authority_body_generation === body.bodyGeneration;
+  const offered = policyScopeRevision(policy);
+  return offered === null || offered === body.revision;
+}
+
+function offerMatches(policy: DerivedCoverageWritePolicy, offer: FactsOffer): boolean {
+  return (policy.visibility ?? offer.visibility) === offer.visibility
+    && (policy.notability_filter ?? offer.notabilityFilter) === offer.notabilityFilter
+    && (policy.remote_write === true) === offer.remoteWrite;
+}
+
 export function isLiveLease(row: Pick<DerivedCoverageRow, 'in_flight_attempt_id' | 'in_flight_lease_expires_at'>, nowMs: number): boolean {
   if (!row.in_flight_attempt_id || !row.in_flight_lease_expires_at) return false;
   const expMs = Date.parse(row.in_flight_lease_expires_at);
@@ -216,6 +240,8 @@ export interface MarkPendingInput {
   writePolicy?: DerivedCoverageWritePolicy | null;
   /** True when the page transitioned from soft-deleted back to live (#6042). */
   resurrected?: boolean;
+  /** #13122: a reconcile offers a body nobody offered; it never replaces an offer made meanwhile. */
+  onlyIfUnoffered?: boolean;
 }
 
 export interface MarkPendingResult {
@@ -230,6 +256,9 @@ export function transitionMarkPending(
   clock: TransitionClock,
 ): TransitionDecision<MarkPendingResult> {
   if (!page || page.deletedAt !== null || page.knowledgeRevision !== input.revision) {
+    return { write: null, result: { noopAdvanced: false, held: false } };
+  }
+  if (input.onlyIfUnoffered && existing?.write_policy && offerCoversBody(existing.write_policy, input)) {
     return { write: null, result: { noopAdvanced: false, held: false } };
   }
   const targetVer = input.pipelineVersion ?? DERIVED_COVERAGE_PIPELINE_VERSION[input.pipeline];
@@ -722,6 +751,8 @@ export interface ClaimLeaseInput {
   leaseMs?: number;
   idempotencyKey: string;
   allowSameOwnerTakeover?: boolean;
+  /** Set by an unmanaged extraction; a managed one is authorized by its write request. */
+  offer?: FactsOffer;
 }
 
 export function transitionClaimLease(
@@ -736,6 +767,12 @@ export function transitionClaimLease(
   // Fence against stale readRevision before modifying any coverage state.
   if (page.knowledgeRevision !== input.readRevision) {
     return { write: null, result: { claimed: false, reason: 'revision_changed', row: null } };
+  }
+  // #13122: an unmanaged extraction publishes only the body and policy of the page's newest offer. Checked under the row
+  // lock, so a waiting job cannot save a note that has since become private with its own earlier, wider visibility.
+  if (input.offer && existing?.write_policy
+    && !(offerMatches(existing.write_policy, input.offer) && offerCoversBody(existing.write_policy, { ...input, revision: input.readRevision }))) {
+    return { write: null, result: { claimed: false, reason: 'revision_changed', row: existing } };
   }
 
   const targetVer = input.pipelineVersion ?? DERIVED_COVERAGE_PIPELINE_VERSION[input.pipeline];

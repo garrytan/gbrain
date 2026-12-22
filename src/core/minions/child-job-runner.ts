@@ -33,7 +33,7 @@
  */
 
 import { spawn, type ChildProcess } from '../spawn.ts';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildSpawnInvocation } from './spawn-helpers.ts';
@@ -66,6 +66,7 @@ import {
   type ChildCleanupSnapshot,
   reconstructHandlerError,
   type ChildCliInvocation,
+  workerShutdownMarker,
 } from './job-isolation.ts';
 
 /** Pre-exec spawn failure — infrastructure, not a job defect. executeJob
@@ -380,14 +381,23 @@ async function runJobChildProcess(opts: RunJobInChildOpts): Promise<unknown> {
       finishTermination();
     }
   };
-  const onAbort = (): void => terminate();
-  const onShutdown = (): void => terminate();
+  let rssStop: ChildRssLimitError | null = null;
+  // #13122: a cancel, a lost lock, a memory stop and a worker shutdown all reach the child as SIGTERM; only the last leaves this.
+  const markWorkerShutdown = (): void => {
+    const reason = opts.abortSignal.reason instanceof Error ? opts.abortSignal.reason.message : String(opts.abortSignal.reason);
+    const stopping = opts.shutdownSignal.aborted && rssStop === null && !(opts.abortSignal.aborted && PER_JOB_ABORT_REASONS.has(reason));
+    try {
+      if (stopping) writeFileSync(workerShutdownMarker(resultPath), '');
+      else rmSync(workerShutdownMarker(resultPath), { force: true });
+    } catch { /* without the marker the child holds its page instead of retrying it */ }
+  };
+  const onAbort = (): void => { markWorkerShutdown(); terminate(); };
+  const onShutdown = (): void => { markWorkerShutdown(); terminate(); };
   if (opts.abortSignal.aborted) onAbort();
   else opts.abortSignal.addEventListener('abort', onAbort, { once: true });
   if (opts.shutdownSignal.aborted) onShutdown();
   else opts.shutdownSignal.addEventListener('abort', onShutdown, { once: true });
-  let rssStop: ChildRssLimitError | null = null;
-  const rssTimer = watchChildRss(opts, child.pid, processGroups, () => termed, error => { rssStop = error; terminate(); });
+  const rssTimer = watchChildRss(opts, child.pid, processGroups, () => termed, error => { rssStop = error; onAbort(); });
 
   console.log(
     `[isolation] job ${opts.jobId} (${opts.jobName}) child pid ${child.pid ?? '?'} spawned`,

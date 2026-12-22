@@ -48,6 +48,8 @@ import { buildJobContext } from '../src/core/minions/job-context.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { MinionWorker } from '../src/core/minions/worker.ts';
+import { runChildJobEntry } from '../src/core/minions/run-child.ts';
+import { workerShutdownMarker } from '../src/core/minions/job-isolation.ts';
 import { registerWorker } from '../src/core/minions/worker-registry.ts';
 import { digest } from '../src/core/persistence/digest.ts';
 import { writerStamp } from '../src/core/persistence/writer-versions.ts';
@@ -336,6 +338,82 @@ for (const backend of testBackends()) {
       await engine.executeRaw('UPDATE pages SET compiled_truth = $2, knowledge_revision = $3::uuid WHERE id = $1', [page.id, `${BODY} Edited.`, randomUUID()]);
       expect((await runNextJob()).result).toMatchObject({ skipped: 'superseded' });
       expect(calls).toBe(0);
+    });
+
+    const visibilities = () => engine.executeRaw("SELECT visibility FROM facts WHERE fact LIKE '%harbor report%'");
+    const underDefault = async (visibility: 'world' | 'private', run: () => Promise<unknown>) => {
+      await engine.setConfig('facts.default_visibility', visibility);
+      try { await run(); } finally { await engine.unsetConfig('facts.default_visibility'); }
+    };
+
+    test('a body stored without extraction after the default became private is reconciled as private, not under the old world offer', async () => {
+      const page = await insertPage('meetings/no-extract-example');
+      await underDefault('world', () => publish(page.slug));
+      await engine.executeRaw('UPDATE pages SET compiled_truth = $2, knowledge_revision = $3::uuid WHERE id = $1', [page.id, `${BODY} Alice Example will ship the harbor report by Friday.`, randomUUID()]);
+      await publish(page.slug, { noExtract: true });
+      expect((await runNextJob()).result).toMatchObject({ skipped: 'superseded' });
+      expect(calls).toBe(0);
+      expect((await reconcileDueFactsPages(engine)).enqueued).toBe(1);
+      expect((await runNextJob()).error).toBeNull();
+      expect(calls).toBe(1);
+      expect(await visibilities()).toEqual([{ visibility: 'private' }]);
+      expect((await reconcileDueFactsPages(engine)).enqueued).toBe(0);
+    });
+
+    test('a private offer that lands after a world job checked its page, but before it claims it, wins', async () => {
+      const page = await insertPage('meetings/claim-race-example');
+      await underDefault('world', () => publish(page.slug));
+      const queue = new MinionQueue(engine);
+      const job = (await queue.claim(randomUUID(), 60_000, 'default', ['facts-absorb']))!;
+      const live = new AbortController().signal;
+      const transaction = engine.transaction.bind(engine);
+      let raced = false;
+      // The claim is the handler's first transaction; everything it read before is now stale.
+      const spy = spyOn(engine, 'transaction').mockImplementation(async (...args: Parameters<typeof transaction>) => {
+        if (!raced) { raced = true; await publish(page.slug); }
+        return transaction(...args) as never;
+      });
+      try {
+        const result = await withEnv({ GBRAIN_HOME: home }, () => makeFactsAbsorbHandler(engine)(buildJobContext(engine, queue, job, job.lock_token!, live, live)));
+        expect(result).toMatchObject({ skipped: 'superseded' });
+      } finally {
+        spy.mockRestore();
+      }
+      expect([raced, calls]).toEqual([true, 0]);
+      expect((await runNextJob()).error).toBeNull();
+      expect(calls).toBe(1);
+      expect(await visibilities()).toEqual([{ visibility: 'private' }]);
+    });
+
+    for (const stop of ['the worker shutting down', 'this one job being cancelled'] as const) {
+      test(`an isolated job child tells ${stop} apart`, async () => {
+        const page = await queuedPage('notes/isolated-stop');
+        const queue = new MinionQueue(engine);
+        const job = (await queue.claim('isolated-token', 60_000, 'default', ['facts-absorb']))!;
+        const resultPath = join(home, `outcome-${randomUUID()}.json`);
+        __setChatTransportForTests((opts: ChatOpts) => new Promise((_, reject) => {
+          calls++;
+          opts.abortSignal!.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')), { once: true });
+          if (stop === 'the worker shutting down') writeFileSync(workerShutdownMarker(resultPath), '');
+          process.emit('SIGTERM', 'SIGTERM');
+        }));
+        await withEnv({ GBRAIN_HOME: home }, () => runChildJobEntry(engine, { jobId: job.id, lockToken: 'isolated-token', resultPath, parentPid: 0 },
+          { resolveHandler: () => makeFactsAbsorbHandler(engine, { shutdownGraceMs: 20 }) }));
+        expect((await coverage(page.id)).last_error_code).toBe(stop === 'the worker shutting down' ? 'shutdown_post_dispatch' : 'aborted_post_dispatch');
+        await engine.executeRaw('DELETE FROM minion_jobs');
+        await engine.executeRaw("UPDATE page_extraction_state SET next_retry_at = now() - interval '1 second'");
+        answering();
+        await reconcileDueFactsPages(engine);
+        if ((await jobs()).length) await runNextJob();
+        expect(calls).toBe(stop === 'the worker shutting down' ? 2 : 1);
+      });
+    }
+
+    test('a worker already stopping when it claims a job starts no model call', async () => {
+      const page = await queuedPage('notes/stop-before-start');
+      expect((await runNextJob({ shutdown: AbortSignal.abort(new Error('shutdown')) })).error?.message).toContain('stopped before the extraction started');
+      expect(calls).toBe(0);
+      expect((await coverage(page.id)).outcome).toBe('pending');
     });
 
     test('a job a remote publish queued compares facts as a remote caller, so a hidden private fact neither blocks nor names itself', async () => {

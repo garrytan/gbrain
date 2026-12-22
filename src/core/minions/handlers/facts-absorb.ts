@@ -245,20 +245,25 @@ async function assertLegacySourceWriter(engine: BrainEngine, sourceId: string, r
 /** How long a stopping worker lets a model call finish before it is cancelled; the worker itself waits 30 s, an isolated child 25 s. */
 export const FACTS_SHUTDOWN_GRACE_MS = 20_000;
 
+/** Whether this worker is stopping, as opposed to this one job being cancelled or having lost its lock. */
+function ownWorkerShutdown(job: MinionJobContext): boolean {
+  return job.shutdownSignal?.aborted === true && job.workerStopping?.() !== false;
+}
+
 /**
  * #13122: a stopping worker aborts only `shutdownSignal`, so a longer call would still be running when the process exits and
  * its page would be held as an unexplained drop. This cancels it in time to record why, and hands the job back unattempted.
  */
 async function withShutdownGrace<T>(job: MinionJobContext, graceMs: number, run: (job: MinionJobContext) => Promise<T>): Promise<T> {
+  if (job.shutdownSignal?.aborted) throw new JobDeferredError('shutdown', 'the worker stopped before the extraction started', 0);
   const stop = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const onShutdown = (): void => { timer = setTimeout(() => stop.abort(new Error('shutdown')), graceMs); };
-  if (job.shutdownSignal?.aborted) onShutdown();
-  else job.shutdownSignal?.addEventListener('abort', onShutdown, { once: true });
+  job.shutdownSignal?.addEventListener('abort', onShutdown, { once: true });
   try {
-    return await run(Object.create(job, { signal: { value: AbortSignal.any([job.signal, stop.signal]), enumerable: true } }) as MinionJobContext);
+    return await run(Object.create(job, { signal: { value: job.signal ? AbortSignal.any([job.signal, stop.signal]) : stop.signal, enumerable: true } }) as MinionJobContext);
   } catch (err) {
-    if (stop.signal.aborted && !job.signal.aborted) throw new JobDeferredError('shutdown', 'the worker stopped during the extraction', 0, { cause: err });
+    if (stop.signal.aborted && !job.signal?.aborted && ownWorkerShutdown(job)) throw new JobDeferredError('shutdown', 'the worker stopped during the extraction', 0, { cause: err });
     throw err;
   } finally {
     clearTimeout(timer);
@@ -334,6 +339,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine, opts: { shutdownGrac
         leaseMs: DEFAULT_IN_FLIGHT_LEASE_MS,
         allowSameOwnerTakeover: (attemptsStartedForJob(job) ?? (job.attempts_made + 1)) > 1 || job.attempts_made > 0,
         authorityRequestId: typeof job.data.persistence_request_id === 'string' ? job.data.persistence_request_id : null,
+        ...(typeof job.data.persistence_request_id === 'string' ? {} : { offer: { visibility, notabilityFilter, remoteWrite: job.data.remote_write === true } }),
       }).catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
       if (claim) {
         if (claim.action === 'skip_lease_active') {
@@ -494,7 +500,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine, opts: { shutdownGrac
           const retryDelayMs = Math.min(3_600_000, 60_000 * Math.pow(2, Math.min(priorConsecutiveFailures, 6)));
           await recordCoverageSafe({
             pageId, attemptId, readRevision, policyHash, outcome: 'failed',
-            errorCode: postDispatchAbortCode(claimedRow, job.shutdownSignal?.aborted === true), retryDelayMs, budgetDelta: 1, preserveDispatchedAt: true,
+            errorCode: postDispatchAbortCode(claimedRow, ownWorkerShutdown(job)), retryDelayMs, budgetDelta: 1, preserveDispatchedAt: true,
           });
         } else {
           await recordCoverageSafe({ pageId, attemptId, readRevision, policyHash, outcome: 'deferred', errorCode: 'aborted', retryDelayMs: 5_000 });
@@ -549,7 +555,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine, opts: { shutdownGrac
       if (!coverageRecorded) {
         await recordFactsAbsorbCatchCoverage(recordCoverageSafe, {
           err, pageId, attemptId, readRevision, policyHash, segmented, llmDispatched, extractionCompleted,
-          aborted: job.signal?.aborted === true, postDispatchAbortCode: postDispatchAbortCode(claimedRow, job.signal?.aborted === true && job.shutdownSignal?.aborted === true),
+          aborted: job.signal?.aborted === true, postDispatchAbortCode: postDispatchAbortCode(claimedRow, job.signal?.aborted === true && ownWorkerShutdown(job)),
           priorConsecutiveFailures,
         });
       }

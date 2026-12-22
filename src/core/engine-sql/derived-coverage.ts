@@ -28,6 +28,7 @@ import {
   type DerivedCoverageRow,
   type DerivedCoverageWritePolicy,
   type DerivedPipeline,
+  type FactsOffer,
   type LeaseScopeFence,
   type LockedPageSnapshot,
   type MarkPendingResult,
@@ -230,6 +231,7 @@ export async function markDerivedPendingSql(
     authorityRequestId?: string | null;
     writePolicy?: DerivedCoverageWritePolicy | null;
     resurrected?: boolean;
+    onlyIfUnoffered?: boolean;
     inTransaction?: boolean;
     lockedPage?: LockedPageSnapshot;
   },
@@ -348,6 +350,7 @@ export async function claimDerivedCoverageLeaseSql(
     leaseMs?: number;
     idempotencyKey?: string;
     allowSameOwnerTakeover?: boolean;
+    offer?: FactsOffer;
   },
 ): Promise<ClaimLeaseResult> {
   const pipeline = params.pipeline ?? 'facts_backstop';

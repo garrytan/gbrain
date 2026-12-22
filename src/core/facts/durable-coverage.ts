@@ -30,6 +30,7 @@ import {
   isMissingDerivedCoverageSchemaError,
   markDerivedDispatchedSql,
   markDerivedPendingSql,
+  offerCoversBody,
   probeCutCFactsReceiptsSql,
   readDerivedCoverageRowSql,
   readFactsCoverageHealthSql,
@@ -43,6 +44,7 @@ import {
   type DerivedCoverageRow,
   type DerivedCoverageWritePolicy,
   type DueDerivedPageRow,
+  type FactsOffer,
   type LeaseScopeFence,
   type LockedPageSnapshot,
   type RecordOutcomeResult,
@@ -290,6 +292,7 @@ export interface UnmanagedPendingTarget {
   pageId: number;
   revision: string;
   segmented: boolean;
+  offer?: FactsOffer;
 }
 
 export async function markUnmanagedInProcessFactsPending(
@@ -338,7 +341,8 @@ export async function markUnmanagedInProcessFactsPending(
   });
   if (marked.noopAdvanced) return { unmanaged: null, skipReason: 'body_unchanged', policyHash: effectivePolicyHash };
   if (marked.held) return { unmanaged: null, skipReason: 'held', policyHash: effectivePolicyHash };
-  return { unmanaged: { pageId, revision: snap.revision, segmented }, skipReason: null, policyHash: effectivePolicyHash };
+  const offer = { visibility: params.visibility, notabilityFilter: params.notabilityFilter, remoteWrite: params.remote };
+  return { unmanaged: { pageId, revision: snap.revision, segmented, offer }, skipReason: null, policyHash: effectivePolicyHash };
 }
 
 /**
@@ -388,6 +392,7 @@ export async function claimAndReconcileFactsAttempt(
     maxFailureBudget?: number;
     allowSameOwnerTakeover?: boolean;
     authorityRequestId?: string | null;
+    offer?: FactsOffer;
   },
 ): Promise<FactsClaimAction> {
   const maxFailureBudget = params.maxFailureBudget ?? DEFAULT_MAX_FAILURE_BUDGET;
@@ -401,6 +406,7 @@ export async function claimAndReconcileFactsAttempt(
     owner: params.owner,
     leaseMs: params.leaseMs ?? DEFAULT_IN_FLIGHT_LEASE_MS,
     allowSameOwnerTakeover: params.allowSameOwnerTakeover,
+    offer: params.offer,
   });
 
   if (!claim.claimed) {
@@ -691,6 +697,7 @@ export async function runInProcessQueuedExtractionWithCoverage(
     bodySha256: params.queuedBodySha256,
     bodySha256Candidates: params.queuedBodySha256Candidates ?? null,
     owner: `inproc:${process.pid}`,
+    offer: params.unmanaged.offer,
   }).catch((err) => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
 
   if (claim && claim.action !== 'proceed') return;
@@ -1075,26 +1082,45 @@ export async function reconcileDueFactsPages(
         remoteWrite = auth.remoteWrite;
       }
 
+      const originKind = normalizeFactsOriginKind(row.write_policy?.origin_kind);
+      const notabilityFilter = row.write_policy?.notability_filter ?? 'all';
+      const sessionKey = row.write_policy?.session_key ?? `put_page:${row.slug}`;
+      let visibility: string = row.write_policy?.visibility === 'world' ? 'world' : (row.write_policy?.visibility ?? defaultVisibility);
+      if (!managed && row.write_policy) {
+        const segmented = isSegmentedPage(snap.page);
+        const extractableHash = segmented ? null : computeExtractableContentHash((await inlineRegions(engine, row.page_id)).truth);
+        const bodyGeneration = segmented ? (snap.bodyGeneration ?? null) : null;
+        if (!offerCoversBody(row.write_policy, { revision: snap.revision, extractableHash, bodyGeneration })) {
+          // #13122: nobody offered this body (a sync with --no-extract stored it), so the earlier offer's `world` does not
+          // cover it. Offer it now under the narrower of that policy and today's default.
+          if (defaultVisibility !== 'world') visibility = 'private';
+          await markDerivedPendingSql(engine, {
+            pageId: row.page_id,
+            revision: snap.revision,
+            extractableHash,
+            bodyGeneration,
+            policyHash: computeFactsPolicyHash({ notabilityFilter, visibility, originKind, page: snap.page }),
+            writePolicy: { origin_kind: originKind, notability_filter: notabilityFilter, visibility, remote_write: remoteWrite, session_key: sessionKey },
+            onlyIfUnoffered: true,
+          });
+        }
+      }
+
       const reconcileKey = `derived-facts-reconcile:${row.page_id}:${row.knowledge_revision}`;
       await clearTerminalReconcileIdempotencyKeySql(engine, reconcileKey);
 
-      const originKind = normalizeFactsOriginKind(row.write_policy?.origin_kind);
-      const visibility = row.write_policy?.visibility === 'world' ? 'world' : (row.write_policy?.visibility ?? defaultVisibility);
-      const notabilityFilter = row.write_policy?.notability_filter ?? 'all';
       await queue.add(
         'facts-absorb',
         {
           slug: row.slug,
           sourceId: row.source_id,
           source: originKind,
-          sessionId: row.write_policy?.session_key ?? `put_page:${row.slug}`,
+          sessionId: sessionKey,
           notabilityFilter,
           visibility,
           page_id: row.page_id,
           revision: row.knowledge_revision,
-          ...(persistenceRequestId ? { persistence_request_id: persistenceRequestId }
-            : isSegmentedPage(snap.page) ? { body_generation: snap.bodyGeneration ?? undefined }
-              : { extractable_hash: computeExtractableContentHash(snap.page.compiled_truth) }),
+          ...(persistenceRequestId ? { persistence_request_id: persistenceRequestId } : {}),
           ...(remoteWrite ? { remote_write: true } : {}),
         },
         {

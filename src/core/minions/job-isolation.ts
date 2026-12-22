@@ -178,6 +178,11 @@ export function reconstructHandlerError(o: Extract<ChildOutcome, { outcome: 'err
   return err;
 }
 
+/** Exists beside the outcome file while the worker itself is stopping; the child's SIGTERM alone does not say why. */
+export function workerShutdownMarker(resultPath: string): string {
+  return `${resultPath}.worker-shutdown`;
+}
+
 /** Child-side: atomic outcome write (tmp + rename on the same filesystem). */
 export function writeChildOutcomeFile(path: string, outcome: ChildOutcome): void {
   const tmp = `${path}.tmp`;
