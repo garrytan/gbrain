@@ -11,9 +11,10 @@ import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'b
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { findBacklinkGaps } from '../src/commands/backlinks.ts';
 import { runExtractCore } from '../src/commands/extract.ts';
+import { collectSyncableFiles } from '../src/commands/import.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { runCycle, runPhaseBacklinks } from '../src/core/cycle.ts';
 import { extractTakesFromFs } from '../src/core/cycle/extract-takes.ts';
@@ -368,6 +369,42 @@ for (const backend of testBackends()) {
       });
     }, 120_000);
 
+    testChmod("control: a folder ignored only until the operator's own Git settings apply stops sync, since import reads it", async () => {
+      const b = await brain(), home = join(work, `home-${seq}`);
+      mkdirSync(join(home, 'git'), { recursive: true });
+      writeFileSync(join(home, 'git', 'ignore'), 'data/\n');
+      mkdirSync(join(b.repo, 'data'));
+      writeFileSync(join(b.repo, 'data', 'dana-example.md'), page('Dana Example', 'A synthetic note.'));
+      b.lock('data');
+      await withEnv({ XDG_CONFIG_HOME: home, HOME: home }, async () => {
+        expect(pagelessReason(b.repo, 'data')).toBe('ignored by Git');
+        writeFileSync(join(home, '.gitconfig'), '[core]\n\texcludesFile = /dev/null\n');
+        expect(pagelessReason(b.repo, 'data')).toBeNull();
+        await expectStops(b, null);
+        chmodSync(join(b.repo, 'data'), 0o755);
+        expect((await b.sync()).outcome).toEqual(['first_sync', null, b.first]);
+        expect(await engine.getPage('data/dana-example', { sourceId: b.sourceId })).not.toBeNull();
+      });
+    }, 120_000);
+
+    test('Git ignoring a folder means what import leaves out, wherever the rule is written', async () => {
+      const b = await brain('root-rule/\n'), home = join(work, `home-${seq}`), folders = ['root-rule', 'global-rule', 'exclude-rule', 'nested/rule', 'nested/kept', 'star', 'plain'];
+      mkdirSync(join(home, 'git'), { recursive: true });
+      writeFileSync(join(home, 'git', 'ignore'), 'global-rule/\n');
+      mkdirSync(join(b.repo, '.git', 'info'), { recursive: true });
+      writeFileSync(join(b.repo, '.git', 'info', 'exclude'), 'exclude-rule/\nkept/\nstar/*\n!star/dana-example.md\n');
+      for (const folder of folders) {
+        mkdirSync(join(b.repo, folder), { recursive: true });
+        writeFileSync(join(b.repo, folder, 'dana-example.md'), page('Dana Example', 'A synthetic note.'));
+      }
+      writeFileSync(join(b.repo, 'nested', '.gitignore'), 'rule/\n!kept/\n');
+      await withEnv({ XDG_CONFIG_HOME: home, HOME: home }, async () => {
+        const imported = collectSyncableFiles(b.repo).map(file => relative(b.repo, dirname(file)));
+        expect(folders.filter(folder => pagelessReason(b.repo, folder) === null)).toEqual(folders.filter(folder => imported.includes(folder)));
+        expect(folders.filter(folder => imported.includes(folder))).toEqual(['nested/kept', 'star', 'plain']);
+      });
+    }, 120_000);
+
     testChmod('control: a committed page counts whatever the case or accent form of its folder name, and no other page does', async () => {
       const KELVIN = '\u212Ait'; // lower-cases to "kit"
       const b = await brain(`équipe/\n${'équipe/'.normalize('NFD')}\nkit/\nstraße/\n数据库/\n`);
@@ -509,6 +546,21 @@ for (const backend of testBackends()) {
         expect(() => assertNoPhysicalRootOverlap(b.repo)).toThrow(`This account cannot open ${folder} (EACCES)`);
         for (const path of locked.splice(0)) chmodSync(path, 0o755);
         rmSync(join(b.repo, folder.split('/')[0]!), { recursive: true });
+      }
+    }, 120_000);
+
+    testChmod("control: sources add stops at a volume folder that only its name gives away, since another brain's checkout can be inside", async () => {
+      const b = await brain();
+      for (const [platform, folder] of [['darwin', '.TemporaryItems'], ['darwin', '.Trashes'], ['win32', 'System Volume Information']] as const) {
+        _setVolumeRootProbeForTests(dir => dir === b.repo, () => platform === 'win32', platform);
+        b.lock(folder);
+        expect([folder, pagelessReason(b.repo, folder)]).toEqual([folder, 'volume system folder']);
+        expect(() => assertNoPhysicalRootOverlap(b.repo)).toThrow(`This account cannot open ${folder} (EACCES)`);
+        if (platform === 'darwin') {
+          _setVolumeRootProbeForTests(dir => dir === b.repo, () => true, platform);
+          expect(() => assertNoPhysicalRootOverlap(b.repo)).not.toThrow();
+        }
+        for (const path of locked.splice(0)) { chmodSync(path, 0o755); rmSync(path, { recursive: true }); }
       }
     }, 120_000);
 

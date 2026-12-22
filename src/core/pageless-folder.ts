@@ -10,7 +10,7 @@ import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep 
 import type { UncheckablePath } from '../commands/sync/uncheckable.ts';
 import { serr } from './console-prefix.ts';
 import type { BrainEngine } from './engine.ts';
-import { gitIgnoresDir } from './git-ignored-dir.ts';
+import { gitIgnoresDir, operatorIgnores } from './git-ignored-dir.ts';
 import { hardenedGitSync, unbornHead } from './hardened-git.ts';
 import { sourceGitScope } from './markdown.ts';
 import { relativeEscapesRoot } from './path-confine.ts';
@@ -58,6 +58,14 @@ export function isVolumeSystemFolder(root: string, relPath: string): boolean {
   return (byName || ['lost+found', ...MACOS_VOLUME_FOLDERS, ...WINDOWS_VOLUME_FOLDERS].includes(name) && volumeProbe.owned(directory)) && volumeProbe.root(parent);
 }
 
+/**
+ * `isVolumeSystemFolder` for a caller that needs proof rather than a likely name: the owner must say so on every platform,
+ * and on Windows, where Node reports no owner, nothing does.
+ */
+export const isProvenSystemFolder = (root: string, relPath: string): boolean =>
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- relPath was listed by the caller's own walk below root; the joined path is only stat'ed
+  volumeProbe.platform !== 'win32' && isVolumeSystemFolder(root, relPath) && volumeProbe.owned(resolve(root, relPath));
+
 /** One spelling for a name in any letter case and accent form, wider than Git's own case folding, which knows only ASCII. Three steps, because `ẞ` and `ß` meet only in `ss`. */
 const folded = (path: string) => path.replace(/\\/g, '/').normalize('NFC').toLowerCase().toUpperCase().toLowerCase().normalize('NFC');
 
@@ -70,13 +78,16 @@ function committedPaths(root: string): string[] | null {
   return [...names(index.stdout), ...(head.ok ? names(head.stdout).map(entry => entry.slice(entry.indexOf('\t') + 1)) : [])].map(folded);
 }
 
-/** Whether Git ignores `path`, or null when it cannot say. */
+/** Whether Git ignores `path` by the repository's own settings, or null when it cannot say. */
 function ignoredByGit(root: string, path: string): boolean | null {
   const check = hardenedGitSync(root, ['check-ignore', '--', `./${path}`], GIT_LIMITS);
   return check.ok ? true : check.reason === 'exit' && check.status === 1 ? false : null;
 }
 
-/** Import walks all of a source that Git ignores itself. It asks with the operator's own Git settings (a global ignore file), so ask that way too. */
+/** Whether every reader leaves `path` out: import lists files with the operator's own Git settings, managed discovery without them, and the two can disagree. */
+const ignoredByEveryReader = (root: string, path: string) => ignoredByGit(root, path) === true && operatorIgnores(root, `./${path}`);
+
+/** Import walks all of a source that Git ignores itself, by either settings. */
 function importReadsIgnoreRules(root: string, scope: string): boolean {
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- scope is the source's registered folder; Git only reads its ignore rules
   return ignoredByGit(root, scope) === false && !gitIgnoresDir(resolve(root, scope));
@@ -92,7 +103,7 @@ export function pagelessReason(root: string, relPath: string, opts: { includeGit
   const path = slashed(relPath);
   if (!path || path === '.') return null;
   const reason = isVolumeSystemFolder(root, path) ? 'volume system folder'
-    : !opts.includeGitignored && ignoredByGit(root, path) === true && importReadsIgnoreRules(root, opts.scope || '.') ? 'ignored by Git' : null;
+    : !opts.includeGitignored && ignoredByEveryReader(root, path) && importReadsIgnoreRules(root, opts.scope || '.') ? 'ignored by Git' : null;
   if (!reason) return null;
   const names = committed(), folder = folded(path);
   return names && !names.some(name => name === folder || name.startsWith(`${folder}/`)) ? reason : null;
