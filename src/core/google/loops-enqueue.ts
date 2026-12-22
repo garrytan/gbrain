@@ -152,6 +152,18 @@ export async function enqueueLoopsExtraction(deps: GoogleSyncDeps): Promise<Loop
   }
 }
 
+/** Removes the queued `loops_extract` jobs of pages whose thread no longer qualifies for a page, so the model does not read them. */
+export async function dropQueuedLoopsExtraction(deps: GoogleSyncDeps, slugs: string[]): Promise<void> {
+  const { LOOPS_EXTRACT_JOB } = await import('./loops-extract.ts');
+  const jobs = await deps.engine.executeRaw<{ id: number }>(
+    `SELECT id FROM minion_jobs WHERE name = $1 AND status IN ('waiting', 'delayed', 'active') AND data->>'sourceId' = $2 AND data->>'slug' = ANY($3::text[])`,
+    [LOOPS_EXTRACT_JOB, deps.sourceId, slugs]);
+  if (jobs.length === 0) return;
+  const { MinionQueue } = await import('../minions/queue.ts');
+  const queue = new MinionQueue(deps.engine);
+  for (const { id } of jobs) { await queue.cancelJob(Number(id)); await queue.removeJob(Number(id)); }
+}
+
 /** Loop detection hook — wired to loop-detect.ts (Phase 4); tolerant when absent. */
 export async function applyLoopDetection(
   deps: GoogleSyncDeps,

@@ -688,7 +688,7 @@ With tiers on, threads are sorted before anything is written:
 |---|---|---|
 | `full` | You wrote in it, a message is starred or important, or someone in it has a person page | A normal email page |
 | `record` | Other mail that is not bulk | A searchable page with `facts_backstop: false`, `extract_atoms: false` and `conversation_parseable: false`; no model reads it |
-| none | You never wrote and every other message is bulk (promotions, social and forum categories, mail gbrain.io marks automated, noise senders, mail to more than five people from a sender with no person page) | No page |
+| none | You never wrote and every other message is bulk (promotions, social and forum categories, mail gbrain.io marks automated, noise senders, mail to more than five people from a sender with no person page) | No new page. A page saved earlier stays as it is while all of its messages are still in Gmail |
 | `private` | Someone in it is on the private-senders list | An owner-only page (`visibility: private`), embedded like other private pages, never read by a model |
 
 The private-senders file holds one address or `@domain` per line (`#` starts
