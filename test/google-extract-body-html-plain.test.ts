@@ -1,7 +1,7 @@
-import { expect, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 
 import { extractBody } from '../src/core/google/google-clients.ts';
-import { htmlToText } from '../src/core/google/google-render.ts';
+import { htmlToText, trimQuotedReply } from '../src/core/google/google-render.ts';
 
 const b64url = (s: string): string => Buffer.from(s, 'utf-8').toString('base64url');
 
@@ -22,4 +22,40 @@ test('a genuine plain part is kept as plain text', () => {
     ],
   });
   expect(out).toEqual({ text: 'plain body wins', isHtml: false });
+});
+
+describe('a body split around attachments keeps every piece (#13077)', () => {
+  const plain = (text: string) => ({ mimeType: 'text/plain', body: { data: b64url(text) } });
+  const html = (text: string) => ({ mimeType: 'text/html', body: { data: b64url(`<html><body><p>${text}</p></body></html>`) } });
+  const tree = (kind: string, ...parts: object[]) => ({ mimeType: `multipart/${kind}`, parts });
+  const image = { mimeType: 'image/png', filename: 'chart.png', headers: [{ name: 'Content-Disposition', value: 'inline; filename="chart.png"' }], body: { attachmentId: 'att-1', size: 2048 } };
+  const read = (part: object) => {
+    const out = extractBody(part as never);
+    return trimQuotedReply(out.isHtml ? htmlToText(out.text, true) : out.text);
+  };
+  const header = 'On Mon, Dec 21, 2026 at 10:00 AM Alice Example <alice@example.invalid> wrote:';
+  const rich = (text: string) => ({ mimeType: 'text/html', body: { data: b64url(text) } });
+
+  test.each<[string, object, string]>([
+    ['plain text around an image', tree('mixed', plain('Before.'), image, plain('After.')), 'Before.\nAfter.'],
+    ['HTML around an image', tree('mixed', html('Before.'), image, html('Middle.'), image, html('After.')), 'Before.\nMiddle.\nAfter.'],
+    ['alternatives around an image, each read once', tree('mixed', tree('alternative', plain('Before.'), html('Before.')), image, tree('alternative', plain('After.'), html('After.'))), 'Before.\nAfter.'],
+    ['HTML nested in an alternative is not stored twice', tree('alternative', html('Whole.'), tree('related', html('Whole.'), image)), 'Whole.'],
+    ['a plain version wins over a split HTML version', tree('alternative', plain('Before.\nAfter.'), tree('mixed', html('Before.'), image, html('After.'))), 'Before.\nAfter.'],
+    ['an HTML piece beside a plain one', tree('mixed', html('The offer is EUR 12,400.'), image, plain('List footer.')), 'The offer is EUR 12,400.\nList footer.'],
+    ['an alternative, then HTML only', tree('mixed', tree('alternative', plain('Before.'), html('Before.')), image, html('After.')), 'Before.\nAfter.'],
+    ['HTML documents labelled text/plain', tree('mixed', plain('<html><p>Before.</p></html>'), image, plain('<!doctype html><p>After.</p>')), 'Before.\nAfter.'],
+    ['a blank plain version gives way to the HTML one', tree('alternative', plain(' \r\n'), html('Whole.')), 'Whole.'],
+    ['an answer between quoted pieces', tree('mixed', rich(`<div>${header.replace('<', '&lt;').replace('>', '&gt;')}</div><blockquote type="cite">Is it signed?</blockquote><div>Yes.</div>`), image, rich('<blockquote type="cite">Price?</blockquote><div>EUR 12,400.</div>')), 'Yes.\nEUR 12,400.'],
+  ])('%s', (_name, part, expected) => {
+    expect(read(part)).toBe(expected);
+  });
+
+  test('attached messages, text files and delivery reports stay out of the body', () => {
+    expect(read(tree('mixed', plain('Own words.'),
+      { mimeType: 'message/rfc822', filename: '', parts: [plain('Attached old mail.')] },
+      { mimeType: 'message/delivery-status', parts: [plain('Status: 5.1.1')] },
+      { ...plain('File text.'), filename: 'notes.txt' },
+      { ...plain('Unnamed file text.'), headers: [{ name: 'Content-Disposition', value: 'attachment' }] }))).toBe('Own words.');
+  });
 });

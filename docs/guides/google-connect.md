@@ -487,6 +487,27 @@ deep backfill carries on. A thread that keeps failing is held (see
 source synced after its first sync; a source that has never synced stays idle
 until you run `gbrain sync --source <id>` once.
 
+### What an email page keeps
+
+Each message is stored as its sender's own words. Quoted text of the message
+being answered is left out, and answers written above, below or between the
+quoted lines are kept. When inline attachments split a message into several
+pieces, every piece is kept.
+
+A thread's messages share 500,000 bytes. When they need more, the longest ones
+are cut to one common length, never below 8,000 characters each. A cut message
+ends with `[truncated]`, its page has `thread_incomplete: true`, and the sync
+log and `messages_truncated` in the sync result count them.
+
+Some text is still left out: comments typed inside an Outlook
+`-----Original Message-----` block, and anything under a reply header when the
+mail program did not mark the quoted lines.
+
+A page is written when its thread is read, and a thread is read again only
+when it changes. Pages that an earlier version stored with missing text stay
+that way, also after `--full`, until a new message arrives on the thread. That
+sync reads the whole thread again.
+
 ### What runs on synced mail and calendar pages
 
 **Say to your agent:** *"Make sure my Gmail threads are checked for open loops

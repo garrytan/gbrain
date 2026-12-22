@@ -15,6 +15,7 @@ import { renderAttachmentInspection, threadAttachmentReceipts } from './attachme
 
 import { emailCitation } from '../output/scaffold.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
+import { truncateUtf8 } from '../text-safe.ts';
 import { speakerOwnerFromTurns, type SpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 import { BUILTIN_PATTERNS, cleanSpeaker, EMAIL_THREAD_SPEAKER_CLEAN } from '../conversation-parser/builtins.ts';
 import { DEFAULT_CONTACTS_DIR, isExcludedGmailMessage, isUnsentGmailDraft, type CalendarEventData, type ContactData, type GmailMessageMeta, type GmailThreadData } from './types.ts';
@@ -156,23 +157,76 @@ const ENTITIES: Record<string, string> = {
   '&hellip;': '…',
 };
 
-export function htmlToText(html: string): string {
-  let t = html;
-  t = t.replace(/<(style|script|head)[\s\S]*?<\/\1>/gi, '');
-  t = t.replace(/<!--[\s\S]*?-->/g, '');
-  t = t.replace(/<br\s*\/?>/gi, '\n');
-  t = t.replace(/<\/(p|div|tr|li|h[1-6]|blockquote)>/gi, '\n');
-  t = t.replace(/<li[^>]*>/gi, '- ');
-  t = t.replace(/<[^>]+>/g, '');
+/** Marks a line that came from a mail client's quote block. A noncharacter, so no message text collides with it. */
+const HTML_QUOTE = '\uFDD0';
+const HTML_QUOTE_END = '\uFDD1';
+/** The quote blocks Gmail, Apple Mail, Thunderbird and Proton write. An indented paragraph is a blockquote too, and is the sender's. */
+const QUOTE_BLOCK_ATTRS = /gmail_quote|\btype\s*=\s*["']?cite|\bcite\s*=/i;
+
+/** `t` with `edit` applied up to the last `close`, past which no match can end: an unclosed opener never rescans the rest. */
+function upToLast(t: string, close: RegExp, edit: (head: string) => string): string {
+  let end = 0;
+  for (const m of t.matchAll(close)) end = m.index + m[0].length;
+  return end === 0 ? t : edit(t.slice(0, end)) + t.slice(end);
+}
+
+/** Puts HTML_QUOTE / HTML_QUOTE_END around the text of each quote block; a block nested in one belongs to it. */
+function markQuoteBlocks(html: string): string {
+  const open: boolean[] = [];
+  return html.replace(/<(\/?)blockquote([^>]*)>/gi, (tag: string, slash: string, attrs: string) => {
+    if (!slash) {
+      open.push(open.at(-1) === true || QUOTE_BLOCK_ATTRS.test(attrs));
+      return open.at(-1) ? HTML_QUOTE + tag : tag;
+    }
+    return open.pop() && !open.at(-1) ? tag + HTML_QUOTE_END : tag;
+  });
+}
+
+/** Moves the marks to line starts: a line is quoted when its text starts inside a quote block. */
+function quoteMarksToLines(text: string): string {
+  let quoted = false;
+  return text.split('\n').map((line) => {
+    const at = line.search(/[^\s\uFDD0\uFDD1]/);
+    for (const c of at < 0 ? line : line.slice(0, at)) quoted = c === HTML_QUOTE ? true : c === HTML_QUOTE_END ? false : quoted;
+    const mark = at >= 0 && quoted ? HTML_QUOTE : '';
+    for (const c of at < 0 ? '' : line.slice(at)) quoted = c === HTML_QUOTE ? true : c === HTML_QUOTE_END ? false : quoted;
+    return mark + line.replace(/[\uFDD0\uFDD1]/g, '');
+  }).join('\n');
+}
+
+const isBlank = (c: string | undefined): boolean => c === ' ' || c === '\t';
+
+/** `markQuotes` keeps which lines were quoted, for `trimQuotedReply` to read and remove. */
+export function htmlToText(html: string, markQuotes = false): string {
+  let t = markQuotes ? html.replace(/[\uFDD0\uFDD1]/g, '') : html;
+  for (const tag of ['style', 'script', 'head']) {
+    t = upToLast(t, new RegExp(`</${tag}>`, 'gi'), (head) => head.replace(new RegExp(`<${tag}[\\s\\S]*?</${tag}>`, 'gi'), ''));
+  }
+  t = upToLast(t, /-->/g, (head) => head.replace(/<!--[\s\S]*?-->/g, ''));
+  t = upToLast(t, />/g, (head) => {
+    let h = markQuotes ? markQuoteBlocks(head) : head;
+    h = h.replace(/<br\s*\/?>/gi, '\n');
+    h = h.replace(/<\/(p|div|tr|li|h[1-6]|blockquote)>/gi, '\n');
+    h = h.replace(/<li[^>]*>/gi, '- ');
+    return h.replace(/<[^>]+>/g, '');
+  });
   for (const [k, v] of Object.entries(ENTITIES)) t = t.replaceAll(k, v);
   t = t.replace(/&#(\d+);/g, (_m, d: string) => {
     const n = Number(d);
     return Number.isFinite(n) && n > 0 && n < 0x110000 ? String.fromCodePoint(n) : '';
   });
+  if (markQuotes) t = quoteMarksToLines(t);
   // Collapse whitespace: runs of blank lines → one; trailing spaces gone.
   t = t
     .split('\n')
-    .map((l) => l.replace(/[ \t]+$/g, '').replace(/^[ \t]+/g, ''))
+    .map((l) => {
+      const mark = l.startsWith(HTML_QUOTE) ? HTML_QUOTE : '';
+      let from = mark.length;
+      let to = l.length;
+      while (to > from && isBlank(l[to - 1])) to--;
+      while (from < to && isBlank(l[from])) from++;
+      return mark + l.slice(from, to);
+    })
     .join('\n');
   t = t.replace(/\n{3,}/g, '\n\n');
   return t.trim();
@@ -193,10 +247,22 @@ export function textAboveForward(text: string): string {
   return at < 0 ? text : lines.slice(0, at).join('\n');
 }
 
+const REPLY_HEADER = /^On .{4,80} wrote:$/;
+/** A mail client's reply header carries at least two of a date, a time and an address; "On page 3 the auditor wrote:" has none. */
+const CLIENT_HEADER_PARTS = [/\b(?:19|20)\d{2}\b|\d[/.-]\d{1,2}[/.-]\d/, /\d:\d{2}/, /\S@\S/];
+const ORIGINAL_MESSAGE = /^-{2,}\s*Original Message\s*-{2,}$/i;
+/** RFC 3676: the line a mail client puts above a signature, trailing space included. */
+const SIGNATURE_LINE = /^-- \r?$/;
+
+const unmarked = (text: string): string => text.replaceAll(HTML_QUOTE, '');
+const isQuoted = (line: string): boolean => line.startsWith(HTML_QUOTE) || line.trimStart().startsWith('>');
+
 /**
  * Trim quoted-reply tails: trailing '>'-quoted runs and the "On ... wrote:"
- * marker line and everything after it. Conservative — only the TAIL is cut,
- * inline quotes mid-message survive. A forward separator (Gmail, Apple Mail)
+ * marker line with the quote under it. The sender's own lines below or between
+ * the quoted ones are kept (#13075). Conservative: inline quotes mid-message
+ * survive, and an "On ... wrote:" line cuts only when a mail client wrote it
+ * or nothing but a quote follows. A forward separator (Gmail, Apple Mail)
  * before any reply marker keeps the whole body (#8719): forwarded content is
  * new to the brain, while a reply's quoted tail repeats a message of the thread.
  */
@@ -204,15 +270,21 @@ export function trimQuotedReply(text: string): string {
   const lines = text.split('\n');
   // Find the "On <date>, <name> wrote:" or Original Message marker.
   let cut = lines.length;
+  let own: string[] = [];
+  const lastQuoted = lines.findLastIndex(isQuoted);
+  const lastOwn = lines.findLastIndex((l) => l.trim() !== '' && !isQuoted(l));
   for (let i = 0; i < lines.length; i++) {
-    const l = lines[i].trim();
-    if (isForwardSeparator(l)) return text.trim();
-    if (/^On .{4,80} wrote:$/.test(l) || /^-{2,}\s*Original Message\s*-{2,}$/i.test(l)) {
-      cut = i;
-      break;
-    }
+    const l = unmarked(lines[i]).trim();
+    if (isForwardSeparator(l)) return unmarked(text).trim();
+    if (ORIGINAL_MESSAGE.test(l)) { cut = i; break; }
+    if (!REPLY_HEADER.test(l)) continue;
+    const onlyQuoteFollows = lastQuoted > i && lastOwn <= i;
+    if (!onlyQuoteFollows && CLIENT_HEADER_PARTS.filter((part) => part.test(l)).length < 2) continue;
+    cut = i;
+    if (lastQuoted > i) own = ownLinesBelowHeader(lines.slice(i + 1));
+    break;
   }
-  let trimmed = lines.slice(0, cut);
+  let trimmed = lines.slice(0, cut).map(unmarked);
   // Drop a trailing run of quoted lines (and blanks between them).
   let end = trimmed.length;
   while (end > 0) {
@@ -221,7 +293,62 @@ export function trimQuotedReply(text: string): string {
     else break;
   }
   trimmed = trimmed.slice(0, end);
-  return trimmed.join('\n').trim();
+  if (trimmed.length > 0 && own.length > 0) own = ['', ...dropLeadingSignature(own)];
+  return [...trimmed, ...own].join('\n').trim();
+}
+
+/**
+ * The unquoted lines under a reply header whose quote is marked, blank runs
+ * folded. With no marked line the client did not mark its quote, so the whole
+ * tail reads as one. A nested Original Message block still ends the reply.
+ */
+function ownLinesBelowHeader(tail: string[]): string[] {
+  const own: string[] = [];
+  for (const line of tail) {
+    if (isQuoted(line)) continue;
+    if (ORIGINAL_MESSAGE.test(line.trim())) break;
+    if (line.trim() === '' && (own.at(-1) ?? '').trim() === '') continue;
+    own.push(line);
+  }
+  return own;
+}
+
+/** Gmail puts the signature of a reply written above the quote below that quote. */
+function dropLeadingSignature(own: string[]): string[] {
+  if (!SIGNATURE_LINE.test(own[0] ?? '')) return own;
+  const end = own.findIndex((l) => l.trim() === '');
+  return end < 0 ? [] : own.slice(end + 1);
+}
+
+// ── Message length ───────────────────────────────────────────────────────────
+
+/**
+ * What all message bodies of one thread page share, in UTF-8 bytes. A page
+ * over 1 MiB is stored in segments, which an unmanaged Google source cannot
+ * rewrite, so later replies on that thread would be refused.
+ */
+export const THREAD_BODY_BYTES = 500_000;
+/** A message keeps at least this much whatever its thread holds. */
+export const MESSAGE_MIN_CHARS = 8_000;
+
+/** Cuts the longest messages of a thread to one common length that fits THREAD_BODY_BYTES, and marks each one it cuts. */
+export function fitThreadBodies(messages: GmailMessageMeta[]): void {
+  const fits = (cap: number): boolean => {
+    let bytes = 0;
+    for (const m of messages) bytes += Buffer.byteLength(m.bodyText.length > cap ? m.bodyText.slice(0, cap) : m.bodyText);
+    return bytes <= THREAD_BODY_BYTES;
+  };
+  if (fits(Infinity)) return;
+  let cap = MESSAGE_MIN_CHARS;
+  for (let over = THREAD_BODY_BYTES + 1; over - cap > 1;) {
+    const mid = (cap + over) >> 1;
+    if (fits(mid)) cap = mid; else over = mid;
+  }
+  for (const m of messages) {
+    if (m.bodyText.length <= cap) continue;
+    m.bodyText = truncateUtf8(m.bodyText, cap) + '\n[truncated]';
+    m.bodyTruncated = true;
+  }
 }
 
 // ── Thread page ──────────────────────────────────────────────────────────────

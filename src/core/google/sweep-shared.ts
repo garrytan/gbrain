@@ -132,6 +132,8 @@ export interface GoogleSyncSummary {
   /** #5012: reply-owed loops the detector withheld this sweep, by reason (counts only). */
   loopsWithheld: Record<string, number>;
   failedFiles: number;
+  /** #13269: ids of messages this sweep stored cut to fit their thread page. */
+  truncatedMessages?: Set<string>;
   /** GST-3452: the sweep stopped at a provider usage or rate limit; the run still ends partial. */
   limitStopped?: boolean;
   /** GST-3452: items that failed on that limit (each also counted in failedFiles). */

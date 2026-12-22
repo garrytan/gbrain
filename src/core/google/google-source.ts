@@ -397,6 +397,12 @@ export const GMAIL_PENDING_MAX_BYTES = 64 * 1024;
 export const gmailPendingCap = { ids: GMAIL_PENDING_MAX_IDS, bytes: GMAIL_PENDING_MAX_BYTES };
 const fitsPendingCap = (ids: readonly string[]) => ids.length <= gmailPendingCap.ids && Buffer.byteLength(JSON.stringify(ids)) <= gmailPendingCap.bytes;
 
+/** Records the messages of a stored thread page that are cut to fit it (#13269). */
+function countTruncated(summary: GoogleSyncSummary, thread: GmailThreadData | null | undefined, slug: string | null | undefined): void {
+  if (!slug) return;
+  for (const m of thread?.messages ?? []) if (m.bodyTruncated) (summary.truncatedMessages ??= new Set()).add(m.id);
+}
+
 type WalkOutcome = 'done' | 'failed' | 'aborted' | 'more';
 
 interface GmailSweep {
@@ -432,9 +438,10 @@ async function attemptThread(g: GmailSweep, tid: string, version: string | null,
     g.deps.tick(`thread ${tid} unchanged`);
     return { kind: 'landed', newestMs: known.ms };
   }
-  const seen: { thread?: GmailThreadData } = {};
+  const seen: { thread?: GmailThreadData; slug?: string | null } = {};
   try {
     const thread = await processThread(g.deps, g.gmail, tid, g.activePack, g.summary, g.countedSlugs, seen, cutoffMs);
+    countTruncated(g.summary, thread, seen.slug);
     g.holds.succeed(tid);
     const last = thread?.messages[thread.messages.length - 1];
     const newestMs = last?.internalDateMs ?? 0;
@@ -819,6 +826,7 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
       failure = e instanceof Error ? e.message : String(e);
       continue;
     }
+    countTruncated(g.summary, seen.thread, seen.slug);
     if (typeof seen.slug !== 'string') {
       if (seen.excludedSettled) {
         deps.log(`[google] thread ${tid} no longer renders after excluding draft/trash/spam; removed stale page(s) while re-tiering as private`);
@@ -877,7 +885,9 @@ async function settleGraceHolds(g: GmailSweep, cutoffMs: number): Promise<'abort
   const settled = await settleDueGraceHolds({ engine: deps.engine, sourceId: deps.sourceId, state, log: deps.log, signal: deps.opts.signal,
     exclusion: deps.exclusion, processed: deps.processedThreads, refetch: async (tid) => {
       try {
-        const thread = await processThread(deps, g.gmail, tid, g.activePack, g.summary, g.countedSlugs);
+        const seen: { slug?: string | null } = {};
+        const thread = await processThread(deps, g.gmail, tid, g.activePack, g.summary, g.countedSlugs, seen);
+        countTruncated(g.summary, thread, seen.slug);
         if (thread && thread.messages.length === 0 && (thread.excludedMessageCount ?? 0) === 0) return 'failed';
         return 'ok';
       } catch (e) {
@@ -1434,6 +1444,8 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
     if (activeServices.includes('gmail')) {
       log(`[google] attachment inspection (this sweep only): ${Object.entries(summary.attachmentInspection).map(([state, count]) => `${state}=${count}`).join(' ') || 'no messages inspected'}; historical completeness is not established by incremental sync.`);
     }
+    const truncated = summary.truncatedMessages?.size ?? 0;
+    if (truncated > 0) log(`[google] ${truncated} message(s) were too long for their thread page and are stored cut; each ends with [truncated] and its page has thread_incomplete: true`);
     return {
       status:
         summary.status === 'partial'
@@ -1455,6 +1467,7 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
       ...(summary.failedFiles > 0 ? { failedFiles: summary.failedFiles } : {}),
       ...(stoppedOnUsageLimit && !holds.summary().held ? { stopped_on: 'usage_limit' as const } : {}),
       ...(summary.status === 'partial' && summary.partialCauses?.length ? { partial_causes: summary.partialCauses } : {}),
+      ...(truncated > 0 ? { messages_truncated: truncated } : {}),
       ...(loopsEnqueue ? { loops_enqueue: loopsEnqueue } : {}),
       ...connectorHoldsResult(sourceId, holds.summary()),
     };

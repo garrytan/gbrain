@@ -1037,6 +1037,19 @@ describe('#10514 thread re-extraction retires prior open commitment and decision
     expect(rows[0]!.status).toBe('open');
   });
 
+  test('one very long message does not push its opening or the message before it out of the judge window (#13269)', async () => {
+    const slug = 'emails/th-long-13269';
+    const heading = (name: string) => `## ${name} · 2026-08-25 10:00\n\n`;
+    await engine.putPage(slug, { type: 'email', title: 'Lease', compiled_truth: `# Lease\n\n${heading('Alice Example')}Please send the lease.\n\n${heading('Bob Example')}I will sign on Monday.\n${'Pasted clause.\n'.repeat(3_000)}LAST CLAUSE.\n`, frontmatter: { thread_id: 'th-long-13269', date: '2026-08-25T10:00:00Z' } }, { sourceId: SRC });
+    chatImpl = async () => ({ text: JSON.stringify({ commitments: [], decisions_pending: [] }), stopReason: 'end' });
+    await runLoopsExtract(engine, { slug, sourceId: SRC });
+    const prompt = lastChatReq!.messages![0]!.content;
+    expect(prompt).toContain('Please send the lease.');
+    expect(prompt).toContain('I will sign on Monday.');
+    expect(prompt).toContain('[truncated]');
+    expect(prompt.length).toBeLessThan(12_500);
+  });
+
   test('skips supersession when a newer page revision lands while the LLM call is in flight', async () => {
     const threadId = 'th-race-10514';
     const slug = 'emails/th-race-10514';

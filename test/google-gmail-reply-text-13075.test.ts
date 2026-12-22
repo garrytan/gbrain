@@ -1,0 +1,267 @@
+/**
+ * #13075, #13077 and #13269: what a sender wrote survives Gmail ingestion when it
+ * sits below or between quoted lines, after an inline attachment, or in a long message, through both the Gmail
+ * API reader and the gbrain.io reader.
+ *
+ * Value: protects=a sender's own words below a quote, between quoted questions, after an ordinary "On ... wrote:" sentence and past 8,000 characters reach the thread page, and any cut is marked on the page and counted in the sync result; fails_when=trimQuotedReply drops unquoted lines under a reply header, a body is cut without [truncated], or a thread page grows past what an unmanaged source can rewrite; why_new=existing tests pin only top-posted replies and the 8,000 cap; seam=fetchImpl and gbrainioRunner.run; no_claim=mail already synced is not re-read, live Google or gbrain.io
+ *
+ * Synthetic mail only.
+ */
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
+import { fitThreadBodies, htmlToText, MESSAGE_MIN_CHARS, THREAD_BODY_BYTES, trimQuotedReply } from '../src/core/google/google-render.ts';
+import { GmailClient } from '../src/core/google/google-clients.ts';
+import { GbrainioGmailReader, gbrainioRunner } from '../src/core/google/gbrainio-gmail.ts';
+import type { GmailMessageMeta } from '../src/core/google/types.ts';
+import { withEnv } from './helpers/with-env.ts';
+import { createConnectorFixture, googleConfig, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
+
+const OWNER = 'owner@example.invalid';
+const HOUR = 3_600_000;
+const NOW_MS = Math.floor(Date.now() / 1000) * 1000;
+const HEADER = 'On Mon, Dec 21, 2026 at 10:00 AM Alice Example <alice@example.invalid> wrote:';
+const HTML_HEADER = HEADER.replace('<', '&lt;').replace('>', '&gt;');
+const b64url = (s: string) => Buffer.from(s, 'utf-8').toString('base64url');
+
+const BOTTOM = `${HEADER}\r\n\r\n> Is the renewal still due in March?\r\n\r\nNo, it moved to 15 April.\r\n`;
+const INLINE = `Answers inline.\r\n\r\n${HEADER}\r\n\r\n> 1. Is it signed?\r\n\r\nYes, copy attached.\r\n\r\n> 2. What is the price?\r\n\r\nEUR 12,400.\r\n`;
+
+describe('trimQuotedReply keeps the sender\'s words around a quote (#13075)', () => {
+  test('an answer below the quote', () => {
+    expect(trimQuotedReply(BOTTOM)).toBe('No, it moved to 15 April.');
+  });
+
+  test('answers between quoted questions, without the questions', () => {
+    expect(trimQuotedReply(INLINE).replace(/\r/g, '')).toBe('Answers inline.\n\nYes, copy attached.\n\nEUR 12,400.');
+  });
+
+  test('an answer directly under the header, above the quote', () => {
+    expect(trimQuotedReply(`${HEADER}\nSigned today.\n> Is it signed?`)).toBe('Signed today.');
+  });
+
+  test.each([
+    ['quote only', `Thanks, see you Friday.\r\n\r\n${HEADER}\r\n\r\n> Can we meet?\r\n> Alice\r\n`],
+    ['nested quotes', `Thanks, see you Friday.\n\n${HEADER}\n> Yes.\n>\n> On Sun, Dec 20, 2026 at 9:00 AM Bob Example <bob@example.invalid> wrote:\n>> Can we meet?`],
+    ['the signature Gmail puts below the quote', `Thanks, see you Friday.\r\n\r\n${HEADER}\r\n\r\n> Can we meet?\r\n\r\n-- \r\nBob Example\r\nAcme Example\r\n`],
+    ['a client that does not mark its quote', `Thanks, see you Friday.\n\n${HEADER}\nCan we meet?\nAlice`],
+    ['a header with no time or address over nothing but a quote', 'Thanks, see you Friday.\n\nOn Monday, Alice Example wrote:\n> Can we meet?\n> Alice'],
+  ])('a reply written above the quote is unchanged: %s', (_name, body) => {
+    expect(trimQuotedReply(body)).toBe('Thanks, see you Friday.');
+  });
+
+  test('text after a signature, and a signature with no answer above the quote, are kept', () => {
+    expect(trimQuotedReply(`See below.\n\n${HEADER}\n> Is it signed?\n\n-- \nBob Example\n\nYes, signed today.`)).toBe('See below.\n\nYes, signed today.');
+    expect(trimQuotedReply(`${HEADER}\n> Is it signed?\n\n-- \nYes, signed today.`)).toContain('Yes, signed today.');
+  });
+
+  test.each([
+    'Two points.\n\nOn page 3 the auditor wrote:\n"Accounts are fine."\n\nI disagree, we should reopen it.',
+    'Two points.\n\nOn 5 May 2026 the board wrote:\nWe approve.\n\nI disagree, we should reopen it.',
+    'Two points.\n\nOn page 3 the auditor wrote:\n> Accounts are fine.\n\nI disagree, we should reopen it.',
+  ])('a sentence that only looks like a reply header cuts nothing: %#', (text) => {
+    expect(trimQuotedReply(text)).toBe(text);
+  });
+
+  test('a real reply header after such a sentence still cuts its quote', () => {
+    const own = 'On page 3 the auditor wrote:\n"Accounts are fine."\n\nI disagree.';
+    expect(trimQuotedReply(`${own}\n\n${HEADER}\n> Any comments?`)).toBe(own);
+  });
+
+  test('comments inside an Outlook Original Message block are still cut (known limit)', () => {
+    expect(trimQuotedReply('Note.\n\n-----Original Message-----\nFrom: Alice\nIs it signed?\n\nYES.')).toBe('Note.');
+  });
+});
+
+describe('HTML-only replies (#13075)', () => {
+  const read = (html: string) => trimQuotedReply(htmlToText(html, true));
+
+  test('Gmail: answers between quote blocks', () => {
+    expect(read(`<div dir="ltr">Answers inline.</div><br><div class="gmail_quote"><div class="gmail_attr">${HTML_HEADER}<br></div><blockquote class="gmail_quote"><div>1. Is it signed?</div></blockquote><div>Yes, copy attached.</div><blockquote class="gmail_quote"><div>2. What is the price?</div><blockquote><div>older</div></blockquote><div>Alice</div></blockquote><div>EUR 12,400.</div></div>`))
+      .toBe('Answers inline.\n\nYes, copy attached.\n\nEUR 12,400.');
+  });
+
+  test('Apple Mail: the header sits inside the quote block', () => {
+    expect(read(`<div><blockquote type="cite"><div>${HTML_HEADER}</div><br><div>Is it signed?</div></blockquote></div><div>Signed today.</div>`)).toBe('Signed today.');
+  });
+
+  test('a reply above the quote is unchanged, and an indented paragraph is the sender\'s', () => {
+    expect(read(`<div>Thanks.</div><div class="gmail_attr">${HTML_HEADER}</div><blockquote class="gmail_quote">Can we meet?</blockquote>`)).toBe('Thanks.');
+    expect(read(`<div class="gmail_attr">${HTML_HEADER}</div><blockquote class="gmail_quote">Price?</blockquote><blockquote style="margin:0 0 0 40px;border:none">EUR 12,400.</blockquote>`)).toBe('EUR 12,400.');
+  });
+
+  test('a quote block outside a reply is kept, with no mark left in the text', () => {
+    const html = '<p>From the report:</p><blockquote type="cite">Revenue grew.</blockquote><p>Good.</p><blockquote type="cite">Costs fell.</blockquote>';
+    expect(read(html)).toBe(htmlToText(html));
+    expect(read(html)).toBe('From the report:\nRevenue grew.\nGood.\nCosts fell.');
+  });
+
+  test('markup that never closes is read in linear time', () => {
+    const started = performance.now();
+    for (const opener of ['<style ', '<!--', '<', '<li ', '<blockquote ']) htmlToText(opener.repeat(150_000), true);
+    htmlToText(`a${' '.repeat(1_000_000)}b`, true);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+});
+
+describe('fitThreadBodies (#13269)', () => {
+  const thread = (...bodies: string[]) => bodies.map((bodyText, i) => ({ id: String(i), bodyText }) as GmailMessageMeta);
+  const bytes = (messages: GmailMessageMeta[]) => messages.reduce((n, m) => n + Buffer.byteLength(m.bodyText), 0);
+
+  test('messages that fit together are whole and unmarked', () => {
+    const messages = thread('a'.repeat(200_000), 'b'.repeat(299_000));
+    fitThreadBodies(messages);
+    expect(messages.map((m) => [m.bodyText.length, m.bodyTruncated])).toEqual([[200_000, undefined], [299_000, undefined]]);
+  });
+
+  test('only the longest messages are cut, to the thread limit, and marked', () => {
+    const messages = thread('a'.repeat(900_000), 'short', '\u{1F600}'.repeat(200_000));
+    fitThreadBodies(messages);
+    expect(bytes(messages)).toBeLessThanOrEqual(THREAD_BODY_BYTES + 100);
+    expect(bytes(messages)).toBeGreaterThan(THREAD_BODY_BYTES - 100);
+    expect(messages.map((m) => m.bodyTruncated)).toEqual([true, undefined, true]);
+    expect(messages.map((m) => m.bodyText.endsWith('\n[truncated]'))).toEqual([true, false, true]);
+    expect(messages.every((m) => m.bodyText.isWellFormed())).toBe(true);
+  });
+
+  test('a thread of very many long messages is no larger than it was under the 8,000 character limit', () => {
+    const messages = thread(...Array.from({ length: 140 }, () => 'x'.repeat(20_000)));
+    fitThreadBodies(messages);
+    expect(messages.every((m) => m.bodyText === 'x'.repeat(MESSAGE_MIN_CHARS) + '\n[truncated]')).toBe(true);
+  });
+});
+
+describe('the gbrain.io reader trims and fits the same way', () => {
+  const realRun = gbrainioRunner.run;
+  afterEach(() => { gbrainioRunner.run = realRun; });
+
+  test('answers around the quote and long bodies are kept; a cut is marked', async () => {
+    const bodies = [BOTTOM, INLINE, 'x'.repeat(40_000), 'y'.repeat(700_000)];
+    gbrainioRunner.run = async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({ account: OWNER, thread_id: '17aa000000000001', messages: bodies.map((body, i) => ({
+      account: OWNER, id: `18aa00000000000${i}`, received_at: new Date(NOW_MS - (9 - i) * HOUR).toISOString(), from: 'bob@example.invalid', to: OWNER, subject: 'Renewal', state: 'received', body, attachments: [] })) }) });
+    const { messages } = await new GbrainioGmailReader('gbrainio', OWNER).getThread('17aa000000000001', OWNER);
+    expect(messages[0]!.bodyText).toBe('No, it moved to 15 April.');
+    expect(messages[1]!.bodyText).toContain('EUR 12,400.');
+    expect(messages[2]!.bodyText).toBe('x'.repeat(40_000));
+    expect(messages[3]!.bodyText.endsWith('\n[truncated]')).toBe(true);
+    expect(messages.map((m) => m.bodyTruncated === true)).toEqual([false, false, false, true]);
+  });
+});
+
+describe('Gmail sync stores the whole message (#13075, #13077, #13269)', () => {
+  const { engines, env, source, setup, teardown } = createConnectorFixture();
+  beforeAll(setup, 120_000);
+  afterAll(teardown);
+
+  test('pages, sync result and a later reply, managed and unmanaged', async () => withEnv(env, async () => {
+    const long = 'A clause of the master agreement.\n'.repeat(900) + 'FINAL TERM: net 45 days.';
+    const hugeHtml = '<span style="font-size:11px"></span>'.repeat(5_000) + '<p>HTML FINAL TERM.</p>';
+    const threads: Array<{ id: string; subject: string; mime: string; bodies: string[] }> = [
+      { id: '17aa000000000010', subject: 'bottom', mime: 'text/plain', bodies: [BOTTOM] },
+      { id: '17aa000000000011', subject: 'inline', mime: 'text/plain', bodies: [INLINE] },
+      { id: '17aa000000000012', subject: 'long', mime: 'text/plain', bodies: [long] },
+      { id: '17aa000000000013', subject: 'markup', mime: 'text/html', bodies: [hugeHtml] },
+      { id: '17aa000000000015', subject: 'split', mime: 'multipart/mixed', bodies: ['Here is the chart.|The renewal price is EUR 12,400.'] },
+      { id: '17aa000000000014', subject: 'oversized', mime: 'text/plain', bodies: ['One line of a pasted log file.\n'.repeat(60_000), 'Short second message.'] },
+    ];
+    const html = (text: string) => ({ mimeType: 'text/html', body: { data: b64url(`<p>${text}</p>`) } });
+    const image = { mimeType: 'image/png', filename: 'chart.png', headers: [{ name: 'Content-Disposition', value: 'inline; filename="chart.png"' }], body: { attachmentId: 'att-1', size: 2048 } };
+    for (const engine of engines) for (const managed of [true, false]) {
+      let historyId = '10';
+      let replied = false;
+      const messagesOf = (t: (typeof threads)[number]) => [...t.bodies, ...(replied && t.subject === 'oversized' ? ['NEW REPLY: approved.'] : [])].map((body, i) => ({
+        id: `${t.id}${i}`, threadId: t.id, labelIds: ['INBOX'], internalDate: String(NOW_MS - (40 - i) * HOUR),
+        payload: { mimeType: t.mime, headers: [{ name: 'From', value: 'Bob Example <bob@example.invalid>' }, { name: 'To', value: OWNER }, { name: 'Subject', value: t.subject }],
+          ...(t.subject === 'split' ? { parts: [html(body.split('|')[0]!), image, html(body.split('|')[1]!)] } : { body: { data: b64url(body) } }) } }));
+      const fetcher = async (url: string) => {
+        const u = new URL(url);
+        if (u.pathname.endsWith('/settings/sendAs')) return json({ sendAs: [] });
+        if (u.pathname.endsWith('/users/me/profile')) return json({ emailAddress: OWNER, historyId });
+        if (u.pathname.endsWith('/users/me/messages')) return json({ messages: threads.flatMap((t) => messagesOf(t).map((m) => ({ id: m.id, threadId: t.id }))) });
+        if (u.pathname.endsWith('/users/me/history')) return json({ historyId, history: replied && u.searchParams.get('startHistoryId') !== historyId ? [{ id: historyId, messages: [{ id: '17aa0000000000142', threadId: '17aa000000000014' }] }] : [] });
+        const t = threads.find((x) => u.pathname.endsWith(`/threads/${x.id}`));
+        return t ? json({ id: t.id, messages: messagesOf(t) }) : json({ error: { message: 'unexpected route' } }, 400);
+      };
+      const config = { ...googleConfig, g_account: OWNER, g_services: 'gmail', g_history_days: 30 };
+      const f = await source(engine, config);
+      if (!managed) await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      const sync = () => runGoogleSync(engine, f.id, parseGoogleSourceConfig(config, f.dir), options, withGoogleAccount(fetcher, OWNER));
+      const page = async (subject: string) => (await engine.executeRaw<{ body: string; incomplete: string | null }>(
+        "SELECT compiled_truth AS body, frontmatter->>'thread_incomplete' AS incomplete FROM pages WHERE source_id=$1 AND slug LIKE $2 AND deleted_at IS NULL", [f.id, `emails/%-${subject}-%`]))[0]!;
+
+      const first = await sync();
+      expect(first.status).toBe('first_sync');
+      expect(first.messages_truncated).toBe(1);
+      expect((await page('bottom')).body).toContain('No, it moved to 15 April.');
+      expect((await page('bottom')).body).not.toContain('_empty message_');
+      const inline = (await page('inline')).body;
+      expect(inline).toContain('Yes, copy attached.');
+      expect(inline).toContain('EUR 12,400.');
+      expect(inline).not.toContain('What is the price?');
+      for (const [subject, words] of [['long', 'FINAL TERM: net 45 days.'], ['markup', 'HTML FINAL TERM.'], ['split', 'The renewal price is EUR 12,400.']] as const) {
+        const { body, incomplete } = await page(subject);
+        expect(body).toContain(words);
+        expect(body).not.toContain('[truncated]');
+        expect(incomplete).toBeNull();
+      }
+      const cut = await page('oversized');
+      expect(cut.body).toContain('\n[truncated]\n');
+      expect(cut.incomplete).toBe('true');
+
+      // A later reply on the oversized thread still lands: its page stays small enough to rewrite.
+      replied = true;
+      historyId = '11';
+      const second = await sync();
+      expect(second.status).toBe('synced');
+      expect(second.messages_truncated).toBe(1);
+      expect((await page('oversized')).body).toContain('NEW REPLY: approved.');
+      expect((await sync()).messages_truncated).toBeUndefined();
+    }
+  }), 240_000);
+
+  test('a page stored cut by an earlier version is repaired only when its thread gets a new message', async () => withEnv(env, async () => {
+    const realGetThread = GmailClient.prototype.getThread;
+    for (const engine of engines) for (const managed of [true, false]) {
+      const ids = { replied: '17aa000000000020', quiet: '17aa000000000021' };
+      let historyId = '20';
+      let reads: string[] = [];
+      const messagesOf = (id: string) => [BOTTOM, ...(id === ids.replied && historyId === '21' ? ['Thanks.'] : [])].map((body, i) => ({
+        id: `${id}${i}`, threadId: id, labelIds: ['INBOX'], internalDate: String(NOW_MS - (40 - i) * HOUR),
+        payload: { mimeType: 'text/plain', headers: [{ name: 'From', value: 'Bob Example <bob@example.invalid>' }, { name: 'To', value: OWNER }, { name: 'Subject', value: id }], body: { data: b64url(body) } } }));
+      const fetcher = async (url: string) => {
+        const u = new URL(url);
+        if (u.pathname.endsWith('/settings/sendAs')) return json({ sendAs: [] });
+        if (u.pathname.endsWith('/users/me/profile')) return json({ emailAddress: OWNER, historyId });
+        if (u.pathname.endsWith('/users/me/messages')) return json({ messages: Object.values(ids).flatMap((id) => messagesOf(id).map((m) => ({ id: m.id, threadId: id }))) });
+        if (u.pathname.endsWith('/users/me/history')) return json({ historyId, history: u.searchParams.get('startHistoryId') !== historyId ? [{ id: historyId, messages: [{ id: `${ids.replied}1`, threadId: ids.replied }] }] : [] });
+        const id = Object.values(ids).find((x) => u.pathname.endsWith(`/threads/${x}`));
+        if (!id) return json({ error: { message: 'unexpected route' } }, 400);
+        reads.push(id);
+        return json({ id, messages: messagesOf(id) });
+      };
+      const config = { ...googleConfig, g_account: OWNER, g_services: 'gmail', g_history_days: 30 };
+      const f = await source(engine, config);
+      if (!managed) await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      const sync = (full = false) => runGoogleSync(engine, f.id, parseGoogleSourceConfig(config, f.dir), { ...options, full }, withGoogleAccount(fetcher, OWNER));
+      const body = async (id: string) => (await engine.executeRaw<{ body: string }>(
+        "SELECT compiled_truth AS body FROM pages WHERE source_id=$1 AND frontmatter->>'thread_id'=$2 AND deleted_at IS NULL", [f.id, id]))[0]!.body;
+
+      GmailClient.prototype.getThread = async function (...args) {
+        const thread = await realGetThread.apply(this, args);
+        return { ...thread, messages: thread.messages.map((m) => ({ ...m, bodyText: '' })) };
+      };
+      try { await sync(); } finally { GmailClient.prototype.getThread = realGetThread; }
+      expect(await body(ids.replied)).toContain('_empty message_');
+
+      reads = [];
+      await sync();
+      await sync(true);
+      expect(reads).toEqual([]);
+
+      historyId = '21';
+      await sync();
+      expect(reads).toEqual([ids.replied]);
+      expect(await body(ids.replied)).toContain('No, it moved to 15 April.');
+      expect(await body(ids.quiet)).toContain('_empty message_');
+    }
+  }), 240_000);
+});
