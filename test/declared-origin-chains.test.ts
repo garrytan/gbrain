@@ -301,7 +301,7 @@ for (const backend of testBackends()) {
         await readHonorAliases(engine);
         const inline = privacyPartSql('p', true), fn = withSchemaVersion(LATEST_SCHEMA_VERSION, () => privacyPartSql('p'));
         expect([inline.includes('gbrain_declared_lineage_private('), fn.includes('gbrain_declared_lineage_private(')]).toEqual([false, true]);
-        for (const unmigrated of [undefined, DECLARED_LINEAGE_PRIVATE_SINCE - 1]) expect(withSchemaVersion(unmigrated, () => privacyPartSql('p'))).not.toMatch(/gbrain_(declared|concept)_lineage_private\(/);
+        for (const unmigrated of [privacyPartSql('p'), withSchemaVersion(DECLARED_LINEAGE_PRIVATE_SINCE - 1, () => privacyPartSql('p'))]) expect(unmigrated).not.toMatch(/gbrain_(declared|concept)_lineage_private\(/);
         const rows = await engine.executeRaw<{ slug: string; inline: boolean; fn: boolean }>(`SELECT p.slug, ${inline} AS inline, ${fn} AS fn FROM pages p WHERE p.source_id = $1`, [s]);
         expect(rows.filter(r => r.inline !== r.fn)).toEqual([]);
         expect(rows.filter(r => r.slug.startsWith('of/') && !r.fn).length).toBeGreaterThan(10);
