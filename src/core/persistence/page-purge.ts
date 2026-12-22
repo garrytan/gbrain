@@ -193,10 +193,9 @@ export interface PreparedPagePurge {
   retention: boolean;
   /** The path the deletion marker is written at; null writes none (GST-2201: the return of the file of a sync-made tombstone imports it). */
   origin?: string | null;
-  /** #13019: no receipt says whether the delete removed the page's file, so the deletion marker makes sync ask before a file at the path is imported. */
-  askOnReturn?: boolean;
-  /** #13019: the blob ids of the kept file when it holds the page, so a strict source's sync knows it even when no import recorded it. */
-  knownBlobs?: string[];
+  /** #13019: no receipt says whether the delete removed the page's file, so the deletion marker makes sync ask before a file at the path is imported.
+   * `unrecorded` (a strict source): it asks only when the file on disk is not the one the import record holds. */
+  askOnReturn?: boolean | 'unrecorded';
   /**
    * The belief streams locked with the page: those of the rows the derivation walk would hide (their `derived.hidden`
    * events append under their keys) and those of the links the delete cascades away (their `link.retracted`).
@@ -517,11 +516,11 @@ export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): 
  * for the slug, and its owed-purge record (GST-2766), in the purge's transaction, right after the origin's deletion marker (none
  * when `origin` is null: a purge that keeps its file).
  */
-export async function deletePurgedPage(tx: BrainEngine, input: { sourceId: string; slug: string; pageId: number; claims: readonly string[]; origin: { source_path?: string | null; ask?: boolean; blobs?: readonly string[] } | null; present?: ReadonlySet<string> }):
+export async function deletePurgedPage(tx: BrainEngine, input: { sourceId: string; slug: string; pageId: number; claims: readonly string[]; origin: { source_path?: string | null; ask?: boolean | 'unrecorded' } | null; present?: ReadonlySet<string> }):
   Promise<{ shas: string[]; removed: Record<string, number> }> {
   const { sourceId, slug, pageId } = input;
   const has = (store: SweptStore) => !input.present || input.present.has(store);
-  if (input.origin) await writeOriginDeletedMarker(tx, { sourceId, page: { id: pageId, slug, source_path: input.origin.source_path }, ask: input.origin.ask, blobs: input.origin.blobs });
+  if (input.origin) await writeOriginDeletedMarker(tx, { sourceId, page: { id: pageId, slug, source_path: input.origin.source_path }, ask: input.origin.ask });
   const { shas, ...removed } = await deletePageWithSegments(tx, sourceId, slug, pageId, input.claims);
   if (has('retrieval_event_pages')) Object.assign(removed, await scrubPurgedSlugs(tx, sourceId, [slug]));
   if (has('mention_gazetteer_entries')) Object.assign(removed, await scrubPurgedNameStores(tx, sourceId, [slug]));
@@ -654,7 +653,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   Object.assign(removed, { content_chunks: cascade?.chunks ?? 0, page_versions: cascade?.versions ?? 0, takes: cascade?.takes ?? 0, timeline_entries: cascade?.timeline ?? 0, pages: 1 });
   const versions = await tx.executeRaw<{ source_path: string | null }>('SELECT DISTINCT source_path FROM page_versions WHERE page_id=$1 AND source_path IS NOT NULL LIMIT 64', [page.id]);
   const paths = [...new Set([page.source_path, ...versions.map(v => v.source_path)].filter((p): p is string => !!p))].slice(0, 64);
-  const { shas, removed: deleted } = await deletePurgedPage(tx, { sourceId, slug, pageId: page.id, claims: segmentClaims, origin: { source_path: prepared.origin === undefined ? page.source_path : prepared.origin, ask: prepared.askOnReturn, blobs: prepared.knownBlobs } });
+  const { shas, removed: deleted } = await deletePurgedPage(tx, { sourceId, slug, pageId: page.id, claims: segmentClaims, origin: { source_path: prepared.origin === undefined ? page.source_path : prepared.origin, ask: prepared.askOnReturn } });
   Object.assign(removed, deleted);
   const ledger: LedgerPurgeReport | null = ledgerPresent ? await lookup('ledger_redaction', async () => ({
     purged_events: await redactPurgedKeys(tx, { sourceId, claimFps: inventory.fps, lifetimes }),

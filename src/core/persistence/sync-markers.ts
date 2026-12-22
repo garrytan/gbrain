@@ -36,6 +36,7 @@ import { isOriginTwinPage } from './origin-twins.ts';
 import { slugPathFile } from './unbound-pages.ts';
 import { isUnboundSourcePage } from './unbound-source.ts';
 import { isOpPageSlug } from '../page-slug-grammar.ts';
+import { isSyncMetafile, matchesAnyGlob } from '../sync.ts';
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
 
@@ -111,8 +112,26 @@ export async function originCommitted(engine: BrainEngine, sourceId: string, sou
   return originInTree(origin, head.stdout.toString('utf8').trim());
 }
 
-/** The file a retention purge leaves, whether or not it is on disk, and the path sync scans it at (`origin`), which is where its deletion marker has to be. */
-export interface LeftFile { root: string; path: string; origin: string }
+/**
+ * #7613: whether sync never imports the file at `rel` (source-relative, `/`-separated): it is under sync.exclude, or it is a
+ * sync metafile at the source root, which is scaffolding in every `sync.metafile_pages` mode. A nested metafile can be a page.
+ */
+export function unimportedBySync(rel: string, exclude: string[]): boolean {
+  return (!rel.includes('/') && isSyncMetafile(rel)) || matchesAnyGlob(rel, exclude);
+}
+
+/**
+ * The file a retention purge leaves, whether or not it is on disk. `origin` is the path sync scans it at, which is where its
+ * deletion marker has to be; `imported` is false for a file sync may never import again (a code file, whose sync strategy can
+ * change, or an excluded one), so a purge never waits for its return.
+ */
+export interface LeftFile { root: string; path: string; origin: string; imported: boolean }
+
+/** Whether the page's own file is one no page write targets: a code or image page records a path that is not Markdown. */
+export const recordsOwnFile = (page: { source_path?: string | null; withheld_source_path?: string | null }): boolean => {
+  const recorded = page.source_path || page.withheld_source_path;
+  return !!recorded && !/\.mdx?$/i.test(recorded.trim());
+};
 
 /**
  * #13019: the file a retention purge of `page` leaves in this host's checkout, or null when the page has none here. It is the
@@ -121,21 +140,21 @@ export interface LeftFile { root: string; path: string; origin: string }
  * except where prepareFileTarget says that file is not the page's.
  */
 export async function leftFile(engine: BrainEngine, sourceId: string, page: { slug: string; source_path?: string | null; withheld_source_path?: string | null; source_uri?: string | null },
-  file: { root: string; path: string } | undefined, excludedPath: string | null): Promise<LeftFile | null> {
+  file: { root: string; path: string } | undefined, excludedPath: string | null, excludePatterns: string[]): Promise<LeftFile | null> {
   const root = file?.root ?? await ownedRoot(engine, sourceId);
   if (!root) return null;
   const { slug } = page, mode = await scannerSlugRootMode(engine, sourceId, root), recorded = page.source_path || page.withheld_source_path || null;
   let path: string | null = null;
   if (excludedPath !== null) path = join(root, excludedPath);
-  else if (file && (!recorded || /\.mdx?$/i.test(recorded.trim()))) path = file.path;
+  else if (file) path = file.path;
   else if (recorded) path = resolveRecordedSourceFilePath(root, recorded, slug, mode);
   else if (isOpPageSlug(slug) && !await isMirrorOnlyPage(engine, sourceId, slug) && !await isUnboundSourcePage(engine, sourceId, slug) && !await isOriginTwinPage(engine, sourceId, slug)) {
     const captured = recordedPathFromFileUri(page.source_uri, root);
     path = captured ? join(root, captured) : slugPathFile(root, slug, mode);
   }
   if (path === null) return null;
-  const scope = mode === 'source-root' ? null : sourceGitScope(root);
-  return { root, path, origin: [...scope ?? [], relative(root, path).split(sep).join('/')].join('/') };
+  const scope = mode === 'source-root' ? null : sourceGitScope(root), rel = relative(root, path).split(sep).join('/');
+  return { root, path, origin: [...scope ?? [], rel].join('/'), imported: !recordsOwnFile(page) && !unimportedBySync(rel, excludePatterns) };
 }
 
 async function ownedRoot(engine: BrainEngine, sourceId: string): Promise<string | null> {
@@ -144,11 +163,18 @@ async function ownedRoot(engine: BrainEngine, sourceId: string): Promise<string 
   return binding?.local_path && binding.owner_host_id === hostId && binding.state === 'active' ? join(binding.local_path, binding.relative_path) : null;
 }
 
-/** The blob ids (SHA-1 and SHA-256 repositories) of the left file when `holdsPage` says its bytes are the deleted page's; empty otherwise. */
-export async function leftFileBlobs(left: LeftFile, holdsPage: (bytes: Buffer) => Promise<boolean>): Promise<string[]> {
-  let bytes: Buffer | null;
-  try { bytes = readSyncFile(left.root, relative(left.root, left.path).split(sep).join('/')); } catch { return []; } // silent-read-ok: an unreadable file proves nothing, so sync reads it as changed
-  return bytes !== null && await holdsPage(bytes) ? [gitBlobOid(bytes, 'sha1'), gitBlobOid(bytes, 'sha256')] : [];
+/** Whether the file on disk at the origin holds none of `oids`, read as Git stores it (CRLF folded or not); an unreadable one counts. */
+function diskUnrecorded(root: string | null, slugMode: string | null, sourcePath: string, oids: readonly string[]): boolean {
+  const origin = originGitPaths(root, slugMode, sourcePath);
+  if (!origin) return true;
+  for (const gitPath of origin.candidates) {
+    let bytes: Buffer | null;
+    try { bytes = readSyncFile(root!, origin.scope ? gitPath.slice(origin.scope.length + 1) : gitPath); } catch { return true; }
+    if (bytes === null) continue;
+    const folded = Buffer.from(bytes.toString('latin1').replaceAll('\r\n', '\n'), 'latin1');
+    if (![bytes, folded].some(form => oids.includes(gitBlobOid(form, 'sha1')) || oids.includes(gitBlobOid(form, 'sha256')))) return true;
+  }
+  return false;
 }
 
 /**
@@ -158,7 +184,7 @@ export async function leftFileBlobs(left: LeftFile, holdsPage: (bytes: Buffer) =
  * source (its frozen manifest decides), or when the origin left both `last_commit` and the disk. Returns the marker
  * written, or null.
  */
-export async function writeOriginDeletedMarker(tx: BrainEngine, input: { sourceId: string; page: { id: number; slug: string; source_path?: string | null }; ask?: boolean; blobs?: readonly string[] }):
+export async function writeOriginDeletedMarker(tx: BrainEngine, input: { sourceId: string; page: { id: number; slug: string; source_path?: string | null }; ask?: boolean | 'unrecorded' }):
   Promise<OriginDeletedMarker | null> {
   const { sourceId, page } = input;
   if (!page.source_path) return null;
@@ -177,10 +203,11 @@ export async function writeOriginDeletedMarker(tx: BrainEngine, input: { sourceI
   const slugMode = typeof source.config?.slug_root_mode === 'string' ? source.config.slug_root_mode : null;
   if (!originStillBacked(root, source.last_commit, slugMode, page.source_path)) return null;
   // #13019: with no blob ids every level differs, so sync asks before it imports the file.
-  const record = input.ask ? null : await readSyncImportProvenance(tx, sourceId, source.incarnation, page.id);
+  const record = input.ask === true ? null : await readSyncImportProvenance(tx, sourceId, source.incarnation, page.id);
+  const oids = [...new Set([record?.blob_oid, record?.disk_blob_oid].filter((oid): oid is string => typeof oid === 'string' && oid.length > 0))];
   const marker: OriginDeletedMarker = {
     source_id: sourceId, incarnation: source.incarnation, kind: 'deleted',
-    blob_oids: [...new Set([record?.blob_oid, record?.disk_blob_oid, ...input.blobs ?? []].filter((oid): oid is string => typeof oid === 'string' && oid.length > 0))],
+    blob_oids: input.ask === 'unrecorded' && diskUnrecorded(root, slugMode, page.source_path, oids) ? [] : oids,
     page_id: page.id, slug: page.slug, at: new Date().toISOString(),
   };
   await tx.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys,updated_at) VALUES($1,$2,jsonb_build_array($3::text::jsonb),now())

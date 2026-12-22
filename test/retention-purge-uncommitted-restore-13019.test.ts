@@ -29,6 +29,8 @@ import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts'
 import { SYNC_ORIGIN_DELETED_OP } from '../src/core/persistence/sync-pass-row.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { readSyncStatus } from '../src/core/persistence/sync-status.ts';
+import { resolveRepairScope } from '../src/core/repair/core.ts';
+import { repairRunner } from '../src/core/repair/registry.ts';
 import { CONCEPT, NEW, heldConcept, printedJson, raw, state, synthesize } from './helpers/concept-rebuild-9653.ts';
 import { durableGitRepo, gitAsync } from './helpers/git-publication.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
@@ -797,7 +799,7 @@ for (const backend of testBackends()) {
       await expectSyncAsks(engine, root, rel, slug);
     }, { databaseUrl, setup: repoSetup }), 240_000);
 
-    for (const removed of [false, true] as const) test(`a deleted code page: its ${removed ? 'restored' : 'left'} file stays, is named, and never brings the page back without asking`, () => managedBrain(async ({ engine, ctx, root }) => {
+    for (const [removed, exclude] of [[false, null], [true, null], [true, '**/*.md']] as const) test(`a deleted code page${exclude ? ` with sync.exclude ${exclude}` : ''}: its ${removed ? 'restored' : 'left'} file stays, is named, and never brings the page back without asking`, () => managedBrain(async ({ engine, ctx, root }) => {
       const rel = 'lib/sample.ts', code = { ...SYNC_OPTS, strategy: 'code' as const };
       mkdirSync(join(root, 'lib'), { recursive: true });
       writeFileSync(join(root, rel), 'export function sample(): number {\n  return 1;\n}\n');
@@ -815,6 +817,7 @@ for (const backend of testBackends()) {
         await restoreUncommittedFromHistory(root, rel);
       }
       const bytes = readFileSync(join(root, rel), 'utf8');
+      if (exclude) await engine.setConfig('sync.exclude', exclude);
       const purged = await purgeDeletedPagesCoordinated(engine, 0);
       expect(purged.slugs).toEqual([slug]);
       expect(purged.kept_files).toEqual([{ source_id: 'default', slug, path: rel }]);
@@ -825,7 +828,7 @@ for (const backend of testBackends()) {
       expect(readFileSync(join(root, rel), 'utf8')).toBe(bytes);
     }, { databaseUrl, setup: repoSetup }), 240_000);
 
-    for (const when of ['before the purge', 'after the purge was prepared'] as const) test(`strict canonical:git, a page written and deleted between two syncs: its file restored ${when} stays, and the page stays deleted`, () => managedBrain(async ({ engine, ctx, root }) => {
+    for (const [when, crlf, prefer] of [['before the purge', false, 'file'], ['before the purge', false, 'database'], ['after the purge was prepared', false, 'file'], ['after the purge was prepared, with CRLF line endings', true, 'file']] as const) test(`strict canonical:git, a page written and deleted between two syncs: its file restored ${when} stays, and sync asks (answer: ${prefer})`, () => managedBrain(async ({ engine, ctx, root }) => {
       await engine.executeRaw(`UPDATE sources SET config = config || '{"canonical":"git"}'::jsonb WHERE id='default'`);
       await performManagedSync(engine, SYNC_OPTS);
       const slug = 'notes/short-lived';
@@ -837,6 +840,7 @@ for (const backend of testBackends()) {
       await commitAll(root, 'commit the deletion');
       await performManagedSync(engine, SYNC_OPTS);
       expect(existsSync(join(root, rel))).toBe(false);
+      if (crlf) { writeFileSync(join(root, '.gitattributes'), '*.md text eol=crlf\n'); await commitAll(root, 'check out Markdown with CRLF'); await performManagedSync(engine, SYNC_OPTS); }
       let restored = when === 'before the purge';
       if (restored) await restoreUncommittedFromHistory(root, rel);
       else installFaultHook(async (point, detail) => {
@@ -848,7 +852,18 @@ for (const backend of testBackends()) {
       try { purged = await purgeDeletedPagesCoordinated(engine, 0); } finally { installFaultHook(undefined); }
       expect([restored, purged.slugs]).toEqual([true, [slug]]);
       expect(purged.kept_files).toEqual([{ source_id: 'default', slug, path: rel }]);
-      await expectStaysDeleted(engine, root, rel, slug);
+      if (crlf) expect(readFileSync(join(root, rel), 'utf8')).toContain('\r\n');
+      await expectSyncAsks(engine, root, rel, slug, null);
+
+      // Either answer goes through, and the strict source has no hold left: `file` imports it, `database` removes it because the user said so.
+      const answer = async (expectHash?: string) => (await repairRunner(engine, { apply: expectHash !== undefined, logger: { info() {}, warn() {}, error() {} } }))
+        .run('file-drift', await resolveRepairScope(engine, 'default'), { explicit: true, sourceFlag: 'default', held: true, side: 'deleted', state: 'purged_differs', prefer, ...(expectHash ? { expect: expectHash } : {}) });
+      const preview = await answer();
+      expect(await answer(preview.preview_hash!)).toMatchObject({ applied: 1, failed: [], outcomes: { repaired: 1 } });
+      await performManagedSync(engine, SYNC_OPTS);
+      expect((await engine.readPageSnapshot(slug, { sourceId: 'default' }))?.page.source_path).toBe(prefer === 'file' ? rel : undefined);
+      expect(existsSync(join(root, rel))).toBe(prefer === 'file');
+      expect(await syncHolds(engine)).toEqual({});
     }, { databaseUrl, setup: repoSetup }), 240_000);
 
     for (const committed of [false, true] as const) test(`with write-through off when the purge runs, a page sync itself deleted still comes back with its file (${committed ? 'committed before' : 'committed after'} the purge)`, () => managedBrain(async ({ engine, root }) => {

@@ -2,7 +2,8 @@
  * G3 of git-canonical memory: the level classifier's strict verdict (sync-classify.ts `classifySyncPath(s, { strict: true })`).
  * A strict source reads its commit alone and Git wins: drift, a database version sync never saw, keep_db and an edited
  * tombstone import the committed blob; the working tree is invisible; a live page whose file a commit removed is deleted and
- * one Git never held is left as the database has it; holds keep their rows. A source that is not strict is unchanged.
+ * one Git never held is left as the database has it; holds keep their rows. Its one hold is a file at the path of a purged
+ * page whose bytes nothing recorded (#13019). A source that is not strict is unchanged.
  */
 import { describe, expect, test } from 'bun:test';
 import { classifySyncPath, type SyncDirtiness, type SyncPathState } from '../src/core/persistence/sync-classify.ts';
@@ -67,6 +68,13 @@ describe('G3: Git wins on a strict source', () => {
     const purged = { ...base, page: null, record: null, marker: { kind: 'deleted' as const, blobOids: ['B'] }, removedFile: true as const };
     expect(classifySyncPath(purged)).toMatchObject({ cls: 'deleted_edited', action: 'hold', state: 'purged_differs', restored: true });
     expect(strict(purged)).toMatchObject({ cls: 'deleted_same', settled: true, action: 'none' });
+  });
+
+  test('#13019: a purge marker that names no bytes is the one strict hold: nobody can tell the file from the purged page\'s own', () => {
+    const purged = { ...base, page: null, record: null, marker: { kind: 'deleted' as const, blobOids: [] as string[] } };
+    expect(strict(purged)).toMatchObject({ cls: 'deleted_edited', action: 'hold', side: 'deleted', state: 'purged_differs' });
+    expect(strict({ ...purged, marker: { ...purged.marker, blobOids: ['A'] } })).toMatchObject({ cls: 'import', action: 'import', gitWins: 'deleted_edited' });
+    expect(strict({ ...purged, marker: null })).toMatchObject({ cls: 'import', action: 'import' });
   });
 
   test('the working tree is invisible: any dirtiness reads as the committed blob', () => {
