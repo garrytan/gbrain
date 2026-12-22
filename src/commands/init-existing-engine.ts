@@ -39,7 +39,7 @@ export async function admitPgliteInitPath(path: string | null, explicit: boolean
   const { consentToCreateDatastore, refuseRecreatingBrain } = await import('./doctor/missing-brain.ts');
   const dir = path ?? gbrainPath('brain.pglite');
   try {
-    refuseRecreatingBrain(dirname(pgliteLockDirFor(dir)), 'init');
+    refuseRecreatingBrain(dirname(pgliteLockDirFor(dir)), 'init', true);
   } catch (error) {
     if (!(error instanceof OperationError)) throw error;
     if (!explicit) exitCliError(error, 'init', { json: jsonOutput, legacy: { status: 'error', reason: error.reason, message: error.message } });

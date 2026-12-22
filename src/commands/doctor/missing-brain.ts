@@ -115,11 +115,13 @@ function heldBrainBefore(dir: string): boolean {
 
 /**
  * Every command but doctor: refuse to build `dir` when it is a configured brain (the host's or an enabled mount's) that
- * was there before. `acquireLock` runs it with the canonical data dir, whichever way the command opens the brain.
+ * was there before. `acquireLock` runs it with the canonical data dir, whichever way the command opens the brain: before
+ * the lock (`locked` false) and again under it. Before the lock, a folder that exists without a datastore may be another
+ * process's first use, which makes the folder before its owner marker, so that case is judged only under the lock.
  */
-export function refuseRecreatingBrain(dir: string, command: string): void {
+export function refuseRecreatingBrain(dir: string, command: string, locked: boolean): void {
   const lockDir = join(dir, '.gbrain-lock');
-  if (consentedCreates.has(lockDir) || !connectWouldCreate(dir) || !heldBrainBefore(dir)) return;
+  if (consentedCreates.has(lockDir) || !connectWouldCreate(dir) || !heldBrainBefore(dir) || (!locked && existsSync(dir))) return;
   let mounts: string[] = [];
   try { mounts = loadMounts().map((m) => m.id); } catch { /* silent-read-ok: a mounts.json that does not load names no mount this process could have opened */ }
   for (const brainId of ['host', ...mounts]) {

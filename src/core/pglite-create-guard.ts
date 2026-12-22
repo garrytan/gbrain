@@ -23,13 +23,14 @@ export function runPgliteCreateGuard(canonicalDataDir: string): void {
 }
 
 /** The CLI's process-wide check for every command (#12353), separate from the per-run slot above. Embedders and direct engine users install none. */
-let processGuard: ((canonicalDataDir: string) => Promise<void>) | null = null;
+type ProcessPgliteCreateGuard = (canonicalDataDir: string, locked: boolean) => Promise<void>;
+let processGuard: ProcessPgliteCreateGuard | null = null;
 
-export function setProcessPgliteCreateGuard(guard: ((canonicalDataDir: string) => Promise<void>) | null): void {
+export function setProcessPgliteCreateGuard(guard: ProcessPgliteCreateGuard | null): void {
   processGuard = guard;
 }
 
-/** Only reached for a data dir without `PG_VERSION`, so an ordinary open costs one stat. */
-export async function runProcessPgliteCreateGuard(canonicalDataDir: string): Promise<void> {
-  if (processGuard && !existsSync(join(canonicalDataDir, 'PG_VERSION'))) await processGuard(canonicalDataDir);
+/** `locked`: the caller holds the datastore's kernel lock. Only reached for a data dir without `PG_VERSION`, so an ordinary open costs one stat. */
+export async function runProcessPgliteCreateGuard(canonicalDataDir: string, locked: boolean): Promise<void> {
+  if (processGuard && !existsSync(join(canonicalDataDir, 'PG_VERSION'))) await processGuard(canonicalDataDir, locked);
 }
