@@ -1,0 +1,167 @@
+//! Every write to an index file goes through here, so tests can cut the power between any two of them.
+
+use gbrain_contract::crc32c;
+use gbrain_wal::fs::{sync_dir_strict, sync_file_strict};
+use std::fs::{DirBuilder, File, OpenOptions};
+use std::io::{self, ErrorKind};
+use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+/// One change to the disk, as a `Watch` sees it just before it happens.
+#[derive(Clone, Debug)]
+pub enum Step<'a> {
+    Create,
+    Write { at: u64, data: &'a [u8] },
+    Sync,
+    Rename { to: &'a Path },
+    Remove,
+    SyncDir,
+}
+
+/// Sees every step first, and can fail it. `None` in production.
+pub type Watch = Arc<dyn Fn(&Path, &Step) -> io::Result<()> + Send + Sync>;
+
+/// One directory of index files.
+#[derive(Clone)]
+pub struct Dir {
+    path: PathBuf,
+    watch: Option<Watch>,
+    written: Arc<AtomicU64>,
+}
+
+impl Dir {
+    pub fn open(path: &Path, watch: Option<Watch>) -> io::Result<Self> {
+        DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+        sync_dir_strict(path)?;
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            sync_dir_strict(parent)?;
+        }
+        Ok(Self { path: path.to_path_buf(), watch, written: Arc::default() })
+    }
+
+    /// A directory inside this one, counted together with it.
+    pub fn inside(&self, name: &str) -> io::Result<Self> {
+        let mut dir = Self::open(&self.path.join(name), self.watch.clone())?;
+        dir.written = self.written.clone();
+        Ok(dir)
+    }
+
+    /// Bytes handed to the disk since `open`.
+    pub fn written(&self) -> u64 {
+        self.written.load(Relaxed)
+    }
+
+    fn step(&self, name: &str, step: &Step) -> io::Result<()> {
+        if let Step::Write { data, .. } = step {
+            self.written.fetch_add(data.len() as u64, Relaxed);
+        }
+        self.watch.as_ref().map_or(Ok(()), |w| w(&self.path.join(name), step))
+    }
+
+    /// Opens a file, creating it if needed. Never follows a symbolic link.
+    pub fn file(&self, name: &str) -> io::Result<Handle> {
+        if !self.path.join(name).try_exists()? {
+            self.step(name, &Step::Create)?;
+        }
+        let no_link = rustix::fs::OFlags::NOFOLLOW.bits() as i32;
+        let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).custom_flags(no_link).open(self.path.join(name))?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(ErrorKind::InvalidInput, format!("{name} is not a regular file")));
+        }
+        Ok(Handle { dir: self.clone(), name: name.to_owned(), file })
+    }
+
+    pub fn names(&self) -> io::Result<Vec<String>> {
+        std::fs::read_dir(&self.path)?.map(|e| Ok(e?.file_name().to_string_lossy().into_owned())).collect()
+    }
+
+    pub fn remove(&self, name: &str) -> io::Result<()> {
+        self.step(name, &Step::Remove)?;
+        match std::fs::remove_file(self.path.join(name)) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    /// Removes a directory that holds only files.
+    pub fn remove_dir(&self, name: &str) -> io::Result<()> {
+        let inner = Self::open(&self.path.join(name), self.watch.clone())?;
+        inner.names()?.iter().try_for_each(|n| inner.remove(n))?;
+        inner.sync()?;
+        std::fs::remove_dir(self.path.join(name))
+    }
+
+    pub fn sync(&self) -> io::Result<()> {
+        self.step("", &Step::SyncDir)?;
+        sync_dir_strict(&self.path)
+    }
+
+    /// Replaces a small file in one step: after a crash it holds the old content or the new, never a mix.
+    pub fn replace(&self, name: &str, data: &[u8]) -> io::Result<()> {
+        let tmp = format!("{name}.tmp");
+        self.remove(&tmp)?;
+        let file = self.file(&tmp)?;
+        file.write_at(data, 0)?;
+        file.sync()?;
+        self.step(&tmp, &Step::Rename { to: &self.path.join(name) })?;
+        std::fs::rename(self.path.join(&tmp), self.path.join(name))?;
+        self.sync()
+    }
+}
+
+pub struct Handle {
+    dir: Dir,
+    name: String,
+    file: File,
+}
+
+impl Handle {
+    pub fn size(&self) -> io::Result<u64> {
+        Ok(self.file.metadata()?.len())
+    }
+
+    pub fn read_at(&self, buf: &mut [u8], at: u64) -> io::Result<()> {
+        self.file.read_exact_at(buf, at)
+    }
+
+    pub fn write_at(&self, data: &[u8], at: u64) -> io::Result<()> {
+        self.dir.step(&self.name, &Step::Write { at, data })?;
+        self.file.write_all_at(data, at)
+    }
+
+    pub fn sync(&self) -> io::Result<()> {
+        self.dir.step(&self.name, &Step::Sync)?;
+        sync_file_strict(&self.file)
+    }
+}
+
+pub fn damaged(what: impl Into<String>) -> io::Error {
+    io::Error::new(ErrorKind::InvalidData, what.into())
+}
+
+/// Appends a checksum of everything before it.
+pub fn seal(mut bytes: Vec<u8>) -> Vec<u8> {
+    let sum = crc32c(&bytes);
+    bytes.extend_from_slice(&sum.to_le_bytes());
+    bytes
+}
+
+/// The bytes a `seal` covered, or `None` if they changed since.
+pub fn unseal(bytes: &[u8]) -> Option<&[u8]> {
+    let (body, sum) = bytes.split_last_chunk::<4>()?;
+    (crc32c(body) == u32::from_le_bytes(*sum)).then_some(body)
+}
+
+pub fn u32_at(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
+}
+
+pub fn u64_at(b: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
+}
+
+pub fn f32_at(b: &[u8], at: usize) -> f32 {
+    f32::from_bits(u32_at(b, at))
+}
