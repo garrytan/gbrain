@@ -59,8 +59,6 @@ import { scrubPurgedSlugs } from '../feedback/store.ts';
 import { keptReason, readHeldConcepts, type RebuildKept } from './concept-rebuild.ts';
 import { scrubPurgedNameStores } from './purge-name-stores.ts';
 import { pageSecretOccurrences, scrubPurgedSlugHolds, scrubPurgedSlugStores } from './purge-slug-stores.ts';
-import { lockConversationSupportScope, pruneSupportEvidenceForPage, reanchorSurvivingSupports } from './derived-facts.ts';
-import { SUPPORT_EVIDENCE_KEY } from '../facts/support-evidence.ts';
 import { expireGonePageFacts } from '../facts/gone-page-facts.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 import { maintenanceTransaction } from './attribution.ts';
@@ -330,7 +328,6 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
       const rebuiltTargets: { slugs: string[]; unsealed: string[]; pages: RewrittenDerivedPage[]; scrubbedBySlug: Record<string, ScrubbedFactMarker[]> } = { slugs: [], unsealed: [], pages: [], scrubbedBySlug: {} };
       const deleted = await maintenanceTransaction(engine, async tx => {
         await declarePersistenceProtocol(tx);
-        await lockConversationSupportScope(tx, [row.source_id]);
         const preRefInputs = await readReferencedPageDerivationInputs(tx, row.source_id, row.slug, row.id, { includeUnfencedAbout: true });
         const preInputs: DerivationRef[] = [{ table: 'pages', id: row.id }, ...preRefInputs.inputs];
         const derivedTargets = await listDerivedFactTargetSlugs(tx, row.source_id, preInputs, new Set([row.slug]), { includeUnfencedAbout: true });
@@ -343,8 +340,6 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
               AND ($3::text IS NULL OR floor(extract(epoch FROM deleted_at)*1000000)::bigint::text = $3) FOR UPDATE`,
               [row.id, hours, only ? row.deleted_us : null]);
             if (!eligible.length) return false;
-            await reanchorSurvivingSupports(tx, row.source_id, row.slug, { mode: 'full', page: 'purged' });
-            await pruneSupportEvidenceForPage(tx, row.source_id, row.slug, { mode: 'full' }, new Map());
             const refInputs = await readReferencedPageDerivationInputs(tx, row.source_id, row.slug, row.id, { includeUnfencedAbout: true });
             const purgedInputs: DerivationRef[] = [{ table: 'pages', id: row.id }, ...refInputs.inputs];
             const purgedHere = new Set(refInputs.inputs.map(i => `${i.table}:${i.id}`));
@@ -943,7 +938,6 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
     let deferredFailed = 0;
     const result = await maintenanceTransaction(engine, async tx => {
       await declarePersistenceProtocol(tx);
-      await lockConversationSupportScope(tx, 'all');
       const hoursStr = String(Math.max(0, Math.floor(olderThanHours)));
       // #12022: pre-discover doomed pages and their derived target slugs and lock all page keys in sorted order
       // BEFORE taking FOR UPDATE row locks so target pages B stay serialized with concurrent writers.
@@ -985,9 +979,8 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
       // GST-2689: the recheck parks, in this transaction, each origin a page written after the carry still depends on; the delete's hold skips it.
       reparked.push(...await parkUncarriedInPurge(tx, expiring.filter(id => !skip.has(id))));
       // #12022: walk derived rows per doomed page (never merging past the 1000-row cap) and scrub with held page keys.
-      const doomed = await tx.executeRaw<{ id: number; source_id: string; slug: string; holds_support: boolean }>(
-        `SELECT id, source_id, slug, EXISTS (SELECT 1 FROM facts f WHERE f.source_id = pages.source_id AND f.source_markdown_slug = pages.slug
-              AND f.expired_at IS NULL AND f.write_origin ? '${SUPPORT_EVIDENCE_KEY}') AS holds_support FROM pages
+      const doomed = await tx.executeRaw<{ id: number; source_id: string; slug: string }>(
+        `SELECT id, source_id, slug FROM pages
           WHERE deleted_at IS NOT NULL
             AND deleted_at < now() - ($1 || ' hours')::interval
             AND ${identityDowngradePurgeHold('pages')}
@@ -1000,108 +993,62 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
           FOR UPDATE`,
         [hoursStr, exclude, approved ?? null],
       );
-      const doomedBySource = new Map<string, Array<{ id: number; slug: string; holdsSupport: boolean }>>();
+      const doomedBySource = new Map<string, Array<{ id: number; slug: string }>>();
       for (const d of doomed) {
         const list = doomedBySource.get(d.source_id) ?? [];
-        list.push({ id: Number(d.id), slug: d.slug, holdsSupport: d.holds_support === true });
+        list.push({ id: Number(d.id), slug: d.slug });
         doomedBySource.set(d.source_id, list);
       }
       const eligibleIds: number[] = [];
-      // A deferred page rolls back the support it moved; a page holding none writes nothing before the deferral, so it needs no savepoint.
-      const undoable = <T>(needed: boolean, db: BrainEngine, fn: (db: BrainEngine) => Promise<T>) => needed ? db.transaction(fn) : fn(db);
       for (const [sourceId, pagesInSource] of doomedBySource) {
-        type PurgeCandidate = { page: { id: number; slug: string }; purgedInputs: DerivationRef[]; derivedRows: DerivedRow[]; rawTargetSlugs: string[] };
-        class DeferPageCapacityError extends Error {}
-        class RetryAfterRevisionConflictError extends Error {
-          constructor(readonly deferredSlugs: string[]) { super('retry_after_revision_conflict'); }
-        }
-        let remaining = [...pagesInSource];
-        const leaving = new Set(pagesInSource.map(p => p.slug));
-        let candidates: PurgeCandidate[] = [];
-        let activeSlugs = new Set<string>();
-        while (remaining.length > 0) {
-          const capacityDeferredSlugs = new Set<string>();
-          try {
-            const finalized = await undoable(remaining.some(p => p.holdsSupport), tx, async sourceTx => {
-              const roundCandidates: PurgeCandidate[] = [];
-              const roundActive = new Set<string>();
-              for (const p of remaining) {
-                try {
-                  const candidate = await undoable(p.holdsSupport, sourceTx, async pageTx => {
-                    await reanchorSurvivingSupports(pageTx, sourceId, p.slug, { mode: 'full', page: 'purged', leaving });
-                    const refInputs = await readReferencedPageDerivationInputs(pageTx, sourceId, p.slug, p.id, { includeUnfencedAbout: true });
-                    const purgedInputs: DerivationRef[] = [{ table: 'pages', id: p.id }, ...refInputs.inputs];
-                    const purgedHere = new Set(refInputs.inputs.map(i => `${i.table}:${i.id}`));
-                    const walk = await derivedRowsFrom(pageTx, purgedInputs, {
-                      excludeOwnOf: { sourceId, slugs: [p.slug], pageIds: [p.id], includeUnfencedAbout: true },
-                    });
-                    if (refInputs.truncated || walk.truncated) throw new DeferPageCapacityError();
-                    const derivedRows = walk.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
-                    const purgedFactIds = new Set(refInputs.inputs.filter(i => i.table === 'facts').map(i => String(i.id)));
-                    const rawTargetSlugs = derivedRows.length
-                      ? await listDerivedFactTargetSlugsFromRows(pageTx, sourceId, derivedRows, purgedFactIds, new Set([p.slug]))
-                      : [];
-                    return { page: p, purgedInputs, derivedRows, rawTargetSlugs };
-                  });
-                  roundCandidates.push(candidate);
-                  roundActive.add(p.slug);
-                } catch (err) {
-                  if (!(err instanceof DeferPageCapacityError)) throw err;
-                  capacityDeferredSlugs.add(p.slug);
-                  deferredWalk.push({
-                    source_id: sourceId,
-                    slug: p.slug,
-                    code: 'withdrawal_capacity',
-                    reason: 'Kept: derived rows from this expired page exceeded the single-pass walk cap; purge it explicitly or reduce derived facts referencing it.',
-                  });
-                  deferredFailed++;
-                }
-              }
-              // Iterate deferrals to a fixed point so deferring page B re-checks any earlier page A whose derived targets included B.
-              const conflictDeferredSlugs: string[] = [];
-              let surviving = roundCandidates;
-              for (let changed = true; changed;) {
-                changed = false;
-                const next: PurgeCandidate[] = [];
-                for (const item of surviving) {
-                  const effectiveTargets = item.rawTargetSlugs.filter(t => !roundActive.has(t));
-                  if (effectiveTargets.some(t => !lockedKeys.has(`${sourceId}\u0000${t}`))) {
-                    conflictDeferredSlugs.push(item.page.slug);
-                    roundActive.delete(item.page.slug);
-                    changed = true;
-                  } else {
-                    next.push(item);
-                  }
-                }
-                surviving = next;
-              }
-              if (conflictDeferredSlugs.length > 0) {
-                throw new RetryAfterRevisionConflictError(conflictDeferredSlugs);
-              }
-              return { surviving, roundActive };
+        let candidates: Array<{ page: { id: number; slug: string }; purgedInputs: DerivationRef[]; derivedRows: DerivedRow[]; rawTargetSlugs: string[] }> = [];
+        const activeSlugs = new Set<string>();
+        for (const p of pagesInSource) {
+          const refInputs = await readReferencedPageDerivationInputs(tx, sourceId, p.slug, p.id, { includeUnfencedAbout: true });
+          const purgedInputs: DerivationRef[] = [{ table: 'pages', id: p.id }, ...refInputs.inputs];
+          const purgedHere = new Set(refInputs.inputs.map(i => `${i.table}:${i.id}`));
+          const walk = await derivedRowsFrom(tx, purgedInputs, {
+            excludeOwnOf: { sourceId, slugs: [p.slug], pageIds: [p.id], includeUnfencedAbout: true },
+          });
+          if (refInputs.truncated || walk.truncated) {
+            deferredWalk.push({
+              source_id: sourceId,
+              slug: p.slug,
+              code: 'withdrawal_capacity',
+              reason: 'Kept: derived rows from this expired page exceeded the single-pass walk cap; purge it explicitly or reduce derived facts referencing it.',
             });
-            candidates = finalized.surviving;
-            activeSlugs = finalized.roundActive;
-            break;
-          } catch (err) {
-            if (!(err instanceof RetryAfterRevisionConflictError)) throw err;
-            for (const conflictSlug of err.deferredSlugs) {
+            deferredFailed++;
+            continue;
+          }
+          const derivedRows = walk.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
+          const purgedFactIds = new Set(refInputs.inputs.filter(i => i.table === 'facts').map(i => String(i.id)));
+          const rawTargetSlugs = derivedRows.length
+            ? await listDerivedFactTargetSlugsFromRows(tx, sourceId, derivedRows, purgedFactIds, new Set([p.slug]))
+            : [];
+          candidates.push({ page: p, purgedInputs, derivedRows, rawTargetSlugs });
+          activeSlugs.add(p.slug);
+        }
+        // Iterate deferrals to a fixed point so deferring page B re-checks any earlier page A whose derived targets included B.
+        for (let changed = true; changed;) {
+          changed = false;
+          const next: typeof candidates = [];
+          for (const item of candidates) {
+            const effectiveTargets = item.rawTargetSlugs.filter(t => !activeSlugs.has(t));
+            if (effectiveTargets.some(t => !lockedKeys.has(`${sourceId}\u0000${t}`))) {
               deferredWalk.push({
                 source_id: sourceId,
-                slug: conflictSlug,
+                slug: item.page.slug,
                 code: 'revision_conflict',
                 reason: 'Kept: a target page gained derived facts after page keys were locked; retried on the next run.',
               });
               deferredConflicts++;
+              activeSlugs.delete(item.page.slug);
+              changed = true;
+            } else {
+              next.push(item);
             }
-            const drop = new Set<string>([...capacityDeferredSlugs, ...err.deferredSlugs]);
-            remaining = remaining.filter(p => !drop.has(p.slug));
-            candidates = [];
-            activeSlugs = new Set<string>();
           }
-        }
-        for (const c of candidates) {
-          await pruneSupportEvidenceForPage(tx, sourceId, c.page.slug, { mode: 'full' }, new Map());
+          candidates = next;
         }
         const purgedPageIds = candidates.map(c => c.page.id);
         const allPurgedInputs = candidates.flatMap(c => c.purgedInputs);

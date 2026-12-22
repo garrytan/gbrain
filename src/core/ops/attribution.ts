@@ -41,16 +41,9 @@ function originObject(value: unknown, remote = false): WriteOrigin | null {
   if (typeof value === 'string') { try { obj = JSON.parse(value) as WriteOrigin; } catch { return null; } }
   else if (typeof value === 'object') obj = value as WriteOrigin;
   if (!obj) return null;
-  if (remote) {
-    const rec = obj as unknown as Record<string, unknown>;
-    const redactUri = typeof obj.source_uri === 'string' && /^file:/i.test(obj.source_uri.trim());
-    const hasSupport = 'support_evidence' in rec;
-    if (redactUri || hasSupport) {
-      const next = { ...rec };
-      if (redactUri) delete next.source_uri;
-      if (hasSupport) delete next.support_evidence;
-      return !redactUri && Object.keys(next).length === 0 ? null : next as unknown as WriteOrigin;
-    }
+  if (remote && typeof obj.source_uri === 'string' && /^file:/i.test(obj.source_uri.trim())) {
+    const { source_uri: _redacted, ...rest } = obj;
+    return rest;
   }
   return obj;
 }

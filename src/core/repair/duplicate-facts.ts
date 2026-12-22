@@ -35,7 +35,6 @@
 import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
-import { carryOverDuplicateSupport } from '../facts/duplicate-retire.ts';
 import { evaluateExactDedupGuard } from '../facts/exact-dedup-guard.ts';
 import { readDedupVetoMode } from '../facts/idf-veto.ts';
 import { RELINK_OPERATION } from '../facts/relink-publish.ts';
@@ -269,10 +268,7 @@ async function retireGroup(ctx: RepairContext, entry: RepairItem, group: Duplica
   const retired: number[] = [];
   const dbOnly = live.filter(r => r.fence_page === null);
   if (dbOnly.length) {
-    retired.push(...await databaseWrite(ctx, group, [...new Set([entry.slug, ...dbOnly.map(r => r.entity_slug ?? entry.slug)])], async tx => {
-      await carryOverDuplicateSupport(tx, group.source_id, group.kept.id, dbOnly.map(r => r.id));
-      return tx.supersedeDuplicateFacts(group.source_id, dbOnly.map(r => r.id), group.kept.id, group.visibility, group.fingerprint);
-    }));
+    retired.push(...await databaseWrite(ctx, group, [...new Set([entry.slug, ...dbOnly.map(r => r.entity_slug ?? entry.slug)])], tx => tx.supersedeDuplicateFacts(group.source_id, dbOnly.map(r => r.id), group.kept.id, group.visibility, group.fingerprint)));
   }
   const fenced = live.filter(r => r.fence_page !== null);
   if (!fenced.length) return { retired, segmented: [], repeatedFence: [], unreadableFence: [] };

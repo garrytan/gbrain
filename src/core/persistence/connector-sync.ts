@@ -1377,12 +1377,12 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
       `Page ${row.slug} in ${row.source_id} changed after this connector write was admitted.`);
   }
   const deleteFile = p.kind === 'connector_v2_delete' ? await prepareFileTarget(engine, row, snapshot, null) : undefined;
-  if (p.kind === 'connector_v2_delete') return { observedRevision: snapshot?.revision ?? null, sourceExclusive: true, validate, prePageLockValidate: async tx => { await (await import('./derived-facts.ts')).lockConversationSupportScope(tx, [row.source_id]); },
+  if (p.kind === 'connector_v2_delete') return { observedRevision: snapshot?.revision ?? null, sourceExclusive: true, validate,
     file: deleteFile, ...databaseOnlyPublication(row, deleteFile),
     noop: !snapshot || snapshot.page.deleted_at != null, apply: async tx => {
       if (snapshot && snapshot.page.deleted_at == null) {
         await tx.createVersion(row.slug, { sourceId: row.source_id });
-        await tx.softDeletePage(row.slug, { sourceId: row.source_id }); await (await import('./derived-facts.ts')).reanchorSurvivingSupports(tx, row.source_id, row.slug, { mode: 'full', page: 'restorable' });
+        await tx.softDeletePage(row.slug, { sourceId: row.source_id });
       }
       return { status: 'soft_deleted', slug: row.slug, source_id: row.source_id, noop: !snapshot || snapshot.page.deleted_at != null };
     } };

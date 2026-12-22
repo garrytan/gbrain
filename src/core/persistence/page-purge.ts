@@ -33,7 +33,6 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
-import { pruneSupportEvidenceForPage, reanchorSurvivingSupports } from './derived-facts.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
@@ -532,12 +531,10 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   const { midPurgeHold, parkUncarriedInPurge } = await import('../repair/origin-carry.ts');
   const owner = prepared.retention ? undefined : { sourceId, slug, requestId: row.request_id };
   if ((await parkUncarriedInPurge(tx, [Number(page.id)], { recheckParked: true, ...(owner ? { heldRequestId: owner.requestId } : {}) })).length) {
-    if (!page.deleted_at) { await tx.createVersion(slug, { sourceId }); await withTrustKeep(tx, ['pages'], () => tx.softDeletePage(slug, { sourceId })); await reanchorSurvivingSupports(tx, sourceId, slug, { mode: 'full', page: 'restorable' }); }
+    if (!page.deleted_at) { await tx.createVersion(slug, { sourceId }); await withTrustKeep(tx, ['pages'], () => tx.softDeletePage(slug, { sourceId })); }
     if (owner) await recordOwedPurge(tx, Number(page.id), owner.requestId);
     return { status: 'soft_deleted', slug, source_id: sourceId, noop: !!page.deleted_at, ...(prepared.retention ? { retention: true } : {}), purge_held: midPurgeHold(owner) };
   }
-  await reanchorSurvivingSupports(tx, sourceId, slug, { mode: 'full', page: 'purged' });
-  await pruneSupportEvidenceForPage(tx, sourceId, slug, { mode: 'full' }, new Map());
   const actor = `${row.principal_kind}:${row.principal_id}`;
   const [stored] = await tx.executeRaw<{ content_hash: string | null; body_generation: number | string }>('SELECT content_hash,body_generation FROM pages WHERE id=$1', [page.id]);
   const storedHash = stored?.content_hash ?? null;

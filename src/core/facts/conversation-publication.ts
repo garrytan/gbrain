@@ -85,7 +85,7 @@ import { catalogueError } from '../error-catalogue.ts';
 import { AUDIT_ROW_SOURCES, CONVERSATION_EXTRACTOR_VERSION, CONVERSATION_FACTS_SOURCE_PREFIX, NON_EXTRACTABLE_AUDIT_SOURCE, outcomeMarkerSql, TERMINAL_AUDIT_SOURCE, stampExtractorVersion } from './audit-sources.ts';
 import { ALLOWED_TYPES, pageTypesForAllowed, type AllowedType } from './conversation-types.ts';
 import { withWriteTrust } from '../persistence/context.ts';
-import { conversationDerivation, lockConversationSupportScope, moveSupportEvidenceWindows, pruneSupportEvidenceForPage, reanchorSurvivingSupports, recordSupportEvidence } from '../persistence/derived-facts.ts';
+import { conversationDerivation } from '../persistence/derived-facts.ts';
 import { inheritRelinkedEntities, type RelinkCarryActiveScope } from './conversation-relink-carry.ts';
 import { ownerOf, sourceIdentity } from './conversation-owner-guard.ts';
 import { recordOwnerEntityChoice } from '../identity/owner-entity-record.ts';
@@ -97,7 +97,6 @@ import { decideFactWrite, recordFlaggedRow } from '../write-gate-store.ts';
 import { sourceWindowKey, type SourceWindow } from '../page-body/derivations.ts';
 import { bytesToHex, clearWholePageProgress, hexToBytes, hydrateStagedFactRow, isValidStagedSegmentOutput, upsertWholePageDerivationsSafe, validateManagedSegmentsPublication, validateManagedWholePageProgress, WHOLE_PAGE_OCCURRENCE_ID, WHOLE_PAGE_PROGRESS_KIND, wholePageProgressDerivationInput, wholePageStagedDerivationInput, type BudgetCutPage, type ManagedWholePageProgress, type StagedSegmentEntry } from './conversation-page-progress.ts';
 import { findCaptureDuplicate } from './capture-dedup.ts';
-import { displacedMoveDestinations, dormantAttachments, supportEntryKey, type DormantSupport, type SupportAttachment, type SupportRetirement } from './support-evidence.ts';
 import { normalizeSlot } from './slots.ts';
 import { unbackedEntitySql } from './withdrawal-schema.ts';
 import { CONVERSATION_SLOT_SQL, valueHash } from '../chronicle/ontology.ts';
@@ -779,32 +778,9 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
   const priorBlockedFull = !segments && opts.priorGateBlocked === true;
   const retire = !segments && !priorBlockedFull && (!hasActive || (opts.scope === 'full' && !effectiveGateBlocked && kept.some(({ row }) => !OUTCOME_SOURCES.has(row.source))));
   const replacingPage = retire || (!!segments && !segments.dedup_same_page && !blockSegmentRetire);
-  let movedRetiredWindows = 0;
-  if (!retire && segments?.moves.length) {
-    const displaced = displacedMoveDestinations(segments.moves);
-    await withWriteTrust(tx, derivation.trust, async () => {
-      if (displaced.length) {
-        await reanchorSurvivingSupports(tx, sourceId, slug, { mode: 'segments', replace: displaced, live: null });
-        await pruneSupportEvidenceForPage(tx, sourceId, slug, { mode: 'segments', replace: displaced, live: null }, new Map());
-      }
-      movedRetiredWindows = await moveSourceWindows(tx, sourceId, slug, segments.moves);
-      await moveSupportEvidenceWindows(tx, sourceId, slug, segments.moves);
-    });
-  }
-  const retirement: SupportRetirement | null = retire
-    ? { mode: 'full' }
-    : segments && !blockSegmentRetire && (segments.replace.length > 0 || segments.live !== null)
-      ? { mode: 'segments', replace: segments.replace, live: segments.live }
-      : null;
-  const dormant: DormantSupport[] = [];
-  if (retirement) {
-    await withWriteTrust(tx, derivation.trust, () => reanchorSurvivingSupports(tx, sourceId, slug, retirement, dormant));
-  }
   // Only bypass same-page capture dedup when this publication is retiring prior rows of slug; gate-blocked and window-only batches deduplicate against retained rows.
   const scope = { engine: tx, sourceId, lane: CONVERSATION_FACTS_SOURCE_PREFIX, sessionId: null, anchor: null, ...(replacingPage ? { replacingPage: slug } : {}) };
   const published: typeof kept = [];
-  const supportedDuplicates: SupportAttachment[] = [];
-  const retainedSupportByFactId = new Map<number, Set<string>>();
   let duplicates = 0;
   const candidates = priorBlockedFull
     ? (hasActive ? kept.filter(({ row }) => OUTCOME_SOURCES.has(row.source)) : [])
@@ -815,47 +791,21 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
       WHERE source_id=$1 AND entity_slug=$2 AND dimension=$3 AND value_hash IS NOT NULL AND expired_at IS NULL AND superseded_by IS NULL AND ${CONVERSATION_SLOT_SQL}
         AND COALESCE(valid_from, created_at) <= $4::timestamptz ORDER BY COALESCE(valid_from, created_at) DESC, id DESC LIMIT 1`,
       [sourceId, row.entity_slug, row.dimension, (row.valid_from ? new Date(row.valid_from) : new Date()).toISOString()]) : [];
-    const duplicateMatch = (OUTCOME_SOURCES.has(row.source) || (prior && prior.value_hash !== valueHash(row.value!)))
-      ? null
-      : await findCaptureDuplicate(scope, {
-        fact: row.fact,
-        kind: row.kind ?? null,
-        validFrom: row.valid_from ?? null,
-        entitySlug: row.entity_slug ?? null,
-        visibility: row.visibility ?? 'private',
-        attributedTo: row.attributed_to ?? null,
-      });
-    if (!duplicateMatch) published.push(entry);
-    else {
-      duplicates++;
-      const win = segments?.windows[entry.index] ?? null;
-      supportedDuplicates.push({ factId: duplicateMatch.id, slug, window: win, visibility: row.visibility ?? 'private' });
-      const keys = retainedSupportByFactId.get(duplicateMatch.id) ?? new Set<string>();
-      keys.add(supportEntryKey({ slug, ...(win ? { window: win } : {}) }));
-      retainedSupportByFactId.set(duplicateMatch.id, keys);
-    }
+    if (OUTCOME_SOURCES.has(row.source) || (prior && prior.value_hash !== valueHash(row.value!)) || !await findCaptureDuplicate(scope, { fact: row.fact, kind: row.kind ?? null, validFrom: row.valid_from ?? null, entitySlug: row.entity_slug ?? null,
+      visibility: row.visibility ?? 'private', attributedTo: row.attributed_to ?? null })) published.push(entry);
+    else duplicates++;
   }
   const { deleted, ids, purged, superseded } = await withWriteTrust(tx, derivation.trust, async () => {
-    let writeResult: { deleted: number; inserted: number; ids: number[]; purged: Set<number>; superseded: Set<number> };
-    if (retire) {
-      writeResult = await replaceConversationFacts(tx, sourceId, slug, published.map(({ row }) => row), { skipRelinkCarry: true });
-    } else {
-      let retiredWindows = movedRetiredWindows;
-      if (segments) {
-        if (segments.replace.length && !blockSegmentRetire) retiredWindows += await clearConversationFacts(tx, sourceId, slug, { keys: segments.replace, keep: false, unanchored: false });
-        if (segments.live && !blockSegmentRetire) retiredWindows += await clearConversationFacts(tx, sourceId, slug, { keys: segments.live, keep: true, unanchored: true });
-      }
-      const outcomes = published.some(({ row }) => OUTCOME_SOURCES.has(row.source))
-        ? await tx.deleteConversationOutcomeRows(sourceId, slug) : [];
-      writeResult = { deleted: retiredWindows + outcomes.length, ...await insertConversationFacts(tx, sourceId, slug, published.map(({ row }) => row), { skipRelinkCarry: true }) };
+    if (retire) return replaceConversationFacts(tx, sourceId, slug, published.map(({ row }) => row), { skipRelinkCarry: true });
+    let retiredWindows = 0;
+    if (segments) {
+      if (segments.moves.length) retiredWindows += await moveSourceWindows(tx, sourceId, slug, segments.moves);
+      if (segments.replace.length && !blockSegmentRetire) retiredWindows += await clearConversationFacts(tx, sourceId, slug, { keys: segments.replace, keep: false, unanchored: false });
+      if (segments.live && !blockSegmentRetire) retiredWindows += await clearConversationFacts(tx, sourceId, slug, { keys: segments.live, keep: true, unanchored: true });
     }
-    if (supportedDuplicates.length) await recordSupportEvidence(tx, sourceId, supportedDuplicates);
-    const written = published.filter((_, i) => !writeResult.purged.has(i) && !writeResult.superseded.has(i));
-    if (dormant.length && writeResult.ids.length === written.length) {
-      await recordSupportEvidence(tx, sourceId, dormantAttachments(dormant, written.map(({ row }, i) => ({ ...row, id: writeResult.ids[i]! }))));
-    }
-    if (retirement) await pruneSupportEvidenceForPage(tx, sourceId, slug, retirement, retainedSupportByFactId);
-    return writeResult;
+    const outcomes = published.some(({ row }) => OUTCOME_SOURCES.has(row.source))
+      ? await tx.deleteConversationOutcomeRows(sourceId, slug) : [];
+    return { deleted: retiredWindows + outcomes.length, ...await insertConversationFacts(tx, sourceId, slug, published.map(({ row }) => row), { skipRelinkCarry: true }) };
   });
   const stored = published.filter((_, i) => !purged.has(i) && !superseded.has(i));
   // #10443 + GST-5464: a claim this run narrows to private (stored, or skipped as a duplicate) narrows ALL copies
@@ -1156,7 +1106,6 @@ export async function prepareConversationFactsPublication(engine: BrainEngine, r
   };
   await authorize(engine);
   return { observedRevision: null, noop: true, additionalPageKeys: p.pages.map(entry => ({ sourceId: row.source_id, slug: entry.slug })),
-    prePageLockValidate: async tx => { await lockConversationSupportScope(tx, [row.source_id]); },
     validate: authorize,
     apply: async tx => {
       const signature = p.pages.some(entry => entry.rows?.some(fact => fact.embedding)) ? await resolveManagedFactsEmbedding(tx, config, true) : null;

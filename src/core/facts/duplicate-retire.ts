@@ -6,17 +6,15 @@
  *   `superseded_by = survivingId` via `engine.supersedeDuplicateFacts`.
  * - Writes ZERO `fact_withdrawals` tombstones, so the surviving fact remains
  *   active, recallable, and re-rememberable.
- * - Merges the retired duplicate's provenance / `support_evidence` onto the
- *   surviving row so independent multi-page / multi-window support is never lost.
+ * - Does not record on the survivor that the retired row's page also stated the
+ *   fact, so removing the survivor's page removes the fact until that page is
+ *   restored or the other page is extracted again.
  * - Fails closed if the two rows fail `isSafeExactDuplicateMatch` (e.g. #11165
  *   sign/operator/path-case collisions or distinct-date `kind='event'` rows),
  *   have mismatched visibility/speaker/entity, or either row is inactive.
  */
 import type { BrainEngine, FactVisibility } from '../engine.ts';
-import { parseSourceWindow, type SourceWindow } from '../page-body/derivations.ts';
 import { evaluateExactDedupGuard } from './exact-dedup-guard.ts';
-import { readSupportEvidence, type SupportAttachment } from './support-evidence.ts';
-import { recordSupportEvidence } from '../persistence/derived-facts.ts';
 import { readDedupVetoMode } from './idf-veto.ts';
 import { remoteProvenanceFloorSql } from '../search/private-visibility.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
@@ -48,57 +46,6 @@ interface DuplicateTargetRow {
   visibility: FactVisibility;
   entity_slug: string | null;
   attributed_to: string | null;
-  source_markdown_slug: string | null;
-  source_window: unknown;
-  write_origin: unknown;
-}
-
-/**
- * Carry over independent page/window provenance (`source_markdown_slug`,
- * `source_window`, and `write_origin.support_evidence`) from retiring DB-only
- * duplicate fact rows onto `survivingId` inside the caller's transaction.
- */
-export async function carryOverDuplicateSupport(
-  tx: BrainEngine,
-  sourceId: string,
-  survivingId: number,
-  retiredIds: readonly number[],
-): Promise<void> {
-  if (!retiredIds.length || typeof tx.executeRaw !== 'function') return;
-  const retiredSet = new Set(retiredIds);
-  const lockIds = [...new Set([...retiredIds, survivingId])].sort((a, b) => a - b);
-  const rows = await tx.executeRaw<{
-    id: number | string;
-    visibility: FactVisibility;
-    source_markdown_slug: string | null;
-    source_window: unknown;
-    write_origin: unknown;
-  }>(
-    `SELECT id, visibility, source_markdown_slug, source_window, write_origin
-       FROM facts
-      WHERE source_id = $1 AND id = ANY($2::bigint[])
-        AND expired_at IS NULL AND superseded_by IS NULL
-      ORDER BY id
-      FOR UPDATE`,
-    [sourceId, lockIds],
-  );
-  const attachments: SupportAttachment[] = [];
-  for (const dup of rows) {
-    if (!retiredSet.has(Number(dup.id))) continue;
-    if (dup.source_markdown_slug) {
-      let win: SourceWindow | null = null;
-      if (dup.source_window !== null && dup.source_window !== undefined) {
-        try { win = parseSourceWindow(dup.source_window); } catch { win = null; }
-      }
-      attachments.push({ factId: survivingId, slug: dup.source_markdown_slug, window: win, visibility: dup.visibility });
-    }
-    for (const entry of readSupportEvidence(dup.write_origin)) {
-      attachments.push({ factId: survivingId, slug: entry.slug, window: entry.window ?? null, visibility: entry.visibility ?? dup.visibility });
-    }
-  }
-  if (attachments.length) {
-    await recordSupportEvidence(tx, sourceId, attachments);
-  }
 }
 
 /**
@@ -124,7 +71,7 @@ export async function retireDuplicateFact(
     const ids = [duplicateId, survivingId].sort((a, b) => a - b);
     const rows = await tx.executeRaw<DuplicateTargetRow>(
       `SELECT id, fact, gbrain_fact_fingerprint(fact) AS fact_hash, kind, valid_from, visibility,
-              entity_slug, attributed_to, source_markdown_slug, source_window, write_origin
+              entity_slug, attributed_to
          FROM facts
         WHERE source_id = $1 AND id = ANY($2::bigint[])
           AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())
@@ -162,22 +109,6 @@ export async function retireDuplicateFact(
           ? 'distinct dated events must not be collapsed'
           : 'facts are semantically distinct under dedup veto',
       };
-    }
-
-    // Carry over any independent page/window support from the retiring copy onto the survivor.
-    const attachments: SupportAttachment[] = [];
-    if (dup.source_markdown_slug) {
-      let win: SourceWindow | null = null;
-      if (dup.source_window !== null && dup.source_window !== undefined) {
-        try { win = parseSourceWindow(dup.source_window); } catch { win = null; }
-      }
-      attachments.push({ factId: survivingId, slug: dup.source_markdown_slug, window: win, visibility: dup.visibility });
-    }
-    for (const entry of readSupportEvidence(dup.write_origin)) {
-      attachments.push({ factId: survivingId, slug: entry.slug, window: entry.window ?? null, visibility: entry.visibility ?? dup.visibility });
-    }
-    if (attachments.length) {
-      await recordSupportEvidence(tx, sourceId, attachments);
     }
 
     const retiredIds = await tx.supersedeDuplicateFacts(sourceId, [duplicateId], survivingId, dup.visibility, dup.fact_hash);

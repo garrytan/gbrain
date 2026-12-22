@@ -3,10 +3,13 @@ bump: patch
 important: data-loss
 ---
 
-**Harden conversation-fact deduplication, undo safety, and multi-page support provenance.**
+**Undoing a learned fact no longer erases every copy of it, and similar-looking facts and dated events are no longer merged by mistake.**
 
 ### Fixed
-- Prevented `learned_undo` from wiping active exact-duplicate fact clusters to zero with a permanent `fact_withdrawals` tombstone; ambiguous duplicate clusters now fail closed without leaking hidden sibling fact IDs to restricted remote callers, while explicit semantic withdrawal of a single fact keeps tombstone protection and a dedicated `retireDuplicateFact` helper retires surplus rows via supersession without creating tombstones.
-- Collapsed exact duplicate facts and applied `applySlotEnds` in both `deriveFactLearningItems` and `readLearned` so the learning queue never surfaces duplicate or already-ended claims, while marking collapsed sibling ledger rows shown together.
-- Preserved multi-page and multi-window support provenance inside `facts.write_origin.support_evidence` during conversation-fact publication so deduplicating or deleting one supporting page or window transfers ownership to the surviving page or window instead of losing an active fact, and retracts cleanly once all supporting sources are removed. Support survives deleting and restoring a page, follows a renamed page, and lowers the trust of facts derived from a claim that moves to a less trusted page.
-- Applied the `#11165` exact-dedup veto guard across write-time and read-time exact-fingerprint matching (preserving negated, polarity, comparison, directional, status, and numeric-unit contrasts) and kept `kind='event'` facts on distinct UTC calendar days separate while still deduplicating same-day repeats.
+- `learned_undo` on a fact that has active duplicate copies is now refused. Before, it removed every copy and blocked the claim from being learned again. A remote caller is not told about copies it cannot read. Undoing a fact that has a single copy works as before.
+- `learned` no longer lists the same fact several times, or lists a claim that a newer one has already ended.
+- Facts whose text differs only in a sign, comparison, path case, or similar detail, such as `-5ms` and `5ms`, are kept apart when they are saved, recalled, and repaired.
+- The same event on two different days is kept as two facts. A repeat on the same day is still treated as a duplicate.
+
+### Known limits
+- When two pages state the same fact, GBrain still stores it under only one of them. If that page is deleted, the fact disappears until the page is restored or the fact is extracted again from the other page. This release does not change that.
