@@ -45,7 +45,7 @@ import { logConnectionEvent } from './connection-audit.ts';
 import { directPoolProfile, type DirectPoolProfile } from './direct-pool-profile.ts';
 import { deriveDirectUrl, deriveSessionPoolerUrl, isSupabasePoolerUrl } from './supabase-pooler-url.ts';
 import { settingsConnectionOptions } from './embedded-engine.ts';
-import { verifyPoolsReachSameDatabase } from './postgres-engine/direct-route-crosscheck.ts';
+import { MainPoolCrossCheckError, verifyPoolsReachSameDatabase } from './postgres-engine/direct-route-crosscheck.ts';
 
 export { deriveDirectUrl, deriveSessionPoolerUrl, isSupabasePoolerUrl };
 
@@ -235,9 +235,46 @@ export class ConnectionManager {
    * No-op when no direct route is configured. Throws `direct_database_mismatch` if the
    * direct route connects to a different database or cluster.
    */
-  async verifyDirectRoute(): Promise<void> {
-    if (!this.isDirectRouteConfigured()) return;
-    await this.getDirectPool();
+  async verifyDirectRoute(opts?: { timeoutMs?: number; mutateKillSwitch?: boolean }): Promise<void> {
+    if (!this.isDirectRouteConfigured() || this._directPool) return;
+    const check = opts?.mutateKillSwitch === false
+      ? this.probeDirectRouteWithoutKillSwitch()
+      : this.getDirectPool().then(() => undefined);
+    const timeoutMs = opts?.timeoutMs;
+    if (typeof timeoutMs === 'number' && timeoutMs > 0) {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        await Promise.race([
+          check,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(Object.assign(new Error('direct_route_timeout'), { code: 'direct_route_timeout' })), timeoutMs);
+          }),
+        ]);
+      } finally {
+        if (timer !== null) clearTimeout(timer);
+        check.catch(() => {}); // silent-read-ok: prevent unhandled rejection if timed-out init settles later
+      }
+      return;
+    }
+    await check;
+  }
+
+  /** Non-mutating direct-route probe (for unauthenticated /health?deep=1): never trips _killSwitch. */
+  private async probeDirectRouteWithoutKillSwitch(): Promise<void> {
+    if (this._directPool) return;
+    const epoch = this._epoch;
+    if (!this._directInit) {
+      this._directInit = this.initDirectPool().then(pool => this.adoptDirectPool(pool, epoch)).catch(err => {
+        if (this._epoch === epoch) this._directInit = null;
+        throw err;
+      });
+    }
+    try {
+      await this._directInit;
+    } catch (err) {
+      if (err instanceof MainPoolCrossCheckError) throw err.cause;
+      throw err;
+    }
   }
 
   private isDirectRouteConfigured(): boolean {
@@ -364,6 +401,8 @@ export class ConnectionManager {
     } catch (err) {
       // #8478: a manager closed while this init was in flight starts no fallback.
       if (this._epoch !== epoch) throw err;
+      // #13130: never blame the direct route (or trip _killSwitch) when the main read pool failed during cross-check.
+      if (err instanceof MainPoolCrossCheckError) throw err.cause;
       // #1641: the derived direct host (db.<ref>.supabase.co) is IPv6-only
       // without Supabase's IPv4 add-on. On IPv4-only networks the direct
       // pool can never connect — permanently fall back to the read pool

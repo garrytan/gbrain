@@ -341,7 +341,26 @@ export async function probeDeepHealth(
   }
   if (pendingDeepProbes.has(engine)) return unavailable('deep_health_probe_failed', 'Deep health probe still pending from an earlier request (a pooled SELECT 1 has not answered)', 'pending');
   const started = Date.now();
-  const probe = engine.executeRaw('SELECT 1');
+  const cm = (engine as unknown as {
+    connectionManager?: {
+      isDualPoolActive?: () => boolean;
+      verifyDirectRoute?: (opts?: { timeoutMs?: number; mutateKillSwitch?: boolean }) => Promise<void>;
+    } | null;
+  }).connectionManager;
+  const probe = (async () => {
+    await engine.executeRaw('SELECT 1');
+    // #13130: verify an active Postgres direct route inside the shared probe & timeout without mutating _killSwitch.
+    if (cm?.isDualPoolActive?.() && cm.verifyDirectRoute) {
+      const remaining = Math.max(1, timeoutMs - (Date.now() - started));
+      try {
+        await cm.verifyDirectRoute({ timeoutMs: remaining, mutateKillSwitch: false });
+      } catch (e: unknown) {
+        if (e && typeof e === 'object' && (e as { code?: unknown }).code === 'direct_database_mismatch') {
+          throw e;
+        }
+      }
+    }
+  })();
   pendingDeepProbes.set(engine, probe);
   probe.then(() => pendingDeepProbes.delete(engine), () => pendingDeepProbes.delete(engine));
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -351,23 +370,19 @@ export async function probeDeepHealth(
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('health_timeout')), timeoutMs); }),
     ]);
   } catch (e: unknown) {
+    if (e && typeof e === 'object' && (e as { code?: unknown }).code === 'direct_database_mismatch') {
+      // Unauthenticated /health never echoes internal DB hostnames, ports, or database names.
+      return unavailable(
+        'direct_database_mismatch',
+        'GBRAIN_DIRECT_DATABASE_URL connects to a different Postgres database than database_url.',
+      );
+    }
     const msg = e instanceof Error ? e.message : 'unknown';
     return msg === 'health_timeout'
       ? unavailable('deep_health_probe_failed', `Deep health probe timed out: a pooled SELECT 1 did not answer within ${timeoutMs} ms`, 'timeout')
       : unavailable('deep_health_probe_failed', `Deep health probe failed: ${msg}`, 'error');
   } finally {
     if (timer !== null) clearTimeout(timer);
-  }
-  // #13130: verify an active Postgres direct route reaches the same database as the main pool.
-  const cm = (engine as unknown as { connectionManager?: { isDualPoolActive?: () => boolean; verifyDirectRoute?: () => Promise<void> } | null }).connectionManager;
-  if (cm?.isDualPoolActive?.() && cm.verifyDirectRoute) {
-    try {
-      await cm.verifyDirectRoute();
-    } catch (e: unknown) {
-      if (e && typeof e === 'object' && (e as { code?: unknown }).code === 'direct_database_mismatch') {
-        return unavailable('direct_database_mismatch', e instanceof Error ? e.message : String(e));
-      }
-    }
   }
   const snapshot = pool();
   // #6543 (A4): a driver with per-statement budgets reports the statements past their own budget, so a transaction that

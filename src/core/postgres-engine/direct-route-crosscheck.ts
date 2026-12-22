@@ -41,17 +41,48 @@ export function directDatabaseMismatchError(
   );
 }
 
+/** Marks errors raised by the main read pool during dual-pool cross-check so direct-host fallback does not blame the direct route. */
+export class MainPoolCrossCheckError extends Error {
+  override readonly cause: unknown;
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = 'MainPoolCrossCheckError';
+    this.cause = cause;
+  }
+}
+
 function isPrivilegeDenied(err: unknown): boolean {
   const e = err as { code?: unknown; severity?: unknown; severity_local?: unknown } | null;
   return (e?.code === '42501' || e?.code === '42883') && (e.severity ?? e.severity_local) === 'ERROR';
+}
+
+const DEFAULT_READ_CHECK_TIMEOUT_MS = 5000;
+
+async function runReadPoolBounded<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`main read pool cross-check timed out after ${timeoutMs} ms`)), timeoutMs);
+      }),
+    ]);
+  } catch (err) {
+    if (isPrivilegeDenied(err)) throw err;
+    throw new MainPoolCrossCheckError(err);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+    promise.catch(() => {}); // silent-read-ok: prevent unhandled rejection if timed-out probe settles later
+  }
 }
 
 // engine-sql-ok: postgres-only dual-pool route proof (pg_advisory_xact_lock + pg_locks)
 export async function verifyPoolsReachSameDatabase(
   readPool: Sql,
   directPool: Sql,
-  labels: { mainTarget: string; directTarget: string },
+  labels: { mainTarget: string; directTarget: string; readTimeoutMs?: number },
 ): Promise<void> {
+  const readTimeoutMs = labels.readTimeoutMs ?? DEFAULT_READ_CHECK_TIMEOUT_MS;
   const k1 = randomInt(1, 2 ** 31 - 1);
   const k2 = randomInt(1, 2 ** 31 - 1);
   try {
@@ -59,16 +90,19 @@ export async function verifyPoolsReachSameDatabase(
       await tx`SELECT pg_advisory_xact_lock(${k1}::int4, ${k2}::int4)`; // engine-sql-ok: postgres-only dual-pool route proof
       const [held] = await tx`SELECT pg_backend_pid() AS pid, current_database()::text AS db`; // engine-sql-ok: postgres-only dual-pool route proof
       if (!held?.pid) return { seen: false, mainDb: null as string | null, directDb: (held?.db as string | null) ?? null };
-      const [row] = await readPool`SELECT EXISTS (
-        SELECT 1 FROM pg_locks l
-        WHERE l.locktype = 'advisory'
-          AND l.granted
-          AND l.pid = ${Number(held.pid)}::int
-          AND l.classid = ${k1}::oid
-          AND l.objid = ${k2}::oid
-          AND l.objsubid = 2
-          AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-      ) AS seen, current_database()::text AS db`; // engine-sql-ok: postgres-only dual-pool route proof
+      const [row] = await runReadPoolBounded(
+        readPool`SELECT EXISTS (
+          SELECT 1 FROM pg_locks l
+          WHERE l.locktype = 'advisory'
+            AND l.granted
+            AND l.pid = ${Number(held.pid)}::int
+            AND l.classid = ${k1}::oid
+            AND l.objid = ${k2}::oid
+            AND l.objsubid = 2
+            AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+        ) AS seen, current_database()::text AS db`, // engine-sql-ok: postgres-only dual-pool route proof
+        readTimeoutMs,
+      );
       return {
         seen: row?.seen === true,
         mainDb: (row?.db as string | null) ?? null,
@@ -86,18 +120,35 @@ export async function verifyPoolsReachSameDatabase(
     }
   } catch (err) {
     if (err instanceof Error && (err as { code?: unknown }).code === 'direct_database_mismatch') throw err;
+    if (err instanceof MainPoolCrossCheckError) throw err;
     if (!isPrivilegeDenied(err)) throw err;
-    const readId = async (pool: Sql) => {
-      const [r] = await pool`SELECT current_database()::text AS db`.catch(() => []); // engine-sql-ok: postgres-only dual-pool fallback; silent-read-ok: denied privilege check leaves fallback best-effort
-      const [sys] = await pool`SELECT (SELECT system_identifier FROM pg_catalog.pg_control_system())::text AS sysid`.catch(() => []); // engine-sql-ok: postgres-only dual-pool fallback; silent-read-ok: denied privilege check leaves fallback best-effort
-      return { db: (r?.db as string | null) ?? null, sysid: (sys?.sysid as string | null) ?? null };
+    const readId = async (pool: Sql, isMain: boolean) => {
+      const run = async <T>(p: Promise<T[]>): Promise<T[]> => {
+        try {
+          return isMain ? await runReadPoolBounded(p, readTimeoutMs) : await p;
+        } catch (e) {
+          if (isPrivilegeDenied(e)) return [];
+          throw e;
+        }
+      };
+      const [r] = await run(pool`SELECT current_database()::text AS db`); // engine-sql-ok: postgres-only dual-pool fallback
+      const [sys] = await run(pool`SELECT (SELECT system_identifier FROM pg_catalog.pg_control_system())::text AS sysid`); // engine-sql-ok: postgres-only dual-pool fallback
+      return {
+        db: ((r as { db?: string | null } | undefined)?.db) ?? null,
+        sysid: ((sys as { sysid?: string | null } | undefined)?.sysid) ?? null,
+      };
     };
-    const [m, d] = await Promise.all([readId(readPool), readId(directPool)]);
+    const [m, d] = await Promise.all([readId(readPool, true), readId(directPool, false)]);
     if (m.db && d.db && m.db !== d.db) {
       throw directDatabaseMismatchError(labels.mainTarget, labels.directTarget, `main database is "${m.db}", direct database is "${d.db}"`);
     }
     if (m.sysid && d.sysid && m.sysid !== d.sysid) {
       throw directDatabaseMismatchError(labels.mainTarget, labels.directTarget, 'routes reach different Postgres clusters');
+    }
+    if (!m.sysid || !d.sysid) {
+      console.error(
+        `gbrain: direct-route cross-check could not read cluster system_identifier due to role privileges; verified database names only.`,
+      );
     }
   }
 }

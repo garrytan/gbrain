@@ -22,6 +22,12 @@ import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { warnEnvDatabaseOverride } from '../src/commands/init-env-override.ts';
+import {
+  classifyStaticDirectUrlMismatch,
+  findStaticDirectUrlMismatch,
+  readDirectUrlFromEnvFile,
+} from '../src/commands/direct-env-check.ts';
+import { MainPoolCrossCheckError, verifyPoolsReachSameDatabase } from '../src/core/postgres-engine/direct-route-crosscheck.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { connectionEntry } from '../src/commands/doctor/checks/db-connection.ts';
@@ -154,6 +160,110 @@ describe('GBRAIN_DIRECT_DATABASE_URL config-set warning (offline)', () => {
     );
     expect(captured.join('\n')).toBe('');
   });
+
+  test('static mismatch classifies Supabase project ref, non-pooler port, IPv6 loopback, and env-file precedence accurately', () => {
+    const refA6543 = syntheticPgUrl('postgres.projrefaaa', 'fixture-pw', 'aws-0-us-east-1.pooler.supabase.com', 6543, 'postgres');
+    const refB5432 = syntheticPgUrl('postgres.projrefbbb', 'fixture-pw', 'aws-0-us-east-1.pooler.supabase.com', 5432, 'postgres');
+    expect(classifyStaticDirectUrlMismatch(refA6543, refB5432)).toBe('supabase_ref');
+
+    const local5432 = syntheticPgUrl('alice', 'fixture-pw', 'localhost', 5432, 'gbrain');
+    const local5434 = syntheticPgUrl('alice', 'fixture-pw', 'localhost', 5434, 'gbrain');
+    const ipv65432 = syntheticPgUrl('alice', 'fixture-pw', '[::1]', 5432, 'gbrain');
+    expect(classifyStaticDirectUrlMismatch(local5432, local5434)).toBe('port');
+    expect(classifyStaticDirectUrlMismatch(local5432, ipv65432)).toBeNull();
+
+    const pgbouncer = syntheticPgUrl('alice', 'fixture-pw', 'pgbouncer.internal', 6432, 'gbrain');
+    const directHost = syntheticPgUrl('alice', 'fixture-pw', 'postgres.internal', 5432, 'gbrain');
+    expect(classifyStaticDirectUrlMismatch(pgbouncer, directHost)).toBe('host');
+
+    // readDirectUrlFromEnvFile: last assignment wins, quoted trailing comments work, unset clears
+    const envPath = join(home, '.gbrain', 'env');
+    writeFileSync(
+      envPath,
+      [
+        `export GBRAIN_DIRECT_DATABASE_URL="${syntheticPgUrl('alice', 'pw', 'first.example.test', 5432, 'firstdb')}" # stale`,
+        `export GBRAIN_DIRECT_DATABASE_URL="${syntheticPgUrl('alice', 'pw', 'second.example.test', 5432, 'seconddb')}" # active`,
+      ].join('\n') + '\n',
+    );
+    expect(readDirectUrlFromEnvFile(envPath)).toContain('seconddb');
+
+    writeFileSync(
+      envPath,
+      [
+        `export GBRAIN_DIRECT_DATABASE_URL="${syntheticPgUrl('alice', 'pw', 'first.example.test', 5432, 'firstdb')}"`,
+        'unset GBRAIN_DIRECT_DATABASE_URL',
+      ].join('\n') + '\n',
+    );
+    expect(readDirectUrlFromEnvFile(envPath)).toBeNull();
+
+    // GBRAIN_DISABLE_DIRECT_POOL=1 disables static mismatch hints
+    expect(
+      findStaticDirectUrlMismatch(local5432, {
+        env: { GBRAIN_DISABLE_DIRECT_POOL: '1', GBRAIN_DIRECT_DATABASE_URL: syntheticPgUrl('alice', 'pw', 'other.example.test', 5432, 'otherdb') },
+      }),
+    ).toBeNull();
+  });
+
+  test('verifyPoolsReachSameDatabase 42501 fallback detects db/sysid mismatch and wraps read-pool errors', async () => {
+    const privilegeDenied = Object.assign(new Error('permission denied'), { code: '42501', severity: 'ERROR' });
+    const makeStubPool = (opts: { db?: string; sysid?: string | null; failRead?: Error }) => {
+      const fn = (async (strings: TemplateStringsArray) => {
+        const sql = strings.join(' ');
+        if (opts.failRead) throw opts.failRead;
+        if (sql.includes('pg_control_system')) {
+          if (opts.sysid === null) throw privilegeDenied;
+          return [{ sysid: opts.sysid }];
+        }
+        if (sql.includes('current_database')) return [{ db: opts.db ?? 'gbrain' }];
+        return [];
+      }) as unknown as ReturnType<typeof postgres>;
+      (fn as unknown as { begin: (...args: unknown[]) => Promise<unknown> }).begin = async () => {
+        throw privilegeDenied;
+      };
+      return fn;
+    };
+
+    // Differing DB name under 42501 -> direct_database_mismatch
+    await expect(
+      verifyPoolsReachSameDatabase(makeStubPool({ db: 'newdb', sysid: '111' }), makeStubPool({ db: 'olddb', sysid: '111' }), {
+        mainTarget: 'host/newdb',
+        directTarget: 'host/olddb',
+      }),
+    ).rejects.toMatchObject({ code: 'direct_database_mismatch' });
+
+    // Differing cluster system_identifier under 42501 -> direct_database_mismatch
+    await expect(
+      verifyPoolsReachSameDatabase(makeStubPool({ db: 'gbrain', sysid: '111' }), makeStubPool({ db: 'gbrain', sysid: '222' }), {
+        mainTarget: 'a/gbrain',
+        directTarget: 'b/gbrain',
+      }),
+    ).rejects.toMatchObject({ code: 'direct_database_mismatch' });
+
+    // Same DB name when sysid is unreadable -> succeeds with stderr notice
+    await expect(
+      verifyPoolsReachSameDatabase(makeStubPool({ db: 'gbrain', sysid: null }), makeStubPool({ db: 'gbrain', sysid: null }), {
+        mainTarget: 'a/gbrain',
+        directTarget: 'b/gbrain',
+      }),
+    ).resolves.toBeUndefined();
+
+    // Main read-pool network error inside lock probe -> wrapped as MainPoolCrossCheckError (never blames direct route)
+    const connErr = Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED' });
+    const goodDirect = (async () => []) as unknown as ReturnType<typeof postgres>;
+    (goodDirect as unknown as { begin: (_mode: string, cb: (tx: unknown) => Promise<unknown>) => Promise<unknown> }).begin =
+      async (_mode, cb) =>
+        cb(async (strings: TemplateStringsArray) => {
+          const sql = strings.join(' ');
+          if (sql.includes('pg_backend_pid')) return [{ pid: 42, db: 'gbrain' }];
+          return [];
+        });
+    const badMain = (async () => {
+      throw connErr;
+    }) as unknown as ReturnType<typeof postgres>;
+    await expect(
+      verifyPoolsReachSameDatabase(badMain, goodDirect, { mainTarget: 'a/gbrain', directTarget: 'b/gbrain' }),
+    ).rejects.toBeInstanceOf(MainPoolCrossCheckError);
+  });
 });
 
 const HAVE_PG = Boolean(process.env.DATABASE_URL);
@@ -268,7 +378,15 @@ describePg('GBRAIN_DIRECT_DATABASE_URL live Postgres route cross-check', () => {
       expect(res.status).toBe(503);
       if (!res.ok) {
         expect(res.body.code).toBe('direct_database_mismatch');
+        const oldName = new URL(oldUrl.replace(/^postgres(ql)?:\/\//, 'http://')).pathname.replace(/^\/+/, '');
+        const newName = new URL(newUrl.replace(/^postgres(ql)?:\/\//, 'http://')).pathname.replace(/^\/+/, '');
+        // Unauthenticated /health must never echo internal DB hostnames or database names
+        expect(res.body.error_description).not.toContain(oldName);
+        expect(res.body.error_description).not.toContain(newName);
+        expect(res.body.error_description).not.toContain('127.0.0.1');
       }
+      // Unauthenticated /health must never mutate _killSwitch
+      expect(engine.connectionManager?.isKillSwitchActive()).toBe(false);
     });
     await engine.disconnect();
   }, 60_000);
@@ -318,6 +436,64 @@ describePg('GBRAIN_DIRECT_DATABASE_URL live Postgres route cross-check', () => {
     expect(goodParsed.env.gbrain_direct_database_url).toBeTruthy();
   }, 60_000);
 
+  test('gbrain serve stays up on non-mismatch direct-route auth error (28P01) while still refusing mismatch', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-serve-auth-'));
+    homes.push(home);
+    mkdirSync(join(home, '.gbrain'), { recursive: true });
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres', database_url: newUrl }));
+
+    const wrongPwUrl = new URL(newUrl.replace(/^postgres(ql)?:\/\//, 'http://'));
+    wrongPwUrl.password = 'definitely-wrong-fixture-pw';
+    const wrongDirect = wrongPwUrl.toString().replace(/^http:\/\//, `${'postgres'}ql://`);
+
+    const initMsg = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1.0' } },
+    }) + '\n';
+
+    const proc = Bun.spawn(['bun', 'run', CLI, 'serve'], {
+      cwd: REPO,
+      stdin: 'pipe',
+      stdout: 'pipe',
+      stderr: 'pipe',
+      env: {
+        ...process.env,
+        GBRAIN_HOME: home,
+        DATABASE_URL: '',
+        GBRAIN_DATABASE_URL: '',
+        GBRAIN_DIRECT_DATABASE_URL: wrongDirect,
+        GBRAIN_BRAIN_ID: '',
+        GBRAIN_SKIP_STARTUP_HOOKS: '1',
+      },
+    });
+    let stdout = '';
+    const reader = proc.stdout.getReader();
+    const decoder = new TextDecoder();
+    try {
+      proc.stdin.write(initMsg);
+      await proc.stdin.flush();
+      const deadline = Date.now() + 15_000;
+      while (Date.now() < deadline && !stdout.includes('"id":1')) {
+        const chunk = await Promise.race([
+          reader.read(),
+          new Promise<{ done: true; value: undefined }>((resolve) => setTimeout(() => resolve({ done: true, value: undefined }), 5000)),
+        ]);
+        if (chunk.value) stdout += decoder.decode(chunk.value, { stream: true });
+        if (chunk.done) break;
+      }
+    } finally {
+      reader.releaseLock();
+      proc.stdin.end();
+      proc.kill('SIGTERM');
+      await proc.exited;
+    }
+    const stderr = await new Response(proc.stderr).text();
+    expect(stdout).toContain('"id":1');
+    expect(stderr).toContain('direct-route startup check deferred');
+  }, 30_000);
+
   test('runServe refuses at startup when GBRAIN_DIRECT_DATABASE_URL points to another database', async () => {
     const engine = new PostgresEngine();
     engines.push(engine);
@@ -326,6 +502,31 @@ describePg('GBRAIN_DIRECT_DATABASE_URL live Postgres route cross-check', () => {
       const err = await runServe(engine, ['--http', '--port', '0']).then(() => null, (e: unknown) => e);
       expect(err).toBeInstanceOf(OperationError);
       expect((err as OperationError).code).toBe('direct_database_mismatch');
+    });
+    await engine.disconnect();
+  }, 60_000);
+
+  test('doctor emits warn (not fail) for non-Supabase host-only diff in ~/.gbrain/env with same DB name', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-doc-hostwarn-'));
+    homes.push(home);
+    mkdirSync(join(home, '.gbrain'), { recursive: true });
+    const parsedNew = new URL(newUrl.replace(/^postgres(ql)?:\/\//, 'http://'));
+    const sameDbDifferentHost = `${'postgres'}ql://alice:fixture-pw@postgres.internal:5432/${parsedNew.pathname.replace(/^\/+/, '')}`;
+    writeFileSync(join(home, '.gbrain', 'env'), `export GBRAIN_DIRECT_DATABASE_URL="${sameDbDifferentHost}"\n`);
+    const engine = new PostgresEngine();
+    engines.push(engine);
+    await withEnv({ GBRAIN_HOME: home, GBRAIN_DIRECT_DATABASE_URL: undefined }, async () => {
+      await engine.connect({ database_url: newUrl, poolSize: 4 });
+      const checks = await connectionEntry.run({
+        engine,
+        args: [],
+        fastMode: false,
+        tier: 'ops',
+        progress: { start() {}, heartbeat() {}, finish() {} } as never,
+      } as never);
+      const conn = (Array.isArray(checks) ? checks : []).find((c) => c.name === 'connection');
+      expect(conn?.status).toBe('warn');
+      expect(conn?.message).toContain('could not be verified');
     });
     await engine.disconnect();
   }, 60_000);
