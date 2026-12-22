@@ -33,7 +33,7 @@ const ORDINARY = words('pending waiting awaiting awaited needed required request
   + 'june july august september october november december monday tuesday wednesday thursday friday saturday sunday alphanumeric '
   + 'passenger passengers traveler travelers traveller travellers guest guests seat seats gate gates terminal departure departures arrival arrivals checkin checkout total price class '
   + 'economy business first duration baggage operated itinerary '
-  + 'todo fyi asap warning paid open held full hold void unpaid room rooms with from only please name names date dates time times notes note address city');
+  + 'conf confirmation soon maybe okay good great fine sure yeah nope nice wait late lost safe call text chat verbal todo fyi asap warning paid open held full hold void unpaid room rooms with from only please name names date dates time times notes note address city');
 
 const DESIGNATOR = /[\s_-]*(?:numbers?|nos?|nr|num|codes?|ids?|refs?|references?)(?![A-Za-z0-9])\.?/iy;
 const LABEL = /(?<![A-Za-z0-9])(?:re|e|booking|reservation|flight|hotel)?confirmation(?:s?(?![A-Za-z0-9])|(?=(?:number|code|no|id|ref)\b))|(?<![A-Za-z0-9./])conf(?![A-Za-z0-9])\.?/gi;
@@ -42,19 +42,21 @@ const FILE_PATH = /^[./]*(?=[./])[./](?!(?=[A-Za-z-]*\d|[A-Z-]+(?![A-Za-z0-9]))[
 /** "conf123456", "ConfirmationQX7RT2": the code runs on from the label. */
 const ATTACHED = /(?<![A-Za-z0-9./#-])(conf(?:irmation(?:number|code|no|id|ref)?)?)([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)/gi;
 /** How "conference2027", "config12345" and "CONFLICT" go on: a word, not a code. */
+/** The same in capitals: "CONFIG12345", but not "CONFUSA123". */
+const WORD_ENDING_CAPITALS = /^(?:ERENCES?|IGS?|IRM(?:S|ED|ING|ATION)?|LICTS?|USED?|ESS|INED?|IDENTIAL)(?![A-Z])/;
 const WORD_ENDING = /^(?:eren|ig|(?:irm|id|lu|li|us|or|er|es|ed)[a-z]|[aeiloru][A-Za-z]*$)/i;
 const TOKEN = /[A-Za-z0-9]+(?:[-–_.][A-Za-z0-9]+)*/g;
 const SPACED_CODE = /[A-Z0-9]{2,}(?:[ \u00a0][A-Z0-9]{2,})+(?![A-Za-z0-9-])/y;
 
 /** Everything a reader does not see as it is written: links, tags, addresses, entities, escapes, emphasis, invisible characters. */
 const MARKUP = new RegExp([
-  '(?<target>\\]\\([^()\\s]*(?:\\s+"[^"]*")?\\))', '(?<url>(?<![A-Za-z0-9])<?(?:https?:\\/\\/|www\\.)[^\\s<>"\')\\]]+)', '(?<tag><\\/?[A-Za-z][\\w:-]*(?:\\s[^<>]*|\\/)?>)', '(?<mail>(?<![\\w.+-])[\\w.+-]+@[\\w-]+\\.[\\w.-]+)',
+  '(?<target>\\]\\((?:<[^<>\\n]*>|[^()\\s]*)(?:\\s+"[^"]*")?\\))', '(?<url>(?<![A-Za-z0-9])<?(?:https?:\\/\\/|www\\.)[^\\s<>"\')\\]]+)', '(?<tag><\\/?[A-Za-z][\\w:-]*(?:\\s[^<>]*|\\/)?>)', '(?<mail>(?<![\\w.+-])[\\w.+-]+@[\\w-]+\\.[\\w.-]+)',
   '(?<entity>&(?:#\\d{1,7}|#x[0-9a-f]{1,6}|[a-z]{2,8});)', '(?<escape>\\\\[!-\\/:-@\\[-`{-~])',
   '(?<nothing>[*`\u00ad\u200b-\u200d\u2060\ufeff]|~~|(?<![A-Za-z0-9_])_+(?=[A-Za-z0-9*`])|(?<=[A-Za-z0-9*`:.)])_+(?![A-Za-z0-9_]))',
   '(?<hyphen>[\u2010-\u2012\u2212])', '(?<wide>[\uff01-\uff5e])',
 ].join('|'), 'gi');
 /** "<QX7RT2>" is a code in brackets, "<strong>" and "<h2>" are tags. */
-const NOT_A_TAG = /^<\/?(?!h[1-6]\b)(?:[A-Za-z]*\d|[A-Z]{5,}\b)/;
+const NOT_A_TAG = /^<\/?(?!h[1-6]\b)(?:[A-Za-z]*\d|[A-Z]{4,}\b)/;
 /** Tags that leave the words around them in one piece. */
 const INLINE_TAG = /^<\/?(?:a|abbr|b|big|cite|code|del|em|font|i|ins|kbd|label|mark|q|s|samp|small|span|strong|sub|sup|tt|u|var|wbr)\b/i;
 const NAMED_ENTITY: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", hyphen: '-', shy: '', ndash: '–', mdash: '—', colon: ':', num: '#' };
@@ -100,7 +102,8 @@ const LIST_GAP = /^[\s`*_"'()[\]]*[,/&+|;]?[\s`*_"'()[\]]*$/;
 /** What may stand inside one code. A comma only without a space: "7,482,113" but not "QX7RT2, AB12". */
 const INSIDE_CODE = /^(?:[^\S\n]{0,40}[^\sA-Za-z0-9()\]|,;]{0,2}[^\S\n]{0,40}|,)$/;
 const LIST_ITEM = /^[\s>]*(?:[-*+]|\d+[.)])\s/;
-const FENCE = /^[\s>]*(?:```|~~~)/;
+/** What opens a code block, and what may close it. "```QX7RT2```" on one line is neither. */
+const FENCE = /^[\s>]*(?:[-*+]\s+|\d+[.)]\s+)?(?:(`{3,})(?!.*`)|(~{3,}))(.*)$/;
 /** "Marriott", "OpenTable": a name. "QxRtPl" is not written like one. */
 const NAME = /^(?:[A-Z][a-z]{2,})+$/;
 
@@ -109,16 +112,19 @@ const isOrdinary = (token: string) => ORDINARY.has(token.toLowerCase()) || FILLE
 const isCapitals = (token: string) => /^[A-Z]+(?:\\?[-–_.][A-Z]+)*$/.test(token) && !isOrdinary(token);
 const isYear = (token: string) => /^(?:19|20)\d{2}$/.test(token);
 const mixesDigits = (part: string) => /\d/.test(part) && /[A-Za-z]/.test(part);
-/** A link's parameter values and path parts are read whole: "?id=QX7-RT2", "/manage/qx7-rt2", but not "/top-10-hotels". */
-const holdsCode = (link: string) => LINK_PARAMETER.test(link) || [...link.matchAll(/=([^&#\s"'>]+)|[/(#]([A-Za-z0-9-]+)(?![^/?#\s"')>])/g)].some(([, value, part]) => {
-  const code = alnum(value ?? part ?? '');
-  return (/\d/.test(code) && code.length >= 4 && !isYear(code) && (value !== undefined || part!.split('-').every(group => group.length <= 4 || group.length === part!.length))) || /^[A-Z]{5,}$/.test(code);
-}) || link.split(/[^A-Za-z0-9]+/).some(part => /^\d{6,}$/.test(part) || /^[A-Z]{6,}$/.test(part) || (part.length >= 5 && mixesDigits(part)));
+/** The parts of a link or tag, each read whole: "?id=QX7-RT2", "/manage/qx7_rt2.pdf", but not "/top-10-hotels". Its host is no code. */
+const holdsCode = (link: string) => LINK_PARAMETER.test(link) || link.replace(/(?:https?:)?\/\/[^/?#\s"'>)]*/i, '/').split(/[/?#&;="'<>()[\]]+/).some(part => {
+  const written = part.replace(/[.,;:!\s]+$/, '').replace(/\.[a-z]{2,6}$/i, '');
+  const code = alnum(written);
+  if (isYear(code) || code.length < 4) return false;
+  return /\d/.test(code) ? code === written || written.split(/[^A-Za-z0-9]+/).every(group => group.length <= 4) || /\d{6}|(?<![A-Za-z0-9])(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{5,}/.test(written) : /^[A-Z]{4,}$/.test(code);
+});
 /** `text` with every match replaced by line breaks, so offsets stay true. */
 const blank = (text: string, patterns: RegExp[]) => patterns.reduce((out, pattern) => out.replace(pattern, match => '\n'.repeat(match.length)), text);
 /** The character an entity such as "&#81;" or "&amp;" stands for. */
 const readEntity = (entity: string) => {
   const digits = /^&#(x?)([0-9a-f]+);$/i.exec(entity);
+  if (/^&(?:#124|#x0*7c|verbar|vert);$/i.test(entity)) return '¦';
   if (!digits) return NAMED_ENTITY[entity.slice(1, -1).toLowerCase()] ?? ' ';
   const code = parseInt(digits[2]!, digits[1] ? 16 : 10);
   return code > 31 && code < 0x10ffff && !(code >= 0xd800 && code < 0xe000) ? String.fromCodePoint(code) : ' ';
@@ -148,6 +154,8 @@ interface Reach {
   from: number; to: number; place: 'after' | 'before' | 'cell' | 'title' | 'near'; explicit?: boolean;
   /** For `near`: only a line that holds nothing else counts. */
   whole?: boolean;
+  /** For `near`: a code was masked beside the label. */
+  coded?: boolean;
 }
 
 class Line {
@@ -186,7 +194,7 @@ class Line {
       else if (entity) add(readEntity(entity), start, at);
       else if (escape) add(escape[1] === '|' ? '¦' : escape[1]!, start, at);
       else if (hyphen) add('-', start, at);
-      else if (wide) add(wide.normalize('NFKC'), start, at);
+      else if (wide) add(wide === '｜' ? '¦' : wide.normalize('NFKC'), start, at);
     }
     plain(at, raw.length);
     this.text = text;
@@ -268,7 +276,7 @@ class Line {
       return;
     }
     const alone = !/[A-Za-z0-9]/.test(this.open.slice(at + token.length, to));
-    if (alnum(token).length >= 5 && /^[A-Za-z]+$/.test(token) && !NAME.test(token) && !isOrdinary(token) && (state.below ? alone : state.explicit)) this.unsure(at);
+    if ((alnum(token).length >= 5 || (alnum(token).length === 4 && (alone || !/[aeiouy]/i.test(token)))) && /^[A-Za-z]+$/.test(token) && !NAME.test(token) && !isOrdinary(token) && (state.below ? alone : state.explicit)) this.unsure(at);
     if (ORDINARY.has(token.toLowerCase()) && /^\s*:/.test(this.text.slice(at + token.length))) return;
     state.mode = 'far';
   }
@@ -279,9 +287,10 @@ class Line {
     for (const reach of this.reaches) this.checkReach(reach, visible.slice(0, reach.to));
   }
 
-  private checkReach({ from, to, place, explicit = false, whole = false }: Reach, visible: string): void {
-    const labelInCapitals = /\bCONF/.test(this.text);
-    const parts = [...visible.slice(from).matchAll(/[A-Za-z0-9]+/g)].map(part => ({ word: part[0], start: from + part.index, end: from + part.index + part[0].length }));
+  private checkReach({ from, to, place, explicit = false, whole = false, coded = false }: Reach, visible: string): void {
+    /** "CONFIRMATION FOR ALICE": the whole line is in capitals, so they say nothing. */
+    const labelInCapitals = /\bCONF/.test(this.text) && !/[a-z]{3}/.test(this.text);
+    const parts = [...visible.slice(from).matchAll(/[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*/g)].map(part => ({ word: part[0], start: from + part.index, end: from + part.index + part[0].length }));
     /** Words between the label, or the last code masked after it, and `at`. A cell is read whole. */
     const near = (at: number) => place === 'cell' || place === 'title' || NEARBY > (place === 'before' ? parts.filter(part => part.start > at)
       : parts.filter(part => part.start < at && !this.edits.some(edit => edit.start < at && edit.start > part.start))).length;
@@ -294,6 +303,7 @@ class Line {
     const beside = (i: number, n: number) => {
       if (i < n || parts[i]!.word.length > 4 || isOrdinary(parts[i]!.word) || NAME.test(parts[i]!.word)) return false;
       const start = parts[i - n]!.start;
+      if (parts[i - n + 1] && !/\s/.test(visible.slice(parts[i - n]!.end, parts[i - n + 1]!.start))) return true;
       return (place === 'near' ? i === n && (explicit || parts.length === 2) : introduces(i - n)) || VALUE_GAP.test(this.text.slice(from, start)) || (n === 0 && /^\W*(?:is|was)\b|^\s*[-–—]/.test(visible.slice(parts[i + 1]?.end ?? to)));
     };
     const codeLike = (i: number) => /\d/.test(parts[i]!.word) || isCapitals(parts[i]!.word)
@@ -302,7 +312,7 @@ class Line {
       if (!codeLike(i)) continue;
       const first = i;
       while (joined(i) && codeLike(i + 1)) i++;
-      const run = parts.slice(first, i + 1).map(part => part.word).join('');
+      const run = alnum(parts.slice(first, i + 1).map(part => part.word).join(''));
       const { start } = parts[first]!;
       if (run.length < 4 || isYear(run) || !near(start)) {
         // "482913 77": what is left of a code that was masked in part.
@@ -313,28 +323,27 @@ class Line {
       const gap = this.text.slice(Math.max(from, parts[first - 1]?.end ?? 0, ...masked.map(edit => edit.end)), start);
       const follows = visible.slice(parts[i]!.end);
       const digits = /\d/.test(run);
-      const long = run.length >= 5;
       const alone = parts.length === i - first + 1 && masked.length === 0;
       const leads = masked.length === 0 && (first === 0 || (place === 'after' && introduces(first)));
+      const listed = LIST_ITEM.test(this.raw);
       /** The words before it say that a value follows. */
       const value = VALUE_GAP.test(gap) || (masked.length > 0 && LIST_GAP.test(this.text.slice(Math.max(...masked.map(edit => edit.end)), start)))
         || (place === 'near' ? VALUE_LINE : /\b(?:is|was|are)[^A-Za-z0-9]+$/i).test(this.text.slice(from, start))
         || parts.slice(first, i).some((part, n) => /[:#=]\s/.test(visible.slice(part.end, parts[first + n + 1]!.start)));
-      const expected = place === 'cell' || value || ((alone || (place === 'after' ? explicit || this.edits.length > 0 : explicit && LIST_ITEM.test(this.raw))) && /_/.test(this.text.slice(Math.max(0, start - 1), parts[i]!.end + 1))) || ((explicit || place !== 'near') && (alone || (leads && !this.edits.length && !parts.slice(0, first).some(part => /^(?:of|for)$/i.test(part.word)))));
+      const expected = place === 'cell' || value || ((alone || (place === 'after' ? explicit || this.edits.length > 0 : (explicit || coded) && listed)) && parts[first]!.word.includes('_')) || ((explicit || place !== 'near') && (alone || (leads && !this.edits.length && !parts.slice(0, first).some(part => /^(?:of|for)$/i.test(part.word)))));
       if (plain(parts[first]!) && !expected) continue;
-      const flight = /^[A-Z]{2}\d{1,4}$/.test(run) && /^\s+[A-Za-z]/.test(follows);
+      const flight = /^[A-Z]{2}\d{1,4}$/.test(run) && /^\s+(?:[A-Z]{3}\b(?!\s*$)|from\b|to\b|departs?\b|leaves\b|arrives?\b|lands\b|at\b|on\b)/.test(follows);
       const named = /^[*_"')\]]*\s+(?:is|was)\b/.test(follows) || (!this.edits.some(edit => edit.start >= to) && /^[^A-Za-z0-9]*[-–—:,(=|/→][^A-Za-z0-9]*$/.test(follows));
-      const listed = LIST_ITEM.test(this.raw);
       const stands = value || leads;
       let could: boolean;
-      if (place === 'cell') could = digits || long || value || alone;
+      if (place === 'cell') could = true;
       else if (place === 'title') could = digits || !labelInCapitals;
-      else if (place === 'before') could = digits ? (long && (named || !flight || !this.edits.length)) || named : named;
-      else if (place === 'after') could = digits || value || explicit || (leads && (!labelInCapitals || first === 0)) || (long && (!labelInCapitals || masked.length > 0));
+      else if (place === 'before') could = named || (digits && (!flight || !this.edits.length));
+      else if (place === 'after') could = digits || value || explicit || !labelInCapitals || masked.length > 0 || (leads && first === 0);
       // On the lines around the label: anything while its code is still missing, and only what stands like a code once it is masked.
-      else if (whole) could = long && alone;
-      else if (explicit) could = (digits && long) || listed || stands || alone;
-      else could = !flight && (digits ? (long && (leads || (listed && mixesDigits(run)))) || value || alone || ((listed || mixesDigits(run)) && leads) : alone || value || (listed && leads));
+      else if (whole) could = alone;
+      else if (explicit) could = true;
+      else could = !flight && (value || alone || (leads && (listed || (digits && (run.length > 4 || mixesDigits(run))))) || (listed && mixesDigits(run)));
       if (could) this.unsure(start);
     }
   }
@@ -351,7 +360,7 @@ function squeeze(text: string): { text: string; at: number[] } {
   return { text: squeezed, at };
 }
 
-/** A code masked in one place must not stay readable in another, however it is spaced there. Capitals matter only in a code of letters. */
+/** A code masked in one place must not stay readable in another, however it is spaced there. Outside a link, capitals matter in a code of letters. */
 function checkRepeats(lines: Line[]): void {
   const codes = new Set(lines.flatMap(line => line.edits.flatMap(edit => {
     const code = line.text.slice(edit.start, edit.end);
@@ -367,7 +376,7 @@ function checkRepeats(lines: Line[]): void {
     for (const { line, text, link, squeezed } of seen) {
       for (let n = squeezed.text.indexOf(needle); n >= 0; n = squeezed.text.indexOf(needle, n + 1)) {
         const [start, end] = [squeezed.at[n]!, squeezed.at[n + needle.length - 1]! + 1];
-        if (/[A-Za-z0-9]/.test((text[start - 1] ?? '') + (text[end] ?? '')) || (!/\d/.test(code) && alnum(text.slice(start, end)) !== code)) continue;
+        if (/[A-Za-z0-9]/.test((text[start - 1] ?? '') + (text[end] ?? '')) || (!link && !/\d/.test(code) && alnum(text.slice(start, end)) !== code)) continue;
         if (link) line.unsure(...link); else line.unsure(start);
         break;
       }
@@ -392,14 +401,14 @@ function cells(row: string): Cell[] {
 
 export function maskBookingCodes(text: string): MaskedBookingCodes {
   const lines = text.split('\n').map(line => new Line(line));
-  if (!/conf/i.test(text) && !lines.some(line => /conf/i.test(line.text))) return { text, uncertain: [] };
+  if (!lines.some(line => /conf/i.test(line.text) || line.links.some(({ link }) => /conf/i.test(link)))) return { text, uncertain: [] };
   let carried: { state: Scan; skipBlank: boolean } | null = null;
   /**
    * The lines a label speaks for: its paragraph, the block below it when it stands alone or ends in a separator, or its
    * whole section when it is a heading (`level`). `missing`: its code has not been masked beside it.
    */
-  let near = null as { level: number; missing: boolean; waiting: boolean; blank: boolean; list: boolean } | null;
-  let fenced = false;
+  let near = null as { level: number; missing: boolean; coded: boolean; waiting: boolean; blank: boolean; list: boolean } | null;
+  let fenced = '';
   /** The confirmation columns of the table being read. */
   let columns: number[] | null = null;
 
@@ -429,8 +438,10 @@ export function maskBookingCodes(text: string): MaskedBookingCodes {
     }
     if (row) carried = null;
 
-    if (FENCE.test(line.raw)) {
-      fenced = !fenced;
+    const fence = FENCE.exec(line.raw);
+    const marks = fence?.[1] ?? fence?.[2] ?? '';
+    if (marks && (!fenced || (marks.startsWith(fenced) && !fence![3]!.trim()))) {
+      fenced = fenced ? '' : marks;
       if (near) near.waiting = near.blank = false;
       continue;
     }
@@ -442,7 +453,7 @@ export function maskBookingCodes(text: string): MaskedBookingCodes {
       else {
         near.waiting = near.blank = false;
         near.list ||= LIST_ITEM.test(line.raw);
-        line.reaches.push({ from: 0, to: end, place: 'near', explicit: near.missing });
+        line.reaches.push({ from: 0, to: end, place: 'near', explicit: near.missing, coded: near.coded });
       }
     }
     if (carried) {
@@ -472,7 +483,7 @@ export function maskBookingCodes(text: string): MaskedBookingCodes {
       const separator = /[:#=–—-][^A-Za-z0-9]*$/.test(line.text);
       if (state.mode === 'direct' || (separator && !state.masked)) carried = { state: { ...state, mode: 'direct', below: true, explicit: state.explicit || separator || bare }, skipBlank: bare || separator };
       const missing = !state.masked && (separator || bare);
-      near = { level: bare ? level : 0, missing, waiting: missing, blank: false, list: LIST_ITEM.test(line.raw) };
+      near = { level: bare ? level : 0, missing, coded: state.masked, waiting: missing, blank: false, list: LIST_ITEM.test(line.raw) };
       if (bare && !state.masked && i > 0) lines[i - 1]!.reaches.push({ from: 0, to: lines[i - 1]!.text.length, place: 'near', whole: true });
     });
 
@@ -481,7 +492,7 @@ export function maskBookingCodes(text: string): MaskedBookingCodes {
       const start = match.index + label.length;
       const capitals = label === label.toUpperCase();
       if (alnum(code).length < 4 || isYear(code)) continue;
-      if (/^conf$/i.test(label) && WORD_ENDING.test(code) && (capitals || !/^[A-Z]/.test(code))) continue;
+      if (/^conf$/i.test(label) && (capitals && /\d/.test(code) ? WORD_ENDING_CAPITALS : WORD_ENDING).test(code) && (capitals || !/^[A-Z]/.test(code))) continue;
       if (!/\d/.test(code)) {
         if (code !== code.toUpperCase()) continue;
         if (capitals) { line.unsure(start); continue; }
