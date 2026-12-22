@@ -211,9 +211,10 @@ describe('#12353 controls', () => {
   });
 
   test('a mount whose path cannot be resolved does not stop a command on the host brain', async () => {
-    const loop = join(home, 'loop'), mounts = join(home, '.gbrain', 'mounts.json');
+    const folder = join(home, 'loop-brain'), loop = join(home, 'loop'), mounts = join(home, '.gbrain', 'mounts.json');
+    mkdirSync(folder);
     symlinkSync(loop, loop);
-    writeFileSync(mounts, JSON.stringify({ version: 1, mounts: [{ id: 'team', path: home, engine: 'pglite', database_path: join(loop, 'brain.pglite'), enabled: true }] }));
+    writeFileSync(mounts, JSON.stringify({ version: 1, mounts: [{ id: 'team', path: folder, engine: 'pglite', database_path: join(loop, 'brain.pglite'), enabled: true }] }));
     try {
       const r = await cli(['get', 'people/alice-example']);
       expect(r.exitCode, r.stderr).toBe(0);
