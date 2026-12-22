@@ -262,7 +262,7 @@ export function chronicleJudgeContext(page: { slug: string; type: string; title:
 
 /**
  * An inline page as the judge reads it (#13335): its stored `body` without pastes, which are someone else's words, so the
- * judge's window, the length rule and `bodyTruncated` all cover what the user typed, also after a long paste.
+ * judge's window and `bodyTruncated` cover what the user typed, also after a long paste.
  * `lastMessage` still counts every stored message when the text changed; undefined leaves it to chronicleJudgeContext.
  */
 export async function typedJudgePage(engine: BrainEngine, stored: Page, body: string): Promise<{ page: Page; lastMessage: Date | null | undefined; bodyTruncated: boolean }> {

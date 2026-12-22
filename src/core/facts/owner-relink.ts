@@ -104,7 +104,7 @@ async function pageProof(db: BrainEngine, sourceId: string, page: Page) {
   const body = readSummaryBody(page);
   const parsed = parseConversation(body, { page });
   if (parsed.phase !== 'regex_match' || parsed.unrecognized_headings?.length || parsed.date_fallback_count) return { skip: 'window_unprovable' } as const;
-  const segments = splitIntoSegments(parsed.messages, { pageTitle: page.title || page.slug, pasteCarriedAt: await pasteCarriedInto(db, page, body), gapMinutes: pageSegmentGapMinutes(page) ??
+  const segments = splitIntoSegments(parsed.messages, { pageTitle: page.title || page.slug, pasteCarry: await pasteCarriedInto(db, page, body), gapMinutes: pageSegmentGapMinutes(page) ??
     (parsed.matched_pattern_id === 'email-thread-heading' ? MAX_PAGE_SEGMENT_GAP_MINUTES : undefined) });
   const scrubber = await resolveNoiseScrubberConfig(db);
   if (scrubber.modeReadError) return { skip: 'window_unprovable' } as const;

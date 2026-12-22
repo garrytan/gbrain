@@ -33,7 +33,7 @@ import { DAY_HEADER_RE } from '../conversation-parser/parse.ts';
 import { CHRONICLE_DEFAULTS, CHRONICLE_EXTRACTOR_VERSION, type ChronicleLedgerRow } from './contract.ts';
 import type { ChronicleReasonCode } from './reasons.ts';
 import type { ChronicleSettings } from './config.ts';
-import { typedLead } from '../transcripts/pasted-turns.ts';
+import { pasteCarriedInto, typedLead } from '../transcripts/pasted-turns.ts';
 import { rethrowIfAborted } from '../abort-check.ts';
 import { chroniclePageDate, isChronicleEligible } from './eligibility.ts';
 import {
@@ -288,8 +288,9 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
   const { page, lastMessage, bodyTruncated } = isSegmentedPage(snapshot.page) ? await segmentedJudgePage(engine, snapshot.page)
     : await typedJudgePage(engine, snapshot.page, snapshot.page.compiled_truth ?? '');
   const auto = row.trigger === 'auto';
+  // The length rule reads the stored page: short typed text beside a paste is judged, or its events would retire unread.
   const eligible = isChronicleEligible({
-    type: page.type, slug: page.slug, body: page.compiled_truth ?? '',
+    type: page.type, slug: page.slug, body: isSegmentedPage(snapshot.page) ? undefined : snapshot.page.compiled_truth ?? '',
     dreamGenerated: page.frontmatter?.dream_generated === true,
     effectiveDate: page.effective_date ?? null, effectiveDateSource: page.effective_date_source ?? null,
     frontmatter: page.frontmatter ?? null, changedAt: row.decided_at,
@@ -406,12 +407,13 @@ export type { ChronicleDepthPin };
  * A segmented page as the judge reads it, without materializing its body: `compiled_truth` is the truth's first
  * JUDGE_BODY_CHARS (all the judge and the length rule read), `bodyTruncated` whether the truth is longer than that,
  * and `lastMessage` the latest message time over the truth, parsed block by block; a block starting under a day header
- * from an earlier block parses with that header's date. When a paste starts in that lead, the lead is the first
+ * from an earlier block parses with that header's date. When a paste starts in that lead or before it, the lead is the first
  * JUDGE_BODY_CHARS typed characters instead (#13335), collected in the same pass over the blocks.
  */
 async function segmentedJudgePage(engine: BrainEngine, stored: Page): Promise<{ page: Page; lastMessage: Date | null; bodyTruncated: boolean }> {
   const lead = await truthLead(engine, Number(stored.id), JUDGE_BODY_CHARS + 1);
-  const typed = lead.includes('<pasted_content') ? typedLead(JUDGE_BODY_CHARS + 1) : null;
+  const carry = await pasteCarriedInto(engine, stored, lead);
+  const typed = carry || lead.includes('<pasted_content') ? typedLead(JUDGE_BODY_CHARS + 1, carry) : null;
   let day = chroniclePageDate({ effectiveDate: stored.effective_date ?? null, effectiveDateSource: stored.effective_date_source ?? null,
     frontmatter: stored.frontmatter ?? null })?.toISOString().slice(0, 10);
   let lastMessage: Date | null = null;

@@ -70,6 +70,7 @@ import type { ConversationSegment } from './conversation-types.ts';
 import { hasSurvivingSplitTurnText, projectSegmentForExtraction, renderSegmentForExtraction, splitTurnQuietSha } from './conversation-windows.ts';
 import { conversationOwner, type ConversationOwner } from './conversation-owner-guard.ts';
 import { AGENT_NOISE_SCRUBBER_RULES_VERSION } from '../transcripts/agent-noise-scrubber.ts';
+import { pasteCarriedInto } from '../transcripts/pasted-turns.ts';
 import { resolveNoiseScrubberConfig } from './noise-scrubber-config.ts';
 import { extractConversationWindow, nonExtractableAuditFact, regularPageVersionToken, terminalAuditFact, type ConversationWindowRun } from './conversation-window-extract.ts';
 import { getFactsExtractionMaxTokens, resolveFactsExtractionModel, type ExtractInput } from './extract.ts';
@@ -411,7 +412,8 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
     let start = end - 1;
     while (start > from && !startsConversationRun(occurrences, start, await readText(start), await readText(start - 1), streamOpts)) start--;
     const runWindows: StreamWindow[] = [];
-    const streamed = await streamConversationWindows(occurrences, start, end, streamOpts, readText, {
+    const streamed = await streamConversationWindows(occurrences, start, end,
+      { ...streamOpts, pasteCarry: start === 0 ? await pasteCarriedInto(engine, page, await readText(0)) : null }, readText, {
       window(index, seg) {
         const owner = liveIds[index]!;
         const ordinal = ordinals.get(owner) ?? 0;

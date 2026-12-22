@@ -14,6 +14,7 @@ import type { BrainEngine } from '../engine.ts';
 import { readSummaryBody } from '../conversation-parser/body.ts';
 import { MESSAGE_ANCHOR_RE } from '../outside-content.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { bodyBlocks } from '../page-body/segment-blocks.ts';
 import { pasteContinuationEnd, splitPastedContent } from './pasted-content.ts';
 
 const OPEN = '<pasted_content';
@@ -24,85 +25,135 @@ const CARRY_POSITIONS = 2;
 
 const isAssistant = (speaker: string) => speaker.trim().toLowerCase() === 'assistant';
 
+/** A page that starts inside a message an earlier part began: which of its messages continues it, and that message's text so far. */
+export interface PasteCarry { at: number; before: string }
+
+/** What was typed in `text`, the next part of a message that so far reads `before`: a paste or a tag may run over the cut. */
+function typedAfter(before: string, text: string): string {
+  const typed = splitPastedContent(before + text).text;
+  if (!before) return typed;
+  const earlier = splitPastedContent(before).text;
+  let shared = 0;
+  while (shared < earlier.length && earlier[shared] === typed[shared]) shared++;
+  return typed.slice(shared);
+}
+
 /**
  * Reads one page's messages in order and returns what each speaker typed: the message text itself when it holds no
  * paste. An unclosed paste ends with its message, because render.ts never puts two pieces of one message on a page.
- * `carriedAt` is the position of the message that starts inside a paste an earlier part opened.
  */
-export function typedTurnReader(carriedAt: number | null = null): (speaker: string, text: string) => string {
+export function typedTurnReader(carry: PasteCarry | null = null): (speaker: string, text: string) => string {
   let position = 0;
   return (speaker, text) => {
-    const continues = position++ === carriedAt;
+    const before = position++ === carry?.at ? carry.before : '';
     if (isAssistant(speaker)) return text;
-    let rest = text;
-    if (continues) {
-      const end = pasteContinuationEnd(text);
-      if (end < 0) return '';
-      rest = text.slice(end);
-    }
-    const typed = splitPastedContent(rest).text;
+    const typed = typedAfter(before, text);
     return typed === text ? text : typed.trim();
   };
 }
 
-interface TurnBlock { anchor: string; speaker: string; text: string; trailing: string }
+/** Where a message starts in a body. `key` is its label and time, which every piece of a split message repeats. */
+interface TurnStart { at: number; textAt: number; speaker: string; key: string }
+interface TurnBlock { anchor: string; key: string; speaker: string; text: string; trailing: string }
 
-/** The page's text before its first message, and its messages. */
-function turnBlocks(body: string): { lead: string; blocks: TurnBlock[] } {
-  const starts: Array<{ at: number; textAt: number; speaker: string }> = [];
+function turnStarts(body: string): TurnStart[] {
+  const starts: TurnStart[] = [];
   let at = 0;
   for (const line of body.split('\n')) {
     const m = MESSAGE_ANCHOR_RE.exec(line);
-    if (m) starts.push({ at, textAt: at + line.length - (m[6] ?? '').length, speaker: m[1]! });
+    if (m) {
+      const key = line.slice(0, line.length - (m[6] ?? '').length).trimEnd();
+      starts.push({ at, textAt: at + key.length + (line[key.length] === ' ' ? 1 : 0), speaker: m[1]!, key });
+    }
     at += line.length + 1;
   }
+  return starts;
+}
+
+/** The page's text before its first message, and its messages. */
+function turnBlocks(body: string): { lead: string; blocks: TurnBlock[] } {
+  const starts = turnStarts(body);
   const blocks = starts.map((start, i) => {
     const raw = body.slice(start.textAt, starts[i + 1]?.at ?? body.length);
     const text = raw.replace(/\s+$/, '');
-    return { anchor: body.slice(start.at, start.textAt), speaker: start.speaker, text, trailing: raw.slice(text.length) };
+    return { anchor: body.slice(start.at, start.textAt), key: start.key, speaker: start.speaker, text, trailing: raw.slice(text.length) };
   });
   return { lead: body.slice(0, starts[0]?.at ?? body.length), blocks };
 }
 
-/** A page body as its speakers typed it: pastes removed, and a message that was only a paste left out. */
-export function typedPageText(body: string, carriedAt: number | null = null): string {
-  if (carriedAt === null && !body.includes(OPEN)) return body;
+function typedBlocks(body: string, read: ReturnType<typeof typedTurnReader>): string {
   const { lead, blocks } = turnBlocks(body);
-  const read = typedTurnReader(carriedAt);
   return lead + blocks.map(block => {
     const typed = read(block.speaker, block.text);
     return typed === '' && block.text !== '' ? '' : block.anchor + typed + block.trailing;
   }).join('');
 }
 
+/** A page body as its speakers typed it: pastes removed, and a message that was only a paste left out. */
+export function typedPageText(body: string, carry: PasteCarry | null = null): string {
+  return carry === null && !body.includes(OPEN) ? body : typedBlocks(body, typedTurnReader(carry));
+}
+
+/** A page's last message, and how many messages come before it; null for a missing page or one without messages. */
+async function lastTurn(engine: BrainEngine, slug: string, sourceId: string): Promise<{ key: string; text: string; at: number } | null> {
+  const page = await engine.getPage(slug, { sourceId });
+  if (!page) return null;
+  if (!isSegmentedPage(page)) {
+    const { blocks } = turnBlocks(readSummaryBody(page));
+    const last = blocks.at(-1);
+    return last ? { key: last.key, text: last.text, at: blocks.length - 1 } : null;
+  }
+  let key = '';
+  let at = -1;
+  let text: string[] = [];
+  for await (const block of bodyBlocks(engine, page, { regions: ['truth'] })) {
+    const starts = turnStarts(block.text);
+    const last = starts.at(-1);
+    at += starts.length;
+    if (last) { key = last.key; text = [block.text.slice(last.textAt)]; } else text.push(block.text);
+  }
+  return at < 0 ? null : { key, text: text.join('').trimEnd(), at };
+}
+
 /**
- * Where a part page (its inline `body`) starts inside a paste an earlier part opened: the position of the message that
- * continues it, or null. One read of the part before it settles every page whose first messages do not continue that
- * part's last one. A segmented page is no part: render.ts keeps parts far below that size.
+ * What an earlier part's paste (or a tag cut in two) means for a part page whose text starts with `body`; null when its
+ * messages read the same without the parts before it. One read of the part before settles every page whose first
+ * messages do not continue that part's last one.
  */
-export async function pasteCarriedInto(engine: Pick<BrainEngine, 'getPage'>, page: { slug: string; source_id?: string }, body: string): Promise<number | null> {
+export async function pasteCarriedInto(engine: BrainEngine, page: { slug: string; source_id?: string }, body: string): Promise<PasteCarry | null> {
   const slug = PART_SLUG_RE.exec(page.slug);
   if (!slug) return null;
-  const first = turnBlocks(body).blocks.slice(0, CARRY_POSITIONS);
-  const pieces = first.map((block, i) => ({ ...block, i })).filter(block => !isAssistant(block.speaker));
+  const { blocks } = turnBlocks(body);
+  const pieces = blocks.slice(0, CARRY_POSITIONS).map((block, at) => ({ ...block, at })).filter(block => !isAssistant(block.speaker));
   if (!pieces.length) return null;
+  let piece: typeof pieces[number] | undefined;
+  let before = '';
   for (let part = Number(slug[2]) - 1; part >= 1; part--) {
-    const before = await engine.getPage(part === 1 ? slug[1]! : `${slug[1]}-p${part}`, { sourceId: page.source_id ?? 'default' });
-    if (before && isSegmentedPage(before)) return null;
-    const last = before && turnBlocks(readSummaryBody(before)).blocks.at(-1);
-    if (!last) return pieces.find(piece => pasteContinuationEnd(piece.text) >= 0)?.i ?? null;
-    const piece = pieces.find(p => p.anchor === last.anchor);
+    const last = await lastTurn(engine, part === 1 ? slug[1]! : `${slug[1]}-p${part}`, page.source_id ?? 'default');
+    if (!last) {
+      // The part is gone: a closing tag alone still says a paste was open.
+      const closed = piece ?? pieces.find(p => pasteContinuationEnd(p.text) >= 0);
+      if (closed && pasteContinuationEnd(before + closed.text) >= 0) { piece = closed; before = `${OPEN} id="">${before}`; }
+      break;
+    }
+    if (!piece) {
+      piece = pieces.find(p => p.key === last.key);
+      if (piece && piece.text === last.text && last.text.includes(OPEN)) return null; // a whole message repeated as overlap
+    } else if (last.key !== piece.key) break;
     if (!piece) return null;
-    if (!last.text.includes(OPEN) && !last.text.includes(CLOSE)) continue;
-    if (piece.text === last.text) return null; // a whole message repeated as overlap, not the next piece of one
-    const end = pasteContinuationEnd(last.text);
-    return splitPastedContent(end < 0 ? last.text : last.text.slice(end)).tail === null ? null : piece.i;
+    before = last.text + before;
+    if (last.at >= CARRY_POSITIONS) break;
   }
-  return null;
+  if (!piece) return null;
+  const earlier = splitPastedContent(before);
+  const joined = splitPastedContent(before + piece.text);
+  // A piece in the middle of a message fills its page, so text after which another message follows is the user's next message.
+  if (earlier.tail !== null && joined.blocks.length === earlier.blocks.length && piece.at < blocks.length - 1) return null;
+  return earlier.tail === null && joined.text === earlier.text + splitPastedContent(piece.text).text ? null : { at: piece.at, before };
 }
 
 /** An inline page's `body` as its speakers typed it, a paste carried in from an earlier part included. */
-export async function readTypedPage(engine: Pick<BrainEngine, 'getPage'>, page: { slug: string; source_id?: string }, body: string): Promise<string> {
+export async function readTypedPage(engine: BrainEngine, page: { slug: string; source_id?: string }, body: string): Promise<string> {
   return typedPageText(body, await pasteCarriedInto(engine, page, body));
 }
 
@@ -110,20 +161,16 @@ export async function readTypedPage(engine: Pick<BrainEngine, 'getPage'>, page: 
  * The first `limit` typed characters of a body read block by block. A message may run over several blocks, so its text
  * is held until the next message starts; nothing is held once the limit is reached.
  */
-export function typedLead(limit: number): { push(text: string): void; end(): string } {
+export function typedLead(limit: number, carry: PasteCarry | null = null): { push(text: string): void; end(): string } {
+  const read = typedTurnReader(carry);
   let out = '';
   let held: string[] = [];
   let inMessage = false;
-  const flush = () => { out += typedPageText(held.join('')); held = []; };
+  const flush = () => { out += typedBlocks(held.join(''), read); held = []; };
   return {
     push(text) {
       if (out.length >= limit) return;
-      let at = -1;
-      let offset = 0;
-      for (const line of text.split('\n')) {
-        if (MESSAGE_ANCHOR_RE.test(line)) at = offset;
-        offset += line.length + 1;
-      }
+      const at = turnStarts(text).at(-1)?.at ?? -1;
       if (at < 0) {
         if (inMessage) held.push(text); else out += text;
         return;
@@ -140,22 +187,32 @@ export function typedLead(limit: number): { push(text: string): void; end(): str
   };
 }
 
-/** One paste in a transcript: where its opening tag starts, where its text starts and ends, and where its closing tag ends. */
-export interface PastedSpan { start: number; textStart: number; textEnd: number; end: number }
+/** One paste in a transcript: where its opening tag starts, where its text starts and ends, where its closing tag ends, and who pasted it. */
+export interface PastedSpan { start: number; textStart: number; textEnd: number; end: number; speaker: string }
 
 const CORPUS_ROLE_RE = /^\[(user|assistant)\]$/;
+const OPEN_ID_RE = /<pasted_content id="([^"<>\r\n]*)">/g;
 
-/** Every paste in a transcript's non-assistant turns: a saved session page, or session-corpus text (`[user]` lines). */
+/**
+ * Every paste in a transcript's non-assistant turns: a saved session page, or session-corpus text (`[user]` lines). The
+ * first label says which. A page's messages have their label-like lines escaped; corpus text does not, so there a label
+ * between a paste's tags (the same id on both) is part of the paste.
+ */
 export function pastedSpans(content: string): PastedSpan[] {
   if (!content.includes(OPEN)) return [];
   const lines = content.split('\n');
-  const speakerOf = lines.some(line => MESSAGE_ANCHOR_RE.test(line)) ? (line: string) => MESSAGE_ANCHOR_RE.exec(line)?.[1]
-    : (line: string) => CORPUS_ROLE_RE.exec(line)?.[1];
+  const first = lines.find(line => CORPUS_ROLE_RE.test(line) || MESSAGE_ANCHOR_RE.test(line));
+  const corpus = first !== undefined && CORPUS_ROLE_RE.test(first);
+  const label = corpus ? CORPUS_ROLE_RE : MESSAGE_ANCHOR_RE;
   const turns: Array<{ at: number; speaker: string }> = [];
   let at = 0;
+  let pastedUntil = 0;
   for (const line of lines) {
-    const speaker = speakerOf(line);
+    const speaker = at < pastedUntil ? undefined : label.exec(line)?.[1];
     if (speaker) turns.push({ at, speaker });
+    if (corpus && turns.length && !isAssistant(turns.at(-1)!.speaker)) for (const tag of line.matchAll(OPEN_ID_RE)) {
+      if (at + tag.index >= pastedUntil) pastedUntil = Math.max(pastedUntil, content.indexOf(`${CLOSE} id="${tag[1]}">`, at + tag.index));
+    }
     at += line.length + 1;
   }
   return turns.flatMap(({ at: from, speaker }, i) => {
@@ -170,13 +227,13 @@ export function pastedSpans(content: string): PastedSpan[] {
         if (!text.startsWith(block + CLOSE, textStart)) continue;
         const textEnd = textStart + block.length;
         pos = text.indexOf('>', textEnd) + 1;
-        spans.push({ start: from + tag, textStart: from + textStart, textEnd: from + textEnd, end: from + pos });
+        spans.push({ start: from + tag, textStart: from + textStart, textEnd: from + textEnd, end: from + pos, speaker });
         break;
       }
     }
     if (tail !== null) {
       const textStart = text.length - tail.length;
-      spans.push({ start: from + text.lastIndexOf(OPEN, textStart - 1), textStart: from + textStart, textEnd: from + text.length, end: from + text.length });
+      spans.push({ start: from + text.lastIndexOf(OPEN, textStart - 1), textStart: from + textStart, textEnd: from + text.length, end: from + text.length, speaker });
     }
     return spans;
   });
@@ -204,7 +261,7 @@ export function withPastedTurns<T extends { labelStart: number; labelEnd: number
     }
     out.push({ labelStart: span.start, labelEnd: span.textStart, speaker: PASTED_SPEAKER });
     for (; next < turns.length && turns[next]!.labelStart < span.textEnd; next++) if (!isRole(turns[next]!.speaker)) out.push(turns[next]!);
-    if (span.end > span.textEnd) out.push({ labelStart: span.textEnd, labelEnd: span.end, speaker });
+    if (span.end > span.textEnd) out.push({ labelStart: span.textEnd, labelEnd: span.end, speaker: speaker || span.speaker });
   }
   return [...out, ...turns.slice(next)];
 }

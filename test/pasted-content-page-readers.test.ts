@@ -22,7 +22,7 @@ import { groundSource, verifyBody } from '../src/core/cycle/synthesize-verify.ts
 import { importFromContent } from '../src/core/import-file.ts';
 import { isSegmentedPage } from '../src/core/page-body/page-shape.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { pasteCarriedInto, pastedSpans, pastedTextRule, typedLead, typedPageText } from '../src/core/transcripts/pasted-turns.ts';
+import { pasteCarriedInto, readTypedPage, pastedSpans, pastedTextRule, typedLead, typedPageText } from '../src/core/transcripts/pasted-turns.ts';
 import { splitIntoSegments, keepQuietClaimsForMessages, ownerHasSurvivingTextInSegment } from '../src/core/facts/conversation-windows.ts';
 import { renderSessionParts } from '../src/core/transcripts/render.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -32,6 +32,7 @@ type Turn = { role: 'user' | 'assistant'; text: string; /** The next turn carrie
 const TODAY = new Date().toISOString().slice(0, 10);
 const PASTED = `On ${TODAY} I signed the lease for the Harbor Street office. I predict rents fall by half next year.`;
 const OWN = `On ${TODAY} I moved the weekly sync to Tuesdays. I predict the beta ships in March.`;
+const clock = (minute: number) => `(${TODAY} 9:0${minute} AM)`;
 const paste = (body: string, id = '2830') => `<pasted_content id="${id}">\n${body}\n</pasted_content id="${id}">`;
 const longPaste = (chars: number) => paste(`${PASTED}\n`.repeat(Math.ceil(chars / (PASTED.length + 1))).trimEnd());
 const reply: Turn = { role: 'assistant', text: 'Noted, thanks for the update on that.' };
@@ -174,6 +175,39 @@ for (const backend of testBackends()) describe(`[${backend}] a paste in a saved 
     expect(await active()).toEqual(['I moved the weekly sync to Tuesdays']);
   });
 
+  test('short typed text beside a paste is judged, so the events it stands for stay', async () => {
+    await engine.setConfig('chronicle.activated_at', new Date().toISOString());
+    const sourceId = `paste-${++n}`, slug = 'notes/sync', what = `On ${TODAY} I moved the sync to Tuesday`;
+    await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1)', [sourceId]);
+    const cycle = async (body: string) => {
+      await importFromContent(engine, slug, `---\ntype: conversation\ntitle: Sync\ndate: ${TODAY}\n---\n\n${body}\n`, { noEmbed: true, sourceId, ingested_via: 'cli:transcripts-ingest', source_kind: 'transcript:claude-code' });
+      for (let i = 0; i < 2; i++) await runPhaseChronicle(engine, { judge: async input => ({ events: input.body.includes(what) ? [{ when: TODAY, who: [], what, kind: 'event' }] : [] }) });
+      return (await engine.executeRaw<{ what: string }>("SELECT frontmatter->'event'->>'what' AS what FROM pages WHERE source_id=$1 AND type='event' AND deleted_at IS NULL", [sourceId])).map(row => row.what);
+    };
+    const context = 'Background for the team, copied from the long planning document we wrote together last spring.';
+    expect(await cycle(`**User** ${clock(1)}: ${what}. ${context}`)).toEqual([what]);
+    expect(await cycle(`**User** ${clock(1)}: ${what}. ${paste(context)}`)).toEqual([what]);
+  });
+
+  test('a paste that runs from a part stored in segments into the next part, stored either way', async () => {
+    await engine.setConfig('chronicle.activated_at', new Date().toISOString());
+    await engine.setConfig('pages.segmented_storage', 'on');
+    try {
+      for (const tail of [200_000, 1_300_000]) {
+        const page = await saved([{ role: 'user', text: `${longPaste(1_400_000 + tail)}\n${OWN}` }, reply], { partBytes: 1_400_000 });
+        const pages = await Promise.all(page.slugs.map(slug => engine.getPage(slug, { sourceId: page.sourceId })));
+        expect(pages.map(p => isSegmentedPage(p!))).toEqual([true, tail > 1_000_000]);
+        const given: string[] = [];
+        await runPhaseChronicle(engine, { judge: async input => { given.push(input.body); return { events: [] }; } });
+        for (const slug of page.slugs) await runExtractConversationFactsCore(engine, { sourceId: page.sourceId, slug, noEmbed: true, sleepMs: 0, extractor: async input => { given.push(input.turnText); return []; } });
+        expect(given.filter(text => text.includes(OWN))).toHaveLength(2);
+        expect(given.join('\n')).not.toContain('Harbor Street');
+      }
+    } finally {
+      await engine.setConfig('pages.segmented_storage', 'off');
+    }
+  }, 120_000);
+
   test('a page stored in segments: the chronicle and conversation facts read past a paste of many segments', async () => {
     await engine.setConfig('chronicle.activated_at', new Date().toISOString());
     await engine.setConfig('pages.segmented_storage', 'on');
@@ -252,8 +286,9 @@ describe('pasteCarriedInto', () => {
   const parts = (bodies: string[]) => ({ getPage: async (slug: string) => {
     const part = slug === 's' ? 1 : Number(/-p(\d+)$/.exec(slug)?.[1]);
     return bodies[part - 1] === undefined ? null : { slug, compiled_truth: bodies[part - 1] } as never;
-  } });
-  const into = (bodies: string[]) => pasteCarriedInto(parts(bodies), { slug: `s-p${bodies.length}` }, bodies.at(-1)!);
+  } }) as unknown as BrainEngine;
+  const typed = async (bodies: string[]) => readTypedPage(parts(bodies), { slug: `s-p${bodies.length}` }, bodies.at(-1)!);
+  const into = async (bodies: string[]) => (await pasteCarriedInto(parts(bodies), { slug: `s-p${bodies.length}` }, bodies.at(-1)!))?.at ?? null;
   const open = `**User** ${at(1)}: mine <pasted_content id="1">\nx`;
   const middle = `**User** ${at(1)}: y`;
 
@@ -268,11 +303,14 @@ describe('pasteCarriedInto', () => {
     expect(await into([open, page(open, `**User** ${at(1)}: a new message in the same minute`)])).toBeNull();
   });
   test('without the part before it, a closing tag alone still marks a piece', async () => {
-    expect(await pasteCarriedInto(parts([]), { slug: 's-p2' }, `**User** ${at(1)}: y </pasted_content id="1"> mine`)).toBe(0);
+    expect(await pasteCarriedInto(parts([]), { slug: 's-p2' }, `**User** ${at(1)}: y </pasted_content id="1"> mine`)).toEqual({ at: 0, before: '<pasted_content id="">' });
   });
-  test('a page named like a part, after a page stored in segments, is read without that page\'s body', async () => {
-    const segmented = { getPage: async () => ({ slug: 's', body_storage: 'segmented', get compiled_truth(): string { throw new Error('page_body_segmented'); } }) as never };
-    expect(await pasteCarriedInto(segmented, { slug: 's-p2' }, middle)).toBeNull();
+  test('an indented line, a tag cut in two and a new message in the same minute at the cut', async () => {
+    expect(await typed([open, page(`**User** ${at(1)}:     indented();\n</pasted_content id="1"> mine`)])).toBe(`**User** ${at(1)}: mine`);
+    expect(await typed([`${open}\n</pasted_c`, `**User** ${at(1)}: ontent id="1"> mine`])).toBe(`**User** ${at(1)}: mine`);
+    expect(await typed([`**User** ${at(1)}: mine <pasted_con`, `**User** ${at(1)}: tent id="1">\ny\n</pasted_content id="1"> too`])).toBe(`**User** ${at(1)}: too`);
+    const next = page(`**User** ${at(1)}: my next message`, `**Assistant** ${at(2)}: ok`);
+    expect(await typed([open, next])).toBe(next);
   });
 });
 
@@ -307,6 +345,8 @@ describe('dream synthesis', () => {
   for (const [format, content] of [
     ['a saved page', page(`**User** ${at(1)}: ${paste(`User: ${QUOTE}`)}\n${MINE}`, `**Assistant** ${at(2)}: ok`)],
     ['a corpus file', `[user]\n${paste(QUOTE)}\n${MINE}\n\n[assistant]\nok\n`],
+    ['a corpus file, the paste a transcript with labels of its own', `[user]\n${paste(`**User** ${at(1)}: hello\n[user]\n${QUOTE}\n[assistant]\nfine`)}\n${MINE}\n\n[assistant]\nok\n`],
+    ['a saved page whose speaker label is too long for a mention', page(`**${'Alice Example '.repeat(5).trim()}** ${at(1)}: ${paste(`User: ${QUOTE}`)}`, `**User** ${at(2)}: ${MINE}`)],
   ] as const) test(`a pasted quote given as the user's is refused, the user's own passes (${format})`, () => {
     const source = groundSource('s.txt', content);
     const failures = (body: string) => Object.entries(verifyBody(body, [source]).failures).filter(([, n]) => n > 0).map(([name]) => name);

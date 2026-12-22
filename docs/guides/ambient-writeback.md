@@ -281,12 +281,14 @@ captured as a fact about you.
   the idea page.
 - **Earlier releases.** Upgrading does not remove what was already recorded
   from a paste on a saved session page. When that page changes, it is read the
-  new way, and the facts, atoms and events recorded from it before are
-  withdrawn. `gbrain extract-conversation-facts --slug <page> --force` does the
-  same for one page's facts now, with a model call: every earlier fact from
-  the page is withdrawn, and the ones you typed are recorded again. Proposed
-  takes stay until you reject them. Facts and events also stay when the page
-  has nothing left to learn from without the paste.
+  new way, and what is found replaces the facts, atoms and events recorded
+  from it before. `gbrain extract-conversation-facts --slug <page> --force`
+  does the same for one page's facts now, with a model call: it withdraws every
+  earlier fact from the page, facts you confirmed with `gbrain trust confirm`
+  included ([#13276](https://github.com/garrytan/gbrain/issues/13276)), and
+  records again what you typed. Two things stay: proposed takes, until you
+  reject them, and older records of a page where the new reading finds nothing
+  of that kind. List them and remove the wrong ones.
 - **Listing them.** No command picks out paste-derived records, but each one
   names its page. For a page whose text holds `<pasted_content id=`:
   `gbrain recall --session "cli:extract-conversation-facts:<page>"` lists its
