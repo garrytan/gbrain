@@ -864,6 +864,7 @@ export function runServeHttp(engine: BrainEngine, options: ServeHttpOptions) {
     // ---------------------------------------------------------------------------
     const clientCount = await sql`SELECT count(*)::int as count FROM oauth_clients`;
 
+    await (await import('./serve-http-continuity.ts')).recheckSavedTaskAtStart(engine, options.usageGbrainHome);
     const httpServer = await listenOrRefuse(app, port, bind, options.adoptServer);
     console.error(`
 ╔══════════════════════════════════════════════════════╗

@@ -32,13 +32,14 @@ import {
   type ContinuityProblemDetails,
   type StoreClockOpts,
   type TaskConstraints,
+  type Turn1SnapshotSyncFn,
 } from '../core/continuity/index.ts';
 import { ownerMemberId } from '../core/access/owner.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { redactRetrievalOutput } from '../core/search/output-redaction.ts';
 import { buildProblemDetails, type ProblemDetails } from '../core/creds/problem-details.ts';
 import { createAdminLimiters } from './serve-http-admin-limits.ts';
-import { createTurn1SnapshotSyncer } from './continuity-turn1-snapshot.ts';
+import { onePersonTurn1Syncer, recheckSavedTurn1Task, servesHomeBrain } from './continuity-turn1-snapshot.ts';
 import {
   getOrCreateAdminCsrfForSession,
   readAdminBoundedJsonBody,
@@ -119,6 +120,11 @@ function resolveContinuityConfigDir(usageGbrainHome?: string): string | undefine
   return basename(trimmed) === '.gbrain' ? trimmed : join(trimmed, '.gbrain');
 }
 
+/** `serve --http` start, before it listens: the saved task in the home this server writes to is decided again. */
+export function recheckSavedTaskAtStart(engine: BrainEngine, usageGbrainHome?: string): Promise<void> {
+  return recheckSavedTurn1Task(engine, resolveContinuityConfigDir(usageGbrainHome));
+}
+
 function optPlainObject(body: Record<string, unknown>, field: string): Record<string, unknown> | null {
   const val = body[field];
   if (val === undefined || val === null) return null;
@@ -136,11 +142,11 @@ async function resolveDefaultOwnerId(engine: Pick<BrainEngine, 'getConfig'>, exp
 async function ownerCtx(
   engine: Pick<BrainEngine, 'getConfig'>,
   body: Record<string, unknown>,
-  usageGbrainHome?: string,
+  onTurn1Envelope?: Turn1SnapshotSyncFn,
 ): Promise<ContinuityCallerContext> {
   const ownerId = await resolveDefaultOwnerId(engine, body.owner_id);
   const sourceId = typeof body.source_id === 'string' && body.source_id.trim() ? body.source_id.trim() : 'default';
-  return { remote: false, ownerId, sourceId, onTurn1Envelope: createTurn1SnapshotSyncer(resolveContinuityConfigDir(usageGbrainHome)) };
+  return { remote: false, ownerId, sourceId, onTurn1Envelope };
 }
 
 function paramTaskId(req: Request): string {
@@ -225,7 +231,7 @@ async function handleWorkerContext(
 
 async function handleActionPropose(
   engine: BrainEngine,
-  usageGbrainHome: string | undefined,
+  onTurn1Envelope: Turn1SnapshotSyncFn | undefined,
   opts: StoreClockOpts,
   req: Request,
   res: Response,
@@ -262,7 +268,7 @@ async function handleActionPropose(
       ownerId,
       sourceId: explicitSource ?? 'default',
       ...(explicitSource ? { allowedSources: [explicitSource] } : {}),
-      onTurn1Envelope: createTurn1SnapshotSyncer(resolveContinuityConfigDir(usageGbrainHome)),
+      onTurn1Envelope,
     };
     const out = await proposeAction(
       engine,
@@ -312,6 +318,7 @@ export function mountAdminContinuity(
   opts: StoreClockOpts = {},
 ): void {
   const { requireAdmin, adminLimits, issuerUrl, engine, usageGbrainHome } = ctx;
+  const onTurn1Envelope = servesHomeBrain() ? onePersonTurn1Syncer(engine, resolveContinuityConfigDir(usageGbrainHome)) : undefined;
   const csrfForSession = getOrCreateAdminCsrfForSession(app);
   const continuityLimit: RequestHandler = adminLimits?.continuity ?? createAdminLimiters().continuity;
 
@@ -334,7 +341,7 @@ export function mountAdminContinuity(
       const b = parsed.body;
       const out = await createTask(
         engine,
-        await ownerCtx(engine, b, usageGbrainHome),
+        await ownerCtx(engine, b, onTurn1Envelope),
         {
           task_id: typeof b.task_id === 'string' ? b.task_id : undefined,
           source_id: typeof b.source_id === 'string' ? b.source_id : undefined,
@@ -360,7 +367,7 @@ export function mountAdminContinuity(
       const sourceId = readSingleQueryString(req.query.source_id, 'source_id');
       const out = await getTaskContext(
         engine,
-        { remote: false, ownerId, sourceId, onTurn1Envelope: createTurn1SnapshotSyncer(resolveContinuityConfigDir(usageGbrainHome)) },
+        { remote: false, ownerId, sourceId, onTurn1Envelope },
         { task_id: paramTaskId(req), source_id: sourceId },
       );
       if (!out.authorized) {
@@ -389,7 +396,7 @@ export function mountAdminContinuity(
       }
       const out = await advanceTaskLease(
         engine,
-        await ownerCtx(engine, b, usageGbrainHome),
+        await ownerCtx(engine, b, onTurn1Envelope),
         {
           task_id: paramTaskId(req),
           expected_lease_epoch: b.expected_lease_epoch,
@@ -411,7 +418,7 @@ export function mountAdminContinuity(
       const b = parsed.body;
       const out = await correctTask(
         engine,
-        await ownerCtx(engine, b, usageGbrainHome),
+        await ownerCtx(engine, b, onTurn1Envelope),
         {
           task_id: typeof b.task_id === 'string' ? b.task_id : '',
           actor_id: typeof b.actor_id === 'string' ? b.actor_id : undefined,
@@ -433,7 +440,7 @@ export function mountAdminContinuity(
   });
 
   app.post('/admin/api/v1/continuity/action_propose', requireAdmin, continuityLimit, guardContinuityMutation, async (req: Request, res: Response) => {
-    await handleActionPropose(engine, usageGbrainHome, opts, req, res);
+    await handleActionPropose(engine, onTurn1Envelope, opts, req, res);
   });
 
   app.post('/admin/api/v1/continuity/action_approve', requireAdmin, continuityLimit, guardContinuityMutation, async (req: Request, res: Response) => {
@@ -444,7 +451,7 @@ export function mountAdminContinuity(
       const b = parsed.body;
       const out = await approveAction(
         engine,
-        await ownerCtx(engine, b, usageGbrainHome),
+        await ownerCtx(engine, b, onTurn1Envelope),
         {
           task_id: typeof b.task_id === 'string' ? b.task_id : '',
           intent_id: typeof b.intent_id === 'string' ? b.intent_id : undefined,
@@ -473,7 +480,7 @@ export function mountAdminContinuity(
       const b = parsed.body;
       const out = await claimActionExecute(
         engine,
-        await ownerCtx(engine, b, usageGbrainHome),
+        await ownerCtx(engine, b, onTurn1Envelope),
         {
           task_id: typeof b.task_id === 'string' ? b.task_id : '',
           intent_id: typeof b.intent_id === 'string' ? b.intent_id : undefined,
@@ -499,7 +506,7 @@ export function mountAdminContinuity(
       const b = parsed.body;
       const out = await confirmAction(
         engine,
-        await ownerCtx(engine, b, usageGbrainHome),
+        await ownerCtx(engine, b, onTurn1Envelope),
         {
           task_id: typeof b.task_id === 'string' ? b.task_id : '',
           intent_id: typeof b.intent_id === 'string' ? b.intent_id : undefined,
@@ -530,7 +537,7 @@ export function mountAdminContinuity(
       const b = parsed.body;
       const out = await completeTask(
         engine,
-        await ownerCtx(engine, b, usageGbrainHome),
+        await ownerCtx(engine, b, onTurn1Envelope),
         {
           task_id: typeof b.task_id === 'string' ? b.task_id : '',
           expected_correction_seq: optInt(b, 'expected_correction_seq'),

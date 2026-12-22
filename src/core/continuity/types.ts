@@ -212,7 +212,7 @@ export type Turn1SnapshotSyncFn = (snap: {
   sourceId: string;
   envelope: ContinuityTurn1EnvelopeV1;
   active: boolean;
-}) => void;
+}) => void | Promise<void>;
 
 export interface ContinuityCallerContext {
   remote: boolean;

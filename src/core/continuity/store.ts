@@ -317,14 +317,14 @@ async function loadIntentForUpdate(
   return mapIntent(rows[0]!);
 }
 
-function notifyTurn1Snapshot(
+async function notifyTurn1Snapshot(
   syncFn: Turn1SnapshotSyncFn | undefined,
   task: ContinuityTask,
   envelope: ContinuityTurn1EnvelopeV1,
-): void {
+): Promise<void> {
   if (!syncFn) return;
   try {
-    syncFn({
+    await syncFn({
       ownerId: task.owner_id,
       sourceId: task.source_id,
       envelope,
@@ -399,7 +399,7 @@ export async function createTask(
     throw err;
   }
 
-  notifyTurn1Snapshot(ctx.onTurn1Envelope, result.task, result.turn1_envelope);
+  await notifyTurn1Snapshot(ctx.onTurn1Envelope, result.task, result.turn1_envelope);
   return result;
 }
 
@@ -510,7 +510,7 @@ export async function advanceTaskLease(
     return { task: updated, turn1_envelope };
   });
 
-  notifyTurn1Snapshot(ctx.onTurn1Envelope, result.task, result.turn1_envelope);
+  await notifyTurn1Snapshot(ctx.onTurn1Envelope, result.task, result.turn1_envelope);
   return result;
 }
 
@@ -600,7 +600,7 @@ export async function correctTask(
     };
   });
 
-  notifyTurn1Snapshot(ctx.onTurn1Envelope, result.task, result.turn1_envelope);
+  await notifyTurn1Snapshot(ctx.onTurn1Envelope, result.task, result.turn1_envelope);
   return result;
 }
 
@@ -739,7 +739,7 @@ export async function proposeAction(
   }
 
   if ('envelope' in out && out.envelope) {
-    notifyTurn1Snapshot(ctx.onTurn1Envelope, out.task, out.envelope);
+    await notifyTurn1Snapshot(ctx.onTurn1Envelope, out.task, out.envelope);
   }
   return { intent: out.intent, idempotent_replay: out.idempotent_replay };
 }
@@ -902,7 +902,7 @@ export async function approveAction(
       return { intent: approved, task, envelope };
     });
 
-    notifyTurn1Snapshot(ctx.onTurn1Envelope, out.task, out.envelope);
+    await notifyTurn1Snapshot(ctx.onTurn1Envelope, out.task, out.envelope);
     return { intent: out.intent };
   } catch (err) {
     rethrowCapabilityRefusal(err);
@@ -1115,13 +1115,13 @@ export async function claimActionExecute(
 
   if (invalidatedClaimError) {
     if (expiredHolder.task && expiredHolder.envelope) {
-      notifyTurn1Snapshot(ctx.onTurn1Envelope, expiredHolder.task, expiredHolder.envelope);
+      await notifyTurn1Snapshot(ctx.onTurn1Envelope, expiredHolder.task, expiredHolder.envelope);
     }
     throw invalidatedClaimError;
   }
   if (expiredIntentId) {
     if (expiredHolder.task && expiredHolder.envelope) {
-      notifyTurn1Snapshot(ctx.onTurn1Envelope, expiredHolder.task, expiredHolder.envelope);
+      await notifyTurn1Snapshot(ctx.onTurn1Envelope, expiredHolder.task, expiredHolder.envelope);
     }
     throw new ContinuityError(
       'APPROVAL_EXPIRED',
@@ -1133,7 +1133,7 @@ export async function claimActionExecute(
     throw new ContinuityError('INTERNAL_ERROR', 'Unexpected empty claim transaction result.', { taskId });
   }
   if (out.envelope) {
-    notifyTurn1Snapshot(ctx.onTurn1Envelope, out.task, out.envelope);
+    await notifyTurn1Snapshot(ctx.onTurn1Envelope, out.task, out.envelope);
   }
   return { intent: out.intent, claim_token: out.claim_token, idempotent_reclaim: out.idempotent_reclaim };
 }
@@ -1251,7 +1251,7 @@ export async function confirmAction(
     return { intent: updated, task, envelope };
   });
 
-  notifyTurn1Snapshot(ctx.onTurn1Envelope, out.task, out.envelope);
+  await notifyTurn1Snapshot(ctx.onTurn1Envelope, out.task, out.envelope);
   return { intent: out.intent };
 }
 
@@ -1308,7 +1308,7 @@ export async function completeTask(
     };
   });
 
-  notifyTurn1Snapshot(ctx.onTurn1Envelope, out.snapshotTask, out.envelope);
+  await notifyTurn1Snapshot(ctx.onTurn1Envelope, out.snapshotTask, out.envelope);
   return { task: out.task, confirmed_intent_ids: out.confirmed_intent_ids };
 }
 

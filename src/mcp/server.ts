@@ -638,6 +638,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
     // shared with `serve --http` via bindResolveIpcForServe (#4474) — best-effort; failure to bind never blocks the MCP server.
     const [{ servePersistenceIpcProvider, residentPersistenceConfig }, { bindResolveIpcForServe }] = await Promise.all([import('../core/persistence/provider.ts'), import('./resolve-ipc-binding.ts')]);
     if (isShuttingDown()) return;
+    await (await import('../commands/continuity-turn1-snapshot.ts')).recheckSavedTurn1Task(engine);
     bootPhase('source_scope');
     const { sourceId: ipcSourceId } = await resolveMcpStdioSourceScope(engine);
     if (isShuttingDown()) return;
