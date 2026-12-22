@@ -36,13 +36,16 @@ export async function recordSyncDeleteTombstone(tx: Pick<BrainEngine, 'executeRa
 
 /**
  * SQL: the tombstone `alias` (a soft-deleted `pages` row) was made by a managed sync deletion: its open record, or the
- * uncompacted committed `managed_sync_delete` receipt that deleted it (completed at or after its `deleted_at`). Never a page a Google sync hid.
+ * uncompacted committed `managed_sync_delete` receipt that deleted it (completed at or after its `deleted_at`).
  */
-export const syncDeleteOrigin = (alias: string): string => `(NOT ${googleHiddenPageSql(alias)} AND (EXISTS (SELECT 1 FROM op_checkpoints sdt WHERE sdt.op = '${SYNC_DELETE_TOMBSTONE_OP}'
+export const syncDeleteOrigin = (alias: string): string => `(EXISTS (SELECT 1 FROM op_checkpoints sdt WHERE sdt.op = '${SYNC_DELETE_TOMBSTONE_OP}'
       AND sdt.fingerprint = ${alias}.id::text AND ${alias}.deleted_at = (sdt.completed_keys->0->>'deleted_at')::timestamptz)
     OR EXISTS (SELECT 1 FROM persistence_requests sdr WHERE sdr.source_id = ${alias}.source_id AND sdr.slug = ${alias}.slug AND sdr.page_id = ${alias}.id
       AND sdr.intent IS NOT NULL AND NOT sdr.compacted AND sdr.state = 'committed' AND sdr.intent->>'kind' = 'managed_sync_delete'
-      AND sdr.completed_at >= ${alias}.deleted_at)))`;
+      AND sdr.completed_at >= ${alias}.deleted_at))`;
+
+/** SQL: `syncDeleteOrigin`, without the pages a Google sync hid. */
+export const sourceSyncDeleteOrigin = (alias: string): string => `(NOT ${googleHiddenPageSql(alias)} AND ${syncDeleteOrigin(alias)})`;
 
 /**
  * Every tombstone a managed sync made whose content no live page of its source holds (`expired`: older than the cutoff),
@@ -53,7 +56,7 @@ export async function readUnreviewedSyncTombstones(engine: Pick<BrainEngine, 'ex
   requireLegacyPart5Sql(engine, 'listUnreviewedSyncTombstones');
   const rows = await engine.executeRaw<{ id: number | string; source_id: string; slug: string; expired: boolean }>(
     `SELECT p.id, p.source_id, p.slug, p.deleted_at < now() - ($1 || ' hours')::interval AS expired FROM pages p
-      WHERE p.deleted_at IS NOT NULL AND ${syncDeleteOrigin('p')}
+      WHERE p.deleted_at IS NOT NULL AND ${sourceSyncDeleteOrigin('p')}
         AND NOT EXISTS (SELECT 1 FROM pages tw WHERE tw.source_id = p.source_id AND tw.deleted_at IS NULL AND tw.content_hash = p.content_hash)
       ORDER BY p.deleted_at ASC, p.source_id ASC, p.slug ASC`, [String(Math.max(0, Math.floor(olderThanHours)))]);
   return rows.map(row => ({ ...row, id: Number(row.id) }));
