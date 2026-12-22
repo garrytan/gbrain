@@ -209,6 +209,7 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/core/sync-config-keys.ts', expr: 'key', why: P },
   { file: 'src/core/think/pages-budget.ts', expr: 'key', why: P },
   { file: 'src/core/vector-halfvec-lifecycle.ts', expr: 'key', why: P },
+  { file: 'src/core/libraries/host-access.ts', expr: 'key', why: P },
   { file: 'src/libraries/runtime.ts', expr: 'key', why: P },
   { file: 'src/mcp/publish-gates.ts', expr: 'key', why: P },
 ];
