@@ -65,7 +65,7 @@ import { databaseOnlyPageSql } from './unbound-pages.ts';
 import { originMarkerFingerprint, readDeletesWithheld } from './sync-markers.ts';
 import { SYNC_SLICE_OP } from './sync-slices.ts';
 import { passResumeArgs } from './sync-pass-readers.ts';
-import { applyPassRound, sweepLegacy, finishPassApply, holdPassIdentities, newPassApplyState, passApplyCounts, remoteReconcile } from './sync-pass-apply.ts';
+import { applyDeleteValve, applyPassRound, finishPassRound, sweepLegacy, finishPassApply, holdPassIdentities, newPassApplyState, passApplyCounts, remoteReconcile, type PassApplyInput, type PassApplyState } from './sync-pass-apply.ts';
 import { passClosureMemo, passCostDecision, type passEpisodeClosure, readReservedUsd, registerPassCost, unregisterPassCost } from './sync-pass-episode.ts';
 import { currentEmbeddingPricePerMTok } from '../embedding.ts';
 import { unbornHead } from '../hardened-git.ts';
@@ -197,7 +197,7 @@ async function readDriftHistories(level: ShadowLevel, chunk: PassEntry[], owed: 
  * page moves to the new slug). Deletes first, then imports.
  */
 async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: ShadowPath[], imports: ShadowPath[], signal?: AbortSignal, assertActive?: () => void):
-  Promise<{ entries: PassEntry[]; collisions: SyncSlugCollision[]; skipped: ShadowPath[]; downgrades: DowngradedRename[];
+  Promise<{ entries: PassEntry[]; unpairedDeletes: ShadowPath[]; collisions: SyncSlugCollision[]; skipped: ShadowPath[]; downgrades: DowngradedRename[];
     identity: Array<{ entry: ShadowPath; origin: ShadowPath | null; slug: string; ids: { page: string; file: string } }>; historyOwed: Map<PassEntry, ShadowPath> }> {
   await faultPoint('sync:batch_entries', { sourceId: level.sourceId });
   const working = (entry: ShadowPath) => level.mode === 'working' && entry.state.level !== entry.state.tree;
@@ -353,7 +353,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   const batch = [...deleteEntries.values(), ...entries.sort((a, b) => a.path.localeCompare(b.path))];
   // The drain freezes the batch's first entry (and reads its blob window) right after: it starts on a turn of its own too.
   await step.pause();
-  return { entries: batch, collisions, skipped, downgrades, identity, historyOwed };
+  return { entries: batch, unpairedDeletes: deletes.filter(entry => deleteEntries.has(entry.path)), collisions, skipped, downgrades, identity, historyOwed };
 }
 
 /**
@@ -637,6 +637,30 @@ async function triageRound(level: ShadowLevel, input: { S: Map<string, string>; 
   }
   await input.consumeRetry(settledPaths);
   return { deletes, imports, inFlight, mismatch, owed };
+}
+
+/** Prepare the round for admission. Only deletes left in the batch after rename pairing count toward the valve. */
+async function preparePassRound(engine: BrainEngine, level: ShadowLevel, input: PassApplyInput, applied: PassApplyState,
+  triageInput: Parameters<typeof triageRound>[1], assertActive: () => void,
+  build: (deletes: ShadowPath[], imports: ShadowPath[]) => ReturnType<typeof batchEntries>) {
+  await applyPassRound(engine, level, input, applied);
+  assertActive();
+  const triaged = await triageRound(level, triageInput);
+  let deletes = triaged.deletes;
+  const paired = deletes.length && triaged.imports.length ? await build(deletes, triaged.imports) : null;
+  if (input.admission === 'normal') {
+    const standalone = paired?.unpairedDeletes ?? deletes;
+    await applyDeleteValve(engine, level, input, applied, standalone);
+    if (applied.withheldCount) {
+      if (paired) paired.entries = paired.entries.filter(entry => entry.action !== 'delete');
+      await triageInput.consumeRetry(standalone.map(entry => entryPaths(level, entry.path).path));
+      deletes = deletes.filter(entry => !entry.result.withheld);
+    }
+  }
+  assertActive();
+  if (!input.remote) input.obligations.deletes_withheld = applied.withheld?.set_hash ?? null;
+  await finishPassRound(engine, level, input, applied);
+  return { ...triaged, deletes, build: () => paired ?? build(deletes, triaged.imports) };
 }
 
 /**
@@ -1057,10 +1081,12 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
         value.obligations.legacy_markers_at = new Date().toISOString();
       }
       const roundInput = { passId, observedAt: startedAt, remote, admission, fullRound: kind === 'full', obligations: value.obligations, context, processingOptions, grantPrefixes: remote ? authority.writer.slugPrefixes : null, onSwept, heldDeletions };
-      await applyPassRound(engine, level, roundInput, applied);
-      assertActive();
-      if (!remote) value.obligations.deletes_withheld = applied.withheld?.set_hash ?? null;
-      const { deletes, imports, inFlight, mismatch, owed } = await triageRound(level, { S, legacyWaived, readmitted, admission, remote, counts, consumeRetry });
+      const { deletes, imports, inFlight, mismatch, owed, build } = await preparePassRound(engine, level, roundInput, applied,
+        { S, legacyWaived, readmitted, admission, remote, counts, consumeRetry }, assertActive, (deletes, imports) =>
+          batchEntries(engine, level, deletes, imports, input.signal, assertActive).catch(async (error: unknown) => {
+            if ((error as { code?: string } | null | undefined)?.code === 'page_identity_changed') await save('blocked', 'page_identity_changed');
+            throw error;
+          }));
       sliceBase.pages += await creditCarried(engine, value, counts);
       lastMismatch = mismatch;
       const candidates = deletes.length + imports.length;
@@ -1101,10 +1127,7 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
         return await stampAt(level);
       }
       opts.onProgress?.({ phase: 'managed_sync.round_admit', round: { round, target: head, paths: level.paths.length, imports: imports.length, deletes: deletes.length, in_flight: inFlight.length } });
-      const built = await batchEntries(engine, level, deletes, imports, input.signal, assertActive).catch(async (error: unknown) => {
-        if ((error as { code?: string } | null | undefined)?.code === 'page_identity_changed') await save('blocked', 'page_identity_changed');
-        throw error;
-      });
+      const built = await build();
       collisions.push(...built.collisions);
       if (!remote && built.identity.length) await holdPassIdentities(engine, level, { passId, observedAt: startedAt }, applied, built.identity);
       await consumeRetry(settleUnbatched(level, built, imports, S, counts));

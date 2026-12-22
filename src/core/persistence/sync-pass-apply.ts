@@ -162,20 +162,17 @@ export async function applyPassRound(engine: BrainEngine, level: ShadowLevel, in
     }
   }
   if (input.heldDeletions && !input.remote && input.admission === 'normal') await applyHeldDeletions(engine, level, input.context, state.heldDeletions, input.passId);
-  await applyDeleteValve(engine, level, input, state);
+  // Paused admission never builds delete entries, so it uses the level to report the valve.
+  if (input.admission !== 'normal') await applyDeleteValve(engine, level, input, state, await unpairedLevelDeletes(level));
   if (input.remote) {
     // #6948: a remote pass writes no hold, so a path several live pages claim is left as it is for the owner's pass to hold.
     // GBRA-130: so is a path several tombstones record, and a spelling twin (A-17, B-3).
     for (const entry of level.paths) if ((entry.ambiguousOrigin || entry.result.cls === 'spelling') && !entry.result.settled && !entry.result.inFlight) settleAs(entry, { settled: true, action: 'none', classAction: 'repair' });
-    summarizeRound(level, state);
     return;
   }
   await skipDanglingLinks(engine, level, input, state);
   await writePassHolds(engine, level, input, state);
   await adoptRecords(engine, level, state);
-  // #7338: a round with imports or deletes sweeps after its batches drain (the pass calls sweepLegacy), so the bounded
-  // sweep never delays the round's changes becoming visible.
-  if (!roundHasWork(level)) await sweepLegacy(engine, level, input, state);
   await admitKeepDb(engine, level, input, state);
   // Only a matched page the concept side skipped for drift has a skip to release: a 600k level keeps no set of every slug.
   const skipped = await driftSkippedSlugs(engine, level.sourceId);
@@ -184,6 +181,13 @@ export async function applyPassRound(engine: BrainEngine, level: ShadowLevel, in
     if (step.due()) await step.pause();
     if (entry.result.cls === 'matched' && entry.slug && skipped.has(entry.slug)) state.matchedSlugs.add(entry.slug);
   }
+}
+
+/** Summarize the round after pairing renames and settling the deletes withheld by the valve. */
+export async function finishPassRound(engine: BrainEngine, level: ShadowLevel, input: PassApplyInput, state: PassApplyState): Promise<void> {
+  // #7338: a round with imports or deletes sweeps after its batches drain (the pass calls sweepLegacy), so the bounded
+  // sweep never delays the round's changes becoming visible.
+  if (!input.remote && !roundHasWork(level)) await sweepLegacy(engine, level, input, state);
   summarizeRound(level, state);
 }
 
@@ -230,12 +234,8 @@ async function readStoredMarker(exec: Pick<BrainEngine, 'executeRaw'>, level: Sh
   return await readOriginDeletedMarker(exec, level.sourceId, level.incarnation, origin) as { kind?: string; blob_oids?: string[]; slug?: string } | null;
 }
 
-/**
- * Design §2.6: the round's deletes through #2828's valve; a trip withholds them all under one source-level record.
- * GBRA-133 rename storm: a delete whose recorded bytes arrive at a new path in the same round is a rename (batchEntries pairs
- * it), not a deletion, so it is neither counted nor withheld; a whole folder moved with git mv stays a move of each page.
- */
-async function applyDeleteValve(engine: BrainEngine, level: ShadowLevel, input: PassApplyInput, state: PassApplyState): Promise<void> {
+/** Before admission, a recorded blob arriving at a new path can already be excluded from the delete count. */
+async function unpairedLevelDeletes(level: ShadowLevel): Promise<ShadowPath[]> {
   const arriving = new Map<string, number>();
   for (const entry of await filterYielding(level.paths, entry => entry.result.action === 'import' && !entry.state.page && !!entry.state.level)) {
     arriving.set(entry.state.level!, (arriving.get(entry.state.level!) ?? 0) + 1);
@@ -246,7 +246,11 @@ async function applyDeleteValve(engine: BrainEngine, level: ShadowLevel, input: 
     arriving.set(oid, arriving.get(oid)! - 1);
     return true;
   };
-  const deletes = await filterYielding(level.paths, entry => entry.result.action === 'delete' && !entry.result.settled && !entry.result.inFlight && !moving(entry));
+  return filterYielding(level.paths, entry => entry.result.action === 'delete' && !entry.result.settled && !entry.result.inFlight && !moving(entry));
+}
+
+/** Apply the valve to the deletes remaining after the round has paired its renames. */
+export async function applyDeleteValve(engine: BrainEngine, level: ShadowLevel, input: PassApplyInput, state: PassApplyState, deletes: ShadowPath[]): Promise<void> {
   // The valve plans over every live page only when the round deletes something (no delete never trips it).
   const plan = deletes.length ? await (async () => {
     const deleting = new Set(deletes.map(entry => entry.path));
