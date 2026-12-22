@@ -297,12 +297,14 @@ describe('#12353 the first run after an upgrade, when this home has no record of
     });
   });
 
-  test('when this home cannot keep its record, opening says so and an empty mount point is refused, not taken for a first use', async () => {
+  // A link to nowhere behaves like a folder without write permission, also for root: the record reads as absent and cannot be written.
+  const OBSTACLES = [['is a file', (p: string) => writeFileSync(p, 'not a folder')], ['cannot be written', (p: string) => symlinkSync(join(p, '..', 'gone', 'nowhere'), p)]] as const;
+  for (const [obstacle, block] of OBSTACLES) test(`when the record folder ${obstacle}, opening says so and an empty mount point is refused, not taken for a first use`, async () => {
     const h = newRoot();
     const mountPoint = join(h, 'drive'), path = join(mountPoint, 'brain.pglite');
     const run = (args: string[]) => runCli(args, { home: h, cwd: h, timeoutMs: 120_000 });
     mkdirSync(join(h, '.gbrain'));
-    writeFileSync(join(h, '.gbrain', 'opened-datastores'), 'not a folder');
+    block(join(h, '.gbrain', 'opened-datastores'));
     const init = await run(['init', '--pglite', '--no-embedding', '--db-only', '--path', path]);
     expect(init.exitCode, init.stderr).toBe(0);
     expect(init.stderr).toContain('Could not record');
@@ -311,7 +313,7 @@ describe('#12353 the first run after an upgrade, when this home has no record of
     mkdirSync(mountPoint);
     const r = await run(['stats']);
     expect(r.stdout + r.stderr).toContain('brain_missing');
-    expect(readdirSync(mountPoint)).toEqual([]);
+    expect(existsSync(path)).toBe(false); // the lock file taken for the check may stay
   });
 
   test('init --prefer-postgres falling back to PGLite leaves the same record as init --pglite', async () => {
@@ -356,6 +358,15 @@ describe('#12353 controls', () => {
       const r = await cli(['get', 'people/alice-example']);
       expect(r.exitCode, r.stderr).toBe(0);
     } finally { rmSync(mounts); rmSync(loop); }
+  });
+
+  test('a record folder that cannot be used does not stop the first use of the default brain', async () => {
+    const fresh = newRoot();
+    mkdirSync(join(fresh, '.gbrain'));
+    writeFileSync(join(fresh, '.gbrain', 'opened-datastores'), 'not a folder');
+    writeFileSync(join(fresh, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: join(fresh, '.gbrain', 'brain.pglite'), embedding_disabled: true }));
+    const r = await runCli(['stats'], { home: fresh, cwd: fresh, timeoutMs: 120_000 });
+    expect(r.exitCode, r.stderr).toBe(0);
   });
 
   test('a configured path that never held a brain is still created on first use', async () => {
