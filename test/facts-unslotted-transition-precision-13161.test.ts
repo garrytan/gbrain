@@ -1,0 +1,334 @@
+/**
+ * #13161: a conversation fact without a slot may end an older slot value only when it states a change of that same
+ * attribute. An everyday sentence that merely shares its verb ("left Monday for Porto", "named Employee of the Year",
+ * "moved to Google Workspace") must leave the saved value in recall, the entity card and search's saved facts, because
+ * no other fact says that value. The slot tagger is right to give such a sentence no slot, so it always reaches this rule.
+ * PGLite (no git), and Postgres through test/e2e/facts-unslotted-transition-precision-13161-postgres.test.ts.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { valueHash } from '../src/core/chronicle/ontology.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { deriveSlotEnds } from '../src/core/facts/slots.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
+import { operationsByName } from '../src/core/operations.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { matchingSavedFacts } from '../src/core/search/saved-facts-match.ts';
+import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+
+interface Saved { entity: string; dimension: string; value: string; fact: string }
+const PERSON = 'people/alice-example';
+const COMPANY = 'companies/acme-example';
+const WORKS: Saved = { entity: PERSON, dimension: 'employer', value: 'Acme Example', fact: 'Alice Example works at Acme Example.' };
+const ROLE: Saved = { entity: PERSON, dimension: 'role', value: 'VP of Sales', fact: 'Alice Example is VP of Sales.' };
+const LIVES: Saved = { entity: PERSON, dimension: 'location', value: 'Berlin', fact: 'Alice Example lives in Berlin.' };
+const BASED: Saved = { entity: COMPANY, dimension: 'location', value: 'Berlin', fact: 'Acme Example is headquartered in Berlin.' };
+const PLAN: Saved = { entity: COMPANY, dimension: 'plan', value: 'Enterprise', fact: 'Acme Example is on the Enterprise plan.' };
+const STATUS: Saved = { entity: COMPANY, dimension: 'status', value: 'Seed', fact: 'Acme Example is at the Seed stage.' };
+const BOSS: Saved = { entity: PERSON, dimension: 'manager', value: 'Bob Example', fact: 'Alice Example reports to Bob Example.' };
+const TEAM: Saved = { entity: PERSON, dimension: 'team', value: 'Growth', fact: 'Alice Example is on the Growth team.' };
+const VENDOR: Saved = { entity: COMPANY, dimension: 'vendor', value: 'Stripe', fact: 'Stripe is the main vendor of Acme Example.' };
+const CLOUD: Saved = { entity: COMPANY, dimension: 'vendor:cloud', value: 'Azure', fact: 'Azure is the cloud vendor of Acme Example.' };
+const LEAD: Saved = { entity: COMPANY, dimension: 'lead', value: 'Bob Example', fact: 'Bob Example leads Acme Example.' };
+
+const UNRELATED: Array<[Saved, string[]]> = [
+  [WORKS, [
+    'Alice Example left Monday for Porto.',
+    'Alice Example left Berlin for Lisbon on Friday.',
+    'Alice Example left Berlin to join Carol Example.',
+    'Alice Example left Acme HQ for Porto.',
+    'Alice Example left Acme for Christmas.',
+    'Alice Example joined Carol Example for dinner.',
+    'Alice Example joined Carol Example on stage at the launch.',
+    'Alice Example joined Carol Example ten minutes late.',
+    'Alice Example joined Carol Example on Friday for a hike.',
+    'Alice Example joined Carol and Bob for dinner.',
+    'Alice Example joined Carol and her family at the lake.',
+    'Alice Example joined Carol while visiting Porto.',
+    'Alice Example joined Carol in Lisbon.',
+    'Alice Example joined Dr. Example for a walk.',
+    'Alice Example joined LinkedIn in January.',
+    'Alice Example joined Globex as an advisor.',
+    "Alice Example joined Globex's Slack.",
+    'Alice Example now works at home on Fridays.',
+    'Alice Example now works for ten hours a day.',
+    "Alice Example's nephew's band joined Globex.",
+    'Alice Example said Bob Example joined Globex.',
+    'A friend of Alice Example joined Globex.',
+  ]],
+  [ROLE, [
+    'Alice Example was named Employee of the Year.',
+    'Alice Example was named Manager of the Year.',
+    'Alice Example was named Best Speaker at the offsite.',
+    'Alice Example was named President of the book club.',
+    'Alice Example took on the role of host for the evening.',
+    'Alice Example took on the role of director in the school play.',
+    'Alice Example became a senior member of the chess club.',
+    'Alice Example became a partner in crime for the weekend.',
+    'Alice Example now works as part of a remote crew.',
+  ]],
+  [LIVES, [
+    'Alice Example moved to Thursday for the review.',
+    'Alice Example moved to March for her vacation.',
+    'Alice Example moved to Signal for private chats.',
+    'Alice Example moved to Product.',
+    'Alice Example moved to Engineering last week.',
+    'Alice Example moved to Globex as head of design.',
+    'Alice Example moved from Slack to Teams.',
+    'Alice Example moved from Sales to Marketing.',
+    'Alice Example moved to First Class on the flight.',
+    'Alice Example moved her desk to Building 4.',
+    'Alice Example moved to Lisbon for the weekend.',
+    "Alice Example's standup moved to Zoom.",
+    "Alice Example's cousin's shop moved to Lisbon.",
+    'Alice Example said Bob Example moved to Lisbon.',
+    'The dinner with Alice Example moved to Lisbon.',
+  ]],
+  [BASED, [
+    'Acme Example moved to Google Workspace.',
+    'Acme Example moved to Kubernetes in March.',
+    'Acme Example moved to Series B.',
+    'Acme Example moved to Thursday releases.',
+    'Acme Example moved from Slack to Teams.',
+    'Acme Example moved from Postgres to Snowflake.',
+    "Acme Example's wiki now lives in Notion.",
+  ]],
+  [PLAN, [
+    'Acme Example switched to free shipping.',
+    'Acme Example switched to team-based planning.',
+    'Acme Example switched to business casual on Fridays.',
+    'Acme Example upgraded to business on the flight to Porto.',
+    'Acme Example switched to a new payment plan.',
+    'Acme Example switched to the backup plan.',
+    'Acme Example migrated to the pnpm package manager.',
+    "Acme Example's Slack workspace upgraded to Pro.",
+  ]],
+  [STATUS, [
+    'Acme Example moved to active recruiting.',
+    'Acme Example moved to closed captions for its videos.',
+    'Acme Example moved to beta blockers.',
+  ]],
+  [BOSS, [
+    'Alice Example said the new manager is great.',
+    'Alice Example said the new manager is starting on Monday.',
+    'Alice Example now reports to work at nine.',
+    "Alice Example said Bob Example's new manager is Carol Example.",
+  ]],
+  [TEAM, [
+    'Alice Example joined the Platform team for lunch.',
+    'Alice Example joined the Platform team offsite.',
+    'Alice Example joined the debate team at the community center.',
+  ]],
+  [VENDOR, [
+    'Acme Example now uses Slack.',
+    'Acme Example now uses Notion for its wiki.',
+    'Acme Example moved its contracts to Google Drive.',
+    'Acme Example moved its contracts to paper.',
+  ]],
+  [LEAD, [
+    'Acme Example now runs on Kubernetes.',
+    'Acme Example now leads the market.',
+  ]],
+];
+
+const CHANGES: Array<[Saved, string[]]> = [
+  [WORKS, [
+    'Alice Example joined Globex.',
+    'Alice Example joined Globex last week.',
+    'Alice Example joined Globex in January 2026.',
+    'Alice Example joined Globex on March 3.',
+    'Alice Example joined Globex as head of design.',
+    'Alice Example joined Globex to lead design.',
+    'Alice Example joined Globex in Berlin as CTO.',
+    'Alice Example joined Globex Labs in Berlin.',
+    'Alice Example joined Globex remotely.',
+    'Alice Example joined Globex, a fintech startup.',
+    'Alice Example joined Globex from Initech.',
+    'Alice Example joined Goldman Sachs for a two-year stint.',
+    'Alice Example joined Bank of America full-time.',
+    'Alice Example joined Globex and moved to Lisbon.',
+    'Alice Example joined LinkedIn as a staff engineer.',
+    'Alice Example joined Globex as a member of technical staff.',
+    'Alice Example left Acme Example for Globex.',
+    'Alice Example left Acme to join Globex.',
+    'Alice Example left Monday for Porto and left Acme for Globex.',
+    'Alice Example was hired by Globex.',
+    'Alice Example started a new job at Globex.',
+    'Alice Example started a new job at a hospital.',
+    'Alice Example took a new job with Globex.',
+    'Alice Example now works at Globex.',
+    'Alice Example now works for a startup.',
+    'Alice Example is now working at Globex.',
+    'Alice Example switched jobs to Globex.',
+    'Bob Example said Alice Example joined Globex.',
+  ]],
+  [ROLE, [
+    'Alice Example was promoted to CRO.',
+    'Alice Example was promoted to Principal Architect.',
+    'Alice Example was named Chief Revenue Officer.',
+    'Alice Example was named Head of Partnerships.',
+    'Alice Example was appointed Managing Director last week.',
+    'Alice Example became director.',
+    'Alice Example became a staff engineer.',
+    'Alice Example became a partner at Globex.',
+    'Alice Example took on the role of CFO.',
+    'Alice Example took over the CTO role.',
+    'Alice Example stepped into a new role in March.',
+    'Alice Example now works as a nurse.',
+  ]],
+  [LIVES, [
+    'Alice Example moved to Lisbon.',
+    'Alice Example moved to Lisbon last month.',
+    'Alice Example moved to Lisbon with her family.',
+    'Alice Example moved to Mar del Plata.',
+    'Alice Example moved to City B.',
+    'Alice Example moved to New York City for good.',
+    'She moved to New York for the new job.',
+    'Alice Example moved to Boston for grad school.',
+    'Alice Example moved from Germany to Portugal.',
+    'Alice Example moved from Berlin to Lisbon.',
+    'Alice Example relocated to Porto.',
+    'Alice Example now lives in Porto.',
+    'Alice Example is now based in Porto.',
+    'Alice Example moved her family to Porto.',
+    "Alice Example's family moved to Porto.",
+    'Alice Example announced she moved to Porto.',
+  ]],
+  [BASED, [
+    'Acme Example moved its headquarters to Lisbon.',
+    'Acme Example moved from Berlin to Lisbon.',
+    'Acme Example relocated to Lisbon.',
+    'Acme Example is now based in Lisbon.',
+    'Acme Example is now headquartered in Lisbon.',
+    "Acme Example's headquarters moved to Lisbon.",
+  ]],
+  [PLAN, [
+    'Acme Example downgraded to Pro.',
+    'Acme Example downgraded to Pro last month.',
+    'Acme Example upgraded to Business in March 2026.',
+    'Acme Example switched to the Pro plan.',
+    'Acme Example moved to the Scale tier.',
+    'Acme Example switched to a cheaper plan.',
+    'Acme Example downgraded to the Starter tier.',
+    "Acme Example's subscription was downgraded to Basic.",
+  ]],
+  [STATUS, [
+    'Acme Example moved to Series B.',
+    'Acme Example entered Series A funding.',
+    'Acme Example moved to Beta in March.',
+    'Acme Example transitioned to Paused status.',
+  ]],
+  [BOSS, [
+    'Alice Example now reports to Carol Example.',
+    'Alice Example now reports to the CFO.',
+    'Her new manager is Carol Example.',
+    'Alice Example said her new manager is Carol Example.',
+  ]],
+  [TEAM, [
+    'Alice Example joined the Platform team.',
+    'Alice Example switched to the Platform team in March.',
+    'Alice Example joined the Data Platform team as a lead.',
+    'Alice Example transferred to the Security team at Acme Example.',
+  ]],
+  [VENDOR, [
+    'Acme Example switched its main provider to Adyen.',
+    'Acme Example now contracts with Adyen.',
+    'Acme Example now uses Adyen as its main vendor.',
+    'Acme Example moved its contract to Adyen.',
+  ]],
+  [CLOUD, ['Acme Example now uses AWS for cloud hosting.']],
+  [LEAD, [
+    'Carol Example now leads Acme Example.',
+    'Carol Example took over as lead of Acme Example.',
+  ]],
+];
+
+const endOf = (saved: Saved, later: string): string | undefined => deriveSlotEnds(
+  [{ id: 1, source_id: 'default', entity_slug: saved.entity, dimension: saved.dimension, value: saved.value, value_hash: valueHash(saved.value),
+    valid_from: '2026-01-10', source_markdown_slug: 'conversations/2026-01-10/chat', fact: saved.fact, attributed_to: 'user', kind: 'fact' }],
+  [{ id: 2, source_id: 'default', entity_slug: saved.entity, valid_from: '2026-03-10', source_markdown_slug: 'conversations/2026-03-10/chat',
+    fact: later, attributed_to: 'user', kind: 'event' }],
+).get(1)?.toISOString().slice(0, 10);
+
+describe('#13161 deriveSlotEnds: a later sentence without a slot', () => {
+  for (const [saved, sentences] of UNRELATED) for (const later of sentences) {
+    test('about something else leaves ' + saved.dimension + ' open: ' + later, () => { expect(endOf(saved, later)).toBeUndefined(); });
+  }
+  for (const [saved, sentences] of CHANGES) for (const later of sentences) {
+    test('that states the change ends ' + saved.dimension + ': ' + later, () => { expect(endOf(saved, later)).toBe('2026-03-10'); });
+  }
+});
+
+for (const backend of testBackends()) {
+  describe('#13161 fact readers (' + backend + ')', () => {
+    let engine: BrainEngine;
+    let close: (() => Promise<void>) | undefined;
+    let dispose: (() => Promise<void>) | undefined;
+
+    beforeAll(async () => {
+      if (backend === 'postgres') {
+        const template = await persistencePostgresTemplate(requirePostgresTestDatabase());
+        const clone = await template.clone();
+        engine = clone.engine; close = clone.close; dispose = template.dispose;
+      } else {
+        engine = new PGLiteEngine();
+        await engine.connect({});
+        await engine.initSchema();
+        close = () => engine.disconnect();
+      }
+    }, 180_000);
+    afterAll(async () => { await close?.(); await dispose?.(); }, 60_000);
+
+    async function say(entity: string, day: string, fact: string, slot: Saved | null): Promise<void> {
+      const page = 'conversations/' + day + '/' + entity.replace('/', '-');
+      await engine.putPage(page, { type: 'conversation' as never, title: 'Chat ' + day, compiled_truth: '**user** (' + day + ' 10:00 AM): ' + fact, timeline: '', frontmatter: { date: day } });
+      await engine.executeRaw(
+        "INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, confidence, notability, source, source_markdown_slug, valid_from, dimension, value, value_hash, dim_status, attributed_to) " +
+        "VALUES ('default', $1, $2, $3, 'world', 1, 'high', 'cli:extract-conversation-facts', $4, $5::timestamptz, $6, $7, $8, $9, 'user')",
+        [entity, fact, slot ? 'fact' : 'event', page, day + 'T10:00:00Z', slot?.dimension ?? null, slot?.value ?? null, slot ? valueHash(slot.value) : null, slot ? 'active' : null]);
+    }
+    const ctx = (remote: boolean): OperationContext => ({
+      engine, config: { engine: engine.kind } as never, logger: { info() {}, warn() {}, error() {}, debug() {} } as never, dryRun: false, sourceId: 'default', remote,
+      emitResponseMeta() {},
+    });
+
+    /** Which of the readers still state the saved fact: recall and the entity card for the owner and a remote agent, then search's saved facts. */
+    async function readers(saved: Saved, name: string, words: string): Promise<Record<string, boolean>> {
+      const out: Record<string, boolean> = {};
+      for (const remote of [false, true]) {
+        const who = remote ? 'remote' : 'local';
+        out['recall ' + who] = JSON.stringify(await operationsByName.recall!.handler(ctx(remote), { entity: saved.entity })).includes(saved.fact);
+        out['entity ' + who] = JSON.stringify(await operationsByName.entity!.handler(ctx(remote), { name })).includes(saved.fact);
+        out['search ' + who] = (await matchingSavedFacts(ctx(remote), { sourceId: 'default' }, words)).facts.some(f => f.fact === saved.fact);
+      }
+      return out;
+    }
+    const everywhere = (value: boolean) => ({
+      'recall local': value, 'entity local': value, 'search local': value, 'recall remote': value, 'entity remote': value, 'search remote': value,
+    });
+
+    const cases: Array<[Omit<Saved, 'entity' | 'fact'>, string, string, string, string]> = [
+      [{ dimension: 'employer', value: 'Initech Example' }, 'works at Initech Example', 'works Initech', 'left Monday for Porto', 'left Initech for Globex'],
+      [{ dimension: 'role', value: 'VP of Sales' }, 'is VP of Sales', 'VP Sales', 'was named Employee of the Year', 'was named Chief Revenue Officer'],
+      [{ dimension: 'location', value: 'Berlin' }, 'lives in Berlin', 'lives Berlin', 'moved to Thursday for the review', 'moved to Lisbon'],
+      [{ dimension: 'location', value: 'Berlin' }, 'is headquartered in Berlin', 'headquartered Berlin', 'moved to Google Workspace', 'moved its headquarters to Lisbon'],
+      [{ dimension: 'plan', value: 'Enterprise' }, 'is on the Enterprise plan', 'Enterprise plan', 'switched to free shipping', 'downgraded to Pro'],
+    ];
+    for (const [i, [slot, saying, words, unrelated, change]] of cases.entries()) {
+      test(slot.dimension + ' survives "' + unrelated + '" and ends at "' + change + '" in recall, entity and search', async () => {
+        const company = saying.startsWith('is headquartered') || slot.dimension === 'plan';
+        const name = ['Dana', 'Erin', 'Frank', 'Northwind', 'Fabrikam'][i]! + ' Example';
+        const entity = (company ? 'companies/' : 'people/') + name.toLowerCase().replace(' ', '-');
+        await engine.putPage(entity, { type: (company ? 'company' : 'person') as never, title: name, compiled_truth: '# ' + name, timeline: '', frontmatter: {} });
+        const saved: Saved = { ...slot, entity, fact: name + ' ' + saying + '.' };
+        const query = name + ' ' + words;
+        await say(entity, '2026-01-10', saved.fact, saved);
+        expect(await readers(saved, name, query)).toEqual(everywhere(true));
+        await say(entity, '2026-03-10', name + ' ' + unrelated + '.', null);
+        expect(await readers(saved, name, query)).toEqual(everywhere(true));
+        await say(entity, '2026-04-10', name + ' ' + change + '.', null);
+        expect(await readers(saved, name, query)).toEqual(everywhere(false));
+      }, 120_000);
+    }
+  });
+}
