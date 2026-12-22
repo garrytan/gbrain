@@ -1302,6 +1302,7 @@ async function refreshRecipeIntoHostRepo(
     throw new Error(`.gbrain-source.json not found at ${sourceFilePath} — this target was never installed via copy-into-host-repo; run without --refresh first`);
   }
 
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- this call is the check that refuses a path outside the repository.
   if (leavesRepo(resolvedTarget, join(manifest.target_root_relative_to_host_repo, '.gbrain-source.json'))) {
     throw new Error(`${sourceFilePath} is outside ${resolvedTarget}, through a linked folder. Refresh only changes files inside the repository it is given; nothing was changed.`);
   }
