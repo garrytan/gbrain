@@ -329,6 +329,8 @@ describe('a forced kill at every step', () => {
       await m.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('readable text of one'));
       const { signal } = kill(m, String(at), [...change, '--recovery-key-stdin', ...(change[0] === 'recovery' ? ['--recovery-out', next] : [])], key, disk);
       expect([change, at, keyFiles(m).filter(path => !whole(path)), found(m)]).toEqual([change, at, [], []]);
+      // The empty file of the disk check is the one thing that nothing names. It holds nothing.
+      for (const name of readdirSync(m.keys).filter(item => item.endsWith('.tmp'))) { expect([change, disk, statSync(join(m.keys, name)).size]).toEqual([change, NAMED, 0]); rmSync(join(m.keys, name)); }
       const { machine_key: now, recovery } = m.state(), extra = readdirSync(m.keys).filter(name => name !== `${before}.key` && name !== `${now.id}.key`);
       await named(m, [...extra.map(name => ({ kind: 'machine_key', path: join(m.keys, name), ...bare(join(m.keys, name)) })), ...(existsSync(next) && recovery.written_to !== next ? [{ kind: 'recovery_key', path: next, ...bare(next) }] : [])]);
       await m.run(['auto-backup', 'off']);

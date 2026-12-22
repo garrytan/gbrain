@@ -284,6 +284,10 @@ describe.skipIf(!AGE && !REQUIRED)('the script in the guide and gbrain give the 
       expect([what, changed.length <= 1, changed.every(name => after.has(name)), existsSync(folder)]).toEqual([what, true, true, false]);
       rmSync(away, { recursive: true, force: true });
     }
+    // Every delete goes through the open folder, so nothing that takes the folder's name in between can be meant.
+    const seen = join(m.root, 'seen'), watched = `import os,runpy,signal,sys\nout=open(${JSON.stringify(seen)},'w')\nmade=[0]\ndef hook(event,args):\n  if event in ('os.remove','os.rmdir'): out.write(f'{event} {args[1]}\\n'); out.flush()\n  if event=='open' and 'file-' in str(args[0]):\n    made[0]+=1\n    if made[0]==9: os.kill(os.getpid(),signal.SIGINT)\nsys.addaudithook(hook)\nsys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')`;
+    const audited = spawnSync('python3', ['-I', '-c', watched, SCRIPT, file, saved, join(m.root, 'watched')], { env, encoding: 'utf8' }), deletes = readFileSync(seen, 'utf8').trim().split('\n').filter(row => row.length > 0);
+    expect([audited.stderr, deletes.length > 5, deletes.filter(row => / (?:-1|None)$/.test(row))]).toEqual(['Stopped: it was interrupted. Nothing was written.\n', true, []]);
     const open = spawnSync('bash', ['-c', `umask 0177; exec python3 -I "$@"`, 'x', SCRIPT, file, saved, join(m.root, 'not-private')], { env, encoding: 'utf8' });
     expect([open.status, open.stderr, existsSync(join(m.root, 'not-private.unfinished'))]).toEqual([1, expect.stringContaining('doesn\'t keep a folder to your account'), false]);
     const small = join(m.root, 'limited');
