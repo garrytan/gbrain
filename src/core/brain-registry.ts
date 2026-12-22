@@ -25,6 +25,7 @@
 import { readFileSync, existsSync } from 'fs';
 import { join, resolve } from 'path';
 import type { BrainEngine } from './engine.ts';
+import { engineKey } from './engine-key.ts';
 import type { EngineConfig } from './types.ts';
 import { GBrainError } from './types.ts';
 import { recordSchemaVersionIfKnown } from './migrate-pending.ts';
@@ -47,11 +48,11 @@ import { withPgliteClosingWaitCap } from './pglite-lifecycle.ts';
 import { loadConfig, type GBrainConfig, gbrainPath } from './config.ts';
 import { diagnoseInvalidGbrainHome } from './gbrain-home-guard.ts';
 
-const mountEngines = new WeakSet<BrainEngine>();
+const mountEngines = new WeakSet<object>();
 
-/** Whether the registry opened `engine` for a mount. The mounts file can change after that; this answer does not. */
+/** Whether the registry opened `engine` for a mount, a view of it or a recovered wrapper around it included. The mounts file can change after that; this answer does not. */
 export function isMountEngine(engine: BrainEngine): boolean {
-  return mountEngines.has(engine);
+  return mountEngines.has(engineKey(engine));
 }
 
 /** Host brain id. Reserved — users cannot create a mount with this id. */
@@ -432,9 +433,7 @@ export class BrainRegistry {
       ...(opts.allowAuditLog ? { allowAuditLog: true } : {}),
     };
     const { createReadOnlyEngine } = await import('./read-only-engine.ts');
-    const engine = createReadOnlyEngine(handle.engine, 'registry:read_only', Object.keys(roOpts).length > 0 ? roOpts : undefined);
-    if (mountEngines.has(handle.engine)) mountEngines.add(engine);
-    return { ...handle, engine };
+    return { ...handle, engine: createReadOnlyEngine(handle.engine, 'registry:read_only', Object.keys(roOpts).length > 0 ? roOpts : undefined) };
   }
 
   async getBrain(id: string | undefined | null, opts?: { closingWaitCapMs?: number; readOnly?: boolean; allowPreviewApprovalWrite?: boolean; allowAuditLog?: boolean; ownedDisconnect?: boolean }): Promise<BrainHandle> {
@@ -597,7 +596,7 @@ export class BrainRegistry {
     try { await engine.connect({ ...engineConfig, poolSize: 5 } as EngineConfig & { poolSize: number }); }
     finally { if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, undefined); }
     await recordSchemaVersionIfKnown(engine);
-    mountEngines.add(engine);
+    mountEngines.add(engineKey(engine));
     return {
       id: mount.id,
       engine,

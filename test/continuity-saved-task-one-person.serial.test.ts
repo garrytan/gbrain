@@ -13,8 +13,9 @@ import cookieParser from 'cookie-parser';
 import express from 'express';
 import { mountAdminConnections } from '../src/commands/serve-http-connections.ts';
 import { mountAdminContinuity } from '../src/commands/serve-http-continuity.ts';
-import { isMountEngine, loadRegistry } from '../src/core/brain-registry.ts';
+import { loadRegistry } from '../src/core/brain-registry.ts';
 import { approveAction, claimActionExecute, createTask, proposeAction } from '../src/core/continuity/index.ts';
+import { createDegradedEngine } from '../src/core/degraded-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { BRAIN_AUDIENCE_ORIGIN_KEY } from '../src/core/facts/writeback-audience.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -113,12 +114,12 @@ for (const kind of testBackends()) describe(`the saved active task (${kind})`, (
     const [{ id }] = await engine.executeRaw<{ id: string }>("INSERT INTO access_tokens (name, token_hash) VALUES ('harness-example', 'hash-example') RETURNING id::text AS id") as [{ id: string }];
     await engine.executeRaw("INSERT INTO mcp_request_log (token_name, operation, latency_ms, status) VALUES ('harness-example', 'query', 1, 'success')");
     try {
-      for (const on of [failing('hasNonOwnerAccessHolder'), failing('getConfig'), bindingsUnread(), withMember('getConfig', async (key: string) => key === 'brain.audience' ? 'team' : engine.getConfig(key)), 'config.json' as const]) {
+      for (const on of [failing('hasNonOwnerAccessHolder'), failing('getConfig'), bindingsUnread(), withMember('getConfig', async (key: string) => key === 'brain.audience' ? 'team' : engine.getConfig(key)), '{ cut off' as const, '{"engine":"pglite","brain":{"audience":"team"}}' as const]) {
         const home = newHome();
         await mounted(engine, home, async (post) => { await post('tasks', task('Before')); });
         const text = readFileSync(saved(home), 'utf8');
-        if (on === 'config.json') writeFileSync(join(home, '.gbrain', 'config.json'), '{ cut off');
-        const broken = on === 'config.json' ? engine : on;
+        if (typeof on === 'string') writeFileSync(join(home, '.gbrain', 'config.json'), on);
+        const broken = typeof on === 'string' ? engine : on;
         await recheck(broken, home);
         expect(existsSync(saved(home))).toBe(false);
         writeFileSync(saved(home), text);
@@ -210,12 +211,14 @@ for (const kind of testBackends()) describe(`the saved active task (${kind})`, (
     const { engine: team } = await registry.getBrain('team');
     try {
       await team.initSchema();
-      expect(isMountEngine((await registry.getBrain('team', { readOnly: true })).engine)).toBe(true);
+      const recovered = createDegradedEngine({ initialError: new Error('unreachable'), reconnect: async () => team });
+      const readOnly = (await registry.getBrain('team', { readOnly: true })).engine;
+      await expect(recovered.getConfig('brain.audience')).rejects.toThrow('RECOVERED');
       // The mounted brain's server, its own entry still there and then removed while it starts.
       for (const id of ['team', undefined]) for (const audience of ['personal', 'shared']) {
         await team.setConfig('brain.audience', audience);
-        await recheck(team, home, { GBRAIN_BRAIN_ID: id });
-        await withEnv({ GBRAIN_BRAIN_ID: id }, () => mounted(team, home, async (post) => { await post('tasks', task('Team')); }));
+        for (const opened of [team, readOnly, recovered]) await recheck(opened, home, { GBRAIN_BRAIN_ID: id });
+        await withEnv({ GBRAIN_BRAIN_ID: id }, () => mounted(recovered, home, async (post) => { await post('tasks', task('Team')); }));
         expect(readFileSync(saved(home), 'utf8')).toBe(text);
       }
     } finally { await team.disconnect(); }

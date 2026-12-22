@@ -47,6 +47,8 @@ export interface BrainAudienceResult {
   reasons: string[];
   /** Set when 'personal' is a fallback because the client-usage read failed, not evidence: callers that widen access read it as not personal. */
   unproven?: true;
+  /** The declared audience is a value gbrain does not know, so 'personal' comes from client usage alone. */
+  declared_invalid?: true;
   /** The usage read worked but the read of who holds those credentials failed, so every client counted as unbound. */
   bindings_unread?: true;
 }
@@ -299,6 +301,7 @@ export async function classifyBrainAudience(
     }
     return {
       audience: 'personal',
+      ...(decl.invalid ? { declared_invalid: true as const } : {}),
       ...(bindings === null ? { bindings_unread: true as const } : {}),
       reasons: [...reasons, `no shared declaration; ${humans.length} non-automation client(s) active in 30d, ${counted}`],
     };

@@ -8,7 +8,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { configDir, configPath, loadConfigFileOnly } from '../core/config.ts';
-import { classifyBrainAudience, readDeclaredBrainAudience } from '../core/facts/writeback-audience.ts';
+import { classifyBrainAudience } from '../core/facts/writeback-audience.ts';
 import { brainServes, brainShared } from '../core/access/serves.ts';
 import { isMountEngine } from '../core/brain-registry.ts';
 import { withLiveConfigReads } from '../core/config-snapshot.ts';
@@ -91,12 +91,11 @@ async function confirmedOnePerson(engine: BrainEngine): Promise<boolean> {
   try {
     // Read here for the home's own brain: classifyBrainAudience resolves the brain again, and a mount added meanwhile would hide this file from it.
     const file = loadConfigFileOnly();
-    if (file === null ? existsSync(configPath()) : file.brain?.audience?.trim().toLowerCase() === 'shared') return false;
+    if (file === null ? existsSync(configPath()) : (file.brain?.audience?.trim().toLowerCase() || 'personal') !== 'personal') return false;
     return await withLiveConfigReads(async () => {
       if (await brainShared(engine) || (await brainServes(engine)).serves !== 'one') return false;
-      if ((await readDeclaredBrainAudience(engine, file)).invalid) return false;
       const audience = await classifyBrainAudience(engine);
-      return audience.audience === 'personal' && !audience.unproven && !audience.bindings_unread;
+      return audience.audience === 'personal' && !audience.unproven && !audience.declared_invalid && !audience.bindings_unread;
     });
   } catch { // silent-read-ok: an answer that cannot be read is not a confirmation
     return false;
@@ -106,15 +105,15 @@ async function confirmedOnePerson(engine: BrainEngine): Promise<boolean> {
 let lastSync: Promise<void> = Promise.resolve();
 
 /**
- * The snapshot writer of a server on the home's own brain; a mounted brain's server gets none. It decides after the
+ * The snapshot writer of a server on the home's own brain; for a mounted brain it does nothing. It decides after the
  * task change is committed, and again after it wrote, so a brain that became shared meanwhile keeps no task. Changes
  * are saved in the order they arrive.
  * `unlessChanged` leaves the file alone when it answers true right before the write.
  */
-export function onePersonTurn1Syncer(engine: BrainEngine, gbrainHome?: string, unlessChanged?: () => boolean): Turn1SnapshotSyncFn | undefined {
-  if (isMountEngine(engine)) return undefined;
+export function onePersonTurn1Syncer(engine: BrainEngine, gbrainHome?: string, unlessChanged?: () => boolean): Turn1SnapshotSyncFn {
   const sync = createTurn1SnapshotSyncer(gbrainHome);
   return (snap) => lastSync = lastSync.catch(() => {}).then(async () => {
+    if (isMountEngine(engine)) return;
     const active = snap.active && await confirmedOnePerson(engine);
     if (active && unlessChanged?.()) return;
     sync({ ...snap, active });
@@ -133,7 +132,7 @@ export async function recheckSavedTurn1Task(engine: BrainEngine, gbrainHome?: st
     const task = await savedTaskHere(engine, text);
     // Another server on this home may save a newer task meanwhile, by its own check.
     const changed = () => !existsSync(path) || readFileSync(path, 'utf8') !== text;
-    if (task) await onePersonTurn1Syncer(engine, home, changed)?.(task);
+    if (task) await onePersonTurn1Syncer(engine, home, changed)(task);
     else if (!changed()) clearContinuityTurn1Snapshot(home);
   } catch (err) {
     console.warn(`[continuity] The saved active task at ${path} could not be checked; delete that file if several people use this brain: ${err instanceof Error ? err.message : String(err)}`);
