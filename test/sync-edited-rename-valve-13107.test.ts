@@ -24,7 +24,7 @@ import { requirePostgresTestDatabase, testBackends } from './helpers/test-backen
 const EDIT = 'One more line.';
 const body = (i: number, title = `Note ${i}`) => `---\ntitle: ${title}\ntype: note\n---\n${title} of acme-example. ${'Some text. '.repeat(30)}\n`;
 const file = (root: string, name: string) => join(root, 'notes', name);
-const sync = (engine: BrainEngine, root: string) => performSync(engine, { sourceId: 'default', repoPath: root, noPull: true, noEmbed: true, concurrency: 1 } as never) as Promise<{
+const sync = (engine: BrainEngine, root: string, extra = {}) => performSync(engine, { sourceId: 'default', repoPath: root, noPull: true, noEmbed: true, concurrency: 1, ...extra } as never) as Promise<{
   status: string; renamed: number; added: number; deleted: number; deletes_withheld?: { count: number } }>;
 const pages = async (engine: BrainEngine) => (await engine.executeRaw<{ id: number; slug: string; edited: boolean }>(
   `SELECT id::int AS id, slug, compiled_truth LIKE '%${EDIT}%' AS edited FROM pages WHERE source_id = 'default' AND deleted_at IS NULL AND slug LIKE 'notes/%' ORDER BY slug`));
@@ -74,6 +74,15 @@ for (const backend of testBackends()) describe(`[${backend}] renames with edits 
     expect((await pages(engine)).some(p => p.edited)).toBe(false);
   }, 2), 240_000);
 
+  test('staged edited renames keep their pages in a working-tree sync', () => brain(6, async ({ engine, root }) => {
+    const before = await ids(engine);
+    for (let i = 0; i < 6; i++) move(root, `Note${i}.md`, `moved-${i}.md`);
+    git(root, 'add', '-A');
+    await sync(engine, root, { workingTree: true });
+    expect(await ids(engine)).toEqual(before);
+    expect((await pages(engine)).every(p => p.edited && p.slug.startsWith('notes/moved-'))).toBe(true);
+  }, 2), 240_000);
+
   test('a mass deletion is withheld, alone, beside edited renames and beside unrelated new files', () => brain(12, async ({ engine, root }) => {
     const before = await ids(engine);
     for (let i = 0; i < 4; i++) move(root, `Note${i}.md`, `moved-${i}.md`);
@@ -88,13 +97,13 @@ for (const backend of testBackends()) describe(`[${backend}] renames with edits 
     expect(await ids(engine)).toEqual(expect.arrayContaining(before));
   }, 2), 240_000);
 
-  test('an edited rename whose new name another page already has still counts as a deletion', () => brain(8, async ({ engine, root }) => {
+  test.each([0, 6])('an edited rename whose new name another page already has still counts as a deletion (%d of 8 at the same slug)', same => brain(8, async ({ engine, root }) => {
     const before = await ids(engine);
-    // Four targets land on a slug a page without a file holds; the fold of an older slug is only seen when the batch is built.
+    // `same` targets land on a slug a page without a file holds; the others on the fold of one, which is only seen when the batch is built.
     await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
       for (let i = 0; i < 8; i++) {
         await tx.executeRaw(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, frontmatter) VALUES ('default', $1, 'note', $2, 'Written by hand.', '', '{}'::jsonb)`,
-          [i < 4 ? `notes/moved-${i}` : `notes/moved--${i}`, `Taken ${i}`]);
+          [i < same ? `notes/moved-${i}` : `notes/moved--${i}`, `Taken ${i}`]);
       }
     }, TEST_WRITE_ATTRIBUTION));
     for (let i = 0; i < 8; i++) move(root, `Note${i}.md`, `moved-${i}.md`);
