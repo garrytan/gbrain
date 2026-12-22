@@ -74,6 +74,14 @@ describe('outline', () => {
     expect(o.entries[o.entries.length - 1].byte_end).toBe(b.length);
   });
 
+  test('closing hashes are dropped only after a space or tab, so "## C#" keeps its #', () => {
+    const lines = ['## C#', '## F# ', '## C# ##', '## C ##', '## C #', '## C\t#', '## C\\#', '## #', '## # #', '## ###', '## #1 goal'];
+    for (const eol of ['\n', '\r\n']) {
+      expect(pageOutline(buf(lines.join(eol))).entries.map(e => e.heading))
+        .toEqual(['C#', 'F#', 'C#', 'C', 'C', 'C', 'C\\#', '', '#', '', '#1 goal']);
+    }
+  });
+
   test('pages without headings outline as blocks with date ranges, paged by from/limit', () => {
     const b = buf(Array.from({ length: 30_000 }, (_, i) => `2026-0${1 + (i % 9)}-1${i % 10} note ${i}`).join('\n'));
     const first = pageOutline(b, 0, 2);

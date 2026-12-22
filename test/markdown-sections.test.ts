@@ -8,6 +8,7 @@ import {
   scanMarkdownSectionsSync,
   scanMarkdownSectionsStream,
 } from '../src/core/markdown-sections.ts';
+import { applyPageSectionEdit } from '../src/core/persistence/page-edit.ts';
 
 async function* chunksOf(buf: Buffer, size: number): AsyncGenerator<Buffer> {
   for (let i = 0; i < buf.length; i += size) yield buf.subarray(i, Math.min(buf.length, i + size));
@@ -18,6 +19,30 @@ describe('markdown-sections shared byte-range scanner', () => {
     expect(normalizeSectionHeading('##   Stretch   Goals  ')).toBe('stretch goals');
     expect(normalizeSectionHeading('  Goals')).toBe('goals');
     expect(normalizeSectionHeading('### Q1 Plan')).toBe('q1 plan');
+  });
+
+  test('"C#" and "C" are two sections, for reads and for edits', () => {
+    const doc = Buffer.from('## C#\n\nUse dotnet.\n\n## C\n\nUse gcc.\n\n## Closed ##\n\nDone.\n', 'utf8');
+    const find = (targetHeading: string) => scanMarkdownSectionsSync(doc, { targetHeading }).matches.map(m => [m.heading, m.lineStart]);
+    expect(find('C#')).toEqual([['C#', 1]]);
+    expect(find('## c#')).toEqual([['C#', 1]]);
+    expect(find('C')).toEqual([['C', 5]]);
+    expect(find('Closed')).toEqual([['Closed', 9]]);
+
+    type Page = Parameters<typeof applyPageSectionEdit>[0];
+    const edit = (compiled_truth: string, section: Parameters<typeof applyPageSectionEdit>[3]) =>
+      applyPageSectionEdit({ slug: 'notes/langs', title: 'Languages', type: 'note', compiled_truth, timeline: '' } as unknown as Page, [], false, section).after;
+    // Saving a new "C" section adds it and leaves the C# notes alone.
+    const added = edit('Intro.\n\n## C#\n\nMy C# notes.', { heading: 'C', mode: 'replace', content: 'Plain C.', create_if_missing: true });
+    expect(added).toContain('## C#\n\nMy C# notes.\n\n## C\n\nPlain C.');
+    // Appending twice to "C#" makes one section with both notes.
+    const once = edit('Intro.', { heading: 'C#', mode: 'append', content: '- note 1', create_if_missing: true });
+    const twice = edit('Intro.\n\n## C#\n\n- note 1', { heading: 'C#', mode: 'append', content: '- note 2', create_if_missing: true });
+    expect(once).toContain('## C#\n\n- note 1');
+    expect(twice.match(/^## C#$/gm)).toHaveLength(1);
+    expect(twice).toContain('- note 1\n- note 2');
+    // A replace that repeats the heading line does not write it twice.
+    expect(edit('## C#\n\nOld.', { heading: 'C#', mode: 'replace', content: '## C#\n\nNew.' }).match(/^## C#$/gm)).toHaveLength(1);
   });
 
   test('sync and streaming scans match byte-for-byte across arbitrary chunk splits including multibyte UTF-8', async () => {
