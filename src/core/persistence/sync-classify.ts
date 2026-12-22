@@ -111,7 +111,12 @@ export interface SyncPathState {
    * for those paths; undefined until read. Anything but `committed` is no deletion evidence, so the page is held.
    */
   originEvidence?: 'committed' | 'never_committed' | 'ignored' | 'unknown';
+  /** #13358: for a live page whose file is absent, the blob of the one new path that holds the bytes gbrain last wrote for it (sync-moved-writes.ts). */
+  movedTo?: string;
 }
+
+/** The blobs a page whose file left is known by at a new path: the one its last write went to, else those its import recorded. */
+export const leavingBlobs = (state: SyncPathState): readonly string[] => state.movedTo ? [state.movedTo] : state.record?.blobOids ?? [];
 
 export interface SyncClassified {
   cls: SyncClass;
@@ -217,7 +222,7 @@ function afterHold(s: SyncPathState): Matched {
     if (!s.present) {
       if (s.dbOnly === true) return { cls: 'kept', settled: true, action: 'none' };
       if (s.dbOnly === 'unknown') return { cls: 'delete_drift', settled: false, action: 'hold', side: 'deleted', state: 'file_gone', uncommitted: 'storage_invalid' };
-      if (s.originEvidence && s.originEvidence !== 'committed') return { cls: 'delete_drift', settled: false, action: 'hold', side: 'deleted', state: 'file_gone',
+      if (s.originEvidence && s.originEvidence !== 'committed' && !s.movedTo) return { cls: 'delete_drift', settled: false, action: 'hold', side: 'deleted', state: 'file_gone',
         uncommitted: s.originEvidence === 'unknown' ? 'origin_unknown' : s.originEvidence };
       return proof ? { cls: 'delete', settled: false, action: 'delete' } : { cls: 'delete_drift', settled: false, action: 'hold', side: 'deleted', state: 'file_gone' };
     }
@@ -306,7 +311,7 @@ function gitVerdict(state: SyncPathState): Matched {
     case 'db_ahead': return rest.sub === 'pending' || state.dbOnly === true ? rest : wins({ cls: 'import', settled: false, action: 'import' });
     case 'delete': case 'delete_drift':
       if (state.originEvidence === undefined || rest.uncommitted === 'storage_invalid') return rest;
-      if (state.originEvidence !== 'committed') return wins({ cls: 'kept', settled: true, action: 'none' });
+      if (state.originEvidence !== 'committed' && !state.movedTo) return wins({ cls: 'kept', settled: true, action: 'none' });
       return rest.cls === 'delete' ? rest : wins({ cls: 'delete', settled: false, action: 'delete' });
     default: return rest;
   }

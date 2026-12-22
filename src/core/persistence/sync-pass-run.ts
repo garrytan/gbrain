@@ -39,7 +39,7 @@ import { recordF6SyncCommitted } from '../facts/f6-incremental.ts';
 import { openPassRequests, settleCarried } from './sync-pass-carried.ts';
 import { loopYield } from './sync-yield.ts';
 import { pathBlobHistories, recallWorkingStatCache, rememberWorkingStatCache, SyncTreeReadIncomplete } from './sync-git-stream.ts';
-import { DRIFT_HISTORY_DEPTH, DRIFT_HISTORY_VERSIONS, syncPassKind } from './sync-classify.ts';
+import { DRIFT_HISTORY_DEPTH, DRIFT_HISTORY_VERSIONS, leavingBlobs, syncPassKind } from './sync-classify.ts';
 import { passBanked, syncDeletesWithheld } from './sync-pass-status.ts';
 import { PASS_BATCH_KEY_PREFIX, readConvergedWatermark, SyncAdmissionPaused, type PassEntry } from './sync-pass-batch.ts';
 import { assertDrainLease, currentDrainLease } from './sync-lease.ts';
@@ -210,7 +210,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   const twinsAt = new Map<string | null | undefined, number>();
   for (const entry of fresh) twinsAt.set(entry.state.level, (twinsAt.get(entry.state.level) ?? 0) + 1);
   const leavingAt = new Map<string, ShadowPath[]>();
-  for (const gone of leaving.values()) for (const oid of new Set(gone.state.record?.blobOids ?? [])) { const at = leavingAt.get(oid); if (at) at.push(gone); else leavingAt.set(oid, [gone]); }
+  for (const gone of leaving.values()) for (const oid of new Set(leavingBlobs(gone.state))) { const at = leavingAt.get(oid); if (at) at.push(gone); else leavingAt.set(oid, [gone]); }
   // A first sync's batch is every new file: each loop below yields between stretches, as a level's own loops do.
   const step = loopYield();
   const slugOf = new Map<string, string>();
@@ -350,6 +350,8 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     }
     entries.push({ ...base, pageId: null, revision: null });
   }
+  // #13358: a page that only counts as leaving because its last write moved stays, held by the next round, when nothing here took it.
+  for (const gone of deletes) if (gone.state.movedTo && (gone.state.hold || gone.state.originEvidence !== 'committed')) deleteEntries.delete(gone.path);
   const batch = [...deleteEntries.values(), ...entries.sort((a, b) => a.path.localeCompare(b.path))];
   // The drain freezes the batch's first entry (and reads its blob window) right after: it starts on a turn of its own too.
   await step.pause();
