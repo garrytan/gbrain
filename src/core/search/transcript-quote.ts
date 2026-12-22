@@ -73,6 +73,8 @@ const NAME_RE = /^[A-Za-z0-9_.:/-]{1,64}$/;
 /** The optional namespace prefix of XML-style call tags. */
 const XML_PREFIX = '(?:' + ['ant', 'ml:'].join('') + ')?';
 const XML_TAG_RE = new RegExp(`<(/?)${XML_PREFIX}(function_calls|invoke|tool_use|tool_call|parameter)\\b([^<>]*)>`, 'g');
+/** A line that opens an object or array, after any indentation. */
+const OPENS_VALUE_RE = /[^\S\n]*[{[]/y;
 const OPEN_TAG_RE = new RegExp(`^</?${XML_PREFIX}(?:function_calls|invoke|tool_use|tool_call|parameter)\\b[^<>]*$`);
 const XML_TOOL_CALL_JSON_RE = new RegExp(`<${XML_PREFIX}tool_call\\b[^<>]*>\\s*\\{`, 'g');
 const XML_INVOKE_NAME_RE = new RegExp(`<${XML_PREFIX}invoke\\b[^<>]*?\\bname\\s*=\\s*"([^"]*)"`, 'g');
@@ -564,7 +566,8 @@ function cutBetweenCalls(text: string, cap: number): number {
     if (json?.end === rest.length) open.push(inSegment(json.start));
     // A key whose object or array starts right after the cut.
     const colon = rest.trimEnd().length - 1;
-    if (rest[colon] === ':' && /^\s*[{[]/.test(text.slice(end, end + 64))) open.push(inSegment(colon));
+    OPENS_VALUE_RE.lastIndex = end;
+    if (rest[colon] === ':' && OPENS_VALUE_RE.test(text)) open.push(inSegment(colon));
     const last = anchorsOf(rest).lines.at(-1) ?? 0;
     let work = 4 * cap;
     for (const m of rest.slice(last).matchAll(TRIGGER_RE)) {

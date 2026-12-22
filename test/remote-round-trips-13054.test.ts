@@ -121,6 +121,11 @@ describe('a body of any size, read in chunks', () => {
     expect(divided).toBeGreaterThan(1000);
     const turns = Array.from({ length: 40 }, (_, i) => `**Assistant:** turn ${i} with { x } and ${SUMMARY}\n\n${straddling(`run ${i}`)}`).join('\n\n');
     for (let cap = 1000; cap < turns.length; cap += 97) expect({ cap, ...await compared(turns, `${turns}\n\nMore.`, cap) }).toEqual({ cap, over: false, refused: false });
+    for (const [key, value] of [['tool_calls', '[{"function":{"name":"bash","arguments":"{}"}}]'], ['function_call', '{"name":"bash","arguments":"{}"}']]) for (const indent of [0, 8, 63, 64, 65, 200, 900]) {
+      const keyed = `${lines}{"${key}":\n${' '.repeat(indent)}${value}}\n${lines}`;
+      for (let cap = 300; cap < 1200; cap += 7) expect({ key, indent, cap, ...await compared(keyed, neutralizeToolCalls(keyed), cap) }).toMatchObject({ key, indent, cap, refused: true });
+      for (let cap = lines.length - 20; cap < lines.length + indent + 60; cap++) expect({ key, indent, cap, ...await compared(keyed, neutralizeToolCalls(keyed), cap) }).toMatchObject({ key, indent, cap, refused: true });
+    }
     for (const line of ['[10:02] alice-example: hi', '   an indented line', JSON.stringify({ type: 'user', text: 'hi' }), CALL]) {
       const log = `${`${line}\n`.repeat(60)}${CALL}\n${`${line}\n`.repeat(60)}`;
       for (let cap = 1000; cap < log.length; cap += 97) expect({ line, cap, ...await compared(log, `${log}Noted ${SUMMARY}\n`, cap) }).toEqual({ line, cap, over: false, refused: false });
