@@ -9,6 +9,8 @@
  * last run stopped.
  */
 
+import { brainFlagText } from '../core/brain-resolver.ts';
+import { HOST_BRAIN_ID } from '../core/brain-registry.ts';
 import { credentialId, openVault } from '../core/creds/vault.ts';
 import { GOOGLE_PROVIDER, GoogleTokenProvider } from '../core/creds/providers/google.ts';
 import { ALL_GOOGLE_SERVICES } from '../core/google/types.ts';
@@ -66,7 +68,8 @@ export async function runGoogleSetup(args: string[]): Promise<void> {
       const { cliRenderContext, renderAction } = await import('../core/agent-output.ts');
       const fix = renderAction(access.fix, cliRenderContext());
       const reachable = services.filter((service) => access.services[service]?.status === 'ok');
-      const narrower = reachable.length > 0 ? `gbrain google setup --account ${account} --services ${reachable.join(',')}` : null;
+      const onHost = brainFlagText(HOST_BRAIN_ID);
+      const narrower = reachable.length > 0 ? `gbrain google setup --account ${account} --services ${reachable.join(',')}${onHost}` : null;
       if (json) {
         process.stdout.write(JSON.stringify({ ok: false, status: 'api_access_blocked', account, api_access: { ...access, fix },
           ...(narrower ? { reachable_services_command: narrower } : {}) }, null, 2) + '\n');
@@ -75,9 +78,9 @@ export async function runGoogleSetup(args: string[]): Promise<void> {
         process.stderr.write([`Google account ${account} cannot reach every service yet; nothing was registered or synced.`,
           ...access.problems.map((p) => p.code === 'api_not_enabled'
             ? `  - ${p.api_title} (${p.api}) is disabled for Google Cloud project ${p.project ?? 'unknown'}. Enable it: ${p.enable_url}`
-            : `  - ${p.service}: access was not granted. Run: gbrain google connect --reauth ${account}`),
-          'Then re-run: gbrain google setup', ...(narrower ? [`Or set up only the services it can reach now: ${narrower}`] : [])].join('\n') + '\n'
-          + directiveBlock({ why: fix.why, actor: fix.actor, next: fix.next, verify: 'gbrain google status --json' }, { showUser: fix.user_message ?? '', human: isHumanStderr() }));
+            : `  - ${p.service}: access was not granted. Run: gbrain google connect --reauth ${account}${onHost}`),
+          `Then re-run: gbrain google setup${onHost}`, ...(narrower ? [`Or set up only the services it can reach now: ${narrower}`] : [])].join('\n') + '\n'
+          + directiveBlock({ why: fix.why, actor: fix.actor, next: fix.next, verify: `gbrain google status --json${onHost}` }, { showUser: fix.user_message ?? '', human: isHumanStderr() }));
       }
       setCliExitVerdict(2);
       return;

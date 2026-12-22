@@ -3,8 +3,8 @@
  *
  * 1. Protects: with a host brain and a mounted brain, every `gbrain auth` command that opens a brain opens the named
  *    one and says which on stderr; an unknown or disabled mount is refused; `gbrain connect --register` passes the
- *    named brain on; `gbrain bootstrap harness` and `gbrain google` connect, setup and status refuse one that is not
- *    host.
+ *    named brain on; `gbrain bootstrap` harness, uninstall and verify and `gbrain google` connect, setup and status
+ *    refuse one that is not host.
  * 2. Fails when: a command opens a brain other than the named one.
  * 3. Existing coverage: brain-flag-routing.serial.test.ts (commands that open their engine through connectEngine),
  *    auth-*.test.ts (each subcommand on one brain).
@@ -126,7 +126,7 @@ describe('gbrain auth acts on the named brain', () => {
     expect([await keys(hostDb), await keys(teamDb)]).toEqual(before);
   }, 600_000);
 
-  test('access member disable, local-writer and connect --register act on the named brain, and bootstrap harness refuses one', async () => {
+  test('access member disable, local-writer and connect --register act on the named brain, and bootstrap harness, uninstall and verify refuse one', async () => {
     const at = (...args: string[]) => auth(['--brain', 'example-team', ...args]);
     for (const args of [['access', 'member', 'add', 'bob-example'], ['access', 'member', 'disable', 'bob-example']]) {
       const r = await at(...args);
@@ -147,6 +147,11 @@ describe('gbrain auth acts on the named brain', () => {
     const before = [await keys(hostDb), await keys(teamDb)];
     for (const args of [['--yes'], ['--remove', '--yes'], ['--status']]) {
       const r = await at('bootstrap', 'harness', '--harness', 'claude-code', ...args);
+      expect(r.exitCode, args.join(' ')).toBe(2);
+      expect(r.stderr).toContain('this command selects brain example-team. Nothing was changed.');
+    }
+    for (const args of [['uninstall', '--delete-brain', '--yes'], ['verify']]) {
+      const r = await at('bootstrap', ...args, '--workspace', project);
       expect(r.exitCode, args.join(' ')).toBe(2);
       expect(r.stderr).toContain('this command selects brain example-team. Nothing was changed.');
     }
@@ -188,6 +193,8 @@ describe('gbrain auth acts on the named brain', () => {
     }
     expect(existsSync(credentials)).toBe(false);
     expect([await sources(hostDb), await sources(teamDb)]).toEqual([['default'], ['default']]);
+    const next = JSON.parse((await auth(['--brain', 'host', 'google', 'connect', '--json'], {}, project)).stdout);
+    expect(next.next_action.command).toBe('gbrain google connect --client-json <path> --brain host');
     const own = await auth(['--brain', 'host', 'google', 'status'], {}, project);
     expect(own.stdout + own.stderr).toContain('No Google accounts connected');
   }, 600_000);
