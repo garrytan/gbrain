@@ -392,16 +392,14 @@ async function evaluateDeletedPathEntry(
 function mapPersistenceEffectState(raw: string): EffectState['state'] {
   if (raw === 'committed' || raw === 'settled' || raw === 'retired') return 'complete';
   if (raw === 'failed' || raw === 'parked') return 'failed';
-  if (raw === 'running') return 'running';
-  if (raw === 'queued' || raw === 'deferred' || raw === 'pending') return 'pending';
+  if (raw === 'queued' || raw === 'deferred' || raw === 'pending' || raw === 'running') return 'pending';
   return 'unknown';
 }
 
 function mapWriteRequestStateToEffect(raw: string): EffectState['state'] {
   if (raw === 'committed') return 'complete';
   if (raw === 'failed' || raw === 'conflict' || raw === 'cancelled') return 'failed';
-  if (raw === 'running' || raw === 'recovering') return 'running';
-  if (raw === 'queued' || raw === 'deferred') return 'pending';
+  if (raw === 'queued' || raw === 'deferred' || raw === 'running' || raw === 'recovering') return 'pending';
   return 'unknown';
 }
 
@@ -412,7 +410,7 @@ function pickWorstEffectRow(
   const matching = rows.filter((r) => kinds.includes(r.kind));
   if (matching.length === 0) return undefined;
   const rank = (s: EffectState['state']): number =>
-    s === 'failed' ? 4 : s === 'unknown' ? 3 : s === 'running' ? 2 : s === 'pending' ? 1 : 0;
+    s === 'failed' ? 3 : s === 'unknown' ? 2 : s === 'pending' ? 1 : 0;
   let best = matching[0]!;
   for (let i = 1; i < matching.length; i++) {
     const candidate = matching[i]!;

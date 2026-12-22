@@ -11,7 +11,7 @@ import type { BrainEngine } from '../engine.ts';
 import { queuePageProjectionJob } from '../engine-sql/projection-rebuild.ts';
 import { JobEffectCheckpoint } from '../work-lease/effect-checkpoint.ts';
 import { MonotonicLease } from '../work-lease/monotonic-lease.ts';
-import type { WorkLeaseSqlExec } from '../work-lease/types.ts';
+import type { WorkLeaseSqlExec } from '../engine-sql/work-lease.ts';
 import { buildRevisionReceipt } from './sql-adapter.ts';
 
 export type ReplayEffectExecutor = (action: ReplayEffectAction, tx: WorkLeaseSqlExec) => Promise<void>;
