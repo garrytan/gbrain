@@ -146,15 +146,19 @@ for (const kind of testBackends()) describe(`managed rename onto a taken name ($
     expect(await holds()).toEqual([]);
   }, 180_000);
 
-  test('the name of a deleted page whose file had another ending: the note is held the same way, and the same way out moves it', async () => {
+  for (const [what, gone, edited] of [
+    ['a page deleted through Git', 'people/new.md', undefined],
+    ['a page deleted through Git, with an edit to the note', 'people/new.md', person('Alice Example', `${LONG}\nAn added line.`)],
+    ['a deleted page whose file had another ending', 'people/new.mdx', undefined],
+  ] as const) test(`the name of ${what}: the note is held the same way, and the same way out moves it`, async () => {
     const { old } = await arrange({ stored: null });
-    write('people/new.mdx', person('Another Example', 'Another page.'));
+    write(gone, person('Another Example', 'Another page.'));
     commit();
     await sync();
-    git('rm', '-q', 'people/new.mdx');
+    git('rm', '-q', gone);
     commit();
     await sync();
-    rename();
+    rename('people/new.md', edited);
     expect(await sync({ dryRun: true })).toMatchObject({ added: 0, deleted: 0, renamed: 0, would_hold_count: 1 });
     await everyStep(async step => {
       expect({ step, old: await page(old) }).toMatchObject({ step, old: { slug: 'people/old', live: true, ...ROWS } });

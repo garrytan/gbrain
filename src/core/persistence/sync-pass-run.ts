@@ -208,7 +208,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   const fresh = imports.filter(entry => !entry.state.page);
   // Same-blob twins per level, and the leaving pages per recorded blob, counted once: a scan per winner was quadratic.
   const twinsAt = new Map<string | null | undefined, number>();
-  for (const entry of fresh) twinsAt.set(entry.state.level, (twinsAt.get(entry.state.level) ?? 0) + 1);
+  for (const entry of imports) if (!entry.state.page?.live) twinsAt.set(entry.state.level, (twinsAt.get(entry.state.level) ?? 0) + 1);
   const leavingAt = new Map<string, ShadowPath[]>();
   for (const gone of leaving.values()) for (const oid of new Set(gone.state.record?.blobOids ?? [])) { const at = leavingAt.get(oid); if (at) at.push(gone); else leavingAt.set(oid, [gone]); }
   // A first sync's batch is every new file: each loop below yields between stretches, as a level's own loops do.
@@ -260,7 +260,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   // GST-2843 / GST-2869: why the pass re-checks a held path, stamped on the hold it writes (passBanked reads it).
   const recheckOf = (entry: ShadowPath) => ({ ...(entry.state.hold?.moved ? { basisMoved: true as const } : {}), ...(entry.state.hold?.retryOnly ? { retryOnly: true as const } : {}) });
   const entries: PassEntry[] = [], collisions: SyncSlugCollision[] = [], skipped: ShadowPath[] = [], identity: Array<{ entry: ShadowPath; origin: ShadowPath | null; slug: string; ids: { page: string; file: string } }> = [];
-  const claims = new Map<string, ShadowPath[]>();
+  const claims = new Map<string, ShadowPath[]>(), revived: Array<[PassEntry, ShadowPath]> = [];
   for (const entry of imports) {
     if (step.due()) await step.pause();
     const paths = entryPaths(level, entry.path);
@@ -268,6 +268,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     if (entry.state.page) {
       const built: PassEntry = { ...base, slug: entry.slug!, pageId: entry.pageId, revision: entry.revision };
       if (entry.result.cls === 'drift' && entry.result.side === 'unknown' && entry.pageId !== null) historyOwed.set(built, entry);
+      if (!entry.state.page.live) revived.push([built, entry]);
       entries.push(built); continue;
     }
     const slug = slugOf.get(entry.path);
@@ -317,6 +318,18 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     return { gone, rename: { sourcePath: entryPaths(level, gone.path).sourcePath, slug: gone.slug!, pageId: gone.pageId!, revision: gone.revision! },
       ...(gitMoved && inexact?.identityHead ? { identityHead: inexact.identityHead } : {}) };
   };
+  // #13388: a deleted page, or a stored page without a file, has the name a note was renamed to. The file is held with the
+  // rename on its hold, so the note's own page is not deleted; neither page takes the other's records.
+  const moveOwed = async (entry: ShadowPath): Promise<{ renameHeld: SyncRename; drift: 'unknown' } | null> => {
+    const held = await matchHeldRename(entry), matched = held ? null : await matchLiveRename(entry);
+    if (matched) { deleteEntries.delete(matched.gone.path); renamed.add(matched.gone.path); }
+    const owed = held?.renameFrom ?? held?.renameHeld ?? matched?.rename;
+    return owed ? { renameHeld: owed, drift: 'unknown' } : null;
+  };
+  for (const [built, entry] of revived) {
+    if (step.due()) await step.pause();
+    Object.assign(built, await moveOwed(entry));
+  }
   for (const [slug, claimants] of claims) {
     if (step.due()) await step.pause();
     const holder = holders.get(slug);
@@ -329,15 +342,8 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     const paths = entryPaths(level, winner.path);
     const base = { ...paths, ...committedOnly, action: 'import' as const, working: working(winner), level: winner.state.level, slug, ...recheckOf(winner), ...legacySlugs.get(winner.path) };
     if (holder && (holder.deleted || holder.source_path === null)) {
-      // #13388: a stored page without a file, or a deleted page of another file, has the name a note was renamed to. The file is
-      // held with the rename on its hold, so the note's own page is not deleted; neither page takes the other's records.
-      const held = await matchHeldRename(winner), matched = held ? null : await matchLiveRename(winner);
-      const owed = held?.renameFrom ?? held?.renameHeld ?? matched?.rename;
-      if (owed) {
-        entries.push({ ...base, pageId: Number(holder.id), revision: holder.revision, renameHeld: owed, drift: 'unknown' });
-        if (matched) { deleteEntries.delete(matched.gone.path); renamed.add(matched.gone.path); }
-        continue;
-      }
+      const owed = await moveOwed(winner);
+      if (owed) { entries.push({ ...base, pageId: Number(holder.id), revision: holder.revision, ...owed }); continue; }
     }
     if (holder) {
       // #6729: a file whose frontmatter id differs from the page's is another document; it inherits nothing. GBRA-130 B-4: it is
