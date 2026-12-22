@@ -403,7 +403,7 @@ export async function resolveLocalExpertOpts(
   engine: BrainEngine,
   opts: { rethrowPackRefusal?: boolean } = {},
 ): Promise<Omit<WhoknowsOpts, 'topic' | 'limit' | 'explain' | 'onMeta'>> {
-  const [{ resolveSourceWithTier }, { readPolicyOpts }, { loadActivePackBestEffort, expertTypesFromPack }] = await Promise.all([
+  const [{ resolveSourceWithTier, localFederatedSourceIds }, { readPolicyOpts, localFederatedScope }, { loadActivePackBestEffort, expertTypesFromPack }] = await Promise.all([
     import('../core/source-resolver.ts'),
     import('../core/ops/context.ts'),
     import('../core/schema-pack/index.ts'),
@@ -420,10 +420,11 @@ export async function resolveLocalExpertOpts(
     dryRun: false,
     remote: false,
     sourceId: resolved.source_id,
+    localFederatedSourceIds: await localFederatedSourceIds(engine, resolved.source_id, resolved.tier),
   };
   const pack = await loadActivePackBestEffort(ctx, opts.rethrowPackRefusal ? { rethrowRefusal: true } : undefined);
   const types = pack ? (expertTypesFromPack(pack.manifest) as PageType[]) : [];
-  const scope = await readPolicyOpts(ctx);
+  const scope = await readPolicyOpts(ctx, localFederatedScope(ctx));
   return { types, ...scope };
 }
 
