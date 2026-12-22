@@ -680,7 +680,7 @@ const takes_rebuild: Operation = {
   description:
     'Rebuild one page\'s takes index from the takes fence the page holds. Local-only. ' +
     'Rows whose number and claim still match keep their resolution; rows the index and the fence disagree on are re-inserted from the fence. ' +
-    'A take stored only in the database, which the fence never listed, is kept. ' +
+    'A take stored only in the database, which the fence never listed, is kept; a fence row that has its number is not stored, and `takesNotStored` names the row and a free number for it. ' +
     'CLI: `gbrain takes rebuild <slug>`.',
   params: {
     request_id: WRITE_REQUEST_PARAM,

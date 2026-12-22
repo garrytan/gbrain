@@ -755,6 +755,10 @@
       },
       {
         "category": "brain",
+        "name": "takes_not_stored"
+      },
+      {
+        "category": "brain",
         "name": "generation_pending"
       },
       {

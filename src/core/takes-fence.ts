@@ -113,6 +113,8 @@ export interface ParseResult {
    * refuses when non-empty.
    */
   rewriteWarnings?: string[];
+  /** Numbered rows left out of `takes` (each with a warning) because of an unknown kind, a non-numeric weight or a number listed before: their identity cells as written. Omitted when empty. */
+  unreadRows?: Array<Pick<ParsedTake, 'rowNum' | 'claim' | 'kind' | 'holder'>>;
 }
 
 /**
@@ -350,6 +352,7 @@ export function parseTakesFence(body: string): ParseResult {
   // fence is a v0.28 7-column shape; populated when resolution columns appear.
   const resolutionColIdx: Partial<Record<ResolutionColumn, number>> = {};
   const seenRowNums = new Set<number>();
+  const unreadRows: NonNullable<ParseResult['unreadRows']> = [];
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -396,8 +399,10 @@ export function parseTakesFence(body: string): ParseResult {
       warnings.push(`TAKES_TABLE_MALFORMED: invalid row_num "${rowNumStr}"`);
       continue;
     }
+    const unread = () => { unreadRows.push({ rowNum, claim: stripStrikethrough(claimRaw).text, kind: kindRaw.trim(), holder: holderRaw.trim() }); };
     if (seenRowNums.has(rowNum)) {
       warnings.push(`TAKES_ROW_NUM_COLLISION: duplicate row_num ${rowNum}`);
+      unread();
       continue;
     }
     seenRowNums.add(rowNum);
@@ -405,6 +410,7 @@ export function parseTakesFence(body: string): ParseResult {
     const kind = kindRaw.trim().toLowerCase();
     if (!TAKE_KIND_VALUES.has(kind)) {
       warnings.push(`TAKES_TABLE_MALFORMED: unknown kind "${kindRaw}" (expected fact|take|bet|hunch)`);
+      unread();
       continue;
     }
 
@@ -424,6 +430,7 @@ export function parseTakesFence(body: string): ParseResult {
     const weight = parseWeightCell(weightRaw);
     if (weight === undefined) {
       warnings.push(`TAKES_TABLE_MALFORMED: non-numeric weight "${weightRaw}"`);
+      unread();
       continue;
     }
 
@@ -495,7 +502,7 @@ export function parseTakesFence(body: string): ParseResult {
     warnings.push('TAKES_TABLE_MALFORMED: pipe-rows present but no recognizable header');
   }
 
-  return { takes, warnings, reservedRowNums, ...(rewriteWarnings.length ? { rewriteWarnings } : {}) };
+  return { takes, warnings, reservedRowNums, ...(rewriteWarnings.length ? { rewriteWarnings } : {}), ...(unreadRows.length ? { unreadRows } : {}) };
 }
 
 /**

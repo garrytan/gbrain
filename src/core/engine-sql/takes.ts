@@ -583,6 +583,8 @@ export async function supersedeTake(
     newRow: Omit<TakeBatchInput, 'page_id' | 'row_num' | 'superseded_by'>,
   ): Promise<{ oldRow: number; newRow: number }> {
     return await exec.transaction(async (tx) => {
+      // #12365: the page row every numbering writer holds, so no other one takes the number read below.
+      await tx.run(sqlFragment`SELECT 1 FROM pages WHERE id = ${pageId} FOR NO KEY UPDATE`);
       const [existing] = (await tx.run(sqlFragment`
         SELECT resolved_at FROM takes WHERE page_id = ${pageId} AND row_num = ${oldRow}
       `)).rows;

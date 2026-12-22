@@ -113,7 +113,7 @@ export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
   'storage_manifest', 'stub_guard_24h', 'subagent_capability', 'subagent_health', 'supersession_calibration',
   'supervisor', 'supervisor_niceness', 'supervisor_singleton', 'sync_admission_restricted', 'sync_config_keys',
   'sync_consolidation', 'sync_failures', 'sync_freshness', 'sync_landing_gaps', 'sync_soak_counters',
-  'synopsis_tier_coverage', 'takes_count', 'takes_weight_grid', 'text_projection_readiness', 'timeline_coverage',
+  'synopsis_tier_coverage', 'takes_count', 'takes_not_stored', 'takes_weight_grid', 'text_projection_readiness', 'timeline_coverage',
   'timeline_dedup_index', 'timeline_history', 'timeline_orphans', 'tracked_ownership_marker',
   'transcript_archive_freshness', 'trust_release_unpreviewed_fields', 'trust_scan', 'trust_sources_unclaimed',
   'trust_tiers', 'two_consumers_on_host', 'type_proliferation', 'unattended_maintenance', 'unbound_source',

@@ -90,14 +90,32 @@ reconcile still treats rows its fence lacks as drift. Rows an earlier release re
 restored by `gbrain repair unwithdrawn-facts`; on an unmanaged brain it lists them as `excluded:unmanaged_reconcile`,
 since the next reconcile would retire a restored row again.
 
-#13212: the takes reconcile (`gbrain takes rebuild`, `extractTakes`) deletes or replaces a stored take only when the
-page's takes fence held it (`takesFenceHeld`): the live `take_fence` generation recorded it, or the stored body or a
-version replaced after the take was stored lists it at the same row number and claim. A take whose number the fence
-lists now and in every body since the take was stored, with another claim, counts as that row's (its claim drifted),
-unless facts were consolidated into it, a version of the page was pruned since, the page is stored in segments or the
-take is older than the newest 1,000 versions. Any other take, such as one `consolidate` promoted, is stored in the
-database only: it is kept and counted (`takesKept`), and a fence row that claims its number is not indexed and is named
-in a `TAKES_ROW_NUM_TAKEN` warning.
+#13212, #13283: a stored take is the takes section's only when its row number, claim, kind and holder match a row the
+section lists or once listed (`splitStoredTakes`). `takesFenceHeld` finds the once-listed ones: the live `take_fence`
+generation recorded the row, or the stored body or a version replaced after the take was last written lists it. The generation
+does not count for a take stored after it or for a number the fence reserves, because `takes_remove` deletes a take
+without a new generation. A take that the stored body's own write added, and that nothing wrote since, is that body's
+row, so one whose claim drifted is restored from the fence. Any other take, such as one `consolidate` promoted, is stored
+in the database only, and no writer deletes, replaces, renumbers or grades it. The page projection, the takes reconcile
+(`gbrain takes rebuild`, `extractTakes`), the takes operations, the file-first takes writers (`takes-write.ts`), the
+unmanaged grading writeback and an accepted held removal each decide this while they hold the page row.
+
+A section row that has the number of such a take is not stored. A row superseded by it points at no take. The result names
+the row with a number above `highestTakeNumber` (`takesNotStored`, `takes_not_stored`), and the page's `take_fence`
+generation records it as an item `unstored:<number>:<identity>`, which `gbrain sync` and doctor `takes_not_stored` read
+until a write of the page stores the row or finds it gone. The projection still refuses a row that an edit adds with
+such a number (`take_row_collision`). Kept takes are counted (`takesKept`, `takes_kept`).
+
+A writer that moves a take to a page picks a number above `highestTakeNumber` and stamps `updated_at` with
+`clock_timestamp()`: otherwise the next write of the page, or a record of another take like it, deletes it. The reconcile and
+the upsert of a page run in one transaction that holds the page row, so no take is stored on the page between them. The
+body and the timeline are read as two sections, and a number both use, listed or reserved, stores no row. A rename retires
+the live take_fence generation at the new slug, which recorded the page that had the name before, and a page that takes
+over another page's versions stamps its takes, so those versions do not count. A file-first takes write records the section
+it wrote, because the stored body gets those rows only with the next sync.
+
+#12365: the unmanaged consolidate phase numbers a take only while it holds the page row, and leaves the page alone when a
+take listed in its file or stored body is not stored as listed, or a row does not parse.
 
 The dream consolidate phase records each cluster (`consolidation`, key `entity:<slug>:cluster:<ids>`,
 `adapters/fact-rows.ts`): a strict chain records each member's `valid_until`, `consolidated_at` and
@@ -227,7 +245,7 @@ publishes a held result once (a managed source releases both `atom` `source_slug
 pending members and orphan candidates, read-only (for `synthesis` it also lists unmatched predecessors, which its
 `--apply` retires; see [Synthesis](#synthesis); with `--held` it previews and drops verified orphaned holds for physically purged pages across fence and page-origin kinds). A managed source restores retired atoms with `gbrain repair
 atoms-restore`; `--mode restore` refuses there for every kind but the fence kinds, whose restore is a guarded page write. Doctor reports `generation_retirements` (ok, with the restorable
-count), `generation_held` (warn) and `generation_pending` (warn).
+count), `generation_held` (warn), `generation_pending` (warn) and `takes_not_stored` (warn).
 
 ## Purge
 

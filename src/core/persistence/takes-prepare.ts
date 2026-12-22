@@ -4,7 +4,7 @@ import { OperationError, opError, type OperationContext } from '../ops/contract.
 import { readFix } from '../ops/op-fix.ts';
 import type { RegistryCode } from '../error-registry.ts';
 import { isValidHolder, normalizeWeightForStorage, parseTakesFence, upsertTakeRow, supersedeRow, type ParsedTake, type TakeQuality } from '../takes-fence.ts';
-import { takesPreparation as edit, TakesWriteError } from '../takes-write.ts';
+import { takesPreparation as edit, TakesWriteError, withoutUnstoredPointers } from '../takes-write.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { preparePageMutation } from './page-prepare.ts';
 import { wholeBodySnapshot } from './segmented-apply.ts';
@@ -30,7 +30,8 @@ import { withWriteAttribution } from './context.ts';
 import { decideTakeWrite, recordFlaggedRow, recordWriteGateHold } from '../write-gate-store.ts';
 import { writeGateRejectedError } from '../write-gate.ts';
 import { beliefTransaction } from '../belief/writers.ts';
-import { clearFenceHold, fenceOwnerKey, readFenceBlocks, TAKE_FENCE_KIND } from '../generations/fence.ts';
+import { clearFenceHold, fenceOwnerKey, readFenceBlocks, takeRowIdentity, TAKE_FENCE_KIND } from '../generations/fence.ts';
+import { fenceTakeIdentity } from '../generations/fence-evidence.ts';
 
 /** Server-derived values are frozen after replay lookup, before admission. */
 export async function normalizeTakesIntent(ctx: OperationContext, params: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -145,12 +146,12 @@ export async function heldTakeRows(engine: BrainEngine, sourceId: string, slug: 
     source: string | null; active: boolean; resolved_at: Date | string | null; resolved_quality: TakeQuality | null; resolved_outcome: boolean | null; resolved_source: string | null;
     resolved_value: number | null; resolved_unit: string | null; resolved_by: string | null }>(`SELECT row_num, claim, kind, holder, weight, since_date, until_date, source, active,
       resolved_at, resolved_quality, resolved_outcome, resolved_source, resolved_value, resolved_unit, resolved_by FROM takes WHERE page_id=$1 ORDER BY row_num`, [pageId]);
-  return rows.map(t => ({ rowNum: Number(t.row_num), claim: t.claim, kind: t.kind, holder: t.holder, weight: Number(t.weight), active: t.active,
+  return withoutUnstoredPointers(engine, pageId, rows.map(t => ({ rowNum: Number(t.row_num), claim: t.claim, kind: t.kind, holder: t.holder, weight: Number(t.weight), active: t.active,
     ...(t.since_date ? { sinceDate: t.since_date } : {}), ...(t.until_date ? { untilDate: t.until_date } : {}), ...(t.source ? { source: t.source } : {}),
     ...(t.resolved_quality ? { resolvedQuality: t.resolved_quality, resolvedAt: t.resolved_at ? new Date(t.resolved_at).toISOString() : undefined,
       ...(t.resolved_outcome !== null ? { resolvedOutcome: t.resolved_outcome } : {}), ...(t.resolved_source ? { resolvedEvidence: t.resolved_source } : {}),
       ...(t.resolved_value !== null ? { resolvedValue: Number(t.resolved_value) } : {}), ...(t.resolved_unit ? { resolvedUnit: t.resolved_unit } : {}),
-      ...(t.resolved_by ? { resolvedBy: t.resolved_by } : {}) } : {}) }));
+      ...(t.resolved_by ? { resolvedBy: t.resolved_by } : {}) } : {}) })));
 }
 
 /**
@@ -237,15 +238,15 @@ async function prepare(engine: BrainEngine, row: WriteRequest, config: GBrainCon
     changedTake=target;
     if (row.operation!=='takes_remove') await refuseStoredGrade(engine,row,snapshot.page.id,target);
     if (row.operation==='takes_remove') {
-      const [stored]=await engine.executeRaw<{id:number;claim:string;trust_tier:string}>('SELECT id,claim,trust_tier FROM takes WHERE page_id=$1 AND row_num=$2',[snapshot.page.id,number]);
+      const [stored]=await engine.executeRaw<{id:number;row_num:number;claim:string;kind:string;holder:string;trust_tier:string}>('SELECT id,row_num,claim,kind,holder,trust_tier FROM takes WHERE page_id=$1 AND row_num=$2',[snapshot.page.id,number]);
       // The owner who confirmed this take's `forget` proposal decided to remove this exact take, graded or not.
       acceptedRemoval=stored ? await ownerAcceptedRemoval(engine,row,Number(stored.id)) : null;
       if (acceptedRemoval===null && !repeat) await refuseStoredGrade(engine,row,snapshot.page.id,target);
       const citing=parsed.takes.find(t=>t.rowNum!==number && Number(t.source?.match(/superseded by #(\d+)/)?.[1])===number);
       if (citing) throw takesRefusal('invalid_params',`Row #${number} replaces row #${citing.rowNum}.`,row,
         `Row #${citing.rowNum} on ${row.slug} cites row #${number} as "superseded by #${number}"; remove row #${citing.rowNum} first, or keep both.`);
-      if (stored && stored.claim!==target.claim) throw takesRefusal('invalid_params',`Row #${number}'s database copy disagrees with the page's takes fence; run gbrain takes rebuild ${row.slug} --source-id ${row.source_id} first.`,row,
-        `Rebuild the page's takes index from its fence first with gbrain takes rebuild ${row.slug} --source-id ${row.source_id}, check the row, then remove it again.`);
+      if (stored && takeRowIdentity(stored)!==fenceTakeIdentity(target)) throw takesRefusal('invalid_params',`Row #${number}'s database copy disagrees with the page's takes fence; run gbrain takes rebuild ${row.slug} --source-id ${row.source_id} first.`,row,
+        `Rebuild the page's takes index from its fence first with gbrain takes rebuild ${row.slug} --source-id ${row.source_id}, check the row, then remove it again. If the rebuild says the row is not stored, take it out of the page's takes section with an edit of the page; the stored take stays.`);
       // W1 #6783 §12 (a): a lower-tier writer never removes a more trusted take; a `forget` proposal asks the owner.
       if (stored && acceptedRemoval===null && supersessionGuarded(trust.tier,stored.trust_tier)) throw await takeRemovalRequiresOwner(engine,row,
         {id:Number(stored.id),tier:storedTrustTier(stored.trust_tier),rowNum:number},trust.tier);
@@ -346,7 +347,16 @@ async function prepare(engine: BrainEngine, row: WriteRequest, config: GBrainCon
   },apply:async tx=>{
     const outcome=await prepared.apply(tx);
     if (!prepared.noop) {
-      const batch:TakeBatchInput[]=[...changed,...reindexed.filter(t=>!graded.has(t.rowNum))].map(t=>edit.toBatchInput(snapshot.page.id,t,
+      const tidiedRows=reindexed.filter(t=>!graded.has(t.rowNum));
+      // #13283: the publication stored each row of the section it may store; a take that still differs from the row this
+      // write names is another take (or one the owner decides on), and a row it only normalized stays unstored.
+      const stored=new Map((await tx.executeRaw<{row_num:number;claim:string;kind:string;holder:string}>('SELECT row_num,claim,kind,holder FROM takes WHERE page_id=$1 AND row_num=ANY($2::integer[]) FOR UPDATE',
+        [snapshot.page.id,[...changed.map(t=>t.rowNum),...tidiedRows.map(t=>t.rowNum),...(removedRow!==undefined?[removedRow]:[])]])).map(t=>[Number(t.row_num),takeRowIdentity(t)]));
+      const other=(t:ParsedTake)=>stored.has(t.rowNum) && stored.get(t.rowNum)!==fenceTakeIdentity(t);
+      const named=[...changed.filter(t=>[Number(p.row_num),allocated].includes(t.rowNum)),...parsed.takes.filter(t=>t.rowNum===removedRow)].find(other);
+      if (named) throw takesRefusal('invalid_params',`Row #${named.rowNum} of the takes section is not the take stored under number ${named.rowNum}.`,row,
+        `The page's takes section and the takes index hold different takes at number ${named.rowNum}, so this write would change the wrong one. Run gbrain takes rebuild ${row.slug} --source-id ${row.source_id}: it stores an edited row, or names a free number to give the row when the stored take is another one.`);
+      const batch:TakeBatchInput[]=[...changed,...tidiedRows].filter(t=>!other(t)).map(t=>edit.toBatchInput(snapshot.page.id,t,
         t.rowNum===oldRow?Number(result.new_row):null));
       if (batch.length) await tx.addTakesBatch(batch);
       if (removedRow!==undefined) await tx.executeRaw('DELETE FROM takes WHERE page_id=$1 AND row_num=$2',[snapshot.page.id,removedRow]);

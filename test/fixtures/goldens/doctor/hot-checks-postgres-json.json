@@ -2589,6 +2589,19 @@
           {
             "category": "brain",
             "details": {
+              "count": 0,
+              "docs": "docs/guides/memory-boundaries.md#takes-not-stored",
+              "rows": []
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "Every takes section row gbrain read is stored.",
+            "name": "takes_not_stored",
+            "priority": "hygiene",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
               "docs": "docs/guides/repair.md#generations",
               "orphan_candidates": [],
               "orphans": 0,
@@ -8749,6 +8762,19 @@
             "elapsed_ms": "<volatile>",
             "message": "No derived generation is held.",
             "name": "generation_held",
+            "priority": "hygiene",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "count": 0,
+              "docs": "docs/guides/memory-boundaries.md#takes-not-stored",
+              "rows": []
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "Every takes section row gbrain read is stored.",
+            "name": "takes_not_stored",
             "priority": "hygiene",
             "status": "ok"
           },

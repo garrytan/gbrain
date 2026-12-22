@@ -384,6 +384,7 @@ export const timelineHistoryEntry: DoctorEntry = {
     'generation_retirements',
     'generation_held',
     'generation_pending',
+    'takes_not_stored',
     'extractor_facts_expired',
     'unwithdrawn_facts',
     'purged_page_facts',

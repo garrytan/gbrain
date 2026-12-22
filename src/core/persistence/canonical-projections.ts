@@ -4,7 +4,7 @@ import type { ParsedPage } from '../import-file.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../facts-fence.ts';
-import { TAKES_FENCE_BEGIN, TAKES_FENCE_END, parseTakesFence } from '../takes-fence.ts';
+import { TAKES_FENCE_BEGIN, TAKES_FENCE_END, parseTakesFence, type ParseResult } from '../takes-fence.ts';
 import { extractFactsFromFenceText, pageFactDate } from '../facts/extract-from-fence.ts';
 import { takesPreparation } from '../takes-write.ts';
 import { LINK_EXTRACTOR_VERSION_TS, parseTimelineEntries } from '../link-extraction.ts';
@@ -27,10 +27,10 @@ import type { FenceSection } from '../fence-repair/types.ts';
 import { contestHeldRows, factsAboveWriter, guardFenceRows, guardFenceTakes, heldRows } from '../trust/fence-guard.ts';
 import { propagateFactLowering } from '../trust/propagation.ts';
 import { loadWriteGateConfig } from '../trust/gate-outcomes.ts';
-import { fenceOwnerKey, readFenceBlocks, TAKE_FENCE_KIND } from '../generations/fence.ts';
+import { fenceOwnerKey, readFenceBlocks, takeRowIdentity, TAKE_FENCE_KIND } from '../generations/fence.ts';
 import { projectFactFenceGeneration } from '../generations/adapters/fact-rows.ts';
 import { openedFactRowSql } from './context.ts';
-import { fenceRowKeys, moveKeptRows, pageFenceRowKeys, takesFenceHeld, type StoredTakeRef } from '../generations/fence-evidence.ts';
+import { fenceRowKeys, fenceTakeIdentity, moveKeptRows, pageFenceRowKeys, STORED_TAKE_COLUMNS, takesFenceHeld, unstoredTakes, type StoredTakeRef, type UnstoredTake } from '../generations/fence-evidence.ts';
 import { projectTakeFenceGeneration } from '../generations/adapters/take-rows.ts';
 import { linksFenceProjectionRows, projectLinksFence } from '../links-fence-projection.ts';
 
@@ -168,8 +168,11 @@ function timelineView(body: CanonicalBody, slug: string): TimelineView {
  */
 export interface PriorRows { entry(i: number, key: string): boolean; marked(i: number, key: string): boolean; superseded(i: number, key: string): boolean }
 
-/** The views a prior snapshot contributes, plus its takes rows per field and whether either field's takes fence warns. */
-export interface PriorView { rows: PriorRows; takeRows: Set<number>; takesWarn: boolean }
+/** The views a prior snapshot contributes, plus its takes rows per field (`takeIds`: their takeRowIdentity) and whether either field's takes fence warns. */
+export interface PriorView { rows: PriorRows; takeRows: Set<number>; takeIds: Set<string>; takesWarn: boolean }
+
+/** The takeRowIdentity of every row the fields list, with the rows their parser left out: an older parser may have stored one. */
+const listedTakeIds = (fields: readonly Pick<ParseResult, 'takes' | 'unreadRows'>[]) => new Set(fields.flatMap(field => [...field.takes, ...field.unreadRows ?? []].map(fenceTakeIdentity)));
 
 function viewRows(view: TimelineView): PriorRows {
   return { entry: (_, key) => view.entries.has(key), marked: (_, key) => view.marked.has(key), superseded: (_, key) => view.superseded.has(key) };
@@ -213,7 +216,7 @@ export async function segmentedPriorView(engine: BrainEngine, page: { id: number
   const fields = [...takes.values()].map(scan => scan.result());
   const view: PriorView = {
     rows: { entry: i => (flags[i]! & PRIOR_ENTRY) !== 0, marked: i => (flags[i]! & PRIOR_MARKED) !== 0, superseded: i => (flags[i]! & PRIOR_SUPERSEDED) !== 0 },
-    takeRows: new Set(fields.flatMap(field => field.parsed.takes.map(t => t.rowNum))), takesWarn: fields.some(field => field.parsed.warnings.length > 0),
+    takeRows: new Set(fields.flatMap(field => field.parsed.takes.map(t => t.rowNum))), takeIds: listedTakeIds(fields.map(field => field.parsed)), takesWarn: fields.some(field => field.parsed.warnings.length > 0),
   };
   segmentedPriors.set(page, { digest, view });
   return view;
@@ -298,7 +301,7 @@ export async function incrementalPriorView(engine: BrainEngine, page: { id: numb
   if (fields.some(field => field === null)) return null;
   return {
     rows: { entry: i => (flags[i]! & PRIOR_ENTRY) !== 0, marked: i => (flags[i]! & PRIOR_MARKED) !== 0, superseded: i => (flags[i]! & PRIOR_SUPERSEDED) !== 0 },
-    takeRows: new Set(fields.flatMap(field => field!.parsed.takes.map(t => t.rowNum))), takesWarn: fields.some(field => field!.parsed.warnings.length > 0),
+    takeRows: new Set(fields.flatMap(field => field!.parsed.takes.map(t => t.rowNum))), takeIds: listedTakeIds(fields.map(field => field!.parsed)), takesWarn: fields.some(field => field!.parsed.warnings.length > 0),
   };
 }
 
@@ -345,7 +348,7 @@ async function priorView(engine: BrainEngine, page: PageSnapshot['page'], slug: 
   }
   const fields = [page.compiled_truth, page.timeline ?? ''].map(field => parseTakesFence(field));
   return { rows: viewRows(timelineView(page, slug)),
-    takeRows: new Set(fields.flatMap(field => field.takes.map(t => t.rowNum))), takesWarn: fields.some(field => field.warnings.length > 0) };
+    takeRows: new Set(fields.flatMap(field => field.takes.map(t => t.rowNum))), takeIds: listedTakeIds(fields), takesWarn: fields.some(field => field.warnings.length > 0) };
 }
 
 /**
@@ -694,13 +697,14 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
     .filter(row => row.next !== row.detail);
   // GBRA-161 PR 2: a write that dropped the takes fence was held and left its rows stored; once a fence parses again it
   // is compared with those rows, not with the fenceless body before it.
-  // #12365, #12746: a take no fence of this page held (an unmanaged `consolidate` promotion, or one another page's rename or merge moved here) is in no
-  // body that could have removed it, so only the takes the fence is known to have held count.
-  const takesAtHold = !!prior && projectFences && fenceReads.takes.state === 'parsed' ? await engine.executeRaw<StoredTakeRef>(
-    `SELECT t.id, t.row_num, t.claim, t.kind, t.holder, extract(epoch FROM t.created_at)::float8 AS stored_at FROM takes t JOIN derived_generations g ON g.source_id=$1 AND g.kind=$2 AND g.owner_key=$3 AND g.state='held' AND g.held_reason='fence_absent'
-      WHERE t.page_id=$4 AND t.created_at < g.created_at`, [sourceId, TAKE_FENCE_KIND, fenceOwnerKey(slug), prior.page.id]) : [];
-  const inFence = takesAtHold.length ? await takesFenceHeld(engine, { sourceId, slug, rows: takesAtHold, numbers: new Set(takes.map(t => t.rowNum)) }) : null;
-  const priorTakes = new Set([...(prior_?.takeRows ?? []), ...takesAtHold.filter(r => inFence!.held.has(Number(r.id)) || inFence!.numbered.has(Number(r.id))).map(r => Number(r.row_num))]);
+  // #12365: only with the takes a fence of the page held. One stored in the database only (an unmanaged `consolidate` promotion)
+  // was in no fence, so a body without it did not remove it, however often the section goes and comes back.
+  const atHold = !!prior && projectFences && fenceReads.takes.state === 'parsed' ? await engine.executeRaw<StoredTakeRef>(
+    `SELECT ${STORED_TAKE_COLUMNS} FROM takes WHERE page_id=$4 AND EXISTS (SELECT 1 FROM derived_generations g
+      WHERE g.source_id=$1 AND g.kind=$2 AND g.owner_key=$3 AND g.state='held' AND g.held_reason='fence_absent')`, [sourceId, TAKE_FENCE_KIND, fenceOwnerKey(slug), prior.page.id]) : [];
+  const reserved = () => new Set([page.compiled_truth, page.timeline ?? ''].flatMap(section => parseTakesFence(section).reservedRowNums));
+  const fencedAtHold = await takesFenceHeld(engine, { sourceId, slug, rows: atHold, reserved: reserved() });
+  const priorTakes = new Set([...(prior_?.takeRows ?? []), ...atHold.filter(r => fencedAtHold.has(Number(r.id))).map(r => Number(r.row_num))]);
   // TE1 (#6188): when the prior takes fence does not parse, its stored rows count as prior canonical rows, so a
   // row Tier 1 normalized (same number, holder `system` -> `brain`) updates its stored take instead of colliding.
   const priorCanonical = prior && prior_?.takesWarn
@@ -708,6 +712,17 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
     : priorTakes;
   const newTakes = JSON.stringify(takes.filter(t => !priorCanonical.has(t.rowNum)).map(t => ({ row_num: t.rowNum, claim: t.claim, kind: t.kind, holder: t.holder })));
   const takeRowsGone = [...priorTakes].filter(n => !takes.some(t => t.rowNum === n));
+  // #13283: the stored takes this write may replace or delete, by id with the identity they have now: the prior section
+  // listed them at their number, claim, kind and holder, or takesFenceHeld shows that an earlier one did. Any other take
+  // with the number of a row the section has or had is not the section's, and neither is one stored after this read.
+  const listedTakes = new Map(takes.map(t => [t.rowNum, fenceTakeIdentity(t)]));
+  const storedAtRead = prior && projectFences && (takes.length || priorTakes.size) ? await engine.executeRaw<StoredTakeRef>(
+    `SELECT ${STORED_TAKE_COLUMNS} FROM takes WHERE page_id=$1`, [prior.page.id]) : [];
+  const unproven = storedAtRead.filter(row => (listedTakes.has(Number(row.row_num)) || priorTakes.has(Number(row.row_num)))
+    && listedTakes.get(Number(row.row_num)) !== takeRowIdentity(row) && !prior_?.takeIds.has(takeRowIdentity(row)) && !fencedAtHold.has(Number(row.id)));
+  const onceListed = await takesFenceHeld(engine, { sourceId, slug, rows: unproven, reserved: unproven.length ? reserved() : new Set() });
+  const foreignAtRead = new Set(unproven.filter(row => !onceListed.has(Number(row.id))).map(row => Number(row.id)));
+  const sectionTakes = new Map(storedAtRead.filter(row => !foreignAtRead.has(Number(row.id))).map(row => [Number(row.id), takeRowIdentity(row)]));
   const collisions = async (db: BrainEngine, pageId: number) => (await db.executeRaw<{ row_num: number }>(TAKE_COLLISIONS_SQL, [pageId, newTakes, FENCE_ROWS_MAX])).map(r => Number(r.row_num));
   const refuseCollisions = async (db: BrainEngine, pageId: number) => {
     const rows = await collisions(db, pageId);
@@ -727,15 +742,23 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
     const heldTimeline = await heldRows(tx, 'timeline_entries', [...deletionRows, ...refreshRows].map(row => Number(row.id)));
     const deletions = JSON.stringify(deletionRows.filter(row => !heldTimeline.has(Number(row.id))));
     const refreshes = JSON.stringify(refreshRows.filter(row => !heldTimeline.has(Number(row.id))));
-    const heldTakes = projectFences ? await guardFenceTakes(tx, id, takes, takeRowsGone) : [];
+    // #13283: read under the page lock: a take that is not the section's stays as it is, and the row with its number is not stored.
+    const atRows = projectFences && (takes.length || takeRowsGone.length) ? await tx.executeRaw<{ id: number; row_num: number; claim: string; kind: string; holder: string }>(
+      'SELECT id,row_num,claim,kind,holder FROM takes WHERE page_id=$1 AND row_num=ANY($2::integer[]) FOR UPDATE', [id, [...listedTakes.keys(), ...takeRowsGone]]) : [];
+    const keptTakes = new Set(atRows.filter(row => ![listedTakes.get(Number(row.row_num)), sectionTakes.get(Number(row.id))].includes(takeRowIdentity(row))).map(row => Number(row.row_num)));
+    const storable = keptTakes.size ? takes.filter(take => !keptTakes.has(take.rowNum)) : takes, unstored = keptTakes.size ? takes.filter(take => keptTakes.has(take.rowNum)) : [];
+    const gone = takeRowsGone.filter(n => !keptTakes.has(n));
+    const heldTakes = projectFences ? await guardFenceTakes(tx, id, storable, gone) : [];
     const heldRowNums = new Set(heldTakes.map(row => row.row_num));
-    const projectedTakes = heldRowNums.size ? takes.filter(take => !heldRowNums.has(take.rowNum)) : takes;
+    const projectedTakes = heldRowNums.size ? storable.filter(take => !heldRowNums.has(take.rowNum)) : storable;
+    // A row superseded by one that is not stored points at no take, never at the take that has its number.
+    const noTake = new Set([...unstored.map(take => take.rowNum), ...heldTakes.filter(row => row.change === 'replaced').map(row => row.row_num)]);
     const contestHeld = async () => [
       ...await contestHeldRows(tx, { sourceId, slug, table: 'timeline_entries', proposer: 'fence_projection',
         rows: [...heldTimeline].map(([rowId, tier]) => ({ id: rowId, tier, change: deletionRows.some(row => Number(row.id) === rowId) ? 'removed' as const : 'detail_changed' as const })) }),
       ...await contestHeldRows(tx, { sourceId, slug, table: 'takes', proposer: 'fence_projection', rows: heldTakes }),
     ];
-    if (quoted && projectFences) await refuseQuotedFenceLoss(tx, id, quoted, takeRowsGone, factRows, slug, sourceId);
+    if (quoted && projectFences) await refuseQuotedFenceLoss(tx, id, quoted, gone, factRows, slug, sourceId);
     // Fact IDs in permanent receipts remain meaningful when a canonical row is
     // removed/replaced. Expire and detach its row position instead of deleting it.
     // Conversation-extractor rows share the page coordinate without a fence
@@ -779,7 +802,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
       [sourceId, slug, fieldRows]) : Promise.resolve([]);
     const checkTakes = () => refuseCollisions(tx, id);
     const dropTakes = (held: boolean) => () => held ? Promise.resolve([])
-      : tx.executeRaw('DELETE FROM takes WHERE page_id=$1 AND row_num=ANY($2::integer[])', [id, takeRowsGone.filter(n => !heldRowNums.has(n))]);
+      : tx.executeRaw('DELETE FROM takes WHERE page_id=$1 AND row_num=ANY($2::integer[])', [id, gone.filter(n => !heldRowNums.has(n))]);
     // A fence row's resolution cells are written as Markdown says, so a revert to a version that carries them restores
     // them. A row without resolution cells keeps the stored resolution (a database-only grade, e.g. unmanaged
     // grade_takes) unless its claim changed in place, which drops the old claim's grade. A held take keeps its grade:
@@ -835,7 +858,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
       const kept = factsHeld ? [] : factGeneration.kept;
       if (kept.length) await step('fact_kept', () => moveKeptRows(tx, sourceId, slug, kept, factRows.map(f => f.row_num)));
       const takesHeld = (await step('take_generation', () => projectTakeFenceGeneration(tx, { sourceId, slug, pageId: id, read: fenceReads.takes,
-        takes: projectedTakes, gone: takeRowsGone.filter(n => !heldRowNums.has(n)), writer: 'projection' }))).state === 'held';
+        takes: projectedTakes, gone: gone.filter(n => !heldRowNums.has(n)), unstored, writer: 'projection' }))).state === 'held';
       // #5575: rows more trusted than the writer are never expired by it, and new rows pass the write gate (trust/fence-guard.ts).
       // The timeline rows are independent of the fact and take rows, so they ride in the first pipeline. The expire uses the
       // generation's retire predicate under the page lock, so it runs only when that generation found rows to retire.
@@ -850,13 +873,15 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
       if (above.length) await propagateFactLowering(tx, above);
       if (projectedTakes.length) {
         await step('takes', async () => {
-          await tx.addTakesBatch(projectedTakes.map(t => takesPreparation.toCanonicalBatchInput(id, t)));
+          await tx.addTakesBatch(projectedTakes.map(t => takesPreparation.toCanonicalBatchInput(id, t)).map(row => row.superseded_by != null && noTake.has(row.superseded_by) ? { ...row, superseded_by: null } : row));
           await resolveTakes();
         });
       }
       if (fenceLinks) await step('links_fence', () => projectLinksFence(tx, { id, source_id: sourceId }, fenceLinks));
       const all = [...contested, ...await step('held', contestHeld)];
-      return { timelineRowsRemoved: removedSummary(removedDates), ...(all.length ? { contested: all } : {}) };
+      const takesNotStored = await unstoredTakes(tx, { id, slug, source_id: sourceId }, new Set(unstored.map(take => take.rowNum)), { takes, reservedRowNums: [...reserved()] });
+      const takesKept = takeRowsGone.filter(n => keptTakes.has(n));
+      return { timelineRowsRemoved: removedSummary(removedDates), ...(all.length ? { contested: all } : {}), ...(takesNotStored.length ? { takesNotStored } : {}), ...(takesKept.length ? { takesKept } : {}) };
     } finally {
       // #6574: a slow projection names its slow step and its row counts, so a round-trip-bound publish is visible in one line.
       const elapsed = Date.now() - started;
@@ -869,4 +894,5 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
   };
 }
 
-export interface CanonicalProjectionResult { timelineRowsRemoved: TimelineRowsRemoved | null; /** #5575 A5: trust proposals the guarded fence re-projection filed. */ contested?: string[] }
+export interface CanonicalProjectionResult { timelineRowsRemoved: TimelineRowsRemoved | null; /** #5575 A5: trust proposals the guarded fence re-projection filed. */ contested?: string[];
+  /** #13283: takes section rows not stored, because a take the section never listed has their number; the numbers of such takes whose section row this write removed. */ takesNotStored?: UnstoredTake[]; takesKept?: number[] }
