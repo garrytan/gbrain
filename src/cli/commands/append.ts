@@ -128,6 +128,10 @@ function assertTextHead(head: Buffer, label: string): void {
   const format = detectBinarySignature(head);
   const nul = detectBinaryNullByte(head);
   if (format === null && nul === -1) return;
+  if (format === 'RTF') {
+    throw opError('invalid_params', `${label} is an RTF document, not plain text.`,
+      'RTF stores its text as codes, so nothing was written. Save it as plain text (on a Mac: textutil -convert txt FILE), then write that.');
+  }
   throw opError('invalid_params', `${label} is binary${format ? ` (${format})` : `: a NUL byte at offset ${nul}`}, not text.`,
     'Pages store text, so nothing was written. Extract the text first (for a PDF: pdftotext FILE -), then write that.');
 }

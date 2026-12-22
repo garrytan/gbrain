@@ -422,11 +422,15 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
   if (binaryFormat !== null) {
     console.error(
       `gbrain capture: refusing to capture ${binaryFormat} content from ${inputLabel}\n` +
-      `  Detected by magic bytes. Storing it would write UTF-8 replacement characters as the\n` +
-      `  page body — for container formats the real text is compressed, so it would be lost\n` +
-      `  entirely while the command reported success.\n` +
-      `  Extract the text first, then capture that. For a PDF:\n` +
-      `    pdftotext ${inputLabel === 'stdin' ? 'input.pdf' : inputLabel} - | gbrain capture --stdin --slug <slug>`,
+      (binaryFormat === 'RTF'
+        ? `  RTF stores its text as codes, so the page could not be read or searched. Nothing was saved.\n` +
+          `  Save the document as .docx in the program that made it (on a Mac: textutil -convert docx FILE),\n` +
+          `  then run gbrain capture --file on the .docx.`
+        : `  Detected by magic bytes. Storing it would write UTF-8 replacement characters as the\n` +
+          `  page body — for container formats the real text is compressed, so it would be lost\n` +
+          `  entirely while the command reported success.\n` +
+          `  Extract the text first, then capture that. For a PDF:\n` +
+          `    pdftotext ${inputLabel === 'stdin' ? 'input.pdf' : inputLabel} - | gbrain capture --stdin --slug <slug>`),
     );
     process.exit(1);
   }

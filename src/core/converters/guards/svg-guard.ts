@@ -29,6 +29,12 @@ const STRIPPED_SUBTREE_ELEMENTS = new Set([
   'feimage',
 ]);
 
+/** HTML elements that begin and end a line of a <foreignObject> label. */
+const LABEL_LINE_ELEMENTS = new Set([
+  'br', 'hr', 'p', 'div', 'li', 'ul', 'ol', 'dl', 'dt', 'dd', 'table', 'caption', 'tr',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'pre', 'blockquote', 'section', 'article',
+]);
+
 /** Passive-SVG element allowlist for strict raw-SVG validation (assertPassiveSvg). */
 const PASSIVE_SVG_ELEMENTS = new Set([
   'svg',
@@ -70,6 +76,39 @@ const PASSIVE_SVG_ELEMENTS = new Set([
 const DANGEROUS_URI_RE = /^\s*(?:javascript|vbscript|data|file)\s*:/i;
 const EXTERNAL_URI_RE = /^\s*(?:https?:|ftp:|\/\/)/i;
 const CSS_URL_RE = /url\s*\(/i;
+
+/** Marks where a positioned <tspan> starts a new line. XML input cannot hold this character. */
+const LINE_BREAK = '\v';
+/** Chinese and Japanese wrap inside a sentence without a space, so a line break between two such characters adds none. */
+const CJK_LINE_BREAK_RE = /(?<=[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}])\v(?=[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}])/gu;
+
+/**
+ * Follows where SVG text is drawn. SVG text has no line break: a <tspan> placed by `x` on another `y` is the next line,
+ * unless it stands a little higher or lower and further right, which is a superscript or a subscript.
+ */
+class TextPen {
+  wrote = false;
+  private lineX = 0;
+  private y = 0;
+  private fontSize = 16;
+
+  /** Applies the position of `el`; true when it starts a new line after some text. */
+  move(el: XmlElement): boolean {
+    const { x, y, dy, style } = el.attrs;
+    const size = /^\s*([\d.]+)(?:px)?\s*$/.exec(/(?:^|;)\s*font-size\s*:([^;]+)/i.exec(style ?? '')?.[1] ?? el.attrs['font-size'] ?? '');
+    const fontSize = Number.parseFloat(size?.[1] ?? '') || this.fontSize;
+    const shift = Number.parseFloat(dy ?? '') || 0;
+    const from = this.y;
+    this.y = (y === undefined ? from : Number.parseFloat(y) || 0) + (/em\s*$/i.test(dy ?? '') ? shift * fontSize : shift);
+    if (!this.wrote) this.fontSize = fontSize;
+    if (x === undefined) return false;
+    const newX = Number.parseFloat(x) || 0;
+    const moved = Math.abs(this.y - from);
+    const newLine = this.wrote && moved > 0 && (newX <= this.lineX || moved >= this.fontSize * 0.7);
+    if (newLine || !this.wrote) this.lineX = newX;
+    return newLine;
+  }
+}
 
 export interface SafeSvgExtractResult {
   readonly title?: string;
@@ -184,6 +223,8 @@ export function extractSafeSvgText(
     }
   };
 
+  let pen = new TextPen();
+
   const collectSafeSubtreeText = (el: XmlElement, inForeignObject: boolean): string => {
     const local = el.localName.toLowerCase();
     if (STRIPPED_SUBTREE_ELEMENTS.has(local)) {
@@ -195,16 +236,19 @@ export function extractSafeSvgText(
     for (const child of el.children) {
       if (typeof child === 'string') {
         parts.push(child);
+        if (child.trim()) pen.wrote = true;
       } else {
         const childLocal = child.localName.toLowerCase();
         if (STRIPPED_SUBTREE_ELEMENTS.has(childLocal)) {
           stripped.add(`element:${childLocal}`);
           continue;
         }
-        if (inForeignObject && (childLocal === 'br' || childLocal === 'p' || childLocal === 'div' || childLocal === 'li')) {
-          const inner = collectSafeSubtreeText(child, true).trim();
-          if (inner) parts.push(`\n${inner}\n`);
+        if (inForeignObject && LABEL_LINE_ELEMENTS.has(childLocal)) {
+          parts.push(`\n${collectSafeSubtreeText(child, true).trim()}\n`);
+        } else if (inForeignObject ? childLocal === 'td' || childLocal === 'th' : childLocal === 'title' || childLocal === 'desc') {
+          parts.push(` ${collectSafeSubtreeText(child, inForeignObject)} `);
         } else {
+          if (!inForeignObject && childLocal === 'tspan' && pen.move(child)) parts.push(LINE_BREAK);
           parts.push(collectSafeSubtreeText(child, inForeignObject));
         }
       }
@@ -237,7 +281,13 @@ export function extractSafeSvgText(
     }
 
     if (local === 'text') {
-      const t = collectSafeSubtreeText(el, false).replace(/\s+/g, ' ').trim();
+      pen = new TextPen();
+      pen.move(el);
+      const t = collectSafeSubtreeText(el, false)
+        .replace(/\v+/g, LINE_BREAK)
+        .replace(CJK_LINE_BREAK_RE, '')
+        .replace(/\s+/g, ' ')
+        .trim();
       if (t) labels.push(t);
       return;
     }
