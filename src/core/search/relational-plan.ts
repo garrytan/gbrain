@@ -307,12 +307,12 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
       // Example") is evidence for the name, not a lowercase common noun in a
       // type position ("the projects Acme built"). Explicit grammatical type
       // positions — the question head, a relative pronoun, or a following
-      // relation — still count even when sentence capitalization uppercases
+      // passive relation — still count even when sentence capitalization uppercases
       // the noun; the zero-relative form ("the projects Acme built") uses the
       // lowercase common-noun signal because it is otherwise indistinguishable
       // from a lowercase entity name in a pure parser.
       const followedByRelative = RELATIVE.has(toks[i + 1]?.lower ?? '');
-      const followedByRelation = rels.some(r => r.from === i + 1);
+      const followedByRelation = rels.some(r => r.from === i + 1 && r.entry.form === 'passive');
       if (!leading && !followedByRelative && !followedByRelation && toks[i].text !== l) {
         leftover.push(i);
         continue;
