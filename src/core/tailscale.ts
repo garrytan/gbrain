@@ -76,6 +76,8 @@ export interface CommandRunOptions {
    */
   stdoutToStderr?: boolean;
   timeoutMs?: number;
+  /** Return stdout with one character per byte (latin1), for output that may not be UTF-8. */
+  rawStdout?: boolean;
 }
 
 /**
@@ -110,7 +112,7 @@ export const defaultCommandRunner: CommandRunner = async (argv, opts = {}) => {
       }, opts.timeoutMs);
     }
     const [stdout, stderr, status] = await Promise.all([
-      opts.inherit ? Promise.resolve('') : new Response(proc.stdout as ReadableStream).text(),
+      opts.inherit ? Promise.resolve('') : opts.rawStdout ? new Response(proc.stdout as ReadableStream).arrayBuffer().then(b => Buffer.from(b).toString('latin1')) : new Response(proc.stdout as ReadableStream).text(),
       opts.inherit ? Promise.resolve('') : new Response(proc.stderr as ReadableStream).text(),
       proc.exited,
     ]);

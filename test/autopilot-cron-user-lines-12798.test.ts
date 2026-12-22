@@ -10,7 +10,10 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { crontabFromListing, splitCronLine } from '../src/commands/crontab.ts';
+import { cronScriptIsGone, crontabFromListing, decodeCrontab, encodeCrontab, otherBrainAbove, splitCronLine } from '../src/core/crontab.ts';
+import { autopilotCronBrain } from '../src/commands/autopilot/jobs.ts';
+import { resolveAutopilotJob } from '../src/core/autopilot-paths.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const CLI = resolve(import.meta.dir, '..', 'src', 'cli.ts');
 
@@ -65,6 +68,73 @@ test('only a crontab -l that says there is none counts as an empty crontab', () 
     expect(failed).toHaveProperty('error');
   }
   expect(JSON.stringify(listing(1, '', '0 2 * * * TOKEN=example-secret backup\n'))).not.toContain('example-secret');
+});
+
+test('a table comes back byte for byte whatever its encoding, and its readable lines are text', () => {
+  const every = Buffer.from([...Array(256).keys()]);
+  const table = Buffer.concat([Buffer.from('0 1 * * * /opt/café/a 😀\n0 1 * * * /opt/caf'), Buffer.from([0xe9]), Buffer.from('/b\n'), every, Buffer.from('\n\ufeffx\r\n'), every]);
+  expect(encodeCrontab(decodeCrontab(table)).equals(table)).toBe(true);
+  expect(decodeCrontab(table).split('\n')[0]).toBe('0 1 * * * /opt/café/a 😀');
+});
+
+test('a script counts as gone only when that is known', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cron-script-'));
+  try {
+    symlinkSync('loop', join(dir, 'loop'));
+    expect(cronScriptIsGone(dir)).toBe(false);
+    expect(cronScriptIsGone(join(dir, 'moved', '.gbrain', 'autopilot-run.sh'))).toBe(true);
+    expect(cronScriptIsGone(join(dir, 'loop', 'autopilot-run.sh'))).toBe(false);
+    for (const disk of ['/Volumes/Backup', '/media/alice-example/usb', '/run/media/alice-example/usb', '/mnt/nas']) expect(cronScriptIsGone(`${disk}/no-such/.gbrain/autopilot-run.sh`)).toBe(false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a variable above the job counts only when it points at another brain, and its value is never printed', () => {
+  const url = 'postgresql://alice:example-secret@db.example.com:5432/notes';
+  const brain = { home: '/home/alice-example/.gbrain', setsHome: false, brainId: 'host', databaseUrl: url };
+  const other: Array<[string[], string, Partial<typeof brain> | { databaseUrl: null }]> = [
+    [['MAILTO=""', 'GBRAIN_DATABASE_URL=postgresql:///work'], 'line 2 of your crontab sets GBRAIN_DATABASE_URL', {}],
+    [[`DATABASE_URL = "${url}2"`], 'line 1 of your crontab sets DATABASE_URL', {}],
+    [[`DATABASE_URL=${url}`, `GBRAIN_DATABASE_URL='${url}2'`], 'line 2 of your crontab sets GBRAIN_DATABASE_URL', {}],
+    [[`GBRAIN_DATABASE_URL=${url}`, `GBRAIN_DATABASE_URL=${url}2`], 'line 2 of your crontab', {}],
+    [[`GBRAIN_DATABASE_URL=${url}`], 'different database', { databaseUrl: null }],
+    [['GBRAIN_DATABASE_URL=%zz example-secret'], 'GBRAIN_DATABASE_URL', {}],
+    [['GBRAIN_BRAIN_ID=work'], 'sets GBRAIN_BRAIN_ID, which points gbrain at a different brain', {}],
+    [['GBRAIN_HOME=/srv/work'], 'sets GBRAIN_HOME', {}],
+    [["  'HOME' = /srv/work\r"], 'sets HOME', {}],
+  ];
+  for (const [above, says, differs] of other) {
+    const why = otherBrainAbove(above, { ...brain, ...differs });
+    expect(why).toContain(says);
+    expect(why).not.toContain('example-secret');
+  }
+  const same: Array<[string[], Partial<typeof brain> | { databaseUrl: undefined }]> = [
+    [[], {}],
+    [[`GBRAIN_DATABASE_URL=${url}`], {}],
+    [['GBRAIN_DATABASE_URL="postgres://alice:another-password@DB.example.com/notes?sslmode=require"  '], {}],
+    [['GBRAIN_DATABASE_URL=postgresql:///work', `GBRAIN_DATABASE_URL=${url}`], {}],
+    [['DATABASE_URL=postgresql:///work', `GBRAIN_DATABASE_URL=${url}`], {}],
+    [['GBRAIN_DATABASE_URL=', 'GBRAIN_BRAIN_ID=""', 'GBRAIN_HOME='], {}],
+    [['GBRAIN_BRAIN_ID=host', 'HOME=/home/alice-example/', 'GBRAIN_HOME=/home/alice-example'], {}],
+    [['HOME=/srv/work', 'GBRAIN_HOME=/home/alice-example'], {}],
+    [['HOME=/srv/work', 'GBRAIN_HOME=/srv/work'], { setsHome: true }],
+    [['DATABASE_URL=postgresql:///work'], { databaseUrl: undefined }],
+    [['# GBRAIN_DATABASE_URL=postgresql:///work', '0 1 * * * GBRAIN_DATABASE_URL=postgresql:///work backup', 'MY_DATABASE_URL=postgresql:///work', 'DATABASE_URL_OLD=x'], {}],
+  ];
+  for (const [above, differs] of same) expect(otherBrainAbove(above, { ...brain, ...differs })).toBeNull();
+});
+
+test('the brain a cron line must run on comes from the config file too', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cron-brain-'));
+  try {
+    mkdirSync(join(dir, '.gbrain'));
+    writeFileSync(join(dir, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres', database_url: 'postgresql:///notes' }));
+    await withEnv({ GBRAIN_HOME: dir, GBRAIN_DATABASE_URL: undefined, DATABASE_URL: undefined, GBRAIN_BRAIN_ID: undefined }, () => {
+      const brain = autopilotCronBrain(resolveAutopilotJob());
+      expect(brain).toMatchObject({ setsHome: true, brainId: 'host', databaseUrl: 'postgresql:///notes' });
+      expect(otherBrainAbove(['GBRAIN_DATABASE_URL=postgresql:///notes'], brain)).toBeNull();
+      expect(otherBrainAbove(['GBRAIN_DATABASE_URL=postgresql:///work'], brain)).not.toBeNull();
+    });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 describe.skipIf(process.platform !== 'linux')('autopilot --install and --uninstall on a user\'s crontab', () => {
@@ -141,7 +211,8 @@ cat "$1" > '${table}'
 
   test('every other line survives install and uninstall unchanged, is not an install, and is named by number', () => {
     const W = `${home}/.gbrain/autopilot-run.sh`;
-    const lines = ['SHELL=/bin/bash', 'GBRAIN_BRAIN_ID=work', 'GBRAIN_DATABASE_URL=postgresql:///work', 'GBRAIN_HOME=/srv/work', '', `#${cron(`${home}/.gbrain`, `${home}/.gbrain/autopilot.log`)}`, BACKUP, ...userLines(home, W)];
+    const other = 'GBRAIN_BRAIN_ID=work\nGBRAIN_DATABASE_URL=postgresql:///work\nGBRAIN_HOME=/srv/work\n';
+    const lines = ['SHELL=/bin/bash', '', '', '', '', `#${cron(`${home}/.gbrain`, `${home}/.gbrain/autopilot.log`)}`, BACKUP, ...userLines(home, W)];
     const mine = `${lines.join('\n')}\n`;
     const named = `crontab lines ${[...Array(lines.length - 7).keys()].map(i => i + 8).join(', ')} unchanged`;
     writeFileSync(table, mine);
@@ -152,6 +223,10 @@ cat "$1" > '${table}'
     expect(before.stdout).toContain(named);
     expect(before.stdout).not.toContain('Nothing to uninstall');
     expect(readFileSync(table, 'utf-8')).toBe(mine);
+    writeFileSync(table, `${other}${mine}`);
+    expect(uninstall({}, home).stdout).toContain('unchanged');
+    expect(readFileSync(table, 'utf-8')).toBe(`${other}${mine}`);
+    writeFileSync(table, mine);
 
     const installed = install();
     expect(installed.stdout + installed.stderr).toContain('Installed crontab entry');
@@ -186,6 +261,65 @@ cat "$1" > '${table}'
     expect(result.stdout).not.toContain('Removed crontab entry');
     expect(result.stdout).not.toContain('Nothing to uninstall');
     expect(readFileSync(table, 'utf-8')).toBe(`${BACKUP}\n${custom}\n`);
+  }, 240_000);
+
+  test('a job in another encoding keeps its bytes, and uninstall keeps the line break before a last line it removes', () => {
+    const mine = Buffer.concat([Buffer.from('0 1 * * * /opt/caf'), Buffer.from([0xe9]), Buffer.from('/backup\n0 2 * * * gbrain autopilot pause --reason nightly\n')]);
+    writeFileSync(table, mine);
+    expect(run(['init', '--pglite', '--no-embedding']).status).toBe(0);
+    expect(install().status).toBe(0);
+    const line = cron(`${home}/.gbrain`, `${home}/.gbrain/autopilot.log`);
+    expect(readFileSync(table).equals(Buffer.concat([mine, Buffer.from(`${line}\n`)]))).toBe(true);
+    writeFileSync(table, Buffer.concat([mine, Buffer.from(line)]));
+    expect(uninstall().stdout).toContain('Removed crontab entry');
+    expect(readFileSync(table).equals(mine)).toBe(true);
+  }, 240_000);
+
+  test('a line with this brain\'s id that runs another script which is still there is not this brain\'s', () => {
+    const work = join(root, 'work');
+    seedId(work);
+    mkdirSync(join(root, 'backup'));
+    writeFileSync(join(root, 'backup', 'autopilot-run.sh'), '#!/bin/sh\n');
+    const mine = `${BACKUP}\n${cron(join(root, 'backup'), join(root, 'backup', 'autopilot.log'), ' # gbrain-autopilot:0a1b2c3d')}\n`;
+    writeFileSync(table, mine);
+    const result = uninstall({ GBRAIN_HOME: work });
+    expect(result.stdout).toContain('crontab line 2 unchanged');
+    expect(result.stdout).not.toContain('Removed crontab entry');
+    expect(readFileSync(table, 'utf-8')).toBe(mine);
+  }, 240_000);
+
+  test('install stops when a variable above its line points at another database, and not when it is below', () => {
+    const mine = `${BACKUP}\nGBRAIN_DATABASE_URL=postgresql://alice:example-secret@localhost/work\n0 3 * * * gbrain sync\n`;
+    writeFileSync(table, mine);
+    expect(run(['init', '--pglite', '--no-embedding']).status).toBe(0);
+    const stopped = install();
+    expect(stopped.status).toBe(1);
+    expect(stopped.stderr).toContain('line 2 of your crontab sets GBRAIN_DATABASE_URL');
+    expect(stopped.stderr).toContain('left unchanged');
+    expect(stopped.stdout + stopped.stderr).not.toContain('example-secret');
+    expect(stopped.stdout).not.toContain('Installed crontab entry');
+    expect(readFileSync(table, 'utf-8')).toBe(mine);
+
+    const below = `${cron(`${home}/.gbrain`, `${home}/.gbrain/autopilot.log`)}\n${mine}`;
+    writeFileSync(table, below);
+    const again = install();
+    expect(again.status).toBe(0);
+    expect(again.stdout).toContain('Crontab entry already exists');
+    expect(readFileSync(table, 'utf-8')).toBe(below);
+  }, 240_000);
+
+  test('a brain whose path holds a carriage return is refused, and a line it already has is removed', () => {
+    home = join(root, 'one\rtwo');
+    mkdirSync(home);
+    writeFileSync(table, `${BACKUP}\n`);
+    expect(run(['init', '--pglite', '--no-embedding']).status).toBe(0);
+    const refused = install();
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain('contains a line break');
+    expect(readFileSync(table, 'utf-8')).toBe(`${BACKUP}\n`);
+    writeFileSync(table, `${BACKUP}\n${cron(`${home}/.gbrain`, `${home}/.gbrain/autopilot.log`)}\n`);
+    expect(uninstall().stdout).toContain('Removed crontab entry');
+    expect(readFileSync(table, 'utf-8')).toBe(`${BACKUP}\n`);
   }, 240_000);
 
   test('install writes nothing through a planted staging link', () => {

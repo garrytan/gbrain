@@ -15,11 +15,12 @@
  *    CommandRunner, interactive=false) and tryRunMaintainEngineFree's liveServe.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { withEnv } from './helpers/with-env.ts';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  isScheduleCronLine, renderScheduleLaunchdPlist, renderScheduleSystemdService, renderScheduleSystemdTimer, renderScheduleWrapper,
+  defaultScheduleEnv, isScheduleCronLine, renderScheduleLaunchdPlist, renderScheduleSystemdService, renderScheduleSystemdTimer, renderScheduleWrapper,
   runMaintainSchedule, scheduleCronLine, scheduleNames, tryRunMaintainEngineFree, windowsScheduleCommand, type ScheduleEnv,
 } from '../src/commands/maintain-schedule.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
@@ -248,6 +249,65 @@ describe('gbrain maintain --schedule', () => {
     expect(json()).toMatchObject({ status: 'partly_removed' });
     expect(json().notes.join()).toContain('crontab line 1 unchanged');
     expect(crontab).toBe(custom);
+  });
+
+  test('#12798: another live script with this brain\'s id, other encodings and a last line without a break are kept as they are', async () => {
+    const dir = join(root, 'work', '.gbrain');
+    const names = scheduleNames('0a1b2c3d');
+    const form = (home: string) => scheduleCronLine({ wrapperPath: join(home, 'maintain-run.sh'), logPath: join(home, 'maintain.log'), marker: names.cronMarker });
+    mkdirSync(join(root, 'backup'));
+    writeFileSync(join(root, 'backup', 'maintain-run.sh'), '');
+    const mine = `${form(join(root, 'backup'))}\n0 1 * * * /opt/caf\xe9/backup\n`;
+    let bytes = Buffer.from(`${mine}${form(join(root, 'moved', '.gbrain'))}\n${form(dir)}`, 'latin1');
+    const raw: CommandRunner = async (argv, opts) => {
+      if (argv[0] === 'crontab' && argv[1] === '-l') return { status: 0, stdout: bytes.toString(opts?.rawStdout ? 'latin1' : 'utf-8'), stderr: '' };
+      if (argv[0] === 'crontab') bytes = readFileSync(argv[1]!);
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    await runMaintainSchedule(['--unschedule', '--json'], { ...env('linux'), dir, names, run: raw });
+    expect(json()).toMatchObject({ status: 'partly_removed' });
+    expect(json().notes.join()).toContain('crontab line 1 unchanged');
+    expect(bytes.toString('latin1')).toBe(mine);
+  });
+
+  test('#12798: a variable above the job that points at another database stops the install, unless it names this brain\'s own', async () => {
+    const mine = 'DATABASE_URL=postgresql://alice:example-secret@localhost/work\n0 1 * * * /usr/bin/true\n';
+    crontab = mine;
+    await runMaintainSchedule(['--schedule', '--yes', '--json'], { ...env('linux'), databaseUrl: () => null });
+    expect([...out, ...errOut].join('\n')).toContain('line 1 of your crontab sets DATABASE_URL');
+    expect([...out, ...errOut].join('\n')).not.toContain('example-secret');
+    expect(currentExitCode()).not.toBe(0);
+    expect(crontab).toBe(mine);
+    out.length = 0;
+    _resetCliExitVerdictForTests();
+    await runMaintainSchedule(['--schedule', '--yes', '--json'], { ...env('linux'), databaseUrl: () => 'postgresql://alice@localhost/work' });
+    expect(json()).toMatchObject({ status: 'installed' });
+    expect(crontab).toStartWith(mine);
+  });
+
+  test('the database a cron line must use comes from the config file; without a brain there is none to compare', async () => {
+    const env = { GBRAIN_HOME: root, GBRAIN_DATABASE_URL: undefined, DATABASE_URL: undefined, GBRAIN_BRAIN_ID: undefined };
+    await withEnv(env, () => { expect(defaultScheduleEnv().databaseUrl!()).toBeUndefined(); });
+    mkdirSync(join(root, '.gbrain'), { recursive: true });
+    writeFileSync(join(root, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: join(root, 'brain.pglite') }));
+    await withEnv(env, () => { expect(defaultScheduleEnv().databaseUrl!()).toBeNull(); });
+    writeFileSync(join(root, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres', database_url: 'postgresql:///notes' }));
+    await withEnv(env, () => { expect(defaultScheduleEnv().databaseUrl!()).toBe('postgresql:///notes'); });
+  });
+
+  test('#12798: a carriage return in the brain\'s path is refused, and one at the end of a kept line still counts as left behind', async () => {
+    const dir = join(root, 'one\rtwo', '.gbrain');
+    const before = crontab;
+    await runMaintainSchedule(['--schedule', '--yes', '--json'], { ...env('linux'), dir });
+    expect([...out, ...errOut].join('\n')).toContain('contains a line break');
+    expect(crontab).toBe(before);
+    out.length = 0;
+    _resetCliExitVerdictForTests();
+    const own = scheduleCronLine({ wrapperPath: join(root, 'home', '.gbrain', 'maintain-run.sh'), logPath: join(root, 'home', '.gbrain', 'maintain.log'), marker: '# gbrain-maintain' });
+    crontab = `${own}\r\n`;
+    await runMaintainSchedule(['--unschedule', '--json'], env('linux'));
+    expect(json()).toMatchObject({ status: 'partly_removed' });
+    expect(crontab).toBe(`${own}\r\n`);
   });
 
   test('"no crontab for user" reads as an empty crontab, and an install keeps the other lines exactly, blank ones included', async () => {

@@ -26,7 +26,7 @@ import { readAutopilotStatusHeartbeat } from '../core/autopilot-heartbeat.ts';
 import { detectExecutionEnvironment } from '../core/execution-env.ts';
 import { join, dirname, isAbsolute, resolve as resolvePath } from 'path';
 import { execSync } from '../core/spawn.ts';
-import { readUserCrontab, withCronLine, writeUserCrontab } from './crontab.ts';
+import { otherBrainAbove, updateCrontab, withCronLine, withoutCronLines } from '../core/crontab.ts';
 import { defaultRelaunchDeps, relaunchAfterSwap, type RelaunchDeps } from './autopilot/relaunch.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { loadConfigFileOnly, saveConfig, gbrainPath as gbrainHomePath } from '../core/config.ts';
@@ -80,6 +80,7 @@ import {
   BOOTSTRAP_MARKER,
   brainCommand,
   autopilotCronLine,
+  autopilotCronBrain,
   autopilotCronLineOf,
   autopilotLinesLeftNotice,
   cronLineBelongsToBrain,
@@ -1297,23 +1298,33 @@ function installCrontab(wrapperPath: string, home: string, job: AutopilotJob) {
   // line is unchanged.
   const cronLine = autopilotCronLine(job);
   try {
-    let existing = readUserCrontab();
-    // A line a release wrote for this brain is stale when it predates the
-    // brain's marker (a pre-#5195 shared line) or runs a wrapper that is not
-    // this brain's current one (the brain moved): it is replaced, never
-    // duplicated. A line whose schedule the user changed is theirs to keep.
-    const lines = existing.split('\n');
-    const kept = lines.filter(l => autopilotCronLineOf(l, job) !== 'written' || l === cronLine);
+    if (/[\r\n]/.test(cronLine)) throw new Error('the path of this brain or its log contains a line break, which a crontab line cannot hold. Move the brain to a path without one');
     const runsThisBrain = (l: string) => cronLineBelongsToBrain(l, job) && autopilotWrapperOwner(scriptWrapperPath(l), job.homeDir).owner === 'own';
-    if (kept.length < lines.length) {
-      existing = kept.join('\n');
-      console.log(`Replacing ${lines.length - kept.length} crontab line(s) that ran this brain from an older install with its current line.`);
-    }
-    const left = autopilotLinesLeftNotice(existing, runsThisBrain);
-    if (left) console.log(left);
-    if (kept.length === lines.length && kept.some(runsThisBrain)) {
-      console.log(kept.includes(cronLine) ? 'Crontab entry already exists. Remove with: gbrain autopilot --uninstall'
-        : `Crontab entry already exists on line ${kept.findIndex(runsThisBrain) + 1}, with your own schedule. Remove it with: crontab -e`);
+    let exists: string | null = null;
+    updateCrontab(process.env, (table) => {
+      // A line a release wrote for this brain is stale when it predates the
+      // brain's marker (a pre-#5195 shared line) or runs a wrapper that is not
+      // this brain's current one (the brain moved): it is replaced, never
+      // duplicated. A line whose schedule the user changed is theirs to keep.
+      const stale = (l: string) => l !== cronLine && autopilotCronLineOf(l, job) === 'written';
+      const kept = withoutCronLines(table, stale);
+      const lines = kept.split('\n');
+      const own = lines.findLastIndex(runsThisBrain);
+      const otherBrain = otherBrainAbove(own < 0 ? lines : lines.slice(0, own), autopilotCronBrain(job));
+      if (otherBrain) throw new Error(otherBrain);
+      const replaced = table.split('\n').filter(stale).length;
+      if (replaced > 0) console.log(`Replacing ${replaced} crontab line(s) that ran this brain from an older install with its current line.`);
+      const left = autopilotLinesLeftNotice(kept, runsThisBrain);
+      if (left) console.log(left);
+      if (own < 0) return withCronLine(kept, cronLine);
+      if (kept === table) {
+        exists = lines[own] === cronLine ? 'Crontab entry already exists. Remove with: gbrain autopilot --uninstall'
+          : `Crontab entry already exists on line ${own + 1}, with your own schedule. Remove it with: crontab -e`;
+      }
+      return kept;
+    });
+    if (exists) {
+      console.log(exists);
       // The wrapper (and env template) were regenerated above, but cron
       // cannot reload a loop that is already running — it keeps its old
       // environment until it exits. Never auto-kill a user process; tell
@@ -1323,8 +1334,6 @@ function installCrontab(wrapperPath: string, home: string, job: AutopilotJob) {
       console.log('  The next cron tick relaunches it with the refreshed wrapper and env file.');
       return;
     }
-    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- homeDir is configDir() of the local operator's own brain
-    writeUserCrontab(kept.some(runsThisBrain) ? existing : withCronLine(existing, cronLine), join(job.homeDir, 'crontab.tmp'));
     console.log('Installed crontab entry for gbrain autopilot (every 5 minutes)');
     console.log('  Uninstall: gbrain autopilot --uninstall');
   } catch (e: unknown) {
@@ -1434,29 +1443,30 @@ export function uninstallDaemon() {
   // Linux crontab (don't gate on platform — the user may have run `--install
   // --target linux-cron` on a different machine that now has the crontab).
   let left: string | null = null;
+  let found = false;
   try {
-    const table = readUserCrontab();
-    const lines = table.split('\n');
-    const filtered = lines.filter(l => autopilotCronLineOf(l, job) !== 'written');
-    if (filtered.length !== lines.length) {
-      try {
-        writeUserCrontab(filtered.join('\n'), join(job.homeDir, 'crontab.tmp'));
-      } catch (e) {
-        console.error(`Autopilot is still in your crontab: ${e instanceof Error ? e.message : e}. Run \`gbrain autopilot --uninstall\` again, or remove the line with \`crontab -e\`.`);
-        setCliExitVerdict(1);
-        return;
-      }
-      console.log('Removed crontab entry for gbrain autopilot');
-      removed++;
-    }
-    left = autopilotLinesLeftNotice(filtered.join('\n'));
-    if (left) console.log(left);
+    updateCrontab(process.env, (table) => {
+      const kept = withoutCronLines(table, l => autopilotCronLineOf(l, job) === 'written');
+      found = kept !== table;
+      left = autopilotLinesLeftNotice(kept);
+      return kept;
+    });
   } catch (e) {
-    console.error(`  [warn] ${e instanceof Error ? e.message : e}. If it has a gbrain autopilot line, that line is still there: check with \`crontab -l\`.`);
-    console.error('The uninstall is not finished. Run `gbrain autopilot --uninstall` again once `crontab -l` works.');
+    const why = e instanceof Error ? e.message : e;
+    if (found) {
+      console.error(`Autopilot is still in your crontab: ${why}. Run \`gbrain autopilot --uninstall\` again, or remove the line with \`crontab -e\`.`);
+    } else {
+      console.error(`  [warn] ${why}. If it has a gbrain autopilot line, that line is still there: check with \`crontab -l\`.`);
+      console.error('The uninstall is not finished. Run `gbrain autopilot --uninstall` again once `crontab -l` works.');
+    }
     setCliExitVerdict(1);
     return;
   }
+  if (found) {
+    console.log('Removed crontab entry for gbrain autopilot');
+    removed++;
+  }
+  if (left) console.log(left);
 
   // Wrapper script — shared by all targets
   if (existsSync(wrapperPath)) {

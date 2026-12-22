@@ -140,6 +140,16 @@ export function databaseTarget(databaseUrl: string): DatabaseTarget {
   };
 }
 
+/** Null when both name one database; otherwise the first part that differs. The port may differ only on a Supavisor pooler host (POOLER_HOST). */
+function databaseMismatch(a: DatabaseTarget, b: DatabaseTarget): string | null {
+  for (const part of ['protocol', 'host', 'database', 'user', 'params'] as const) if (a[part] !== b[part]) return `database ${part}`;
+  return a.port !== b.port && !POOLER_HOST.test(a.host) ? 'database port' : null;
+}
+
+export function sameDatabase(a: string, b: string): boolean {
+  try { return databaseMismatch(databaseTarget(a), databaseTarget(b)) === null; } catch { return false; }
+}
+
 function realpathOr(path: string): string {
   try { return realpathSync(path); } catch { return `absent:${path}`; }
 }
@@ -201,10 +211,8 @@ export function cliSocketIdentityMismatch(serve: CliSocketIdentity, cli: CliSock
   if (!serve.database || !cli.database) {
     if (serve.database !== cli.database) return 'database';
   } else {
-    for (const part of ['protocol', 'host', 'database', 'user', 'params'] as const) {
-      if (serve.database[part] !== cli.database[part]) return `database ${part}`;
-    }
-    if (serve.database.port !== cli.database.port && !POOLER_HOST.test(serve.database.host)) return 'database port';
+    const mismatch = databaseMismatch(serve.database, cli.database);
+    if (mismatch) return mismatch;
   }
   if (serve.config_dir !== cli.config_dir) return 'config home';
   if (serve.config_file !== cli.config_file) return 'config file';

@@ -9,7 +9,11 @@ import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs';
 import { homedir } from 'os';
 import { dirname, isAbsolute, join, resolve as resolvePath } from 'path';
 import { execSync } from '../../core/spawn.ts';
-import { linesLeftNotice, readUserCrontab, splitCronLine } from '../crontab.ts';
+import { cronScriptIsGone, linesLeftNotice, readUserCrontab, splitCronLine, type CronJobBrain } from '../../core/crontab.ts';
+import { HOST_BRAIN_ID } from '../../core/brain-registry.ts';
+import { resolveBrainId } from '../../core/brain-resolver.ts';
+import { getCliOptions } from '../../core/cli-options.ts';
+import { loadConfig } from '../../core/config.ts';
 import {
   autopilotLaunchdLabel,
   autopilotWrapperOwner,
@@ -61,12 +65,15 @@ export const AUTOPILOT_CRON_SCHEDULE = '*/5 * * * *';
 
 /** Every command a release has written after the schedule for the brain at `brainHome`, the current one first. */
 function autopilotCronCommands(job: AutopilotJob, brainHome: string): string[] {
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- builds the text of a crontab line for the operator's own brain home; the path is shell-quoted and never opened here
   const command = (log: string, marker: string | null) => `${shellQuote(join(brainHome, 'autopilot-run.sh'))} >> ${shellQuote(log)} 2>&1${marker ? ` ${marker}` : ''}`;
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- as above: text to compare with a crontab line, under the operator's own brain home
   const log = join(brainHome, 'autopilot.log');
   return [
     ...(brainHome === job.homeDir ? [command(job.logPath, job.cronMarker)] : []),
     command(log, job.cronMarker),
     // A brain on another volume than the home logs under ~/Library on macOS (#8017).
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- launchdLabel is grammar-checked by autopilotLaunchdLabel() (no slash or dot-dot), under the operator's own home
     command(join(homedir(), 'Library', 'Logs', 'gbrain', `${job.launchdLabel}.log`), job.cronMarker),
     // Before per-brain names (#5195) no line had a marker, and every brain logged under $HOME, which for the default brain is its own.
     command(log, null),
@@ -82,16 +89,23 @@ export const autopilotCronLine = (job: AutopilotJob): string => `${AUTOPILOT_CRO
  * byte a line a release wrote for it, the only kind gbrain replaces or
  * deletes. `rescheduled`: the same with the user's own schedule, which still
  * runs this brain. Null: anything else, however much it looks like autopilot.
- * A line with this brain's id counts at the path the brain moved from.
+ * A line with this brain's id also counts at a path whose script is gone, which
+ * is where the brain moved from.
  */
 export function autopilotCronLineOf(line: string, job: AutopilotJob): 'written' | 'rescheduled' | null {
   const cron = splitCronLine(line);
   const wrapper = /^'(?:[^']|'\\'')*\/autopilot-run\.sh' >> /.test(cron?.command ?? '') ? scriptWrapperPath(cron!.command) : null;
   if (!wrapper || !isAbsolute(wrapper)) return null;
-  const marked = job.cronMarker !== null && cron!.command.endsWith(` ${job.cronMarker}`);
-  if (!marked && autopilotWrapperOwner(wrapper, job.homeDir).owner !== 'own') return null;
+  const moved = job.cronMarker !== null && cron!.command.endsWith(` ${job.cronMarker}`) && cronScriptIsGone(wrapper);
+  if (!moved && autopilotWrapperOwner(wrapper, job.homeDir).owner !== 'own') return null;
   if (!autopilotCronCommands(job, dirname(wrapper)).includes(cron!.command)) return null;
   return line === `${AUTOPILOT_CRON_SCHEDULE} ${cron!.command}` ? 'written' : 'rescheduled';
+}
+
+/** The brain this install resolved, which its cron line must run on too. */
+export function autopilotCronBrain(job: AutopilotJob): CronJobBrain {
+  const brainId = resolveBrainId(getCliOptions().brain);
+  return { home: job.homeDir, setsHome: !!process.env.GBRAIN_HOME, brainId, ...(brainId === HOST_BRAIN_ID ? { databaseUrl: loadConfig()?.database_url ?? null } : {}) };
 }
 
 /** Does this crontab line run this brain's autopilot the way gbrain sets it up, on any schedule? */
