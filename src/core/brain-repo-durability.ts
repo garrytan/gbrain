@@ -1087,12 +1087,12 @@ export function installDurabilityCron(
     };
   }
   if (platform !== 'darwin' && /[\r\n]/.test(cronWrapperPath(sourceId))) return { status: 'needs_attention', detail: 'crontab install refused: wrapper path contains a newline' };
+  const runtimeEnv = process.env;
   let existingCron = '';
   if (platform !== 'darwin' && !dryRun) {
-    try { existingCron = readCrontab(); } catch (e) { return { status: 'needs_attention', detail: (e as Error).message }; }
+    try { existingCron = readCrontab(runtimeEnv); } catch (e) { return { status: 'needs_attention', detail: (e as Error).message }; }
   }
   const wrapper = dryRun ? cronWrapperPath(sourceId) : writeCronWrapper(sourceId, repoPath, branch);
-  const runtimeEnv = process.env;
   if (platform === 'darwin') {
     const plistPath = launchdPlistPath(sourceId);
     if (dryRun) return { status: 'fixed', detail: `would install launchd ${cronLabel(sourceId)} every ${intervalSec}s (dry-run)` };
@@ -1121,8 +1121,8 @@ export function installDurabilityCron(
  * The user's crontab, '' when there is none. Anything else throws, because the caller replaces the whole table with what this returns.
  * env is passed explicitly: Bun otherwise resolves `crontab` against the STARTUP PATH (the workspace-push.ts / status.ts precedent).
  */
-function readCrontab(): string {
-  try { return execFileSync('crontab', ['-l'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000, env: { ...process.env, LC_ALL: 'C' } }); }
+function readCrontab(runtimeEnv: NodeJS.ProcessEnv): string {
+  try { return execFileSync('crontab', ['-l'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000, env: { ...runtimeEnv, LC_ALL: 'C' } }); }
   catch (err) {
     const { status, stderr } = err as { status?: number | null; stderr?: Buffer | string };
     if (status === 1 && /no crontab|no such file/i.test(String(stderr ?? ''))) return '';
@@ -1181,7 +1181,7 @@ export function removeDurabilityCron(sourceId: string, dryRun = false, expectedR
     }
   } else {
     const marker = `# ${cronLabel(sourceId)}`;
-    const cur = binaryOnPath('crontab') ? readCrontab() : '';
+    const cur = binaryOnPath('crontab') ? readCrontab(runtimeEnv) : '';
     const matchesCronLine = (l: string) => hasCronMarker(l, marker) && (expectedRepoPath === undefined || l.includes(shq(wrapper).replace(/%/g, '\\%')) || l.includes(wrapper));
     const lines = cur.split('\n');
     if (lines.some(matchesCronLine)) {
