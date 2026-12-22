@@ -285,12 +285,12 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     }
   }), 120_000);
 
-  for (const [name, over] of [['no Gmail link', { id: 'abc123' }], ['a line break in its sender', { from: 'Shop\u2028Deals <deals@shop.example.invalid>' }]] as const) test(`a trashed message with ${name} leaves a page of a conversation gbrain.io cut to fit`, () => each(mode, async (engine) => {
+  for (const [name, over, subject] of [['no Gmail link', { id: 'abc123' }, 'Garden plan'], ['a line break in its sender', { from: 'Shop\u2028Deals <deals@shop.example.invalid>' }, 'Garden\u2028plan']] as const) test(`a trashed message with ${name} leaves a page of a conversation gbrain.io cut to fit`, () => each(mode, async (engine) => {
     const second = m2(over);
-    const box = await mailbox(engine, mode, [cut({ labels: ['INBOX', 'STARRED'] }), second], { access: 'gbrainio' });
+    const box = await mailbox(engine, mode, [cut({ subject, labels: ['INBOX', 'STARRED'] }), second], { access: 'gbrainio' });
     await box.sync();
     expect((await box.only()).compiled_truth).toContain('Foxgloves');
-    await box.sync([cut({ omitted: true }), { ...second, labels: ['TRASH'] }, cut({ id: '18ffb00000000003', ms: NOW - 3_600_000, body: 'Another offer.' })]);
+    await box.sync([cut({ subject, omitted: true }), { ...second, labels: ['TRASH'] }, cut({ id: '18ffb00000000003', ms: NOW - 3_600_000, body: 'Another offer.' })]);
     const page = await box.only();
     for (const text of ['Marigolds', 'Another offer.']) expect(page.compiled_truth).toContain(text);
     await box.expectTextGone(page, 'Foxgloves');

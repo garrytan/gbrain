@@ -91,7 +91,7 @@ export async function savedMessageSections(deps: GoogleSyncDeps, pages: SourceEm
     const saved = await wholeBodySnapshot(deps.engine, await deps.engine.readPageSnapshot(slug, { sourceId: deps.sourceId }), 'Gmail saved message sections');
     const body = stripTakesFence(stripFactsFence(saved?.page.compiled_truth ?? '')).replace(/(?:\n## (?:Facts|Takes)\s*)+$/, '\n');
     for (const section of body.split(MESSAGE_START)) {
-      const cite = /^\[Source: email ".*$/m.exec(section)?.[0] ?? '';
+      const cite = /^\[Source: email "[^\n]*/m.exec(section)?.[0] ?? '';
       const message = omitted.find((m) => cite.endsWith(`#inbox/${m.id})`));
       // A section that swallowed the message after it is not used: that message may be the removed one.
       const single = section.split('\n[Source: email "').length === 2 && !section.includes(GMAIL_NO_LINK_LINE);
