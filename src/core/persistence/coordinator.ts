@@ -52,7 +52,7 @@ import { assertBundleRecoveryBinding, bundleFileHash, prepareBundleRecovery, pub
 import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-guard.ts';
 import { classifyMirrorPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { headCommit, landedCommit, PENDING_IMPORT, SYNC_HELD } from './pending-import.ts';
-import { CANONICAL_FILE_MISSING, CHECKOUT_REFUSAL_ORIGINS, sharedFileAudienceReason, type SharedFileAudienceReason, type CheckoutRefusalOrigin, GRANDFATHER_RETIRED, SOURCE_CHANGED_ORIGINS, type SourceChangedDetail, type SourceChangedOrigin, databaseRefusal, ownerExceptionFailure, stagingFailureDetail, trustLoweringFailureDetail, withAttempt, type PublicationFailure, type PublicationFailureDetail, type PublicationStage } from './publication-failure.ts';
+import { CANONICAL_FILE_MISSING, CHECKOUT_REFUSAL_ORIGINS, sharedFileAudienceReason, type SharedFileAudienceReason, type CheckoutRefusalOrigin, GRANDFATHER_RETIRED, SOURCE_CHANGED_ORIGINS, type SourceChangedDetail, type SourceChangedOrigin, databaseRefusal, largePageFailureDetail, ownerExceptionFailure, stagingFailureDetail, trustLoweringFailureDetail, withAttempt, type PublicationFailure, type PublicationFailureDetail, type PublicationStage } from './publication-failure.ts';
 import { trustLoweringTiersOf } from '../trust/page-write.ts';
 import { timelineOmissionFailureDetail } from './timeline-omission.ts';
 import { SYNC_CURSOR_REPLACED, SYNC_PASS_SUPERSEDED } from './sync-checkpoint-replaced.ts';
@@ -264,6 +264,7 @@ function requestError(error: unknown): PublicationFailure {
       ?? sharedFileAudienceDetail(error)
       ?? trustLoweringFailureDetail(error, trustLoweringTiersOf(error))
       ?? timelineOmissionFailureDetail(error)
+      ?? largePageFailureDetail(error)
       ?? (editFailureDetail(error) as PublicationFailure['detail'] | undefined);
     return { code: error.code, message: error.message, ...(detail ? { detail } : {}) };
   }
@@ -810,7 +811,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
         }
         pageTargets.sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0);
       }
-      await timePublicationStep('effects', row.slug, () => queuePublicationEffects(tx, row, final, outcome, prepared, { pushOnly: !!door, ...(pageTargets ? { pageTargets } : {}) }));
+      await timePublicationStep('effects', row.slug, () => queuePublicationEffects(tx, row, final, outcome, prepared, { pushOnly: !!door, beforeSnapshot: snapshot, ...(pageTargets ? { pageTargets } : {}) }));
       if (prepared.afterEffects) await withCoordinatedWrite(tx, [row.source_id], () => prepared.afterEffects!(tx, outcome), publicationAttribution(row, prepared.trust));
       await hooks.boundary?.('before_commit', row);
       const committed = await completeWrite(tx, current, prepared.failure ? 'failed' : 'committed', outcome, prepared.failure, current);

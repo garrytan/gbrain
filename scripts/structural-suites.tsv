@@ -235,7 +235,7 @@ test/hook-command.serial.test.ts	user-prompt	18	source-surface-helper
 test/hook-push-spawn-env.test.ts	spawnDetachedPush env handoff	2	readFileSync
 test/hook-push-spawn-env.test.ts	tryExecAsync env handoff	1	readFileSync
 test/imessage-owned-folder.test.ts	owned folder (${kind})	29	readFileSync
-test/imessage-source.test.ts	repo-less brain (${kind})	10	readFileSync
+test/imessage-source.test.ts	repo-less brain (${kind})	11	readFileSync
 test/import-calls.test.ts	operations filter guard	1	exec-scan
 test/import-private-hold-callers-7897.test.ts	import entry points hold a non-canonical private request (#7897)	2	readFileSync
 test/init-first-value.test.ts	gbrain init on a new brain: setup migrations and the first-run memory check	8	readFileSync
@@ -252,6 +252,7 @@ test/jobs-worker-startup-recovery.test.ts	work-handler recovery placement (struc
 test/large-pages-skill-guidance.test.ts	large-page guidance in shipped skills	3	readFileSync
 test/large-pages/segmented-writer-floor.test.ts	(file-level)	1	readFileSync
 test/link-source-check-repair.test.ts	regex literal drift guard (#4613)	1	readFileSync
+test/lint-data-loss-13005.test.ts	#13005 classic-brain and managed-brain sync scope parity	4	readFileSync
 test/locked-skills-astra-audit-6161.test.ts	Finding 10: webhook-transforms/SKILL.md hardening_docs reconciliation (preserving <4 KB lock)	2	readFileSync
 test/locked-skills-astra-audit-6161.test.ts	Finding 11: article-enrichment/SKILL.md snapshot-self hash & locked compare-and-replace (<16,384 B, [0, 4096) locked)	1	readFileSync
 test/locked-skills-astra-audit-6161.test.ts	Findings 5–9: webhook-transforms/RUNNER.md & hardening.md	7	readFileSync
@@ -444,6 +445,7 @@ test/scripts/run-verify-parallel.test.ts	run-verify-parallel.sh — no-timeout-b
 test/scripts/rust-ci-evidence.test.ts	(file-level)	11	readFileSync
 test/scripts/rust-engine-tree-profile.test.ts	rust-engine.yml narrowed Cargo triggers and version-only package.json scope	3	readFileSync
 test/scripts/rust-engine-tree-profile.test.ts	rust-engine.yml/addon run_profile and rust-engine-tree artifact	3	readFileSync
+test/scripts/rust-next-workflow.test.ts	rust-next.yml path scoping and durability jobs	3	readFileSync
 test/scripts/scale-trend.test.ts	(file-level)	6	readFileSync
 test/scripts/semgrep-workflow.test.ts	.github/workflows/semgrep.yml contract	3	readFileSync
 test/scripts/serial-files.test.ts	scripts/serial-files.tsv (serial lane manifest)	5	readFileSync
@@ -523,6 +525,8 @@ test/skillopt/error-code-docs.test.ts	skillopt error-code table	3	readFileSync
 test/skillpack-check-report-only.test.ts	(file-level)	2	readFileSync
 test/skillpack-flow.test.ts	skillpack flow (E2E)	17	readFileSync
 test/skillpack-harness-bridge.test.ts	review-driven hardening (ship pre-landing findings)	5	readFileSync
+test/skillpack-harvest-existing-files.test.ts	gbrain skillpack harvest over an identical skill (#12694)	1	readFileSync
+test/skillpack-harvest-existing-files.test.ts	runHarvest that cannot finish (#12694)	6	readFileSync
 test/skillpack-harvest.test.ts	addToBundleManifest	1	readFileSync
 test/skillpack-harvest.test.ts	runHarvest — happy path	2	readFileSync
 test/skillpack-harvest.test.ts	runHarvest — paired source in a sibling folder that starts with the slug	5	readFileSync
@@ -605,6 +609,7 @@ test/w13-small-hardening.test.ts	P1.14 paid-consent lint wording	1	exec-scan
 test/worker-supervised-db-probe.test.ts	issue #1801 fix #2 — supervised DB self-defense	5	readFileSync
 test/write-attribution-legacy.test.ts	write attribution inventory	1	readFileSync
 test/write-cap-wedge-8368.test.ts	#8368 write-cap wedge (${kind})	4	readFileSync
+test/write-request-trailing-json-compat.test.ts	help and skill docs advertise canonical [--json] -- <arg> syntax	2	readFileSync
 test/yaml-load-bounded-only.test.ts	js-yaml load is imported only by data-frontmatter.ts	2	readFileSync
 # unknown (detectors present, no attributable suite):
 # unknown	test/e2e/postgres-driver-install.test.ts

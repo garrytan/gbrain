@@ -321,7 +321,12 @@ export function nextFor(r: CorrectReceipt, remote: boolean): CorrectNext | null 
   }
   if (r.state === 'proposed') return { who: 'owner', code: 'rule_proposed', why: 'The rule is proposed; the owner approves it, which also fixes the fact.', argv: ['gbrain', 'rules', 'approve', `${id}@${revision}`, ...src],
     user_message: `Your agent proposed a standing rule: "${r.rule.text}". To approve it, run in your own terminal: gbrain rules approve ${id}@${revision}${srcText}` };
-  if (r.state === 'conflicted') return { who: 'caller', why: `The rule page changed under the ${r.step} step, so nothing more was written.`, argv: ['gbrain', 'rules', 'show', id, ...src] };
+  if (r.state === 'conflicted') {
+    if (r.error?.code === 'target_superseded') {
+      return { who: 'owner', why: `${r.error.message} Retire this rule and, if needed, save a new correction against the current fact.`, argv: ['gbrain', 'rules', 'retire', id, ...src] };
+    }
+    return { who: 'caller', why: `The rule page changed under the ${r.step} step, so nothing more was written.`, argv: ['gbrain', 'rules', 'show', id, ...src] };
+  }
   if (!r.confirmed) return { who: 'owner', code: 'rule_proposed', why: 'The rule is active for retrieval; it joins the standing-rules section once the owner confirms this revision.',
     argv: ['gbrain', 'rules', 'approve', `${id}@${revision}`, ...src], user_message: `To have your agents load "${r.rule.text}" at session start, run in your own terminal: gbrain rules approve ${id}@${revision}${srcText}` };
   return null;
@@ -440,8 +445,17 @@ async function advance(ctx: OperationContext, r: CorrectReceipt, owner: boolean,
         if (own && !['committed', 'conflict', 'failed', 'cancelled'].includes(own.state)) {
           throw new OperationError('write_pending', 'The write is accepted and is still pending.', 'Read the receipt again with correct {receipt_id}; it finishes the step once the write commits.');
         }
-        const gone = tried && r.fact.action === 'withdraw' && own?.state !== 'committed' && !!(await readForgetTarget(engine, Number(r.fact.id), r.source_id, false, false))?.expired_at;
+        const gone = own?.state !== 'committed' && r.fact.action === 'withdraw' && tried
+          && !!(await readForgetTarget(engine, Number(r.fact.id), r.source_id, false, false))?.expired_at;
         if (gone) r.steps.fact!.already = true;
+        if (own?.state !== 'committed' && r.fact.action === 'replace') {
+          const repl = await engine.readReplacementTarget({ targetId: Number(r.fact.id), sourceId: r.source_id, ownPage: null });
+          if (repl?.superseded_by != null) {
+            throw new OperationError('invalid_params',
+              `target_superseded: fact #${r.fact.id} was already replaced by fact #${repl.superseded_by}, so the rule was left proposed and the fact was left unchanged.`,
+              `Retire ${ruleIdOf(r.rule.slug)} with gbrain rules retire ${ruleIdOf(r.rule.slug)}, or save a new correction against fact #${repl.superseded_by}.`);
+          }
+        }
         if (own?.state === 'committed') {
           const done = throwIfHeld(writeResponse(own));
           if (done.id !== undefined && done.id !== null) r.steps.fact!.fact_id = String(done.id);
@@ -492,12 +506,15 @@ async function advance(ctx: OperationContext, r: CorrectReceipt, owner: boolean,
       }
       __correctFaults.after?.(step);
     } catch (e) {
-      const code = codeOf(e);
+      const rawCode = codeOf(e);
+      const code = step === 'fact' && r.fact.action === 'replace'
+        && rawCode === 'invalid_params' && e instanceof Error && e.message.startsWith('target_superseded:')
+        ? 'target_superseded' : rawCode;
       const refusedAtStart = step === 'rule' && !tried && (REFUSED_AT_START.has(code) || (!RETRYABLE.has(code) && e instanceof OperationError
         && (await engine.readPageSnapshot(r.rule.slug, { sourceId: r.source_id }).then(s => !s || !!s.page.deleted_at || readRule({ ...s.page, source_id: r.source_id })?.receipt !== r.receipt_id))));
       if (refusedAtStart) { await engine.unsetConfig(receiptKey(r.receipt_id)); throw e; }
       if (code === 'write_pending') { r.steps[step]!.state = 'pending'; r.state = 'pending'; }
-      else if ((step === 'activate' && code === 'revision_conflict') || code === 'rule_transition' || code === 'rule_exists') r.state = 'conflicted';
+      else if ((step === 'activate' && code === 'revision_conflict') || code === 'rule_transition' || code === 'rule_exists' || code === 'target_superseded') r.state = 'conflicted';
       else r.state = 'partial';
       r.error = { code, message: (e instanceof Error ? e.message : String(e)).slice(0, 300) };
       await persist();
@@ -825,6 +842,24 @@ function staleRevision(id: string, revision: string, current: string | null): Op
     `Run gbrain rules show ${id} to read the current revision, then approve that one.`);
 }
 
+async function ownFactCommitted(engine: BrainEngine, r: CorrectReceipt): Promise<boolean> {
+  const s = r.steps.fact;
+  if (!r.author.owner || !s?.principal) return false;
+  const reqId = parseWriteRequestId(s.request_id || `${r.receipt_id}.fact`);
+  if (!reqId) return false;
+  const own = await getWriteRequest(engine as never, s.principal, reqId);
+  return own?.state === 'committed' && writesFact(own, r.fact, r.source_id, r.fact.entity);
+}
+
+async function refuseIfSuperseded(engine: BrainEngine, sourceId: string, ruleId: string, receipt: CorrectReceipt): Promise<void> {
+  if (receipt.fact.action !== 'replace' || await ownFactCommitted(engine, receipt)) return;
+  const repl = await engine.readReplacementTarget({ targetId: Number(receipt.fact.id), sourceId, ownPage: null });
+  if (repl?.superseded_by != null) {
+    throw opError('invalid_params', `target_superseded: fact #${receipt.fact.id} was already replaced by fact #${repl.superseded_by}, so rule ${ruleId} was not approved.`,
+      `Recall ${receipt.fact.entity ?? 'the entity'} to check fact #${repl.superseded_by}, retire ${ruleId} with gbrain rules retire ${ruleId}, or save a new correction against fact #${repl.superseded_by}.`);
+  }
+}
+
 /**
  * Owner approval of <id>@<revision>, bound to that revision's words. A proposed rule saved by correct is finished
  * under the owner's authority (its fact is fixed, then it is made active) and the active revision is confirmed.
@@ -858,6 +893,7 @@ export async function approveRule(engine: BrainEngine, ref: string, opts: { sour
   const shown = receipt?.rule ?? rule;
   const target = fact ? await readForgetTarget(engine, Number(fact.id), sourceId, false, false) : null;
   if (fact?.action === 'replace' && (receipt!.fact.entity?.toLowerCase() ?? null) !== (target?.entity_slug?.toLowerCase() ?? null)) throw changedReceipt(rule.id);
+  if (receipt) await refuseIfSuperseded(engine, sourceId, rule.id, receipt);
   const argv = ['gbrain', 'rules', 'approve', `${rule.id}@${revision}`];
   const bound = approvalDigest(digest, fact);
   const proof = opts.proof ? opts.proof(bound) : await confirmOnTerminal({ argv, digest: bound, probe: opts.probe, subject: 'standing rule',
@@ -879,6 +915,7 @@ export async function approveRule(engine: BrainEngine, ref: string, opts: { sour
       if (held) {
         if (held.state === 'conflicted') return { approved: false, rule_id: rule.id, receipt: receiptView(held, false) };
         if (JSON.stringify(payloadOf(held)) !== JSON.stringify(payloadOf(receipt!))) throw changedReceipt(rule.id);
+        await refuseIfSuperseded(engine, sourceId, rule.id, held);
         const approval: PendingApproval = { revision, rule_digest: digest, proof, payload: payloadOf(receipt!) };
         await saveApproval(engine, held.receipt_id, approval);
         const done = await advance(ctx, approvedRun(held, approval), true, proof, approval);

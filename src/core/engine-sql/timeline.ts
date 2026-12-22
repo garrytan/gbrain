@@ -6,8 +6,8 @@
  *
  * The JSONB batch insert keeps master's executeRaw path (executeRawJsonb over
  * the executor); the engine re-resolves the executor on each batchRetry
- * attempt. Every read was unscoped on master (EO4 inventory):
- * `LegacyUnscopedRead`.
+ * attempt. All five timeline reads take `ScopedRead` so Postgres binds
+ * `app.scopes` under GBRAIN_RLS_SCOPE_BINDING=1.
  */
 import type { TimelineBatchInput } from '../engine.ts';
 import type {
@@ -21,7 +21,7 @@ import { finalizeLastSeen } from '../chronicle/last-seen.ts';
 import { privatePagesFilterForCaller, privateTimelineEventFilterForCaller } from '../search/private-visibility.ts';
 import { PageMissingError } from '../engine-errors.ts';
 import type { SqlExecutor } from './executor.ts';
-import type { LegacyUnscopedRead } from './brands.ts';
+import type { ScopedRead } from './brands.ts';
 import { projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
 
@@ -90,7 +90,9 @@ export async function addTimelineEntriesBatch(exec: SqlExecutor, entries: Timeli
   }
 
 
-export async function getTimeline(exec: LegacyUnscopedRead, slug: string, opts?: TimelineOpts): Promise<TimelineEntry[]> {
+const TIMELINE_DIARY_FILTER_SQL = `AND p.slug NOT ILIKE 'life/diary/%' AND (te.event_page_id IS NULL OR EXISTS (SELECT 1 FROM pages dep WHERE dep.id = te.event_page_id AND dep.slug NOT ILIKE 'life/diary/%')) AND COALESCE(te.source, '') NOT ILIKE '%life/diary/%'`;
+
+export async function getTimeline(exec: ScopedRead, slug: string, opts?: TimelineOpts): Promise<TimelineEntry[]> {
     const limit = opts?.limit || 100;
     // #2200 (D5A): collapse the former 8-branch (sourceId × after × before)
     // cartesian tree into ONE query built from composed WHERE fragments — the
@@ -116,11 +118,16 @@ export async function getTimeline(exec: LegacyUnscopedRead, slug: string, opts?:
       : sqlFragment`sources s
       CROSS JOIN LATERAL (SELECT * FROM pages WHERE source_id = s.id AND slug = ${slug} OFFSET 0) p
       JOIN timeline_entries te ON te.page_id = p.id`;
+    const privacy = opts?.excludePrivate
+      ? trustedSql(`AND ${privatePagesFilterForCaller('p')}
+          AND ${privateTimelineEventFilterForCaller('te')}`)
+      : null;
+    const diary = opts?.excludeDiary ? trustedSql(TIMELINE_DIARY_FILTER_SQL) : null;
+    const visibilityCond = privacy && diary ? sqlFragment`${privacy} ${diary}` : diary ?? privacy ?? sqlFragment``;
     const rows = (await exec.run(sqlFragment`
       SELECT te.* FROM ${pagesJoin}
       WHERE p.slug = ${slug} ${sourceCond} ${afterCond} ${beforeCond}
-        ${opts?.excludePrivate ? trustedSql(`AND ${privatePagesFilterForCaller('p')}
-          AND ${privateTimelineEventFilterForCaller('te')}`) : sqlFragment``}
+        ${visibilityCond}
         AND ${trustedSql(opts?.eligibility ? projectionEligibleSql('timeline_entries', 'te', opts.eligibility) : rederiveHiddenSql('timeline_entries', 'te'))}
       ORDER BY te.date DESC, te.id DESC LIMIT ${limit}`)).rows;
     return rows as unknown as TimelineEntry[];
@@ -136,15 +143,19 @@ export async function getTimeline(exec: LegacyUnscopedRead, slug: string, opts?:
 function chronicleSourceCond(opts?: PageReadScope, ep = false) {
     const privacy = opts?.excludePrivate && !ep
       ? trustedSql(`AND ${privatePagesFilterForCaller('p')} AND ${privateTimelineEventFilterForCaller('te')}`)
-      : sqlFragment``;
+      : null;
+    const diary = opts?.excludeDiary && !ep
+      ? trustedSql(`${TIMELINE_DIARY_FILTER_SQL} AND (ep.slug IS NULL OR ep.slug NOT ILIKE 'life/diary/%')`)
+      : null;
+    const filters = privacy && diary ? sqlFragment`${privacy} ${diary}` : diary ?? privacy ?? sqlFragment``;
     if (opts?.sourceIds && opts.sourceIds.length > 0)
-      return ep ? sqlFragment`AND ep.source_id = ANY(${opts.sourceIds}::text[])` : sqlFragment`AND p.source_id = ANY(${opts.sourceIds}::text[]) ${privacy}`;
-    if (opts?.sourceId) return ep ? sqlFragment`AND ep.source_id = ${opts.sourceId}` : sqlFragment`AND p.source_id = ${opts.sourceId} ${privacy}`;
-    return privacy;
+      return ep ? sqlFragment`AND ep.source_id = ANY(${opts.sourceIds}::text[])` : sqlFragment`AND p.source_id = ANY(${opts.sourceIds}::text[]) ${filters}`;
+    if (opts?.sourceId) return ep ? sqlFragment`AND ep.source_id = ${opts.sourceId}` : sqlFragment`AND p.source_id = ${opts.sourceId} ${filters}`;
+    return filters;
   }
 
 
-export async function getTimelineForDate(exec: LegacyUnscopedRead, date: string, opts?: ChronicleTimelineOpts): Promise<ChronicleTimelineRow[]> {
+export async function getTimelineForDate(exec: ScopedRead, date: string, opts?: ChronicleTimelineOpts): Promise<ChronicleTimelineRow[]> {
     const limit = opts?.limit ?? 200;
     // ISO week (date_trunc('week') → Monday) or the single day.
     const lower = opts?.week ? sqlFragment`date_trunc('week', ${date}::date)::date` : sqlFragment`${date}::date`;
@@ -168,7 +179,7 @@ export async function getTimelineForDate(exec: LegacyUnscopedRead, date: string,
   }
 
 
-export async function getSince(exec: LegacyUnscopedRead, date: string, opts?: ChronicleTimelineOpts): Promise<ChronicleTimelineRow[]> {
+export async function getSince(exec: ScopedRead, date: string, opts?: ChronicleTimelineOpts): Promise<ChronicleTimelineRow[]> {
     const limit = opts?.limit ?? 200;
     const kindCond = opts?.kind ? sqlFragment`AND ep.frontmatter->'event'->>'kind' = ${opts.kind}` : sqlFragment``;
     const rows = (await exec.run(sqlFragment`
@@ -191,7 +202,7 @@ export async function getSince(exec: LegacyUnscopedRead, date: string, opts?: Ch
   }
 
 
-export async function getOnThisDay(exec: LegacyUnscopedRead, opts?: PageReadScope & { date?: string; limit?: number }): Promise<ChronicleTimelineRow[]> {
+export async function getOnThisDay(exec: ScopedRead, opts?: PageReadScope & { date?: string; limit?: number }): Promise<ChronicleTimelineRow[]> {
     const limit = opts?.limit ?? 50;
     const target = opts?.date ? sqlFragment`${opts.date}::date` : sqlFragment`current_date`;
     const rows = (await exec.run(sqlFragment`
@@ -215,7 +226,7 @@ export async function getOnThisDay(exec: LegacyUnscopedRead, opts?: PageReadScop
   }
 
 
-export async function getLastSeen(exec: LegacyUnscopedRead, entitySlug: string, opts?: PageReadScope & { asof?: string }): Promise<LastSeenResult> {
+export async function getLastSeen(exec: ScopedRead, entitySlug: string, opts?: PageReadScope & { asof?: string }): Promise<LastSeenResult> {
     // "Seen" = the entity's own page has a timeline row, OR an event's `who`
     // array references the entity: the exact slug, or a wikilink to exactly
     // that slug ([[slug]] / [[slug|label]]). Never a substring — a slug that

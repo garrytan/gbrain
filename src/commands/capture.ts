@@ -493,9 +493,14 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
         if (!captureOp) throw opError('unavailable', 'The capture operation is missing; upgrade this installation.',
           'This gbrain build has no capture operation. Check for an update and, with the user\'s go-ahead, run gbrain upgrade, then capture again.',
           { fix: { argv: ['gbrain', 'check-update', '--json'], consent: [], actor: 'agent', why: 'Reports whether a newer gbrain is available, read-only.', requires_exclusive: false } });
+        const enforced = process.env.GBRAIN_ENFORCED_MEMBER !== undefined;
+        const localSourceImplicit = resolved.tier !== 'flag' && resolved.tier !== 'env' && resolved.tier !== 'dotfile';
+        const localSourceFromCheckout = resolved.tier === 'local_path';
         const ctx: OperationContext = {
           engine, config: cfg ?? { engine: 'pglite' }, sourceId: resolvedSourceId,
           remote: false, dryRun: false, writeWaitMs: currentCliWriteWait().waitMs,
+          ...(!enforced && localSourceImplicit ? { localSourceImplicit: true } : {}),
+          ...(!enforced && localSourceFromCheckout ? { localSourceFromCheckout: true } : {}),
           logger: {
             info: (message: string) => process.stderr.write(`[capture] ${message}\n`),
             warn: (message: string) => process.stderr.write(`[capture] WARN: ${message}\n`),

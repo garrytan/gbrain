@@ -9,6 +9,7 @@ import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
 import { LATEST_VERSION } from '../migrate.ts';
 import { CHUNK_FTS_SEED_CONFIG_KEYS } from '../search/chunk-fts-config.ts';
+import { VECTOR_HALFVEC_SEED_CONFIG_KEYS } from '../search/vector-halfvec-index.ts';
 import type { ColumnTransform, Inventory, InventoryClass, InventoryEntry, LossKind } from './engine-graduation.types.ts';
 
 type EngineKind = 'pglite' | 'postgres';
@@ -59,7 +60,7 @@ export const GRADUATION_INVENTORY: Inventory = {
     carry('code_edges_chunk', 'user_data', 'Code graph edges between chunks (keyed by chunk id, which carries).'),
     carry('code_edges_symbol', 'user_data', 'Code graph edges to unresolved symbols.'),
     carry('config', 'user_data', 'Brain settings, including the embedding column registry; the engine name and schema version stay each engine\'s own.',
-      { rowFilter: `key NOT IN (${['engine', 'version', 'graduation.deferred_indexes', 'schema.replay_fingerprint', ...CHUNK_FTS_SEED_CONFIG_KEYS].map(k => `'${k}'`).join(',')})` }),
+      { rowFilter: `key NOT IN (${['engine', 'version', 'graduation.deferred_indexes', 'schema.replay_fingerprint', ...CHUNK_FTS_SEED_CONFIG_KEYS, ...VECTOR_HALFVEC_SEED_CONFIG_KEYS].map(k => `'${k}'`).join(',')})` }),
     carry('core_edit_notices', 'user_data', 'Remote edits to always-loaded core pages awaiting the owner\'s review (gbrain core diff/ack); dropping them would hide unreviewed edits.'),
     carry('content_chunks', 'user_data', 'Chunks with embeddings (paid work), vectors carried as text at the source typmod.'),
     carry('context_volunteer_events', 'operational', 'Push-context telemetry.'),
@@ -155,7 +156,13 @@ export const GRADUATION_INVENTORY: Inventory = {
     carry('page_body_staging_texts', 'operational', 'The segment texts each live body staging needs, so a page purge keeps an unpublished write\'s texts.'),
     carry('page_derivation_spend', 'operational', 'Large-page derivation spend ledger: per-page lifetime spend of fact and synopsis extraction under derive.max_usd_per_page; without it a page could be paid for past its cap.'),
     carry('page_embedding_budget', 'operational', 'Large-page embedding spend ledger: per-page spend, holds awaiting approval and caps; without it held pages would embed without consent.'),
-    carry('page_extraction_state', 'operational', 'Extraction watermarks, durable derived-state coverage receipts, failure budgets, authority snapshots, and partial-input receipts per page and pipeline; without them derived catch-up loses coverage and retry ceilings.'),
+    carry('page_extraction_state', 'operational', 'Extraction watermarks, durable derived-state coverage receipts, failure budgets, authority snapshots, and partial-input receipts per page and pipeline; without them derived catch-up loses coverage and retry ceilings. Process-owned leases clear on graduation while keeping Cut C dispatch keys and provider batch refs.', {
+      transforms: [
+        { column: 'in_flight_owner', rule: 'cleared', expression: 'NULL' },
+        { column: 'in_flight_lease_expires_at', rule: 'cleared', expression: 'NULL' },
+        { column: 'in_flight_attempt_id', rule: 'cleared', expression: 'NULL' },
+      ],
+    }),
     carry('page_facts_reconcile', 'operational', 'Facts reconcile watermark: per-page revision extract_facts last reconciled; without it every page is due again.'),
     carry('page_generation_clock', 'operational', 'Page generation clock (derived side table, verified equal).'),
     carry('page_label_guards', 'security', 'The tier the owner\'s label repairs set on a page (GST-2521); dropping it would let an agent write at the page\'s own tier widen the labels the owner set.'),

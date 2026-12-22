@@ -78,7 +78,7 @@ src/commands/doctor/checks/foreign-writers.ts	execute_raw	2
 src/commands/doctor/checks/frontmatter-hook.ts	execute_raw	1
 src/commands/doctor/checks/frontmatter-keys.ts	execute_raw	1
 src/commands/doctor/checks/function-search-path.ts	execute_raw	1
-src/commands/doctor/checks/generations.ts	execute_raw	3
+src/commands/doctor/checks/generations.ts	execute_raw	2
 src/commands/doctor/checks/git-convergence.ts	execute_raw	3
 src/commands/doctor/checks/git-holds.ts	execute_raw	6	readNoncanonicalReaders: the read-only misspelled readers key count, the same shape as readNoncanonicalPrivate
 src/commands/doctor/checks/git-index-lag.ts	execute_raw	1
@@ -182,9 +182,10 @@ src/commands/extract-mentions-explain.ts	execute_raw	6
 src/commands/extract-stale-options.ts	execute_raw	1
 src/commands/extract-status.ts	execute_raw	1
 src/commands/extract-timeline-db.ts	execute_raw	2
+src/commands/extract-tree.ts	execute_raw	1	#13032: reads (slug, source_path, type) for live file-backed pages of the source to preserve off-disk sparse/symlink link targets and types without detoasting bodies; moves behind a typed engine method with extract.ts
 src/commands/extract.ts	execute_raw	3
-src/commands/files.ts	execute_raw	4
-src/commands/files.ts	sql_template	5
+src/commands/files.ts	execute_raw	1
+src/commands/files.ts	sql_template	4
 src/commands/frontmatter-install-hook.ts	execute_raw	3
 src/commands/git.ts	execute_raw	1	GST-2988 PR 2 gbrain git redact-unpushed: reads sources.local_path for --source; branched before the #9641 ratchet; no typed engine method for a source's local path exists yet
 src/commands/google-attachments.ts	execute_raw	3
@@ -205,7 +206,8 @@ src/commands/jobs/work.ts	execute_raw	1
 src/commands/loops.ts	execute_raw	1
 src/commands/mcp-provision.ts	sql_template	4
 src/commands/migrate-embeddings.ts	execute_raw	6
-src/commands/migrate-engine.ts	execute_raw	27	#10924: +1 delete outgoing target links before recopy on resume, +1 insert SQL NULL link_source preserving NULL, +1 clear target plain timeline rows before recopy (copyMigrationEventTimeline moved to migrate-needs-rederive.ts to stay under the 1500-line cap)
+src/commands/migrate-engine.ts	execute_raw	25	#13091: tableColumns and readMigrationConfigRows moved to migrate-files.ts (-2); #10924: +1 delete outgoing target links before recopy on resume, +1 insert SQL NULL link_source preserving NULL, +1 clear target plain timeline rows before recopy (copyMigrationEventTimeline moved to migrate-needs-rederive.ts to stay under the 1500-line cap)
+src/commands/migrate-files.ts	execute_raw	10	#13091: copyMigrationFiles (6: read source files with scoped page-guards CTE, deleteAllTargetFiles, resolve live target page_id fail-closed, verify target read-guard parity fail-closed, insert row with COALESCE jsonb metadata and UTC microsecond created_at, advance files_id_seq) + tableColumns (1, moved from migrate-engine.ts) + readMigrationConfigRows (1, moved from migrate-engine.ts) + targetHasFileRows (1) + countMigrationFiles (1); sibling module keeps migrate-engine.ts under the 1500-line cap
 src/commands/migrate-needs-rederive.ts	execute_raw	6	#10924: copyMigrationNeedsRederive (2) + copyMigrationEventTimeline (4: read source event/prefixed rows, reconcile stale linked/plain rows, re-sync plain prefixed rows, batch upsert linked event rows), moved from migrate-engine.ts to keep that file under the 1500-line cap
 src/commands/migrations/v0_14_0.ts	execute_raw	2
 src/commands/migrations/v0_16_0.ts	execute_raw	1
@@ -272,6 +274,7 @@ src/commands/sync/holds.ts	execute_raw	5
 src/commands/sync/perform.ts	execute_raw	1
 src/commands/sync/plain-directory.ts	execute_raw	2
 src/commands/sync/preflight.ts	execute_raw	3
+src/commands/sync/rechunk.ts	execute_raw	1	#13056 canonical-DB chunker-upgrade candidate scan
 src/commands/sync/rename-collision.ts	execute_raw	2
 src/commands/sync/rename-reconcile.ts	execute_raw	1
 src/commands/sync/renames.ts	execute_raw	1
@@ -448,7 +451,7 @@ src/core/embed-facts.ts	execute_raw	5
 src/core/embed-stale-images.ts	execute_raw	2
 src/core/embed-stale.ts	execute_raw	3
 src/core/embed-takes.ts	execute_raw	1
-src/core/embedding-ann-build.ts	execute_raw	8
+src/core/embedding-ann-build.ts	execute_raw	9	HALFVEC-289839: Postgres pgvector extension/halfvec type probe for deferred halfvec expression ANN build
 src/core/embedding-dim-check.ts	execute_raw	2
 src/core/embedding-invalidation.ts	execute_raw	8
 src/core/embedding-migration-budget.ts	execute_raw	2
@@ -544,10 +547,10 @@ src/core/generations/adapters/take-rows.ts	execute_raw	2
 src/core/generations/fence-evidence.ts	execute_raw	3
 src/core/generations/fence-restore.ts	execute_raw	3
 src/core/generations/fence.ts	execute_raw	4
-src/core/generations/ledger-scrub.ts	execute_raw	7
+src/core/generations/ledger-scrub.ts	execute_raw	6
 src/core/generations/managed.ts	execute_raw	7
 src/core/generations/publish.ts	execute_raw	20	+1 #10270: currentHoldIds reads held atom rows so the extract-atoms backlog skips items the phase already holds (matches heldForInput; until generations get a typed engine member)
-src/core/generations/repair.ts	execute_raw	6
+src/core/generations/repair.ts	execute_raw	5
 src/core/ghost-pages.ts	execute_raw	4
 src/core/git/redact-finish.ts	execute_raw	8	GST-2988 PR 2 publish redaction finish: reads sources.local_path and persistence_host_bindings to find the checkout that owns a pushed root, reads and compare-and-sets sources.last_commit to the rebuilt sha, and lists persistence_effects worktree ids to remap parked effects; branched before the #9641 ratchet; no typed engine method for these source and effect reads exists yet
 src/core/git/untrack-admission.ts	execute_raw	3	came from master #9627 (held private facts, database-only untrack), which landed after this ratchet was cut
@@ -851,7 +854,6 @@ src/core/persistence/import-reads.ts	execute_raw	7
 src/core/persistence/intent-redaction.ts	execute_raw	10
 src/core/persistence/journal.ts	execute_raw	55	#10357: assertSkillBundleGitConsumers checks active owner-host persistence_consumers capabilities until persistence journal moves to typed engine members
 src/core/persistence/landing-gaps.ts	execute_raw	3
-src/core/persistence/large-page-guard.ts	execute_raw	1
 src/core/persistence/legacy-locks.ts	execute_raw	1
 src/core/persistence/legacy-sync-failures.ts	execute_raw	1
 src/core/persistence/limits.ts	execute_raw	3
@@ -1256,7 +1258,10 @@ src/core/uncommitted-deletions.ts	execute_raw	1
 src/core/url-clone.ts	execute_raw	2
 src/core/url-source-origin.ts	execute_raw	4
 src/core/value/card.ts	execute_raw	6	value card (roadmap PR 3): read-only whole-brain counts for the trusted local CLI (pages by kind, links, facts by state, search_telemetry, context_volunteer_events with page_retrievals); converts with the stats domain
-src/core/vector-index.ts	execute_raw	11	dropAndRebuild sends its index swap (DROP INDEX, ALTER INDEX RENAME) through the transaction engine executeRaw instead of the driver handle (its two driver_call sites removed), so a shadowed transaction sees it
+src/core/vector-index.ts	execute_raw	15	dropAndRebuild index swap + AUTOPLAN-290144 pg_stat_progress_create_index active-build probe and reserved-connection DROP INDEX CONCURRENTLY with lock_timeout
+src/core/search/vector-halfvec-index.ts	execute_raw	2	HALFVEC-289839: Postgres-only pg_index/pg_get_indexdef halfvec capability probe and opt-out DB knob read
+src/core/vector-halfvec-lifecycle.ts	driver_call	1	HALFVEC-289839: schema-replay halfvec-only guard probes pg_index/pg_attribute on reserved initSchema connection
+src/core/vector-halfvec-lifecycle.ts	execute_raw	15	HALFVEC-289839/AUTOPLAN-290144: Postgres-only conn-backed advisory lock, split non-superuser disk/DSM catalog probes, and CONCURRENTLY halfvec DDL lifecycle (mirrors vector-prewarm.ts)
 src/core/vector-prewarm.ts	execute_raw	4
 src/core/verbs/entity-card.ts	execute_raw	7
 src/core/verbs/entity-names.ts	execute_raw	1

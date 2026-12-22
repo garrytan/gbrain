@@ -81,7 +81,7 @@ import { addProjectedPageTimeline, addProjectedTimelineBatch } from '../core/tru
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import { pathToSlug, slugifyPath, slugifySegment, readMetafilePagesMode, DEFAULT_METAFILE_PAGES_MODE, type MetafilePagesMode } from '../core/sync.ts';
-import { indexEngineMarkdownTree, indexSlugPath, markdownWalk, walkEngineMarkdownFiles, withEndpointPageTypes, type MarkdownTree, type PageTypeLookup } from './extract-tree.ts';
+import { indexEngineMarkdownTree, indexSlugPath, isRegularNoSymlinkPath, linkTargetSlugs, markdownWalk, seedPageTypes, walkEngineMarkdownFiles, withEndpointPageTypes, withPreservedLinkTargets, type MarkdownTree, type PageTypeLookup } from './extract-tree.ts';
 // v0.41.18.0: withRetry + isRetryableConnError + WithRetryOpts moved to
 // src/core/retry.ts as the canonical primitive. Engine methods
 // (addLinksBatch/addTimelineEntriesBatch/upsertChunks) now self-retry via
@@ -343,8 +343,7 @@ export function resolveSlugRelPath(
   const indexed = slugToPath.get(slug);
   if (indexed !== undefined) return indexed;
   const legacy = `${slug}.md`;
-  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- legacy is `slug + '.md'` for a slug read from the pages table; every stored slug passed validateSlug (no `..` segments, no leading `/`), and repoPath is the registered source root
-  return existsSync(join(repoPath, legacy)) ? legacy : undefined;
+  return isRegularNoSymlinkPath(repoPath, legacy) ? legacy : undefined;
 }
 
 // --- Link extraction ---
@@ -476,8 +475,8 @@ async function loadSourceLinkPacks(engine: BrainEngine, sourceIds: string[], pac
   }
 }
 
-function loadFsPageTypes(files: ReadonlyArray<{ path: string; relPath: string }>, pack: LinkExtractionPack | null): Map<string, string> {
-  const types = new Map<string, string>();
+function loadFsPageTypes(files: ReadonlyArray<{ path: string; relPath: string }>, pack: LinkExtractionPack | null, extraTypes?: ReadonlyMap<string, string>): Map<string, string> {
+  const types = seedPageTypes(extraTypes);
   const activePack = pack?.page_types ? { page_types: pack.page_types } : undefined;
   for (const file of files) {
     try { types.set(pathToSlug(file.relPath), parseMarkdown(readFileSync(file.path, 'utf-8'), file.relPath, { activePack }).type); }
@@ -1367,13 +1366,9 @@ async function extractForSlugs(
 ): Promise<{ links_created: number; timeline_created: number; pages: number }> {
   const lost = new LostWrites();
   const stdoutQuiet = jsonMode || quiet;
-  // Build the full slug set for link resolution (fast: just readdir, no file reads)
-  const allFiles = await walkEngineMarkdownFiles(engine, brainDir);
-  // Same real-path resolution the sync hooks use (see buildSlugPathIndex).
-  // Rebuilding `slug + '.md'` here made the cycle's incremental extract treat
-  // every non-slug filename as a deleted file and skip it without a word.
-  const slugToPath = buildSlugPathIndex(allFiles);
-  const allSlugs = new Set(slugToPath.keys());
+  const tree = await indexEngineMarkdownTree(engine, brainDir, { sourceId: sourceId ?? 'default' });
+  const { files: allFiles, slugToPath } = tree;
+  const allSlugs = linkTargetSlugs(tree);
   const quarantined = await quarantinedSlugs(engine, sourceId ?? 'default');
 
   const doLinks = mode === 'links' || mode === 'all';
@@ -1405,7 +1400,7 @@ async function extractForSlugs(
   // pack frontmatter_links.
   const pack = (await loadActivePackForLocalEngine(engine, { sourceId: sourceId ?? 'default' }))?.manifest ?? null;
   if (doLinks && !pack) throw new Error('Cannot extract links: active schema pack is unavailable.');
-  const pageTypes = loadFsPageTypes(allFiles, pack);
+  const pageTypes = loadFsPageTypes(allFiles, pack, tree.preservedTargets);
   const ownership = !dryRun && doLinks ? await fileLinkOwnership(engine, sourceId ?? 'default') : undefined;
   const aliases = doLinks ? await loadSlugAliasTargets(engine, sourceId ?? 'default', allSlugs) : undefined;
 
@@ -1544,8 +1539,8 @@ async function extractLinksFromDir(
   lost: LostWrites = new LostWrites(),
 ): Promise<{ created: number; pages: number; processed: string[] }> {
   const stdoutQuiet = jsonMode || quiet;
-  const files = await walkEngineMarkdownFiles(engine, brainDir);
-  const allSlugs = new Set(files.map(f => pathToSlug(f.relPath)));
+  const tree = await indexEngineMarkdownTree(engine, brainDir, { sourceId: sourceId ?? 'default' });
+  const { files } = tree; const allSlugs = linkTargetSlugs(tree);
   const quarantined = await quarantinedSlugs(engine, sourceId ?? 'default');
 
   // Issue #972: read once before the walk so the per-file calls don't
@@ -1555,7 +1550,7 @@ async function extractLinksFromDir(
   // #3190: pack-aware typing + pack frontmatter_links (loaded once per walk).
   const pack = (await loadActivePackForLocalEngine(engine, { sourceId: sourceId ?? 'default' }))?.manifest ?? null;
   if (!pack) throw new Error('Cannot extract links: active schema pack is unavailable.');
-  const pageTypes = loadFsPageTypes(files, pack);
+  const pageTypes = loadFsPageTypes(files, pack, tree.preservedTargets);
   const ownership = dryRun ? undefined : await fileLinkOwnership(engine, sourceId ?? 'default');
   const processed: string[] = [];
 
@@ -1740,21 +1735,16 @@ export async function extractLinksForSlugs(
   slugs: string[],
   opts?: { sourceId?: string; includeFrontmatter?: boolean; tree?: MarkdownTree },
 ): Promise<ExtractForSlugsResult> {
-  const tree = opts?.tree ?? await indexEngineMarkdownTree(engine, repoPath);
-  // Resolve each requested slug to its REAL path (see buildSlugPathIndex).
-  // The old reconstructed path missed any file whose name is not already a
-  // slug: `existsSync` was false, the page was skipped in silence, and the
-  // caller stamped it extracted anyway — so `extract --stale` never came
-  // back for it and the edges were lost for good.
+  const sourceId = opts?.sourceId ?? 'default';
+  const tree = opts?.tree
+    ? await withPreservedLinkTargets(engine, repoPath, opts.tree, { sourceId })
+    : await indexEngineMarkdownTree(engine, repoPath, { sourceId });
+  // Resolve each requested slug to its REAL path (see buildSlugPathIndex); keep
+  // off-disk sparse/held-symlink targets in allSlugs without adding to slugToPath (#13032).
   const slugToPath = tree.slugToPath;
-  const allSlugs = new Set(slugToPath.keys());
-  // Post-sync extract replaces each page's own markdown-derived edges in the
-  // caller's source (the put_page contract); cross-source extraction would
-  // need a per-repo source manifest.
+  const allSlugs = linkTargetSlugs(tree);
   // Issue #972: same flag as the standalone extract path.
   const globalBasename = await isGlobalBasenameEnabled(engine);
-  // #3190: pack-aware typing on the sync inline hook too.
-  const sourceId = opts?.sourceId ?? 'default';
   const pack = (await loadActivePackForLocalEngine(engine, { sourceId }))?.manifest ?? null;
   if (!pack) throw new Error('Cannot extract links: active schema pack is unavailable.');
   const aliases = await loadSlugAliasTargets(engine, sourceId, allSlugs);
@@ -1823,7 +1813,7 @@ export async function extractTimelineForSlugs(
 ): Promise<ExtractForSlugsResult> {
   // Real-path resolution, same as extractLinksForSlugs. Both halves come off
   // one `links_extracted_at` stamp, so both must agree on what was read.
-  const slugToPath = (opts?.tree ?? await indexEngineMarkdownTree(engine, repoPath)).slugToPath;
+  const slugToPath = (opts?.tree ?? await indexEngineMarkdownTree(engine, repoPath, { includePreserved: false })).slugToPath;
   // v0.18.0+ multi-source: source-qualify so timeline rows don't fan out
   // across every source containing the slug (Data R1's HIGH 2).
   const sourceId = opts?.sourceId ?? 'default';
