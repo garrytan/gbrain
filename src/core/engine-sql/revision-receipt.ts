@@ -111,8 +111,8 @@ export async function readGenerationClockSql(
   engine: BrainEngine,
   sourceId: string,
 ): Promise<GenerationClockRow> {
-  const [seqRow] = await engine.executeRaw<{ seq: string | number }>(
-    `SELECT COALESCE((SELECT last_value FROM page_generation_clock_seq), 0)::bigint AS seq`,
+  const [seqRow] = await engine.executeRaw<{ seq: string | number | bigint }>(
+    `SELECT COALESCE((SELECT last_value FROM page_generation_clock_seq), 0)::text AS seq`,
   );
   const clockSeq = seqRow ? Number(seqRow.seq) : 0;
   const [dg] = await engine.executeRaw<{ id: string; generation: number; updated_at: string }>(
@@ -374,10 +374,10 @@ export async function readSourceHoldsSql(
     engine.executeRaw<{
       slug: string | null;
       reason_families: string[] | null;
-      page_id: string | number | null;
-      page_candidates: Array<string | number> | null;
+      page_id: string | number | bigint | null;
+      page_candidates: Array<string | number | bigint> | null;
     }>(
-      `SELECT slug, reason_families, page_id, page_candidates FROM write_gate_holds
+      `SELECT slug, reason_families, page_id::text AS page_id, page_candidates::text[] AS page_candidates FROM write_gate_holds
        WHERE source_id = $1 AND status = 'held'`,
       [sourceId],
     ),
@@ -385,6 +385,9 @@ export async function readSourceHoldsSql(
 
   const toPositivePageId = (v: unknown): number | null => {
     if (v === null || v === undefined) return null;
+    if (typeof v === 'bigint') {
+      return v > 0n && v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : null;
+    }
     const n = typeof v === 'number' ? v : typeof v === 'string' && /^[0-9]+$/.test(v.trim()) ? Number(v.trim()) : NaN;
     return Number.isSafeInteger(n) && n > 0 ? n : null;
   };

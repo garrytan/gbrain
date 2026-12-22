@@ -118,6 +118,151 @@ describe.skipIf(!hasDatabase)('T-PG-1: live Postgres revision receipts and monot
     expect(replay.planned_actions).toEqual([]);
   });
 
+  test('live Postgres write_gate_holds page_id survives rename (BIGINT wire type), enforces cross-source isolation, preserves unauthorized zero-oracle, and passes on genuine release', async () => {
+    const [srcMeta] = await engine.executeRaw<{ incarnation: string }>(`SELECT incarnation::text AS incarnation FROM sources WHERE id = 'default'`);
+    const sourceIncarnation = srcMeta!.incarnation;
+
+    // Seed page under initial path/slug and index it cleanly
+    const body = 'Postgres quarantined page surviving rename.';
+    const sha = createHash('sha256').update(body).digest('hex');
+    const [page] = await engine.executeRaw<{ id: number }>(
+      `INSERT INTO pages (source_id, slug, source_path, type, title, compiled_truth, content_hash, links_extracted_at)
+       VALUES ('default', 'notes/pg-pre-rename', 'notes/pg-pre-rename.md', 'note', 'Pre Rename', $1, $2, now())
+       RETURNING id`,
+      [body, sha],
+    );
+    await engine.executeRaw(`UPDATE pages SET text_projection_revision = knowledge_revision WHERE id = $1`, [page!.id]);
+    await engine.executeRaw(
+      `INSERT INTO content_chunks (page_id, chunk_index, chunk_text, search_vector)
+       VALUES ($1, 0, $2, to_tsvector('english', $2))`,
+      [page!.id, body],
+    );
+
+    // Insert write_gate_holds bound by BIGINT page_id BEFORE rename
+    await engine.executeRaw(
+      `INSERT INTO write_gate_holds (kind, source_id, slug, page_id, fingerprint, detector_version, tier, reason_families, payload, status)
+       VALUES ('fact', 'default', 'notes/pg-pre-rename', $1, 'fp-pg-rename-1', 1, 'hard', ARRAY['secret_scan'], '{}'::jsonb, 'held')`,
+      [page!.id],
+    );
+
+    // Verify hold exists in DB and receipt is held BEFORE rename
+    const beforeDb = await engine.executeRaw<{ cnt: string }>(`SELECT count(*)::text AS cnt FROM write_gate_holds WHERE source_id = 'default' AND page_id = $1 AND status = 'held'`, [page!.id]);
+    expect(Number(beforeDb[0]!.cnt)).toBe(1);
+    const beforeReceipt = await buildRevisionReceipt(engine, {
+      source_id: 'default',
+      revision: 'rev-pg-500',
+      paths: ['notes/pg-pre-rename.md'],
+      expected_brain_id: brainId,
+      expected_source_incarnation: sourceIncarnation,
+      expected_min_generation_seq: 0,
+      embedding_enabled: false,
+      caller: { principals: ['owner:pg-test'], role: 'owner', remote: false },
+    });
+    expect(beforeReceipt.verdict).toBe('incomplete');
+    expect(beforeReceipt.paths[0]!.status).toBe('held');
+    expect(beforeReceipt.paths[0]!.reason_code).toBe('write_gate_secret_scan');
+
+    // Rename BOTH slug and source_path to distinct values and re-seal text_projection_revision so ONLY the hold blocks pass
+    await engine.executeRaw(
+      `UPDATE pages SET slug = 'custom/pg-post-rename-canonical', source_path = 'notes/pg-post-rename.md' WHERE id = $1`,
+      [page!.id],
+    );
+    await engine.executeRaw(`UPDATE pages SET text_projection_revision = knowledge_revision WHERE id = $1`, [page!.id]);
+    const afterDb = await engine.executeRaw<{ cnt: string }>(`SELECT count(*)::text AS cnt FROM write_gate_holds WHERE source_id = 'default' AND page_id = $1 AND status = 'held'`, [page!.id]);
+    expect(Number(afterDb[0]!.cnt)).toBe(1);
+
+    // AFTER rename: receipt MUST remain held/incomplete (proving Postgres BIGINT page_id matching)
+    const afterRenameReceipt = await buildRevisionReceipt(engine, {
+      source_id: 'default',
+      revision: 'rev-pg-500',
+      paths: ['notes/pg-post-rename.md'],
+      expected_brain_id: brainId,
+      expected_source_incarnation: sourceIncarnation,
+      expected_min_generation_seq: 0,
+      embedding_enabled: false,
+      caller: { principals: ['owner:pg-test'], role: 'owner', remote: false },
+    });
+    expect(afterRenameReceipt.verdict).toBe('incomplete');
+    expect(afterRenameReceipt.verified_complete).toBe(false);
+    expect(afterRenameReceipt.paths[0]!.status).toBe('held');
+    expect(afterRenameReceipt.paths[0]!.reason_code).toBe('write_gate_secret_scan');
+    expect(afterRenameReceipt.holds_and_skips).toHaveLength(1);
+
+    // Unauthorized caller querying the renamed held page gets zero-oracle fail_closed (no hold leak)
+    const unauthHeld = await buildRevisionReceipt(engine, {
+      source_id: 'default',
+      revision: 'rev-pg-500',
+      paths: ['notes/pg-post-rename.md'],
+      expected_brain_id: brainId,
+      expected_source_incarnation: sourceIncarnation,
+      expected_min_generation_seq: 0,
+      embedding_enabled: false,
+      caller: { principals: ['world:anon'], role: 'world', remote: true, authorizedSourceIds: [] },
+    });
+    expect(unauthHeld.verdict).toBe('fail_closed');
+    expect(unauthHeld.holds_and_skips).toEqual([]);
+    expect(unauthHeld.write_request_id).toBeNull();
+    expect(unauthHeld.paths[0]!.status).toBe('absent');
+    expect(unauthHeld.paths[0]!.reason_code).toBeNull();
+
+    // Cross-source isolation: a hold on 'other-source' with a clean page's id/slug MUST NOT bleed into 'default'
+    await engine.executeRaw(
+      `INSERT INTO sources (id, name, local_path, last_commit, last_sync_at) VALUES ('other-source', 'Other', '/tmp/other', 'rev-other-1', now()) ON CONFLICT (id) DO NOTHING`,
+    );
+    const cleanBody = 'Clean note on default unaffected by other-source holds.';
+    const cleanSha = createHash('sha256').update(cleanBody).digest('hex');
+    const [cleanPage] = await engine.executeRaw<{ id: number }>(
+      `INSERT INTO pages (source_id, slug, source_path, type, title, compiled_truth, content_hash, links_extracted_at)
+       VALUES ('default', 'notes/pg-clean-isolated', 'notes/pg-clean-isolated.md', 'note', 'Clean Isolated', $1, $2, now())
+       RETURNING id`,
+      [cleanBody, cleanSha],
+    );
+    await engine.executeRaw(`UPDATE pages SET text_projection_revision = knowledge_revision WHERE id = $1`, [cleanPage!.id]);
+    await engine.executeRaw(
+      `INSERT INTO content_chunks (page_id, chunk_index, chunk_text, search_vector) VALUES ($1, 0, $2, to_tsvector('english', $2))`,
+      [cleanPage!.id, cleanBody],
+    );
+    await engine.executeRaw(
+      `INSERT INTO write_gate_holds (kind, source_id, slug, page_id, fingerprint, detector_version, tier, reason_families, payload, status)
+       VALUES ('fact', 'other-source', 'notes/pg-clean-isolated', $1, 'fp-other-src', 1, 'hard', ARRAY['secret_scan'], '{}'::jsonb, 'held')`,
+      [cleanPage!.id],
+    );
+    const isolatedReceipt = await buildRevisionReceipt(engine, {
+      source_id: 'default',
+      revision: 'rev-pg-500',
+      paths: ['notes/pg-clean-isolated.md'],
+      expected_brain_id: brainId,
+      expected_source_incarnation: sourceIncarnation,
+      expected_min_generation_seq: 0,
+      embedding_enabled: false,
+      caller: { principals: ['owner:pg-test'], role: 'owner', remote: false },
+    });
+    expect(isolatedReceipt.verdict).toBe('pass');
+    expect(isolatedReceipt.paths[0]!.status).toBe('indexed');
+
+    // Genuine hold-removal positive control: releasing the hold in DB transitions renamed page to indexed/pass
+    await engine.executeRaw(
+      `UPDATE write_gate_holds SET status = 'released', decided_at = now() WHERE source_id = 'default' AND page_id = $1`,
+      [page!.id],
+    );
+    const releasedReceipt = await buildRevisionReceipt(engine, {
+      source_id: 'default',
+      revision: 'rev-pg-500',
+      paths: ['notes/pg-post-rename.md'],
+      expected_brain_id: brainId,
+      expected_source_incarnation: sourceIncarnation,
+      expected_min_generation_seq: 0,
+      embedding_enabled: false,
+      caller: { principals: ['owner:pg-test'], role: 'owner', remote: false },
+    });
+    expect(releasedReceipt.verdict).toBe('pass');
+    expect(releasedReceipt.verified_complete).toBe(true);
+    expect(releasedReceipt.paths[0]!.status).toBe('indexed');
+    expect(releasedReceipt.holds_and_skips).toEqual([]);
+    expect(releasedReceipt.effects.git.applied_version).toBe(releasedReceipt.checkpoint_coverage.git_published_rev);
+    expect(Date.parse(releasedReceipt.generation.activated_at_utc)).toBeLessThanOrEqual(Date.parse(releasedReceipt.checkpoint_coverage.as_of_utc));
+  });
+
   test('live Postgres concurrent MonotonicLease race, fenced crash recovery, and MinionQueue generation fencing', async () => {
     const leaseMgr = new MonotonicLease(engine);
     const key = 'pg-concurrent-lease';

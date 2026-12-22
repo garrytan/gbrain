@@ -624,7 +624,7 @@ function findMatchingHold(
   deletedRow: PageReceiptRow | undefined,
 ): HoldOrSkipSummaryEntry | undefined {
   if (live) {
-    const byLiveId = idx.byPageId.get(live.id);
+    const byLiveId = idx.byPageId.get(Number(live.id));
     if (byLiveId) return byLiveId;
     if (live.source_path) {
       const byLivePath = idx.byPath.get(normalizePath(live.source_path));
@@ -634,7 +634,7 @@ function findMatchingHold(
     if (byLiveSlug) return byLiveSlug;
   }
   if (deletedRow) {
-    const byDelId = idx.byPageId.get(deletedRow.id);
+    const byDelId = idx.byPageId.get(Number(deletedRow.id));
     if (byDelId) return byDelId;
     if (deletedRow.source_path) {
       const byDelPath = idx.byPath.get(normalizePath(deletedRow.source_path));
