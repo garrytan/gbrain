@@ -192,6 +192,35 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
     await drop();
   }, 60_000);
 
+  test('a page never gives up on its own calls, even when one takes longer than the wait', async () => {
+    await seed('notes/iota-example');
+    const total = await chunkCount('notes/iota-example');
+    const { attempt, drop } = await claimed('notes/iota-example', 0.5);
+    afterCall = () => new Promise(resolve => setTimeout(resolve, 300));
+    try {
+      expect(await attempt(100)).toMatchObject({ ok: true, mode_applied: 'per_chunk_synopsis' });
+    } finally { afterCall = null; }
+    expect(calls).toBe(total);
+    await drop();
+  }, 60_000);
+
+  test('turning embedding off while a call waits sends nothing', async () => {
+    await seed('notes/kappa-example');
+    const { attempt, holdCap, drop } = await claimed('notes/kappa-example', 0.5);
+    embedSizes.length = 0;
+    const blocked = holdCap(1000);
+    const result = attempt(20_000);
+    await new Promise(resolve => setTimeout(resolve, 400));
+    await engine.setConfig('embedding_disabled', 'true');
+    try {
+      expect(await result).toMatchObject({ skip_reason: 'embedding_disabled', chunks_embedded: 0 });
+    } finally { await engine.unsetConfig('embedding_disabled'); }
+    await blocked;
+    expect({ calls, embedSizes }).toEqual({ calls: 0, embedSizes: [] });
+    await drop();
+    await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/kappa-example'`);
+  }, 60_000);
+
   test('a rejected key after the page waited out spend pressure fails the job instead of delaying it', async () => {
     await seed('notes/eta-example');
     const { attempt, holdCap, drop } = await claimed('notes/eta-example', 0.5);

@@ -62,7 +62,7 @@ import {
 } from './page-summary.ts';
 import type { SynopsisFailureKind } from './audit-synopsis.ts';
 import { runSlidingPool } from './worker-pool.ts';
-import { isAIInvocationPolicyError } from './ai/invocation-guard.ts';
+import { hasAIInvocationGuard, isAIInvocationPolicyError, withAIInvocationGuard } from './ai/invocation-guard.ts';
 import type { BrainEngine } from './engine.ts';
 import type { ChunkInput, CRMode, Page } from './types.ts';
 import type { SourceRow } from './sources-ops.ts';
@@ -316,7 +316,12 @@ export async function reembedPageWithContextualRetrieval(
 ): Promise<ReembedPageResult> {
   try {
     await assertEmbeddingSendAllowed(args.engine);
-    return await reembedPage(args);
+    if (!hasAIInvocationGuard()) return await reembedPage(args);
+    // A job's spend guard can hold a call back while the owner turns embedding off: check once more when it lets go.
+    return await withAIInvocationGuard(async () => {
+      await assertEmbeddingSendAllowed(args.engine);
+      return { settle: async () => {} };
+    }, () => reembedPage(args), { inherit: true });
   } catch (err) {
     if (err instanceof EmbeddingSendBlocked) return err.result;
     throw err;
