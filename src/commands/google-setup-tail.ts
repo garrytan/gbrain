@@ -42,8 +42,8 @@ export async function runGoogleSetupTail(input: SetupTailInput): Promise<void> {
   const engineConfig = toEngineConfig(cfg);
   const engine: BrainEngine = await createEngine(engineConfig);
   await engine.connect(engineConfig);
-  await adoptBrainFtsLanguage(engine);
   try {
+    await adoptBrainFtsLanguage(engine);
     // ── Step 2: source registration (idempotent) ──
     const rows = await engine.executeRaw<{ id: string; config: unknown }>(
       `SELECT id, config FROM sources WHERE archived IS NOT TRUE`,

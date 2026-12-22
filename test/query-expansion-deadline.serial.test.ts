@@ -81,6 +81,18 @@ describe('query expansion against a provider that does not answer', () => {
     expect(calls).toEqual(['object', 'text']);
   }, 8_000);
 
+  test('OpenAI model discovery that hangs counts against the same deadline, and no expansion call follows', async () => {
+    const server = Bun.serve({ port: 0, idleTimeout: 0, fetch: async () => { calls.push('models'); await Bun.sleep(2_500); return Response.json({ data: [] }); } });
+    try {
+      configureGateway({ expansion_model: 'openai:gpt-6-mini', env: { OPENAI_API_KEY: 'sk-test-fake', OPENAI_BASE_URL: `http://127.0.0.1:${server.port}/v1` } });
+      __setGenerateObjectTransportForTests(hang('object'));
+      const { queries, ms } = await withEnv({ GBRAIN_MODEL_DISCOVERY: undefined }, timed);
+      expect(queries).toEqual([QUERY]);
+      expect(ms).toBeLessThan(2_000);
+      expect(calls).toEqual(['models']);
+    } finally { await server.stop(true); }
+  }, 8_000);
+
   test('a healthy provider still expands', async () => {
     configureGateway(NATIVE);
     __setGenerateObjectTransportForTests((async () => ({ object: { queries: ['widget cost'] }, usage: { inputTokens: 12, outputTokens: 4 } })) as never);

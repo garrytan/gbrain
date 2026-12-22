@@ -71,7 +71,8 @@ brain host sets it, and the host needs gbrain v0.60.188.0 or later, because
 
 Search waits at most 10 seconds for expansion, then searches the original
 query only and says so on stderr. `GBRAIN_AI_EXPANSION_TIMEOUT_MS` (milliseconds) changes that limit, for
-example for a slow local model.
+example for a slow local model. The retry of a weak result (`search.crag_escalation`, off by default) is a second
+search with its own limit.
 
 Keyless retrieval takes the keyword-only path before expansion; configured
 embedding and expansion providers are prerequisites. Image-only retrieval also

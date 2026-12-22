@@ -2530,9 +2530,9 @@ export async function expand(query: string): Promise<string[]> {
 
   const deadline = callDeadline(resolveAiTimeoutMs('GBRAIN_AI_EXPANSION_TIMEOUT_MS', EXPANSION_TIMEOUT_MS)); // #12603: search waits for this
   try {
-    await discoverBeforeOpenAICall(gw().config?.expansion_model);
+    await deadline.within(discoverBeforeOpenAICall(gw().config?.expansion_model));
     const requestedModelId = getExpansionModel();
-    const { model, recipe, modelId } = await resolveExpansionProvider(requestedModelId);
+    const { model, recipe, modelId } = await deadline.within(resolveExpansionProvider(requestedModelId));
     const modelLabel = `${recipe.id}:${modelId}`;
     // #7176: a successful expansion is also a chat_usage_log row, phase 'expansion'.
     const recordExpansionUsage = (usage: unknown, countsAsCall: boolean): void => {

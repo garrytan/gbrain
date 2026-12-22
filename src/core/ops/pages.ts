@@ -660,9 +660,9 @@ const list_pages: Operation = {
     if (truncated && isLocal && (requestedLimit === undefined || requestedLimit > limit)) {
       console.error(
         `[list_pages] output truncated at ${limit} rows (default 50). ` +
-        `Pass an explicit limit, page through with ` +
-        `updated_after=<last row's updated_at_iso> + ` +
-        `updated_after_slug=<last row's slug> + updated_after_source_id=<last row's source_id>, or narrow with type/tag.`,
+        `Pass an explicit limit, page through with offset, or narrow with type/tag. ` +
+        `To walk every page, start with sort=updated_asc and pass the last row's updated_at_iso, slug and source_id ` +
+        `as updated_after, updated_after_slug and updated_after_source_id.`,
       );
     }
     // MCP callers see neither that notice nor the clamp warning (server log):

@@ -24,6 +24,7 @@ import type { EngineConfig } from '../types.ts';
 import { configDir, loadConfigFileOnly, saveConfig, type GBrainConfig } from '../config.ts';
 import { noBrainError } from '../engine-connect.ts';
 import { liveServeOwner } from '../exclusive-fix.ts';
+import { adoptBrainFtsLanguage } from '../fts-language-stamp.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { acquireKernelLockOnly, inspectLockHolder, PgliteBusyError, peekLock, releaseLock, type LockHandle } from '../pglite-lock.ts';
 import { localHostId } from './identity.ts';
@@ -133,12 +134,13 @@ export function defaultGraduationDeps(): GraduationDeps {
     async openSource(dataDir, opts) {
       const engine = await this.newSourceEngine();
       await engine.connect({ engine: 'pglite', database_path: dataDir });
-      if (opts.migrate) {
-        try {
+      try {
+        await adoptBrainFtsLanguage(engine); // the target's keyword index is built in the source's language
+        if (opts.migrate) {
           const { hasPendingMigrations } = await import('../migrate.ts');
           if (await hasPendingMigrations(engine)) await engine.initSchema({ ifNeeded: true });
-        } catch (error) { await engine.disconnect(); throw error; }
-      }
+        }
+      } catch (error) { await engine.disconnect(); throw error; }
       return engine;
     },
     async newSourceEngine() {

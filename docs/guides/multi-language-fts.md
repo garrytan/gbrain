@@ -118,6 +118,7 @@ command runs, or Postgres will reject the trigger recreation with
   English. If one wrote to a brain in another language, rebuild it once with
   the variable set, for example
   `GBRAIN_FTS_LANGUAGE=portuguese gbrain reindex-search-vector --yes`.
+- A host that embeds gbrain with `openEngine` still has to set the variable.
 - To go back to English, set the variable:
   `GBRAIN_FTS_LANGUAGE=english gbrain reindex-search-vector --yes`. Without it,
   the command rebuilds the index in the brain's current language.

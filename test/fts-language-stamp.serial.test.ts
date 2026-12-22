@@ -23,6 +23,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { adoptBrainFtsLanguage } from '../src/core/fts-language-stamp.ts';
 import { getFtsLanguage, resetFtsLanguageCache } from '../src/core/fts-language.ts';
 import { importFromContent } from '../src/core/import-file.ts';
+import { defaultGraduationDeps } from '../src/core/persistence/engine-graduation.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -138,6 +139,21 @@ for (const backend of testBackends()) {
     }, 60_000);
   });
 }
+
+test('gbrain engine graduate builds the Postgres index in the language of the PGLite brain', async () => {
+  const path = mkdtempSync(join(tmpdir(), 'gbrain-fts-graduate-'));
+  try {
+    await withEnv(PORTUGUESE, async () => {
+      const brain = new PGLiteEngine();
+      await brain.connect({ database_path: path }); await brain.initSchema(); await brain.disconnect();
+    });
+    resetFtsLanguageCache();
+    await withEnv(UNSET, async () => {
+      const source = await defaultGraduationDeps().openSource(path, { migrate: false });
+      try { expect(getFtsLanguage()).toBe('portuguese'); } finally { await source.disconnect(); }
+    });
+  } finally { rmSync(path, { recursive: true, force: true }); }
+}, 120_000);
 
 describe('without a stamped brain', () => {
   test('a database without the schema leaves the default', async () => {

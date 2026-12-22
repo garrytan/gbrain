@@ -114,6 +114,18 @@ for (const backend of testBackends()) {
       });
     }
 
+    test('list_pages: following next from an offset skips only that offset', async () => {
+      const all = await column<string>(`SELECT source_id || ':' || slug AS v FROM pages ORDER BY slug, source_id`);
+      const seen: string[] = [];
+      let params: Record<string, unknown> = { sort: 'updated_asc', source_id: '__all__', limit: 7, offset: 3 };
+      for (let calls = 0; calls < 100; calls++) {
+        seen.push(...(await call<Array<{ slug: string; source_id: string }>>('list_pages', params)).map(row => `${row.source_id}:${row.slug}`));
+        if (!pagination?.truncated) break;
+        params = { ...params, ...pagination.next };
+      }
+      expect(seen).toEqual(all.slice(3));
+    });
+
     test('the listing_truncated fix continues after the last row, source included', async () => {
       const last = (await call<Array<{ slug: string; source_id: string }>>('list_pages', { sort: 'updated_asc', source_id: '__all__', limit: 2 }))[1]!;
       expect(last.source_id).toBe('beta');

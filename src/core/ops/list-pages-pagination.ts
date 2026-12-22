@@ -41,7 +41,7 @@ export interface ListPagesPagination {
   truncated: boolean;
   limit: number;
   clamped_from?: number;
-  next?: { sort: 'updated_asc'; updated_after: string; updated_after_slug: string; updated_after_source_id?: string } | { offset: number };
+  next?: { sort: 'updated_asc'; updated_after: string; updated_after_slug: string; updated_after_source_id?: string; offset?: 0 } | { offset: number };
 }
 
 export function listPagesPagination(opts: {
@@ -59,7 +59,7 @@ export function listPagesPagination(opts: {
   let next: ListPagesPagination['next'];
   if (truncated && last) {
     next = opts.sort === 'updated_asc' && last.updated_at_iso
-      ? { sort: 'updated_asc', updated_after: last.updated_at_iso, updated_after_slug: last.slug, ...(last.source_id && !opts.oneSource ? { updated_after_source_id: last.source_id } : {}) }
+      ? { sort: 'updated_asc', updated_after: last.updated_at_iso, updated_after_slug: last.slug, ...(last.source_id && !opts.oneSource ? { updated_after_source_id: last.source_id } : {}), ...(opts.offset ? { offset: 0 as const } : {}) }
       : { offset: (opts.offset ?? 0) + limit };
   }
   return {
