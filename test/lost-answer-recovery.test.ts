@@ -81,9 +81,9 @@ function lossy(engine: BrainEngine): { engine: BrainEngine; drops: Drop[]; away:
 }
 
 /** `engine` whose own reads go through `read`; the engines it lends to transactions and to the write consumer keep their connection. */
-function reading(engine: BrainEngine, read: (sql: string, run: () => Promise<unknown[]>) => Promise<unknown[]>): BrainEngine {
+function reading(engine: BrainEngine, read: (sql: string, run: (params?: unknown[]) => Promise<unknown[]>, params?: unknown[]) => Promise<unknown[]>): BrainEngine {
   const wrapped: BrainEngine = Object.create(engine, { executeRaw: { configurable: true, writable: true, value(this: BrainEngine, sql: string, params?: unknown[]) {
-    return read(sql, () => engine.executeRaw.call(this === wrapped ? engine : this, sql, params));
+    return read(sql, (asked = params) => engine.executeRaw.call(this === wrapped ? engine : this, sql, asked), params);
   } } });
   return wrapped;
 }
@@ -135,10 +135,9 @@ describe('job admission', () => {
     expect(await settledTransaction(lost.engine, async tx => { runs++; await tx.executeRaw('SELECT 1'); return 'found'; }, { unknown })).toBe('found');
     expect(runs).toBe(1);
 
-    lost.drops.push('after');
-    const restarted = Object.create(lost.engine, { executeRaw: { value: async (sql: string, params?: unknown[]) =>
-      engine.executeRaw(sql, sql.includes('txid_status') ? [params![0], 'another start'] : params) } }) as BrainEngine;
-    await expect(settledTransaction(restarted, async tx => {
+    const restarted = lossy(reading(engine, (sql, run, params) => run(sql.includes('txid_status') ? [params![0], 'another start'] : params)));
+    restarted.drops.push('after');
+    await expect(settledTransaction(restarted.engine, async tx => {
       runs++;
       await tx.executeRaw("INSERT INTO config (key, value) VALUES ('lost.answer.restart','1')");
     }, { unknown, pausesMs: [1, 1] })).rejects.toThrow('unknown');
@@ -534,9 +533,8 @@ describe('enrichment', () => {
     await put(b, 'notes/other', '---\ntype: note\ntitle: Other note\nvisibility: private\n---\n\n[[people/alice-example]] hid the quartz-heron budget from everyone else on the team.');
     let reads = 0;
     const engine = Object.create(b.engine, { getBacklinks: { value: async (...args: Parameters<BrainEngine['getBacklinks']>) => {
-      const rows = await b.engine.getBacklinks(...args);
-      if (++reads === 1) await swapSlug(b);
-      return rows;
+      if (++reads === 2) await swapSlug(b); // after the first check, right before the text is read
+      return b.engine.getBacklinks(...args);
     } } }) as BrainEngine;
     let prompt = '';
     await enrich(engine, async (input?: { user: string }) => { prompt = input?.user ?? ''; return PROSE; });
